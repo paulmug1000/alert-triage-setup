@@ -10,6 +10,24 @@ export function parseStalePushDays(raw, fallback = DEFAULT_STALE_PUSH_DAYS) {
   return Math.min(90, Math.max(0, n));
 }
 
+export const DEFAULT_AUTO_MATCH_DRAFTS = "Yes";
+export const AUTO_MATCH_DRAFTS_OPTIONS = ["Yes", "Exact match only", "No"];
+
+/**
+ * Normalizes the per-tenant draft invoice auto-matching policy.
+ */
+export function parseAutoMatchDrafts(raw, fallback = DEFAULT_AUTO_MATCH_DRAFTS) {
+  if (raw === undefined || raw === null) return fallback;
+  const s = String(raw).trim().toLowerCase();
+  if (!s) return fallback;
+  if (s === "yes" || s === "true" || s === "1") return "Yes";
+  if (s === "exact match only" || s === "exact" || s === "exact_only" || s === "exact match") {
+    return "Exact match only";
+  }
+  if (s === "no" || s === "false" || s === "off" || s === "none" || s === "0") return "No";
+  return fallback;
+}
+
 export function stripCurrency(v) {
   if (v === null || v === undefined) return "";
   const s = String(v).trim();

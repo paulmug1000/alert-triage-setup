@@ -54,13 +54,14 @@ import {
   sanitizeSpreadsheetTerms,
 } from "../utils/helpers.js";
 import { getSessionUser } from "./authService.js";
-import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends } from "./userPermissions.js";
+import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends, isReadOnlySession } from "./userPermissions.js";
 import { isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets } from "./supabaseClient.js";
 import { deleteJobDirect, writeOutgoingsExpenseDirect } from "./relationalWorkspaceService.js";
 import {
   deleteExtraJobAndAdjustInvoiceDirect,
   createTriageJobDirect,
   applyTriageCellUpdatesDirect,
+  applyTriageSplitInvoiceDirect,
   applyFormulaPreservingUpdates_,
 } from "./relationalTriageService.js";
 import { invalidatePrecomputedMemoryCache, hasNonZeroMoney_ } from "./triageShared.js";
@@ -1820,6 +1821,141 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       });
     }
     const acceptDirectSessionUser = req?._liveSessionUser || sessionUserArg || getSessionUser(req);
+
+    // ── SPLIT INVOICE (1-click multi-job placement) ──────────────────────
+    if (option.matchType === "split_invoice") {
+      if (!req.isSystemAuthorized && acceptDirectSessionUser && isReadOnlySession(acceptDirectSessionUser)) {
+        return res.status(403).json({
+          success: false,
+          error: "Forbidden: Read-only sessions cannot modify invoices.",
+        });
+      }
+      if (
+        alert.clientName &&
+        !req.isSystemAuthorized &&
+        acceptDirectSessionUser &&
+        !acceptDirectSessionUser.isAdmin &&
+        !isUserAuthorizedForClient(acceptDirectSessionUser, alert.clientName)
+      ) {
+        return res.status(403).json({
+          success: false,
+          error: "Forbidden: Not authorized to modify alerts for this client.",
+        });
+      }
+
+      const splitRes = await applyTriageSplitInvoiceDirect({
+        clientSheetId: alert.clientId,
+        masterSheetId: alert.masterSheetId || alert.masterId || "",
+        clientName: alert.clientName || "",
+        option,
+        alert,
+        sessionUser: acceptDirectSessionUser,
+        isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+      });
+      if (!splitRes?.handled) {
+        return res.status(400).json({
+          success: false,
+          error: "Split invoice placement requires relational mode.",
+        });
+      }
+      const isAdminCallerSplit = Boolean(req.isSystemAuthorized || acceptDirectSessionUser?.isAdmin);
+      if (!splitRes.success) {
+        const errText = isAdminCallerSplit ? splitRes.error : sanitizeSpreadsheetTerms(splitRes.error);
+        return res.status(splitRes.statusCode || 400).json({ success: false, error: errText });
+      }
+
+      const splitFpHash = alert.fingerprintHash || buildAlertFingerprint(alert);
+      const splitInvNo = String(alert.summary?.invoiceNo || "").trim();
+      appendTriageLogBackground_(sheets, automationCommanderSheetId, [
+        new Date().toISOString(),
+        sanitizeFormulaInput(String(alert.type || alert.flagType || "")),
+        sanitizeFormulaInput(`${alert.sheetName}-${alert.rowNumber}`),
+        sanitizeFormulaInput(String(alert.clientName || "")),
+        sanitizeFormulaInput(String(splitRes.totalAllocated || "")),
+        sanitizeFormulaInput(JSON.stringify({ allocationsWritten: splitRes.allocationsWritten, isFullSplit: splitRes.isFullSplit })),
+        splitRes.isFullSplit ? "ACCEPTED" : "PARTIAL_SPLIT",
+        sanitizeFormulaInput(`Split invoice ${splitInvNo} across ${splitRes.allocationsWritten} job(s)`),
+      ]);
+
+      try {
+        await ensureAlertMemoryTab(sheets, automationCommanderSheetId);
+        const memRowsSplit = await queryAlertMemoryTargeted(sheets, automationCommanderSheetId, { hashes: [splitFpHash] });
+        const memRowSplit = findMemoryRow(memRowsSplit, splitFpHash);
+        const splitSummaryText = alert.summary?.summary || `Invoice ${splitInvNo} split`;
+        if (splitRes.isFullSplit) {
+          if (memRowSplit && (!memRowSplit.clientName || !alert.clientName || matchesClientName(alert.clientName, memRowSplit.clientName))) {
+            await updateAlertMemoryRow(sheets, automationCommanderSheetId, memRowSplit.rowIndex, {
+              ...memRowSplit,
+              status: "accepted",
+            });
+          } else {
+            await appendAlertMemoryRow(sheets, automationCommanderSheetId, {
+              fingerprintHash: splitFpHash,
+              alertType: alert.type || alert.flagType || "invoice",
+              clientName: alert.clientName || "",
+              alertSummary: splitSummaryText,
+              cachedOptionsJSON: "",
+              status: "accepted",
+              ignoreReason: "",
+            });
+          }
+        } else if (memRowSplit && (!memRowSplit.clientName || !alert.clientName || matchesClientName(alert.clientName, memRowSplit.clientName))) {
+          await updateAlertMemoryRow(sheets, automationCommanderSheetId, memRowSplit.rowIndex, {
+            ...memRowSplit,
+            cachedOptionsJSON: "",
+          });
+        }
+      } catch (memSplitErr) {
+        console.log(`  ⚠ AlertMemory split update failed (non-fatal): ${memSplitErr.message}`);
+      }
+
+      if (splitRes.isFullSplit) {
+        try {
+          const canRemoveClient = (cName) => req.isSystemAuthorized || !acceptDirectSessionUser || acceptDirectSessionUser.isAdmin || isUserAuthorizedForClient(acceptDirectSessionUser, cName);
+          const targetIds = [splitFpHash, `${alert.sheetName}-${alert.rowNumber}`, `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`].filter(Boolean);
+          invalidatePrecomputedMemoryCache();
+          prunePrecomputedInBackground_({
+            targetIds,
+            canRemoveClient,
+            label: "handleAcceptOption(split_invoice)",
+          });
+        } catch (rErr) { }
+      }
+
+      logPmaActivity(sheets, {
+        automationCommanderSheetId,
+        clientName: alert.clientName || "",
+        category: "INVOICES",
+        action: "Split invoice placed",
+        summary: `Placed £${splitRes.totalAllocated.toFixed(2)} of invoice #${splitInvNo} across ${splitRes.allocationsWritten} job(s) (${alert.clientName || "Client"})`,
+        details: {
+          invoiceNo: splitInvNo,
+          allocationsWritten: splitRes.allocationsWritten,
+          totalAllocated: splitRes.totalAllocated,
+          isFullSplit: splitRes.isFullSplit,
+        },
+        userEmail: acceptDirectSessionUser?.email || "",
+        fingerprintHash: splitFpHash,
+      }).catch((e) => console.error("PMA log failed:", e));
+
+      await invalidatePmaClientCache(
+        alert?.clientId || alert?.clientSheetId || null,
+        splitRes.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+      ).catch(() => { });
+
+      return res.status(200).json({
+        success: true,
+        partialSplit: !splitRes.isFullSplit,
+        allocationsWritten: splitRes.allocationsWritten,
+        totalAllocated: splitRes.totalAllocated,
+        cellsWritten: splitRes.cellsWritten,
+        message: splitRes.isFullSplit
+          ? `Placed split invoice across ${splitRes.allocationsWritten} jobs`
+          : `Placed £${splitRes.totalAllocated.toFixed(2)} across ${splitRes.allocationsWritten} ${splitRes.allocationsWritten === 1 ? "job" : "jobs"}; remaining lines remain open for assignment`,
+      });
+    }
+
     const directCellRes = await applyTriageCellUpdatesDirect({
       clientSheetId: alert.clientId,
       masterSheetId: alert.masterSheetId || alert.masterId || "",

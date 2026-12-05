@@ -470,6 +470,12 @@ export const MASTER_SHEET_SETTING_NOTES = {
       text: "Number of days forward from today (default 10; set 0 to disable) to push stale unsent invoices, automatic placeholders, and overdue sent payment dates. Also controls the delay (in days) after a manual invoice date is first pushed before raising a stale unsent invoice alert in PMA."
     }
   ],
+  "automation.inv.autoMatchDrafts": [
+    {
+      source: "Automation setting",
+      text: "Controls whether draft invoices from the accounting system are matched automatically. Yes: auto-match draft invoices using standard matching rules. Exact match only: only auto-match a draft invoice when the amount matches within £5 and the job or slot is corroborated, leaving loose or uncorroborated drafts for Triage. No: never auto-match draft invoices; leave them in Triage until sent or approved."
+    }
+  ],
   "automation.inv.createInvoiceRowsRetainers": [
     {
       source: "DataChgAlert!D48",

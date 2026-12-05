@@ -47,6 +47,19 @@ import {
   fuzzyClientMatch_,
   findPipelineInvoiceInfoMatches_,
 } from "./triageShared.js";
+import {
+  getNonZeroLineItems_,
+  collectKnownProjectCodes_,
+  computeTieredJobHintBonus_,
+  evaluateMultiJobLineGuard_,
+  buildConsolidatedClientsMap_,
+  shouldBlockConsolidatedClientAutoMatch_,
+  buildTriageSplitInvoiceRecommendation_,
+} from "./invoiceMatchingHelpers.js";
+import {
+  scoreClientMatch_,
+  normalizeClientMatchText_,
+} from "./nativeInvoiceAutomatorService.js";
 
 /**
  * Computes integer "Days to pay" from an issue/receive date and a paid date.
@@ -4284,9 +4297,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
     //   - Signal A NOT found, Signal B found → Claude receives slot match candidates only
     //   - Neither found                 → hardcoded create_new (no Claude call)
 
-    // Fetch primary currency (KeyInfo!B17) and retainer duration setting (KeyInfo!F18)
+    // Fetch primary currency (KeyInfo!B17), retainer duration setting (KeyInfo!F18), and invoice method (KeyInfo!F8)
     let primaryCurrency = "GBP";
     let retainerDurationMode = "Raw date rounding";
+    let invoiceMethod = "Whole";
     try {
       const masterMetaInv = await relLoader.getMasterMeta();
       if (masterMetaInv) {
@@ -4296,17 +4310,51 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         retainerDurationMode = String(
           masterMetaInv.masterKeyInfoGrid?.[17]?.[5] || tolerances.retainerDurationMode || "Raw date rounding"
         ).trim() || "Raw date rounding";
+        invoiceMethod = String(
+          masterMetaInv.tki?.invoice_method || masterMetaInv.masterKeyInfoGrid?.[7]?.[5] || "Whole"
+        ).trim() || "Whole";
       } else {
         const keyInfoResp = await sheets.spreadsheets.values.batchGet({
           spreadsheetId: alert.clientId,
-          ranges: ["KeyInfo!B17", "KeyInfo!F18"],
+          ranges: ["KeyInfo!B17", "KeyInfo!F18", "KeyInfo!F8"],
         });
         const vRanges = keyInfoResp.data?.valueRanges || [];
         primaryCurrency = String(vRanges[0]?.values?.[0]?.[0] || "GBP").trim().toUpperCase();
         retainerDurationMode = String(vRanges[1]?.values?.[0]?.[0] || "Raw date rounding").trim() || "Raw date rounding";
+        invoiceMethod = String(vRanges[2]?.values?.[0]?.[0] || "Whole").trim() || "Whole";
       }
     } catch (e) {
-      console.log(`  ⚠️ Could not read KeyInfo!B17/F18 - defaulting to GBP / Raw date rounding`);
+      console.log(`  ⚠️ Could not read KeyInfo!B17/F18/F8 - defaulting to GBP / Raw date rounding / Whole`);
+    }
+
+    let missingInvLineItems = Array.isArray(alert.summary?.lineItems)
+      ? alert.summary.lineItems
+      : (Array.isArray(alert.invoiceLineItems) ? alert.invoiceLineItems : []);
+    let missingInvRecharged = Number(alert.summary?.rechargedAmount ?? alert.detectedRechargedAmount ?? 0) || 0;
+    if (
+      isMissingInvoice &&
+      invoiceMethod.toLowerCase() !== "lines" &&
+      missingInvLineItems.length === 0 &&
+      invoiceRef &&
+      invoiceRef !== "(unmatched)"
+    ) {
+      try {
+        const invDet = await fetchInvoiceDetailsForClient({
+          sheets,
+          masterSheetId: alert.masterSheetId || alert.masterId || req.body?.masterSheetId || "",
+          clientSheetId: alert.clientId,
+          clientName: alert.clientName || "",
+          invoiceNo: invoiceRef,
+        });
+        if (invDet?.success && invDet?.detail) {
+          if (Array.isArray(invDet.detail.lineItems) && invDet.detail.lineItems.length > 0) {
+            missingInvLineItems = invDet.detail.lineItems;
+          }
+          if (missingInvRecharged <= 0 && (Number(invDet.detail.rechargedAmountGbp) || 0) > 0) {
+            missingInvRecharged = Number(invDet.detail.rechargedAmountGbp) || 0;
+          }
+        }
+      } catch (_) { }
     }
 
     const invoiceCurrency = String(alert.summary?.currency || "GBP").trim().toUpperCase();
@@ -4486,8 +4534,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           nonRealSlots.find(s => s.isEmpty) ||
           nonRealSlots[0];
 
+        const candJobUuid = await relLoader.getJobUuidForRow("Confirmed", parentIdx + 1).catch(() => null);
         candidateJobs.push({
           parentRowNum: parentIdx + 1,
+          ...(candJobUuid ? { jobUuid: candJobUuid } : {}),
           client,
           jobName,
           projectCode: code,
@@ -4793,10 +4843,88 @@ INSTRUCTIONS FOR USING THESE MATCHES:
 
     // ── TIER 1: Single slot match within tolerance - generate option without Claude ─
     // Conditions: exactly one slot match, amount within tolerance (max(£5, 1%)), date within
-    // tolerance, not a job-total MANUAL-INV scenario (those need clearing logic).
-    // Client name must match (clientFound). If any condition fails → Tier 2 (Claude).
+    // tolerance, not a job-total MANUAL-INV scenario (those need clearing logic),
+    // and not blocked by multi-job line or consolidated-client guards.
+    // Client name must match (clientFound). If any condition fails → Tier 2.
+    const triageConfirmedHeaderMap = {
+      "Client": 0,
+      "Job name": 1,
+      "Project code": 2,
+      "Recharged expenses (excl VAT)": 17,
+      "Revenue (Proj total / Ongoing pm) - excl VAT": 32,
+      "Project / retainer": 35,
+      "Start date": 37,
+      "End date": 38,
+      "Project invoice 1 / monthly retainer (excl VAT)": 41,
+      "Inv 1 ref": 42,
+      "Inv 1 SEND date": 43,
+      "Inv 1 status": 45,
+      "Project invoice 2 (excl VAT)": 48,
+      "Inv 2 ref": 49,
+      "Inv 2 SEND date": 50,
+      "Inv 2 status": 52,
+      "Project invoice 3 (excl VAT)": 55,
+      "Inv 3 ref": 56,
+      "Inv 3 SEND date": 57,
+      "Inv 3 status": 59,
+    };
+    const triageInvDataForGuards = {
+      client: alert.summary?.client || invoiceClient || invClient || "",
+      job: alert.summary?.job || invoiceJob || invJob || "",
+      invoiceNo: invoiceRef,
+      totalExclVat: invoiceAmtForMatch,
+      lineItems: missingInvLineItems,
+      rechargedAmount: missingInvRecharged,
+    };
+    const triageKnownCodesMap = collectKnownProjectCodes_(activeData, triageConfirmedHeaderMap);
+    const triageConsolidatedMap = buildConsolidatedClientsMap_(
+      activeData,
+      triageConfirmedHeaderMap,
+      normalizeClientMatchText_
+    );
+    const triageInvoiceMultiJobGuard = evaluateMultiJobLineGuard_({
+      invoiceData: triageInvDataForGuards,
+      confirmedData: activeData,
+      headerMap: triageConfirmedHeaderMap,
+      knownCodesMap: triageKnownCodesMap,
+      invoiceMethod,
+      sourceAmountPence: Math.round(invoiceAmtForMatch * 100),
+      scoreClientMatchFn: scoreClientMatch_,
+      normalizeTextFn: normalizeClientMatchText_,
+    });
+
+    let tier1BlockedByMultiJobOrConsolidated = triageInvoiceMultiJobGuard.blocked;
+    if (!tier1BlockedByMultiJobOrConsolidated && slotMatches.length === 1) {
+      const m0 = slotMatches[0];
+      const candRowArr = activeData[(m0.parentRowNum || m0.rowNum) - 1] || null;
+      if (candRowArr) {
+        const candGuard = evaluateMultiJobLineGuard_({
+          invoiceData: triageInvDataForGuards,
+          confirmedData: activeData,
+          headerMap: triageConfirmedHeaderMap,
+          knownCodesMap: triageKnownCodesMap,
+          invoiceMethod,
+          candidateRow: candRowArr,
+          candidateParentIdx: (m0.parentRowNum || m0.rowNum) - 1,
+          sourceAmountPence: Math.round(invoiceAmtForMatch * 100),
+          scoreClientMatchFn: scoreClientMatch_,
+          normalizeTextFn: normalizeClientMatchText_,
+        });
+        const consGuard = shouldBlockConsolidatedClientAutoMatch_({
+          consolidatedInfo: triageConsolidatedMap.get(normalizeClientMatchText_(m0.client)),
+          invoiceData: triageInvDataForGuards,
+          candidateRow: candRowArr,
+          headerMap: triageConfirmedHeaderMap,
+          invoiceMethod,
+          normalizeTextFn: normalizeClientMatchText_,
+        });
+        tier1BlockedByMultiJobOrConsolidated = candGuard.blocked || consGuard.blocked;
+      }
+    }
+
     const tier1PreAnalysis = alert._preAnalysis || {};
     const tier1Eligible = (
+      !tier1BlockedByMultiJobOrConsolidated &&
       tier1PreAnalysis.hasSlotMatches &&
       tier1PreAnalysis.clientFound &&
       slotMatches.length === 1 &&
@@ -4946,6 +5074,20 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
     const tier2Options = [];
     const seenJobKeys = new Set();
 
+    const feeOnlyAmtForMatch =
+      missingInvRecharged > 0.005 && invoiceAmtForMatch > missingInvRecharged + 0.01
+        ? Math.round((invoiceAmtForMatch - missingInvRecharged) * 100) / 100
+        : null;
+    const feeAmtToleranceFn = feeOnlyAmtForMatch !== null
+      ? (slotAmt) => {
+          if (isForeignCurrency) {
+            return Math.abs(slotAmt - feeOnlyAmtForMatch) <= feeOnlyAmtForMatch * 0.10;
+          }
+          const limitPence = Math.max(500, Math.round(Math.abs(feeOnlyAmtForMatch) * 100 * 0.01));
+          return Math.abs(Math.round(slotAmt * 100) - Math.round(feeOnlyAmtForMatch * 100)) <= limitPence;
+        }
+      : null;
+
     for (const job of candidateJobs) {
       const jClientWords = normInvWords(job.client);
       const jJobWords = normInvWords(job.jobName);
@@ -4960,6 +5102,14 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       const hasNameOverlap = hasClientMatch || isJobNameMatch;
 
       const clientRank = isExactClient ? 3 : (isPartialClient ? 2 : (isJobNameMatch ? 1 : 0));
+      const parentRowArrForHint = activeData[(job.parentRowNum || 1) - 1] || ["", job.jobName || "", job.projectCode || ""];
+      const jobHintRes = computeTieredJobHintBonus_(
+        triageInvDataForGuards,
+        parentRowArrForHint,
+        triageConfirmedHeaderMap,
+        { allowLineDescriptions: !triageInvoiceMultiJobGuard.blocked, normalizeTextFn: normalizeClientMatchText_ }
+      );
+      const jobHintBonus = jobHintRes.bonus || 0;
 
       // Preference is given to Manual placeholders matching within max(£5, 1%) first, then Automatic placeholders matching within max(£5, 1%)
       let matchingSlot =
@@ -4967,6 +5117,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         job.nonRealSlots.find(s => s.amt > 0 && amtToleranceFn(s.amt)) ||
         null;
       let isJobTotalMatch = false;
+      let isRechargedFeeMatch = false;
 
       if (!matchingSlot) {
         const manualSlots = job.nonRealSlots.filter(s => s.isManual && s.amt > 0);
@@ -4976,6 +5127,17 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
             matchingSlot = job.firstAvailSlot;
             isJobTotalMatch = true;
           }
+        }
+      }
+
+      if (!matchingSlot && feeAmtToleranceFn && hasClientMatch) {
+        const feeSlot =
+          job.nonRealSlots.find(s => s.isManualPlaceholder && feeAmtToleranceFn(s.amt)) ||
+          job.nonRealSlots.find(s => s.amt > 0 && feeAmtToleranceFn(s.amt)) ||
+          (job.uninvoicedRevenue > 0 && feeAmtToleranceFn(job.uninvoicedRevenue) ? job.firstAvailSlot : null);
+        if (feeSlot) {
+          matchingSlot = feeSlot;
+          isRechargedFeeMatch = true;
         }
       }
 
@@ -5003,9 +5165,11 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       if (seenJobKeys.has(jobKey)) continue;
       seenJobKeys.add(jobKey);
 
-      // Budget fit check: new total <= job revenue
+      // Budget fit check: new total <= job revenue (for recharged fee match, check fee component against fee budget)
       const newTotal = job.totalRealInvoiced + invoiceAmtForMatch;
-      const budgetFits = job.revenueNum === 0 || newTotal <= (job.revenueNum + 0.01);
+      const budgetFits = isRechargedFeeMatch
+        ? (job.feeRevenueNum === 0 || (job.totalRealInvoiced + feeOnlyAmtForMatch) <= (job.revenueNum + 0.01))
+        : (job.revenueNum === 0 || newTotal <= (job.revenueNum + 0.01));
 
       // Date proximity check
       const targetDate = targetSlot.slotDate;
@@ -5037,6 +5201,10 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
           optTitle = `Add as extra invoice on ${job.client} - ${job.jobName} and increase monthly revenue (+£${invoiceAmtForMatch.toFixed(2)})`;
           optExplanation = `Month already has £${job.totalRealInvoiced.toFixed(2)} invoiced. Adding this invoice increases monthly revenue to £${newTotal.toFixed(2)}.`;
         }
+      } else if (isRechargedFeeMatch) {
+        confidence = dateMatch ? "High" : "Medium";
+        optTitle = `Place in ${job.client} - ${job.jobName} - fee + £${missingInvRecharged.toFixed(2)} recharged expenses`;
+        optExplanation = `Invoice fee (£${feeOnlyAmtForMatch.toFixed(2)}) plus £${missingInvRecharged.toFixed(2)} recharged expenses matches ${targetSlot.amt > 0 ? `expected £${targetSlot.amt.toFixed(2)}` : `remaining job fee (£${job.uninvoicedRevenue.toFixed(2)})`}. ${dateNote}.`;
       } else if (signalType === "Signal A") {
         confidence = dateMatch ? "High" : "Medium";
         if (isJobTotalMatch) {
@@ -5066,15 +5234,19 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         ? `${revPrefix} | Invoiced to date (real): £${job.totalRealInvoiced.toFixed(2)} | New total: £${newTotal.toFixed(2)} | Remaining: £${(job.revenueNum - newTotal).toFixed(2)}`
         : `Revenue: unknown`;
 
+      const slotWriteFields = [
+        `write ${invoiceAmtForMatch.toFixed(2)} to ${targetSlot.amtCol}${targetSlot.sheetRow}`,
+        `write ${invoiceRef} to ${targetSlot.refCol}${targetSlot.sheetRow}`,
+        `write ${sentDate || ""} to ${targetSlot.sentCol}${targetSlot.sheetRow}`,
+        `write ${daysToPayValue || 30} to ${targetSlot.daysCol}${targetSlot.sheetRow}`,
+        `write ${invoiceStatus || "Sent"} to ${targetSlot.statusCol}${targetSlot.sheetRow}`,
+      ];
+      if (isRechargedFeeMatch && targetSlot.rechCol) {
+        slotWriteFields.push(`write ${missingInvRecharged.toFixed(2)} to ${targetSlot.rechCol}${targetSlot.sheetRow}`);
+      }
       const recActions = [
         `Place invoice ${invoiceRef} (£${invoiceAmtForMatch.toFixed(2)}) in ${job.client} - ${job.jobName}, ${slotDesc}`,
-        [
-          `write ${invoiceAmtForMatch.toFixed(2)} to ${targetSlot.amtCol}${targetSlot.sheetRow}`,
-          `write ${invoiceRef} to ${targetSlot.refCol}${targetSlot.sheetRow}`,
-          `write ${sentDate || ""} to ${targetSlot.sentCol}${targetSlot.sheetRow}`,
-          `write ${daysToPayValue || 30} to ${targetSlot.daysCol}${targetSlot.sheetRow}`,
-          `write ${invoiceStatus || "Sent"} to ${targetSlot.statusCol}${targetSlot.sheetRow}`,
-        ].join(", "),
+        slotWriteFields.join(", "),
       ];
 
       if (isJobTotalMatch) {
@@ -5161,6 +5333,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
         slotBreakdown: { lines: slotLines, correctedTotal: `£${newTotal.toFixed(2)}`, currentRevenue: `£${job.revenueNum.toFixed(2)}`, revLine },
         _signalType: signalType,
         _clientRank: clientRank,
+        _jobHintBonus: jobHintBonus,
         _rankStartDate: job.startDate || "",
         _rankBudgetFits: budgetFits,
         _rankDateMatch: dateMatch === true,
@@ -5168,7 +5341,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       });
     }
 
-    // Rank options: Exact/partial client match -> Budget fit -> Date proximity -> Job recency
+    // Rank options: Exact/partial client match -> Job name/code hint -> Budget fit -> Date proximity -> Job recency
     const parseRankDate = (d) => {
       if (!d) return null;
       const MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
@@ -5185,18 +5358,22 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       if (a._clientRank !== b._clientRank) {
         return b._clientRank - a._clientRank;
       }
-      // 2. Budget fit - options that don't exceed job revenue come first
+      // 2. Job name / project code hint
+      if ((a._jobHintBonus || 0) !== (b._jobHintBonus || 0)) {
+        return (b._jobHintBonus || 0) - (a._jobHintBonus || 0);
+      }
+      // 3. Budget fit - options that don't exceed job revenue come first
       if (a._rankBudgetFits !== b._rankBudgetFits) {
         return a._rankBudgetFits ? -1 : 1;
       }
-      // 3. Date proximity
+      // 4. Date proximity
       if (a._rankDateMatch !== b._rankDateMatch) {
         return a._rankDateMatch ? -1 : 1;
       }
       if (a._dateDiffMs !== null && b._dateDiffMs !== null && a._dateDiffMs !== b._dateDiffMs) {
         return a._dateDiffMs - b._dateDiffMs;
       }
-      // 4. Job recency (more recent job start date first)
+      // 5. Job recency (more recent job start date first)
       const da = parseRankDate(a._rankStartDate);
       const db = parseRankDate(b._rankStartDate);
       if (da !== null && db !== null && da !== db) {
@@ -5209,15 +5386,49 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
       return (a.jobRow || 0) - (b.jobRow || 0);
     });
 
-    // Strictly top 2 options maximum
+    // Strictly top 2 single-job options maximum
     const top2Tier2Options = tier2Options.slice(0, 2);
 
-    // Renumber and cache
+    // Renumber and clean
     let options = top2Tier2Options.map((o, i) => {
-      const { _signalType, _clientRank, _rankStartDate, _rankBudgetFits, _rankDateMatch, _dateDiffMs, ...clean } = o;
+      const { _signalType, _clientRank, _jobHintBonus, _rankStartDate, _rankBudgetFits, _rankDateMatch, _dateDiffMs, ...clean } = o;
       return { ...clean, optionId: i + 1 };
     });
-    console.log(`  ✅ System-generated ${options.length} invoice options (capped at top 2)`);
+
+    // Generate 1-click multi-job split recommendation when Whole-mode invoice has >=2 non-zero lines
+    if (isMissingInvoice && invoiceMethod.toLowerCase() !== "lines" && getNonZeroLineItems_(missingInvLineItems).length >= 2) {
+      let pipelineJobsForHints = [];
+      try {
+        const pipeRowsForSplit = (sharedData && Array.isArray(sharedData.pipelineData))
+          ? sharedData.pipelineData
+          : ((await relLoader.getJobRows("Pipeline")) || []);
+        for (let pi = 1; pi < pipeRowsForSplit.length; pi++) {
+          const pr = pipeRowsForSplit[pi] || [];
+          const pName = String(pr[1] || "").trim();
+          const pCode = String(pr[2] || "").trim();
+          if (pName || pCode) pipelineJobsForHints.push({ client: String(pr[0] || "").trim(), jobName: pName, projectCode: pCode });
+        }
+      } catch (_) { }
+
+      const splitOption = buildTriageSplitInvoiceRecommendation_({
+        invoiceRef,
+        invoiceClient: effectiveInvClient,
+        invoiceAmount: invoiceAmtForMatch,
+        sentDate,
+        daysToPay: daysToPayValue || 30,
+        invoiceStatus: invoiceStatus || "Sent",
+        lineItems: missingInvLineItems,
+        candidateJobs,
+        pipelineJobs: pipelineJobsForHints,
+        invoiceMethod,
+        scoreClientMatchFn: scoreClientMatch_,
+        normalizeTextFn: normalizeClientMatchText_,
+      });
+      if (splitOption) {
+        options = [splitOption, ...options].map((o, idx) => ({ ...o, optionId: idx + 1 }));
+      }
+    }
+    console.log(`  ✅ System-generated ${options.length} invoice options`);
 
     // If no Confirmed job matches were found for this missing invoice, scan Pipeline jobs
     // to provide informational matches only (user cannot place directly onto Pipeline).
@@ -5264,6 +5475,7 @@ Return a JSON array of options. Each option: optionId, title, matchType (existin
     // different options can target different tabs or slots
     const invJobRowCache = new Map();
     for (const opt of options) {
+      if (opt.matchType === "split_invoice") continue;
       if (!opt.jobRow && !opt.jobUuid) continue;
       const optTab = opt.tabName || opt.jobDetails?.tabName || (opt.matchType === "pipeline_info" ? "Pipeline" : "Confirmed");
       const highlightSlot = (opt.targetSlotType && opt.targetSlotNum)

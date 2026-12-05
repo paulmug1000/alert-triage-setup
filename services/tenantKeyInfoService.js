@@ -19,7 +19,12 @@
 import fs from "fs";
 import path from "path";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
-import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
+import {
+  DEFAULT_STALE_PUSH_DAYS,
+  parseStalePushDays,
+  DEFAULT_AUTO_MATCH_DRAFTS,
+  parseAutoMatchDrafts,
+} from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/tenantKeyInfoService.js must never run in browser code.");
@@ -785,6 +790,7 @@ export function extractTypedKeyInfoFromGrids({
         updateDaysToPayNewMonth: dca(47, "B") || "Yes",
         createInvoiceRowsRetainers: dca(48, "B") || "Yes",
         stalePushDays: String(parseStalePushDays(automationConfig.invoices?.stalePushDays, DEFAULT_STALE_PUSH_DAYS)),
+        autoMatchDrafts: parseAutoMatchDrafts(automationConfig.invoices?.autoMatchDrafts, DEFAULT_AUTO_MATCH_DRAFTS),
         discrepancies: {
           missingInvoice: dca(39, "B") || "Include",
           clientMismatch: dca(40, "B") || "Include",

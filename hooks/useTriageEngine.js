@@ -885,6 +885,34 @@ export function useTriageEngine({
 
       console.log(`✅ Option accepted! ${data.cellsWritten} cells written`);
 
+      if (data.partialSplit) {
+        if (automationCommanderSheetId) {
+          try {
+            const refreshResp = await fetch("/api/triage", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "analyze_alert",
+                alert: { ...alert, options: null },
+                automationCommanderSheetId,
+                forceRefresh: true,
+              }),
+            });
+            const refreshData = await refreshResp.json();
+            if (refreshData?.success && Array.isArray(refreshData.options)) {
+              setClientAlerts((prev) =>
+                prev.map((a) =>
+                  a.sheetName === alert.sheetName && a.rowNumber === alert.rowNumber
+                    ? { ...a, options: refreshData.options }
+                    : a
+                )
+              );
+            }
+          } catch (_) { }
+        }
+        return { success: true, partialSplit: true, message: data.message };
+      }
+
       const alertId = `${alert.sheetName}-${alert.rowNumber}`;
       const uniqueId = alert.fingerprintHash || `${alert.flagType || alert.type}-${alert.sheetName}-${alert.rowNumber}`;
       setProcessedAlerts(new Set([...processedAlerts, uniqueId]));

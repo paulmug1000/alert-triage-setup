@@ -18,7 +18,13 @@ import { waitUntil } from "@vercel/functions";
 import { getSheetsClient, withRetry } from "./sheetsClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { sanitizeFormulaInput, unwrapSheetId } from "./userPermissions.js";
-import { postGasWebAppLocked, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
+import {
+  postGasWebAppLocked,
+  DEFAULT_STALE_PUSH_DAYS,
+  parseStalePushDays,
+  DEFAULT_AUTO_MATCH_DRAFTS,
+  parseAutoMatchDrafts,
+} from "../utils/helpers.js";
 import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
 import { clearAllClientsMemoryCache, getClientWebAppUrl } from "./workspaces.js";
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
@@ -611,6 +617,10 @@ function fmtPushDaysSetting_(raw) {
   return String(parseStalePushDays(raw, DEFAULT_STALE_PUSH_DAYS));
 }
 
+function fmtAutoMatchDrafts_(raw) {
+  return parseAutoMatchDrafts(raw, DEFAULT_AUTO_MATCH_DRAFTS);
+}
+
 function buildSettingsObjectFromRelational_({
   clientName,
   masterSheetId,
@@ -948,6 +958,7 @@ function buildSettingsObjectFromRelational_({
         updateDaysToPayNewMonth: String(auto.invoices?.updateDaysToPayNewMonth || "Yes").trim(),
         createInvoiceRowsRetainers: String(auto.invoices?.createInvoiceRowsRetainers || "Yes").trim(),
         stalePushDays: fmtPushDaysSetting_(auto.invoices?.stalePushDays),
+        autoMatchDrafts: fmtAutoMatchDrafts_(auto.invoices?.autoMatchDrafts),
         discrepancies: {
           missingInvoice: String(auto.invoices?.discrepancies?.missingInvoice || "Include").trim(),
           clientMismatch: String(auto.invoices?.discrepancies?.clientMismatch || "Include").trim(),
@@ -1668,6 +1679,7 @@ export async function getClientSettings({
         updateDaysToPayNewMonth: String(dcaInv[16]?.[1] || "Yes").trim(),        // B47
         createInvoiceRowsRetainers: String(dcaInv[17]?.[1] || "Yes").trim(),     // B48
         stalePushDays: fmtPushDaysSetting_(legacyAuto.invoices?.stalePushDays),
+        autoMatchDrafts: fmtAutoMatchDrafts_(legacyAuto.invoices?.autoMatchDrafts),
         discrepancies: {
           missingInvoice: String(dcaInv[8]?.[1] || "Include").trim(),  // B39
           clientMismatch: String(dcaInv[9]?.[1] || "Include").trim(),  // B40
@@ -2514,6 +2526,7 @@ async function saveClientSettingsRelational_({
         ...(inv.updateDaysToPayNewMonth !== undefined ? { updateDaysToPayNewMonth: sTrim(inv.updateDaysToPayNewMonth) } : {}),
         ...(inv.createInvoiceRowsRetainers !== undefined ? { createInvoiceRowsRetainers: sTrim(inv.createInvoiceRowsRetainers) } : {}),
         ...(inv.stalePushDays !== undefined ? { stalePushDays: fmtPushDaysSetting_(inv.stalePushDays) } : {}),
+        ...(inv.autoMatchDrafts !== undefined ? { autoMatchDrafts: fmtAutoMatchDrafts_(inv.autoMatchDrafts) } : {}),
         ...(inv.discrepancies ? {
           discrepancies: {
             ...prevD,
@@ -3537,6 +3550,7 @@ export async function saveClientSettings({
 
   const hasStalePushUpdates =
     settings.automation?.invoices?.stalePushDays !== undefined ||
+    settings.automation?.invoices?.autoMatchDrafts !== undefined ||
     settings.automation?.expenses?.stalePushDays !== undefined;
 
   if (updatedPulseFlags || hasStalePushUpdates) {
@@ -3567,10 +3581,18 @@ export async function saveClientSettings({
               ? existingTki.automation_config
               : {};
             const nextAuto = { ...existingAuto };
-            if (settings.automation?.invoices?.stalePushDays !== undefined) {
+            if (
+              settings.automation?.invoices?.stalePushDays !== undefined ||
+              settings.automation?.invoices?.autoMatchDrafts !== undefined
+            ) {
               nextAuto.invoices = {
                 ...(existingAuto.invoices || {}),
-                stalePushDays: fmtPushDaysSetting_(settings.automation.invoices.stalePushDays),
+                ...(settings.automation?.invoices?.stalePushDays !== undefined
+                  ? { stalePushDays: fmtPushDaysSetting_(settings.automation.invoices.stalePushDays) }
+                  : {}),
+                ...(settings.automation?.invoices?.autoMatchDrafts !== undefined
+                  ? { autoMatchDrafts: fmtAutoMatchDrafts_(settings.automation.invoices.autoMatchDrafts) }
+                  : {}),
               };
             }
             if (settings.automation?.expenses?.stalePushDays !== undefined) {

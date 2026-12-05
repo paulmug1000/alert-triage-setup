@@ -16,6 +16,7 @@ const DEFAULT_INVOICING_DETAILS_OPTIONS = [
   "Even-Split",
 ];
 const YES_NO_OPTIONS = ["Yes", "No"];
+const AUTO_MATCH_DRAFTS_OPTIONS = ["Yes", "Exact match only", "No"];
 const DISCREPANCY_GAS_OPTIONS = ["Include", "Exclude", "Ignore"];
 const DISCREPANCY_PMA_OPTIONS = ["Include", "Ignore"];
 
@@ -196,6 +197,7 @@ export default function AutomationSettingsPanel({
           {renderSelectField("Select rows with invoice mismatches if duplicate invoice number?", automation?.invoices?.discrepancies?.selectDuplicateOverride || "Yes", YES_NO_OPTIONS, (v) => updateDiscrepancy("invoices", "selectDuplicateOverride", v), { cell: "DataChgAlert!B46", noteKey: "automation.inv.selectDuplicateOverride", settingId: "setting-automation-inv-selectDuplicateOverride" })}
           {renderSelectField("Update days to pay on new month", automation?.invoices?.updateDaysToPayNewMonth || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "updateDaysToPayNewMonth", v), { cell: "DataChgAlert!B47", noteKey: "automation.inv.updateDaysToPayNewMonth", settingId: "setting-automation-inv-updateDaysToPayNewMonth" })}
           {renderTextField("Push stale / overdue invoices by (days)", automation?.invoices?.stalePushDays ?? "10", (v) => updateSectionField("invoices", "stalePushDays", v), { noteKey: "automation.inv.stalePushDays", settingId: "setting-automation-inv-stalePushDays" })}
+          {renderSelectField("Auto-match draft invoices", automation?.invoices?.autoMatchDrafts || "Yes", AUTO_MATCH_DRAFTS_OPTIONS, (v) => updateSectionField("invoices", "autoMatchDrafts", v), { noteKey: "automation.inv.autoMatchDrafts", settingId: "setting-automation-inv-autoMatchDrafts" })}
           {renderSelectField("Create invoices for retainers", automation?.invoices?.createInvoiceRowsRetainers || "Yes", YES_NO_OPTIONS, (v) => updateSectionField("invoices", "createInvoiceRowsRetainers", v), { cell: "DataChgAlert!B48", noteKey: "automation.inv.createInvoiceRowsRetainers", settingId: "setting-automation-inv-createInvoiceRowsRetainers" })}
         </div>
 

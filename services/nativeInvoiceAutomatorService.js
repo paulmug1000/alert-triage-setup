@@ -20,7 +20,23 @@
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSheetsClient } from "./sheetsClient.js";
-import { isActiveClientRow, mapWithConcurrency, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
+import {
+  isActiveClientRow,
+  mapWithConcurrency,
+  DEFAULT_STALE_PUSH_DAYS,
+  parseStalePushDays,
+  DEFAULT_AUTO_MATCH_DRAFTS,
+  parseAutoMatchDrafts,
+} from "../utils/helpers.js";
+import {
+  buildInvoiceMetaLookupFromMasterBundle_,
+  collectKnownProjectCodes_,
+  computeTieredJobHintBonus_,
+  evaluateMultiJobLineGuard_,
+  buildConsolidatedClientsMap_,
+  shouldBlockConsolidatedClientAutoMatch_,
+  evaluateDraftMatchPolicy_,
+} from "./invoiceMatchingHelpers.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import {
   resolveSupabaseSheetContext,
@@ -769,54 +785,35 @@ function checkClientMatch_(row, clientIdx, sourceClient) {
   return scoreClientMatch_(sourceClient, row[clientIdx]).score > 0;
 }
 
-function computeJobHintBonus_(invoiceData, row, headerMap) {
-  const invRaw = [invoiceData?.job, invoiceData?.invoiceNo]
-    .map((v) => String(v || "").trim().toLowerCase())
-    .filter(Boolean)
-    .join(" ");
-  if (!invRaw) return 0;
+function computeJobHintBonus_(invoiceData, row, headerMap, opts = {}) {
+  return computeTieredJobHintBonus_(invoiceData, row, headerMap, {
+    allowLineDescriptions: opts.allowLineDescriptions !== false,
+    normalizeTextFn: normalizeClientMatchText_,
+  }).bonus;
+}
 
-  const codeIdx = headerMap["Project code"];
-  if (codeIdx !== undefined && row[codeIdx]) {
-    const codeLower = String(row[codeIdx]).trim().toLowerCase();
-    if (codeLower.length >= 3 && !["-", "n/a", "none", "—"].includes(codeLower) && invRaw.includes(codeLower)) {
-      return 12;
-    }
+function computeSlotDateDiffDays_(sourceDate, slotDateRaw, jobStart, jobEnd) {
+  if (!(sourceDate instanceof Date) || Number.isNaN(sourceDate.getTime())) return 9999;
+  const slotDate = !isCellEmpty_(slotDateRaw) ? new Date(slotDateRaw) : null;
+  if (slotDate && !Number.isNaN(slotDate.getTime())) {
+    return Math.abs(Math.round((sourceDate.getTime() - slotDate.getTime()) / 86400000));
   }
-
-  const jobIdx = headerMap["Job name"];
-  if (jobIdx !== undefined && row[jobIdx]) {
-    const jobNorm = normalizeClientMatchText_(row[jobIdx]);
-    const invNorm = normalizeClientMatchText_(invRaw);
-    if (jobNorm.length >= 4 && invNorm.includes(jobNorm)) {
-      return 12;
-    }
-    const jobTokens = jobNorm.split(" ").filter((t) => t.length >= 3);
-    const invTokens = new Set(invNorm.split(" ").filter((t) => t.length >= 3));
-    if (jobTokens.length > 0 && invTokens.size > 0) {
-      const uniqJobTokens = Array.from(new Set(jobTokens));
-      let inter = 0;
-      let hasLongHit = false;
-      for (const t of uniqJobTokens) {
-        if (invTokens.has(t)) {
-          inter++;
-          if (t.length >= 4) hasLongHit = true;
-        }
-      }
-      const union = uniqJobTokens.length + invTokens.size - inter;
-      const jaccard = union > 0 ? inter / union : 0;
-      if (jaccard >= 0.5 && (hasLongHit || inter >= 2)) {
-        return 12;
-      }
-    }
+  const hasS = jobStart instanceof Date && !Number.isNaN(jobStart.getTime());
+  const hasE = jobEnd instanceof Date && !Number.isNaN(jobEnd.getTime());
+  if (hasS && hasE) {
+    if (sourceDate >= jobStart && sourceDate <= jobEnd) return 0;
+    const dS = Math.abs(Math.round((sourceDate.getTime() - jobStart.getTime()) / 86400000));
+    const dE = Math.abs(Math.round((sourceDate.getTime() - jobEnd.getTime()) / 86400000));
+    return Math.min(dS, dE);
   }
-
-  return 0;
+  if (hasS) return Math.abs(Math.round((sourceDate.getTime() - jobStart.getTime()) / 86400000));
+  if (hasE) return Math.abs(Math.round((sourceDate.getTime() - jobEnd.getTime()) / 86400000));
+  return 9999;
 }
 
 /**
- * Ranks eligible slot candidates by client match quality, job hint bonus, and slot priority,
- * refusing fuzzy auto-placement when multiple distinct clients tie closely.
+ * Ranks eligible slot candidates by client match quality, job hint bonus, slot priority,
+ * and date proximity, refusing fuzzy or unhinted multi-job auto-placement when candidates tie closely.
  */
 export function selectBestSlotCandidate_(candidates) {
   if (!Array.isArray(candidates) || candidates.length === 0) return null;
@@ -829,6 +826,8 @@ export function selectBestSlotCandidate_(candidates) {
     if (clientDiff !== 0) return clientDiff;
     const prioDiff = (b.slotPriority || 0) - (a.slotPriority || 0);
     if (prioDiff !== 0) return prioDiff;
+    const dateDiff = (a.dateDiffDays ?? 9999) - (b.dateDiffDays ?? 9999);
+    if (dateDiff !== 0) return dateDiff;
     const rowDiff = (a.rowOrder ?? 0) - (b.rowOrder ?? 0);
     if (rowDiff !== 0) return rowDiff;
     return (a.slotOrder ?? 0) - (b.slotOrder ?? 0);
@@ -841,6 +840,19 @@ export function selectBestSlotCandidate_(candidates) {
       (c) => c.clientNormKey !== best.clientNormKey && c.clientScore + (c.jobHintBonus || 0) >= bestTotal - 10
     );
     if (hasAmbiguousClient) return null;
+  } else if ((best.jobHintBonus || 0) === 0 && best.parentRowIdx !== undefined) {
+    const bestDateDiff = best.dateDiffDays ?? 9999;
+    const hasAmbiguousSameClientJob = sorted.some(
+      (c) =>
+        c.parentRowIdx !== undefined &&
+        c.parentRowIdx !== best.parentRowIdx &&
+        c.clientNormKey === best.clientNormKey &&
+        (c.jobHintBonus || 0) === 0 &&
+        c.clientScore === best.clientScore &&
+        (c.slotPriority || 0) === (best.slotPriority || 0) &&
+        Math.abs((c.dateDiffDays ?? 9999) - bestDateDiff) <= 15
+    );
+    if (hasAmbiguousSameClientJob) return null;
   }
 
   return { row: best.row, invSection: best.invSection, matchType: best.matchType };
@@ -1004,7 +1016,23 @@ function getInvoiceDataFromRow_(sourceRow, invCompData) {
   };
 }
 
-export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, toleranceMonths, allowSplitMatch, primaryCurrency, confirmedTab = null) {
+export function findSlotWithTolerance_(
+  invoiceData,
+  confirmedData,
+  headerMap,
+  toleranceMonths,
+  allowSplitMatch,
+  primaryCurrency,
+  confirmedTab = null,
+  options = {}
+) {
+  const {
+    invoiceMethod = "Whole",
+    autoMatchDrafts = DEFAULT_AUTO_MATCH_DRAFTS,
+    knownCodesMap = null,
+    consolidatedClientsMap = null,
+  } = options || {};
+
   const clientIndex = headerMap["Client"];
   const sourceClient = invoiceData.client ? invoiceData.client.toString().trim().toLowerCase() : "";
 
@@ -1193,6 +1221,43 @@ export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, to
     }
   }
 
+  // Draft safeguard early exit when autoMatchDrafts === "No"
+  if (
+    evaluateDraftMatchPolicy_({
+      invoiceData,
+      autoMatchDrafts,
+      candidate: { matchType: "Full", isExactClient: true, amountDiffPence: 0, jobHintBonus: 25, slotPriority: 3 },
+    }).reason === "draft_disabled"
+  ) {
+    return null;
+  }
+
+  const knownCodes =
+    knownCodesMap instanceof Map ? knownCodesMap : collectKnownProjectCodes_(confirmedData, headerMap);
+  const consolidatedMap =
+    consolidatedClientsMap instanceof Map
+      ? consolidatedClientsMap
+      : buildConsolidatedClientsMap_(
+          confirmedData,
+          headerMap,
+          normalizeClientMatchText_,
+          isPlaceholderInvoice_,
+          normalizeInvoiceRef
+        );
+
+  // Invoice-level multi-job line guard (Whole mode only)
+  const invLineGuard = evaluateMultiJobLineGuard_({
+    invoiceData,
+    confirmedData,
+    headerMap,
+    knownCodesMap: knownCodes,
+    invoiceMethod,
+    sourceAmountPence: sourceAmount,
+    scoreClientMatchFn: scoreClientMatch_,
+    normalizeTextFn: normalizeClientMatchText_,
+  });
+  if (invLineGuard.blocked) return null;
+
   // Pass 1 search (rank across all eligible rows rather than first-row-wins)
   const pass1Candidates = [];
   for (let i = 1; i < confirmedData.length; i++) {
@@ -1200,8 +1265,40 @@ export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, to
     const clientMatch = scoreClientMatch_(sourceClient, row[clientIndex]);
     if (clientMatch.score <= 0) continue;
     const clientNormKey = normalizeClientMatchText_(row[clientIndex]);
-    const jobHintBonus = computeJobHintBonus_(invoiceData, row, headerMap);
     const ctx = resolveJobGroupContext_(i);
+    const parentRow = confirmedData[ctx.parentIdx] || row;
+
+    if (
+      evaluateMultiJobLineGuard_({
+        invoiceData,
+        confirmedData,
+        headerMap,
+        knownCodesMap: knownCodes,
+        invoiceMethod,
+        candidateRow: parentRow,
+        candidateParentIdx: ctx.parentIdx,
+        sourceAmountPence: sourceAmount,
+        scoreClientMatchFn: scoreClientMatch_,
+        normalizeTextFn: normalizeClientMatchText_,
+      }).blocked
+    ) {
+      continue;
+    }
+
+    if (
+      shouldBlockConsolidatedClientAutoMatch_({
+        consolidatedInfo: consolidatedMap.get(clientNormKey),
+        invoiceData,
+        candidateRow: parentRow,
+        headerMap,
+        invoiceMethod,
+        normalizeTextFn: normalizeClientMatchText_,
+      }).blocked
+    ) {
+      continue;
+    }
+
+    const jobHintBonus = computeJobHintBonus_(invoiceData, parentRow, headerMap, { allowLineDescriptions: true });
     const { effectiveJobRev, effectiveJobStart, effectiveJobEnd, isRetainer, groupRows } = ctx;
 
     for (const checkAutoPass of [false, true]) {
@@ -1277,7 +1374,7 @@ export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, to
             }
 
             if (slotMatched) {
-              pass1Candidates.push({
+              const candidate = {
                 row: i + 1,
                 invSection: j,
                 matchType: "Full",
@@ -1286,9 +1383,15 @@ export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, to
                 clientNormKey,
                 jobHintBonus,
                 slotPriority: isAutoPlaceholder ? 2 : 3,
+                parentRowIdx: ctx.parentIdx,
+                dateDiffDays: computeSlotDateDiffDays_(sourceDate, targetDateRaw, effectiveJobStart, effectiveJobEnd),
+                amountDiffPence: Math.abs(targetAmount - sourceAmount),
                 rowOrder: i,
                 slotOrder: j,
-              });
+              };
+              if (evaluateDraftMatchPolicy_({ invoiceData, autoMatchDrafts, candidate }).allowed) {
+                pass1Candidates.push(candidate);
+              }
             }
           }
         }
@@ -1303,9 +1406,16 @@ export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, to
         }
         const usedAmt = Math.round(calculateUsedAmount_(row, headerMap, groupRows) * 100);
         const remaining = effectiveJobRev - usedAmt;
-        if (isMatch(effectiveJobRev, sourceAmount) || isMatch(remaining, sourceAmount)) {
+        const matchesRev = isMatch(effectiveJobRev, sourceAmount);
+        const matchesRem = isMatch(remaining, sourceAmount);
+        if (matchesRev || matchesRem) {
           if (checkJobDateWindow_(sourceDate, effectiveJobStart, effectiveJobEnd, toleranceMonths)) {
-            pass1Candidates.push({
+            const emptyDateHeader = `Inv ${emptySlot} SEND date`;
+            const amountDiffPence = Math.min(
+              matchesRev ? Math.abs(effectiveJobRev - sourceAmount) : Infinity,
+              matchesRem ? Math.abs(remaining - sourceAmount) : Infinity
+            );
+            const candidate = {
               row: i + 1,
               invSection: emptySlot,
               matchType: "Full",
@@ -1314,9 +1424,20 @@ export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, to
               clientNormKey,
               jobHintBonus,
               slotPriority: 1,
+              parentRowIdx: ctx.parentIdx,
+              dateDiffDays: computeSlotDateDiffDays_(
+                sourceDate,
+                row[headerMap[emptyDateHeader]],
+                effectiveJobStart,
+                effectiveJobEnd
+              ),
+              amountDiffPence,
               rowOrder: i,
               slotOrder: emptySlot,
-            });
+            };
+            if (evaluateDraftMatchPolicy_({ invoiceData, autoMatchDrafts, candidate }).allowed) {
+              pass1Candidates.push(candidate);
+            }
           }
         }
       }
@@ -1330,20 +1451,56 @@ export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, to
   if (sourceAmount > 0 && !isForeign) {
     const varCandidates = [];
     let competingOpenJobsCount = 0;
-    const invDescLower = String(invoiceData.job || "").trim().toLowerCase();
+    const invLineTexts = Array.isArray(invoiceData.lineItems)
+      ? invoiceData.lineItems.map((li) => String(li?.description ?? li?.d ?? "").trim()).filter(Boolean)
+      : [];
+    const invDescLower = [String(invoiceData.job || "").trim(), ...invLineTexts]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
     const invRefLower = String(invoiceData.invoiceNo || "").trim().toLowerCase();
     const codeIdx = headerMap["Project code"];
     const ref1HeaderIdx = headerMap["Inv 1 ref"];
 
     for (let i = 1; i < confirmedData.length; i++) {
       const row = confirmedData[i];
-      if (!checkClientMatch_(row, clientIndex, sourceClient)) continue;
+      const clientMatch = scoreClientMatch_(sourceClient, row[clientIndex]);
+      if (clientMatch.score <= 0) continue;
       const ctx = resolveJobGroupContext_(i);
       if (ctx.parentIdx !== i) continue;
       if (Number.isNaN(ctx.effectiveJobStart.getTime()) || Number.isNaN(ctx.effectiveJobEnd.getTime())) continue;
       if (!checkJobDateWindow_(sourceDate, ctx.effectiveJobStart, ctx.effectiveJobEnd, toleranceMonths)) continue;
 
       if (ctx.isVariableRetainer) {
+        const clientNormKey = normalizeClientMatchText_(row[clientIndex]);
+        if (
+          evaluateMultiJobLineGuard_({
+            invoiceData,
+            confirmedData,
+            headerMap,
+            knownCodesMap: knownCodes,
+            invoiceMethod,
+            candidateRow: row,
+            candidateParentIdx: ctx.parentIdx,
+            sourceAmountPence: sourceAmount,
+            scoreClientMatchFn: scoreClientMatch_,
+            normalizeTextFn: normalizeClientMatchText_,
+          }).blocked
+        ) {
+          continue;
+        }
+        if (
+          shouldBlockConsolidatedClientAutoMatch_({
+            consolidatedInfo: consolidatedMap.get(clientNormKey),
+            invoiceData,
+            candidateRow: row,
+            headerMap,
+            invoiceMethod,
+            normalizeTextFn: normalizeClientMatchText_,
+          }).blocked
+        ) {
+          continue;
+        }
         const s1Ref = ref1HeaderIdx !== undefined ? row[ref1HeaderIdx] : null;
         const s1Occupied = !isCellEmpty_(s1Ref) && s1Ref !== 0 && !isPlaceholderInvoice_(s1Ref);
         if (!s1Occupied) {
@@ -1354,7 +1511,7 @@ export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, to
           const explicitTextMatch =
             (seriesLower.length >= 3 && (invDescLower.includes(seriesLower) || invRefLower.includes(seriesLower))) ||
             (projCodeLower.length >= 2 && (invDescLower.includes(projCodeLower) || invRefLower.includes(projCodeLower)));
-          varCandidates.push({ rowIdx: i, explicitTextMatch });
+          varCandidates.push({ rowIdx: i, explicitTextMatch, isExactClient: clientMatch.isExact });
         }
       } else if (ctx.isRetainer) {
         if (ctx.firstUninvoicedChildIdx !== -1) competingOpenJobsCount++;
@@ -1369,7 +1526,20 @@ export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, to
     if (explicitMatches.length === 1) chosenVar = explicitMatches[0];
     else if (varCandidates.length === 1 && competingOpenJobsCount === 0) chosenVar = varCandidates[0];
 
-    if (chosenVar) {
+    if (
+      chosenVar &&
+      evaluateDraftMatchPolicy_({
+        invoiceData,
+        autoMatchDrafts,
+        candidate: {
+          matchType: "VariableRetainerAuto",
+          isExactClient: chosenVar.isExactClient,
+          amountDiffPence: 0,
+          jobHintBonus: chosenVar.explicitTextMatch ? 25 : 0,
+          slotPriority: 2,
+        },
+      }).allowed
+    ) {
       return {
         row: chosenVar.rowIdx + 1,
         invSection: 1,
@@ -1401,34 +1571,77 @@ export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, to
       if (!checkJobDateWindow_(sourceDate, jobStart, jobEnd, toleranceMonths)) continue;
 
       const clientNormKey = normalizeClientMatchText_(row[clientIndex]);
-      const jobHintBonus = computeJobHintBonus_(invoiceData, row, headerMap);
+      const parentRow = confirmedData[ctx.parentIdx] || row;
 
-      if (isMatch(jobRev * 0.5, sourceAmount) || isMatch(remaining * 0.5, sourceAmount)) {
-        pass2Candidates.push({
-          row: i + 1,
-          invSection: emptySlot,
-          matchType: "Half",
-          clientScore: clientMatch.score,
-          isExactClient: clientMatch.isExact,
-          clientNormKey,
-          jobHintBonus,
-          slotPriority: 2,
-          rowOrder: i,
-          slotOrder: emptySlot,
-        });
-      } else if (isMatch(jobRev / 3, sourceAmount) || isMatch(remaining / 3, sourceAmount)) {
-        pass2Candidates.push({
-          row: i + 1,
-          invSection: emptySlot,
-          matchType: "Third",
-          clientScore: clientMatch.score,
-          isExactClient: clientMatch.isExact,
-          clientNormKey,
-          jobHintBonus,
-          slotPriority: 1,
-          rowOrder: i,
-          slotOrder: emptySlot,
-        });
+      if (
+        evaluateMultiJobLineGuard_({
+          invoiceData,
+          confirmedData,
+          headerMap,
+          knownCodesMap: knownCodes,
+          invoiceMethod,
+          candidateRow: parentRow,
+          candidateParentIdx: ctx.parentIdx,
+          sourceAmountPence: sourceAmount,
+          scoreClientMatchFn: scoreClientMatch_,
+          normalizeTextFn: normalizeClientMatchText_,
+        }).blocked
+      ) {
+        continue;
+      }
+
+      if (
+        shouldBlockConsolidatedClientAutoMatch_({
+          consolidatedInfo: consolidatedMap.get(clientNormKey),
+          invoiceData,
+          candidateRow: parentRow,
+          headerMap,
+          invoiceMethod,
+          normalizeTextFn: normalizeClientMatchText_,
+        }).blocked
+      ) {
+        continue;
+      }
+
+      const jobHintBonus = computeJobHintBonus_(invoiceData, parentRow, headerMap, { allowLineDescriptions: true });
+      const slotDateHeader = `Inv ${emptySlot} SEND date`;
+      const dateDiffDays = computeSlotDateDiffDays_(sourceDate, row[headerMap[slotDateHeader]], jobStart, jobEnd);
+
+      const fractionSpecs = [
+        { type: "Half", ratio: 0.5, slotPriority: 3 },
+        { type: "Third", ratio: 1 / 3, slotPriority: 2 },
+        { type: "Quarter", ratio: 0.25, slotPriority: 1 },
+        { type: "ThreeQuarter", ratio: 0.75, slotPriority: 1 },
+      ];
+
+      for (const spec of fractionSpecs) {
+        const revMatch = isMatch(jobRev * spec.ratio, sourceAmount);
+        const remMatch = isMatch(remaining * spec.ratio, sourceAmount);
+        if (revMatch || remMatch) {
+          const amountDiffPence = Math.min(
+            revMatch ? Math.abs(Math.round(jobRev * spec.ratio) - sourceAmount) : Infinity,
+            remMatch ? Math.abs(Math.round(remaining * spec.ratio) - sourceAmount) : Infinity
+          );
+          const candidate = {
+            row: i + 1,
+            invSection: emptySlot,
+            matchType: spec.type,
+            clientScore: clientMatch.score,
+            isExactClient: clientMatch.isExact,
+            clientNormKey,
+            jobHintBonus,
+            slotPriority: spec.slotPriority,
+            parentRowIdx: ctx.parentIdx,
+            dateDiffDays,
+            amountDiffPence,
+            rowOrder: i,
+            slotOrder: emptySlot,
+          };
+          if (evaluateDraftMatchPolicy_({ invoiceData, autoMatchDrafts, candidate }).allowed) {
+            pass2Candidates.push(candidate);
+          }
+          break;
+        }
       }
     }
     const bestPass2 = selectBestSlotCandidate_(pass2Candidates);
@@ -1825,6 +2038,9 @@ export function evaluatePushInvDetailsToConfirmed_({
   keyInfoTab,
   confirmedTab,
   nowDate = new Date(),
+  invoiceMetaLookup = null,
+  invoiceMethod = "Whole",
+  autoMatchDrafts = DEFAULT_AUTO_MATCH_DRAFTS,
 } = {}) {
   const logs = [];
   try {
@@ -1880,6 +2096,14 @@ export function evaluatePushInvDetailsToConfirmed_({
 
     const processedInvoices = new Set();
     let actualUpdatedInvoiceCount = 0;
+    let knownCodesMap = collectKnownProjectCodes_(confirmedData, confirmedHeaderMap);
+    let consolidatedClientsMap = buildConsolidatedClientsMap_(
+      confirmedData,
+      confirmedHeaderMap,
+      normalizeClientMatchText_,
+      isPlaceholderInvoice_,
+      normalizeInvoiceRef
+    );
 
     for (let i = headerRowIndex; i < invCompData.length; i++) {
       const row = invCompData[i];
@@ -1898,6 +2122,16 @@ export function evaluatePushInvDetailsToConfirmed_({
 
           if (missingJobMode === "Look for slot" || missingJobMode === "Look then create") {
             const invoiceData = getInvoiceDataFromRow_(i + 1, invCompData);
+            const metaHit = invoiceMetaLookup?.find?.(invoiceData.invoiceNo, {
+              sentDate: invoiceData.sentDate,
+              subTotal: invoiceData.totalExclVat,
+              client: invoiceData.client,
+            });
+            if (metaHit) {
+              invoiceData.lineItems = metaHit.lineItems || [];
+              invoiceData.rechargedAmount = metaHit.rechargedAmount || 0;
+              invoiceData.rawStatus = metaHit.rawStatus || "";
+            }
             const match = findSlotWithTolerance_(
               invoiceData,
               confirmedData,
@@ -1905,7 +2139,13 @@ export function evaluatePushInvDetailsToConfirmed_({
               monthTolerance,
               allowSplitMatch,
               primaryCurrency,
-              confirmedTab
+              confirmedTab,
+              {
+                invoiceMethod,
+                autoMatchDrafts,
+                knownCodesMap,
+                consolidatedClientsMap,
+              }
             );
             if (match) {
               const logStart = changeLog.length;
@@ -1987,6 +2227,14 @@ export function evaluatePushInvDetailsToConfirmed_({
               );
               if (newRowIndex > 0) {
                 updateOccurred = true;
+                knownCodesMap = collectKnownProjectCodes_(confirmedData, confirmedHeaderMap);
+                consolidatedClientsMap = buildConsolidatedClientsMap_(
+                  confirmedData,
+                  confirmedHeaderMap,
+                  normalizeClientMatchText_,
+                  isPlaceholderInvoice_,
+                  normalizeInvoiceRef
+                );
                 const invoiceData = getInvoiceDataFromRow_(i + 1, invCompData);
                 logs.push(
                   `[Confirmed] Created new job for Invoice ${invoiceData.invoiceNo}: ${invoiceData.client} | ${invoiceData.job}`
@@ -5509,6 +5757,9 @@ function runInvCompMatchPass_({
   confirmedTab,
   nowDate = new Date(),
   missingOnly = false,
+  invoiceMethod = null,
+  autoMatchDrafts = DEFAULT_AUTO_MATCH_DRAFTS,
+  invoiceMetaLookup = null,
 } = {}) {
   const valB32 = getTabCellValue_(alertTab, "B32");
   const allowDupOverride = String(getTabCellValue_(alertTab, "B46")) === "Yes";
@@ -5573,12 +5824,25 @@ function runInvCompMatchPass_({
 
   let pushRes = { count: 0, processedInvoices: [], logs: [] };
   if (tickedCount > 0) {
+    const resolvedMethod =
+      String(invoiceMethod || (keyInfoTab ? getTabCellValue_(keyInfoTab, "F8") : "") || "Whole").trim() || "Whole";
+    const formatRule = String(
+      masterBundle?.config?.inv_app_list_meta?.headerRows?.[0]?.[5] ||
+        evalB32?.InvAppList?.[0]?.[5] ||
+        "Full"
+    ).trim();
+    const metaLookup =
+      invoiceMetaLookup || buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule, resolvedMethod);
+
     pushRes = evaluatePushInvDetailsToConfirmed_({
       invCompTab,
       alertTab,
       keyInfoTab,
       confirmedTab,
       nowDate,
+      invoiceMetaLookup: metaLookup,
+      invoiceMethod: resolvedMethod,
+      autoMatchDrafts: parseAutoMatchDrafts(autoMatchDrafts, DEFAULT_AUTO_MATCH_DRAFTS),
     });
   }
 
@@ -5618,6 +5882,9 @@ export async function runOverflowInvoiceRematchLoop_({
   invAppListGrid,
   nowDate = new Date(),
   staleInvoicePushDays = DEFAULT_STALE_PUSH_DAYS,
+  invoiceMethod = null,
+  autoMatchDrafts = DEFAULT_AUTO_MATCH_DRAFTS,
+  invoiceMetaLookup = null,
   initialOverflowRows = 0,
   maxPasses = 3,
   refreshConfCalcs = null,
@@ -5662,6 +5929,9 @@ export async function runOverflowInvoiceRematchLoop_({
       confirmedTab: clientTabs.Confirmed,
       nowDate,
       missingOnly: true,
+      invoiceMethod,
+      autoMatchDrafts,
+      invoiceMetaLookup,
     });
 
     if ((matchRes.count || 0) === 0) break;
@@ -5782,6 +6052,18 @@ async function loadInvoiceContextBundle_(ctx, { needConfCalcs = false } = {}) {
   const rawTabs = buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["InvFromApp"]));
   const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
   const staleInvoicePushDays = parseStalePushDays(tki?.automation_config?.invoices?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
+  const invoiceMethod = String(tki?.invoice_method || keyInfoGrid?.[7]?.[5] || "Whole").trim() || "Whole";
+  const autoMatchDrafts = parseAutoMatchDrafts(
+    tki?.automation_config?.invoices?.autoMatchDrafts,
+    DEFAULT_AUTO_MATCH_DRAFTS
+  );
+  const formatRule = String(
+    cfg.inv_app_list_meta?.headerRows?.[0]?.[5] ||
+      tki?.automation_config?.invoiceNumberFormatting ||
+      seedTabs.InvAppList?.[0]?.[5] ||
+      "Full"
+  ).trim();
+  const invoiceMetaLookup = buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule, invoiceMethod);
 
   return {
     masterBundle,
@@ -5791,6 +6073,9 @@ async function loadInvoiceContextBundle_(ctx, { needConfCalcs = false } = {}) {
     invAppListGrid: seedTabs.InvAppList || [],
     confCalcsValues: confCalcRec?.ConfCalcs?.values_grid || [],
     staleInvoicePushDays,
+    invoiceMethod,
+    autoMatchDrafts,
+    invoiceMetaLookup,
   };
 }
 
@@ -5814,7 +6099,7 @@ async function persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, workspac
 
 export async function pushMatchedInvoicesToConfirmedDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, alertGrid }, clientTabs, invCompGrid] = await Promise.all([
+  const [{ keyInfoGrid, alertGrid, invoiceMethod, autoMatchDrafts, invoiceMetaLookup }, clientTabs, invCompGrid] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
     loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
     loadPersistedOrEvaluateMasterComparisonTab(ctx, "InvComp"),
@@ -5826,6 +6111,9 @@ export async function pushMatchedInvoicesToConfirmedDirect(ctx, { sheets = null,
     keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
     confirmedTab: clientTabs.Confirmed,
     nowDate,
+    invoiceMetaLookup,
+    invoiceMethod,
+    autoMatchDrafts,
   });
 
   if (clientTabs.Confirmed) {
@@ -5992,7 +6280,17 @@ export async function runNativeInvoiceSequenceDirect(
     }
   };
 
-  let { masterBundle, keyInfoGrid, alertGrid, invFromAppGrid, invAppListGrid, staleInvoicePushDays } = await loadInvoiceContextBundle_(ctx);
+  let {
+    masterBundle,
+    keyInfoGrid,
+    alertGrid,
+    invFromAppGrid,
+    invAppListGrid,
+    staleInvoicePushDays,
+    invoiceMethod,
+    autoMatchDrafts,
+    invoiceMetaLookup,
+  } = await loadInvoiceContextBundle_(ctx);
   const keyInfoTab = makeMasterNativeTab_("KeyInfo", keyInfoGrid);
   const alertTab = makeMasterNativeTab_("DataChgAlert", alertGrid);
 
@@ -6041,7 +6339,17 @@ export async function runNativeInvoiceSequenceDirect(
 
     if (!dryRun && invPullResult) {
       invalidateClientRelationalMasterCache(ctx.clientName);
-      ({ masterBundle, keyInfoGrid, alertGrid, invFromAppGrid, invAppListGrid, staleInvoicePushDays } = await loadInvoiceContextBundle_(ctx));
+      ({
+        masterBundle,
+        keyInfoGrid,
+        alertGrid,
+        invFromAppGrid,
+        invAppListGrid,
+        staleInvoicePushDays,
+        invoiceMethod,
+        autoMatchDrafts,
+        invoiceMetaLookup,
+      } = await loadInvoiceContextBundle_(ctx));
       alertTab.valuesGrid = alertGrid.map((r) => [...r]);
       alertTab.formulasGrid = alertGrid.map((r) => [...r]);
     }
@@ -6173,6 +6481,9 @@ export async function runNativeInvoiceSequenceDirect(
         confirmedTab: clientTabs.Confirmed,
         nowDate,
         missingOnly: false,
+        invoiceMethod,
+        autoMatchDrafts,
+        invoiceMetaLookup,
       });
       step4HeaderIndices = matchRes.headerIndices;
       invStats.updated = matchRes.count || 0;
@@ -6330,6 +6641,9 @@ export async function runNativeInvoiceSequenceDirect(
           invAppListGrid,
           nowDate,
           staleInvoicePushDays,
+          invoiceMethod,
+          autoMatchDrafts,
+          invoiceMetaLookup,
           initialOverflowRows: postGapConfirmedOverflow,
           maxPasses: 3,
         });

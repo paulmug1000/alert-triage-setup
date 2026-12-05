@@ -59,6 +59,7 @@ export default function TriageAnalysisView({
   const [isCheckingCell, setIsCheckingCell] = useState(false);
   const [activeOptionIdx, setActiveOptionIdx] = useState(null);
   const [feedbackMessage, setFeedbackMessage] = useState("");
+  const [splitDrafts, setSplitDrafts] = useState({});
 
   React.useEffect(() => {
     if (!isAccepting && !isCheckingCell && !outgoingsOptionPrompt) {
@@ -1766,6 +1767,11 @@ export default function TriageAnalysisView({
                       // They should be rendered directly as Action Cards.
                       const isDataMismatch = ((isInvoiceType || isExpenseType) && !isMissingFlag) || isCrmMismatch;
 
+                      // Split-invoice multi-job recommendations (missing items only)
+                      const splitInvoiceOptions = (isDataMismatch || isCrmType)
+                        ? []
+                        : options.filter(opt => opt.matchType === "split_invoice");
+
                       // Informational pipeline matches (when no Confirmed matches exist — display only, never actionable placement)
                       const pipelineInfoOptions = (isDataMismatch || isCrmType)
                         ? []
@@ -1775,6 +1781,7 @@ export default function TriageAnalysisView({
                       const candidateJobOptions = (isDataMismatch || isCrmType)
                         ? []
                         : options.filter(opt =>
+                          opt.matchType !== "split_invoice" &&
                           !(opt.matchType === "pipeline_info" || opt.isPipelineInfo) &&
                           (
                             (Array.isArray(opt.jobRowsData) && opt.jobRowsData.length > 0) ||
@@ -1786,8 +1793,8 @@ export default function TriageAnalysisView({
 
                       // Suppress generic AI fallback option only when candidate job match cards actually exist
                       const otherOptions = options.filter(opt => {
-                        if (candidateJobOptions.includes(opt) || pipelineInfoOptions.includes(opt)) return false;
-                        if (candidateJobOptions.length > 0) {
+                        if (splitInvoiceOptions.includes(opt) || candidateJobOptions.includes(opt) || pipelineInfoOptions.includes(opt)) return false;
+                        if (candidateJobOptions.length > 0 || splitInvoiceOptions.length > 0) {
                           const title = String(opt.title || "").toLowerCase();
                           const reason = String(opt.matchAnalysis?.reasonForChoice || "").toLowerCase();
                           if (title.includes("manual investigation") || title.includes("no confident automatic match") || reason.includes("manual investigation required")) {
@@ -1809,7 +1816,7 @@ export default function TriageAnalysisView({
 
                       return (
                         <div>
-                          {candidateJobOptions.length === 0 && otherOptions.length === 0 && (
+                          {splitInvoiceOptions.length === 0 && candidateJobOptions.length === 0 && otherOptions.length === 0 && (
                             <div style={{
                               padding: "14px 18px",
                               backgroundColor: "#f8fafc",
@@ -1823,6 +1830,250 @@ export default function TriageAnalysisView({
                               {noConfirmedMatchesMessage}
                             </div>
                           )}
+
+                          {/* 0. Split Invoice Multi-Job Recommendation Cards */}
+                          {splitInvoiceOptions.map((option, sIdx) => {
+                            const draftKey = `${alert?.fingerprintHash || `${alert?.sheetName}-${alert?.rowNumber}`}-${sIdx}`;
+                            const allocs = Array.isArray(option.splitAllocations) ? option.splitAllocations : [];
+                            const draftRows = splitDrafts[draftKey] || allocs.map((a) => ({
+                              enabled: true,
+                              amount: Number(a.amount || 0).toFixed(2),
+                            }));
+                            const updateDraftRow = (aIdx, patch) => {
+                              setSplitDrafts((prev) => {
+                                const base = prev[draftKey] || allocs.map((a) => ({
+                                  enabled: true,
+                                  amount: Number(a.amount || 0).toFixed(2),
+                                }));
+                                return {
+                                  ...prev,
+                                  [draftKey]: base.map((item, i) => (i === aIdx ? { ...item, ...patch } : item)),
+                                };
+                              });
+                            };
+
+                            const preparedAllocations = [];
+                            let hasInvalidAmount = false;
+                            allocs.forEach((a, aIdx) => {
+                              const dr = draftRows[aIdx] || { enabled: true, amount: String(a.amount || 0) };
+                              if (!dr.enabled) return;
+                              const amtNum = parseFloat(String(dr.amount || "").replace(/[£$,\s]/g, ""));
+                              if (!Number.isFinite(amtNum) || amtNum <= 0) {
+                                hasInvalidAmount = true;
+                                return;
+                              }
+                              preparedAllocations.push({
+                                ...a,
+                                amount: Math.round(amtNum * 100) / 100,
+                              });
+                            });
+
+                            const selectedTotal = Math.round(preparedAllocations.reduce((s, a) => s + a.amount, 0) * 100) / 100;
+                            const invoiceTotalNum = Number(option.invoiceTotal || alert?.summary?.amount || 0);
+                            const exceedsTotal = invoiceTotalNum > 0 && selectedTotal > invoiceTotalNum + 0.05;
+                            const isFullCurrentSplit = Boolean(
+                              option.isFullSplit &&
+                              preparedAllocations.length === allocs.length &&
+                              Math.abs(invoiceTotalNum - selectedTotal) <= 0.05
+                            );
+                            const unmatchedLines = Array.isArray(option.unmatchedLines) ? option.unmatchedLines : [];
+
+                            return (
+                              <div
+                                key={`split-inv-${sIdx}`}
+                                style={{
+                                  background: "#ffffff",
+                                  border: "1.5px solid #bae6fd",
+                                  borderLeft: "4px solid #0284c7",
+                                  borderRadius: "10px",
+                                  padding: "16px",
+                                  marginBottom: "18px",
+                                  boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
+                                }}
+                              >
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", flexWrap: "wrap", marginBottom: "8px" }}>
+                                  <div style={{ fontSize: "15px", fontWeight: "700", color: "#0f172a" }}>
+                                    {cleanUserFacingText(option.title || "Recommended split allocation")}
+                                  </div>
+                                  <span style={{
+                                    fontSize: "11px",
+                                    fontWeight: "600",
+                                    padding: "3px 9px",
+                                    borderRadius: "12px",
+                                    backgroundColor: isFullCurrentSplit ? "#dcfce7" : "#fef3c7",
+                                    color: isFullCurrentSplit ? "#166534" : "#92400e",
+                                    border: isFullCurrentSplit ? "1px solid #86efac" : "1px solid #fcd34d",
+                                  }}>
+                                    {isFullCurrentSplit ? "Full split" : "Partial split"}
+                                  </span>
+                                </div>
+
+                                {option.explanation && (
+                                  <div style={{ fontSize: "13px", color: "#475569", marginBottom: "12px", lineHeight: "1.5" }}>
+                                    {cleanUserFacingText(option.explanation)}
+                                  </div>
+                                )}
+
+                                <div style={{ display: "flex", flexDirection: "column", gap: "8px", marginBottom: "12px" }}>
+                                  {allocs.map((alloc, aIdx) => {
+                                    const dr = draftRows[aIdx] || { enabled: true, amount: String(alloc.amount || 0) };
+                                    return (
+                                      <div
+                                        key={`split-alloc-${aIdx}`}
+                                        style={{
+                                          display: "flex",
+                                          alignItems: "center",
+                                          justifyContent: "space-between",
+                                          gap: "10px",
+                                          flexWrap: "wrap",
+                                          padding: "10px 12px",
+                                          borderRadius: "8px",
+                                          border: dr.enabled ? "1px solid #cbd5e1" : "1px solid #e2e8f0",
+                                          backgroundColor: dr.enabled ? "#f8fafc" : "#f1f5f9",
+                                          opacity: dr.enabled ? 1 : 0.65,
+                                        }}
+                                      >
+                                        <label style={{ display: "flex", alignItems: "flex-start", gap: "10px", flex: "1 1 260px", cursor: "pointer", minWidth: 0 }}>
+                                          <input
+                                            type="checkbox"
+                                            checked={Boolean(dr.enabled)}
+                                            onChange={(e) => updateDraftRow(aIdx, { enabled: e.target.checked })}
+                                            style={{ marginTop: "3px", cursor: "pointer" }}
+                                          />
+                                          <div style={{ minWidth: 0 }}>
+                                            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                              <span style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a" }}>
+                                                {cleanUserFacingText(alloc.jobName || "Confirmed job")}
+                                              </span>
+                                              {alloc.projectCode && (
+                                                <span style={{ fontSize: "11px", fontWeight: "600", padding: "1px 6px", borderRadius: "4px", backgroundColor: "#e0f2fe", color: "#0369a1" }}>
+                                                  {alloc.projectCode}
+                                                </span>
+                                              )}
+                                              {isAdmin && alloc.jobRow && (
+                                                <span style={{ fontSize: "11px", color: "#64748b" }}>
+                                                  Row {alloc.jobRow}
+                                                </span>
+                                              )}
+                                            </div>
+                                            {Array.isArray(alloc.lineDescriptions) && alloc.lineDescriptions.length > 0 && (
+                                              <div style={{ fontSize: "12px", color: "#64748b", marginTop: "3px", wordBreak: "break-word" }}>
+                                                {alloc.lineDescriptions.join(" • ")}
+                                              </div>
+                                            )}
+                                          </div>
+                                        </label>
+
+                                        <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+                                          <div style={{ display: "flex", alignItems: "center", border: "1px solid #cbd5e1", borderRadius: "6px", background: "#ffffff", padding: "3px 8px" }}>
+                                            <span style={{ fontSize: "12px", color: "#64748b", marginRight: "4px" }}>£</span>
+                                            <input
+                                              type="number"
+                                              step="0.01"
+                                              min="0.01"
+                                              disabled={!dr.enabled}
+                                              value={dr.amount}
+                                              onChange={(e) => updateDraftRow(aIdx, { amount: e.target.value })}
+                                              style={{ width: "86px", border: "none", outline: "none", fontSize: "13px", fontWeight: "600", color: "#0f172a", background: "transparent" }}
+                                            />
+                                          </div>
+                                          <button
+                                            type="button"
+                                            className="triage-btn"
+                                            onClick={() => setViewingJobTarget({
+                                              clientSheetId: targetClientSheetId,
+                                              clientName: alloc.clientName || selectedClient?.clientName,
+                                              jobName: alloc.jobName,
+                                              projectCode: alloc.projectCode || "",
+                                              rowNum: alloc.jobRow,
+                                              tabName: "Confirmed",
+                                            })}
+                                            style={{
+                                              fontSize: "12px",
+                                              fontWeight: "600",
+                                              padding: "5px 10px",
+                                              borderRadius: "6px",
+                                              border: "1px solid #cbd5e1",
+                                              background: "#ffffff",
+                                              color: "#334155",
+                                              cursor: "pointer",
+                                              whiteSpace: "nowrap",
+                                            }}
+                                          >
+                                            View job
+                                          </button>
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+
+                                {unmatchedLines.length > 0 && (
+                                  <div style={{
+                                    padding: "10px 12px",
+                                    borderRadius: "8px",
+                                    backgroundColor: "#fffbeb",
+                                    border: "1px solid #fde68a",
+                                    marginBottom: "12px",
+                                    fontSize: "12px",
+                                    color: "#92400e",
+                                  }}>
+                                    <div style={{ fontWeight: "700", marginBottom: "4px" }}>
+                                      Unmatched line items remaining open ({unmatchedLines.length})
+                                    </div>
+                                    {unmatchedLines.map((ul, uIdx) => (
+                                      <div key={`unmatched-line-${uIdx}`} style={{ marginTop: "2px" }}>
+                                        • {ul.description || "Line item"} — £{Number(ul.amount || 0).toFixed(2)}
+                                        {ul.pipelineHint ? ` (${cleanUserFacingText(ul.pipelineHint)})` : ""}
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "12px", flexWrap: "wrap", paddingTop: "8px", borderTop: "1px solid #e2e8f0" }}>
+                                  <div style={{ fontSize: "13px", fontWeight: "600", color: exceedsTotal ? "#b91c1c" : "#334155" }}>
+                                    Selected total: £{selectedTotal.toFixed(2)}{invoiceTotalNum > 0 ? ` of £${invoiceTotalNum.toFixed(2)}` : ""}
+                                    {exceedsTotal ? " (exceeds invoice total)" : ""}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    className="triage-btn no-click-spinner"
+                                    disabled={isAccepting || isCheckingCell || preparedAllocations.length === 0 || hasInvalidAmount || exceedsTotal}
+                                    onClick={async () => {
+                                      setActiveOptionIdx(`split-${sIdx}`);
+                                      const res = await acceptOption({
+                                        ...option,
+                                        splitAllocations: preparedAllocations,
+                                      });
+                                      if (res?.partialSplit && res?.message) {
+                                        setFeedbackMessage(res.message);
+                                      }
+                                    }}
+                                    style={{
+                                      padding: "9px 16px",
+                                      borderRadius: "6px",
+                                      fontSize: "13px",
+                                      fontWeight: "600",
+                                      border: "1px solid #0369a1",
+                                      backgroundColor: "#0284c7",
+                                      color: "#ffffff",
+                                      cursor: (isAccepting || isCheckingCell || preparedAllocations.length === 0 || hasInvalidAmount || exceedsTotal) ? "not-allowed" : "pointer",
+                                      opacity: (isAccepting || isCheckingCell || preparedAllocations.length === 0 || hasInvalidAmount || exceedsTotal) ? 0.6 : 1,
+                                      display: "inline-flex",
+                                      alignItems: "center",
+                                      gap: "8px",
+                                    }}
+                                  >
+                                    {(isAccepting && activeOptionIdx === `split-${sIdx}`) ? (
+                                      <><Spinner color="white" />Saving...</>
+                                    ) : (
+                                      `Place split invoice (${preparedAllocations.length} ${preparedAllocations.length === 1 ? "job" : "jobs"})`
+                                    )}
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
 
                           {/* 1. Candidate Job Match Cards (CRM Style - Missing items only) */}
                           {candidateJobOptions.map((option, idx) => {

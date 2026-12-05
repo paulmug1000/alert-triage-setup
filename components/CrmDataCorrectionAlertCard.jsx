@@ -35,6 +35,7 @@ export default function CrmDataCorrectionAlertCard({
     i === "end_before_start" ||
     i === "derived_start_after_end" ||
     i === "unparseable_date" ||
+    i === "missing_year" ||
     i === "closed_month_guard"
   ) || isPausedClosed;
 

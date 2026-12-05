@@ -776,3 +776,242 @@ test("Cat26.7: Live bug regressions — Pipeline-only CRM mode, existing closed-
   assert.equal(getAlertJobTarget({ alertType: "crm_sync_blocked", clientName: "Rascal Ventures" }, false), null);
   assert.equal(getAlertJobTarget({ alertType: "crm_wipe", clientName: "Rascal Ventures" }, false), null);
 });
+
+test("Cat26.8: Yearless dates (e.g. '1-Feb' to '1-Apr' and '15-Jan' to '30-Jun-27') infer best year, supersede unparseable fallbacks, and keep parser parity", () => {
+  const dec2026 = ymdToSerialUtc(2026, 12, 5);
+
+  // 1) Additional parser formats + Month-Year preservation
+  const p1 = parseOrRepairCrmDateCell_("1st Feb", { refSerial: dec2026 });
+  assert.equal(p1.valid, true);
+  assert.equal(p1.yearless, true);
+  assert.equal(p1.serial, ymdToSerialUtc(2027, 2, 1));
+
+  const p2 = parseOrRepairCrmDateCell_("15 January", { refSerial: dec2026 });
+  assert.equal(p2.valid, true);
+  assert.equal(p2.yearless, true);
+  assert.equal(p2.serial, ymdToSerialUtc(2027, 1, 15));
+
+  const p3 = parseOrRepairCrmDateCell_("Feb 1", { refSerial: dec2026 });
+  assert.equal(p3.valid, true);
+  assert.equal(p3.yearless, true);
+  assert.equal(p3.serial, ymdToSerialUtc(2027, 2, 1));
+
+  const p4 = parseOrRepairCrmDateCell_("Jan 15th", { refSerial: dec2026 });
+  assert.equal(p4.valid, true);
+  assert.equal(p4.yearless, true);
+  assert.equal(p4.serial, ymdToSerialUtc(2027, 1, 15));
+
+  const p5Uk = parseOrRepairCrmDateCell_("01/02", { f2Mode: "Actual", refSerial: dec2026 });
+  assert.equal(p5Uk.valid, true);
+  assert.equal(p5Uk.yearless, true);
+  assert.equal(p5Uk.serial, ymdToSerialUtc(2027, 2, 1));
+
+  const p5Us = parseOrRepairCrmDateCell_("02/01", { f2Mode: "Convert US", refSerial: dec2026 });
+  assert.equal(p5Us.valid, true);
+  assert.equal(p5Us.yearless, true);
+  assert.equal(p5Us.serial, ymdToSerialUtc(2027, 2, 1));
+
+  // Ensure Month-Year still parses as clean 1-Nov-26 (not yearless)
+  const pMy = parseOrRepairCrmDateCell_("Nov-26", { refSerial: dec2026 });
+  assert.equal(pMy.valid, true);
+  assert.equal(pMy.repaired, false);
+  assert.equal(pMy.yearless, undefined);
+  assert.equal(pMy.serial, ymdToSerialUtc(2026, 11, 1));
+
+  // 2) Beyond the Blueprint Example 1: "1-Feb" to "1-Apr" on 5-Dec-26 -> 1-Feb-27 to 1-Apr-27
+  // Must ignore mismatched existingPulseJob fallback (1-Dec-26..31-Dec-26) AND supersede legacy unparseable_date sticky entry
+  const existingPulse = {
+    confirmedByCode: new Map(),
+    pipelineByCode: new Map([
+      ["hb-1", { projectCode: "hb-1", startSerial: ymdToSerialUtc(2026, 12, 1), endSerial: ymdToSerialUtc(2026, 12, 31) }],
+      ["mod-1", { projectCode: "mod-1", startSerial: ymdToSerialUtc(2027, 6, 1), endSerial: ymdToSerialUtc(2027, 6, 30) }],
+    ]),
+  };
+  const legacyStickyProps = {
+    [CRM_CORRECTIONS_PROP_KEY]: JSON.stringify([
+      {
+        projectCode: "hb-1",
+        rawFingerprint: sanitizeCrmListRow_({
+          rowValues: ["Hab Law", "Coaching", "hb-1", 10000, 0, "", "", 0.5, "Open", "Project", "", "", "", "", ""],
+          rawStart: "1-Feb",
+          rawEnd: "1-Apr",
+          crmSanitizerContext: { todaySerial: dec2026 },
+        }).rawFingerprint,
+        issues: ["unparseable_date"],
+        appliedStartSerial: ymdToSerialUtc(2026, 12, 1),
+        appliedEndSerial: ymdToSerialUtc(2026, 12, 31),
+        confidence: "low",
+        refSerial: dec2026,
+      },
+      {
+        projectCode: "mod-1",
+        rawFingerprint: sanitizeCrmListRow_({
+          rowValues: ["Modulr", "Team coaching", "mod-1", 50000, 0, "", 46568, 0.1, "Open", "Project", "", "", "", "", ""],
+          rawStart: "15-Jan",
+          rawEnd: "30-Jun-27",
+          crmSanitizerContext: { todaySerial: dec2026 },
+        }).rawFingerprint,
+        issues: ["unparseable_date"],
+        appliedStartSerial: ymdToSerialUtc(2027, 6, 1),
+        appliedEndSerial: ymdToSerialUtc(2027, 6, 30),
+        confidence: "low",
+        refSerial: dec2026,
+      },
+    ]),
+  };
+
+  const colBtb = new Map();
+  const resHb = sanitizeCrmListRow_({
+    rowValues: ["Hab Law", "Coaching", "hb-1", 10000, 0, "", "", 0.5, "Open", "Project", "", "", "", "", ""],
+    rawStart: "1-Feb",
+    rawEnd: "1-Apr",
+    crmSanitizerContext: {
+      todaySerial: dec2026,
+      existingPulseJobsByCode: existingPulse,
+      scriptProperties: legacyStickyProps,
+      parsedProps: parseCrmSanitizerProps(legacyStickyProps),
+      collector: colBtb,
+      crmTool: "Excel",
+    },
+  });
+  assert.equal(resHb.cells[5], ymdToSerialUtc(2027, 2, 1));
+  assert.equal(resHb.cells[6], ymdToSerialUtc(2027, 4, 1));
+  assert.equal(resHb.confidence, "high");
+  assert.deepEqual(resHb.issues, ["missing_year"]);
+  const itemHb = colBtb.get("hb-1");
+  assert.ok(itemHb.alternatives.length >= 2);
+  assert.equal(itemHb.rawValues.startDate, "1-Feb");
+  assert.equal(itemHb.rawValues.endDate, "1-Apr");
+
+  // 3) Beyond the Blueprint Example 2: "15-Jan" to "30-Jun-27" -> 15-Jan-27 to 30-Jun-27
+  const resMod = sanitizeCrmListRow_({
+    rowValues: ["Modulr", "Team coaching", "mod-1", 50000, 0, "", 46568, 0.1, "Open", "Project", "", "", "", "", ""],
+    rawStart: "15-Jan",
+    rawEnd: "30-Jun-27",
+    crmSanitizerContext: {
+      todaySerial: dec2026,
+      existingPulseJobsByCode: existingPulse,
+      scriptProperties: legacyStickyProps,
+      parsedProps: parseCrmSanitizerProps(legacyStickyProps),
+      collector: colBtb,
+      crmTool: "Excel",
+    },
+  });
+  assert.equal(resMod.cells[5], ymdToSerialUtc(2027, 1, 15));
+  assert.equal(resMod.cells[6], ymdToSerialUtc(2027, 6, 30));
+  assert.equal(resMod.confidence, "high");
+  assert.deepEqual(resMod.issues, ["missing_year"]);
+  const itemMod = colBtb.get("mod-1");
+  assert.ok(itemMod.alternatives.some((a) => a.startIso === "2026-01-15" && a.endIso === "2027-06-30"));
+
+  // Once upgraded to missing_year, sticky entry preserves 1-Feb-27..1-Apr-27 even 11 months later
+  const upgradedProps = buildCrmSanitizerScriptPropUpdates({
+    collector: colBtb,
+    previousScriptProperties: legacyStickyProps,
+    activeRawFingerprintsByCode: new Map([
+      ["hb-1", resHb.rawFingerprint],
+      ["mod-1", resMod.rawFingerprint],
+    ]),
+  });
+  const colLater = new Map();
+  const resHbLater = sanitizeCrmListRow_({
+    rowValues: ["Hab Law", "Coaching", "hb-1", 10000, 0, "", "", 0.5, "Open", "Project", "", "", "", "", ""],
+    rawStart: "1-Feb",
+    rawEnd: "1-Apr",
+    crmSanitizerContext: {
+      todaySerial: ymdToSerialUtc(2027, 11, 15),
+      scriptProperties: upgradedProps.updates,
+      parsedProps: parseCrmSanitizerProps(upgradedProps.updates),
+      collector: colLater,
+      crmTool: "Excel",
+    },
+  });
+  assert.equal(resHbLater.cells[5], ymdToSerialUtc(2027, 2, 1));
+  assert.equal(resHbLater.cells[6], ymdToSerialUtc(2027, 4, 1));
+
+  // 4) Cross-year pair "1-Nov" to "31-Mar" on 5-Dec-26 -> in-progress 1-Nov-26 to 31-Mar-27
+  const crossBoth = sanitizeCrmListRow_({
+    rowValues: ["Cross Co", "Span", "CR-1", 8000, 0, "", "", 0.5, "Open", "Project", "", "", "", "", ""],
+    rawStart: "1-Nov",
+    rawEnd: "31-Mar",
+    crmSanitizerContext: { todaySerial: dec2026, collector: new Map() },
+  });
+  assert.equal(crossBoth.cells[5], ymdToSerialUtc(2026, 11, 1));
+  assert.equal(crossBoth.cells[6], ymdToSerialUtc(2027, 3, 31));
+
+  // 5) Start has year, end yearless: "1-Nov-26" to "31-Mar" -> 1-Nov-26 to 31-Mar-27
+  const endYl = sanitizeCrmListRow_({
+    rowValues: ["Cross Co", "Span 2", "CR-2", 8000, 0, ymdToSerialUtc(2026, 11, 1), "", 0.5, "Open", "Project", "", "", "", "", ""],
+    rawStart: "1-Nov-26",
+    rawEnd: "31-Mar",
+    crmSanitizerContext: { todaySerial: dec2026, collector: new Map() },
+  });
+  assert.equal(endYl.cells[5], ymdToSerialUtc(2026, 11, 1));
+  assert.equal(endYl.cells[6], ymdToSerialUtc(2027, 3, 31));
+
+  // 6) Start yearless, explicit end earlier in calendar year: "1-Feb" to "31-Jan-27" -> 1-Feb-26 to 31-Jan-27
+  const startPrevYear = sanitizeCrmListRow_({
+    rowValues: ["Prior Co", "Annual", "PR-1", 12000, 0, "", ymdToSerialUtc(2027, 1, 31), 0.5, "Open", "Project", "", "", "", "", ""],
+    rawStart: "1-Feb",
+    rawEnd: "31-Jan-27",
+    crmSanitizerContext: { todaySerial: dec2026, collector: new Map() },
+  });
+  assert.equal(startPrevYear.cells[5], ymdToSerialUtc(2026, 2, 1));
+  assert.equal(startPrevYear.cells[6], ymdToSerialUtc(2027, 1, 31));
+
+  // 7) Months end mode with yearless start: rawStart="1-Feb", rawEnd=3, g2Mode="Months" -> 1-Feb-27 to 30-Apr-27
+  const monthsRes = sanitizeCrmListRow_({
+    rowValues: ["Months Co", "Three M", "MO-1", 6000, 0, "", "", 0.5, "Open", "Project", "", "", "", "", ""],
+    rawStart: "1-Feb",
+    rawEnd: 3,
+    g2Mode: "Months",
+    crmSanitizerContext: { todaySerial: dec2026, collector: new Map() },
+  });
+  assert.equal(monthsRes.cells[5], ymdToSerialUtc(2027, 2, 1));
+  assert.equal(monthsRes.cells[6], ymdToSerialUtc(2027, 4, 30));
+
+  // 8) 100% evaluator parity between evaluateCRMList and evaluateRelationalCrmDomain
+  const { crmList, crmComp, rawHeaders } = makeCrmSeeds();
+  const rawDeals = [
+    {
+      id: "00000000-0000-4000-8000-000000000011",
+      sort_order: 1,
+      raw_row: ["Hab Law", "Coaching", "hb-1", 10000, 0, "1-Feb", "1-Apr", 0.5, "Open", "Project", "Inbound", "", "Consulting", "Yes", ""],
+    },
+    {
+      id: "00000000-0000-4000-8000-000000000012",
+      sort_order: 2,
+      raw_row: ["Modulr", "Team coaching", "mod-1", 50000, 0, "15-Jan", "30-Jun-27", 0.1, "Open", "Project", "Inbound", "", "Consulting", "Yes", ""],
+    },
+  ];
+  const grids = {
+    DataFromCRM: [rawHeaders, ...rawDeals.map((d) => d.raw_row)],
+    CRMList: crmList.map((r) => [...r]),
+    CRMComp: crmComp.map((r) => [...r]),
+    KeyInfo: [],
+    DataChgAlert: [],
+    ConfCalcs: [],
+    PipeCalcs: [],
+  };
+  evaluateCRMList(grids, { crmSanitizerContext: { todaySerial: dec2026 } });
+  evaluateCRMComp(grids);
+
+  const relRes = evaluateRelationalCrmDomain({
+    clientName: "Beyond the Blueprint",
+    masterBundle: {
+      config: { crm_raw_headers: rawHeaders, script_properties: {} },
+      crmDeals: rawDeals,
+    },
+    crmListSeed: crmList.map((r) => [...r]),
+    crmCompSeed: crmComp.map((r) => [...r]),
+    crmMode: "Pipeline",
+    crmSanitizerContext: { todaySerial: dec2026 },
+  });
+
+  assert.deepEqual(grids.CRMList[3].slice(0, 8), relRes.crmListState.aoRows[0].slice(0, 8));
+  assert.deepEqual(grids.CRMList[4].slice(0, 8), relRes.crmListState.aoRows[1].slice(0, 8));
+  assert.equal(relRes.crmListState.aoRows[0][5], ymdToSerialUtc(2027, 2, 1));
+  assert.equal(relRes.crmListState.aoRows[0][6], ymdToSerialUtc(2027, 4, 1));
+  assert.equal(relRes.crmListState.aoRows[1][5], ymdToSerialUtc(2027, 1, 15));
+  assert.equal(relRes.crmListState.aoRows[1][6], ymdToSerialUtc(2027, 6, 30));
+});

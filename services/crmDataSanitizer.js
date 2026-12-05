@@ -290,10 +290,109 @@ function buildValidatedOrClampedYmd_(year, month1, day, { initialRepaired = fals
   return null;
 }
 
+function parseYearlessDateToken_(rawStr, { f2Mode = "Actual" } = {}) {
+  if (typeof rawStr !== "string") return null;
+  const s = rawStr.trim().replace(/^'+/, "");
+  if (!s) return null;
+
+  // Pattern A: D-MMM, D MMM, D/MMM, D-MMMM, D MMMM (with optional ordinal suffix st/nd/rd/th)
+  const dm = s.match(/^(\d{1,2})(?:st|nd|rd|th)?[-/\s]+([A-Za-z]{3,9})$/i);
+  if (dm) {
+    const d = Number(dm[1]);
+    const m = findMonthIndex_(dm[2]);
+    if (m > 0 && d >= 1 && d <= 31) {
+      return { month1: m, day: d, rawText: s, orderRepaired: false };
+    }
+  }
+
+  // Pattern B: MMM D (1-digit day) or MMM Dth (with ordinal) — avoids colliding with Month-Year like "Nov-26" or "Feb 27"
+  const mdOrd = s.match(/^([A-Za-z]{3,9})[-/\s]+(\d{1,2})(?:st|nd|rd|th)$/i);
+  if (mdOrd) {
+    const m = findMonthIndex_(mdOrd[1]);
+    const d = Number(mdOrd[2]);
+    if (m > 0 && d >= 1 && d <= 31) {
+      return { month1: m, day: d, rawText: s, orderRepaired: false };
+    }
+  }
+  const mdSingle = s.match(/^([A-Za-z]{3,9})\s+(\d{1})$/);
+  if (mdSingle) {
+    const m = findMonthIndex_(mdSingle[1]);
+    const d = Number(mdSingle[2]);
+    if (m > 0 && d >= 1 && d <= 9) {
+      return { month1: m, day: d, rawText: s, orderRepaired: false };
+    }
+  }
+
+  // Pattern C: Two-part numeric slash without year (e.g. "01/02", "15/01", "30/06")
+  const twoSlash = s.match(/^(\d{1,2})\/(\d{1,2})$/);
+  if (twoSlash) {
+    const a = Number(twoSlash[1]);
+    const b = Number(twoSlash[2]);
+    const isUsMode = String(f2Mode || "").trim().toLowerCase() === "convert us";
+    const primaryMonth = isUsMode ? a : b;
+    const primaryDay = isUsMode ? b : a;
+    if (primaryMonth >= 1 && primaryMonth <= 12 && primaryDay >= 1 && primaryDay <= 31) {
+      return { month1: primaryMonth, day: primaryDay, rawText: s, orderRepaired: false };
+    }
+    if (primaryMonth > 12 && primaryDay >= 1 && primaryDay <= 12 && primaryMonth <= 31) {
+      return { month1: primaryDay, day: primaryMonth, rawText: s, orderRepaired: true };
+    }
+  }
+
+  return null;
+}
+
+function inferSingleYearlessDate_(month1, day, { refSerial = null, anchorExistingSerial = null } = {}) {
+  const effRef = Number.isFinite(refSerial) ? refSerial : todaySerialLondon();
+  const refYmd = serialToYmdUtc(effRef) || { year: new Date().getUTCFullYear(), month1: 1, day: 1 };
+  const exYmd = Number.isFinite(anchorExistingSerial) ? serialToYmdUtc(anchorExistingSerial) : null;
+
+  const scored = [];
+  for (const y of [refYmd.year - 1, refYmd.year, refYmd.year + 1]) {
+    const built = buildValidatedOrClampedYmd_(y, month1, day);
+    if (!built) continue;
+    let score = 0;
+    if (exYmd && exYmd.year === y && exYmd.month1 === month1 && exYmd.day === day) {
+      score += 55;
+    }
+    const delta = built.serial - effRef;
+    if (delta >= -45 && delta <= 210) {
+      score += 50 - Math.round(Math.abs(delta - 60) / 10);
+    } else if (delta >= -90 && delta < -45) {
+      score += 22 - Math.round((-45 - delta) / 3);
+    } else if (delta > 210 && delta <= 310) {
+      score += 32 - Math.round((delta - 210) / 5);
+    } else if (delta > 310) {
+      score -= 10;
+    } else {
+      score -= 25;
+    }
+    scored.push({
+      year: y,
+      serial: built.serial,
+      repairKind: built.repairKind,
+      reason: built.reason,
+      delta,
+      score,
+    });
+  }
+
+  scored.sort((a, b) => b.score - a.score || Math.abs(a.delta) - Math.abs(b.delta));
+  const top = scored[0];
+  const second = scored[1] || null;
+  const highConf = Boolean(top && top.score >= 30 && (!second || top.score - second.score >= 15));
+  return {
+    winner: top,
+    ranked: scored,
+    confidence: highConf ? "high" : "low",
+  };
+}
+
 /**
  * Strictly parses a CRM date cell and attempts deterministic repair for
  * recoverable malformed text (impossible calendar days like 31/02/2027,
- * US MM/DD order in UK mode like 12/25/2026, or year typos like 1-Dec-202).
+ * US MM/DD order in UK mode like 12/25/2026, yearless dates like 1-Feb,
+ * or year typos like 1-Dec-202).
  */
 export function parseOrRepairCrmDateCell_(rawVal, { f2Mode = "Actual", refSerial = null } = {}) {
   if (isBlankValue_(rawVal)) {
@@ -465,6 +564,31 @@ export function parseOrRepairCrmDateCell_(rawVal, { f2Mode = "Actual", refSerial
           rawText: s,
         };
       }
+    }
+  }
+
+  // 6. Yearless dates (e.g. "1-Feb", "1-Apr", "15-Jan", "1st Feb", "15 January", "Feb 1", "15/01")
+  const yl = parseYearlessDateToken_(s, { f2Mode });
+  if (yl) {
+    const inf = inferSingleYearlessDate_(yl.month1, yl.day, { refSerial: effRef });
+    if (inf.winner) {
+      return {
+        blank: false,
+        valid: true,
+        serial: inf.winner.serial,
+        repaired: true,
+        unparseable: false,
+        yearless: true,
+        yearlessMonth1: yl.month1,
+        yearlessDay: yl.day,
+        orderRepaired: Boolean(yl.orderRepaired),
+        repairKind: "missing_year",
+        confidence: inf.confidence,
+        reason: inf.winner.repairKind === "clamped_day"
+          ? `no year specified; ${inf.winner.reason}`
+          : "no year specified",
+        rawText: s,
+      };
     }
   }
 
@@ -1248,12 +1372,20 @@ export function sanitizeCrmListRow_({
   let endSerial = null;
   let startUnparseable = false;
   let endUnparseable = false;
+  let startYearless = null;
+  let endYearless = null;
 
   if (!isBlankValue_(rawStart) && !startWasDerivedByStatus) {
     const pStart = parseOrRepairCrmDateCell_(rawStart, { f2Mode, refSerial });
     if (pStart.valid && Number.isFinite(pStart.serial)) {
       startSerial = pStart.serial;
-      if (pStart.repaired) {
+      if (pStart.yearless) {
+        startYearless = {
+          month1: pStart.yearlessMonth1,
+          day: pStart.yearlessDay,
+          rawText: pStart.rawText || String(rawStart).trim(),
+        };
+      } else if (pStart.repaired) {
         issues.push("unparseable_date");
         reasons.push(`Start date "${String(rawStart).trim()}" (${pStart.reason}) was repaired to ${formatSerialDisplay(startSerial)}.`);
         if (pStart.confidence === "low") confidence = "low";
@@ -1282,7 +1414,13 @@ export function sanitizeCrmListRow_({
     const pEnd = parseOrRepairCrmDateCell_(rawEnd, { f2Mode: "Actual", refSerial });
     if (pEnd.valid && Number.isFinite(pEnd.serial)) {
       endSerial = pEnd.serial;
-      if (pEnd.repaired) {
+      if (pEnd.yearless) {
+        endYearless = {
+          month1: pEnd.yearlessMonth1,
+          day: pEnd.yearlessDay,
+          rawText: pEnd.rawText || String(rawEnd).trim(),
+        };
+      } else if (pEnd.repaired) {
         issues.push("unparseable_date");
         reasons.push(`End date "${String(rawEnd).trim()}" (${pEnd.reason}) was repaired to ${formatSerialDisplay(endSerial)}.`);
         if (pEnd.confidence === "low") confidence = "low";
@@ -1312,6 +1450,262 @@ export function sanitizeCrmListRow_({
       endUnparseable = true;
       if (!issues.includes("unparseable_date")) issues.push("unparseable_date");
       confidence = "low";
+    }
+  }
+
+  // C2. Pair-aware year inference for yearless dates (e.g. "1-Feb" to "1-Apr" or "15-Jan" to "30-Jun-27")
+  if (startYearless || endYearless) {
+    if (!issues.includes("missing_year")) issues.push("missing_year");
+    const refYmd = serialToYmdUtc(refSerial) || { year: new Date().getUTCFullYear(), month1: 1, day: 1 };
+    const exStartYmd = existingPulseJob?.startSerial ? serialToYmdUtc(existingPulseJob.startSerial) : null;
+    const exEndYmd = existingPulseJob?.endSerial ? serialToYmdUtc(existingPulseJob.endSerial) : null;
+    const startAnchorMatches =
+      startYearless &&
+      exStartYmd &&
+      exStartYmd.month1 === startYearless.month1 &&
+      exStartYmd.day === startYearless.day
+        ? existingPulseJob.startSerial
+        : null;
+    const endAnchorMatches =
+      endYearless &&
+      exEndYmd &&
+      exEndYmd.month1 === endYearless.month1 &&
+      exEndYmd.day === endYearless.day
+        ? existingPulseJob.endSerial
+        : null;
+
+    if (startYearless && endYearless) {
+      const pairs = [];
+      for (const sy of [refYmd.year - 1, refYmd.year, refYmd.year + 1, refYmd.year + 2]) {
+        const sCand = buildValidatedOrClampedYmd_(sy, startYearless.month1, startYearless.day);
+        if (!sCand) continue;
+        let chosenE = null;
+        let chosenEy = sy;
+        for (const ey of [sy, sy + 1]) {
+          const eCand = buildValidatedOrClampedYmd_(ey, endYearless.month1, endYearless.day);
+          if (eCand && eCand.serial >= sCand.serial) {
+            chosenE = eCand;
+            chosenEy = ey;
+            break;
+          }
+        }
+        if (!chosenE) continue;
+        let score = 0;
+        if (
+          startAnchorMatches !== null &&
+          endAnchorMatches !== null &&
+          startAnchorMatches === sCand.serial &&
+          endAnchorMatches === chosenE.serial
+        ) {
+          score += 55;
+        }
+        if (sCand.serial <= refSerial && chosenE.serial >= refSerial) {
+          score += 50;
+        } else if (sCand.serial > refSerial) {
+          const leadDays = sCand.serial - refSerial;
+          if (leadDays <= 210) score += 45 - Math.round(leadDays / 14);
+          else if (leadDays <= 320) score += 28 - Math.round((leadDays - 210) / 8);
+          else score -= 10;
+        } else {
+          const agoDays = refSerial - chosenE.serial;
+          score += agoDays <= 45 ? 18 : -30;
+        }
+        pairs.push({ sy, ey: chosenEy, sSerial: sCand.serial, eSerial: chosenE.serial, score });
+      }
+      pairs.sort((a, b) => b.score - a.score || Math.abs(a.sSerial - refSerial) - Math.abs(b.sSerial - refSerial));
+      if (pairs.length > 0) {
+        const top = pairs[0];
+        const second = pairs[1] || null;
+        startSerial = top.sSerial;
+        endSerial = top.eSerial;
+        F = startSerial;
+        G = endSerial;
+        if (!(top.score >= 30 && (!second || top.score - second.score >= 15))) {
+          confidence = "low";
+        }
+        reasons.push(
+          `Start date "${startYearless.rawText}" and end date "${endYearless.rawText}" had no year; inferred ${formatSerialDisplay(startSerial)} to ${formatSerialDisplay(endSerial)}.`
+        );
+        const seenAlt = new Set([`${startSerial}:${endSerial}`]);
+        const orderedAlts = [
+          pairs.find((p) => p.sy === top.sy - 1),
+          pairs.find((p) => p.sy === top.sy + 1),
+          ...pairs.slice(1),
+        ].filter(Boolean);
+        for (const cand of orderedAlts) {
+          const k = `${cand.sSerial}:${cand.eSerial}`;
+          if (seenAlt.has(k)) continue;
+          seenAlt.add(k);
+          alternatives.push(
+            buildAltOption_(
+              `year_${cand.sy}_${cand.ey}`,
+              `Use ${formatSerialDisplay(cand.sSerial)} to ${formatSerialDisplay(cand.eSerial)}`,
+              cand.sSerial,
+              cand.eSerial
+            )
+          );
+          if (alternatives.length >= 3) break;
+        }
+      }
+    } else if (startYearless && !endYearless && endSerial !== null && endSerial !== NO_END_DATE_SERIAL) {
+      const endYmd = serialToYmdUtc(endSerial);
+      const candidates = [];
+      if (endYmd) {
+        for (const sy of [endYmd.year, endYmd.year - 1]) {
+          const sCand = buildValidatedOrClampedYmd_(sy, startYearless.month1, startYearless.day);
+          if (!sCand || sCand.serial > endSerial) continue;
+          const dur = endSerial - sCand.serial;
+          let score = 0;
+          if (startAnchorMatches !== null && startAnchorMatches === sCand.serial) score += 55;
+          if (dur >= 0 && dur <= 366) score += 45;
+          else if (dur <= 731) score += 5;
+          if (sCand.serial >= refSerial - 90 && sCand.serial <= refSerial + 275) score += 15;
+          candidates.push({ sy, serial: sCand.serial, dur, score });
+        }
+      }
+      candidates.sort((a, b) => b.score - a.score || Math.abs(a.serial - refSerial) - Math.abs(b.serial - refSerial));
+      if (candidates.length > 0) {
+        const top = candidates[0];
+        const second = candidates[1] || null;
+        startSerial = top.serial;
+        F = startSerial;
+        if (!(top.score >= 30 && (!second || top.score - second.score >= 15))) {
+          confidence = "low";
+        }
+        reasons.push(
+          `Start date "${startYearless.rawText}" had no year; inferred ${formatSerialDisplay(startSerial)} to align with end date ${formatSerialDisplay(endSerial)}.`
+        );
+        const seenAlt = new Set([`${startSerial}:${endSerial}`]);
+        for (const cand of candidates.slice(1)) {
+          const k = `${cand.serial}:${endSerial}`;
+          if (seenAlt.has(k)) continue;
+          seenAlt.add(k);
+          alternatives.push(
+            buildAltOption_(
+              `year_${cand.sy}`,
+              `Use ${formatSerialDisplay(cand.serial)} to ${formatSerialDisplay(endSerial)}`,
+              cand.serial,
+              endSerial
+            )
+          );
+          if (alternatives.length >= 3) break;
+        }
+      } else {
+        const inf = inferSingleYearlessDate_(startYearless.month1, startYearless.day, {
+          refSerial,
+          anchorExistingSerial: startAnchorMatches,
+        });
+        if (inf.winner) {
+          startSerial = inf.winner.serial;
+          F = startSerial;
+          confidence = "low";
+          reasons.push(`Start date "${startYearless.rawText}" had no year; inferred ${formatSerialDisplay(startSerial)}.`);
+        }
+      }
+    } else if (!startYearless && endYearless && startSerial !== null) {
+      const startYmd = serialToYmdUtc(startSerial);
+      const candidates = [];
+      if (startYmd) {
+        for (const ey of [startYmd.year, startYmd.year + 1]) {
+          const eCand = buildValidatedOrClampedYmd_(ey, endYearless.month1, endYearless.day);
+          if (!eCand || eCand.serial < startSerial) continue;
+          const dur = eCand.serial - startSerial;
+          let score = 0;
+          if (endAnchorMatches !== null && endAnchorMatches === eCand.serial) score += 55;
+          if (dur >= 0 && dur <= 366) score += 45;
+          else if (dur <= 731) score += 5;
+          if (eCand.serial >= refSerial - 45 && eCand.serial <= refSerial + 366) score += 15;
+          candidates.push({ ey, serial: eCand.serial, dur, score });
+        }
+      }
+      candidates.sort((a, b) => b.score - a.score || Math.abs(a.dur - 90) - Math.abs(b.dur - 90));
+      if (candidates.length > 0) {
+        const top = candidates[0];
+        const second = candidates[1] || null;
+        endSerial = top.serial;
+        G = endSerial;
+        if (!(top.score >= 30 && (!second || top.score - second.score >= 15))) {
+          confidence = "low";
+        }
+        reasons.push(
+          `End date "${endYearless.rawText}" had no year; inferred ${formatSerialDisplay(endSerial)} to align with start date ${formatSerialDisplay(startSerial)}.`
+        );
+        const seenAlt = new Set([`${startSerial}:${endSerial}`]);
+        for (const cand of candidates.slice(1)) {
+          const k = `${startSerial}:${cand.serial}`;
+          if (seenAlt.has(k)) continue;
+          seenAlt.add(k);
+          alternatives.push(
+            buildAltOption_(
+              `year_${cand.ey}`,
+              `Use ${formatSerialDisplay(startSerial)} to ${formatSerialDisplay(cand.serial)}`,
+              startSerial,
+              cand.serial
+            )
+          );
+          if (alternatives.length >= 3) break;
+        }
+      } else {
+        const inf = inferSingleYearlessDate_(endYearless.month1, endYearless.day, {
+          refSerial,
+          anchorExistingSerial: endAnchorMatches,
+        });
+        if (inf.winner) {
+          endSerial = inf.winner.serial;
+          G = endSerial;
+          confidence = "low";
+          reasons.push(`End date "${endYearless.rawText}" had no year; inferred ${formatSerialDisplay(endSerial)}.`);
+        }
+      }
+    } else if (startYearless) {
+      const inf = inferSingleYearlessDate_(startYearless.month1, startYearless.day, {
+        refSerial,
+        anchorExistingSerial: startAnchorMatches,
+      });
+      if (inf.winner) {
+        startSerial = inf.winner.serial;
+        F = startSerial;
+        if (inf.confidence === "low") confidence = "low";
+        reasons.push(`Start date "${startYearless.rawText}" had no year; inferred ${formatSerialDisplay(startSerial)}.`);
+        if (isMonthsEndMode && !isBlankValue_(rawEnd) && !endUnparseable) {
+          const mNum = Number(String(rawEnd).replace(/,/g, "").trim());
+          if (Number.isFinite(mNum) && mNum > 0) {
+            endSerial = edateSerialUtc(startSerial, mNum) - 1;
+            G = endSerial;
+          }
+        }
+        if (endSerial !== null) {
+          const seenAlt = new Set([`${startSerial}:${endSerial}`]);
+          for (const cand of inf.ranked.slice(1)) {
+            const candEnd = endSerial >= cand.serial
+              ? endSerial
+              : (isRetainer ? NO_END_DATE_SERIAL : eomonthSerialUtc(cand.serial, 0));
+            const k = `${cand.serial}:${candEnd}`;
+            if (seenAlt.has(k)) continue;
+            seenAlt.add(k);
+            alternatives.push(
+              buildAltOption_(
+                `year_${cand.year}`,
+                `Use ${formatSerialDisplay(cand.serial)} to ${formatSerialDisplay(candEnd)}`,
+                cand.serial,
+                candEnd
+              )
+            );
+            if (alternatives.length >= 3) break;
+          }
+        }
+      }
+    } else if (endYearless) {
+      const inf = inferSingleYearlessDate_(endYearless.month1, endYearless.day, {
+        refSerial,
+        anchorExistingSerial: endAnchorMatches,
+      });
+      if (inf.winner) {
+        endSerial = inf.winner.serial;
+        G = endSerial;
+        if (inf.confidence === "low") confidence = "low";
+        reasons.push(`End date "${endYearless.rawText}" had no year; inferred ${formatSerialDisplay(endSerial)}.`);
+      }
     }
   }
 
@@ -1405,6 +1799,11 @@ export function sanitizeCrmListRow_({
 
   // E. Apply sticky correction (prevents time-drift) or user override
   const hasAnyIssue = issues.length > 0;
+  const stickyIssues = Array.isArray(stickyExisting?.issues) ? stickyExisting.issues : [];
+  const stickySupersededByMissingYear =
+    issues.includes("missing_year") &&
+    !issues.includes("unparseable_date") &&
+    stickyIssues.includes("unparseable_date");
   let handledByOverride = false;
   if (userOverride) {
     if (userOverride.keepExistingConfirmedDates && existingConfirmedJob?.startSerial && existingConfirmedJob?.endSerial) {
@@ -1423,6 +1822,7 @@ export function sanitizeCrmListRow_({
   } else if (
     stickyExisting &&
     stickyExisting.status === "paused_closed_month" &&
+    !stickySupersededByMissingYear &&
     Number.isFinite(Number(stickyExisting.proposedStartSerial)) &&
     Number.isFinite(Number(stickyExisting.proposedEndSerial))
   ) {
@@ -1434,7 +1834,13 @@ export function sanitizeCrmListRow_({
       alternatives = stickyExisting.alternatives;
     }
     if (stickyExisting.confidence === "low") confidence = "low";
-  } else if (hasAnyIssue && stickyExisting && Number.isFinite(Number(stickyExisting.appliedStartSerial)) && Number.isFinite(Number(stickyExisting.appliedEndSerial))) {
+  } else if (
+    hasAnyIssue &&
+    stickyExisting &&
+    !stickySupersededByMissingYear &&
+    Number.isFinite(Number(stickyExisting.appliedStartSerial)) &&
+    Number.isFinite(Number(stickyExisting.appliedEndSerial))
+  ) {
     startSerial = Number(stickyExisting.appliedStartSerial);
     endSerial = Number(stickyExisting.appliedEndSerial);
     F = startSerial;
@@ -1468,7 +1874,8 @@ export function sanitizeCrmListRow_({
   const hasDateIssue = issues.some((i) =>
     i === "end_before_start" ||
     i === "derived_start_after_end" ||
-    i === "unparseable_date"
+    i === "unparseable_date" ||
+    i === "missing_year"
   );
 
   // F. Confirmed closed-month guard (only when CRM drives Confirmed / auto-copies brand-new Confirmed with illegal dates, and ONLY when moving into a closed period)

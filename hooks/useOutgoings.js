@@ -67,6 +67,9 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
   });
   const [outgoingsPlacing, setOutgoingsPlacingState] = useState(null);
   const outgoingsPlacingRef = useRef(null);
+  const latestOutgoingsGridReqIdRef = useRef(0);
+  const latestOutgoingsInboxReqIdRef = useRef(0);
+  const latestDirectCostsJobsReqIdRef = useRef(0);
 
   const setOutgoingsPlacing = (val) => {
     outgoingsPlacingRef.current = val;
@@ -110,6 +113,9 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
       }
       return;
     }
+
+    const gridReqId = ++latestOutgoingsGridReqIdRef.current;
+    const inboxReqId = ++latestOutgoingsInboxReqIdRef.current;
 
     const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : String(client.clientSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
     const cleanMasterId = client.masterSheetId ? (cleanSheetId ? cleanSheetId(client.masterSheetId) : String(client.masterSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1")) : null;
@@ -284,6 +290,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
           const inFlightGrid = getInFlightPrefetch(`outgoings_${cleanId}`);
           if (inFlightGrid) {
             await inFlightGrid.catch(() => null);
+            if (latestOutgoingsGridReqIdRef.current !== gridReqId) return;
             const freshGrid = getCachedClientData(client.clientSheetId, "outgoings");
             if (hasValidContractors(freshGrid?.data)) {
               applyGridData(freshGrid.data);
@@ -298,12 +305,16 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
           body: JSON.stringify({ action: "get_outgoings", clientSheetId: client.clientSheetId, bypassCache }),
         });
         const gridData = await gridRes.json().catch(() => ({ success: false, error: `Server returned status ${gridRes.status}` }));
+        if (latestOutgoingsGridReqIdRef.current !== gridReqId) return;
         applyGridData(gridData, gridFetchEpoch);
       } catch (e) {
+        if (latestOutgoingsGridReqIdRef.current !== gridReqId) return;
         console.error("loadOutgoings grid error:", e);
         if (!hasGridCached) setOutgoingsError(e?.message || "Network error while loading expenses.");
       } finally {
-        setOutgoingsLoading(false);
+        if (latestOutgoingsGridReqIdRef.current === gridReqId) {
+          setOutgoingsLoading(false);
+        }
       }
     };
 
@@ -314,6 +325,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
           const inFlightInbox = getInFlightPrefetch(`outgoings_inbox_${cleanMasterId}`);
           if (inFlightInbox) {
             await inFlightInbox.catch(() => null);
+            if (latestOutgoingsInboxReqIdRef.current !== inboxReqId) return;
             const freshInbox = getCachedClientData(client.clientSheetId, "outgoings_inbox");
             if (freshInbox?.data?.inbox) {
               applyInboxData(freshInbox.data);
@@ -329,11 +341,15 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
           body: JSON.stringify({ action: "get_outgoings_inbox", clientSheetId: client.clientSheetId, masterSheetId: client.masterSheetId, bypassCache: requestInboxBypass }),
         });
         const inboxData = await inboxRes.json().catch(() => ({ success: false, error: `Server returned status ${inboxRes.status}` }));
+        if (latestOutgoingsInboxReqIdRef.current !== inboxReqId) return;
         applyInboxData(inboxData, inboxFetchEpoch);
       } catch (e) {
+        if (latestOutgoingsInboxReqIdRef.current !== inboxReqId) return;
         console.error("loadOutgoings inbox error:", e);
       } finally {
-        setOutgoingsInboxLoading(false);
+        if (latestOutgoingsInboxReqIdRef.current === inboxReqId) {
+          setOutgoingsInboxLoading(false);
+        }
       }
     };
 
@@ -342,6 +358,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
 
   const loadDirectCostsJobs = async (client, showAll, bypassCache = false, silent = false) => {
     if (!client?.clientSheetId) return;
+    const reqId = ++latestDirectCostsJobsReqIdRef.current;
     const cacheKey = showAll ? "direct_costs_jobs_all" : "direct_costs_jobs_active";
     const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : String(client.clientSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
     const cached = (!bypassCache && !silent) ? getCachedClientData(client.clientSheetId, cacheKey) : null;
@@ -358,6 +375,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
       if (inFlight) {
         try {
           await inFlight;
+          if (latestDirectCostsJobsReqIdRef.current !== reqId) return;
           const fresh = getCachedClientData(client.clientSheetId, cacheKey);
           if (fresh?.data?.jobs) {
             setDirectCostsJobs(fresh.data.jobs);
@@ -375,12 +393,17 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
         body: JSON.stringify({ action: "get_direct_costs_jobs", clientSheetId: client.clientSheetId, showAll: !!showAll, bypassCache }),
       });
       const data = await res.json();
+      if (latestDirectCostsJobsReqIdRef.current !== reqId) return;
       if (data.success) {
         setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
         setDirectCostsJobs(data.jobs);
       }
-    } catch (e) { console.error("loadDirectCostsJobs error:", e); }
-    finally { if (!silent) setDirectCostsLoading(false); }
+    } catch (e) {
+      if (latestDirectCostsJobsReqIdRef.current !== reqId) return;
+      console.error("loadDirectCostsJobs error:", e);
+    } finally {
+      if (!silent && latestDirectCostsJobsReqIdRef.current === reqId) setDirectCostsLoading(false);
+    }
   };
 
   return {

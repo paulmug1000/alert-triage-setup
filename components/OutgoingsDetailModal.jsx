@@ -1,7 +1,9 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { formatCurrency, JobDateInput, toSheetDateFormat } from "./JobsView";
 import { useAppGlobals } from "../hooks/useAppGlobals";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import { stripRowInfo, isPlaceholderExpense, parseSheetDate } from "../utils/helpers";
 
 export default function OutgoingsDetailModal({
@@ -9,8 +11,11 @@ export default function OutgoingsDetailModal({
   target,
   onClose,
   onDeleted,
+  onSaved,
   isAdmin = false
 }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
+  const bodyRef = useRef(null);
   const { allClientsMap } = useAppGlobals();
   const [description, setDescription] = useState("");
   const [amountVal, setAmountVal] = useState("");
@@ -430,9 +435,14 @@ export default function OutgoingsDetailModal({
       if (!data.success) throw new Error(data.error || "Failed to update outgoings entry");
 
       setExistingBlocks(blocks);
-      setSavedSuccess(true);
       setOperationError("");
-      setTimeout(() => setSavedSuccess(false), 3500);
+      setSavedSuccess(false);
+      if (typeof onSaved === "function") {
+        try { onSaved({ target, blocks, cellTotal: newCellTotal }); } catch (e) { console.error("OutgoingsDetailModal onSaved error:", e); }
+      }
+      if (typeof onClose === "function") {
+        onClose(true);
+      }
     } catch (err) {
       setOperationError("Error saving outgoings entry: " + err.message);
     } finally {
@@ -498,28 +508,38 @@ export default function OutgoingsDetailModal({
     }
   };
 
-  return (
+  const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Expense details"
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.65)",
         zIndex: 1100,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: "20px"
+        padding: mobileViewport ? "6px" : "20px",
+        boxSizing: "border-box"
       }}
       onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget) onClose(false);
       }}
     >
       <div
+        className="outgoings-detail-modal-card"
         style={{
           background: "#ffffff",
           borderRadius: "12px",
-          width: "min(94vw, 680px)",
-          maxHeight: "90vh",
+          width: mobileViewport ? "100%" : "min(94vw, 680px)",
+          height: mobileViewport ? "100%" : undefined,
+          maxHeight: mobileViewport ? "100%" : "90dvh",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 25px 50px -12px rgba(0,0,0,0.35)",
@@ -529,13 +549,14 @@ export default function OutgoingsDetailModal({
         {/* Header */}
         <div
           style={{
-            padding: "16px 24px",
+            padding: mobileViewport ? "12px 16px" : "16px 24px",
             borderBottom: "1px solid #e2e8f0",
             background: "#ffffff",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            gap: "12px"
+            gap: "12px",
+            flexShrink: 0
           }}
         >
           <div>
@@ -581,7 +602,7 @@ export default function OutgoingsDetailModal({
 
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => onClose(false)}
             style={{
               background: "#f1f5f9",
               border: "1px solid #e2e8f0",
@@ -598,7 +619,11 @@ export default function OutgoingsDetailModal({
         </div>
 
         {/* Content */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "20px 24px", display: "flex", flexDirection: "column", gap: "16px" }}>
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: mobileViewport ? "14px 16px" : "20px 24px", display: "flex", flexDirection: "column", gap: "16px", overscrollBehavior: "contain" }}
+        >
           {/* Overdue / Alert notice */}
           {target.weeksAgo && (
             <div
@@ -770,14 +795,15 @@ export default function OutgoingsDetailModal({
         {/* Footer */}
         <div
           style={{
-            padding: "14px 24px",
+            padding: mobileViewport ? "12px 16px" : "14px 24px",
             borderTop: "1px solid #e2e8f0",
             background: "#f8fafc",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             flexWrap: "wrap",
-            gap: "10px"
+            gap: "10px",
+            flexShrink: 0
           }}
         >
           <div>
@@ -890,7 +916,7 @@ export default function OutgoingsDetailModal({
 
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => onClose(false)}
               style={{
                 padding: "6px 16px",
                 borderRadius: "6px",
@@ -907,6 +933,20 @@ export default function OutgoingsDetailModal({
           </div>
         </div>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .outgoings-detail-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .outgoings-detail-modal-card select,
+          .outgoings-detail-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

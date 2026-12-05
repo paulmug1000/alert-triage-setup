@@ -1,10 +1,11 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { useAppGlobals } from "./useAppGlobals";
 
 export function useJobs(initialClient = null) {
   const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce, cleanSheetId } = useAppGlobals();
 
   const [jobsClient, setJobsClient] = useState(initialClient);
+  const latestJobsReqIdRef = useRef(0);
   const [jobsTab, setJobsTab] = useState("All");
   const [jobsSortBy, setJobsSortBy] = useState("startDateDesc");
   const [jobsData, setJobsData] = useState(() => {
@@ -125,6 +126,7 @@ export function useJobs(initialClient = null) {
 
   const loadJobsData = useCallback(async (client, tabName = "All", bypassCache = false, silent = false) => {
     if (!client?.clientSheetId) return;
+    const reqId = ++latestJobsReqIdRef.current;
 
     if (client.hasAccountingIntegration !== undefined) {
       setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
@@ -168,6 +170,7 @@ export function useJobs(initialClient = null) {
       if (inFlight) {
         try {
           await inFlight;
+          if (latestJobsReqIdRef.current !== reqId) return;
           const fresh = getCachedClientData(client.clientSheetId, cacheKey);
           if (fresh?.data?.jobs) {
             setJobsData(fresh.data.jobs);
@@ -220,6 +223,7 @@ export function useJobs(initialClient = null) {
       const data = (!bypassCache && tabName === "All" && typeof safeFetchOnce === "function")
         ? await safeFetchOnce(`jobs_${cleanId}`, doFetch, true)
         : await doFetch();
+      if (latestJobsReqIdRef.current !== reqId) return;
       if (data?.success) {
         setJobsData(data.jobs);
         if (data.productLines) setProductLines(data.productLines);
@@ -239,10 +243,11 @@ export function useJobs(initialClient = null) {
         setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
       }
     } catch (e) {
+      if (latestJobsReqIdRef.current !== reqId) return;
       console.error("loadJobsData error:", e);
       setJobsLoadError(e?.message || "Could not load jobs. Please retry.");
     } finally {
-      setJobsLoading(false);
+      if (latestJobsReqIdRef.current === reqId) setJobsLoading(false);
     }
   }, [cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce]);
 

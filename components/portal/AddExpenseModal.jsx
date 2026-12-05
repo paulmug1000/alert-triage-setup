@@ -1,5 +1,7 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 
 export default function AddExpenseModal({ clientSheetId, clientName, onClose, onSuccess }) {
   const [name, setName] = useState("");
@@ -7,6 +9,8 @@ export default function AddExpenseModal({ clientSheetId, clientName, onClose, on
   const [vat, setVat] = useState("Yes");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState(null);
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = useRef(null);
 
   const handleSubmit = async (e) => {
     e?.preventDefault();
@@ -51,30 +55,53 @@ export default function AddExpenseModal({ clientSheetId, clientName, onClose, on
     }
   };
 
-  return (
+  const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Add expense"
       style={{
         position: "fixed",
-        inset: 0,
-        backgroundColor: "rgba(15, 23, 42, 0.6)",
-        backdropFilter: "blur(4px)",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         zIndex: 2000,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: "1rem",
+        padding: mobileViewport ? "8px" : "1rem",
+        boxSizing: "border-box",
         fontFamily: "'Kumbh Sans', sans-serif",
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isSubmitting) onClose();
       }}
     >
       <div
+        aria-hidden="true"
+        onClick={() => {
+          if (!isSubmitting) onClose();
+        }}
         style={{
+          position: "absolute",
+          inset: 0,
+          backgroundColor: "rgba(15, 23, 42, 0.6)",
+          backdropFilter: "blur(4px)",
+          WebkitBackdropFilter: "blur(4px)",
+          zIndex: 0,
+        }}
+      />
+      <div
+        className="portal-add-expense-modal-card"
+        style={{
+          position: "relative",
+          zIndex: 1,
           background: "#ffffff",
           borderRadius: "12px",
           width: "100%",
-          maxWidth: "460px",
+          maxWidth: mobileViewport ? "100%" : "460px",
+          maxHeight: mobileViewport ? "100%" : "min(90dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
           boxShadow: "0 20px 40px -10px rgba(0, 0, 0, 0.2)",
           border: "1px solid #e2e8f0",
           overflow: "hidden",
@@ -86,9 +113,10 @@ export default function AddExpenseModal({ clientSheetId, clientName, onClose, on
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            padding: "16px 20px",
+            padding: mobileViewport ? "14px 16px" : "16px 20px",
             borderBottom: "1px solid #f1f5f9",
             background: "#f8fafc",
+            flexShrink: 0,
           }}
         >
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
@@ -134,7 +162,12 @@ export default function AddExpenseModal({ clientSheetId, clientName, onClose, on
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSubmit} style={{ padding: "20px" }}>
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}
+        >
+        <form onSubmit={handleSubmit} style={{ padding: mobileViewport ? "16px" : "20px" }}>
           {error && (
             <div
               style={{
@@ -289,9 +322,24 @@ export default function AddExpenseModal({ clientSheetId, clientName, onClose, on
             </button>
           </div>
         </form>
+        </div>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .portal-add-expense-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .portal-add-expense-modal-card select,
+          .portal-add-expense-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }
 
 const labelStyle = {

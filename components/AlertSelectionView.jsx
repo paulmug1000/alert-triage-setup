@@ -159,7 +159,7 @@ export default function AlertSelectionView({
   };
 
   const { setNavTaskCount, setSnoozedTaskCount, refreshTaskCount } = useTasks();
-  const { allClientsMap, automationCommanderSheetId } = useAppGlobals();
+  const { allClientsMap, automationCommanderSheetId, invalidateCachedClientData } = useAppGlobals();
 
   const {
     selectedClient, clientAlerts, setClientAlerts, clientNoActionAlerts, proactiveAlerts,
@@ -4246,7 +4246,15 @@ export default function AlertSelectionView({
           isOpen={Boolean(viewingJobTarget)}
           target={viewingJobTarget}
           isAdmin={isAdmin}
-          onClose={() => setViewingJobTarget(null)}
+          onClose={(saved) => {
+            const target = viewingJobTarget;
+            setViewingJobTarget(null);
+            if (saved === true && target) {
+              const cName = target.clientName || target.client?.clientName || selectedClient?.clientName;
+              const sheetId = target.clientSheetId || target.client?.clientSheetId || selectedClient?.clientSheetId || (cName && allClientsMap?.[cName]?.clientSheetId) || "";
+              if (sheetId) invalidateCachedClientData?.(sheetId);
+            }
+          }}
         />
       )}
 
@@ -4254,7 +4262,15 @@ export default function AlertSelectionView({
         <OutgoingsDetailModal
           isOpen={Boolean(viewingOutgoingsTarget)}
           target={viewingOutgoingsTarget}
-          onClose={() => setViewingOutgoingsTarget(null)}
+          onClose={(saved) => {
+            const target = viewingOutgoingsTarget;
+            setViewingOutgoingsTarget(null);
+            if (saved === true && target) {
+              const cName = target.clientName || target.client?.clientName || selectedClient?.clientName;
+              const sheetId = target.clientSheetId || target.client?.clientSheetId || selectedClient?.clientSheetId || (cName && allClientsMap?.[cName]?.clientSheetId) || "";
+              if (sheetId) invalidateCachedClientData?.(sheetId);
+            }
+          }}
           onDeleted={handleOutgoingsDeleted}
           isAdmin={isAdmin}
         />

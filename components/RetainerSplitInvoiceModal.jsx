@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 
 export default function RetainerSplitInvoiceModal({
@@ -28,6 +30,8 @@ export default function RetainerSplitInvoiceModal({
     || alertMeta?.masterSheetId
     || (effectiveClientName && allClientsMap?.[effectiveClientName]?.masterSheetId)
     || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.masterSheetId);
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = useRef(null);
 
   const [loading, setLoading] = useState(true);
   const [preview, setPreview] = useState(null);
@@ -197,19 +201,67 @@ export default function RetainerSplitInvoiceModal({
     }
   };
 
-  return (
+  const modalContent = (
     <div
-      style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center" }}
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Split invoice - ${alertMeta?.endClientName || ""}`}
+      style={{
+        position: "fixed",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
+        background: "rgba(0,0,0,0.5)",
+        zIndex: 1000,
+        display: "flex",
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
+      }}
       onClick={e => { if (e.target === e.currentTarget) close(); }}
     >
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 520px)", maxHeight: "88vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+      <div
+        className="retainer-split-modal-card"
+        style={{
+          background: "#fff",
+          borderRadius: "12px",
+          width: mobileViewport ? "100%" : "min(92vw, 520px)",
+          maxWidth: mobileViewport ? "100%" : "520px",
+          maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
+        }}
+      >
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px",
+          borderBottom: "1px solid #f1f5f9",
+          flexShrink: 0,
+        }}>
           <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>
             Split invoice - {alertMeta?.endClientName}
           </h3>
           {!applying && <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>}
         </div>
 
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px 18px" : "16px 24px 24px",
+            overscrollBehavior: "contain",
+          }}
+        >
         {(loading || applying) ? (
           <div style={{ padding: "30px 10px", display: "flex", flexDirection: "column", alignItems: "center", gap: "14px", textAlign: "center" }}>
             <Spinner size={32} color="#0891b2" />
@@ -352,7 +404,22 @@ export default function RetainerSplitInvoiceModal({
             </div>
           </>
         )}
+        </div>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .retainer-split-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .retainer-split-modal-card select,
+          .retainer-split-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

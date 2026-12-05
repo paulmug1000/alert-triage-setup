@@ -1,6 +1,8 @@
-import React, { useEffect, useMemo, useState, useCallback } from "react";
+import React, { useEffect, useMemo, useState, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
+import { useMobileVisualViewport } from "../hooks/useMobileVisualViewport";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 function getCurrencySymbol(currencyCode) {
@@ -622,6 +624,8 @@ export default function InvoiceDetailsModal({
   isAdmin,
   onClose,
 }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
+  const bodyRef = useRef(null);
   const close = useCallback(() => {
     if (typeof onClose === "function") onClose();
   }, [onClose]);
@@ -643,16 +647,25 @@ export default function InvoiceDetailsModal({
   const invNo = String(target.invoiceNo || target.ref || "").replace(/^#/, "").trim();
   const effectiveSurface = target.surface || surface || "pma";
 
-  return (
+  const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Invoice details${invNo ? ` · #${invNo}` : ""}`}
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(0,0,0,0.5)",
         zIndex: 10100,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) close();
@@ -662,14 +675,16 @@ export default function InvoiceDetailsModal({
         style={{
           background: "#fff",
           borderRadius: "12px",
-          padding: "24px",
-          width: "min(94vw, 680px)",
-          maxHeight: "88vh",
-          overflowY: "auto",
+          width: mobileViewport ? "100%" : "min(94vw, 680px)",
+          maxWidth: mobileViewport ? "100%" : "680px",
+          maxHeight: mobileViewport ? "100%" : "min(90dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
           boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px", borderBottom: "1px solid #f1f5f9", flexShrink: 0 }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
               Invoice details{invNo ? ` · #${invNo}` : ""}
@@ -690,6 +705,7 @@ export default function InvoiceDetailsModal({
           </button>
         </div>
 
+        <div ref={bodyRef} style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: mobileViewport ? "14px 16px" : "16px 24px", overscrollBehavior: "contain" }}>
         <InvoiceDetailsContent
           invoiceNo={invNo}
           masterSheetId={target.masterSheetId || invoicesClient?.masterSheetId}
@@ -700,8 +716,9 @@ export default function InvoiceDetailsModal({
           surface={effectiveSurface}
           isAdmin={isAdmin}
         />
+        </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "18px" }}>
+        <div style={{ display: "flex", justifyContent: "flex-end", padding: mobileViewport ? "12px 16px" : "14px 24px 20px", borderTop: "1px solid #f1f5f9", background: "#fff", flexShrink: 0 }}>
           <button
             type="button"
             onClick={close}
@@ -722,4 +739,9 @@ export default function InvoiceDetailsModal({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

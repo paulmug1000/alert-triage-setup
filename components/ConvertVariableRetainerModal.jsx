@@ -1,6 +1,8 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import {
   stripCurrency,
   validateDateRange,
@@ -32,6 +34,8 @@ export default function ConvertVariableRetainerModal({
 }) {
   const parentRow = job?.rows?.[0] || job || {};
   const isPipeline = String(tabName || "").trim().toLowerCase() === "pipeline";
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = React.useRef(null);
 
   const initialClient = String(draft.client !== undefined ? draft.client : (parentRow.client || job?.client || "")).trim();
   const initialJobName = String(draft.jobName !== undefined ? draft.jobName : (parentRow.jobName || job?.jobName || "")).trim();
@@ -185,35 +189,53 @@ export default function ConvertVariableRetainerModal({
     }
   };
 
-  return (
+  const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Convert to variable-rate retainer"
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(15, 23, 42, 0.55)",
         zIndex: 1200,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: "16px",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
       }}
       onClick={(e) => {
         if (e.target === e.currentTarget) close();
       }}
     >
       <div
+        className="convert-var-retainer-modal-card"
         onClick={(e) => e.stopPropagation()}
         style={{
           background: "#ffffff",
           borderRadius: "12px",
-          padding: "22px 24px",
-          width: "min(92vw, 540px)",
-          maxHeight: "90vh",
-          overflowY: "auto",
+          width: mobileViewport ? "100%" : "min(92vw, 540px)",
+          maxWidth: mobileViewport ? "100%" : "540px",
+          maxHeight: mobileViewport ? "100%" : "min(90dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
           boxShadow: "0 20px 60px rgba(0,0,0,0.28)",
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: mobileViewport ? "14px 16px 12px" : "18px 24px 12px",
+          borderBottom: "1px solid #f1f5f9",
+          flexShrink: 0,
+        }}>
           <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: "700", color: "#0f172a" }}>
             Convert to variable-rate retainer
           </h3>
@@ -229,6 +251,17 @@ export default function ConvertVariableRetainerModal({
           )}
         </div>
 
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px 18px" : "16px 24px 22px",
+            overscrollBehavior: "contain",
+          }}
+        >
         {saving ? (
           <div style={{ padding: "32px 12px", display: "flex", flexDirection: "column", alignItems: "center", gap: "12px", textAlign: "center" }}>
             <Spinner size={32} color="#0284c7" />
@@ -427,7 +460,22 @@ export default function ConvertVariableRetainerModal({
             </div>
           </>
         )}
+        </div>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .convert-var-retainer-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .convert-var-retainer-modal-card select,
+          .convert-var-retainer-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

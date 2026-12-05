@@ -265,6 +265,7 @@ export default function InvoicesView({
   const [invoicesNewJob, setInvoicesNewJob] = useState(null);
   const [placeholderChoicePrompt, setPlaceholderChoicePrompt] = useState(null);
   const [selectedJobForDetail, setSelectedJobForDetail] = useState(null);
+  const getNewRowSavingKey = (j) => `newrow-${j?.jobUuid || j?.rows?.[0]?.rowNum || `${j?.client || ""}|||${j?.jobName || ""}`}`;
   const jobsSearchSectionRef = React.useRef(null);
   const jobsSearchFocusedRef = React.useRef(false);
 
@@ -575,7 +576,7 @@ export default function InvoicesView({
         monthLabel,
         sheetClientName: sheetClient,
         invoiceClientName: invClient,
-        savingKey: `newrow-${job.client}|||${job.jobName}`,
+        savingKey: getNewRowSavingKey(job),
         ...extraPromptProps,
       });
       return;
@@ -791,8 +792,11 @@ export default function InvoicesView({
       setInvoicesJobs((prev) => {
         if (!prev) return prev;
         return prev.map((j) => {
-          const sameJob = (job.jobUuid && j.jobUuid && j.jobUuid === job.jobUuid) ||
-            (j.jobName === job.jobName && j.client === job.client);
+          const sameJob = (job.jobUuid && j.jobUuid)
+            ? j.jobUuid === job.jobUuid
+            : (job.rows?.[0]?.rowNum && j.rows?.some((r) => Number(r.rowNum) === Number(job.rows[0].rowNum)))
+              ? true
+              : (!job.jobUuid && !job.rows?.[0]?.rowNum && j.jobName === job.jobName && j.client === job.client);
           if (!sameJob) return j;
           const updatedClient = shouldUpdateClientName ? effectiveClientName : j.client;
           const updatedJob = shouldUpdateJobName && effectiveJobName ? effectiveJobName : j.jobName;
@@ -2119,7 +2123,7 @@ export default function InvoicesView({
                                           const mUninvoiced = (mRevenue + mRecharged) - mTotalInvoiced;
                                           const rawRowInvoices = getJobInvoiceItems(mrJob, false);
                                           const displayInvoiceItems = groupSlotItemsForDisplay(rawRowInvoices, "invoice");
-                                          const isNewRowPlacing = invoicesSavingCell === `newrow-${mrJob.client}|||${mrJob.jobName}`;
+                                          const isNewRowPlacing = invoicesSavingCell === getNewRowSavingKey(mrJob);
                                           const isAnyRowPlacing = isNewRowPlacing || (mrJob.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
                                           const isSavingIntoEmptyOrNewSlot = isAnyRowPlacing && !displayInvoiceItems.some(item => `${item.rowNum}-${item.slotNum}` === invoicesSavingCell);
                                           const isLastMonthRow = mIdx === visibleMonths.length - 1 && hiddenFutureCount === 0;
@@ -2601,7 +2605,7 @@ export default function InvoicesView({
                                                 .map(s => ({ ...s, rowNum: jr.rowNum, slotNum: s.slotNum, client: job.client, jobName: job.jobName, isRetainer: true }))
                                               : getJobInvoiceItems(job, false);
                                             const displayInvoiceItems = groupSlotItemsForDisplay(rawRowInvoices, "invoice");
-                                            const isNewRowPlacing = invoicesSavingCell === `newrow-${job.client}|||${job.jobName}`;
+                                            const isNewRowPlacing = invoicesSavingCell === getNewRowSavingKey(job);
                                             const isAnyRowPlacing = isNewRowPlacing || jobRows.some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
                                             const isSavingIntoEmptyOrNewSlot = isAnyRowPlacing && !displayInvoiceItems.some(item => `${item.rowNum}-${item.slotNum}` === invoicesSavingCell);
 
@@ -2725,7 +2729,7 @@ export default function InvoicesView({
                                         {/* Actions Column */}
                                         <td style={{ padding: "8px 10px", verticalAlign: "top", textAlign: "center" }}>
                                           <div style={{ display: "flex", flexDirection: "column", gap: "6px", alignItems: "stretch", width: "100%", maxWidth: "160px", margin: "0 auto" }}>
-                                            {(invoicesSavingCell === `newrow-${job.client}|||${job.jobName}` || jobRows.some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`))) && (
+                                            {(invoicesSavingCell === getNewRowSavingKey(job) || jobRows.some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`))) && (
                                               <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", padding: "5px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: 600 }}>
                                                 <Spinner size={11} color="#2563eb" /> Saving...
                                               </div>
@@ -2904,7 +2908,7 @@ export default function InvoicesView({
                                       const rawRowInvoices = getJobInvoiceItems(mrJob, false);
                                       const displayInvoiceItems = groupSlotItemsForDisplay(rawRowInvoices, "invoice");
                                       const isAnyRowPlacing =
-                                        invoicesSavingCell === `newrow-${mrJob.client}|||${mrJob.jobName}` ||
+                                        invoicesSavingCell === getNewRowSavingKey(mrJob) ||
                                         (mrJob.rows || []).some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
 
                                       return (
@@ -3158,7 +3162,7 @@ export default function InvoicesView({
                                     const displayInvoiceItems = groupSlotItemsForDisplay(rawRowInvoices, "invoice");
                                     const monthLbl = isRetainer ? getRetainerRowMonthLabel(jr, rIdx, job) : "";
                                     const isAnyRowPlacing =
-                                      invoicesSavingCell === `newrow-${job.client}|||${job.jobName}` ||
+                                      invoicesSavingCell === getNewRowSavingKey(job) ||
                                       jobRows.some(r => String(invoicesSavingCell || "").startsWith(`${r.rowNum}-`));
 
                                     return (
@@ -3489,7 +3493,13 @@ export default function InvoicesView({
                                       <button
                                         type="button"
                                         onClick={() => {
-                                          const matchedJob = (invoicesJobs || []).find(j => j.client === inv.client && j.jobName === inv.jobName);
+                                          const matchedJob = (invoicesJobs || []).find((j) =>
+                                            (inv.jobUuid && j.jobUuid)
+                                              ? j.jobUuid === inv.jobUuid
+                                              : (inv.rowNum && j.rows?.some((r) => Number(r.rowNum) === Number(inv.rowNum)))
+                                                ? true
+                                                : (!inv.jobUuid && !inv.rowNum && j.client === inv.client && j.jobName === inv.jobName)
+                                          );
                                           setInvoicesEditSlot({
                                             rowNum: inv.rowNum,
                                             slotNum: inv.slotNum,

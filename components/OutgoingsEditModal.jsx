@@ -1,4 +1,6 @@
 import React, { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import Spinner from "./Spinner";
 import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
 
@@ -183,6 +185,8 @@ function CalendarDatePicker({ value, onChange, placeholder = "Select date" }) {
 
 export default function OutgoingsEditModal({ editCellData, outgoingsData, updateCell, updateCellsBatch, onReturnToInbox, onClose }) {
   const { contractor, colLetter, monthLabel } = editCellData;
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = useRef(null);
   const [blocks, setBlocks] = useState(
     (contractor.cells?.[colLetter]?.blocks || []).filter(b => !b.appId.startsWith("UNRECON-GAP"))
   );
@@ -373,22 +377,73 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
     }
   };
 
-  return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center" }}
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Edit ${contractor?.name || "outgoings"}`}
+      style={{
+        position: "fixed",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
+        background: "rgba(0,0,0,0.5)",
+        zIndex: 1000,
+        display: "flex",
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
+      }}
       onClick={e => { if (e.target === e.currentTarget && !saving) onClose(); }}>
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 660px)", maxHeight: "85vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)", position: "relative" }}>
+      <div
+        className="outgoings-edit-modal-card"
+        style={{
+          background: "#fff",
+          borderRadius: "12px",
+          width: mobileViewport ? "100%" : "min(92vw, 660px)",
+          maxWidth: mobileViewport ? "100%" : "660px",
+          maxHeight: mobileViewport ? "100%" : "min(85dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
+          position: "relative",
+        }}
+      >
         {saving && (
           <div style={{ position: "absolute", inset: 0, background: "rgba(255,255,255,0.8)", borderRadius: "12px", display: "flex", alignItems: "center", justifyContent: "center", gap: "8px", zIndex: 10, fontSize: "14px", color: "#0066cc", fontWeight: "600" }}>
             <Spinner size={16} color="#0066cc" /> Saving changes...
           </div>
         )}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px",
+          borderBottom: "1px solid #f1f5f9",
+          flexShrink: 0,
+        }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700" }}>{contractor.name}</h3>
             <div style={{ fontSize: "12px", color: "#666", marginTop: "2px" }}>{fmtMonthLabel(monthLabel)}</div>
           </div>
           <button onClick={onClose} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
         </div>
+
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px" : "16px 24px",
+            overscrollBehavior: "contain",
+          }}
+        >
 
         {/* ── SECTION 1: EXPENSES ────────────────────────────────────────── */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
@@ -848,7 +903,17 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
             {editError}
           </div>
         )}
-        <div style={{ display: "flex", gap: "8px", marginTop: "16px", justifyContent: "flex-end", borderTop: "1px solid #f0f0f0", paddingTop: "16px", alignItems: "center" }}>
+        </div>
+        <div style={{
+          display: "flex",
+          gap: "8px",
+          padding: mobileViewport ? "12px 16px" : "14px 24px 20px",
+          justifyContent: "flex-end",
+          borderTop: "1px solid #f0f0f0",
+          background: "#fff",
+          alignItems: "center",
+          flexShrink: 0,
+        }}>
           {savedMsg && <span style={{ fontSize: "13px", color: "#2e7d32", fontWeight: "600", marginRight: "auto" }}>{savedMsg}</span>}
           <button onClick={() => onClose()}
             style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>
@@ -860,6 +925,20 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
           </button>
         </div>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .outgoings-edit-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .outgoings-edit-modal-card select,
+          .outgoings-edit-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

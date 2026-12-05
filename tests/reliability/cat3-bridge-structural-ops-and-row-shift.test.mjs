@@ -215,6 +215,138 @@ test("F3.1 (Guarded): detectOutboundRowShiftHazard_ catches all 7 tabs, >5 row s
   assert.equal(resRealAnchorShift.shiftedMatchCount, 1);
   assert.equal(resRealAnchorShift.dominantOffset, -1);
 
+  // 3e. Anchorless Pipeline duplicate-named job renamed in place + new append does NOT trip when high-signal payload matches
+  const pipeSheet = [makeSparseRow(), makeSparseRow(), makeSparseRow(), makeSparseRow(), makeSparseRow()];
+  const pipeSupa = [makeSparseRow(), makeSparseRow(), makeSparseRow(), makeSparseRow(), makeSparseRow()];
+  pipeSheet[2][0] = "Acme Ltd";
+  pipeSheet[2][1] = "Retainer";
+  pipeSheet[2][32] = "5000";
+  pipeSheet[2][37] = "1-Jan-26";
+
+  pipeSupa[2][0] = "Acme Ltd";
+  pipeSupa[2][1] = "Retainer (Phase 1)";
+  pipeSupa[2][32] = "5000";
+  pipeSupa[2][37] = "1-Jan-26";
+  pipeSupa[3][0] = "Acme Ltd";
+  pipeSupa[3][1] = "Retainer";
+  pipeSupa[3][32] = "7500";
+  pipeSupa[3][37] = "1-Feb-26";
+
+  const resPipeRename = detectOutboundRowShiftHazard_("Pipeline", {
+    outboundCellChanges: [
+      { row0: 2, col0: 1, oldVal: "Retainer", newVal: "Retainer (Phase 1)" },
+      { row0: 3, col0: 0, oldVal: "", newVal: "Acme Ltd" },
+      { row0: 3, col0: 1, oldVal: "", newVal: "Retainer" },
+    ],
+    formulaCellsProtectedCount: 0,
+    supaValues: pipeSupa,
+    sheetValues: pipeSheet,
+  });
+  assert.equal(resPipeRename.tripped, false, "F3.1: Anchorless Pipeline in-place rename + append does not false-positive");
+  assert.equal(resPipeRename.shiftedMatchCount, 0);
+
+  // 3f. Real 1-row shift of anchorless Pipeline jobs STILL trips circuit breaker
+  const pipeRealShiftSupa = [makeSparseRow(), makeSparseRow(), makeSparseRow(), makeSparseRow(), makeSparseRow()];
+  pipeRealShiftSupa[3][0] = "Acme Ltd";
+  pipeRealShiftSupa[3][1] = "Retainer";
+  pipeRealShiftSupa[3][32] = "5000";
+  pipeRealShiftSupa[3][37] = "1-Jan-26";
+  const resPipeRealShift = detectOutboundRowShiftHazard_("Pipeline", {
+    outboundCellChanges: [
+      { row0: 3, col0: 0, oldVal: "", newVal: "Acme Ltd" },
+      { row0: 3, col0: 1, oldVal: "", newVal: "Retainer" },
+    ],
+    formulaCellsProtectedCount: 0,
+    supaValues: pipeRealShiftSupa,
+    sheetValues: pipeSheet,
+  });
+  assert.equal(resPipeRealShift.tripped, true, "F3.1: Real 1-row shift of anchorless Pipeline row trips circuit breaker");
+  assert.equal(resPipeRealShift.dominantOffset, -1);
+
+  // 3g. Salaries placeholder rename in place + new placeholder append does NOT trip, whereas real shift DOES trip
+  const makeSalRow = (len = 24) => new Array(len).fill("");
+  const salSheet = Array.from({ length: 10 }, () => makeSalRow());
+  const salSupa = Array.from({ length: 10 }, () => makeSalRow());
+  salSheet[4][0] = "TBC";
+  salSheet[4][1] = "Developer";
+  salSheet[4][4] = "50000";
+  salSheet[4][12] = "4166.67";
+
+  salSupa[4][0] = "Alice Smith";
+  salSupa[4][1] = "Developer";
+  salSupa[4][4] = "50000";
+  salSupa[4][12] = "4166.67";
+  salSupa[5][0] = "TBC";
+  salSupa[5][1] = "Developer";
+  salSupa[5][4] = "55000";
+  salSupa[5][12] = "4583.33";
+
+  const resSalRename = detectOutboundRowShiftHazard_("Salaries", {
+    outboundCellChanges: [
+      { row0: 4, col0: 0, oldVal: "TBC", newVal: "Alice Smith" },
+      { row0: 5, col0: 0, oldVal: "", newVal: "TBC" },
+      { row0: 5, col0: 1, oldVal: "", newVal: "Developer" },
+    ],
+    formulaCellsProtectedCount: 0,
+    supaValues: salSupa,
+    sheetValues: salSheet,
+  });
+  assert.equal(resSalRename.tripped, false, "F3.1: Salaries in-place placeholder rename + append does not false-positive");
+
+  const salShiftSupa = Array.from({ length: 10 }, () => makeSalRow());
+  salShiftSupa[5][0] = "TBC";
+  salShiftSupa[5][1] = "Developer";
+  salShiftSupa[5][4] = "50000";
+  const resSalShift = detectOutboundRowShiftHazard_("Salaries", {
+    outboundCellChanges: [
+      { row0: 5, col0: 0, oldVal: "", newVal: "TBC" },
+      { row0: 5, col0: 1, oldVal: "", newVal: "Developer" },
+    ],
+    formulaCellsProtectedCount: 0,
+    supaValues: salShiftSupa,
+    sheetValues: salSheet,
+  });
+  assert.equal(resSalShift.tripped, true, "F3.1: Real Salaries row shift STILL trips circuit breaker");
+
+  // 3h. Outgoings rename sharing {App ID: ...} note + new append does NOT trip, whereas real shift DOES trip
+  const makeOutgRow = (len = 24) => new Array(len).fill("");
+  const outgSheet = Array.from({ length: 20 }, () => makeOutgRow());
+  const outgSupa = Array.from({ length: 20 }, () => makeOutgRow());
+  outgSheet[14][0] = "Contractor A";
+  outgSheet[14][1] = "Yes";
+  outgSheet[14][6] = "1200";
+  outgSupa[14][0] = "Contractor A Ltd";
+  outgSupa[14][1] = "Yes";
+  outgSupa[14][6] = "1200";
+  outgSupa[15][0] = "Contractor A";
+  outgSupa[15][1] = "Yes";
+  outgSupa[15][6] = "900";
+  const resOutgRename = detectOutboundRowShiftHazard_("Outgoings", {
+    outboundCellChanges: [
+      { row0: 14, col0: 0, oldVal: "Contractor A", newVal: "Contractor A Ltd" },
+      { row0: 15, col0: 0, oldVal: "", newVal: "Contractor A" },
+    ],
+    formulaCellsProtectedCount: 0,
+    supaValues: outgSupa,
+    sheetValues: outgSheet,
+    supaNotes: { "14:6": "Work\n{App ID: exp-100}" },
+    sheetNotes: { "14:6": "Work\n{App ID: exp-100}" },
+  });
+  assert.equal(resOutgRename.tripped, false, "F3.1: Outgoings row rename sharing App ID note + append does not false-positive");
+
+  const outgShiftSupa = Array.from({ length: 20 }, () => makeOutgRow());
+  outgShiftSupa[15][0] = "Contractor A";
+  outgShiftSupa[15][1] = "Yes";
+  const resOutgShift = detectOutboundRowShiftHazard_("Outgoings", {
+    outboundCellChanges: [{ row0: 15, col0: 0, oldVal: "", newVal: "Contractor A" }],
+    formulaCellsProtectedCount: 0,
+    supaValues: outgShiftSupa,
+    sheetValues: outgSheet,
+    supaNotes: { "15:6": "Work\n{App ID: exp-100}" },
+    sheetNotes: { "14:6": "Work\n{App ID: exp-100}" },
+  });
+  assert.equal(resOutgShift.tripped, true, "F3.1: Real Outgoings row shift sharing App ID note STILL trips circuit breaker");
+
   // 4. checkAndSyncClientSheetBridge commits inbound writes to Supabase BEFORE tripping hazard on Confirmed
   const clientName = "Client Cat3 F31";
   const clientId = makeSyntheticUuid(3101);

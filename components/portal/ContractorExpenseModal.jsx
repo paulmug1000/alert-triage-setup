@@ -1,6 +1,8 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidDateInputValue } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -75,6 +77,8 @@ export default function ContractorExpenseModal({
   const [viewingDetails, setViewingDetails] = useState(false);
   const [error, setError] = useState(null);
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen && contractor));
+  const bodyRef = useRef(null);
 
   React.useEffect(() => {
     if (isOpen) {
@@ -261,31 +265,52 @@ export default function ContractorExpenseModal({
     }
   };
 
-  return (
+  const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={viewingDetails ? "Expense details" : (isNew ? "Add contractor expense" : "Edit contractor expense")}
       style={{
         position: "fixed",
-        inset: 0,
-        backgroundColor: "rgba(15, 23, 42, 0.45)",
-        backdropFilter: "blur(2px)",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 9999,
-        padding: "1rem",
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isSaving && !isDeleting) onClose();
+        padding: mobileViewport ? "8px" : "1rem",
+        boxSizing: "border-box",
       }}
     >
       <div
+        aria-hidden="true"
+        onClick={() => {
+          if (!isSaving && !isDeleting) onClose();
+        }}
         style={{
+          position: "absolute",
+          inset: 0,
+          backgroundColor: "rgba(15, 23, 42, 0.45)",
+          backdropFilter: "blur(2px)",
+          WebkitBackdropFilter: "blur(2px)",
+          zIndex: 0,
+        }}
+      />
+      <div
+        className="portal-contractor-expense-modal-card"
+        style={{
+          position: "relative",
+          zIndex: 1,
           background: "#ffffff",
           borderRadius: "12px",
           width: "100%",
-          maxWidth: viewingDetails ? "720px" : "500px",
-          maxHeight: "90vh",
-          overflowY: "auto",
+          maxWidth: mobileViewport ? "100%" : (viewingDetails ? "720px" : "500px"),
+          height: mobileViewport ? "100%" : undefined,
+          maxHeight: mobileViewport ? "100%" : "90dvh",
+          overflow: "hidden",
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.1), 0 10px 10px -5px rgba(0, 0, 0, 0.04)",
           border: "1px solid #e2e8f0",
           display: "flex",
@@ -295,12 +320,13 @@ export default function ContractorExpenseModal({
         {/* Header */}
         <div
           style={{
-            padding: "1.25rem 1.5rem",
+            padding: mobileViewport ? "14px 16px" : "1.25rem 1.5rem",
             borderBottom: "1px solid #e2e8f0",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             background: "#f8fafc",
+            flexShrink: 0,
           }}
         >
           <div>
@@ -382,6 +408,11 @@ export default function ContractorExpenseModal({
         </div>
 
         {/* Body */}
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}
+        >
         {viewingDetails ? (
           <div style={{ padding: "1.25rem 1.5rem" }}>
             <ExpenseDetailsContent
@@ -727,9 +758,24 @@ export default function ContractorExpenseModal({
           </div>
         </form>
         )}
+        </div>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .portal-contractor-expense-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .portal-contractor-expense-modal-card select,
+          .portal-contractor-expense-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }
 
 const labelStyle = {

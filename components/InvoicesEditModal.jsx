@@ -598,9 +598,16 @@ export default function InvoicesEditModal({
 
   const filteredTargetJobs = useMemo(() => {
     const cleanSearch = jobSearch.trim().toLowerCase();
+    const sourceUuid = editSlot.jobUuid || job?.jobUuid || null;
     return (jobsList || []).filter(j => {
-      // Exclude the current job
-      if (j.jobName === jobName && (j.client === jobClient || !j.client)) return false;
+      // Exclude the current job using identity first so duplicate-named sibling jobs remain selectable
+      if (sourceUuid && j.jobUuid) {
+        if (String(j.jobUuid) === String(sourceUuid)) return false;
+      } else if (rowNum && (j.rows || []).some((r) => Number(r.rowNum) === Number(rowNum))) {
+        return false;
+      } else if (j.jobName === jobName && (j.client === jobClient || !j.client)) {
+        return false;
+      }
       if (!cleanSearch) return true;
       return (
         String(j.jobName || "").toLowerCase().includes(cleanSearch) ||
@@ -608,7 +615,7 @@ export default function InvoicesEditModal({
         String(j.projectCode || "").toLowerCase().includes(cleanSearch)
       );
     });
-  }, [jobsList, jobSearch, jobName, jobClient]);
+  }, [jobsList, jobSearch, jobName, jobClient, editSlot.jobUuid, job?.jobUuid, rowNum]);
 
   const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: mobileViewport ? "16px" : "14px", boxSizing: "border-box" };
   const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };
@@ -903,10 +910,18 @@ export default function InvoicesEditModal({
                   No available jobs found.
                 </div>
               ) : (
-                filteredTargetJobs.map(j => {
-                  const jKey = `${j.client}|||${j.jobName}`;
+                filteredTargetJobs.map((j, jIdx) => {
+                  const jKey = j.jobUuid || (j.rows?.[0]?.rowNum ? `row-${j.rows[0].rowNum}` : `${j.client}|||${j.jobName}|||${jIdx}`);
                   const rev = parseFloat(String(j.rows?.[0]?.revenue || "0").replace(/[£$€,\s]/g, "")) || 0;
-                  const isMovingToThis = saving && selectedTargetJob && selectedTargetJob.jobName === j.jobName && selectedTargetJob.client === j.client;
+                  const isMovingToThis = Boolean(
+                    saving &&
+                    selectedTargetJob &&
+                    ((selectedTargetJob.jobUuid && j.jobUuid)
+                      ? selectedTargetJob.jobUuid === j.jobUuid
+                      : (selectedTargetJob.rows?.[0]?.rowNum && j.rows?.[0]?.rowNum)
+                        ? Number(selectedTargetJob.rows[0].rowNum) === Number(j.rows[0].rowNum)
+                        : (selectedTargetJob.jobName === j.jobName && selectedTargetJob.client === j.client))
+                  );
                   return (
                     <div
                       key={jKey}

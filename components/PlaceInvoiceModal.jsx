@@ -1,5 +1,7 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import { isPlaceholderInvoice, isDraftInvoice, isVariableRetainerRow, parseSheetDate, isNoEndDateSentinel } from "../utils/helpers";
@@ -54,6 +56,8 @@ export default function PlaceInvoiceModal({
   isAdmin = false,
   allowJobNameEdit = false,
 }) {
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
+  const bodyRef = useRef(null);
   const invoiceList = useMemo(
     () => (Array.isArray(invoices) && invoices.length > 0 ? invoices : invoice ? [invoice] : []),
     [invoices, invoice]
@@ -779,37 +783,55 @@ export default function PlaceInvoiceModal({
 
   const primaryInv = invoiceList[0];
 
-  return (
+  const modalContent = (
     <div
       className="pma-place-modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={isMulti ? `Place ${invoiceList.length} invoices on job` : "Place invoice on job"}
       style={{
         position: "fixed",
-        inset: 0,
-        backgroundColor: "rgba(15, 23, 42, 0.45)",
-        backdropFilter: "blur(2px)",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         display: "flex",
-        alignItems: "flex-start",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
         zIndex: 2200,
-        padding: "16px",
-        overflowY: "auto",
+        padding: mobileViewport ? "6px" : "16px",
         boxSizing: "border-box",
       }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !isSaving) onClose?.();
-      }}
     >
+      <div
+        aria-hidden="true"
+        onClick={() => {
+          if (!isSaving) onClose?.();
+        }}
+        style={{
+          position: "absolute",
+          inset: 0,
+          backgroundColor: "rgba(15, 23, 42, 0.45)",
+          backdropFilter: "blur(2px)",
+          WebkitBackdropFilter: "blur(2px)",
+          zIndex: 0,
+        }}
+      />
       <style>{`
         @media (max-width: 768px) {
           .pma-place-modal-backdrop {
-            padding: 10px !important;
+            padding: 6px !important;
           }
           .pma-place-modal-card {
             width: 100% !important;
-            padding: 16px !important;
-            max-height: calc(100dvh - 20px) !important;
+            height: 100% !important;
+            max-height: 100% !important;
           }
-          .pma-place-modal-input {
+          .pma-place-modal-input,
+          .pma-place-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .pma-place-modal-card select,
+          .pma-place-modal-card textarea {
             font-size: 16px !important;
           }
         }
@@ -817,13 +839,16 @@ export default function PlaceInvoiceModal({
       <div
         className="pma-place-modal-card"
         style={{
+          position: "relative",
+          zIndex: 1,
           background: "#ffffff",
           borderRadius: "12px",
-          width: isMulti ? "min(94vw, 620px)" : "min(94vw, 560px)",
-          maxHeight: "calc(100dvh - 32px)",
-          overflowY: "auto",
-          margin: "auto 0",
-          padding: "22px 24px",
+          width: mobileViewport ? "100%" : (isMulti ? "min(94vw, 620px)" : "min(94vw, 560px)"),
+          height: mobileViewport ? "100%" : undefined,
+          maxHeight: mobileViewport ? "100%" : "min(90dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
           boxShadow: "0 25px 60px rgba(0,0,0,0.3)",
           border: "1px solid #e2e8f0",
           boxSizing: "border-box",
@@ -831,7 +856,7 @@ export default function PlaceInvoiceModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "14px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px", borderBottom: "1px solid #f1f5f9", flexShrink: 0 }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "17px", fontWeight: "700", color: "#0f172a" }}>
               {isMulti ? `Place ${invoiceList.length} invoices on job` : "Place invoice on job"}
@@ -850,6 +875,18 @@ export default function PlaceInvoiceModal({
             ×
           </button>
         </div>
+
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px" : "16px 24px",
+            overscrollBehavior: "contain",
+          }}
+        >
 
         {/* Target job + invoice summary */}
         <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 14px", marginBottom: "14px", fontSize: "13px" }}>
@@ -1228,9 +1265,10 @@ export default function PlaceInvoiceModal({
             {displayedError}
           </div>
         )}
+        </div>
 
         {/* Footer actions */}
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "4px" }}>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", padding: mobileViewport ? "12px 16px" : "14px 24px 20px", borderTop: "1px solid #f1f5f9", background: "#fff", flexShrink: 0 }}>
           <button
             type="button"
             onClick={onClose}
@@ -1282,4 +1320,9 @@ export default function PlaceInvoiceModal({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

@@ -1,9 +1,13 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import DateInput from "./DateInput";
 import { validateDateRange } from "../utils/helpers";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 
 export default function CreateRetainerModal({ clientName: agencyClientName, clientSheetId, masterSheetId, onClose, onCreated }) {
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = React.useRef(null);
   const [endClientName, setEndClientName] = React.useState("");
   const [jobName, setJobName] = React.useState("");
   const [monthlyRevenue, setMonthlyRevenue] = React.useState("");
@@ -82,14 +86,61 @@ export default function CreateRetainerModal({ clientName: agencyClientName, clie
     } catch (e) { setError(e.message); setSaving(false); setSavingMessage(""); }
   };
 
-  return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center" }}
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Create retainer - ${agencyClientName}`}
+      style={{
+        position: "fixed",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
+        background: "rgba(0,0,0,0.5)",
+        zIndex: 1000,
+        display: "flex",
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
+      }}
       onClick={e => { if (e.target === e.currentTarget) close(); }}>
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 520px)", maxHeight: "88vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+      <div style={{
+        background: "#fff",
+        borderRadius: "12px",
+        width: mobileViewport ? "100%" : "min(92vw, 520px)",
+        maxWidth: mobileViewport ? "100%" : "520px",
+        maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
+      }}>
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px",
+          borderBottom: "1px solid #f1f5f9",
+          flexShrink: 0,
+        }}>
           <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Create retainer - {agencyClientName}</h3>
           {!saving && <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>}
         </div>
+
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px 18px" : "16px 24px 24px",
+            overscrollBehavior: "contain",
+          }}
+        >
 
         {saving ? (
           <div style={{ padding: "30px 10px", display: "flex", flexDirection: "column", alignItems: "center", gap: "14px", textAlign: "center" }}>
@@ -233,7 +284,13 @@ export default function CreateRetainerModal({ clientName: agencyClientName, clie
             </div>
           </>
         )}
+        </div>
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

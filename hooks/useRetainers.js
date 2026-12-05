@@ -1,10 +1,11 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 import { useAppGlobals } from "./useAppGlobals";
 
 export function useRetainers(initialClient = null) {
   const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getCacheEpoch, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
 
   const [retainersClient, setRetainersClient] = useState(initialClient);
+  const latestRetainersReqIdRef = useRef(0);
   const [retainersJobs, setRetainersJobs] = useState(() => {
     if (initialClient?.clientSheetId) {
       const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
@@ -32,6 +33,7 @@ export function useRetainers(initialClient = null) {
 
   const loadRetainersJobs = useCallback(async (client, bypassCache = false, silent = false) => {
     if (!client?.clientSheetId) return;
+    const reqId = ++latestRetainersReqIdRef.current;
     const cacheKey = "retainer_jobs";
     const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : String(client.clientSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
 
@@ -49,6 +51,7 @@ export function useRetainers(initialClient = null) {
       if (inFlight) {
         try {
           await inFlight;
+          if (latestRetainersReqIdRef.current !== reqId) return;
           const fresh = getCachedClientData(client.clientSheetId, cacheKey);
           if (fresh?.data?.jobs) {
             setRetainersJobs(fresh.data.jobs);
@@ -66,14 +69,16 @@ export function useRetainers(initialClient = null) {
         body: JSON.stringify({ action: "get_retainer_jobs", clientSheetId: client.clientSheetId, bypassCache }),
       });
       const data = await res.json();
+      if (latestRetainersReqIdRef.current !== reqId) return;
       if (data.success) {
         setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
         setRetainersJobs(data.jobs);
       }
     } catch (e) {
+      if (latestRetainersReqIdRef.current !== reqId) return;
       console.error("loadRetainersJobs error:", e);
     } finally {
-      setRetainersJobsLoading(false);
+      if (latestRetainersReqIdRef.current === reqId) setRetainersJobsLoading(false);
     }
   }, [cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 

@@ -1,7 +1,11 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 
 export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsClient, onClose, onCreated }) {
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = useRef(null);
   const exp = newVendorData?.exp || null;
   const defaultName = (() => {
     if (!exp) return "";
@@ -69,14 +73,61 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
     } catch(e) { setError(e.message); setSaving(false); }
   };
 
-  return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 2000, display: "flex", alignItems: "center", justifyContent: "center" }}
+  const inputFont = mobileViewport ? "16px" : "14px";
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Create new vendor"
+      style={{
+        position: "fixed",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
+        background: "rgba(0,0,0,0.5)",
+        zIndex: 2000,
+        display: "flex",
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
+      }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 440px)", maxHeight: "85vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+      <div style={{
+        background: "#fff",
+        borderRadius: "12px",
+        width: mobileViewport ? "100%" : "min(92vw, 440px)",
+        maxWidth: mobileViewport ? "100%" : "440px",
+        maxHeight: mobileViewport ? "100%" : "min(85dvh, calc(100vh - 32px))",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
+      }}>
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px",
+          borderBottom: "1px solid #f1f5f9",
+          flexShrink: 0,
+        }}>
           <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Create new vendor</h3>
           <button onClick={onClose} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
         </div>
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px" : "16px 24px",
+            overscrollBehavior: "contain",
+          }}
+        >
         {exp && (
           <div style={{ fontSize: "12px", color: "#888", background: "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px" }}>
             <strong>Expense to place:</strong> {exp.description || exp.accountName} - £{exp.amount}<br/>
@@ -87,34 +138,34 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
           <div>
             <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Vendor name *</label>
             <input type="text" value={vendorName} onChange={e => setVendorName(e.target.value)} autoFocus
-              style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "14px", boxSizing: "border-box" }} />
+              style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, boxSizing: "border-box" }} />
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
               <label style={{ fontSize: "11px", color: "#666", display: "block", marginBottom: "3px" }}>VAT?</label>
               <select value={vatFlag} onChange={e => setVatFlag(e.target.value)}
-                style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "14px" }}>
+                style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: inputFont }}>
                 <option>Yes</option><option>No</option>
               </select>
             </div>
             <div>
               <label style={{ fontSize: "11px", color: "#666", display: "block", marginBottom: "3px" }}>Delivery %</label>
               <input type="number" min="0" max="100" value={deliveryPct} onChange={e => setDeliveryPct(e.target.value)}
-                style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "14px", boxSizing: "border-box" }} />
+                style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: inputFont, boxSizing: "border-box" }} />
             </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
               <label style={{ fontSize: "11px", color: "#666", display: "block", marginBottom: "3px" }}>Inv timing</label>
               <select value={invTiming} onChange={e => setInvTiming(e.target.value)}
-                style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "14px" }}>
+                style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: inputFont }}>
                 <option>Next</option><option>Curr</option>
               </select>
             </div>
             <div>
               <label style={{ fontSize: "11px", color: "#666", display: "block", marginBottom: "3px" }}>Pay timing</label>
               <select value={payTiming} onChange={e => setPayTiming(e.target.value)}
-                style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "14px" }}>
+                style={{ width: "100%", padding: "7px", border: "1px solid #ddd", borderRadius: "5px", fontSize: inputFont }}>
                 <option>Next</option><option>Curr</option>
               </select>
             </div>
@@ -126,7 +177,16 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
             ? "A new vendor will be added to the Contractors section of Outgoings. You can then allocate the expense to the appropriate month."
             : "A new vendor will be added to the Contractors section of Outgoings."}
         </p>
-        <div style={{ display: "flex", gap: "8px", marginTop: "16px", justifyContent: "flex-end" }}>
+        </div>
+        <div style={{
+          display: "flex",
+          gap: "8px",
+          padding: mobileViewport ? "12px 16px" : "14px 24px 20px",
+          borderTop: "1px solid #f1f5f9",
+          background: "#fff",
+          justifyContent: "flex-end",
+          flexShrink: 0,
+        }}>
           <button onClick={onClose} disabled={saving}
             style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
           <button onClick={save} disabled={saving || !vendorName.trim()}
@@ -137,4 +197,9 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

@@ -1,5 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import SplitMonthCard from "./SplitMonthCard";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { formatSplitString, extractSplitMonths } from "../services/splitHelper";
@@ -31,6 +33,8 @@ export default function JobsNewJobModal({
   const effectiveSplitEnabled = splitEnabled !== undefined ? Boolean(splitEnabled) : Boolean(jobsClient?.splitEnabled);
   const auth = useAuth?.() || {};
   const isAdmin = Boolean(auth.user?.isAdmin || auth.user?.role === "Admin");
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = useRef(null);
   // Format today's date as YYYY-MM-DD for native HTML date inputs
   const todayISO = useMemo(() => {
     const d = new Date();
@@ -608,29 +612,50 @@ export default function JobsNewJobModal({
     border: "1px solid #e2e8f0"
   };
 
-  return (
+  const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={initialJobData?.modalTitle || "Add new job"}
       style={{
         position: "fixed",
-        inset: 0,
-        backgroundColor: "rgba(15, 23, 42, 0.55)",
-        backdropFilter: "blur(3px)",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         zIndex: 2000,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: "16px"
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose();
+        padding: mobileViewport ? "6px" : "16px",
+        boxSizing: "border-box"
       }}
     >
       <div
+        aria-hidden="true"
+        onClick={() => {
+          if (!saving) onClose();
+        }}
         style={{
+          position: "absolute",
+          inset: 0,
+          backgroundColor: "rgba(15, 23, 42, 0.55)",
+          backdropFilter: "blur(3px)",
+          WebkitBackdropFilter: "blur(3px)",
+          zIndex: 0,
+        }}
+      />
+      <div
+        className="jobs-new-job-modal-card"
+        style={{
+          position: "relative",
+          zIndex: 1,
           background: "#ffffff",
           borderRadius: "14px",
-          width: "min(95vw, 760px)",
-          maxHeight: "92vh",
+          width: mobileViewport ? "100%" : "min(95vw, 760px)",
+          height: mobileViewport ? "100%" : undefined,
+          maxHeight: mobileViewport ? "100%" : "92dvh",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25), 0 0 0 1px rgba(0, 0, 0, 0.05)",
@@ -640,12 +665,13 @@ export default function JobsNewJobModal({
         {/* Header */}
         <div
           style={{
-            padding: "16px 22px",
+            padding: mobileViewport ? "12px 16px" : "16px 22px",
             borderBottom: "1px solid #e2e8f0",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            background: "#ffffff"
+            background: "#ffffff",
+            flexShrink: 0
           }}
         >
           <div>
@@ -694,8 +720,12 @@ export default function JobsNewJobModal({
         </div>
 
         {/* Form Body */}
-        <form onSubmit={handleSave} style={{ display: "flex", flexDirection: "column", flex: 1, overflowY: "auto" }}>
-          <div style={{ padding: "18px 22px", display: "flex", flexDirection: "column", gap: "14px" }}>
+        <form onSubmit={handleSave} style={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0, overflow: "hidden" }}>
+          <div
+            ref={bodyRef}
+            onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+            style={{ flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain", padding: mobileViewport ? "14px 16px" : "18px 22px", display: "flex", flexDirection: "column", gap: "14px" }}
+          >
             {error && (
               <div
                 style={{
@@ -1738,13 +1768,14 @@ export default function JobsNewJobModal({
           {/* Modal Footer */}
           <div
             style={{
-              padding: "14px 22px",
+              padding: mobileViewport ? "12px 16px" : "14px 22px",
               borderTop: "1px solid #e2e8f0",
               backgroundColor: "#f8fafc",
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
-              gap: "10px"
+              gap: "10px",
+              flexShrink: 0
             }}
           >
             <div style={{ fontSize: "12px", color: "#64748b" }}>
@@ -1811,6 +1842,20 @@ export default function JobsNewJobModal({
           </div>
         </form>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .jobs-new-job-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .jobs-new-job-modal-card select,
+          .jobs-new-job-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

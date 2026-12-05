@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import DeferredSearchInput from "../DeferredSearchInput";
@@ -170,6 +171,8 @@ export default function PortalJobsView({
   };
   const [currentPage, setCurrentPage] = useState(1);
   const [editingJob, setEditingJob] = useState(null); // null or job object
+  const mobileViewport = useMobileVisualViewport(Boolean(editingJob));
+  const jobModalBodyRef = useRef(null);
   const [isSaving, setIsSaving] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -3027,30 +3030,50 @@ export default function PortalJobsView({
       {editingJob && (
         <div
           className="portal-job-modal-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Job details"
           style={{
             position: "fixed",
-            inset: 0,
-            background: "rgba(15, 23, 42, 0.55)",
-            backdropFilter: "blur(4px)",
+            top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+            left: 0,
+            right: 0,
+            bottom: mobileViewport ? "auto" : 0,
+            height: mobileViewport ? `${mobileViewport.height}px` : undefined,
             display: "flex",
-            alignItems: "center",
+            alignItems: mobileViewport ? "stretch" : "center",
             justifyContent: "center",
             zIndex: 9999,
-            padding: "1rem",
+            padding: mobileViewport ? "6px" : "1rem",
+            boxSizing: "border-box",
             overscrollBehavior: "contain",
           }}
-          onClick={() => !isSaving && !isConfirming && !isDeleting && setEditingJob(null)}
         >
+          <div
+            aria-hidden="true"
+            onClick={() => !isSaving && !isConfirming && !isDeleting && setEditingJob(null)}
+            style={{
+              position: "absolute",
+              inset: 0,
+              background: "rgba(15, 23, 42, 0.55)",
+              backdropFilter: "blur(4px)",
+              WebkitBackdropFilter: "blur(4px)",
+              zIndex: 0,
+            }}
+          />
           <div
             className="portal-job-modal-card"
             style={{
+              position: "relative",
+              zIndex: 1,
               background: "#ffffff",
               borderRadius: "12px",
               boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.25)",
-              maxWidth: "min(860px, 100%)",
+              maxWidth: mobileViewport ? "100%" : "min(860px, 100%)",
               width: "100%",
               minWidth: 0,
-              maxHeight: "90vh",
+              height: mobileViewport ? "100%" : undefined,
+              maxHeight: mobileViewport ? "100%" : "90dvh",
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",
@@ -3150,9 +3173,12 @@ export default function PortalJobsView({
 
             {/* Scrollable Form Body */}
             <div
+              ref={jobModalBodyRef}
+              onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, jobModalBodyRef.current)}
               className="portal-job-modal-body"
               style={{
                 flex: 1,
+                minHeight: 0,
                 overflowY: "auto",
                 overflowX: "hidden",
                 WebkitOverflowScrolling: "touch",
@@ -6600,6 +6626,9 @@ export default function PortalJobsView({
 
         return (
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm delete job"
             style={{
               position: "fixed",
               inset: 0,
@@ -6747,6 +6776,9 @@ export default function PortalJobsView({
       {/* Under-allocation confirmation prompt */}
       {underAllocationPrompt && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Under-allocation confirmation"
           style={{
             position: "fixed",
             inset: 0,
@@ -6846,6 +6878,9 @@ export default function PortalJobsView({
       {/* CRM sync warning confirmation modal */}
       {crmWarningPrompt && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="CRM sync warning"
           style={{
             position: "fixed",
             inset: 0,
@@ -7158,12 +7193,20 @@ export default function PortalJobsView({
           min-width: 0;
           box-sizing: border-box;
         }
+        @media (max-width: 768px) {
+          .portal-job-modal-body :global(input:not([type="checkbox"]):not([type="radio"])),
+          .portal-job-modal-body :global(select),
+          .portal-job-modal-body :global(textarea) {
+            font-size: 16px !important;
+          }
+        }
         @media (max-width: 640px) {
           .portal-job-modal-overlay {
             padding: 0.5rem !important;
           }
           .portal-job-modal-card {
-            max-height: 92dvh !important;
+            height: 100% !important;
+            max-height: 100% !important;
             border-radius: 10px !important;
           }
           .portal-job-modal-header {

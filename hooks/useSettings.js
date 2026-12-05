@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useRef } from "react";
 
 export function useSettings(automationCommanderSheetId) {
   const [settingsData, setSettingsData] = useState(null);
@@ -28,8 +28,13 @@ export function useSettings(automationCommanderSheetId) {
   const [buildOptionsLogLoading, setBuildOptionsLogLoading] = useState(false);
   const [buildOptionsLogLoaded, setBuildOptionsLogLoaded] = useState(false);
   const [buildOptionsLogExpanded, setBuildOptionsLogExpanded] = useState(new Set());
+  const latestSweepReqIdRef = useRef(0);
+  const latestFlagLogReqIdRef = useRef(0);
+  const latestPrecomputeLogReqIdRef = useRef(0);
+  const latestBuildOptionsLogReqIdRef = useRef(0);
 
   const loadSweepSchedule = useCallback(async () => {
+    const reqId = ++latestSweepReqIdRef.current;
     try {
       setSweepScheduleLoading(true);
       const res = await fetch("/api/triage", {
@@ -37,9 +42,17 @@ export function useSettings(automationCommanderSheetId) {
         body: JSON.stringify({ action: "get_sweep_schedule", automationCommanderSheetId }),
       });
       const data = await res.json();
+      if (latestSweepReqIdRef.current !== reqId) return;
       if (data.success) setSweepSchedule(data.schedule || {});
-    } catch (e) { console.error("loadSweepSchedule error:", e); }
-    finally { setSweepScheduleLoading(false); setSweepScheduleLoaded(true); }
+    } catch (e) {
+      if (latestSweepReqIdRef.current !== reqId) return;
+      console.error("loadSweepSchedule error:", e);
+    } finally {
+      if (latestSweepReqIdRef.current === reqId) {
+        setSweepScheduleLoading(false);
+        setSweepScheduleLoaded(true);
+      }
+    }
   }, [automationCommanderSheetId]);
 
   const saveSweepFrequency = useCallback(async (category, newFrequencyMinutes) => {
@@ -67,6 +80,7 @@ export function useSettings(automationCommanderSheetId) {
   }, [automationCommanderSheetId, loadSweepSchedule]);
 
   const loadFlagSweepLog = useCallback(async () => {
+    const reqId = ++latestFlagLogReqIdRef.current;
     try {
       setFlagSweepLogLoading(true);
       const res = await fetch("/api/triage", {
@@ -74,9 +88,17 @@ export function useSettings(automationCommanderSheetId) {
         body: JSON.stringify({ action: "get_flag_sweep_log", automationCommanderSheetId, limit: 100 }),
       });
       const data = await res.json();
+      if (latestFlagLogReqIdRef.current !== reqId) return;
       if (data.success) setFlagSweepLog(data.runs || []);
-    } catch (e) { console.error("loadFlagSweepLog error:", e); }
-    finally { setFlagSweepLogLoading(false); setFlagSweepLogLoaded(true); }
+    } catch (e) {
+      if (latestFlagLogReqIdRef.current !== reqId) return;
+      console.error("loadFlagSweepLog error:", e);
+    } finally {
+      if (latestFlagLogReqIdRef.current === reqId) {
+        setFlagSweepLogLoading(false);
+        setFlagSweepLogLoaded(true);
+      }
+    }
   }, [automationCommanderSheetId]);
 
   const toggleFlagSweepLogDetail = useCallback((i) => {
@@ -88,6 +110,7 @@ export function useSettings(automationCommanderSheetId) {
   }, []);
 
   const loadPrecomputeLog = useCallback(async () => {
+    const reqId = ++latestPrecomputeLogReqIdRef.current;
     try {
       setPrecomputeLogLoading(true);
       const res = await fetch("/api/triage", {
@@ -95,12 +118,21 @@ export function useSettings(automationCommanderSheetId) {
         body: JSON.stringify({ action: "get_precompute_log", automationCommanderSheetId, limit: 100 }),
       });
       const data = await res.json();
+      if (latestPrecomputeLogReqIdRef.current !== reqId) return;
       if (data.success) setPrecomputeLog(data.runs || []);
-    } catch (e) { console.error("loadPrecomputeLog error:", e); }
-    finally { setPrecomputeLogLoading(false); setPrecomputeLogLoaded(true); }
+    } catch (e) {
+      if (latestPrecomputeLogReqIdRef.current !== reqId) return;
+      console.error("loadPrecomputeLog error:", e);
+    } finally {
+      if (latestPrecomputeLogReqIdRef.current === reqId) {
+        setPrecomputeLogLoading(false);
+        setPrecomputeLogLoaded(true);
+      }
+    }
   }, [automationCommanderSheetId]);
 
   const loadBuildOptionsLog = useCallback(async () => {
+    const reqId = ++latestBuildOptionsLogReqIdRef.current;
     try {
       setBuildOptionsLogLoading(true);
       const res = await fetch("/api/triage", {
@@ -108,9 +140,17 @@ export function useSettings(automationCommanderSheetId) {
         body: JSON.stringify({ action: "get_build_options_log", automationCommanderSheetId, limit: 100 }),
       });
       const data = await res.json();
+      if (latestBuildOptionsLogReqIdRef.current !== reqId) return;
       if (data.success) setBuildOptionsLog(data.runs || []);
-    } catch (e) { console.error("loadBuildOptionsLog error:", e); }
-    finally { setBuildOptionsLogLoading(false); setBuildOptionsLogLoaded(true); }
+    } catch (e) {
+      if (latestBuildOptionsLogReqIdRef.current !== reqId) return;
+      console.error("loadBuildOptionsLog error:", e);
+    } finally {
+      if (latestBuildOptionsLogReqIdRef.current === reqId) {
+        setBuildOptionsLogLoading(false);
+        setBuildOptionsLogLoaded(true);
+      }
+    }
   }, [automationCommanderSheetId]);
 
   const togglePrecomputeLogDetail = useCallback((i) => {

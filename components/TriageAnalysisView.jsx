@@ -3164,7 +3164,14 @@ export default function TriageAnalysisView({
           <JobDetailModal
             isOpen={!!viewingJobTarget}
             target={viewingJobTarget}
-            onClose={() => setViewingJobTarget(null)}
+            onClose={(saved) => {
+              const target = viewingJobTarget;
+              setViewingJobTarget(null);
+              if (saved === true) {
+                const sheetId = target?.clientSheetId || target?.client?.clientSheetId || targetClientSheetId;
+                if (sheetId) invalidateCachedClientData?.(sheetId);
+              }
+            }}
             isAdmin={isAdmin}
           />
         )}
@@ -3174,7 +3181,14 @@ export default function TriageAnalysisView({
           <OutgoingsDetailModal
             isOpen={Boolean(viewingOutgoingsTarget)}
             target={viewingOutgoingsTarget}
-            onClose={() => setViewingOutgoingsTarget(null)}
+            onClose={(saved) => {
+              const target = viewingOutgoingsTarget;
+              setViewingOutgoingsTarget(null);
+              if (saved === true) {
+                const sheetId = target?.clientSheetId || target?.client?.clientSheetId || targetClientSheetId;
+                if (sheetId) invalidateCachedClientData?.(sheetId);
+              }
+            }}
             onDeleted={(deletedTarget) => {
               const targetAlert = deletedTarget?.sourceAlert || alert;
               if (targetAlert) {

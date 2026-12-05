@@ -553,6 +553,7 @@ export default function OutgoingsView({
   const [expandedRetainerKeys, setExpandedRetainerKeys] = useState(() => new Set());
   const [expandedAllFutureSeriesKeys, setExpandedAllFutureSeriesKeys] = useState(() => new Set());
   const [dcPlacementToast, setDcPlacementToast] = useState(null);
+  const getNewRowSavingKey = (j) => `newrow-${j?.jobUuid || j?.rows?.[0]?.rowNum || `${j?.client || ""}|||${j?.jobName || ""}`}`;
   const toggleRetainerExpand = (key) => {
     setExpandedRetainerKeys(prev => {
       const next = new Set(prev);
@@ -817,7 +818,7 @@ export default function OutgoingsView({
 
   const executeExpensePlacement = async (job, toPlace, rowNum, slotNum, createNewRow = false, cellSavingKey = null) => {
     if (!toPlace || toPlace.length === 0) return;
-    const savingKey = cellSavingKey || (createNewRow ? `newrow-${job.client}|||${job.jobName}` : `${rowNum}-${slotNum}`);
+    const savingKey = cellSavingKey || (createNewRow ? getNewRowSavingKey(job) : `${rowNum}-${slotNum}`);
     setDirectCostsSavingCell(savingKey);
 
     const placedIds = new Set(toPlace.map(e => e.appId));
@@ -868,8 +869,11 @@ export default function OutgoingsView({
           ? data.placeholderAdjustment.slotUpdates
           : [];
         setDirectCostsJobs(prev => prev && prev.map(j => {
-          const sameJob = (job.jobUuid && j.jobUuid && j.jobUuid === job.jobUuid) ||
-            (j.client === job.client && j.jobName === job.jobName);
+          const sameJob = (job.jobUuid && j.jobUuid)
+            ? j.jobUuid === job.jobUuid
+            : (job.rows?.[0]?.rowNum && j.rows?.some((r) => Number(r.rowNum) === Number(job.rows[0].rowNum)))
+              ? true
+              : (!job.jobUuid && !job.rows?.[0]?.rowNum && j.client === job.client && j.jobName === job.jobName);
           if (!sameJob) return j;
           return {
             ...j,
@@ -2654,6 +2658,9 @@ export default function OutgoingsView({
       )}
       {vendorMismatchPrompt && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Vendor mismatch confirmation"
           style={{
             position: "fixed",
             inset: 0,
@@ -2803,6 +2810,9 @@ export default function OutgoingsView({
       )}
       {outgoingsNotice && (
         <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={outgoingsNotice.title || "Notice"}
           style={{
             position: "fixed",
             inset: 0,
@@ -2951,7 +2961,7 @@ export default function OutgoingsView({
         };
 
         return (
-          <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 3000, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <div role="dialog" aria-modal="true" aria-label="Placeholder replacement" style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 3000, display: "flex", alignItems: "center", justifyContent: "center" }}>
             <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 480px)", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
               <h3 style={{ margin: "0 0 12px", fontSize: "15px", fontWeight: "700" }}>Placeholder / Unrecon gap exists</h3>
               <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#555" }}>
@@ -4978,7 +4988,7 @@ export default function OutgoingsView({
                             </td>
                           </tr>
                         ) : (
-                          groupedFilteredDirectCostsJobs.map((job) => {
+                          groupedFilteredDirectCostsJobs.map((job, jobIdx) => {
                             if (job.isVariableRetainerSeries) {
                               const seriesKey = job.seriesKey;
                               const isSeriesExpanded = expandedRetainerKeys.has(seriesKey) || Boolean(directCostsJobSearch.trim());
@@ -5071,7 +5081,7 @@ export default function OutgoingsView({
                                     const unreceived = jobBudget - jobTotalExpenses;
                                     const rawJobExpenses = getJobExpenseItems(mrJob, false);
                                     const displayExpenseItems = groupSlotItemsForDisplay(rawJobExpenses, "expense");
-                                    const isNewRowPlacing = directCostsSavingCell === `newrow-${mrJob.client}|||${mrJob.jobName}`;
+                                    const isNewRowPlacing = directCostsSavingCell === getNewRowSavingKey(mrJob);
                                     const isAnyRowPlacing = isNewRowPlacing || (mrJob.rows || []).some(r => String(directCostsSavingCell || "").startsWith(`${r.rowNum}-`));
                                     const isSavingIntoEmptyOrNewSlot = isAnyRowPlacing && !displayExpenseItems.some(item => `${item.rowNum}-${item.slotNum}` === directCostsSavingCell);
                                     const isLastMonthRow = mIdx === visibleMonths.length - 1 && hiddenFutureCount === 0;
@@ -5305,14 +5315,14 @@ export default function OutgoingsView({
 
                             const jobTotalExpenses = jobRows.reduce((sum, r) => sum + (r.expenseSlots || []).reduce((s, slot) => {
                               const isReal = (slot.transactionId || slot.description) && !isPlaceholderExpense(slot.transactionId, slot.description, slot.status);
-                              return s + (isReal ? (parseFloat(String(slot.amount).replace(/[£$€,s]/g, "")) || 0) : 0);
+                              return s + (isReal ? (parseFloat(String(slot.amount).replace(/[£$€,\s]/g, "")) || 0) : 0);
                             }, 0), 0);
-                            const jobBudget = parseFloat(String(jobRows[0]?.directCosts || "").replace(/[£$€,s]/g, "")) || 0;
+                            const jobBudget = parseFloat(String(jobRows[0]?.directCosts || "").replace(/[£$€,\s]/g, "")) || 0;
                             const unreceived = jobBudget - jobTotalExpenses;
 
                             return (
                               <tr
-                                key={jr.rowNum || job.jobName}
+                                key={job.jobUuid || jr.rowNum || `${job.client}|||${job.jobName}|||${jobIdx}`}
                                 onClick={() => {
                                   if (isPlacing) {
                                     handleInitiateExpensePlacement(job, null);
@@ -5452,7 +5462,7 @@ export default function OutgoingsView({
                                   {(() => {
                                     const rawJobExpenses = getJobExpenseItems(job, false);
                                     const displayExpenseItems = groupSlotItemsForDisplay(rawJobExpenses, "expense");
-                                    const isNewRowPlacing = directCostsSavingCell === `newrow-${job.client}|||${job.jobName}`;
+                                    const isNewRowPlacing = directCostsSavingCell === getNewRowSavingKey(job);
                                     const isAnyRowPlacing = isNewRowPlacing || (job.rows || []).some(r => String(directCostsSavingCell || "").startsWith(`${r.rowNum}-`));
                                     const isSavingIntoEmptyOrNewSlot = isAnyRowPlacing && !displayExpenseItems.some(item => `${item.rowNum}-${item.slotNum}` === directCostsSavingCell);
 
@@ -5579,7 +5589,7 @@ export default function OutgoingsView({
                                 {/* Actions */}
                                 <td style={{ padding: "8px 10px", verticalAlign: "top", textAlign: "center" }}>
                                   <div style={{ display: "flex", flexDirection: "column", gap: "6px", alignItems: "stretch", width: "100%", maxWidth: "160px", margin: "0 auto" }}>
-                                    {(directCostsSavingCell === `newrow-${job.client}|||${job.jobName}` || (job.rows || []).some(r => String(directCostsSavingCell || "").startsWith(`${r.rowNum}-`))) && (
+                                    {(directCostsSavingCell === getNewRowSavingKey(job) || (job.rows || []).some(r => String(directCostsSavingCell || "").startsWith(`${r.rowNum}-`))) && (
                                       <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "center", gap: "6px", padding: "5px 10px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1d4ed8", fontSize: "11px", fontWeight: "600" }}>
                                         <Spinner size={11} color="#2563eb" /> Saving...
                                       </div>

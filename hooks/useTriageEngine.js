@@ -41,6 +41,7 @@ export function useTriageEngine({
   const [refreshStatus, setRefreshStatus] = useState("");
   const [systemHealth, setSystemHealth] = useState(null);
   const [checkingSystemHealth, setCheckingSystemHealth] = useState(false);
+  const latestSystemHealthReqIdRef = useRef(0);
   const isAdminUser = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
 
   const scopeClients = useCallback((clients) => {
@@ -1369,6 +1370,7 @@ export function useTriageEngine({
 
   const refreshSystemHealth = useCallback(async (bustCache = true) => {
     if (!isAdminUser) return null;
+    const reqId = ++latestSystemHealthReqIdRef.current;
     try {
       setCheckingSystemHealth(true);
       const res = await fetch("/api/triage", {
@@ -1377,14 +1379,16 @@ export function useTriageEngine({
         body: JSON.stringify({ action: "get_system_health", automationCommanderSheetId, bustCache }),
       });
       const data = await res.json();
+      if (latestSystemHealthReqIdRef.current !== reqId) return null;
       if (res.ok && data?.success && data.systemHealth && isMountedRef.current) {
         setSystemHealth(data.systemHealth);
         return data.systemHealth;
       }
     } catch (err) {
+      if (latestSystemHealthReqIdRef.current !== reqId) return null;
       console.warn("Failed to check system health:", err.message);
     } finally {
-      if (isMountedRef.current) setCheckingSystemHealth(false);
+      if (isMountedRef.current && latestSystemHealthReqIdRef.current === reqId) setCheckingSystemHealth(false);
     }
     return null;
   }, [isAdminUser, automationCommanderSheetId]);

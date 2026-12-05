@@ -1,5 +1,7 @@
 import React from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import DateInput from "./DateInput";
 import ConvertVariableRetainerModal from "./ConvertVariableRetainerModal";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
@@ -54,6 +56,8 @@ function isoToSheetDate(iso) {
 }
 
 export default function RetainersEditModal({ job, clientName, clientSheetId, masterSheetId, onClose, onRenamedInPlace, onNeedsReload }) {
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = React.useRef(null);
   const auth = useAuth();
   const isSysAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const isReadOnly = Boolean(auth?.user?.isReadOnly);
@@ -507,14 +511,53 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
     }
   };
 
-  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "15px", boxSizing: "border-box" };
+  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: mobileViewport ? "16px" : "15px", boxSizing: "border-box" };
   const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };
 
-  return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center" }}
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Edit retainer - ${job.client}`}
+      style={{
+        position: "fixed",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
+        background: "rgba(0,0,0,0.5)",
+        zIndex: 1000,
+        display: "flex",
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
+      }}
       onClick={e => { if (e.target === e.currentTarget) close(); }}>
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: isVarRet ? "min(94vw, 680px)" : "min(92vw, 520px)", maxHeight: "88vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+      <div
+        className="retainers-edit-modal-card"
+        style={{
+          background: "#fff",
+          borderRadius: "12px",
+          width: mobileViewport ? "100%" : (isVarRet ? "min(94vw, 680px)" : "min(92vw, 520px)"),
+          maxWidth: mobileViewport ? "100%" : (isVarRet ? "680px" : "520px"),
+          height: mobileViewport ? "100%" : undefined,
+          maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
+        }}
+      >
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px",
+          borderBottom: "1px solid #f1f5f9",
+          flexShrink: 0,
+        }}>
           <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
             <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Edit retainer - {job.client}</h3>
             {isVarRet && (
@@ -526,6 +569,17 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           {!saving && <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>}
         </div>
 
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px 18px" : "16px 24px 24px",
+            overscrollBehavior: "contain",
+          }}
+        >
         {isVarRet ? (
           saving ? (
             <div style={{ padding: "30px 10px", display: "flex", flexDirection: "column", alignItems: "center", gap: "14px", textAlign: "center" }}>
@@ -967,7 +1021,17 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
             </div>
           </>
         )}
+        </div>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .retainers-edit-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .retainers-edit-modal-card select,
+          .retainers-edit-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
       {showConvertVarModal && !isVarRet && (() => {
         const slotDataForVar = extractJobRawSlotsForEligibility(job);
         const varConvertEligibility = evaluateVariableRetainerConversionEligibility({
@@ -1020,4 +1084,9 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
       />
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

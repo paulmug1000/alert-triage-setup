@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import InvoiceDetailsModal from "./InvoiceDetailsModal";
 import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import { getStatusPill, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useOptionalAppGlobals } from "../hooks/useAppGlobals";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -75,6 +77,8 @@ export default function AssignAccountingItemsModal({
   isAdmin = false,
 }) {
   const { removeAssignedAppId, invalidateCachedClientData } = useOptionalAppGlobals();
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
+  const bodyRef = useRef(null);
   const isInvoice = itemType === "invoice";
   const [activeTab, setActiveTab] = useState("unassigned"); // "unassigned" | "reassign"
   const [lookbackMonths, setLookbackMonths] = useState(3);
@@ -883,29 +887,50 @@ export default function AssignAccountingItemsModal({
     return parts.join(" · ");
   };
 
-  return (
+  const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={isInvoice ? "Assign invoices" : "Assign direct costs"}
       style={{
         position: "fixed",
-        inset: 0,
-        background: "rgba(15, 23, 42, 0.55)",
-        backdropFilter: "blur(2px)",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         zIndex: 10050,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: "16px",
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !saving && !movingKey) onClose?.();
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
       }}
     >
       <div
+        aria-hidden="true"
+        onClick={() => {
+          if (!saving && !movingKey) onClose?.();
+        }}
         style={{
+          position: "absolute",
+          inset: 0,
+          background: "rgba(15, 23, 42, 0.55)",
+          backdropFilter: "blur(2px)",
+          WebkitBackdropFilter: "blur(2px)",
+          zIndex: 0,
+        }}
+      />
+      <div
+        className="assign-items-modal-card"
+        style={{
+          position: "relative",
+          zIndex: 1,
           background: "#ffffff",
           borderRadius: "12px",
-          width: "min(95vw, 760px)",
-          maxHeight: "90vh",
+          width: mobileViewport ? "100%" : "min(95vw, 760px)",
+          height: mobileViewport ? "100%" : undefined,
+          maxHeight: mobileViewport ? "100%" : "90dvh",
           display: "flex",
           flexDirection: "column",
           boxShadow: "0 25px 50px -12px rgba(0, 0, 0, 0.28)",
@@ -916,13 +941,14 @@ export default function AssignAccountingItemsModal({
         {/* Header */}
         <div
           style={{
-            padding: "16px 20px",
+            padding: mobileViewport ? "12px 16px" : "16px 20px",
             borderBottom: "1px solid #e2e8f0",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "flex-start",
             gap: "12px",
             flexWrap: "wrap",
+            flexShrink: 0,
           }}
         >
           <div>
@@ -960,12 +986,13 @@ export default function AssignAccountingItemsModal({
         {/* Tabs, lookback & search */}
         <div
           style={{
-            padding: "12px 20px",
+            padding: mobileViewport ? "10px 16px" : "12px 20px",
             borderBottom: "1px solid #f1f5f9",
             background: "#f8fafc",
             display: "flex",
             flexDirection: "column",
             gap: "10px",
+            flexShrink: 0,
           }}
         >
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
@@ -1105,7 +1132,11 @@ export default function AssignAccountingItemsModal({
         )}
 
         {/* Body */}
-        <div style={{ flex: 1, overflowY: "auto", padding: "14px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: mobileViewport ? "12px 16px" : "14px 20px", display: "flex", flexDirection: "column", gap: "14px", overscrollBehavior: "contain" }}
+        >
           {loading && !catalog ? (
             <div style={{ padding: "48px 16px", textAlign: "center", color: "#64748b", fontSize: "13px" }}>
               <Spinner size={18} color="#2563eb" /> Loading {isInvoice ? "invoices" : "direct costs"}...
@@ -1620,6 +1651,16 @@ export default function AssignAccountingItemsModal({
         </div>
       </div>
 
+      <style>{`
+        @media (max-width: 768px) {
+          .assign-items-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .assign-items-modal-card select,
+          .assign-items-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
+
       {viewingInvoiceDetails && (
         <InvoiceDetailsModal
           isOpen={Boolean(viewingInvoiceDetails)}
@@ -1641,4 +1682,9 @@ export default function AssignAccountingItemsModal({
       )}
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

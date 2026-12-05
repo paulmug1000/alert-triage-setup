@@ -1,5 +1,7 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 
 /**
  * CellNoteModal
@@ -17,6 +19,8 @@ export default function CellNoteModal({
   const [noteValue, setNoteValue] = useState(initialNote || "");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
+  const bodyRef = useRef(null);
 
   useEffect(() => {
     if (isOpen) {
@@ -58,28 +62,52 @@ export default function CellNoteModal({
     }
   };
 
-  return (
+  const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={title || "Note"}
       style={{
         position: "fixed",
-        inset: 0,
-        background: "rgba(15, 23, 42, 0.45)",
-        backdropFilter: "blur(2px)",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
         zIndex: 9999,
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose();
       }}
     >
       <div
+        aria-hidden="true"
+        onClick={() => {
+          if (!saving) onClose();
+        }}
         style={{
+          position: "absolute",
+          inset: 0,
+          background: "rgba(15, 23, 42, 0.45)",
+          backdropFilter: "blur(2px)",
+          WebkitBackdropFilter: "blur(2px)",
+          zIndex: 0,
+        }}
+      />
+      <div
+        className="cell-note-modal-card"
+        style={{
+          position: "relative",
+          zIndex: 1,
           background: "#ffffff",
           borderRadius: "12px",
-          width: "90%",
-          maxWidth: "460px",
+          width: mobileViewport ? "100%" : "90%",
+          maxWidth: mobileViewport ? "100%" : "460px",
+          maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.15), 0 10px 10px -5px rgba(0, 0, 0, 0.08)",
           border: "1px solid #cbd5e1",
           overflow: "hidden",
@@ -89,12 +117,13 @@ export default function CellNoteModal({
         {/* Header */}
         <div
           style={{
-            padding: "14px 18px",
+            padding: mobileViewport ? "12px 16px" : "14px 18px",
             borderBottom: "1px solid #e2e8f0",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
             background: "#f8fafc",
+            flexShrink: 0,
           }}
         >
           <div>
@@ -120,7 +149,11 @@ export default function CellNoteModal({
         </div>
 
         {/* Body */}
-        <div style={{ padding: "18px" }}>
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{ padding: mobileViewport ? "14px 16px" : "18px", flex: 1, minHeight: 0, overflowY: "auto", overscrollBehavior: "contain" }}
+        >
           {error && (
             <div
               style={{
@@ -165,12 +198,13 @@ export default function CellNoteModal({
         {/* Footer */}
         <div
           style={{
-            padding: "12px 18px",
+            padding: mobileViewport ? "10px 16px" : "12px 18px",
             borderTop: "1px solid #e2e8f0",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             background: "#f8fafc",
+            flexShrink: 0,
           }}
         >
           <div>
@@ -237,6 +271,18 @@ export default function CellNoteModal({
           </div>
         </div>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .cell-note-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

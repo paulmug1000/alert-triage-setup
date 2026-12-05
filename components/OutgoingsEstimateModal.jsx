@@ -1,5 +1,7 @@
 import React, { useState, useRef, useEffect } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import { toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
 
 const MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -124,6 +126,8 @@ function CalendarDatePicker({ value, onChange, placeholder = "Select date" }) {
 
 export default function OutgoingsEstimateModal({ estimateData, outgoingsData, updateCell, onClose }) {
   const { contractor } = estimateData;
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = useRef(null);
   const [amount, setAmount] = useState("");
   const defaultIdx = outgoingsData ? Math.max(0, outgoingsData.months.findIndex(m => m.colLetter === estimateData.colLetter)) : 0;
   const [selectedMonthIdx, setSelectedMonthIdx] = useState(defaultIdx);
@@ -160,29 +164,81 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
     onClose();
   };
 
-  return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1000, display: "flex", alignItems: "center", justifyContent: "center" }}
+  const inputFont = mobileViewport ? "16px" : "14px";
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Add estimate"
+      style={{
+        position: "fixed",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
+        background: "rgba(0,0,0,0.5)",
+        zIndex: 1000,
+        display: "flex",
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
+      }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 440px)", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+      <div
+        className="outgoings-estimate-modal-card"
+        style={{
+          background: "#fff",
+          borderRadius: "12px",
+          width: mobileViewport ? "100%" : "min(92vw, 440px)",
+          maxWidth: mobileViewport ? "100%" : "440px",
+          maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
+        }}
+      >
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px",
+          borderBottom: "1px solid #f1f5f9",
+          flexShrink: 0,
+        }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Add estimate</h3>
             <div style={{ fontSize: "12px", color: "#666", marginTop: "2px" }}>{contractor.name}</div>
           </div>
           <button onClick={onClose} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
         </div>
-        <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px" : "16px 24px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "12px",
+            overscrollBehavior: "contain",
+          }}
+        >
           <div>
             <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Month *</label>
             <select value={selectedMonthIdx} onChange={e => setSelectedMonthIdx(parseInt(e.target.value, 10))}
-              style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "14px" }}>
+              style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont }}>
               {(outgoingsData?.months || []).map((m, idx) => <option key={m.colLetter} value={idx}>{fmtMonthLabel(m.isoMonth || m.label)}</option>)}
             </select>
           </div>
           <div>
             <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Amount (£) *</label>
             <input type="number" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" autoFocus
-              style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "14px", boxSizing: "border-box" }} />
+              style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, boxSizing: "border-box" }} />
           </div>
           <div>
             <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Expected pay date</label>
@@ -191,10 +247,18 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
           <div>
             <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Description</label>
             <input type="text" value={desc} onChange={e => setDesc(e.target.value)} placeholder={`e.g. ${contractor.name} expense`}
-              style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: "14px", boxSizing: "border-box" }} />
+              style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, boxSizing: "border-box" }} />
           </div>
         </div>
-        <div style={{ display: "flex", gap: "8px", marginTop: "20px", justifyContent: "flex-end" }}>
+        <div style={{
+          display: "flex",
+          gap: "8px",
+          padding: mobileViewport ? "12px 16px" : "14px 24px 20px",
+          borderTop: "1px solid #f1f5f9",
+          background: "#fff",
+          justifyContent: "flex-end",
+          flexShrink: 0,
+        }}>
           <button onClick={onClose} disabled={saving}
             style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
           <button onClick={save} disabled={!amount || saving}
@@ -203,6 +267,20 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
           </button>
         </div>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .outgoings-estimate-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .outgoings-estimate-modal-card select,
+          .outgoings-estimate-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

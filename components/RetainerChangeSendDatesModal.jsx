@@ -1,6 +1,8 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useAppGlobals } from "../hooks/useAppGlobals";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 
 export default function RetainerChangeSendDatesModal({
   isOpen,
@@ -17,6 +19,8 @@ export default function RetainerChangeSendDatesModal({
   const [applyTo, setApplyTo] = useState("placeholders");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen && target));
+  const bodyRef = useRef(null);
 
   if (!isOpen || !target) return null;
 
@@ -91,31 +95,50 @@ export default function RetainerChangeSendDatesModal({
     }
   };
 
-  return (
+  const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Change expected send dates"
       style={{
         position: "fixed",
-        inset: 0,
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(0,0,0,0.5)",
         zIndex: 2500,
         display: "flex",
-        alignItems: "center",
-        justifyContent: "center"
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box"
       }}
       onClick={e => { if (e.target === e.currentTarget && !saving) onClose(); }}
     >
       <div
+        className="retainer-send-dates-modal-card"
         style={{
           background: "#fff",
           borderRadius: "12px",
-          padding: "24px",
-          width: "min(92vw, 460px)",
-          maxHeight: "88vh",
-          overflowY: "auto",
+          width: mobileViewport ? "100%" : "min(92vw, 460px)",
+          maxWidth: mobileViewport ? "100%" : "460px",
+          maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
           boxShadow: "0 20px 60px rgba(0,0,0,0.3)"
         }}
       >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px",
+          borderBottom: "1px solid #f1f5f9",
+          flexShrink: 0
+        }}>
           <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
             Change expected send dates
           </h3>
@@ -128,6 +151,18 @@ export default function RetainerChangeSendDatesModal({
             </button>
           )}
         </div>
+
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px" : "16px 24px",
+            overscrollBehavior: "contain"
+          }}
+        >
 
         <div style={{ fontSize: "12px", color: "#64748b", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px", marginBottom: "18px" }}>
           <div><strong>Client:</strong> {endClientName || effectiveClientName}</div>
@@ -230,7 +265,8 @@ export default function RetainerChangeSendDatesModal({
           </div>
         </div>
 
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", marginTop: "24px", paddingTop: "14px", borderTop: "1px solid #e2e8f0" }}>
+        </div>
+        <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", padding: mobileViewport ? "12px 16px" : "14px 24px 20px", borderTop: "1px solid #e2e8f0", background: "#fff", flexShrink: 0 }}>
           <button
             type="button"
             onClick={onClose}
@@ -270,7 +306,21 @@ export default function RetainerChangeSendDatesModal({
           </button>
         </div>
       </div>
+      <style>{`
+        @media (max-width: 768px) {
+          .retainer-send-dates-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .retainer-send-dates-modal-card select,
+          .retainer-send-dates-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
+      `}</style>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }
 

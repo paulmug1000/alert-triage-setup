@@ -3402,7 +3402,12 @@ function buildTabShiftKeyResolver_(tabName) {
 }
 
 const JOB_ROW_ANCHOR_COLS_ = [2, 42, 49, 56, 81, 88, 95]; // Col C (projectCode), Invoice refs (AQ/AX/BE), Expense tx IDs (CD/CK/CR)
-const PLACEHOLDER_ANCHOR_PREFIXES_ = ["place-", "manual-", "placeholder", "auto"];
+const JOB_HIGH_SIGNAL_IDENTITY_COLS_ = [3, 4, 17, 32, 33, 36, 37, 38]; // dateConf, leadSrc, rechargedExpenses, revenue, directCosts, prodLine, startDate, endDate
+const PLACEHOLDER_ANCHOR_PREFIXES_ = ["place-", "manual-", "placeholder", "auto", "unrecon-gap", "est-"];
+const TRIVIAL_SHIFT_VALUES_ = new Set([
+  "", "0", "0.0", "0.00", "£0", "£0.00", "$0", "$0.00", "€0", "€0.00",
+  "0%", "-", "n/a", "none", "yes", "no", "true", "false",
+]);
 
 function extractJobRowAnchorIds_(row) {
   const anchors = new Set();
@@ -3417,6 +3422,60 @@ function extractJobRowAnchorIds_(row) {
     anchors.add(`${colIdx}:${norm}`);
   }
   return anchors;
+}
+
+function extractOutgoingsRowNoteAppIds_(notesMap) {
+  const byRow = new Map();
+  if (!notesMap || typeof notesMap !== "object") return byRow;
+  for (const [k, noteText] of Object.entries(notesMap)) {
+    const parsed = parseNoteKey_(k);
+    if (!parsed || typeof noteText !== "string" || !noteText) continue;
+    const matches = [...noteText.matchAll(/\{App ID:\s*([^}]+?)\s*\}/gi)];
+    if (matches.length === 0) continue;
+    for (const m of matches) {
+      const idNorm = normShiftCell_(m[1]);
+      if (!idNorm || PLACEHOLDER_ANCHOR_PREFIXES_.some((p) => idNorm.startsWith(p))) continue;
+      if (!byRow.has(parsed.r0)) byRow.set(parsed.r0, new Set());
+      byRow.get(parsed.r0).add(idNorm);
+    }
+  }
+  return byRow;
+}
+
+function rowsShareHighSignalPayload_(tabName, resolver, supaRow, sheetRow) {
+  if (!Array.isArray(supaRow) || !Array.isArray(sheetRow)) return false;
+  if (tabName === "Confirmed" || tabName === "Pipeline") {
+    const cSupa = normShiftCell_(supaRow[0]);
+    const cSheet = normShiftCell_(sheetRow[0]);
+    const jSupa = normShiftCell_(supaRow[1]);
+    const jSheet = normShiftCell_(sheetRow[1]);
+    const sharesOneKeyCol =
+      (Boolean(cSupa) && cSupa === cSheet) || (Boolean(jSupa) && jSupa === jSheet);
+    if (!sharesOneKeyCol) return false;
+    let comparable = 0;
+    let matched = 0;
+    for (const colIdx of JOB_HIGH_SIGNAL_IDENTITY_COLS_) {
+      const a = normShiftCell_(supaRow[colIdx]);
+      const b = normShiftCell_(sheetRow[colIdx]);
+      if (!a || !b || TRIVIAL_SHIFT_VALUES_.has(a) || TRIVIAL_SHIFT_VALUES_.has(b)) continue;
+      comparable++;
+      if (a === b) matched++;
+    }
+    return comparable >= 2 && matched >= 2 && matched >= Math.ceil(comparable * 0.5);
+  }
+
+  const minNonKeyCol = resolver?.keyCols?.has(1) ? 2 : 1;
+  const maxCols = Math.max(supaRow.length, sheetRow.length);
+  let comparable = 0;
+  let matched = 0;
+  for (let c0 = minNonKeyCol; c0 < maxCols; c0++) {
+    const a = normShiftCell_(supaRow[c0]);
+    const b = normShiftCell_(sheetRow[c0]);
+    if (!a || !b || TRIVIAL_SHIFT_VALUES_.has(a) || TRIVIAL_SHIFT_VALUES_.has(b)) continue;
+    comparable++;
+    if (a === b) matched++;
+  }
+  return comparable >= 2 && matched >= 2 && matched >= Math.ceil(comparable * 0.5);
 }
 
 function setsShareAny_(a, b) {
@@ -3434,6 +3493,8 @@ export function detectOutboundRowShiftHazard_(
     formulaCellsProtectedCount = 0,
     supaValues = [],
     sheetValues = [],
+    supaNotes = null,
+    sheetNotes = null,
     executedPreDiffCoreCount = 0,
   } = {}
 ) {
@@ -3459,8 +3520,12 @@ export function detectOutboundRowShiftHazard_(
   const supaKeys = resolver.extractAll(supaValues);
   const sheetKeys = resolver.extractAll(sheetValues);
   const isJobTab = tabName === "Confirmed" || tabName === "Pipeline";
+  const isOutgoingsTab = tabName === "Outgoings";
+  const isSectionPrefixedTab = tabName === "Outgoings" || tabName === "Cash";
   const supaAnchors = isJobTab ? supaValues.map((row) => extractJobRowAnchorIds_(row)) : null;
   const sheetAnchors = isJobTab ? sheetValues.map((row) => extractJobRowAnchorIds_(row)) : null;
+  const supaOutgNoteIds = isOutgoingsTab ? extractOutgoingsRowNoteAppIds_(supaNotes) : null;
+  const sheetOutgNoteIds = isOutgoingsTab ? extractOutgoingsRowNoteAppIds_(sheetNotes) : null;
 
   const sheetRowsByKey = new Map();
   for (let r0 = resolver.minRow0; r0 < sheetKeys.length; r0++) {
@@ -3473,18 +3538,32 @@ export function detectOutboundRowShiftHazard_(
   // Claim exact same-row matches 1-to-1 first so identical sibling rows do not look shifted
   const usedSheetRows = new Set();
   for (let r0 = resolver.minRow0; r0 < supaKeys.length; r0++) {
-    if (supaKeys[r0] && supaKeys[r0] === sheetKeys[r0]) {
+    const sKey = supaKeys[r0];
+    const hKey = sheetKeys[r0];
+    if (sKey && sKey === hKey) {
       usedSheetRows.add(r0);
       continue;
     }
-    // Same-row in-place edit (e.g. job rename) sharing an immutable project/invoice/expense anchor
+    if (!sKey || !hKey) continue;
+    // Same-row in-place edit sharing an immutable project/invoice/expense or Outgoings App ID anchor
     if (
-      isJobTab &&
-      supaKeys[r0] &&
-      sheetKeys[r0] &&
-      setsShareAny_(supaAnchors[r0], sheetAnchors[r0])
+      (isJobTab && setsShareAny_(supaAnchors[r0], sheetAnchors[r0])) ||
+      (isOutgoingsTab && setsShareAny_(supaOutgNoteIds.get(r0), sheetOutgNoteIds.get(r0)))
     ) {
       usedSheetRows.add(r0);
+      continue;
+    }
+    // Same-row rename fallback when the new key does not already exist elsewhere on the sheet
+    // and the row preserves high-signal non-key payload columns at the exact same row index.
+    if (!sheetRowsByKey.has(sKey)) {
+      if (isSectionPrefixedTab) {
+        const sPrefix = sKey.slice(0, sKey.indexOf(":") + 1);
+        const hPrefix = hKey.slice(0, hKey.indexOf(":") + 1);
+        if (sPrefix && sPrefix !== hPrefix) continue;
+      }
+      if (rowsShareHighSignalPayload_(tabName, resolver, supaValues[r0], sheetValues[r0])) {
+        usedSheetRows.add(r0);
+      }
     }
   }
 
@@ -3500,6 +3579,14 @@ export function detectOutboundRowShiftHazard_(
         supaAnchors[r0]?.size > 0 &&
         sheetAnchors[candR0]?.size > 0 &&
         !setsShareAny_(supaAnchors[r0], sheetAnchors[candR0])
+      ) {
+        return false;
+      }
+      if (
+        isOutgoingsTab &&
+        supaOutgNoteIds.get(r0)?.size > 0 &&
+        sheetOutgNoteIds.get(candR0)?.size > 0 &&
+        !setsShareAny_(supaOutgNoteIds.get(r0), sheetOutgNoteIds.get(candR0))
       ) {
         return false;
       }
@@ -4096,6 +4183,8 @@ export async function checkAndSyncClientSheetBridge(
             formulaCellsProtectedCount: mr.merge.formulaCellsProtectedCount,
             supaValues: mr.supaRec?.values_grid || [],
             sheetValues: mr.sheetTab?.values || [],
+            supaNotes: mr.supaRec?.notes_grid || null,
+            sheetNotes: mr.sheetTab?.notes || null,
             executedPreDiffCoreCount,
           });
           if (hazard.tripped) {

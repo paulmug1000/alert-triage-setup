@@ -1,5 +1,7 @@
-import React, { useState } from "react";
+import React, { useState, useRef } from "react";
+import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 
 export default function OutgoingsEditVendorModal({
   contractor,
@@ -24,6 +26,8 @@ export default function OutgoingsEditVendorModal({
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const mobileViewport = useMobileVisualViewport(Boolean(contractor));
+  const bodyRef = useRef(null);
 
   if (!contractor) return null;
 
@@ -96,31 +100,51 @@ export default function OutgoingsEditVendorModal({
     }
   };
 
-  return (
+  const inputFont = mobileViewport ? "16px" : "13px";
+  const modalContent = (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Edit contractor"
       style={{
         position: "fixed",
-        inset: 0,
-        background: "rgba(15, 23, 42, 0.5)",
-        backdropFilter: "blur(2px)",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         zIndex: 2500,
         display: "flex",
-        alignItems: "center",
+        alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
-        padding: "16px",
-      }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget && !saving) onClose();
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
       }}
     >
       <div
+        aria-hidden="true"
+        onClick={() => { if (!saving) onClose(); }}
         style={{
+          position: "absolute",
+          inset: 0,
+          background: "rgba(15, 23, 42, 0.5)",
+          backdropFilter: "blur(2px)",
+          WebkitBackdropFilter: "blur(2px)",
+          zIndex: 0,
+        }}
+      />
+      <div
+        style={{
+          position: "relative",
+          zIndex: 1,
           background: "#ffffff",
           borderRadius: "12px",
-          padding: "24px",
-          width: "min(92vw, 460px)",
-          maxHeight: "88vh",
-          overflowY: "auto",
+          width: mobileViewport ? "100%" : "min(92vw, 460px)",
+          maxWidth: mobileViewport ? "100%" : "460px",
+          maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
           boxShadow: "0 20px 50px rgba(0, 0, 0, 0.25)",
           fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, sans-serif",
         }}
@@ -131,7 +155,9 @@ export default function OutgoingsEditVendorModal({
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
-            marginBottom: "16px",
+            padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px",
+            borderBottom: "1px solid #f1f5f9",
+            flexShrink: 0,
           }}
         >
           <div>
@@ -160,7 +186,18 @@ export default function OutgoingsEditVendorModal({
         </div>
 
         {/* Form */}
-        <form onSubmit={handleSave} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px" : "16px 24px",
+            overscrollBehavior: "contain",
+          }}
+        >
+        <form id="outgoings-edit-vendor-form" onSubmit={handleSave} style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
           <div>
             <label style={{ fontSize: "12px", fontWeight: "600", color: "#475569", display: "block", marginBottom: "4px" }}>
               Contractor name *
@@ -175,7 +212,7 @@ export default function OutgoingsEditVendorModal({
                 padding: "8px 11px",
                 border: "1px solid #cbd5e1",
                 borderRadius: "6px",
-                fontSize: "13px",
+                fontSize: inputFont,
                 boxSizing: "border-box",
                 outline: "none",
               }}
@@ -195,7 +232,7 @@ export default function OutgoingsEditVendorModal({
                   padding: "8px",
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
-                  fontSize: "13px",
+                  fontSize: inputFont,
                   background: "#ffffff",
                   boxSizing: "border-box",
                 }}
@@ -222,7 +259,7 @@ export default function OutgoingsEditVendorModal({
                     padding: "8px 24px 8px 11px",
                     border: "1px solid #cbd5e1",
                     borderRadius: "6px",
-                    fontSize: "13px",
+                    fontSize: inputFont,
                     boxSizing: "border-box",
                   }}
                 />
@@ -246,7 +283,7 @@ export default function OutgoingsEditVendorModal({
                   padding: "8px",
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
-                  fontSize: "13px",
+                  fontSize: inputFont,
                   background: "#ffffff",
                   boxSizing: "border-box",
                 }}
@@ -268,7 +305,7 @@ export default function OutgoingsEditVendorModal({
                   padding: "8px",
                   border: "1px solid #cbd5e1",
                   borderRadius: "6px",
-                  fontSize: "13px",
+                  fontSize: inputFont,
                   background: "#ffffff",
                   boxSizing: "border-box",
                 }}
@@ -293,8 +330,18 @@ export default function OutgoingsEditVendorModal({
               {error}
             </div>
           )}
+        </form>
+        </div>
 
-          <div style={{ display: "flex", gap: "10px", marginTop: "10px", justifyContent: "flex-end" }}>
+          <div style={{
+            display: "flex",
+            gap: "10px",
+            padding: mobileViewport ? "12px 16px" : "14px 24px 20px",
+            borderTop: "1px solid #f1f5f9",
+            background: "#ffffff",
+            justifyContent: "flex-end",
+            flexShrink: 0,
+          }}>
             <button
               type="button"
               onClick={onClose}
@@ -314,6 +361,7 @@ export default function OutgoingsEditVendorModal({
             </button>
             <button
               type="submit"
+              form="outgoings-edit-vendor-form"
               disabled={saving || !vendorName.trim()}
               style={{
                 padding: "8px 20px",
@@ -338,8 +386,12 @@ export default function OutgoingsEditVendorModal({
               )}
             </button>
           </div>
-        </form>
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

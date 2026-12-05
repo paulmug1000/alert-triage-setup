@@ -114,6 +114,7 @@ export function useActivity(automationCommanderSheetId, allOutgoingsClients) {
   automationCommanderSheetIdRef.current = automationCommanderSheetId;
   const allOutgoingsClientsRef = useRef(allOutgoingsClients);
   allOutgoingsClientsRef.current = allOutgoingsClients;
+  const latestActivityReqIdRef = useRef(0);
 
   // 2. Load cached data from localStorage when client or routine filter changes
   useEffect(() => {
@@ -145,6 +146,7 @@ export function useActivity(automationCommanderSheetId, allOutgoingsClients) {
 
   const loadActivity = useCallback(
     async (options = {}) => {
+      const reqId = ++latestActivityReqIdRef.current;
       const currentSelectedClient = selectedClientRef.current;
       const currentIncludeRoutine = includeRoutineRef.current;
       const currentSheetId = automationCommanderSheetIdRef.current;
@@ -185,6 +187,7 @@ export function useActivity(automationCommanderSheetId, allOutgoingsClients) {
         });
 
         const json = await res.json();
+        if (latestActivityReqIdRef.current !== reqId) return null;
         if (!json.success) {
           throw new Error(json.error || "Failed to load activity");
         }
@@ -227,11 +230,14 @@ export function useActivity(automationCommanderSheetId, allOutgoingsClients) {
 
         return updatedData;
       } catch (err) {
+        if (latestActivityReqIdRef.current !== reqId) return null;
         console.error("loadActivity error:", err);
         setError(err.message || "Failed to load activity feed");
       } finally {
-        setIsLoading(false);
-        setIsRefreshing(false);
+        if (latestActivityReqIdRef.current === reqId) {
+          setIsLoading(false);
+          setIsRefreshing(false);
+        }
       }
     },
     []

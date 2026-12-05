@@ -2521,25 +2521,35 @@ export default function OutgoingsView({
             }
           }}
           onJobSaved={(info) => {
-            if (info?.draftEdits || info?.directCosts !== undefined || info?.revenue !== undefined) {
+            if (info?.draftEdits || info?.directCosts !== undefined || info?.revenue !== undefined || info?.rechargedExpenses !== undefined) {
               setDirectCostsJobs((prevJobs) => {
                 if (!prevJobs) return prevJobs;
                 return prevJobs.map((job) => {
+                  const targetJobUuid = info.jobUuid || selectedJobForDetail?.jobUuid || null;
                   const targetRowNum = info.rowNum || selectedJobForDetail?.rowNum;
-                  const hasRow = job.rows?.some(r => r.rowNum === targetRowNum);
-                  const matchesName = (
-                    job.client?.toLowerCase() === (info.client || selectedJobForDetail?.client || "").toLowerCase() &&
-                    job.jobName?.toLowerCase() === (info.jobName || selectedJobForDetail?.jobName || "").toLowerCase()
+                  const hasUuid = Boolean(
+                    targetJobUuid &&
+                    (job.jobUuid === targetJobUuid || job.rows?.some((r) => r.jobUuid === targetJobUuid))
                   );
-                  if (!hasRow && !matchesName) return job;
+                  const hasRow = Boolean(
+                    targetRowNum &&
+                    job.rows?.some((r) => Number(r.rowNum) === Number(targetRowNum))
+                  );
+                  const matchesName = (
+                    job.client?.toLowerCase() === (selectedJobForDetail?.client || info.client || "").toLowerCase() &&
+                    job.jobName?.toLowerCase() === (selectedJobForDetail?.jobName || info.jobName || "").toLowerCase()
+                  );
+                  if (!(hasUuid || hasRow || (!targetJobUuid && !targetRowNum && matchesName))) return job;
 
                   const nextRows = (job.rows || []).map((r, rIdx) => {
                     const nextRow = { ...r };
-                    if (rIdx === 0 || r.rowNum === targetRowNum) {
+                    if (rIdx === 0 || (targetRowNum && Number(r.rowNum) === Number(targetRowNum))) {
                       if (info.draftEdits?.revenue !== undefined) nextRow.revenue = String(info.draftEdits.revenue);
                       else if (info.revenue !== undefined) nextRow.revenue = String(info.revenue);
                       if (info.draftEdits?.directCosts !== undefined) nextRow.directCosts = String(info.draftEdits.directCosts);
                       else if (info.directCosts !== undefined) nextRow.directCosts = String(info.directCosts);
+                      if (info.draftEdits?.rechargedExpenses !== undefined) nextRow.rechargedExpenses = String(info.draftEdits.rechargedExpenses);
+                      else if (info.rechargedExpenses !== undefined) nextRow.rechargedExpenses = String(info.rechargedExpenses);
                       if (info.draftEdits?.jobName !== undefined) nextRow.jobName = info.draftEdits.jobName;
                       if (info.draftEdits?.client !== undefined) nextRow.client = info.draftEdits.client;
                       if (info.draftEdits?.projectCode !== undefined) nextRow.projectCode = info.draftEdits.projectCode;
@@ -2559,11 +2569,13 @@ export default function OutgoingsView({
                 });
               });
             }
-            if (effectiveSheetId) {
-              invalidateCachedClientData?.(effectiveSheetId);
+            if (!info?.autoClosed) {
+              if (effectiveSheetId) {
+                invalidateCachedClientData?.(effectiveSheetId);
+              }
+              loadDirectCostsJobs(effectiveClientObj, directCostsShowAll, true);
+              loadOutgoings(effectiveClientObj, true);
             }
-            loadDirectCostsJobs(effectiveClientObj, directCostsShowAll, true);
-            loadOutgoings(effectiveClientObj, true);
           }}
           onMarkPullPending={(masterId) => (outgoingsPullPendingRef.current = masterId)}
         />

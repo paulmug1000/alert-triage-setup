@@ -1178,25 +1178,35 @@ export default function InvoicesView({
             }
           }}
           onJobSaved={(info) => {
-            if (info?.draftEdits || info?.revenue !== undefined || info?.directCosts !== undefined) {
+            if (info?.draftEdits || info?.revenue !== undefined || info?.directCosts !== undefined || info?.rechargedExpenses !== undefined) {
               setInvoicesJobs((prevJobs) => {
                 if (!prevJobs) return prevJobs;
                 return prevJobs.map((job) => {
+                  const targetJobUuid = info.jobUuid || selectedJobForDetail?.jobUuid || null;
                   const targetRowNum = info.rowNum || selectedJobForDetail?.rowNum;
-                  const hasRow = job.rows?.some(r => r.rowNum === targetRowNum);
-                  const matchesName = (
-                    job.client?.toLowerCase() === (info.client || selectedJobForDetail?.client || "").toLowerCase() &&
-                    job.jobName?.toLowerCase() === (info.jobName || selectedJobForDetail?.jobName || "").toLowerCase()
+                  const hasUuid = Boolean(
+                    targetJobUuid &&
+                    (job.jobUuid === targetJobUuid || job.rows?.some((r) => r.jobUuid === targetJobUuid))
                   );
-                  if (!hasRow && !matchesName) return job;
+                  const hasRow = Boolean(
+                    targetRowNum &&
+                    job.rows?.some((r) => Number(r.rowNum) === Number(targetRowNum))
+                  );
+                  const matchesName = (
+                    job.client?.toLowerCase() === (selectedJobForDetail?.client || info.client || "").toLowerCase() &&
+                    job.jobName?.toLowerCase() === (selectedJobForDetail?.jobName || info.jobName || "").toLowerCase()
+                  );
+                  if (!(hasUuid || hasRow || (!targetJobUuid && !targetRowNum && matchesName))) return job;
 
                   const nextRows = (job.rows || []).map((r, rIdx) => {
                     const nextRow = { ...r };
-                    if (rIdx === 0 || r.rowNum === targetRowNum) {
+                    if (rIdx === 0 || (targetRowNum && Number(r.rowNum) === Number(targetRowNum))) {
                       if (info.draftEdits?.revenue !== undefined) nextRow.revenue = String(info.draftEdits.revenue);
                       else if (info.revenue !== undefined) nextRow.revenue = String(info.revenue);
                       if (info.draftEdits?.directCosts !== undefined) nextRow.directCosts = String(info.draftEdits.directCosts);
                       else if (info.directCosts !== undefined) nextRow.directCosts = String(info.directCosts);
+                      if (info.draftEdits?.rechargedExpenses !== undefined) nextRow.rechargedExpenses = String(info.draftEdits.rechargedExpenses);
+                      else if (info.rechargedExpenses !== undefined) nextRow.rechargedExpenses = String(info.rechargedExpenses);
                       if (info.draftEdits?.jobName !== undefined) nextRow.jobName = info.draftEdits.jobName;
                       if (info.draftEdits?.client !== undefined) nextRow.client = info.draftEdits.client;
                       if (info.draftEdits?.projectCode !== undefined) nextRow.projectCode = info.draftEdits.projectCode;
@@ -1207,6 +1217,7 @@ export default function InvoicesView({
                   });
 
                   const nextRevenueNum = parseFloat(String(nextRows[0]?.revenue || "").replace(/[£$€,\s]/g, "")) || 0;
+                  const nextRechargedNum = parseFloat(String(nextRows[0]?.rechargedExpenses || "").replace(/[£$€,\s]/g, "")) || 0;
                   let realInvoicedTotal = 0;
                   for (const jr of nextRows) {
                     for (const slot of (jr.invoiceSlots || [])) {
@@ -1216,7 +1227,7 @@ export default function InvoicesView({
                       }
                     }
                   }
-                  const uninvoicedAmount = nextRevenueNum - realInvoicedTotal;
+                  const uninvoicedAmount = (nextRevenueNum + nextRechargedNum) - realInvoicedTotal;
 
                   return {
                     ...job,
@@ -1229,10 +1240,12 @@ export default function InvoicesView({
                 });
               });
             }
-            if (invoicesClient?.clientSheetId) {
-              invalidateCachedClientData?.(invoicesClient.clientSheetId);
+            if (!info?.autoClosed) {
+              if (invoicesClient?.clientSheetId) {
+                invalidateCachedClientData?.(invoicesClient.clientSheetId);
+              }
+              loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
             }
-            loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
           }}
           onMarkPullPending={(masterId) => (outgoingsPullPendingRef.current = masterId)}
         />
@@ -1973,7 +1986,7 @@ export default function InvoicesView({
                                   </td>
                                 </tr>
                               ) : (
-                                groupedFilteredJobs.map((job) => {
+                                groupedFilteredJobs.map((job, jobIdx) => {
                                   if (job.isVariableRetainerSeries) {
                                     const seriesKey = job.seriesKey;
                                     const isSeriesExpanded = expandedRetainerKeys.has(seriesKey) || Boolean(jobsSearchTerm.trim());
@@ -2358,7 +2371,7 @@ export default function InvoicesView({
                                   const jobRows = Array.isArray(job?.rows) ? job.rows : [];
                                   if (jobRows.length === 0) return null;
 
-                                  const jobKey = `${job.client}|||${job.jobName}`;
+                                  const jobKey = job.jobUuid || (jobRows[0]?.rowNum ? `row-${jobRows[0].rowNum}` : `${job.client}|||${job.jobName}|||${jobIdx}`);
                                   const isRetainer = String(jobRows[0]?.projectRetainer || "").toLowerCase().includes("retainer");
                                   const hasMultipleRows = jobRows.length > 1;
                                   const isRetainerExpanded = expandedRetainerKeys.has(jobKey);
@@ -2806,7 +2819,7 @@ export default function InvoicesView({
                               No matching jobs found.
                             </div>
                           ) : (
-                            groupedFilteredJobs.map((job) => {
+                            groupedFilteredJobs.map((job, jobIdx) => {
                               if (job.isVariableRetainerSeries) {
                                 const seriesKey = job.seriesKey;
                                 const isSeriesExpanded = expandedRetainerKeys.has(seriesKey) || Boolean(jobsSearchTerm.trim());
@@ -2992,7 +3005,7 @@ export default function InvoicesView({
                               const jobRows = Array.isArray(job?.rows) ? job.rows : [];
                               if (jobRows.length === 0) return null;
 
-                              const jobKey = `${job.client}|||${job.jobName}`;
+                              const jobKey = job.jobUuid || (jobRows[0]?.rowNum ? `row-${jobRows[0].rowNum}` : `${job.client}|||${job.jobName}|||${jobIdx}`);
                               const isRetainer = String(jobRows[0]?.projectRetainer || "").toLowerCase().includes("retainer");
                               const hasMultipleRows = jobRows.length > 1;
                               const isRetainerExpanded = expandedRetainerKeys.has(jobKey);

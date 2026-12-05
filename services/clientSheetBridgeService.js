@@ -3401,6 +3401,32 @@ function buildTabShiftKeyResolver_(tabName) {
   return null;
 }
 
+const JOB_ROW_ANCHOR_COLS_ = [2, 42, 49, 56, 81, 88, 95]; // Col C (projectCode), Invoice refs (AQ/AX/BE), Expense tx IDs (CD/CK/CR)
+const PLACEHOLDER_ANCHOR_PREFIXES_ = ["place-", "manual-", "placeholder", "auto"];
+
+function extractJobRowAnchorIds_(row) {
+  const anchors = new Set();
+  if (!Array.isArray(row)) return anchors;
+  for (const colIdx of JOB_ROW_ANCHOR_COLS_) {
+    const norm = normShiftCell_(row[colIdx]);
+    if (!norm || norm === "-" || norm === "n/a" || norm === "none") continue;
+    const isPlaceholder =
+      colIdx !== 2 &&
+      PLACEHOLDER_ANCHOR_PREFIXES_.some((prefix) => norm.startsWith(prefix));
+    if (isPlaceholder) continue;
+    anchors.add(`${colIdx}:${norm}`);
+  }
+  return anchors;
+}
+
+function setsShareAny_(a, b) {
+  if (!a || !b || a.size === 0 || b.size === 0) return false;
+  for (const val of a) {
+    if (b.has(val)) return true;
+  }
+  return false;
+}
+
 export function detectOutboundRowShiftHazard_(
   tabName,
   {
@@ -3432,6 +3458,10 @@ export function detectOutboundRowShiftHazard_(
 
   const supaKeys = resolver.extractAll(supaValues);
   const sheetKeys = resolver.extractAll(sheetValues);
+  const isJobTab = tabName === "Confirmed" || tabName === "Pipeline";
+  const supaAnchors = isJobTab ? supaValues.map((row) => extractJobRowAnchorIds_(row)) : null;
+  const sheetAnchors = isJobTab ? sheetValues.map((row) => extractJobRowAnchorIds_(row)) : null;
+
   const sheetRowsByKey = new Map();
   for (let r0 = resolver.minRow0; r0 < sheetKeys.length; r0++) {
     const k = sheetKeys[r0];
@@ -3445,6 +3475,16 @@ export function detectOutboundRowShiftHazard_(
   for (let r0 = resolver.minRow0; r0 < supaKeys.length; r0++) {
     if (supaKeys[r0] && supaKeys[r0] === sheetKeys[r0]) {
       usedSheetRows.add(r0);
+      continue;
+    }
+    // Same-row in-place edit (e.g. job rename) sharing an immutable project/invoice/expense anchor
+    if (
+      isJobTab &&
+      supaKeys[r0] &&
+      sheetKeys[r0] &&
+      setsShareAny_(supaAnchors[r0], sheetAnchors[r0])
+    ) {
+      usedSheetRows.add(r0);
     }
   }
 
@@ -3453,7 +3493,18 @@ export function detectOutboundRowShiftHazard_(
     const supaKey = supaKeys[r0] || "";
     if (!supaKey) continue;
     if (sheetKeys[r0] === supaKey) continue;
-    const candidates = (sheetRowsByKey.get(supaKey) || []).filter((candR0) => !usedSheetRows.has(candR0));
+    const candidates = (sheetRowsByKey.get(supaKey) || []).filter((candR0) => {
+      if (usedSheetRows.has(candR0)) return false;
+      if (
+        isJobTab &&
+        supaAnchors[r0]?.size > 0 &&
+        sheetAnchors[candR0]?.size > 0 &&
+        !setsShareAny_(supaAnchors[r0], sheetAnchors[candR0])
+      ) {
+        return false;
+      }
+      return true;
+    });
     if (candidates.length === 0) continue;
     let bestTarget = candidates[0];
     let bestDist = Math.abs(bestTarget - r0);

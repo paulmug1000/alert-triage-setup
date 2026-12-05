@@ -1,4 +1,6 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import Spinner from "./Spinner";
@@ -15,6 +17,8 @@ export default function InvoicesNewJobModal({
 }) {
   const auth = useAuth?.() || {};
   const isAdmin = Boolean(auth.user?.isAdmin || auth.user?.role === "Admin");
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = useRef(null);
   const { inv } = newJobData;
   const invAmountNum = parseFloat(stripCurrency(inv?.amount)) || 0;
 
@@ -215,14 +219,60 @@ export default function InvoicesNewJobModal({
   const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "16px", boxSizing: "border-box" };
   const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };
 
-  return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 2000, display: "flex", alignItems: "center", justifyContent: "center" }}
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Create new job"
+      style={{
+        position: "fixed",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
+        background: "rgba(0,0,0,0.5)",
+        zIndex: 2000,
+        display: "flex",
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
+      }}
       onClick={e => { if (e.target === e.currentTarget) close(); }}>
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: "min(92vw, 480px)", maxHeight: "85vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
+      <div style={{
+        background: "#fff",
+        borderRadius: "12px",
+        width: mobileViewport ? "100%" : "min(92vw, 480px)",
+        maxWidth: mobileViewport ? "100%" : "480px",
+        maxHeight: mobileViewport ? "100%" : "min(85dvh, calc(100vh - 32px))",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
+      }}>
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px",
+          borderBottom: "1px solid #f1f5f9",
+          flexShrink: 0,
+        }}>
           <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Create new job</h3>
           <button onClick={close} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
         </div>
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px" : "16px 24px",
+            overscrollBehavior: "contain",
+          }}
+        >
         <div style={{ fontSize: "12px", color: "#888", background: "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px" }}>
           <strong>Invoice to place:</strong> #{inv.invoiceNo} - £{invAmountNum.toFixed(2)}<br />
           {inv.client}{inv.job ? ` - ${inv.job}` : ""} · {inv.sentDate}
@@ -426,7 +476,16 @@ export default function InvoicesNewJobModal({
             ? "A new job will be added to Pulse confirmed jobs, and this invoice will be written into slot 1."
             : "A new job will be added to Pulse confirmed jobs, and this invoice will be attached to it."}
         </p>
-        <div style={{ display: "flex", gap: "8px", marginTop: "16px", justifyContent: "flex-end" }}>
+        </div>
+        <div style={{
+          display: "flex",
+          gap: "8px",
+          padding: mobileViewport ? "12px 16px" : "14px 24px 20px",
+          borderTop: "1px solid #f1f5f9",
+          background: "#fff",
+          justifyContent: "flex-end",
+          flexShrink: 0,
+        }}>
           <button onClick={close} disabled={saving}
             style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
           <button onClick={save} disabled={saving || !jobName.trim()}
@@ -437,4 +496,9 @@ export default function InvoicesNewJobModal({
       </div>
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

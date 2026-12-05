@@ -1838,21 +1838,25 @@ function TriageSystemContent({
               bottom: overlayViewport ? "auto" : 0,
               height: overlayViewport ? `${overlayViewport.height}px` : undefined,
               zIndex: 950,
-              backgroundColor: "rgba(15, 23, 42, 0.58)",
-              backdropFilter: "blur(3px)",
-              WebkitBackdropFilter: "blur(3px)",
               display: "flex",
               alignItems: overlayViewport ? "stretch" : "center",
               justifyContent: "center",
               padding: "20px",
               boxSizing: "border-box",
             }}
-            onClick={(e) => {
-              if (e.target === e.currentTarget) {
-                handleCloseAlertAssignOverlay();
-              }
-            }}
           >
+            <div
+              aria-hidden="true"
+              onClick={handleCloseAlertAssignOverlay}
+              style={{
+                position: "absolute",
+                inset: 0,
+                backgroundColor: "rgba(15, 23, 42, 0.58)",
+                backdropFilter: "blur(3px)",
+                WebkitBackdropFilter: "blur(3px)",
+                zIndex: 0,
+              }}
+            />
             <style>{`
               @media (max-width: 768px) {
                 .pma-assign-overlay-backdrop {
@@ -1892,9 +1896,11 @@ function TriageSystemContent({
               aria-modal="true"
               aria-label={alertAssignOverlay.mode === "invoices" ? "Assign invoices" : alertAssignOverlay.mode === "passthrough" ? "Assign pass-through costs" : "Assign contractor costs"}
               style={{
+                position: "relative",
+                zIndex: 1,
                 width: "min(96vw, 1680px)",
-                height: "92dvh",
-                maxHeight: "92dvh",
+                height: overlayViewport ? "100%" : "92dvh",
+                maxHeight: overlayViewport ? "100%" : "92dvh",
                 backgroundColor: "#f8fafc",
                 borderRadius: "14px",
                 boxShadow: "0 25px 60px -12px rgba(15, 23, 42, 0.45), 0 0 0 1px rgba(15, 23, 42, 0.08)",

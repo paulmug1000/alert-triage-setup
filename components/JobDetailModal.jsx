@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef, useCallback } from "react";
+import { createPortal } from "react-dom";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import Spinner from "./Spinner";
 import Skeleton from "./Skeleton";
 import UnevenSplitModal from "./UnevenSplitModal";
@@ -228,6 +230,8 @@ export default function JobDetailModal({
   const [draftEdits, setDraftEdits] = useState({});
   const [saving, setSaving] = useState(false);
   const [recentlySaved, setRecentlySaved] = useState(false);
+  const mobileViewport = useMobileVisualViewport(isOpen);
+  const bodyRef = useRef(null);
   const [allJobs, setAllJobs] = useState([]);
   const auth = useAuth();
   const user = auth?.user;
@@ -1395,8 +1399,6 @@ export default function JobDetailModal({
     if (updates.length === 0 && !shouldSyncInvoices) return;
 
     const savedInvoicesModified = shouldSyncInvoices;
-    const wasExistingRetainer = String(parentRow?.projectRetainer || "").toLowerCase().includes("retainer") && !parseVariableRetainerTag(parentRow?.unevenSplit);
-    const savedChangedToRetainer = !wasExistingRetainer && isFixedRetainer;
     setSaving(true);
     try {
       const res = await fetch("/api/triage", {
@@ -1528,13 +1530,16 @@ export default function JobDetailModal({
 
       hasSavedChangesRef.current = true;
       const jobSavedPayload = {
+        jobUuid: parentRow?.jobUuid || job?.jobUuid || target?.jobUuid || null,
         jobName: draftEdits.jobName || parentRow.jobName || job?.jobName,
         client: draftEdits.client || parentRow.client || job?.client,
         revenue: draftEdits.revenue !== undefined ? draftEdits.revenue : parentRow?.revenue,
         directCosts: draftEdits.directCosts !== undefined ? draftEdits.directCosts : parentRow?.directCosts,
+        rechargedExpenses: draftEdits.rechargedExpenses !== undefined ? draftEdits.rechargedExpenses : parentRow?.rechargedExpenses,
         rowNum: parentRowNum,
         draftEdits: { ...draftEdits },
-        updates
+        updates,
+        autoClosed: true
       };
       if (typeof onJobSaved === "function") {
         try { onJobSaved(jobSavedPayload); } catch (e) { console.error("onJobSaved error:", e); }
@@ -1544,14 +1549,8 @@ export default function JobDetailModal({
       }
 
       setDraftEdits({});
-      setRecentlySaved(true);
-      setTimeout(() => setRecentlySaved(false), 3000);
-      if (data.backgroundProvisioning || savedInvoicesModified) {
-        setTimeout(() => setReloadTrigger((prev) => prev + 1), 1000);
-        setTimeout(() => setReloadTrigger((prev) => prev + 1), 4000);
-      } else if (savedChangedToRetainer) {
-        setReloadTrigger((prev) => prev + 1);
-      }
+      setRecentlySaved(false);
+      handleCloseModal();
     } catch (err) {
       const rawMsg = err?.message || "Failed to save job";
       alert("Error saving job: " + (isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg)));
@@ -1560,7 +1559,7 @@ export default function JobDetailModal({
     }
   };
 
-  return (
+  const modalContent = (
     <>
       {/* Sub-modals */}
       {invoicesEditSlot && (
@@ -1918,15 +1917,23 @@ export default function JobDetailModal({
       {/* Main Modal Overlay */}
       <div
         className="job-detail-modal-overlay"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Job details"
         style={{
           position: "fixed",
-          inset: 0,
+          top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+          left: 0,
+          right: 0,
+          bottom: mobileViewport ? "auto" : 0,
+          height: mobileViewport ? `${mobileViewport.height}px` : undefined,
           background: "rgba(15, 23, 42, 0.65)",
           zIndex: 1100,
           display: "flex",
-          alignItems: "center",
+          alignItems: mobileViewport ? "stretch" : "center",
           justifyContent: "center",
-          padding: "20px"
+          padding: mobileViewport ? "6px" : "20px",
+          boxSizing: "border-box"
         }}
         onClick={(e) => {
           if (e.target === e.currentTarget && !invoicesEditSlot && !directCostsEditSlot && !jobsEditSplit) {
@@ -1939,8 +1946,9 @@ export default function JobDetailModal({
           style={{
             background: "#ffffff",
             borderRadius: "12px",
-            width: "min(96vw, 1340px)",
-            maxHeight: "92vh",
+            width: mobileViewport ? "100%" : "min(96vw, 1340px)",
+            height: mobileViewport ? "100%" : undefined,
+            maxHeight: mobileViewport ? "100%" : "92dvh",
             display: "flex",
             flexDirection: "column",
             boxShadow: "0 25px 50px -12px rgba(0,0,0,0.35)",
@@ -1957,7 +1965,8 @@ export default function JobDetailModal({
               display: "flex",
               justifyContent: "space-between",
               alignItems: "flex-start",
-              gap: "12px"
+              gap: "12px",
+              flexShrink: 0
             }}
           >
             <div style={{ display: "flex", flexDirection: "column", gap: "6px", flex: 1, minWidth: 0 }}>
@@ -2153,7 +2162,12 @@ export default function JobDetailModal({
           </div>
 
           {/* Body Content */}
-          <div className="job-detail-modal-body" style={{ flex: 1, overflowY: "auto", padding: "20px 24px" }}>
+          <div
+            ref={bodyRef}
+            onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+            className="job-detail-modal-body"
+            style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: "20px 24px", overscrollBehavior: "contain" }}
+          >
             {loading && (
               <div>
                 {/* Skeleton Primary Job Fields Row */}
@@ -4343,7 +4357,8 @@ export default function JobDetailModal({
               justifyContent: "space-between",
               alignItems: "center",
               flexWrap: "wrap",
-              gap: "10px"
+              gap: "10px",
+              flexShrink: 0
             }}
           >
             <div>
@@ -4586,7 +4601,7 @@ export default function JobDetailModal({
         }}
       />
 
-      <style jsx>{`
+      <style>{`
         .job-detail-cards-grid {
           display: grid;
           grid-template-columns: 1.2fr 1.4fr 1.4fr;
@@ -4601,6 +4616,13 @@ export default function JobDetailModal({
             gap: 14px !important;
           }
         }
+        @media (max-width: 768px) {
+          .job-detail-modal-card input:not([type="checkbox"]):not([type="radio"]),
+          .job-detail-modal-card select,
+          .job-detail-modal-card textarea {
+            font-size: 16px !important;
+          }
+        }
         @media (max-width: 640px) {
           .job-detail-modal-overlay {
             padding: 8px 6px !important;
@@ -4608,7 +4630,8 @@ export default function JobDetailModal({
           .job-detail-modal-card {
             width: 100% !important;
             max-width: 100% !important;
-            max-height: 96vh !important;
+            height: 100% !important;
+            max-height: 100% !important;
             border-radius: 10px !important;
           }
           .job-detail-modal-header {
@@ -4627,4 +4650,9 @@ export default function JobDetailModal({
       `}</style>
     </>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

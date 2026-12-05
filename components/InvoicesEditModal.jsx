@@ -1,4 +1,6 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
+import { createPortal } from "react-dom";
+import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { stripCurrency, isPlaceholderInvoice, isDraftInvoice, hasActiveAccountingIntegration, INVOICE_STATUS_OPTIONS, canonicalizeInvoiceStatus, calculatePaymentDate, sanitizeSpreadsheetTerms } from "../utils/helpers";
@@ -27,6 +29,8 @@ export default function InvoicesEditModal({
   const { allClientsMap, removeAssignedAppId, invalidateCachedClientData } = useAppGlobals();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!auth.user?.isReadOnly && !!(auth.user?.isAdmin || auth.user?.role === "Admin"));
   const { rowNum, slotNum, slot, jobClient, jobName, tabName, job } = editSlot;
+  const mobileViewport = useMobileVisualViewport(true);
+  const bodyRef = useRef(null);
 
   const [invoiceNo, setInvoiceNo] = useState(slot.ref || "");
   const [amount, setAmount] = useState(stripCurrency(slot.amount));
@@ -606,16 +610,52 @@ export default function InvoicesEditModal({
     });
   }, [jobsList, jobSearch, jobName, jobClient]);
 
-  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "14px", boxSizing: "border-box" };
+  const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: mobileViewport ? "16px" : "14px", boxSizing: "border-box" };
   const labelStyle = { display: "block", fontSize: "11px", fontWeight: "600", color: "#666", marginBottom: "3px" };
 
-  return (
-    <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.5)", zIndex: 1200, display: "flex", alignItems: "center", justifyContent: "center" }}
+  const modalContent = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Edit invoice"
+      style={{
+        position: "fixed",
+        top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
+        left: 0,
+        right: 0,
+        bottom: mobileViewport ? "auto" : 0,
+        height: mobileViewport ? `${mobileViewport.height}px` : undefined,
+        background: "rgba(0,0,0,0.5)",
+        zIndex: 1200,
+        display: "flex",
+        alignItems: mobileViewport ? "stretch" : "center",
+        justifyContent: "center",
+        padding: mobileViewport ? "8px" : "16px",
+        boxSizing: "border-box",
+      }}
       onClick={e => { if (e.target === e.currentTarget) close(); }}>
-      <div style={{ background: "#fff", borderRadius: "12px", padding: "24px", width: viewingDetails ? "min(94vw, 680px)" : "min(92vw, 520px)", maxHeight: "88vh", overflowY: "auto", boxShadow: "0 20px 60px rgba(0,0,0,0.3)" }}>
+      <div style={{
+        background: "#fff",
+        borderRadius: "12px",
+        width: mobileViewport ? "100%" : (viewingDetails ? "min(94vw, 680px)" : "min(92vw, 520px)"),
+        maxWidth: mobileViewport ? "100%" : (viewingDetails ? "680px" : "520px"),
+        maxHeight: mobileViewport ? "100%" : "min(88dvh, calc(100vh - 32px))",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        boxShadow: "0 20px 60px rgba(0,0,0,0.3)",
+      }}>
 
         {/* Header */}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: "16px", gap: "12px" }}>
+        <div style={{
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
+          padding: mobileViewport ? "14px 16px 12px" : "20px 24px 14px",
+          borderBottom: "1px solid #f1f5f9",
+          flexShrink: 0,
+          gap: "12px",
+        }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>
               {viewingDetails ? (
@@ -659,6 +699,17 @@ export default function InvoicesEditModal({
           </div>
         </div>
 
+        <div
+          ref={bodyRef}
+          onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
+          style={{
+            flex: 1,
+            minHeight: 0,
+            overflowY: "auto",
+            padding: mobileViewport ? "14px 16px 18px" : "16px 24px 24px",
+            overscrollBehavior: "contain",
+          }}
+        >
         {!viewingDetails && !movingInvoice && canViewDetails && (
           <div
             style={{
@@ -1291,6 +1342,7 @@ export default function InvoicesEditModal({
             )}
           </>
         )}
+        </div>
       </div>
 
       {showNewJobModal && (
@@ -1318,4 +1370,9 @@ export default function InvoicesEditModal({
       )}
     </div>
   );
+
+  if (typeof document !== "undefined") {
+    return createPortal(modalContent, document.body);
+  }
+  return modalContent;
 }

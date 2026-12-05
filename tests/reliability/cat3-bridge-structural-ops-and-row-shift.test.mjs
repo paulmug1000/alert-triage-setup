@@ -137,6 +137,84 @@ test("F3.1 (Guarded): detectOutboundRowShiftHazard_ catches all 7 tabs, >5 row s
   });
   assert.equal(res2.tripped, true, "F3.1: Small 2-row shift trips row-shift circuit breaker");
 
+  // 3b. Does NOT false-positive on same-client duplicate job renames + new append with distinct invoice/project anchors
+  const makeSparseRow = (len = 96) => new Array(len).fill("");
+  const sheetThrive3 = [makeSparseRow(), makeSparseRow()];
+  const supaThrive3 = [makeSparseRow(), makeSparseRow()];
+  while (sheetThrive3.length <= 401) {
+    sheetThrive3.push(makeSparseRow());
+    supaThrive3.push(makeSparseRow());
+  }
+  sheetThrive3[398][0] = "Usercentrics A/S";
+  sheetThrive3[398][1] = "Reverse Charge";
+  sheetThrive3[398][2] = "2238-1";
+  sheetThrive3[398][42] = "INV-2238";
+  sheetThrive3[399][0] = "Usercentrics A/S";
+  sheetThrive3[399][1] = "Reverse Charge";
+  sheetThrive3[399][2] = "2239-1";
+  sheetThrive3[399][42] = "INV-2239";
+
+  supaThrive3[398][0] = "Usercentrics A/S";
+  supaThrive3[398][1] = "Reverse Charge 2";
+  supaThrive3[398][2] = "2238-1";
+  supaThrive3[398][42] = "INV-2238";
+  supaThrive3[399][0] = "Usercentrics A/S";
+  supaThrive3[399][1] = "Reverse Charge 3";
+  supaThrive3[399][2] = "2239-1";
+  supaThrive3[399][42] = "INV-2239";
+  supaThrive3[400][0] = "Usercentrics A/S";
+  supaThrive3[400][1] = "Reverse Charge";
+  supaThrive3[400][2] = "2240-1";
+  supaThrive3[400][42] = "INV-2240";
+
+  const resThrive3 = detectOutboundRowShiftHazard_("Confirmed", {
+    outboundCellChanges: [
+      { row0: 398, col0: 1, oldVal: "Reverse Charge", newVal: "Reverse Charge 2" },
+      { row0: 399, col0: 1, oldVal: "Reverse Charge", newVal: "Reverse Charge 3" },
+      { row0: 400, col0: 0, oldVal: "", newVal: "Usercentrics A/S" },
+      { row0: 400, col0: 1, oldVal: "", newVal: "Reverse Charge" },
+    ],
+    formulaCellsProtectedCount: 1,
+    supaValues: supaThrive3,
+    sheetValues: sheetThrive3,
+  });
+  assert.equal(resThrive3.tripped, false, "F3.1: Renamed sibling rows + newly appended duplicate-named job do not trip circuit breaker");
+  assert.equal(resThrive3.shiftedMatchCount, 0);
+
+  // 3c. Intermediate 2-row rename + new append (row 400 unchanged, row 401 new with distinct invoice/project anchor)
+  const supaThrive2 = supaThrive3.map((r) => [...r]);
+  supaThrive2[399][1] = "Reverse Charge";
+  const resThrive2 = detectOutboundRowShiftHazard_("Confirmed", {
+    outboundCellChanges: [
+      { row0: 398, col0: 1, oldVal: "Reverse Charge", newVal: "Reverse Charge 2" },
+      { row0: 400, col0: 0, oldVal: "", newVal: "Usercentrics A/S" },
+      { row0: 400, col0: 1, oldVal: "", newVal: "Reverse Charge" },
+    ],
+    formulaCellsProtectedCount: 0,
+    supaValues: supaThrive2,
+    sheetValues: sheetThrive3,
+  });
+  assert.equal(resThrive2.tripped, false, "F3.1: Unchanged sibling row + newly appended distinct-anchor row do not trip");
+  assert.equal(resThrive2.shiftedMatchCount, 0);
+
+  // 3d. Real shifted row sharing the same invoice/project anchor STILL trips circuit breaker
+  const sheetRealShift = sheetThrive3.map((r) => [...r]);
+  sheetRealShift[399][42] = "INV-2240";
+  const supaRealShift = supaThrive3.map((r) => [...r]);
+  supaRealShift[399] = makeSparseRow();
+  const resRealAnchorShift = detectOutboundRowShiftHazard_("Confirmed", {
+    outboundCellChanges: [
+      { row0: 400, col0: 0, oldVal: "", newVal: "Usercentrics A/S" },
+      { row0: 400, col0: 1, oldVal: "", newVal: "Reverse Charge" },
+    ],
+    formulaCellsProtectedCount: 0,
+    supaValues: supaRealShift,
+    sheetValues: sheetRealShift,
+  });
+  assert.equal(resRealAnchorShift.tripped, true, "F3.1: Real shifted row sharing anchor INV-2240 trips circuit breaker");
+  assert.equal(resRealAnchorShift.shiftedMatchCount, 1);
+  assert.equal(resRealAnchorShift.dominantOffset, -1);
+
   // 4. checkAndSyncClientSheetBridge commits inbound writes to Supabase BEFORE tripping hazard on Confirmed
   const clientName = "Client Cat3 F31";
   const clientId = makeSyntheticUuid(3101);

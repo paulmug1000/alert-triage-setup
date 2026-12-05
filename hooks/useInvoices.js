@@ -5,6 +5,8 @@ export function useInvoices(assignedAppIds, initialClient = null) {
   const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
 
   const [invoicesClient, setInvoicesClient] = useState(initialClient);
+  const latestInboxReqIdRef = useRef(0);
+  const latestJobsReqIdRef = useRef(0);
 
   const isInvoiceAssigned = useCallback((invNo, clientObj) => {
     if (!invNo || !assignedAppIds) return false;
@@ -98,6 +100,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
 
   const loadInvoicesInbox = useCallback(async (client, bypassCache = false, silent = false, backgroundRefresh = false) => {
     if (!client?.clientSheetId) return;
+    const reqId = ++latestInboxReqIdRef.current;
     const cacheKey = "invoices_inbox";
     const cleanMasterId = client.masterSheetId ? (cleanSheetId ? cleanSheetId(client.masterSheetId) : String(client.masterSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1")) : null;
 
@@ -116,6 +119,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
       if (inFlight) {
         try {
           await inFlight;
+          if (latestInboxReqIdRef.current !== reqId) return;
           const fresh = getCachedClientData(client.clientSheetId, cacheKey);
           if (fresh?.data?.inbox) {
             setInvoicesInbox((fresh.data.inbox || []).filter(inv => !isInvoiceAssigned(inv.invoiceNo, client)));
@@ -134,20 +138,23 @@ export function useInvoices(assignedAppIds, initialClient = null) {
         body: JSON.stringify({ action: "get_invoices_inbox", clientSheetId: client.clientSheetId, masterSheetId: client.masterSheetId, bypassCache: requestBypassCache }),
       });
       const data = await res.json();
+      if (latestInboxReqIdRef.current !== reqId) return;
       if (data.success) {
         setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
         const pruned = (data.inbox || []).filter(inv => !isInvoiceAssigned(inv.invoiceNo, client));
         setInvoicesInbox(pruned);
       }
     } catch (e) {
+      if (latestInboxReqIdRef.current !== reqId) return;
       console.error("loadInvoicesInbox error:", e);
     } finally {
-      if (!silent) setInvoicesInboxLoading(false);
+      if (!silent && latestInboxReqIdRef.current === reqId) setInvoicesInboxLoading(false);
     }
   }, [isInvoiceAssigned, cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 
   const loadInvoicesJobs = useCallback(async (client, showAll, silent = false, bypassCache = false) => {
     if (!client?.clientSheetId) return;
+    const reqId = ++latestJobsReqIdRef.current;
 
     if (client.hasAccountingIntegration !== undefined) {
       setHasAccountingIntegration(Boolean(client.hasAccountingIntegration));
@@ -172,6 +179,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
       if (inFlight) {
         try {
           await inFlight;
+          if (latestJobsReqIdRef.current !== reqId) return;
           const fresh = getCachedClientData(client.clientSheetId, cacheKey);
           if (fresh?.data?.jobs) {
             setInvoicesJobs(fresh.data.jobs);
@@ -191,6 +199,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
         body: JSON.stringify({ action: "get_invoice_jobs", clientSheetId: client.clientSheetId, showAll: !!showAll, bypassCache }),
       });
       const data = await res.json();
+      if (latestJobsReqIdRef.current !== reqId) return;
       if (data.success) {
         setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
         setInvoicesJobs(data.jobs);
@@ -201,9 +210,10 @@ export function useInvoices(assignedAppIds, initialClient = null) {
         }
       }
     } catch (e) {
+      if (latestJobsReqIdRef.current !== reqId) return;
       console.error("loadInvoicesJobs error:", e);
     } finally {
-      if (!silent) setInvoicesJobsLoading(false);
+      if (!silent && latestJobsReqIdRef.current === reqId) setInvoicesJobsLoading(false);
     }
   }, [cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 

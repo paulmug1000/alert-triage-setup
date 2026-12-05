@@ -529,7 +529,8 @@ export function filterActiveCircuitBreakerTrips_({
 
 /**
  * Deduplicates `pulse_execution_logs` to the latest run per `(client_name, function_name)`
- * for live non-test clients and retains only rows whose latest run aborted safely.
+ * for live non-test clients and retains only rows whose latest run aborted safely
+ * and has not subsequently recovered via a clean matching subsystem run.
  */
 export function filterActiveSafetyAbortExecLogs_({ execLogs = [], liveClientNames = null } = {}) {
   const sorted = Array.isArray(execLogs)
@@ -547,6 +548,7 @@ export function filterActiveSafetyAbortExecLogs_({ execLogs = [], liveClientName
     if (seenLatest.has(dedupKey)) continue;
     seenLatest.add(dedupKey);
     if (isSafetyAbortExecLogSummary(log?.summary)) {
+      if (isExecFailureRecoveredBySubsequentRuns_(log, sorted)) continue;
       active.push(log);
     }
   }
@@ -559,7 +561,11 @@ const HEAL_TIMEOUT_SUBSYSTEM_MAP = {
   expense: "accounting_direct_costs",
 };
 
-function extractHealTimeoutSeq_(summary) {
+/**
+ * Extracts the timed-out sequence key (`"invoice"`, `"crm"`, or `"expense"`)
+ * from a `healStaleAutomatorLocks_` summary string.
+ */
+export function extractHealTimeoutSeq_(summary) {
   const s = String(summary || "");
   if (/\bInvoice\s+Sequence\s+Timeout\b/i.test(s)) return "invoice";
   if (/\bCRM\s+Sequence\s+Timeout\b/i.test(s)) return "crm";
@@ -575,9 +581,104 @@ function isAutomatorSeqErrorSummary_(funcName, summary) {
 }
 
 /**
+ * Resolves the circuit-breaker subsystem key(s) affected by an execution log
+ * entry (`healStaleAutomatorLocks_`, `runAgencyAutomator (...)`, or standalone
+ * pull/push/breakdown functions). Returns `[]` for unknown/unmapped functions.
+ */
+export function extractExecLogSubsystems_(functionName, summary = "") {
+  const fn = String(functionName || "").trim();
+  const fnLower = fn.toLowerCase();
+  if (!fn) return [];
+
+  if (fnLower === "healstaleautomatorlocks_") {
+    const seqKey = extractHealTimeoutSeq_(summary);
+    const mapped = seqKey ? HEAL_TIMEOUT_SUBSYSTEM_MAP[seqKey] : "";
+    return mapped ? [mapped] : [];
+  }
+
+  if (/^runAgencyAutomator\b/i.test(fn)) {
+    const seqMatch = fn.match(/\(([^)]*)\)/);
+    const seqText = seqMatch ? seqMatch[1] : "";
+    const listed = [];
+    if (/\bInvoice\b/i.test(seqText)) listed.push("accounting_invoices");
+    if (/\bCRM\b/i.test(seqText)) listed.push("crm_pull");
+    if (/\bExpense\b/i.test(seqText)) listed.push("accounting_direct_costs");
+
+    const rawSummary = String(summary || "");
+    const failingFromSections = [];
+    for (const secRaw of rawSummary.split("|")) {
+      const sec = secRaw.trim();
+      if (!sec) continue;
+      let secSub = "";
+      if (/^INVOICES:/i.test(sec)) secSub = "accounting_invoices";
+      else if (/^CRM:/i.test(sec)) secSub = "crm_pull";
+      else if (/^EXPENSES:/i.test(sec)) secSub = "accounting_direct_costs";
+      if (!secSub) continue;
+      const secErr =
+        isSafetyAbortExecLogSummary(sec) ||
+        NON_CLEAN_EXEC_SUMMARY_RE.test(sec) ||
+        /^(?:INVOICES|CRM|EXPENSES):\s*(?:Error\b|Adjustments made with errors\b)/i.test(sec);
+      if (secErr && !failingFromSections.includes(secSub)) {
+        failingFromSections.push(secSub);
+      }
+    }
+    if (failingFromSections.length > 0) return failingFromSections;
+    return [...new Set(listed)];
+  }
+
+  if (/^PullInvoicesBasedOn$/i.test(fn)) return ["accounting_invoices"];
+  if (/^PullCRMBasedOn$/i.test(fn)) return ["crm_pull"];
+  if (/^syncAccountingDataToSheet$/i.test(fn)) return ["accounting_direct_costs"];
+  if (/^PullPLBasedOn$/i.test(fn)) return ["accounting_pl"];
+  if (/^pushOutgoings(?:WithPLAdds)?ToClientSheet(?:\s*\+\s*syncExpenseBreakdown)?$/i.test(fn)) {
+    return /syncExpenseBreakdown/i.test(fn) ? ["outgoings_push", "outgoings_breakdown"] : ["outgoings_push"];
+  }
+  if (/^syncExpenseTransactionBreakdownToClientSheet_$/i.test(fn)) return ["outgoings_breakdown"];
+  if (
+    /^(?:RetainerInvoiceFix|PushInvDetailsToConfirmed|runManualInvoiceGapScan|processPartPaidInvoices|updateStaleUnsentInvoices|updateOverdueInvoicesInConfirmed)$/i.test(
+      fn
+    )
+  ) {
+    return ["invoice_inputs"];
+  }
+
+  return [];
+}
+
+/**
+ * Returns true when every subsystem implicated by a failed/timed-out/aborted
+ * execution log has a strictly newer matching run whose latest execution
+ * completed cleanly.
+ */
+export function isExecFailureRecoveredBySubsequentRuns_(log, execLogs = []) {
+  const clientKey = String(log?.client_name || "").trim().toLowerCase();
+  const failMs = parseTimestampMs_(log?.executed_at);
+  const subsystems = extractExecLogSubsystems_(log?.function_name, log?.summary);
+  if (!clientKey || !failMs || subsystems.length === 0) return false;
+
+  for (const sub of subsystems) {
+    let newestRun = null;
+    let newestMs = failMs;
+    for (const other of Array.isArray(execLogs) ? execLogs : []) {
+      const otherClient = String(other?.client_name || "").trim().toLowerCase();
+      if (otherClient !== clientKey) continue;
+      const otherMs = parseTimestampMs_(other?.executed_at);
+      if (!otherMs || otherMs <= newestMs) continue;
+      if (!matchesCircuitBreakerSubsystemExecLog_(sub, other?.function_name)) continue;
+      newestRun = other;
+      newestMs = otherMs;
+    }
+    if (!newestRun || !isCleanSubsystemExecLog_(sub, newestRun)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * Evaluates Watchdog Check #3 `pulse_execution_logs` rows for live non-test clients,
- * auto-recovering `healStaleAutomatorLocks_` timeouts once the corresponding sequence
- * completes cleanly, and flagging `runAgencyAutomator` runs whose summary reports errors.
+ * auto-recovering `healStaleAutomatorLocks_` timeouts and cross-function sync failures
+ * once every affected sequence completes cleanly.
  */
 export function filterActiveSyncFailures_({ execLogs = [], liveClientNames = null } = {}) {
   const sorted = Array.isArray(execLogs)
@@ -603,19 +704,8 @@ export function filterActiveSyncFailures_({ execLogs = [], liveClientNames = nul
       seenLatest.add(dedupKey);
       if (statusLower !== "failed") continue;
 
-      const mappedSub = seqKey ? HEAL_TIMEOUT_SUBSYSTEM_MAP[seqKey] : "";
-      const healMs = parseTimestampMs_(log?.executed_at);
-      if (mappedSub && healMs > 0) {
-        const newestSeqRun = sorted.find((other) => {
-          const otherClient = String(other?.client_name || "").trim().toLowerCase();
-          if (otherClient !== clientKey) return false;
-          const otherMs = parseTimestampMs_(other?.executed_at);
-          if (!otherMs || otherMs <= healMs) return false;
-          return matchesCircuitBreakerSubsystemExecLog_(mappedSub, other?.function_name);
-        });
-        if (newestSeqRun && isCleanSubsystemExecLog_(mappedSub, newestSeqRun)) {
-          continue;
-        }
+      if (isExecFailureRecoveredBySubsequentRuns_(log, sorted)) {
+        continue;
       }
 
       failures.push(`${clientName} (${funcName}: ${String(log?.summary || "Failed").slice(0, 100)})`);
@@ -629,6 +719,9 @@ export function filterActiveSyncFailures_({ execLogs = [], liveClientNames = nul
     const hasSeqErrorSummary =
       statusLower === "completed" && isAutomatorSeqErrorSummary_(funcName, log?.summary);
     if (statusLower === "failed" || hasSeqErrorSummary) {
+      if (isExecFailureRecoveredBySubsequentRuns_(log, sorted)) {
+        continue;
+      }
       failures.push(`${clientName} (${funcName || "sync"}: ${String(log?.summary || "Failed").slice(0, 100)})`);
     }
   }

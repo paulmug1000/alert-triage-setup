@@ -41,6 +41,7 @@ const {
   isTestParityClient,
   normalizeRelationalDbDiff_,
   evaluateClientParityNotificationTransition_,
+  filterActiveConsecutiveSyncFailures_,
 } = await import("../../services/dailyAlertsNotifier.js");
 const {
   computeAndPersistRelationalDiscrepancies,
@@ -1862,4 +1863,114 @@ test("23. Job Costing legacy static and hybrid row edits preserve static values,
   assert.equal(customRes.statusCode, 409, "Case C: custom formula in AG warns with 409");
   assert.equal(customRes.requiresFormulaOverride, true);
   assert.equal(customRes.formulaConflicts?.[0]?.cellRef, "AG30", "Case C: conflict reported on AG30, not I30");
+});
+
+test("24. Execution-log auto-recovery covers parity monitor consecutive failures and Watchdog cross-function sync/abort alerts", () => {
+  const nowMs = Date.parse("2026-12-05T10:30:00.000Z");
+
+  // 1) Eleven exact reproduction: 2 healStaleAutomatorLocks_ CRM timeouts -> clean runAgencyAutomator (CRM) recovers parity monitor
+  const elevenRecoveredLogs = [
+    { client_name: "Eleven", function_name: "runAgencyAutomator (CRM)", status: "Completed", summary: "CRM: CRM Updates Applied", executed_at: "2026-12-05T07:32:12.000Z" },
+    { client_name: "Eleven", function_name: "healStaleAutomatorLocks_", status: "Failed", summary: "Error: CRM Sequence Timeout", executed_at: "2026-12-05T07:30:03.000Z" },
+    { client_name: "Eleven", function_name: "healStaleAutomatorLocks_", status: "Failed", summary: "Error: CRM Sequence Timeout", executed_at: "2026-12-05T07:20:01.000Z" },
+  ];
+  assert.equal(
+    filterActiveConsecutiveSyncFailures_({ execLogs: elevenRecoveredLogs, nowMs }).length,
+    0,
+    "Eleven recovered CRM timeouts should not raise parity monitor alert"
+  );
+  assert.equal(
+    filterActiveSyncFailures_({ execLogs: elevenRecoveredLogs }).length,
+    0,
+    "Eleven recovered CRM timeouts should not raise Watchdog alert"
+  );
+
+  // 2) healStaleAutomatorLocks_ Invoice & Expense timeouts + partitioning + non-recovery when only unrelated sequence ran or newer matching run failed
+  const healCaseLogs = [
+    // ClientA: 2 Invoice timeouts recovered by clean Invoice run
+    { client_name: "ClientA", function_name: "runAgencyAutomator (Invoice)", status: "Completed", summary: "INVOICES: No changes required.", executed_at: "2026-12-05T08:10:00.000Z" },
+    { client_name: "ClientA", function_name: "healStaleAutomatorLocks_", status: "Failed", summary: "Error: Invoice Sequence Timeout", executed_at: "2026-12-05T08:00:00.000Z" },
+    { client_name: "ClientA", function_name: "healStaleAutomatorLocks_", status: "Failed", summary: "Error: Invoice Sequence Timeout", executed_at: "2026-12-05T07:40:00.000Z" },
+    // ClientB: 2 Expense timeouts with ONLY CRM completing afterward -> NOT recovered
+    { client_name: "ClientB", function_name: "runAgencyAutomator (CRM)", status: "Completed", summary: "CRM: No changes required", executed_at: "2026-12-05T08:10:00.000Z" },
+    { client_name: "ClientB", function_name: "healStaleAutomatorLocks_", status: "Failed", summary: "Error: Expenses Sequence Timeout", executed_at: "2026-12-05T08:00:00.000Z" },
+    { client_name: "ClientB", function_name: "healStaleAutomatorLocks_", status: "Failed", summary: "Error: Expenses Sequence Timeout", executed_at: "2026-12-05T07:40:00.000Z" },
+    // ClientC: 1 Invoice timeout + 1 CRM timeout -> partitioned separately (neither has 2 consecutive in same sequence for parity monitor)
+    { client_name: "ClientC", function_name: "healStaleAutomatorLocks_", status: "Failed", summary: "Error: Invoice Sequence Timeout", executed_at: "2026-12-05T08:00:00.000Z" },
+    { client_name: "ClientC", function_name: "healStaleAutomatorLocks_", status: "Failed", summary: "Error: CRM Sequence Timeout", executed_at: "2026-12-05T07:40:00.000Z" },
+    // ClientD: Expense timeout followed by Completed-with-errors Expense run -> still unresolved
+    { client_name: "ClientD", function_name: "runAgencyAutomator (Expense)", status: "Completed", summary: "EXPENSES: Adjustments made with errors.", executed_at: "2026-12-05T09:00:00.000Z" },
+    { client_name: "ClientD", function_name: "healStaleAutomatorLocks_", status: "Failed", summary: "Error: Expenses Sequence Timeout", executed_at: "2026-12-05T08:00:00.000Z" },
+    { client_name: "ClientD", function_name: "healStaleAutomatorLocks_", status: "Failed", summary: "Error: Expenses Sequence Timeout", executed_at: "2026-12-05T07:40:00.000Z" },
+  ];
+  const healParity = filterActiveConsecutiveSyncFailures_({ execLogs: healCaseLogs, nowMs });
+  assert.deepEqual(
+    healParity.map((x) => x.clientName).sort(),
+    ["ClientB", "ClientD"],
+    "Only genuinely unrecovered same-sequence timeout clients should trigger parity alert"
+  );
+
+  // 3) Combined runAgencyAutomator (Invoice, CRM): full recovery vs partial recovery vs pipe-delimited single-section failure
+  const partialComboLogs = [
+    // Generic crash on (Invoice, CRM) -> only Invoice recovered cleanly -> STILL alerts!
+    { client_name: "ComboPartial", function_name: "runAgencyAutomator (Invoice)", status: "Completed", summary: "INVOICES: No changes required.", executed_at: "2026-12-05T09:00:00.000Z" },
+    { client_name: "ComboPartial", function_name: "runAgencyAutomator (Invoice, CRM)", status: "Failed", summary: "Row-shift circuit breaker tripped", executed_at: "2026-12-05T08:00:00.000Z" },
+    { client_name: "ComboPartial", function_name: "runAgencyAutomator (Invoice, CRM)", status: "Failed", summary: "Row-shift circuit breaker tripped", executed_at: "2026-12-05T07:00:00.000Z" },
+    // Generic crash on (Invoice, CRM) -> BOTH Invoice and CRM recovered cleanly -> clears across all 3 filters!
+    { client_name: "ComboFull", function_name: "runAgencyAutomator (CRM)", status: "Completed", summary: "CRM: CRM Updates Applied", executed_at: "2026-12-05T09:15:00.000Z" },
+    { client_name: "ComboFull", function_name: "runAgencyAutomator (Invoice)", status: "Completed", summary: "INVOICES: No changes required.", executed_at: "2026-12-05T09:00:00.000Z" },
+    { client_name: "ComboFull", function_name: "runAgencyAutomator (Invoice, CRM)", status: "Failed", summary: "Row-shift circuit breaker tripped", executed_at: "2026-12-05T08:00:00.000Z" },
+    { client_name: "ComboFull", function_name: "runAgencyAutomator (Invoice, CRM)", status: "Failed", summary: "Row-shift circuit breaker tripped", executed_at: "2026-12-05T07:00:00.000Z" },
+    // Section-scoped abort inside (Invoice, CRM): only CRM section failed -> clean CRM alone recovers!
+    { client_name: "ComboScoped", function_name: "runAgencyAutomator (CRM)", status: "Completed", summary: "CRM: No changes required", executed_at: "2026-12-05T09:10:00.000Z" },
+    { client_name: "ComboScoped", function_name: "runAgencyAutomator (Invoice, CRM)", status: "Failed", summary: "INVOICES: No changes required. | CRM: CRM sync aborted safely (circuit breaker)", executed_at: "2026-12-05T08:00:00.000Z" },
+    { client_name: "ComboScoped", function_name: "runAgencyAutomator (Invoice, CRM)", status: "Failed", summary: "INVOICES: No changes required. | CRM: CRM sync aborted safely (circuit breaker)", executed_at: "2026-12-05T07:00:00.000Z" },
+  ];
+  assert.deepEqual(
+    filterActiveConsecutiveSyncFailures_({ execLogs: partialComboLogs, nowMs }).map((x) => x.clientName),
+    ["ComboPartial"],
+    "Parity monitor clears full/section-scoped combo recoveries while preserving partial failures"
+  );
+  assert.deepEqual(
+    filterActiveSyncFailures_({ execLogs: partialComboLogs }).map((s) => s.split(" ")[0]),
+    ["ComboPartial"],
+    "Watchdog Check #3 clears full/section-scoped combo recoveries while preserving partial failures"
+  );
+  assert.deepEqual(
+    filterActiveSafetyAbortExecLogs_({ execLogs: partialComboLogs }).map((l) => l.client_name),
+    ["ComboPartial"],
+    "Watchdog Check #11 safety aborts clear when affected subsystem(s) recover cleanly"
+  );
+
+  // 4) Standalone pull/breakdown/push functions cross-recover via runAgencyAutomator + unmapped functions stay flagged + APPTEST ignored
+  const standaloneLogs = [
+    { client_name: "StandaloneCRM", function_name: "runAgencyAutomator (CRM)", status: "Completed", summary: "CRM: No changes required", executed_at: "2026-12-05T09:30:00.000Z" },
+    { client_name: "StandaloneCRM", function_name: "PullCRMBasedOn", status: "Failed", summary: "CRM pull aborted safely", executed_at: "2026-12-05T08:30:00.000Z" },
+    { client_name: "StandaloneCRM", function_name: "PullCRMBasedOn", status: "Failed", summary: "CRM pull aborted safely", executed_at: "2026-12-05T07:30:00.000Z" },
+
+    { client_name: "StandaloneExp", function_name: "runAgencyAutomator (Expense)", status: "Completed", summary: "EXPENSES: No changes required.", executed_at: "2026-12-05T09:30:00.000Z" },
+    { client_name: "StandaloneExp", function_name: "syncAccountingDataToSheet", status: "Failed", summary: "Error: API 503", executed_at: "2026-12-05T08:30:00.000Z" },
+    { client_name: "StandaloneExp", function_name: "syncExpenseTransactionBreakdownToClientSheet_", status: "Failed", summary: "Breakdown failed", executed_at: "2026-12-05T08:25:00.000Z" },
+
+    { client_name: "UnknownTaskCo", function_name: "customLegacyTask_", status: "Failed", summary: "Unexpected failure", executed_at: "2026-12-05T08:30:00.000Z" },
+    { client_name: "UnknownTaskCo", function_name: "customLegacyTask_", status: "Failed", summary: "Unexpected failure", executed_at: "2026-12-05T07:30:00.000Z" },
+
+    { client_name: "APPTEST", function_name: "customLegacyTask_", status: "Failed", summary: "Ignored test failure", executed_at: "2026-12-05T08:30:00.000Z" },
+    { client_name: "APPTEST", function_name: "customLegacyTask_", status: "Failed", summary: "Ignored test failure", executed_at: "2026-12-05T07:30:00.000Z" },
+  ];
+  assert.deepEqual(
+    filterActiveConsecutiveSyncFailures_({ execLogs: standaloneLogs, nowMs }).map((x) => x.clientName),
+    ["UnknownTaskCo"],
+    "Standalone PullCRMBasedOn clears via runAgencyAutomator (CRM), unmapped function alerts, APPTEST ignored"
+  );
+  assert.deepEqual(
+    filterActiveSyncFailures_({ execLogs: standaloneLogs }).map((s) => s.split(" ")[0]),
+    ["UnknownTaskCo"],
+    "Watchdog clears PullCRMBasedOn/syncAccountingDataToSheet/syncExpenseTransactionBreakdown via runAgencyAutomator"
+  );
+  assert.deepEqual(
+    filterActiveSafetyAbortExecLogs_({ execLogs: standaloneLogs }),
+    [],
+    "Standalone CRM safety abort recovers cleanly after runAgencyAutomator (CRM)"
+  );
 });

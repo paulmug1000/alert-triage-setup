@@ -57,6 +57,7 @@ import {
 } from "./relationalComparisonEngine.js";
 import { flushPendingClientRecomputes } from "./masterEngineService.js";
 import { listClientSnapshots } from "./supabaseBackupService.js";
+import { extractHealTimeoutSeq_, isExecFailureRecoveredBySubsequentRuns_ } from "./systemHealthWatchdog.js";
 
 /**
  * Format today's date in UK format: e.g. "Tuesday, 29 September"
@@ -946,6 +947,85 @@ async function runSuiteSafe_(label, suiteFailures, fn) {
   }
 }
 
+/**
+ * Evaluates 24h `pulse_execution_logs` for 2 consecutive failures per client/function
+ * (partitioning `healStaleAutomatorLocks_` by sequence key so CRM/Invoice/Expense timeouts
+ * never combine or mask each other) and suppresses already-recovered failures whose
+ * affected sequence(s) subsequently completed cleanly.
+ */
+export function filterActiveConsecutiveSyncFailures_({
+  execLogs = [],
+  activeById = null,
+  activeByName = null,
+  nowMs = Date.now(),
+  lookbackMs = 24 * 3600 * 1000,
+} = {}) {
+  const inWindow = [];
+  const logsByClient = new Map();
+
+  for (const l of Array.isArray(execLogs) ? execLogs : []) {
+    if (!l || typeof l !== "object") continue;
+    const rawName = String(l.client_name || "").trim();
+    let canonicalName = rawName;
+    if (activeById || activeByName) {
+      const cl =
+        (l.client_id && activeById?.get?.(l.client_id)) ||
+        (rawName && activeByName?.get?.(rawName.toLowerCase()));
+      if (!cl?.client_name) continue;
+      canonicalName = String(cl.client_name).trim();
+    }
+    if (!canonicalName || isTestParityClient(canonicalName)) continue;
+
+    const execMs = new Date(l.executed_at || 0).getTime();
+    if (!Number.isFinite(execMs) || nowMs - execMs > lookbackMs) continue;
+
+    const normLog = { ...l, client_name: canonicalName, _execMs: execMs };
+    inWindow.push(normLog);
+    const clientKey = canonicalName.toLowerCase();
+    if (!logsByClient.has(clientKey)) logsByClient.set(clientKey, []);
+    logsByClient.get(clientKey).push(normLog);
+  }
+
+  inWindow.sort((a, b) => b._execMs - a._execMs);
+  const logsByBucket = new Map();
+  for (const l of inWindow) {
+    const fnName = String(l.function_name || "sync").trim();
+    const fnLower = fnName.toLowerCase();
+    const bucketSuffix =
+      fnLower === "healstaleautomatorlocks_"
+        ? `healStaleAutomatorLocks_::${extractHealTimeoutSeq_(l.summary) || "generic"}`
+        : fnName;
+    const key = `${l.client_name.toLowerCase()}::${bucketSuffix}`;
+    if (!logsByBucket.has(key)) {
+      logsByBucket.set(key, { clientName: l.client_name, fnName, entries: [] });
+    }
+    const grp = logsByBucket.get(key);
+    if (grp.entries.length < 2) grp.entries.push(l);
+  }
+
+  const active = [];
+  for (const grp of logsByBucket.values()) {
+    if (grp.entries.length === 2 && grp.entries.every((e) => /fail|error/i.test(String(e.status || "")))) {
+      const clientLogs = logsByClient.get(grp.clientName.toLowerCase()) || [];
+      if (isExecFailureRecoveredBySubsequentRuns_(grp.entries[0], clientLogs)) {
+        continue;
+      }
+      active.push({
+        clientName: grp.clientName,
+        issue: {
+          tab: "Native sync",
+          cell: grp.fnName,
+          rowLabel: `${grp.fnName} consecutive failures`,
+          colLabel: "Execution log",
+          sheetValue: "Completed",
+          supabaseValue: formatParityCellSnippet_(grp.entries[0]?.summary || grp.entries[0]?.status || "Failed"),
+        },
+      });
+    }
+  }
+  return active;
+}
+
 async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFailures = [], { phase7aReady = false } = {}) {
   const perClientMetrics = new Map();
   const perClientIssues = new Map();
@@ -1056,7 +1136,7 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
         .select("client_id, client_name, function_name, status, executed_at, summary")
         .order("executed_at", { ascending: false })
         .order("id", { ascending: false })
-        .limit(200),
+        .limit(400),
       sb.from("tenant_integrations").select("client_id, tool, status"),
       fetchAllRowsForHealth_(sb, "master_sheet_grids", "client_name"),
       sb
@@ -1164,30 +1244,15 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       }
     }
 
-    // Repeated recent execution log failures (2 consecutive failures within 24h per client+function)
-    const logsByClientFn = new Map();
-    for (const l of execLogsRes.data || []) {
-      const cl = activeById.get(l.client_id) || activeByName.get(String(l.client_name || "").trim().toLowerCase());
-      if (!cl) continue;
-      const execMs = new Date(l.executed_at || 0).getTime();
-      if (!Number.isFinite(execMs) || nowMs - execMs > 24 * 3600 * 1000) continue;
-      const fnName = String(l.function_name || "sync").trim();
-      const key = `${cl.client_name}::${fnName}`;
-      if (!logsByClientFn.has(key)) logsByClientFn.set(key, { clientName: cl.client_name, fnName, entries: [] });
-      const grp = logsByClientFn.get(key);
-      if (grp.entries.length < 2) grp.entries.push(l);
-    }
-    for (const grp of logsByClientFn.values()) {
-      if (grp.entries.length === 2 && grp.entries.every((e) => /fail|error/i.test(String(e.status || "")))) {
-        pushClientIssue(grp.clientName, {
-          tab: "Native sync",
-          cell: grp.fnName,
-          rowLabel: `${grp.fnName} consecutive failures`,
-          colLabel: "Execution log",
-          sheetValue: "Completed",
-          supabaseValue: formatParityCellSnippet_(grp.entries[0]?.summary || grp.entries[0]?.status || "Failed"),
-        });
-      }
+    // Repeated recent execution log failures (2 consecutive failures within 24h per client+function, auto-recovering resolved sequences)
+    const activeConsecutiveSyncFailures = filterActiveConsecutiveSyncFailures_({
+      execLogs: execLogsRes.data || [],
+      activeById,
+      activeByName,
+      nowMs,
+    });
+    for (const item of activeConsecutiveSyncFailures) {
+      pushClientIssue(item.clientName, item.issue);
     }
 
     // Integration auth / token health

@@ -5092,11 +5092,14 @@ export async function handleTidyJobLayout(req, res, sheets) {
         return res.status(404).json({ success: false, error: "Could not locate this job in Pulse." });
       }
 
-      const repackRes = await repackClientBridgeLayoutMap(tidySbCtx, {
-        tabNames: [targetTab],
-        targetJobId: matchedJob.id,
-        recompute: true,
-      });
+      const repackRes = await repackClientBridgeLayoutMap(
+        tidySbCtx.sheetBridgeMode === "live" ? { ...tidySbCtx, _suppressBridgeOutbound: true } : tidySbCtx,
+        {
+          tabNames: [targetTab],
+          targetJobId: matchedJob.id,
+          recompute: true,
+        }
+      );
       const changed = Number(repackRes?.repackedJobs || 0) > 0;
       if (tidySbCtx.sheetBridgeMode === "live" && changed) {
         await pushSupabaseClientToSheet(tidySbCtx.clientName);

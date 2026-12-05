@@ -15,6 +15,7 @@
 import {
   sanitizeCrmListRow_,
   buildExistingPulseJobsByCode,
+  extractCrmSanitizerTenantConfig,
 } from "../crmDataSanitizer.js";
 
 const MS_PER_DAY = 86400000;
@@ -1772,13 +1773,39 @@ export function evaluateCRMList(grids, options = {}) {
   const dh2AndOr = String(getCell(crmList, 1, 111) || "Or").trim(); // DH2
   const inclRegex = buildSafeCommaOrRegex_(df2StatIncl);
 
-  const effSanitizerCtx = options?.crmSanitizerContext || grids._crmSanitizerContext || {
-    existingPulseJobsByCode: buildExistingPulseJobsByCode({
-      confCalcsGrid: grids.ConfCalcs || [],
-      pipeCalcsGrid: grids.PipeCalcs || [],
-    }),
+  const dy2PipeDef = gsEq(dd2ConfDef, "Likelihood 100%") ? "Likelihood < 100%" : "";
+  setCell(crmList, 1, 128, dy2PipeDef); // DY2
+  const ea2StatExcl = df2StatIncl;
+  setCell(crmList, 1, 130, ea2StatExcl); // EA2
+  const ec2AndOr = String(getCell(crmList, 1, 132) || "And").trim(); // EC2
+  const ee2AddExcl = String(getCell(crmList, 1, 134) || "").trim(); // EE2
+  const exclRegex = buildSafeCommaOrRegex_(ea2StatExcl);
+  const addExclRegex = buildSafeCommaOrRegex_(ee2AddExcl);
+
+  const tenantSanitizerCfg = extractCrmSanitizerTenantConfig({
+    keyInfoGrid: keyInfo || [],
+    dataChgAlertGrid: grids.DataChgAlert || [],
     todaySerial: today,
-  };
+  });
+  const baseSanitizerCtx = options?.crmSanitizerContext || grids._crmSanitizerContext || null;
+  const effSanitizerCtx = baseSanitizerCtx
+    ? {
+      ...tenantSanitizerCfg,
+      ...baseSanitizerCtx,
+      crmDrives: baseSanitizerCtx.crmDrives === undefined ? tenantSanitizerCfg.crmDrives : baseSanitizerCtx.crmDrives,
+      copyToConfEnabled: baseSanitizerCtx.copyToConfEnabled === undefined ? tenantSanitizerCfg.copyToConfEnabled : baseSanitizerCtx.copyToConfEnabled,
+      confirmedStartIgnored: baseSanitizerCtx.confirmedStartIgnored === undefined ? tenantSanitizerCfg.confirmedStartIgnored : baseSanitizerCtx.confirmedStartIgnored,
+      confirmedEndIgnored: baseSanitizerCtx.confirmedEndIgnored === undefined ? tenantSanitizerCfg.confirmedEndIgnored : baseSanitizerCtx.confirmedEndIgnored,
+      lookbackCutoffSerial: baseSanitizerCtx.lookbackCutoffSerial === undefined ? tenantSanitizerCfg.lookbackCutoffSerial : baseSanitizerCtx.lookbackCutoffSerial,
+    }
+    : {
+      ...tenantSanitizerCfg,
+      existingPulseJobsByCode: buildExistingPulseJobsByCode({
+        confCalcsGrid: grids.ConfCalcs || [],
+        pipeCalcsGrid: grids.PipeCalcs || [],
+      }),
+      todaySerial: today,
+    };
 
   const abRows = [];
   const aoRows = [];
@@ -1918,6 +1945,7 @@ export function evaluateCRMList(grids, options = {}) {
       h2Mode,
       startWasDerivedByStatus,
       confirmedRule: { dd2ConfDef, inclRegex, dh2AndOr },
+      pipelineRule: { dy2PipeDef, exclRegex, ec2AndOr, addExclRegex },
       crmSanitizerContext: effSanitizerCtx,
     });
     aoRows.push(sanitized.cells);
@@ -1946,15 +1974,6 @@ export function evaluateCRMList(grids, options = {}) {
   writeRect(crmList, 3, 103, czRows, 15); // CZ4:DN
 
   // DU4:EI (Pipeline jobs)
-  const dy2PipeDef = gsEq(dd2ConfDef, "Likelihood 100%") ? "Likelihood < 100%" : "";
-  setCell(crmList, 1, 128, dy2PipeDef); // DY2
-  const ea2StatExcl = df2StatIncl;
-  setCell(crmList, 1, 130, ea2StatExcl); // EA2
-  const ec2AndOr = String(getCell(crmList, 1, 132) || "And").trim(); // EC2
-  const ee2AddExcl = String(getCell(crmList, 1, 134) || "").trim(); // EE2
-  const exclRegex = buildSafeCommaOrRegex_(ea2StatExcl);
-  const addExclRegex = buildSafeCommaOrRegex_(ee2AddExcl);
-
   const duRows = caRows.filter((r) => {
     const chLike = toNumOrNull(r[7]);
     const ciStat = String(r[8] ?? "");

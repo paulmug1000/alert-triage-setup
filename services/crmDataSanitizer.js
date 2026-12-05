@@ -154,6 +154,32 @@ export function formatYmLabel(ym) {
   return `${MONTHS_SHORT[month1 - 1]} ${year}`;
 }
 
+export function formatRawCrmDateForDisplay_(rawVal, { isDerived = false, isMonthsMode = false } = {}) {
+  if (isBlankValue_(rawVal)) return isDerived ? "(Derived from status)" : "";
+  if (isMonthsMode) return String(rawVal).trim();
+  if (rawVal instanceof Date && !Number.isNaN(rawVal.getTime())) {
+    const ser = ymdToSerialUtc(rawVal.getUTCFullYear(), rawVal.getUTCMonth() + 1, rawVal.getUTCDate());
+    return formatSerialDisplay(ser);
+  }
+  if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+    if (rawVal >= 20000 && rawVal <= 65000) {
+      return formatSerialDisplay(Math.floor(rawVal));
+    }
+    return String(rawVal);
+  }
+  if (typeof rawVal === "string") {
+    const trimmed = rawVal.trim().replace(/^'+/, "");
+    if (/^\d{5}(\.\d+)?$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (Number.isFinite(num) && num >= 20000 && num <= 65000) {
+        return formatSerialDisplay(Math.floor(num));
+      }
+    }
+    return rawVal.trim();
+  }
+  return String(rawVal).trim();
+}
+
 export function isBlankValue_(v) {
   return v === "" || v === null || v === undefined || (typeof v === "string" && v.trim() === "");
 }
@@ -635,6 +661,43 @@ export function buildExistingPulseJobsByCode({ confCalcsGrid = [], pipeCalcsGrid
   return { confirmedByCode, pipelineByCode };
 }
 
+export function extractCrmSanitizerTenantConfig({ keyInfoGrid = [], dataChgAlertGrid = [], todaySerial = null } = {}) {
+  const getCell = (grid, r0, c0) =>
+    Array.isArray(grid) && Array.isArray(grid[r0]) ? (grid[r0][c0] ?? "") : "";
+  const isIgn = (r0, c0) => String(getCell(dataChgAlertGrid, r0, c0) || "").trim().toLowerCase() === "ignore";
+
+  const crmTool = String(getCell(keyInfoGrid, 7, 16) || "").trim() || "CRM";
+  const crmDrives = String(getCell(keyInfoGrid, 8, 16) || "").trim();
+  const copyToConfEnabled = String(getCell(dataChgAlertGrid, 81, 1) || "").trim().toLowerCase() === "yes";
+  const rightDatesIgnored = isIgn(76, 4); // DataChgAlert!E77
+  const confirmedStartIgnored = isIgn(63, 4) && rightDatesIgnored; // DataChgAlert!E64 & E77
+  const confirmedEndIgnored = isIgn(64, 4) && rightDatesIgnored; // DataChgAlert!E65 & E77
+
+  const effToday = Number.isFinite(Number(todaySerial)) ? Number(todaySerial) : todaySerialLondon();
+  const rawB55 = getCell(dataChgAlertGrid, 54, 1); // DataChgAlert!B55
+  let lookbackCutoffSerial = null;
+  if (!isBlankValue_(rawB55)) {
+    const b55Str = String(rawB55).trim().toLowerCase();
+    if (b55Str === "all") {
+      lookbackCutoffSerial = edateSerialUtc(effToday, -720);
+    } else {
+      const mNum = Number(b55Str);
+      if (Number.isFinite(mNum) && mNum >= 0) {
+        lookbackCutoffSerial = edateSerialUtc(effToday, -mNum);
+      }
+    }
+  }
+
+  return {
+    crmTool,
+    crmDrives,
+    copyToConfEnabled,
+    confirmedStartIgnored,
+    confirmedEndIgnored,
+    lookbackCutoffSerial,
+  };
+}
+
 // ============================================================================
 // 4. STORAGE PROPS & FINGERPRINT HELPERS
 // ============================================================================
@@ -1067,6 +1130,7 @@ export function sanitizeCrmListRow_({
   startWasDerivedByStatus = false,
   isConfirmedCandidate = false,
   confirmedRule = null,
+  pipelineRule = null,
   crmSanitizerContext = null,
 } = {}) {
   const [A, B, C, rawD, rawE, rawF, rawG, rawH, I, J, K, L, M, N, AP] = rowValues || [];
@@ -1091,6 +1155,15 @@ export function sanitizeCrmListRow_({
   const existingPulseJob = existingConfirmedJob || existingPipelineJob || null;
   const closedMonthsMeta = ctxObj?.closedMonthsMeta || null;
   const crmTool = String(ctxObj?.crmTool || "CRM").trim() || "CRM";
+  const crmDrivesRaw = String(ctxObj?.crmDrives || "").trim();
+  const crmDrivesLower = crmDrivesRaw.toLowerCase();
+  const crmDrivesConfirmed = crmDrivesLower === "pipeandconf" || crmDrivesLower === "confirmed";
+  const copyToConfEnabled = Boolean(ctxObj?.copyToConfEnabled);
+  const confirmedStartIgnored = Boolean(ctxObj?.confirmedStartIgnored);
+  const confirmedEndIgnored = Boolean(ctxObj?.confirmedEndIgnored);
+  const lookbackCutoffSerial = Number.isFinite(Number(ctxObj?.lookbackCutoffSerial))
+    ? Number(ctxObj.lookbackCutoffSerial)
+    : null;
 
   const { existingCorrectionsByKey, overridesByKey } = ctxObj?.parsedProps || parseCrmSanitizerProps(ctxObj?.scriptProperties || {});
   const derivedStartNum = startWasDerivedByStatus && typeof F === "number" && Number.isFinite(F) ? F : null;
@@ -1103,9 +1176,6 @@ export function sanitizeCrmListRow_({
     startDerivedByStatus: startWasDerivedByStatus,
     derivedStartSerial: derivedStartNum,
   });
-  if (ctxObj?.activeRawFingerprintsByCode instanceof Map && codeLower) {
-    ctxObj.activeRawFingerprintsByCode.set(codeLower, rawFingerprint);
-  }
   const corrKey = buildCrmCorrectionKey(projectCode, rawFingerprint);
   const stickyExisting = corrKey ? existingCorrectionsByKey.get(corrKey) || null : null;
   const userOverride = corrKey ? overridesByKey.get(corrKey) || null : null;
@@ -1305,6 +1375,10 @@ export function sanitizeCrmListRow_({
     }
   }
 
+  const isConfirmedScopeForRepair = crmDrivesConfirmed
+    ? (effConfirmedCandidate || Boolean(existingConfirmedJob))
+    : Boolean(copyToConfEnabled && effConfirmedCandidate && !existingConfirmedJob);
+
   // D. Inverted date range check (end < start)
   if (startSerial !== null && endSerial !== null && endSerial < startSerial) {
     issues.push(startWasDerivedByStatus ? "derived_start_after_end" : "end_before_start");
@@ -1317,7 +1391,7 @@ export function sanitizeCrmListRow_({
       startWasDerivedByStatus,
       existingPulseJob,
       refSerial,
-      isConfirmedCandidate: effConfirmedCandidate || Boolean(existingConfirmedJob),
+      isConfirmedCandidate: isConfirmedScopeForRepair,
       closedMonthsMeta,
     });
     startSerial = invRes.startSerial;
@@ -1371,26 +1445,81 @@ export function sanitizeCrmListRow_({
     if (stickyExisting.confidence === "low") confidence = "low";
   }
 
-  // F. Confirmed closed-month guard
+  const isExcludedByStatus = Boolean(pipelineRule?.addExclRegex && pipelineRule.addExclRegex.test(String(I ?? "")));
+  const isUnsyncedPipelineOnlyWon =
+    crmDrivesLower === "pipeline" &&
+    effConfirmedCandidate &&
+    !existingPipelineJob &&
+    !(copyToConfEnabled && !existingConfirmedJob);
+  const isOutsideLookbackUnsynced =
+    !existingPulseJob &&
+    lookbackCutoffSerial !== null &&
+    startSerial !== null &&
+    startSerial < lookbackCutoffSerial;
+  const isSyncedByPulse =
+    !isUnsyncedPipelineOnlyWon &&
+    !(isExcludedByStatus && !effConfirmedCandidate && !existingPulseJob) &&
+    !isOutsideLookbackUnsynced;
+
+  if (isSyncedByPulse && ctxObj?.activeRawFingerprintsByCode instanceof Map && codeLower) {
+    ctxObj.activeRawFingerprintsByCode.set(codeLower, rawFingerprint);
+  }
+
+  const hasDateIssue = issues.some((i) =>
+    i === "end_before_start" ||
+    i === "derived_start_after_end" ||
+    i === "unparseable_date"
+  );
+
+  // F. Confirmed closed-month guard (only when CRM drives Confirmed / auto-copies brand-new Confirmed with illegal dates, and ONLY when moving into a closed period)
   let status = hasAnyIssue ? "auto_corrected" : "clean";
   let pausedClosedMonthLabel = null;
-  const isConfirmedScope = Boolean(effConfirmedCandidate || existingConfirmedJob);
+  const isConfirmedScope =
+    (Boolean(existingConfirmedJob) && crmDrivesConfirmed) ||
+    (!existingConfirmedJob && effConfirmedCandidate && (crmDrivesConfirmed || copyToConfEnabled));
   let closedMonthTriggered = false;
 
-  if (isConfirmedScope && closedMonthsMeta?.latestClosedYm && startSerial !== null && endSerial !== null) {
+  if (
+    isSyncedByPulse &&
+    closedMonthsMeta?.latestClosedYm &&
+    startSerial !== null &&
+    endSerial !== null &&
+    !userOverride?.allowClosedMonth
+  ) {
     const startClosed = isSerialInClosedMonth(startSerial, closedMonthsMeta);
     const endClosed = isSerialInClosedMonth(endSerial, closedMonthsMeta);
-    const touchesClosedMonth = startClosed.isClosed || endClosed.isClosed;
 
-    if (touchesClosedMonth && !userOverride?.allowClosedMonth) {
-      if (existingConfirmedJob) {
-        const startChanged = existingConfirmedJob.startSerial !== null && startSerial !== existingConfirmedJob.startSerial;
-        const endChanged = existingConfirmedJob.endSerial !== null && endSerial !== existingConfirmedJob.endSerial;
-        if ((startChanged && startClosed.isClosed) || (endChanged && endClosed.isClosed)) {
-          closedMonthTriggered = true;
-          pausedClosedMonthLabel = (startChanged && startClosed.isClosed ? startClosed.monthLabel : endClosed.monthLabel) || closedMonthsMeta.latestClosedLabel;
-        }
-      } else if (hasAnyIssue) {
+    if (existingConfirmedJob && crmDrivesConfirmed) {
+      const existingStartClosed =
+        existingConfirmedJob.startSerial !== null
+          ? isSerialInClosedMonth(existingConfirmedJob.startSerial, closedMonthsMeta)
+          : { isClosed: true };
+      const existingEndClosed =
+        existingConfirmedJob.endSerial !== null
+          ? isSerialInClosedMonth(existingConfirmedJob.endSerial, closedMonthsMeta)
+          : { isClosed: true };
+
+      const movedStartIntoClosed =
+        existingConfirmedJob.startSerial !== null &&
+        !existingStartClosed.isClosed &&
+        startClosed.isClosed &&
+        startSerial !== existingConfirmedJob.startSerial &&
+        !confirmedStartIgnored;
+      const movedEndIntoClosed =
+        existingConfirmedJob.endSerial !== null &&
+        !existingEndClosed.isClosed &&
+        endClosed.isClosed &&
+        endSerial !== existingConfirmedJob.endSerial &&
+        !confirmedEndIgnored;
+
+      if (movedStartIntoClosed || movedEndIntoClosed) {
+        closedMonthTriggered = true;
+        pausedClosedMonthLabel =
+          (movedStartIntoClosed ? startClosed.monthLabel : endClosed.monthLabel) ||
+          closedMonthsMeta.latestClosedLabel;
+      }
+    } else if (!existingConfirmedJob && effConfirmedCandidate && hasDateIssue && (crmDrivesConfirmed || copyToConfEnabled)) {
+      if (startClosed.isClosed || endClosed.isClosed) {
         closedMonthTriggered = true;
         pausedClosedMonthLabel = (startClosed.isClosed ? startClosed.monthLabel : endClosed.monthLabel) || closedMonthsMeta.latestClosedLabel;
       }
@@ -1456,8 +1585,8 @@ export function sanitizeCrmListRow_({
         proposedStartSerial,
         proposedEndSerial,
         rawValues: {
-          startDate: isBlankValue_(rawStart) ? (startWasDerivedByStatus ? "(Derived from status)" : "") : String(rawStart).trim(),
-          endDate: isBlankValue_(rawEnd) ? "" : String(rawEnd).trim(),
+          startDate: formatRawCrmDateForDisplay_(rawStart, { isDerived: startWasDerivedByStatus }),
+          endDate: formatRawCrmDateForDisplay_(rawEnd, { isMonthsMode: isMonthsEndMode }),
           revenue: rawRevenue === "" || rawRevenue === null || rawRevenue === undefined ? "" : rawRevenue,
           directCosts: rawDirectCosts === "" || rawDirectCosts === null || rawDirectCosts === undefined ? "" : rawDirectCosts,
           likelihood: rawLikelihood === "" || rawLikelihood === null || rawLikelihood === undefined ? "" : rawLikelihood,
@@ -1488,15 +1617,20 @@ export function sanitizeCrmListRow_({
         alternatives,
       });
     }
-  } else if (hasAnyIssue && !handledByOverride) {
+  } else if (hasAnyIssue && !handledByOverride && isSyncedByPulse) {
     if (ctxObj?.collector instanceof Map && projectCode) {
       const dedupeKey = codeLower || `${clientName}|${jobName}`;
+      const alertStage =
+        (existingConfirmedJob && crmDrivesConfirmed) ||
+        (!existingConfirmedJob && effConfirmedCandidate && (crmDrivesConfirmed || copyToConfEnabled))
+          ? "Confirmed"
+          : (existingPipelineJob ? "Pipeline" : (existingConfirmedJob ? "Confirmed" : "Pipeline"));
       ctxObj.collector.set(dedupeKey, {
         projectCode,
         clientName,
         jobName,
         crmTool,
-        stage: isConfirmedScope ? "Confirmed" : "Pipeline",
+        stage: alertStage,
         status: "auto_corrected",
         confidence,
         issues: [...new Set(issues)],
@@ -1511,8 +1645,8 @@ export function sanitizeCrmListRow_({
         appliedStartSerial: startSerial,
         appliedEndSerial: endSerial,
         rawValues: {
-          startDate: isBlankValue_(rawStart) ? (startWasDerivedByStatus ? "(Derived from status)" : "") : String(rawStart).trim(),
-          endDate: isBlankValue_(rawEnd) ? "" : String(rawEnd).trim(),
+          startDate: formatRawCrmDateForDisplay_(rawStart, { isDerived: startWasDerivedByStatus }),
+          endDate: formatRawCrmDateForDisplay_(rawEnd, { isMonthsMode: isMonthsEndMode }),
           revenue: rawRevenue === "" || rawRevenue === null || rawRevenue === undefined ? "" : rawRevenue,
           directCosts: rawDirectCosts === "" || rawDirectCosts === null || rawDirectCosts === undefined ? "" : rawDirectCosts,
           likelihood: rawLikelihood === "" || rawLikelihood === null || rawLikelihood === undefined ? "" : rawLikelihood,

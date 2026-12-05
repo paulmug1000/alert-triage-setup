@@ -6,6 +6,7 @@ import {
   makeClientRowRecord,
   makeConfirmedHeaders,
   makePopulatedJobRow,
+  buildPureRelationalPhase9TenantFixture,
 } from "./fixtures/format-v2-snapshots.mjs";
 
 const {
@@ -16,6 +17,7 @@ const {
   buildOutgNotesMirrorUpdates,
   recordBridgeStructuralRequests,
   checkAndSyncClientSheetBridge,
+  repackIdleBridgedClientSheetsIfDue,
 } = await import("../../services/clientSheetBridgeService.js");
 const {
   commitDirectRelationalProjectionToEngine_,
@@ -594,4 +596,379 @@ test("Invariant (Cat 3): applyCoreRowShiftOpsToTabBaseline_, reconcileCosmeticGr
     newRow1: 8,
   });
   assert.equal(rewritten, '=SUM(AG8,$AG$5,"AG5",KeyInfo!D5)');
+});
+
+test("F3.6 (Guarded): repackIdleBridgedClientSheetsIfDue completes quiet-window repack cleanly after Sheet deletes Invoice 2 of 4 and pushes compacted Slots 1-3 outbound", async () => {
+  const clientName = "Client Cat3 F36";
+  const clientId = makeSyntheticUuid(3106);
+  const clientSheetId = "sheet-cat3-f36-client";
+  const masterSheetId = "sheet-cat3-f36-master";
+  const jobAId = makeSyntheticUuid(3601);
+  const jobBId = makeSyntheticUuid(3602);
+  const inv1Id = makeSyntheticUuid(3611);
+  const inv3Id = makeSyntheticUuid(3613);
+  const inv4Id = makeSyntheticUuid(3614);
+
+  const fixture = buildPureRelationalPhase9TenantFixture({
+    clientId,
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    includeTabHeaders: true,
+  });
+
+  fixture.tables.clients[0] = {
+    ...fixture.tables.clients[0],
+    sheet_bridge_mode: "live",
+    metadata: {
+      ...(fixture.tables.clients[0].metadata || {}),
+      sheet_bridge_mode: "live",
+    },
+  };
+
+  fixture.tables.pulse_jobs = [
+    {
+      id: jobAId,
+      client_id: clientId,
+      client_name: clientName,
+      tab_type: "confirmed",
+      sort_order: 0,
+      sheet_row_num: 10,
+      sheet_child_row_count: 1,
+      customer_name: "Acme",
+      job_name: "Website",
+      project_code: "ACME-1",
+      revenue: 4000,
+      direct_costs: 0,
+      recharged_expenses: 0,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      start_date: "1-Apr-26",
+      end_date: "30-Jun-26",
+      raw_scalars: {},
+      custom_formulas: {},
+      field_formulas: {},
+      extra_fields: {},
+      cell_notes: {},
+      field_notes: {},
+    },
+    {
+      id: jobBId,
+      client_id: clientId,
+      client_name: clientName,
+      tab_type: "confirmed",
+      sort_order: 1,
+      sheet_row_num: 12,
+      sheet_child_row_count: 0,
+      customer_name: "Beta",
+      job_name: "Audit",
+      project_code: "BETA-1",
+      revenue: 2000,
+      direct_costs: 0,
+      recharged_expenses: 0,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      start_date: "1-Apr-26",
+      end_date: "30-Jun-26",
+      raw_scalars: {},
+      custom_formulas: {},
+      field_formulas: {},
+      extra_fields: {},
+      cell_notes: {},
+      field_notes: {},
+    },
+  ];
+  fixture.tables.pulse_job_invoices = [
+    {
+      id: inv1Id,
+      client_id: clientId,
+      client_name: clientName,
+      job_id: jobAId,
+      row_offset: 0,
+      slot_index: 0,
+      slot_order: 0,
+      amount: 1000,
+      of_which_recharged: 0,
+      invoice_ref: "INV-101",
+      send_date: "1-Apr-26",
+      days_to_pay: 30,
+      status: "Sent",
+      cost_month: "",
+      is_placeholder: false,
+      raw_cells: [1000, "INV-101", "1-Apr-26", 30, "Sent", "", ""],
+      custom_formulas: {},
+      field_formulas: {},
+      cell_notes: {},
+      field_notes: {},
+    },
+    {
+      id: inv3Id,
+      client_id: clientId,
+      client_name: clientName,
+      job_id: jobAId,
+      row_offset: 0,
+      slot_index: 2,
+      slot_order: 1,
+      amount: 1000,
+      of_which_recharged: 0,
+      invoice_ref: "INV-103",
+      send_date: "1-May-26",
+      days_to_pay: 30,
+      status: "Sent",
+      cost_month: "",
+      is_placeholder: false,
+      raw_cells: [1000, "INV-103", "1-May-26", 30, "Sent", "", ""],
+      custom_formulas: {},
+      field_formulas: {},
+      cell_notes: {},
+      field_notes: {},
+    },
+    {
+      id: inv4Id,
+      client_id: clientId,
+      client_name: clientName,
+      job_id: jobAId,
+      row_offset: 1,
+      slot_index: 0,
+      slot_order: 2,
+      amount: 1000,
+      of_which_recharged: 0,
+      invoice_ref: "INV-104",
+      send_date: "1-Jun-26",
+      days_to_pay: 30,
+      status: "Sent",
+      cost_month: "",
+      is_placeholder: false,
+      raw_cells: [1000, "INV-104", "1-Jun-26", 30, "Sent", "", ""],
+      custom_formulas: {},
+      field_formulas: {},
+      cell_notes: {},
+      field_notes: {},
+    },
+  ];
+  fixture.tables.pulse_job_expenses = [];
+  fixture.tables.pulse_retainer_series = [];
+  fixture.tables.pulse_retainer_periods = [];
+
+  const staleEditIso = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+  fixture.tables.pulse_sheet_bridge_layout_map = [
+    {
+      id: makeSyntheticUuid(3621),
+      client_id: clientId,
+      client_name: clientName,
+      tab_name: "Confirmed",
+      entity_type: "job",
+      entity_id: jobAId,
+      parent_entity_id: null,
+      sheet_row_num: 10,
+      child_row_count: 1,
+      row_offset: 0,
+      slot_index: null,
+      sheet_cell_formulas: {},
+      sheet_cell_notes: {},
+      needs_repack: true,
+      last_human_edit_at: staleEditIso,
+      layout_metadata: {},
+    },
+    {
+      id: makeSyntheticUuid(3622),
+      client_id: clientId,
+      client_name: clientName,
+      tab_name: "Confirmed",
+      entity_type: "job_invoice",
+      entity_id: inv1Id,
+      parent_entity_id: jobAId,
+      sheet_row_num: 10,
+      child_row_count: 0,
+      row_offset: 0,
+      slot_index: 0,
+      sheet_cell_formulas: {},
+      sheet_cell_notes: {},
+      needs_repack: true,
+      last_human_edit_at: staleEditIso,
+      layout_metadata: {},
+    },
+    {
+      id: makeSyntheticUuid(3623),
+      client_id: clientId,
+      client_name: clientName,
+      tab_name: "Confirmed",
+      entity_type: "job_invoice",
+      entity_id: inv3Id,
+      parent_entity_id: jobAId,
+      sheet_row_num: 10,
+      child_row_count: 0,
+      row_offset: 0,
+      slot_index: 2,
+      sheet_cell_formulas: {},
+      sheet_cell_notes: {},
+      needs_repack: true,
+      last_human_edit_at: staleEditIso,
+      layout_metadata: {},
+    },
+    {
+      id: makeSyntheticUuid(3624),
+      client_id: clientId,
+      client_name: clientName,
+      tab_name: "Confirmed",
+      entity_type: "job_invoice",
+      entity_id: inv4Id,
+      parent_entity_id: jobAId,
+      sheet_row_num: 11,
+      child_row_count: 0,
+      row_offset: 1,
+      slot_index: 0,
+      sheet_cell_formulas: {},
+      sheet_cell_notes: {},
+      needs_repack: true,
+      last_human_edit_at: staleEditIso,
+      layout_metadata: {},
+    },
+    {
+      id: makeSyntheticUuid(3625),
+      client_id: clientId,
+      client_name: clientName,
+      tab_name: "Confirmed",
+      entity_type: "job",
+      entity_id: jobBId,
+      parent_entity_id: null,
+      sheet_row_num: 12,
+      child_row_count: 0,
+      row_offset: 0,
+      slot_index: null,
+      sheet_cell_formulas: {},
+      sheet_cell_notes: {},
+      needs_repack: false,
+      last_human_edit_at: null,
+      layout_metadata: {},
+    },
+  ];
+
+  const headers = makeConfirmedHeaders(108);
+  const blankRow = () => new Array(108).fill("");
+  const confGrid = Array.from({ length: 14 }, () => blankRow());
+  confGrid[0] = headers;
+
+  // Row 10 (r0 = 9): Job A + Inv 1 (AP..AV) + blank hole (AW..BC) + Inv 3 (BD..BJ)
+  confGrid[9][0] = "Acme";
+  confGrid[9][1] = "Website";
+  confGrid[9][2] = "ACME-1";
+  confGrid[9][32] = 4000;
+  confGrid[9][34] = "Yes";
+  confGrid[9][35] = "Project";
+  confGrid[9][37] = "1-Apr-26";
+  confGrid[9][38] = "30-Jun-26";
+  confGrid[9][41] = 1000;
+  confGrid[9][42] = "INV-101";
+  confGrid[9][43] = "1-Apr-26";
+  confGrid[9][44] = 30;
+  confGrid[9][45] = "Sent";
+  confGrid[9][55] = 1000;
+  confGrid[9][56] = "INV-103";
+  confGrid[9][57] = "1-May-26";
+  confGrid[9][58] = 30;
+  confGrid[9][59] = "Sent";
+
+  // Row 11 (r0 = 10): child row with A11/B11/AI11 + Inv 4 (AP..AV)
+  confGrid[10][0] = "Acme";
+  confGrid[10][1] = "Website";
+  confGrid[10][34] = "Yes";
+  confGrid[10][41] = 1000;
+  confGrid[10][42] = "INV-104";
+  confGrid[10][43] = "1-Jun-26";
+  confGrid[10][44] = 30;
+  confGrid[10][45] = "Sent";
+
+  // Row 12 (r0 = 11): Job B
+  confGrid[11][0] = "Beta";
+  confGrid[11][1] = "Audit";
+  confGrid[11][2] = "BETA-1";
+  confGrid[11][32] = 2000;
+  confGrid[11][34] = "Yes";
+  confGrid[11][35] = "Project";
+  confGrid[11][37] = "1-Apr-26";
+  confGrid[11][38] = "30-Jun-26";
+
+  fixture.tables.pulse_sheet_bridge_baselines = [
+    {
+      client_id: clientId,
+      client_name: clientName,
+      drive_version: "1",
+      note_bounds_version: 3,
+      tabs: {
+        Confirmed: { values: confGrid.map((r) => [...r]), notes: {} },
+      },
+    },
+  ];
+
+  const { supabase, rawSheets } = resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    sheetsBooks: {
+      [clientSheetId]: {
+        tabs: {
+          Confirmed: {
+            sheetId: 1,
+            values: confGrid.map((r) => [...r]),
+            formulas: confGrid.map(() => blankRow()),
+            rowCount: 25,
+            colCount: 108,
+          },
+          Pipeline: { sheetId: 2, values: [headers], rowCount: 10, colCount: 108 },
+          Outgoings: { sheetId: 3, values: [["Category"]], rowCount: 10, colCount: 50 },
+          OutgNotes: { sheetId: 4, values: [[""]], rowCount: 10, colCount: 50 },
+          Salaries: { sheetId: 5, values: [["Name"]], rowCount: 10, colCount: 65 },
+          Budget: { sheetId: 6, values: [["Category"]], rowCount: 10, colCount: 50 },
+          NBtoFind: { sheetId: 7, values: [["Label"]], rowCount: 30, colCount: 50 },
+          Cash: { sheetId: 8, values: [["Cashflow"]], rowCount: 80, colCount: 40 },
+          Performance: { sheetId: 9, values: [["P&L"]], rowCount: 75, colCount: 50 },
+          KeyInfo: { sheetId: 10, values: [["v2.519"]], rowCount: 30, colCount: 10 },
+          Delivered: { sheetId: 11, values: [["Delivered"]], rowCount: 10, colCount: 10 },
+        },
+      },
+    },
+  });
+  invalidateMasterEngineCache();
+  invalidateClientNativeCalcCache();
+
+  const res = await repackIdleBridgedClientSheetsIfDue({ quietWindowMs: 10 * 60 * 1000 });
+  assert.equal(res.repacked, 1, "F3.6: Quiet-window repack should succeed for 1 client");
+  assert.equal(res.results[0]?.repacked, true);
+  assert.equal(res.results[0]?.error, undefined);
+
+  const jobsAfter = supabase.__getRows("pulse_jobs");
+  const jobAAfter = jobsAfter.find((j) => j.id === jobAId);
+  const jobBAfter = jobsAfter.find((j) => j.id === jobBId);
+  assert.equal(jobAAfter.sheet_row_num, 10);
+  assert.equal(jobAAfter.sheet_child_row_count, 0, "F3.6: Job A child row count compacted to 0");
+  assert.equal(jobBAfter.sheet_row_num, 12, "F3.6: Job B remains pinned at Row 12");
+
+  const invsAfter = supabase.__getRows("pulse_job_invoices").sort((a, b) => a.slot_order - b.slot_order);
+  assert.deepEqual(
+    invsAfter.map((i) => ({ id: i.id, row_offset: i.row_offset, slot_index: i.slot_index, slot_order: i.slot_order })),
+    [
+      { id: inv1Id, row_offset: 0, slot_index: 0, slot_order: 0 },
+      { id: inv3Id, row_offset: 0, slot_index: 1, slot_order: 1 },
+      { id: inv4Id, row_offset: 0, slot_index: 2, slot_order: 2 },
+    ],
+    "F3.6: Remaining 3 invoices keep exact UUIDs and pack into Slots 1-3 on Row 10"
+  );
+
+  const layoutAfter = supabase.__getRows("pulse_sheet_bridge_layout_map").filter((l) => l.client_id === clientId);
+  assert.equal(
+    layoutAfter.some((l) => l.needs_repack),
+    false,
+    "F3.6: All bridge layout rows have needs_repack=false after repack"
+  );
+
+  const sheetConf = rawSheets.__getBook(clientSheetId).sheets.find((s) => s.properties.title === "Confirmed").values;
+  assert.equal(sheetConf[9][42], "INV-101", "F3.6: Row 10 Slot 1 retains INV-101");
+  assert.equal(sheetConf[9][49], "INV-103", "F3.6: Row 10 Slot 2 compacted to INV-103");
+  assert.equal(sheetConf[9][56], "INV-104", "F3.6: Row 10 Slot 3 compacted to INV-104");
+  assert.equal(sheetConf[10][0], "", "F3.6: Old child Row 11 col A cleared");
+  assert.equal(sheetConf[10][1], "", "F3.6: Old child Row 11 col B cleared");
+  assert.equal(sheetConf[10][34], "", "F3.6: Old child Row 11 col AI cleared");
+  assert.equal(sheetConf[10][41], "", "F3.6: Old child Row 11 Slot 1 amount cleared");
+  assert.equal(sheetConf[10][42], "", "F3.6: Old child Row 11 Slot 1 ref cleared");
+  assert.equal(sheetConf[11][0], "Beta", "F3.6: Row 12 Job B untouched on live sheet");
+  assert.equal(sheetConf[11][1], "Audit", "F3.6: Row 12 Job B untouched on live sheet");
 });

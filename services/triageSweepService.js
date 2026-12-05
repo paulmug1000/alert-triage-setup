@@ -3644,6 +3644,7 @@ export async function handleRunFlagSweep(req, res, sheets) {
             autoLogData: batchData.autoLog || [],
             gasScriptProps: batchData.gasScriptProps || [],
             scriptProperties: batchData.scriptProperties || undefined,
+            crmMode: batchData.crmMode || "",
             gasLocks,
           };
           const [autoLogErrAlerts, infiniteLoopAlerts, crmSyncBlockedAlerts, crmCorrectionAlerts] = await Promise.all([

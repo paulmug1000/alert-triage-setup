@@ -1406,6 +1406,7 @@ export function buildRelationalSharedDataFromBundle(bundle, gasLocks) {
     autoLogData: bundle.masterMeta?.autoLog || [],
     gasScriptProps: bundle.masterMeta?.gasScriptProps || [],
     scriptProperties: bundle.masterMeta?.scriptProperties || {},
+    crmMode: bundle.masterMeta?.crmMode || "",
     gasLocks,
     retainerDurationMode: bundle.masterMeta?.retainerDurationMode || "Raw date rounding",
     outgoingsData: bundle.outgoingsData || [],

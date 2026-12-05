@@ -4859,10 +4859,13 @@ export async function repackIdleBridgedClientSheetsIfDue({
       }
       try {
         const { repackClientBridgeLayoutMap } = await import("./phase8BridgeLayoutService.js");
-        const repackRes = await repackClientBridgeLayoutMap(targetCtx, {
-          tabNames: ["Confirmed", "Pipeline"],
-          recompute: true,
-        });
+        const repackRes = await repackClientBridgeLayoutMap(
+          { ...targetCtx, _suppressBridgeOutbound: true },
+          {
+            tabNames: ["Confirmed", "Pipeline"],
+            recompute: true,
+          }
+        );
         if (repackRes && repackRes.success === false) {
           results.push({ clientName: target.clientName, repacked: false, error: "Repack returned success=false; preserving needs_repack." });
           continue;

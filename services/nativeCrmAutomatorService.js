@@ -77,6 +77,7 @@ import {
   parseCrmSanitizerProps,
   buildCrmSanitizerScriptPropUpdates,
   todaySerialLondon,
+  extractCrmSanitizerTenantConfig,
 } from "./crmDataSanitizer.js";
 
 if (typeof window !== "undefined") {
@@ -3614,6 +3615,7 @@ export async function runNativeCrmSequenceDirect(
         keyInfoGrid: keyInfoTab.valuesGrid,
       }).catch(() => null);
       const crmSanitizerContext = {
+        ...extractCrmSanitizerTenantConfig({ keyInfoGrid: keyInfoTab.valuesGrid, dataChgAlertGrid: alertTab.valuesGrid, todaySerial: todaySerialLondon(nowDate) }),
         collector: new Map(),
         pausedConfirmedCodes: new Set(),
         activeRawFingerprintsByCode: new Map(),

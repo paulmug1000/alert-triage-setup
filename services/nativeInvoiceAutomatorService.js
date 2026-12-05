@@ -600,16 +600,250 @@ function validatePushHeaders_(invCompMap, confirmedMap) {
   return missingInvComp.length === 0 && missingConfirmed.length === 0;
 }
 
-function checkClientMatch_(row, clientIdx, sourceClient) {
-  const targetClient = row[clientIdx] ? row[clientIdx].toString().trim().toLowerCase() : "";
-  if (sourceClient === targetClient) return true;
-  if (sourceClient.length > 3 && targetClient.length > 3) {
-    if (sourceClient.includes(targetClient) || targetClient.includes(sourceClient)) return true;
-    const cleanSource = sourceClient.replace(/^(the|a|an)\s+/i, "").split(/[\s-]+/)[0];
-    const cleanTarget = targetClient.replace(/^(the|a|an)\s+/i, "").split(/[\s-]+/)[0];
-    if (cleanSource.length > 3 && cleanSource === cleanTarget) return true;
+const CLIENT_LEGAL_SUFFIX_RE_ =
+  /\b(ltd|limited|inc|incorporated|llp|llc|plc|gmbh|sarl|sas|bv|nv|ab|ag|pty|corp|corporation|company|holdings|holding|group|uk|usa|intl|international)\b/g;
+const CLIENT_STOP_WORDS_ = new Set(["the", "a", "an", "and", "of", "for", "with", "at", "by", "in", "on", "to"]);
+
+/**
+ * Normalizes a client or job name for matching by stripping punctuation,
+ * ampersands, leading articles, and common legal suffixes.
+ */
+export function normalizeClientMatchText_(raw) {
+  const base = String(raw || "")
+    .trim()
+    .toLowerCase()
+    .replace(/['’]/g, "")
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!base) return "";
+  const stripped = base
+    .replace(CLIENT_LEGAL_SUFFIX_RE_, " ")
+    .replace(/\bco$/g, " ")
+    .replace(/^(the|a|an)\s+/i, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return stripped || base;
+}
+
+function tokenizeClientMatch_(norm) {
+  if (!norm) return [];
+  return norm.split(" ").filter((w) => w.length >= 2 && !CLIENT_STOP_WORDS_.has(w));
+}
+
+function clientBigramDice_(normA, normB) {
+  const s1 = String(normA || "").replace(/\s+/g, "");
+  const s2 = String(normB || "").replace(/\s+/g, "");
+  if (s1.length < 2 || s2.length < 2) return s1 === s2 && s1.length > 0 ? 1 : 0;
+  const map = new Map();
+  for (let i = 0; i < s1.length - 1; i++) {
+    const bg = s1.slice(i, i + 2);
+    map.set(bg, (map.get(bg) || 0) + 1);
   }
-  return false;
+  let hits = 0;
+  for (let i = 0; i < s2.length - 1; i++) {
+    const bg = s2.slice(i, i + 2);
+    const count = map.get(bg) || 0;
+    if (count > 0) {
+      hits++;
+      map.set(bg, count - 1);
+    }
+  }
+  return (2 * hits) / (s1.length - 1 + (s2.length - 1));
+}
+
+function sharedTokenStemLen_(a, b) {
+  const lim = Math.min(a.length, b.length);
+  let k = 0;
+  while (k < lim && a[k] === b[k]) k++;
+  return k;
+}
+
+function hasNumericTokenConflict_(normA, normB) {
+  const na = String(normA || "").match(/\d+/g) || [];
+  const nb = String(normB || "").match(/\d+/g) || [];
+  return na.length > 0 && nb.length > 0 && na.join(",") !== nb.join(",");
+}
+
+/**
+ * Scores how closely an accounting invoice client name matches a Pulse job client name.
+ * Returns `{ score, tier, isExact }` where `score > 0` indicates an eligible match.
+ */
+export function scoreClientMatch_(sourceClientRaw, targetClientRaw) {
+  const rawA = String(sourceClientRaw || "").trim().toLowerCase();
+  const rawB = String(targetClientRaw || "").trim().toLowerCase();
+  if (!rawA || !rawB) return { score: 0, tier: "none", isExact: false };
+
+  // Tier 1: Exact raw match
+  if (rawA === rawB) return { score: 100, tier: "exact", isExact: true };
+
+  // Tier 2: Legal-suffix / punctuation / whitespace normalized exact match
+  const normA = normalizeClientMatchText_(rawA);
+  const normB = normalizeClientMatchText_(rawB);
+  if (normA.length >= 2 && normA === normB) {
+    return { score: 95, tier: "norm_exact", isExact: true };
+  }
+  const compactA = normA.replace(/\s+/g, "");
+  const compactB = normB.replace(/\s+/g, "");
+  if (compactA.length >= 4 && compactA === compactB) {
+    return { score: 93, tier: "compact_exact", isExact: true };
+  }
+
+  // Tier 3: Substring match (raw preserved verbatim, then normalized without numeric conflict)
+  if (rawA.length > 3 && rawB.length > 3 && (rawA.includes(rawB) || rawB.includes(rawA))) {
+    const ratio = Math.min(rawA.length, rawB.length) / Math.max(rawA.length, rawB.length);
+    return { score: Math.round(80 + 10 * ratio), tier: "substring", isExact: false };
+  }
+  const numConflict = hasNumericTokenConflict_(normA, normB);
+  if (!numConflict && normA.length > 3 && normB.length > 3 && (normA.includes(normB) || normB.includes(normA))) {
+    const ratio = Math.min(normA.length, normB.length) / Math.max(normA.length, normB.length);
+    return { score: Math.round(80 + 10 * ratio), tier: "norm_substring", isExact: false };
+  }
+
+  // Tier 4: Anchored multi-token, shared-stem, and high-bigram similarity
+  const tA = tokenizeClientMatch_(normA);
+  const tB = tokenizeClientMatch_(normB);
+  const d = clientBigramDice_(normA, normB);
+  if (tA.length > 0 && tB.length > 0 && !numConflict) {
+    const setB = new Set(tB);
+    const exactTokens = [];
+    const remA = [];
+    for (const w of tA) {
+      if (setB.has(w)) exactTokens.push(w);
+      else remA.push(w);
+    }
+    const setExact = new Set(exactTokens);
+    const remB = tB.filter((w) => !setExact.has(w));
+
+    let stemMatches = 0;
+    const usedB = new Set();
+    for (const wa of remA) {
+      for (let bi = 0; bi < remB.length; bi++) {
+        if (usedB.has(bi)) continue;
+        const wb = remB[bi];
+        const sl = sharedTokenStemLen_(wa, wb);
+        if (sl >= 4 && sl >= Math.min(wa.length, wb.length) * 0.5) {
+          stemMatches++;
+          usedB.add(bi);
+          break;
+        }
+      }
+    }
+
+    const firstTokenMatches = tA[0] === tB[0];
+    const leadingTwoMatch = firstTokenMatches && tA.length >= 2 && tB.length >= 2 && tA[1] === tB[1];
+    const allRemainingMatchedByStem = remA.length === stemMatches && remB.length === stemMatches;
+
+    if (
+      firstTokenMatches &&
+      exactTokens.length >= 1 &&
+      stemMatches >= 1 &&
+      allRemainingMatchedByStem &&
+      normA.length >= 5 &&
+      normB.length >= 5
+    ) {
+      return { score: 80 + Math.round(8 * d), tier: "exact_plus_stem", isExact: false };
+    }
+    if (leadingTwoMatch && tA[0].length + tA[1].length >= 5 && (stemMatches >= 1 || d >= 0.5)) {
+      return { score: 74 + Math.round(8 * d), tier: "leading_two_tokens", isExact: false };
+    }
+    if (compactA.length >= 6 && compactB.length >= 6 && d >= 0.82 && compactA.slice(0, 2) === compactB.slice(0, 2)) {
+      return { score: Math.round(68 + 10 * d), tier: "high_dice", isExact: false };
+    }
+  }
+
+  // Tier 5: Legacy first-word fallback
+  if (rawA.length > 3 && rawB.length > 3) {
+    const cleanSource = rawA.replace(/^(the|a|an)\s+/i, "").split(/[\s-]+/)[0];
+    const cleanTarget = rawB.replace(/^(the|a|an)\s+/i, "").split(/[\s-]+/)[0];
+    if (cleanSource.length > 3 && cleanSource === cleanTarget) {
+      return { score: 60, tier: "first_word", isExact: false };
+    }
+  }
+
+  return { score: 0, tier: "none", isExact: false };
+}
+
+function checkClientMatch_(row, clientIdx, sourceClient) {
+  return scoreClientMatch_(sourceClient, row[clientIdx]).score > 0;
+}
+
+function computeJobHintBonus_(invoiceData, row, headerMap) {
+  const invRaw = [invoiceData?.job, invoiceData?.invoiceNo]
+    .map((v) => String(v || "").trim().toLowerCase())
+    .filter(Boolean)
+    .join(" ");
+  if (!invRaw) return 0;
+
+  const codeIdx = headerMap["Project code"];
+  if (codeIdx !== undefined && row[codeIdx]) {
+    const codeLower = String(row[codeIdx]).trim().toLowerCase();
+    if (codeLower.length >= 3 && !["-", "n/a", "none", "—"].includes(codeLower) && invRaw.includes(codeLower)) {
+      return 12;
+    }
+  }
+
+  const jobIdx = headerMap["Job name"];
+  if (jobIdx !== undefined && row[jobIdx]) {
+    const jobNorm = normalizeClientMatchText_(row[jobIdx]);
+    const invNorm = normalizeClientMatchText_(invRaw);
+    if (jobNorm.length >= 4 && invNorm.includes(jobNorm)) {
+      return 12;
+    }
+    const jobTokens = jobNorm.split(" ").filter((t) => t.length >= 3);
+    const invTokens = new Set(invNorm.split(" ").filter((t) => t.length >= 3));
+    if (jobTokens.length > 0 && invTokens.size > 0) {
+      const uniqJobTokens = Array.from(new Set(jobTokens));
+      let inter = 0;
+      let hasLongHit = false;
+      for (const t of uniqJobTokens) {
+        if (invTokens.has(t)) {
+          inter++;
+          if (t.length >= 4) hasLongHit = true;
+        }
+      }
+      const union = uniqJobTokens.length + invTokens.size - inter;
+      const jaccard = union > 0 ? inter / union : 0;
+      if (jaccard >= 0.5 && (hasLongHit || inter >= 2)) {
+        return 12;
+      }
+    }
+  }
+
+  return 0;
+}
+
+/**
+ * Ranks eligible slot candidates by client match quality, job hint bonus, and slot priority,
+ * refusing fuzzy auto-placement when multiple distinct clients tie closely.
+ */
+export function selectBestSlotCandidate_(candidates) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return null;
+  const sorted = [...candidates].sort((a, b) => {
+    const exactDiff = (b.isExactClient ? 1 : 0) - (a.isExactClient ? 1 : 0);
+    if (exactDiff !== 0) return exactDiff;
+    const totalDiff = (b.clientScore + (b.jobHintBonus || 0)) - (a.clientScore + (a.jobHintBonus || 0));
+    if (totalDiff !== 0) return totalDiff;
+    const clientDiff = b.clientScore - a.clientScore;
+    if (clientDiff !== 0) return clientDiff;
+    const prioDiff = (b.slotPriority || 0) - (a.slotPriority || 0);
+    if (prioDiff !== 0) return prioDiff;
+    const rowDiff = (a.rowOrder ?? 0) - (b.rowOrder ?? 0);
+    if (rowDiff !== 0) return rowDiff;
+    return (a.slotOrder ?? 0) - (b.slotOrder ?? 0);
+  });
+
+  const best = sorted[0];
+  if (!best.isExactClient) {
+    const bestTotal = best.clientScore + (best.jobHintBonus || 0);
+    const hasAmbiguousClient = sorted.some(
+      (c) => c.clientNormKey !== best.clientNormKey && c.clientScore + (c.jobHintBonus || 0) >= bestTotal - 10
+    );
+    if (hasAmbiguousClient) return null;
+  }
+
+  return { row: best.row, invSection: best.invSection, matchType: best.matchType };
 }
 
 function checkDateWindow_(sourceDate, targetDate, toleranceMonths) {
@@ -770,7 +1004,7 @@ function getInvoiceDataFromRow_(sourceRow, invCompData) {
   };
 }
 
-function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, toleranceMonths, allowSplitMatch, primaryCurrency, confirmedTab = null) {
+export function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, toleranceMonths, allowSplitMatch, primaryCurrency, confirmedTab = null) {
   const clientIndex = headerMap["Client"];
   const sourceClient = invoiceData.client ? invoiceData.client.toString().trim().toLowerCase() : "";
 
@@ -959,10 +1193,14 @@ function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, tolerance
     }
   }
 
-  // Pass 1 search
+  // Pass 1 search (rank across all eligible rows rather than first-row-wins)
+  const pass1Candidates = [];
   for (let i = 1; i < confirmedData.length; i++) {
     const row = confirmedData[i];
-    if (!checkClientMatch_(row, clientIndex, sourceClient)) continue;
+    const clientMatch = scoreClientMatch_(sourceClient, row[clientIndex]);
+    if (clientMatch.score <= 0) continue;
+    const clientNormKey = normalizeClientMatchText_(row[clientIndex]);
+    const jobHintBonus = computeJobHintBonus_(invoiceData, row, headerMap);
     const ctx = resolveJobGroupContext_(i);
     const { effectiveJobRev, effectiveJobStart, effectiveJobEnd, isRetainer, groupRows } = ctx;
 
@@ -1013,6 +1251,7 @@ function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, tolerance
                 ? confirmedTab.getNote(i + 1, headerMap[dateHeader] + 1) || ""
                 : "";
 
+            let slotMatched = false;
             if (isAutoPlaceholder) {
               const jobWindowOk = checkJobDateWindow_(sourceDate, effectiveJobStart, effectiveJobEnd, toleranceMonths);
               const slotDateObj = slotHasDate ? new Date(targetDateRaw) : null;
@@ -1021,9 +1260,7 @@ function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, tolerance
                 (checkDateWindow_(sourceDate, slotDateObj, toleranceMonths) ||
                   checkRetainerFirstSlotWindow(slotDateObj) ||
                   checkStaleNoteDateGrace_(sourceDate, slotDateObj, getSlotDateNote(), toleranceMonths));
-              if (jobWindowOk || slotWindowOk) {
-                return { row: i + 1, invSection: j, matchType: "Full" };
-              }
+              if (jobWindowOk || slotWindowOk) slotMatched = true;
             } else if (slotHasDate) {
               const slotDateObj = new Date(targetDateRaw);
               if (
@@ -1031,12 +1268,27 @@ function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, tolerance
                 checkRetainerFirstSlotWindow(slotDateObj) ||
                 checkStaleNoteDateGrace_(sourceDate, slotDateObj, getSlotDateNote(), toleranceMonths)
               ) {
-                return { row: i + 1, invSection: j, matchType: "Full" };
+                slotMatched = true;
               }
             } else {
               if (checkJobDateWindow_(sourceDate, effectiveJobStart, effectiveJobEnd, toleranceMonths)) {
-                return { row: i + 1, invSection: j, matchType: "Full" };
+                slotMatched = true;
               }
+            }
+
+            if (slotMatched) {
+              pass1Candidates.push({
+                row: i + 1,
+                invSection: j,
+                matchType: "Full",
+                clientScore: clientMatch.score,
+                isExactClient: clientMatch.isExact,
+                clientNormKey,
+                jobHintBonus,
+                slotPriority: isAutoPlaceholder ? 2 : 3,
+                rowOrder: i,
+                slotOrder: j,
+              });
             }
           }
         }
@@ -1053,12 +1305,26 @@ function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, tolerance
         const remaining = effectiveJobRev - usedAmt;
         if (isMatch(effectiveJobRev, sourceAmount) || isMatch(remaining, sourceAmount)) {
           if (checkJobDateWindow_(sourceDate, effectiveJobStart, effectiveJobEnd, toleranceMonths)) {
-            return { row: i + 1, invSection: emptySlot, matchType: "Full" };
+            pass1Candidates.push({
+              row: i + 1,
+              invSection: emptySlot,
+              matchType: "Full",
+              clientScore: clientMatch.score,
+              isExactClient: clientMatch.isExact,
+              clientNormKey,
+              jobHintBonus,
+              slotPriority: 1,
+              rowOrder: i,
+              slotOrder: emptySlot,
+            });
           }
         }
       }
     }
   }
+
+  const bestPass1 = selectBestSlotCandidate_(pass1Candidates);
+  if (bestPass1) return bestPass1;
 
   // Pass 1C: Variable Retainer Auto-match
   if (sourceAmount > 0 && !isForeign) {
@@ -1113,11 +1379,13 @@ function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, tolerance
     }
   }
 
-  // Pass 2: Split Match Search
+  // Pass 2: Split Match Search (ranked with ambiguity guard)
   if (String(allowSplitMatch).trim().toLowerCase() === "yes") {
+    const pass2Candidates = [];
     for (let i = 1; i < confirmedData.length; i++) {
       const row = confirmedData[i];
-      if (!checkClientMatch_(row, clientIndex, sourceClient)) continue;
+      const clientMatch = scoreClientMatch_(sourceClient, row[clientIndex]);
+      if (clientMatch.score <= 0) continue;
       const ctx = resolveJobGroupContext_(i);
       if (ctx.isRetainer) continue;
 
@@ -1132,13 +1400,39 @@ function findSlotWithTolerance_(invoiceData, confirmedData, headerMap, tolerance
       const remaining = jobRev - usedAmt;
       if (!checkJobDateWindow_(sourceDate, jobStart, jobEnd, toleranceMonths)) continue;
 
+      const clientNormKey = normalizeClientMatchText_(row[clientIndex]);
+      const jobHintBonus = computeJobHintBonus_(invoiceData, row, headerMap);
+
       if (isMatch(jobRev * 0.5, sourceAmount) || isMatch(remaining * 0.5, sourceAmount)) {
-        return { row: i + 1, invSection: emptySlot, matchType: "Half" };
-      }
-      if (isMatch(jobRev / 3, sourceAmount) || isMatch(remaining / 3, sourceAmount)) {
-        return { row: i + 1, invSection: emptySlot, matchType: "Third" };
+        pass2Candidates.push({
+          row: i + 1,
+          invSection: emptySlot,
+          matchType: "Half",
+          clientScore: clientMatch.score,
+          isExactClient: clientMatch.isExact,
+          clientNormKey,
+          jobHintBonus,
+          slotPriority: 2,
+          rowOrder: i,
+          slotOrder: emptySlot,
+        });
+      } else if (isMatch(jobRev / 3, sourceAmount) || isMatch(remaining / 3, sourceAmount)) {
+        pass2Candidates.push({
+          row: i + 1,
+          invSection: emptySlot,
+          matchType: "Third",
+          clientScore: clientMatch.score,
+          isExactClient: clientMatch.isExact,
+          clientNormKey,
+          jobHintBonus,
+          slotPriority: 1,
+          rowOrder: i,
+          slotOrder: emptySlot,
+        });
       }
     }
+    const bestPass2 = selectBestSlotCandidate_(pass2Candidates);
+    if (bestPass2) return bestPass2;
   }
 
   return null;
@@ -4019,12 +4313,12 @@ export function runInvoiceSheetAudit_({
 } = {}) {
   const sheetName = sheetTab.name;
   const data = sheetTab.getValues();
-  if (data.length < 1) return { count: 0, logs: [] };
+  if (data.length < 1) return { count: 0, logs: [], overflowRowsCreated: 0 };
   const headers = (data[0] || []).map((h) => String(h || "").trim().toLowerCase());
   if (calcsTab != null) {
     const calcsCheck = detectCollapsedCalcsTab_(calcsTab, sheetTab);
     if (calcsCheck.collapsed) {
-      return { count: 0, logs: [calcsCheck.reason] };
+      return { count: 0, logs: [calcsCheck.reason], overflowRowsCreated: 0 };
     }
   }
   const calcData = calcsTab ? calcsTab.getValues() : [];
@@ -4847,7 +5141,7 @@ export function runInvoiceSheetAudit_({
     sheetTab.clearA1Range(a1);
   }
 
-  return { count: updates, logs };
+  return { count: updates, logs, overflowRowsCreated: projectGroupsNeedingRows.length };
 }
 
 const SHEET_ERR_TOKEN_RE_ = /^#(REF!|ERROR!|NAME\?|VALUE!|N\/A|NUM!|DIV\/0!|NULL!)(?:\b|\s|\(|$)/i;
@@ -5032,7 +5326,14 @@ export function evaluateAuditInvoiceGaps_({
   try {
     getKeyInfoCellValue_(keyInfoTab, "X28", true);
   } catch (e) {
-    return { count: 0, logs: ["Error: Audit Invoice Gaps - " + e.message], hasError: true, error: e.message };
+    return {
+      count: 0,
+      logs: ["Error: Audit Invoice Gaps - " + e.message],
+      hasError: true,
+      error: e.message,
+      confirmedOverflowRowsCreated: 0,
+      pipelineOverflowRowsCreated: 0,
+    };
   }
 
   if (!confirmedTab && !pipelineTab) {
@@ -5041,6 +5342,8 @@ export function evaluateAuditInvoiceGaps_({
       logs: ["Error: Audit Invoice Gaps - Neither 'Confirmed' nor 'Pipeline' sheet found in Client Spreadsheet."],
       hasError: true,
       error: "Neither 'Confirmed' nor 'Pipeline' sheet found in Client Spreadsheet.",
+      confirmedOverflowRowsCreated: 0,
+      pipelineOverflowRowsCreated: 0,
     };
   }
 
@@ -5056,10 +5359,14 @@ export function evaluateAuditInvoiceGaps_({
       logs: [inputGuard.reason],
       hasError: true,
       error: inputGuard.reason,
+      confirmedOverflowRowsCreated: 0,
+      pipelineOverflowRowsCreated: 0,
     };
   }
 
   let totalUpdateCount = 0;
+  let confirmedOverflowRowsCreated = 0;
+  let pipelineOverflowRowsCreated = 0;
   const allLogs = [];
   if (confirmedTab) {
     const res = runInvoiceSheetAudit_({
@@ -5072,6 +5379,7 @@ export function evaluateAuditInvoiceGaps_({
       pushDays,
     });
     totalUpdateCount += res.count;
+    confirmedOverflowRowsCreated += res.overflowRowsCreated || 0;
     if (res.logs.length > 0) allLogs.push(...res.logs);
   }
   if (pipelineTab) {
@@ -5085,10 +5393,16 @@ export function evaluateAuditInvoiceGaps_({
       pushDays,
     });
     totalUpdateCount += res.count;
+    pipelineOverflowRowsCreated += res.overflowRowsCreated || 0;
     if (res.logs.length > 0) allLogs.push(...res.logs);
   }
 
-  return { count: totalUpdateCount, logs: allLogs };
+  return {
+    count: totalUpdateCount,
+    logs: allLogs,
+    confirmedOverflowRowsCreated,
+    pipelineOverflowRowsCreated,
+  };
 }
 
 // ============================================================================
@@ -5172,6 +5486,282 @@ function buildInvCompGridWithControls_(masterBundle, confCalcsValues, lookbackA2
   evaluateInvDashList(grids);
   evaluateInvComp(grids);
   return grids;
+}
+
+function resolveInvCompRightHeaderMap_(invCompData) {
+  const headers = invCompData[4] || [];
+  const currencyIndex = headers.map((hh) => String(hh ?? "").trim().replace(/\s+/g, " ")).indexOf("Currency");
+  if (currencyIndex === -1) throw new Error('InvComp: "Currency" column not found.');
+
+  const h = Object.create(null);
+  for (let ci = currencyIndex + 1; ci < headers.length; ci++) {
+    const normalizedHeader = String(headers[ci] ?? "").trim().replace(/\s+/g, " ");
+    if (h[normalizedHeader] === undefined) h[normalizedHeader] = ci;
+  }
+  return h;
+}
+
+function runInvCompMatchPass_({
+  masterBundle,
+  confCalcsValues,
+  alertTab,
+  keyInfoTab,
+  confirmedTab,
+  nowDate = new Date(),
+  missingOnly = false,
+} = {}) {
+  const valB32 = getTabCellValue_(alertTab, "B32");
+  const allowDupOverride = String(getTabCellValue_(alertTab, "B46")) === "Yes";
+
+  const settings = getDiscrepancySettings_(alertTab, "A40:B45");
+  const missingInvoiceAction = String(getTabCellValue_(alertTab, "B39")).trim().toLowerCase();
+  if (missingInvoiceAction === "include") settings.include.push("Missing invoice?");
+  else if (missingInvoiceAction === "exclude") settings.exclude.push("Missing invoice?");
+
+  const evalB32 = buildInvCompGridWithControls_(masterBundle, confCalcsValues, valB32, true);
+  const invCompTab = makeMasterNativeTab_("InvComp", evalB32.InvComp);
+  const invCompData = invCompTab.getValues();
+  const h = resolveInvCompRightHeaderMap_(invCompData);
+
+  const colPush = h["Push?"] !== undefined ? h["Push?"] : h["Push inv?"];
+  if (colPush === undefined) throw new Error("Agent: Could not find 'Push?' column.");
+
+  const getIndices = (headerList) => headerList.map((name) => h[name]).filter((idx) => idx !== undefined);
+  const includeIndices = getIndices(settings.include);
+  const excludeIndices = getIndices(settings.exclude);
+  const colMissing = h["Missing invoice?"];
+  const colAmtMismatch = h["Inv amt mismatch?"];
+  const colDuplicate = h["Duplicate inv no ?"];
+  const colDBAmt = h["DB Inv Amt"];
+  const colXeroAmt = h["Xero Inv Amt"];
+
+  let tickedCount = 0;
+  for (let ri = 5; ri < invCompData.length; ri++) {
+    const row = invCompData[ri];
+    let isExcluded = false;
+    for (const idx of excludeIndices) {
+      if (row[idx] === 1) {
+        if (allowDupOverride && idx === colAmtMismatch && colDuplicate !== undefined && row[colDuplicate] === 1) {
+          continue;
+        }
+        isExcluded = true;
+        break;
+      }
+    }
+    if (isExcluded) continue;
+
+    let shouldUpdate = false;
+    if (missingOnly) {
+      shouldUpdate =
+        settings.include.includes("Missing invoice?") && colMissing !== undefined && row[colMissing] === 1;
+    } else {
+      shouldUpdate = includeIndices.some((idx) => row[idx] === 1);
+      if (settings.include.includes("Inv amt mismatch?") && colAmtMismatch !== undefined && row[colAmtMismatch] === 1) {
+        const otherFlags = includeIndices.filter((idx) => idx !== colAmtMismatch).some((idx) => row[idx] === 1);
+        if (colDBAmt !== undefined && colXeroAmt !== undefined) {
+          const diff = Math.abs(row[colDBAmt] - row[colXeroAmt]);
+          if (diff >= 0.05 && !otherFlags) shouldUpdate = false;
+        }
+      }
+    }
+
+    if (shouldUpdate) {
+      invCompTab.setCell(ri + 1, colPush + 1, true, { recordRemote: false });
+      tickedCount++;
+    }
+  }
+
+  let pushRes = { count: 0, processedInvoices: [], logs: [] };
+  if (tickedCount > 0) {
+    pushRes = evaluatePushInvDetailsToConfirmed_({
+      invCompTab,
+      alertTab,
+      keyInfoTab,
+      confirmedTab,
+      nowDate,
+    });
+  }
+
+  return {
+    count: pushRes.count || 0,
+    processedInvoices: pushRes.processedInvoices || [],
+    logs: pushRes.logs || [],
+    tickedCount,
+    headerIndices: h,
+  };
+}
+
+function evaluateInvCompB33Summary_({ masterBundle, confCalcsValues, alertTab, headerIndices = null } = {}) {
+  const valB33 = getTabCellValue_(alertTab, "B33");
+  const evalB33 = buildInvCompGridWithControls_(masterBundle, confCalcsValues, valB33, true);
+  const finalData = makeMasterNativeTab_("InvComp", evalB33.InvComp).getValues();
+  const h = headerIndices || resolveInvCompRightHeaderMap_(finalData);
+  const getIndices = (headerList) => headerList.map((name) => h[name]).filter((idx) => idx !== undefined);
+  const allDashIdx = getIndices(["Missing invoice?", "Client mismatch", "Inv amt mismatch?", "Duplicate inv no ?"]);
+  const allAppIdx = getIndices(["Sent date mismatch?", "Fully paid on mismatch?", "Status mismatch?"]);
+  const dashDisc = countRowsWithFlags_(finalData, 5, allDashIdx);
+  const appDisc = countRowsWithFlags_(finalData, 5, allAppIdx);
+  return { evalB33, dashDisc, appDisc };
+}
+
+/**
+ * Re-runs missing-invoice matching in-memory when Step 7b creates Confirmed overflow child rows,
+ * placing remaining invoices (e.g., 4th+ project instalments) in the same automation run.
+ */
+export async function runOverflowInvoiceRematchLoop_({
+  ctx,
+  masterBundle,
+  clientTabs,
+  alertTab,
+  keyInfoTab,
+  invFromAppGrid,
+  invAppListGrid,
+  nowDate = new Date(),
+  staleInvoicePushDays = DEFAULT_STALE_PUSH_DAYS,
+  initialOverflowRows = 0,
+  maxPasses = 3,
+  refreshConfCalcs = null,
+} = {}) {
+  const emptyResult = {
+    matchedCount: 0,
+    extraUpdateCount: 0,
+    processedInvoices: [],
+    logs: [],
+    passesRun: 0,
+    hasError: false,
+    error: "",
+  };
+
+  if ((initialOverflowRows || 0) <= 0) return emptyResult;
+  const missingAction = String(getTabCellValue_(alertTab, "B39")).trim().toLowerCase();
+  const handlingMethod = String(getTabCellValue_(alertTab, "D39")).trim();
+  if (missingAction !== "include" || handlingMethod !== "Look for slot") return emptyResult;
+
+  const refreshCalcsFn =
+    typeof refreshConfCalcs === "function"
+      ? refreshConfCalcs
+      : () => refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+
+  let pendingOverflow = initialOverflowRows;
+  let matchedCount = 0;
+  let extraUpdateCount = 0;
+  const processedInvoices = [];
+  const logs = [];
+  let passesRun = 0;
+  let hasError = false;
+  let error = "";
+
+  for (let pass = 1; pass <= maxPasses && pendingOverflow > 0; pass++) {
+    await refreshCalcsFn();
+    const confCalcsValues = clientTabs.ConfCalcs?.valuesGrid || [];
+    const matchRes = runInvCompMatchPass_({
+      masterBundle,
+      confCalcsValues,
+      alertTab,
+      keyInfoTab,
+      confirmedTab: clientTabs.Confirmed,
+      nowDate,
+      missingOnly: true,
+    });
+
+    if ((matchRes.count || 0) === 0) break;
+
+    passesRun++;
+    matchedCount += matchRes.count;
+    extraUpdateCount += matchRes.count;
+    if (Array.isArray(matchRes.processedInvoices)) {
+      processedInvoices.push(...matchRes.processedInvoices);
+    }
+    logs.push(
+      `Matched/Updated ${matchRes.count} Invoices from Xero (Overflow Pass ${pass}):\n` +
+        (matchRes.logs || []).join("\n")
+    );
+
+    const overdueRes = evaluateUpdateOverdueInvoicesInConfirmed_({
+      alertTab,
+      keyInfoTab,
+      confirmedTab: clientTabs.Confirmed,
+      nowDate,
+      pushDays: staleInvoicePushDays,
+    });
+    if (overdueRes.hasError || overdueRes.error) {
+      const errMsg = `Error: Overdue Invoices (Overflow Pass ${pass}) - ${overdueRes.error}`;
+      logs.push(errMsg);
+      hasError = true;
+      if (!error) error = errMsg;
+      break;
+    }
+    if ((overdueRes.count || 0) > 0) {
+      extraUpdateCount += overdueRes.count;
+      logs.push(`Updated ${overdueRes.count} Overdue Invoices (Overflow Pass ${pass}):\n` + overdueRes.logs.join("\n"));
+    }
+
+    const partPaidRes = evaluateProcessPartPaidInvoices_({
+      keyInfoTab,
+      invFromAppTab: makeMasterNativeTab_("InvFromApp", invFromAppGrid),
+      invAppListTab: makeMasterNativeTab_("InvAppList", invAppListGrid),
+      confirmedTab: clientTabs.Confirmed,
+      nowDate,
+    });
+    if (partPaidRes.hasError || partPaidRes.error) {
+      const errMsg = `Error: Part-Paid Invoices (Overflow Pass ${pass}) - ${partPaidRes.error}`;
+      logs.push(errMsg);
+      hasError = true;
+      if (!error) error = errMsg;
+      break;
+    }
+    if ((partPaidRes.count || 0) > 0) {
+      extraUpdateCount += partPaidRes.count;
+      logs.push(`Updated ${partPaidRes.count} Part-Paid Invoices (Overflow Pass ${pass}):\n` + partPaidRes.logs.join("\n"));
+    }
+
+    await refreshCalcsFn();
+    const gapFormulaCheck = detectCollapsedInvoiceInputs_({
+      confirmedTab: clientTabs.Confirmed,
+      confCalcsTab: clientTabs.ConfCalcs,
+      clientName: ctx?.clientName || "",
+    });
+    if (gapFormulaCheck.collapsed) {
+      logs.push(gapFormulaCheck.reason);
+      hasError = true;
+      if (!error) error = gapFormulaCheck.reason;
+      break;
+    }
+
+    const reGapRes = evaluateAuditInvoiceGaps_({
+      keyInfoTab,
+      alertTab,
+      confirmedTab: clientTabs.Confirmed,
+      pipelineTab: null,
+      confCalcsTab: clientTabs.ConfCalcs,
+      pipeCalcsTab: null,
+      nowDate,
+      pushDays: staleInvoicePushDays,
+    });
+    if (reGapRes.hasError || reGapRes.error) {
+      const errMsg = `Error: Post-Match Invoice Gaps (Overflow Pass ${pass}) - ${reGapRes.error}`;
+      logs.push(errMsg);
+      hasError = true;
+      if (!error) error = errMsg;
+      break;
+    }
+    if ((reGapRes.count || 0) > 0) {
+      extraUpdateCount += reGapRes.count;
+      logs.push(`Post-Match Re-Audited ${reGapRes.count} Invoice Gaps (Overflow Pass ${pass}):\n` + reGapRes.logs.join("\n"));
+    }
+
+    pendingOverflow = reGapRes.confirmedOverflowRowsCreated || 0;
+  }
+
+  return {
+    matchedCount,
+    extraUpdateCount,
+    processedInvoices,
+    logs,
+    passesRun,
+    hasError,
+    error,
+  };
 }
 
 // ============================================================================
@@ -5572,100 +6162,39 @@ export async function runNativeInvoiceSequenceDirect(
     // Step 4: Invoice Matching (`processInvoices`)
     await progress("Matching and reconciling invoices against Confirmed jobs...");
     invStats = { updated: 0, dashDisc: 0, appDisc: 0, logs: [], processedInvoices: [] };
+    let step4HeaderIndices = null;
     try {
-      const valB32 = getTabCellValue_(alertTab, "B32");
-      const valB33 = getTabCellValue_(alertTab, "B33");
-      const allowDupOverride = String(getTabCellValue_(alertTab, "B46")) === "Yes";
-
-      const settings = getDiscrepancySettings_(alertTab, "A40:B45");
-      const missingInvoiceAction = String(getTabCellValue_(alertTab, "B39")).trim().toLowerCase();
-      if (missingInvoiceAction === "include") settings.include.push("Missing invoice?");
-      else if (missingInvoiceAction === "exclude") settings.exclude.push("Missing invoice?");
-
       const confCalcsValues = clientTabs.ConfCalcs?.valuesGrid || [];
-      const evalB32 = buildInvCompGridWithControls_(masterBundle, confCalcsValues, valB32, true);
-      const invCompTab = makeMasterNativeTab_("InvComp", evalB32.InvComp);
-      const invCompData = invCompTab.getValues();
-      const headers = invCompData[4] || [];
-      const currencyIndex = headers.map((hh) => String(hh ?? "").trim().replace(/\s+/g, " ")).indexOf("Currency");
-      if (currencyIndex === -1) throw new Error('InvComp: "Currency" column not found.');
-
-      const h = Object.create(null);
-      for (let ci = currencyIndex + 1; ci < headers.length; ci++) {
-        const normalizedHeader = String(headers[ci] ?? "").trim().replace(/\s+/g, " ");
-        if (h[normalizedHeader] === undefined) h[normalizedHeader] = ci;
-      }
-      const colPush = h["Push?"] !== undefined ? h["Push?"] : h["Push inv?"];
-      if (colPush === undefined) throw new Error("Agent: Could not find 'Push?' column.");
-
-      const getIndices = (headerList) => headerList.map((name) => h[name]).filter((idx) => idx !== undefined);
-      const includeIndices = getIndices(settings.include);
-      const excludeIndices = getIndices(settings.exclude);
-      const colAmtMismatch = h["Inv amt mismatch?"];
-      const colDuplicate = h["Duplicate inv no ?"];
-      const colDBAmt = h["DB Inv Amt"];
-      const colXeroAmt = h["Xero Inv Amt"];
-
-      let tickedCount = 0;
-      for (let ri = 5; ri < invCompData.length; ri++) {
-        const row = invCompData[ri];
-        let isExcluded = false;
-        for (const idx of excludeIndices) {
-          if (row[idx] === 1) {
-            if (allowDupOverride && idx === colAmtMismatch && colDuplicate !== undefined && row[colDuplicate] === 1) {
-              continue;
-            }
-            isExcluded = true;
-            break;
-          }
-        }
-        if (isExcluded) continue;
-        let shouldUpdate = includeIndices.some((idx) => row[idx] === 1);
-        if (settings.include.includes("Inv amt mismatch?") && colAmtMismatch !== undefined && row[colAmtMismatch] === 1) {
-          const otherFlags = includeIndices.filter((idx) => idx !== colAmtMismatch).some((idx) => row[idx] === 1);
-          if (colDBAmt !== undefined && colXeroAmt !== undefined) {
-            const diff = Math.abs(row[colDBAmt] - row[colXeroAmt]);
-            if (diff >= 0.05 && !otherFlags) shouldUpdate = false;
-          }
-        }
-        if (shouldUpdate) {
-          invCompTab.setCell(ri + 1, colPush + 1, true, { recordRemote: false });
-          tickedCount++;
-        }
-      }
-
-      if (tickedCount > 0) {
-        const pushRes = evaluatePushInvDetailsToConfirmed_({
-          invCompTab,
-          alertTab,
-          keyInfoTab,
-          confirmedTab: clientTabs.Confirmed,
-          nowDate,
-        });
-        invStats.updated = pushRes.count || 0;
-        invStats.processedInvoices = pushRes.processedInvoices || [];
-        invStats.logs = pushRes.logs || [];
-      }
+      const matchRes = runInvCompMatchPass_({
+        masterBundle,
+        confCalcsValues,
+        alertTab,
+        keyInfoTab,
+        confirmedTab: clientTabs.Confirmed,
+        nowDate,
+        missingOnly: false,
+      });
+      step4HeaderIndices = matchRes.headerIndices;
+      invStats.updated = matchRes.count || 0;
+      invStats.processedInvoices = matchRes.processedInvoices || [];
+      invStats.logs = matchRes.logs || [];
 
       // Refresh ConfCalcs in memory after PushInv so B33 discrepancy count reflects updates
       if (clientTabs.Confirmed?.dirty) {
         await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
       }
 
-      const evalB33 = buildInvCompGridWithControls_(
+      const b33Summary = evaluateInvCompB33Summary_({
         masterBundle,
-        clientTabs.ConfCalcs?.valuesGrid || confCalcsValues,
-        valB33,
-        true
-      );
-      const finalData = makeMasterNativeTab_("InvComp", evalB33.InvComp).getValues();
-      const allDashIdx = getIndices(["Missing invoice?", "Client mismatch", "Inv amt mismatch?", "Duplicate inv no ?"]);
-      const allAppIdx = getIndices(["Sent date mismatch?", "Fully paid on mismatch?", "Status mismatch?"]);
-      invStats.dashDisc = countRowsWithFlags_(finalData, 5, allDashIdx);
-      invStats.appDisc = countRowsWithFlags_(finalData, 5, allAppIdx);
+        confCalcsValues: clientTabs.ConfCalcs?.valuesGrid || confCalcsValues,
+        alertTab,
+        headerIndices: step4HeaderIndices,
+      });
+      invStats.dashDisc = b33Summary.dashDisc;
+      invStats.appDisc = b33Summary.appDisc;
       // Persist B33 ("Months for others") to inv_comp_controls / pulse_discrepancies for PMA reporting,
       // matching DirComp persisting B102 while auto-matching continues using B32 ("Months to compare").
-      postMatchGrids = evalB33;
+      postMatchGrids = b33Summary.evalB33;
 
       updateCount += invStats.updated || 0;
       alertTab.setCell(2, 32, invStats.dashDisc, { recordRemote: false }); // AF2
@@ -5741,6 +6270,7 @@ export async function runNativeInvoiceSequenceDirect(
     }
 
     // Step 7b: Post-Match Invoice Gap Re-Audit
+    let postGapConfirmedOverflow = 0;
     const shouldReAuditInvGaps =
       (invStats.updated || 0) > 0 || (prePartPaidRes?.count || 0) > 0 || (partPaidRes?.count || 0) > 0;
     if (shouldReAuditInvGaps) {
@@ -5775,11 +6305,70 @@ export async function runNativeInvoiceSequenceDirect(
           logs.push(`Error: Post-Match Invoice Gaps - ${postGapRes.error}`);
           hasInvErrors = true;
           if (!firstError) firstError = `Error: Post-Match Invoice Gaps - ${postGapRes.error}`;
-        } else if (postGapRes.count > 0) {
-          updateCount += postGapRes.count;
-          msg += ` | Re-gap: ${postGapRes.count}`;
-          logs.push(`Post-Match Re-Audited ${postGapRes.count} Invoice Gaps:\n` + postGapRes.logs.join("\n"));
+        } else {
+          postGapConfirmedOverflow = postGapRes.confirmedOverflowRowsCreated || 0;
+          if (postGapRes.count > 0) {
+            updateCount += postGapRes.count;
+            msg += ` | Re-gap: ${postGapRes.count}`;
+            logs.push(`Post-Match Re-Audited ${postGapRes.count} Invoice Gaps:\n` + postGapRes.logs.join("\n"));
+          }
         }
+      }
+    }
+
+    // Step 7c: Same-Run Overflow Re-Match (if Step 7b created Confirmed overflow child rows)
+    if (!hasInvErrors && postGapConfirmedOverflow > 0) {
+      await progress("Re-matching remaining invoices into new overflow slots...");
+      try {
+        const overflowRes = await runOverflowInvoiceRematchLoop_({
+          ctx,
+          masterBundle,
+          clientTabs,
+          alertTab,
+          keyInfoTab,
+          invFromAppGrid,
+          invAppListGrid,
+          nowDate,
+          staleInvoicePushDays,
+          initialOverflowRows: postGapConfirmedOverflow,
+          maxPasses: 3,
+        });
+        if (overflowRes.logs.length > 0) logs.push(...overflowRes.logs);
+        updateCount += overflowRes.extraUpdateCount || 0;
+        if (overflowRes.hasError) {
+          hasInvErrors = true;
+          if (!firstError) firstError = overflowRes.error;
+        }
+        if (overflowRes.matchedCount > 0) {
+          invStats.updated += overflowRes.matchedCount;
+          const seenInv = new Set(invStats.processedInvoices || []);
+          for (const invNo of overflowRes.processedInvoices || []) {
+            if (invNo && !seenInv.has(invNo)) {
+              seenInv.add(invNo);
+              invStats.processedInvoices.push(invNo);
+            }
+          }
+          msg += ` | Overflow-matched: ${overflowRes.matchedCount}`;
+          if (clientTabs.Confirmed?.dirty) {
+            await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+          }
+          const refreshedB33 = evaluateInvCompB33Summary_({
+            masterBundle,
+            confCalcsValues: clientTabs.ConfCalcs?.valuesGrid || [],
+            alertTab,
+            headerIndices: step4HeaderIndices,
+          });
+          invStats.dashDisc = refreshedB33.dashDisc;
+          invStats.appDisc = refreshedB33.appDisc;
+          postMatchGrids = refreshedB33.evalB33;
+          alertTab.setCell(2, 32, invStats.dashDisc, { recordRemote: false }); // AF2
+          alertTab.setCell(2, 33, invStats.appDisc, { recordRemote: false });  // AG2
+        }
+      } catch (overflowErr) {
+        const errMsg = `Error: Overflow Invoice Re-Match - ${overflowErr.message}`;
+        logs.push(errMsg);
+        hasInvErrors = true;
+        if (!firstError) firstError = errMsg;
       }
     }
 

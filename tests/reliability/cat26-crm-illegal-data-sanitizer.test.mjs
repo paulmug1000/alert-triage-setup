@@ -22,7 +22,7 @@ const {
 const { evaluateCRMList, evaluateCRMComp } = await import("../../services/gasRuntime/masterFormulaEngine.js");
 const { evaluateRelationalCrmDomain } = await import("../../services/relationalComparisonEngine.js");
 const { checkCrmIllegalDataCorrections_ } = await import("../../services/proactiveChecks.js");
-const { getProactiveCardTitle, ADMIN_ONLY_ALERT_TYPES } = await import("../../utils/helpers.js");
+const { getProactiveCardTitle, ADMIN_ONLY_ALERT_TYPES, getAlertJobTarget } = await import("../../utils/helpers.js");
 const { resolveSingleProactiveAlertInMemoryAndCache } = await import("../../services/alertState.js");
 const { getSheetsClient } = await import("../../services/sheetsClient.js");
 
@@ -328,7 +328,7 @@ test("Cat26.5: Confirmed closed-month guard pauses closed-month date edits & new
     rawEnd: "31-Dec-26",
     rawRevenue: 9500,
     isConfirmedCandidate: true,
-    crmSanitizerContext: { existingPulseJobsByCode, closedMonthsMeta: closedMeta, collector: colRev },
+    crmSanitizerContext: { crmDrives: "PipeAndConf", existingPulseJobsByCode, closedMonthsMeta: closedMeta, collector: colRev },
   });
   assert.equal(revOnly.status, "clean");
   assert.equal(colRev.size, 0);
@@ -340,7 +340,7 @@ test("Cat26.5: Confirmed closed-month guard pauses closed-month date edits & new
     rawStart: "1-Nov-26",
     rawEnd: "28-Feb-27",
     isConfirmedCandidate: true,
-    crmSanitizerContext: { existingPulseJobsByCode, closedMonthsMeta: closedMeta, collector: colPause },
+    crmSanitizerContext: { crmDrives: "PipeAndConf", existingPulseJobsByCode, closedMonthsMeta: closedMeta, collector: colPause },
   });
   assert.equal(pausedExisting.status, "paused_closed_month");
   assert.equal(pausedExisting.cells[5], ymdToSerialUtc(2027, 1, 1));
@@ -358,6 +358,7 @@ test("Cat26.5: Confirmed closed-month guard pauses closed-month date edits & new
     rawEnd: "28-Feb-27",
     isConfirmedCandidate: true,
     crmSanitizerContext: {
+      crmDrives: "PipeAndConf",
       existingPulseJobsByCode,
       closedMonthsMeta: closedMeta,
       scriptProperties: propPause,
@@ -377,6 +378,7 @@ test("Cat26.5: Confirmed closed-month guard pauses closed-month date edits & new
     rawEnd: "28-Feb-27",
     isConfirmedCandidate: true,
     crmSanitizerContext: {
+      crmDrives: "PipeAndConf",
       todaySerial: ymdToSerialUtc(2026, 12, 4),
       existingPulseJobsByCode,
       closedMonthsMeta: closedMeta,
@@ -525,4 +527,252 @@ test("Cat26.6: 100% parity between evaluateCRMList and evaluateRelationalCrmDoma
   const row1 = memRows.find((r) => r.fingerprint_hash === fp1);
   assert.equal(row0.status, "accepted");
   assert.equal(row1.status, "cached");
+});
+
+test("Cat26.7: Live bug regressions — Pipeline-only CRM mode, existing closed-month Confirmed jobs, serial date display, and View job target", async () => {
+  const closedMeta = extractClosedMonthsFromPerformance({
+    fyStartDate: "2026-04-01",
+    perfRow2: {
+      fy1_months: ["Actual", "Actual", "Actual", "Actual", "Actual", "Actual", "Actual", "Actual", "Forecast", "Forecast", "Forecast", "Forecast"],
+      fy2_months: Array(12).fill("Forecast"),
+      fy3_months: Array(12).fill("Forecast"),
+    },
+  });
+
+  const sep1 = ymdToSerialUtc(2026, 9, 1);
+  const sep21 = ymdToSerialUtc(2026, 9, 21); // 46286
+  const mar21 = ymdToSerialUtc(2027, 3, 21); // 46467
+  assert.equal(sep21, 46286);
+  assert.equal(mar21, 46467);
+
+  const existingJobs = {
+    confirmedByCode: new Map([
+      ["oppo_keen", { projectCode: "oppo_keen", startSerial: sep1, endSerial: NO_END_DATE_SERIAL }],
+      ["conf_open", { projectCode: "CONF_OPEN", startSerial: ymdToSerialUtc(2027, 1, 1), endSerial: ymdToSerialUtc(2027, 3, 31) }],
+      ["conf_end_open", { projectCode: "CONF_END_OPEN", startSerial: sep1, endSerial: ymdToSerialUtc(2027, 1, 31) }],
+    ]),
+    pipelineByCode: new Map([
+      ["pipe_1", { projectCode: "PIPE_1", startSerial: ymdToSerialUtc(2027, 1, 1), endSerial: ymdToSerialUtc(2027, 2, 28) }],
+    ]),
+  };
+
+  // Bug 1a: Pipeline-only client (Get Better scenario) NEVER pauses/alerts against existing Confirmed jobs
+  const colPipeOnly = new Map();
+  const pipeOnlyRes = sanitizeCrmListRow_({
+    rowValues: ["KEEN Footwear", "Phase One", "oppo_keen", 15000, 0, sep21, mar21, 1, "Won", "Project", "", "", "", "", ""],
+    rawStart: 46286,
+    rawEnd: 46467,
+    isConfirmedCandidate: true,
+    crmSanitizerContext: {
+      crmDrives: "Pipeline",
+      crmTool: "Close",
+      existingPulseJobsByCode: existingJobs,
+      closedMonthsMeta: closedMeta,
+      collector: colPipeOnly,
+    },
+  });
+  assert.equal(pipeOnlyRes.status, "clean");
+  assert.equal(colPipeOnly.size, 0);
+
+  // Bug 1b: Pipeline job moved into a closed period is used "as is" with zero closed-month pause
+  const colPipeMove = new Map();
+  const pipeMoveRes = sanitizeCrmListRow_({
+    rowValues: ["Pipe Co", "Early Deal", "PIPE_1", 5000, 0, ymdToSerialUtc(2026, 11, 1), ymdToSerialUtc(2026, 12, 31), 0.5, "Proposal", "Project", "", "", "", "", ""],
+    rawStart: ymdToSerialUtc(2026, 11, 1),
+    rawEnd: ymdToSerialUtc(2026, 12, 31),
+    isConfirmedCandidate: false,
+    crmSanitizerContext: {
+      crmDrives: "Pipeline",
+      existingPulseJobsByCode: existingJobs,
+      closedMonthsMeta: closedMeta,
+      collector: colPipeMove,
+    },
+  });
+  assert.equal(pipeMoveRes.status, "clean");
+  assert.equal(pipeMoveRes.cells[5], ymdToSerialUtc(2026, 11, 1));
+  assert.equal(colPipeMove.size, 0);
+
+  // Bug 1c: checkCrmIllegalDataCorrections_ filters stale paused_closed_month entry when sharedData.crmMode === "Pipeline"
+  const staleFiltered = await checkCrmIllegalDataCorrections_("Get Better", "master-gb", {
+    crmMode: "Pipeline",
+    scriptProperties: {
+      [CRM_CORRECTIONS_PROP_KEY]: JSON.stringify([
+        {
+          projectCode: "oppo_keen",
+          clientName: "KEEN Footwear",
+          jobName: "Phase One",
+          crmTool: "Close",
+          stage: "Confirmed",
+          status: "paused_closed_month",
+          rawFingerprint: "deadbeef12345678",
+          closedMonthLabel: "Sep 2026",
+          existingValues: { startDisplay: "1-Sep-26", endDisplay: "No end date" },
+          proposedValues: { startDisplay: "21-Sep-26", endDisplay: "21-Mar-27" },
+        },
+      ]),
+    },
+  });
+  assert.equal(staleFiltered.length, 0);
+
+  // Bug 2a: In PipeAndConf mode, existing Confirmed job ALREADY starting in closed Sep 2026 (1-Sep-26 vs CRM 21-Sep-26) does NOT pause!
+  const colAlreadyClosed = new Map();
+  const alreadyClosedRes = sanitizeCrmListRow_({
+    rowValues: ["KEEN Footwear", "Phase One", "oppo_keen", 15000, 0, sep21, mar21, 1, "Won", "Project", "", "", "", "", ""],
+    rawStart: 46286,
+    rawEnd: 46467,
+    isConfirmedCandidate: true,
+    crmSanitizerContext: {
+      crmDrives: "PipeAndConf",
+      crmTool: "Close",
+      existingPulseJobsByCode: existingJobs,
+      closedMonthsMeta: closedMeta,
+      collector: colAlreadyClosed,
+    },
+  });
+  assert.equal(alreadyClosedRes.status, "clean");
+  assert.equal(colAlreadyClosed.size, 0);
+
+  // Bug 2b: In PipeAndConf mode, Confirmed job starting in OPEN Jan 2027 moved into CLOSED Nov 2026 DOES pause
+  const colMoveStart = new Map();
+  const moveStartRes = sanitizeCrmListRow_({
+    rowValues: ["Open Co", "Open Start", "CONF_OPEN", 5000, 0, ymdToSerialUtc(2026, 11, 1), ymdToSerialUtc(2027, 2, 28), 1, "Won", "Project", "", "", "", "", ""],
+    rawStart: ymdToSerialUtc(2026, 11, 1),
+    rawEnd: ymdToSerialUtc(2027, 2, 28),
+    isConfirmedCandidate: true,
+    crmSanitizerContext: {
+      crmDrives: "PipeAndConf",
+      existingPulseJobsByCode: existingJobs,
+      closedMonthsMeta: closedMeta,
+      collector: colMoveStart,
+    },
+  });
+  assert.equal(moveStartRes.status, "paused_closed_month");
+  assert.equal(colMoveStart.size, 1);
+
+  // Bug 2c: Confirmed job with open end Jan 2027 pulled back to closed Nov 2026 DOES pause
+  const colMoveEnd = new Map();
+  const moveEndRes = sanitizeCrmListRow_({
+    rowValues: ["Open Co", "Open End", "CONF_END_OPEN", 5000, 0, sep1, ymdToSerialUtc(2026, 11, 30), 1, "Won", "Project", "", "", "", "", ""],
+    rawStart: 46266,
+    rawEnd: ymdToSerialUtc(2026, 11, 30),
+    isConfirmedCandidate: true,
+    crmSanitizerContext: {
+      crmDrives: "PipeAndConf",
+      existingPulseJobsByCode: existingJobs,
+      closedMonthsMeta: closedMeta,
+      collector: colMoveEnd,
+    },
+  });
+  assert.equal(moveEndRes.status, "paused_closed_month");
+  assert.equal(colMoveEnd.size, 1);
+
+  // Bug 2d: When confirmedStartIgnored is true, moving open start into closed period does NOT pause
+  const colIgnoredStart = new Map();
+  const ignoredStartRes = sanitizeCrmListRow_({
+    rowValues: ["Open Co", "Open Start", "CONF_OPEN", 5000, 0, ymdToSerialUtc(2026, 11, 1), ymdToSerialUtc(2027, 2, 28), 1, "Won", "Project", "", "", "", "", ""],
+    rawStart: ymdToSerialUtc(2026, 11, 1),
+    rawEnd: ymdToSerialUtc(2027, 2, 28),
+    isConfirmedCandidate: true,
+    crmSanitizerContext: {
+      crmDrives: "PipeAndConf",
+      confirmedStartIgnored: true,
+      existingPulseJobsByCode: existingJobs,
+      closedMonthsMeta: closedMeta,
+      collector: colIgnoredStart,
+    },
+  });
+  assert.equal(ignoredStartRes.status, "clean");
+  assert.equal(colIgnoredStart.size, 0);
+
+  // Bug 3: Numeric Excel serials format cleanly as D-MMM-YY / "No end date", while unparseable text stays verbatim
+  const colSerialFmt = new Map();
+  sanitizeCrmListRow_({
+    rowValues: ["Num Co", "Serial Swap", "SER-1", 4000, 0, mar21, sep21, 0.5, "Open", "Project", "", "", "", "", ""],
+    rawStart: 46467,
+    rawEnd: 46286,
+    crmSanitizerContext: { todaySerial: ymdToSerialUtc(2026, 12, 4), collector: colSerialFmt, crmTool: "Close" },
+  });
+  assert.equal(colSerialFmt.get("ser-1").rawValues.startDate, "21-Mar-27");
+  assert.equal(colSerialFmt.get("ser-1").rawValues.endDate, "21-Sep-26");
+
+  const legacyFmt = await checkCrmIllegalDataCorrections_("Get Better", "master-gb", {
+    crmMode: "PipeAndConf",
+    scriptProperties: {
+      [CRM_CORRECTIONS_PROP_KEY]: JSON.stringify([
+        {
+          projectCode: "oppo_1",
+          clientName: "KEEN Footwear",
+          jobName: "Retainer",
+          crmTool: "Close",
+          stage: "Pipeline",
+          status: "auto_corrected",
+          rawFingerprint: "abcd1234abcd1234",
+          rawValues: { startDate: "46286", endDate: 55153 },
+        },
+        {
+          projectCode: "oppo_2",
+          clientName: "Bad Co",
+          jobName: "TBC Deal",
+          crmTool: "Close",
+          stage: "Pipeline",
+          status: "auto_corrected",
+          rawFingerprint: "efgh1234abcd1234",
+          rawValues: { startDate: "TBC", endDate: "31/02/2027" },
+        },
+      ]),
+    },
+  });
+  assert.equal(legacyFmt[0].rawValues.startDate, "21-Sep-26");
+  assert.equal(legacyFmt[0].rawValues.endDate, "No end date");
+  assert.equal(legacyFmt[0].metadata.rawValues.startDate, "21-Sep-26");
+  assert.equal(legacyFmt[1].rawValues.startDate, "TBC");
+  assert.equal(legacyFmt[1].rawValues.endDate, "31/02/2027");
+
+  // Bug 4: getAlertJobTarget handles crm_data_auto_corrected cleanly (never substitutes tenant clientName for job lookup)
+  const targetPipe = getAlertJobTarget(
+    {
+      alertType: "crm_data_auto_corrected",
+      clientName: "Rascal Ventures",
+      endClientName: "Acme Ltd",
+      jobName: "Phase One",
+      projectCode: "oppo_123",
+      stage: "Pipeline",
+      status: "auto_corrected",
+      metadata: {
+        endClientName: "Acme Ltd",
+        jobName: "Phase One",
+        projectCode: "oppo_123",
+        stage: "Pipeline",
+        status: "auto_corrected",
+      },
+    },
+    false,
+    { clientName: "Rascal Ventures", clientSheetId: "sb-client-rascal" }
+  );
+  assert.equal(targetPipe.clientName, "Rascal Ventures");
+  assert.equal(targetPipe.endClientName, "Acme Ltd");
+  assert.equal(targetPipe.jobName, "Phase One");
+  assert.equal(targetPipe.projectCode, "oppo_123");
+  assert.equal(targetPipe.tabName, "Pipeline");
+
+  assert.equal(
+    getAlertJobTarget(
+      {
+        alertType: "crm_data_auto_corrected",
+        clientName: "Rascal Ventures",
+        endClientName: "New Client",
+        jobName: "Paused New",
+        projectCode: "oppo_new",
+        stage: "Confirmed",
+        status: "paused_closed_month",
+        existingValues: null,
+        metadata: { status: "paused_closed_month", existingValues: null, jobName: "Paused New", projectCode: "oppo_new" },
+      },
+      false,
+      { clientName: "Rascal Ventures", clientSheetId: "sb-client-rascal" }
+    ),
+    null
+  );
+  assert.equal(getAlertJobTarget({ alertType: "crm_sync_blocked", clientName: "Rascal Ventures" }, false), null);
+  assert.equal(getAlertJobTarget({ alertType: "crm_wipe", clientName: "Rascal Ventures" }, false), null);
 });

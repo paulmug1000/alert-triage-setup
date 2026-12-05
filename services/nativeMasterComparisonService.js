@@ -75,6 +75,7 @@ import {
   buildExistingPulseJobsByCode,
   loadClientClosedMonthsMeta,
   parseCrmSanitizerProps,
+  extractCrmSanitizerTenantConfig,
 } from "./crmDataSanitizer.js";
 
 if (typeof window !== "undefined") {
@@ -468,6 +469,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
     : null;
   const crmSanitizerContext = needCrmSanitizer
     ? {
+      ...extractCrmSanitizerTenantConfig({ keyInfoGrid: masterKeyInfo, dataChgAlertGrid: dataChgAlert }),
       scriptProperties: cfg.script_properties || {},
       parsedProps: parseCrmSanitizerProps(cfg.script_properties || {}),
       existingPulseJobsByCode: buildExistingPulseJobsByCode({

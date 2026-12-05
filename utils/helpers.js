@@ -2506,6 +2506,33 @@ function getAlertJobTargetInternal_(alertOrNa, isInfo = false, clientInfo = null
     };
   }
 
+  if (alertType === "crm_data_auto_corrected") {
+    const projectCode = String(m.projectCode || alertOrNa.projectCode || "").trim();
+    const jobName = String(m.jobName || alertOrNa.jobName || "").trim();
+    const endClientName = String(m.endClientName || alertOrNa.endClientName || "").trim();
+    const status = String(m.status || alertOrNa.status || "").trim();
+    const existingValues = m.existingValues || alertOrNa.existingValues || null;
+    if (status === "paused_closed_month" && !existingValues) return null;
+    if (!projectCode && !jobName) return null;
+    const rawStage = String(m.stage || alertOrNa.stage || "").trim();
+    const tabName = rawStage === "Confirmed" ? "Confirmed" : "Pipeline";
+    return {
+      isOutgoings: false,
+      client: effectiveClient,
+      clientName: cName,
+      clientSheetId: cSheetId,
+      rowNum: null,
+      tabName,
+      jobName,
+      endClientName,
+      projectCode,
+    };
+  }
+
+  if (alertType === "crm_sync_blocked" || alertType === "crm_wipe") {
+    return null;
+  }
+
   // CRM Alerts
   const ft = alertOrNa.flagType || alertOrNa.alertType || alertOrNa.type || "";
   if (ft.startsWith("crm") || alertOrNa.type === "crm" || alertOrNa.sheetName === "CRMComp") {

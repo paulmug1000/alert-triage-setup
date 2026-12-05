@@ -67,6 +67,23 @@ export default function CrmDataCorrectionAlertCard({
       ? "Low confidence — review recommended"
       : "Auto-corrected";
 
+  const formatRawDateDisplay = (val) => {
+    if (val === "" || val === null || val === undefined) return "—";
+    if (isNoEndDateSentinel(val)) return "No end date";
+    const trimmed = String(val).trim().replace(/^'+/, "");
+    if (!trimmed) return "—";
+    if (/^\d{5}(\.\d+)?$/.test(trimmed)) {
+      const num = Math.floor(Number(trimmed));
+      if (num === 55153) return "No end date";
+      if (num >= 20000 && num <= 65000) {
+        const dt = new Date((num - 25569) * 86400000);
+        const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        return `${dt.getUTCDate()}-${months[dt.getUTCMonth()]}-${String(dt.getUTCFullYear()).slice(-2)}`;
+      }
+    }
+    return String(val);
+  };
+
   const formatMoney = (val) => {
     if (val === "" || val === null || val === undefined) return "—";
     const num = Number(val);
@@ -141,7 +158,7 @@ export default function CrmDataCorrectionAlertCard({
         <div style={{ background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", padding: "8px 10px" }}>
           <div style={{ fontSize: "11px", fontWeight: "700", color: "#64748b", marginBottom: "4px" }}>Received from {crmTool}</div>
           {(hasDateIssue || rawValues.startDate || rawValues.endDate) && (
-            <div><strong>Dates:</strong> {rawValues.startDate || "—"} to {rawValues.endDate || "—"}</div>
+            <div><strong>Dates:</strong> {formatRawDateDisplay(rawValues.startDate)} to {formatRawDateDisplay(rawValues.endDate)}</div>
           )}
           {issues.includes("negative_revenue") && (
             <div><strong>Revenue:</strong> {String(rawValues.revenue ?? "—")}</div>

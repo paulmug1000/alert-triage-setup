@@ -73,6 +73,7 @@ import {
   buildExistingPulseJobsByCode,
   parseCrmSanitizerProps,
   loadClientClosedMonthsMeta,
+  extractCrmSanitizerTenantConfig,
 } from "./crmDataSanitizer.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 
@@ -1905,13 +1906,31 @@ export function evaluateRelationalCrmDomain({
   );
   const date2050 = ymdToSerial(2050, 12, 31);
   const inclRegex = buildSafeCommaOrRegex_(df2StatIncl);
-  const effSanitizerCtx = crmSanitizerContext || {
-    scriptProperties: masterBundle?.config?.script_properties || {},
-    parsedProps: parseCrmSanitizerProps(masterBundle?.config?.script_properties || {}),
-    existingPulseJobsByCode: buildExistingPulseJobsByCode({ confCalcsGrid, pipeCalcsGrid }),
-    closedMonthsMeta: closedMonthsMeta || null,
+  const exclRegex = buildSafeCommaOrRegex_(ea2StatExcl);
+  const addExclRegex = buildSafeCommaOrRegex_(ee2AddExcl);
+  const tenantSanitizerCfg = extractCrmSanitizerTenantConfig({
+    keyInfoGrid,
+    dataChgAlertGrid,
     todaySerial: today,
-  };
+  });
+  const effSanitizerCtx = crmSanitizerContext
+    ? {
+      ...tenantSanitizerCfg,
+      ...crmSanitizerContext,
+      crmDrives: crmSanitizerContext.crmDrives === undefined ? tenantSanitizerCfg.crmDrives : crmSanitizerContext.crmDrives,
+      copyToConfEnabled: crmSanitizerContext.copyToConfEnabled === undefined ? tenantSanitizerCfg.copyToConfEnabled : crmSanitizerContext.copyToConfEnabled,
+      confirmedStartIgnored: crmSanitizerContext.confirmedStartIgnored === undefined ? tenantSanitizerCfg.confirmedStartIgnored : crmSanitizerContext.confirmedStartIgnored,
+      confirmedEndIgnored: crmSanitizerContext.confirmedEndIgnored === undefined ? tenantSanitizerCfg.confirmedEndIgnored : crmSanitizerContext.confirmedEndIgnored,
+      lookbackCutoffSerial: crmSanitizerContext.lookbackCutoffSerial === undefined ? tenantSanitizerCfg.lookbackCutoffSerial : crmSanitizerContext.lookbackCutoffSerial,
+    }
+    : {
+      ...tenantSanitizerCfg,
+      scriptProperties: masterBundle?.config?.script_properties || {},
+      parsedProps: parseCrmSanitizerProps(masterBundle?.config?.script_properties || {}),
+      existingPulseJobsByCode: buildExistingPulseJobsByCode({ confCalcsGrid, pipeCalcsGrid }),
+      closedMonthsMeta: closedMonthsMeta || null,
+      todaySerial: today,
+    };
   const abRows = [];
   const aoObjs = [];
   let crmLimitCount = 0;
@@ -2050,6 +2069,7 @@ export function evaluateRelationalCrmDomain({
       h2Mode,
       startWasDerivedByStatus,
       confirmedRule: { dd2ConfDef, inclRegex, dh2AndOr },
+      pipelineRule: { dy2PipeDef, exclRegex, ec2AndOr, addExclRegex },
       crmSanitizerContext: effSanitizerCtx,
     });
 
@@ -2076,8 +2096,6 @@ export function evaluateRelationalCrmDomain({
     return (gsEq(dd2ConfDef, "Likelihood 100%") && chLike === 1) || (inclRegex ? inclRegex.test(ciStat) : false);
   });
 
-  const exclRegex = buildSafeCommaOrRegex_(ea2StatExcl);
-  const addExclRegex = buildSafeCommaOrRegex_(ee2AddExcl);
   const duObjs = caObjs.filter((o) => {
     const r = o.cells;
     const chLike = toNumOrNull(r[7]);

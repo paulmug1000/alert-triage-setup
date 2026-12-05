@@ -911,6 +911,22 @@ export async function checkCrmIllegalDataCorrections_(clientName, masterSheetId,
 
     if (!Array.isArray(items) || items.length === 0) return alerts;
 
+    const crmModeLower = String(sharedData?.crmMode || "").trim().toLowerCase();
+    const MONTHS_SHORT_RAW = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    const formatRawDateCell_ = (val) => {
+      if (val === null || val === undefined || val === "") return "";
+      const s = String(val).trim().replace(/^'+/, "");
+      if (/^\d{5}(\.\d+)?$/.test(s)) {
+        const num = Math.floor(Number(s));
+        if (num === 55153) return "No end date";
+        if (num >= 20000 && num <= 65000) {
+          const dt = new Date((num - 25569) * 86400000);
+          return `${dt.getUTCDate()}-${MONTHS_SHORT_RAW[dt.getUTCMonth()]}-${String(dt.getUTCFullYear()).slice(-2)}`;
+        }
+      }
+      return String(val).trim();
+    };
+
     for (const entry of items) {
       if (!entry || typeof entry !== "object" || !entry.projectCode || !entry.rawFingerprint) continue;
       const endClientName = String(entry.clientName || "").trim();
@@ -919,9 +935,18 @@ export async function checkCrmIllegalDataCorrections_(clientName, masterSheetId,
       const crmTool = String(entry.crmTool || "CRM").trim() || "CRM";
       const stage = entry.stage === "Confirmed" ? "Confirmed" : "Pipeline";
       const status = entry.status === "paused_closed_month" ? "paused_closed_month" : "auto_corrected";
+      if (crmModeLower === "pipeline" && status === "paused_closed_month" && entry.existingValues) {
+        continue;
+      }
       const confidence = entry.confidence === "low" ? "low" : "high";
       const issues = Array.isArray(entry.issues) ? entry.issues : [];
       const jobLabel = [endClientName, jobName].filter(Boolean).join(" | ") || projectCode;
+      const rawValuesSrc = entry.rawValues || {};
+      const formattedRawValues = {
+        ...rawValuesSrc,
+        startDate: formatRawDateCell_(rawValuesSrc.startDate),
+        endDate: formatRawDateCell_(rawValuesSrc.endDate),
+      };
 
       const heading = status === "paused_closed_month"
         ? `Confirmed date change paused (${entry.closedMonthLabel || "closed month"}) — ${jobLabel}`
@@ -946,7 +971,7 @@ export async function checkCrmIllegalDataCorrections_(clientName, masterSheetId,
         status,
         confidence,
         issues,
-        rawValues: entry.rawValues || {},
+        rawValues: formattedRawValues,
         appliedValues: entry.appliedValues || {},
         existingValues: entry.existingValues || null,
         proposedValues: entry.proposedValues || null,
@@ -968,7 +993,7 @@ export async function checkCrmIllegalDataCorrections_(clientName, masterSheetId,
           confidence,
           issues,
           reason: detail,
-          rawValues: entry.rawValues || {},
+          rawValues: formattedRawValues,
           appliedValues: entry.appliedValues || {},
           existingValues: entry.existingValues || null,
           proposedValues: entry.proposedValues || null,

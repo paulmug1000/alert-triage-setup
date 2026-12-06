@@ -26,9 +26,6 @@ export default function MonthView({
   payload,
   keyData,
   performanceData,
-  cashflowData = null,
-  hasCash = true,
-  onSelectView = null,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,
   isLoading,
@@ -646,109 +643,140 @@ export default function MonthView({
                           borderBottom: i === 0 ? "none" : i === 1 ? "1px solid #cbd5e1" : isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
                         }}
                       >
-                        {/* Column A: Line Item */}
-                        <td
-                          style={{
-                            padding: i === 0 ? "6px 12px" : isSectionHeader ? "5px 8px" : isPercentage ? "2px 8px" : "4px 8px",
-                            paddingLeft: isPercentage
-                              ? "20px"
-                              : isSectionHeader
-                                ? "8px"
-                                : (isMajor || i === 0)
-                                  ? "12px"
-                                  : "16px",
-                            textAlign: "left",
-                            color: (isMajor || i === 0) ? "#ffffff" : textColor,
-                            fontWeight: isBold ? 700 : 400,
-                            fontStyle: isItalic ? "italic" : "normal",
-                            fontSize: `${fontSize}px`,
-                            textTransform: isSectionHeader ? "uppercase" : "none",
-                            letterSpacing: isSectionHeader ? "0.5px" : "normal",
-                            borderLeft: isPercentage && marginAccentBar ? `4px solid ${marginAccentBar}` : "none",
-                            background: (isMajor || i === 0) ? bgColor : "#ffffff",
-                            borderBottom: i === 0 ? "none" : i === 1 ? "1px solid #cbd5e1" : isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
-                          }}
-                        >
-                          {i === 0 ? (label || "") : isSectionHeader ? label.toUpperCase() : label}
-                        </td>
-
-                        {/* Column B: Amount (Shaded like Total column with continuous dividing line) */}
-                        <td
-                          className="month-val-cell"
-                          onClick={(e) => isClickable && handleCellClick(e, label, value)}
-                          style={{
-                            padding: i === 0 ? "4px 10px" : isPercentage ? "1px 6px" : "4px 16px",
-                            textAlign: "right",
-                            background: (isMajor || i === 0) ? bgColor : "rgba(0, 71, 171, 0.04)",
-                            borderLeft: i === 0 ? "none" : "1px solid #cbd5e1",
-                            borderBottom: i === 0 ? "none" : i === 1 ? "1px solid #cbd5e1" : isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
-                            color: (isMajor || i === 0) ? "#ffffff" : i === 1 ? "#64748b" : "#0047AB",
-                            fontWeight: isBold ? 700 : 400,
-                            fontStyle: isItalic ? "italic" : "normal",
-                            fontSize: `${fontSize}px`,
-                            cursor: isClickable ? "pointer" : "default",
-                            textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
-                            textUnderlineOffset: isClickable ? "3px" : "initial",
-                            width: "120px",
-                            fontVariantNumeric: "tabular-nums",
-                          }}
-                          onMouseEnter={(e) => {
-                            if (isClickable) e.currentTarget.style.filter = "brightness(0.95)";
-                          }}
-                          onMouseLeave={(e) => {
-                            if (isClickable) e.currentTarget.style.filter = "none";
-                          }}
-                        >
-                          {i === 0 ? (
-                            <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "6px" }}>
-                              {displayVal && <span>{displayVal}</span>}
-                              <button
-                                type="button"
-                                className="month-header-nav-btn"
-                                style={{ width: "24px", height: "22px" }}
-                                onClick={goPrevMonth}
-                                disabled={!canGoPrev}
-                                aria-label="Previous month"
-                                title="Previous month"
-                              >
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                                  <polyline points="15 18 9 12 15 6" />
-                                </svg>
-                              </button>
-                              <button
-                                type="button"
-                                className="month-header-nav-btn"
-                                style={{ width: "24px", height: "22px" }}
-                                onClick={goNextMonth}
-                                disabled={!canGoNext}
-                                aria-label="Next month"
-                                title="Next month"
-                              >
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                                  <polyline points="9 18 15 12 9 6" />
-                                </svg>
-                              </button>
-                            </div>
-                          ) : isPercentage && threshBg ? (
+                        {i === 0 ? (
+                          <td
+                            colSpan={2}
+                            style={{
+                              padding: "4px 10px",
+                              background: bgColor,
+                              color: "#ffffff",
+                              fontWeight: 700,
+                              fontSize: `${fontSize}px`,
+                              borderBottom: "none",
+                            }}
+                          >
                             <div
                               style={{
-                                display: "inline-block",
-                                padding: "1.5px 8px",
-                                borderRadius: "4px",
-                                background: threshBg,
-                                color: "#0047AB",
-                                border: "1.5px solid rgba(0, 71, 171, 0.04)",
-                                fontStyle: "italic",
-                                fontWeight: 700,
-                                boxSizing: "border-box",
+                                display: "flex",
+                                alignItems: "center",
+                                justifyContent: label ? "space-between" : "flex-end",
+                                gap: "8px",
+                                whiteSpace: "nowrap",
                               }}
                             >
-                              {displayVal || ""}
+                              {label ? (
+                                <span style={{ whiteSpace: "nowrap" }}>{label}</span>
+                              ) : null}
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", whiteSpace: "nowrap" }}>
+                                <button
+                                  type="button"
+                                  className="month-header-nav-btn"
+                                  style={{ width: "24px", height: "22px" }}
+                                  onClick={goPrevMonth}
+                                  disabled={!canGoPrev}
+                                  aria-label="Previous month"
+                                  title="Previous month"
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="15 18 9 12 15 6" />
+                                  </svg>
+                                </button>
+                                <span style={{ whiteSpace: "nowrap", minWidth: "56px", textAlign: "center" }}>
+                                  {displayVal || monthPeriod}
+                                </span>
+                                <button
+                                  type="button"
+                                  className="month-header-nav-btn"
+                                  style={{ width: "24px", height: "22px" }}
+                                  onClick={goNextMonth}
+                                  disabled={!canGoNext}
+                                  aria-label="Next month"
+                                  title="Next month"
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="9 18 15 12 9 6" />
+                                  </svg>
+                                </button>
+                              </div>
                             </div>
-                          ) : (
-                            isSectionHeader ? "" : displayVal || ""
-                          )}
-                        </td>
+                          </td>
+                        ) : (
+                          <>
+                            {/* Column A: Line Item */}
+                            <td
+                              style={{
+                                padding: isSectionHeader ? "5px 8px" : isPercentage ? "2px 8px" : "4px 8px",
+                                paddingLeft: isPercentage
+                                  ? "20px"
+                                  : isSectionHeader
+                                    ? "8px"
+                                    : isMajor
+                                      ? "12px"
+                                      : "16px",
+                                textAlign: "left",
+                                color: isMajor ? "#ffffff" : textColor,
+                                fontWeight: isBold ? 700 : 400,
+                                fontStyle: isItalic ? "italic" : "normal",
+                                fontSize: `${fontSize}px`,
+                                textTransform: isSectionHeader ? "uppercase" : "none",
+                                letterSpacing: isSectionHeader ? "0.5px" : "normal",
+                                borderLeft: isPercentage && marginAccentBar ? `4px solid ${marginAccentBar}` : "none",
+                                background: isMajor ? bgColor : "#ffffff",
+                                borderBottom: i === 1 ? "1px solid #cbd5e1" : isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
+                              }}
+                            >
+                              {isSectionHeader ? label.toUpperCase() : label}
+                            </td>
+
+                            {/* Column B: Amount (Shaded like Total column with continuous dividing line) */}
+                            <td
+                              className="month-val-cell"
+                              onClick={(e) => isClickable && handleCellClick(e, label, value)}
+                              style={{
+                                padding: isPercentage ? "1px 6px" : "4px 16px",
+                                textAlign: "right",
+                                background: isMajor ? bgColor : "rgba(0, 71, 171, 0.04)",
+                                borderLeft: "1px solid #cbd5e1",
+                                borderBottom: i === 1 ? "1px solid #cbd5e1" : isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
+                                color: isMajor ? "#ffffff" : i === 1 ? "#64748b" : "#0047AB",
+                                fontWeight: isBold ? 700 : 400,
+                                fontStyle: isItalic ? "italic" : "normal",
+                                fontSize: `${fontSize}px`,
+                                cursor: isClickable ? "pointer" : "default",
+                                textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
+                                textUnderlineOffset: isClickable ? "3px" : "initial",
+                                width: "120px",
+                                fontVariantNumeric: "tabular-nums",
+                              }}
+                              onMouseEnter={(e) => {
+                                if (isClickable) e.currentTarget.style.filter = "brightness(0.95)";
+                              }}
+                              onMouseLeave={(e) => {
+                                if (isClickable) e.currentTarget.style.filter = "none";
+                              }}
+                            >
+                              {isPercentage && threshBg ? (
+                                <div
+                                  style={{
+                                    display: "inline-block",
+                                    padding: "1.5px 8px",
+                                    borderRadius: "4px",
+                                    background: threshBg,
+                                    color: "#0047AB",
+                                    border: "1.5px solid rgba(0, 71, 171, 0.04)",
+                                    fontStyle: "italic",
+                                    fontWeight: 700,
+                                    boxSizing: "border-box",
+                                  }}
+                                >
+                                  {displayVal || ""}
+                                </div>
+                              ) : (
+                                isSectionHeader ? "" : displayVal || ""
+                              )}
+                            </td>
+                          </>
+                        )}
                       </tr>
                     );
 
@@ -881,7 +909,7 @@ export default function MonthView({
 
             <div className="glance-grid">
               {/* Column 1: Income / Revenue */}
-              <div className="glance-col-revenue" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div className="glance-col-revenue" style={{ display: "flex", flexDirection: "column", gap: "10px", justifyContent: "center" }}>
                 <div>
                   <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "'Kumbh Sans', sans-serif" }}>
                     {primaryLabel}
@@ -909,54 +937,6 @@ export default function MonthView({
                 </div>
 
                 <Sparkline data={glanceMetrics.revSeries} id="rev-spark" />
-
-                {/* Cash balance / Pipeline KPI filling bottom-left glance grid */}
-                {(() => {
-                  const cfRows = cashflowData?.excludingPipeline || cashflowData?.includingPipeline || [];
-                  const cfMonths = cashflowData?.rollingMonths || [];
-                  const closingRow = cfRows.find((r) => {
-                    const l = String(r?.label || "").toLowerCase().trim();
-                    return l.includes("closing balance") && !l.includes("actual");
-                  });
-                  let cashVal = null;
-                  let cashMonth = cfMonths[0] || "";
-                  if (hasCash && closingRow && cfMonths.length > 0) {
-                    const idx = Math.max(0, cfMonths.findIndex((m) => String(m).toLowerCase() === String(monthPeriod || "").toLowerCase()));
-                    const rawCash = closingRow.rollingValues?.[idx];
-                    if (rawCash !== undefined && rawCash !== "") {
-                      cashVal = Number(String(rawCash).replace(/[£$€,\s]/g, "").replace(/^\((.*)\)$/, "-$1"));
-                      cashMonth = cfMonths[idx] || cashMonth;
-                    }
-                  }
-                  const hasCashTile = hasCash && cashVal !== null && Number.isFinite(cashVal);
-                  const pipelineRow = (currMonth?.tableRows || currMonth?.rows || []).find((r) =>
-                    String(r?.label || "").toLowerCase().includes("pipeline")
-                  );
-                  return (
-                    <div style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "4px" }}>
-                      <div style={{ fontSize: "12px", fontWeight: 700, color: "#64748b" }}>
-                        {hasCashTile ? "Projected cash" : "Pipeline"}
-                      </div>
-                      <div style={{ fontSize: "17px", fontWeight: 700, color: hasCashTile && cashVal < 0 ? "#dc2626" : "#0f172a", fontFamily: "'Kumbh Sans', sans-serif", fontVariantNumeric: "tabular-nums" }}>
-                        {hasCashTile
-                          ? formatMoney(cashVal, 0, currencySymbol, thousandsSeparator)
-                          : (pipelineRow?.value ? formatCurrencyString(pipelineRow.value, 0, currencySymbol, thousandsSeparator) : `${currencySymbol}0`)}
-                      </div>
-                      <div style={{ fontSize: "11px", color: "#64748b", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
-                        <span>{hasCashTile ? `Closing (${cashMonth})` : "Forecast month"}</span>
-                        {hasCash && typeof onSelectView === "function" && (
-                          <button
-                            type="button"
-                            onClick={() => onSelectView("cash")}
-                            style={{ background: "none", border: "none", padding: 0, color: "#0047AB", fontSize: "11px", fontWeight: 600, cursor: "pointer" }}
-                          >
-                            Cashflow →
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })()}
               </div>
 
               {/* Column 2: Gross profit */}

@@ -131,3 +131,20 @@ test("Cat32 (1A+1D+1B): UI/API wiring contracts for Portal lazy views, PMA pushS
   assert.match(apiTriageSrc, /action === "eom_explain_revenue_variances"[\s\S]{0,400}checkRateLimit\("eom-explain-revenue-variances"/);
   assert.match(apiTriageSrc, /action === "eom_autofetch_cash_balances"[\s\S]{0,400}checkRateLimit\("eom-autofetch-cash-balances"/);
 });
+
+test("Cat32 (Portal UI feedback): MonthView non-wrapping arrows, centered Revenue without cash tile, no Updated timestamp, Latest closing forecast label", () => {
+  const monthSrc = fs.readFileSync(path.join(ROOT, "components/portal/MonthView.jsx"), "utf8");
+  assert.match(monthSrc, /<td\s+colSpan=\{2\}/);
+  assert.ok(monthSrc.indexOf("onClick={goPrevMonth}") < monthSrc.indexOf("{displayVal || monthPeriod}"));
+  assert.ok(monthSrc.indexOf("{displayVal || monthPeriod}") < monthSrc.indexOf("onClick={goNextMonth}"));
+  assert.ok(!monthSrc.includes("Projected cash"), "Projected cash tile should be removed from MonthView");
+  assert.match(monthSrc, /className="glance-col-revenue"[^>]*"center"/);
+
+  const shellSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalShell.jsx"), "utf8");
+  assert.ok(!shellSrc.includes("portal-freshness-pill"), "Timestamp pill should be removed from PortalShell");
+  assert.ok(!shellSrc.includes("Updated just now"), "Freshness label should be removed from PortalShell");
+
+  const cashSrc = fs.readFileSync(path.join(ROOT, "components/portal/CashflowView.jsx"), "utf8");
+  assert.ok(!cashSrc.includes("Current closing"), "Current closing should be renamed to Latest closing");
+  assert.match(cashSrc, /hasActualClosingForLatest \? "Latest closing" : "Latest closing \(forecast\)"/);
+});

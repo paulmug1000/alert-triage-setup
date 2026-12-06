@@ -25,32 +25,11 @@ export default function PortalShell({
   oauthEvent = null,
   masterSheetId = "",
   clientSheetId = "",
-  dataCachedAt = null,
   children
 }) {
   const router = useRouter();
   useModalScrollLock();
   const { openAllNotes, unreadReplyCount, openNotifyCount } = usePulseNotes();
-  const [freshnessNow, setFreshnessNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!dataCachedAt) return undefined;
-    setFreshnessNow(Date.now());
-    const id = setInterval(() => setFreshnessNow(Date.now()), 30000);
-    return () => clearInterval(id);
-  }, [dataCachedAt]);
-
-  const freshnessLabel = (() => {
-    if (!dataCachedAt) return "";
-    const ts = new Date(dataCachedAt).getTime();
-    if (!Number.isFinite(ts) || ts <= 0) return "";
-    const diffMins = Math.max(0, Math.floor((freshnessNow - ts) / 60000));
-    if (diffMins < 1) return "Updated just now";
-    if (diffMins < 60) return `Updated ${diffMins}m ago`;
-    const diffHours = Math.floor(diffMins / 60);
-    if (diffHours < 24) return `Updated ${diffHours}h ago`;
-    const diffDays = Math.floor(diffHours / 24);
-    return `Updated ${diffDays}d ago`;
-  })();
   const hadInitialClientNameRef = useRef(Boolean(clientName));
   const showClientSelectorBox =
     clients.length > 1 ||
@@ -818,30 +797,6 @@ export default function PortalShell({
 
           {/* Right Header Utilities: User Account & Mobile Toggle */}
           <div style={{ flex: "1 1 0%", display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "0.75rem" }}>
-            {freshnessLabel && (
-              <span
-                className="portal-freshness-pill"
-                title={`Last updated: ${new Date(dataCachedAt).toLocaleString("en-GB")}`}
-                style={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "5px",
-                  padding: "3px 9px",
-                  borderRadius: "999px",
-                  fontSize: "11px",
-                  fontWeight: 500,
-                  background: "rgba(255, 255, 255, 0.14)",
-                  color: "rgba(255, 255, 255, 0.92)",
-                  border: "1px solid rgba(255, 255, 255, 0.22)",
-                  whiteSpace: "nowrap",
-                  userSelect: "none",
-                }}
-              >
-                <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#4ade80", flexShrink: 0 }} />
-                <span>{freshnessLabel}</span>
-              </span>
-            )}
-
             {/* Read-Only Badge if logged in with OTP */}
             {user?.isReadOnly && (
               <div
@@ -1562,9 +1517,6 @@ export default function PortalShell({
           }
         }
         @media (max-width: 768px) {
-          .portal-freshness-pill {
-            display: none !important;
-          }
           .portal-header-bar-inner {
             padding: 0.5rem 0.85rem !important;
             gap: 0.5rem !important;

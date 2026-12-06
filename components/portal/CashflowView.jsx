@@ -259,16 +259,16 @@ export default function CashflowView({
   // Actual closing balance check for the first month (previous calendar month)
   // Per business rule: if actual closing balance exists in Row 36 for month 0, it overrides the calculated closing balance for month 0
   const actualClosingRow = exclRows.find((r) => r.rowIndex === 36 || (r.label || "").toLowerCase().includes("actual closing"));
+  const actual0Raw = actualClosingRow?.rollingValues?.[0];
+  const hasActualClosingForLatest = Boolean(
+    actual0Raw && actual0Raw !== "—" && Math.abs(parseMoney(actual0Raw)) > 0.01
+  );
 
   const applyActualClosing = (closingVals) => {
-    if (!actualClosingRow?.rollingValues || closingVals.length === 0) return closingVals;
-    const actual0 = actualClosingRow.rollingValues[0];
-    if (actual0 && actual0 !== "—" && Math.abs(parseMoney(actual0)) > 0.01) {
-      const updated = [...closingVals];
-      updated[0] = formatMoney(parseMoney(actual0));
-      return updated;
-    }
-    return closingVals;
+    if (!hasActualClosingForLatest || closingVals.length === 0) return closingVals;
+    const updated = [...closingVals];
+    updated[0] = formatMoney(parseMoney(actual0Raw));
+    return updated;
   };
 
   const exclClosing = applyActualClosing(rawExclClosing);
@@ -636,10 +636,13 @@ export default function CashflowView({
           <div className="cashflow-kpi-strip" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "12px" }}>
             <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px" }}>
               <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
-                Current closing ({rollingMonths[0] || "Latest"})
+                {hasActualClosingForLatest ? "Latest closing" : "Latest closing (forecast)"}
               </div>
               <div style={{ fontSize: "1.25rem", fontWeight: 700, color: currVal < 0 ? "#dc2626" : "#0047AB", marginTop: "4px", fontVariantNumeric: "tabular-nums" }}>
                 {formatMoney(currVal)}
+              </div>
+              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                {rollingMonths[0] || ""}
               </div>
             </div>
             <div style={{ background: "#ffffff", border: minBalance < 0 ? "1px solid #fecaca" : "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px" }}>

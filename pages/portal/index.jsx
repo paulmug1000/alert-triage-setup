@@ -1505,19 +1505,6 @@ export default function PortalPage({
     selectedClient?.clientName ||
     (typeof router.query.client === "string" ? router.query.client : "");
 
-  const activeDataCachedAt =
-    activeView === "month"
-      ? payload?._cachedAt || performanceData?._cachedAt || null
-      : ["dashboard", "ytd", "perfBreakdown"].includes(activeView)
-        ? performanceData?._cachedAt || payload?._cachedAt || null
-        : ["cash", "cashBreakdown"].includes(activeView)
-          ? cashflowData?._cachedAt || null
-          : ["viewBudget", "budgetVariance"].includes(activeView)
-            ? budgetData?._cachedAt || performanceData?._cachedAt || null
-            : ["scenarios"].includes(activeView)
-              ? performanceData?._cachedAt || keyData?._cachedAt || null
-              : keyData?._cachedAt || payload?._cachedAt || null;
-
   return (
     <>
       <Head>
@@ -1558,7 +1545,6 @@ export default function PortalPage({
         oauthEvent={oauthEvent}
         masterSheetId={selectedClient?.masterSheetId}
         clientSheetId={selectedClient?.clientSheetId}
-        dataCachedAt={activeDataCachedAt}
       >
         <ErrorBoundary
           key={`${selectedClient?.clientSheetId || "none"}:${activeView}`}
@@ -1575,9 +1561,6 @@ export default function PortalPage({
               payload={payload}
               keyData={keyData}
               performanceData={performanceData}
-              cashflowData={cashflowData}
-              hasCash={hasCash}
-              onSelectView={handleSelectView}
               currencySymbol={currencySymbol}
               thousandsSeparator={thousandsSeparator}
               isLoading={loadingPayload}

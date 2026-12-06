@@ -1630,7 +1630,7 @@ export default function OutgoingsView({
         message: err?.message || "Failed to save contractor changes. Click Retry save to try again.",
       });
     }
-  }, [sessionId, automationCommanderSheetId, outgoingsPullPendingRef, invalidateCachedClientData, setOutgoingsData]);
+  }, [sessionId, automationCommanderSheetId, outgoingsPullPendingRef, invalidateCachedClientData, setOutgoingsData, isAdmin]);
 
   const queueContractorBatchSave = useCallback((updates = [], immediate = false) => {
     if (!updates.length) return;

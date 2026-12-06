@@ -116,6 +116,12 @@ export const EXPANDED_TENANT_KEY_INFO_COLUMNS = Object.freeze([
   "key_info_extra",
 ]);
 
+export const HORIZON_TENANT_KEY_INFO_COLUMNS = Object.freeze([
+  "sheet_fy_start_date",
+  "fy_count",
+  "extended_fy_meta",
+]);
+
 export const MONTHLY_36_BAND_COLS = Object.freeze([
   6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
   21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
@@ -126,6 +132,7 @@ const MONTHLY_36_BAND_MAP = new Map(MONTHLY_36_BAND_COLS.map((col, idx) => [col,
 
 const _tenantKeyInfoCache = new Map();
 let _schemaStatusCache = { value: null, expiresAt: 0 };
+let _horizonSchemaStatusCache = { value: null, expiresAt: 0 };
 
 function normalizeClientKeyLocal_(name) {
   return String(name || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");
@@ -276,6 +283,69 @@ export async function checkPhase9FoundationSchemaStatus({ forceRefresh = false, 
 }
 
 /**
+ * Checks whether Migration 0035 horizon/scenarios columns exist in Supabase
+ * so runtime paths degrade cleanly via `key_info_extra` before DDL is applied.
+ */
+export async function checkHorizonSchemaStatus({ forceRefresh = false, supabase = null } = {}) {
+  const now = Date.now();
+  if (!forceRefresh && !supabase && _horizonSchemaStatusCache.value && now < _horizonSchemaStatusCache.expiresAt) {
+    return _horizonSchemaStatusCache.value;
+  }
+
+  let sb = supabase;
+  if (!sb) {
+    try {
+      const mod = await import("./supabaseClient.js");
+      sb = mod.getSupabaseAdmin();
+    } catch {
+      sb = null;
+    }
+  }
+  if (!sb) {
+    return {
+      schemaReady: false,
+      tenantKeyInfoHorizonReady: false,
+      statementsHorizonReady: false,
+      vatHorizonReady: false,
+      scenariosTableReady: false,
+    };
+  }
+
+  const probeCol = async (table, col) => {
+    try {
+      const { error } = await sb.from(table).select(col).limit(1);
+      return !error;
+    } catch {
+      return false;
+    }
+  };
+
+  const [tenantKeyInfoHorizonReady, statementsHorizonReady, vatHorizonReady, scenariosTableReady] = await Promise.all([
+    probeCol("tenant_key_info", "sheet_fy_start_date"),
+    probeCol("pulse_financial_statements", "fy_months_by_index"),
+    probeCol("pulse_vat_schedules", "fy_months_by_index"),
+    probeCol("pulse_scenarios", "id"),
+  ]);
+
+  const status = {
+    schemaReady: tenantKeyInfoHorizonReady && statementsHorizonReady && vatHorizonReady && scenariosTableReady,
+    tenantKeyInfoHorizonReady,
+    statementsHorizonReady,
+    vatHorizonReady,
+    scenariosTableReady,
+  };
+
+  if (!supabase) {
+    _horizonSchemaStatusCache = { value: status, expiresAt: now + SCHEMA_STATUS_TTL_MS };
+  }
+  return status;
+}
+
+export function resetHorizonSchemaStatusCache() {
+  _horizonSchemaStatusCache = { value: null, expiresAt: 0 };
+}
+
+/**
  * Converts a UTC year & 1-based month into a whole Excel/Sheets serial day number.
  */
 export function ymdToExcelSerial(year, month1, day = 1) {
@@ -310,9 +380,11 @@ export function getUkTaxYearCode(year, month1) {
 
 /**
  * Parses `fyStartInput` (Excel serial, ISO date, `d-mmm-yy`, or `Mmm yy`)
- * and builds the canonical 36-month FY calendar.
+ * and builds the canonical FY calendar (36 months / 3 FYs by default, or `12 * fyCount`).
  */
-export function computeFyCalendar(fyStartInput) {
+export function computeFyCalendar(fyStartInput, options = {}) {
+  const rawFyCount = Number(options?.fyCount ?? 3);
+  const validFyCount = Number.isInteger(rawFyCount) && rawFyCount >= 1 ? Math.min(15, rawFyCount) : 3;
   let year = null;
   let month1 = null;
 
@@ -379,7 +451,8 @@ export function computeFyCalendar(fyStartInput) {
 
   const months = [];
   const monthByYm = new Map();
-  for (let i = 0; i < 36; i++) {
+  const totalMonths = validFyCount * 12;
+  for (let i = 0; i < totalMonths; i++) {
     const dt = new Date(Date.UTC(year, month1 - 1 + i, 1));
     const y = dt.getUTCFullYear();
     const m1 = dt.getUTCMonth() + 1;
@@ -412,19 +485,112 @@ export function computeFyCalendar(fyStartInput) {
     fyStartYm: `${year}-${String(month1).padStart(2, "0")}`,
     fyStartYear: year,
     fyStartMonth1: month1,
+    fyCount: validFyCount,
     months,
     monthByYm,
   };
 }
 
 /**
+ * Computes the continuous forward horizon FY count (`minFyCount..maxFyCount`) so
+ * Pulse always exposes Current FY + `forwardYearsAfterCurrent` future FYs (default 4 => 5 forward years).
+ */
+export function computeRollingHorizonFyCount(
+  fyStartInput,
+  { now = new Date(), forwardYearsAfterCurrent = 4, minFyCount = 3, maxFyCount = 12 } = {}
+) {
+  const baseCal = computeFyCalendar(fyStartInput, { fyCount: 1 });
+  if (!baseCal) return minFyCount;
+
+  const refDate = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const nowYear = refDate.getUTCFullYear();
+  const nowMonth1 = refDate.getUTCMonth() + 1;
+  const monthsSinceStart = (nowYear - baseCal.fyStartYear) * 12 + (nowMonth1 - baseCal.fyStartMonth1);
+  const currentFyIdx = Math.max(0, Math.floor(monthsSinceStart / 12));
+  const needed = currentFyIdx + 1 + Math.max(0, Number(forwardYearsAfterCurrent) || 0);
+  return Math.min(maxFyCount, Math.max(minFyCount, needed));
+}
+
+/**
+ * Resolves the Google Sheet's active 3-FY window start date (`sheet_fy_start_date`),
+ * falling back to `key_info_extra.sheet_fy_start_date` and then Pulse's origin `fy_start_date`.
+ */
+export function resolveSheetFyStartDate(tki = {}) {
+  const rawSheet =
+    tki?.sheet_fy_start_date ||
+    tki?.key_info_extra?.sheet_fy_start_date ||
+    "";
+  const cleanSheet = String(rawSheet).trim();
+  if (cleanSheet) return cleanSheet;
+  return String(tki?.fy_start_date ?? "").trim();
+}
+
+/**
+ * Builds both coordinated FY calendars from `tenantKeyInfo`:
+ *   - `pulseFyCalendar`: continuous horizon from Pulse origin `fy_start_date` across `fyCount` FYs
+ *   - `bridgeFyCalendar`: Google Sheet's active 3-FY window anchored at `sheet_fy_start_date`
+ *   - `bridgeOffsetYears`: integer FY offset of the Sheet Bridge window within `pulseFyCalendar`
+ */
+export function computeDualFyCalendars(
+  tki = {},
+  { now = new Date(), forwardYearsAfterCurrent = 4, minFyCount = 3, maxFyCount = 12 } = {}
+) {
+  const pulseStartInput = tki?.fy_start_date ?? tki?.key_info_extra?.fyStartSerial ?? "";
+  const storedFyCount = Number(tki?.fy_count || tki?.key_info_extra?.fy_count || minFyCount);
+  const rollingNeeded = computeRollingHorizonFyCount(pulseStartInput, {
+    now,
+    forwardYearsAfterCurrent,
+    minFyCount,
+    maxFyCount,
+  });
+
+  const basePulse = computeFyCalendar(pulseStartInput, { fyCount: 1 });
+  const sheetStartInput = resolveSheetFyStartDate(tki) || pulseStartInput;
+  let bridgeCal = computeFyCalendar(sheetStartInput, { fyCount: 3 });
+
+  let bridgeOffsetYears = 0;
+  if (basePulse && bridgeCal) {
+    const diffMonths =
+      (bridgeCal.fyStartYear - basePulse.fyStartYear) * 12 +
+      (bridgeCal.fyStartMonth1 - basePulse.fyStartMonth1);
+    if (diffMonths >= 0 && diffMonths % 12 === 0) {
+      bridgeOffsetYears = Math.min(maxFyCount - 3, Math.floor(diffMonths / 12));
+    } else {
+      bridgeCal = computeFyCalendar(pulseStartInput, { fyCount: 3 });
+      bridgeOffsetYears = 0;
+    }
+  } else if (basePulse) {
+    bridgeCal = computeFyCalendar(pulseStartInput, { fyCount: 3 });
+  }
+
+  const fyCount = Math.min(
+    maxFyCount,
+    Math.max(
+      minFyCount,
+      Number.isInteger(storedFyCount) ? storedFyCount : minFyCount,
+      rollingNeeded,
+      bridgeOffsetYears + 3
+    )
+  );
+  const pulseFyCalendar = basePulse ? computeFyCalendar(pulseStartInput, { fyCount }) : null;
+
+  return {
+    pulseFyCalendar,
+    bridgeFyCalendar: bridgeCal,
+    fyCount: pulseFyCalendar?.fyCount || fyCount,
+    bridgeOffsetYears,
+  };
+}
+
+/**
  * Converts a `"YYYY-MM"` period key to a 0-based Cash column index (`1..36`, B..AK),
- * or `-1` if not found in the 36-month calendar.
+ * or `-1` if not found in the 36-month calendar window.
  */
 export function monthYmToCashColIdx(ym, fyCalendar) {
   if (!ym || !fyCalendar?.monthByYm) return -1;
   const entry = fyCalendar.monthByYm.get(String(ym).trim());
-  return entry ? entry.index + 1 : -1;
+  if (!entry || entry.index < 0 || entry.index >= 36) return -1;
+  return entry.index + 1;
 }
 
 /**
@@ -1237,10 +1403,28 @@ export async function loadTenantKeyInfo(clientNameOrId, { bypassCache = false, s
     }
   }
 
-  const calendar = computeFyCalendar(enriched.fy_start_date);
+  const resolvedSheetStart = resolveSheetFyStartDate(enriched);
+  const resolvedFyCount = Math.max(
+    3,
+    Number(enriched.fy_count || enriched.key_info_extra?.fy_count || 3) || 3
+  );
+  const resolvedExtendedMeta =
+    (enriched.extended_fy_meta && typeof enriched.extended_fy_meta === "object" && Object.keys(enriched.extended_fy_meta).length > 0)
+      ? enriched.extended_fy_meta
+      : (enriched.key_info_extra?.extended_fy_meta && typeof enriched.key_info_extra.extended_fy_meta === "object")
+        ? enriched.key_info_extra.extended_fy_meta
+        : {};
+
+  enriched.sheet_fy_start_date = resolvedSheetStart;
+  enriched.fy_count = resolvedFyCount;
+  enriched.extended_fy_meta = resolvedExtendedMeta;
+
+  const calendar = computeFyCalendar(enriched.fy_start_date, { fyCount: 3 });
+  const bridgeCalendar = computeFyCalendar(resolvedSheetStart || enriched.fy_start_date, { fyCount: 3 }) || calendar;
   const fullRecord = {
     ...enriched,
     fyCalendar: calendar,
+    bridgeFyCalendar: bridgeCalendar,
   };
 
   if (!supabase) {
@@ -1271,24 +1455,88 @@ export async function upsertTenantKeyInfo(ctx, typedPayload, { supabase = null }
   }
   if (!sb) return { ok: false, reason: "no_supabase" };
 
-  const status = await checkPhase9FoundationSchemaStatus({ supabase: sb });
-  const allowedCols = status.tenantKeyInfoExpandedReady
-    ? [...LEGACY_TENANT_KEY_INFO_COLUMNS, ...EXPANDED_TENANT_KEY_INFO_COLUMNS]
-    : LEGACY_TENANT_KEY_INFO_COLUMNS;
+  const [status, horizonStatus] = await Promise.all([
+    checkPhase9FoundationSchemaStatus({ supabase: sb }),
+    checkHorizonSchemaStatus({ supabase: sb }),
+  ]);
+  const allowedCols = [
+    ...(status.tenantKeyInfoExpandedReady
+      ? [...LEGACY_TENANT_KEY_INFO_COLUMNS, ...EXPANDED_TENANT_KEY_INFO_COLUMNS]
+      : LEGACY_TENANT_KEY_INFO_COLUMNS),
+    ...(horizonStatus.tenantKeyInfoHorizonReady ? HORIZON_TENANT_KEY_INFO_COLUMNS : []),
+  ];
+
+  let prevRow = null;
+  if (typedPayload.fy_start_date !== undefined && typedPayload.sheet_fy_start_date === undefined) {
+    const { data: existingRows } = await sb
+      .from("tenant_key_info")
+      .select(horizonStatus.tenantKeyInfoHorizonReady ? "fy_start_date, sheet_fy_start_date, key_info_extra" : "fy_start_date, key_info_extra")
+      .eq("client_id", ctx.clientId)
+      .limit(1);
+    prevRow = existingRows?.[0] || null;
+  }
+
+  const effectivePayload = { ...typedPayload };
+  if (effectivePayload.fy_start_date !== undefined && effectivePayload.sheet_fy_start_date === undefined) {
+    const prevPulse = String(prevRow?.fy_start_date || "").trim();
+    const prevSheet = String(prevRow?.sheet_fy_start_date || prevRow?.key_info_extra?.sheet_fy_start_date || "").trim();
+    if (!prevSheet || !prevPulse || prevSheet === prevPulse) {
+      effectivePayload.sheet_fy_start_date = effectivePayload.fy_start_date;
+    }
+  }
 
   const cleanPayload = {
     client_id: ctx.clientId,
-    client_name: ctx.clientName || typedPayload.client_name || "",
-    normalized_key: ctx.normalizedKey || typedPayload.normalized_key || normalizeClientKeyLocal_(ctx.clientName),
+    client_name: ctx.clientName || effectivePayload.client_name || "",
+    normalized_key: ctx.normalizedKey || effectivePayload.normalized_key || normalizeClientKeyLocal_(ctx.clientName),
   };
 
   for (const col of allowedCols) {
     if (PROTOTYPE_KEYS.has(col)) continue;
     if (col === "client_id" || col === "client_name" || col === "normalized_key") continue;
-    if (Object.prototype.hasOwnProperty.call(typedPayload, col) && typedPayload[col] !== undefined) {
-      cleanPayload[col] = typedPayload[col];
+    if (Object.prototype.hasOwnProperty.call(effectivePayload, col) && effectivePayload[col] !== undefined) {
+      cleanPayload[col] = effectivePayload[col];
     }
   }
+
+  // Always mirror horizon metadata into key_info_extra for pre-0035 compatibility when expanded cols exist
+  if (
+    status.tenantKeyInfoExpandedReady &&
+    (effectivePayload.sheet_fy_start_date !== undefined ||
+      effectivePayload.fy_count !== undefined ||
+      effectivePayload.extended_fy_meta !== undefined)
+  ) {
+    const baseExtra =
+      cleanPayload.key_info_extra && typeof cleanPayload.key_info_extra === "object"
+        ? { ...cleanPayload.key_info_extra }
+        : prevRow?.key_info_extra && typeof prevRow.key_info_extra === "object"
+          ? { ...prevRow.key_info_extra }
+          : null;
+    let mergedExtra = baseExtra;
+    if (!mergedExtra) {
+      const { data: exExtraRows } = await sb
+        .from("tenant_key_info")
+        .select("key_info_extra")
+        .eq("client_id", ctx.clientId)
+        .limit(1);
+      mergedExtra = exExtraRows?.[0]?.key_info_extra && typeof exExtraRows[0].key_info_extra === "object"
+        ? { ...exExtraRows[0].key_info_extra }
+        : {};
+    }
+    if (effectivePayload.sheet_fy_start_date !== undefined) {
+      mergedExtra.sheet_fy_start_date = String(effectivePayload.sheet_fy_start_date || "").trim();
+      const sheetCal = computeFyCalendar(mergedExtra.sheet_fy_start_date, { fyCount: 1 });
+      if (sheetCal?.fyStartSerial) mergedExtra.fyStartSerial = sheetCal.fyStartSerial;
+    }
+    if (effectivePayload.fy_count !== undefined) {
+      mergedExtra.fy_count = Number(effectivePayload.fy_count) || 3;
+    }
+    if (effectivePayload.extended_fy_meta !== undefined) {
+      mergedExtra.extended_fy_meta = effectivePayload.extended_fy_meta;
+    }
+    cleanPayload.key_info_extra = mergedExtra;
+  }
+
   cleanPayload.updated_at = new Date().toISOString();
 
   const { error } = await sb.from("tenant_key_info").upsert(cleanPayload, { onConflict: "client_id" });
@@ -1743,15 +1991,21 @@ function applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent =
 export function projectTenantKeyInfoToClientKeyInfoGrid(tki, baseGrid = null, { resetKpiToParent = false } = {}) {
   const grid = clone2DGrid_(baseGrid);
   if (!tki || typeof tki !== "object") return grid;
+  const sheetStartDate = resolveSheetFyStartDate(tki) || tki.fy_start_date;
+  const sheetCal = computeFyCalendar(sheetStartDate, { fyCount: 1 });
+  const effectiveSheetSerial =
+    sheetCal?.fyStartSerial ??
+    (sheetStartDate === tki.fy_start_date ? (tki.key_info_extra?.fyStartSerial ?? null) : null);
   const derived = computeDerivedKeyInfoFields({
-    fy_start_date: tki.fy_start_date,
+    fy_start_date: sheetStartDate,
     vat_quarters: tki.vat_quarters,
     revenue_or_income_mode: tki.revenue_or_income_mode,
     direct_costs_mode: tki.direct_costs_mode,
-    existingCorpTaxDeadline: tki.corp_tax_deadline,
-    fyStartSerial: tki.key_info_extra?.fyStartSerial ?? null,
+    existingCorpTaxDeadline:
+      sheetStartDate === tki.fy_start_date ? tki.corp_tax_deadline : "",
+    fyStartSerial: effectiveSheetSerial,
   });
-  applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent });
+  applySharedKeyInfoCellsToGrid_(grid, { ...tki, fy_start_date: sheetStartDate }, derived, { resetKpiToParent });
   return grid;
 }
 

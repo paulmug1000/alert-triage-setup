@@ -1943,6 +1943,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
         bridgeCodecMode: String(c.bridge_codec_mode || c.metadata?.bridge_codec_mode || "legacy_virtual").trim().toLowerCase(),
         stage1ReadMode: String(c.metadata?.stage1_read_mode || "legacy_grid").trim().toLowerCase(),
         stage2WriteMode: String(c.metadata?.stage2_write_mode || "legacy_grid").trim().toLowerCase(),
+        stage3AutomatorMode: String(c.metadata?.stage3_automator_mode || "legacy_grid").trim().toLowerCase(),
         phase7aDiscrepanciesState: c.metadata?.phase7a_discrepancies_state || null,
         nativeClientCalcState: c.metadata?.native_client_calc_state || null,
         nativeMasterCompState: c.metadata?.native_master_comp_state || null,

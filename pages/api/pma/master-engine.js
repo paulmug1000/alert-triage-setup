@@ -31,6 +31,8 @@ import {
   VALID_STAGE1_READ_MODES,
   setClientStage2WriteMode,
   VALID_STAGE2_WRITE_MODES,
+  setClientStage3AutomatorMode,
+  VALID_STAGE3_AUTOMATOR_MODES,
 } from "../../../services/masterEngineService.js";
 import {
   inspectRelationalDomain,
@@ -2059,6 +2061,19 @@ export default async function handler(req, res) {
         });
       }
       const updated = await setClientStage2WriteMode(cleanClient, targetStage2);
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, updated, status });
+    }
+
+    if (action === "set_stage3_automator_mode") {
+      const targetStage3 = String(req.body?.stage3AutomatorMode || "").trim().toLowerCase();
+      if (!VALID_STAGE3_AUTOMATOR_MODES.has(targetStage3)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid stage3AutomatorMode. Expected 'legacy_grid', 'shadow_entity', or 'pure_entity'.",
+        });
+      }
+      const updated = await setClientStage3AutomatorMode(cleanClient, targetStage3);
       const status = await getStage2Status(cleanClient);
       return res.status(200).json({ success: true, updated, status });
     }

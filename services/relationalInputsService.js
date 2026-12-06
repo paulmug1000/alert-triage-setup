@@ -353,13 +353,31 @@ function buildHeaderYmLookupFromGrid_(tabName, valuesGrid = []) {
   return { colToYm, ymToCol };
 }
 
-function resolveEntityColFormulasAndNotesSemanticFirst_(record, { tabName, fieldToCol, ymLookup }) {
-  const customFormulas = {
-    ...(record?.custom_formulas && typeof record.custom_formulas === "object" ? record.custom_formulas : {}),
+function resolveEntityColFormulasAndNotesSemanticFirst_(record, { tabName, fieldToCol, ymLookup, strictYmWindow = false }) {
+  const isMonthlyColKey_ = (k) => {
+    const raw = k.startsWith("fg:") ? k.slice(3) : k;
+    const c = parseInt(raw, 10);
+    if (!Number.isInteger(c)) return false;
+    if (tabName === "Salaries") return c >= 11;
+    if (tabName === "Outgoings" || tabName === "Budget") return MONTHLY_48_COL_SET.has(c);
+    return false;
   };
-  const cellNotes = {
-    ...(record?.cell_notes && typeof record.cell_notes === "object" ? record.cell_notes : {}),
-  };
+  const customFormulas = {};
+  if (record?.custom_formulas && typeof record.custom_formulas === "object") {
+    for (const [k, v] of Object.entries(record.custom_formulas)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      if (strictYmWindow && isMonthlyColKey_(k)) continue;
+      customFormulas[k] = v;
+    }
+  }
+  const cellNotes = {};
+  if (record?.cell_notes && typeof record.cell_notes === "object") {
+    for (const [k, v] of Object.entries(record.cell_notes)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      if (strictYmWindow && isMonthlyColKey_(k)) continue;
+      cellNotes[k] = v;
+    }
+  }
 
   const mapSemanticKeyToCol = (semKey) => {
     if (!semKey || PROTOTYPE_KEYS.has(semKey)) return null;
@@ -574,6 +592,7 @@ export function projectEmployeesToSalariesGrid({
   baseFormulasGrid = [],
   baseNotesGrid = {},
   ymLookups = null,
+  strictYmWindow = false,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -618,14 +637,17 @@ export function projectEmployeesToSalariesGrid({
         Object.keys(emp.monthly_ym_overrides).length > 0
         ? convertSalariesSemanticMapToColMap(emp.monthly_ym_overrides, salLookup)
         : null;
-    const monthlyOverrides = {
-      ...(emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {}),
-      ...(semOverrides || {}),
-    };
+    const monthlyOverrides = strictYmWindow
+      ? { ...(semOverrides || {}) }
+      : {
+          ...(emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {}),
+          ...(semOverrides || {}),
+        };
     const { customFormulas, cellNotes } = resolveEntityColFormulasAndNotesSemanticFirst_(emp, {
       tabName: "Salaries",
       fieldToCol: SALARIES_FIELD_TO_COL,
       ymLookup: salLookup,
+      strictYmWindow,
     });
 
     const hasNonMetaScalars = Object.keys(rawScalars).some((k) => !k.startsWith("_"));
@@ -827,6 +849,7 @@ export function projectOutgoingItemsToGrid({
   baseFormulasGrid = [],
   baseNotesGrid = {},
   ymLookups = null,
+  strictYmWindow = false,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -885,14 +908,17 @@ export function projectOutgoingItemsToGrid({
         Object.keys(it.monthly_ym_amounts).length > 0
         ? convertYmMapToColMap(it.monthly_ym_amounts, outLookup?.ymToCol)
         : null;
-    const monthlyAmounts = {
-      ...(it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {}),
-      ...(semMonthly || {}),
-    };
+    const monthlyAmounts = strictYmWindow
+      ? { ...(semMonthly || {}) }
+      : {
+          ...(it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {}),
+          ...(semMonthly || {}),
+        };
     const { customFormulas, cellNotes } = resolveEntityColFormulasAndNotesSemanticFirst_(it, {
       tabName: "Outgoings",
       fieldToCol: OUTGOING_FIELD_TO_COL,
       ymLookup: outLookup,
+      strictYmWindow,
     });
 
     const useScalarFallback =
@@ -1084,6 +1110,7 @@ export function projectContractorEntriesToOutgNotesGrid({
   baseFormulasGrid = [],
   baseNotesGrid = {},
   ymLookups = null,
+  strictYmWindow = false,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -1126,10 +1153,13 @@ export function projectContractorEntriesToOutgNotesGrid({
         ? rowByItemId.get(e.outgoing_item_id)
         : Number(e.sheet_row_num);
     const cleanYm = String(e.period_ym || "").trim();
-    const resolvedCol =
-      cleanYm && ymToCol instanceof Map && ymToCol.has(cleanYm)
-        ? ymToCol.get(cleanYm)
-        : Number(e.sheet_col_idx);
+    const isValidYm = /^\d{4}-\d{2}$/.test(cleanYm);
+    let resolvedCol = null;
+    if (isValidYm) {
+      resolvedCol = ymToCol instanceof Map && ymToCol.has(cleanYm) ? ymToCol.get(cleanYm) : null;
+    } else if (!strictYmWindow) {
+      resolvedCol = Number(e.sheet_col_idx);
+    }
     if (!Number.isInteger(resolvedRow) || !Number.isInteger(resolvedCol)) continue;
     const k = `${resolvedRow}:${resolvedCol}`;
     if (!byCell.has(k)) byCell.set(k, []);
@@ -1250,6 +1280,7 @@ export function projectNbToFindRecordToGrid({
   baseFormulasGrid = [],
   baseNotesGrid = {},
   ymLookups = null,
+  strictYmWindow = false,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -1271,8 +1302,40 @@ export function projectNbToFindRecordToGrid({
 
   if (record) {
     const rawCells = record.raw_cells && typeof record.raw_cells === "object" ? record.raw_cells : {};
-    const customFormulas = record.custom_formulas && typeof record.custom_formulas === "object" ? record.custom_formulas : {};
-    const cellNotes = record.cell_notes && typeof record.cell_notes === "object" ? record.cell_notes : {};
+    const rawCustomFormulas = record.custom_formulas && typeof record.custom_formulas === "object" ? record.custom_formulas : {};
+    const rawCellNotes = record.cell_notes && typeof record.cell_notes === "object" ? record.cell_notes : {};
+    const customFormulas = {};
+    for (const [k, v] of Object.entries(rawCustomFormulas)) {
+      if (PROTOTYPE_KEYS.has(k)) continue;
+      if (strictYmWindow) {
+        const cleanK = k.startsWith("fg:") ? k.slice(3) : k;
+        const colon = cleanK.indexOf(":");
+        const c0 = colon > 0 ? parseInt(cleanK.slice(colon + 1), 10) : -1;
+        if (MONTHLY_48_COL_SET.has(c0)) continue;
+      }
+      customFormulas[k] = v;
+    }
+
+    const NBTF_ROWKEY_TO_ROW0 = {
+      manual_revenue_targets: 2,
+      manual_direct_costs: 4,
+      total_income_targets: 9,
+      budget_targets: 11,
+      dc_calc_row: 19,
+      use_nb_flags: 24,
+    };
+    const ff = record.field_formulas && typeof record.field_formulas === "object" ? record.field_formulas : {};
+    for (const [semKey, fVal] of Object.entries(ff)) {
+      if (PROTOTYPE_KEYS.has(semKey) || !isFormulaStr_(fVal)) continue;
+      const colon = semKey.indexOf(":");
+      if (colon <= 0) continue;
+      const rowKey = semKey.slice(0, colon);
+      const ymPart = semKey.slice(colon + 1);
+      const r0 = NBTF_ROWKEY_TO_ROW0[rowKey];
+      if (!Number.isInteger(r0)) continue;
+      const c0 = ymPart === "setting" ? 0 : nbLookup?.ymToCol instanceof Map ? nbLookup.ymToCol.get(ymPart) : null;
+      if (Number.isInteger(c0)) customFormulas[`${r0}:${c0}`] = fVal;
+    }
 
     const keys = new Set([
       ...Object.keys(rawCells),
@@ -1284,6 +1347,7 @@ export function projectNbToFindRecordToGrid({
       const r0 = parseInt(k.slice(0, colon), 10);
       const c0 = parseInt(k.slice(colon + 1), 10);
       if (!Number.isInteger(r0) || !Number.isInteger(c0)) continue;
+      if (strictYmWindow && MONTHLY_48_COL_SET.has(c0)) continue;
       const val = Object.prototype.hasOwnProperty.call(rawCells, k) ? rawCells[k] : "";
       const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
       const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
@@ -1303,7 +1367,7 @@ export function projectNbToFindRecordToGrid({
       const colMap = convertYmMapToColMap(ymMap, nbLookup?.ymToCol);
       for (const [cKey, val] of Object.entries(colMap)) {
         const c0 = parseInt(cKey, 10);
-        if (!Number.isInteger(c0) || !isNonEmptyCell_(val)) continue;
+        if (!Number.isInteger(c0) || (!isNonEmptyCell_(val) && !customFormulas[`${r0}:${c0}`])) continue;
         const k = `${r0}:${c0}`;
         const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
         const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
@@ -1311,8 +1375,26 @@ export function projectNbToFindRecordToGrid({
       }
     }
 
-    for (const [k, nStr] of Object.entries(cellNotes)) {
-      if (!PROTOTYPE_KEYS.has(k) && nStr) notesGrid[k] = nStr;
+    for (const [k, nStr] of Object.entries(rawCellNotes)) {
+      if (PROTOTYPE_KEYS.has(k) || !nStr) continue;
+      if (strictYmWindow) {
+        const colon = k.indexOf(":");
+        const c0 = colon > 0 ? parseInt(k.slice(colon + 1), 10) : -1;
+        if (MONTHLY_48_COL_SET.has(c0)) continue;
+      }
+      notesGrid[k] = nStr;
+    }
+    const fn = record.field_notes && typeof record.field_notes === "object" ? record.field_notes : {};
+    for (const [semKey, nStr] of Object.entries(fn)) {
+      if (PROTOTYPE_KEYS.has(semKey) || !nStr) continue;
+      const colon = semKey.indexOf(":");
+      if (colon <= 0) continue;
+      const rowKey = semKey.slice(0, colon);
+      const ymPart = semKey.slice(colon + 1);
+      const r0 = NBTF_ROWKEY_TO_ROW0[rowKey];
+      if (!Number.isInteger(r0)) continue;
+      const c0 = ymPart === "setting" ? 0 : nbLookup?.ymToCol instanceof Map ? nbLookup.ymToCol.get(ymPart) : null;
+      if (Number.isInteger(c0)) notesGrid[`${r0}:${c0}`] = String(nStr);
     }
   }
 
@@ -1458,6 +1540,7 @@ export function projectBudgetItemsToGrid({
   baseFormulasGrid = [],
   baseNotesGrid = {},
   ymLookups = null,
+  strictYmWindow = false,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -1505,14 +1588,17 @@ export function projectBudgetItemsToGrid({
         Object.keys(it.monthly_ym_values).length > 0
         ? convertYmMapToColMap(it.monthly_ym_values, budLookup?.ymToCol)
         : null;
-    const monthlyValues = {
-      ...(it.monthly_values && typeof it.monthly_values === "object" ? it.monthly_values : {}),
-      ...(semMonthly || {}),
-    };
+    const monthlyValues = strictYmWindow
+      ? { ...(semMonthly || {}) }
+      : {
+          ...(it.monthly_values && typeof it.monthly_values === "object" ? it.monthly_values : {}),
+          ...(semMonthly || {}),
+        };
     const { customFormulas, cellNotes } = resolveEntityColFormulasAndNotesSemanticFirst_(it, {
       tabName: "Budget",
       fieldToCol: BUDGET_FIELD_TO_COL,
       ymLookup: budLookup,
+      strictYmWindow,
     });
 
     const useScalarFallback =
@@ -1632,6 +1718,7 @@ export function projectCashAdjustmentsToGrid({
   baseFormulasGrid = [],
   baseNotesGrid = {},
   preferComputedFormulaValues = false,
+  strictYmWindow = false,
 }) {
   const valuesGrid = (Array.isArray(baseValuesGrid) ? baseValuesGrid : []).map((r) => (Array.isArray(r) ? [...r] : []));
   const formulasGrid = (Array.isArray(baseFormulasGrid) && baseFormulasGrid.length ? baseFormulasGrid : valuesGrid).map((r) =>
@@ -1680,8 +1767,13 @@ export function projectCashAdjustmentsToGrid({
     const r0 = rowNum - 1;
 
     const cleanYm = String(adj.period_ym || "").trim();
-    const semCol = cleanYm && cashLookup.ymToCol.has(cleanYm) ? cashLookup.ymToCol.get(cleanYm) : null;
-    const c = Number.isInteger(semCol) ? semCol : Number(adj.sheet_col_idx);
+    const isValidYm = /^\d{4}-\d{2}$/.test(cleanYm);
+    let c = null;
+    if (isValidYm) {
+      c = cashLookup.ymToCol.has(cleanYm) ? cashLookup.ymToCol.get(cleanYm) : null;
+    } else if (!strictYmWindow) {
+      c = Number(adj.sheet_col_idx);
+    }
     if (!Number.isInteger(r0) || r0 < 0 || r0 >= 76 || !Number.isInteger(c) || c < 1 || c > 36) continue;
 
     if (isCashCellEditable(rowNum, c)) {

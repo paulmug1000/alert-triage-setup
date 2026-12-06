@@ -933,32 +933,46 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     if (!usedRel) {
       const activeSheets = sheets || (await getSheetsClient());
 
-      const [formattedResp, unformattedResp] = await Promise.all([
+      const [formattedResp, unformattedResp, y0FmtResp, y0UnfmtResp] = await Promise.all([
         withRetry(() =>
           activeSheets.spreadsheets.values.batchGet({
             spreadsheetId: cleanClientId,
-            ranges: ["KeyInfo!A1:J21", "KeyInfo!B123:B148", "Dashboard!A1:AX34", "Year0Data!G1:T34"],
+            ranges: ["KeyInfo!A1:J21", "KeyInfo!B123:B148", "Dashboard!A1:AX34"],
             valueRenderOption: "FORMATTED_VALUE",
           })
         ),
         withRetry(() =>
           activeSheets.spreadsheets.values.batchGet({
             spreadsheetId: cleanClientId,
-            ranges: ["Dashboard!A1:AX34", "Year0Data!G1:T34"],
+            ranges: ["Dashboard!A1:AX34"],
             valueRenderOption: "UNFORMATTED_VALUE",
           })
         ),
+        activeSheets.spreadsheets.values
+          .batchGet({
+            spreadsheetId: cleanClientId,
+            ranges: ["Year0Data!G1:T34"],
+            valueRenderOption: "FORMATTED_VALUE",
+          })
+          .catch(() => null),
+        activeSheets.spreadsheets.values
+          .batchGet({
+            spreadsheetId: cleanClientId,
+            ranges: ["Year0Data!G1:T34"],
+            valueRenderOption: "UNFORMATTED_VALUE",
+          })
+          .catch(() => null),
       ]);
 
       const fmtRanges = formattedResp.data?.valueRanges || [];
       keyInfoData = fmtRanges[0]?.values || [];
       keyInfoRulesAndFlags = fmtRanges[1]?.values || [];
       dashDisp = fmtRanges[2]?.values || [];
-      year0Disp = fmtRanges[3]?.values || [];
+      year0Disp = y0FmtResp?.data?.valueRanges?.[0]?.values || [];
 
       const unfmtRanges = unformattedResp.data?.valueRanges || [];
       dashMath = unfmtRanges[0]?.values || [];
-      year0Math = unfmtRanges[1]?.values || [];
+      year0Math = y0UnfmtResp?.data?.valueRanges?.[0]?.values || [];
     }
 
     // Extract thresholds from KeyInfo!B123:B140 (indices 0..17 of B123:B148)

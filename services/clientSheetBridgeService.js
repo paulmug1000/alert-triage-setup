@@ -6197,33 +6197,23 @@ export async function verifyBridgedClientsParity({
               withRetry(() =>
                 rawSheets.spreadsheets.values.batchGet({
                   spreadsheetId: c.client_sheet_id,
-                  ranges: ["Dashboard!A1:AX34", "Year0Data!A1:T34", "Cash!A1:AK76"],
+                  ranges: ["Dashboard!A1:AX34", "Cash!A1:AK76"],
                   valueRenderOption: "UNFORMATTED_VALUE",
                 })
               ),
               loadParityHeadlines_(),
             ]);
-            const [supaDash, supaYear0, supaCash] = headlineTabs;
+            const [supaDash, , supaCash] = headlineTabs;
 
             const gDashVals = sheetResp?.data?.valueRanges?.[0]?.values || [];
-            const gYear0Vals = sheetResp?.data?.valueRanges?.[1]?.values || [];
-            const gCashVals = sheetResp?.data?.valueRanges?.[2]?.values || [];
+            const gCashVals = sheetResp?.data?.valueRanges?.[1]?.values || [];
             const sDashVals = supaDash?.values_grid || [];
-            const sYear0Vals = supaYear0?.values_grid || [];
             const sCashVals = supaCash?.values_grid || [];
 
             const mainDashDiffs = compareHeadlineTabGrid_("Dashboard", gDashVals, sDashVals, {
               maxRows: 34,
               minColIdx: 6,
               maxCols: 50,
-              headerRowIdx: 0,
-              minDataRowIdx: 3,
-              tolerance: 0.5,
-            });
-            const y0Diffs = compareHeadlineTabGrid_("Year0Data", gYear0Vals, sYear0Vals, {
-              maxRows: 34,
-              minColIdx: 6,
-              maxCols: 20,
               headerRowIdx: 0,
               minDataRowIdx: 3,
               tolerance: 0.5,
@@ -6239,7 +6229,7 @@ export async function verifyBridgedClientsParity({
 
             return {
               driveMeta,
-              dashDiffs: [...mainDashDiffs, ...y0Diffs],
+              dashDiffs: mainDashDiffs,
               cashDiffs,
             };
           };

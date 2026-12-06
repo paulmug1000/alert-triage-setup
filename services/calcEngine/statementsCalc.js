@@ -18,12 +18,14 @@
 import { CASH_ROW_TO_SEMANTIC, compileA1FormulaToSemantic, evaluateSemanticFormula } from "../semanticFormulaService.js";
 import {
   blanks36,
+  blanksN,
   calcSignedMargin,
   colIdxForMonth36,
   evalSafeArithmeticFormula_,
   sumRange36,
   toNumOrZero,
   zeros36,
+  zerosN,
 } from "./outgoingsCalc.js";
 
 if (typeof window !== "undefined") {
@@ -40,30 +42,31 @@ function isNo_(v) {
   return String(v ?? "").trim().toLowerCase() === "no";
 }
 
-function normalize36_(arr, fill = 0) {
-  const out = new Array(36).fill(fill);
+function normalizeN_(arr, len = 36, fill = 0) {
+  const nLen = Math.max(1, len);
+  const out = new Array(nLen).fill(fill);
   if (!Array.isArray(arr)) return out;
-  for (let i = 0; i < Math.min(36, arr.length); i++) {
+  for (let i = 0; i < Math.min(nLen, arr.length); i++) {
     out[i] = arr[i] === undefined || arr[i] === null ? fill : arr[i];
   }
   return out;
 }
 
-function resolveOptionalRow36_(arr) {
-  const out = blanks36();
+function resolveOptionalRowN_(arr, len = 36) {
+  const out = blanksN(len);
   if (!Array.isArray(arr)) return out;
-  for (let i = 0; i < Math.min(36, arr.length); i++) {
+  for (let i = 0; i < Math.min(len, arr.length); i++) {
     const v = arr[i];
     out[i] = isBlankCell_(v) ? "" : toNumOrZero(v);
   }
   return out;
 }
 
-function quarterlySums12_(arr36, blankIfInputBlank = false) {
-  const out = new Array(12).fill("");
-  for (let q = 0; q < 12; q++) {
+function quarterlySumsN_(arr, numQuarters = 12, blankIfInputBlank = false) {
+  const out = new Array(numQuarters).fill("");
+  for (let q = 0; q < numQuarters; q++) {
     const s = q * 3;
-    const vals = [arr36[s], arr36[s + 1], arr36[s + 2]];
+    const vals = [arr[s], arr[s + 1], arr[s + 2]];
     if (blankIfInputBlank && vals.every(isBlankCell_)) {
       out[q] = "";
     } else {
@@ -86,48 +89,45 @@ export function computePerformance({
   perfMeta = {},
 } = {}) {
   const months = fyCalendar?.months || [];
+  const totalMonths = months.length || 36;
+  const fyCount = Math.max(1, Math.floor(totalMonths / 12));
   const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const isContrDC = String(tenantKeyInfo.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
   const useGpNo = isNo_(tenantKeyInfo.use_gross_profit_method);
 
-  const actualMonthFlags = normalize36_(perfMeta.actualMonthFlags, "Forecast");
+  const actualMonthFlags = normalizeN_(perfMeta.actualMonthFlags, totalMonths, "Forecast");
   const manual = perfMeta.manualRows || {};
-  const r8 = resolveOptionalRow36_(manual.R8);
-  const r9 = resolveOptionalRow36_(manual.R9);
-  const r16 = resolveOptionalRow36_(manual.R16);
-  const r17 = resolveOptionalRow36_(manual.R17);
-  const r24 = resolveOptionalRow36_(manual.R24);
-  const r25 = resolveOptionalRow36_(manual.R25);
-  const r32 = resolveOptionalRow36_(manual.R32);
-  const r42 = resolveOptionalRow36_(manual.R42);
+  const r8 = resolveOptionalRowN_(manual.R8, totalMonths);
+  const r9 = resolveOptionalRowN_(manual.R9, totalMonths);
+  const r16 = resolveOptionalRowN_(manual.R16, totalMonths);
+  const r17 = resolveOptionalRowN_(manual.R17, totalMonths);
+  const r24 = resolveOptionalRowN_(manual.R24, totalMonths);
+  const r25 = resolveOptionalRowN_(manual.R25, totalMonths);
+  const r32 = resolveOptionalRowN_(manual.R32, totalMonths);
+  const r42 = resolveOptionalRowN_(manual.R42, totalMonths);
 
-  const taxRateCashByFy = Array.isArray(perfMeta.taxRateCashByFy)
-    ? [
-      toNumOrZero(perfMeta.taxRateCashByFy[0] ?? 0.2),
-      toNumOrZero(perfMeta.taxRateCashByFy[1] ?? 0.2),
-      toNumOrZero(perfMeta.taxRateCashByFy[2] ?? 0.2),
-    ]
-    : [0.2, 0.2, 0.2];
-  const taxRateDisplayByFy = Array.isArray(perfMeta.taxRateDisplayByFy)
-    ? [
-      toNumOrZero(perfMeta.taxRateDisplayByFy[0] ?? 0.19),
-      toNumOrZero(perfMeta.taxRateDisplayByFy[1] ?? 0.19),
-      toNumOrZero(perfMeta.taxRateDisplayByFy[2] ?? 0.19),
-    ]
-    : [0.19, 0.19, 0.19];
+  const buildTaxRates = (arr, fallback) => {
+    const src = Array.isArray(arr) ? arr : [];
+    const lastDefined = src.length > 0 ? toNumOrZero(src[src.length - 1] ?? fallback) : fallback;
+    return Array.from({ length: fyCount }, (_, fy) =>
+      fy < src.length ? toNumOrZero(src[fy] ?? fallback) : lastDefined
+    );
+  };
+  const taxRateCashByFy = buildTaxRates(perfMeta.taxRateCashByFy, 0.2);
+  const taxRateDisplayByFy = buildTaxRates(perfMeta.taxRateDisplayByFy, 0.19);
 
   const rows = {
     R2: actualMonthFlags,
-    R5: zeros36(), R6: zeros36(), R7: zeros36(), R8: r8, R9: r9, R10: blanks36(),
-    R13: zeros36(), R14: zeros36(), R15: zeros36(), R16: r16, R17: r17, R18: zeros36(),
-    R21: blanks36(), R22: blanks36(), R23: blanks36(), R24: r24, R25: r25, R26: zeros36(),
-    R29: blanks36(), R30: blanks36(), R31: blanks36(), R32: r32, R33: blanks36(), R35: blanks36(), R37: blanks36(),
-    R40: zeros36(), R41: zeros36(), R42: r42, R43: zeros36(), R45: blanks36(), R47: zeros36(), R49: blanks36(), R51: blanks36(),
-    R55: zeros36(), R57: zeros36(), R58: zeros36(), R60: zeros36(), R63: zeros36(),
-    R72: zeros36(), R74: zeros36(), R75: zeros36(), R77: zeros36(), R78: blanks36(), R80: zeros36(), R81: blanks36(), R83: blanks36(),
+    R5: zerosN(totalMonths), R6: zerosN(totalMonths), R7: zerosN(totalMonths), R8: r8, R9: r9, R10: blanksN(totalMonths),
+    R13: zerosN(totalMonths), R14: zerosN(totalMonths), R15: zerosN(totalMonths), R16: r16, R17: r17, R18: zerosN(totalMonths),
+    R21: blanksN(totalMonths), R22: blanksN(totalMonths), R23: blanksN(totalMonths), R24: r24, R25: r25, R26: zerosN(totalMonths),
+    R29: blanksN(totalMonths), R30: blanksN(totalMonths), R31: blanksN(totalMonths), R32: r32, R33: blanksN(totalMonths), R35: blanksN(totalMonths), R37: blanksN(totalMonths),
+    R40: zerosN(totalMonths), R41: zerosN(totalMonths), R42: r42, R43: zerosN(totalMonths), R45: blanksN(totalMonths), R47: zerosN(totalMonths), R49: blanksN(totalMonths), R51: blanksN(totalMonths),
+    R55: zerosN(totalMonths), R57: zerosN(totalMonths), R58: zerosN(totalMonths), R60: zerosN(totalMonths), R63: zerosN(totalMonths),
+    R72: zerosN(totalMonths), R74: zerosN(totalMonths), R75: zerosN(totalMonths), R77: zerosN(totalMonths), R78: blanksN(totalMonths), R80: zerosN(totalMonths), R81: blanksN(totalMonths), R83: blanksN(totalMonths),
   };
 
-  for (let m = 0; m < 36; m++) {
+  for (let m = 0; m < totalMonths; m++) {
     const fy = Math.floor(m / 12);
     const c = calcsRollups[m] || {};
     const nb18 = toNumOrZero(nbToFindResult?.R18?.[m]);
@@ -195,7 +195,7 @@ export function computePerformance({
     rows.R72[m] = m % 12 === 0 ? rate72 : ""; rows.R74[m] = v74; rows.R75[m] = v75; rows.R77[m] = v77; rows.R78[m] = v78; rows.R80[m] = v80; rows.R81[m] = v81; rows.R83[m] = v83;
   }
 
-  const fyTotals = [0, 1, 2].map((fy) => {
+  const fyTotals = Array.from({ length: fyCount }, (_, fy) => {
     const s = fy * 12;
     const e = s + 12;
     const T5 = sumRange36(rows.R5, s, e);
@@ -278,35 +278,37 @@ function computeScenarioBlock_({
   useGpNo,
   isIncome,
   isContrDC,
+  totalMonths = 36,
   row170ForPsRef = null, // Scenarios 2 & 3 reference Scenario 1's R170 for profit share! (Verbatim blueprint lines 280 & 295)
 }) {
   const s = meta || {};
-  const pipelOn = new Array(3).fill(true).map((_, fy) => {
+  const fyCount = Math.max(1, Math.floor(totalMonths / 12));
+  const pipelOn = new Array(fyCount).fill(true).map((_, fy) => {
     const raw = String(s.pipelToggleByFy?.[fy] ?? "Pipel on").trim().toLowerCase();
     return raw !== "pipel off";
   });
-  const nbOn = new Array(3).fill(true).map((_, fy) => {
+  const nbOn = new Array(fyCount).fill(true).map((_, fy) => {
     const raw = String(s.nbToggleByFy?.[fy] ?? "NB on").trim().toLowerCase();
     return raw !== "nb off";
   });
-  const revDelta = normalize36_(s.revDelta, 0);
-  const ohDelta = normalize36_(s.ohDelta, 0);
-  const salDelDelta = normalize36_(s.salDelDelta, 0);
-  const salNonDelDelta = normalize36_(s.salNonDelDelta, 0);
+  const revDelta = normalizeN_(s.revDelta, totalMonths, 0);
+  const ohDelta = normalizeN_(s.ohDelta, totalMonths, 0);
+  const salDelDelta = normalizeN_(s.salDelDelta, totalMonths, 0);
+  const salNonDelDelta = normalizeN_(s.salNonDelDelta, totalMonths, 0);
 
-  const adjRev = zeros36();
-  const adjCos = zeros36();
-  const adjGp = blanks36();
-  const adjGpm = blanks36();
-  const adjOp = zeros36();
-  const adjOpm = blanks36();
-  const adjPrePsOp = zeros36();
-  const adjPsTot = profitShareNone ? blanks36() : zeros36();
-  const adjPsDel = blanks36();
-  const adjMakingUpCos = zeros36();
+  const adjRev = zerosN(totalMonths);
+  const adjCos = zerosN(totalMonths);
+  const adjGp = blanksN(totalMonths);
+  const adjGpm = blanksN(totalMonths);
+  const adjOp = zerosN(totalMonths);
+  const adjOpm = blanksN(totalMonths);
+  const adjPrePsOp = zerosN(totalMonths);
+  const adjPsTot = profitShareNone ? blanksN(totalMonths) : zerosN(totalMonths);
+  const adjPsDel = blanksN(totalMonths);
+  const adjMakingUpCos = zerosN(totalMonths);
 
   // Compute direct sumproduct inputs on Outgoings R12..R110 * E12..E110 * F12..F110
-  for (let m = 0; m < 36; m++) {
+  for (let m = 0; m < totalMonths; m++) {
     const fy = Math.floor(m / 12);
     const pOn = pipelOn[fy];
     const nOn = nbOn[fy];
@@ -415,10 +417,13 @@ export function computeDashboard({
   const a112 = toNumOrZero(dashboardMeta.a112 ?? 0);
 
   const pRows = performanceResult?.rows || {};
-  const target88 = normalize36_(dashboardMeta.targetRow88, 0);
+  const totalMonths = pRows.R26?.length || calcsRollups.length || 36;
+  const fyCount = Math.max(1, Math.floor(totalMonths / 12));
+  const numQuarters = fyCount * 4;
+  const target88 = normalizeN_(dashboardMeta.targetRow88, totalMonths, 0);
 
   const rows = {
-    R2: pRows.R2 || blanks36(),
+    R2: pRows.R2 || blanksN(totalMonths),
     R4: isIncome ? pRows.R21 : pRows.R5,
     R5: isIncome ? pRows.R22 : pRows.R6,
     R6: isIncome ? pRows.R23 : pRows.R7,
@@ -436,20 +441,20 @@ export function computeDashboard({
     R30: pRows.R47,
     R32: pRows.R49,
     R34: pRows.R51,
-    R37: zeros36(), R38: zeros36(), R39: zeros36(), R40: zeros36(), R42: blanks36(),
-    R44: zeros36(), R45: zeros36(), R46: blanks36(), R47: zeros36(), R48: blanks36(),
+    R37: zerosN(totalMonths), R38: zerosN(totalMonths), R39: zerosN(totalMonths), R40: zerosN(totalMonths), R42: blanksN(totalMonths),
+    R44: zerosN(totalMonths), R45: zerosN(totalMonths), R46: blanksN(totalMonths), R47: zerosN(totalMonths), R48: blanksN(totalMonths),
     R50: pRows.R74, R52: pRows.R83, R54: pRows.R77,
-    R88: target88, R89: pRows.R26, R90: zeros36(),
-    R98: zeros36(),
-    R106: zeros36(), R107: zeros36(), R108: zeros36(), R109: blanks36(),
-    R111: zeros36(), R112: zeros36(), R113: zeros36(), R114: blanks36(),
-    R119: zeros36(), R120: zeros36(), R121: zeros36(), R122: zeros36(), R123: zeros36(), R124: blanks36(),
-    R127: zeros36(), R128: zeros36(), R129: zeros36(), R130: zeros36(), R131: zeros36(), R132: blanks36(),
-    R135: zeros36(), R136: zeros36(), R137: zeros36(), R138: zeros36(), R139: zeros36(), R140: blanks36(),
-    R143: zeros36(), R144: zeros36(), R145: zeros36(), R146: zeros36(), R147: zeros36(), R148: blanks36(),
+    R88: target88, R89: pRows.R26, R90: zerosN(totalMonths),
+    R98: zerosN(totalMonths),
+    R106: zerosN(totalMonths), R107: zerosN(totalMonths), R108: zerosN(totalMonths), R109: blanksN(totalMonths),
+    R111: zerosN(totalMonths), R112: zerosN(totalMonths), R113: zerosN(totalMonths), R114: blanksN(totalMonths),
+    R119: zerosN(totalMonths), R120: zerosN(totalMonths), R121: zerosN(totalMonths), R122: zerosN(totalMonths), R123: zerosN(totalMonths), R124: blanksN(totalMonths),
+    R127: zerosN(totalMonths), R128: zerosN(totalMonths), R129: zerosN(totalMonths), R130: zerosN(totalMonths), R131: zerosN(totalMonths), R132: blanksN(totalMonths),
+    R135: zerosN(totalMonths), R136: zerosN(totalMonths), R137: zerosN(totalMonths), R138: zerosN(totalMonths), R139: zerosN(totalMonths), R140: blanksN(totalMonths),
+    R143: zerosN(totalMonths), R144: zerosN(totalMonths), R145: zerosN(totalMonths), R146: zerosN(totalMonths), R147: zerosN(totalMonths), R148: blanksN(totalMonths),
   };
 
-  for (let m = 0; m < 36; m++) {
+  for (let m = 0; m < totalMonths; m++) {
     const c = calcsRollups[m] || {};
     const v9 = toNumOrZero(rows.R9[m]);
     const v16 = toNumOrZero(rows.R16[m]);
@@ -523,21 +528,21 @@ export function computeDashboard({
   }
 
   // Quarterly Dashboard summaries (`R63, R65, R67, R69, R71, R73, R75` and `R93, R94, R95`)
-  const q63 = quarterlySums12_(rows.R9);
-  const q65 = quarterlySums12_(rows.R16);
-  const q67 = quarterlySums12_(rows.R18);
+  const q63 = quarterlySumsN_(rows.R9, numQuarters);
+  const q65 = quarterlySumsN_(rows.R16, numQuarters);
+  const q67 = quarterlySumsN_(rows.R18, numQuarters);
   const q69 = q63.map((rev, i) => (useGpNo ? "" : rev === 0 ? "" : toNumOrZero(q67[i]) / rev));
-  const q71 = quarterlySums12_(rows.R26);
-  const q73 = quarterlySums12_(rows.R30);
+  const q71 = quarterlySumsN_(rows.R26, numQuarters);
+  const q73 = quarterlySumsN_(rows.R30, numQuarters);
   const q75 = q73.map((op, i) => calcSignedMargin(toNumOrZero(op), toNumOrZero(q63[i]), true));
-  const q93 = quarterlySums12_(rows.R88);
-  const q94 = quarterlySums12_(rows.R89);
+  const q93 = quarterlySumsN_(rows.R88, numQuarters);
+  const q94 = quarterlySumsN_(rows.R89, numQuarters);
   const q95 = q94.map((act, i) => toNumOrZero(act) - toNumOrZero(q93[i]));
 
-  // Expand quarterly metrics into the sparse 36-month vector layout (`m = 0,3,6,9,12,...`)
+  // Expand quarterly metrics into the sparse monthly vector layout (`m = 0,3,6,9,12,...`)
   const expandQ = (qArr) => {
-    const out = blanks36();
-    for (let q = 0; q < 12; q++) out[q * 3] = qArr[q];
+    const out = blanksN(totalMonths);
+    for (let q = 0; q < numQuarters; q++) out[q * 3] = qArr[q];
     return out;
   };
   rows.R63 = expandQ(q63);
@@ -553,7 +558,7 @@ export function computeDashboard({
 
   if (dashboardMeta.hasCustomH1SummaryW77) {
     const makeW77Row = (val) => {
-      const arr = blanks36();
+      const arr = blanksN(totalMonths);
       arr[13] = val; // Col W (FY2 month index 1)
       return arr;
     };
@@ -580,6 +585,7 @@ export function computeDashboard({
     useGpNo,
     isIncome,
     isContrDC,
+    totalMonths,
   });
   const sc2 = computeScenarioBlock_({
     scenarioIdx: 2,
@@ -593,6 +599,7 @@ export function computeDashboard({
     useGpNo,
     isIncome,
     isContrDC,
+    totalMonths,
     row170ForPsRef: sc1.adjPrePsOp,
   });
   const sc3 = computeScenarioBlock_({
@@ -607,6 +614,7 @@ export function computeDashboard({
     useGpNo,
     isIncome,
     isContrDC,
+    totalMonths,
     row170ForPsRef: sc1.adjPrePsOp,
   });
 
@@ -617,8 +625,8 @@ export function computeDashboard({
   });
 
   // FY Totals mirror Performance FY totals on rows 4..54 + variance, product-line & scenario blocks
-  const pFy = performanceResult?.fyTotals || [{}, {}, {}];
-  const fyTotals = [0, 1, 2].map((fy) => {
+  const pFy = performanceResult?.fyTotals || [];
+  const fyTotals = Array.from({ length: fyCount }, (_, fy) => {
     const pf = pFy[fy] || {};
     const s = fy * 12;
     const e = s + 12;
@@ -688,10 +696,10 @@ export function computeDashboard({
     ];
     for (const cfg of scCfgs) {
       const scMeta = dashboardMeta.scenarios?.[cfg.idx] || {};
-      const fRevD = sumRange36(normalize36_(scMeta.revDelta, 0), s, e);
-      const fOhD = sumRange36(normalize36_(scMeta.ohDelta, 0), s, e);
-      const fSalDelD = sumRange36(normalize36_(scMeta.salDelDelta, 0), s, e);
-      const fSalNonD = sumRange36(normalize36_(scMeta.salNonDelDelta, 0), s, e);
+      const fRevD = sumRange36(normalizeN_(scMeta.revDelta, totalMonths, 0), s, e);
+      const fOhD = sumRange36(normalizeN_(scMeta.ohDelta, totalMonths, 0), s, e);
+      const fSalDelD = sumRange36(normalizeN_(scMeta.salDelDelta, totalMonths, 0), s, e);
+      const fSalNonD = sumRange36(normalizeN_(scMeta.salNonDelDelta, totalMonths, 0), s, e);
       fyObj[`R${cfg.dBase}`] = fRevD;
       fyObj[`R${cfg.dBase + 1}`] = fOhD;
       fyObj[`R${cfg.dBase + 2}`] = fSalDelD;
@@ -740,12 +748,14 @@ export function computeGpByPl({
   tenantKeyInfo = {},
   gpByPlMeta = {},
 } = {}) {
+  const totalMonths = outgoingsResult?.R6?.length || calcsRollups.length || 36;
+  const fyCount = Math.max(1, Math.floor(totalMonths / 12));
   const isIncome = String(tenantKeyInfo.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
   const del118 = outgoingsResult?.del118 ?? 0.5;
-  const r49Values = outgoingsResult?.rowValuesBySheetNum?.get(49) || zeros36();
+  const r49Values = outgoingsResult?.rowValuesBySheetNum?.get(49) || zerosN(totalMonths);
 
   const getAlloc4 = (rowsArr) =>
-    [0, 1, 2, 3].map((i) => normalize36_(rowsArr?.[i], 0).map(toNumOrZero));
+    [0, 1, 2, 3].map((i) => normalizeN_(rowsArr?.[i], totalMonths, 0).map(toNumOrZero));
 
   const salAlloc = getAlloc4(gpByPlMeta.salAlloc); // R6..R9
   const divAlloc = getAlloc4(gpByPlMeta.divAlloc); // R13..R16
@@ -753,12 +763,12 @@ export function computeGpByPl({
   const expAlloc = getAlloc4(gpByPlMeta.expAlloc); // R34..R37
 
   const rows = {
-    R5: zeros36(), R6: salAlloc[0], R7: salAlloc[1], R8: salAlloc[2], R9: salAlloc[3], R10: zeros36(),
-    R12: zeros36(), R13: divAlloc[0], R14: divAlloc[1], R15: divAlloc[2], R16: divAlloc[3], R17: zeros36(),
-    R19: zeros36(), R20: contrAlloc[0], R21: contrAlloc[1], R22: contrAlloc[2], R23: contrAlloc[3], R24: zeros36(),
-    R26: zeros36(), R27: zeros36(), R28: zeros36(), R29: zeros36(), R30: zeros36(), R31: zeros36(),
-    R33: zeros36(), R34: expAlloc[0], R35: expAlloc[1], R36: expAlloc[2], R37: expAlloc[3], R38: zeros36(),
-    R201: zeros36(),
+    R5: zerosN(totalMonths), R6: salAlloc[0], R7: salAlloc[1], R8: salAlloc[2], R9: salAlloc[3], R10: zerosN(totalMonths),
+    R12: zerosN(totalMonths), R13: divAlloc[0], R14: divAlloc[1], R15: divAlloc[2], R16: divAlloc[3], R17: zerosN(totalMonths),
+    R19: zerosN(totalMonths), R20: contrAlloc[0], R21: contrAlloc[1], R22: contrAlloc[2], R23: contrAlloc[3], R24: zerosN(totalMonths),
+    R26: zerosN(totalMonths), R27: zerosN(totalMonths), R28: zerosN(totalMonths), R29: zerosN(totalMonths), R30: zerosN(totalMonths), R31: zerosN(totalMonths),
+    R33: zerosN(totalMonths), R34: expAlloc[0], R35: expAlloc[1], R36: expAlloc[2], R37: expAlloc[3], R38: zerosN(totalMonths),
+    R201: zerosN(totalMonths),
   };
 
   // PL blocks rows
@@ -771,14 +781,14 @@ export function computeGpByPl({
   for (const cfg of plRowNums) {
     for (const off of [0, 1, 2, 5, 6, 7, 8, 10, 12]) {
       const k = `R${cfg.base + off}`;
-      rows[k] = off === 7 && isIncome ? blanks36() : off === 12 ? blanks36() : zeros36();
+      rows[k] = off === 7 && isIncome ? blanksN(totalMonths) : off === 12 ? blanksN(totalMonths) : zerosN(totalMonths);
     }
     for (let off = 0; off <= 6; off++) {
-      rows[`R${cfg.cBase + off}`] = zeros36();
+      rows[`R${cfg.cBase + off}`] = zerosN(totalMonths);
     }
   }
 
-  for (let m = 0; m < 36; m++) {
+  for (let m = 0; m < totalMonths; m++) {
     const c = calcsRollups[m] || {};
     const dRows = dashboardResult?.rows || {};
 
@@ -853,7 +863,7 @@ export function computeGpByPl({
   }
 
   const ratioRowKeys = new Set(plRowNums.map((cfg) => `R${cfg.base + 12}`));
-  const fyTotals = [0, 1, 2].map((fy) => {
+  const fyTotals = Array.from({ length: fyCount }, (_, fy) => {
     const s = fy * 12;
     const e = s + 12;
     const fyObj = {};
@@ -906,23 +916,24 @@ export function computeVat({
   fyCalendar,
   vatOverrides = {},
 } = {}) {
+  const totalMonths = fyCalendar?.months?.length || outgoingsResult?.R8?.length || 36;
   const vatRate = toNumOrZero(tenantKeyInfo.vat_rate ?? 0.2);
   const vatQIdx = computeVatQuarterIndex(tenantKeyInfo, fyCalendar);
 
   const contrList = outgoingsResult?.contr12_111ForCash || [];
   const expList = outgoingsResult?.exp125_226ForCash || [];
-  const r304 = outgoingsResult?.R304 || blanks36();
-  const r305 = outgoingsResult?.R305 || blanks36();
+  const r304 = outgoingsResult?.R304 || blanksN(totalMonths);
+  const r305 = outgoingsResult?.R305 || blanksN(totalMonths);
 
   const rows = {
-    R4: zeros36(), R5: zeros36(), R6: zeros36(), R7: zeros36(), R8: zeros36(),
-    R11: zeros36(), R12: zeros36(), R13: zeros36(), R14: zeros36(), R15: zeros36(),
-    R18: zeros36(), R19: zeros36(), R20: zeros36(), R21: zeros36(), R22: zeros36(),
-    R25: zeros36(), R26: zeros36(), R27: zeros36(), R28: zeros36(), R29: zeros36(),
-    R32: zeros36(), R33: zeros36(), R34: zeros36(), R35: zeros36(),
+    R4: zerosN(totalMonths), R5: zerosN(totalMonths), R6: zerosN(totalMonths), R7: zerosN(totalMonths), R8: zerosN(totalMonths),
+    R11: zerosN(totalMonths), R12: zerosN(totalMonths), R13: zerosN(totalMonths), R14: zerosN(totalMonths), R15: zerosN(totalMonths),
+    R18: zerosN(totalMonths), R19: zerosN(totalMonths), R20: zerosN(totalMonths), R21: zerosN(totalMonths), R22: zerosN(totalMonths),
+    R25: zerosN(totalMonths), R26: zerosN(totalMonths), R27: zerosN(totalMonths), R28: zerosN(totalMonths), R29: zerosN(totalMonths),
+    R32: zerosN(totalMonths), R33: zerosN(totalMonths), R34: zerosN(totalMonths), R35: zerosN(totalMonths),
   };
 
-  for (let m = 0; m < 36; m++) {
+  for (let m = 0; m < totalMonths; m++) {
     const c = calcsRollups[m] || {};
 
     // Contractors VAT by Invoice timing (`R4`) & Payment timing (`R18`)
@@ -996,7 +1007,7 @@ export function computeVat({
     [34, rows.R22],
     [35, rows.R29],
   ];
-  for (let m = 0; m < 36; m++) {
+  for (let m = 0; m < totalMonths; m++) {
     const slotQ = (m % 3) + 1;
     const isPayMonth = vatQIdx === slotQ;
     for (const [rNum, netArr] of netPairs) {
@@ -1080,6 +1091,7 @@ export function computeCash({
   fyCalendar,
 } = {}) {
   const months = fyCalendar?.months || [];
+  const totalMonths = months.length || 36;
   const ymToMonthIdx = new Map(months.map((m, idx) => [m.ym, idx]));
 
   const taxMethod = String(tenantKeyInfo.tax_payment_method || "Standard").trim();
@@ -1090,7 +1102,7 @@ export function computeCash({
   const isNotesMeta = contractorsMethod.toLowerCase().includes("notes");
   const vatQIdx = vatResult?.vatQuarterIndex ?? computeVatQuarterIndex(tenantKeyInfo, fyCalendar);
 
-  // Index pulse_cash_adjustments by (rowNum, monthIdx)
+  // Index pulse_cash_adjustments by (rowNum, monthIdx), strictly scoping valid YYYY-MM keys
   const adjMap = new Map();
   const extraPrimaryRowNums = new Set();
   const extraSecondaryRowNums = new Set();
@@ -1101,11 +1113,12 @@ export function computeCash({
     if (!Number.isInteger(rn) || rn < 1 || rn > 76) continue;
     let mIdx = -1;
     const ym = String(adj.period_ym || "").trim();
-    if (ym && ymToMonthIdx.has(ym)) mIdx = ymToMonthIdx.get(ym);
-    else if (Number.isInteger(Number(adj.sheet_col_idx)) && Number(adj.sheet_col_idx) >= 1 && Number(adj.sheet_col_idx) <= 36) {
+    if (/^\d{4}-\d{2}$/.test(ym)) {
+      mIdx = ymToMonthIdx.has(ym) ? ymToMonthIdx.get(ym) : -1;
+    } else if (Number.isInteger(Number(adj.sheet_col_idx)) && Number(adj.sheet_col_idx) >= 1 && Number(adj.sheet_col_idx) <= 36) {
       mIdx = Number(adj.sheet_col_idx) - 1;
     }
-    if (mIdx < 0 || mIdx >= 36) continue;
+    if (mIdx < 0 || mIdx >= totalMonths) continue;
     adjMap.set(`${rn}:${mIdx}`, adj);
     if (rn >= 5 && rn <= 31) extraPrimaryRowNums.add(rn);
     if (rn >= 46 && rn <= 73) extraSecondaryRowNums.add(rn);
@@ -1115,10 +1128,10 @@ export function computeCash({
   const pFy = performanceResult?.fyTotals || [{}, {}, {}];
   const vRows = vatResult?.rows || {};
 
-  // Pre-allocate all rows in 4..37 and 45..76
+  // Pre-allocate all rows in 4..37 and 45..76 across totalMonths
   const rowArrays = new Map();
   for (let r = 4; r <= 76; r++) {
-    rowArrays.set(r, r === 23 || r === 36 || r === 37 || r === 65 ? blanks36() : zeros36());
+    rowArrays.set(r, r === 23 || r === 36 || r === 37 || r === 65 ? blanksN(totalMonths) : zerosN(totalMonths));
   }
 
   // Metric resolver for semantic formula evaluation on custom Cash overrides
@@ -1277,7 +1290,7 @@ export function computeCash({
     return Boolean(e && isCanonicalCashBlueprintFormula(e.formula, rowNum));
   };
 
-  for (let m = 0; m < 36; m++) {
+  for (let m = 0; m < totalMonths; m++) {
     const c = calcsRollups[m] || {};
 
     // Primary Opening Balance `R4`
@@ -1307,8 +1320,10 @@ export function computeCash({
     if (m > 0) {
       if (isTransfers) def19 = -toNumOrZero(pRows.R63?.[m - 1]);
       else if (m === 8) def19 = -1000000;
-      else if (m === 20) def19 = -toNumOrZero(pFy[0]?.R63);
-      else if (m === 32) def19 = -toNumOrZero(pFy[1]?.R63);
+      else if (m >= 20 && (m - 8) % 12 === 0) {
+        const prevFyIdx = (m - 8) / 12 - 1;
+        def19 = -toNumOrZero(pFy[prevFyIdx]?.R63);
+      }
     }
 
     let def21 = 0;
@@ -1451,8 +1466,10 @@ export function computeCash({
     if (m > 0) {
       if (isTransfers) def61 = -toNumOrZero(pRows.R58?.[m - 1]);
       else if (m === 8) def61 = -1000000;
-      else if (m === 20) def61 = -toNumOrZero(pFy[0]?.R63); // Verbatim blueprint -$T$63
-      else if (m === 32) def61 = -toNumOrZero(pFy[1]?.R63); // Verbatim blueprint -$AI$63
+      else if (m >= 20 && (m - 8) % 12 === 0) {
+        const prevFyIdx = (m - 8) / 12 - 1;
+        def61 = -toNumOrZero(pFy[prevFyIdx]?.R63); // Verbatim blueprint -$T$63, -$AI$63, ...
+      }
     }
 
     let def63 = 0;

@@ -222,7 +222,7 @@ function round2_(n) {
  * edit to the relational scalar always wins over stale `semantic_formulas._exact`,
  * `rawCells`, or `field_formulas`.
  */
-function resolveFullPrecisionAmount_(scalarVal, formulaStr, rawCells, rawCellIdx, fallback = 0, exactFloatVal = undefined) {
+export function resolveFullPrecisionAmount_(scalarVal, formulaStr, rawCells, rawCellIdx, fallback = 0, exactFloatVal = undefined) {
   const scalarNum = resolveScalarOrPureFormula_(scalarVal, formulaStr, fallback);
   const s2 = round2_(scalarNum);
   if (typeof exactFloatVal === "number" && Number.isFinite(exactFloatVal) && Math.abs(round2_(exactFloatVal) - s2) < 1e-6) {
@@ -1439,7 +1439,7 @@ export function computeContractorCashScheduleFromEntries({
     if (!item || !String(item.name || "").trim()) continue;
 
     const mInfo = ymToMonthInfo.get(ym);
-    const outgColIdx = mInfo
+    const outgColIdx = mInfo && mInfo.index >= 0 && mInfo.index < 36
       ? (mInfo.index < 12 ? 6 + mInfo.index : mInfo.index < 24 ? 21 + (mInfo.index - 12) : 36 + (mInfo.index - 24))
       : undefined;
     const outgCellRaw = getOutgoingItemCellVal_(item, ym, outgColIdx);

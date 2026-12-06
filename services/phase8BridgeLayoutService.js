@@ -147,13 +147,15 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const ALLOWED_PHASE8_MODES = new Set(["legacy_hybrid", "shadow", "pure_relational"]);
 const MONTH_NAMES_3 = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
 
-const MONTHLY_48_COLS = [
+export const MONTHLY_48_COLS = [
   6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
   21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
   36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
 ];
 
-const SALARIES_SUBCOL_KEYS = [
+export const OUTGOINGS_TOTAL_COLS = [19, 34, 49];
+
+export const SALARIES_SUBCOL_KEYS = [
   "salary",
   "ee_nic",
   "er_nic",

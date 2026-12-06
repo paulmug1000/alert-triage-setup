@@ -19,7 +19,13 @@
  */
 
 import { getSupabaseAdmin } from "../supabaseClient.js";
-import { computeFyCalendar, extractTypedKeyInfoFromGrids, loadTenantKeyInfo } from "../tenantKeyInfoService.js";
+import {
+  computeFyCalendar,
+  computeDualFyCalendars,
+  checkHorizonSchemaStatus,
+  extractTypedKeyInfoFromGrids,
+  loadTenantKeyInfo,
+} from "../tenantKeyInfoService.js";
 import {
   computeJobVectors,
   computeCalcsRollups,
@@ -36,6 +42,8 @@ import {
   toNumOrZero,
   zeros36,
   blanks36,
+  zerosN,
+  blanksN,
 } from "./outgoingsCalc.js";
 import {
   computePerformance,
@@ -174,30 +182,54 @@ async function fetchPaginatedByClientId_(supabase, table, clientId, selectCols =
   return out;
 }
 
-function extract36FromStmtRow_(row) {
-  const out = blanks36();
+function extractNFromStmtRow_(row, fyCount = 3, windowOffsetMonths = 0) {
+  const count = Math.max(3, Number(fyCount) || 3);
+  const totalMonths = count * 12;
+  const out = blanksN(totalMonths);
   if (!row) return out;
+  const byIdx = row.fy_months_by_index;
+  if (byIdx && typeof byIdx === "object") {
+    for (let fy = 0; fy < count; fy++) {
+      const arr = byIdx[String(fy)];
+      if (!Array.isArray(arr)) continue;
+      for (let i = 0; i < 12; i++) {
+        const mIdx = fy * 12 + i;
+        if (mIdx >= totalMonths) continue;
+        const v = arr[i];
+        out[mIdx] = v === undefined || v === null ? "" : v;
+      }
+    }
+  }
   const bands = [row.fy1_months, row.fy2_months, row.fy3_months];
   for (let fy = 0; fy < 3; fy++) {
     const arr = Array.isArray(bands[fy]) ? bands[fy] : [];
     for (let i = 0; i < 12; i++) {
+      const mIdx = windowOffsetMonths + fy * 12 + i;
+      if (mIdx < 0 || mIdx >= totalMonths) continue;
       const v = arr[i];
-      out[fy * 12 + i] = v === undefined || v === null ? "" : v;
+      out[mIdx] = v === undefined || v === null ? "" : v;
     }
   }
   return out;
 }
 
-function extractOutgoingsExtraMeta_(nbToFindRow) {
-  const rows = nbToFindRow?.outgoings_rollups?.rows || {};
-  const nonOpIncomeByMonth = zeros36();
-  const nonOpExpenseByMonth = zeros36();
-  const r300JsonByMonth = blanks36();
-  const actualVatCashByMonth = blanks36();
-  const actualVatAccrualByMonth = blanks36();
+function extract36FromStmtRow_(row) {
+  return extractNFromStmtRow_(row, 3, 0);
+}
 
-  for (let m = 0; m < 36; m++) {
-    const colKey = String(colIdxForMonth36(m));
+function extractOutgoingsExtraMeta_(nbToFindRow, totalMonths = 36, windowOffsetMonths = 0) {
+  const len = Math.max(36, Number(totalMonths) || 36);
+  const rows = nbToFindRow?.outgoings_rollups?.rows || {};
+  const nonOpIncomeByMonth = zerosN(len);
+  const nonOpExpenseByMonth = zerosN(len);
+  const r300JsonByMonth = blanksN(len);
+  const actualVatCashByMonth = blanksN(len);
+  const actualVatAccrualByMonth = blanksN(len);
+
+  for (let bm = 0; bm < 36; bm++) {
+    const m = windowOffsetMonths + bm;
+    if (m < 0 || m >= len) continue;
+    const colKey = String(colIdxForMonth36(bm));
 
     let inSum = 0;
     for (let r0 = 260; r0 <= 271; r0++) {
@@ -242,29 +274,44 @@ function extractOutgoingsExtraMeta_(nbToFindRow) {
   };
 }
 
-function extractPerfMeta_(perfRows = []) {
+function extractPerfMeta_(perfRows = [], fyCount = 3, windowOffsetMonths = 0) {
+  const count = Math.max(3, Number(fyCount) || 3);
+  const winFyOffset = Math.max(0, Math.floor((Number(windowOffsetMonths) || 0) / 12));
   const byR = new Map(perfRows.map((r) => [Number(r.row_index), r]));
-  const r2Arr = extract36FromStmtRow_(byR.get(2));
+  const r2Arr = extractNFromStmtRow_(byR.get(2), count, windowOffsetMonths);
   const actualMonthFlags = r2Arr.map((v) =>
     String(v || "").trim().toLowerCase() === "actual" ? "Actual" : "Forecast"
   );
 
   const pickFyRates = (rowIdx, fallback) => {
     const rec = byR.get(rowIdx);
-    if (!rec) return [fallback, fallback, fallback];
-    const f1 = rec.fy1_months?.[0];
-    const f2 = rec.fy2_months?.[0];
-    const f3 = rec.fy3_months?.[0];
-    return [
-      f1 !== "" && f1 !== null && f1 !== undefined ? toNumOrZero(f1) : fallback,
-      f2 !== "" && f2 !== null && f2 !== undefined ? toNumOrZero(f2) : fallback,
-      f3 !== "" && f3 !== null && f3 !== undefined ? toNumOrZero(f3) : fallback,
-    ];
+    if (!rec) return new Array(count).fill(fallback);
+    const out = new Array(count).fill(null);
+    if (rec.fy_months_by_index && typeof rec.fy_months_by_index === "object") {
+      for (let fy = 0; fy < count; fy++) {
+        const raw = rec.fy_months_by_index[String(fy)]?.[0];
+        if (raw !== "" && raw !== null && raw !== undefined) out[fy] = toNumOrZero(raw);
+      }
+    }
+    const winBands = [rec.fy1_months, rec.fy2_months, rec.fy3_months];
+    for (let i = 0; i < 3; i++) {
+      const fyIdx = winFyOffset + i;
+      if (fyIdx < count) {
+        const raw = winBands[i]?.[0];
+        if (raw !== "" && raw !== null && raw !== undefined) out[fyIdx] = toNumOrZero(raw);
+      }
+    }
+    let lastValid = out.find((v) => v !== null) ?? fallback;
+    for (let fy = 0; fy < count; fy++) {
+      if (out[fy] === null) out[fy] = lastValid;
+      else lastValid = out[fy];
+    }
+    return out;
   };
 
   const manualRows = {};
   for (const rn of [8, 9, 16, 17, 24, 25, 32, 42]) {
-    if (byR.has(rn)) manualRows[`R${rn}`] = extract36FromStmtRow_(byR.get(rn));
+    if (byR.has(rn)) manualRows[`R${rn}`] = extractNFromStmtRow_(byR.get(rn), count, windowOffsetMonths);
   }
 
   return {
@@ -275,33 +322,52 @@ function extractPerfMeta_(perfRows = []) {
   };
 }
 
-function extractDashboardMeta_(dashRows = [], outgoingItems = []) {
+function extractDashboardMeta_(dashRows = [], outgoingItems = [], fyCount = 3, windowOffsetMonths = 0) {
+  const count = Math.max(3, Number(fyCount) || 3);
+  const winFyOffset = Math.max(0, Math.floor((Number(windowOffsetMonths) || 0) / 12));
   const byR = new Map(dashRows.map((r) => [Number(r.row_index), r]));
   const row112 = (outgoingItems || []).find((r) => Number(r?.sheet_row_num) === 112);
   const a112 = toNumOrZero(row112?.raw_scalars?.["0"] ?? row112?.name ?? 0);
 
-  const targetRow88 = extract36FromStmtRow_(byR.get(88)).map(toNumOrZero);
+  const targetRow88 = extractNFromStmtRow_(byR.get(88), count, windowOffsetMonths).map(toNumOrZero);
 
   const scenarios = [154, 174, 194].map((startR) => {
     const toggle = byR.get(startR);
-    const pipelToggleByFy = [
-      String(toggle?.fy1_months?.[0] ?? "Pipel on"),
-      String(toggle?.fy2_months?.[0] ?? "Pipel on"),
-      String(toggle?.fy3_months?.[0] ?? "Pipel on"),
-    ];
-    const nbToggleByFy = [
-      String(toggle?.fy1_months?.[1] ?? "NB on"),
-      String(toggle?.fy2_months?.[1] ?? "NB on"),
-      String(toggle?.fy3_months?.[1] ?? "NB on"),
-    ];
+    const pipelToggleByFy = new Array(count).fill(null);
+    const nbToggleByFy = new Array(count).fill(null);
+    if (toggle?.fy_months_by_index && typeof toggle.fy_months_by_index === "object") {
+      for (let fy = 0; fy < count; fy++) {
+        const arr = toggle.fy_months_by_index[String(fy)];
+        if (Array.isArray(arr)) {
+          if (arr[0] != null) pipelToggleByFy[fy] = String(arr[0]);
+          if (arr[1] != null) nbToggleByFy[fy] = String(arr[1]);
+        }
+      }
+    }
+    const winBands = [toggle?.fy1_months, toggle?.fy2_months, toggle?.fy3_months];
+    for (let i = 0; i < 3; i++) {
+      const fyIdx = winFyOffset + i;
+      if (fyIdx < count) {
+        if (winBands[i]?.[0] != null) pipelToggleByFy[fyIdx] = String(winBands[i][0]);
+        if (winBands[i]?.[1] != null) nbToggleByFy[fyIdx] = String(winBands[i][1]);
+      }
+    }
+    let lastPipel = pipelToggleByFy.find((v) => v !== null) ?? "Pipel on";
+    let lastNb = nbToggleByFy.find((v) => v !== null) ?? "NB on";
+    for (let fy = 0; fy < count; fy++) {
+      if (pipelToggleByFy[fy] === null) pipelToggleByFy[fy] = lastPipel;
+      else lastPipel = pipelToggleByFy[fy];
+      if (nbToggleByFy[fy] === null) nbToggleByFy[fy] = lastNb;
+      else lastNb = nbToggleByFy[fy];
+    }
     return {
       pipelToggleByFy,
       nbToggleByFy,
       legacyStaffRatioRow: /staff costs to/i.test(String(byR.get(startR + 16)?.line_label || "")),
-      revDelta: extract36FromStmtRow_(byR.get(startR + 1)).map(toNumOrZero),
-      ohDelta: extract36FromStmtRow_(byR.get(startR + 2)).map(toNumOrZero),
-      salDelDelta: extract36FromStmtRow_(byR.get(startR + 3)).map(toNumOrZero),
-      salNonDelDelta: extract36FromStmtRow_(byR.get(startR + 4)).map(toNumOrZero),
+      revDelta: extractNFromStmtRow_(byR.get(startR + 1), count, windowOffsetMonths).map(toNumOrZero),
+      ohDelta: extractNFromStmtRow_(byR.get(startR + 2), count, windowOffsetMonths).map(toNumOrZero),
+      salDelDelta: extractNFromStmtRow_(byR.get(startR + 3), count, windowOffsetMonths).map(toNumOrZero),
+      salNonDelDelta: extractNFromStmtRow_(byR.get(startR + 4), count, windowOffsetMonths).map(toNumOrZero),
     };
   });
 
@@ -327,9 +393,9 @@ function extractDashboardMeta_(dashRows = [], outgoingItems = []) {
   return { a112, targetRow88, scenarios, hasR98FyTotals, hasCustomH1SummaryW77 };
 }
 
-function extractGpByPlMeta_(gpRows = []) {
+function extractGpByPlMeta_(gpRows = [], fyCount = 3, windowOffsetMonths = 0) {
   const byR = new Map(gpRows.map((r) => [Number(r.row_index), r]));
-  const get4 = (startR) => [0, 1, 2, 3].map((i) => extract36FromStmtRow_(byR.get(startR + i)).map(toNumOrZero));
+  const get4 = (startR) => [0, 1, 2, 3].map((i) => extractNFromStmtRow_(byR.get(startR + i), fyCount, windowOffsetMonths).map(toNumOrZero));
   return {
     salAlloc: get4(6),
     divAlloc: get4(13),
@@ -338,27 +404,43 @@ function extractGpByPlMeta_(gpRows = []) {
   };
 }
 
-function extract36FromCashRow_(row) {
-  if (!row) return blanks36();
+function extractNFromCashRow_(row, totalMonths = 36, windowOffsetMonths = 0) {
+  const len = Math.max(36, Number(totalMonths) || 36);
+  const out = blanksN(len);
+  if (!row) return out;
   const src = Array.isArray(row.monthly_values)
     ? row.monthly_values
     : Array.isArray(row.raw_row)
       ? row.raw_row.slice(1, 37)
       : [];
-  const out = blanks36();
-  for (let i = 0; i < 36; i++) {
+  for (let i = 0; i < Math.min(36, src.length); i++) {
+    const mIdx = windowOffsetMonths + i;
+    if (mIdx < 0 || mIdx >= len) continue;
     const v = src[i];
-    out[i] = v === undefined || v === null ? "" : v;
+    out[mIdx] = v === undefined || v === null ? "" : v;
   }
   return out;
 }
 
-function extractCashStaticMeta_(existingCashRows = [], cashAdjustments = [], calcsRollups = []) {
+function extractCashStaticMeta_(existingCashRows = [], cashAdjustments = [], calcsRollups = [], fyCalendar = null, windowOffsetMonths = 0) {
+  const totalMonths = fyCalendar?.months?.length || 36;
+  const monthByYm = fyCalendar?.monthByYm instanceof Map ? fyCalendar.monthByYm : null;
   const byR = new Map((existingCashRows || []).map((r) => [Number(r.row_index), r]));
   const cashVecByR = new Map();
   const getCashVec = (rn) => {
-    if (!cashVecByR.has(rn)) cashVecByR.set(rn, extract36FromCashRow_(byR.get(rn)));
+    if (!cashVecByR.has(rn)) cashVecByR.set(rn, extractNFromCashRow_(byR.get(rn), totalMonths, windowOffsetMonths));
     return cashVecByR.get(rn);
+  };
+
+  const resolveAdjMonthIdx = (a) => {
+    const ymStr = String(a?.period_ym || "").trim();
+    if (/^\d{4}-\d{2}$/.test(ymStr)) {
+      return monthByYm?.get(ymStr)?.index ?? -1;
+    }
+    const colIdx = Number(a?.sheet_col_idx);
+    if (!Number.isInteger(colIdx) || colIdx < 1 || colIdx > 36) return -1;
+    const mIdx = windowOffsetMonths + (colIdx - 1);
+    return mIdx >= 0 && mIdx < totalMonths ? mIdx : -1;
   };
 
   const adjKeys = new Set();
@@ -366,9 +448,8 @@ function extractCashStaticMeta_(existingCashRows = [], cashAdjustments = [], cal
   for (const a of cashAdjustments || []) {
     if (!a) continue;
     const rn = Number(a.sheet_row_num);
-    const colIdx = Number(a.sheet_col_idx);
-    if (!Number.isInteger(rn) || !Number.isInteger(colIdx) || colIdx < 1 || colIdx > 36) continue;
-    const mIdx = colIdx - 1;
+    const mIdx = resolveAdjMonthIdx(a);
+    if (!Number.isInteger(rn) || mIdx < 0 || mIdx >= totalMonths) continue;
     adjKeys.add(`${rn}:${mIdx}`);
     if (!String(a.formula || "").trim() && a.raw_value === null && a.numeric_value === null && rn >= 4 && rn <= 76) {
       const storedVal = getCashVec(rn)[mIdx];
@@ -388,9 +469,8 @@ function extractCashStaticMeta_(existingCashRows = [], cashAdjustments = [], cal
   const r63Arr = getCashVec(63);
   for (const a of cashAdjustments || []) {
     if (!a || Number(a.sheet_row_num) !== 21) continue;
-    const colIdx = Number(a.sheet_col_idx);
-    const mIdx = Number.isInteger(colIdx) ? colIdx - 1 : -1;
-    if (mIdx < 0 || mIdx >= 4) continue;
+    const mIdx = resolveAdjMonthIdx(a);
+    if (mIdx < 0 || mIdx >= Math.min(totalMonths, windowOffsetMonths + 4)) continue;
     if (adjKeys.has(`63:${mIdx}`)) continue;
     const f21 = String(a.formula || "").trim();
     if (f21.startsWith("=")) continue;
@@ -422,7 +502,7 @@ function extractVatInitialOverrides_(vatRows = [], vatQIdx) {
   return overrides;
 }
 
-function extractSalariesSummaryOverridesFromRow_(nbToFindRow) {
+function extractSalariesSummaryOverridesFromRow_(nbToFindRow, totalMonths = 36, windowOffsetMonths = 0) {
   const out = {};
   const salRows = nbToFindRow?.salaries_rollups?.rows;
   if (!salRows || typeof salRows !== "object") return out;
@@ -434,8 +514,10 @@ function extractSalariesSummaryOverridesFromRow_(nbToFindRow) {
   for (const [rKey, fKey] of checks) {
     const rObj = salRows[rKey];
     if (!rObj || typeof rObj !== "object") continue;
-    for (let m = 0; m < 36; m++) {
-      const colKey = String(11 + m * 7);
+    for (let bm = 0; bm < 36; bm++) {
+      const m = windowOffsetMonths + bm;
+      if (m < 0 || m >= totalMonths) continue;
+      const colKey = String(11 + bm * 7);
       if (Object.prototype.hasOwnProperty.call(rObj, colKey)) {
         const val = rObj[colKey];
         if (typeof val === "number" && Number.isFinite(val)) {
@@ -557,16 +639,43 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     existingYear0Rows = [],
   } = inputs || {};
 
-  const fyCalendar = computeFyCalendar(tenantKeyInfo.fy_start_date);
-  if (!fyCalendar || fyCalendar.months.length !== 36) {
-    throw new Error(`Invalid FY calendar start date: ${tenantKeyInfo.fy_start_date}`);
-  }
-
   const refDateIso =
     options.asOfDate ??
     (options.useStoredRollupDate && existingRollups[0]?.updated_at
       ? String(existingRollups[0].updated_at).slice(0, 10)
       : null);
+
+  const dual = computeDualFyCalendars(tenantKeyInfo, {
+    now: refDateIso ? new Date(`${String(refDateIso).slice(0, 10)}T12:00:00Z`) : new Date(),
+    ...(options.forwardYearsAfterCurrent != null ? { forwardYearsAfterCurrent: options.forwardYearsAfterCurrent } : {}),
+    ...(options.fyCount != null ? { minFyCount: options.fyCount } : {}),
+  });
+  const bridgeOffsetYears = dual.bridgeOffsetYears || 0;
+  const windowOffsetMonths = bridgeOffsetYears * 12;
+
+  let targetFyCount = 3;
+  if (options.rollingHorizon === true) {
+    targetFyCount = Math.max(dual.fyCount, bridgeOffsetYears + 3);
+  } else if (options.fyCount != null) {
+    targetFyCount = Math.max(3, Number(options.fyCount) || 3, bridgeOffsetYears + 3);
+  } else if ((Number(tenantKeyInfo?.fy_count) || 3) > 3 || bridgeOffsetYears > 0) {
+    targetFyCount = Math.max(3, Number(tenantKeyInfo?.fy_count) || 3, bridgeOffsetYears + 3);
+  }
+
+  const fyCalendar =
+    targetFyCount === dual.fyCount
+      ? dual.pulseFyCalendar
+      : computeFyCalendar(tenantKeyInfo.fy_start_date, { fyCount: targetFyCount });
+  if (!fyCalendar || fyCalendar.months.length !== targetFyCount * 12) {
+    throw new Error(`Invalid FY calendar start date: ${tenantKeyInfo.fy_start_date}`);
+  }
+  const bridgeFyCalendar = dual.bridgeFyCalendar;
+  const totalMonths = fyCalendar.months.length;
+  const fyCount = fyCalendar.fyCount;
+  const allowRunRateContinuation =
+    options.allowRunRateContinuation !== undefined
+      ? Boolean(options.allowRunRateContinuation)
+      : Boolean(options.rollingHorizon) || fyCount > 3;
 
   const confirmedVectors = computeJobVectors({
     jobs,
@@ -607,7 +716,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
   });
 
   const salariesSummaryOverrides = {
-    ...extractSalariesSummaryOverridesFromRow_(nbToFindRow),
+    ...extractSalariesSummaryOverridesFromRow_(nbToFindRow, totalMonths, windowOffsetMonths),
     ...(options.salariesSummaryOverrides || {}),
   };
 
@@ -636,10 +745,10 @@ export function runPureRelationalCalculation(inputs, options = {}) {
   const dashStmts = existingStatements.filter((r) => r.statement_type === "dashboard");
   const gpStmts = existingStatements.filter((r) => r.statement_type === "gp_by_pl");
 
-  const perfMeta = options.perfMeta || extractPerfMeta_(perfStmts);
-  const dashboardMeta = options.dashboardMeta || extractDashboardMeta_(dashStmts, outgoingItems);
-  const gpByPlMeta = options.gpByPlMeta || extractGpByPlMeta_(gpStmts);
-  const outgoingsExtraMeta = options.outgoingsExtraMeta || extractOutgoingsExtraMeta_(nbToFindRow);
+  const perfMeta = options.perfMeta || extractPerfMeta_(perfStmts, fyCount, windowOffsetMonths);
+  const dashboardMeta = options.dashboardMeta || extractDashboardMeta_(dashStmts, outgoingItems, fyCount, windowOffsetMonths);
+  const gpByPlMeta = options.gpByPlMeta || extractGpByPlMeta_(gpStmts, fyCount, windowOffsetMonths);
+  const outgoingsExtraMeta = options.outgoingsExtraMeta || extractOutgoingsExtraMeta_(nbToFindRow, totalMonths, windowOffsetMonths);
   const vatQIdx = computeVatQuarterIndex(tenantKeyInfo, fyCalendar);
   const vatOverrides = options.vatOverrides || extractVatInitialOverrides_(existingVatRows, vatQIdx);
 
@@ -654,6 +763,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     outgoingsExtraMeta,
     tenantKeyInfo,
     fyCalendar,
+    allowRunRateContinuation,
   });
 
   const performanceResult = computePerformance({
@@ -690,7 +800,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
   });
 
   const cashStaticMeta =
-    options.cashStaticMeta || extractCashStaticMeta_(inputs.existingCashRows, cashAdjustments, calcsRollups);
+    options.cashStaticMeta || extractCashStaticMeta_(inputs.existingCashRows, cashAdjustments, calcsRollups, fyCalendar, windowOffsetMonths);
 
   const cashResult = computeCash({
     calcsRollups,
@@ -710,6 +820,10 @@ export function runPureRelationalCalculation(inputs, options = {}) {
 
   return {
     fyCalendar,
+    bridgeFyCalendar,
+    bridgeOffsetYears,
+    fyCount,
+    allowRunRateContinuation,
     tenantKeyInfo,
     confirmedVectors,
     pipelineVectors,
@@ -743,37 +857,48 @@ async function upsertInChunks_(supabase, table, rows, onConflict) {
   }
 }
 
-function buildStatementUpsertRows_(clientId, clientName, statementType, existingRows, computedRows, computedFyTotals, nowIso) {
+function buildStatementUpsertRows_(
+  clientId,
+  clientName,
+  statementType,
+  existingRows,
+  computedRows,
+  computedFyTotals,
+  nowIso,
+  { fyCount = 3, windowOffsetMonths = 0, persistAllFys = false } = {}
+) {
   const existingByRow = new Map(existingRows.map((r) => [Number(r.row_index), r]));
   const processedRowNums = new Set();
   const out = [];
+  const winFyOffset = Math.max(0, Math.floor((Number(windowOffsetMonths) || 0) / 12));
+  const wStart = winFyOffset * 12;
 
-  for (const [rKey, arr36] of Object.entries(computedRows)) {
+  for (const [rKey, arrN] of Object.entries(computedRows)) {
     const rNum = Number(rKey.slice(1));
     if (!Number.isInteger(rNum) || rNum <= 0) continue;
     const prev = existingByRow.get(rNum);
     if (!prev) continue; // Preserve existing schema/row topology verbatim
     processedRowNums.add(rNum);
 
-    const fy1 = arr36.slice(0, 12);
-    const fy2 = arr36.slice(12, 24);
-    const fy3 = arr36.slice(24, 36);
-    const t1 = computedFyTotals?.[0]?.[rKey] ?? prev.fy1_total;
-    const t2 = computedFyTotals?.[1]?.[rKey] ?? prev.fy2_total;
-    const t3 = computedFyTotals?.[2]?.[rKey] ?? prev.fy3_total;
+    const fy1 = arrN.slice(wStart, wStart + 12);
+    const fy2 = arrN.slice(wStart + 12, wStart + 24);
+    const fy3 = arrN.slice(wStart + 24, wStart + 36);
+    const t1 = computedFyTotals?.[winFyOffset]?.[rKey] ?? prev.fy1_total;
+    const t2 = computedFyTotals?.[winFyOffset + 1]?.[rKey] ?? prev.fy2_total;
+    const t3 = computedFyTotals?.[winFyOffset + 2]?.[rKey] ?? prev.fy3_total;
 
     const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(50).fill("");
     while (rawRow.length < 50) rawRow.push("");
     for (let i = 0; i < 12; i++) {
-      rawRow[6 + i] = fy1[i];
-      rawRow[21 + i] = fy2[i];
-      rawRow[36 + i] = fy3[i];
+      rawRow[6 + i] = fy1[i] ?? "";
+      rawRow[21 + i] = fy2[i] ?? "";
+      rawRow[36 + i] = fy3[i] ?? "";
     }
     if (t1 !== null && t1 !== undefined) rawRow[19] = t1;
     if (t2 !== null && t2 !== undefined) rawRow[34] = t2;
     if (t3 !== null && t3 !== undefined) rawRow[49] = t3;
 
-    out.push({
+    const rowPayload = {
       client_id: clientId,
       client_name: clientName,
       statement_type: statementType,
@@ -788,7 +913,23 @@ function buildStatementUpsertRows_(clientId, clientName, statementType, existing
       fy3_total: typeof t3 === "number" && Number.isFinite(t3) ? t3 : null,
       raw_row: rawRow,
       updated_at: nowIso,
-    });
+    };
+
+    if (persistAllFys) {
+      const fyMonthsByIndex = {};
+      const fyTotalsByIndex = {};
+      for (let fy = 0; fy < fyCount; fy++) {
+        fyMonthsByIndex[String(fy)] = arrN.slice(fy * 12, fy * 12 + 12);
+        const tot = computedFyTotals?.[fy]?.[rKey];
+        if (tot !== undefined && tot !== "" && Number.isFinite(Number(tot))) {
+          fyTotalsByIndex[String(fy)] = Number(tot);
+        }
+      }
+      rowPayload.fy_months_by_index = fyMonthsByIndex;
+      rowPayload.fy_totals_by_index = fyTotalsByIndex;
+    }
+
+    out.push(rowPayload);
   }
 
   // Persist FY-total-only rows (e.g., Performance R66/R67, Dashboard scenario delta totals R155..R198)
@@ -805,9 +946,9 @@ function buildStatementUpsertRows_(clientId, clientName, statementType, existing
       if (!prev) continue;
       processedRowNums.add(rNum);
 
-      const t1 = computedFyTotals?.[0]?.[rKey] ?? prev.fy1_total;
-      const t2 = computedFyTotals?.[1]?.[rKey] ?? prev.fy2_total;
-      const t3 = computedFyTotals?.[2]?.[rKey] ?? prev.fy3_total;
+      const t1 = computedFyTotals?.[winFyOffset]?.[rKey] ?? prev.fy1_total;
+      const t2 = computedFyTotals?.[winFyOffset + 1]?.[rKey] ?? prev.fy2_total;
+      const t3 = computedFyTotals?.[winFyOffset + 2]?.[rKey] ?? prev.fy3_total;
 
       const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(50).fill("");
       while (rawRow.length < 50) rawRow.push("");
@@ -815,7 +956,7 @@ function buildStatementUpsertRows_(clientId, clientName, statementType, existing
       if (t2 !== null && t2 !== undefined) rawRow[34] = t2;
       if (t3 !== null && t3 !== undefined) rawRow[49] = t3;
 
-      out.push({
+      const rowPayload = {
         client_id: clientId,
         client_name: clientName,
         statement_type: statementType,
@@ -830,7 +971,20 @@ function buildStatementUpsertRows_(clientId, clientName, statementType, existing
         fy3_total: typeof t3 === "number" && Number.isFinite(t3) ? t3 : null,
         raw_row: rawRow,
         updated_at: nowIso,
-      });
+      };
+
+      if (persistAllFys) {
+        const fyTotalsByIndex = {};
+        for (let fy = 0; fy < fyCount; fy++) {
+          const tot = computedFyTotals?.[fy]?.[rKey];
+          if (tot !== undefined && tot !== "" && Number.isFinite(Number(tot))) {
+            fyTotalsByIndex[String(fy)] = Number(tot);
+          }
+        }
+        rowPayload.fy_totals_by_index = fyTotalsByIndex;
+      }
+
+      out.push(rowPayload);
     }
   }
 
@@ -849,6 +1003,9 @@ export async function recalculateClientPureRelational({
   asOfDate = null,
   useStoredRollupDate = false,
   salariesSummaryOverrides = null,
+  rollingHorizon = false,
+  fyCount = null,
+  forwardYearsAfterCurrent = 4,
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase admin client unavailable.");
@@ -858,6 +1015,9 @@ export async function recalculateClientPureRelational({
   const result = runPureRelationalCalculation(inputs, {
     asOfDate,
     useStoredRollupDate,
+    rollingHorizon,
+    fyCount,
+    forwardYearsAfterCurrent,
     ...(salariesSummaryOverrides ? { salariesSummaryOverrides } : {}),
   });
 
@@ -865,6 +1025,17 @@ export async function recalculateClientPureRelational({
     return { ok: true, persisted: false, clientId, clientName: resolvedName, inputs, result };
   }
 
+  const horizonStatus = await checkHorizonSchemaStatus({ supabase }).catch(() => ({
+    schemaReady: false,
+    tenantKeyInfoHorizonReady: false,
+    statementsHorizonReady: false,
+    vatHorizonReady: false,
+    scenariosTableReady: false,
+  }));
+  const winFyOffset = Math.max(0, Number(result.bridgeOffsetYears) || 0);
+  const wStart = winFyOffset * 12;
+  const totalFyCount = Math.max(3, Number(result.fyCalendar?.fyCount) || 3);
+  const bridgeMonths = result.bridgeFyCalendar?.months || result.fyCalendar?.months || [];
   const nowIso = new Date().toISOString();
 
   // 1. Update pulse_job_monthly_rollups
@@ -932,6 +1103,11 @@ export async function recalculateClientPureRelational({
   });
 
   // 2. Statements (`performance`, `dashboard`, `gp_by_pl`)
+  const stmtOpts = {
+    fyCount: totalFyCount,
+    windowOffsetMonths: wStart,
+    persistAllFys: Boolean(horizonStatus?.statementsHorizonReady),
+  };
   const stmtUpserts = [
     ...buildStatementUpsertRows_(
       clientId,
@@ -940,7 +1116,8 @@ export async function recalculateClientPureRelational({
       inputs.existingStatements.filter((r) => r.statement_type === "performance"),
       result.performanceResult.rows,
       result.performanceResult.fyTotals,
-      nowIso
+      nowIso,
+      stmtOpts
     ),
     ...buildStatementUpsertRows_(
       clientId,
@@ -949,7 +1126,8 @@ export async function recalculateClientPureRelational({
       inputs.existingStatements.filter((r) => r.statement_type === "dashboard"),
       result.dashboardResult.rows,
       result.dashboardResult.fyTotals,
-      nowIso
+      nowIso,
+      stmtOpts
     ),
     ...buildStatementUpsertRows_(
       clientId,
@@ -958,7 +1136,8 @@ export async function recalculateClientPureRelational({
       inputs.existingStatements.filter((r) => r.statement_type === "gp_by_pl"),
       result.gpByPlResult.rows,
       result.gpByPlResult.fyTotals,
-      nowIso
+      nowIso,
+      stmtOpts
     ),
   ];
 
@@ -966,24 +1145,24 @@ export async function recalculateClientPureRelational({
   const vatByRow = new Map((inputs.existingVatRows || []).map((r) => [Number(r.row_index), r]));
   const vatUpserts = [];
   const sumVat12_ = (slice) => slice.reduce((acc, v) => acc + toNumOrZero(v), 0);
-  for (const [rKey, arr36] of Object.entries(result.vatResult.rows)) {
+  for (const [rKey, arrN] of Object.entries(result.vatResult.rows)) {
     const rNum = Number(rKey.slice(1));
     const prev = vatByRow.get(rNum);
     if (!prev) continue;
-    const fy1 = arr36.slice(0, 12);
-    const fy2 = arr36.slice(12, 24);
-    const fy3 = arr36.slice(24, 36);
+    const fy1 = arrN.slice(wStart, wStart + 12);
+    const fy2 = arrN.slice(wStart + 12, wStart + 24);
+    const fy3 = arrN.slice(wStart + 24, wStart + 36);
     const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(50).fill("");
     while (rawRow.length < 50) rawRow.push("");
     for (let i = 0; i < 12; i++) {
-      rawRow[6 + i] = fy1[i];
-      rawRow[21 + i] = fy2[i];
-      rawRow[36 + i] = fy3[i];
+      rawRow[6 + i] = fy1[i] ?? "";
+      rawRow[21 + i] = fy2[i] ?? "";
+      rawRow[36 + i] = fy3[i] ?? "";
     }
     rawRow[19] = sumVat12_(fy1);
     rawRow[34] = sumVat12_(fy2);
     rawRow[49] = sumVat12_(fy3);
-    vatUpserts.push({
+    const vatRow = {
       client_id: clientId,
       client_name: resolvedName,
       row_index: rNum,
@@ -994,14 +1173,22 @@ export async function recalculateClientPureRelational({
       fy3_months: fy3,
       raw_row: rawRow,
       updated_at: nowIso,
-    });
+    };
+    if (horizonStatus?.vatHorizonReady) {
+      const fyMonthsByIndex = {};
+      for (let fy = 0; fy < totalFyCount; fy++) {
+        fyMonthsByIndex[String(fy)] = arrN.slice(fy * 12, fy * 12 + 12);
+      }
+      vatRow.fy_months_by_index = fyMonthsByIndex;
+    }
+    vatUpserts.push(vatRow);
   }
 
   // 4. Cashflow rows
   const cashByRow = new Map((inputs.existingCashRows || []).map((r) => [Number(r.row_index), r]));
   const cashUpserts = [];
-  if (!cashByRow.has(1) && Array.isArray(result.fyCalendar?.months) && result.fyCalendar.months.length >= 36) {
-    const hdrMonths = result.fyCalendar.months.slice(0, 36).map((m) => m?.label || "");
+  if (!cashByRow.has(1) && Array.isArray(bridgeMonths) && bridgeMonths.length >= 36) {
+    const hdrMonths = bridgeMonths.slice(0, 36).map((m) => m?.label || "");
     cashUpserts.push({
       client_id: clientId,
       client_name: resolvedName,
@@ -1013,9 +1200,10 @@ export async function recalculateClientPureRelational({
       updated_at: nowIso,
     });
   }
-  for (const [rKey, arr36] of Object.entries(result.cashResult.rows)) {
+  for (const [rKey, arrN] of Object.entries(result.cashResult.rows)) {
     const rNum = Number(rKey.slice(1));
     const prev = cashByRow.get(rNum);
+    const arr36 = arrN.slice(wStart, wStart + 36);
     const isCanonicalRow = Object.prototype.hasOwnProperty.call(CASH_ROW_TO_SEMANTIC, rNum) || rNum === 23 || rNum === 65;
     const hasNonZero = Array.isArray(arr36) && arr36.some((v) => v !== "" && v !== 0 && v !== null && v !== undefined);
     if (!prev && !isCanonicalRow && !hasNonZero) continue;
@@ -1026,7 +1214,7 @@ export async function recalculateClientPureRelational({
       "";
     const rawRow = Array.isArray(prev?.raw_row) ? [...prev.raw_row] : new Array(37).fill("");
     if (!rawRow[0] && label) rawRow[0] = label;
-    for (let m = 0; m < 36; m++) rawRow[1 + m] = arr36[m];
+    for (let bm = 0; bm < 36; bm++) rawRow[1 + bm] = arr36[bm] ?? "";
     cashUpserts.push({
       client_id: clientId,
       client_name: resolvedName,
@@ -1132,8 +1320,8 @@ export async function recalculateClientPureRelational({
   salRollupPatch.rowCount = Math.max(368, Number(salRollupPatch.rowCount) || 368);
   if (!salRollupPatch.rows["0"] || Object.keys(salRollupPatch.rows["0"]).length <= 2) {
     const salHdr = { ...(salRollupPatch.rows["0"] || {}), "0": "Name", "1": "Role" };
-    for (let m = 0; m < 36; m++) {
-      if (fyMonths[m]?.label) salHdr[String(11 + m * 7)] = fyMonths[m].label;
+    for (let bm = 0; bm < 36; bm++) {
+      if (bridgeMonths[bm]?.label) salHdr[String(11 + bm * 7)] = bridgeMonths[bm].label;
     }
     salRollupPatch.rows["0"] = salHdr;
   }
@@ -1153,10 +1341,11 @@ export async function recalculateClientPureRelational({
       ["74", "pensionCash", false],
       ["76", "totalSalariesCash", false],
     ];
-    for (let m = 0; m < 36; m++) {
+    for (let bm = 0; bm < 36; bm++) {
+      const m = wStart + bm;
       const sr = result.salariesResult?.monthlyRollups?.[m];
       if (!sr) continue;
-      const baseCol = 11 + m * 7;
+      const baseCol = 11 + bm * 7;
       for (const [r0Str, prop, hasDelNonDel] of salSummaryMap) {
         if (!salRollupPatch.rows[r0Str] || typeof salRollupPatch.rows[r0Str] !== "object") {
           salRollupPatch.rows[r0Str] = {};
@@ -1194,15 +1383,16 @@ export async function recalculateClientPureRelational({
   outgRollupPatch.rowCount = Math.max(305, Number(outgRollupPatch.rowCount) || 305);
   if (!outgRollupPatch.rows["0"] || Object.keys(outgRollupPatch.rows["0"]).length <= 2) {
     const outHdr = { ...(outgRollupPatch.rows["0"] || {}), "0": "Category", "19": "FY1", "34": "FY2", "49": "FY3" };
-    for (let m = 0; m < 36; m++) {
-      if (fyMonths[m]?.label) outHdr[String(colIdxForMonth36(m))] = fyMonths[m].label;
+    for (let bm = 0; bm < 36; bm++) {
+      if (bridgeMonths[bm]?.label) outHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
     }
     outgRollupPatch.rows["0"] = outHdr;
   }
   {
     const outgRes = result.outgoingsResult || {};
-    for (const [key, arr36] of Object.entries(outgRes)) {
-      if (!/^R\d+$/.test(key) || !Array.isArray(arr36) || arr36.length < 36) continue;
+    for (const [key, arrN] of Object.entries(outgRes)) {
+      if (!/^R\d+$/.test(key) || !Array.isArray(arrN) || arrN.length < wStart + 36) continue;
+      const arr36 = arrN.slice(wStart, wStart + 36);
       const rNum = Number(key.slice(1));
       if (!Number.isInteger(rNum) || rNum <= 0) continue;
       const r0Str = String(rNum - 1);
@@ -1210,9 +1400,9 @@ export async function recalculateClientPureRelational({
         outgRollupPatch.rows[r0Str] = {};
       }
       const existingRow = outgRollupPatch.rows[r0Str];
-      for (let m = 0; m < 36; m++) {
-        const colStr = String(colIdxForMonth36(m));
-        const v = arr36[m];
+      for (let bm = 0; bm < 36; bm++) {
+        const colStr = String(colIdxForMonth36(bm));
+        const v = arr36[bm];
         if (v === "" || v === null || v === undefined) {
           delete existingRow[colStr];
         } else {
@@ -1270,18 +1460,19 @@ export async function recalculateClientPureRelational({
   budgetRollupPatch.rowCount = Math.max(260, Number(budgetRollupPatch.rowCount) || 260);
   if (!budgetRollupPatch.rows["0"] || Object.keys(budgetRollupPatch.rows["0"]).length <= 2) {
     const budHdr = { ...(budgetRollupPatch.rows["0"] || {}), "0": "Budget", "19": "FY1", "34": "FY2", "49": "FY3" };
-    for (let m = 0; m < 36; m++) {
-      if (fyMonths[m]?.label) budHdr[String(colIdxForMonth36(m))] = fyMonths[m].label;
+    for (let bm = 0; bm < 36; bm++) {
+      if (bridgeMonths[bm]?.label) budHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
     }
     budgetRollupPatch.rows["0"] = budHdr;
   }
   if (!budgetRollupPatch.rows["1"] || Object.keys(budgetRollupPatch.rows["1"]).length === 0) {
     const budStatus = {};
-    for (let m = 0; m < 36; m++) budStatus[String(colIdxForMonth36(m))] = "Budget";
+    for (let bm = 0; bm < 36; bm++) budStatus[String(colIdxForMonth36(bm))] = "Budget";
     budgetRollupPatch.rows["1"] = budStatus;
   }
-  for (const [rKey, arr36] of Object.entries(result.budgetResult?.rows || {})) {
-    if (!/^R\d+$/.test(rKey) || !Array.isArray(arr36) || arr36.length < 36) continue;
+  for (const [rKey, arrN] of Object.entries(result.budgetResult?.rows || {})) {
+    if (!/^R\d+$/.test(rKey) || !Array.isArray(arrN) || arrN.length < wStart + 36) continue;
+    const arr36 = arrN.slice(wStart, wStart + 36);
     const rNum = Number(rKey.slice(1));
     if (!Number.isInteger(rNum) || rNum <= 0) continue;
     const r0Str = String(rNum - 1);
@@ -1289,29 +1480,30 @@ export async function recalculateClientPureRelational({
       budgetRollupPatch.rows[r0Str] = {};
     }
     const rowObj = budgetRollupPatch.rows[r0Str];
-    for (let m = 0; m < 36; m++) {
-      const colStr = String(colIdxForMonth36(m));
-      const v = arr36[m];
+    for (let bm = 0; bm < 36; bm++) {
+      const colStr = String(colIdxForMonth36(bm));
+      const v = arr36[bm];
       if (v === "" || v === null || v === undefined) delete rowObj[colStr];
       else rowObj[colStr] = v;
     }
     for (const b of fyTotalBands) {
-      const preFy = result.budgetResult?.fyTotals?.[b.fyIdx]?.[rKey];
+      const preFy = result.budgetResult?.fyTotals?.[winFyOffset + b.fyIdx]?.[rKey];
       const totVal = preFy !== undefined ? preFy : sumArr36Slice_(arr36, b.s, b.e);
       if (totVal === "" || totVal === null || totVal === undefined) delete rowObj[String(b.col)];
       else rowObj[String(b.col)] = totVal;
     }
   }
   if (result.budgetResult?.salaryItemMonthlyByRow instanceof Map) {
-    for (const [sRowNum, arr36] of result.budgetResult.salaryItemMonthlyByRow.entries()) {
+    for (const [sRowNum, arrN] of result.budgetResult.salaryItemMonthlyByRow.entries()) {
+      const arr36 = arrN.slice(wStart, wStart + 36);
       const r0Str = String(sRowNum - 1);
       if (!budgetRollupPatch.rows[r0Str] || typeof budgetRollupPatch.rows[r0Str] !== "object") {
         budgetRollupPatch.rows[r0Str] = {};
       }
       const rowObj = budgetRollupPatch.rows[r0Str];
-      for (let m = 0; m < 36; m++) {
-        const colStr = String(colIdxForMonth36(m));
-        const v = arr36[m];
+      for (let bm = 0; bm < 36; bm++) {
+        const colStr = String(colIdxForMonth36(bm));
+        const v = arr36[bm];
         if (v === "" || v === null || v === undefined) delete rowObj[colStr];
         else rowObj[colStr] = v;
       }
@@ -1323,30 +1515,30 @@ export async function recalculateClientPureRelational({
     }
   }
   if (Array.isArray(result.budgetResult?.quarters)) {
-    budgetRollupPatch.quarters = result.budgetResult.quarters;
+    budgetRollupPatch.quarters = result.budgetResult.quarters.slice(winFyOffset * 4, winFyOffset * 4 + 12);
   }
 
-  // Keep `pulse_budget_items.fy_totals` in sync
+  // Keep `pulse_budget_items.fy_totals` in sync (Bridge 3-FY window)
   const budgetItemUpdates = [];
   for (const bItem of inputs.budgetItems || []) {
     const rn = Number(bItem?.sheet_row_num);
     if (!bItem?.id || !Number.isInteger(rn) || rn <= 0) continue;
     let vec36 = null;
     if (bItem.section === "salary" && result.budgetResult?.salaryItemMonthlyByRow?.has(rn)) {
-      vec36 = result.budgetResult.salaryItemMonthlyByRow.get(rn);
+      vec36 = result.budgetResult.salaryItemMonthlyByRow.get(rn).slice(wStart, wStart + 36);
     } else if (Array.isArray(result.budgetResult?.rows?.[`R${rn}`])) {
-      vec36 = result.budgetResult.rows[`R${rn}`];
+      vec36 = result.budgetResult.rows[`R${rn}`].slice(wStart, wStart + 36);
     } else {
       vec36 = new Array(36).fill("");
-      for (let m = 0; m < 36; m++) {
-        const ym = fyMonths[m]?.ym || "";
-        const colStr = String(colIdxForMonth36(m));
+      for (let bm = 0; bm < 36; bm++) {
+        const ym = bridgeMonths[bm]?.ym || "";
+        const colStr = String(colIdxForMonth36(bm));
         const raw =
           (ym && bItem.monthly_ym_values && Object.prototype.hasOwnProperty.call(bItem.monthly_ym_values, ym))
             ? bItem.monthly_ym_values[ym]
             : bItem.monthly_values?.[colStr];
         if (raw !== "" && raw !== null && raw !== undefined && Number.isFinite(Number(raw))) {
-          vec36[m] = Number(raw);
+          vec36[bm] = Number(raw);
         }
       }
     }
@@ -1381,8 +1573,8 @@ export async function recalculateClientPureRelational({
   };
   if (!reconciledRollupPatch["0"] || Object.keys(reconciledRollupPatch["0"]).length <= 2) {
     const nbHdr = { ...(reconciledRollupPatch["0"] || {}), "0": "NB to find", "19": "FY1", "34": "FY2", "49": "FY3" };
-    for (let m = 0; m < 36; m++) {
-      if (fyMonths[m]?.label) nbHdr[String(colIdxForMonth36(m))] = fyMonths[m].label;
+    for (let bm = 0; bm < 36; bm++) {
+      if (bridgeMonths[bm]?.label) nbHdr[String(colIdxForMonth36(bm))] = bridgeMonths[bm].label;
     }
     reconciledRollupPatch["0"] = nbHdr;
   }
@@ -1403,15 +1595,16 @@ export async function recalculateClientPureRelational({
     ["22", nbRes.R23, true],
     ["24", nbRes.R25, false],
   ];
-  for (const [r0Str, arr36, hasFyTot] of nbRowSpec) {
-    if (!Array.isArray(arr36)) continue;
+  for (const [r0Str, arrN, hasFyTot] of nbRowSpec) {
+    if (!Array.isArray(arrN)) continue;
+    const arr36 = arrN.slice(wStart, wStart + 36);
     if (!reconciledRollupPatch[r0Str] || typeof reconciledRollupPatch[r0Str] !== "object") {
       reconciledRollupPatch[r0Str] = {};
     }
     const rowObj = reconciledRollupPatch[r0Str];
-    for (let m = 0; m < 36; m++) {
-      const colStr = String(colIdxForMonth36(m));
-      const v = arr36[m];
+    for (let bm = 0; bm < 36; bm++) {
+      const colStr = String(colIdxForMonth36(bm));
+      const v = arr36[bm];
       if (v === "" || v === null || v === undefined) delete rowObj[colStr];
       else rowObj[colStr] = v;
     }
@@ -1425,11 +1618,16 @@ export async function recalculateClientPureRelational({
   }
   const budgetTargetsCol = {};
   const ymBudgetTargets = {};
-  for (let m = 0; m < 36; m++) {
+  for (let m = 0; m < fyMonths.length; m++) {
     const v = nbRes.R12?.[m];
+    if (v !== "" && v !== null && v !== undefined && fyMonths[m]?.ym) {
+      ymBudgetTargets[fyMonths[m].ym] = v;
+    }
+  }
+  for (let bm = 0; bm < 36; bm++) {
+    const v = nbRes.R12?.[wStart + bm];
     if (v !== "" && v !== null && v !== undefined) {
-      budgetTargetsCol[String(colIdxForMonth36(m))] = v;
-      if (fyMonths[m]?.ym) ymBudgetTargets[fyMonths[m].ym] = v;
+      budgetTargetsCol[String(colIdxForMonth36(bm))] = v;
     }
   }
 
@@ -1523,17 +1721,30 @@ export async function recalculateClientPureRelational({
   const a112Num = Number(result.outgoingsResult?.a112) || 0;
   for (const sysRowNum of [111, 225, 226]) {
     const item = (inputs.outgoingItems || []).find((it) => Number(it?.sheet_row_num) === sysRowNum);
-    const arr36 = result.outgoingsResult?.[`R${sysRowNum}`];
-    if (!item?.id || !Array.isArray(arr36) || arr36.length < 36) continue;
+    const arrN = result.outgoingsResult?.[`R${sysRowNum}`];
+    if (!item?.id || !Array.isArray(arrN) || arrN.length < wStart + 36) continue;
     const prevColMap = item.monthly_amounts && typeof item.monthly_amounts === "object" ? item.monthly_amounts : {};
     const prevYmMap = item.monthly_ym_amounts && typeof item.monthly_ym_amounts === "object" ? item.monthly_ym_amounts : {};
     const nextColMap = { ...prevColMap };
     const nextYmMap = { ...prevYmMap };
     let changed = false;
-    for (let m = 0; m < 36; m++) {
-      const colStr = String(colIdxForMonth36(m));
-      const ymStr = result.fyCalendar?.months?.[m]?.ym || "";
-      const v = arr36[m];
+    for (let m = 0; m < fyMonths.length; m++) {
+      const ymStr = fyMonths[m]?.ym || "";
+      if (!ymStr) continue;
+      const v = arrN[m];
+      const nextVal = v === "" || v === null || v === undefined ? "" : Number(v);
+      const prevYmVal = prevYmMap[ymStr];
+      const differsYm =
+        nextVal === ""
+          ? prevYmVal !== "" && prevYmVal !== null && prevYmVal !== undefined
+          : typeof prevYmVal !== "number" || Math.abs(prevYmVal - nextVal) > 1e-6;
+      if (differsYm) changed = true;
+      if (nextVal === "") delete nextYmMap[ymStr];
+      else nextYmMap[ymStr] = nextVal;
+    }
+    for (let bm = 0; bm < 36; bm++) {
+      const colStr = String(colIdxForMonth36(bm));
+      const v = arrN[wStart + bm];
       const nextVal = v === "" || v === null || v === undefined ? "" : Number(v);
       const prevColVal = prevColMap[colStr];
       const differs =
@@ -1545,10 +1756,8 @@ export async function recalculateClientPureRelational({
       }
       if (nextVal === "") {
         delete nextColMap[colStr];
-        if (ymStr) delete nextYmMap[ymStr];
       } else {
         nextColMap[colStr] = nextVal;
-        if (ymStr) nextYmMap[ymStr] = nextVal;
       }
     }
 
@@ -1672,6 +1881,38 @@ export async function recalculateClientPureRelational({
     },
     inputs,
     result,
+  };
+}
+
+/**
+ * Computes the continuous rolling multi-year horizon model (`Current FY + 4 future FYs` by default)
+ * for portal views and scenario comparisons, strictly preserving `FY1..FY3` parity.
+ */
+export async function computeClientRollingHorizonModel(
+  clientIdOrInputs,
+  { forwardYearsAfterCurrent = 4, asOfDate = null, includeInputs = false } = {}
+) {
+  let inputs = clientIdOrInputs;
+  if (typeof clientIdOrInputs === "string" || !clientIdOrInputs?.tenantKeyInfo) {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) throw new Error("Supabase admin client unavailable.");
+    const clientId = typeof clientIdOrInputs === "string" ? clientIdOrInputs : clientIdOrInputs?.clientId;
+    if (!clientId) throw new Error("clientId or relational inputs required.");
+    inputs = await loadPureRelationalInputs(supabase, clientId);
+  }
+  const result = runPureRelationalCalculation(inputs, {
+    rollingHorizon: true,
+    forwardYearsAfterCurrent,
+    asOfDate,
+  });
+  return {
+    ok: true,
+    fyCalendar: result.fyCalendar,
+    bridgeFyCalendar: result.bridgeFyCalendar,
+    bridgeOffsetYears: result.bridgeOffsetYears,
+    fyCount: result.fyCalendar.fyCount,
+    result,
+    ...(includeInputs ? { inputs } : {}),
   };
 }
 

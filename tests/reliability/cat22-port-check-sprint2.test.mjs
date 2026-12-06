@@ -326,7 +326,8 @@ test("Cat22.7 (A1-H7): loadDomainContextData_ selects sheet_child_row_count & ma
   const src = fs.readFileSync(path.join(SERVICES_DIR, "relationalComparisonEngine.js"), "utf8");
   const idx = src.indexOf("async function loadDomainContextData_");
   assert.ok(idx > 0);
-  const body = src.slice(idx, idx + 6500);
+  const nextFnOffset = src.slice(idx + 1).search(/\n(?:export\s+)?(?:async\s+)?function\s+/);
+  const body = nextFnOffset > 0 ? src.slice(idx, idx + 1 + nextFnOffset) : src.slice(idx);
   assert.ok(body.includes("id, tab_type, sheet_row_num, sheet_child_row_count"));
   assert.ok(body.includes("const childSpan = Math.max(0, Number(jr.sheet_child_row_count) || 0)"));
 });

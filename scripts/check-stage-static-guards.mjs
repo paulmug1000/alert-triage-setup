@@ -61,6 +61,7 @@ const SERVER_ONLY_IMPORTS = [
   "domain/jobItemsDomainService",
   "relationalJobWriteEngine",
   "sheetBridgeProjector",
+  "sheetBridgeWindowService",
   "sheetBridgeInboundCommitter",
   "sheetBridgeFormattingSync",
   "sheetBridgeFormulaCompiler",

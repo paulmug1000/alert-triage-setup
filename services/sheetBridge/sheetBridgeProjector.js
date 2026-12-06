@@ -40,10 +40,11 @@ import {
   invalidateClientRelationalFinancialsCache,
 } from "../relationalFinancialsService.js";
 import {
+  computeDualFyCalendars,
   loadTenantKeyInfo,
   projectTenantKeyInfoToClientKeyInfoGrid,
 } from "../tenantKeyInfoService.js";
-import { buildClientHeaderYmLookups } from "../phase8BridgeLayoutService.js";
+import { buildClientHeaderYmLookups, MONTHLY_48_COLS, SALARIES_SUBCOL_KEYS } from "../phase8BridgeLayoutService.js";
 import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js";
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import { isJobCostingStyle } from "../../utils/helpers.js";
@@ -60,12 +61,6 @@ function isPhase5Tab_(tabName) {
   if (!_phase5Set) _phase5Set = new Set(PHASE5_FINANCIAL_TABS);
   return _phase5Set.has(tabName);
 }
-
-const MONTHLY_48_COLS = [
-  6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
-  21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
-  36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
-];
 
 const BUDGET_MANAGED_ROWS = new Set();
 for (let r = 5; r <= 9; r++) BUDGET_MANAGED_ROWS.add(r);
@@ -219,6 +214,7 @@ export async function projectRelationalTabsForBridge(
     financialsBundleOverride = null,
     tenantKeyInfoOverride = null,
     fallbackDeliveredD81 = undefined,
+    strictYmWindow: strictYmWindowOption = false,
   } = {}
 ) {
   if (!ctx?.clientId) {
@@ -244,7 +240,7 @@ export async function projectRelationalTabsForBridge(
   const needCashAdj = reqSet.has("Cash");
   const needAnyInputs = needSalaries || needOutgoings || needOutgNotes || needNb || needBudget || needCashAdj;
   const needFin = reqTabs.some((t) => isPhase5Tab_(t)) || reqSet.has("KeyInfo");
-  const needTki = reqSet.has("KeyInfo") || needJobs;
+  const needTki = reqSet.has("KeyInfo") || needJobs || needAnyInputs || needFin;
   const needDelivered = reqSet.has("Delivered");
 
   const supabase = getSupabaseAdmin();
@@ -277,9 +273,78 @@ export async function projectRelationalTabsForBridge(
       : Promise.resolve({ data: { metadata: ctx.metadata || {} }, error: null }),
   ]);
 
-  const inputsYmLookups = inputsBundle
-    ? buildClientHeaderYmLookups({ rollups: inputsBundle.rollups, inputsBundle })
+  const dualCalendars = tenantKeyInfo?.fy_start_date
+    ? computeDualFyCalendars(tenantKeyInfo)
     : null;
+  const bridgeFyCalendar = dualCalendars?.bridgeFyCalendar || null;
+  const bridgeOffsetYears = dualCalendars?.bridgeOffsetYears || 0;
+  const strictYmWindow = Boolean(bridgeOffsetYears > 0 || strictYmWindowOption);
+
+  const buildBridgeHeaderLookups_ = (bCal) => {
+    if (!bCal?.months || bCal.months.length < 36) return null;
+    const colToYm = new Map();
+    const ymToCol = new Map();
+    for (let bm = 0; bm < 36; bm++) {
+      const c = MONTHLY_48_COLS[bm];
+      const ym = bCal.months[bm]?.ym;
+      if (Number.isInteger(c) && ym) {
+        colToYm.set(c, ym);
+        ymToCol.set(ym, c);
+      }
+    }
+    const salColToKey = new Map();
+    const salKeyToCol = new Map();
+    const salBaseColToYm = new Map();
+    const salBaseYmToCol = new Map();
+    for (let bm = 0; bm < 36; bm++) {
+      const c = 11 + bm * 7;
+      const ym = bCal.months[bm]?.ym;
+      if (!ym) continue;
+      salBaseColToYm.set(c, ym);
+      salBaseYmToCol.set(ym, c);
+      for (let sub = 0; sub < 7; sub++) {
+        const semKey = `${ym}:${SALARIES_SUBCOL_KEYS[sub] || `col${sub}`}`;
+        salColToKey.set(c + sub, semKey);
+        salKeyToCol.set(semKey, c + sub);
+      }
+    }
+    return {
+      Outgoings: { colToYm, ymToCol },
+      Budget: { colToYm, ymToCol },
+      NBtoFind: { colToYm, ymToCol },
+      Salaries: { colToKey: salColToKey, keyToCol: salKeyToCol, baseColToYm: salBaseColToYm, baseYmToCol: salBaseYmToCol },
+    };
+  };
+
+  const stampBridgeHeaders_ = (grid, tabName) => {
+    if (!Array.isArray(grid) || !bridgeFyCalendar?.months || bridgeFyCalendar.months.length < 36) return;
+    if (!Array.isArray(grid[0])) grid[0] = [];
+    if (tabName === "Cash") {
+      for (let bm = 0; bm < 36; bm++) {
+        if (bridgeFyCalendar.months[bm]?.label) grid[0][1 + bm] = bridgeFyCalendar.months[bm].label;
+      }
+      return;
+    }
+    if (tabName === "Salaries") {
+      for (let bm = 0; bm < 36; bm++) {
+        if (bridgeFyCalendar.months[bm]?.label) grid[0][11 + bm * 7] = bridgeFyCalendar.months[bm].label;
+      }
+      return;
+    }
+    for (let bm = 0; bm < 36; bm++) {
+      const c = MONTHLY_48_COLS[bm];
+      if (Number.isInteger(c) && bridgeFyCalendar.months[bm]?.label) {
+        grid[0][c] = bridgeFyCalendar.months[bm].label;
+      }
+    }
+  };
+
+  const inputsYmLookups =
+    bridgeOffsetYears > 0 && bridgeFyCalendar
+      ? buildBridgeHeaderLookups_(bridgeFyCalendar)
+      : inputsBundle
+        ? buildClientHeaderYmLookups({ rollups: inputsBundle.rollups, inputsBundle })
+        : null;
 
   const isJobCostingTenant =
     String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
@@ -322,6 +387,7 @@ export async function projectRelationalTabsForBridge(
     if (tabName === "Salaries" && inputsBundle) {
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "Salaries");
       const baseVals = clone2D_(recon?.valuesGrid || []);
+      if (bridgeOffsetYears > 0) stampBridgeHeaders_(baseVals, "Salaries");
       const baseNotes = { ...(recon?.notesGrid || {}) };
       const projected = projectEmployeesToSalariesGrid({
         employees: inputsBundle.employees || [],
@@ -329,6 +395,7 @@ export async function projectRelationalTabsForBridge(
         baseFormulasGrid: baseVals,
         baseNotesGrid: baseNotes,
         ymLookups: inputsYmLookups,
+        strictYmWindow,
       });
       const salAuthStaticRows0 = new Set();
       if (inputsBundle?.rollups?._salariesRollups?.rows) {
@@ -373,6 +440,7 @@ export async function projectRelationalTabsForBridge(
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
       const baseVals = clone2D_(recon?.valuesGrid || []);
       while (baseVals.length < 226) baseVals.push([]);
+      if (bridgeOffsetYears > 0) stampBridgeHeaders_(baseVals, "Outgoings");
       const baseNotes = { ...(recon?.notesGrid || {}) };
       const projected = projectOutgoingItemsToGrid({
         items: inputsBundle.outgoingItems || [],
@@ -380,6 +448,7 @@ export async function projectRelationalTabsForBridge(
         baseFormulasGrid: baseVals,
         baseNotesGrid: baseNotes,
         ymLookups: inputsYmLookups,
+        strictYmWindow,
       });
       const outRollupsRows = inputsBundle?.rollups?._outgoingsRollups?.rows;
       const authoritativeRowsPresent = new Set(
@@ -432,13 +501,16 @@ export async function projectRelationalTabsForBridge(
     }
 
     if (tabName === "OutgNotes" && inputsBundle) {
+      const outgNotesBaseVals = [];
+      if (bridgeOffsetYears > 0) stampBridgeHeaders_(outgNotesBaseVals, "OutgNotes");
       const projected = projectContractorEntriesToOutgNotesGrid({
         entries: inputsBundle.contractorEntries || [],
         outgoingItems: inputsBundle.outgoingItems || [],
-        baseValuesGrid: [],
-        baseFormulasGrid: [],
+        baseValuesGrid: outgNotesBaseVals,
+        baseFormulasGrid: outgNotesBaseVals,
         baseNotesGrid: {},
         ymLookups: inputsYmLookups,
+        strictYmWindow,
       });
       const finalOutgNotes = { ...(projected.notesGrid || {}) };
       outByTab[tabName] = {
@@ -457,6 +529,7 @@ export async function projectRelationalTabsForBridge(
     if (tabName === "NBtoFind" && inputsBundle) {
       const recon = reconstructRelationalTabFromBundle(inputsBundle, "NBtoFind");
       const baseVals = clone2D_(recon?.valuesGrid || []);
+      if (bridgeOffsetYears > 0) stampBridgeHeaders_(baseVals, "NBtoFind");
       const baseNotes = { ...(recon?.notesGrid || {}) };
       const projected = projectNbToFindRecordToGrid({
         record: inputsBundle.nbRecord || null,
@@ -464,6 +537,7 @@ export async function projectRelationalTabsForBridge(
         baseFormulasGrid: baseVals,
         baseNotesGrid: baseNotes,
         ymLookups: inputsYmLookups,
+        strictYmWindow,
       });
       const nbAuthStaticRows0 = new Set();
       if (inputsBundle?.nbRecord?.reconciled_rollups) {
@@ -524,12 +598,17 @@ export async function projectRelationalTabsForBridge(
       if (rowsToClear.size > 0) {
         clearUnoccupiedBudgetInputs_(cleanBaseVals, cleanBaseForms, cleanBaseNotes, rowsToClear);
       }
+      if (bridgeOffsetYears > 0) {
+        stampBridgeHeaders_(cleanBaseVals, "Budget");
+        stampBridgeHeaders_(cleanBaseForms, "Budget");
+      }
       const projected = projectBudgetItemsToGrid({
         items: budItems,
         baseValuesGrid: cleanBaseVals,
         baseFormulasGrid: cleanBaseForms,
         baseNotesGrid: cleanBaseNotes,
         ymLookups: inputsYmLookups,
+        strictYmWindow,
       });
       const budAuthStaticRows0 = new Set();
       if (inputsBundle?.rollups?._budgetRollups?.rows) {
@@ -586,6 +665,10 @@ export async function projectRelationalTabsForBridge(
         let finalVals = finRec.values_grid || [];
         let finalForms = !valuesOnly ? finRec.values_grid || [] : [];
         let finalNotes = { ...(finRec.notes_grid || {}) };
+        if (bridgeOffsetYears > 0) {
+          stampBridgeHeaders_(finalVals, tabName);
+          if (!valuesOnly) stampBridgeHeaders_(finalForms, tabName);
+        }
         if (tabName === "Cash" && inputsBundle) {
           const projected = projectCashAdjustmentsToGrid({
             adjustments: inputsBundle.cashAdjustments || [],
@@ -593,6 +676,7 @@ export async function projectRelationalTabsForBridge(
             baseFormulasGrid: finalForms,
             baseNotesGrid: finalNotes,
             preferComputedFormulaValues: true,
+            strictYmWindow,
           });
           finalVals = projected.valuesGrid;
           if (!valuesOnly) finalForms = projected.formulasGrid;

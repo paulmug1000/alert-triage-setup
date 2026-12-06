@@ -24,7 +24,18 @@ import {
   getLastClientEditTimestamp,
   trimMasterCalcsGrid_,
   getOrLoadVirtualTabGrid_,
+  resolveStage1ReadMode_,
+  resolveStage3AutomatorMode_,
 } from "./masterEngineService.js";
+import { preloadClientRelationalJobsBundle, buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
+import { computeFyCalendar, loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { colIdxForMonth36 } from "./calcEngine/outgoingsCalc.js";
+import {
+  NO_END_DATE_SERIAL,
+  parseDateToExcelSerial,
+  resolveFullPrecisionAmount_,
+  isYes_ as isYesEntity_,
+} from "./calcEngine/jobVectors.js";
 import {
   preloadClientRelationalMasterBundle,
   buildBaseRawMasterTabsFromBundle,
@@ -430,6 +441,367 @@ export function buildInvCompLeftRows({
   };
 }
 
+function buildEntityPlacedJobsForComp_(entityInputs, tabName) {
+  const isPipeline = String(tabName || "").toLowerCase() === "pipeline";
+  const jobs = isPipeline
+    ? (entityInputs?.pipelineJobs || [])
+    : (entityInputs?.confirmedJobs || []);
+  return buildPhase8PlacedJobsList_({
+    jobs,
+    invoicesByJobId: entityInputs?.invoicesByJobId || null,
+    expensesByJobId: entityInputs?.expensesByJobId || null,
+    retainerPeriodsByJobId: entityInputs?.retainerPeriodsByJobId || null,
+    seriesById: entityInputs?.seriesById || null,
+    bridgeLayoutByEntityKey: entityInputs?.bridgeLayoutByTab?.[tabName] || null,
+    tabName,
+  });
+}
+
+function getInvSlotAmountFromEntity_(inv = {}) {
+  if (inv.amount === null || inv.amount === undefined || inv.amount === "") return null;
+  return resolveFullPrecisionAmount_(
+    inv.amount,
+    inv.field_formulas?.amount,
+    inv.raw_cells,
+    0,
+    0,
+    inv.semantic_formulas?._exact?.amount
+  );
+}
+
+function getExpSlotAmountFromEntity_(exp = {}) {
+  if (exp.amount === null || exp.amount === undefined || exp.amount === "") return null;
+  return resolveFullPrecisionAmount_(
+    exp.amount,
+    exp.field_formulas?.amount,
+    exp.raw_cells,
+    1,
+    0,
+    exp.semantic_formulas?._exact?.amount
+  );
+}
+
+function getJobScalarForComp_(job = {}, fieldName, col0, fallback = "") {
+  const val = job?.[fieldName];
+  const formulaStr = job?.field_formulas?.[fieldName];
+  const hasFormula = typeof formulaStr === "string" && formulaStr.trim().startsWith("=");
+  if ((val === null || val === undefined || val === "") && !hasFormula) return fallback;
+  return resolveFullPrecisionAmount_(
+    val,
+    formulaStr,
+    job?.raw_scalars,
+    col0,
+    0,
+    job?.semantic_formulas?._exact?.[fieldName]
+  );
+}
+
+function buildInvSlotsFromEntityInputs_(entityInputs, vatRate) {
+  const slot1 = [];
+  const slot2 = [];
+  const slot3 = [];
+  const placed = buildEntityPlacedJobsForComp_(entityInputs, "Confirmed");
+  for (const pj of placed) {
+    const job = pj.job;
+    const A = String(job.customer_name ?? "");
+    const B = String(job.job_name ?? "");
+    const parentVatYes = isYesEntity_(job.vat_applicable);
+    const isFixedRet =
+      String(job.job_type || "").trim().toLowerCase() === "retainer" &&
+      !/^\[varret/i.test(String(job.uneven_split || "").trim());
+
+    const periodById = new Map();
+    const periodByOff = new Map();
+    for (const p of pj.periods || []) {
+      if (p?.id) periodById.set(p.id, p);
+      const pIdx = Number(p.period_index);
+      const off = Number.isInteger(pIdx) && pj.periodBaseOffByIdx?.has(pIdx)
+        ? pj.periodBaseOffByIdx.get(pIdx)
+        : (Number.isInteger(Number(p.metadata?.sourceRowOffset)) ? Number(p.metadata.sourceRowOffset) : pIdx + 1);
+      if (Number.isInteger(off) && off > 0 && !periodByOff.has(off)) periodByOff.set(off, p);
+    }
+
+    for (const m of pj.mappedInvMeta || []) {
+      const inv = m.item;
+      const amt = getInvSlotAmountFromEntity_(inv);
+      if (amt === null) continue;
+      const ro = Number(m.rowOffset) || 0;
+      let vatYes = parentVatYes;
+      let matchedPeriod = null;
+      if (isFixedRet && ro > 0) {
+        matchedPeriod =
+          (inv.retainer_period_id && periodById.get(inv.retainer_period_id)) ||
+          periodByOff.get(ro) ||
+          null;
+        if (matchedPeriod) vatYes = isYesEntity_(matchedPeriod.vat_applicable);
+      }
+      const gross = amt * (vatYes ? 1 + vatRate : 1);
+      const vatAmt = amt * (vatYes ? vatRate : 0);
+      const sendSerial = parseDateToExcelSerial(inv.send_date);
+      const daysVal =
+        inv.days_to_pay !== null && inv.days_to_pay !== undefined && inv.days_to_pay !== ""
+          ? Number(inv.days_to_pay)
+          : 0;
+      const paySerial = sendSerial !== null ? sendSerial + (Number.isFinite(daysVal) ? daysVal : 0) : "";
+      const slotIdx = Number(m.slotIndex) || 0;
+      const target = slotIdx === 0 ? slot1 : slotIdx === 1 ? slot2 : slot3;
+      target.push({
+        cells: [
+          A,
+          B,
+          gross,
+          amt,
+          vatAmt,
+          String(inv.invoice_ref ?? ""),
+          sendSerial ?? "",
+          paySerial,
+          String(inv.status ?? ""),
+          !isBlankCell(A) ? slotIdx + 1 : "",
+          "",
+          "",
+          "",
+          "",
+        ],
+        jobId: job.id || null,
+        jobInvoiceId: inv.id || null,
+        retainerPeriodId: inv.retainer_period_id || matchedPeriod?.id || null,
+        sheetRowNum: pj.baseRow + ro,
+        slotIndex: slotIdx,
+      });
+    }
+  }
+  return { slot1, slot2, slot3 };
+}
+
+function buildDirSlotsFromEntityInputs_(entityInputs, vatRate) {
+  const slot1 = [];
+  const slot2 = [];
+  const slot3 = [];
+  const placed = buildEntityPlacedJobsForComp_(entityInputs, "Confirmed");
+  for (const pj of placed) {
+    const job = pj.job;
+    const A = String(job.customer_name ?? "");
+    const B = String(job.job_name ?? "");
+    const C = String(job.project_code ?? "");
+    for (const m of pj.mappedExpMeta || []) {
+      const exp = m.item;
+      const amt = getExpSlotAmountFromEntity_(exp);
+      if (amt === null) continue;
+      const expVatYes = gsEq(exp.vat_applicable, "Yes");
+      const gross = amt * (expVatYes ? 1 + vatRate : 1);
+      const vatAmt = gross - amt;
+      const recSerial = parseDateToExcelSerial(exp.received_date);
+      const daysVal =
+        exp.days_to_pay !== null && exp.days_to_pay !== undefined && exp.days_to_pay !== ""
+          ? Number(exp.days_to_pay)
+          : 0;
+      const paySerial = recSerial !== null ? recSerial + (Number.isFinite(daysVal) ? daysVal : 0) : "";
+      const desc = String(exp.description ?? "");
+      const slotIdx = Number(m.slotIndex) || 0;
+      const tag = isBlankCell(A) && isBlankCell(B) && isBlankCell(desc) ? "" : `Slot${slotIdx + 1}`;
+      const target = slotIdx === 0 ? slot1 : slotIdx === 1 ? slot2 : slot3;
+      target.push({
+        cells: [
+          A,
+          B,
+          desc,
+          gross,
+          amt,
+          vatAmt,
+          recSerial ?? "",
+          paySerial,
+          String(exp.status ?? ""),
+          String(exp.external_app_id ?? ""),
+          tag,
+          C,
+          "",
+          "",
+        ],
+        jobId: job.id || null,
+        jobExpenseId: exp.id || null,
+        sheetRowNum: pj.baseRow + (Number(m.rowOffset) || 0),
+        slotIndex: slotIdx,
+      });
+    }
+  }
+  return { slot1, slot2, slot3 };
+}
+
+function buildDirOgRowsFromEntityInputs_(entityInputs) {
+  const ogRows = [];
+  const items = [...(entityInputs?.outgoingItems || [])]
+    .filter((it) => {
+      const rNum = Number(it?.sheet_row_num);
+      return Number.isInteger(rNum) && rNum >= 13 && rNum <= 111;
+    })
+    .sort((a, b) => Number(a.sheet_row_num) - Number(b.sheet_row_num));
+  const months = entityInputs?.fyCalendar?.months || [];
+  if (months.length === 0 || items.length === 0) return ogRows;
+
+  for (let blkIdx = 0; blkIdx < 3; blkIdx++) {
+    const startM = blkIdx * 12;
+    const endM = Math.min(months.length - 1, startM + 11);
+    for (const item of items) {
+      const rs = item.raw_scalars && typeof item.raw_scalars === "object" ? item.raw_scalars : {};
+      const colA = Object.prototype.hasOwnProperty.call(rs, "0") ? rs["0"] : (item.name ?? "");
+      const colB = Object.prototype.hasOwnProperty.call(rs, "1") ? rs["1"] : (item.vat_applicable ?? "");
+      const colC = Object.prototype.hasOwnProperty.call(rs, "2") ? rs["2"] : (item.invoice_timing ?? "");
+      const colD = Object.prototype.hasOwnProperty.call(rs, "3") ? rs["3"] : (item.payment_timing ?? "");
+      const colE = Object.prototype.hasOwnProperty.call(rs, "4") ? rs["4"] : (item.delivery_pct ?? "");
+      for (let m = startM; m <= endM; m++) {
+        const mInfo = months[m];
+        const colIdx = colIdxForMonth36(m);
+        const colStr = String(colIdx);
+        let val = undefined;
+        if (item.monthly_ym_amounts && Object.prototype.hasOwnProperty.call(item.monthly_ym_amounts, mInfo.ym)) {
+          val = item.monthly_ym_amounts[mInfo.ym];
+        } else if (item.monthly_amounts && Object.prototype.hasOwnProperty.call(item.monthly_amounts, colStr)) {
+          val = item.monthly_amounts[colStr];
+        }
+        if (isBlankCell(val)) continue;
+        const ymNoteKey = `ym:${mInfo.ym}`;
+        const noteStr =
+          (item.field_notes && Object.prototype.hasOwnProperty.call(item.field_notes, ymNoteKey)
+            ? item.field_notes[ymNoteKey]
+            : undefined) ??
+          (item.cell_notes && Object.prototype.hasOwnProperty.call(item.cell_notes, colStr)
+            ? item.cell_notes[colStr]
+            : "") ??
+          "";
+        ogRows.push([
+          mInfo.startSerial,
+          colA ?? "",
+          val,
+          colB ?? "",
+          colC ?? "",
+          colD ?? "",
+          colE ?? "",
+          noteStr ?? "",
+          item.id || null,
+          mInfo.ym,
+        ]);
+      }
+    }
+  }
+  return ogRows;
+}
+
+function getJobFieldByHeaderForCrm_(job, rawHeader, { isConfMode = false, isChild = false, periodVat = "" } = {}) {
+  const h = String(rawHeader || "").trim().toLowerCase().replace(/\s+/g, " ");
+  if (!h) return "";
+  if (h === "client") return job.customer_name ?? "";
+  if (h === "job name") return job.job_name ?? "";
+  if (h === "project code") return isChild ? "" : (job.project_code ?? "");
+  if (h === "lead src" || h === "lead source") return isChild ? "" : (job.lead_source ?? "");
+  if (h === "date conf" || h === "date confirmed" || h === "date originally added to pipeline" || h === "date added") {
+    return isChild ? "" : (parseDateToExcelSerial(job.date_confirmed) ?? "");
+  }
+  if (h === "revenue" || h.startsWith("revenue (proj total")) {
+    return isChild ? "" : getJobScalarForComp_(job, "revenue", 32, "");
+  }
+  if (h === "direct costs" || h.startsWith("direct costs (proj total")) {
+    return isChild ? "" : getJobScalarForComp_(job, "direct_costs", 33, "");
+  }
+  if (h === "vat?") {
+    return isChild ? periodVat : (job.vat_applicable ?? "");
+  }
+  if (h === "project / retainer") return isChild ? "" : (job.job_type ?? "");
+  if (h === "prod. line" || h === "product line") return isChild ? "" : (job.product_line ?? "");
+  if (h === "start date") return isChild ? "" : (parseDateToExcelSerial(job.start_date) ?? "");
+  if (h === "end date") {
+    if (isChild) return "";
+    if (job.no_end_date && isBlankCell(job.end_date)) return NO_END_DATE_SERIAL;
+    return parseDateToExcelSerial(job.end_date) ?? "";
+  }
+  if (h === "% likel." || h === "% likelihood" || h === "likelihood") {
+    if (isConfMode || isChild) return "";
+    const lVal = job.likelihood_pct;
+    return lVal === null || lVal === undefined || lVal === "" ? "" : Number(lVal);
+  }
+  if (h === "copied to confirmed tab?" || h === "copied to confirmed") {
+    return isConfMode || isChild ? "" : (job.copied_to_confirmed ?? "");
+  }
+  if (h === "date job will start") return isChild ? "" : (parseDateToExcelSerial(job.jc_start_date) ?? "");
+  if (h === "date job will end") return isChild ? "" : (parseDateToExcelSerial(job.jc_end_date) ?? "");
+  if (h === "job revenue") return isChild ? "" : getJobScalarForComp_(job, "jc_job_revenue", 8, "");
+  if (h === "contractor costs") return isChild ? "" : getJobScalarForComp_(job, "jc_contractor_costs", 10, "");
+  if (h === "external costs") return isChild ? "" : getJobScalarForComp_(job, "jc_external_costs", 16, "");
+  if (h === "recharged expenses") return isChild ? "" : getJobScalarForComp_(job, "recharged_expenses", 17, "");
+  return "";
+}
+
+function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders, efHeaders, c2Start) {
+  const placed = buildEntityPlacedJobsForComp_(entityInputs, isConfMode ? "Confirmed" : "Pipeline");
+  const dmLimit = isConfMode ? 5000 : 1001;
+  const efLimit = isConfMode ? 1000 : 1001;
+  const dmObjs = [];
+  const efObjs = [];
+
+  let rowCounter = 0;
+  for (const pj of placed) {
+    const job = pj.job;
+    const isFixedRet =
+      !isConfMode ? false : (String(job.job_type || "").trim().toLowerCase() === "retainer" && !/^\[varret/i.test(String(job.uneven_split || "").trim()));
+    const periodByOff = new Map();
+    for (const p of pj.periods || []) {
+      const pIdx = Number(p.period_index);
+      const off = Number.isInteger(pIdx) && pj.periodBaseOffByIdx?.has(pIdx) ? pj.periodBaseOffByIdx.get(pIdx) : pIdx + 1;
+      if (Number.isInteger(off) && off > 0 && !periodByOff.has(off)) periodByOff.set(off, p);
+    }
+
+    const totalRows = 1 + Math.max(0, Number(pj.maxChild) || 0);
+    for (let off = 0; off < totalRows; off++) {
+      rowCounter++;
+      const isChild = off > 0;
+      const periodVat = isChild && isFixedRet && periodByOff.has(off) ? String(periodByOff.get(off).vat_applicable ?? "") : String(job.vat_applicable ?? "");
+      const hasClientOrJob = !isBlankCell(job.customer_name) || !isBlankCell(job.job_name);
+      if (hasClientOrJob && rowCounter <= dmLimit) {
+        const mappedDm = dmHeaders.map((h, cIdx) => {
+          if (isConfMode && (cIdx === 7 || cIdx === 8)) return "";
+          return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild, periodVat });
+        });
+        dmObjs.push({ mapped: mappedDm, jobId: job.id || null, sheetRowNum: pj.baseRow + off });
+      }
+      if (!isChild && rowCounter <= efLimit) {
+        const alStart = parseDateToExcelSerial(job.start_date);
+        if (alStart !== null && alStart >= c2Start) {
+          const mappedEf = efHeaders.map((h, cIdx) => {
+            if (isConfMode && cIdx >= 7 && cIdx <= 11) return "";
+            return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild: false, periodVat: "" });
+          });
+          efObjs.push({ mapped: mappedEf, jobId: job.id || null, sheetRowNum: pj.baseRow });
+        }
+      }
+    }
+  }
+  return { dmObjs, efObjs };
+}
+
+function buildExistingPulseJobsByCodeFromEntityInputs_(entityInputs) {
+  const confirmedByCode = new Map();
+  const pipelineByCode = new Map();
+  const scanList = (list, targetMap) => {
+    for (const j of list || []) {
+      const code = String(j?.project_code ?? "").trim();
+      if (!code) continue;
+      const key = code.toLowerCase();
+      if (targetMap.has(key)) continue;
+      const sSerial = parseDateToExcelSerial(j.start_date);
+      const eSerial = parseDateToExcelSerial(j.end_date);
+      targetMap.set(key, {
+        client: String(j.customer_name ?? "").trim(),
+        jobName: String(j.job_name ?? "").trim(),
+        projectCode: code,
+        startSerial: sSerial !== null && Number.isFinite(sSerial) ? sSerial : null,
+        endSerial: eSerial !== null && Number.isFinite(eSerial) ? eSerial : null,
+      });
+    }
+  };
+  scanList(entityInputs?.confirmedJobs, confirmedByCode);
+  scanList(entityInputs?.pipelineJobs, pipelineByCode);
+  return { confirmedByCode, pipelineByCode };
+}
+
 /**
  * Evaluates InvAppList -> InvDashList -> InvComp directly from typed relational inputs
  * (`accounting_invoices`, `ConfCalcs`, `pulse_master_sync_configs`, `pulse_jobs`).
@@ -444,6 +816,7 @@ export function evaluateRelationalInvDomain({
   invDashListSeed = [],
   invCompSeed = [],
   confirmedJobsByRow = new Map(),
+  entityInputs = null,
 } = {}) {
   const sortHeaderPre = getCell(invCompSeed, 1, 1) || "Sent date";
   const by2Headers = (invDashListSeed[1] || []).slice(76, 90);
@@ -462,50 +835,58 @@ export function evaluateRelationalInvDomain({
 
   // Build ConfCalcs Slots 1..3 and right-hand Pulse rows BEFORE filtering left accounting rows,
   // so still-unpaid Pulse invoices aged past effectiveStart exempt their matching accounting invoice too.
-  const slot1 = [];
-  const slot2 = [];
-  const slot3 = [];
+  let slot1 = [];
+  let slot2 = [];
+  let slot3 = [];
   let invDashSortedObjs = [];
   const rightBaseObjs = [];
   const unpaidPulseInvKeys = new Set();
 
   if (!isOffPre) {
-    const maxConfRow = Math.min(confCalcsGrid.length, 5001);
-    for (let r = 1; r < maxConfRow; r++) {
-      const row = confCalcsGrid[r];
-      if (!Array.isArray(row)) continue;
-      const A = row[0] ?? "";
-      const B = row[1] ?? "";
-      const jobRec = confirmedJobsByRow.get(r + 1) || null;
-      const pushSlot = (target, arr, slotIdx) => {
-        target.push({
-          cells: arr,
-          jobId: jobRec?.id || null,
-          sheetRowNum: r + 1,
-          slotIndex: slotIdx,
-        });
-      };
+    if (entityInputs?.confirmedJobs && (!Array.isArray(confCalcsGrid) || confCalcsGrid.length === 0 || entityInputs.preferEntityInputs)) {
+      const preVatRate = toNumOrZero(entityInputs?.tenantKeyInfo?.vat_rate ?? getCell(keyInfoGrid, 8, 1));
+      const entSlots = buildInvSlotsFromEntityInputs_(entityInputs, preVatRate);
+      slot1 = entSlots.slot1;
+      slot2 = entSlots.slot2;
+      slot3 = entSlots.slot3;
+    } else {
+      const maxConfRow = Math.min(confCalcsGrid.length, 5001);
+      for (let r = 1; r < maxConfRow; r++) {
+        const row = confCalcsGrid[r];
+        if (!Array.isArray(row)) continue;
+        const A = row[0] ?? "";
+        const B = row[1] ?? "";
+        const jobRec = confirmedJobsByRow.get(r + 1) || null;
+        const pushSlot = (target, arr, slotIdx) => {
+          target.push({
+            cells: arr,
+            jobId: jobRec?.id || null,
+            sheetRowNum: r + 1,
+            slotIndex: slotIdx,
+          });
+        };
 
-      if (!isBlankCell(row[41])) {
-        pushSlot(
-          slot1,
-          [A, B, row[173] ?? "", row[41], row[186] ?? "", String(row[42] ?? ""), row[43] ?? "", row[174] ?? "", row[45] ?? "", !isBlankCell(A) ? 1 : "", "", "", "", ""],
-          0
-        );
-      }
-      if (!isBlankCell(row[48])) {
-        pushSlot(
-          slot2,
-          [A, B, row[177] ?? "", row[48], row[189] ?? "", String(row[49] ?? ""), row[50] ?? "", row[178] ?? "", row[52] ?? "", !isBlankCell(A) ? 2 : "", "", "", "", ""],
-          1
-        );
-      }
-      if (!isBlankCell(row[55])) {
-        pushSlot(
-          slot3,
-          [A, B, row[181] ?? "", row[55], row[192] ?? "", String(row[56] ?? ""), row[57] ?? "", row[182] ?? "", row[59] ?? "", !isBlankCell(A) ? 3 : "", "", "", "", ""],
-          2
-        );
+        if (!isBlankCell(row[41])) {
+          pushSlot(
+            slot1,
+            [A, B, row[173] ?? "", row[41], row[186] ?? "", String(row[42] ?? ""), row[43] ?? "", row[174] ?? "", row[45] ?? "", !isBlankCell(A) ? 1 : "", "", "", "", ""],
+            0
+          );
+        }
+        if (!isBlankCell(row[48])) {
+          pushSlot(
+            slot2,
+            [A, B, row[177] ?? "", row[48], row[189] ?? "", String(row[49] ?? ""), row[50] ?? "", row[178] ?? "", row[52] ?? "", !isBlankCell(A) ? 2 : "", "", "", "", ""],
+            1
+          );
+        }
+        if (!isBlankCell(row[55])) {
+          pushSlot(
+            slot3,
+            [A, B, row[181] ?? "", row[55], row[192] ?? "", String(row[56] ?? ""), row[57] ?? "", row[182] ?? "", row[59] ?? "", !isBlankCell(A) ? 3 : "", "", "", "", ""],
+            2
+          );
+        }
       }
     }
 
@@ -559,6 +940,8 @@ export function evaluateRelationalInvDomain({
       rightBaseObjs.push({
         mapped,
         jobId: obj.jobId,
+        jobInvoiceId: obj.jobInvoiceId || null,
+        retainerPeriodId: obj.retainerPeriodId || null,
         sheetRowNum: obj.sheetRowNum,
         slotIndex: obj.slotIndex,
       });
@@ -1002,10 +1385,17 @@ export function evaluateRelationalDirDomain({
   dirDashListSeed = [],
   dirCompSeed = [],
   confirmedJobsByRow = new Map(),
+  entityInputs = null,
 } = {}) {
+  const useEntityDir =
+    Boolean(entityInputs?.confirmedJobs) &&
+    (Boolean(entityInputs?.preferEntityInputs) || !Array.isArray(confCalcsGrid) || confCalcsGrid.length === 0);
+
   // Ensure Master Outgoings Row 1 date header formula evaluation matches evaluateOutgoingsMasterTab
-  const outgoingsClone = clone2D_(outgoingsGrid);
-  evaluateOutgoingsMasterTab({ Outgoings: outgoingsClone, KeyInfo: keyInfoGrid });
+  const outgoingsClone = useEntityDir ? [] : clone2D_(outgoingsGrid);
+  if (!useEntityDir) {
+    evaluateOutgoingsMasterTab({ Outgoings: outgoingsClone, KeyInfo: keyInfoGrid });
+  }
 
   const today = todaySerial();
   const a2Months = getCell(dirCompSeed, 1, 0);
@@ -1020,7 +1410,7 @@ export function evaluateRelationalDirDomain({
   const e2On = getCell(dirCompSeed, 1, 4);
   const isOff = e2On === false || gsEq(e2On, "FALSE");
 
-  const vatRate = toNumOrZero(getCell(keyInfoGrid, 8, 1));
+  const vatRate = toNumOrZero(entityInputs?.tenantKeyInfo?.vat_rate ?? getCell(keyInfoGrid, 8, 1));
   const ha1SortHeader = String(getCell(dirDashListSeed, 0, 208) || "Rec date").trim();
   const et2Headers = (dirDashListSeed[1] || []).slice(149, 163);
   const hc1Match0 = matchInRow0(ha1SortHeader, et2Headers);
@@ -1030,10 +1420,15 @@ export function evaluateRelationalDirDomain({
   const cb2SortHeader = String(getCell(jnlAppListSeed, 1, 79) || "Date").trim();
 
   // Always compute DirDashList slots/outgoings (matches masterFormulaEngine behavior where DirDashList does not exit on DirComp!E2=FALSE)
-  const slot1 = [];
-  const slot2 = [];
-  const slot3 = [];
-  if (Array.isArray(confCalcsGrid)) {
+  let slot1 = [];
+  let slot2 = [];
+  let slot3 = [];
+  if (useEntityDir) {
+    const dirSlots = buildDirSlotsFromEntityInputs_(entityInputs, vatRate);
+    slot1 = dirSlots.slot1;
+    slot2 = dirSlots.slot2;
+    slot3 = dirSlots.slot3;
+  } else if (Array.isArray(confCalcsGrid)) {
     for (let r = 1; r < confCalcsGrid.length && r < 5000; r++) {
       const row = confCalcsGrid[r];
       if (!Array.isArray(row)) continue;
@@ -1074,8 +1469,10 @@ export function evaluateRelationalDirDomain({
     }
   }
 
-  const ogRows = [];
-  if (Array.isArray(outgoingsClone)) {
+  let ogRows = [];
+  if (useEntityDir && Array.isArray(entityInputs?.outgoingItems)) {
+    ogRows = buildDirOgRowsFromEntityInputs_(entityInputs);
+  } else if (Array.isArray(outgoingsClone)) {
     const blocks = [
       { startC: 6, endC: 17 },
       { startC: 21, endC: 32 },
@@ -1738,10 +2135,15 @@ export function evaluateRelationalCrmDomain({
   jobsByRow = new Map(),
   closedMonthsMeta = null,
   crmSanitizerContext = null,
+  entityInputs = null,
 } = {}) {
   const b2Mode = String(crmMode || getCell(crmCompSeed, 1, 1) || "Pipeline").trim();
   const isConfMode = gsEq(b2Mode, "Confirmed");
   const normalizedCrmMode = isConfMode ? "Confirmed" : "Pipeline";
+  const useEntityCrm =
+    Boolean(entityInputs) &&
+    (Boolean(entityInputs.preferEntityInputs) ||
+      (isConfMode ? (!Array.isArray(confCalcsGrid) || confCalcsGrid.length === 0) : (!Array.isArray(pipeCalcsGrid) || pipeCalcsGrid.length === 0)));
 
   const today = todaySerial();
   const a2Months = getCell(crmCompSeed, 1, 0);
@@ -1750,7 +2152,23 @@ export function evaluateRelationalCrmDomain({
 
   const currMonthStart = eomonthSerial(today, -1) + 1;
   let l2Count = 0;
-  if (Array.isArray(pipeCalcsGrid)) {
+  if (Array.isArray(entityInputs?.pipelineJobs) && useEntityCrm) {
+    const pList = [...entityInputs.pipelineJobs].sort(
+      (a, b) => (Number(a.sheet_row_num) || Number(a.sort_order) || 0) - (Number(b.sheet_row_num) || Number(b.sort_order) || 0)
+    );
+    for (let idx = 0; idx < pList.length && idx < 1000; idx++) {
+      const j = pList[idx];
+      const alStart = parseDateToExcelSerial(j?.start_date);
+      const anLike =
+        j?.likelihood_pct !== null && j?.likelihood_pct !== undefined && j?.likelihood_pct !== ""
+          ? Number(j.likelihood_pct)
+          : null;
+      const ddCopied = String(j?.copied_to_confirmed ?? "");
+      if (alStart !== null && alStart > 0 && alStart < currMonthStart && anLike !== null && anLike > 0 && !gsEq(ddCopied, "Yes")) {
+        l2Count++;
+      }
+    }
+  } else if (Array.isArray(pipeCalcsGrid)) {
     for (let r = 1; r < pipeCalcsGrid.length && r < 1001; r++) {
       const row = pipeCalcsGrid[r];
       if (!Array.isArray(row)) continue;
@@ -1927,7 +2345,9 @@ export function evaluateRelationalCrmDomain({
       ...tenantSanitizerCfg,
       scriptProperties: masterBundle?.config?.script_properties || {},
       parsedProps: parseCrmSanitizerProps(masterBundle?.config?.script_properties || {}),
-      existingPulseJobsByCode: buildExistingPulseJobsByCode({ confCalcsGrid, pipeCalcsGrid }),
+      existingPulseJobsByCode: useEntityCrm
+        ? buildExistingPulseJobsByCodeFromEntityInputs_(entityInputs)
+        : buildExistingPulseJobsByCode({ confCalcsGrid, pipeCalcsGrid }),
       closedMonthsMeta: closedMonthsMeta || null,
       todaySerial: today,
     };
@@ -2158,43 +2578,50 @@ export function evaluateRelationalCrmDomain({
     });
   }
 
-  // 3. DM6:DY & 4. EF6:ER from ConfCalcs / PipeCalcs
-  const dashGrid = isConfMode ? confCalcsGrid : pipeCalcsGrid;
-  const dashHeaders = Array.isArray(dashGrid) && dashGrid[0] ? dashGrid[0] : [];
+  // 3. DM6:DY & 4. EF6:ER from ConfCalcs / PipeCalcs or direct entityInputs
   const dmHeaders = crmCompHeaderRow5.slice(116, 129);
-  const dmColMap = dmHeaders.map((h) => matchInRow0(h, dashHeaders));
-
-  const dmObjs = [];
-  if (Array.isArray(dashGrid)) {
-    const limitR = isConfMode ? 5001 : 1002;
-    for (let r = 1; r < dashGrid.length && r < limitR; r++) {
-      const row = dashGrid[r];
-      if (!Array.isArray(row) || (isBlankCell(row[0]) && isBlankCell(row[1]))) continue;
-      const mapped = dmColMap.map((idx, cIdx) => {
-        if (isConfMode && (cIdx === 7 || cIdx === 8)) return "";
-        return idx >= 0 ? (row[idx] ?? "") : "";
-      });
-      const jobKey = `${isConfMode ? "confirmed" : "pipeline"}:${r + 1}`;
-      dmObjs.push({ mapped, jobId: jobsByRow.get(jobKey)?.id || null, sheetRowNum: r + 1 });
-    }
-  }
-
   const efHeaders = crmCompHeaderRow5.slice(135, 148);
-  const efColMap = efHeaders.map((h) => matchInRow0(h, dashHeaders));
-  const efObjs = [];
-  if (Array.isArray(dashGrid)) {
-    const limitR = isConfMode ? 1001 : 1002;
-    for (let r = 1; r < dashGrid.length && r < limitR; r++) {
-      const row = dashGrid[r];
-      if (!Array.isArray(row)) continue;
-      const alStart = toSerialOrNull(row[37]);
-      if (alStart === null || alStart < c2Start) continue;
-      const mapped = efColMap.map((idx, cIdx) => {
-        if (isConfMode && cIdx >= 7 && cIdx <= 11) return "";
-        return idx >= 0 ? (row[idx] ?? "") : "";
-      });
-      const jobKey = `${isConfMode ? "confirmed" : "pipeline"}:${r + 1}`;
-      efObjs.push({ mapped, jobId: jobsByRow.get(jobKey)?.id || null, sheetRowNum: r + 1 });
+  let dmObjs = [];
+  let efObjs = [];
+
+  if (useEntityCrm) {
+    const built = buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders, efHeaders, c2Start);
+    dmObjs = built.dmObjs;
+    efObjs = built.efObjs;
+  } else {
+    const dashGrid = isConfMode ? confCalcsGrid : pipeCalcsGrid;
+    const dashHeaders = Array.isArray(dashGrid) && dashGrid[0] ? dashGrid[0] : [];
+    const dmColMap = dmHeaders.map((h) => matchInRow0(h, dashHeaders));
+
+    if (Array.isArray(dashGrid)) {
+      const limitR = isConfMode ? 5001 : 1002;
+      for (let r = 1; r < dashGrid.length && r < limitR; r++) {
+        const row = dashGrid[r];
+        if (!Array.isArray(row) || (isBlankCell(row[0]) && isBlankCell(row[1]))) continue;
+        const mapped = dmColMap.map((idx, cIdx) => {
+          if (isConfMode && (cIdx === 7 || cIdx === 8)) return "";
+          return idx >= 0 ? (row[idx] ?? "") : "";
+        });
+        const jobKey = `${isConfMode ? "confirmed" : "pipeline"}:${r + 1}`;
+        dmObjs.push({ mapped, jobId: jobsByRow.get(jobKey)?.id || null, sheetRowNum: r + 1 });
+      }
+    }
+
+    const efColMap = efHeaders.map((h) => matchInRow0(h, dashHeaders));
+    if (Array.isArray(dashGrid)) {
+      const limitR = isConfMode ? 1001 : 1002;
+      for (let r = 1; r < dashGrid.length && r < limitR; r++) {
+        const row = dashGrid[r];
+        if (!Array.isArray(row)) continue;
+        const alStart = toSerialOrNull(row[37]);
+        if (alStart === null || alStart < c2Start) continue;
+        const mapped = efColMap.map((idx, cIdx) => {
+          if (isConfMode && cIdx >= 7 && cIdx <= 11) return "";
+          return idx >= 0 ? (row[idx] ?? "") : "";
+        });
+        const jobKey = `${isConfMode ? "confirmed" : "pipeline"}:${r + 1}`;
+        efObjs.push({ mapped, jobId: jobsByRow.get(jobKey)?.id || null, sheetRowNum: r + 1 });
+      }
     }
   }
 
@@ -2858,17 +3285,93 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   const needDir = domainsSet.has("dir");
   const needCrm = domainsSet.has("crm");
   const needJobs = needInv || needDir || needCrm;
+  const useDirectEntity =
+    resolveStage1ReadMode_(ctx) === "pure_entity" ||
+    resolveStage3AutomatorMode_(ctx) === "pure_entity";
 
   const masterTables = [];
   if (needInv) masterTables.push("invoices");
   if (needDir) masterTables.push("directCosts");
   if (needCrm) masterTables.push("crmDeals");
 
+  const supabase = getSupabaseAdmin();
+
+  if (useDirectEntity && needJobs) {
+    const [masterBundle, jobsBundle, inputsBundle, tki] = await Promise.all([
+      preloadClientRelationalMasterBundle(ctx, { source, tables: masterTables }),
+      preloadClientRelationalJobsBundle(ctx, {
+        includeConfirmed: true,
+        includePipeline: needCrm,
+        source,
+      }),
+      needDir
+        ? preloadClientRelationalInputsBundle(ctx, {
+          source,
+          includeSalaries: false,
+          includeOutgoings: true,
+          includeOutgNotes: true,
+          includeNbToFind: false,
+          includeBudget: false,
+          includeCash: false,
+        })
+        : Promise.resolve(null),
+      loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null),
+    ]);
+
+    const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
+    const cfg = masterBundle?.config || {};
+    let keyInfoGrid = clone2D_(cfg.master_key_info_grid || []);
+    let dataChgAlertGrid = clone2D_(needCrm ? cfg.data_chg_alert_grid || [] : []);
+    if (tki) {
+      const patched = patchMasterGridsFromTenantKeyInfo(tki, {
+        masterKeyInfoGrid: keyInfoGrid,
+        dataChgAlertGrid,
+      });
+      if (Array.isArray(patched.masterKeyInfoGrid)) keyInfoGrid = patched.masterKeyInfoGrid;
+      if (needCrm && Array.isArray(patched.dataChgAlertGrid)) dataChgAlertGrid = patched.dataChgAlertGrid;
+    }
+
+    const fyCalendar = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date) : null;
+    const entityInputs = {
+      preferEntityInputs: true,
+      confirmedJobs: jobsBundle?.jobsByTab?.Confirmed || [],
+      pipelineJobs: jobsBundle?.jobsByTab?.Pipeline || [],
+      invoicesByJobId: jobsBundle?.invoicesByJobId || new Map(),
+      expensesByJobId: jobsBundle?.expensesByJobId || new Map(),
+      retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId || new Map(),
+      seriesById: jobsBundle?.relLookup?.seriesById || new Map(),
+      bridgeLayoutByTab: jobsBundle?.bridgeLayoutByTab || {},
+      outgoingItems: inputsBundle?.outgoingItems || [],
+      contractorEntries: inputsBundle?.contractorEntries || [],
+      tenantKeyInfo: tki || {},
+      fyCalendar,
+    };
+    const closedMonthsMeta = needCrm
+      ? await loadClientClosedMonthsMeta(ctx, { keyInfoGrid }).catch(() => null)
+      : null;
+
+    return {
+      masterBundle,
+      clientCalcsMap: {},
+      inputsBundle,
+      seedTabs,
+      keyInfoGrid,
+      dataChgAlertGrid,
+      confCalcsGrid: [],
+      pipeCalcsGrid: [],
+      outgoingsGrid: [],
+      outgNotesGrid: [],
+      confirmedJobsByRow: new Map(),
+      jobsByRow: new Map(),
+      closedMonthsMeta,
+      entityInputs,
+    };
+  }
+
   const clientCalcTabs = [];
   if (needInv || needDir || needCrm) clientCalcTabs.push("ConfCalcs");
   if (needCrm) clientCalcTabs.push("PipeCalcs");
 
-  const supabase = getSupabaseAdmin();
   const [masterBundle, clientCalcsMap, inputsBundle, jobRowsRes, layoutJobRowsRes] = await Promise.all([
     preloadClientRelationalMasterBundle(ctx, { source, tables: masterTables }),
     loadNativeClientTabRecordsBatch(ctx, clientCalcTabs, {
@@ -3117,6 +3620,7 @@ export async function serializeRelationalComparisonsBatch(
       invDashListSeed: loaded.seedTabs.InvDashList || [],
       invCompSeed: loaded.seedTabs.InvComp || [],
       confirmedJobsByRow: loaded.confirmedJobsByRow,
+      entityInputs: loaded.entityInputs || null,
     })
     : null;
 
@@ -3133,6 +3637,7 @@ export async function serializeRelationalComparisonsBatch(
       dirDashListSeed: loaded.seedTabs.DirDashList || [],
       dirCompSeed: loaded.seedTabs.DirComp || [],
       confirmedJobsByRow: loaded.confirmedJobsByRow,
+      entityInputs: loaded.entityInputs || null,
     })
     : null;
 
@@ -3150,6 +3655,7 @@ export async function serializeRelationalComparisonsBatch(
       crmMode: requestedCrmMode,
       jobsByRow: loaded.jobsByRow,
       closedMonthsMeta: loaded.closedMonthsMeta,
+      entityInputs: loaded.entityInputs || null,
     })
     : null;
 
@@ -3199,6 +3705,7 @@ export async function evaluateRelationalDomainPayload(
       invDashListSeed: loaded.seedTabs.InvDashList || [],
       invCompSeed: loaded.seedTabs.InvComp || [],
       confirmedJobsByRow: loaded.confirmedJobsByRow,
+      entityInputs: loaded.entityInputs || null,
     });
   } else if (cleanDomain === "dir") {
     domainRes = evaluateRelationalDirDomain({
@@ -3213,6 +3720,7 @@ export async function evaluateRelationalDomainPayload(
       dirDashListSeed: loaded.seedTabs.DirDashList || [],
       dirCompSeed: loaded.seedTabs.DirComp || [],
       confirmedJobsByRow: loaded.confirmedJobsByRow,
+      entityInputs: loaded.entityInputs || null,
     });
   } else {
     domainRes = evaluateRelationalCrmDomain({
@@ -3228,6 +3736,7 @@ export async function evaluateRelationalDomainPayload(
       crmMode: requestedCrmMode,
       jobsByRow: loaded.jobsByRow,
       closedMonthsMeta: loaded.closedMonthsMeta,
+      entityInputs: loaded.entityInputs || null,
     });
   }
   return { ctx, loaded, domainRes };
@@ -3360,6 +3869,7 @@ export async function computeAndPersistRelationalDiscrepancies(
         invDashListSeed: loaded.seedTabs.InvDashList || [],
         invCompSeed: loaded.seedTabs.InvComp || [],
         confirmedJobsByRow: loaded.confirmedJobsByRow,
+        entityInputs: loaded.entityInputs || null,
       });
       const rowsToWrite = buildDiscrepancyDomainWriteRows_(invRes, computedAt);
       await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "inv", "", rowsToWrite);
@@ -3379,6 +3889,7 @@ export async function computeAndPersistRelationalDiscrepancies(
         dirDashListSeed: loaded.seedTabs.DirDashList || [],
         dirCompSeed: loaded.seedTabs.DirComp || [],
         confirmedJobsByRow: loaded.confirmedJobsByRow,
+        entityInputs: loaded.entityInputs || null,
       });
       const rowsToWrite = buildDiscrepancyDomainWriteRows_(dirRes, computedAt);
       await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "dir", "", rowsToWrite);
@@ -3401,6 +3912,7 @@ export async function computeAndPersistRelationalDiscrepancies(
           crmMode: cleanMode,
           jobsByRow: loaded.jobsByRow,
           closedMonthsMeta: loaded.closedMonthsMeta,
+          entityInputs: loaded.entityInputs || null,
         });
         const rowsToWrite = buildDiscrepancyDomainWriteRows_(crmRes, computedAt);
         await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "crm", cleanMode, rowsToWrite);
@@ -3666,6 +4178,7 @@ export async function verifyRelationalDiscrepanciesParity({
         invDashListSeed: loaded.seedTabs.InvDashList || [],
         invCompSeed: loaded.seedTabs.InvComp || [],
         confirmedJobsByRow: loaded.confirmedJobsByRow,
+        entityInputs: loaded.entityInputs || null,
       });
       const dirRes = evaluateRelationalDirDomain({
         clientId: ctx.clientId,
@@ -3679,6 +4192,7 @@ export async function verifyRelationalDiscrepanciesParity({
         dirDashListSeed: loaded.seedTabs.DirDashList || [],
         dirCompSeed: loaded.seedTabs.DirComp || [],
         confirmedJobsByRow: loaded.confirmedJobsByRow,
+        entityInputs: loaded.entityInputs || null,
       });
       const crmPipeRes = evaluateRelationalCrmDomain({
         clientId: ctx.clientId,
@@ -3693,6 +4207,7 @@ export async function verifyRelationalDiscrepanciesParity({
         crmMode: "Pipeline",
         jobsByRow: loaded.jobsByRow,
         closedMonthsMeta: loaded.closedMonthsMeta,
+        entityInputs: loaded.entityInputs || null,
       });
       const crmConfRes = evaluateRelationalCrmDomain({
         clientId: ctx.clientId,
@@ -3707,7 +4222,11 @@ export async function verifyRelationalDiscrepanciesParity({
         crmMode: "Confirmed",
         jobsByRow: loaded.jobsByRow,
         closedMonthsMeta: loaded.closedMonthsMeta,
+        entityInputs: loaded.entityInputs || null,
       });
+
+      const calcsMapOverride =
+        Object.keys(loaded.clientCalcsMap || {}).length > 0 ? loaded.clientCalcsMap : undefined;
 
       const [refPipe, refConf] = await Promise.all([
         evaluateNativeMasterComparisonsInMemory(ctx, {
@@ -3715,7 +4234,7 @@ export async function verifyRelationalDiscrepanciesParity({
           domains: ["inv", "dir", "crm"],
           requestedCrmMode: "Pipeline",
           masterBundleOverride: loaded.masterBundle,
-          clientCalcsMapOverride: loaded.clientCalcsMap,
+          clientCalcsMapOverride: calcsMapOverride,
           inputsBundleOverride: loaded.inputsBundle,
           contextGridsOverride: {
             KeyInfo: loaded.keyInfoGrid,
@@ -3727,7 +4246,7 @@ export async function verifyRelationalDiscrepanciesParity({
           domains: ["crm"],
           requestedCrmMode: "Confirmed",
           masterBundleOverride: loaded.masterBundle,
-          clientCalcsMapOverride: loaded.clientCalcsMap,
+          clientCalcsMapOverride: calcsMapOverride,
           contextGridsOverride: {
             KeyInfo: loaded.keyInfoGrid,
             DataChgAlert: loaded.dataChgAlertGrid,

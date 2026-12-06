@@ -44,6 +44,7 @@ export default function DbViewCoreSections({ ctx }) {
     handleSetSheetBridgeMode,
     handleSetStage1ReadMode,
     handleSetStage2WriteMode,
+    handleSetStage3AutomatorMode,
     handleSheetBridgeSync,
     handleVerifySheetParity,
     hasClientVirtualTabs,
@@ -392,6 +393,34 @@ export default function DbViewCoreSections({ ctx }) {
                           background: isCur ? "#ede9fe" : "#ffffff",
                           borderColor: isCur ? "#7c3aed" : "#cbd5e1",
                           color: isCur ? "#5b21b6" : "#334155",
+                          cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
+                        }}
+                      >
+                        {modeVal}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569" }}>
+                    Automator mode:
+                  </span>
+                  {["legacy_grid", "shadow_entity", "pure_entity"].map((modeVal) => {
+                    const isCur = (activeClientObj?.stage3AutomatorMode || "legacy_grid") === modeVal;
+                    return (
+                      <button
+                        key={modeVal}
+                        type="button"
+                        disabled={!s2Ready || isBusy || isCur}
+                        onClick={() => handleSetStage3AutomatorMode?.(modeVal)}
+                        style={{
+                          ...actionBtnBase,
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          background: isCur ? "#fef3c7" : "#ffffff",
+                          borderColor: isCur ? "#d97706" : "#cbd5e1",
+                          color: isCur ? "#92400e" : "#334155",
                           cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
                         }}
                       >
@@ -1757,6 +1786,34 @@ export default function DbViewCoreSections({ ctx }) {
                           background: isCur ? "#ede9fe" : "#ffffff",
                           borderColor: isCur ? "#7c3aed" : "#cbd5e1",
                           color: isCur ? "#5b21b6" : "#334155",
+                          cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
+                        }}
+                      >
+                        {modeVal}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569" }}>
+                    Automator mode:
+                  </span>
+                  {["legacy_grid", "shadow_entity", "pure_entity"].map((modeVal) => {
+                    const isCur = (activeClientObj?.stage3AutomatorMode || "legacy_grid") === modeVal;
+                    return (
+                      <button
+                        key={modeVal}
+                        type="button"
+                        disabled={!s2Ready || isBusy || isCur}
+                        onClick={() => handleSetStage3AutomatorMode?.(modeVal)}
+                        style={{
+                          ...actionBtnBase,
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          background: isCur ? "#fef3c7" : "#ffffff",
+                          borderColor: isCur ? "#d97706" : "#cbd5e1",
+                          color: isCur ? "#92400e" : "#334155",
                           cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
                         }}
                       >

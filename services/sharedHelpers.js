@@ -375,7 +375,14 @@ export async function fetchJobRowsForDisplay(sheets, spreadsheetId, tabName, par
           includePipeline: tabName === "Pipeline",
         });
         if (relBundle) {
-          rows = buildRelationalFormattedTabRowsFromBundle(relBundle, tabName)?.rows || [];
+          if (sbCtx.stage1ReadMode === "pure_entity") {
+            const { buildTypedJobReadRecordsFromBundle, buildCompatRowArrayFromTypedRecords } = await import("./relationalJobReadService.js");
+            rows = buildCompatRowArrayFromTypedRecords(
+              buildTypedJobReadRecordsFromBundle(relBundle, tabName, { maxColLimit: 107 })
+            );
+          } else {
+            rows = buildRelationalFormattedTabRowsFromBundle(relBundle, tabName)?.rows || [];
+          }
           if (!effectiveParentRowNum && jobUuid && relBundle.relLookup?.jobsByTabAndRow instanceof Map) {
             const prefix = `${String(tabName || "").toLowerCase()}:`;
             for (const [k, j] of relBundle.relLookup.jobsByTabAndRow.entries()) {

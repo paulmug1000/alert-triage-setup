@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import Spinner from "../Spinner";
 import { BreakdownViewSkeleton } from "../Skeleton";
+import PortalErrorCard from "./PortalErrorCard";
 import { DeepDiveEngine, buildDeepDiveData, getDeepDiveType, parseMoney, formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
@@ -85,6 +86,7 @@ export default function PerformanceBreakdownView({
 
   const [selectedPeriodKey, setSelectedPeriodKey] = useState("");
   const [breakdownType, setBreakdownType] = useState("confRev");
+  const [sortBy, setSortBy] = useState("name_asc"); // "name_asc" | "amount_desc"
   const [openAccordions, setOpenAccordions] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
 
@@ -207,9 +209,13 @@ export default function PerformanceBreakdownView({
       const isAdjB = String(b.name || "").toLowerCase().includes("adjustment");
       if (isAdjA && !isAdjB) return 1;
       if (!isAdjA && isAdjB) return -1;
+      if (sortBy === "amount_desc") {
+        const diff = (Number(b.amount) || 0) - (Number(a.amount) || 0);
+        if (Math.abs(diff) > 0.001) return diff;
+      }
       return String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" });
     });
-  }, [ddData]);
+  }, [ddData, sortBy]);
 
   const totalAmount = useMemo(() => {
     if (Array.isArray(ddData?.sections) && ddData.sections.length > 0) {
@@ -219,40 +225,7 @@ export default function PerformanceBreakdownView({
   }, [ddData]);
 
   if (error && !data) {
-    return (
-      <div
-        style={{
-          background: "#ffffff",
-          borderRadius: "8px",
-          padding: "3.5rem 2rem",
-          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
-          border: "1px solid #fee2e2",
-          textAlign: "center",
-        }}
-      >
-        <div style={{ fontSize: "36px", marginBottom: "12px" }}>⚠️</div>
-        <h3 style={{ margin: "0 0 8px 0", color: "#991b1b", fontSize: "1.2rem", fontWeight: 700 }}>
-          Unable to Load Performance Breakdowns
-        </h3>
-        <p style={{ margin: "0 0 1.25rem 0", color: "#64748b", fontSize: "14px" }}>{error}</p>
-        <button
-          type="button"
-          onClick={onRefresh}
-          style={{
-            background: "#0047AB",
-            color: "#ffffff",
-            border: "none",
-            borderRadius: "6px",
-            padding: "0.6rem 1.25rem",
-            fontSize: "14px",
-            fontWeight: 600,
-            cursor: "pointer",
-          }}
-        >
-          Try Again
-        </button>
-      </div>
-    );
+    return <PortalErrorCard title="Unable to load performance breakdowns" error={error} onRetry={onRefresh} />;
   }
 
   if (!data && !keyData) {
@@ -312,7 +285,7 @@ export default function PerformanceBreakdownView({
               t.net || 0,
               t.vat || 0,
               t.gross || 0,
-              t.isUnreconciled ? "Pending Recon" : "Reconciled"
+              t.isUnreconciled ? "Pending reconciliation" : "Reconciled"
             ]);
           });
         }
@@ -475,20 +448,52 @@ export default function PerformanceBreakdownView({
       </div>
 
       {/* Breakdown List Container */}
-      <div style={{ maxWidth: "800px", width: "100%" }}>
-        {/* Right-aligned Total Row */}
+      <div style={{ maxWidth: "960px", width: "100%" }}>
+        {/* Column header strip + sort toggle + right-aligned Total */}
         <div
           style={{
             display: "flex",
-            justifyContent: "flex-end",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "12px",
             padding: "0 17px 10px 16px",
-            borderBottom: "1px solid #f1f5f9",
+            borderBottom: "1px solid #cbd5e1",
             marginBottom: "12px",
+            flexWrap: "wrap",
           }}
         >
-          <span style={{ fontSize: "1.25rem", fontWeight: 700, color: "#0047AB" }}>
-            {formatMoney(totalAmount)}
-          </span>
+          <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+              Item / category
+            </span>
+            {!hasSections && items.length > 1 && (
+              <button
+                type="button"
+                onClick={() => setSortBy((prev) => (prev === "amount_desc" ? "name_asc" : "amount_desc"))}
+                style={{
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  padding: "3px 9px",
+                  fontSize: "11.5px",
+                  fontWeight: 600,
+                  color: "#475569",
+                  cursor: "pointer",
+                }}
+                title="Toggle sort order"
+              >
+                {sortBy === "amount_desc" ? "Sorted: Amount (high to low)" : "Sorted: Name (A–Z)"}
+              </button>
+            )}
+          </div>
+          <div style={{ display: "flex", alignItems: "baseline", gap: "10px", marginLeft: "auto" }}>
+            <span style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b", textTransform: "uppercase", letterSpacing: "0.5px" }}>
+              Total
+            </span>
+            <span style={{ fontSize: "1.25rem", fontWeight: 700, color: "#0047AB", fontVariantNumeric: "tabular-nums" }}>
+              {formatMoney(totalAmount)}
+            </span>
+          </div>
         </div>
 
         {/* Sections or Item Rows */}
@@ -798,9 +803,9 @@ export default function PerformanceBreakdownView({
                                           fontWeight: 600,
                                           lineHeight: "1.2",
                                         }}
-                                        title="Unreconciled bank statement line from Cashflow Reconciliation"
+                                        title="Unreconciled bank statement transaction"
                                       >
-                                        Pending Recon
+                                        Pending reconciliation
                                       </span>
                                     )}
                                   </div>

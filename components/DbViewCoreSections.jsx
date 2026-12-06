@@ -38,9 +38,11 @@ export default function DbViewCoreSections({ ctx }) {
     handlePushSupabaseToSheet,
     handleSeedClientSheet,
     handleSelectClient,
+    handleSetBridgeCodecMode,
     handleSetClientMode,
     handleSetMasterMode,
     handleSetSheetBridgeMode,
+    handleSetStage1ReadMode,
     handleSheetBridgeSync,
     handleVerifySheetParity,
     hasClientVirtualTabs,
@@ -66,6 +68,8 @@ export default function DbViewCoreSections({ ctx }) {
     setOverviewClientFilter,
     setParityReport,
     setReconModalOpen,
+    setRelationalInspectorOpen,
+    setRelationalInspectorTab,
     setTimeCompModalOpen,
     visibleOverviewClients,
   } = ctx;
@@ -121,6 +125,41 @@ export default function DbViewCoreSections({ ctx }) {
                 <button
                   type="button"
                   onClick={() => {
+                    setRelationalInspectorTab("relational");
+                    setRelationalInspectorOpen(true);
+                  }}
+                  disabled={!s2Ready}
+                  style={{
+                    ...actionBtnBase,
+                    color: !s2Ready ? "#9ca3af" : "#1e40af",
+                    background: !s2Ready ? "#f3f4f6" : "#eff6ff",
+                    borderColor: !s2Ready ? "#e5e7eb" : "#93c5fd",
+                    cursor: !s2Ready ? "not-allowed" : "pointer",
+                  }}
+                >
+                  Open relational & bridge inspector
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRelationalInspectorTab("bridge");
+                    setRelationalInspectorOpen(true);
+                  }}
+                  disabled={!s2Ready}
+                  style={{
+                    ...actionBtnBase,
+                    color: !s2Ready ? "#9ca3af" : "#0f172a",
+                    background: !s2Ready ? "#f3f4f6" : "#ffffff",
+                    cursor: !s2Ready ? "not-allowed" : "pointer",
+                  }}
+                >
+                  Inspect Sheet Bridge projector
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
                     setInspectorInitialRole("master");
                     setInspectorOpen(true);
                   }}
@@ -139,18 +178,18 @@ export default function DbViewCoreSections({ ctx }) {
                 <button
                   type="button"
                   onClick={() => {
-                    setInspectorInitialRole("executions");
-                    setInspectorOpen(true);
+                    setRelationalInspectorTab("logs");
+                    setRelationalInspectorOpen(true);
                   }}
-                  disabled={!s2Ready || !hasVirtualTabs}
+                  disabled={!s2Ready}
                   style={{
                     ...actionBtnBase,
-                    color: !s2Ready || !hasVirtualTabs ? "#9ca3af" : "#0f172a",
-                    background: !s2Ready || !hasVirtualTabs ? "#f3f4f6" : "#ffffff",
-                    cursor: !s2Ready || !hasVirtualTabs ? "not-allowed" : "pointer",
+                    color: !s2Ready ? "#9ca3af" : "#0f172a",
+                    background: !s2Ready ? "#f3f4f6" : "#ffffff",
+                    cursor: !s2Ready ? "not-allowed" : "pointer",
                   }}
                 >
-                  View GAS execution logs
+                  View execution logs
                 </button>
 
                 {[
@@ -303,6 +342,64 @@ export default function DbViewCoreSections({ ctx }) {
                   </div>
                 </div>
               )}
+
+              <div style={{ marginTop: "12px", paddingTop: "10px", borderTop: "1px solid #f1f5f9", display: "flex", gap: "16px", flexWrap: "wrap", alignItems: "center" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569" }}>
+                    Direct read mode:
+                  </span>
+                  {["legacy_grid", "shadow_entity", "pure_entity"].map((modeVal) => {
+                    const isCur = (activeClientObj?.stage1ReadMode || "legacy_grid") === modeVal;
+                    return (
+                      <button
+                        key={modeVal}
+                        type="button"
+                        disabled={!s2Ready || isBusy || isCur}
+                        onClick={() => handleSetStage1ReadMode?.(modeVal)}
+                        style={{
+                          ...actionBtnBase,
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          background: isCur ? "#dbeafe" : "#ffffff",
+                          borderColor: isCur ? "#2563eb" : "#cbd5e1",
+                          color: isCur ? "#1e40af" : "#334155",
+                          cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
+                        }}
+                      >
+                        {modeVal}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569" }}>
+                    Bridge codec mode:
+                  </span>
+                  {["legacy_virtual", "shadow", "direct_sql"].map((codecVal) => {
+                    const isCur = (activeClientObj?.bridgeCodecMode || "legacy_virtual") === codecVal;
+                    return (
+                      <button
+                        key={codecVal}
+                        type="button"
+                        disabled={!s2Ready || isBusy || isCur}
+                        onClick={() => handleSetBridgeCodecMode?.(codecVal)}
+                        style={{
+                          ...actionBtnBase,
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          background: isCur ? "#dcfce7" : "#ffffff",
+                          borderColor: isCur ? "#16a34a" : "#cbd5e1",
+                          color: isCur ? "#166534" : "#334155",
+                          cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
+                        }}
+                      >
+                        {codecVal}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             {/* Sub-group B: Comparisons & Sync Sequences */}
@@ -1582,6 +1679,64 @@ export default function DbViewCoreSections({ ctx }) {
                   </div>
                 </div>
               )}
+
+              <div style={{ marginTop: "12px", paddingTop: "10px", borderTop: "1px solid #f1f5f9", display: "flex", gap: "16px", flexWrap: "wrap", alignItems: "center" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569" }}>
+                    Direct read mode:
+                  </span>
+                  {["legacy_grid", "shadow_entity", "pure_entity"].map((modeVal) => {
+                    const isCur = (activeClientObj?.stage1ReadMode || "legacy_grid") === modeVal;
+                    return (
+                      <button
+                        key={modeVal}
+                        type="button"
+                        disabled={!s2Ready || isBusy || isCur}
+                        onClick={() => handleSetStage1ReadMode?.(modeVal)}
+                        style={{
+                          ...actionBtnBase,
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          background: isCur ? "#dbeafe" : "#ffffff",
+                          borderColor: isCur ? "#2563eb" : "#cbd5e1",
+                          color: isCur ? "#1e40af" : "#334155",
+                          cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
+                        }}
+                      >
+                        {modeVal}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569" }}>
+                    Bridge codec mode:
+                  </span>
+                  {["legacy_virtual", "shadow", "direct_sql"].map((codecVal) => {
+                    const isCur = (activeClientObj?.bridgeCodecMode || "legacy_virtual") === codecVal;
+                    return (
+                      <button
+                        key={codecVal}
+                        type="button"
+                        disabled={!s2Ready || isBusy || isCur}
+                        onClick={() => handleSetBridgeCodecMode?.(codecVal)}
+                        style={{
+                          ...actionBtnBase,
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          background: isCur ? "#dcfce7" : "#ffffff",
+                          borderColor: isCur ? "#16a34a" : "#cbd5e1",
+                          color: isCur ? "#166534" : "#334155",
+                          cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
+                        }}
+                      >
+                        {codecVal}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
           </div>
 

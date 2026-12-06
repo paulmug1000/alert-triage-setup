@@ -1,29 +1,98 @@
 import React, { useState, useEffect, useLayoutEffect, useCallback, useRef } from "react";
 import Head from "next/head";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/router";
 import { useAuth } from "../../hooks/useAuth";
 import AuthGateView from "../../components/AuthGateView";
 import PortalShell from "../../components/portal/PortalShell";
 import MonthView from "../../components/portal/MonthView";
-import PerformanceFYView from "../../components/portal/PerformanceFYView";
-import PerformanceYTDView from "../../components/portal/PerformanceYTDView";
-import PerformanceBreakdownView from "../../components/portal/PerformanceBreakdownView";
-import CashflowView from "../../components/portal/CashflowView";
-import CashflowBreakdownView from "../../components/portal/CashflowBreakdownView";
-import PortalJobsView from "../../components/portal/PortalJobsView";
-import PortalOutgoingsView from "../../components/portal/PortalOutgoingsView";
-import PortalSalariesView from "../../components/portal/PortalSalariesView";
-import PortalNBToFindView from "../../components/portal/PortalNBToFindView";
-import BudgetView from "../../components/portal/BudgetView";
-import BudgetVarianceView from "../../components/portal/BudgetVarianceView";
-import ScenariosView from "../../components/portal/ScenariosView";
+import ErrorBoundary from "../../components/ErrorBoundary";
 import {
-  MonthViewSkeleton
+  MonthViewSkeleton,
+  PerformanceSkeleton,
+  BreakdownViewSkeleton,
+  CashflowSkeleton,
+  BudgetSkeleton,
+  PortalTableSkeleton,
 } from "../../components/Skeleton";
 import CompanyChooser from "../../components/portal/CompanyChooser";
-import SetupHoldingGate from "../../components/portal/SetupHoldingGate";
 import Spinner from "../../components/Spinner";
 import { PulseNotesProvider } from "../../contexts/PulseNotesContext";
+
+const PerformanceFYView = dynamic(() => import("../../components/portal/PerformanceFYView"), {
+  loading: () => <PerformanceSkeleton isYtd={false} />,
+});
+const PerformanceYTDView = dynamic(() => import("../../components/portal/PerformanceYTDView"), {
+  loading: () => <PerformanceSkeleton isYtd={true} />,
+});
+const PerformanceBreakdownView = dynamic(() => import("../../components/portal/PerformanceBreakdownView"), {
+  loading: () => <BreakdownViewSkeleton />,
+});
+const CashflowView = dynamic(() => import("../../components/portal/CashflowView"), {
+  loading: () => <CashflowSkeleton />,
+});
+const CashflowBreakdownView = dynamic(() => import("../../components/portal/CashflowBreakdownView"), {
+  loading: () => <BreakdownViewSkeleton isCashflow={true} />,
+});
+const PortalJobsView = dynamic(() => import("../../components/portal/PortalJobsView"), {
+  loading: () => <PortalTableSkeleton title="Jobs" columns={7} />,
+});
+const PortalOutgoingsView = dynamic(() => import("../../components/portal/PortalOutgoingsView"), {
+  loading: () => <PortalTableSkeleton title="Outgoings" columns={6} />,
+});
+const PortalSalariesView = dynamic(() => import("../../components/portal/PortalSalariesView"), {
+  loading: () => <PortalTableSkeleton title="Salaries" columns={6} />,
+});
+const PortalNBToFindView = dynamic(() => import("../../components/portal/PortalNBToFindView"), {
+  loading: () => <PortalTableSkeleton title="New business to find" columns={5} />,
+});
+const BudgetView = dynamic(() => import("../../components/portal/BudgetView"), {
+  loading: () => <BudgetSkeleton />,
+});
+const BudgetVarianceView = dynamic(() => import("../../components/portal/BudgetVarianceView"), {
+  loading: () => <BudgetSkeleton />,
+});
+const ScenariosView = dynamic(() => import("../../components/portal/ScenariosView"), {
+  loading: () => <PerformanceSkeleton isYtd={false} />,
+});
+const SetupHoldingGate = dynamic(() => import("../../components/portal/SetupHoldingGate"), {
+  loading: () => <MonthViewSkeleton />,
+});
+
+const PORTAL_VIEW_ALIAS_MAP = {
+  breakdown: "perfBreakdown",
+  perfbreakdown: "perfBreakdown",
+  performancebreakdown: "perfBreakdown",
+  cashflow: "cash",
+  forecast: "cash",
+  cashbreakdown: "cashBreakdown",
+  cashbreakdowns: "cashBreakdown",
+  outgoings: "expenses",
+  "budget-overview": "viewBudget",
+  budgetoverview: "viewBudget",
+  viewbudget: "viewBudget",
+  "budget-variance": "budgetVariance",
+  budgetvariance: "budgetVariance",
+  scenario: "scenarios",
+  scenarioplanning: "scenarios",
+  fy: "dashboard",
+  financialyear: "dashboard",
+};
+
+function normalizePortalViewSlug(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "month";
+  return PORTAL_VIEW_ALIAS_MAP[s.toLowerCase()] || s;
+}
+
+function portalEmailScopeKey(email) {
+  return String(email || "").trim().toLowerCase().replace(/[^a-z0-9@._-]/g, "_");
+}
+
+function getScopedStorageKey(baseKey, email) {
+  const scope = portalEmailScopeKey(email);
+  return scope ? `${baseKey}:${scope}` : baseKey;
+}
 
 const useIsomorphicLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
@@ -168,33 +237,44 @@ export default function PortalPage({
     activeClientSheetIdRef.current = selectedClient?.clientSheetId || null;
   }, [selectedClient]);
 
-  // View state from URL query with alias normalization
+  // View state from URL query + browser Back/Forward (popstate) sync
   useEffect(() => {
     if (router.query.view) {
-      const raw = String(router.query.view);
-      const v = raw.toLowerCase().trim();
-      const aliasMap = {
-        breakdown: "perfBreakdown",
-        perfbreakdown: "perfBreakdown",
-        performancebreakdown: "perfBreakdown",
-        cashflow: "cash",
-        forecast: "cash",
-        cashbreakdown: "cashBreakdown",
-        cashbreakdowns: "cashBreakdown",
-        outgoings: "expenses",
-        "budget-overview": "viewBudget",
-        budgetoverview: "viewBudget",
-        viewbudget: "viewBudget",
-        "budget-variance": "budgetVariance",
-        budgetvariance: "budgetVariance",
-        scenario: "scenarios",
-        scenarioplanning: "scenarios",
-        fy: "dashboard",
-        financialyear: "dashboard",
-      };
-      setActiveView(aliasMap[v] || raw);
+      setActiveView(normalizePortalViewSlug(router.query.view));
     }
   }, [router.query.view]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined;
+    const handlePopState = () => {
+      const p = new URLSearchParams(window.location.search);
+      const nextView = normalizePortalViewSlug(p.get("view"));
+      setActiveView(nextView);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, []);
+
+  const handleSelectView = useCallback((nextViewRaw) => {
+    const nextView = normalizePortalViewSlug(nextViewRaw);
+    setActiveView(nextView);
+    if (typeof window !== "undefined") {
+      try {
+        const p = new URLSearchParams(window.location.search);
+        if (nextView === "month") {
+          p.delete("view");
+        } else {
+          p.set("view", nextView);
+        }
+        const qs = p.toString();
+        const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+        const curUrl = `${window.location.pathname}${window.location.search}`;
+        if (nextUrl !== curUrl) {
+          window.history.pushState({ view: nextView }, "", nextUrl);
+        }
+      } catch { }
+    }
+  }, []);
 
   // Always start at the top of the page when switching views or clients
   useEffect(() => {
@@ -781,7 +861,9 @@ export default function PortalPage({
   useIsomorphicLayoutEffect(() => {
     if (typeof window === "undefined" || !isAuthenticated || clients.length > 0) return;
     try {
+      const scopedClientsKey = getScopedStorageKey("pulse_portal_clients_cache", user?.email);
       const raw =
+        localStorage.getItem(scopedClientsKey) ||
         localStorage.getItem("pulse_portal_clients_cache") ||
         localStorage.getItem("pulse_cached_all_clients");
       if (!raw) return;
@@ -815,12 +897,14 @@ export default function PortalPage({
         (typeof router.query.client === "string" && router.query.client) ||
         urlParams.get("client") ||
         "";
-      const savedObj = localStorage.getItem("pulse_portal_active_client_obj");
+      const scopedObjKey = getScopedStorageKey("pulse_portal_active_client_obj", user?.email);
+      const savedObj = localStorage.getItem(scopedObjKey) || localStorage.getItem("pulse_portal_active_client_obj");
       if (savedObj) {
         const parsed = JSON.parse(savedObj);
         if (parsed?.clientSheetId) {
           const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
           if (!isSysAdmin && !String(parsed.clientSheetId).startsWith("ws_")) {
+            localStorage.removeItem(scopedObjKey);
             localStorage.removeItem("pulse_portal_active_client_obj");
             return;
           }
@@ -922,7 +1006,7 @@ export default function PortalPage({
           setClients(data.clients);
           clientsFetchedRef.current = true;
           try {
-            localStorage.setItem("pulse_portal_clients_cache", JSON.stringify(data.clients));
+            localStorage.setItem(getScopedStorageKey("pulse_portal_clients_cache", user?.email), JSON.stringify(data.clients));
           } catch { }
 
           // Check if client specified in legacy URL query or localStorage
@@ -962,7 +1046,9 @@ export default function PortalPage({
               }
               // Priority 3: Check localStorage
               if (!initial && typeof window !== "undefined") {
-                const saved = localStorage.getItem("pulse_portal_client");
+                const saved =
+                  localStorage.getItem(getScopedStorageKey("pulse_portal_client", user?.email)) ||
+                  localStorage.getItem("pulse_portal_client");
                 if (saved) {
                   initial = data.clients.find(
                     (c) => c.clientName.toLowerCase() === saved.toLowerCase()
@@ -997,8 +1083,8 @@ export default function PortalPage({
             return initial;
           });
           if (initial && typeof window !== "undefined") {
-            localStorage.setItem("pulse_portal_client", initial.clientName);
-            localStorage.setItem("pulse_portal_active_client_obj", JSON.stringify(initial));
+            localStorage.setItem(getScopedStorageKey("pulse_portal_client", user?.email), initial.clientName);
+            localStorage.setItem(getScopedStorageKey("pulse_portal_active_client_obj", user?.email), JSON.stringify(initial));
             document.cookie = `pulse_portal_client=${encodeURIComponent(initial.clientName)}; path=/; max-age=31536000; SameSite=Lax`;
           }
           if (initial) {
@@ -1059,14 +1145,16 @@ export default function PortalPage({
 
     if (client) {
       if (typeof window !== "undefined") {
-        localStorage.setItem("pulse_portal_client", client.clientName);
-        localStorage.setItem("pulse_portal_active_client_obj", JSON.stringify(client));
+        localStorage.setItem(getScopedStorageKey("pulse_portal_client", user?.email), client.clientName);
+        localStorage.setItem(getScopedStorageKey("pulse_portal_active_client_obj", user?.email), JSON.stringify(client));
         document.cookie = `pulse_portal_client=${encodeURIComponent(client.clientName)}; path=/; max-age=31536000; SameSite=Lax`;
       }
       logWorkspaceAccess(client);
     } else {
       lastLoggedClientRef.current = null;
       if (typeof window !== "undefined") {
+        localStorage.removeItem(getScopedStorageKey("pulse_portal_client", user?.email));
+        localStorage.removeItem(getScopedStorageKey("pulse_portal_active_client_obj", user?.email));
         localStorage.removeItem("pulse_portal_client");
         localStorage.removeItem("pulse_portal_active_client_obj");
         document.cookie = "pulse_portal_client=; path=/; max-age=0; SameSite=Lax";
@@ -1082,7 +1170,7 @@ export default function PortalPage({
         window.history.replaceState({}, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
       }
     }
-  }, [selectedClient, logWorkspaceAccess]);
+  }, [selectedClient, logWorkspaceAccess, user?.email]);
 
   const lastConsumedQueryClientRef = useRef("");
 
@@ -1146,8 +1234,12 @@ export default function PortalPage({
     setBudgetError(null);
     setClients([]);
     if (typeof window !== "undefined") {
+      localStorage.removeItem(getScopedStorageKey("pulse_portal_client", user?.email));
+      localStorage.removeItem(getScopedStorageKey("pulse_portal_active_client_obj", user?.email));
+      localStorage.removeItem(getScopedStorageKey("pulse_portal_clients_cache", user?.email));
       localStorage.removeItem("pulse_portal_client");
       localStorage.removeItem("pulse_portal_active_client_obj");
+      localStorage.removeItem("pulse_portal_clients_cache");
       document.cookie = "pulse_portal_client=; path=/; max-age=0; SameSite=Lax";
     }
     await logout();
@@ -1413,6 +1505,19 @@ export default function PortalPage({
     selectedClient?.clientName ||
     (typeof router.query.client === "string" ? router.query.client : "");
 
+  const activeDataCachedAt =
+    activeView === "month"
+      ? payload?._cachedAt || performanceData?._cachedAt || null
+      : ["dashboard", "ytd", "perfBreakdown"].includes(activeView)
+        ? performanceData?._cachedAt || payload?._cachedAt || null
+        : ["cash", "cashBreakdown"].includes(activeView)
+          ? cashflowData?._cachedAt || null
+          : ["viewBudget", "budgetVariance"].includes(activeView)
+            ? budgetData?._cachedAt || performanceData?._cachedAt || null
+            : ["scenarios"].includes(activeView)
+              ? performanceData?._cachedAt || keyData?._cachedAt || null
+              : keyData?._cachedAt || payload?._cachedAt || null;
+
   return (
     <>
       <Head>
@@ -1425,7 +1530,7 @@ export default function PortalPage({
         clientSheetId={selectedClient?.clientSheetId || ""}
         user={user}
         isReadOnly={isReadOnly}
-        onNavigateToView={setActiveView}
+        onNavigateToView={handleSelectView}
         initialNoteId={typeof router.query.noteId === "string" ? router.query.noteId : ""}
         onInitialNoteHandled={() => {
           if (typeof window !== "undefined" && router.query.noteId) {
@@ -1442,7 +1547,7 @@ export default function PortalPage({
         clientsLoaded={clientsLoaded}
         onSelectClient={handleSelectClient}
         activeView={activeView}
-        onSelectView={setActiveView}
+        onSelectView={handleSelectView}
         user={user}
         onLogout={handleLogout}
         hasBudget={hasBudget}
@@ -1453,7 +1558,14 @@ export default function PortalPage({
         oauthEvent={oauthEvent}
         masterSheetId={selectedClient?.masterSheetId}
         clientSheetId={selectedClient?.clientSheetId}
+        dataCachedAt={activeDataCachedAt}
       >
+        <ErrorBoundary
+          key={`${selectedClient?.clientSheetId || "none"}:${activeView}`}
+          fallbackTitle="Unable to display this view"
+          isAdmin={Boolean(user?.isAdmin)}
+          onReset={() => handleSelectView("month")}
+        >
         <>
           {activeView === "month" && (
             <MonthView
@@ -1463,6 +1575,9 @@ export default function PortalPage({
               payload={payload}
               keyData={keyData}
               performanceData={performanceData}
+              cashflowData={cashflowData}
+              hasCash={hasCash}
+              onSelectView={handleSelectView}
               currencySymbol={currencySymbol}
               thousandsSeparator={thousandsSeparator}
               isLoading={loadingPayload}
@@ -1724,22 +1839,25 @@ export default function PortalPage({
                       alignItems: "center",
                       justifyContent: "center",
                       margin: "0 auto 1rem auto",
-                      fontSize: "20px"
                     }}
                   >
-                    ⚡
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <rect x="3" y="3" width="18" height="18" rx="2" />
+                      <path d="M3 9h18" />
+                    </svg>
                   </div>
                   <h3 style={{ margin: "0 0 6px 0", fontSize: "1.25rem", fontWeight: 700, color: "#1e293b" }}>
                     {getViewTitle(activeView)}
                   </h3>
                   <p style={{ margin: 0, color: "#64748b", fontSize: "0.95rem" }}>
-                    Ready to port for <strong>{selectedClient?.clientName}</strong> in next phase.
+                    View unavailable for <strong>{selectedClient?.clientName}</strong>.
                   </p>
                 </div>
               )}
             </>
           )}
         </>
+        </ErrorBoundary>
       </PortalShell>
       </PulseNotesProvider>
     </>
@@ -1767,12 +1885,18 @@ function getViewTitle(key) {
   return titles[key] || "Client portal view";
 }
 
-import { getSsrLiveSessionUser, getSsrInitialPortalData, canSsrUserAccessPma } from "../../services/ssrSession";
-import { redisClient, ensureRedisConnected } from "../../services/redisClient";
-import { getClientSetupStatusForPortal } from "../../services/setupService";
-import { isUserAuthorizedForClient, maskResponseSheetIdsForUser } from "../../services/userPermissions";
-
 export async function getServerSideProps(context) {
+  const [
+    { getSsrLiveSessionUser, getSsrInitialPortalData, canSsrUserAccessPma },
+    { redisClient, ensureRedisConnected },
+    { getClientSetupStatusForPortal },
+    { isUserAuthorizedForClient, maskResponseSheetIdsForUser },
+  ] = await Promise.all([
+    import("../../services/ssrSession"),
+    import("../../services/redisClient"),
+    import("../../services/setupService"),
+    import("../../services/userPermissions"),
+  ]);
   const sessionUser = await getSsrLiveSessionUser(context.req, context.res);
   let initialSetupClient = null;
   let initialSetupStatus = null;

@@ -2,6 +2,11 @@ import React, { useState, useEffect, useRef } from "react";
 import Spinner from "../Spinner";
 import { MonthViewSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
+import PortalErrorCard from "./PortalErrorCard";
+import PulseNoteTrigger from "./PulseNoteTrigger";
+import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+import { getMarginThresholdColor } from "../../utils/marginThresholds";
 import { getDeepDiveType, buildDeepDiveData, DeepDiveEngine, formatMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 
@@ -21,6 +26,9 @@ export default function MonthView({
   payload,
   keyData,
   performanceData,
+  cashflowData = null,
+  hasCash = true,
+  onSelectView = null,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,
   isLoading,
@@ -30,6 +38,7 @@ export default function MonthView({
   perfError = null,
   isSenior = false,
 }) {
+  const { openNotes, getEntitySummary } = usePulseNotes();
   const currencySymbol = propCurrencySymbol || payload?.clientInfo?.currencySymbol || payload?.currencySymbol || "£";
   const thousandsSeparator = propThousandsSeparator || payload?.clientInfo?.thousandsSeparator || payload?.thousandsSeparator || ",";
   const [activePopover, setActivePopover] = useState(null);
@@ -124,43 +133,7 @@ export default function MonthView({
 
   if (!isReady) {
     if (error) {
-      return (
-        <div
-          style={{
-            background: "#ffffff",
-            borderRadius: "8px",
-            padding: "3rem 2rem",
-            border: "1px solid #fee2e2",
-            maxWidth: "600px",
-            margin: "2rem auto",
-            textAlign: "center"
-          }}
-        >
-          <div style={{ fontSize: "36px", marginBottom: "12px" }}>⚠️</div>
-          <h3 style={{ margin: "0 0 8px 0", color: "#991b1b", fontSize: "1.2rem", fontWeight: 700 }}>
-            Unable to load data
-          </h3>
-          <p style={{ margin: "0 0 1.25rem 0", color: "#64748b", fontSize: "14px" }}>
-            {error}
-          </p>
-          <button
-            type="button"
-            onClick={onRefresh}
-            style={{
-              background: "#0047AB",
-              color: "#ffffff",
-              border: "none",
-              borderRadius: "6px",
-              padding: "0.6rem 1.25rem",
-              fontSize: "14px",
-              fontWeight: 600,
-              cursor: "pointer"
-            }}
-          >
-            Try Again
-          </button>
-        </div>
-      );
+      return <PortalErrorCard title="Unable to load dashboard data" error={error} onRetry={onRefresh} />;
     }
     return <MonthViewSkeleton />;
   }
@@ -248,61 +221,8 @@ export default function MonthView({
   };
 
   // Calculate threshold background color for percentage cells
-  // Calculate threshold background color for percentage cells
   const getThresholdBg = (rowIndex, labelStr, valueStr) => {
-    if (!valueStr || !valueStr.includes("%")) return null;
-    const num = parseFloat(valueStr.replace(/[%£,]/g, "")) / 100;
-    if (isNaN(num)) return null;
-
-    const parseT = (idx, def) => {
-      const v = thresholds?.[idx];
-      if (v === undefined || v === null || v === "") return def;
-      if (typeof v === "number") return v > 1 ? v / 100 : v;
-      const n = parseFloat(String(v).replace(/%/g, "").trim());
-      return isNaN(n) ? def : (String(v).includes("%") || n > 1 ? n / 100 : n);
-    };
-
-    const l = String(labelStr || "").toLowerCase().trim();
-
-    if (rowIndex === 19 || l.includes("gross profit margin")) {
-      // Gross profit margin %
-      const z42 = parseT(0, 0.495);
-      const z43 = parseT(1, 0.445);
-      if (num < z43) return "#f4cccc";
-      if (num <= z42) return "#fce5cd";
-      return "#d9ead3";
-    }
-
-    if (rowIndex === 27 || l.includes("overheads as %") || l.includes("overheads %")) {
-      // Overheads as %
-      const z47 = parseT(5, 0.309);
-      const z48 = parseT(6, 0);
-      if (num > z47) return "#f4cccc";
-      if (num >= z48) return "#d9ead3";
-      return "#fce5cd";
-    }
-
-    if (rowIndex === 31 || l.includes("operating profit %")) {
-      // Operating profit %
-      const z52 = parseT(10, 0.145);
-      const z53 = parseT(11, 0.05);
-      if (num < z53) return "#f4cccc";
-      if (num <= z52) return "#fce5cd";
-      return "#d9ead3";
-    }
-
-    if (rowIndex === 33 || l.includes("staff costs to") || l.includes("staff ratio")) {
-      // Staff ratio / Staff costs to revenue/income %
-      const z57 = parseT(15, 0.705);
-      const z58 = parseT(16, 0.66);
-      const z59 = parseT(17, 0.54);
-      if (num < z59) return "#fce5cd";
-      if (num <= z58) return "#d9ead3";
-      if (num <= z57) return "#fce5cd";
-      return "#f4cccc";
-    }
-
-    return null;
+    return getMarginThresholdColor(labelStr, valueStr, thresholds, rowIndex);
   };
 
   const isRevMode =
@@ -367,19 +287,43 @@ export default function MonthView({
         isLoading={Boolean(!keyData || isLoading || activePopover?.isLoading)}
       />
 
-      {/* Action Bar (Standardized Top Right Controls as per original app) */}
+      {/* Action Bar (Standardized Top Right Controls: Notes | Refresh | CSV) */}
       <div
         className="home-action-bar"
         style={{
           display: "flex",
           justifyContent: "flex-end",
           alignItems: "center",
-          gap: "4px",
+          gap: "6px",
           width: "100%",
           padding: "0 4px",
           marginTop: "-10px"
         }}
       >
+        {(() => {
+          const fyLabel = payload?.currMonth?.fyLabel || validPerformanceData?.years?.[validPerformanceData?.currentYearIdx ?? 1]?.fyLabel || "Current year";
+          const noteKey = buildScreenNoteKey("performance", fyLabel);
+          const noteSum = getEntitySummary(noteKey);
+          return (
+            <PulseNoteTrigger
+              variant="toolbar"
+              count={noteSum?.count || 0}
+              openNotifyCount={noteSum?.openNotifyCount || 0}
+              unreadReplyCount={noteSum?.unreadReplyCount || 0}
+              latestSnippet={noteSum?.latestSnippet || ""}
+              onClick={() =>
+                openNotes({
+                  scopeType: "screen",
+                  entityType: "performance",
+                  entityKey: noteKey,
+                  entityLabel: `Performance — ${fyLabel}`,
+                  drawerTitle: "Performance notes",
+                  contextMeta: { fyLabel, subView: "month", period: monthPeriod },
+                })
+              }
+            />
+          );
+        })()}
         <button
           type="button"
           className="refresh-btn no-click-spinner"
@@ -532,37 +476,6 @@ export default function MonthView({
               onTouchCancel={handleTableTouchCancel}
               style={{ position: "relative", display: "inline-block", width: "410px" }}
             >
-              {/* Left Arrow (Visible for curr and next) */}
-              {canGoPrev && (
-                <button
-                  type="button"
-                  className="month-nav-arrow-left"
-                  onClick={goPrevMonth}
-                  style={{
-                    position: "absolute",
-                    left: "-42px",
-                    top: "50%",
-                    transform: "translateY(-50%)",
-                    background: "transparent",
-                    border: "none",
-                    color: "#a2c4c9",
-                    fontSize: "2.8rem",
-                    fontWeight: "bold",
-                    lineHeight: 1,
-                    cursor: "pointer",
-                    padding: 0,
-                    zIndex: 10,
-                    transition: "color 0.2s",
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.color = "#0047AB"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "#a2c4c9"; }}
-                  title="Previous month"
-                  aria-label="Previous month"
-                >
-                  ‹
-                </button>
-              )}
-
               <table
                 className="month-blueprint-table"
                 style={{
@@ -764,10 +677,10 @@ export default function MonthView({
                           className="month-val-cell"
                           onClick={(e) => isClickable && handleCellClick(e, label, value)}
                           style={{
-                            padding: i === 0 ? "6px 16px" : isPercentage ? "1px 6px" : "4px 16px",
+                            padding: i === 0 ? "4px 10px" : isPercentage ? "1px 6px" : "4px 16px",
                             textAlign: "right",
                             background: (isMajor || i === 0) ? bgColor : "rgba(0, 71, 171, 0.04)",
-                            borderLeft: "1px solid #cbd5e1",
+                            borderLeft: i === 0 ? "none" : "1px solid #cbd5e1",
                             borderBottom: i === 0 ? "none" : i === 1 ? "1px solid #cbd5e1" : isMajor ? "2px solid #cbd5e1" : "1px solid #f1f5f9",
                             color: (isMajor || i === 0) ? "#ffffff" : i === 1 ? "#64748b" : "#0047AB",
                             fontWeight: isBold ? 700 : 400,
@@ -786,7 +699,37 @@ export default function MonthView({
                             if (isClickable) e.currentTarget.style.filter = "none";
                           }}
                         >
-                          {isPercentage && threshBg ? (
+                          {i === 0 ? (
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "6px" }}>
+                              {displayVal && <span>{displayVal}</span>}
+                              <button
+                                type="button"
+                                className="month-header-nav-btn"
+                                style={{ width: "24px", height: "22px" }}
+                                onClick={goPrevMonth}
+                                disabled={!canGoPrev}
+                                aria-label="Previous month"
+                                title="Previous month"
+                              >
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                  <polyline points="15 18 9 12 15 6" />
+                                </svg>
+                              </button>
+                              <button
+                                type="button"
+                                className="month-header-nav-btn"
+                                style={{ width: "24px", height: "22px" }}
+                                onClick={goNextMonth}
+                                disabled={!canGoNext}
+                                aria-label="Next month"
+                                title="Next month"
+                              >
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                                  <polyline points="9 18 15 12 9 6" />
+                                </svg>
+                              </button>
+                            </div>
+                          ) : isPercentage && threshBg ? (
                             <div
                               style={{
                                 display: "inline-block",
@@ -905,37 +848,6 @@ export default function MonthView({
                   })}
                 </tbody>
               </table>
-
-              {/* Right Arrow (Visible for curr and prev) */}
-              {canGoNext && (
-                <button
-                  type="button"
-                  className="month-nav-arrow-right"
-                  onClick={goNextMonth}
-                  style={{
-                    position: "absolute",
-                    right: "-42px",
-                    top: "50%",
-                    transform: "translateY(-50%)",
-                    background: "transparent",
-                    border: "none",
-                    color: "#a2c4c9",
-                    fontSize: "2.8rem",
-                    fontWeight: "bold",
-                    lineHeight: 1,
-                    cursor: "pointer",
-                    padding: 0,
-                    zIndex: 10,
-                    transition: "color 0.2s",
-                  }}
-                  onMouseEnter={(e) => { e.currentTarget.style.color = "#0047AB"; }}
-                  onMouseLeave={(e) => { e.currentTarget.style.color = "#a2c4c9"; }}
-                  title="Next month"
-                  aria-label="Next month"
-                >
-                  ›
-                </button>
-              )}
             </div>
           </div>
         </div>
@@ -984,19 +896,67 @@ export default function MonthView({
                     <DeltaRow
                       isPositive={glanceMetrics.revMoM >= 0}
                       valueText={`${glanceMetrics.revMoM >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.revMoM))}%`}
-                      periodText="pr. month"
+                      periodText="prev month"
                     />
                   )}
                   {glanceMetrics.revYoY !== null && (
                     <DeltaRow
                       isPositive={glanceMetrics.revYoY >= 0}
                       valueText={`${glanceMetrics.revYoY >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.revYoY))}%`}
-                      periodText="pr. year"
+                      periodText="prev year"
                     />
                   )}
                 </div>
 
                 <Sparkline data={glanceMetrics.revSeries} id="rev-spark" />
+
+                {/* Cash balance / Pipeline KPI filling bottom-left glance grid */}
+                {(() => {
+                  const cfRows = cashflowData?.excludingPipeline || cashflowData?.includingPipeline || [];
+                  const cfMonths = cashflowData?.rollingMonths || [];
+                  const closingRow = cfRows.find((r) => {
+                    const l = String(r?.label || "").toLowerCase().trim();
+                    return l.includes("closing balance") && !l.includes("actual");
+                  });
+                  let cashVal = null;
+                  let cashMonth = cfMonths[0] || "";
+                  if (hasCash && closingRow && cfMonths.length > 0) {
+                    const idx = Math.max(0, cfMonths.findIndex((m) => String(m).toLowerCase() === String(monthPeriod || "").toLowerCase()));
+                    const rawCash = closingRow.rollingValues?.[idx];
+                    if (rawCash !== undefined && rawCash !== "") {
+                      cashVal = Number(String(rawCash).replace(/[£$€,\s]/g, "").replace(/^\((.*)\)$/, "-$1"));
+                      cashMonth = cfMonths[idx] || cashMonth;
+                    }
+                  }
+                  const hasCashTile = hasCash && cashVal !== null && Number.isFinite(cashVal);
+                  const pipelineRow = (currMonth?.tableRows || currMonth?.rows || []).find((r) =>
+                    String(r?.label || "").toLowerCase().includes("pipeline")
+                  );
+                  return (
+                    <div style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <div style={{ fontSize: "12px", fontWeight: 700, color: "#64748b" }}>
+                        {hasCashTile ? "Projected cash" : "Pipeline"}
+                      </div>
+                      <div style={{ fontSize: "17px", fontWeight: 700, color: hasCashTile && cashVal < 0 ? "#dc2626" : "#0f172a", fontFamily: "'Kumbh Sans', sans-serif", fontVariantNumeric: "tabular-nums" }}>
+                        {hasCashTile
+                          ? formatMoney(cashVal, 0, currencySymbol, thousandsSeparator)
+                          : (pipelineRow?.value ? formatCurrencyString(pipelineRow.value, 0, currencySymbol, thousandsSeparator) : `${currencySymbol}0`)}
+                      </div>
+                      <div style={{ fontSize: "11px", color: "#64748b", display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                        <span>{hasCashTile ? `Closing (${cashMonth})` : "Forecast month"}</span>
+                        {hasCash && typeof onSelectView === "function" && (
+                          <button
+                            type="button"
+                            onClick={() => onSelectView("cash")}
+                            style={{ background: "none", border: "none", padding: 0, color: "#0047AB", fontSize: "11px", fontWeight: 600, cursor: "pointer" }}
+                          >
+                            Cashflow →
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Column 2: Gross profit */}
@@ -1015,14 +975,14 @@ export default function MonthView({
                     <DeltaRow
                       isPositive={glanceMetrics.gpMoM >= 0}
                       valueText={`${glanceMetrics.gpMoM >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.gpMoM))}%`}
-                      periodText="pr. month"
+                      periodText="prev month"
                     />
                   )}
                   {glanceMetrics.gpYoY !== null && (
                     <DeltaRow
                       isPositive={glanceMetrics.gpYoY >= 0}
                       valueText={`${glanceMetrics.gpYoY >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.gpYoY))}%`}
-                      periodText="pr. year"
+                      periodText="prev year"
                     />
                   )}
                 </div>
@@ -1072,14 +1032,14 @@ export default function MonthView({
                     <DeltaRow
                       isPositive={glanceMetrics.opMoM >= 0}
                       valueText={`${glanceMetrics.opMoM >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.opMoM))}%`}
-                      periodText="pr. month"
+                      periodText="prev month"
                     />
                   )}
                   {glanceMetrics.opYoY !== null && (
                     <DeltaRow
                       isPositive={glanceMetrics.opYoY >= 0}
                       valueText={`${glanceMetrics.opYoY >= 0 ? "" : "-"}${Math.round(Math.abs(glanceMetrics.opYoY))}%`}
-                      periodText="pr. year"
+                      periodText="prev year"
                     />
                   )}
                 </div>

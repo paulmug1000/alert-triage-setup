@@ -323,6 +323,15 @@ export default function IntegrationsView({
             }
           }, 400);
         }
+      } else if (clientParam) {
+        setTimeout(() => {
+          const el = document.getElementById(`client-section-${encodeURIComponent(clientParam)}`);
+          if (el) {
+            el.scrollIntoView({ behavior: "smooth", block: "center" });
+            setHighlightedClient(clientParam);
+            setTimeout(() => setHighlightedClient(null), 3000);
+          }
+        }, 400);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -654,32 +663,39 @@ export default function IntegrationsView({
       }
 
       let passed = 0;
-      let failed = [];
+      const failed = [];
+      const queue = [...tasks];
+      const concurrency = Math.min(5, Math.max(1, queue.length));
 
       await Promise.all(
-        tasks.map(async ({ client, toolKey, toolName }) => {
-          const testKey = `${client.clientName}_${toolKey}`;
-          setBrokerTestingMap((m) => ({ ...m, [testKey]: true }));
-          try {
-            const q = new URLSearchParams({
-              tool: toolKey,
-              clientKey: client.clientName,
-              verify: "true"
-            });
-            if (client.masterSheetId) q.set("spreadsheetId", client.masterSheetId);
-            const res = await fetch(`/api/integrations/token?${q.toString()}`);
-            const data = await res.json();
-            setBrokerResultsMap((m) => ({ ...m, [testKey]: data }));
-            if (data.verified || (res.ok && data.success)) {
-              passed++;
-            } else {
+        Array.from({ length: concurrency }, async () => {
+          while (queue.length > 0) {
+            const item = queue.shift();
+            if (!item) break;
+            const { client, toolKey, toolName } = item;
+            const testKey = `${client.clientName}_${toolKey}`;
+            setBrokerTestingMap((m) => ({ ...m, [testKey]: true }));
+            try {
+              const q = new URLSearchParams({
+                tool: toolKey,
+                clientKey: client.clientName,
+                verify: "true"
+              });
+              if (client.masterSheetId) q.set("spreadsheetId", client.masterSheetId);
+              const res = await fetch(`/api/integrations/token?${q.toString()}`);
+              const data = await res.json();
+              setBrokerResultsMap((m) => ({ ...m, [testKey]: data }));
+              if (data.verified || (res.ok && data.success)) {
+                passed++;
+              } else {
+                failed.push(`${client.clientName} (${toolName})`);
+              }
+            } catch (err) {
+              setBrokerResultsMap((m) => ({ ...m, [testKey]: { success: false, error: err.message } }));
               failed.push(`${client.clientName} (${toolName})`);
+            } finally {
+              setBrokerTestingMap((m) => ({ ...m, [testKey]: false }));
             }
-          } catch (err) {
-            setBrokerResultsMap((m) => ({ ...m, [testKey]: { success: false, error: err.message } }));
-            failed.push(`${client.clientName} (${toolName})`);
-          } finally {
-            setBrokerTestingMap((m) => ({ ...m, [testKey]: false }));
           }
         })
       );

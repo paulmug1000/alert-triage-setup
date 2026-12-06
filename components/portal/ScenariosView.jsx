@@ -2,6 +2,8 @@ import React, { useState, useMemo, useEffect } from "react";
 import Spinner from "../Spinner";
 import Skeleton, { PerformanceSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
+import PortalErrorCard from "./PortalErrorCard";
+import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { PulseMath, mutateFYDataForScenarios, getDeepDiveType, buildDeepDiveData, formatMoney as universalFormatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
 import { isNoEndDateSentinel } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
@@ -516,83 +518,11 @@ export default function ScenariosView({
   };
 
   const getMarginBadgeStyle = (label, valStr) => {
-    if (!valStr || !String(valStr).includes("%")) return null;
-    const num = parseFloat(String(valStr).replace(/%/g, "")) / 100;
-    if (isNaN(num)) return null;
-
-    const t = performanceData?.thresholds || [0.495, 0.445, 0, 0, 0, 0.309, 0, 0, 0, 0, 0.145, 0.05, 0, 0, 0, 0.705, 0.66, 0.54];
-    const parseT = (idx, def) => {
-      const v = t[idx];
-      if (v === undefined || v === null || v === "") return def;
-      if (typeof v === "number") return v > 1 ? v / 100 : v;
-      const n = parseFloat(String(v).replace(/%/g, "").trim());
-      return isNaN(n) ? def : (String(v).includes("%") || n > 1 ? n / 100 : n);
-    };
-
-    const l = String(label || "").toLowerCase();
-    if (l.includes("gross profit margin")) {
-      const z42 = parseT(0, 0.495);
-      const z43 = parseT(1, 0.445);
-      if (num < z43) return { bg: "#f4cccc", color: "#0047AB" };
-      if (num <= z42) return { bg: "#fce5cd", color: "#0047AB" };
-      return { bg: "#d9ead3", color: "#0047AB" };
-    }
-    if (l.includes("overheads as %") || l.includes("overheads %")) {
-      const z47 = parseT(5, 0.309);
-      const z48 = parseT(6, 0);
-      if (num > z47) return { bg: "#f4cccc", color: "#0047AB" };
-      if (num >= z48) return { bg: "#d9ead3", color: "#0047AB" };
-      return { bg: "#fce5cd", color: "#0047AB" };
-    }
-    if (l.includes("operating profit %")) {
-      const z52 = parseT(10, 0.145);
-      const z53 = parseT(11, 0.05);
-      if (num < z53) return { bg: "#f4cccc", color: "#0047AB" };
-      if (num <= z52) return { bg: "#fce5cd", color: "#0047AB" };
-      return { bg: "#d9ead3", color: "#0047AB" };
-    }
-    if (l.includes("staff costs to") || l.includes("staff ratio")) {
-      const z57 = parseT(15, 0.705);
-      const z58 = parseT(16, 0.66);
-      const z59 = parseT(17, 0.54);
-      if (num < z59) return { bg: "#fce5cd", color: "#0047AB" };
-      if (num <= z58) return { bg: "#d9ead3", color: "#0047AB" };
-      if (num <= z57) return { bg: "#fce5cd", color: "#0047AB" };
-      return { bg: "#f4cccc", color: "#0047AB" };
-    }
-    return null;
+    return getMarginThresholdStyle(label, valStr, performanceData?.thresholds || []);
   };
 
   if (error && !activeYear) {
-    return (
-      <div
-        style={{
-          background: "#fef2f2",
-          border: "1px solid #fecaca",
-          borderRadius: "8px",
-          padding: "1.5rem",
-          color: "#991b1b",
-          margin: "1rem 0",
-        }}
-      >
-        <h4 style={{ margin: "0 0 6px 0", fontWeight: 700 }}>Unable to load scenario data</h4>
-        <p style={{ margin: "0 0 12px 0", fontSize: "14px" }}>{error}</p>
-        <button
-          onClick={onRefresh}
-          style={{
-            padding: "6px 14px",
-            background: "#dc2626",
-            color: "#ffffff",
-            border: "none",
-            borderRadius: "6px",
-            cursor: "pointer",
-            fontWeight: 600,
-          }}
-        >
-          Try again
-        </button>
-      </div>
-    );
+    return <PortalErrorCard title="Unable to load scenario data" error={error} onRetry={onRefresh} />;
   }
 
   if (!activeYear) {
@@ -627,24 +557,52 @@ export default function ScenariosView({
           padding: "0.25rem 0",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
             Scenario planning
           </h2>
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <span
-              style={{
-                padding: "2px 8px",
-                borderRadius: "10px",
-                fontSize: "11px",
-                fontWeight: 700,
-                background: "rgba(0, 71, 171, 0.08)",
-                color: "#0047AB",
-              }}
-            >
-              {activeYear?.fyLabel || activeYear?.displayTitle}
-            </span>
-          </div>
+          {years.length > 1 ? (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+              <button
+                type="button"
+                onClick={() => setSelectedYearIdx(Math.max(0, activeYearIdx - 1))}
+                disabled={activeYearIdx <= 0}
+                aria-label="Previous year"
+                title="Previous year"
+                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: activeYearIdx > 0 ? "#0047AB" : "#94a3b8", cursor: activeYearIdx > 0 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+              </button>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                {activeYear?.fyLabel || activeYear?.displayTitle}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedYearIdx(Math.min(years.length - 1, activeYearIdx + 1))}
+                disabled={activeYearIdx >= years.length - 1}
+                aria-label="Next year"
+                title="Next year"
+                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: activeYearIdx < years.length - 1 ? "#0047AB" : "#94a3b8", cursor: activeYearIdx < years.length - 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+              <span
+                style={{
+                  padding: "2px 8px",
+                  borderRadius: "10px",
+                  fontSize: "11px",
+                  fontWeight: 700,
+                  background: "rgba(0, 71, 171, 0.08)",
+                  color: "#0047AB",
+                }}
+              >
+                {activeYear?.fyLabel || activeYear?.displayTitle}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Controls */}
@@ -743,37 +701,8 @@ export default function ScenariosView({
         </div>
       </div>
 
-      {/* 1. TOP SECTION: Full Financial Year Performance Table with Navigation Arrows */}
+      {/* 1. TOP SECTION: Full Financial Year Performance Table */}
       <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
-        {activeYearIdx > 0 && (
-          <button
-            type="button"
-            className="fy-nav-arrow-left"
-            onClick={() => setSelectedYearIdx(Math.max(0, activeYearIdx - 1))}
-            title="Previous year"
-            style={{
-              position: "absolute",
-              left: "-42px",
-              top: "50%",
-              transform: "translateY(-50%)",
-              background: "transparent",
-              color: "#a2c4c9",
-              border: "none",
-              fontSize: "2.8rem",
-              fontWeight: "bold",
-              cursor: "pointer",
-              padding: "0",
-              zIndex: 10,
-              lineHeight: 1,
-              userSelect: "none",
-              transition: "color 0.2s",
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#8fb5bb")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "#a2c4c9")}
-          >
-            ‹
-          </button>
-        )}
 
         <div
           className="fy-table-scroll-wrapper"
@@ -1438,36 +1367,6 @@ export default function ScenariosView({
             </table>
           </div>
         </div>
-
-        {activeYearIdx < years.length - 1 && (
-          <button
-            type="button"
-            className="fy-nav-arrow-right"
-            onClick={() => setSelectedYearIdx(Math.min(years.length - 1, activeYearIdx + 1))}
-            title="Next year"
-            style={{
-              position: "absolute",
-              right: "-42px",
-              top: "50%",
-              transform: "translateY(-50%)",
-              background: "transparent",
-              color: "#a2c4c9",
-              border: "none",
-              fontSize: "2.8rem",
-              fontWeight: "bold",
-              cursor: "pointer",
-              padding: "0",
-              zIndex: 10,
-              lineHeight: 1,
-              userSelect: "none",
-              transition: "color 0.2s",
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#8fb5bb")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "#a2c4c9")}
-          >
-            ›
-          </button>
-        )}
       </div>
 
       {/* 3. BOTTOM SECTION: Pipeline Table (Exact 10 Columns Matching Original WebApp) */}
@@ -1838,18 +1737,10 @@ export default function ScenariosView({
             min-width: 1115px !important;
           }
         }
-        @media (orientation: landscape) and (max-width: 1024px) {
+        @media (orientation: landscape) and (max-height: 600px) {
           .fy-table-scroll-wrapper {
             margin: 0 !important;
             width: 100% !important;
-          }
-          .fy-nav-arrow-left {
-            left: -32px !important;
-            font-size: 2.4rem !important;
-          }
-          .fy-nav-arrow-right {
-            right: -32px !important;
-            font-size: 2.4rem !important;
           }
           .scenario-pipeline-table {
             font-size: 11px !important;
@@ -1861,17 +1752,9 @@ export default function ScenariosView({
           }
         }
         @media (max-width: 768px) and (orientation: portrait) {
-          .fy-nav-arrow-left {
-            left: 2px !important;
-            font-size: 2.2rem !important;
-          }
-          .fy-nav-arrow-right {
-            right: 2px !important;
-            font-size: 2.2rem !important;
-          }
           .fy-table-scroll-wrapper {
-            margin: 0 24px !important;
-            width: calc(100% - 48px) !important;
+            margin: 0 !important;
+            width: 100% !important;
           }
           .scenario-pipeline-table {
             font-size: 11px !important;

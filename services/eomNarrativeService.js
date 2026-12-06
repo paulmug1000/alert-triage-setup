@@ -1,7 +1,7 @@
 import zlib from "zlib";
 import { getDriveClient, getSlidesClient, getSheetsClient, getGoogleAuth, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
-import { anthropic } from "./claudeClient.js";
+import { invokeClaude } from "./aiGateway.js";
 import { logClaudeUsage_ } from "./systemConfig.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
@@ -846,27 +846,38 @@ export async function fetchOverheadTransactionContext_(sheets, {
         preloadClientRelationalInputsBundle(sbCtx, { source: "db", includeOutgoings: true, includeNbToFind: true }),
         loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
       ]);
-      const outgGrid = reconstructRelationalTabFromBundle(inpBundle, "Outgoings")?.valuesGrid || [];
-      const headerRow = outgGrid[0] || [];
-      const jsonRow = outgGrid[299] || [];
-
       let targetColIdx = -1;
-      for (let c = 1; c < headerRow.length; c++) {
-        if (parseHeaderToMonthKeyLocal_(headerRow[c]) === reportMonthKey) {
-          targetColIdx = c;
-          break;
-        }
-      }
-      if (targetColIdx === -1 && Array.isArray(tki?.fyCalendar?.months)) {
+      if (sbCtx?.stage1ReadMode === "pure_entity" && Array.isArray(tki?.fyCalendar?.months)) {
         const mIdx = tki.fyCalendar.months.findIndex((m) => m?.ym === reportMonthKey);
         if (mIdx >= 0 && mIdx < 36) {
           targetColIdx = mIdx < 12 ? 6 + mIdx : mIdx < 24 ? 21 + (mIdx - 12) : 36 + (mIdx - 24);
         }
       }
+      let outgGrid = null;
+      if (targetColIdx === -1) {
+        outgGrid = reconstructRelationalTabFromBundle(inpBundle, "Outgoings")?.valuesGrid || [];
+        const headerRow = outgGrid[0] || [];
+        for (let c = 1; c < headerRow.length; c++) {
+          if (parseHeaderToMonthKeyLocal_(headerRow[c]) === reportMonthKey) {
+            targetColIdx = c;
+            break;
+          }
+        }
+        if (targetColIdx === -1 && Array.isArray(tki?.fyCalendar?.months)) {
+          const mIdx = tki.fyCalendar.months.findIndex((m) => m?.ym === reportMonthKey);
+          if (mIdx >= 0 && mIdx < 36) {
+            targetColIdx = mIdx < 12 ? 6 + mIdx : mIdx < 24 ? 21 + (mIdx - 12) : 36 + (mIdx - 24);
+          }
+        }
+      }
 
       const rawCell =
         targetColIdx !== -1
-          ? (jsonRow[targetColIdx] || inpBundle?.nbRecord?.outgoings_rollups?.rows?.["299"]?.[String(targetColIdx)] || "")
+          ? (
+              inpBundle?.nbRecord?.outgoings_rollups?.rows?.["299"]?.[String(targetColIdx)] ||
+              (outgGrid?.[299]?.[targetColIdx]) ||
+              ""
+            )
           : "";
       const rawJson = String(rawCell || "").trim();
       if (rawJson.startsWith("[")) {
@@ -1872,11 +1883,17 @@ async function generateSingleSlideWithClaude_({
     const currentWords = countWords_(slide.draftText);
     const desiredMax = Math.min(lengthMetrics.maxAllowedWords, Math.max(12, Math.round(currentWords * 0.6)));
     const prevSample = sanitizeNarrativePunctuation_(slide.previousNarratives?.[0]?.text || "");
-    const tightenMsg = await anthropic.messages.create({
-      model: "claude-sonnet-4-6",
-      max_tokens: 600,
-      temperature: 0.15,
+    const tightenRes = await invokeClaude({
+      tier: "FAST",
       system: FRACTIONAL_FD_SYSTEM_PROMPT,
+      cacheSystem: true,
+      maxTokens: 600,
+      temperature: 0.15,
+      sheets,
+      automationCommanderSheetId: acId,
+      clientName: clientName || "",
+      feature: "narrative_shorten",
+      source: "narrative_workbench",
       messages: [
         {
           role: "user",
@@ -1890,22 +1907,7 @@ Output ONLY the shortened narrative text.`
         }
       ]
     });
-    await logClaudeUsage_(
-      sheets,
-      acId,
-      clientName || "",
-      "narrative_shorten",
-      tightenMsg.usage?.input_tokens || 0,
-      tightenMsg.usage?.output_tokens || 0,
-      "narrative_workbench"
-    ).catch(() => { });
-    const shortened = sanitizeNarrativePunctuation_(
-      (tightenMsg.content || [])
-        .filter(b => b.type === "text")
-        .map(b => b.text)
-        .join("\n")
-        .trim()
-    );
+    const shortened = sanitizeNarrativePunctuation_(tightenRes.text || "");
     return shortened || sanitizeNarrativePunctuation_(slide.draftText);
   }
 
@@ -1953,24 +1955,21 @@ Output ONLY the shortened narrative text.`
     text: promptText
   });
 
-  const msg = await anthropic.messages.create({
-    model: "claude-sonnet-4-6",
-    max_tokens: 900,
-    temperature: 0.2,
+  const primaryRes = await invokeClaude({
+    tier: "STANDARD",
     system: FRACTIONAL_FD_SYSTEM_PROMPT,
+    cacheSystem: true,
+    maxTokens: 900,
+    temperature: 0.2,
+    sheets,
+    automationCommanderSheetId: acId,
+    clientName: clientName || "",
+    feature: `eom_narrative_slide_${slide.slideNumber}`,
+    source: "reporting_narrative",
     messages: [{ role: "user", content: userContentBlocks }]
   });
 
-  let generatedText = sanitizeNarrativePunctuation_(
-    (msg.content || [])
-      .filter(block => block.type === "text")
-      .map(block => block.text)
-      .join("\n")
-      .trim()
-  );
-
-  let totalInputTokens = msg.usage?.input_tokens || 0;
-  let totalOutputTokens = msg.usage?.output_tokens || 0;
+  let generatedText = sanitizeNarrativePunctuation_(primaryRes.text || "");
 
   // Deterministic post-generation word-count enforcement:
   // If Claude exceeded maxAllowedWords (and user didn't explicitly ask for extra detail in steerText),
@@ -1988,11 +1987,17 @@ Output ONLY the shortened narrative text.`
         ? lengthMetrics.targetBullets + 1
         : lengthMetrics.targetBullets;
 
-    const tightenMsg = await anthropic.messages.create({
-      model: "claude-sonnet-4-6",
-      max_tokens: 600,
-      temperature: 0.1,
+    const tightenRes2 = await invokeClaude({
+      tier: "FAST",
       system: FRACTIONAL_FD_SYSTEM_PROMPT,
+      cacheSystem: true,
+      maxTokens: 600,
+      temperature: 0.1,
+      sheets,
+      automationCommanderSheetId: acId,
+      clientName: clientName || "",
+      feature: "narrative_tighten",
+      source: "reporting_narrative",
       messages: [
         {
           role: "user",
@@ -2013,31 +2018,11 @@ Output ONLY the condensed narrative text.`
       ]
     });
 
-    const tightenedText = sanitizeNarrativePunctuation_(
-      (tightenMsg.content || [])
-        .filter(b => b.type === "text")
-        .map(b => b.text)
-        .join("\n")
-        .trim()
-    );
+    const tightenedText = sanitizeNarrativePunctuation_(tightenRes2.text || "");
 
     if (tightenedText) {
       generatedText = tightenedText;
     }
-    totalInputTokens += tightenMsg.usage?.input_tokens || 0;
-    totalOutputTokens += tightenMsg.usage?.output_tokens || 0;
-  }
-
-  if (acId) {
-    logClaudeUsage_(
-      sheets,
-      acId,
-      clientName,
-      `eom_narrative_slide_${slide.slideNumber}`,
-      totalInputTokens,
-      totalOutputTokens,
-      "reporting_narrative"
-    ).catch(() => { });
   }
 
   return sanitizeNarrativePunctuation_(generatedText);

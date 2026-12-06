@@ -17,6 +17,7 @@ import {
 import { unwrapSheetId, sanitizeFormulaInput } from "./userPermissions.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
 import { resolveAuthoritativeJobAnchor } from "./relationalJobsService.js";
+import { loadAccountingCatalogDirect } from "./relationalJobReadService.js";
 import { runNativeMasterAmdAction } from "./masterSyncEngine.js";
 import {
   probeExternalAccountingFingerprint,
@@ -848,6 +849,7 @@ export async function getAccountingCatalog({
   itemType = "invoice",
   lookbackMonths = 3,
   targetJob = null,
+  _forceStage1ReadMode = null,
 } = {}) {
   if (itemType !== "invoice" && itemType !== "directCost") {
     throw new Error("Invalid itemType. Must be 'invoice' or 'directCost'.");
@@ -860,10 +862,26 @@ export async function getAccountingCatalog({
     cleanClientSheetId,
     cleanMasterSheetId,
     resolvedClientName,
+    supaCtx,
   } = await resolveSheetContextIds_(sheets, clientSheetId, masterSheetId, clientName);
 
   if (!cleanClientSheetId) {
     throw new Error("Missing clientSheetId");
+  }
+
+  const effectiveStage1Mode = _forceStage1ReadMode || supaCtx?.stage1ReadMode || "legacy_grid";
+  const canUseDirectCatalog =
+    Boolean(supaCtx?.clientId) &&
+    supaCtx?.jobsMode === "relational" &&
+    supaCtx?.masterIngestionMode === "relational";
+
+  if (effectiveStage1Mode === "pure_entity" && canUseDirectCatalog) {
+    return loadAccountingCatalogDirect({
+      sbCtx: supaCtx,
+      itemType,
+      targetJob,
+      lookbackMonths: cleanLookback,
+    });
   }
 
   const shared = await getSharedClientConfirmedAndKeyInfo(sheets, cleanClientSheetId, {
@@ -1124,7 +1142,7 @@ export async function getAccountingCatalog({
   assignedToOtherJobs.sort(sortRanked);
   assignedToCurrentJob.sort((a, b) => (b.dateTs || 0) - (a.dateTs || 0));
 
-  return {
+  const legacyPayload = {
     success: true,
     hasAccounting: true,
     clientName: resolvedClientName,
@@ -1136,6 +1154,30 @@ export async function getAccountingCatalog({
     assignedToCurrentJob,
     assignedToOtherJobs,
   };
+  if (effectiveStage1Mode === "shadow_entity" && canUseDirectCatalog) {
+    try {
+      const directRes = await loadAccountingCatalogDirect({
+        sbCtx: supaCtx,
+        itemType,
+        targetJob,
+        lookbackMonths: cleanLookback,
+      });
+      if (
+        directRes.unassigned.length !== legacyPayload.unassigned.length ||
+        directRes.assignedToCurrentJob.length !== legacyPayload.assignedToCurrentJob.length ||
+        directRes.assignedToOtherJobs.length !== legacyPayload.assignedToOtherJobs.length
+      ) {
+        console.warn(
+          `[Stage1 shadow] accounting_catalog(${itemType}) count mismatch for ${resolvedClientName || cleanClientSheetId}: ` +
+            `legacy=(${legacyPayload.unassigned.length}/${legacyPayload.assignedToCurrentJob.length}/${legacyPayload.assignedToOtherJobs.length}), ` +
+            `direct=(${directRes.unassigned.length}/${directRes.assignedToCurrentJob.length}/${directRes.assignedToOtherJobs.length})`
+        );
+      }
+    } catch (shadowErr) {
+      console.warn(`[Stage1 shadow] accounting_catalog(${itemType}) compare error:`, shadowErr?.message);
+    }
+  }
+  return legacyPayload;
 }
 
 /**
@@ -1264,7 +1306,7 @@ export async function refreshAccountingCatalogSource({
         dcaGrid = cfg.data_chg_alert_grid;
       }
     }
-    if (sb && (keyInfoGrid.length === 0 || dcaGrid.length === 0)) {
+    if (sb && !supaCtx.gridStorageRetired && supaCtx.stage1ReadMode !== "pure_entity" && (keyInfoGrid.length === 0 || dcaGrid.length === 0)) {
       const missingTabs = [
         ...(keyInfoGrid.length === 0 ? ["KeyInfo"] : []),
         ...(dcaGrid.length === 0 ? ["DataChgAlert"] : []),

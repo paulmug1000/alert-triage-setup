@@ -3264,6 +3264,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
                       if (Array.isArray(r?.data?.data_chg_alert_grid) && r.data.data_chg_alert_grid.length > 0) {
                         return { data: { values_grid: r.data.data_chg_alert_grid } };
                       }
+                      if (supaCtx.gridStorageRetired || supaCtx.stage1ReadMode === "pure_entity") {
+                        return { data: { values_grid: null } };
+                      }
                       return sb
                         .from("master_sheet_grids")
                         .select("values_grid")
@@ -4903,8 +4906,18 @@ export async function handleBuildCachedAlertOptions(req, res, sheets) {
                 includeConfirmed: true,
                 includePipeline: true,
               });
-              sharedData.confirmedDataWide = buildRelationalFormattedTabRowsFromBundle(relJobsBundle, "Confirmed")?.rows || [];
-              sharedData.pipelineData = buildRelationalFormattedTabRowsFromBundle(relJobsBundle, "Pipeline")?.rows || [];
+              if (optSbCtx.stage1ReadMode === "pure_entity") {
+                const { buildTypedJobReadRecordsFromBundle, buildCompatRowArrayFromTypedRecords } = await import("./relationalJobReadService.js");
+                sharedData.confirmedDataWide = buildCompatRowArrayFromTypedRecords(
+                  buildTypedJobReadRecordsFromBundle(relJobsBundle, "Confirmed", { maxColLimit: 107 })
+                );
+                sharedData.pipelineData = buildCompatRowArrayFromTypedRecords(
+                  buildTypedJobReadRecordsFromBundle(relJobsBundle, "Pipeline", { maxColLimit: 107 })
+                );
+              } else {
+                sharedData.confirmedDataWide = buildRelationalFormattedTabRowsFromBundle(relJobsBundle, "Confirmed")?.rows || [];
+                sharedData.pipelineData = buildRelationalFormattedTabRowsFromBundle(relJobsBundle, "Pipeline")?.rows || [];
+              }
               sharedData.relLookup = relJobsBundle?.relLookup || null;
               console.log(`  ⚡ Loaded formatted relational job options data for ${clientName}`);
             } else {

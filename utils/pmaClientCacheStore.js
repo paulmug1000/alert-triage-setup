@@ -9,7 +9,7 @@ function isValidCacheKeyPart(val) {
  * epochs so stale in-flight prefetches that began before a mutation cannot
  * repopulate cleared caches when they resolve later.
  */
-export function createPmaClientCacheStore(maxClients = 12) {
+export function createPmaClientCacheStore(maxClients = 35) {
   const cache = Object.create(null);
   const invalidatedSeq = Object.create(null);
   let seq = 0;
@@ -22,6 +22,7 @@ export function createPmaClientCacheStore(maxClients = 12) {
     if (!clientEntry) return null;
     const entry = clientEntry[dataType];
     if (!entry) return null;
+    clientEntry.lastAccessed = Date.now();
     const age = Date.now() - (entry.timestamp || 0);
     return {
       data: entry.data,

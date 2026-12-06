@@ -66,6 +66,10 @@ import {
   compactGrid2D,
 } from "./gasRuntime/masterFormulaEngine.js";
 import {
+  STAGE1_RELATIONAL_COMP_TABS,
+  evaluateStage1MasterComparisonTabDirect,
+} from "./relationalMasterPlTimeService.js";
+import {
   PHASE7A_REPLACED_COMP_TABS,
   computeAndPersistRelationalDiscrepancies,
   serializeRelationalComparisonToGrid,
@@ -612,7 +616,7 @@ export async function syncMasterContextGridsToConfig(ctxOrClientName, partialGri
 
 export async function computeAndPersistNativeMasterComparisons(
   ctxOrClientName,
-  { requestedCrmMode = null, updateBackfillTimestamp = false, source = "auto", domains = null } = {}
+  { requestedCrmMode = null, updateBackfillTimestamp = false, source = "auto", domains = null, _forceStage1ReadMode = null } = {}
 ) {
   const ctx =
     ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
@@ -778,12 +782,50 @@ export async function computeAndPersistNativeMasterComparisons(
       }
     }
 
-    const evalRes = await evaluateNativeMasterComparisonsInMemory(ctx, {
-      source,
-      requestedCrmMode,
-      domains: effectiveDomains,
-      skipPhase7aReplaced: compExecMode === "relational",
-    });
+    const effectiveStage1Mode = _forceStage1ReadMode || ctx.stage1ReadMode || "legacy_grid";
+    const useDirectStage1Tabs =
+      compExecMode === "relational" && effectiveStage1Mode === "pure_entity";
+
+    let evalRes;
+    if (useDirectStage1Tabs) {
+      const targetStage1Tabs = effectiveDomains
+        ? [...new Set(effectiveDomains.flatMap((d) => MASTER_COMP_DOMAIN_SPEC[d]?.tabs || []))].filter((t) =>
+          STAGE1_RELATIONAL_COMP_TABS.includes(t)
+        )
+        : [...STAGE1_RELATIONAL_COMP_TABS];
+      const stage1Grids = {};
+      if (targetStage1Tabs.length > 0) {
+        await Promise.all(
+          targetStage1Tabs.map(async (tabName) => {
+            stage1Grids[tabName] = await evaluateStage1MasterComparisonTabDirect(ctx, tabName);
+          })
+        );
+      }
+      evalRes = {
+        source: "db_direct",
+        domains: normalizeMasterComparisonDomains(effectiveDomains) || [...VALID_MASTER_COMP_DOMAINS],
+        grids: stage1Grids,
+        summary: {
+          confirmedInvoicesScanned: 0,
+          confirmedDirectCostsScanned: 0,
+          invDiscrepancyCount: 0,
+          dirDiscrepancyCount: 0,
+          crmDiscrepancyCount: 0,
+          crmDashDiscrepancyCount: 0,
+          crmAppDiscrepancyCount: 0,
+        },
+        crmMode: requestedCrmMode || "Pipeline",
+        crmDealsCount: 0,
+        sheetJobsCount: 0,
+      };
+    } else {
+      evalRes = await evaluateNativeMasterComparisonsInMemory(ctx, {
+        source,
+        requestedCrmMode,
+        domains: effectiveDomains,
+        skipPhase7aReplaced: compExecMode === "relational",
+      });
+    }
 
     const nowIso = new Date().toISOString();
     const rawSummary = evalRes.summary;
@@ -1043,7 +1085,7 @@ async function fetchRelationalMasterCompLatestUpdatedMs_(supabase, clientId, sco
 export async function loadPersistedOrEvaluateMasterComparisonTab(
   ctxOrClientName,
   tabName,
-  { maxAgeMs = 0, allowRecompute = true } = {}
+  { maxAgeMs = 0, allowRecompute = true, _forceStage1ReadMode = null } = {}
 ) {
   const ctx =
     ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
@@ -1059,6 +1101,15 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
     PHASE7A_REPLACED_COMP_TABS.includes(tabName)
   ) {
     return serializeRelationalComparisonToGrid(ctx, tabName);
+  }
+
+  const effectiveStage1Mode = _forceStage1ReadMode || ctx.stage1ReadMode || "legacy_grid";
+  if (
+    effectiveStage1Mode === "pure_entity" &&
+    STAGE1_RELATIONAL_COMP_TABS.includes(tabName) &&
+    _forceStage1ReadMode === "pure_entity"
+  ) {
+    return evaluateStage1MasterComparisonTabDirect(ctx, tabName);
   }
 
   const clientKey = String(ctx.clientName || "").trim().toLowerCase();

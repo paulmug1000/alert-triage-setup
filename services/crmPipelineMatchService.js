@@ -14,6 +14,7 @@ import { invalidatePmaClientCache } from "./cacheService.js";
 import { applyBlankCodePipelineMatchesDirect } from "./relationalViewsService.js";
 import { preloadClientRelationalMasterBundle, reconstructRelationalMasterTabFromBundle } from "./relationalMasterService.js";
 import { preloadClientRelationalJobsBundle, buildRelationalFormattedTabRowsFromBundle } from "./relationalJobsService.js";
+import { buildTypedJobReadRecordsFromBundle, buildCompatRowArrayFromTypedRecords } from "./relationalJobReadService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { sanitizeFormulaInput } from "../utils/helpers.js";
@@ -276,7 +277,12 @@ export async function scanBlankCodePipelineMatches({ clientName, masterSheetId }
   const jobUuidByRowNum = new Map();
   if (isRelJobs) {
     const jobsBundle = await preloadClientRelationalJobsBundle(supaCtx, { source: "db" });
-    rawPipeGrid = buildRelationalFormattedTabRowsFromBundle(jobsBundle, "Pipeline")?.rows || [];
+    rawPipeGrid =
+      supaCtx?.stage1ReadMode === "pure_entity"
+        ? buildCompatRowArrayFromTypedRecords(
+          buildTypedJobReadRecordsFromBundle(jobsBundle, "Pipeline", { maxColLimit: 107 })
+        )
+        : buildRelationalFormattedTabRowsFromBundle(jobsBundle, "Pipeline")?.rows || [];
     const tabMap = jobsBundle?.relLookup?.jobsByTabAndRow;
     if (tabMap instanceof Map) {
       for (const [k, j] of tabMap.entries()) {

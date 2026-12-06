@@ -114,6 +114,8 @@ export default function HomeView({
     } catch { }
   }, []);
 
+  const isTestClientRecord = (c) => String(c?.clientName || "").trim().toUpperCase() === "APPTEST";
+
   // Filter clients to those the current user has access to
   const effectiveClients = (clients && clients.length > 0) ? clients : integrationsData;
   const authorizedClients = useMemo(() => {
@@ -123,6 +125,12 @@ export default function HomeView({
     }
     return list;
   }, [effectiveClients, user, managedClient]);
+
+  // Production KPI counts exclude APPTEST unless APPTEST is explicitly selected as managedClient
+  const productionClientsForKpi = useMemo(() => {
+    if (managedClient?.clientName) return authorizedClients;
+    return authorizedClients.filter((c) => !isTestClientRecord(c));
+  }, [authorizedClients, managedClient]);
 
   // Fetch integration and setup statuses only if not already provided by parent TriageSystem
   useEffect(() => {
@@ -194,27 +202,27 @@ export default function HomeView({
     return counts;
   }, [clientsWithFlags, authorizedProactiveAlerts, user, isAdmin, assignedByClient, assignedAppIds]);
 
-  // Total alerts needing processing across all authorized clients (or managed client)
+  // Total alerts needing processing across production clients (or selected managed client)
   const totalAlertsCount = useMemo(() => {
     if (managedClient?.clientName) {
       const target = managedClient.clientName.toLowerCase();
       const matchKey = Object.keys(clientAlertCounts).find(k => k.toLowerCase() === target);
       return matchKey ? (clientAlertCounts[matchKey] || 0) : (clientAlertCounts[managedClient.clientName] || 0);
     }
-    return Object.values(clientAlertCounts).reduce((acc, count) => acc + count, 0);
-  }, [clientAlertCounts, managedClient]);
+    return productionClientsForKpi.reduce((acc, c) => acc + (clientAlertCounts[c.clientName] || 0), 0);
+  }, [clientAlertCounts, managedClient, productionClientsForKpi]);
 
 
-  // Clients that are not yet fully set up
+  // Clients that are not yet fully set up (exclude APPTEST from production banner unless selected)
   const clientsPendingSetup = useMemo(() => {
-    return authorizedClients.filter((c) => {
+    return productionClientsForKpi.filter((c) => {
       const statusObj = clientIntegrationsMap[c.clientName.toLowerCase()];
       if (!statusObj) return false;
       const isSetupMode = Boolean(statusObj.setupMode || statusObj.isSetupMode);
       const missingRequired = statusObj.allRequiredToolsConnected === false;
       return isSetupMode || missingRequired;
     });
-  }, [authorizedClients, clientIntegrationsMap]);
+  }, [productionClientsForKpi, clientIntegrationsMap]);
 
   // Filtered clients for the client summary table
   const filteredClients = useMemo(() => {
@@ -615,14 +623,14 @@ export default function HomeView({
               {!triageComplete
                 ? (managedClient?.clientName
                   ? `Active discrepancies and proactive alerts for ${managedClient.clientName}.`
-                  : `Total active discrepancies and proactive alerts across all ${authorizedClients.length} clients.`)
+                  : `Total active discrepancies and proactive alerts across ${productionClientsForKpi.length} active clients.`)
                 : totalAlertsCount === 0
                   ? (managedClient?.clientName
                     ? `All alerts for ${managedClient.clientName} are currently clear.`
-                    : "There are no active alerts across your clients.")
+                    : "There are no active alerts across your active clients.")
                   : (managedClient?.clientName
                     ? `Active discrepancies and proactive alerts for ${managedClient.clientName}.`
-                    : `Total active discrepancies and proactive alerts across all ${authorizedClients.length} clients.`)}
+                    : `Total active discrepancies and proactive alerts across ${productionClientsForKpi.length} active clients.`)}
             </p>
           </div>
 
@@ -1082,7 +1090,25 @@ export default function HomeView({
                     >
                       {/* Client Name */}
                       <td style={{ padding: "10px 14px", fontWeight: "600", color: "#0F172A" }}>
-                        {client.clientName}
+                        <span>{client.clientName}</span>
+                        {isTestClientRecord(client) && (
+                          <span
+                            title="Test environment client — excluded from production KPI totals"
+                            style={{
+                              marginLeft: "7px",
+                              padding: "1px 6px",
+                              borderRadius: "4px",
+                              fontSize: "10px",
+                              fontWeight: "700",
+                              background: "#F1F5F9",
+                              color: "#64748B",
+                              border: "1px solid #CBD5E1",
+                              verticalAlign: "middle",
+                            }}
+                          >
+                            Test
+                          </span>
+                        )}
                       </td>
 
                       {/* Setup status */}

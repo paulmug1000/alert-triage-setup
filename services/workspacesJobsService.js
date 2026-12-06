@@ -73,6 +73,11 @@ import {
   loadRelationalKeyInfoContext,
 } from "./relationalFinancialViewHelper.js";
 import { recomputeClientComparisonsInSupabase } from "./masterSyncEngine.js";
+import {
+  buildDirectCostsJobsDirectFromBundle,
+  buildInvoiceJobsDirectFromBundle,
+  buildAllClientJobsDirectFromBundle,
+} from "./relationalJobReadService.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
 import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import {
@@ -404,31 +409,35 @@ export function sortAssignmentJobsByRelevance_(jobs = [], parseDateFn = parseShe
 }
 
 export async function handleGetDirectCostsJobs(req, res, sheets) {
-  const { clientSheetId, showAll, bypassCache, _forceJobsReadMode } = req.body;
+  const { clientSheetId, showAll, bypassCache, _forceJobsReadMode, _forceStage1ReadMode } = req.body;
   if (!clientSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId" });
   try {
     const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
     const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null);
+    const effectiveStage1Mode = _forceStage1ReadMode || sbCtx?.stage1ReadMode || "legacy_grid";
     const useRelationalReads =
       _forceJobsReadMode === "relational"
         ? true
         : _forceJobsReadMode === "grid"
           ? false
           : (sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational");
-    const cacheKey = _forceJobsReadMode
-      ? `pulse:pma:direct_costs_jobs:${sheetIdClean}:probe:${_forceJobsReadMode}:${showAll ? "all" : "active"}`
-      : `pulse:pma:direct_costs_jobs:${sheetIdClean}:${showAll ? "all" : "active"}`;
+    const isProbe = Boolean(_forceJobsReadMode || _forceStage1ReadMode);
+    const cacheKey = isProbe
+      ? `pulse:pma:direct_costs_jobs:${sheetIdClean}:probe:${_forceJobsReadMode || "auto"}:${effectiveStage1Mode}:${showAll ? "all" : "active"}`
+      : `pulse:pma:direct_costs_jobs:${sheetIdClean}:${effectiveStage1Mode}:${showAll ? "all" : "active"}`;
 
     const result = await resolvePortalCache({
       cacheKey,
-      bypassCache: Boolean(bypassCache || _forceJobsReadMode),
+      bypassCache: Boolean(bypassCache || isProbe),
       l1TtlSecs: 120,
-      redisTtlSecs: _forceJobsReadMode ? 10 : 86400,
+      redisTtlSecs: isProbe ? 10 : 86400,
       isValidPayload: (c) => c && Array.isArray(c.jobs) && c.directCostsMode !== undefined && c.schemaV === 2,
       fetchFreshFn: async () => {
         let rows = [];
         let directCostsMode = "Contractors";
         let relLookup = null;
+        let preloadedBundle = null;
+        let sharedKiMeta = null;
         const extLinksPromise = sbCtx?.clientId
           ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
           : Promise.resolve({ byJobId: {}, byTabRow: {} });
@@ -443,7 +452,17 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
             preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }),
           ]);
           if (relBundle?.tabHeaders?.Confirmed) {
+            preloadedBundle = relBundle;
+            sharedKiMeta = sharedKi;
             directCostsMode = sharedKi.directCostsMode || "Contractors";
+            if (effectiveStage1Mode === "pure_entity") {
+              const extLinksMap = await extLinksPromise.catch(() => ({ byJobId: {}, byTabRow: {} }));
+              return buildDirectCostsJobsDirectFromBundle(relBundle, {
+                showAll: Boolean(showAll),
+                sharedMeta: { directCostsMode },
+                extLinksMap,
+              });
+            }
             rows = buildRelationalFormattedTabRowsFromBundle(relBundle, "Confirmed", { maxColLimit: 107 }).rows;
             relLookup = relBundle.relLookup || null;
           } else {
@@ -605,7 +624,22 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
 
         const sortedJobs = sortAssignmentJobsByRelevance_(jobs, parseSheetDateLocal);
 
-        return { success: true, schemaV: 2, jobs: sortedJobs, directCostsMode };
+        const payload = { success: true, schemaV: 2, jobs: sortedJobs, directCostsMode };
+        if (effectiveStage1Mode === "shadow_entity" && preloadedBundle) {
+          try {
+            const directRes = buildDirectCostsJobsDirectFromBundle(preloadedBundle, {
+              showAll: Boolean(showAll),
+              sharedMeta: { directCostsMode: sharedKiMeta?.directCostsMode || directCostsMode },
+              extLinksMap,
+            });
+            if (directRes.jobs.length !== payload.jobs.length) {
+              console.warn(`[Stage1 shadow] direct_costs_jobs count mismatch for ${sbCtx?.clientName || sheetIdClean}: legacy=${payload.jobs.length}, direct=${directRes.jobs.length}`);
+            }
+          } catch (shadowErr) {
+            console.warn(`[Stage1 shadow] direct_costs_jobs compare error:`, shadowErr?.message);
+          }
+        }
+        return payload;
       },
     });
 
@@ -617,31 +651,34 @@ export async function handleGetDirectCostsJobs(req, res, sheets) {
 }
 
 export async function handleGetInvoiceJobs(req, res, sheets) {
-  const { clientSheetId, showAll, bypassCache, _forceJobsReadMode } = req.body;
+  const { clientSheetId, showAll, bypassCache, _forceJobsReadMode, _forceStage1ReadMode } = req.body;
   if (!clientSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId" });
   try {
     const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
     const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null);
+    const effectiveStage1Mode = _forceStage1ReadMode || sbCtx?.stage1ReadMode || "legacy_grid";
     const useRelationalReads =
       _forceJobsReadMode === "relational"
         ? true
         : _forceJobsReadMode === "grid"
           ? false
           : (sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational");
-    const cacheKey = _forceJobsReadMode
-      ? `pulse:pma:invoice_jobs:${sheetIdClean}:probe:${_forceJobsReadMode}:${showAll ? "all" : "active"}`
-      : `pulse:pma:invoice_jobs:${sheetIdClean}:${showAll ? "all" : "active"}`;
+    const isProbe = Boolean(_forceJobsReadMode || _forceStage1ReadMode);
+    const cacheKey = isProbe
+      ? `pulse:pma:invoice_jobs:${sheetIdClean}:probe:${_forceJobsReadMode || "auto"}:${effectiveStage1Mode}:${showAll ? "all" : "active"}`
+      : `pulse:pma:invoice_jobs:${sheetIdClean}:${effectiveStage1Mode}:${showAll ? "all" : "active"}`;
 
     const result = await resolvePortalCache({
       cacheKey,
-      bypassCache: Boolean(bypassCache || _forceJobsReadMode),
+      bypassCache: Boolean(bypassCache || isProbe),
       l1TtlSecs: 120,
-      redisTtlSecs: _forceJobsReadMode ? 10 : 86400,
+      redisTtlSecs: isProbe ? 10 : 86400,
       isValidPayload: (c) => c && Array.isArray(c.jobs) && c.hasAccountingIntegration !== undefined && c.schemaV === 2,
       fetchFreshFn: async () => {
         let shared = null;
         let rows = [];
         let relLookup = null;
+        let preloadedBundle = null;
         const extLinksPromise = sbCtx?.clientId
           ? getExternalSheetLinksMapForClient(sbCtx.clientId).catch(() => ({ byJobId: {}, byTabRow: {} }))
           : Promise.resolve({ byJobId: {}, byTabRow: {} });
@@ -657,6 +694,19 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
           ]);
           if (relBundle?.tabHeaders?.Confirmed) {
             shared = sharedKi;
+            preloadedBundle = relBundle;
+            if (effectiveStage1Mode === "pure_entity") {
+              const extLinksMap = await extLinksPromise.catch(() => ({ byJobId: {}, byTabRow: {} }));
+              return buildInvoiceJobsDirectFromBundle(relBundle, {
+                showAll: Boolean(showAll),
+                sharedMeta: {
+                  accountingTool: sharedKi?.accountingTool || "None",
+                  crmTool: sharedKi?.crmTool || "None",
+                  crmDrives: sharedKi?.crmDrives || "NA",
+                },
+                extLinksMap,
+              });
+            }
             rows = buildRelationalFormattedTabRowsFromBundle(relBundle, "Confirmed", { maxColLimit: 107 }).rows;
             relLookup = relBundle.relLookup || null;
           } else {
@@ -793,7 +843,22 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
 
         const sortedJobs = sortAssignmentJobsByRelevance_(jobs, parseSheetDateLocal);
 
-        return { success: true, schemaV: 2, jobs: sortedJobs, accountingTool, crmTool, crmDrives, hasAccountingIntegration };
+        const payload = { success: true, schemaV: 2, jobs: sortedJobs, accountingTool, crmTool, crmDrives, hasAccountingIntegration };
+        if (effectiveStage1Mode === "shadow_entity" && preloadedBundle) {
+          try {
+            const directRes = buildInvoiceJobsDirectFromBundle(preloadedBundle, {
+              showAll: Boolean(showAll),
+              sharedMeta: { accountingTool, crmTool, crmDrives },
+              extLinksMap,
+            });
+            if (directRes.jobs.length !== payload.jobs.length) {
+              console.warn(`[Stage1 shadow] invoice_jobs count mismatch for ${sbCtx?.clientName || sheetIdClean}: legacy=${payload.jobs.length}, direct=${directRes.jobs.length}`);
+            }
+          } catch (shadowErr) {
+            console.warn(`[Stage1 shadow] invoice_jobs compare error:`, shadowErr?.message);
+          }
+        }
+        return payload;
       },
     });
 
@@ -805,7 +870,7 @@ export async function handleGetInvoiceJobs(req, res, sheets) {
 }
 
 export async function handleGetAllClientJobs(req, res, sheets) {
-  const { clientSheetId, tabName = "All", bypassCache, _forceJobsReadMode } = req.body;
+  const { clientSheetId, tabName = "All", bypassCache, _forceJobsReadMode, _forceStage1ReadMode } = req.body;
   if (!clientSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId" });
   if (tabName && tabName !== "All" && tabName !== "Confirmed" && tabName !== "Pipeline") {
     return res.status(400).json({ success: false, error: "Invalid tabName. Must be All, Confirmed, or Pipeline." });
@@ -813,26 +878,28 @@ export async function handleGetAllClientJobs(req, res, sheets) {
   try {
     const sheetIdClean = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
     const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null);
+    const effectiveStage1Mode = _forceStage1ReadMode || sbCtx?.stage1ReadMode || "legacy_grid";
     const useRelationalReads =
       _forceJobsReadMode === "relational"
         ? true
         : _forceJobsReadMode === "grid"
           ? false
           : (sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational");
-    const cacheKey = _forceJobsReadMode
-      ? `pulse:pma:jobs:${sheetIdClean}:probe:${_forceJobsReadMode}:${tabName || "All"}`
-      : `pulse:pma:jobs:${sheetIdClean}:${tabName || "All"}`;
+    const isProbe = Boolean(_forceJobsReadMode || _forceStage1ReadMode);
+    const cacheKey = isProbe
+      ? `pulse:pma:jobs:${sheetIdClean}:probe:${_forceJobsReadMode || "auto"}:${effectiveStage1Mode}:${tabName || "All"}`
+      : `pulse:pma:jobs:${sheetIdClean}:${effectiveStage1Mode}:${tabName || "All"}`;
 
-    if (bypassCache && !_forceJobsReadMode && sbCtx?.clientName) {
+    if (bypassCache && !isProbe && sbCtx?.clientName) {
       invalidateMasterEngineCache(sbCtx.clientName, "client", tabName === "All" ? ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs", "Outgoings"] : [tabName]);
       await invalidatePmaClientCache(sheetIdClean, sbCtx?.masterSheetId || null, ["jobs"]).catch(() => { });
     }
 
     const result = await resolvePortalCache({
       cacheKey,
-      bypassCache: Boolean(bypassCache || _forceJobsReadMode),
+      bypassCache: Boolean(bypassCache || isProbe),
       l1TtlSecs: 120,
-      redisTtlSecs: _forceJobsReadMode ? 10 : 1800,
+      redisTtlSecs: isProbe ? 10 : 1800,
       isValidPayload: (c) => c && Array.isArray(c.jobs) && c.hasAccountingIntegration !== undefined && c.splitEnabled !== undefined && c.externalSheetLinkingEnabled !== undefined,
       fetchFreshFn: async () => {
         const NOTE_COL_INDICES = [0, 41, 48, 55, 75, 82, 89];
@@ -861,6 +928,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
 
         let shared = null;
         let relLookup = null;
+        let preloadedBundle = null;
         let confRows = [];
         let pipeRows = [];
         const initialConfNoteCap = 600;
@@ -891,6 +959,20 @@ export async function handleGetAllClientJobs(req, res, sheets) {
           );
           if (hasRequiredTabHeaders) {
             usedRelationalReadPath = true;
+            preloadedBundle = relBundle;
+            if (effectiveStage1Mode === "pure_entity") {
+              const extLinksMapDirect = await extLinksPromise.catch(() => ({ byJobId: {}, byTabRow: {} }));
+              const deletedConfEntriesDirect = new Set(memoryCache.get(`deleted_job_rows:${sheetIdClean}:confirmed`) || []);
+              const deletedPipeEntriesDirect = new Set(memoryCache.get(`deleted_job_rows:${sheetIdClean}:pipeline`) || []);
+              return buildAllClientJobsDirectFromBundle(relBundle, {
+                tabName,
+                sbCtx,
+                shared,
+                extLinksMap: extLinksMapDirect,
+                deletedConfEntries: deletedConfEntriesDirect,
+                deletedPipeEntries: deletedPipeEntriesDirect,
+              });
+            }
             relLookup = relBundle.relLookup;
             if (tabName !== "Pipeline") {
               const builtConf = buildRelationalFormattedTabRowsFromBundle(relBundle, "Confirmed", { maxColLimit: 107 });
@@ -1219,7 +1301,7 @@ export async function handleGetAllClientJobs(req, res, sheets) {
         leadSources = Array.from(distinctLs).filter(Boolean).sort();
         const existingClients = Array.from(distinctClients).filter(Boolean).sort();
         const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some(t => accountingTool.toLowerCase().includes(t));
-        return {
+        const payload = {
           success: true,
           jobs,
           productLines,
@@ -1242,6 +1324,24 @@ export async function handleGetAllClientJobs(req, res, sheets) {
           splitMethod,
           externalSheetLinkingEnabled: Boolean(shared?.externalSheetLinkingEnabled),
         };
+        if (effectiveStage1Mode === "shadow_entity" && preloadedBundle) {
+          try {
+            const directRes = buildAllClientJobsDirectFromBundle(preloadedBundle, {
+              tabName,
+              sbCtx,
+              shared,
+              extLinksMap,
+              deletedConfEntries,
+              deletedPipeEntries,
+            });
+            if (directRes.jobs.length !== payload.jobs.length) {
+              console.warn(`[Stage1 shadow] all_client_jobs count mismatch for ${sbCtx?.clientName || sheetIdClean}: legacy=${payload.jobs.length}, direct=${directRes.jobs.length}`);
+            }
+          } catch (shadowErr) {
+            console.warn(`[Stage1 shadow] all_client_jobs compare error:`, shadowErr?.message);
+          }
+        }
+        return payload;
       },
     });
 

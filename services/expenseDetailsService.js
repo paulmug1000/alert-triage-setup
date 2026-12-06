@@ -529,12 +529,14 @@ async function resolveClientRowAndSiblings_({
   clientName,
   cleanExpId,
   cleanRef,
+  cleanExpUuid = "",
+  cleanAcctDcId = "",
 }) {
   let matchedRow = null;
   let siblingRows = [];
   let accountingTool = "";
 
-  if (sbCtx?.clientId && sbCtx.masterReadMode === "relational" && supabase) {
+  if (sbCtx?.clientId && (sbCtx.masterReadMode === "relational" || sbCtx.stage1ReadMode === "pure_entity" || cleanExpUuid || cleanAcctDcId) && supabase) {
     try {
       const cfgRes = await supabase
         .from("pulse_master_sync_configs")
@@ -544,13 +546,40 @@ async function resolveClientRowAndSiblings_({
       accountingTool = String(cfgRes?.data?.master_key_info_grid?.[3]?.[16] || "").trim();
     } catch { }
 
-    if (cleanExpId) {
+    let resolvedExpId = cleanExpId;
+    let targetAcctDcId = cleanAcctDcId;
+    if (!targetAcctDcId && cleanExpUuid) {
+      const { data: jeRec } = await supabase
+        .from("pulse_job_expenses")
+        .select("id, external_app_id, accounting_direct_cost_id")
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", cleanExpUuid)
+        .maybeSingle();
+      if (jeRec?.accounting_direct_cost_id) targetAcctDcId = jeRec.accounting_direct_cost_id;
+      if (!resolvedExpId && jeRec?.external_app_id) resolvedExpId = String(jeRec.external_app_id).replace(/^#/, "").trim();
+    }
+
+    if (targetAcctDcId) {
+      const byDcRes = await queryDirectCostsWithSchemaFallback_(supabase, (cols) =>
+        supabase
+          .from("accounting_direct_costs")
+          .select(cols)
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", targetAcctDcId)
+          .limit(1)
+      );
+      if (!byDcRes.error && Array.isArray(byDcRes.data) && byDcRes.data.length > 0) {
+        matchedRow = byDcRes.data[0];
+      }
+    }
+
+    if (!matchedRow && resolvedExpId) {
       const exactRes = await queryDirectCostsWithSchemaFallback_(supabase, (cols) =>
         supabase
           .from("accounting_direct_costs")
           .select(cols)
           .eq("client_id", sbCtx.clientId)
-          .ilike("external_id", escapeIlikeExact(cleanExpId))
+          .ilike("external_id", escapeIlikeExact(resolvedExpId))
           .limit(5)
       );
       if (!exactRes.error && Array.isArray(exactRes.data) && exactRes.data.length > 0) {
@@ -558,8 +587,8 @@ async function resolveClientRowAndSiblings_({
       }
 
       if (!matchedRow) {
-        const baseNoPart = cleanExpId.replace(/-part\d+$/i, "").trim();
-        if (baseNoPart && baseNoPart !== cleanExpId) {
+        const baseNoPart = resolvedExpId.replace(/-part\d+$/i, "").trim();
+        if (baseNoPart && baseNoPart !== resolvedExpId) {
           const baseRes = await queryDirectCostsWithSchemaFallback_(supabase, (cols) =>
             supabase
               .from("accounting_direct_costs")
@@ -638,6 +667,10 @@ async function resolveClientRowAndSiblings_({
       }
       if (siblingRows.length === 0) siblingRows = [matchedRow];
       return { matchedRow, siblingRows, accountingTool };
+    }
+
+    if (sbCtx.stage1ReadMode === "pure_entity" || sbCtx.gridStorageRetired) {
+      return { matchedRow: null, siblingRows: [], accountingTool };
     }
 
     // Relational mode with existing data -> do not fall back to Sheets unless empty
@@ -864,6 +897,8 @@ export async function fetchExpenseDetailsForClient({
   clientSheetId = "",
   clientName = "",
   expenseId = "",
+  expenseUuid = "",
+  accountingDirectCostId = "",
   reference = "",
   description = "",
   bypassCache = false,
@@ -873,7 +908,9 @@ export async function fetchExpenseDetailsForClient({
 }) {
   const cleanExpId = String(expenseId || "").replace(/^#/, "").trim();
   const cleanRef = String(reference || "").trim();
-  if ((!cleanExpId && !cleanRef) || cleanExpId.length > 160 || cleanRef.length > 160) {
+  const cleanExpUuid = String(expenseUuid || "").trim();
+  const cleanAcctDcId = String(accountingDirectCostId || "").trim();
+  if ((!cleanExpId && !cleanRef && !cleanExpUuid && !cleanAcctDcId) || cleanExpId.length > 160 || cleanRef.length > 160 || cleanExpUuid.length > 80 || cleanAcctDcId.length > 80) {
     return { success: false, status: 400, error: "Invalid or missing expense identifier." };
   }
 
@@ -894,7 +931,13 @@ export async function fetchExpenseDetailsForClient({
   }
 
   const cacheTargetId = masterIdClean || sbCtx?.clientId || clientIdClean;
-  const cacheIdentity = cleanExpId ? `id:${cleanExpId.toLowerCase()}` : `ref:${cleanRef.toLowerCase()}`;
+  const cacheIdentity = cleanAcctDcId
+    ? `acct:${cleanAcctDcId}`
+    : cleanExpUuid
+      ? `uuid:${cleanExpUuid}`
+      : cleanExpId
+        ? `id:${cleanExpId.toLowerCase()}`
+        : `ref:${cleanRef.toLowerCase()}`;
   const cacheKey = cacheTargetId ? `pulse:pma:expense_detail:v1:${cacheTargetId}:${cacheIdentity}` : "";
   const cacheGet = _deps.cacheGet || get2TierCache;
   const cacheSet = _deps.cacheSet || set2TierCache;
@@ -916,6 +959,8 @@ export async function fetchExpenseDetailsForClient({
     clientName: String(clientName || "").trim(),
     cleanExpId,
     cleanRef,
+    cleanExpUuid,
+    cleanAcctDcId,
   });
 
   if (!matchedRow) {
@@ -1174,10 +1219,12 @@ export async function fetchExpenseAttachmentBinaryForClient({
 
 export async function handleGetExpenseDetails(req, res, sheets) {
   const input = { ...(req.query || {}), ...(req.body || {}) };
-  const { masterSheetId, clientSheetId, clientName, expenseId, reference, description, bypassCache } = input;
+  const { masterSheetId, clientSheetId, clientName, expenseId, expenseUuid = "", accountingDirectCostId = "", reference, description, bypassCache } = input;
   const cleanExpId = String(expenseId || "").replace(/^#/, "").trim();
   const cleanRef = String(reference || "").trim();
-  if ((!cleanExpId && !cleanRef) || cleanExpId.length > 160 || cleanRef.length > 160) {
+  const cleanExpUuid = String(expenseUuid || "").trim();
+  const cleanAcctDcId = String(accountingDirectCostId || "").trim();
+  if ((!cleanExpId && !cleanRef && !cleanExpUuid && !cleanAcctDcId) || cleanExpId.length > 160 || cleanRef.length > 160 || cleanExpUuid.length > 80 || cleanAcctDcId.length > 80) {
     return res.status(400).json({ success: false, error: "Invalid or missing expense identifier." });
   }
   const masterIdClean = masterSheetId ? unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId) : "";
@@ -1213,6 +1260,8 @@ export async function handleGetExpenseDetails(req, res, sheets) {
       clientSheetId: clientIdClean,
       clientName: auth.clientName || clientName || "",
       expenseId: cleanExpId,
+      expenseUuid: cleanExpUuid,
+      accountingDirectCostId: cleanAcctDcId,
       reference: cleanRef,
       description: String(description || "").trim(),
       bypassCache: Boolean(bypassCache && bypassCache !== "false"),

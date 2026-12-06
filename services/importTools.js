@@ -1,7 +1,6 @@
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { redisClient } from "./redisClient.js";
-import { anthropic } from "./claudeClient.js";
-import { logClaudeUsage_ } from "./systemConfig.js";
+import { invokeClaude } from "./aiGateway.js";
 import { monthStrToEomKey_, eomTargetMonthToWorkMonth_, autoCompleteLinkedEomTask_, recordEomPayrollImport_ } from "./eomTools.js";
 import { getSessionUser } from "./authService.js";
 import { DEFAULT_AC_SHEET_ID, isUserAuthorizedForClient, resolveClientNameBySheetId, verifyUserAuthorizedForSheet, isReadOnlySession, canViewSalariesAndDividends } from "./userPermissions.js";
@@ -847,10 +846,19 @@ Return ONLY valid JSON, no other text: { "employerName": "", "employeeNames": ["
     } else {
       idContent = [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: fileData.data } }, { type: "text", text: promptText }];
     }
-    const idMsg = await anthropic.messages.create({ model: "claude-sonnet-4-6", max_tokens: 1500, messages: [{ role: "user", content: idContent }] });
-    await logClaudeUsage_(sheets, idAcId, "", "payroll_identify", idMsg.usage?.input_tokens || 0, idMsg.usage?.output_tokens || 0, "payroll_tool").catch(() => { });
+    const idRes = await invokeClaude({
+      tier: "FAST",
+      maxTokens: 1500,
+      sheets,
+      automationCommanderSheetId: idAcId,
+      clientName: "",
+      feature: "payroll_identify",
+      source: "payroll_tool",
+      userEmail: sessionUser?.email || "",
+      messages: [{ role: "user", content: idContent }],
+    });
 
-    const idRaw = idMsg.content[0].type === "text" ? idMsg.content[0].text : "";
+    const idRaw = idRes.text || "";
     const idClean = idRaw.replace(new RegExp("```json", "g"), "").replace(new RegExp("```", "g"), "").trim();
     let idData;
     try { idData = JSON.parse(idClean.slice(idClean.indexOf("{"), idClean.lastIndexOf("}") + 1)); } catch (e) { idData = { employerName: "", employeeNames: [] }; }
@@ -920,10 +928,19 @@ Return ONLY valid JSON, no other text: { "employerName": "", "employeeNames": ["
     } else {
       idContent = [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: fileData.data } }, { type: "text", text: promptText }];
     }
-    const idMsg = await anthropic.messages.create({ model: "claude-sonnet-4-6", max_tokens: 1500, messages: [{ role: "user", content: idContent }] });
-    await logClaudeUsage_(sheets, idAcId, "", "time_identify", idMsg.usage?.input_tokens || 0, idMsg.usage?.output_tokens || 0, "time_tool").catch(() => { });
+    const idRes = await invokeClaude({
+      tier: "FAST",
+      maxTokens: 1500,
+      sheets,
+      automationCommanderSheetId: idAcId,
+      clientName: "",
+      feature: "time_identify",
+      source: "time_tool",
+      userEmail: sessionUser?.email || "",
+      messages: [{ role: "user", content: idContent }],
+    });
 
-    const idRaw = idMsg.content[0].type === "text" ? idMsg.content[0].text : "";
+    const idRaw = idRes.text || "";
     const idClean = idRaw.replace(new RegExp("```json", "g"), "").replace(new RegExp("```", "g"), "").trim();
     let idData;
     try { idData = JSON.parse(idClean.slice(idClean.indexOf("{"), idClean.lastIndexOf("}") + 1)); } catch (e) { idData = { employerName: "", employeeNames: [] }; }
@@ -1097,10 +1114,19 @@ Return ONLY valid JSON matching this exact structure:
       return [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: fileData.data } }, { type: "text", text: prompt }];
     };
 
-    const aiMsg = await anthropic.messages.create({ model: "claude-sonnet-4-6", max_tokens: 6000, messages: [{ role: "user", content: buildDocContent(promptText) }] });
-    await logClaudeUsage_(sheets, automationCommanderSheetId, payrollClientName || "", "payroll_extract", aiMsg.usage?.input_tokens || 0, aiMsg.usage?.output_tokens || 0, "payroll_tool").catch(() => { });
+    const aiRes = await invokeClaude({
+      tier: "STANDARD",
+      maxTokens: 6000,
+      sheets,
+      automationCommanderSheetId,
+      clientName: payrollClientName || "",
+      feature: "payroll_extract",
+      source: "payroll_tool",
+      userEmail: sessionUser?.email || "",
+      messages: [{ role: "user", content: buildDocContent(promptText) }],
+    });
 
-    const rawText = aiMsg.content[0].type === "text" ? aiMsg.content[0].text : "";
+    const rawText = aiRes.text || "";
     let extractedData = extractJsonObjectFromModelText(rawText);
 
     // Pre-write verification pass: if an image/PDF extraction fails net-pay or document-totals reconciliation,
@@ -1154,13 +1180,18 @@ Return ONLY valid JSON matching the exact schema below:
     }
   ]
 }`;
-        const retryMsg = await anthropic.messages.create({
-          model: "claude-sonnet-4-6",
-          max_tokens: 6000,
+        const retryRes = await invokeClaude({
+          tier: "STANDARD",
+          maxTokens: 6000,
+          sheets,
+          automationCommanderSheetId,
+          clientName: payrollClientName || "",
+          feature: "payroll_extract_verify",
+          source: "payroll_tool",
+          userEmail: sessionUser?.email || "",
           messages: [{ role: "user", content: buildDocContent(verifyPrompt) }],
         });
-        await logClaudeUsage_(sheets, automationCommanderSheetId, payrollClientName || "", "payroll_extract_verify", retryMsg.usage?.input_tokens || 0, retryMsg.usage?.output_tokens || 0, "payroll_tool").catch(() => { });
-        const retryRaw = retryMsg.content[0].type === "text" ? retryMsg.content[0].text : "";
+        const retryRaw = retryRes.text || "";
         const retryData = extractJsonObjectFromModelText(retryRaw);
         const retryCheck = evaluatePayrollPreWriteChecks(retryData);
         if (Array.isArray(retryData?.employees) && retryData.employees.length > 0 && retryCheck.blockingCount < preCheck.blockingCount) {
@@ -1377,10 +1408,19 @@ Return ONLY valid JSON: { "period": "MMM YYYY", "employees": [{ "originalName": 
       content = [{ type: "image", source: { type: "base64", media_type: "image/jpeg", data: fileData.data } }, { type: "text", text: promptText }];
     }
 
-    const aiMsg = await anthropic.messages.create({ model: "claude-sonnet-4-6", max_tokens: 6000, messages: [{ role: "user", content }] });
-    await logClaudeUsage_(sheets, automationCommanderSheetId, timeClientName || "", "time_extract", aiMsg.usage?.input_tokens || 0, aiMsg.usage?.output_tokens || 0, "time_tool").catch(() => { });
+    const aiRes = await invokeClaude({
+      tier: "STANDARD",
+      maxTokens: 6000,
+      sheets,
+      automationCommanderSheetId,
+      clientName: timeClientName || "",
+      feature: "time_extract",
+      source: "time_tool",
+      userEmail: sessionUser?.email || "",
+      messages: [{ role: "user", content }],
+    });
 
-    const rawText = aiMsg.content[0].type === "text" ? aiMsg.content[0].text : "";
+    const rawText = aiRes.text || "";
     const cleanText = rawText.replace(new RegExp("```json", "g"), "").replace(new RegExp("```", "g"), "").trim();
     let extractedData;
     try { extractedData = JSON.parse(cleanText.slice(cleanText.indexOf("{"), cleanText.lastIndexOf("}") + 1)); } catch (e) {

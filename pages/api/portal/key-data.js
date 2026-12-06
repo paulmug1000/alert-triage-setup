@@ -3,6 +3,7 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl, getSheetTitles } fro
 import { verifyUserAuthorizedForSheet, unwrapSheetId } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { parseMoney, formatMoney } from "../../../services/deepDiveHelper.js";
 import { isPlaceholderExpense, isJobCostingStyle, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { getClients } from "../../../services/workspaces.js";
@@ -13,6 +14,7 @@ import {
   buildRelationalFormattedTabRowsFromBundle,
   parsePortalJobsFromFormattedRows,
 } from "../../../services/relationalJobsService.js";
+import { buildPortalJobsDirectFromBundle } from "../../../services/relationalJobReadService.js";
 import {
   getClientRelationalInputsLookup,
   preloadClientRelationalInputsBundle,
@@ -106,10 +108,13 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
   }
 
-  const sheets = await getSheetsClient();
-
-  // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
-  const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  // Universal Fail-Closed Authorization Guard: Supabase-first, defer getSheetsClient() past cache hits
+  let sheets = null;
+  let auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+    sheets = await getSheetsClient();
+    auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  }
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
       success: false,
@@ -277,13 +282,25 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: KEYDATA_CACHE_TTL_SECS,
       redisTtlSecs: KEYDATA_REDIS_TTL_SECS,
-      fetchFreshFn: () =>
-        buildPortalKeyDataPayload({
-          sheets,
+    fetchFreshFn: async () => {
+        const freshSheets = sheets || (await getSheetsClient());
+        return buildPortalKeyDataPayload({
+          sheets: freshSheets,
           clientSheetId,
           clientName: auth.clientName || clientName,
-        }),
+        });
+      },
     });
+
+    const sanitizedData = sanitizeForUser(result.data);
+    let responseData = sanitizedData;
+    if (!sessionUser?.isAdmin && sanitizedData && typeof sanitizedData === "object") {
+      responseData = { ...sanitizedData };
+      delete responseData.jobsMode;
+      delete responseData.jobsReadMode;
+      delete responseData.inputsMode;
+      delete responseData.inputsReadMode;
+    }
 
     return res.status(200).json({
       success: true,
@@ -291,7 +308,7 @@ export default async function handler(req, res) {
       fromMemory: result.fromMemory,
       fromRedis: result.fromRedis,
       staleRevalidating: result.staleRevalidating,
-      data: sanitizeForUser(result.data),
+      data: responseData,
       cachedAt: result.cachedAt,
     });
   } catch (err) {
@@ -308,11 +325,13 @@ export async function buildPortalKeyDataPayload({
   _forceInputsReadMode = null,
   _forceFinancialsReadMode = null,
   _forceReconReadMode = null,
+  _forceStage1ReadMode = null,
 }) {
   const sbCtx = await resolveSupabaseSheetContext({
     spreadsheetId: clientSheetId,
     clientName,
   }).catch(() => null);
+  const effStage1ReadMode = _forceStage1ReadMode || sbCtx?.stage1ReadMode || "legacy_grid";
   if (!initialReconSheetId && sbCtx?.reconSheetId) {
     initialReconSheetId = extractSheetIdFromUrl(sbCtx.reconSheetId) || sbCtx.reconSheetId;
   }
@@ -532,14 +551,15 @@ export async function buildPortalKeyDataPayload({
   let outgoingsRawRows = outgoingsRawResp?.data?.values || [];
   let rangeIdx = 0;
 
+  const useDirectEntityJobReads = Boolean(usedRelationalJobReads && effStage1ReadMode === "pure_entity");
   let confirmedRows = !useRelationalJobReads && hasConfirmed
     ? (valueRanges[rangeIdx++]?.values || [])
-    : (usedRelationalJobReads && hasConfirmed
+    : (usedRelationalJobReads && hasConfirmed && !useDirectEntityJobReads
       ? buildRelationalFormattedTabRowsFromBundle(relBundle, "Confirmed", { useCalcsTab: true, maxColLimit: 265 }).rows
       : []);
   let pipelineRows = !useRelationalJobReads && hasPipeline
     ? (valueRanges[rangeIdx++]?.values || [])
-    : (usedRelationalJobReads && hasPipeline
+    : (usedRelationalJobReads && hasPipeline && !useDirectEntityJobReads
       ? buildRelationalFormattedTabRowsFromBundle(relBundle, "Pipeline", { useCalcsTab: true, maxColLimit: 265 }).rows
       : []);
 
@@ -772,24 +792,45 @@ export async function buildPortalKeyDataPayload({
       return clean ? { ...j, externalSheetLinks: clean } : j;
     });
   };
-  const confirmedJobs = attachPortalExtLinks_(
-    parsePortalJobsFromFormattedRows({
-      rows: confirmedRows,
-      jobType: "Confirmed",
-      isJobCosting,
-      relLookup,
-    }),
-    "Confirmed"
-  );
-  const pipelineJobs = attachPortalExtLinks_(
-    parsePortalJobsFromFormattedRows({
-      rows: pipelineRows,
-      jobType: "Pipeline",
-      isJobCosting,
-      relLookup,
-    }),
-    "Pipeline"
-  );
+  const confirmedJobs = useDirectEntityJobReads
+    ? (hasConfirmed
+      ? buildPortalJobsDirectFromBundle(relBundle, "Confirmed", { isJobCosting, extLinksMap })
+      : [])
+    : attachPortalExtLinks_(
+      parsePortalJobsFromFormattedRows({
+        rows: confirmedRows,
+        jobType: "Confirmed",
+        isJobCosting,
+        relLookup,
+      }),
+      "Confirmed"
+    );
+  const pipelineJobs = useDirectEntityJobReads
+    ? (hasPipeline
+      ? buildPortalJobsDirectFromBundle(relBundle, "Pipeline", { isJobCosting, extLinksMap })
+      : [])
+    : attachPortalExtLinks_(
+      parsePortalJobsFromFormattedRows({
+        rows: pipelineRows,
+        jobType: "Pipeline",
+        isJobCosting,
+        relLookup,
+      }),
+      "Pipeline"
+    );
+  if (usedRelationalJobReads && effStage1ReadMode === "shadow_entity") {
+    try {
+      const dirConf = hasConfirmed
+        ? buildPortalJobsDirectFromBundle(relBundle, "Confirmed", { isJobCosting, extLinksMap })
+        : [];
+      const dirPipe = hasPipeline
+        ? buildPortalJobsDirectFromBundle(relBundle, "Pipeline", { isJobCosting, extLinksMap })
+        : [];
+      if (JSON.stringify(dirConf) !== JSON.stringify(confirmedJobs) || JSON.stringify(dirPipe) !== JSON.stringify(pipelineJobs)) {
+        console.warn(`[Stage1 shadow] key-data portal jobs parity diff (${sbCtx?.clientName || clientName})`);
+      }
+    } catch { }
+  }
   const allJobs = [...confirmedJobs, ...pipelineJobs];
 
   const formatMoneyVal = (v) => {

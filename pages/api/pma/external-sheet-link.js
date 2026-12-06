@@ -61,10 +61,10 @@ export default async function handler(req, res) {
   const clientSheetId = rawClientSheetId ? unwrapSheetId(rawClientSheetId) : "";
   const masterSheetId = rawMasterSheetId ? unwrapSheetId(rawMasterSheetId) : "";
   if (clientSheetId === "__INVALID_WS_TOKEN__" || masterSheetId === "__INVALID_WS_TOKEN__") {
-    return res.status(400).json({ success: false, error: "Invalid sheet token." });
+    return res.status(400).json({ success: false, error: "Invalid workspace token." });
   }
   if (!clientSheetId && !clientName) {
-    return res.status(400).json({ success: false, error: "Missing clientSheetId or clientName." });
+    return res.status(400).json({ success: false, error: "Missing client identifier." });
   }
 
   const sheets = await getSheetsClient();

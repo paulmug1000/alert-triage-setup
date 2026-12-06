@@ -42,6 +42,8 @@ export default async function handler(req, res) {
     masterSheetId: rawMasterSheetId,
     clientName,
     expenseId,
+    expenseUuid = "",
+    accountingDirectCostId = "",
     reference,
     description,
     bypassCache = false,
@@ -49,7 +51,9 @@ export default async function handler(req, res) {
 
   const cleanExpId = String(expenseId || "").replace(/^#/, "").trim();
   const cleanRef = String(reference || "").trim();
-  if ((!cleanExpId && !cleanRef) || cleanExpId.length > 160 || cleanRef.length > 160) {
+  const cleanExpUuid = String(expenseUuid || "").trim();
+  const cleanAcctDcId = String(accountingDirectCostId || "").trim();
+  if ((!cleanExpId && !cleanRef && !cleanExpUuid && !cleanAcctDcId) || cleanExpId.length > 160 || cleanRef.length > 160 || cleanExpUuid.length > 80 || cleanAcctDcId.length > 80) {
     return res.status(400).json({ success: false, error: "Invalid or missing expense identifier." });
   }
 
@@ -112,6 +116,8 @@ export default async function handler(req, res) {
       clientSheetId: unwrappedClientId,
       clientName: verifiedClientName,
       expenseId: cleanExpId,
+      expenseUuid: cleanExpUuid,
+      accountingDirectCostId: cleanAcctDcId,
       reference: cleanRef,
       description: String(description || "").trim(),
       bypassCache: Boolean(bypassCache),

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { performTransactionsUpdate } from "../services/reconTransactionsMerge";
 import {
   formatDateDMmmYy,
@@ -1951,7 +1952,7 @@ export default function CashflowWorkbenchView({
       console.error("Recategorise all error:", err);
       setCustomModal({
         title: "Recategorisation failed",
-        message: err.message,
+        message: isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message),
         type: "error"
       });
     } finally {
@@ -2261,7 +2262,7 @@ export default function CashflowWorkbenchView({
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error("Sync error:", err);
-      setSyncMsg(`⚠️ Sync failed: ${err.message}`);
+      setSyncMsg(`Sync failed: ${isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message)}`);
     } finally {
       setSyncing(false);
     }

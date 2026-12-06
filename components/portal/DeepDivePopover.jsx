@@ -23,6 +23,7 @@ export default function DeepDivePopover({
   const { openNotes, getEntitySummary } = usePulseNotes();
   const noteSum = noteTarget?.entityKey ? getEntitySummary(noteTarget.entityKey) : null;
   const popoverRef = useRef(null);
+  const openWidthRef = useRef(typeof window !== "undefined" ? window.innerWidth : 0);
   const [searchTerm, setSearchTerm] = useState("");
   const [openAccordions, setOpenAccordions] = useState({});
   const [mounted, setMounted] = useState(false);
@@ -91,16 +92,19 @@ export default function DeepDivePopover({
     };
   }, [targetRect]);
 
-  // Click outside, escape key, and scroll/resize dismiss
+  // Click outside, escape key, and horizontal-only resize dismiss
   useEffect(() => {
     if (!isOpen) return;
+    openWidthRef.current = window.innerWidth;
 
     const handleKeyDown = (e) => {
       if (e.key === "Escape") onClose();
     };
 
     const handleResize = () => {
-      onClose();
+      if (Math.abs(window.innerWidth - openWidthRef.current) > 40) {
+        onClose();
+      }
     };
 
     window.addEventListener("keydown", handleKeyDown);
@@ -119,6 +123,26 @@ export default function DeepDivePopover({
   };
 
   const hasSections = Array.isArray(sections) && sections.length > 0;
+  const showSearchInput = items.length > 5 || (Array.isArray(sections) && sections.length > 1);
+  const qLower = searchTerm.toLowerCase().trim();
+
+  const filteredSections = hasSections
+    ? sections
+        .map((sec) => {
+          if (!qLower) return sec;
+          const titleHit = String(sec.title || "").toLowerCase().includes(qLower);
+          if (!Array.isArray(sec.items)) return titleHit ? sec : null;
+          const matchingItems = sec.items.filter(
+            (it) =>
+              String(it.name || "").toLowerCase().includes(qLower) ||
+              String(it.role || "").toLowerCase().includes(qLower) ||
+              String(it.detail || "").toLowerCase().includes(qLower)
+          );
+          if (matchingItems.length > 0) return { ...sec, items: matchingItems };
+          return titleHit ? sec : null;
+        })
+        .filter(Boolean)
+    : [];
 
   const filteredItems = items.filter((item) => {
     if (!searchTerm.trim()) return true;
@@ -262,39 +286,96 @@ export default function DeepDivePopover({
               zIndex: 2,
               background: "#ffffff",
               margin: hasSections ? "0 -12px 12px -12px" : "0 0 6px 0",
-              padding: hasSections ? "14px 27px 14px 16px" : "14px 16px",
+              padding: hasSections ? "12px 16px" : "12px 16px",
               display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: "20px",
+              flexDirection: "column",
+              gap: "8px",
               borderBottom: "1px solid #e5e7eb",
             }}
           >
-            <div style={{ fontSize: "16px", fontWeight: 700, color: "#0047AB", letterSpacing: "-0.2px", flex: 1, minWidth: 0 }}>
-              {title}
-            </div>
-            {noteTarget && (
-              <PulseNoteTrigger
-                variant="inline"
-                label="Notes"
-                count={noteSum?.count || 0}
-                openNotifyCount={noteSum?.openNotifyCount || 0}
-                unreadReplyCount={noteSum?.unreadReplyCount || 0}
-                latestSnippet={noteSum?.latestSnippet || ""}
-                onClick={() => openNotes(noteTarget)}
-              />
-            )}
-            {total !== undefined && (
-              <div style={{ fontSize: "16px", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap", flexShrink: 0, minWidth: "95px", textAlign: "right" }}>
-                {formatGBP(total)}
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flex: 1, minWidth: 0, flexWrap: "wrap" }}>
+                <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#0047AB", letterSpacing: "-0.2px", minWidth: 0 }}>
+                  {title}
+                </div>
+                {period && (
+                  <span
+                    style={{
+                      fontSize: "11px",
+                      fontWeight: 600,
+                      padding: "2px 8px",
+                      borderRadius: "999px",
+                      background: "#eff6ff",
+                      color: "#1e40af",
+                      border: "1px solid #dbeafe",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {period}
+                  </span>
+                )}
               </div>
+              {noteTarget && (
+                <PulseNoteTrigger
+                  variant="inline"
+                  label="Notes"
+                  count={noteSum?.count || 0}
+                  openNotifyCount={noteSum?.openNotifyCount || 0}
+                  unreadReplyCount={noteSum?.unreadReplyCount || 0}
+                  latestSnippet={noteSum?.latestSnippet || ""}
+                  onClick={() => openNotes(noteTarget)}
+                />
+              )}
+              {total !== undefined && (
+                <div style={{ fontSize: "15.5px", fontWeight: 700, color: "#0047AB", whiteSpace: "nowrap", flexShrink: 0, textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                  {formatGBP(total)}
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close breakdown"
+                title="Close"
+                style={{
+                  background: "none",
+                  border: "none",
+                  color: "#64748b",
+                  cursor: "pointer",
+                  fontSize: "16px",
+                  lineHeight: 1,
+                  padding: "4px",
+                  borderRadius: "4px",
+                  flexShrink: 0,
+                }}
+              >
+                ✕
+              </button>
+            </div>
+            {showSearchInput && (
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Filter items..."
+                style={{
+                  width: "100%",
+                  boxSizing: "border-box",
+                  padding: "6px 10px",
+                  fontSize: "12.5px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  outline: "none",
+                  fontFamily: "inherit",
+                  background: "#f8fafc",
+                }}
+              />
             )}
           </div>
 
           {/* Render Sections (Staff Costs etc. with Expandable Cards) */}
           {hasSections ? (
             <div>
-              {sections.map((sec, sIdx) => {
+              {filteredSections.map((sec, sIdx) => {
                 const secKey = sec.key || sIdx;
                 const isAccordion = Boolean(sec.isAccordion);
                 const isExpanded = Boolean(openAccordions[secKey]);

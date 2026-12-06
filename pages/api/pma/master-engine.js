@@ -27,7 +27,15 @@ import {
   backfillNormalizedMirrorTablesFromVirtualGrids,
   clearPausedNormalizedMirrorTables,
   resolveSupabaseSheetContext,
+  setClientStage1ReadMode,
+  VALID_STAGE1_READ_MODES,
 } from "../../../services/masterEngineService.js";
+import {
+  inspectRelationalDomain,
+  inspectMasterComparisonDirect,
+  inspectSheetBridgeDiagnostics,
+  inspectExecutionLogsDirect,
+} from "../../../services/relationalAdminInspectorService.js";
 import {
   runNativeMasterSync,
   runNativeMasterAmdAction,
@@ -49,6 +57,8 @@ import {
   checkAndSyncClientSheetBridge,
   pushSupabaseClientToSheet,
   verifyBridgedClientsParity,
+  setClientBridgeCodecMode,
+  VALID_BRIDGE_CODEC_MODES,
 } from "../../../services/clientSheetBridgeService.js";
 import {
   backfillClientRelationalJobs,
@@ -204,12 +214,20 @@ export const config = {
   },
 };
 
-export default async function handler(req, res) {
-  const rl = await checkRateLimit("pma-master-engine", getTrustedClientIp(req), 120, 60);
-  if (!rl.allowed) {
-    return res.status(429).json({ success: false, error: "Too many master engine requests. Please retry shortly." });
-  }
+const CRON_ALLOWED_ACTIONS = new Set([
+  "status",
+  "run_native_sync",
+  "run_native_master_sync",
+  "sync_sheet_bridge_inbound",
+  "sync_sheet_bridge_outbound",
+  "verify_sheet_bridge_parity",
+  "run_parity_monitor_now",
+  "run_daily_backup_sweep",
+  "sync_clock_config",
+  "trigger_clock_now",
+]);
 
+export default async function handler(req, res) {
   const cronSecret = process.env.CRON_SECRET?.trim();
   const authHeader = String(req.headers.authorization || "").trim();
   const headerSecret = String(req.headers["x-cron-secret"] || "").trim();
@@ -237,6 +255,14 @@ export default async function handler(req, res) {
     });
   }
 
+  const rlKey = isCronAuth
+    ? `cron:${getTrustedClientIp(req)}`
+    : (sessionUser?.email || getTrustedClientIp(req));
+  const rl = await checkRateLimit("pma-master-engine", rlKey, 120, 60);
+  if (!rl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many master engine requests. Please retry shortly." });
+  }
+
   try {
     if (req.method === "GET") {
       const targetClient = String(req.query?.clientName || "APPTEST").trim();
@@ -248,6 +274,14 @@ export default async function handler(req, res) {
       return res.status(405).json({ success: false, error: "Method not allowed." });
     }
     if (!isCronAuth && !assertTrustedOrigin(req, res)) return;
+
+    const requestedAction = String(req.body?.action || "status").trim();
+    if (isCronAuth && !CRON_ALLOWED_ACTIONS.has(requestedAction)) {
+      return res.status(403).json({
+        success: false,
+        error: `Forbidden: Cron credentials cannot invoke action "${requestedAction}".`,
+      });
+    }
 
     const {
       action,
@@ -1941,6 +1975,77 @@ export default async function handler(req, res) {
       });
       const backupList = await listClientSnapshots({ clientName: req.body?.allClients ? null : cleanClient });
       return res.status(200).json({ success: true, sweepResult, ...backupList });
+    }
+
+    if (action === "inspect_relational_domain") {
+      const result = await inspectRelationalDomain({
+        clientName: cleanClient,
+        domainTable: req.body?.domainTable || "pulse_jobs",
+        search: req.body?.search || "",
+        limit: req.body?.limit ?? 50,
+        offset: req.body?.offset ?? 0,
+      });
+      return res.status(200).json({ success: true, ...result });
+    }
+
+    if (action === "inspect_master_comparison_direct") {
+      const result = await inspectMasterComparisonDirect({
+        clientName: cleanClient,
+        tabName: req.body?.tabName || "InvComp",
+        maxRows: req.body?.maxRows ?? 200,
+        maxCols: req.body?.maxCols ?? 60,
+        refresh: Boolean(req.body?.refresh),
+      });
+      return res.status(200).json({ success: true, ...result });
+    }
+
+    if (action === "inspect_sheet_bridge_diagnostics") {
+      const result = await inspectSheetBridgeDiagnostics({
+        clientName: cleanClient,
+        tabName: req.body?.tabName || "Confirmed",
+        maxRows: req.body?.maxRows ?? 150,
+        maxCols: req.body?.maxCols ?? 60,
+        limit: req.body?.limit ?? 50,
+        offset: req.body?.offset ?? 0,
+      });
+      return res.status(200).json({ success: true, ...result });
+    }
+
+    if (action === "inspect_execution_logs_direct") {
+      const result = await inspectExecutionLogsDirect({
+        clientName: cleanClient,
+        logSource: req.body?.logSource || "execution",
+        search: req.body?.search || "",
+        limit: req.body?.limit ?? 50,
+        offset: req.body?.offset ?? 0,
+      });
+      return res.status(200).json({ success: true, ...result });
+    }
+
+    if (action === "set_bridge_codec_mode") {
+      const targetCodec = String(req.body?.bridgeCodecMode || "").trim().toLowerCase();
+      if (!VALID_BRIDGE_CODEC_MODES.has(targetCodec)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid bridgeCodecMode. Expected 'legacy_virtual', 'shadow', or 'direct_sql'.",
+        });
+      }
+      const updated = await setClientBridgeCodecMode(cleanClient, targetCodec);
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, updated, status });
+    }
+
+    if (action === "set_stage1_read_mode") {
+      const targetStage1 = String(req.body?.stage1ReadMode || "").trim().toLowerCase();
+      if (!VALID_STAGE1_READ_MODES.has(targetStage1)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid stage1ReadMode. Expected 'legacy_grid', 'shadow_entity', or 'pure_entity'.",
+        });
+      }
+      const updated = await setClientStage1ReadMode(cleanClient, targetStage1);
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, updated, status });
     }
 
     return res.status(400).json({ success: false, error: `Unknown action: ${action}` });

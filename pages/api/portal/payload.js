@@ -3,6 +3,7 @@ import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheets
 import { verifyUserAuthorizedForSheet, unwrapSheetId } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import {
   assertTrustedOrigin,
   sanitizeSpreadsheetTerms,
@@ -46,10 +47,13 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
   }
 
-  const sheets = await getSheetsClient();
-
-  // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
-  const auth = await verifyUserAuthorizedForSheet(sessionUser, cleanClientId, clientName, sheets);
+  // Universal Fail-Closed Authorization Guard: Supabase-first, defer getSheetsClient() past cache hits
+  let sheets = null;
+  let auth = await verifyUserAuthorizedForSheet(sessionUser, cleanClientId, clientName, sheets);
+  if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+    sheets = await getSheetsClient();
+    auth = await verifyUserAuthorizedForSheet(sessionUser, cleanClientId, clientName, sheets);
+  }
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
       success: false,
@@ -74,8 +78,9 @@ export default async function handler(req, res) {
       redisTtlSecs: PORTAL_REDIS_TTL_SECS,
       isValidPayload: (p) => p && (p.hasBudget !== undefined || p.clientInfo?.hasBudget !== undefined),
       fetchFreshFn: async () => {
+        const freshSheets = sheets || (await getSheetsClient());
         const built = await fetchAndBuildPortalHomeAndPerformance(
-          sheets,
+          freshSheets,
           cleanClientId,
           auth.clientName || clientName,
           { saveToCache: true }

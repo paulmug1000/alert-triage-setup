@@ -155,26 +155,72 @@ export function getTrustedClientIp(req) {
   return req.socket?.remoteAddress || "127.0.0.1";
 }
 
+const RATE_LIMIT_LUA = `
+  local c = redis.call('INCR', KEYS[1])
+  if c == 1 then
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+  end
+  return c
+`;
+
+const MAX_FALLBACK_KEYS = 5000;
+const _rateLimitFallbackStore = new Map();
+
+function checkMemoryRateLimit_(key, maxRequests, windowSecs) {
+  const now = Date.now();
+  const windowMs = Math.max(1, Math.trunc(windowSecs)) * 1000;
+  let entry = _rateLimitFallbackStore.get(key);
+  if (!entry || now >= entry.expiresAt) {
+    if (_rateLimitFallbackStore.size >= MAX_FALLBACK_KEYS) {
+      for (const [k, v] of _rateLimitFallbackStore) {
+        if (now >= v.expiresAt) _rateLimitFallbackStore.delete(k);
+        if (_rateLimitFallbackStore.size < MAX_FALLBACK_KEYS) break;
+      }
+      if (_rateLimitFallbackStore.size >= MAX_FALLBACK_KEYS) {
+        const oldestKey = _rateLimitFallbackStore.keys().next().value;
+        if (oldestKey !== undefined) _rateLimitFallbackStore.delete(oldestKey);
+      }
+    }
+    entry = { count: 1, expiresAt: now + windowMs };
+    _rateLimitFallbackStore.set(key, entry);
+  } else {
+    entry.count += 1;
+    _rateLimitFallbackStore.delete(key);
+    _rateLimitFallbackStore.set(key, entry);
+  }
+  return { allowed: entry.count <= maxRequests, count: entry.count };
+}
+
+export function _resetMemoryRateLimitForTest() {
+  _rateLimitFallbackStore.clear();
+}
+
+async function evalRateLimitLua_(key, ttl) {
+  if (typeof redisClient.eval !== "function") return 0;
+  return Number(await redisClient.eval(RATE_LIMIT_LUA, { keys: [key], arguments: [String(ttl)] }));
+}
+
 /**
- * Shared Redis sliding-window rate limiter.
+ * Shared atomic Redis sliding-window rate limiter with bounded in-memory L1 fallback
+ * so auth/sensitive routes never fail open if Redis is temporarily unavailable.
  */
 export async function checkRateLimit(bucket, identifier, maxRequests = 60, windowSecs = 60) {
   const cleanBucket = String(bucket || "default").replace(/[^a-z0-9_-]/gi, "_");
   const cleanId = String(identifier || "anon").trim().toLowerCase().slice(0, 128);
+  const ttl = Math.max(1, Math.trunc(windowSecs));
   const key = `pma_rl:${cleanBucket}:${cleanId}`;
   try {
-    if (!redisClient?.isOpen) {
-      await ensureRedisConnected(1000).catch(() => false);
-    }
-    if (!redisClient?.isOpen) return { allowed: true, count: 0 };
-    const count = await redisClient.incr(key);
-    if (count === 1) {
-      await redisClient.expire(key, Math.max(1, Math.trunc(windowSecs)));
+    if (!redisClient?.isOpen) await ensureRedisConnected(1000).catch(() => false);
+    if (!redisClient?.isOpen) return checkMemoryRateLimit_(key, maxRequests, windowSecs);
+    let count = await evalRateLimitLua_(key, ttl);
+    if (!Number.isFinite(count) || count <= 0) {
+      count = await redisClient.incr(key);
+      if (count === 1) await redisClient.expire(key, ttl);
     }
     return { allowed: count <= maxRequests, count };
   } catch (err) {
-    console.warn("⚠️ Rate limit check warning:", err.message);
-    return { allowed: true, count: 0 };
+    console.warn("⚠️ Rate limit Redis fallback activated:", err.message);
+    return checkMemoryRateLimit_(key, maxRequests, windowSecs);
   }
 }
 
@@ -231,20 +277,12 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
 
   // IP-based rate limiting (max 10 requests per 15 minutes per IP)
   if (clientIp) {
-    const ipRateLimitKey = `pma_ip_ratelimit:${clientIp}`;
-    try {
-      const currentIpCount = await redisClient.incr(ipRateLimitKey);
-      if (currentIpCount === 1) {
-        await redisClient.expire(ipRateLimitKey, 900); // 15 minutes
-      }
-      if (currentIpCount > 10) {
-        return {
-          success: false,
-          message: "Too many authentication requests from this IP. Please try again in 15 minutes."
-        };
-      }
-    } catch (e) {
-      console.warn("⚠️ IP rate limit check warning:", e.message);
+    const ipRl = await checkRateLimit("otp_ip", clientIp, 10, 900);
+    if (!ipRl.allowed) {
+      return {
+        success: false,
+        message: "Too many authentication requests from this IP. Please try again in 15 minutes."
+      };
     }
   }
 

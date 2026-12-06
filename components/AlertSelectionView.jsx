@@ -1825,6 +1825,10 @@ export default function AlertSelectionView({
       const title = vendorName && cleanDesc ? `${vendorName} - ${cleanDesc}` : vendorName;
       const expTxId = String(exp.transactionId || exp.appId || alert.transactionId || alert.appId || acct[6] || acct[11] || "").trim();
       const expCleanRef = reference && reference !== "-" ? String(reference).trim() : "";
+      const formatCompactId = (val) => {
+        const s = String(val || "").trim();
+        return s.length > 20 ? `${s.slice(0, 8)}…${s.slice(-4)}` : s;
+      };
 
       const isMissing = String(flags[0] || "").trim() === "1";
       const expFlagNames = [null, isAdmin ? "Duplicate app ID" : "Duplicate in Pulse", "Description mismatch", "Amount mismatch", "VAT mismatch", "Rec date mismatch", "Pay date mismatch", "Status mismatch"];
@@ -1838,7 +1842,9 @@ export default function AlertSelectionView({
           </div>
           {(expCleanRef || expTxId) && (
             <div style={{ fontSize: "12px", color: "#555", marginTop: "2px", wordBreak: "break-word", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              <span>{expCleanRef ? `Reference: ${expCleanRef}` : `Expense ID: ${expTxId}`}</span>
+              <span title={expCleanRef ? undefined : expTxId}>
+                {expCleanRef ? `Reference: ${expCleanRef}` : `Expense ID: ${formatCompactId(expTxId)}`}
+              </span>
               <span
                 role="button"
                 tabIndex={0}
@@ -3574,7 +3580,10 @@ export default function AlertSelectionView({
                                           {jName && !isExp && <div><strong>Job:</strong> {jName}</div>}
                                           {ref && (
                                             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                                              <span><strong>{isExp ? "Expense ID:" : "Invoice ref:"}</strong> {ref}</span>
+                                              <span title={ref.length > 20 ? ref : undefined}>
+                                                <strong>{isExp ? "Expense ID:" : "Invoice ref:"}</strong>{" "}
+                                                {ref.length > 20 ? `${ref.slice(0, 8)}…${ref.slice(-4)}` : ref}
+                                              </span>
                                               {!isExp ? (
                                                 <button
                                                   type="button"

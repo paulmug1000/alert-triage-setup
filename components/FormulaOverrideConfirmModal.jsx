@@ -1,5 +1,6 @@
 import React, { useEffect } from "react";
 import Spinner from "./Spinner";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function FormulaOverrideConfirmModal({
   isOpen,
@@ -186,7 +187,7 @@ export default function FormulaOverrideConfirmModal({
               lineHeight: "1.45",
             }}
           >
-            {message}
+            {isAdmin ? message : sanitizeSpreadsheetTerms(message)}
           </div>
         ) : null}
 

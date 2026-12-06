@@ -1,6 +1,10 @@
 import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "../Spinner";
 import { PortalTableSkeleton } from "../Skeleton";
+import PortalErrorCard from "./PortalErrorCard";
+import PulseNoteTrigger from "./PulseNoteTrigger";
+import { usePulseNotes } from "../../contexts/PulseNotesContext";
+import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 
@@ -15,6 +19,7 @@ export default function PortalNBToFindView({
   onRefresh,
   isReadOnly = true,
 }) {
+  const { openNotes, getEntitySummary } = usePulseNotes();
   const nbData = data?.nbtofind;
   const [selectedYear, setSelectedYear] = useState(nbData?.currentYear || 2);
 
@@ -119,35 +124,7 @@ export default function PortalNBToFindView({
   };
 
   if (error && !nbData) {
-    return (
-      <div
-        style={{
-          background: "#fef2f2",
-          border: "1px solid #fecaca",
-          borderRadius: "8px",
-          padding: "1.5rem",
-          color: "#991b1b",
-          margin: "1rem 0",
-        }}
-      >
-        <h4 style={{ margin: "0 0 6px 0", fontWeight: 700 }}>Unable to load new business data</h4>
-        <p style={{ margin: "0 0 12px 0", fontSize: "14px" }}>{error}</p>
-        <button
-          onClick={onRefresh}
-          style={{
-            padding: "6px 14px",
-            background: "#dc2626",
-            color: "#ffffff",
-            border: "none",
-            borderRadius: "6px",
-            cursor: "pointer",
-            fontWeight: 600,
-          }}
-        >
-          Try Again
-        </button>
-      </div>
-    );
+    return <PortalErrorCard title="Unable to load new business data" error={error} onRetry={onRefresh} />;
   }
 
   if (!nbData) {
@@ -167,26 +144,63 @@ export default function PortalNBToFindView({
           padding: "0.25rem 0",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
             New business to find
           </h2>
-          <span
-            style={{
-              padding: "2px 8px",
-              borderRadius: "4px",
-              fontSize: "11px",
-              fontWeight: 700,
-              background: "rgba(0, 71, 171, 0.08)",
-              color: "#0047AB",
-            }}
-          >
-            {fyLabels[selectedYear]}
-          </span>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+            <button
+              type="button"
+              onClick={() => setSelectedYear((prev) => Math.max(1, prev - 1))}
+              disabled={selectedYear <= 1}
+              aria-label="Previous year"
+              title="Previous year"
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+            </button>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+              {fyLabels[selectedYear]}
+            </span>
+            <button
+              type="button"
+              onClick={() => setSelectedYear((prev) => Math.min(3, prev + 1))}
+              disabled={selectedYear >= 3}
+              aria-label="Next year"
+              title="Next year"
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < 3 ? "#0047AB" : "#94a3b8", cursor: selectedYear < 3 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+            </button>
+          </div>
         </div>
 
-        {/* Controls (Non-editable view: Refresh and Download CSV) */}
+        {/* Controls (Notes | Refresh | CSV) */}
         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+          {(() => {
+            const fyStr = fyLabels[selectedYear] || `Year ${selectedYear}`;
+            const noteKey = buildScreenNoteKey("performance", fyStr);
+            const noteSum = getEntitySummary(noteKey);
+            return (
+              <PulseNoteTrigger
+                variant="toolbar"
+                count={noteSum?.count || 0}
+                openNotifyCount={noteSum?.openNotifyCount || 0}
+                unreadReplyCount={noteSum?.unreadReplyCount || 0}
+                latestSnippet={noteSum?.latestSnippet || ""}
+                onClick={() =>
+                  openNotes({
+                    scopeType: "screen",
+                    entityType: "performance",
+                    entityKey: noteKey,
+                    entityLabel: `New business to find — ${fyStr}`,
+                    drawerTitle: "Notes",
+                    contextMeta: { fyLabel: fyStr, subView: "nbtofind" },
+                  })
+                }
+              />
+            );
+          })()}
           <button
             type="button"
             className="refresh-btn no-click-spinner"
@@ -249,37 +263,8 @@ export default function PortalNBToFindView({
         </div>
       </div>
 
-      {/* Target Breakdown Table with Navigation Arrows */}
+      {/* Target Breakdown Table */}
       <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
-        {selectedYear > 1 && (
-          <button
-            type="button"
-            className="fy-nav-arrow-left"
-            onClick={() => setSelectedYear((prev) => Math.max(1, prev - 1))}
-            title="Previous Year"
-            style={{
-              position: "absolute",
-              left: "-42px",
-              top: "50%",
-              transform: "translateY(-50%)",
-              background: "transparent",
-              color: "#a2c4c9",
-              border: "none",
-              fontSize: "2.8rem",
-              fontWeight: "bold",
-              cursor: "pointer",
-              padding: "0",
-              zIndex: 10,
-              lineHeight: 1,
-              userSelect: "none",
-              transition: "color 0.2s",
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#8fb5bb")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "#a2c4c9")}
-          >
-            ‹
-          </button>
-        )}
 
         <div
           className="fy-table-scroll-wrapper"
@@ -447,65 +432,19 @@ export default function PortalNBToFindView({
             </table>
           </div>
         </div>
-
-        {selectedYear < 3 && (
-          <button
-            type="button"
-            className="fy-nav-arrow-right"
-            onClick={() => setSelectedYear((prev) => Math.min(3, prev + 1))}
-            title="Next Year"
-            style={{
-              position: "absolute",
-              right: "-42px",
-              top: "50%",
-              transform: "translateY(-50%)",
-              background: "transparent",
-              color: "#a2c4c9",
-              border: "none",
-              fontSize: "2.8rem",
-              fontWeight: "bold",
-              cursor: "pointer",
-              padding: "0",
-              zIndex: 10,
-              lineHeight: 1,
-              userSelect: "none",
-              transition: "color 0.2s",
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#8fb5bb")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "#a2c4c9")}
-          >
-            ›
-          </button>
-        )}
       </div>
 
       <style jsx>{`
-        @media (orientation: landscape) and (max-width: 1024px) {
+        @media (orientation: landscape) and (max-height: 600px) {
           .fy-table-scroll-wrapper {
             margin: 0 !important;
             width: 100% !important;
           }
-          .fy-nav-arrow-left {
-            left: -32px !important;
-            font-size: 2.4rem !important;
-          }
-          .fy-nav-arrow-right {
-            right: -32px !important;
-            font-size: 2.4rem !important;
-          }
         }
         @media (max-width: 768px) and (orientation: portrait) {
-          .fy-nav-arrow-left {
-            left: 2px !important;
-            font-size: 2.2rem !important;
-          }
-          .fy-nav-arrow-right {
-            right: 2px !important;
-            font-size: 2.2rem !important;
-          }
           .fy-table-scroll-wrapper {
-            margin: 0 24px !important;
-            width: calc(100% - 48px) !important;
+            margin: 0 !important;
+            width: 100% !important;
           }
         }
       `}</style>

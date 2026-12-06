@@ -745,6 +745,10 @@ export async function updateCellNoteDirect({
   rowNum,
   colIdx,
   note = "",
+  jobUuid = null,
+  invoiceUuid = null,
+  expenseUuid = null,
+  fieldIdx = null,
 }) {
   const isJobTab = targetTab === "Confirmed" || targetTab === "Pipeline";
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId || masterSheetId, clientName });
@@ -991,35 +995,101 @@ export async function updateCellNoteDirect({
 
   if (isJobTab) {
     const tabType = targetTab === "Pipeline" ? "pipeline" : "confirmed";
+    const jobCols = "id, client_id, tab_type, sheet_row_num, sheet_child_row_count, cell_notes, custom_formulas, field_notes";
+    const invCols = "id, client_id, job_id, row_offset, slot_index, cell_notes, custom_formulas, field_notes";
+    const expCols = "id, client_id, job_id, row_offset, slot_index, cell_notes, custom_formulas, field_notes";
     let job = null;
     let rowOffset = 0;
+    let invRowDirect = null;
+    let expRowDirect = null;
 
-    // Resolve via Phase 8 bridge layout pins first (supports null sheet_row_num and >3 overflow rows)
-    const { data: pinRows } = await supabase
-      .from("pulse_sheet_bridge_layout_map")
-      .select("entity_type, entity_id, sheet_row_num, row_offset, slot_index")
-      .eq("client_id", sbCtx.clientId)
-      .eq("tab_name", targetTab)
-      .eq("sheet_row_num", rowNum)
-      .order("slot_index", { ascending: true, nullsFirst: true });
-
-    const jobPin = (pinRows || []).find((p) => p.entity_type === "job");
-    if (jobPin?.entity_id) {
-      const { data: jRec, error: jPinErr } = await supabase
-        .from("pulse_jobs")
-        .select("*")
+    if (invoiceUuid) {
+      const { data: invByUuid } = await supabase
+        .from("pulse_job_invoices")
+        .select(invCols)
         .eq("client_id", sbCtx.clientId)
-        .eq("id", jobPin.entity_id)
+        .eq("id", invoiceUuid)
         .maybeSingle();
-      if (jPinErr) throw new Error(`Failed loading pinned ${targetTab} job for note: ${jPinErr.message}`);
-      job = jRec || null;
-      rowOffset = Math.max(0, Number(jobPin.row_offset) || 0);
+      if (invByUuid?.id) {
+        invRowDirect = invByUuid;
+        rowOffset = Math.max(0, Number(invByUuid.row_offset) || 0);
+        if (invByUuid.job_id) {
+          const { data: parentJob } = await supabase
+            .from("pulse_jobs")
+            .select(jobCols)
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", invByUuid.job_id)
+            .maybeSingle();
+          if (parentJob?.id) job = parentJob;
+        }
+      }
+    } else if (expenseUuid) {
+      const { data: expByUuid } = await supabase
+        .from("pulse_job_expenses")
+        .select(expCols)
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", expenseUuid)
+        .maybeSingle();
+      if (expByUuid?.id) {
+        expRowDirect = expByUuid;
+        rowOffset = Math.max(0, Number(expByUuid.row_offset) || 0);
+        if (expByUuid.job_id) {
+          const { data: parentJob } = await supabase
+            .from("pulse_jobs")
+            .select(jobCols)
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", expByUuid.job_id)
+            .maybeSingle();
+          if (parentJob?.id) job = parentJob;
+        }
+      }
+    }
+
+    if (!job?.id && jobUuid) {
+      const { data: jByUuid } = await supabase
+        .from("pulse_jobs")
+        .select(jobCols)
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", jobUuid)
+        .maybeSingle();
+      if (jByUuid?.id) {
+        job = jByUuid;
+        if (Number.isInteger(Number(jByUuid.sheet_row_num)) && Number.isInteger(rowNum)) {
+          rowOffset = Math.max(0, rowNum - Number(jByUuid.sheet_row_num));
+        }
+      }
+    }
+
+    // Resolve via Phase 8 bridge layout pins when UUIDs were not supplied
+    let pinRows = [];
+    if (!job?.id) {
+      const { data: fetchedPins } = await supabase
+        .from("pulse_sheet_bridge_layout_map")
+        .select("entity_type, entity_id, sheet_row_num, row_offset, slot_index")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_name", targetTab)
+        .eq("sheet_row_num", rowNum)
+        .order("slot_index", { ascending: true, nullsFirst: true });
+      pinRows = fetchedPins || [];
+
+      const jobPin = pinRows.find((p) => p.entity_type === "job");
+      if (jobPin?.entity_id) {
+        const { data: jRec, error: jPinErr } = await supabase
+          .from("pulse_jobs")
+          .select(jobCols)
+          .eq("client_id", sbCtx.clientId)
+          .eq("id", jobPin.entity_id)
+          .maybeSingle();
+        if (jPinErr) throw new Error(`Failed loading pinned ${targetTab} job for note: ${jPinErr.message}`);
+        job = jRec || null;
+        rowOffset = Math.max(0, Number(jobPin.row_offset) || 0);
+      }
     }
 
     if (!job?.id) {
       const { data: candidates, error: jErr } = await supabase
         .from("pulse_jobs")
-        .select("*")
+        .select(jobCols)
         .eq("client_id", sbCtx.clientId)
         .eq("tab_type", tabType)
         .lte("sheet_row_num", rowNum)
@@ -1036,18 +1106,19 @@ export async function updateCellNoteDirect({
 
     const invSlotEnd = targetTab === "Confirmed" ? 61 : 59;
 
-    if (colIdx >= 41 && colIdx <= invSlotEnd) {
-      const slotIdx = colIdx < 48 ? 0 : colIdx < 55 ? 1 : 2;
+    if (invRowDirect?.id || (colIdx >= 41 && colIdx <= invSlotEnd)) {
+      const slotIdx = invRowDirect ? Number(invRowDirect.slot_index) : (colIdx < 48 ? 0 : colIdx < 55 ? 1 : 2);
       const startC = slotIdx === 0 ? 41 : slotIdx === 1 ? 48 : 55;
-      const fieldIdx = colIdx - startC;
-      const invPin = (pinRows || []).find(
-        (p) => p.entity_type === "job_invoice" && Number(p.slot_index) === slotIdx
-      );
-      let invRow = null;
-      if (invPin?.entity_id) {
+      const resolvedFieldIdx =
+        fieldIdx !== null && fieldIdx !== undefined && Number.isInteger(Number(fieldIdx))
+          ? Number(fieldIdx)
+          : Math.max(0, colIdx - startC);
+      const invPin = pinRows.find((p) => p.entity_type === "job_invoice" && Number(p.slot_index) === slotIdx);
+      let invRow = invRowDirect;
+      if (!invRow?.id && invPin?.entity_id) {
         const { data: byPin } = await supabase
           .from("pulse_job_invoices")
-          .select("*")
+          .select(invCols)
           .eq("client_id", sbCtx.clientId)
           .eq("id", invPin.entity_id)
           .maybeSingle();
@@ -1056,7 +1127,7 @@ export async function updateCellNoteDirect({
       if (!invRow?.id) {
         const { data: bySlot } = await supabase
           .from("pulse_job_invoices")
-          .select("*")
+          .select(invCols)
           .eq("client_id", sbCtx.clientId)
           .eq("job_id", job.id)
           .eq("row_offset", rowOffset)
@@ -1071,8 +1142,8 @@ export async function updateCellNoteDirect({
         return { handled: false };
       }
       const notesMap = invRow.cell_notes && typeof invRow.cell_notes === "object" ? { ...invRow.cell_notes } : {};
-      if (cleanNote) notesMap[String(fieldIdx)] = cleanNote;
-      else delete notesMap[String(fieldIdx)];
+      if (cleanNote) notesMap[String(resolvedFieldIdx)] = cleanNote;
+      else delete notesMap[String(resolvedFieldIdx)];
       const sp = splitEntityFormulasAndNotes({
         entityType: "job_invoice",
         record: { ...invRow, cell_notes: notesMap },
@@ -1083,18 +1154,19 @@ export async function updateCellNoteDirect({
         .update({ cell_notes: notesMap, field_notes: sp.fieldNotes })
         .eq("id", invRow.id)
         .eq("client_id", sbCtx.clientId);
-    } else if (colIdx >= 75 && colIdx <= 95) {
-      const slotIdx = colIdx < 82 ? 0 : colIdx < 89 ? 1 : 2;
+    } else if (expRowDirect?.id || (colIdx >= 75 && colIdx <= 95)) {
+      const slotIdx = expRowDirect ? Number(expRowDirect.slot_index) : (colIdx < 82 ? 0 : colIdx < 89 ? 1 : 2);
       const startC = slotIdx === 0 ? 75 : slotIdx === 1 ? 82 : 89;
-      const fieldIdx = colIdx - startC;
-      const expPin = (pinRows || []).find(
-        (p) => p.entity_type === "job_expense" && Number(p.slot_index) === slotIdx
-      );
-      let expRow = null;
-      if (expPin?.entity_id) {
+      const resolvedFieldIdx =
+        fieldIdx !== null && fieldIdx !== undefined && Number.isInteger(Number(fieldIdx))
+          ? Number(fieldIdx)
+          : Math.max(0, colIdx - startC);
+      const expPin = pinRows.find((p) => p.entity_type === "job_expense" && Number(p.slot_index) === slotIdx);
+      let expRow = expRowDirect;
+      if (!expRow?.id && expPin?.entity_id) {
         const { data: byPin } = await supabase
           .from("pulse_job_expenses")
-          .select("*")
+          .select(expCols)
           .eq("client_id", sbCtx.clientId)
           .eq("id", expPin.entity_id)
           .maybeSingle();
@@ -1103,7 +1175,7 @@ export async function updateCellNoteDirect({
       if (!expRow?.id) {
         const { data: bySlot } = await supabase
           .from("pulse_job_expenses")
-          .select("*")
+          .select(expCols)
           .eq("client_id", sbCtx.clientId)
           .eq("job_id", job.id)
           .eq("row_offset", rowOffset)
@@ -1118,8 +1190,8 @@ export async function updateCellNoteDirect({
         return { handled: false };
       }
       const notesMap = expRow.cell_notes && typeof expRow.cell_notes === "object" ? { ...expRow.cell_notes } : {};
-      if (cleanNote) notesMap[String(fieldIdx)] = cleanNote;
-      else delete notesMap[String(fieldIdx)];
+      if (cleanNote) notesMap[String(resolvedFieldIdx)] = cleanNote;
+      else delete notesMap[String(resolvedFieldIdx)];
       const sp = splitEntityFormulasAndNotes({
         entityType: "job_expense",
         record: { ...expRow, cell_notes: notesMap },
@@ -1130,12 +1202,12 @@ export async function updateCellNoteDirect({
         .update({ cell_notes: notesMap, field_notes: sp.fieldNotes })
         .eq("id", expRow.id)
         .eq("client_id", sbCtx.clientId);
-    } else if (rowOffset === 0) {
+    } else if (rowOffset >= 0) {
       const notesMap = job.cell_notes && typeof job.cell_notes === "object" ? { ...job.cell_notes } : {};
-      if (cleanNote) notesMap[`0:${colIdx}`] = cleanNote;
+      if (cleanNote) notesMap[`${rowOffset}:${colIdx}`] = cleanNote;
       else {
-        delete notesMap[`0:${colIdx}`];
-        delete notesMap[String(colIdx)];
+        delete notesMap[`${rowOffset}:${colIdx}`];
+        if (rowOffset === 0) delete notesMap[String(colIdx)];
       }
       const sp = splitEntityFormulasAndNotes({
         entityType: "job",

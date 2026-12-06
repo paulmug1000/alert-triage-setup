@@ -682,18 +682,47 @@ export async function loadConnectorContextState(ctx, keyInfoOverride = null) {
       ? cfgRow.master_key_info_grid.map((r) => (Array.isArray(r) ? [...r] : []))
       : [];
 
-  if (keyInfoGrid.length === 0) {
+  let dataChgAlertGrid =
+    Array.isArray(cfgRow?.data_chg_alert_grid) && cfgRow.data_chg_alert_grid.length > 0
+      ? cfgRow.data_chg_alert_grid.map((r) => (Array.isArray(r) ? [...r] : []))
+      : [];
+
+  if (
+    supabase &&
+    ctx?.clientId &&
+    (!Array.isArray(keyInfoOverride) || keyInfoOverride.length === 0) &&
+    (ctx.phase9CalcMode === "pure_relational" ||
+      ctx.gridStorageRetired ||
+      ctx.stage1ReadMode === "pure_entity" ||
+      keyInfoGrid.length === 0 ||
+      dataChgAlertGrid.length === 0)
+  ) {
+    try {
+      const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+      const tki = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
+      if (tki) {
+        const patched = patchMasterGridsFromTenantKeyInfo(tki, {
+          masterKeyInfoGrid: keyInfoGrid,
+          dataChgAlertGrid,
+        });
+        if (Array.isArray(patched?.masterKeyInfoGrid) && patched.masterKeyInfoGrid.length > 0) {
+          keyInfoGrid = patched.masterKeyInfoGrid;
+        }
+        if (Array.isArray(patched?.dataChgAlertGrid) && patched.dataChgAlertGrid.length > 0) {
+          dataChgAlertGrid = patched.dataChgAlertGrid;
+        }
+      }
+    } catch (_) { }
+  }
+
+  if (keyInfoGrid.length === 0 && !ctx?.gridStorageRetired && ctx?.stage1ReadMode !== "pure_entity") {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "KeyInfo", null).catch(() => null);
     if (Array.isArray(rec?.values_grid)) {
       keyInfoGrid = rec.values_grid.map((r) => (Array.isArray(r) ? [...r] : []));
     }
   }
 
-  let dataChgAlertGrid =
-    Array.isArray(cfgRow?.data_chg_alert_grid) && cfgRow.data_chg_alert_grid.length > 0
-      ? cfgRow.data_chg_alert_grid.map((r) => (Array.isArray(r) ? [...r] : []))
-      : [];
-  if (dataChgAlertGrid.length === 0) {
+  if (dataChgAlertGrid.length === 0 && !ctx?.gridStorageRetired && ctx?.stage1ReadMode !== "pure_entity") {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "DataChgAlert", null).catch(() => null);
     if (Array.isArray(rec?.values_grid)) {
       dataChgAlertGrid = rec.values_grid.map((r) => (Array.isArray(r) ? [...r] : []));
@@ -705,7 +734,7 @@ export async function loadConnectorContextState(ctx, keyInfoOverride = null) {
   if (cfgRow?.script_properties && typeof cfgRow.script_properties === "object" && !Array.isArray(cfgRow.script_properties)) {
     scriptProps = { ...cfgRow.script_properties };
   }
-  if (Object.keys(scriptProps).length === 0) {
+  if (Object.keys(scriptProps).length === 0 && !ctx?.gridStorageRetired && ctx?.stage1ReadMode !== "pure_entity") {
     const gpRec = await getOrLoadVirtualTabGrid_(ctx, "master", "GasScriptProps", null).catch(() => null);
     const gpRows = Array.isArray(gpRec?.values_grid) ? gpRec.values_grid : [];
     for (let r = 1; r < gpRows.length; r++) {

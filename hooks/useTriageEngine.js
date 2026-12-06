@@ -9,6 +9,7 @@ import {
   isAssignedIdForClient,
   countAssignedActiveIds,
   computeClientVisibleAlertCount,
+  sanitizeSpreadsheetTerms,
 } from "../utils/helpers";
 
 export function useTriageEngine({
@@ -132,6 +133,26 @@ export function useTriageEngine({
   const [selectedClient, setSelectedClient] = useState(null);
   const [clientAlerts, setClientAlerts] = useState([]);
   const [currentClientAlertIndex, setCurrentClientAlertIndex] = useState(0);
+  const [autoAdvance, setAutoAdvanceState] = useState(() => {
+    if (typeof window === "undefined") return true;
+    try {
+      const stored = localStorage.getItem("pma_triage_auto_advance");
+      return stored === null ? true : stored === "1";
+    } catch {
+      return true;
+    }
+  });
+  const setAutoAdvance = useCallback((val) => {
+    const next = Boolean(val);
+    setAutoAdvanceState(next);
+    try {
+      if (typeof window !== "undefined") {
+        localStorage.setItem("pma_triage_auto_advance", next ? "1" : "0");
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
   const [isAccepting, setIsAccepting] = useState(false);
   const [acceptError, setAcceptError] = useState("");
   const [processedAlerts, setProcessedAlerts] = useState(new Set());
@@ -712,14 +733,18 @@ export function useTriageEngine({
     }
   };
 
-  const selectAlert = async (alert) => {
+  const selectAlert = async (alert, explicitIndex = null, opts = {}) => {
+    if (!alert) return;
     const seq = ++selectAlertSeqRef.current;
     setBulkMode(false);
     setBulkSelected(new Set());
     try {
       console.log(`\n📍 selectAlert called for: ${alert.sheetName}-${alert.rowNumber}`);
 
-      const alertIndex = clientAlerts.findIndex(a => a.sheetName === alert.sheetName && a.rowNumber === alert.rowNumber);
+      const sourceList = Array.isArray(opts.alertsSnapshot) ? opts.alertsSnapshot : clientAlerts;
+      const alertIndex = typeof explicitIndex === "number" && explicitIndex >= 0
+        ? explicitIndex
+        : sourceList.findIndex(a => a.sheetName === alert.sheetName && a.rowNumber === alert.rowNumber);
       if (alertIndex !== -1) {
         setCurrentClientAlertIndex(alertIndex);
       }
@@ -781,7 +806,7 @@ export function useTriageEngine({
         (Boolean(alert.isDuplicateExpense) || String(alert.data?.flags?.[1] || "").trim() === "1" || String(alert.data?.flags?.[3] || "").trim() === "1") &&
         !Array.isArray(alert.expenseSpreadsheetItems);
 
-      if (Array.isArray(alert.options) && !alert._staleForceFresh && !hasStaleOrIncompleteCache && !needsPipelineFallbackCheck && !needsLiveRecheckForUnconfirmed && !needsDuplicateExpenseBreakdown) {
+      if (Array.isArray(alert.options) && !opts.forceFresh && !alert._staleForceFresh && !hasStaleOrIncompleteCache && !needsPipelineFallbackCheck && !needsLiveRecheckForUnconfirmed && !needsDuplicateExpenseBreakdown) {
         console.log(`✅ Using cached options instantly`);
         setFromCache(true);
         setClaudeAnalysis(JSON.stringify(alert.options, null, 2));
@@ -800,7 +825,7 @@ export function useTriageEngine({
           action: "analyze_alert",
           alert,
           automationCommanderSheetId,
-          forceFresh: Boolean(alert._staleForceFresh || needsLiveRecheckForUnconfirmed || hasStaleOrIncompleteCache),
+          forceFresh: Boolean(opts.forceFresh || alert._staleForceFresh || needsLiveRecheckForUnconfirmed || hasStaleOrIncompleteCache),
         }),
       });
 
@@ -808,8 +833,10 @@ export function useTriageEngine({
       if (selectAlertSeqRef.current !== seq || !isMountedRef.current) return;
 
       if (!data.success) {
-        console.error(`❌ Analysis failed: ${data.error}`);
-        setClaudeAnalysis("Error generating options: " + (data.error || "Unknown error"));
+        const rawErr = data.error || "Unknown error";
+        const safeErr = isAdminUser ? rawErr : sanitizeSpreadsheetTerms(rawErr);
+        console.error(`❌ Analysis failed: ${safeErr}`);
+        setClaudeAnalysis("Error generating options: " + safeErr);
         setIsAnalyzing(false);
         return;
       }
@@ -829,6 +856,7 @@ export function useTriageEngine({
             ...newAlerts[idx],
             options: data.options,
             previousIgnoreReason: formattedPir,
+            _staleForceFresh: false,
             _liveRecheckedInSession: true,
             ...(data.pipelineChecked ? { _pipelineChecked: true } : {}),
             ...(patch ? {
@@ -854,8 +882,9 @@ export function useTriageEngine({
       checkExistingTask(alert);
     } catch (err) {
       if (selectAlertSeqRef.current !== seq) return;
-      console.error(`❌ selectAlert error: ${err.message}`);
-      setAcceptError(`Failed to analyze alert: ${err.message}`);
+      const safeErrMsg = isAdminUser ? err.message : sanitizeSpreadsheetTerms(err.message);
+      console.error(`❌ selectAlert error: ${safeErrMsg}`);
+      setAcceptError(`Failed to analyze alert: ${safeErrMsg}`);
       setIsAnalyzing(false);
     }
   };
@@ -957,7 +986,16 @@ export function useTriageEngine({
         addAssignedAppId(targetTxn, selectedClient?.clientName);
       }
 
-      const siblingAlertsToRegenerate = [];
+      const resolvedJobName = String(
+        option.jobName || option.jobDetails?.jobName || alert.summary?.jobName || alert.summary?.crmDealName || ""
+      ).trim().toLowerCase();
+      const resolvedVendor = String(
+        alert.summary?.vendor || alert.summary?.contactName || alert.summary?.supplier || ""
+      ).trim().toLowerCase();
+      const resolvedRow = option.rowNumber ?? option.jobRow ?? alert.rowNumber ?? null;
+      const resolvedSlot = option.slotNum ?? null;
+
+      // Lazy sibling invalidation: mark affected siblings so they refresh on demand without an O(N^2) HTTP storm.
       const updatedAlerts = clientAlerts
         .filter(a => {
           if (targetFingerprint && a.fingerprintHash === targetFingerprint) return false;
@@ -967,49 +1005,18 @@ export function useTriageEngine({
           return true;
         })
         .map(a => {
-          if (resolvedCategory && getAlertCategory(a) === resolvedCategory) {
-            const invalidated = { ...a, options: null };
-            siblingAlertsToRegenerate.push(invalidated);
-            return invalidated;
-          }
-          return a;
+          if (!resolvedCategory || getAlertCategory(a) !== resolvedCategory) return a;
+          const sibJob = String(a.summary?.jobName || a.summary?.crmDealName || "").trim().toLowerCase();
+          const sibVendor = String(a.summary?.vendor || a.summary?.contactName || a.summary?.supplier || "").trim().toLowerCase();
+          const sibSharesEntity =
+            (resolvedJobName && sibJob && resolvedJobName === sibJob) ||
+            (resolvedVendor && sibVendor && resolvedVendor === sibVendor) ||
+            (resolvedRow != null && a.rowNumber === resolvedRow) ||
+            (resolvedSlot != null && Array.isArray(a.options) && a.options.some(o => o?.slotNum === resolvedSlot)) ||
+            (!resolvedJobName && !resolvedVendor);
+          return sibSharesEntity ? { ...a, options: null, _staleForceFresh: true } : a;
         });
       setClientAlerts(updatedAlerts);
-
-      if (siblingAlertsToRegenerate.length > 0 && automationCommanderSheetId) {
-        const queue = [...siblingAlertsToRegenerate];
-        const workerCount = Math.min(2, queue.length);
-        Promise.all(
-          Array.from({ length: workerCount }, async () => {
-            while (queue.length > 0) {
-              const sibAlert = queue.shift();
-              if (!sibAlert) break;
-              try {
-                const r = await fetch("/api/triage", {
-                  method: "POST",
-                  headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({
-                    action: "analyze_alert",
-                    alert: sibAlert,
-                    automationCommanderSheetId,
-                    forceRefresh: true,
-                  }),
-                });
-                const resData = await r.json();
-                if (resData?.success && Array.isArray(resData.options)) {
-                  setClientAlerts((prev) =>
-                    prev.map((item) =>
-                      item.sheetName === sibAlert.sheetName && item.rowNumber === sibAlert.rowNumber
-                        ? { ...item, options: resData.options }
-                        : item
-                    )
-                  );
-                }
-              } catch (_) { }
-            }
-          })
-        );
-      }
 
       let acceptedFlagType = alert.flagType || alert.alertType || alert.type || "";
       if (acceptedFlagType === "invoice") acceptedFlagType = "invoiceDashboardDiscr";
@@ -1034,12 +1041,20 @@ export function useTriageEngine({
           setScreen("alertSelection");
           setCurrentClientAlertIndex(0);
         }
+      } else if (autoAdvance) {
+        const nextIdx = Math.min(currentClientAlertIndex, updatedAlerts.length - 1);
+        const nextAlert = updatedAlerts[nextIdx];
+        selectAlert(nextAlert, nextIdx, {
+          forceFresh: Boolean(nextAlert?._staleForceFresh),
+          alertsSnapshot: updatedAlerts,
+        });
       } else {
         setScreen("alertSelection");
         setCurrentClientAlertIndex(0);
       }
     } catch (err) {
-      setAcceptError(`Error: ${err.message}`);
+      const safeErr = isAdminUser ? err.message : sanitizeSpreadsheetTerms(err.message);
+      setAcceptError(`Error: ${safeErr}`);
       console.error(err);
     } finally {
       setIsAccepting(false);
@@ -1323,7 +1338,8 @@ export function useTriageEngine({
 
       const data = await response.json();
       if (!data.success) {
-        setAcceptError(`Failed to ignore alert: ${data.error || "Unknown error"}`);
+        const safeErr = isAdminUser ? (data.error || "Unknown error") : sanitizeSpreadsheetTerms(data.error || "Unknown error");
+        setAcceptError(`Failed to ignore alert: ${safeErr}`);
         return;
       }
 
@@ -1373,13 +1389,34 @@ export function useTriageEngine({
         } else {
           setScreen("alertSelection");
         }
+      } else if (autoAdvance) {
+        const nextIdx = Math.min(currentClientAlertIndex, updatedAlerts.length - 1);
+        const nextAlert = updatedAlerts[nextIdx];
+        selectAlert(nextAlert, nextIdx, {
+          forceFresh: Boolean(nextAlert?._staleForceFresh),
+          alertsSnapshot: updatedAlerts,
+        });
       } else {
         setScreen("alertSelection");
       }
     } catch (err) {
-      setAcceptError(`Error: ${err.message}`);
+      const safeErr = isAdminUser ? err.message : sanitizeSpreadsheetTerms(err.message);
+      setAcceptError(`Error: ${safeErr}`);
     } finally {
       setIsIgnoring(false);
+    }
+  };
+
+  const navigateAlertByDelta = (delta) => {
+    if (!Array.isArray(clientAlerts) || clientAlerts.length <= 1) return;
+    const nextIdx = Math.max(0, Math.min(clientAlerts.length - 1, currentClientAlertIndex + delta));
+    if (nextIdx === currentClientAlertIndex) return;
+    const target = clientAlerts[nextIdx];
+    if (target) {
+      selectAlert(target, nextIdx, {
+        forceFresh: Boolean(target._staleForceFresh),
+        alertsSnapshot: clientAlerts,
+      });
     }
   };
 
@@ -1470,6 +1507,7 @@ export function useTriageEngine({
     proactiveAlerts, setProactiveAlerts, proactiveCountsByClient, setProactiveCountsByClient,
     proactiveLoading, setProactiveLoading, proactiveLoadedAt, setProactiveLoadedAt, fromCache, setFromCache,
     clientNoActionAlerts, setClientNoActionAlerts, resolvedNoActionFlags, setResolvedNoActionFlags,
+    autoAdvance, setAutoAdvance, navigateAlertByDelta,
     noActionAnalysis, setNoActionAnalysis, noActionAnalysisLoading, setNoActionAnalysisLoading,
     precomputedNoActionResults, setPrecomputedNoActionResults,
     refreshTriage, startTriage, reloadFromCache, selectClient, selectAlert, acceptOption,

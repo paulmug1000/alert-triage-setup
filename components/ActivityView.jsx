@@ -324,7 +324,7 @@ export default function ActivityView({
             {(() => {
               const hiddenKeys = effectiveIsAdmin
                 ? ["raw", "pmaAction", "pmaUser", "pmaTimestamp", "changes"]
-                : ["raw", "pmaAction", "pmaUser", "pmaTimestamp", "changes", "sheetRow", "colLetter", "tabName", "clientSheetId", "masterSheetId", "cellCoord", "rowNum", "slotNum", "targetCol", "targetRow", "formula", "parentRowNum", "confirmedRow", "pipelineRow", "outgoingsRow", "sheet"];
+                : ["raw", "pmaAction", "pmaUser", "pmaTimestamp", "changes", "sheetRow", "colLetter", "tabName", "clientSheetId", "masterSheetId", "cellCoord", "rowNum", "slotNum", "targetCol", "targetRow", "formula", "parentRowNum", "confirmedRow", "pipelineRow", "outgoingsRow", "sheet", "tab", "masterRow", "clientRow", "sourceRow", "reconTab"];
               const entries = details ? Object.entries(details).filter(([k]) => !hiddenKeys.includes(k)) : [];
               if (entries.length === 0) return null;
               return (
@@ -334,7 +334,10 @@ export default function ActivityView({
                   gap: "8px",
                   marginTop: "6px"
                 }}>
-                  {entries.map(([k, v], i) => (
+                  {entries.map(([k, v], i) => {
+                    const rawText = typeof v === "object" ? JSON.stringify(v) : String(v ?? "-");
+                    const displayVal = effectiveIsAdmin ? rawText : sanitizeSpreadsheetTerms(rawText);
+                    return (
                     <div key={i} style={{
                       background: "#ffffff",
                       border: "1px solid #e2e8f0",
@@ -345,10 +348,11 @@ export default function ActivityView({
                         {k.replace(/([A-Z])/g, " $1").toLowerCase()}
                       </div>
                       <div style={{ fontSize: "11.5px", color: "#0f172a", fontWeight: "600", marginTop: "2px" }}>
-                        {typeof v === "object" ? JSON.stringify(v) : String(v ?? "-")}
+                        {displayVal}
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               );
             })()}

@@ -3168,6 +3168,71 @@ export async function serializeRelationalComparisonsBatch(
   return out;
 }
 
+export async function evaluateRelationalDomainPayload(
+  ctxOrClientName,
+  domain,
+  { requestedCrmMode = null, source = "db" } = {}
+) {
+  const ctx =
+    ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
+      ? ctxOrClientName
+      : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
+  if (!ctx?.clientId) return null;
+
+  const cleanDomain = String(domain || "").trim().toLowerCase();
+  if (!["inv", "dir", "crm"].includes(cleanDomain)) {
+    throw new Error(`Unsupported relational comparison domain "${domain}".`);
+  }
+
+  const domainsSet = new Set([cleanDomain]);
+  const loaded = await loadDomainContextData_(ctx, domainsSet, source);
+
+  let domainRes = null;
+  if (cleanDomain === "inv") {
+    domainRes = evaluateRelationalInvDomain({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      masterBundle: loaded.masterBundle,
+      confCalcsGrid: loaded.confCalcsGrid,
+      keyInfoGrid: loaded.keyInfoGrid,
+      invAppListSeed: loaded.seedTabs.InvAppList || [],
+      invDashListSeed: loaded.seedTabs.InvDashList || [],
+      invCompSeed: loaded.seedTabs.InvComp || [],
+      confirmedJobsByRow: loaded.confirmedJobsByRow,
+    });
+  } else if (cleanDomain === "dir") {
+    domainRes = evaluateRelationalDirDomain({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      masterBundle: loaded.masterBundle,
+      confCalcsGrid: loaded.confCalcsGrid,
+      outgoingsGrid: loaded.outgoingsGrid,
+      outgNotesGrid: loaded.outgNotesGrid,
+      keyInfoGrid: loaded.keyInfoGrid,
+      jnlAppListSeed: loaded.seedTabs.JnlAppList || [],
+      dirDashListSeed: loaded.seedTabs.DirDashList || [],
+      dirCompSeed: loaded.seedTabs.DirComp || [],
+      confirmedJobsByRow: loaded.confirmedJobsByRow,
+    });
+  } else {
+    domainRes = evaluateRelationalCrmDomain({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      masterBundle: loaded.masterBundle,
+      confCalcsGrid: loaded.confCalcsGrid,
+      pipeCalcsGrid: loaded.pipeCalcsGrid,
+      dataChgAlertGrid: loaded.dataChgAlertGrid,
+      keyInfoGrid: loaded.keyInfoGrid,
+      crmListSeed: loaded.seedTabs.CRMList || [],
+      crmCompSeed: loaded.seedTabs.CRMComp || [],
+      crmMode: requestedCrmMode,
+      jobsByRow: loaded.jobsByRow,
+      closedMonthsMeta: loaded.closedMonthsMeta,
+    });
+  }
+  return { ctx, loaded, domainRes };
+}
+
 /**
  * Synthesizes any Phase 7A tab dynamically as a 2D `values_grid` without reading
  * or storing helper/comparison JSONB blobs in `pulse_master_comparisons`.

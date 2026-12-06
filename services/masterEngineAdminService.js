@@ -1508,9 +1508,15 @@ export async function getStage2Status(targetClientName = "APPTEST") {
     (() =>
       supabase
         .from("clients")
-        .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
+        .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, phase9_calc_mode, bridge_codec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
         .order("client_name", { ascending: true })
         .then(async (res) => {
+          if (res.error && (String(res.error.message || "").includes("bridge_codec_mode") || String(res.error.message || "").includes("phase9_calc_mode"))) {
+            res = await supabase
+              .from("clients")
+              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
+              .order("client_name", { ascending: true });
+          }
           if (res.error && String(res.error.message || "").includes("phase8_mode")) {
             res = await supabase
               .from("clients")
@@ -1933,6 +1939,9 @@ export async function getStage2Status(targetClientName = "APPTEST") {
         calcExecMode: String(c.calc_exec_mode || c.metadata?.calc_exec_mode || "grid_virtual").trim().toLowerCase(),
         automatorExecMode: String(c.automator_exec_mode || c.metadata?.automator_exec_mode || "native").trim().toLowerCase(),
         phase8Mode: String(c.phase8_mode || c.metadata?.phase8_mode || "legacy_hybrid").trim().toLowerCase(),
+        phase9CalcMode: String(c.phase9_calc_mode || c.metadata?.phase9_calc_mode || "blueprint_ast").trim().toLowerCase(),
+        bridgeCodecMode: String(c.bridge_codec_mode || c.metadata?.bridge_codec_mode || "legacy_virtual").trim().toLowerCase(),
+        stage1ReadMode: String(c.metadata?.stage1_read_mode || "legacy_grid").trim().toLowerCase(),
         phase7aDiscrepanciesState: c.metadata?.phase7a_discrepancies_state || null,
         nativeClientCalcState: c.metadata?.native_client_calc_state || null,
         nativeMasterCompState: c.metadata?.native_master_comp_state || null,

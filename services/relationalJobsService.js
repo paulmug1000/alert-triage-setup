@@ -212,7 +212,7 @@ function parseCellDateText_(val) {
   return String(val).trim();
 }
 
-function getInvoiceSlotDefs_(tabName) {
+export function getInvoiceSlotDefs_(tabName) {
   if (tabName === "Confirmed") {
     return [
       { slotIndex: 0, startCol: 41, colCount: 7 },
@@ -227,7 +227,7 @@ function getInvoiceSlotDefs_(tabName) {
   ];
 }
 
-function getExpenseSlotDefs_() {
+export function getExpenseSlotDefs_() {
   return [
     { slotIndex: 0, startCol: 75, colCount: 7 },
     { slotIndex: 1, startCol: 82, colCount: 7 },
@@ -615,7 +615,7 @@ function extractSlotsFromRow_(vRow, fRow, rowNotes, { tabName, rowOffset, r0 = 0
 }
 
 const ROLLUP_CALCS_COLS = [74, 106, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 155, 156, 157, 158, 159, 160, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262];
-const ROLLUP_CALCS_COL_SET = new Set(ROLLUP_CALCS_COLS);
+export const ROLLUP_CALCS_COL_SET = new Set(ROLLUP_CALCS_COLS);
 
 function captureNonSlotRowIntoJob_(vRow, fRow, rowNotes, job, { tabName, rowOffset, calcsRow = null, dateCellsMap = null, r0 = 0 }) {
   const revCalcStart = tabName === "Confirmed" ? 62 : 60;
@@ -4224,9 +4224,9 @@ export async function setClientJobsMode(clientName, jobsMode) {
 // PHASE 2C: PURE RELATIONAL JOBS READS & READ PARITY VERIFICATION
 // ============================================================================
 
-const NOTE_COL_INDICES_2C = [0, 41, 48, 55, 75, 82, 89];
+export const NOTE_COL_INDICES_2C = [0, 41, 48, 55, 75, 82, 89];
 
-function reconstructHeaderArrayFromSparse_(sparseObj = {}) {
+export function reconstructHeaderArrayFromSparse_(sparseObj = {}) {
   if (!sparseObj || typeof sparseObj !== "object") return [];
   let maxC = -1;
   for (const k of Object.keys(sparseObj)) {

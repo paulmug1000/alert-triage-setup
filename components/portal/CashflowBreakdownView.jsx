@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect } from "react";
 import Spinner from "../Spinner";
 import { BreakdownViewSkeleton } from "../Skeleton";
+import PortalErrorCard from "./PortalErrorCard";
 import { CashDeepDiveEngine, DeepDiveEngine, formatMoney as universalFormatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
@@ -567,7 +568,7 @@ export default function CashflowBreakdownView({
               t.net !== undefined ? t.net : 0,
               t.vat !== undefined ? t.vat : 0,
               t.gross !== undefined ? t.gross : 0,
-              t.isUnreconciled ? "Pending Recon" : "Reconciled",
+              t.isUnreconciled ? "Pending reconciliation" : "Reconciled",
             ]);
           });
         }
@@ -629,40 +630,7 @@ export default function CashflowBreakdownView({
   };
 
   if (error && !data) {
-    return (
-      <div
-        style={{
-          background: "#ffffff",
-          borderRadius: "8px",
-          padding: "3.5rem 2rem",
-          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
-          border: "1px solid #fee2e2",
-          textAlign: "center",
-        }}
-      >
-        <div style={{ fontSize: "36px", marginBottom: "12px" }}>⚠️</div>
-        <h3 style={{ margin: "0 0 8px 0", color: "#991b1b", fontSize: "1.2rem", fontWeight: 700 }}>
-          Unable to Load Cash Breakdowns
-        </h3>
-        <p style={{ margin: "0 0 1.25rem 0", color: "#64748b", fontSize: "14px" }}>{error}</p>
-        <button
-          type="button"
-          onClick={onRefresh}
-          style={{
-            background: "#0047AB",
-            color: "#ffffff",
-            border: "none",
-            borderRadius: "6px",
-            padding: "0.6rem 1.25rem",
-            fontSize: "14px",
-            fontWeight: 600,
-            cursor: "pointer",
-          }}
-        >
-          Try Again
-        </button>
-      </div>
-    );
+    return <PortalErrorCard title="Unable to load cash breakdowns" error={error} onRetry={onRefresh} />;
   }
 
   if (!data || !keyData) {
@@ -1026,15 +994,20 @@ export default function CashflowBreakdownView({
           /* 2. Confirmed Cash / Pipeline Cash / Direct Cost Payments: Table matching original buildJobCashHtml */
           <div className="breakdown-scroll-wrapper" style={{ width: "100%", maxWidth: "100%", overflowX: "auto", paddingBottom: "10px" }}>
             <table style={{ width: "100%", minWidth: "600px", borderCollapse: "collapse", textAlign: "left", fontSize: "0.95em", whiteSpace: "nowrap" }}>
-              <tbody>
-                {/* Header Total Row */}
-                <tr>
-                  <td colSpan={5} style={{ padding: "10px 10px 10px 0", borderBottom: "1px solid #e5e7eb" }}></td>
-                  <td style={{ fontWeight: 700, color: "#0047AB", fontSize: "1.2rem", textAlign: "right", padding: "10px 10px", borderBottom: "1px solid #e5e7eb" }}>
-                    {formatMoney(finalDisplayTotal)}
-                  </td>
-                  <td style={{ borderBottom: "1px solid #e5e7eb" }}></td>
+              <thead>
+                <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "2px solid #e2e8f0", fontSize: "12px" }}>
+                  <th style={{ padding: "10px 10px 10px 0", fontWeight: 600 }}>Pay date</th>
+                  <th style={{ padding: "10px 10px", fontWeight: 600 }}>Client</th>
+                  <th style={{ padding: "10px 10px", fontWeight: 600 }}>Job</th>
+                  <th style={{ padding: "10px 10px", fontWeight: 600 }}>Type</th>
+                  <th style={{ padding: "10px 10px", fontWeight: 600 }}>Description</th>
+                  <th style={{ padding: "10px 10px", fontWeight: 700, textAlign: "right", color: "#0047AB" }}>
+                    Amount ({formatMoney(finalDisplayTotal)})
+                  </th>
+                  <th style={{ padding: "10px 0 10px 10px", fontWeight: 600, textAlign: "right" }}>Status</th>
                 </tr>
+              </thead>
+              <tbody>
 
                 {isLoading ? (
                   <tr>
@@ -1265,9 +1238,9 @@ export default function CashflowBreakdownView({
                                               fontWeight: 600,
                                               lineHeight: "1.2",
                                             }}
-                                            title="Unreconciled bank statement line from Cashflow Reconciliation"
+                                            title="Unreconciled bank statement transaction"
                                           >
-                                            Pending Recon
+                                            Pending reconciliation
                                           </span>
                                         )}
                                       </div>

@@ -608,7 +608,7 @@ export default function OnboardingChecklistView({
     const text = [
       `Hi there,`,
       ``,
-      `Pulse is now live for ${clientName}. You can log in at https://app.pulsedashboard.co.uk/ using the Microsoft or Google buttons as before.`,
+      `Pulse is now live for ${clientName}. You can log in at https://app.pulsedashboard.co.uk/pulse using the Microsoft or Google buttons as before.`,
       ``,
       `There are a few remaining items needed to ensure the details in Pulse are as accurate as possible. Could you please share / confirm:`,
       ``,

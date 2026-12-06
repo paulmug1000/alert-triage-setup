@@ -6,6 +6,7 @@ import { MonthViewSkeleton, PmaHomeSkeleton, PmaAlertsSkeleton, PmaActivitySkele
 import TruncatedCode from "../components/TruncatedCode";
 import NavShell from "../components/NavShell";
 import PortalShell from "../components/portal/PortalShell";
+import ErrorBoundary from "../components/ErrorBoundary";
 import dynamic from "next/dynamic";
 import { calculateIntegrationsAttentionCount } from "../utils/integrationsBadge";
 
@@ -264,7 +265,13 @@ function TriageSystemContent({
   const [outgoingsInitialClient, setOutgoingsInitialClient] = useState(null);
   const [editStickyClient, setEditStickyClient] = useState(null);
   const [viewsStickyClient, setViewsStickyClient] = useState(null);
-  const [activeViewTab, setActiveViewTab] = useState("fyPerformance");
+  const [activeViewTab, setActiveViewTab] = useState(() => {
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      return p.get("tab") || "fyPerformance";
+    }
+    return "fyPerformance";
+  });
   const [alertAssignOverlay, setAlertAssignOverlay] = useState(null); // { mode: "invoices" | "outgoings", client }
   const [overlayViewport, setOverlayViewport] = useState(null); // { height, offsetTop } on mobile visualViewport
 
@@ -1054,67 +1061,126 @@ function TriageSystemContent({
     loadClients();
   });
 
-  // Synchronize browser URL with activeNav so direct bookmarking works naturally
+  const prevSyncedNavRef = useRef(activeNav);
+  const popStateNavigatingRef = useRef(false);
+  const deepLinkClientRef = useRef(
+    typeof window !== "undefined"
+      ? (new URLSearchParams(window.location.search).get("manage") || new URLSearchParams(window.location.search).get("client") || "")
+      : ""
+  );
+
+  // Hydrate sticky edit/view client from URL deep-link once client list finishes loading
+  useEffect(() => {
+    const requestedName = String(deepLinkClientRef.current || "").trim();
+    if (!requestedName || !Array.isArray(allOutgoingsClients) || allOutgoingsClients.length === 0) return;
+    const targetLower = requestedName.toLowerCase();
+    const matched = allOutgoingsClients.find((c) => String(c?.clientName || "").trim().toLowerCase() === targetLower);
+    if (matched) {
+      if (EDIT_NAV_KEYS.has(activeNav)) setEditStickyClient(matched);
+      if (activeNav === "views") setViewsStickyClient(matched);
+      deepLinkClientRef.current = "";
+    }
+  }, [allOutgoingsClients, activeNav, EDIT_NAV_KEYS]);
+
+  // Synchronize browser URL with activeNav so direct bookmarking & browser Back work cleanly
   // Rule: Canonical URL for PMA is ALWAYS /pma (never bare root /)
   useEffect(() => {
     if (typeof window === "undefined") return;
     if (!isAuthenticated || authChecking || isPulseOnly || user?.isReadOnly) return;
+    const normalizedNav = activeNav === "vat" ? "taxes" : activeNav;
+    const managedName = managedClient?.clientName || "";
+    const stickyEditName = typeof editStickyClient === "string" ? editStickyClient : (editStickyClient?.clientName || "");
+    const stickyViewName = typeof viewsStickyClient === "string" ? viewsStickyClient : (viewsStickyClient?.clientName || "");
+
     let target = "/pma";
-    if (activeNav === "alerts") {
-      target = "/pma/alerts";
-    } else if (activeNav === "setup") {
-      const activeClient = managedClient?.clientName || setupClientName;
-      target = activeClient ? `/pma?nav=setup&client=${encodeURIComponent(activeClient)}` : `/pma?nav=setup`;
-    } else if (activeNav === "year0") {
-      const activeClient = managedClient?.clientName || setupClientName;
-      target = activeClient ? `/pma?nav=year0&client=${encodeURIComponent(activeClient)}` : `/pma?nav=year0`;
-    } else if (activeNav === "settings") {
-      const activeClient = managedClient?.clientName || settingsClientName;
+    let urlClient = "";
+    if (normalizedNav === "alerts") {
+      target = managedName ? `/pma/alerts?client=${encodeURIComponent(managedName)}` : "/pma/alerts";
+      urlClient = managedName;
+    } else if (normalizedNav === "home") {
+      target = managedName ? `/pma?manage=${encodeURIComponent(managedName)}` : "/pma";
+      urlClient = managedName;
+    } else {
       const params = new URLSearchParams();
-      params.set("nav", "settings");
-      if (activeClient) params.set("client", activeClient);
-      if (settingsSection && settingsSection !== "main") params.set("section", settingsSection);
-      if (settingsSubsection) params.set("subsection", settingsSubsection);
+      params.set("nav", normalizedNav);
+      if (normalizedNav === "setup" || normalizedNav === "year0") {
+        urlClient = managedName || setupClientName;
+      } else if (normalizedNav === "settings") {
+        urlClient = managedName || settingsClientName;
+        if (settingsSection && settingsSection !== "main") params.set("section", settingsSection);
+        if (settingsSubsection) params.set("subsection", settingsSubsection);
+      } else if (normalizedNav === "db") {
+        urlClient = managedName || dbClientName;
+      } else if (normalizedNav === "views") {
+        urlClient = managedName || stickyViewName;
+        if (activeViewTab && activeViewTab !== "fyPerformance") params.set("tab", activeViewTab);
+      } else if (EDIT_NAV_KEYS.has(normalizedNav)) {
+        urlClient = managedName || stickyEditName;
+      } else {
+        urlClient = managedName;
+      }
+      if (urlClient) params.set("client", urlClient);
       target = `/pma?${params.toString()}`;
-    } else if (activeNav === "db") {
-      const targetDbClient = managedClient?.clientName || dbClientName;
-      target = targetDbClient ? `/pma?nav=db&client=${encodeURIComponent(targetDbClient)}` : "/pma?nav=db";
-    } else if (activeNav !== "home") {
-      target = `/pma?nav=${activeNav}`;
     }
+
     const current = window.location.pathname + (window.location.search ? window.location.search : "");
+    const isNavTransition = prevSyncedNavRef.current !== activeNav && !popStateNavigatingRef.current;
+    prevSyncedNavRef.current = activeNav;
+    popStateNavigatingRef.current = false;
+
     if (current !== target && !window.location.search.includes("integration=")) {
       lastHandledAsPathRef.current = target;
-      window.history.replaceState({ nav: activeNav }, "", target);
+      const historyState = { nav: normalizedNav, tab: activeViewTab, client: urlClient || "" };
+      if (isNavTransition) {
+        window.history.pushState(historyState, "", target);
+      } else {
+        window.history.replaceState(historyState, "", target);
+      }
     }
-  }, [activeNav, setupClientName, settingsClientName, settingsSection, settingsSubsection, dbClientName, managedClient, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly]);
+  }, [activeNav, activeViewTab, setupClientName, settingsClientName, settingsSection, settingsSubsection, dbClientName, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly]);
 
   useEffect(() => {
     const onPopState = (e) => {
-      if (e.state?.nav) {
-        setActiveNav(e.state.nav === "vat" ? "taxes" : e.state.nav);
-        if (typeof window !== "undefined") {
-          const p = new URLSearchParams(window.location.search);
-          const clientParam = p.get("client");
-          if (clientParam) {
-            setSetupClientName(clientParam);
-            setSettingsClientName(clientParam);
-            setDbClientName(clientParam);
-          }
-          const sectionParam = p.get("section");
-          if (sectionParam) setSettingsSection(sectionParam);
-          const subParam = p.get("subsection");
-          setSettingsSubsection(subParam || "");
-        }
-      } else if (typeof window !== "undefined") {
+      popStateNavigatingRef.current = true;
+      if (typeof window !== "undefined") {
+        const p = new URLSearchParams(window.location.search);
+        const navFromState = e.state?.nav || p.get("nav") || "";
         const path = window.location.pathname.toLowerCase();
-        if (path.includes("/alerts")) setActiveNav("alerts");
-        else setActiveNav("home");
+        if (navFromState) {
+          setActiveNav(navFromState === "vat" ? "taxes" : navFromState);
+        } else if (path.includes("/alerts")) {
+          setActiveNav("alerts");
+        } else {
+          setActiveNav("home");
+        }
+        const clientParam = p.get("client") || p.get("manage") || "";
+        if (clientParam) {
+          setSetupClientName(clientParam);
+          setSettingsClientName(clientParam);
+          setDbClientName(clientParam);
+          deepLinkClientRef.current = clientParam;
+          const match = (allOutgoingsClients || []).find(
+            (c) => String(c?.clientName || "").trim().toLowerCase() === clientParam.toLowerCase()
+          );
+          if (match) {
+            setEditStickyClient(match);
+            setViewsStickyClient(match);
+          }
+        }
+        const tabParam = e.state?.tab || p.get("tab");
+        if (tabParam) setActiveViewTab(tabParam);
+        const sectionParam = p.get("section");
+        if (sectionParam) setSettingsSection(sectionParam);
+        else setSettingsSection("main");
+        const subParam = p.get("subsection");
+        setSettingsSubsection(subParam || "");
+      } else if (e.state?.nav) {
+        setActiveNav(e.state.nav === "vat" ? "taxes" : e.state.nav);
       }
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, []);
+  }, [allOutgoingsClients]);
 
   // Check URL query parameters and initialNav on mount to deep-link
   useEffect(() => {
@@ -1123,21 +1189,25 @@ function TriageSystemContent({
       const navParam = p.get("nav");
       const clientParam = p.get("client");
       const manageParam = p.get("manage");
+      const tabParam = p.get("tab");
       const sectionParam = p.get("section");
       const subsectionParam = p.get("subsection");
       if (clientParam) {
         setSetupClientName(clientParam);
         setSettingsClientName(clientParam);
         setDbClientName(clientParam);
+        deepLinkClientRef.current = clientParam;
       }
       if (manageParam) {
         setSetupClientName(manageParam);
         setSettingsClientName(manageParam);
         setDbClientName(manageParam);
+        deepLinkClientRef.current = manageParam;
         if (!managedClient || managedClient.clientName !== manageParam) {
           setManagedClient(manageParam);
         }
       }
+      if (tabParam) setActiveViewTab(tabParam);
       if (sectionParam) setSettingsSection(sectionParam);
       if (subsectionParam) setSettingsSubsection(subsectionParam);
       const path = window.location.pathname.toLowerCase();
@@ -1834,7 +1904,9 @@ function TriageSystemContent({
         onClearManagedClient={() => navigateWithGuard(() => handleClearManagedClient())}
         onBeforeNavigateToPulse={(proceed) => navigateWithGuard(() => { fireOutgoingsPullIfPending(); proceed(); })}
       >
-        {renderActiveView()}
+        <ErrorBoundary title="This view encountered an unexpected error" onReset={() => setActiveNav("home")}>
+          {renderActiveView()}
+        </ErrorBoundary>
         {alertAssignOverlay && (
           <div
             className="pma-assign-overlay-backdrop"

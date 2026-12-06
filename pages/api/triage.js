@@ -64,7 +64,7 @@ import {
   handleEomGetClientDetail, handleEomSaveClientTask, handleEomGetMonthStatus,
   handleEomUpdateTaskStatus, handleEomUpdateTaskStatusBatch, handleEomUpdateTaskNotelet,
   handleEomReorderTasks, handleEomReorderTemplates, handleEomLoadBankAccounts,
-  handleEomGetBankAccounts, handleEomGetCashBalanceProgress, handleEomSaveCashBalance,
+  handleEomGetBankAccounts, handleEomGetCashBalanceProgress, handleEomSaveCashBalance, handleEomAutofetchCashBalances,
   handleEomCreateDashboardBackup, handleEomMarkMonthActual, handleEomMarkNbExclude, handleEomSeedFromChecklist,
   handleEomGetPlCompData, handleEomPullFreshPl, handleEomPushOutgoings,
   handleEomGetDefaultTasks, handleEomSaveDefaultTask, handleEomDeleteDefaultTask,
@@ -75,7 +75,7 @@ import {
   handleEomAddZeroBudgetCategory, handleEomConfirmOverheadExpenses,
   handleEomGetNarrativeWorkbench, handleEomGenerateNarrative,
   handleEomSaveNarrativeDraft, handleEomApplyNarrativeToDeck,
-  handleEomGetRevenueCheck, handleEomRunRevenueComparison, handleEomSaveRevenueCheckNotes,
+  handleEomGetRevenueCheck, handleEomRunRevenueComparison, handleEomSaveRevenueCheckNotes, handleEomExplainRevenueVariances,
   handleEomPreviewMgmtReport,
   handleEomGetTemplateStyles, handleEomSaveTemplateStyles, handleEomResetTemplateStyles
 } from "../../services/eomTools";
@@ -2099,6 +2099,13 @@ export default async function handler(req, res) {
       return await handleEomGetCashBalanceProgress(req, res, sheets);
     } else if (action === "eom_save_cash_balance") {
       return await handleEomSaveCashBalance(req, res, sheets);
+    } else if (action === "eom_autofetch_cash_balances") {
+      const rlKey = sessionUser?.email || getTrustedClientIp(req);
+      const rl = await checkRateLimit("eom-autofetch-cash-balances", rlKey, 15, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ success: false, error: "Too many cash auto-fetch requests. Please slow down and try again." });
+      }
+      return await handleEomAutofetchCashBalances(req, res, sheets);
     } else if (action === "eom_create_dashboard_backup") {
       return await handleEomCreateDashboardBackup(req, res, sheets);
     } else if (action === "eom_mark_month_actual") {
@@ -2180,6 +2187,13 @@ export default async function handler(req, res) {
       return await handleEomRunRevenueComparison(req, res, sheets);
     } else if (action === "eom_save_revenue_check_notes") {
       return await handleEomSaveRevenueCheckNotes(req, res, sheets);
+    } else if (action === "eom_explain_revenue_variances") {
+      const rlKey = sessionUser?.email || getTrustedClientIp(req);
+      const rl = await checkRateLimit("eom-explain-revenue-variances", rlKey, 20, 60);
+      if (!rl.allowed) {
+        return res.status(429).json({ success: false, error: "Too many AI explanation requests. Please slow down and try again." });
+      }
+      return await handleEomExplainRevenueVariances(req, res, sheets);
     } else if (action === "eom_preview_mgmt_report") {
       return await handleEomPreviewMgmtReport(req, res, sheets);
     } else if (action === "eom_get_template_styles") {

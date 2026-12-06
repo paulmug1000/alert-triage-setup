@@ -669,6 +669,7 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
                   const m = String(row.bridge_codec_mode || row.metadata?.bridge_codec_mode || "legacy_virtual").trim().toLowerCase();
                   return m === "direct_sql" || m === "shadow" ? m : "legacy_virtual";
                 })(),
+                stage1ReadMode: resolveStage1ReadMode_(row),
                 sheetBridgeMode: String(row.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
                 metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
                 clientSheetId: cId,
@@ -719,6 +720,57 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
     if (matched) return matched;
   }
   return null;
+}
+
+export const VALID_STAGE1_READ_MODES = new Set(["legacy_grid", "shadow_entity", "pure_entity"]);
+
+export function resolveStage1ReadMode_(ctxOrRow) {
+  const raw = String(
+    ctxOrRow?.stage1ReadMode ||
+      ctxOrRow?.stage1_read_mode ||
+      ctxOrRow?.metadata?.stage1_read_mode ||
+      "legacy_grid"
+  )
+    .trim()
+    .toLowerCase();
+  return VALID_STAGE1_READ_MODES.has(raw) ? raw : "legacy_grid";
+}
+
+/**
+ * Admin toggle for a tenant's Phase 10 Stage 1 `stage1_read_mode`
+ * (`'legacy_grid' | 'shadow_entity' | 'pure_entity'`).
+ */
+export async function setClientStage1ReadMode(clientName, targetMode, { supabase: sbOverride = null } = {}) {
+  const cleanMode = String(targetMode || "legacy_grid").trim().toLowerCase();
+  if (!VALID_STAGE1_READ_MODES.has(cleanMode)) {
+    throw new Error(
+      `Invalid stage1_read_mode "${targetMode}". Expected "legacy_grid", "shadow_entity", or "pure_entity".`
+    );
+  }
+  const supabase = sbOverride || getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase is not configured.");
+
+  const { data: clientRow, error } = await supabase
+    .from("clients")
+    .select("id, client_name, metadata")
+    .eq("client_name", clientName)
+    .maybeSingle();
+  if (error || !clientRow) throw new Error(`Client "${clientName}" not found.`);
+
+  const nextMeta = {
+    ...(clientRow.metadata && typeof clientRow.metadata === "object" ? clientRow.metadata : {}),
+    stage1_read_mode: cleanMode,
+  };
+
+  const { error: upErr } = await supabase
+    .from("clients")
+    .update({ metadata: nextMeta })
+    .eq("id", clientRow.id);
+  if (upErr) throw new Error(`Failed updating stage1_read_mode for "${clientRow.client_name}": ${upErr.message}`);
+
+  invalidateSheetContextCache();
+  invalidateMasterEngineCache(clientRow.client_name, "client");
+  return { clientName: clientRow.client_name, stage1ReadMode: cleanMode };
 }
 
 export async function getAllCachedSupabaseSheetContexts() {

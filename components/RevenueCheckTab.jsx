@@ -3,7 +3,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import EditClientSelector from "./EditClientSelector";
 import { useAuth } from "../hooks/useAuth";
-import { eomWorkMonthToTargetMonth } from "../utils/helpers";
+import { eomWorkMonthToTargetMonth, sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 function formatGBP(num) {
   if (num == null || isNaN(num)) return "£0.00";
@@ -68,6 +68,8 @@ export default function RevenueCheckTab({
 
   // Local notes edits state: { [key]: { reasonTag, noteText, dirty, saving } }
   const [notesEdits, setNotesEdits] = useState({});
+  const [aiExplaining, setAiExplaining] = useState(false);
+  const [aiExplanations, setAiExplanations] = useState(null); // { summary, explanations: [...] }
 
   // Sync initialClient / managedClient prop if changed externally
   useEffect(() => {
@@ -111,6 +113,7 @@ export default function RevenueCheckTab({
     setSelectedClient(name);
     setComparison(null);
     setNotesEdits({});
+    setAiExplanations(null);
     setError("");
     setStatusMsg(null);
   };
@@ -132,6 +135,7 @@ export default function RevenueCheckTab({
     setSelectedMonthKey(nextKey);
     setComparison(null);
     setNotesEdits({});
+    setAiExplanations(null);
     setError("");
     setStatusMsg(null);
   };
@@ -293,6 +297,42 @@ export default function RevenueCheckTab({
         [itemKey]: { ...(prev[itemKey] || {}), saving: false }
       }));
     }
+  };
+
+  const handleExplainVariancesWithAi = async () => {
+    const c = normalizeClientName(selectedClient);
+    if (!c || !selectedMonthKey) return;
+    setError("");
+    setAiExplaining(true);
+    try {
+      const resp = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "eom_explain_revenue_variances",
+          clientName: c,
+          monthKey: selectedMonthKey,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to explain variances with AI");
+      }
+      setAiExplanations({
+        summary: data.summary || "",
+        explanations: Array.isArray(data.explanations) ? data.explanations : [],
+      });
+    } catch (err) {
+      const msg = err?.message || "Failed to explain variances with AI";
+      setError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+    } finally {
+      setAiExplaining(false);
+    }
+  };
+
+  const handleApplyAiSuggestion = async (suggestion) => {
+    if (!suggestion?.itemKey) return;
+    await handleSaveNote(suggestion.itemKey, suggestion.reasonTag || "", suggestion.suggestedNote || "");
   };
 
   // Unified 4-Column Table Rows
@@ -577,6 +617,32 @@ export default function RevenueCheckTab({
               <span>{runningSync ? "Running comparison..." : "Run revenue comparison"}</span>
             </button>
 
+            {/* Explain variances with AI */}
+            {comparison && discrepancyCount > 0 && (
+              <button
+                type="button"
+                onClick={handleExplainVariancesWithAi}
+                disabled={aiExplaining || runningSync || loading}
+                style={{
+                  padding: "6px 12px",
+                  background: aiExplaining ? "#e0e7ff" : "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                  borderRadius: "6px",
+                  color: "#1e40af",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  cursor: aiExplaining ? "wait" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                }}
+                title="Generate AI explanations for month-end revenue variances"
+              >
+                {aiExplaining ? <Spinner size={12} color="#1e40af" /> : null}
+                <span>{aiExplaining ? "Analysing variances..." : "Explain variances with AI"}</span>
+              </button>
+            )}
+
             {/* Refresh from store */}
             <button
               type="button"
@@ -663,6 +729,87 @@ export default function RevenueCheckTab({
           }}
         >
           {error}
+        </div>
+      )}
+
+      {aiExplanations && (
+        <div
+          style={{
+            background: "#f8fafc",
+            borderRadius: "10px",
+            border: "1px solid #bfdbfe",
+            padding: "14px 18px",
+            marginBottom: "16px",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", marginBottom: "8px" }}>
+            <strong style={{ fontSize: "14px", color: "#1e3a8a" }}>AI variance summary</strong>
+            <button
+              type="button"
+              onClick={() => setAiExplanations(null)}
+              style={{ background: "none", border: "none", color: "#64748b", cursor: "pointer", fontSize: "12px", fontWeight: 600 }}
+            >
+              Dismiss
+            </button>
+          </div>
+          {aiExplanations.summary && (
+            <p style={{ margin: "0 0 10px 0", fontSize: "13px", color: "#334155", lineHeight: "1.45" }}>
+              {aiExplanations.summary}
+            </p>
+          )}
+          {Array.isArray(aiExplanations.explanations) && aiExplanations.explanations.length > 0 && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+              {aiExplanations.explanations.map((sug) => {
+                const savingNote = Boolean(notesEdits[sug.itemKey]?.saving);
+                return (
+                  <div
+                    key={sug.itemKey}
+                    style={{
+                      background: "#ffffff",
+                      border: "1px solid #e2e8f0",
+                      borderRadius: "8px",
+                      padding: "10px 12px",
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "flex-start",
+                      gap: "12px",
+                      flexWrap: "wrap",
+                    }}
+                  >
+                    <div style={{ flex: "1 1 320px" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "4px" }}>
+                        <strong style={{ fontSize: "12.5px", color: "#0f172a" }}>{sug.clientName || sug.itemKey}</strong>
+                        <span style={{ padding: "1px 7px", borderRadius: "10px", fontSize: "11px", fontWeight: 600, background: "#eff6ff", color: "#1d4ed8", border: "1px solid #bfdbfe" }}>
+                          {sug.reasonTag}
+                        </span>
+                        <span style={{ fontSize: "11px", color: "#64748b" }}>Confidence: {sug.confidence}</span>
+                      </div>
+                      <div style={{ fontSize: "12.5px", color: "#334155", marginBottom: "4px" }}>{sug.likelyCause}</div>
+                      <div style={{ fontSize: "12px", color: "#64748b" }}>Suggested note: {sug.suggestedNote}</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingNote}
+                      onClick={() => handleApplyAiSuggestion(sug)}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #93c5fd",
+                        background: "#ffffff",
+                        color: "#1d4ed8",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: savingNote ? "wait" : "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {savingNote ? "Applying..." : "Apply to note"}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 

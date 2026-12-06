@@ -42,11 +42,15 @@ export default async function handler(req, res) {
     masterSheetId: rawMasterSheetId,
     clientName,
     invoiceNo,
+    invoiceUuid = "",
+    accountingInvoiceId = "",
     bypassCache = false,
   } = req.body || {};
 
   const cleanInvNo = String(invoiceNo || "").replace(/^#/, "").trim();
-  if (!cleanInvNo || cleanInvNo.length > 120) {
+  const cleanInvUuid = String(invoiceUuid || "").trim();
+  const cleanAcctInvId = String(accountingInvoiceId || "").trim();
+  if ((!cleanInvNo && !cleanInvUuid && !cleanAcctInvId) || cleanInvNo.length > 120 || cleanInvUuid.length > 80 || cleanAcctInvId.length > 80) {
     return res.status(400).json({ success: false, error: "Invalid or missing invoice number." });
   }
 
@@ -109,6 +113,8 @@ export default async function handler(req, res) {
       clientSheetId: unwrappedClientId,
       clientName: verifiedClientName,
       invoiceNo: cleanInvNo,
+      invoiceUuid: cleanInvUuid,
+      accountingInvoiceId: cleanAcctInvId,
       bypassCache: Boolean(bypassCache),
     });
     if (!payload.success) {

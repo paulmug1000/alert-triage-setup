@@ -1305,7 +1305,7 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
         invLoadErr = err?.message || String(err);
       }
     }
-    if (!existingGrid || existingGrid.length === 0) {
+    if ((!existingGrid || existingGrid.length === 0) && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
       try {
         const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "InvFromApp", null);
         if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) existingGrid = rec.values_grid;
@@ -2899,7 +2899,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
         costLoadErr = err?.message || String(err);
       }
     }
-    if (!existingGrid || existingGrid.length === 0) {
+    if ((!existingGrid || existingGrid.length === 0) && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
       try {
         const rec = await getOrLoadVirtualTabGrid_(ctx, "master", NATIVE_COST_CONFIG.TARGET_SHEET_NAME, null);
         if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) existingGrid = rec.values_grid;
@@ -3567,7 +3567,7 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
 
   // Year0Data!AM1 (col 39 / idx 38, row 0), fallback to KeyInfo!B2 - 12m
   let periodStartDate = periodStartDateOverride ? parseDateSafe_(periodStartDateOverride) : null;
-  if (!periodStartDate) {
+  if (!periodStartDate && !ctx?.gridStorageRetired && ctx?.stage1ReadMode !== "pure_entity") {
     const y0Rec = await getOrLoadVirtualTabGrid_(ctx, "master", "Year0Data", null).catch(() => null);
     const am1Raw = y0Rec?.values_grid?.[0]?.[38];
     if (am1Raw) periodStartDate = parseDateSafe_(am1Raw);
@@ -3743,7 +3743,7 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
       plLoadErr = err?.message || String(err);
     }
   }
-  if (!existingGrid || existingGrid.length === 0) {
+  if ((!existingGrid || existingGrid.length === 0) && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
     try {
       const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "PLFromApp", null);
       if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) {
@@ -4130,8 +4130,11 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
             return kiMap.KeyInfo.values_grid;
           }
         } catch (_) { }
-        const kiRec = await getOrLoadVirtualTabGrid_(ctx, "client", "KeyInfo", null, { valuesOnly: true }).catch(() => null);
-        return Array.isArray(kiRec?.values_grid) ? kiRec.values_grid : [];
+        if (!ctx?.gridStorageRetired && ctx?.stage1ReadMode !== "pure_entity") {
+          const kiRec = await getOrLoadVirtualTabGrid_(ctx, "client", "KeyInfo", null, { valuesOnly: true }).catch(() => null);
+          return Array.isArray(kiRec?.values_grid) ? kiRec.values_grid : [];
+        }
+        return [];
       })(),
   ]);
 

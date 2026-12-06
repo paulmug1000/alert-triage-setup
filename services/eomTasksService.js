@@ -15,7 +15,8 @@ import {
 import { seedEomControlPlaneFromSheets } from "./controlPlaneMigrationService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
-import { isUserAuthorizedForClient, getCanonicalAcSheetId, verifyUserAuthorizedForSheet } from "./userPermissions.js";
+import { isUserAuthorizedForClient, getCanonicalAcSheetId, verifyUserAuthorizedForSheet, isReadOnlySession } from "./userPermissions.js";
+import { fetchAccountingBankBalancesForMonth } from "./cashOpeningService.js";
 import { matchesClientName, sanitizeSpreadsheetTerms, postGasWebAppLocked } from "../utils/helpers.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext, flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
@@ -1659,6 +1660,125 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
   } catch (err) {
     return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }
+}
+
+export async function handleEomAutofetchCashBalances(req, res, sheets) {
+  const { monthKey: rawMonthKey, clients = [] } = req.body || {};
+  const cleanMonthKey = String(rawMonthKey || "").trim();
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(cleanMonthKey)) {
+    return res.status(400).json({ success: false, error: "Invalid monthKey. Expected YYYY-MM." });
+  }
+  if (!Array.isArray(clients) || clients.length === 0) {
+    return res.status(400).json({ success: false, error: "clients array is required." });
+  }
+  if (clients.length > 60) {
+    return res.status(400).json({ success: false, error: "Too many clients in request (max 60)." });
+  }
+
+  const sessionUser = getSessionUser(req);
+  if (!sessionUser || isReadOnlySession(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Active operator session required." });
+  }
+
+  const queue = clients.slice();
+  const results = new Array(queue.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(4, queue.length);
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (nextIdx < queue.length) {
+        const curIdx = nextIdx++;
+        const item = queue[curIdx] || {};
+        const cName = String(item.clientName || "").trim();
+        const masterSheetId = String(item.masterSheetId || "").trim();
+        const clientSheetId = String(item.clientSheetId || "").trim();
+
+        if (!cName) {
+          results[curIdx] = {
+            clientName: "",
+            monthKey: cleanMonthKey,
+            accountingTool: "None",
+            status: "error",
+            accounts: [],
+            statementTotal: 0,
+            ledgerTotal: 0,
+            unreconciledTotal: 0,
+            suggestedTotal: 0,
+            note: "Missing clientName.",
+          };
+          continue;
+        }
+
+        if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, cName)) {
+          results[curIdx] = {
+            clientName: cName,
+            monthKey: cleanMonthKey,
+            accountingTool: "None",
+            status: "error",
+            accounts: [],
+            statementTotal: 0,
+            ledgerTotal: 0,
+            unreconciledTotal: 0,
+            suggestedTotal: 0,
+            note: "Not authorized for client.",
+          };
+          continue;
+        }
+
+        const sheetToBind = clientSheetId || masterSheetId;
+        if (sheetToBind) {
+          const auth = await verifyUserAuthorizedForSheet(sessionUser, sheetToBind, cName, sheets);
+          if (!auth.authorized) {
+            results[curIdx] = {
+              clientName: cName,
+              monthKey: cleanMonthKey,
+              accountingTool: "None",
+              status: "error",
+              accounts: [],
+              statementTotal: 0,
+              ledgerTotal: 0,
+              unreconciledTotal: 0,
+              suggestedTotal: 0,
+              note: "Forbidden workspace binding.",
+            };
+            continue;
+          }
+        }
+
+        try {
+          results[curIdx] = await fetchAccountingBankBalancesForMonth({
+            clientName: cName,
+            masterSheetId,
+            monthKey: cleanMonthKey,
+          });
+        } catch (err) {
+          results[curIdx] = {
+            clientName: cName,
+            monthKey: cleanMonthKey,
+            accountingTool: "None",
+            status: "error",
+            accounts: [],
+            statementTotal: 0,
+            ledgerTotal: 0,
+            unreconciledTotal: 0,
+            suggestedTotal: 0,
+            note: sessionUser.isAdmin ? (err?.message || "Auto-fetch failed") : sanitizeSpreadsheetTerms(err?.message || "Auto-fetch failed"),
+          };
+        }
+      }
+    })
+  );
+
+  const summary = {
+    total: results.length,
+    reconciled: results.filter((r) => r?.status === "reconciled").length,
+    unreconciled: results.filter((r) => r?.status === "unreconciled").length,
+    noIntegration: results.filter((r) => r?.status === "no_integration").length,
+    errors: results.filter((r) => r?.status === "error").length,
+  };
+
+  return res.status(200).json({ success: true, monthKey: cleanMonthKey, results, summary });
 }
 
 export async function handleEomCreateDashboardBackup(req, res, sheets) {

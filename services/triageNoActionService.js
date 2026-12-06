@@ -253,6 +253,12 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
           });
         }
         if (_cachedRelJobsBundle) {
+          if (sbCtx?.stage1ReadMode === "pure_entity") {
+            const { buildTypedJobReadRecordsFromBundle, buildCompatRowArrayFromTypedRecords } = await import("./relationalJobReadService.js");
+            return buildCompatRowArrayFromTypedRecords(
+              buildTypedJobReadRecordsFromBundle(_cachedRelJobsBundle, tabName, { maxColLimit: 107 })
+            );
+          }
           const { buildRelationalFormattedTabRowsFromBundle } = await import("./relationalJobsService.js");
           return buildRelationalFormattedTabRowsFromBundle(_cachedRelJobsBundle, tabName)?.rows || [];
         }
@@ -275,7 +281,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             includeOutgoings: true,
             includeOutgNotes: true,
           });
-          _cachedRelOutgTab = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") || { values_grid: [], notes_grid: {} };
+          _cachedRelOutgTab = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") || { valuesGrid: [], notesGrid: {} };
         }
         return _cachedRelOutgTab;
       }
@@ -1807,7 +1813,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
         let outgoingsVendors = [];
         const relOutgTab = await loadOutgoingsTab_();
         if (relOutgTab) {
-          outgoingsVendors = (relOutgTab.values_grid || [])
+          outgoingsVendors = (relOutgTab.valuesGrid || relOutgTab.values_grid || [])
             .slice(12, 110)
             .map((r) => String(r?.[0] || "").trim().toLowerCase());
         } else {
@@ -2057,7 +2063,7 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
             if (!outgoingsRows) {
               const relOutgTab = await loadOutgoingsTab_();
               if (relOutgTab) {
-                outgoingsRows = relOutgTab.values_grid || [];
+                outgoingsRows = relOutgTab.valuesGrid || relOutgTab.values_grid || [];
               } else {
                 const sApi = await ensureSheets_();
                 const outgoingsResp = await withRetry(() => sApi.spreadsheets.values.get({
@@ -2101,8 +2107,8 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
                 const relOutgTab = await loadOutgoingsTab_();
                 if (relOutgTab) {
                   const r0 = actualRowNum - 1;
-                  const rVals = relOutgTab.values_grid?.[r0] || [];
-                  const notesMap = relOutgTab.notes_grid || {};
+                  const rVals = (relOutgTab.valuesGrid || relOutgTab.values_grid)?.[r0] || [];
+                  const notesMap = relOutgTab.notesGrid || relOutgTab.notes_grid || {};
                   for (let c = 0; c < 52; c++) {
                     rowData.push({
                       formattedValue: rVals[c] ?? "",

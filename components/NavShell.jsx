@@ -230,7 +230,7 @@ const GLOBAL_STYLES = `
   }
 
   /* Mobile Landscape Mode: match Pulse left/right gutters and keep alert card text compact */
-  @media (orientation: landscape) and (max-height: 520px), (orientation: landscape) and (max-width: 1024px) {
+  @media (orientation: landscape) and (max-height: 520px) {
     .pma-topbar,
     .pma-navbar,
     .pma-edit-subbar,
@@ -668,7 +668,7 @@ export default function NavShell({
                     title={managedClient ? `Managing: ${managedClient.clientName} across PMA (Click to switch or clear)` : "Select client to manage across PMA"}
                   >
                     <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      Manage:{managedClient ? ` ${managedClient.clientName}` : ""}
+                      Manage client{managedClient ? `: ${managedClient.clientName}` : ""}
                     </span>
                     <span style={{ fontSize: "10px", opacity: 0.85, lineHeight: 1 }}>{manageDropdownOpen ? "▲" : "▼"}</span>
                   </button>
@@ -705,7 +705,7 @@ export default function NavShell({
                           alignItems: "center"
                         }}
                       >
-                        <span>Manage Client</span>
+                        <span>Manage client</span>
                         {managedClient && (
                           <span style={{ fontSize: "10px", color: "#0047AB", textTransform: "none", fontWeight: 600 }}>Active</span>
                         )}

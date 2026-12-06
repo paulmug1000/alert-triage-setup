@@ -19,6 +19,7 @@ import {
   resolveAuthoritativeJobAnchor,
   resolveAuthoritativeSlotItemAnchor,
 } from "./relationalJobsService.js";
+import { buildRetainerJobsDirectFromBundle } from "./relationalJobReadService.js";
 
 const RET_MONTHS_MAP = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
 
@@ -611,7 +612,7 @@ export function resolveRetainerParentRow_(rows, parentRowNum, client, jobName) {
 }
 
 export async function handleGetRetainerJobs(req, res, sheets) {
-  const { clientSheetId, bypassCache, _forceJobsReadMode } = req.body;
+  const { clientSheetId, bypassCache, _forceJobsReadMode, _forceStage1ReadMode } = req.body;
   if (!clientSheetId) return res.status(400).json({ success: false, error: "Missing clientSheetId" });
   const callerSession = req._liveSessionUser || req.sessionUser || getSessionUser(req);
   const isAdmin = Boolean(!callerSession?.isReadOnly && (callerSession?.isAdmin || callerSession?.role === "Admin"));
@@ -621,19 +622,20 @@ export async function handleGetRetainerJobs(req, res, sheets) {
       spreadsheetId: sheetIdClean,
       clientName: req.body?.clientName || "",
     }).catch(() => null);
+    const effStage1Mode = _forceStage1ReadMode || sbCtx?.stage1ReadMode || "legacy_grid";
     const useRelationalReads =
       _forceJobsReadMode === "relational"
         ? true
         : _forceJobsReadMode === "grid"
           ? false
           : Boolean(sbCtx?.jobsMode === "relational" && sbCtx?.jobsReadMode === "relational");
-    const cacheKey = _forceJobsReadMode
-      ? `pulse:pma:retainer_jobs:${sheetIdClean}:probe:${_forceJobsReadMode}`
+    const cacheKey = (_forceJobsReadMode || _forceStage1ReadMode)
+      ? `pulse:pma:retainer_jobs:${sheetIdClean}:probe:${_forceJobsReadMode || "def"}:${effStage1Mode}`
       : `pulse:pma:retainer_jobs:${sheetIdClean}`;
 
     const result = await resolvePortalCache({
       cacheKey,
-      bypassCache: Boolean(bypassCache || _forceJobsReadMode),
+      bypassCache: Boolean(bypassCache || _forceJobsReadMode || _forceStage1ReadMode),
       l1TtlSecs: 120,
       redisTtlSecs: _forceJobsReadMode ? 10 : 86400,
       isValidPayload: (c) => c && Array.isArray(c.jobs),
@@ -655,6 +657,9 @@ export async function handleGetRetainerJobs(req, res, sheets) {
             relBundle &&
             (isPureRel || (relBundle.tabHeaders?.Confirmed && Object.keys(relBundle.tabHeaders.Confirmed).length > 0))
           ) {
+            if (effStage1Mode === "pure_entity") {
+              return buildRetainerJobsDirectFromBundle(relBundle);
+            }
             rows = buildRelationalFormattedTabRowsFromBundle(relBundle, "Confirmed", { maxColLimit: 107 }).rows;
             usedRelationalReadPath = true;
           }

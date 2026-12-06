@@ -34,6 +34,10 @@ import {
   preloadClientRelationalJobsBundle,
   buildRelationalFormattedTabRowsFromBundle,
 } from "./relationalJobsService.js";
+import {
+  buildTypedJobReadRecordsFromBundle,
+  buildCompatRowArrayFromTypedRecords,
+} from "./relationalJobReadService.js";
 import { createFixedRetainerJobDirect } from "./relationalRetainersService.js";
 import { addNewJobDirect } from "./relationalWorkspaceService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
@@ -1258,8 +1262,12 @@ function isInitialInvoicesPureRelational_(sbCtx) {
 
 async function readConfirmedMetadataRelational_(sbCtx, tki = null) {
   const bundle = await preloadClientRelationalJobsBundle(sbCtx, { source: "db" });
-  const rec = buildRelationalFormattedTabRowsFromBundle(bundle, "Confirmed");
-  const rows = Array.isArray(rec?.rows) ? rec.rows : [];
+  const rows =
+    sbCtx?.stage1ReadMode === "pure_entity"
+      ? buildCompatRowArrayFromTypedRecords(
+        buildTypedJobReadRecordsFromBundle(bundle, "Confirmed", { maxColLimit: 107 })
+      )
+      : (buildRelationalFormattedTabRowsFromBundle(bundle, "Confirmed")?.rows || []);
   let headers = Array.isArray(rows[0]) ? rows[0] : [];
   const isJcHint = Boolean(
     isJobCostingStyle({ keyInfoStyle: tki?.job_costing_style || sbCtx?.metadata?.jobCosting || "" })

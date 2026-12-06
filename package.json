@@ -6,7 +6,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint --dir pages --dir components --dir hooks --dir contexts --dir services",
+    "lint": "next lint --dir pages --dir components --dir hooks --dir contexts --dir services --dir utils --dir config",
     "test": "node --test tests/reliability/*.test.mjs",
     "check:static": "node scripts/check-stage-static-guards.mjs",
     "verify:stage:offline": "npm run check:static && npm run test && npm run lint",
@@ -16,7 +16,7 @@
     "verify:stage:live:ast": "node --env-file=.env.local scripts/verify-ast-shadow-parity.mjs"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "^0.16.0",
+    "@anthropic-ai/sdk": "^1.17.0",
     "@resvg/resvg-js": "^2.6.2",
     "@supabase/supabase-js": "^2.119.0",
     "@vercel/functions": "^3.10.2",

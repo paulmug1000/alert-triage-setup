@@ -3962,128 +3962,16 @@ export default function OutgoingsView({
                     <th style={{ padding: "9px 12px", background: "#f5f6fa", borderBottom: "2px solid #ddd", borderRight: "1px solid #e0e0e0", borderTopLeftRadius: "7px", boxShadow: "0 1px 0 #cbd5e1", fontSize: "12px", fontWeight: "700", textAlign: "left", position: "sticky", top: `${stickyHeaderTop}px`, left: 0, zIndex: 30 }}>
                       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
                         <span>Contractor</span>
-                        {totalMonthsCount > OUTGOINGS_WINDOW && (
-                          <div style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
-                            <button
-                              type="button"
-                              onClick={() => shiftOutgoingsMonths(-1)}
-                              disabled={!canScrollMonthsBack}
-                              title="Previous month"
-                              aria-label="Previous month"
-                              style={{
-                                width: "22px",
-                                height: "22px",
-                                display: "inline-flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                borderRadius: "4px",
-                                border: "1px solid #cbd5e1",
-                                background: "#ffffff",
-                                color: canScrollMonthsBack ? "#334155" : "#cbd5e1",
-                                cursor: canScrollMonthsBack ? "pointer" : "not-allowed",
-                                fontSize: "13px",
-                                fontWeight: "700",
-                                lineHeight: 1,
-                                padding: 0,
-                              }}
-                            >
-                              ‹
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => shiftOutgoingsMonths(1)}
-                              disabled={!canScrollMonthsForward}
-                              title="Next month"
-                              aria-label="Next month"
-                              style={{
-                                width: "22px",
-                                height: "22px",
-                                display: "inline-flex",
-                                alignItems: "center",
-                                justifyContent: "center",
-                                borderRadius: "4px",
-                                border: "1px solid #cbd5e1",
-                                background: "#ffffff",
-                                color: canScrollMonthsForward ? "#334155" : "#cbd5e1",
-                                cursor: canScrollMonthsForward ? "pointer" : "not-allowed",
-                                fontSize: "13px",
-                                fontWeight: "700",
-                                lineHeight: 1,
-                                padding: 0,
-                              }}
-                            >
-                              ›
-                            </button>
-                          </div>
-                        )}
                       </div>
                     </th>
                     {visibleMonths.map((m, monthIdx) => {
                       const isCurr = isCurrentMonth(m.isoMonth || m.label);
-                      const showLeftArrow = totalMonthsCount > OUTGOINGS_WINDOW && monthIdx === 0;
-                      const showRightArrow = totalMonthsCount > OUTGOINGS_WINDOW && monthIdx === visibleMonths.length - 1;
                       return (
                         <th key={m.colLetter} style={{ padding: "9px 8px", background: isCurr ? "#e8f0fe" : "#f5f6fa", borderBottom: "2px solid #ddd", borderRight: monthIdx === visibleMonths.length - 1 ? "none" : "1px solid #e0e0e0", borderTopRightRadius: monthIdx === visibleMonths.length - 1 ? "7px" : undefined, boxShadow: "0 1px 0 #cbd5e1", fontSize: "12px", fontWeight: "700", textAlign: "center", color: isCurr ? "#1a56db" : "#444", position: "sticky", top: `${stickyHeaderTop}px`, zIndex: 20 }}>
-                          <div style={{ display: "flex", alignItems: "center", justifyContent: (showLeftArrow || showRightArrow) ? "space-between" : "center", gap: "4px" }}>
-                            {showLeftArrow ? (
-                              <button
-                                type="button"
-                                onClick={() => shiftOutgoingsMonths(-1)}
-                                disabled={!canScrollMonthsBack}
-                                title="Previous month"
-                                aria-label="Previous month"
-                                style={{
-                                  width: "20px",
-                                  height: "20px",
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  justifyContent: "center",
-                                  borderRadius: "4px",
-                                  border: "1px solid #cbd5e1",
-                                  background: "#ffffff",
-                                  color: canScrollMonthsBack ? "#334155" : "#cbd5e1",
-                                  cursor: canScrollMonthsBack ? "pointer" : "not-allowed",
-                                  fontSize: "12px",
-                                  fontWeight: "700",
-                                  lineHeight: 1,
-                                  padding: 0,
-                                  flexShrink: 0,
-                                }}
-                              >
-                                ‹
-                              </button>
-                            ) : (showRightArrow ? <span style={{ width: "20px", flexShrink: 0 }} /> : null)}
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: "4px" }}>
                             <span style={{ flex: 1, textAlign: "center" }}>
                               {fmtMonthLabel(m.isoMonth || m.label)}
                             </span>
-                            {showRightArrow ? (
-                              <button
-                                type="button"
-                                onClick={() => shiftOutgoingsMonths(1)}
-                                disabled={!canScrollMonthsForward}
-                                title="Next month"
-                                aria-label="Next month"
-                                style={{
-                                  width: "20px",
-                                  height: "20px",
-                                  display: "inline-flex",
-                                  alignItems: "center",
-                                  justifyContent: "center",
-                                  borderRadius: "4px",
-                                  border: "1px solid #cbd5e1",
-                                  background: "#ffffff",
-                                  color: canScrollMonthsForward ? "#334155" : "#cbd5e1",
-                                  cursor: canScrollMonthsForward ? "pointer" : "not-allowed",
-                                  fontSize: "12px",
-                                  fontWeight: "700",
-                                  lineHeight: 1,
-                                  padding: 0,
-                                  flexShrink: 0,
-                                }}
-                              >
-                                ›
-                              </button>
-                            ) : (showLeftArrow ? <span style={{ width: "20px", flexShrink: 0 }} /> : null)}
                           </div>
                         </th>
                       );

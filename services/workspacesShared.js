@@ -1159,10 +1159,14 @@ export async function fetchInvoiceDetailsForClient({
   clientSheetId = "",
   clientName = "",
   invoiceNo = "",
+  invoiceUuid = "",
+  accountingInvoiceId = "",
   bypassCache = false,
 }) {
-  const cleanInvNo = String(invoiceNo || "").replace(/^#/, "").trim();
-  if (!cleanInvNo || cleanInvNo.length > 120) {
+  let cleanInvNo = String(invoiceNo || "").replace(/^#/, "").trim();
+  const cleanInvUuid = String(invoiceUuid || "").trim();
+  const cleanAcctInvId = String(accountingInvoiceId || "").trim();
+  if ((!cleanInvNo && !cleanInvUuid && !cleanAcctInvId) || cleanInvNo.length > 120 || cleanInvUuid.length > 80 || cleanAcctInvId.length > 80) {
     return { success: false, status: 400, error: "Invalid or missing invoice number." };
   }
 
@@ -1181,7 +1185,12 @@ export async function fetchInvoiceDetailsForClient({
   } catch (_) { }
 
   const cacheTargetId = masterIdClean || sbCtx?.clientId || clientIdClean;
-  const cacheKey = cacheTargetId ? `pulse:pma:invoice_detail:${cacheTargetId}:${cleanInvNo.toLowerCase()}` : "";
+  const cacheIdentity = cleanAcctInvId
+    ? `acct:${cleanAcctInvId}`
+    : cleanInvUuid
+      ? `uuid:${cleanInvUuid}`
+      : cleanInvNo.toLowerCase();
+  const cacheKey = cacheTargetId ? `pulse:pma:invoice_detail:${cacheTargetId}:${cacheIdentity}` : "";
   if (cacheKey && !bypassCache && bypassCache !== "true") {
     const cached = await get2TierCache(cacheKey);
     if (cached && cached.success) {
@@ -1189,58 +1198,93 @@ export async function fetchInvoiceDetailsForClient({
     }
   }
 
-  // Fast Path: Query relational accounting_invoices table directly by indexed (client_id, invoice_number)
-  if (sbCtx?.clientId && sbCtx.masterReadMode === "relational") {
+  // Fast Path: UUID-first and relational accounting_invoices lookup
+  if (sbCtx?.clientId && (sbCtx.masterReadMode === "relational" || sbCtx.stage1ReadMode === "pure_entity" || cleanInvUuid || cleanAcctInvId)) {
     try {
       const supabase = getSupabaseAdmin();
       if (supabase) {
         const selectCols =
           "external_id, invoice_number, contact_name, reference, description, invoice_type, issue_date, due_date, fully_paid_date, sent_to_contact, status, sub_total, tax_total, total, amount_paid, amount_due, currency_code, currency_rate, recharged_amount, line_items";
 
-        const { data: exactRows, error: exactErr } = await supabase
-          .from("accounting_invoices")
-          .select(selectCols)
-          .eq("client_id", sbCtx.clientId)
-          .eq("record_kind", "invoice")
-          .ilike("invoice_number", escapeIlikeExact(cleanInvNo))
-          .limit(5);
+        let targetAcctId = cleanAcctInvId;
+        if (!targetAcctId && cleanInvUuid) {
+          const { data: jiRec } = await supabase
+            .from("pulse_job_invoices")
+            .select("id, invoice_ref, accounting_invoice_id")
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", cleanInvUuid)
+            .maybeSingle();
+          if (jiRec?.accounting_invoice_id) targetAcctId = jiRec.accounting_invoice_id;
+          if (!cleanInvNo && jiRec?.invoice_ref) cleanInvNo = String(jiRec.invoice_ref).replace(/^#/, "").trim();
+        }
 
-        if (!exactErr) {
-          let matchedRow = Array.isArray(exactRows) && exactRows.length > 0 ? exactRows[0] : null;
+        let matchedRow = null;
+        let queryOk = true;
+        if (targetAcctId) {
+          const { data: byAcctId, error: byAcctErr } = await supabase
+            .from("accounting_invoices")
+            .select(selectCols)
+            .eq("client_id", sbCtx.clientId)
+            .eq("id", targetAcctId)
+            .maybeSingle();
+          if (byAcctErr) queryOk = false;
+          else if (byAcctId) matchedRow = byAcctId;
+        }
 
-          if (!matchedRow) {
-            const cleanNoZeros = cleanInvNo.replace(/^0+(?=\d)/, "") || cleanInvNo;
-            const [suffixRes, cfgRes] = await Promise.all([
-              supabase
-                .from("accounting_invoices")
-                .select(selectCols)
-                .eq("client_id", sbCtx.clientId)
-                .eq("record_kind", "invoice")
-                .ilike("invoice_number", `%${escapeIlikeExact(cleanNoZeros)}`)
-                .limit(25),
-              supabase
-                .from("pulse_master_sync_configs")
-                .select("inv_app_list_meta")
-                .eq("client_id", sbCtx.clientId)
-                .maybeSingle(),
-            ]);
-            if (!suffixRes.error && Array.isArray(suffixRes.data) && suffixRes.data.length > 0) {
-              const invFormatRule = String(cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
-              matchedRow = matchInvoiceRowByNumberAndRule(suffixRes.data, invFormatRule, cleanInvNo);
+        if (!matchedRow && cleanInvNo) {
+          const { data: exactRows, error: exactErr } = await supabase
+            .from("accounting_invoices")
+            .select(selectCols)
+            .eq("client_id", sbCtx.clientId)
+            .eq("record_kind", "invoice")
+            .ilike("invoice_number", escapeIlikeExact(cleanInvNo))
+            .limit(5);
+          if (exactErr) {
+            queryOk = false;
+          } else {
+            matchedRow = Array.isArray(exactRows) && exactRows.length > 0 ? exactRows[0] : null;
+            if (!matchedRow) {
+              const cleanNoZeros = cleanInvNo.replace(/^0+(?=\d)/, "") || cleanInvNo;
+              const [suffixRes, cfgRes] = await Promise.all([
+                supabase
+                  .from("accounting_invoices")
+                  .select(selectCols)
+                  .eq("client_id", sbCtx.clientId)
+                  .eq("record_kind", "invoice")
+                  .ilike("invoice_number", `%${escapeIlikeExact(cleanNoZeros)}`)
+                  .limit(25),
+                supabase
+                  .from("pulse_master_sync_configs")
+                  .select("inv_app_list_meta")
+                  .eq("client_id", sbCtx.clientId)
+                  .maybeSingle(),
+              ]);
+              if (!suffixRes.error && Array.isArray(suffixRes.data) && suffixRes.data.length > 0) {
+                const invFormatRule = String(cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+                matchedRow = matchInvoiceRowByNumberAndRule(suffixRes.data, invFormatRule, cleanInvNo);
+              }
             }
           }
+        }
 
-          if (matchedRow) {
-            const detail = normalizeAccountingInvoiceDbRow(matchedRow);
-            const payload = {
-              success: true,
-              foundInAccounting: Boolean(detail),
-              detail: detail || null,
-            };
-            if (cacheKey) await set2TierCache(cacheKey, payload, 60);
-            return payload;
-          }
+        if (matchedRow) {
+          const detail = normalizeAccountingInvoiceDbRow(matchedRow);
+          const payload = {
+            success: true,
+            foundInAccounting: Boolean(detail),
+            detail: detail || null,
+          };
+          if (cacheKey) await set2TierCache(cacheKey, payload, 60);
+          return payload;
+        }
 
+        if (queryOk && (sbCtx.stage1ReadMode === "pure_entity" || sbCtx.gridStorageRetired)) {
+          const emptyPayload = { success: true, foundInAccounting: false, detail: null };
+          if (cacheKey) await set2TierCache(cacheKey, emptyPayload, 60);
+          return emptyPayload;
+        }
+
+        if (queryOk) {
           const { count } = await supabase
             .from("accounting_invoices")
             .select("id", { count: "exact", head: true })
@@ -1256,6 +1300,10 @@ export async function fetchInvoiceDetailsForClient({
     } catch (relErr) {
       console.warn(`[invoice-details] Direct relational query fallback for ${clientName || sbCtx.clientName}:`, relErr?.message);
     }
+  }
+
+  if (sbCtx?.stage1ReadMode === "pure_entity" || sbCtx?.gridStorageRetired || !cleanInvNo) {
+    return { success: true, foundInAccounting: false, detail: null };
   }
 
   if (!masterIdClean && clientName && sheets) {
@@ -1320,9 +1368,11 @@ export async function fetchInvoiceDetailsForClient({
 
 export async function handleGetInvoiceDetails(req, res, sheets) {
   const input = { ...(req.query || {}), ...(req.body || {}) };
-  const { masterSheetId, clientSheetId, clientName, invoiceNo, bypassCache } = input;
+  const { masterSheetId, clientSheetId, clientName, invoiceNo, invoiceUuid = "", accountingInvoiceId = "", bypassCache } = input;
   const cleanInvNo = String(invoiceNo || "").replace(/^#/, "").trim();
-  if (!cleanInvNo || cleanInvNo.length > 120) {
+  const cleanInvUuid = String(invoiceUuid || "").trim();
+  const cleanAcctInvId = String(accountingInvoiceId || "").trim();
+  if ((!cleanInvNo && !cleanInvUuid && !cleanAcctInvId) || cleanInvNo.length > 120 || cleanInvUuid.length > 80 || cleanAcctInvId.length > 80) {
     return res.status(400).json({ success: false, error: "Invalid or missing invoice number." });
   }
   const masterIdClean = masterSheetId ? unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId) : "";
@@ -1356,6 +1406,8 @@ export async function handleGetInvoiceDetails(req, res, sheets) {
       clientSheetId: clientIdClean,
       clientName: auth.clientName || clientName || "",
       invoiceNo: cleanInvNo,
+      invoiceUuid: cleanInvUuid,
+      accountingInvoiceId: cleanAcctInvId,
       bypassCache: Boolean(bypassCache && bypassCache !== "false"),
     });
     if (!payload.success) {

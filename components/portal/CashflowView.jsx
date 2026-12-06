@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import Spinner from "../Spinner";
 import { CashflowSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
+import PortalErrorCard from "./PortalErrorCard";
 import { getDeepDiveType, buildDeepDiveData, DeepDiveEngine, formatMoney as universalFormatMoney, parseMoney as universalParseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
@@ -56,40 +57,7 @@ export default function CashflowView({
 
 
   if (error && !data) {
-    return (
-      <div
-        style={{
-          background: "#ffffff",
-          borderRadius: "8px",
-          padding: "3.5rem 2rem",
-          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
-          border: "1px solid #fee2e2",
-          textAlign: "center",
-        }}
-      >
-        <div style={{ fontSize: "36px", marginBottom: "12px" }}>⚠️</div>
-        <h3 style={{ margin: "0 0 8px 0", color: "#991b1b", fontSize: "1.2rem", fontWeight: 700 }}>
-          Unable to Load Cashflow Data
-        </h3>
-        <p style={{ margin: "0 0 1.25rem 0", color: "#64748b", fontSize: "14px" }}>{error}</p>
-        <button
-          type="button"
-          onClick={onRefresh}
-          style={{
-            background: "#0047AB",
-            color: "#ffffff",
-            border: "none",
-            borderRadius: "6px",
-            padding: "0.6rem 1.25rem",
-            fontSize: "14px",
-            fontWeight: 600,
-            cursor: "pointer",
-          }}
-        >
-          Try Again
-        </button>
-      </div>
-    );
+    return <PortalErrorCard title="Unable to load cashflow data" error={error} onRetry={onRefresh} />;
   }
 
   if (!data) {
@@ -645,6 +613,64 @@ export default function CashflowView({
         </div>
       </div>
 
+      {/* 3-Card Cashflow KPI Strip */}
+      {(() => {
+        const series = exclClosingNums.length > 0 ? exclClosingNums : inclClosingNums;
+        if (series.length === 0) return null;
+        const currVal = series[0] ?? 0;
+        let minBalance = series[0] ?? 0;
+        let minIdx = 0;
+        let maxBalance = series[0] ?? 0;
+        let maxIdx = 0;
+        series.forEach((v, i) => {
+          if (v < minBalance) {
+            minBalance = v;
+            minIdx = i;
+          }
+          if (v > maxBalance) {
+            maxBalance = v;
+            maxIdx = i;
+          }
+        });
+        return (
+          <div className="cashflow-kpi-strip" style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "12px" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px" }}>
+              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+                Current closing ({rollingMonths[0] || "Latest"})
+              </div>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: currVal < 0 ? "#dc2626" : "#0047AB", marginTop: "4px", fontVariantNumeric: "tabular-nums" }}>
+                {formatMoney(currVal)}
+              </div>
+            </div>
+            <div style={{ background: "#ffffff", border: minBalance < 0 ? "1px solid #fecaca" : "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px" }}>
+              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+                Lowest projected balance
+              </div>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: minBalance < 0 ? "#dc2626" : "#0f172a", marginTop: "4px", fontVariantNumeric: "tabular-nums" }}>
+                {formatMoney(minBalance)}
+              </div>
+              <div style={{ fontSize: "11px", color: minBalance < 0 ? "#b91c1c" : "#64748b", marginTop: "2px" }}>
+                {rollingMonths[minIdx] || ""} (excl. pipeline)
+              </div>
+            </div>
+            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px" }}>
+              <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
+                Peak projected balance
+              </div>
+              <div style={{ fontSize: "1.25rem", fontWeight: 700, color: maxBalance < 0 ? "#dc2626" : "#15803d", marginTop: "4px", fontVariantNumeric: "tabular-nums" }}>
+                {formatMoney(maxBalance)}
+              </div>
+              <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
+                {rollingMonths[maxIdx] || ""} (excl. pipeline)
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Mobile horizontal scroll hint */}
+      <div className="cashflow-scroll-hint">Scroll sideways to view all months →</div>
+
       {/* 2-Column Responsive Cashflow Workspace Grid */}
       <div className="cashflow-workspace-grid">
         {/* Left Column: Cashflow Table */}
@@ -872,23 +898,26 @@ export default function CashflowView({
                     >
                       Closing balance
                     </td>
-                    {exclClosing.map((val, idx) => (
-                      <td
-                        key={idx}
-                        style={{
-                          ...dataCellStyle,
-                          fontWeight: 800,
-                          color: "#0047AB",
-                          fontSize: "13.5px",
-                          background: "rgba(0, 71, 171, 0.04)",
-                          borderTop: "2px solid #cbd5e1",
-                          borderBottom: "2px solid #cbd5e1",
-                          padding: "13px 12px",
-                        }}
-                      >
-                        {val}
-                      </td>
-                    ))}
+                    {exclClosing.map((val, idx) => {
+                      const isNeg = parseMoney(val) < -0.001;
+                      return (
+                        <td
+                          key={idx}
+                          style={{
+                            ...dataCellStyle,
+                            fontWeight: 800,
+                            color: isNeg ? "#dc2626" : "#0047AB",
+                            fontSize: "13.5px",
+                            background: isNeg ? "rgba(220, 38, 38, 0.05)" : "rgba(0, 71, 171, 0.04)",
+                            borderTop: "2px solid #cbd5e1",
+                            borderBottom: "2px solid #cbd5e1",
+                            padding: "13px 12px",
+                          }}
+                        >
+                          {val}
+                        </td>
+                      );
+                    })}
                   </tr>
 
                   {/* Generous 3x spacer row between scenarios */}
@@ -1045,23 +1074,26 @@ export default function CashflowView({
                     >
                       Closing balance
                     </td>
-                    {inclClosing.map((val, idx) => (
-                      <td
-                        key={idx}
-                        style={{
-                          ...dataCellStyle,
-                          fontWeight: 800,
-                          color: "#0047AB",
-                          fontSize: "13.5px",
-                          background: "rgba(0, 71, 171, 0.04)",
-                          borderTop: "2px solid #cbd5e1",
-                          borderBottom: "2px solid #cbd5e1",
-                          padding: "13px 12px",
-                        }}
-                      >
-                        {val}
-                      </td>
-                    ))}
+                    {inclClosing.map((val, idx) => {
+                      const isNeg = parseMoney(val) < -0.001;
+                      return (
+                        <td
+                          key={idx}
+                          style={{
+                            ...dataCellStyle,
+                            fontWeight: 800,
+                            color: isNeg ? "#dc2626" : "#0047AB",
+                            fontSize: "13.5px",
+                            background: isNeg ? "rgba(220, 38, 38, 0.05)" : "rgba(0, 71, 171, 0.04)",
+                            borderTop: "2px solid #cbd5e1",
+                            borderBottom: "2px solid #cbd5e1",
+                            padding: "13px 12px",
+                          }}
+                        >
+                          {val}
+                        </td>
+                      );
+                    })}
                   </tr>
                 </tbody>
               </table>
@@ -1189,14 +1221,24 @@ export default function CashflowView({
                     );
                   })}
 
-                  {/* Zero baseline if in range */}
+                  {/* Zero baseline + sub-zero shading when forecast crosses zero */}
+                  {minVal < 0 && (
+                    <rect
+                      x={padLeft}
+                      y={getY(Math.min(0, maxVal))}
+                      width={Math.max(0, svgWidth - padLeft - padRight)}
+                      height={Math.max(0, (svgHeight - padBottom) - getY(Math.min(0, maxVal)))}
+                      fill="rgba(220, 38, 38, 0.08)"
+                    />
+                  )}
                   {minVal <= 0 && maxVal >= 0 && (
                     <line
                       x1={padLeft}
                       y1={getY(0)}
                       x2={svgWidth - padRight}
                       y2={getY(0)}
-                      stroke="#cbd5e1"
+                      stroke="#dc2626"
+                      strokeOpacity="0.45"
                       strokeWidth="1.5"
                       strokeDasharray="4 4"
                     />
@@ -1205,6 +1247,19 @@ export default function CashflowView({
                   {/* Area Gradient Glows under curves */}
                   {exclArea && <path d={exclArea} fill="url(#cfExclGrad)" />}
                   {inclArea && <path d={inclArea} fill="url(#cfInclGrad)" />}
+
+                  {/* Hover guide line */}
+                  {hoveredPoint && (
+                    <line
+                      x1={hoveredPoint.cx}
+                      y1={padTop}
+                      x2={hoveredPoint.cx}
+                      y2={svgHeight - padBottom}
+                      stroke="#94a3b8"
+                      strokeWidth="1"
+                      strokeDasharray="3 3"
+                    />
+                  )}
 
                   {/* X-axis Month Labels (16px font, padded right to prevent cutoff) */}
                   {rollingMonths.map((m, idx) => (
@@ -1241,53 +1296,64 @@ export default function CashflowView({
                     strokeLinecap="round"
                   />
 
-                  {/* Data Points */}
+                  {/* Data Points & full-column hit targets for desktop hover + mobile tap */}
                   {rollingMonths.map((_, idx) => {
                     const exVal = exclClosingNums[idx];
                     const inVal = inclClosingNums[idx];
                     const cx = getX(idx);
                     const cyEx = getY(exVal);
                     const cyIn = getY(inVal);
+                    const stepW = (svgWidth - padLeft - padRight) / Math.max(1, rollingMonths.length - 1);
+                    const hitX = Math.max(padLeft - 8, cx - stepW / 2);
+                    const hitW = Math.min(svgWidth - padRight + 8 - hitX, stepW);
 
                     return (
                       <g key={idx}>
-                        {/* Excluding circle */}
                         <circle
                           cx={cx}
                           cy={cyEx}
-                          r="4.5"
-                          fill="#9900ff"
+                          r={hoveredPoint?.idx === idx ? "6" : "4.5"}
+                          fill={exVal < 0 ? "#dc2626" : "#9900ff"}
                           stroke="#ffffff"
                           strokeWidth="2"
-                          style={{ cursor: "pointer" }}
-                          onMouseEnter={() => setHoveredPoint({ idx, month: rollingMonths[idx], exVal, inVal, cx, cy: cyEx })}
-                          onMouseLeave={() => setHoveredPoint(null)}
                         />
-                        {/* Including circle */}
                         <circle
                           cx={cx}
                           cy={cyIn}
-                          r="4.5"
-                          fill="#e69138"
+                          r={hoveredPoint?.idx === idx ? "6" : "4.5"}
+                          fill={inVal < 0 ? "#dc2626" : "#e69138"}
                           stroke="#ffffff"
                           strokeWidth="2"
+                        />
+                        <rect
+                          x={hitX}
+                          y={padTop}
+                          width={Math.max(16, hitW)}
+                          height={svgHeight - padTop - padBottom}
+                          fill="transparent"
                           style={{ cursor: "pointer" }}
-                          onMouseEnter={() => setHoveredPoint({ idx, month: rollingMonths[idx], exVal, inVal, cx, cy: cyIn })}
+                          onMouseEnter={() => setHoveredPoint({ idx, month: rollingMonths[idx], exVal, inVal, cx, cy: Math.min(cyEx, cyIn) })}
                           onMouseLeave={() => setHoveredPoint(null)}
+                          onClick={() => setHoveredPoint((prev) => (prev?.idx === idx ? null : { idx, month: rollingMonths[idx], exVal, inVal, cx, cy: Math.min(cyEx, cyIn) }))}
                         />
                       </g>
                     );
                   })}
                 </svg>
 
-                {/* Tooltip on point hover */}
-                {hoveredPoint && (
+                {/* Tooltip on point hover/tap (clamped horizontally inside chart container) */}
+                {hoveredPoint && (() => {
+                  const pctX = (hoveredPoint.cx / svgWidth) * 100;
+                  const pctY = (hoveredPoint.cy / svgHeight) * 100;
+                  const clampedLeft = `${Math.max(14, Math.min(86, pctX))}%`;
+                  const clampedTop = `${Math.max(18, Math.min(78, pctY))}%`;
+                  return (
                   <div
                     style={{
                       position: "absolute",
-                      left: `${(hoveredPoint.cx / svgWidth) * 100}%`,
-                      top: `${(hoveredPoint.cy / svgHeight) * 100}%`,
-                      transform: "translate(-50%, -120%)",
+                      left: clampedLeft,
+                      top: clampedTop,
+                      transform: pctY < 26 ? "translate(-50%, 16px)" : "translate(-50%, -115%)",
                       background: "#0f172a",
                       color: "#ffffff",
                       padding: "8px 12px",
@@ -1307,16 +1373,17 @@ export default function CashflowView({
                     <div style={{ fontWeight: 700, color: "#e2e8f0", borderBottom: "1px solid rgba(255, 255, 255, 0.15)", paddingBottom: "2px" }}>
                       {hoveredPoint.month}
                     </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#d8b4fe" }}>
-                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#9900ff" }} />
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", color: hoveredPoint.exVal < 0 ? "#fca5a5" : "#d8b4fe" }}>
+                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredPoint.exVal < 0 ? "#dc2626" : "#9900ff" }} />
                       <span>Excl: <strong>{formatMoney(hoveredPoint.exVal)}</strong></span>
                     </div>
-                    <div style={{ display: "flex", alignItems: "center", gap: "6px", color: "#fde68a" }}>
-                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#e69138" }} />
+                    <div style={{ display: "flex", alignItems: "center", gap: "6px", color: hoveredPoint.inVal < 0 ? "#fca5a5" : "#fde68a" }}>
+                      <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: hoveredPoint.inVal < 0 ? "#dc2626" : "#e69138" }} />
                       <span>Incl: <strong>{formatMoney(hoveredPoint.inVal)}</strong></span>
                     </div>
                   </div>
-                )}
+                  );
+                })()}
               </div>
             </div>
           </div>
@@ -1356,11 +1423,14 @@ export default function CashflowView({
           justify-content: space-between;
         }
 
+        .cashflow-scroll-hint {
+          display: none;
+        }
         @media (max-width: 1150px) {
           .cashflow-workspace-grid {
             display: flex;
             flex-direction: column;
-            gap: 24px;
+            gap: 18px;
           }
           .cashflow-col-left {
             width: 100%;
@@ -1369,9 +1439,23 @@ export default function CashflowView({
             height: auto !important;
           }
           .cashflow-chart-card {
-            height: 420px !important;
-            min-height: 420px !important;
+            height: 360px !important;
+            min-height: 320px !important;
             max-height: none !important;
+          }
+        }
+        @media (max-width: 768px) {
+          .cashflow-scroll-hint {
+            display: block;
+            font-size: 11.5px;
+            color: #64748b;
+            font-weight: 500;
+            margin-bottom: -10px;
+          }
+          .cashflow-chart-card {
+            height: 300px !important;
+            min-height: 260px !important;
+            padding: 12px 14px !important;
           }
         }
       `}</style>

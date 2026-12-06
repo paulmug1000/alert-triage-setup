@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from "react"
 import Spinner from "../Spinner";
 import { PortalTableSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
+import PortalErrorCard from "./PortalErrorCard";
 import { formatMoney, parseMoney, buildExpenseCategoryDeepDiveData } from "../../services/deepDiveHelper";
 import { downloadCsv, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import AddContractorModal from "./AddContractorModal";
@@ -921,35 +922,7 @@ export default function PortalOutgoingsView({
   };
 
   if (error && !outgoingsData) {
-    return (
-      <div
-        style={{
-          background: "#fef2f2",
-          border: "1px solid #fecaca",
-          borderRadius: "8px",
-          padding: "1.5rem",
-          color: "#991b1b",
-          margin: "1rem 0",
-        }}
-      >
-        <h4 style={{ margin: "0 0 6px 0", fontWeight: 700 }}>Unable to load {pageTitle.toLowerCase()} data</h4>
-        <p style={{ margin: "0 0 12px 0", fontSize: "14px" }}>{error}</p>
-        <button
-          onClick={onRefresh}
-          style={{
-            padding: "6px 14px",
-            background: "#dc2626",
-            color: "#ffffff",
-            border: "none",
-            borderRadius: "6px",
-            cursor: "pointer",
-            fontWeight: 600,
-          }}
-        >
-          Try Again
-        </button>
-      </div>
-    );
+    return <PortalErrorCard title={`Unable to load ${pageTitle.toLowerCase()} data`} error={error} onRetry={onRefresh} />;
   }
 
   if (!outgoingsData) {
@@ -1745,22 +1718,47 @@ export default function PortalOutgoingsView({
           padding: "0.25rem 0",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
             {pageTitle}
           </h2>
-          <span
-            style={{
-              padding: "2px 8px",
-              borderRadius: "4px",
-              fontSize: "11px",
-              fontWeight: 700,
-              background: "rgba(0, 71, 171, 0.08)",
-              color: "#0047AB",
-            }}
-          >
-            {fyLabels[selectedYear]}
-          </span>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedYear((prev) => Math.max(1, prev - 1));
+                setIsEditing(false);
+                setActiveContractorCell(null);
+                inlineContractorEditRef.current = null;
+                setInlineContractorEdit(null);
+              }}
+              disabled={selectedYear <= 1}
+              aria-label="Previous year"
+              title="Previous year"
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear > 1 ? "#0047AB" : "#94a3b8", cursor: selectedYear > 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+            </button>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+              {fyLabels[selectedYear]}
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedYear((prev) => Math.min(3, prev + 1));
+                setIsEditing(false);
+                setActiveContractorCell(null);
+                inlineContractorEditRef.current = null;
+                setInlineContractorEdit(null);
+              }}
+              disabled={selectedYear >= 3}
+              aria-label="Next year"
+              title="Next year"
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < 3 ? "#0047AB" : "#94a3b8", cursor: selectedYear < 3 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+            </button>
+          </div>
         </div>
 
         {/* Controls */}
@@ -1974,43 +1972,8 @@ export default function PortalOutgoingsView({
         </div>
       )}
 
-      {/* Main Table(s) with Navigation Arrows */}
+      {/* Main Table(s) */}
       <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
-        {selectedYear > 1 && (
-          <button
-            type="button"
-            className="fy-nav-arrow-left"
-            onClick={() => {
-              setSelectedYear((prev) => Math.max(1, prev - 1));
-              setIsEditing(false);
-              setActiveContractorCell(null);
-              inlineContractorEditRef.current = null;
-              setInlineContractorEdit(null);
-            }}
-            title="Previous Year"
-            style={{
-              position: "absolute",
-              left: "-42px",
-              top: "50%",
-              transform: "translateY(-50%)",
-              background: "transparent",
-              color: "#a2c4c9",
-              border: "none",
-              fontSize: "2.8rem",
-              fontWeight: "bold",
-              cursor: "pointer",
-              padding: "0",
-              zIndex: 10,
-              lineHeight: 1,
-              userSelect: "none",
-              transition: "color 0.2s",
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#8fb5bb")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "#a2c4c9")}
-          >
-            ‹
-          </button>
-        )}
 
         <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%" }}>
           {category === "expenses" ? (
@@ -2028,42 +1991,6 @@ export default function PortalOutgoingsView({
             renderTableSection(itemsList, "Dividends", false, true)
           )}
         </div>
-
-        {selectedYear < 3 && (
-          <button
-            type="button"
-            className="fy-nav-arrow-right"
-            onClick={() => {
-              setSelectedYear((prev) => Math.min(3, prev + 1));
-              setIsEditing(false);
-              setActiveContractorCell(null);
-              inlineContractorEditRef.current = null;
-              setInlineContractorEdit(null);
-            }}
-            title="Next Year"
-            style={{
-              position: "absolute",
-              right: "-42px",
-              top: "50%",
-              transform: "translateY(-50%)",
-              background: "transparent",
-              color: "#a2c4c9",
-              border: "none",
-              fontSize: "2.8rem",
-              fontWeight: "bold",
-              cursor: "pointer",
-              padding: "0",
-              zIndex: 10,
-              lineHeight: 1,
-              userSelect: "none",
-              transition: "color 0.2s",
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#8fb5bb")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "#a2c4c9")}
-          >
-            ›
-          </button>
-        )}
       </div>
 
       {/* Add Contractor Modal */}
@@ -2162,32 +2089,16 @@ export default function PortalOutgoingsView({
       )}
 
       <style jsx>{`
-        @media (orientation: landscape) and (max-width: 1024px) {
+        @media (orientation: landscape) and (max-height: 600px) {
           .fy-table-scroll-wrapper {
             margin: 0 !important;
             width: 100% !important;
           }
-          .fy-nav-arrow-left {
-            left: -32px !important;
-            font-size: 2.4rem !important;
-          }
-          .fy-nav-arrow-right {
-            right: -32px !important;
-            font-size: 2.4rem !important;
-          }
         }
         @media (max-width: 768px) and (orientation: portrait) {
-          .fy-nav-arrow-left {
-            left: 2px !important;
-            font-size: 2.2rem !important;
-          }
-          .fy-nav-arrow-right {
-            right: 2px !important;
-            font-size: 2.2rem !important;
-          }
           .fy-table-scroll-wrapper {
-            margin: 0 24px !important;
-            width: calc(100% - 48px) !important;
+            margin: 0 !important;
+            width: 100% !important;
           }
         }
       `}</style>

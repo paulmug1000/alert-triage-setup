@@ -12,6 +12,7 @@ import { sortReconMonthTabsDescending } from "../utils/reconSheetSpecs";
 import SupabaseBackupManagerPanel from "./SupabaseBackupManagerPanel";
 import AllStagesParitySuite from "./AllStagesParitySuite";
 const AdminWorkbookInspectorModal = dynamic(() => import("./AdminWorkbookInspectorModal"), { ssr: false });
+const AdminRelationalInspectorModal = dynamic(() => import("./AdminRelationalInspectorModal"), { ssr: false });
 const MasterComparisonSheetModal = dynamic(() => import("./MasterComparisonSheetModal"), { ssr: false });
 const ClientSheetModal = dynamic(() => import("./ClientSheetModal"), { ssr: false });
 const ReconSheetModal = dynamic(() => import("./ReconSheetModal"), { ssr: false });
@@ -20,6 +21,23 @@ import { actionBtnBase, cardStyle, formatCronScheduleLabel } from "./dbViewHelpe
 import DbViewCoreSections from "./DbViewCoreSections";
 import DbViewRelationalSections from "./DbViewRelationalSections";
 import DbViewNativeAndPhase8Sections from "./DbViewNativeAndPhase8Sections";
+
+function ElapsedTimer({ startedAt, suffix = "", wrapParens = false }) {
+  const [elapsedMs, setElapsedMs] = useState(() => (startedAt ? Math.max(0, Date.now() - startedAt) : 0));
+  useEffect(() => {
+    if (!startedAt) {
+      setElapsedMs(0);
+      return;
+    }
+    setElapsedMs(Math.max(0, Date.now() - startedAt));
+    const id = setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - startedAt));
+    }, 200);
+    return () => clearInterval(id);
+  }, [startedAt]);
+  const text = `${(elapsedMs / 1000).toFixed(1)}s${suffix ? ` ${suffix}` : ""}`;
+  return <>{wrapParens ? `(${text})` : text}</>;
+}
 
 export default function DbView({
   automationCommanderSheetId,
@@ -90,7 +108,6 @@ export default function DbView({
 
   // Live operation progress & feedback state
   const [activeOp, setActiveOp] = useState(null); // { key, label, startedAt }
-  const [elapsedMs, setElapsedMs] = useState(0);
   const [feedbackMsg, setFeedbackMsg] = useState(null);
   const [toastMsg, setToastMsg] = useState(null);
   const toastTimerRef = useRef(null);
@@ -109,25 +126,14 @@ export default function DbView({
   // Inspector & Formatted Comparison / Client Sheet modals
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [inspectorInitialRole, setInspectorInitialRole] = useState("master");
+  const [relationalInspectorOpen, setRelationalInspectorOpen] = useState(false);
+  const [relationalInspectorTab, setRelationalInspectorTab] = useState("relational");
   const [comparisonModalOpen, setComparisonModalOpen] = useState(false);
   const [comparisonModalTab, setComparisonModalTab] = useState("InvComp");
   const [clientSheetModalOpen, setClientSheetModalOpen] = useState(false);
   const [clientSheetModalTab, setClientSheetModalTab] = useState("Confirmed");
   const [reconModalOpen, setReconModalOpen] = useState(false);
   const [timeCompModalOpen, setTimeCompModalOpen] = useState(false);
-
-  // Elapsed timer tick while an async operation is running
-  useEffect(() => {
-    if (!activeOp?.startedAt) {
-      setElapsedMs(0);
-      return;
-    }
-    setElapsedMs(Date.now() - activeOp.startedAt);
-    const id = setInterval(() => {
-      setElapsedMs(Date.now() - activeOp.startedAt);
-    }, 200);
-    return () => clearInterval(id);
-  }, [activeOp]);
 
   const showToast = useCallback((toast) => {
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
@@ -2268,6 +2274,66 @@ export default function DbView({
     );
   };
 
+  const handleSetBridgeCodecMode = (targetMode) => {
+    runTrackedOperation(
+      "set_bridge_codec_mode",
+      `Switching ${activeClientName} Sheet Bridge codec mode to ${targetMode}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_bridge_codec_mode",
+            clientName: activeClientName,
+            bridgeCodecMode: targetMode,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Failed updating Sheet Bridge codec mode.");
+        if (data.status) {
+          setStage2Data(data.status);
+        } else {
+          await loadStage2Status(activeClientName, { silent: true });
+        }
+        return {
+          type: "success",
+          text: `Updated ${activeClientName} Sheet Bridge codec mode to ${targetMode}.`,
+        };
+      }
+    );
+  };
+
+  const handleSetStage1ReadMode = (targetMode) => {
+    runTrackedOperation(
+      "set_stage1_read_mode",
+      `Switching ${activeClientName} direct read mode to ${targetMode}...`,
+      async () => {
+        const res = await fetch("/api/pma/master-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "set_stage1_read_mode",
+            clientName: activeClientName,
+            stage1ReadMode: targetMode,
+            automationCommanderSheetId,
+          }),
+        });
+        const data = await res.json();
+        if (!data.success) throw new Error(data.error || "Failed updating Stage 1 direct read mode.");
+        if (data.status) {
+          setStage2Data(data.status);
+        } else {
+          await loadStage2Status(activeClientName, { silent: true });
+        }
+        return {
+          type: "success",
+          text: `Updated ${activeClientName} direct read mode to ${targetMode}.`,
+        };
+      }
+    );
+  };
+
   const handleCompactClientTabBlueprints = (allClients = true, dryRun = true) => {
     if (
       !dryRun &&
@@ -2611,13 +2677,19 @@ export default function DbView({
   const isMaterialized = Boolean(
     stage2Data?.keyInfoMeta?.client_materialized_at || activeClientObj?.materializedAt
   );
+  const hasRelationalAccess = Boolean(
+    activeClientObj?.gridStorageRetired ||
+      activeClientObj?.phase9CalcMode === "pure_relational" ||
+      activeClientObj?.jobsMode === "relational"
+  );
   const hasVirtualTabs =
+    hasRelationalAccess ||
     (stage2Data?.availableTabs?.master?.length || 0) +
-    (stage2Data?.availableTabs?.recon?.length || 0) +
-    (stage2Data?.availableTabs?.client?.length || 0) >
-    0;
-  const hasMasterVirtualTabs = (stage2Data?.availableTabs?.master?.length || 0) > 0;
-  const hasClientVirtualTabs = (stage2Data?.availableTabs?.client?.length || 0) > 0;
+      (stage2Data?.availableTabs?.recon?.length || 0) +
+      (stage2Data?.availableTabs?.client?.length || 0) >
+      0;
+  const hasMasterVirtualTabs = hasRelationalAccess || (stage2Data?.availableTabs?.master?.length || 0) > 0;
+  const hasClientVirtualTabs = hasRelationalAccess || (stage2Data?.availableTabs?.client?.length || 0) > 0;
   const reconMonthTabs = sortReconMonthTabsDescending(stage2Data?.availableTabs?.recon || []);
   const hasReconVirtualTabs = reconMonthTabs.length > 0;
 
@@ -2952,7 +3024,7 @@ export default function DbView({
               <span>{activeOp.label}</span>
             </div>
             <span style={{ fontFamily: "monospace", fontSize: "12px", color: "#1d4ed8" }}>
-              {(elapsedMs / 1000).toFixed(1)}s elapsed
+              <ElapsedTimer startedAt={activeOp.startedAt} suffix="elapsed" />
             </span>
           </div>
         )}
@@ -3352,7 +3424,7 @@ export default function DbView({
         </div>
       ) : (
         <>
-          <DbViewCoreSections ctx={{ activeClientMode, activeClientName, activeClientObj, activeClientPortalMode, activeMigratedOverviewClients, activeOp, activeOverviewClients, activeSheetBridgeMode, activeSheetBridgeState, allClients, bridgedLiveClientsCount, formatFreqLabel, getEffectiveClientStatus, handleAmdAction, handleMaterialize, handleMigrateClient, handleNativeSync, handlePushSupabaseToSheet, handleSeedClientSheet, handleSelectClient, handleSetClientMode, handleSetMasterMode, handleSetSheetBridgeMode, handleSheetBridgeSync, handleVerifySheetParity, hasClientVirtualTabs, hasMasterVirtualTabs, hasRealClientSheet, hasRealMasterSheet, hasReconVirtualTabs, hasVirtualTabs, hiddenArchivedSuspendedCount, isArchivedOrSuspendedClient, isBusy, isMaterialized, overviewClientFilter, parityReport, reconMonthTabs, s2Ready, setClientSheetModalOpen, setClientSheetModalTab, setComparisonModalOpen, setComparisonModalTab, setInspectorInitialRole, setInspectorOpen, setOverviewClientFilter, setParityReport, setReconModalOpen, setTimeCompModalOpen, visibleOverviewClients }} />
+          <DbViewCoreSections ctx={{ activeClientMode, activeClientName, activeClientObj, activeClientPortalMode, activeMigratedOverviewClients, activeOp, activeOverviewClients, activeSheetBridgeMode, activeSheetBridgeState, allClients, bridgedLiveClientsCount, formatFreqLabel, getEffectiveClientStatus, handleAmdAction, handleMaterialize, handleMigrateClient, handleNativeSync, handlePushSupabaseToSheet, handleSeedClientSheet, handleSelectClient, handleSetBridgeCodecMode, handleSetClientMode, handleSetMasterMode, handleSetSheetBridgeMode, handleSetStage1ReadMode, handleSheetBridgeSync, handleVerifySheetParity, hasClientVirtualTabs, hasMasterVirtualTabs, hasRealClientSheet, hasRealMasterSheet, hasReconVirtualTabs, hasVirtualTabs, hiddenArchivedSuspendedCount, isArchivedOrSuspendedClient, isBusy, isMaterialized, overviewClientFilter, parityReport, reconMonthTabs, s2Ready, setClientSheetModalOpen, setClientSheetModalTab, setComparisonModalOpen, setComparisonModalTab, setInspectorInitialRole, setInspectorOpen, setOverviewClientFilter, setParityReport, setReconModalOpen, setRelationalInspectorOpen, setRelationalInspectorTab, setTimeCompModalOpen, visibleOverviewClients }} />
           <DbViewRelationalSections ctx={{ activeAndRunning, activeClientName, activeClientObj, activeOp, allClients, clockEnabled, copied0012Sql, copied0013Sql, copied0014Sql, copied0015Sql, cs, handleBackfillRelationalInputs, handleBackfillRelationalJobs, handleBackfillRelationalMaster, handleBackfillRelationalRecon, handleSetClientInputsMode, handleSetClientInputsReadMode, handleSetClientJobsMode, handleSetClientJobsReadMode, handleSetClientMasterIngestionMode, handleSetClientMasterReadMode, handleSetClientReconMode, handleSetClientReconReadMode, handleSetClockEnabled, handleSetClockSchedule, handleTriggerClockNow, handleVerifyRelationalInputsParity, handleVerifyRelationalInputsReadParity, handleVerifyRelationalMasterParity, handleVerifyRelationalMasterReadParity, handleVerifyRelationalParity, handleVerifyRelationalReadParity, handleVerifyRelationalReconParity, handleVerifyRelationalReconReadParity, isBusy, relationalInputsParityReport, relationalInputsReadParityReport, relationalMasterParityReport, relationalMasterReadParityReport, relationalParityReport, relationalReconParityReport, relationalReconReadParityReport, rpcReady, s2Ready, setCopied0012Sql, setCopied0013Sql, setCopied0014Sql, setCopied0015Sql, setRelationalInputsParityReport, setRelationalInputsReadParityReport, setRelationalMasterParityReport, setRelationalMasterReadParityReport, setRelationalParityReport, setRelationalReconParityReport, setRelationalReconReadParityReport, stage2Data }} />
           <DbViewNativeAndPhase8Sections ctx={{ accountingInvariantsReport, activeClientName, activeClientObj, activeOp, allClients, copied0016Sql, copied0017Sql, copied0018Sql, copied0019Sql, copied0020Sql, copied0023Sql, copied0024Sql, copied0025Sql, copied0026Sql, copied0027Sql, copied0028Sql, copied0029Sql, gridReadinessReport, gridRetirementResult, handleBackfillNativeClientCalc, handleBackfillNativeConnectors, handleBackfillNativeMasterComparisons, handleBackfillNativeSync, handleBackfillPhase8Foundation, handleBackfillRelationalDiscrepancies, handleBackfillRelationalFinancials, handleCompactClientTabBlueprints, handleMigrateBridgeBaselines, handlePromotePhase8PureRelational, handlePruneLegacyComparisonGrids, handleRetireGridStorage, handleSetClientCalcExecMode, handleSetClientComparisonExecMode, handleSetClientComputeMode, handleSetClientConnectorPullMode, handleSetClientFinancialsMode, handleSetClientFinancialsReadMode, handleSetClientJobsWriteMode, handleSetClientMasterComputeMode, handleSetClientPhase8Mode, handleSetClientProactiveExecMode, handleSetClientSyncOrchestratorMode, handleVerifyAccountingInvariants, handleVerifyDirectWritesParity, handleVerifyGridReadiness, handleVerifyNativeClientCalcParity, handleVerifyNativeConnectorsParity, handleVerifyNativeMasterCompParity, handleVerifyNativeSyncParity, handleVerifyPhase7eParity, handleVerifyPhase8aParity, handleVerifyPhase8dParity, handleVerifyPhase8eParity, handleVerifyPhase8fParity, handleVerifyRelationalCalcParity, handleVerifyRelationalDiscrepanciesParity, handleVerifyRelationalFinancialsParity, handleVerifyRelationalFinancialsReadParity, handleVerifyRelationalProactiveParity, isBusy, nativeClientCalcParityReport, nativeConnectorsMockReport, nativeConnectorsParityReport, nativeMasterCompParityReport, nativeSyncParityReport, nativeSyncReplayReport, phase7PruneResult, phase7aParityReport, phase7bParityReport, phase7cParityReport, phase7dCompactResult, phase7dParityReport, phase7eParityReport, phase8PromoteResult, phase8aBackfillResult, phase8aParityReport, phase8dParityReport, phase8eParityReport, phase8fParityReport, relationalFinancialsParityReport, relationalFinancialsReadParityReport, s2Ready, setAccountingInvariantsReport, setCopied0016Sql, setCopied0017Sql, setCopied0018Sql, setCopied0019Sql, setCopied0020Sql, setCopied0023Sql, setCopied0024Sql, setCopied0025Sql, setCopied0026Sql, setCopied0027Sql, setCopied0028Sql, setCopied0029Sql, setGridReadinessReport, setGridRetirementResult, setNativeClientCalcParityReport, setNativeConnectorsMockReport, setNativeConnectorsParityReport, setNativeMasterCompParityReport, setNativeSyncParityReport, setNativeSyncReplayReport, setRelationalFinancialsParityReport, setRelationalFinancialsReadParityReport, stage2Data }} />
           {/* SECTION 5: Client workbook backups & granular restore (permanently visible) */}
@@ -3405,7 +3477,7 @@ export default function DbView({
             {activeOp && <Spinner size={13} color="#93c5fd" style={{ marginRight: 0 }} />}
             <span>
               {activeOp
-                ? `${activeOp.label} (${(elapsedMs / 1000).toFixed(1)}s)`
+                ? <>{activeOp.label} <ElapsedTimer startedAt={activeOp.startedAt} wrapParens /></>
                 : toastMsg?.text}
             </span>
           </div>
@@ -3429,6 +3501,16 @@ export default function DbView({
             </button>
           )}
         </div>
+      )}
+
+      {/* Direct Relational & Sheet Bridge Inspector Modal */}
+      {relationalInspectorOpen && (
+        <AdminRelationalInspectorModal
+          isOpen={relationalInspectorOpen}
+          onClose={() => setRelationalInspectorOpen(false)}
+          clientName={activeClientName}
+          initialTab={relationalInspectorTab}
+        />
       )}
 
       {/* Workbook & Logs Inspector Modal */}

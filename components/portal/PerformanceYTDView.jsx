@@ -2,6 +2,8 @@ import React, { useState, useMemo, useRef, useEffect } from "react";
 import Spinner from "../Spinner";
 import { PerformanceSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
+import PortalErrorCard from "./PortalErrorCard";
+import { getMarginThresholdStyle } from "../../utils/marginThresholds";
 import { getDeepDiveType, buildDeepDiveData, DeepDiveEngine, formatMoney as universalFormatMoney, parseMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
 import PerformanceTrajectoryChartRow from "./PerformanceTrajectoryChartRow";
 import { downloadCsv } from "../../utils/helpers";
@@ -144,54 +146,9 @@ export default function PerformanceYTDView({
     return `${Math.round(val * 100)}%`;
   };
 
-  // Margin threshold badge styling
+  // Margin threshold badge styling (shared helper)
   const getMarginBadgeStyle = (label, valStr) => {
-    if (!valStr || !String(valStr).includes("%")) return null;
-    const num = parseFloat(String(valStr).replace(/%/g, "")) / 100;
-    if (isNaN(num)) return null;
-
-    const t = data?.thresholds || [];
-    const parseT = (idx, def) => {
-      const v = t[idx];
-      if (v === undefined || v === null || v === "") return def;
-      if (typeof v === "number") return v > 1 ? v / 100 : v;
-      const n = parseFloat(String(v).replace(/%/g, "").trim());
-      return isNaN(n) ? def : (String(v).includes("%") || n > 1 ? n / 100 : n);
-    };
-
-    const l = String(label || "").toLowerCase();
-
-    if (l.includes("gross profit margin")) {
-      const high = parseT(0, 0.495);
-      const low = parseT(1, 0.445);
-      if (num >= high) return { bg: "#d9ead3", color: "#0047AB" };
-      if (num >= low) return { bg: "#fce5cd", color: "#0047AB" };
-      return { bg: "#f4cccc", color: "#0047AB" };
-    }
-    if (l.includes("overheads as %") || l.includes("overheads %")) {
-      const high = parseT(5, 0.309);
-      const low = parseT(6, 0);
-      if (num > high) return { bg: "#f4cccc", color: "#0047AB" };
-      if (num >= low) return { bg: "#d9ead3", color: "#0047AB" };
-      return { bg: "#fce5cd", color: "#0047AB" };
-    }
-    if (l.includes("operating profit %") || l.includes("operating profit margin")) {
-      const high = parseT(10, 0.145);
-      const low = parseT(11, 0.05);
-      if (num >= high) return { bg: "#d9ead3", color: "#0047AB" };
-      if (num >= low) return { bg: "#fce5cd", color: "#0047AB" };
-      return { bg: "#f4cccc", color: "#0047AB" };
-    }
-    if (l.includes("staff costs to") || l.includes("staff ratio")) {
-      const z57 = parseT(15, 0.705);
-      const z58 = parseT(16, 0.66);
-      const z59 = parseT(17, 0.54);
-      if (num < z59) return { bg: "#fce5cd", color: "#0047AB" };
-      if (num <= z58) return { bg: "#d9ead3", color: "#0047AB" };
-      if (num <= z57) return { bg: "#fce5cd", color: "#0047AB" };
-      return { bg: "#f4cccc", color: "#0047AB" };
-    }
-    return null;
+    return getMarginThresholdStyle(label, valStr, data?.thresholds || []);
   };
 
   const getRowStyle = (label) => {
@@ -230,40 +187,7 @@ export default function PerformanceYTDView({
   };
 
   if (error && !data) {
-    return (
-      <div
-        style={{
-          background: "#ffffff",
-          borderRadius: "8px",
-          padding: "3.5rem 2rem",
-          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
-          border: "1px solid #fee2e2",
-          textAlign: "center",
-        }}
-      >
-        <div style={{ fontSize: "36px", marginBottom: "12px" }}>⚠️</div>
-        <h3 style={{ margin: "0 0 8px 0", color: "#991b1b", fontSize: "1.2rem", fontWeight: 700 }}>
-          Unable to Load YTD Performance
-        </h3>
-        <p style={{ margin: "0 0 1.25rem 0", color: "#64748b", fontSize: "14px" }}>{error}</p>
-        <button
-          type="button"
-          onClick={onRefresh}
-          style={{
-            background: "#0047AB",
-            color: "#ffffff",
-            border: "none",
-            borderRadius: "6px",
-            padding: "0.6rem 1.25rem",
-            fontSize: "14px",
-            fontWeight: 600,
-            cursor: "pointer",
-          }}
-        >
-          Try Again
-        </button>
-      </div>
-    );
+    return <PortalErrorCard title="Unable to load YTD performance" error={error} onRetry={onRefresh} />;
   }
 
   if (!activeYear) {
@@ -493,22 +417,50 @@ export default function PerformanceYTDView({
           padding: "0.25rem 0",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           <h2 style={{ margin: 0, fontSize: "1.45rem", fontWeight: 700, color: "#0047AB" }}>
             YTD performance
           </h2>
-          <span
-            style={{
-              padding: "2px 8px",
-              borderRadius: "4px",
-              fontSize: "11px",
-              fontWeight: 700,
-              background: "rgba(0, 71, 171, 0.08)",
-              color: "#0047AB",
-            }}
-          >
-            {activeYear.fyLabel || activeYear.displayTitle}
-          </span>
+          {years.length > 1 ? (
+            <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+              <button
+                type="button"
+                onClick={() => setSelectedYearIdx(Math.max(0, activeYearIdx - 1))}
+                disabled={activeYearIdx <= 0}
+                aria-label="Previous year"
+                title="Previous year"
+                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: activeYearIdx > 0 ? "#0047AB" : "#94a3b8", cursor: activeYearIdx > 0 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+              </button>
+              <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+                {activeYear.fyLabel || activeYear.displayTitle}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedYearIdx(Math.min(years.length - 1, activeYearIdx + 1))}
+                disabled={activeYearIdx >= years.length - 1}
+                aria-label="Next year"
+                title="Next year"
+                style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: activeYearIdx < years.length - 1 ? "#0047AB" : "#94a3b8", cursor: activeYearIdx < years.length - 1 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              >
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+              </button>
+            </div>
+          ) : (
+            <span
+              style={{
+                padding: "2px 8px",
+                borderRadius: "4px",
+                fontSize: "11px",
+                fontWeight: 700,
+                background: "rgba(0, 71, 171, 0.08)",
+                color: "#0047AB",
+              }}
+            >
+              {activeYear.fyLabel || activeYear.displayTitle}
+            </span>
+          )}
           <span
             style={{
               padding: "2px 8px",
@@ -628,37 +580,8 @@ export default function PerformanceYTDView({
         </div>
       </div>
 
-      {/* YTD Cumulative Table with Navigation Arrows */}
+      {/* YTD Cumulative Table */}
       <div style={{ position: "relative", width: "fit-content", maxWidth: "100%", display: "flex", alignItems: "center" }}>
-        {activeYearIdx > 0 && (
-          <button
-            type="button"
-            className="fy-nav-arrow-left"
-            onClick={() => setSelectedYearIdx(Math.max(0, activeYearIdx - 1))}
-            title="Previous Year"
-            style={{
-              position: "absolute",
-              left: "-42px",
-              top: "50%",
-              transform: "translateY(-50%)",
-              background: "transparent",
-              color: "#a2c4c9",
-              border: "none",
-              fontSize: "2.8rem",
-              fontWeight: "bold",
-              cursor: "pointer",
-              padding: "0",
-              zIndex: 10,
-              lineHeight: 1,
-              userSelect: "none",
-              transition: "color 0.2s",
-            }}
-            onMouseEnter={(e) => (e.currentTarget.style.color = "#8fb5bb")}
-            onMouseLeave={(e) => (e.currentTarget.style.color = "#a2c4c9")}
-          >
-            ‹
-          </button>
-        )}
 
         <div
           className="fy-table-scroll-wrapper"
@@ -686,14 +609,14 @@ export default function PerformanceYTDView({
           }}
         >
           <colgroup>
-            <col style={{ width: "240px", minWidth: "240px", maxWidth: "240px" }} />
+            <col style={{ width: "200px", minWidth: "200px", maxWidth: "200px" }} />
             {displayedMonths.map((_, idx) => (
-              <col key={idx} style={{ width: "96px", minWidth: "96px", maxWidth: "96px" }} />
+              <col key={idx} style={{ width: "82px", minWidth: "82px", maxWidth: "82px" }} />
             ))}
-            <col style={{ width: "110px", minWidth: "110px", maxWidth: "110px" }} />
+            <col style={{ width: "96px", minWidth: "96px", maxWidth: "96px" }} />
           </colgroup>
           <thead>
-            {/* Header Row: Line item, displayed months, YTD Total */}
+            {/* Header Row: Line item, displayed months, YTD total */}
             <tr style={{ background: "#0047AB", color: "#ffffff" }}>
               <th
                 style={{
@@ -705,8 +628,8 @@ export default function PerformanceYTDView({
                   left: 0,
                   background: "#0047AB",
                   zIndex: 3,
-                  width: "240px",
-                  minWidth: "240px",
+                  width: "200px",
+                  minWidth: "200px",
                 }}
               >
                 {/* Empty header, NO Line item label */}
@@ -718,9 +641,9 @@ export default function PerformanceYTDView({
                     padding: "6px 4px",
                     textAlign: "right",
                     fontWeight: 700,
-                    fontSize: "11.5px",
-                    width: "96px",
-                    minWidth: "96px",
+                    fontSize: "11px",
+                    width: "82px",
+                    minWidth: "82px",
                   }}
                 >
                   {m}
@@ -733,12 +656,12 @@ export default function PerformanceYTDView({
                   fontWeight: 800,
                   fontSize: "12px",
                   background: "#0047AB",
-                  width: "110px",
-                  minWidth: "110px",
+                  width: "96px",
+                  minWidth: "96px",
                   borderLeft: "1px solid #cbd5e1",
                 }}
               >
-                YTD Total
+                YTD total
               </th>
             </tr>
 
@@ -1115,36 +1038,6 @@ export default function PerformanceYTDView({
           </tbody>
         </table>
       </div>
-
-      {activeYearIdx < years.length - 1 && (
-        <button
-          type="button"
-          className="fy-nav-arrow-right"
-          onClick={() => setSelectedYearIdx(Math.min(years.length - 1, activeYearIdx + 1))}
-          title="Next Year"
-          style={{
-            position: "absolute",
-            right: "-42px",
-            top: "50%",
-            transform: "translateY(-50%)",
-            background: "transparent",
-            color: "#a2c4c9",
-            border: "none",
-            fontSize: "2.8rem",
-            fontWeight: "bold",
-            cursor: "pointer",
-            padding: "0",
-            zIndex: 10,
-            lineHeight: 1,
-            userSelect: "none",
-            transition: "color 0.2s",
-          }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = "#8fb5bb")}
-          onMouseLeave={(e) => (e.currentTarget.style.color = "#a2c4c9")}
-        >
-          ›
-        </button>
-      )}
     </div>
 
       {/* Performance Trajectory Chart sitting below the table with 3x white space */}
@@ -1163,35 +1056,19 @@ export default function PerformanceYTDView({
       />
 
       <style jsx>{`
-        @media (orientation: landscape) and (max-width: 1024px) {
+        @media (orientation: landscape) and (max-height: 600px) {
           .fy-table-scroll-wrapper,
           :global(.fy-chart-scroll-wrapper) {
             margin: 0 !important;
             width: fit-content !important;
             max-width: 100% !important;
           }
-          .fy-nav-arrow-left {
-            left: -32px !important;
-            font-size: 2.4rem !important;
-          }
-          .fy-nav-arrow-right {
-            right: -32px !important;
-            font-size: 2.4rem !important;
-          }
         }
         @media (max-width: 768px) and (orientation: portrait) {
-          .fy-nav-arrow-left {
-            left: 2px !important;
-            font-size: 2.2rem !important;
-          }
-          .fy-nav-arrow-right {
-            right: 2px !important;
-            font-size: 2.2rem !important;
-          }
           .fy-table-scroll-wrapper,
           :global(.fy-chart-scroll-wrapper) {
-            margin: 0 24px !important;
-            width: calc(100% - 48px) !important;
+            margin: 0 !important;
+            width: 100% !important;
           }
         }
       `}</style>

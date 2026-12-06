@@ -1,5 +1,7 @@
 import React, { useState, useMemo } from "react";
 import { BudgetSkeleton } from "../Skeleton";
+import PortalErrorCard from "./PortalErrorCard";
+import { getMarginThresholdColor } from "../../utils/marginThresholds";
 import { formatMoney as universalFormatMoney, parseMoney as universalParseMoney, hasNBToFindInPerformance, hasNBToFindInBudget } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
@@ -353,47 +355,15 @@ export default function BudgetVarianceView({
   const sumArr = (arr, limit) => arr.slice(0, limit).reduce((a, b) => a + b, 0);
 
   const getMarginColor = (label, numVal) => {
-    const t = allFYData?.thresholds || keyData?.thresholds || [];
-    const parseT = (idx, def) => {
-      const v = t[idx];
-      if (v === undefined || v === null || v === "") return def;
-      if (typeof v === "number") return v > 1 ? v / 100 : v;
-      const n = parseFloat(String(v).replace(/%/g, "").trim());
-      return isNaN(n) ? def : (String(v).includes("%") || n > 1 ? n / 100 : n);
-    };
+    return getMarginThresholdColor(label, numVal, allFYData?.thresholds || keyData?.thresholds || []);
+  };
 
-    const l = (label || "").toLowerCase();
-    if (l.includes("gross profit margin")) {
-      const z42 = parseT(0, 0.495);
-      const z43 = parseT(1, 0.445);
-      if (numVal < z43) return "#f4cccc";
-      if (numVal <= z42) return "#fce5cd";
-      return "#d9ead3";
+  const formatSignedVarMoney = (val) => {
+    const formatted = formatMoney(val);
+    if (val > 0 && formatted && !String(formatted).startsWith("+") && !String(formatted).startsWith("-")) {
+      return `+${formatted}`;
     }
-    if (l.includes("overheads as %")) {
-      const z47 = parseT(5, 0.309);
-      const z48 = parseT(6, 0);
-      if (numVal > z47) return "#f4cccc";
-      if (numVal >= z48) return "#d9ead3";
-      return "#fce5cd";
-    }
-    if (l.includes("operating profit %")) {
-      const z52 = parseT(10, 0.145);
-      const z53 = parseT(11, 0.05);
-      if (numVal < z53) return "#f4cccc";
-      if (numVal <= z52) return "#fce5cd";
-      return "#d9ead3";
-    }
-    if (l.includes("staff costs to") || l.includes("staff ratio")) {
-      const z57 = parseT(15, 0.705);
-      const z58 = parseT(16, 0.66);
-      const z59 = parseT(17, 0.54);
-      if (numVal < z59) return "#fce5cd";
-      if (numVal <= z58) return "#d9ead3";
-      if (numVal <= z57) return "#fce5cd";
-      return "#f4cccc";
-    }
-    return null;
+    return formatted;
   };
 
   const getVarCells = (actVal, budVal, isCost, isMargin, hideVariance, rowBg) => {
@@ -407,37 +377,32 @@ export default function BudgetVarianceView({
     const diffAmount = isCost ? (budVal - actVal) : (actVal - budVal);
     const isGood = diffAmount >= 0;
     const cellBg = isGood ? "#d9ead3" : "#f4cccc";
+    const summaryPillBg = isGood ? "#dcfce7" : "#fee2e2";
+    const summaryPillColor = isGood ? "#166534" : "#991b1b";
 
     if (budVal === 0 && actVal === 0) {
       return [
-        { v: formatMoney(0), bg: "#d9ead3", color: "#0047AB" },
-        { v: "0%", bg: "#d9ead3", color: "#0047AB" },
+        { v: formatMoney(0), bg: "#d9ead3", color: "#0047AB", pillBg: "#dcfce7", pillColor: "#166534" },
+        { v: "0%", bg: "#d9ead3", color: "#0047AB", pillBg: "#dcfce7", pillColor: "#166534" },
       ];
     }
     if (budVal === 0) {
       return [
-        { v: formatMoney(diffAmount), bg: cellBg, color: "#cc0000" },
-        { v: "!", bg: "#f4cccc", color: "#cc0000" },
+        { v: formatSignedVarMoney(diffAmount), bg: cellBg, color: "#0047AB", pillBg: summaryPillBg, pillColor: summaryPillColor },
+        { v: "Unbudgeted", bg: "#fef3c7", color: "#92400e", pillBg: "#fef3c7", pillColor: "#92400e" },
       ];
     }
 
-    const pct = diffAmount / Math.abs(budVal);
+    const pct = Math.round((diffAmount / Math.abs(budVal)) * 100);
+    const pctStr = pct > 0 ? `+${pct}%` : `${pct}%`;
     return [
-      { v: formatMoney(diffAmount), bg: cellBg, color: "#0047AB" },
-      { v: `${Math.round(pct * 100)}%`, bg: cellBg, color: "#0047AB" },
+      { v: formatSignedVarMoney(diffAmount), bg: cellBg, color: "#0047AB", pillBg: summaryPillBg, pillColor: summaryPillColor },
+      { v: pctStr, bg: cellBg, color: "#0047AB", pillBg: summaryPillBg, pillColor: summaryPillColor },
     ];
   };
 
   if (error && (!data || rawVals.length === 0)) {
-    return (
-      <div style={{ background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", padding: "1.5rem", color: "#991b1b", margin: "1rem 0" }}>
-        <h4 style={{ margin: "0 0 6px 0", fontWeight: 700 }}>Unable to load budget data</h4>
-        <p style={{ margin: "0 0 12px 0", fontSize: "14px" }}>{error}</p>
-        <button onClick={onRefresh} style={{ padding: "6px 14px", background: "#dc2626", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontWeight: 600 }}>
-          Try again
-        </button>
-      </div>
-    );
+    return <PortalErrorCard title="Unable to load budget variance data" error={error} onRetry={onRefresh} />;
   }
 
   if (data && data.hasBudget === false) {
@@ -714,13 +679,35 @@ export default function BudgetVarianceView({
     <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "1rem", padding: "0.5rem 0 3rem 0" }}>
       {/* Action Bar Header */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
           <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "'Kumbh Sans', sans-serif" }}>
             Budget variance analysis
           </h2>
-          <span style={{ fontSize: "11px", fontWeight: 700, color: "#0047AB", background: "rgba(0, 71, 171, 0.08)", padding: "2px 8px", borderRadius: "4px" }}>
-            {activeFyLabel}
-          </span>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+            <button
+              type="button"
+              onClick={handleNavLeft}
+              disabled={!canGoLeft}
+              aria-label={viewMode === "month" ? "Previous month" : "Previous year"}
+              title={viewMode === "month" ? "Previous month" : "Previous year"}
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: canGoLeft ? "#0047AB" : "#94a3b8", cursor: canGoLeft ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="15 18 9 12 15 6" /></svg>
+            </button>
+            <span style={{ fontSize: "12px", fontWeight: 700, color: "#0047AB", padding: "0 6px", whiteSpace: "nowrap" }}>
+              {viewMode === "month" ? `${formatShortMonth(months[selectedMonthIdx])} · ${activeFyLabel}` : activeFyLabel}
+            </span>
+            <button
+              type="button"
+              onClick={handleNavRight}
+              disabled={!canGoRight}
+              aria-label={viewMode === "month" ? "Next month" : "Next year"}
+              title={viewMode === "month" ? "Next month" : "Next year"}
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: canGoRight ? "#0047AB" : "#94a3b8", cursor: canGoRight ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
+            </button>
+          </div>
         </div>
 
         {/* Controls */}
@@ -855,37 +842,8 @@ export default function BudgetVarianceView({
         </div>
       </div>
 
-      {/* Main Budget Variance Table with Navigation Arrows */}
+      {/* Main Budget Variance Table */}
       <div style={{ position: "relative", width: viewMode === "fy" ? "100%" : "fit-content", maxWidth: "100%", display: "flex", alignItems: "center" }}>
-          { canGoLeft && (
-            <button
-              type="button"
-              className="fy-nav-arrow-left"
-              onClick={handleNavLeft}
-              title={viewMode === "month" ? "Previous month" : "Previous year"}
-              style={{
-                position: "absolute",
-                left: "-42px",
-                top: "50%",
-                transform: "translateY(-50%)",
-                background: "transparent",
-                color: "#a2c4c9",
-                border: "none",
-                fontSize: "2.8rem",
-                fontWeight: "bold",
-                cursor: "pointer",
-                padding: "0",
-                zIndex: 10,
-                lineHeight: 1,
-                userSelect: "none",
-                transition: "color 0.2s",
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = "#8fb5bb")}
-              onMouseLeave={(e) => (e.currentTarget.style.color = "#a2c4c9")}
-            >
-              ‹
-            </button>
-          )}
 
         <div
           className="fy-table-scroll-wrapper"
@@ -969,7 +927,7 @@ export default function BudgetVarianceView({
                       ))}
                       <th style={{ width: colPercents.gap, background: "#0047AB", padding: 0 }} />
                       <th style={{ padding: viewMode === "fy" ? "6px 3px" : "6px 6px", textAlign: "right", fontWeight: 700, fontSize: viewMode === "fy" ? "11px" : "12px", width: colPercents.act, background: "#0047AB", whiteSpace: "nowrap" }}>
-                        {viewMode === "ytd" ? "YTD actual" : "FY actual"}
+                        {viewMode === "ytd" ? "YTD actual" : (Array.from({ length: 12 }).every((_, mIdx) => getMonthIsAct(mIdx)) ? "FY actual" : "FY forecast")}
                       </th>
                       <th style={{ width: colPercents.gap, background: "#0047AB", padding: 0 }} />
                       <th style={{ padding: viewMode === "fy" ? "6px 3px" : "6px 6px", textAlign: "right", fontWeight: 700, fontSize: viewMode === "fy" ? "11px" : "12px", fontStyle: "italic", width: colPercents.bud, background: "#0047AB", whiteSpace: "nowrap" }}>
@@ -1238,7 +1196,7 @@ export default function BudgetVarianceView({
                         {/* Var (£) */}
                         <td
                           style={{
-                            padding: isBigTotal || isMargin ? "4.5px 8px" : "2px 4px",
+                            padding: isBigTotal || isMargin ? "2px 4px" : "2px 4px",
                             textAlign: "right",
                             background: isBigTotal ? "transparent" : "#ffffff",
                             whiteSpace: "nowrap",
@@ -1252,9 +1210,9 @@ export default function BudgetVarianceView({
                                 width: "100%",
                                 padding: "1.5px 4px",
                                 borderRadius: "4px",
-                                background: isBigTotal ? "transparent" : varCells[0].bg,
-                                color: isBigTotal ? "#ffffff" : varCells[0].color,
-                                fontWeight: isBold ? 700 : 600,
+                                background: isBigTotal ? (varCells[0].pillBg || "#f8fafc") : varCells[0].bg,
+                                color: isBigTotal ? (varCells[0].pillColor || "#0f172a") : varCells[0].color,
+                                fontWeight: 700,
                                 fontStyle: "italic",
                                 fontSize: fontSize,
                                 boxSizing: "border-box",
@@ -1262,15 +1220,13 @@ export default function BudgetVarianceView({
                             >
                               {varCells[0].v}
                             </div>
-                          ) : isBigTotal ? (
-                            varCells[0]?.v
                           ) : null}
                         </td>
 
                         {/* Var (%) */}
                         <td
                           style={{
-                            padding: isBigTotal || isMargin ? "4.5px 8px" : "2px 4px",
+                            padding: isBigTotal || isMargin ? "2px 4px" : "2px 4px",
                             textAlign: "right",
                             background: isBigTotal ? "transparent" : "#ffffff",
                             whiteSpace: "nowrap",
@@ -1284,9 +1240,9 @@ export default function BudgetVarianceView({
                                 width: "100%",
                                 padding: "1.5px 4px",
                                 borderRadius: "4px",
-                                background: isBigTotal ? "transparent" : varCells[1].bg,
-                                color: isBigTotal ? "#ffffff" : varCells[1].color,
-                                fontWeight: isBold ? 700 : 600,
+                                background: isBigTotal ? (varCells[1].pillBg || "#f8fafc") : varCells[1].bg,
+                                color: isBigTotal ? (varCells[1].pillColor || "#0f172a") : varCells[1].color,
+                                fontWeight: 700,
                                 fontStyle: "italic",
                                 fontSize: fontSize,
                                 boxSizing: "border-box",
@@ -1294,8 +1250,6 @@ export default function BudgetVarianceView({
                             >
                               {varCells[1].v}
                             </div>
-                          ) : isBigTotal ? (
-                            varCells[1]?.v
                           ) : null}
                         </td>
                       </tr>
@@ -1487,7 +1441,7 @@ export default function BudgetVarianceView({
                       {/* Var (£) */}
                       <td
                         style={{
-                          padding: isBigTotal || isMargin ? (viewMode === "fy" ? "4.5px 3px" : "4.5px 6px") : "2px 3px",
+                          padding: isBigTotal || isMargin ? "2px 3px" : "2px 3px",
                           textAlign: "right",
                           background: isBigTotal ? "transparent" : "#ffffff",
                           whiteSpace: "nowrap",
@@ -1501,9 +1455,9 @@ export default function BudgetVarianceView({
                               width: "100%",
                               padding: "1.5px 4px",
                               borderRadius: "4px",
-                              background: isBigTotal ? "transparent" : varCells[0].bg,
-                              color: isBigTotal ? "#ffffff" : varCells[0].color,
-                              fontWeight: isBold ? 700 : 600,
+                              background: isBigTotal ? (varCells[0].pillBg || "#f8fafc") : varCells[0].bg,
+                              color: isBigTotal ? (varCells[0].pillColor || "#0f172a") : varCells[0].color,
+                              fontWeight: 700,
                               fontStyle: "italic",
                               fontSize: fontSize,
                               boxSizing: "border-box",
@@ -1511,15 +1465,13 @@ export default function BudgetVarianceView({
                           >
                             {varCells[0].v}
                           </div>
-                        ) : isBigTotal ? (
-                          varCells[0]?.v
                         ) : null}
                       </td>
 
                       {/* Var (%) */}
                       <td
                         style={{
-                          padding: isBigTotal || isMargin ? (viewMode === "fy" ? "4.5px 3px" : "4.5px 6px") : "2px 3px",
+                          padding: isBigTotal || isMargin ? "2px 3px" : "2px 3px",
                           textAlign: "right",
                           background: isBigTotal ? "transparent" : "#ffffff",
                           whiteSpace: "nowrap",
@@ -1533,9 +1485,9 @@ export default function BudgetVarianceView({
                               width: "100%",
                               padding: "1.5px 4px",
                               borderRadius: "4px",
-                              background: isBigTotal ? "transparent" : varCells[1].bg,
-                              color: isBigTotal ? "#ffffff" : varCells[1].color,
-                              fontWeight: isBold ? 700 : 600,
+                              background: isBigTotal ? (varCells[1].pillBg || "#f8fafc") : varCells[1].bg,
+                              color: isBigTotal ? (varCells[1].pillColor || "#0f172a") : varCells[1].color,
+                              fontWeight: 700,
                               fontStyle: "italic",
                               fontSize: fontSize,
                               boxSizing: "border-box",
@@ -1543,8 +1495,6 @@ export default function BudgetVarianceView({
                           >
                             {varCells[1].v}
                           </div>
-                        ) : isBigTotal ? (
-                          varCells[1]?.v
                         ) : null}
                       </td>
                     </tr>
@@ -1554,65 +1504,19 @@ export default function BudgetVarianceView({
             </table>
           </div>
         </div>
-
-          { canGoRight && (
-            <button
-              type="button"
-              className="fy-nav-arrow-right"
-              onClick={handleNavRight}
-              title={viewMode === "month" ? "Next month" : "Next year"}
-              style={{
-                position: "absolute",
-                right: "-42px",
-                top: "50%",
-                transform: "translateY(-50%)",
-                background: "transparent",
-                color: "#a2c4c9",
-                border: "none",
-                fontSize: "2.8rem",
-                fontWeight: "bold",
-                cursor: "pointer",
-                padding: "0",
-                zIndex: 10,
-                lineHeight: 1,
-                userSelect: "none",
-                transition: "color 0.2s",
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.color = "#8fb5bb")}
-              onMouseLeave={(e) => (e.currentTarget.style.color = "#a2c4c9")}
-            >
-              ›
-            </button>
-          )}
       </div>
 
       <style jsx>{`
-      @media (orientation: landscape) and (max-width: 1024px) {
+      @media (orientation: landscape) and (max-height: 600px) {
         .fy-table-scroll-wrapper {
           margin: 0 !important;
           width: 100% !important;
         }
-        .fy-nav-arrow-left {
-          left: -32px !important;
-          font-size: 2.4rem !important;
-        }
-        .fy-nav-arrow-right {
-          right: -32px !important;
-          font-size: 2.4rem !important;
-        }
       }
       @media (max-width: 768px) and (orientation: portrait) {
-        .fy-nav-arrow-left {
-          left: 2px !important;
-          font-size: 2.2rem !important;
-        }
-        .fy-nav-arrow-right {
-          right: 2px !important;
-          font-size: 2.2rem !important;
-        }
         .fy-table-scroll-wrapper {
-          margin: 0 24px !important;
-          width: calc(100% - 48px) !important;
+          margin: 0 !important;
+          width: 100% !important;
         }
       }
     `}</style>

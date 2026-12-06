@@ -2581,7 +2581,7 @@ export default function JobsView({
                       })}
                     </div>
 
-                    {/* Secondary controls: Show 0% jobs, Refresh */}
+                    {/* Secondary controls: Show 0% jobs */}
                     <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
                       {/* Show 0% jobs toggle checkbox */}
                       <label
@@ -2617,29 +2617,6 @@ export default function JobsView({
                         />
                         <span>Show 0% jobs</span>
                       </label>
-
-                      {/* Refresh button */}
-                      <button
-                        type="button"
-                        onClick={() => loadJobsData(jobsClient, "All", true)}
-                        disabled={jobsLoading}
-                        style={{
-                          background: "none",
-                          border: "1px solid #e2e8f0",
-                          padding: "5px 10px",
-                          borderRadius: "6px",
-                          color: "#475569",
-                          cursor: jobsLoading ? "default" : "pointer",
-                          fontSize: "12px",
-                          fontWeight: "500",
-                          display: "inline-flex",
-                          alignItems: "center",
-                          gap: "5px",
-                          opacity: jobsLoading ? 0.7 : 1
-                        }}
-                      >
-                        {jobsLoading ? <><Spinner size={12} color="#475569" /> Refreshing...</> : "Refresh"}
-                      </button>
                     </div>
                   </div>
 

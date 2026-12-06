@@ -1199,7 +1199,20 @@ export async function handleSpreadViewRow(req, res, sheets) {
  * Update or clear a cell note on any spreadsheet tab (Budget, Salaries, Outgoings, NBtoFind)
  */
 export async function handleUpdateCellNote(req, res, sheets) {
-  const { clientSheetId, masterSheetId, tab = "Budget", sheetRow, colLetter, colIdx, note = "", clientName } = req.body;
+  const {
+    clientSheetId,
+    masterSheetId,
+    tab = "Budget",
+    sheetRow,
+    colLetter,
+    colIdx,
+    note = "",
+    clientName,
+    jobUuid = null,
+    invoiceUuid = null,
+    expenseUuid = null,
+    fieldIdx = null,
+  } = req.body;
 
   const sessionUser = getSessionUser(req);
   if (!sessionUser) {
@@ -1212,7 +1225,10 @@ export async function handleUpdateCellNote(req, res, sheets) {
   if (!clientSheetId && !masterSheetId) {
     return res.status(400).json({ success: false, error: "Missing sheet ID" });
   }
-  if (!sheetRow) {
+  const hasEntityUuidForJob = Boolean(jobUuid || invoiceUuid || expenseUuid);
+  const targetTabNormPre = String(tab || "").toLowerCase();
+  const isJobTabPre = targetTabNormPre.includes("confirmed") || targetTabNormPre.includes("pipeline");
+  if (!sheetRow && !(isJobTabPre && hasEntityUuidForJob)) {
     return res.status(400).json({ success: false, error: "Missing sheetRow" });
   }
 
@@ -1225,7 +1241,7 @@ export async function handleUpdateCellNote(req, res, sheets) {
     boundClient = auth.clientName || boundClient;
   }
 
-  const rowNum = parseInt(sheetRow, 10);
+  const rowNum = sheetRow ? parseInt(sheetRow, 10) : 2;
   if (!Number.isInteger(rowNum) || rowNum < 2 || rowNum > 5000) {
     return res.status(400).json({ success: false, error: "Invalid row index for note" });
   }
@@ -1237,6 +1253,13 @@ export async function handleUpdateCellNote(req, res, sheets) {
   } else if (colLetter) {
     colIndex = colLetterToNum(colLetter) - 1;
     finalColLetter = String(colLetter).toUpperCase();
+  } else if (fieldIdx !== null && fieldIdx !== undefined && (invoiceUuid || expenseUuid)) {
+    const fIdxNum = parseInt(fieldIdx, 10);
+    const slotBase = invoiceUuid ? 41 : 75;
+    if (Number.isInteger(fIdxNum) && fIdxNum >= 0 && fIdxNum <= 6) {
+      colIndex = slotBase + fIdxNum;
+      finalColLetter = colIndexToLetter(colIndex + 1);
+    }
   }
   if (!Number.isInteger(colIndex) || colIndex < 0 || colIndex >= 200 || !/^[A-Z]{1,3}$/.test(finalColLetter)) {
     return res.status(400).json({ success: false, error: "Invalid column index for note" });
@@ -1318,6 +1341,10 @@ export async function handleUpdateCellNote(req, res, sheets) {
       rowNum,
       colIdx: colIndex,
       note: cleanNote,
+      jobUuid,
+      invoiceUuid,
+      expenseUuid,
+      fieldIdx,
     });
 
     if (directRes?.handled) {

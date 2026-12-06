@@ -2022,7 +2022,7 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     : Array.isArray(state.cfgRow?.crm_google_bridge_grid)
       ? state.cfgRow.crm_google_bridge_grid
       : [];
-  if (existingGoogleBridge.length === 0 && tool === "googlesheet") {
+  if (existingGoogleBridge.length === 0 && tool === "googlesheet" && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "CRMGoogleBridge", null).catch(() => null);
     if (Array.isArray(rec?.values_grid)) existingGoogleBridge = rec.values_grid;
   }
@@ -2032,7 +2032,7 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     : Array.isArray(state.cfgRow?.crm_excel_bridge_grid)
       ? state.cfgRow.crm_excel_bridge_grid
       : [];
-  if (existingExcelBridge.length === 0 && tool === "excel") {
+  if (existingExcelBridge.length === 0 && tool === "excel" && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "CRMExcelBridge", null).catch(() => null);
     if (Array.isArray(rec?.values_grid)) existingExcelBridge = rec.values_grid;
   }
@@ -2116,7 +2116,7 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
       loadErr = err?.message || String(err);
     }
   }
-  if (!existingGrid || existingGrid.length === 0) {
+  if ((!existingGrid || existingGrid.length === 0) && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
     try {
       const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "DataFromCRM", null);
       if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) {

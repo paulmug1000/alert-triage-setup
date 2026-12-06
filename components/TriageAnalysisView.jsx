@@ -39,7 +39,8 @@ export default function TriageAnalysisView({
     isAnalyzing, setIsAnalyzing, existingTaskBanner, setExistingTaskBanner,
     showIgnoreModal, setShowIgnoreModal, ignoreReason, setIgnoreReason,
     isIgnoring, ignoreAlert, sessionId, processedAlerts, setProcessedAlerts,
-    allNoActionResolved, resolvedNoActionFlags, handlePostClear
+    allNoActionResolved, resolvedNoActionFlags, handlePostClear,
+    autoAdvance, setAutoAdvance, navigateAlertByDelta
   } = useTriage();
 
   const { allClientsMap, automationCommanderSheetId, addAssignedAppId, invalidateCachedClientData } = useAppGlobals();
@@ -711,10 +712,45 @@ export default function TriageAnalysisView({
             </button>
           </div>
         )}
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "16px" }}>
-          <button className="triage-btn" onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }} style={{ ...styles.buttonSecondary, fontSize: "13px" }}>
-            ← Back to Alerts
-          </button>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px", marginBottom: "16px" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <button className="triage-btn" onClick={() => { setAcceptError(""); setCurrentClientAlertIndex(0); setScreen("alertSelection"); }} style={{ ...styles.buttonSecondary, fontSize: "13px" }}>
+              ← Back to alerts
+            </button>
+            {clientAlerts.length > 1 && (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                <button
+                  type="button"
+                  className="triage-btn"
+                  disabled={currentClientAlertIndex <= 0}
+                  onClick={() => navigateAlertByDelta(-1)}
+                  style={{ ...styles.buttonSecondary, fontSize: "12.5px", padding: "6px 10px", opacity: currentClientAlertIndex <= 0 ? 0.45 : 1 }}
+                  title="Previous alert"
+                >
+                  ← Previous
+                </button>
+                <button
+                  type="button"
+                  className="triage-btn"
+                  disabled={currentClientAlertIndex >= clientAlerts.length - 1}
+                  onClick={() => navigateAlertByDelta(1)}
+                  style={{ ...styles.buttonSecondary, fontSize: "12.5px", padding: "6px 10px", opacity: currentClientAlertIndex >= clientAlerts.length - 1 ? 0.45 : 1 }}
+                  title="Next alert"
+                >
+                  Next →
+                </button>
+              </div>
+            )}
+          </div>
+          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", fontWeight: "600", color: "#475569", cursor: "pointer", userSelect: "none" }}>
+            <input
+              type="checkbox"
+              checked={Boolean(autoAdvance)}
+              onChange={(e) => setAutoAdvance && setAutoAdvance(e.target.checked)}
+              style={{ width: "14px", height: "14px", accentColor: "#0047AB", cursor: "pointer" }}
+            />
+            <span>Auto-advance</span>
+          </label>
         </div>
         <div style={styles.alertHeader}>
           <h2 className="pma-alert-detail-title" style={styles.alertTitle}>
@@ -790,7 +826,7 @@ export default function TriageAnalysisView({
         {alert.type === "locked" && alert.summary?.lockedMessage && (
           <div style={{ ...styles.alertSummary, marginBottom: "20px", backgroundColor: "#fff3e0", borderLeft: "4px solid #f59e0b" }}>
             <h3 style={{ fontSize: "13px", fontWeight: "700", marginBottom: "8px", color: "#92400e", textTransform: "uppercase", letterSpacing: "0.5px" }}>
-              🔒 Automation In Progress
+              Automation in progress
             </h3>
             <div style={{ fontSize: "13px", lineHeight: "1.6", color: "#78350f" }}>
               {alert.summary.lockedMessage}
@@ -801,10 +837,10 @@ export default function TriageAnalysisView({
         {(isInvoiceType || isExpenseType) && alert.summary && alert.type !== "locked" && (
           <div className="pma-alert-card" style={{
             ...styles.alertSummary, marginBottom: "20px",
-            backgroundColor: alert.type === "expense" ? "#f0fdf4" : "#eff6ff",
-            borderLeft: `4px solid ${alert.type === "expense" ? "#16a34a" : "#2563eb"}`
+            backgroundColor: alert.type === "expense" ? "#fffbeb" : "#eff6ff",
+            borderLeft: `4px solid ${alert.type === "expense" ? "#d97706" : "#2563eb"}`
           }}>
-            <h3 className="pma-alert-detail-title" style={{ fontSize: "17px", fontWeight: "700", marginBottom: "8px", color: alert.type === "expense" ? "#166534" : "#1e40af" }}>
+            <h3 className="pma-alert-detail-title" style={{ fontSize: "17px", fontWeight: "700", marginBottom: "8px", color: alert.type === "expense" ? "#92400e" : "#1e40af" }}>
               ⚠ {alert.type === "expense" ? (() => {
                 const expFlags = alert.data?.flags || [];
                 const isMissing = String(expFlags[0] || "").trim() === "1";
@@ -2570,10 +2606,10 @@ export default function TriageAnalysisView({
                                 })()}
 
                                 {/* Ignore alert / deal */}
+                                {!options.some(opt => opt?.matchType === "ignore") && (
                                 <div style={{ background: "#ffffff", border: "1px solid #cbd5e1", borderRadius: "8px", padding: "14px", display: "flex", flexDirection: "column", justifyContent: "space-between" }}>
                                   <div>
                                     <div style={{ display: "flex", alignItems: "center", gap: "6px", marginBottom: "4px" }}>
-                                      <span style={{ fontSize: "16px" }}>🚫</span>
                                       <strong style={{ color: "#475569", fontSize: "14px" }}>Ignore alert</strong>
                                     </div>
                                     <p style={{ fontSize: "12px", color: "#64748b", margin: "4px 0 12px 0", lineHeight: "1.4" }}>
@@ -2598,9 +2634,10 @@ export default function TriageAnalysisView({
                                       gap: "6px"
                                     }}
                                   >
-                                    🚫 Ignore alert
+                                    Ignore alert
                                   </button>
                                 </div>
+                                )}
                               </div>
                             </div>
                           )}
@@ -3305,7 +3342,7 @@ export default function TriageAnalysisView({
               <div style={{ display: "flex", alignItems: "center", gap: "10px", marginBottom: "12px" }}>
                 <span style={{ fontSize: "24px" }}>➕</span>
                 <div>
-                  <h3 style={{ ...styles.modalTitle, margin: 0 }}>Confirm Job Creation</h3>
+                  <h3 style={{ ...styles.modalTitle, margin: 0 }}>Confirm job creation</h3>
                   <p style={{ ...styles.modalSubtitle, margin: 0 }}>
                     Create a new job in Pulse based on this CRM deal.
                   </p>

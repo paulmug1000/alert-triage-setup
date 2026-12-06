@@ -113,6 +113,15 @@ export default function ToolsView({
 
   const [eomNbExcludeModal, setEomNbExcludeModal] = useState(null); // { taskId, clientName, clientSheetId }
   const [eomNbExcludeMode, setEomNbExcludeMode] = useState("target"); // "target" | "both"
+  const [eomCashAutofetching, setEomCashAutofetching] = useState(false);
+  const [eomCashAutofetchResults, setEomCashAutofetchResults] = useState({});
+  const [eomCashAutofetchError, setEomCashAutofetchError] = useState("");
+  const [eomCashBatchSaving, setEomCashBatchSaving] = useState(false);
+
+  useEffect(() => {
+    setEomCashAutofetchResults({});
+    setEomCashAutofetchError("");
+  }, [eomCashMonthKey]);
   const [eomNbExcludeRunning, setEomNbExcludeRunning] = useState(false);
   const [eomNbExcludeError, setEomNbExcludeError] = useState("");
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
@@ -427,12 +436,126 @@ export default function ToolsView({
   const setupEntryForClient = useCallback((clientName) => {
     setEomCashEntryClient(clientName);
     const accounts = (eomBankAccountsByClient && eomBankAccountsByClient[clientName]) || [];
+    const fetched = eomCashAutofetchResults?.[clientName] || null;
+    const fetchedAccounts = Array.isArray(fetched?.accounts) ? fetched.accounts.filter((a) => a.included) : [];
     const blank = {};
-    (accounts.length > 0 ? accounts : ["Balance"]).forEach(a => { blank[a] = ""; });
+    if (accounts.length > 0) {
+      accounts.forEach((a) => {
+        const match = fetchedAccounts.find((fa) => String(fa.accountName || "").trim().toLowerCase() === String(a || "").trim().toLowerCase());
+        if (match) {
+          const val = match.hasStatementBalance ? match.statementBalance : match.closingXeroBalance;
+          blank[a] = Number.isFinite(Number(val)) ? String(Math.round(Number(val) * 100) / 100) : "";
+        } else {
+          blank[a] = "";
+        }
+      });
+    } else if (fetchedAccounts.length > 0) {
+      fetchedAccounts.forEach((fa) => {
+        const val = fa.hasStatementBalance ? fa.statementBalance : fa.closingXeroBalance;
+        blank[fa.accountName || "Balance"] = Number.isFinite(Number(val)) ? String(Math.round(Number(val) * 100) / 100) : "";
+      });
+    } else {
+      blank["Balance"] = "";
+    }
     setEomCashEntryAmounts(blank);
     setEomCashSaveStatus("idle");
     setEomCashSaveError("");
-  }, [eomBankAccountsByClient, setEomCashEntryAmounts, setEomCashEntryClient, setEomCashSaveError, setEomCashSaveStatus]);
+  }, [eomBankAccountsByClient, eomCashAutofetchResults, setEomCashEntryAmounts, setEomCashEntryClient, setEomCashSaveError, setEomCashSaveStatus]);
+
+  const handleAutofetchCashBalances = async () => {
+    if (!eomCashEligibleClients.length || !eomCashMonthKey) return;
+    setEomCashAutofetching(true);
+    setEomCashAutofetchError("");
+    try {
+      const resp = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "eom_autofetch_cash_balances",
+          monthKey: eomCashMonthKey,
+          clients: eomCashEligibleClients.map((c) => ({
+            clientName: c.clientName,
+            masterSheetId: c.masterSheetId || "",
+            clientSheetId: c.clientSheetId || "",
+          })),
+          automationCommanderSheetId,
+        }),
+      });
+      const d = await resp.json().catch(() => ({}));
+      if (!resp.ok || !d?.success) {
+        setEomCashAutofetchError(d?.error || "Failed to auto-fetch bank balances");
+        return;
+      }
+      const nextMap = {};
+      (d.results || []).forEach((r) => {
+        if (r?.clientName) nextMap[r.clientName] = r;
+      });
+      setEomCashAutofetchResults(nextMap);
+    } catch (err) {
+      setEomCashAutofetchError(err?.message || "Failed to auto-fetch bank balances");
+    } finally {
+      setEomCashAutofetching(false);
+    }
+  };
+
+  const handleApproveAllCleanCashBalances = async () => {
+    const cleanQueue = eomCashEligibleClients.filter((c) => {
+      if ((eomCashCompletedClients || []).includes(c.clientName)) return false;
+      const fetched = eomCashAutofetchResults?.[c.clientName];
+      return fetched?.status === "reconciled" && Array.isArray(fetched.accounts) && fetched.accounts.some((a) => a.included);
+    });
+    if (cleanQueue.length === 0) return;
+
+    setEomCashBatchSaving(true);
+    setEomCashAutofetchError("");
+    try {
+      for (const client of cleanQueue) {
+        const fetched = eomCashAutofetchResults[client.clientName];
+        const included = (fetched.accounts || []).filter((a) => a.included);
+        const bankBreakdown = included.map((a) => ({
+          name: a.accountName,
+          amount: Math.round(Number(a.hasStatementBalance ? a.statementBalance : a.closingXeroBalance || 0) * 100) / 100,
+        }));
+        const amounts = bankBreakdown.map((b) => b.amount);
+        const r = await fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "eom_save_cash_balance",
+            clientSheetId: client.clientSheetId,
+            clientName: client.clientName,
+            monthKey: eomCashMonthKey,
+            amounts,
+            bankBreakdown,
+            automationCommanderSheetId,
+          }),
+        });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || !d?.success) {
+          setEomCashAutofetchError(`Failed saving ${client.clientName}: ${d?.error || "Unknown error"}`);
+          break;
+        }
+        setEomCashCompletedClients((prev) => Array.from(new Set([...(prev || []), client.clientName])));
+        const completedTaskId = d.completedTaskId;
+        setEomStatusOverrides((prev) => {
+          const matchingTasks = (eomAllTasks || []).filter(
+            (t) => t.clientName === client.clientName && (
+              t.linkedFunction === "cash_balance" ||
+              (completedTaskId && t.taskId === completedTaskId) ||
+              (t.name && t.name.toLowerCase().includes("closing balance"))
+            )
+          );
+          const taskIds = new Set(matchingTasks.map((t) => t.taskId));
+          if (completedTaskId) taskIds.add(completedTaskId);
+          const withoutThese = (prev || []).filter((s) => !(s.clientName === client.clientName && taskIds.has(s.taskId)));
+          const newOverrides = Array.from(taskIds).map((tId) => ({ clientName: client.clientName, taskId: tId, status: "done" }));
+          return [...withoutThese, ...newOverrides];
+        });
+      }
+    } finally {
+      setEomCashBatchSaving(false);
+    }
+  };
 
   const startCashFlow = () => {
     const allClientNames = eomCashEligibleClients.map(c => c.clientName);
@@ -3026,35 +3149,51 @@ export default function ToolsView({
 
         if (eomCashSubView === "list") {
           const remaining = eomCashEligibleClients.filter(c => !(eomCashCompletedClients || []).includes(c.clientName)).length;
+          const cleanPendingCount = eomCashEligibleClients.filter((c) => {
+            if ((eomCashCompletedClients || []).includes(c.clientName)) return false;
+            const fetched = eomCashAutofetchResults?.[c.clientName];
+            return fetched?.status === "reconciled" && Array.isArray(fetched.accounts) && fetched.accounts.some((a) => a.included);
+          }).length;
           return (
             <div>
               <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#666" }}>
                 Enter each client&apos;s closing cash balance for the selected month. Account names are cached - use &quot;Load bank account information&quot; if they&apos;ve changed.
               </p>
 
-              <div style={{ marginBottom: "16px" }}>
-                <button onClick={handleLoadBankAccounts} disabled={eomBankAccountsLoading}
+              <div style={{ marginBottom: "16px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                <button onClick={handleLoadBankAccounts} disabled={eomBankAccountsLoading || eomCashAutofetching}
                   style={{ padding: "6px 14px", background: "#fff", border: "1px solid #ddd", borderRadius: "6px", cursor: eomBankAccountsLoading ? "default" : "pointer", fontSize: "12px", color: "#666" }}>
                   {eomBankAccountsLoading ? <><Spinner /> Loading...</> : "Load bank account information"}
                 </button>
+                <button
+                  type="button"
+                  onClick={handleAutofetchCashBalances}
+                  disabled={eomCashAutofetching || eomCashBatchSaving || eomCashEligibleClients.length === 0}
+                  style={{ padding: "6px 14px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "6px", cursor: eomCashAutofetching ? "wait" : "pointer", fontSize: "12px", fontWeight: "600", color: "#1d4ed8", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                >
+                  {eomCashAutofetching ? <><Spinner size={12} color="#1d4ed8" /> Auto-fetching balances...</> : "Auto-fetch balances"}
+                </button>
                 {eomBankAccountsLoadedAt && (
-                  <span style={{ marginLeft: "10px", fontSize: "11px", color: "#999" }}>
+                  <span style={{ marginLeft: "4px", fontSize: "11px", color: "#999" }}>
                     Last loaded {new Date(eomBankAccountsLoadedAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}
                   </span>
                 )}
-                {eomBankAccountsLoadResult && (
-                  eomBankAccountsLoadResult.error ? (
-                    <div style={{ marginTop: "6px", fontSize: "12px", color: "#dc2626" }}>Load failed: {eomBankAccountsLoadResult.error}</div>
-                  ) : (
-                    <div style={{ marginTop: "6px", fontSize: "12px", color: "#166534" }}>
-                      ✓ Loaded {eomBankAccountsLoadResult.accountsLoaded} account{eomBankAccountsLoadResult.accountsLoaded !== 1 ? "s" : ""} across {eomBankAccountsLoadResult.clientsProcessed} client{eomBankAccountsLoadResult.clientsProcessed !== 1 ? "s" : ""}
-                      {eomBankAccountsLoadResult.failedClients?.length > 0 && (
-                        <span style={{ color: "#b45309" }}> - couldn&apost read: {eomBankAccountsLoadResult.failedClients.join(", ")}</span>
-                      )}
-                    </div>
-                  )
-                )}
               </div>
+              {eomCashAutofetchError && (
+                <div style={{ marginBottom: "12px", fontSize: "12px", color: "#dc2626" }}>{eomCashAutofetchError}</div>
+              )}
+              {eomBankAccountsLoadResult && (
+                eomBankAccountsLoadResult.error ? (
+                  <div style={{ marginBottom: "12px", fontSize: "12px", color: "#dc2626" }}>Load failed: {eomBankAccountsLoadResult.error}</div>
+                ) : (
+                  <div style={{ marginBottom: "12px", fontSize: "12px", color: "#166534" }}>
+                    ✓ Loaded {eomBankAccountsLoadResult.accountsLoaded} account{eomBankAccountsLoadResult.accountsLoaded !== 1 ? "s" : ""} across {eomBankAccountsLoadResult.clientsProcessed} client{eomBankAccountsLoadResult.clientsProcessed !== 1 ? "s" : ""}
+                    {eomBankAccountsLoadResult.failedClients?.length > 0 && (
+                      <span style={{ color: "#b45309" }}> - couldn&apos;t read: {eomBankAccountsLoadResult.failedClients.join(", ")}</span>
+                    )}
+                  </div>
+                )
+              )}
 
               <div style={{ display: "flex", alignItems: "center", gap: "12px", marginBottom: "16px" }}>
                 <button onClick={() => shiftCashMonth(-1)} style={{ padding: "4px 10px", background: "none", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>‹</button>
@@ -3063,20 +3202,53 @@ export default function ToolsView({
                 {eomCashProgressLoading && <Spinner />}
               </div>
 
-              <div style={{ marginBottom: "16px" }}>
-                <button onClick={startCashFlow} disabled={remaining === 0}
+              <div style={{ marginBottom: "16px", display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <button onClick={startCashFlow} disabled={remaining === 0 || eomCashBatchSaving}
                   style={{ padding: "8px 20px", background: remaining === 0 ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: remaining === 0 ? "default" : "pointer", fontSize: "13px", fontWeight: "600" }}>
                   {remaining === 0 ? "All clients entered" : `Start entry (${remaining} remaining)`}
                 </button>
+                {cleanPendingCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleApproveAllCleanCashBalances}
+                    disabled={eomCashBatchSaving}
+                    style={{ padding: "8px 16px", background: "#16a34a", color: "#fff", border: "none", borderRadius: "6px", cursor: eomCashBatchSaving ? "wait" : "pointer", fontSize: "13px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}
+                  >
+                    {eomCashBatchSaving ? <><Spinner size={12} color="#fff" /> Saving...</> : `Approve all clean balances (${cleanPendingCount})`}
+                  </button>
+                )}
               </div>
 
               <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", overflow: "hidden" }}>
                 {eomCashEligibleClients.map((c, i) => {
                   const done = (eomCashCompletedClients || []).includes(c.clientName);
+                  const fetched = eomCashAutofetchResults?.[c.clientName];
                   return (
                     <div key={c.clientName} onClick={() => selectSingleCashClient(c.clientName)}
-                      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", padding: "10px 18px", borderTop: i > 0 ? "1px solid #f0f0f0" : "none", cursor: "pointer" }}>
-                      <div style={{ fontSize: "13px", fontWeight: "600", color: "#1a1a1a" }}>{c.clientName}</div>
+                      style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "10px 18px", borderTop: i > 0 ? "1px solid #f0f0f0" : "none", cursor: "pointer", flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <span style={{ fontSize: "13px", fontWeight: "600", color: "#1a1a1a" }}>{c.clientName}</span>
+                        {fetched && fetched.status === "reconciled" && (
+                          <span style={{ padding: "1px 7px", borderRadius: "10px", fontSize: "11px", fontWeight: 600, background: "#dcfce7", color: "#166534", border: "1px solid #bbf7d0" }}>
+                            Reconciled (£{Number(fetched.suggestedTotal || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+                          </span>
+                        )}
+                        {fetched && fetched.status === "unreconciled" && (
+                          <span style={{ padding: "1px 7px", borderRadius: "10px", fontSize: "11px", fontWeight: 600, background: "#fef3c7", color: "#92400e", border: "1px solid #fde68a" }}>
+                            Unreconciled (£{Math.abs(Number(fetched.unreconciledTotal || 0)).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} diff)
+                          </span>
+                        )}
+                        {fetched && fetched.status === "no_integration" && (
+                          <span style={{ padding: "1px 7px", borderRadius: "10px", fontSize: "11px", fontWeight: 600, background: "#f1f5f9", color: "#64748b", border: "1px solid #cbd5e1" }}>
+                            No integration
+                          </span>
+                        )}
+                        {fetched && fetched.status === "error" && (
+                          <span title={fetched.note || ""} style={{ padding: "1px 7px", borderRadius: "10px", fontSize: "11px", fontWeight: 600, background: "#fee2e2", color: "#991b1b", border: "1px solid #fecaca" }}>
+                            Fetch error
+                          </span>
+                        )}
+                      </div>
                       <div style={{ fontSize: "12px", color: done ? "#166534" : "#999" }}>{done ? "✓ Entered" : "Not yet entered"}</div>
                     </div>
                   );

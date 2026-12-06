@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "../Spinner";
 import { getEntityTypeDisplayLabel, getPortalViewForNote } from "../../utils/pulseNotesKeys";
+import { useMobileVisualViewport } from "../../hooks/useMobileVisualViewport";
 
 function formatShortUkDate(iso) {
   if (!iso) return "";
@@ -166,7 +167,9 @@ export default function PulseNotesDrawer({
       ])
     : "";
 
+  const mobileViewport = useMobileVisualViewport(Boolean(isOpen));
   const [userFilter, setUserFilter] = useState({ sessionKey: "", value: initialFilter || "all" });
+  const [showNewNoteComposer, setShowNewNoteComposer] = useState(false);
   const filter = userFilter.sessionKey === openSessionKey ? userFilter.value : initialFilter || "all";
 
   const canFetch = Boolean(isOpen && clientName && (isStaffApi || clientSheetId));
@@ -240,6 +243,7 @@ export default function PulseNotesDrawer({
       setToastMsg("");
       setSearchTerm("");
       setDraftBody("");
+      setShowNewNoteComposer(false);
       setIncludeScenarioSnapshot(true);
       setEditingNoteId("");
       setEditDraft("");
@@ -254,6 +258,7 @@ export default function PulseNotesDrawer({
       setMutationError("");
       setToastMsg("");
       setDraftBody("");
+      setShowNewNoteComposer(false);
       setIncludeScenarioSnapshot(true);
       setEditingNoteId("");
       setEditDraft("");
@@ -382,14 +387,26 @@ export default function PulseNotesDrawer({
     }, 4500);
   };
 
+  const generalNoteTarget = useMemo(
+    () => ({
+      scopeType: "screen",
+      entityType: "performance",
+      entityKey: "screen:performance:general",
+      entityLabel: "General workspace note",
+      contextMeta: { subView: "month" },
+    }),
+    []
+  );
+
   const handleCreateNote = async (notifyManager) => {
-    if (isReadOnly || !draftBody.trim() || !target) return;
+    const activeTarget = target || (mode === "all" && showNewNoteComposer ? generalNoteTarget : null);
+    if (isReadOnly || !draftBody.trim() || !activeTarget) return;
     setSavingMode(notifyManager ? "notify" : "note");
     setMutationError("");
     try {
-      const ctxMeta = { ...(target.contextMeta || {}) };
-      if (target.scenarioSnapshot && includeScenarioSnapshot && target.scenarioSnapshot.hasChanges) {
-        ctxMeta.scenarioSnapshot = target.scenarioSnapshot;
+      const ctxMeta = { ...(activeTarget.contextMeta || {}) };
+      if (activeTarget.scenarioSnapshot && includeScenarioSnapshot && activeTarget.scenarioSnapshot.hasChanges) {
+        ctxMeta.scenarioSnapshot = activeTarget.scenarioSnapshot;
       }
 
       const res = await fetch(apiBase, {
@@ -399,11 +416,11 @@ export default function PulseNotesDrawer({
           action: "create",
           clientSheetId,
           clientName,
-          scopeType: target.scopeType || "entity",
-          entityType: target.entityType,
-          entityKey: target.entityKey,
-          parentEntityKey: target.parentEntityKey || "",
-          entityLabel: target.entityLabel || "",
+          scopeType: activeTarget.scopeType || "entity",
+          entityType: activeTarget.entityType,
+          entityKey: activeTarget.entityKey,
+          parentEntityKey: activeTarget.parentEntityKey || "",
+          entityLabel: activeTarget.entityLabel || "",
           contextMeta: ctxMeta,
           body: draftBody.trim(),
           notifyManager: Boolean(notifyManager && !isStaffApi),
@@ -414,6 +431,7 @@ export default function PulseNotesDrawer({
         throw new Error(data.error || "Failed to save note");
       }
       setDraftBody("");
+      if (mode === "all") setShowNewNoteComposer(false);
       if (data.note) {
         setLoadedState((prev) => {
           if (prev.key !== queryKey) return prev;
@@ -988,7 +1006,8 @@ export default function PulseNotesDrawer({
         style={{
           width: "100%",
           maxWidth: "460px",
-          height: "100%",
+          height: mobileViewport ? `${mobileViewport.height}px` : "100%",
+          maxHeight: mobileViewport ? `${mobileViewport.height}px` : undefined,
           background: "#f8fafc",
           boxShadow: "-10px 0 30px rgba(15, 23, 42, 0.18)",
           display: "flex",
@@ -1049,23 +1068,45 @@ export default function PulseNotesDrawer({
             </div>
           </div>
 
-          <button
-            type="button"
-            className="pulse-notes-close-btn"
-            onClick={onClose}
-            aria-label="Close notes"
-            style={{
-              background: "none",
-              border: "none",
-              fontSize: "18px",
-              color: "#94a3b8",
-              cursor: "pointer",
-              padding: "2px 6px",
-              lineHeight: 1,
-            }}
-          >
-            ✕
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+            {mode === "all" && !isReadOnly && (
+              <button
+                type="button"
+                onClick={() => setShowNewNoteComposer((v) => !v)}
+                style={{
+                  padding: "4px 10px",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  borderRadius: "6px",
+                  border: "1px solid #0047AB",
+                  background: showNewNoteComposer ? "#0047AB" : "#eff6ff",
+                  color: showNewNoteComposer ? "#ffffff" : "#0047AB",
+                  cursor: "pointer",
+                  fontFamily: "inherit",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                {showNewNoteComposer ? "Close form" : "+ New note"}
+              </button>
+            )}
+            <button
+              type="button"
+              className="pulse-notes-close-btn"
+              onClick={onClose}
+              aria-label="Close notes"
+              style={{
+                background: "none",
+                border: "none",
+                fontSize: "18px",
+                color: "#94a3b8",
+                cursor: "pointer",
+                padding: "2px 6px",
+                lineHeight: 1,
+              }}
+            >
+              ✕
+            </button>
+          </div>
         </div>
 
         {/* All-notes filter bar */}
@@ -1252,8 +1293,8 @@ export default function PulseNotesDrawer({
           )}
         </div>
 
-        {/* Bottom Composer (Target mode) */}
-        {mode === "target" && target && !isReadOnly && (
+        {/* Bottom Composer (Target mode or "+ New note" in All-notes mode) */}
+        {((mode === "target" && target) || (mode === "all" && showNewNoteComposer)) && !isReadOnly && (
           <div
             className="pulse-notes-composer"
             style={{
@@ -1286,7 +1327,7 @@ export default function PulseNotesDrawer({
               }}
             />
 
-            {target.scenarioSnapshot?.hasChanges && (
+            {target?.scenarioSnapshot?.hasChanges && (
               <label
                 style={{
                   display: "flex",

@@ -89,8 +89,13 @@ export default async function handler(req, res) {
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams(tokenPayload)
+      body: new URLSearchParams(tokenPayload),
+      redirect: "manual",
     });
+    if (tokenRes.status >= 300 && tokenRes.status < 400) {
+      res.redirect("/pma?auth_error=token_exchange_failed");
+      return;
+    }
 
     const tokenData = await tokenRes.json();
     if (!tokenRes.ok || !tokenData.access_token) {
@@ -139,8 +144,13 @@ export default async function handler(req, res) {
     }
 
     const userRes = await fetch("https://www.googleapis.com/oauth2/v3/userinfo", {
-      headers: { Authorization: `Bearer ${tokenData.access_token}` }
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      redirect: "manual",
     });
+    if (userRes.status >= 300 && userRes.status < 400) {
+      res.redirect("/pma?auth_error=failed_to_fetch_user_profile");
+      return;
+    }
 
     const userData = await userRes.json();
     if (

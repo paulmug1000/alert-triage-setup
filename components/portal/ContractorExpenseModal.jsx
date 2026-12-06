@@ -3,7 +3,8 @@ import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
-import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidDateInputValue } from "../../utils/helpers";
+import { parseMoney } from "../../services/deepDiveHelper";
+import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidDateInputValue, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildContractorBillNoteKey, buildContractorCellNoteKey } from "../../utils/pulseNotesKeys";
@@ -61,6 +62,10 @@ export default function ContractorExpenseModal({
   allBlocks = [],
   clientSheetId,
   clientName,
+  isReadOnly = false,
+  isMonthLocked = false,
+  thousandsSeparator = ",",
+  currencySymbol = "£",
   onClose,
   onSaveSuccess,
 }) {
@@ -110,15 +115,20 @@ export default function ContractorExpenseModal({
   const isPlaceholder = isNew || isPlaceholderExpense(currentAppId, description, item?.status);
   const isLocked = !isNew && !isPlaceholder && Boolean(currentAppId && String(currentAppId).trim() !== "");
   const isPaid = !isNew && String(item?.status || "").toLowerCase() === "paid";
-  const isFieldLocked = isLocked || isPaid;
-  const isSaveBlocked = isPaid;
+  const isReadOnlyBlocked = Boolean(isReadOnly || isMonthLocked);
+  const isFieldLocked = isLocked || isPaid || isReadOnlyBlocked;
+  const isSaveBlocked = isPaid || isReadOnlyBlocked;
   const canViewDetails = Boolean(!isNew && !isPlaceholder && currentAppId && String(currentAppId).trim() !== "");
 
-  const lockTooltip = isPaid
-    ? "Paid expenses cannot be modified."
-    : isLocked
-      ? "Synced from accounting software. To modify description, amount, VAT, or date, update directly in your accounting software."
-      : undefined;
+  const lockTooltip = isReadOnly
+    ? "Read-only session: editing is disabled."
+    : isMonthLocked
+      ? "This month contains actuals and is locked from editing."
+      : isPaid
+        ? "Paid expenses cannot be modified."
+        : isLocked
+          ? "Synced from accounting software. To modify description, amount, VAT, or date, update directly in your accounting software."
+          : undefined;
 
   const isSameBlock = (b) => (item?.appId ? b.appId === item.appId : b === item);
 
@@ -138,8 +148,8 @@ export default function ContractorExpenseModal({
     if (e && typeof e.preventDefault === "function") e.preventDefault();
     if (isSaving || isDeleting || isSaveBlocked) return;
 
-    const parsedAmt = parseFloat(String(amount).replace(/[£$€,\s]/g, ""));
-    if (isNaN(parsedAmt) || parsedAmt <= 0) {
+    const parsedAmt = parseMoney(amount, thousandsSeparator);
+    if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
       setError("Please enter a valid amount greater than 0.");
       return;
     }
@@ -207,9 +217,9 @@ export default function ContractorExpenseModal({
         }),
       });
 
-      const data = await res.json();
-      if (!data.success) {
-        throw new Error(data.error || "Failed to update contractor expense");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to update contractor expense");
       }
 
       if (onSaveSuccess) {
@@ -218,14 +228,14 @@ export default function ContractorExpenseModal({
       onClose();
     } catch (err) {
       console.error("Contractor expense save error:", err);
-      setError(err.message || "Failed to save changes");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Failed to save changes"));
     } finally {
       setIsSaving(false);
     }
   };
 
   const handleDelete = async () => {
-    if (isFieldLocked) return;
+    if (isFieldLocked || isReadOnlyBlocked || isSaving || isDeleting) return;
 
     setIsDeleting(true);
     setError(null);
@@ -248,9 +258,9 @@ export default function ContractorExpenseModal({
         }),
       });
 
-      const data = await res.json();
-      if (!data.success) {
-        throw new Error(data.error || "Failed to delete contractor expense");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to delete contractor expense");
       }
 
       if (onSaveSuccess) {
@@ -259,7 +269,7 @@ export default function ContractorExpenseModal({
       onClose();
     } catch (err) {
       console.error("Contractor expense delete error:", err);
-      setError(err.message || "Failed to delete item");
+      setError(sanitizeSpreadsheetTerms(err?.message || "Failed to delete item"));
     } finally {
       setIsDeleting(false);
     }
@@ -269,7 +279,7 @@ export default function ContractorExpenseModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={viewingDetails ? "Expense details" : (isNew ? "Add contractor expense" : "Edit contractor expense")}
+      aria-label={viewingDetails ? "Expense details" : (isReadOnlyBlocked ? "View contractor expense" : (isNew ? "Add contractor expense" : "Edit contractor expense"))}
       style={{
         position: "fixed",
         top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
@@ -331,7 +341,7 @@ export default function ContractorExpenseModal({
         >
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
-              {viewingDetails ? "Expense details" : (isNew ? "Add contractor expense" : "Edit contractor expense")}
+              {viewingDetails ? "Expense details" : (isReadOnlyBlocked ? "View contractor expense" : (isNew ? "Add contractor expense" : "Edit contractor expense"))}
             </h3>
             <div style={{ fontSize: "12.5px", color: "#64748b", marginTop: "2px" }}>
               <strong>{contractor.name}</strong> · {monthLabel}
@@ -423,7 +433,7 @@ export default function ContractorExpenseModal({
               fallbackSummary={{
                 supplierName: contractor?.name || "",
                 description,
-                amount: parseFloat(amount) || 0,
+                amount: parseMoney(amount, thousandsSeparator) || 0,
                 date: recDate,
                 datePaid: payDate,
                 status: item?.status || "",
@@ -515,6 +525,23 @@ export default function ContractorExpenseModal({
               }}
             >
               {error}
+            </div>
+          )}
+
+          {isReadOnlyBlocked && (
+            <div
+              style={{
+                background: "#fffbeb",
+                border: "1px solid #fde68a",
+                borderRadius: "6px",
+                padding: "8px 12px",
+                color: "#92400e",
+                fontSize: "12px",
+              }}
+            >
+              {isReadOnly
+                ? "Read-only session: editing and deleting contractor expenses is disabled."
+                : "This month contains actuals and is locked from editing."}
             </div>
           )}
 
@@ -628,16 +655,16 @@ export default function ContractorExpenseModal({
                 }}
               />
             </div>
-            <div title={isPaid ? "Pay date is determined once a bill is marked as paid." : undefined}>
+            <div title={isReadOnlyBlocked ? lockTooltip : (isPaid ? "Pay date is determined once a bill is marked as paid." : undefined)}>
               <label style={labelStyle}>Pay date</label>
               <DateInput
                 outputFormat="iso"
-                disabled={isPaid || isSaving || isDeleting}
+                disabled={isPaid || isReadOnlyBlocked || isSaving || isDeleting}
                 value={payDate}
                 onChange={(e) => setPayDate(e.target.value)}
                 style={{
                   ...inputStyle,
-                  ...(isPaid ? lockedInputStyle : {}),
+                  ...((isPaid || isReadOnlyBlocked) ? lockedInputStyle : {}),
                 }}
               />
             </div>
@@ -654,7 +681,7 @@ export default function ContractorExpenseModal({
               borderTop: "1px solid #f1f5f9",
             }}
           >
-            {!isNew && !isFieldLocked && (
+            {!isNew && !isFieldLocked && !isReadOnlyBlocked && (
               confirmingDelete ? (
                 <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                   <button
@@ -732,28 +759,30 @@ export default function ContractorExpenseModal({
                   cursor: "pointer",
                 }}
               >
-                Cancel
+                {isReadOnlyBlocked ? "Close" : "Cancel"}
               </button>
-              <button
-                type="submit"
-                disabled={isSaving || isDeleting || isSaveBlocked}
-                style={{
-                  background: isSaveBlocked ? "#94a3b8" : "#0047AB",
-                  border: "none",
-                  borderRadius: "6px",
-                  padding: "6px 16px",
-                  fontSize: "12.5px",
-                  fontWeight: 700,
-                  color: "#ffffff",
-                  cursor: isSaveBlocked ? "not-allowed" : isSaving ? "wait" : "pointer",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: "6px",
-                }}
-              >
-                {isSaving && <Spinner size={13} color="#ffffff" />}
-                <span>{isSaving ? "Saving..." : "Save changes"}</span>
-              </button>
+              {!isReadOnlyBlocked && (
+                <button
+                  type="submit"
+                  disabled={isSaving || isDeleting || isSaveBlocked}
+                  style={{
+                    background: isSaveBlocked ? "#94a3b8" : "#0047AB",
+                    border: "none",
+                    borderRadius: "6px",
+                    padding: "6px 16px",
+                    fontSize: "12.5px",
+                    fontWeight: 700,
+                    color: "#ffffff",
+                    cursor: isSaveBlocked ? "not-allowed" : isSaving ? "wait" : "pointer",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {isSaving && <Spinner size={13} color="#ffffff" />}
+                  <span>{isSaving ? "Saving..." : "Save changes"}</span>
+                </button>
+              )}
             </div>
           </div>
         </form>

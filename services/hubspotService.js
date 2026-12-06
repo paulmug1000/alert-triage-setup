@@ -53,8 +53,12 @@ export async function exchangeHubSpotCodeForTokens({ code, redirectUri, customCl
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept": "application/json"
     },
-    body: bodyParams.toString()
+    body: bodyParams.toString(),
+    redirect: "manual",
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error("HubSpot OAuth endpoint returned an unexpected redirect.");
+  }
 
   const data = await res.json();
   if (!res.ok) {
@@ -89,8 +93,12 @@ export async function refreshHubSpotTokens(refreshToken, customClientId, customC
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept": "application/json"
     },
-    body: bodyParams.toString()
+    body: bodyParams.toString(),
+    redirect: "manual",
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error("HubSpot OAuth endpoint returned an unexpected redirect.");
+  }
 
   const data = await res.json();
   if (!res.ok) {

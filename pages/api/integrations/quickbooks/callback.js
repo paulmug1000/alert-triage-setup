@@ -96,6 +96,12 @@ export default async function handler(req, res) {
     const redirectUri = `${proto}://${host}/api/integrations/quickbooks/callback`;
 
     const activeRealmId = realmId ? assertValidQBRealmId(realmId) : "";
+    if (!activeRealmId) {
+      const separator = returnUrl.includes("?") ? "&" : "?";
+      const clientParam = statePayload.clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(statePayload.clientName)}` : "";
+      const errMsg = "QuickBooks authorization did not include a valid Company ID (realmId). Please reconnect and select a company.";
+      return res.redirect(`${returnUrl}${separator}integration=quickbooks&status=error&error=missing_realm_id&message=${encodeURIComponent(errMsg)}${clientParam}`);
+    }
 
     // 1. Exchange authorization code for tokens
     const tokens = await exchangeQBCodeForTokens({
@@ -214,7 +220,7 @@ export default async function handler(req, res) {
     console.error("QuickBooks OAuth callback processing error:", err);
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
-    const safeErr = sanitizeSpreadsheetTerms(err.message || "QuickBooks authorization failed");
+    const safeErr = initiatorCheck?.user?.isAdmin ? sanitizeSpreadsheetTerms(err.message || "QuickBooks authorization failed") : "Connection failed. Please try again.";
     return res.redirect(`${returnUrl}${separator}integration=quickbooks&status=error&message=${encodeURIComponent(safeErr)}${clientParam}`);
   }
 }

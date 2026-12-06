@@ -102,6 +102,14 @@ export default async function handler(req, res) {
     }
 
     if (action === "save_initial_tax") {
+      if (vatSlots !== undefined) {
+        if (!Array.isArray(vatSlots)) {
+          return res.status(400).json({ success: false, error: "vatSlots must be an array." });
+        }
+        if (vatSlots.length > 12) {
+          return res.status(400).json({ success: false, error: "Too many VAT slots in request (max 12)." });
+        }
+      }
       const result = await saveInitialTaxSetupData({
         clientName,
         masterSheetId: resolvedMasterId,

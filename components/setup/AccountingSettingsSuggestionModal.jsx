@@ -33,11 +33,21 @@ export default function AccountingSettingsSuggestionModal({
   const [primaryCurrency, setPrimaryCurrency] = useState("GBP");
 
   useEffect(() => {
-    if (!isOpen || !clientName) return;
+    setData(null);
+    setFeedback(null);
+    setStartDate("");
+    setVatQuarters(VAT_QUARTERS_OPTIONS[0]);
+    setVatScheme("Accrual");
+    setVatRate("20%");
+    setPayeCycle("Monthly");
+    setPrimaryCurrency("GBP");
+    if (!isOpen || !clientName) {
+      setLoading(false);
+      return;
+    }
 
     let isMounted = true;
     setLoading(true);
-    setFeedback(null);
 
     fetch(`/api/setup/suggest-accounting-settings?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(masterSheetId || "")}`)
       .then(res => res.json())

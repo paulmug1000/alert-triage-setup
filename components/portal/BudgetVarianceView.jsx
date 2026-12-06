@@ -16,6 +16,7 @@ export default function BudgetVarianceView({
   isLoading,
   error,
   onRefresh,
+  isSenior = false,
 }) {
   const [viewMode, setViewMode] = useState("ytd"); // 'month' | 'ytd' | 'fy'
   const [userMonthIdx, setUserMonthIdx] = useState(null);
@@ -179,34 +180,45 @@ export default function BudgetVarianceView({
 
   // Budget metric getter
   const blkStart = selectedYearIdx === 0 ? 6 : (selectedYearIdx === 1 ? 21 : 36);
-  const getBud = (rawRowIdx, fallbackLabel = "") => {
-    let targetRow = rawVals[rawRowIdx];
+  const resolveBudRowIdx = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
     let effectiveRowIdx = rawRowIdx;
-    if (fallbackLabel && (!targetRow || !cleanStr(targetRow[0]).includes(cleanStr(fallbackLabel)))) {
-      const foundIdx = rawVals.findIndex((r) => cleanStr(r?.[0]).includes(cleanStr(fallbackLabel)));
-      if (foundIdx !== -1) {
-        targetRow = rawVals[foundIdx];
-        effectiveRowIdx = foundIdx;
-      }
+    const matchesRow = (r) => {
+      const l = cleanStr(r?.[0]);
+      if (!l) return false;
+      if (excludeTerms.some((term) => l.includes(cleanStr(term)))) return false;
+      if (l.includes(cleanStr(fallbackLabel))) return true;
+      if (cleanStr(fallbackLabel) === "total costs of sale" && l.includes("total cost of sales")) return true;
+      return false;
+    };
+    if (fallbackLabel && (!rawVals[rawRowIdx] || !matchesRow(rawVals[rawRowIdx]))) {
+      const foundIdx = rawVals.findIndex((r) => matchesRow(r));
+      if (foundIdx !== -1) effectiveRowIdx = foundIdx;
     }
+    return effectiveRowIdx;
+  };
+
+  const getBud = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
+    const effectiveRowIdx = resolveBudRowIdx(rawRowIdx, fallbackLabel, excludeTerms);
+    const targetRow = rawVals[effectiveRowIdx];
     if (!targetRow) return new Array(12).fill(0);
     const row = [];
     for (let m = 0; m < 12; m++) {
       let val = parseFloat(mathVals?.[effectiveRowIdx]?.[blkStart + m]);
       if (isNaN(val)) {
-        val = universalParseMoney(targetRow?.[blkStart + m]);
+        val = universalParseMoney(targetRow?.[blkStart + m], thousandsSeparator);
       }
       row.push(val);
     }
     return row;
   };
 
-  // Actual metric getter from activeYear in performanceData
-  const getAct = (labelMatch) => {
+  const findActRow = (labelMatch, excludeTerms = []) => {
     const target = cleanStr(labelMatch);
-    const r = activeYear?.rows?.find((row) => {
+    return activeYear?.rows?.find((row) => {
       const l = cleanStr(row.label);
+      if (excludeTerms.some((term) => l.includes(cleanStr(term)))) return false;
       if (l.includes(target)) return true;
+      if (target === "total costs of sale" && l.includes("total cost of sales")) return true;
       if (target === "direct costs" || target === "pass-through costs") {
         return l.includes("direct costs") || l.includes("pass-through costs");
       }
@@ -224,14 +236,50 @@ export default function BudgetVarianceView({
       }
       return false;
     });
+  };
 
+  // Actual metric getter from activeYear in performanceData
+  const getAct = (labelMatch, excludeTerms = []) => {
+    const r = findActRow(labelMatch, excludeTerms);
     if (!r) return new Array(12).fill(0);
     return Array.from({ length: 12 }, (_, m) => {
       if (typeof r.monthlyMath?.[m] === "number") return r.monthlyMath[m];
       const v = r.monthlyValues?.[m] ?? r.monthVals?.[m];
-      return parseMoney(v);
+      return universalParseMoney(v, thousandsSeparator);
     });
   };
+
+  const isStaffRedacted = useMemo(() => {
+    if (isSenior) return true;
+    const actStaffDel = findActRow("staff costs - delivery");
+    const actStaffNonDel = findActRow("staff costs - non-delivery");
+    const actMasked = Boolean(
+      actStaffDel &&
+      Array.from({ length: 12 }).every((_, m) => {
+        const mv = actStaffDel.monthlyValues?.[m] ?? actStaffDel.monthVals?.[m];
+        return (mv === undefined || mv === "" || mv === "—") && actStaffDel.monthlyMath?.[m] == null;
+      }) &&
+      (!actStaffNonDel || Array.from({ length: 12 }).every((_, m) => {
+        const mv = actStaffNonDel.monthlyValues?.[m] ?? actStaffNonDel.monthVals?.[m];
+        return (mv === undefined || mv === "" || mv === "—") && actStaffNonDel.monthlyMath?.[m] == null;
+      }))
+    );
+    const budDelIdx = resolveBudRowIdx(28, "staff costs - delivery");
+    const budNonDelIdx = resolveBudRowIdx(39, "staff costs - non-delivery");
+    const isBudRowBlank = (idx) => {
+      const r = rawVals[idx];
+      if (!r) return false;
+      for (let m = 0; m < 12; m++) {
+        const rawCell = String(r?.[blkStart + m] ?? "").trim();
+        const mathCell = mathVals?.[idx]?.[blkStart + m];
+        const hasMath = typeof mathCell === "number" ? Number.isFinite(mathCell) : (String(mathCell ?? "").trim() !== "" && !isNaN(parseFloat(mathCell)));
+        if ((rawCell !== "" && rawCell !== "—") || hasMath) return false;
+      }
+      return true;
+    };
+    return actMasked || (isBudRowBlank(budDelIdx) && isBudRowBlank(budNonDelIdx));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isSenior, activeYear, rawVals, mathVals, blkStart]);
 
   const mapMetrics = (arrGet, isBud) => {
     const conf = isBud
@@ -263,18 +311,28 @@ export default function BudgetVarianceView({
       : getAct("other expenses - non-delivery");
 
     const totalRev = conf.map((v, i) => v + pipe[i] + nb[i]);
-    const totalCoS = isRevMode
-      ? staffDel.map((v, i) => v + dirCosts[i] + expDel[i])
-      : staffDel.map((v, i) => v + expDel[i]);
-    const gp = totalRev.map((v, i) => v - totalCoS[i]);
+    const totalCoS = isStaffRedacted
+      ? (isBud ? getBud(32, "total costs of sale") : getAct("total costs of sale"))
+      : isRevMode
+        ? staffDel.map((v, i) => v + dirCosts[i] + expDel[i])
+        : staffDel.map((v, i) => v + expDel[i]);
+    const gp = isStaffRedacted
+      ? (isBud ? getBud(34, "gross profit", ["%", "margin"]) : getAct("gross profit", ["%", "margin"]))
+      : totalRev.map((v, i) => v - totalCoS[i]);
 
-    const totalOverheads = staffNonDel.map((v, i) => v + expNonDel[i]);
-    const opProfit = gp.map((v, i) => v - totalOverheads[i]);
+    const totalOverheads = isStaffRedacted
+      ? (isBud ? getBud(42, "total overheads") : getAct("total overheads"))
+      : staffNonDel.map((v, i) => v + expNonDel[i]);
+    const opProfit = isStaffRedacted
+      ? (isBud ? getBud(46, "operating profit", ["%", "margin"]) : getAct("operating profit", ["%", "margin"]))
+      : gp.map((v, i) => v - totalOverheads[i]);
 
     const gpMargin = totalRev.map((r, i) => (r ? gp[i] / r : 0));
     const overheadsPct = totalRev.map((r, i) => (r ? totalOverheads[i] / r : 0));
     const opProfitPct = totalRev.map((r, i) => (r ? opProfit[i] / r : 0));
-    const staffToIncPct = totalRev.map((r, i) => (r ? (staffDel[i] + staffNonDel[i]) / r : 0));
+    const staffToIncPct = isStaffRedacted
+      ? new Array(12).fill(null)
+      : totalRev.map((r, i) => (r ? (staffDel[i] + staffNonDel[i]) / r : 0));
 
     return {
       conf, pipe, nb, totalRev,
@@ -376,24 +434,23 @@ export default function BudgetVarianceView({
         <h4 style={{ margin: "0 0 6px 0", fontWeight: 700 }}>Unable to load budget data</h4>
         <p style={{ margin: "0 0 12px 0", fontSize: "14px" }}>{error}</p>
         <button onClick={onRefresh} style={{ padding: "6px 14px", background: "#dc2626", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontWeight: 600 }}>
-          Try Again
+          Try again
         </button>
+      </div>
+    );
+  }
+
+  if (data && data.hasBudget === false) {
+    return (
+      <div style={{ background: "#ffffff", borderRadius: "8px", padding: "3rem 2rem", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)", border: "1px solid #e2e8f0", textAlign: "center", fontFamily: "'Kumbh Sans', sans-serif" }}>
+        <h3 style={{ color: "#0047AB", fontWeight: 700, margin: "0 0 8px 0" }}>No budget configured</h3>
+        <p style={{ color: "#64748b", maxWidth: "460px", margin: "0 auto" }}>This client does not have budget tracking enabled.</p>
       </div>
     );
   }
 
   if (!data || rawVals.length === 0) {
     return <BudgetSkeleton />;
-  }
-
-  if (data && !data.hasBudget) {
-    return (
-      <div style={{ background: "#ffffff", borderRadius: "8px", padding: "3rem 2rem", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)", border: "1px solid #e2e8f0", textAlign: "center", fontFamily: "'Kumbh Sans', sans-serif" }}>
-        <div style={{ fontSize: "2rem", marginBottom: "0.5rem" }}>📊</div>
-        <h3 style={{ color: "#0047AB", fontWeight: 700, margin: "0 0 8px 0" }}>No Budget Configured</h3>
-        <p style={{ color: "#64748b", maxWidth: "460px", margin: "0 auto" }}>This client does not have budget tracking enabled.</p>
-      </div>
-    );
   }
 
   const limit = viewMode === "month" ? 1 : viewMode === "ytd" ? selectedMonthIdx + 1 : 12;
@@ -460,7 +517,7 @@ export default function BudgetVarianceView({
     tableRows.push({ type: "section", label, height: 22 });
   };
 
-  const addDataRow = (label, metricKey, isCurrency, isBigTotal, isMargin, isCost, isBold = false, hideVariance = false) => {
+  const addDataRow = (label, metricKey, isCurrency, isBigTotal, isMargin, isCost, isBold = false, hideVariance = false, isRedacted = false) => {
     let accentBar = null;
     const l = String(label || "").toLowerCase();
     if (l.includes("gross profit margin") || l.includes("gross profit %")) accentBar = "#e69138";
@@ -476,6 +533,7 @@ export default function BudgetVarianceView({
       isBigTotal,
       isMargin,
       isCost,
+      isRedacted,
       accentBar,
       isBold: isBigTotal || isBold,
       hideVariance,
@@ -502,7 +560,7 @@ export default function BudgetVarianceView({
   addSpacer(20);
 
   addSectionHeader("Costs of sale");
-  addDataRow("Staff costs - delivery", "staffDel", true, false, false, true);
+  addDataRow("Staff costs - delivery", "staffDel", true, false, false, true, false, isStaffRedacted, isStaffRedacted);
   if (isRevMode && directCostsMode === "Pass-through") {
     addDataRow("Pass-through costs", "dirCosts", true, false, false, true);
   }
@@ -516,7 +574,7 @@ export default function BudgetVarianceView({
   addSpacer(16);
 
   addSectionHeader("Overheads");
-  addDataRow("Staff costs - non-delivery", "staffNonDel", true, false, false, true);
+  addDataRow("Staff costs - non-delivery", "staffNonDel", true, false, false, true, false, isStaffRedacted, isStaffRedacted);
   addDataRow("Other expenses - non-delivery", "expNonDel", true, false, false, true);
   addSpacer(20);
   addDataRow("Total overheads", "totalOverheads", true, true, false, true);
@@ -531,8 +589,86 @@ export default function BudgetVarianceView({
   const showExtraRows = Boolean(activeYear?.rows?.length > 32);
   if (showExtraRows) {
     addSpacer(18);
-    addDataRow(isRevMode ? "Staff costs to revenue %" : "Staff costs to income %", "staffToIncPct", false, false, true, true);
+    addDataRow(isRevMode ? "Staff costs to revenue %" : "Staff costs to income %", "staffToIncPct", false, false, true, true, false, isStaffRedacted, isStaffRedacted);
   }
+
+  const computeRowDisplay = (r) => {
+    const actArr = actMetrics[r.metricKey] || new Array(12).fill(0);
+    const budArr = budMetrics[r.metricKey] || new Array(12).fill(0);
+    const fmtVal = (v) => (r.isCurrency ? formatMoney(v) : formatPct(v));
+
+    if (viewMode === "month") {
+      if (r.isRedacted) {
+        return {
+          actDisplay: "—",
+          budDisplay: "—",
+          actMarginBg: null,
+          varCells: [
+            { v: "", bg: r.bg, color: r.bg },
+            { v: "", bg: r.bg, color: r.bg },
+          ],
+        };
+      }
+      const actV = actArr[selectedMonthIdx] || 0;
+      const budV = budArr[selectedMonthIdx] || 0;
+      return {
+        actDisplay: fmtVal(actV),
+        budDisplay: fmtVal(budV),
+        actMarginBg: r.isMargin ? getMarginColor(r.label, actV) : null,
+        varCells: getVarCells(actV, budV, r.isCost, r.isMargin, r.hideVariance, r.bg),
+      };
+    }
+
+    if (r.isRedacted) {
+      return {
+        monthlyDisplays: Array(limit).fill("—"),
+        monthlyMarginBgs: Array(limit).fill(null),
+        actSumDisplay: "—",
+        budSumDisplay: "—",
+        actTotalMarginBg: null,
+        varCells: [
+          { v: "", bg: r.bg, color: r.bg },
+          { v: "", bg: r.bg, color: r.bg },
+        ],
+      };
+    }
+
+    let actSum = sumArr(actArr, limit);
+    let budSum = sumArr(budArr, limit);
+    if (r.isMargin) {
+      if (r.metricKey === "gpMargin") {
+        const actRev = sumArr(actMetrics.totalRev, limit);
+        const budRev = sumArr(budMetrics.totalRev, limit);
+        actSum = actRev ? sumArr(actMetrics.gp, limit) / actRev : 0;
+        budSum = budRev ? sumArr(budMetrics.gp, limit) / budRev : 0;
+      } else if (r.metricKey === "overheadsPct") {
+        const actRev = sumArr(actMetrics.totalRev, limit);
+        const budRev = sumArr(budMetrics.totalRev, limit);
+        actSum = actRev ? sumArr(actMetrics.totalOverheads, limit) / actRev : 0;
+        budSum = budRev ? sumArr(budMetrics.totalOverheads, limit) / budRev : 0;
+      } else if (r.metricKey === "opProfitPct") {
+        const actRev = sumArr(actMetrics.totalRev, limit);
+        const budRev = sumArr(budMetrics.totalRev, limit);
+        actSum = actRev ? sumArr(actMetrics.opProfit, limit) / actRev : 0;
+        budSum = budRev ? sumArr(budMetrics.opProfit, limit) / budRev : 0;
+      } else if (r.metricKey === "staffToIncPct") {
+        const actRev = sumArr(actMetrics.totalRev, limit);
+        const budRev = sumArr(budMetrics.totalRev, limit);
+        actSum = actRev ? (sumArr(actMetrics.staffDel, limit) + sumArr(actMetrics.staffNonDel, limit)) / actRev : 0;
+        budSum = budRev ? (sumArr(budMetrics.staffDel, limit) + sumArr(budMetrics.staffNonDel, limit)) / budRev : 0;
+      }
+    }
+
+    const monthlyValues = Array.from({ length: limit }, (_, m) => actArr[m] || 0);
+    return {
+      monthlyDisplays: monthlyValues.map(fmtVal),
+      monthlyMarginBgs: monthlyValues.map((actV) => (r.isMargin ? getMarginColor(r.label, actV) : null)),
+      actSumDisplay: fmtVal(actSum),
+      budSumDisplay: fmtVal(budSum),
+      actTotalMarginBg: r.isMargin ? getMarginColor(r.label, actSum) : null,
+      varCells: getVarCells(actSum, budSum, r.isCost, r.isMargin, r.hideVariance, r.bg),
+    };
+  };
 
   const selectStyle = {
     padding: "5px 12px",
@@ -562,13 +698,11 @@ export default function BudgetVarianceView({
       if (r.type === "section") {
         exportRows.push([r.label]);
       } else if (r.type !== "spacer") {
+        const rowDisp = computeRowDisplay(r);
         if (viewMode === "month") {
-          exportRows.push([r.label, r.data?.[0] || "", "", r.data?.[1] || "", "", r.data?.[2] || "", r.data?.[3] || ""]);
+          exportRows.push([r.label, rowDisp.actDisplay, "", rowDisp.budDisplay, "", rowDisp.varCells[0]?.v || "", rowDisp.varCells[1]?.v || ""]);
         } else {
-          const actVals = (r.actuals || []).map((v) => r.isCurrency ? formatMoney(v) : formatPct(v));
-          const actSum = r.isCurrency ? formatMoney(r.actSum) : formatPct(r.actSum);
-          const budSum = r.isCurrency ? formatMoney(r.budSum) : formatPct(r.budSum);
-          exportRows.push([r.label, ...actVals, actSum, "", budSum, "", r.varPounds || "", r.varPct || ""]);
+          exportRows.push([r.label, ...rowDisp.monthlyDisplays, rowDisp.actSumDisplay, "", rowDisp.budSumDisplay, "", rowDisp.varCells[0]?.v || "", rowDisp.varCells[1]?.v || ""]);
         }
       }
     });
@@ -1005,19 +1139,11 @@ export default function BudgetVarianceView({
                   const fontSize = isBigTotal ? 13 : isMargin ? 11 : (viewMode === "fy" ? 10.5 : 11.5);
                   const borderBottom = isBigTotal ? "2px solid #cbd5e1" : "1px solid #f1f5f9";
 
-                  const actArr = actMetrics[r.metricKey] || new Array(12).fill(0);
-                  const budArr = budMetrics[r.metricKey] || new Array(12).fill(0);
+                  const rowDisp = computeRowDisplay(r);
 
                   if (viewMode === "month") {
-                    const actV = actArr[selectedMonthIdx] || 0;
-                    const budV = budArr[selectedMonthIdx] || 0;
-
-                    let cellBg = null;
-                    if (isMargin) {
-                      cellBg = getMarginColor(r.label, actV);
-                    }
-
-                    const varCells = getVarCells(actV, budV, isCost, isMargin, r.hideVariance, rowBg);
+                    const cellBg = rowDisp.actMarginBg;
+                    const varCells = rowDisp.varCells;
 
                     return (
                       <tr
@@ -1081,10 +1207,10 @@ export default function BudgetVarianceView({
                                 boxSizing: "border-box",
                               }}
                             >
-                              {r.isCurrency ? formatMoney(actV) : formatPct(actV)}
+                              {rowDisp.actDisplay}
                             </div>
                           ) : (
-                            r.isCurrency ? formatMoney(actV) : formatPct(actV)
+                            rowDisp.actDisplay
                           )}
                         </td>
 
@@ -1104,7 +1230,7 @@ export default function BudgetVarianceView({
                             fontVariantNumeric: "tabular-nums",
                           }}
                         >
-                          {r.isCurrency ? formatMoney(budV) : formatPct(budV)}
+                          {rowDisp.budDisplay}
                         </td>
 
                         <td style={{ width: colPercents.gap2, background: isBigTotal ? rowBg : "#ffffff", padding: 0 }} />
@@ -1177,39 +1303,8 @@ export default function BudgetVarianceView({
                   }
 
                   // YTD or FY Mode
-                  let actSum = sumArr(actArr, limit);
-                  let budSum = sumArr(budArr, limit);
-
-                  if (isMargin) {
-                    if (r.metricKey === "gpMargin") {
-                      const actRev = sumArr(actMetrics.totalRev, limit);
-                      const budRev = sumArr(budMetrics.totalRev, limit);
-                      actSum = actRev ? sumArr(actMetrics.gp, limit) / actRev : 0;
-                      budSum = budRev ? sumArr(budMetrics.gp, limit) / budRev : 0;
-                    } else if (r.metricKey === "overheadsPct") {
-                      const actRev = sumArr(actMetrics.totalRev, limit);
-                      const budRev = sumArr(budMetrics.totalRev, limit);
-                      actSum = actRev ? sumArr(actMetrics.totalOverheads, limit) / actRev : 0;
-                      budSum = budRev ? sumArr(budMetrics.totalOverheads, limit) / budRev : 0;
-                    } else if (r.metricKey === "opProfitPct") {
-                      const actRev = sumArr(actMetrics.totalRev, limit);
-                      const budRev = sumArr(budMetrics.totalRev, limit);
-                      actSum = actRev ? sumArr(actMetrics.opProfit, limit) / actRev : 0;
-                      budSum = budRev ? sumArr(budMetrics.opProfit, limit) / budRev : 0;
-                    } else if (r.metricKey === "staffToIncPct") {
-                      const actRev = sumArr(actMetrics.totalRev, limit);
-                      const budRev = sumArr(budMetrics.totalRev, limit);
-                      actSum = actRev ? (sumArr(actMetrics.staffDel, limit) + sumArr(actMetrics.staffNonDel, limit)) / actRev : 0;
-                      budSum = budRev ? (sumArr(budMetrics.staffDel, limit) + sumArr(budMetrics.staffNonDel, limit)) / budRev : 0;
-                    }
-                  }
-
-                  const varCells = getVarCells(actSum, budSum, isCost, isMargin, r.hideVariance, rowBg);
-
-                  let actTotalBg = null;
-                  if (isMargin) {
-                    actTotalBg = getMarginColor(r.label, actSum);
-                  }
+                  const varCells = rowDisp.varCells;
+                  const actTotalBg = rowDisp.actTotalMarginBg;
 
                   return (
                     <tr
@@ -1247,10 +1342,9 @@ export default function BudgetVarianceView({
 
                       {/* Monthly actuals */}
                       {Array.from({ length: limit }).map((_, m) => {
-                        const actV = actArr[m] || 0;
                         const isAct = getMonthIsAct(m);
                         const colBg = isAct ? "#f4f7fa" : "#ffffff";
-                        const displayVal = r.isCurrency ? formatMoney(actV) : formatPct(actV);
+                        const displayVal = rowDisp.monthlyDisplays[m];
 
                         if (isBigTotal) {
                           return (
@@ -1273,7 +1367,7 @@ export default function BudgetVarianceView({
                         }
 
                         if (isMargin) {
-                          const cellBg = getMarginColor(r.label, actV);
+                          const cellBg = rowDisp.monthlyMarginBgs[m];
                           return (
                             <td
                               key={m}
@@ -1360,10 +1454,10 @@ export default function BudgetVarianceView({
                               boxSizing: "border-box",
                             }}
                           >
-                            {r.isCurrency ? formatMoney(actSum) : formatPct(actSum)}
+                            {rowDisp.actSumDisplay}
                           </div>
                         ) : (
-                          r.isCurrency ? formatMoney(actSum) : formatPct(actSum)
+                          rowDisp.actSumDisplay
                         )}
                       </td>
 
@@ -1384,7 +1478,7 @@ export default function BudgetVarianceView({
                           fontVariantNumeric: "tabular-nums",
                         }}
                       >
-                        {r.isCurrency ? formatMoney(budSum) : formatPct(budSum)}
+                        {rowDisp.budSumDisplay}
                       </td>
 
                       {/* Gap */}

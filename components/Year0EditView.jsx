@@ -248,12 +248,15 @@ export default function Year0EditView({
     }
   }, [selectedClient, fetchYear0Data]);
 
+  const dividendDetectAttemptedKeyRef = useRef("");
+
   // Auto-detect dividends & drawings from Xero/QuickBooks once Year 0 P&L is present
   const handleDetectDividends = useCallback(async () => {
     if (!selectedClient?.clientName) return;
     setDetectingDividends(true);
     setDetectDividendsError("");
     const reqKey = selectedClient.clientName.toLowerCase();
+    dividendDetectAttemptedKeyRef.current = reqKey;
     try {
       const res = await fetch("/api/setup/year0", {
         method: "POST",
@@ -265,10 +268,10 @@ export default function Year0EditView({
           action: "detect_dividends",
         }),
       });
-      const json = await res.json();
+      const json = await res.json().catch(() => ({}));
       if (activeClientKeyRef.current !== reqKey) return;
-      if (!json.success) {
-        setDetectDividendsError(formatApiError(json.error, "Could not extract dividend accounts."));
+      if (!res.ok || !json?.success) {
+        setDetectDividendsError(formatApiError(json?.error, "Could not extract dividend accounts."));
       } else {
         setDividendHints({
           accountingTool: json.accountingTool,
@@ -287,12 +290,17 @@ export default function Year0EditView({
   }, [selectedClient, formatApiError]);
 
   useEffect(() => {
+    const clientKey = selectedClient?.clientName ? selectedClient.clientName.toLowerCase() : "";
+    if (!clientKey) {
+      dividendDetectAttemptedKeyRef.current = "";
+      return;
+    }
     if (
-      !selectedClient?.clientName ||
       !year0Data?.hasYear0PL ||
       !year0Data?.accountingTool ||
       dividendHints !== null ||
-      detectingDividends
+      detectingDividends ||
+      dividendDetectAttemptedKeyRef.current === clientKey
     ) {
       return;
     }

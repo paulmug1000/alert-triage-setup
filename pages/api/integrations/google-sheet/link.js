@@ -39,7 +39,7 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Forbidden: Senior (Restricted) users cannot link integrations." });
   }
 
-  const { clientKey, masterSheetId, url, tabName, headerRowNum = 1, keyHeaders = "", spreadsheetTitle = "" } = req.body;
+  const { clientKey, masterSheetId, url, tabName, headerRowNum = 1, keyHeaders = "", spreadsheetTitle = "" } = req.body || {};
 
   if (!clientKey || !url) {
     return res.status(400).json({
@@ -64,11 +64,9 @@ export default async function handler(req, res) {
         error: "Could not resolve master configuration for this client."
       });
     }
-    if (!sessionUser.isAdmin) {
-      const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedMasterSheetId, clientKey, sheets);
-      if (!auth.authorized) {
-        return res.status(auth.status || 403).json({ success: false, error: auth.error });
-      }
+    const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedMasterSheetId, clientKey, sheets);
+    if (!auth.authorized) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error });
     }
   } catch (authErr) {
     return res.status(403).json({ success: false, error: "Failed to verify sheet authorization." });
@@ -179,7 +177,7 @@ export default async function handler(req, res) {
     console.error("Error linking Google Sheet CRM:", err);
     return res.status(500).json({
       success: false,
-      error: sessionUser?.isAdmin ? (err.message || "Failed to link Google Sheet CRM") : sanitizeSpreadsheetTerms(err.message || "Failed to link Google Sheet CRM")
+      error: sessionUser?.isAdmin ? (err.message || "Failed to link Google Sheet CRM") : "Failed to link Google Sheet CRM."
     });
   }
 }

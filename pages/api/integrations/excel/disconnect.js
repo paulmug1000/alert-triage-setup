@@ -38,7 +38,7 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Forbidden: Only PMA staff can disconnect active integrations." });
   }
 
-  const { clientKey, clientName, masterSheetId } = req.body;
+  const { clientKey, clientName, masterSheetId } = req.body || {};
   const targetClient = clientKey || clientName;
   if (!targetClient) {
     return res.status(400).json({ success: false, error: "Missing clientKey parameter" });
@@ -55,7 +55,7 @@ export default async function handler(req, res) {
   try {
     const sheets = await getSheetsClient();
     const resolvedMasterSheetId = masterSheetId || (await resolveMasterSheetIdByClientName(sheets, targetClient));
-    if (!sessionUser.isAdmin && resolvedMasterSheetId) {
+    if (resolvedMasterSheetId) {
       const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedMasterSheetId, targetClient, sheets);
       if (!auth.authorized) {
         return res.status(auth.status || 403).json({ success: false, error: auth.error });
@@ -123,7 +123,7 @@ export default async function handler(req, res) {
     console.error("Error disconnecting Microsoft Excel CRM:", err);
     return res.status(500).json({
       success: false,
-      error: sessionUser?.isAdmin ? (err.message || "Failed to disconnect Microsoft Excel CRM") : sanitizeSpreadsheetTerms(err.message || "Failed to disconnect Microsoft Excel CRM")
+      error: sessionUser?.isAdmin ? (err.message || "Failed to disconnect Microsoft Excel CRM") : "Failed to disconnect Microsoft Excel CRM."
     });
   }
 }

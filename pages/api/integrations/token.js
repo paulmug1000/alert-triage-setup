@@ -55,6 +55,10 @@ export default async function handler(req, res) {
   }
   res.setHeader("Cache-Control", "private, no-store");
 
+  const ipRl = await checkRateLimit("int-token-ip", getTrustedClientIp(req), 120, 60);
+  if (!ipRl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many token requests. Please retry shortly." });
+  }
   const rl = await checkRateLimit(
     "int-token",
     `${getTrustedClientIp(req)}:${req.query.spreadsheetId || req.body?.spreadsheetId || req.query.clientKey || req.body?.clientKey || "global"}`,
@@ -108,11 +112,17 @@ export default async function handler(req, res) {
       resolvedSheetClient = await resolveClientNameBySheetId(sheets, canonicalSpreadsheetId);
       if (!resolvedSheetClient) {
         console.warn(`🚨 Token Broker: Unrecognized spreadsheetId ("${canonicalSpreadsheetId}").`);
-        return res.status(403).json({ success: false, error: "Forbidden: Unrecognized spreadsheet ID." });
+        return res.status(isMasterSecretValid ? 403 : 401).json({
+          success: false,
+          error: isMasterSecretValid ? "Forbidden: Unrecognized spreadsheet ID." : "Unauthorized: Invalid credentials.",
+        });
       }
       if (clientKey && !matchesClientName(clientKey, resolvedSheetClient)) {
         console.warn(`🚨 Token Broker: Mismatched clientKey ("${clientKey}") and spreadsheetId ("${canonicalSpreadsheetId}" -> "${resolvedSheetClient}").`);
-        return res.status(403).json({ success: false, error: "Forbidden: Client identifier does not match spreadsheet ID." });
+        return res.status(isMasterSecretValid ? 403 : 401).json({
+          success: false,
+          error: isMasterSecretValid ? "Forbidden: Client identifier does not match spreadsheet ID." : "Unauthorized: Invalid credentials.",
+        });
       }
       authoritativeClientKey = resolvedSheetClient;
     } else if (clientKey) {
@@ -124,7 +134,10 @@ export default async function handler(req, res) {
     }
 
     if (!canonicalSpreadsheetId) {
-      return res.status(400).json({ success: false, error: "Could not resolve canonical Master Sheet ID for token request." });
+      return res.status(isMasterSecretValid ? 400 : 401).json({
+        success: false,
+        error: isMasterSecretValid ? "Could not resolve canonical Master Sheet ID for token request." : "Unauthorized: Invalid credentials.",
+      });
     }
 
     const redisSecretKey = `pulse:client_secret:${canonicalSpreadsheetId}`;
@@ -151,7 +164,10 @@ export default async function handler(req, res) {
         }
       } else {
         console.warn(`🚨 Token Broker: Invalid client-specific secret presented for ${canonicalSpreadsheetId}.`);
-        return res.status(401).json({ success: false, error: "Unauthorized: Invalid client-specific secret." });
+        return res.status(401).json({
+          success: false,
+          error: isMasterSecretValid ? "Unauthorized: Invalid client-specific secret." : "Unauthorized: Invalid credentials.",
+        });
       }
     } else {
       // Initial TOFU registration: requires valid ecosystem master secret AND verified Master Sheet in AutoUpdates
@@ -167,7 +183,10 @@ export default async function handler(req, res) {
         }
       } else {
         console.warn(`🚨 Token Broker: Unauthorized attempt to register client secret for ${canonicalSpreadsheetId}.`);
-        return res.status(401).json({ success: false, error: "Unauthorized: Valid ecosystem secret and registered Master Sheet required for initial client registration." });
+        return res.status(401).json({
+          success: false,
+          error: isMasterSecretValid ? "Unauthorized: Valid ecosystem secret and registered Master Sheet required for initial client registration." : "Unauthorized: Invalid credentials.",
+        });
       }
     }
   } else if (sessionUser) {
@@ -181,16 +200,17 @@ export default async function handler(req, res) {
     if (!shouldVerify) {
       return res.status(403).json({ success: false, error: "Forbidden: Browser sessions may only invoke live connection verification (verify=true)." });
     }
-    if (!sessionUser.isAdmin) {
+    if (canonicalSpreadsheetId) {
       const sheets = await getSheetsClient();
-      if (canonicalSpreadsheetId) {
-        const sheetAuth = await verifyUserAuthorizedForSheet(sessionUser, canonicalSpreadsheetId, clientKey, sheets);
-        if (!sheetAuth.authorized) {
-          return res.status(sheetAuth.status || 403).json({ success: false, error: sheetAuth.error });
-        }
-      } else if (!clientKey || !isUserAuthorizedForClient(sessionUser, clientKey)) {
-        return res.status(403).json({ success: false, error: "Forbidden: Not authorized for this client." });
+      const sheetAuth = await verifyUserAuthorizedForSheet(sessionUser, canonicalSpreadsheetId, clientKey, sheets);
+      if (!sheetAuth.authorized) {
+        return res.status(sheetAuth.status || 403).json({ success: false, error: sheetAuth.error });
       }
+      if (!authoritativeClientKey && sheetAuth.clientName) {
+        authoritativeClientKey = sheetAuth.clientName;
+      }
+    } else if (!sessionUser.isAdmin && (!clientKey || !isUserAuthorizedForClient(sessionUser, clientKey))) {
+      return res.status(403).json({ success: false, error: "Forbidden: Not authorized for this client." });
     }
     isAuthorized = true;
     isBrowserSessionCall = true;
@@ -207,13 +227,31 @@ export default async function handler(req, res) {
     return res.status(401).json({ success: false, error: "Unauthorized: Invalid internal secret or admin session required." });
   }
 
-  // Strip raw accessToken from responses when called by a browser session (verify=true)
+  const callerIsAdmin = Boolean(
+    isMasterSecretValid ||
+    (sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"))
+  );
+
+  // Strip raw accessToken (and raw upstream/exception diagnostics for non-admins) on browser session calls
   if (isBrowserSessionCall) {
     const origJson = res.json.bind(res);
     res.json = (body) => {
-      if (body && typeof body === "object" && "accessToken" in body) {
-        const { accessToken: _redacted, ...rest } = body;
-        return origJson(rest);
+      if (body && typeof body === "object") {
+        let next = { ...body };
+        if ("accessToken" in next) {
+          delete next.accessToken;
+        }
+        if (!callerIsAdmin) {
+          if ("lastError" in next) {
+            next.lastError = null;
+          }
+          if (next.success === false && typeof next.error === "string") {
+            next.error = next.reconnectRequired
+              ? `Connection requires re-authorization. Please reconnect ${tool || "the integration"}.`
+              : "Failed to verify integration connection. Please check settings or reconnect.";
+          }
+        }
+        return origJson(next);
       }
       return origJson(body);
     };
@@ -1123,11 +1161,19 @@ export default async function handler(req, res) {
             }
           }
 
-          const monData = await testRes.json().catch(() => null);
+          const rawMonText = await testRes.text().catch(() => "");
+          let monData = null;
+          if (rawMonText) {
+            try {
+              monData = JSON.parse(rawMonText);
+            } catch (_) {
+              monData = null;
+            }
+          }
           const hasError = !testRes.ok || (monData?.errors && monData?.errors.length > 0 && !monData?.data?.me);
 
           if (hasError) {
-            const errDetails = monData?.errors?.[0]?.message || monData?.error_message || (await testRes.text().catch(() => "Unknown error"));
+            const errDetails = monData?.errors?.[0]?.message || monData?.error_message || rawMonText || "Unknown error";
             if (testRes.status === 401 || errDetails.includes("unauthorized") || errDetails.includes("not authenticated")) {
               await markIntegrationReconnectRequired({ clientKey: record.clientKey, tool: "monday", error: errDetails });
             }
@@ -1445,6 +1491,9 @@ export default async function handler(req, res) {
 
   } catch (err) {
     console.error("Token Broker handler error:", err);
-    return res.status(500).json({ success: false, error: err.message || "Internal Token Broker failure." });
+    return res.status(500).json({
+      success: false,
+      error: callerIsAdmin ? (err.message || "Internal Token Broker failure.") : "Internal integration verification failure."
+    });
   }
 }

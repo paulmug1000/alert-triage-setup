@@ -4472,7 +4472,10 @@ export async function runNativeExpenseSequenceDirect(
     await progress("Downloading fresh expenses from accounting software...");
     let breakdownRes = null;
     try {
-      const pullRes = await pullNativeAccountingDirectCosts(ctx, { persistToDb: !dryRun });
+      const pullRes = await pullNativeAccountingDirectCosts(ctx, {
+        persistToDb: !dryRun,
+        skipComparisonRecompute: true,
+      });
       if (pullRes?.success) {
         expPullResult = {
           newExpenses: pullRes.newExpenses || [],
@@ -4484,6 +4487,7 @@ export async function runNativeExpenseSequenceDirect(
               sheets: sheetsApi,
               injectedExpenseRows: pullRes.allExpenseData,
               dryRun,
+              skipComparisonRecompute: true,
             });
             if (breakdownRes && breakdownRes.success === false) {
               const bdErrMsg = `Error: Expense Breakdown - ${breakdownRes.error || "Failed or aborted"}`;
@@ -4512,6 +4516,8 @@ export async function runNativeExpenseSequenceDirect(
     if (!dryRun && expPullResult) {
       invalidateClientRelationalMasterCache(ctx.clientName);
       ({ masterBundle, keyInfoGrid, alertGrid, jnlsFromAppGrid, staleExpensePushDays } = await loadExpenseContextBundle_(ctx));
+      alertTab.valuesGrid = alertGrid.map((r) => [...r]);
+      alertTab.formulasGrid = alertGrid.map((r) => [...r]);
       if (Number(breakdownRes?.updated || 0) > 0) {
         const reloadedOut = await loadRelationalAutomatorWorkspace(ctx, ["Outgoings"], { sheetsApi });
         if (reloadedOut?.Outgoings) {
@@ -4748,7 +4754,11 @@ export async function runNativeExpenseSequenceDirect(
     let pulledNotesOk = false;
     try {
       if (!dryRun) {
-        const pullNotesRes2 = await pullOutgoingsNotesDirect(ctx, { sheets: sheetsApi, dryRun: false });
+        const pullNotesRes2 = await pullOutgoingsNotesDirect(ctx, {
+          sheets: sheetsApi,
+          dryRun: false,
+          skipComparisonRecompute: true,
+        });
         if (!pullNotesRes2?.success) throw new Error(pullNotesRes2?.error || "Pull outgoings notes failed.");
         pulledNotesOk = true;
       }

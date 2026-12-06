@@ -17,6 +17,7 @@ import {
   NO_END_DATE_SHEET_VALUE,
   isNoEndDateSentinel,
   stripCurrency,
+  sanitizeSpreadsheetTerms,
   generateDuplicateJobName,
   generateRenewalJobName,
   calculateRenewalDates,
@@ -184,9 +185,16 @@ export default function JobsView({
           loadJobsData(clientObj, "All");
         }
       }
-    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!jobsClient?.clientSheetId && initialClient.clientSheetId))) {
+    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!jobsClient?.clientSheetId && initialClient?.clientSheetId))) {
       prevInitialClientRef.current = initialClient;
-      const clientObj = (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === initialClient.clientName?.toLowerCase()) || initialClient;
+      const initName = (typeof initialClient === "string" ? initialClient : initialClient?.clientName)?.trim()?.toLowerCase();
+      const matched = initName
+        ? (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === initName)
+        : null;
+      const fallbackObj = typeof initialClient === "string"
+        ? (initName ? { clientName: initialClient.trim() } : null)
+        : initialClient;
+      const clientObj = matched || fallbackObj;
       setJobsClient(clientObj);
       if (clientObj?.clientSheetId) {
         loadJobsData(clientObj, "All");
@@ -1367,22 +1375,27 @@ export default function JobsView({
     setMovingInvoiceThenDeleteLoading(true);
     try {
       const realInvoices = deletingJobRealInvoices;
+      const sourceTab = deletingJob.tabName || (filterType === "pipeline" ? "Pipeline" : "Confirmed");
       for (const inv of realInvoices) {
-        await fetch("/api/triage", {
+        const moveRes = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "move_invoice_to_job",
+            clientName: jobsClient.clientName || "",
             clientSheetId: jobsClient.clientSheetId,
             masterSheetId: jobsClient.masterSheetId || "",
-            tabName: deletingJob.tabName || (filterType === "pipeline" ? "Pipeline" : "Confirmed"),
+            tabName: sourceTab,
             sourceRowNum: inv.rowNum,
             sourceSlotNum: inv.slotNum,
             sourceJobClient: inv.client || deletingJob.client,
             sourceJobName: inv.jobName || deletingJob.jobName,
+            ...(deletingJob.jobUuid ? { sourceJobUuid: deletingJob.jobUuid } : {}),
+            ...(inv.invoiceUuid ? { sourceInvoiceUuid: inv.invoiceUuid } : {}),
             invoiceRef: inv.ref,
             targetJobClient: targetJob.client,
             targetJobName: targetJob.jobName,
+            ...(targetJob.jobUuid ? { targetJobUuid: targetJob.jobUuid } : {}),
             createNewRow: true,
             targetJobLastRow: targetJob.rows?.[targetJob.rows.length - 1]?.rowNum,
             invoice: {
@@ -1394,12 +1407,18 @@ export default function JobsView({
             }
           })
         });
+        const moveData = await moveRes.json().catch(() => ({}));
+        if (!moveRes.ok || !moveData?.success) {
+          throw new Error(moveData?.error || `Failed to move invoice ${inv.ref || ""} (HTTP ${moveRes.status})`);
+        }
       }
       setMovingInvoicesForDelete(false);
       await handleDeleteJobDirect(deletingJob);
     } catch (err) {
       console.error("Error moving invoices then deleting:", err);
-      alert("Failed to move invoices before deleting: " + err.message);
+      const rawErr = err?.message || "Unknown error";
+      const safeErr = isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr);
+      alert("Failed to move invoices before deleting: " + safeErr);
     } finally {
       setMovingInvoiceThenDeleteLoading(false);
     }

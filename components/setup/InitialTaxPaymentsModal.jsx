@@ -95,10 +95,16 @@ export default function InitialTaxPaymentsModal({
   };
 
   useEffect(() => {
-    if (isOpen) {
+    reqIdRef.current++;
+    if (abortRef.current) abortRef.current.abort();
+    setData(null);
+    setFeedback(null);
+    setCorpTaxAmount("0");
+    setVatAmountsByKey({});
+    if (isOpen && clientName && masterSheetId) {
       loadTaxEstimates();
-    } else if (abortRef.current) {
-      abortRef.current.abort();
+    } else {
+      setLoading(false);
     }
     return () => {
       if (abortRef.current) abortRef.current.abort();

@@ -50,8 +50,12 @@ export async function exchangeClickUpCodeForTokens({ code, redirectUri, customCl
       "Content-Type": "application/json",
       "Accept": "application/json"
     },
-    body: JSON.stringify(bodyParams)
+    body: JSON.stringify(bodyParams),
+    redirect: "manual",
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error("ClickUp OAuth endpoint returned an unexpected redirect.");
+  }
 
   const data = await res.json();
   if (!res.ok) {

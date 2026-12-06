@@ -108,25 +108,44 @@ export default async function handler(req, res) {
               delete copy.autoUpdatesRow;
               delete copy.rowNumber;
               if (copy.integrations?.xero) {
+                const { availableTenants: _at, suggestedTenant: _st, metadata: xMeta, ...xRest } = copy.integrations.xero;
                 copy.integrations = {
                   ...copy.integrations,
                   xero: {
-                    ...copy.integrations.xero,
+                    ...xRest,
                     availableTenants: [],
-                    metadata: copy.integrations.xero.metadata
-                      ? { ...copy.integrations.xero.metadata, availableTenants: [] }
-                      : copy.integrations.xero.metadata
+                    metadata: xMeta
+                      ? (({ availableTenants: _mat, suggestedTenant: _mst, ...mRest }) => ({ ...mRest, availableTenants: [] }))(xMeta)
+                      : xMeta
                   }
                 };
               }
               if (copy.accountingStatus) {
+                const { availableTenants: _aat, suggestedTenant: _ast, metadata: aMeta, ...aRest } = copy.accountingStatus;
                 copy.accountingStatus = {
-                  ...copy.accountingStatus,
+                  ...aRest,
                   availableTenants: [],
-                  metadata: copy.accountingStatus.metadata
-                    ? { ...copy.accountingStatus.metadata, availableTenants: [] }
-                    : copy.accountingStatus.metadata
+                  metadata: aMeta
+                    ? (({ availableTenants: _maat, suggestedTenant: _mast, ...mRest }) => ({ ...mRest, availableTenants: [] }))(aMeta)
+                    : aMeta
                 };
+              }
+              if (copy.automationHealth) {
+                copy.automationHealth = {
+                  crm: copy.automationHealth.crm ? {
+                    ...copy.automationHealth.crm,
+                    ...(typeof copy.automationHealth.crm.summary === "string" ? { summary: sanitizeSpreadsheetTerms(copy.automationHealth.crm.summary) } : {}),
+                    ...(typeof copy.automationHealth.crm.signalFeedback === "string" ? { signalFeedback: sanitizeSpreadsheetTerms(copy.automationHealth.crm.signalFeedback) } : {}),
+                  } : copy.automationHealth.crm,
+                  accounting: copy.automationHealth.accounting ? {
+                    ...copy.automationHealth.accounting,
+                    ...(typeof copy.automationHealth.accounting.summary === "string" ? { summary: sanitizeSpreadsheetTerms(copy.automationHealth.accounting.summary) } : {}),
+                    ...(typeof copy.automationHealth.accounting.signalFeedback === "string" ? { signalFeedback: sanitizeSpreadsheetTerms(copy.automationHealth.accounting.signalFeedback) } : {}),
+                  } : copy.automationHealth.accounting,
+                };
+              }
+              if (typeof copy.error === "string") {
+                copy.error = "Failed to load configuration.";
               }
               return copy;
             });
@@ -456,7 +475,7 @@ export default async function handler(req, res) {
                 crm: c.crmAuto,
                 accounting: c.accAuto
               },
-              error: sessionUser.isAdmin ? cfgErr.message : sanitizeSpreadsheetTerms(cfgErr.message || "Failed to load configuration.")
+              error: sessionUser.isAdmin ? cfgErr.message : "Failed to load configuration."
             };
           }
         })
@@ -514,27 +533,43 @@ export default async function handler(req, res) {
           delete copy.autoUpdatesRow;
           delete copy.rowNumber;
           if (typeof copy.error === "string") {
-            copy.error = sanitizeSpreadsheetTerms(copy.error);
+            copy.error = "Failed to load configuration.";
           }
           if (copy.integrations?.xero) {
+            const { availableTenants: _at, suggestedTenant: _st, metadata: xMeta, ...xRest } = copy.integrations.xero;
             copy.integrations = {
               ...copy.integrations,
               xero: {
-                ...copy.integrations.xero,
+                ...xRest,
                 availableTenants: [],
-                metadata: copy.integrations.xero.metadata
-                  ? { ...copy.integrations.xero.metadata, availableTenants: [] }
-                  : copy.integrations.xero.metadata
+                metadata: xMeta
+                  ? (({ availableTenants: _mat, suggestedTenant: _mst, ...mRest }) => ({ ...mRest, availableTenants: [] }))(xMeta)
+                  : xMeta
               }
             };
           }
           if (copy.accountingStatus) {
+            const { availableTenants: _aat, suggestedTenant: _ast, metadata: aMeta, ...aRest } = copy.accountingStatus;
             copy.accountingStatus = {
-              ...copy.accountingStatus,
+              ...aRest,
               availableTenants: [],
-              metadata: copy.accountingStatus.metadata
-                ? { ...copy.accountingStatus.metadata, availableTenants: [] }
-                : copy.accountingStatus.metadata
+              metadata: aMeta
+                ? (({ availableTenants: _maat, suggestedTenant: _mast, ...mRest }) => ({ ...mRest, availableTenants: [] }))(aMeta)
+                : aMeta
+            };
+          }
+          if (copy.automationHealth) {
+            copy.automationHealth = {
+              crm: copy.automationHealth.crm ? {
+                ...copy.automationHealth.crm,
+                ...(typeof copy.automationHealth.crm.summary === "string" ? { summary: sanitizeSpreadsheetTerms(copy.automationHealth.crm.summary) } : {}),
+                ...(typeof copy.automationHealth.crm.signalFeedback === "string" ? { signalFeedback: sanitizeSpreadsheetTerms(copy.automationHealth.crm.signalFeedback) } : {}),
+              } : copy.automationHealth.crm,
+              accounting: copy.automationHealth.accounting ? {
+                ...copy.automationHealth.accounting,
+                ...(typeof copy.automationHealth.accounting.summary === "string" ? { summary: sanitizeSpreadsheetTerms(copy.automationHealth.accounting.summary) } : {}),
+                ...(typeof copy.automationHealth.accounting.signalFeedback === "string" ? { signalFeedback: sanitizeSpreadsheetTerms(copy.automationHealth.accounting.signalFeedback) } : {}),
+              } : copy.automationHealth.accounting,
             };
           }
           return copy;
@@ -549,7 +584,7 @@ export default async function handler(req, res) {
     } catch (err) {
       console.error("Multi-client integrations status error:", err);
       return res.status(500).json({
-        error: sessionUser?.isAdmin ? (err.message || "Failed to load multi-client integration statuses.") : sanitizeSpreadsheetTerms(err.message || "Failed to load integration statuses.")
+        error: sessionUser?.isAdmin ? (err.message || "Failed to load multi-client integration statuses.") : "Failed to load integration statuses."
       });
     }
   }
@@ -588,12 +623,12 @@ export default async function handler(req, res) {
     if (clientKey && !isUserAuthorizedForClient(sessionUser, clientKey)) {
       return res.status(403).json({ error: "Access denied to this client." });
     }
-    if (masterSheetId) {
-      const sheets = await getSheetsClient();
-      const sheetAuth = await verifyUserAuthorizedForSheet(sessionUser, masterSheetId, targetClient, sheets);
-      if (!sheetAuth.authorized) {
-        return res.status(sheetAuth.status || 403).json({ error: sheetAuth.error || "Access denied to this client." });
-      }
+  }
+  if (!isAdvisorLookup && masterSheetId) {
+    const sheets = await getSheetsClient();
+    const sheetAuth = await verifyUserAuthorizedForSheet(sessionUser, masterSheetId, targetClient || "", sheets);
+    if (!sheetAuth.authorized) {
+      return res.status(sheetAuth.status || 403).json({ error: sheetAuth.error || "Access denied to this client." });
     }
   }
 

@@ -381,8 +381,9 @@ export default function ScenariosView({
       yearIndex: activeYearIdx,
       currencySymbol,
       thousandsSeparator,
+      isSenior: Boolean(isSenior),
     });
-  }, [activeYear, isYear0, isScenarioDataReady, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, activeYearIdx, currencySymbol, thousandsSeparator]);
+  }, [activeYear, isYear0, isScenarioDataReady, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, activeYearIdx, currencySymbol, thousandsSeparator, isSenior]);
 
   const mutatedRows = mutatedYearData?.rows || activeYear?.rows || [];
   const showNBToFind = hasNBToFindInPerformance(performanceData) !== false;
@@ -1358,9 +1359,9 @@ export default function ScenariosView({
                     {/* Monthly Scenario Adjustment Inputs */}
                     {[
                       { key: "rev", label: isIncomeMode ? "Addl. income" : "Addl. revenue", hasBottomBorder: true },
-                      { key: "delStaff", label: "Addl. delivery staff costs", hasBottomBorder: true },
+                      ...(!isSenior ? [{ key: "delStaff", label: "Addl. delivery staff costs", hasBottomBorder: true }] : []),
                       { key: "delExp", label: "Addl. delivery expenses", hasBottomBorder: true },
-                      { key: "nonDelStaff", label: "Addl. non-delivery staff costs", hasBottomBorder: true },
+                      ...(!isSenior ? [{ key: "nonDelStaff", label: "Addl. non-delivery staff costs", hasBottomBorder: true }] : []),
                       { key: "nonDelExp", label: "Addl. non-delivery expenses", hasBottomBorder: false },
                     ].map((adjRow) => (
                       <tr

@@ -2,6 +2,7 @@ import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 export default function AddExpenseModal({ clientSheetId, clientName, onClose, onSuccess }) {
   const [name, setName] = useState("");
@@ -39,8 +40,8 @@ export default function AddExpenseModal({ clientSheetId, clientName, onClose, on
         }),
       });
 
-      const resData = await res.json();
-      if (!resData.success) {
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData.success) {
         throw new Error(resData.error || "Failed to add expense category");
       }
 
@@ -50,7 +51,7 @@ export default function AddExpenseModal({ clientSheetId, clientName, onClose, on
       onClose();
     } catch (err) {
       console.error("Add expense error:", err);
-      setError(err.message || "An unexpected error occurred");
+      setError(sanitizeSpreadsheetTerms(err?.message || "An unexpected error occurred"));
       setIsSubmitting(false);
     }
   };

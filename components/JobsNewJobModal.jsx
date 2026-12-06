@@ -489,8 +489,8 @@ export default function JobsNewJobModal({
           return;
         }
         if (String(ai.costMonth || "").toLowerCase().startsWith("[split]")) {
-          const splitObj = extractSplitMonths(ai.costMonth) || {};
-          const splitSum = Object.values(splitObj).reduce((s, v) => s + (parseFloat(v) || 0), 0);
+          const splitEntries = extractSplitMonths(ai.costMonth) || [];
+          const splitSum = splitEntries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
           if (Math.abs(splitSum - (ai.ofWhichRechgd || 0)) > 0.02) {
             setError("Invoice cost month split must add up to the invoice recharged amount.");
             return;
@@ -1468,12 +1468,11 @@ export default function JobsNewJobModal({
                                 </div>
                                 {invRechVal > 0 && (
                                   <InvoiceCostMonthControl
-                                    costMonth={inv.costMonth || ""}
+                                    value={inv.costMonth || ""}
                                     onChange={(nextCm) => updateInvoice(index, "costMonth", nextCm)}
-                                    rechargedAmount={invRechVal}
-                                    sentDate={inv.sentDate}
-                                    startDate={startDate}
-                                    endDate={endDate}
+                                    totalAmount={invRechVal}
+                                    invoiceSentDate={inv.sentDate}
+                                    jobStartDate={startDate}
                                     compact
                                   />
                                 )}

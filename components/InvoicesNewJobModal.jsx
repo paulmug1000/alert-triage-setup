@@ -4,7 +4,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/u
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import Spinner from "./Spinner";
-import { stripCurrency, parseSheetDate, toSheetDateFormat, calculatePaymentDate, validateDateRange } from "../utils/helpers";
+import { stripCurrency, parseSheetDate, toSheetDateFormat, calculatePaymentDate, validateDateRange, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useAuth } from "../hooks/useAuth";
 import DateInput from "./DateInput";
 
@@ -13,10 +13,12 @@ export default function InvoicesNewJobModal({
   invoicesClient,
   onClose,
   onSuccess,
-  onMarkPullPending
+  onMarkPullPending,
+  surface = "pma",
+  currencySymbol = "£",
 }) {
   const auth = useAuth?.() || {};
-  const isAdmin = Boolean(auth.user?.isAdmin || auth.user?.role === "Admin");
+  const isAdmin = Boolean(!auth.user?.isReadOnly && (auth.user?.isAdmin || auth.user?.role === "Admin"));
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
   const { inv } = newJobData;
@@ -95,6 +97,7 @@ export default function InvoicesNewJobModal({
 
   // Fetch client's default days to pay from DataChgAlert!B52 (Master Sheet)
   useEffect(() => {
+    if (surface === "portal") return;
     if (typeof invoicesClient?.defaultDaysToPay === "number" && !isNaN(invoicesClient.defaultDaysToPay)) {
       return;
     }
@@ -125,7 +128,7 @@ export default function InvoicesNewJobModal({
     };
     fetchDefaultDays();
     return () => { isMounted = false; };
-  }, [invoicesClient, hasExplicitOrDiff]);
+  }, [invoicesClient, hasExplicitOrDiff, surface]);
 
   const close = () => { if (!saving) onClose(); };
 
@@ -134,14 +137,14 @@ export default function InvoicesNewJobModal({
     const grossAmt = invAmountNum;
     const rechNum = hasRechargedExpenses ? (Math.round((parseFloat(ofWhichRechgd) || 0) * 100) / 100) : 0;
     if (hasRechargedExpenses && rechNum > grossAmt + 0.01) {
-      setError(`Of which recharged (£${rechNum.toFixed(2)}) cannot exceed invoice amount (£${grossAmt.toFixed(2)}).`);
+      setError(`Of which recharged (${currencySymbol}${rechNum.toFixed(2)}) cannot exceed invoice amount (${currencySymbol}${grossAmt.toFixed(2)}).`);
       return;
     }
     if (hasRechargedExpenses && rechNum > 0 && String(costMonth || "").trim().toLowerCase().startsWith("[split]")) {
       const entries = extractSplitMonths(costMonth);
       const splitSum = entries.reduce((s, e) => s + (Number(e.amount) || 0), 0);
       if (Math.abs(splitSum - rechNum) > 0.02) {
-        setError(`Split cost months (£${splitSum.toFixed(2)}) must add up to recharged amount (£${rechNum.toFixed(2)}).`);
+        setError(`Split cost months (${currencySymbol}${splitSum.toFixed(2)}) must add up to recharged amount (${currencySymbol}${rechNum.toFixed(2)}).`);
         return;
       }
     }
@@ -156,14 +159,16 @@ export default function InvoicesNewJobModal({
       return;
     }
     setSaving(true);
+    setError("");
+    const targetEndpoint = surface === "portal" ? "/api/portal/create-job-from-invoice" : "/api/triage";
     try {
       const parsedDays = parseInt(String(daysToPay).replace(/[^\d-]/g, ""), 10);
       const safeDaysToPay = !isNaN(parsedDays) && parsedDays >= 0 && parsedDays <= 365 ? parsedDays : clientDefaultDays;
 
-      const res = await fetch("/api/triage", {
+      const res = await fetch(targetEndpoint, {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "create_job_from_invoice",
+          ...(surface === "portal" ? {} : { action: "create_job_from_invoice" }),
           clientSheetId: invoicesClient?.clientSheetId,
           masterSheetId: invoicesClient?.masterSheetId,
           clientName: invoicesClient?.clientName || invoicesClient?.name || "",
@@ -184,7 +189,12 @@ export default function InvoicesNewJobModal({
         }),
       });
       const data = await res.json();
-      if (!data.success) { setError(data.error || "Failed to create job"); setSaving(false); return; }
+      if (!res.ok || !data?.success) {
+        const rawErr = data?.error || "Failed to create job";
+        setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+        setSaving(false);
+        return;
+      }
 
       if (invoicesClient?.masterSheetId) {
         onMarkPullPending(invoicesClient.masterSheetId);
@@ -213,7 +223,11 @@ export default function InvoicesNewJobModal({
       if (typeof onSuccess === "function") {
         await onSuccess(inv, createdJobSummary);
       }
-    } catch (e) { setError(e.message); setSaving(false); }
+    } catch (e) {
+      const rawErr = e?.message || "Failed to create job";
+      setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+      setSaving(false);
+    }
   };
 
   const inputStyle = { width: "100%", padding: "7px 9px", border: "1px solid #ddd", borderRadius: "5px", fontSize: "16px", boxSizing: "border-box" };
@@ -232,7 +246,7 @@ export default function InvoicesNewJobModal({
         bottom: mobileViewport ? "auto" : 0,
         height: mobileViewport ? `${mobileViewport.height}px` : undefined,
         background: "rgba(0,0,0,0.5)",
-        zIndex: 2000,
+        zIndex: 10050,
         display: "flex",
         alignItems: mobileViewport ? "stretch" : "center",
         justifyContent: "center",
@@ -274,7 +288,7 @@ export default function InvoicesNewJobModal({
           }}
         >
         <div style={{ fontSize: "12px", color: "#888", background: "#f8f8f8", borderRadius: "6px", padding: "10px", marginBottom: "16px" }}>
-          <strong>Invoice to place:</strong> #{inv.invoiceNo} - £{invAmountNum.toFixed(2)}<br />
+          <strong>Invoice to place:</strong> #{inv.invoiceNo} - {currencySymbol}{invAmountNum.toFixed(2)}<br />
           {inv.client}{inv.job ? ` - ${inv.job}` : ""} · {inv.sentDate}
         </div>
 
@@ -294,7 +308,7 @@ export default function InvoicesNewJobModal({
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
             <div>
               <label style={labelStyle}>
-                {hasRechargedExpenses ? `Fee revenue (£${isAdmin ? ", col AG" : ""})` : `Revenue (£${isAdmin ? ", col AG" : ""})`}
+                {hasRechargedExpenses ? `Fee revenue (${currencySymbol}${isAdmin ? ", col AG" : ""})` : `Revenue (${currencySymbol}${isAdmin ? ", col AG" : ""})`}
               </label>
               <input
                 style={inputStyle}
@@ -315,7 +329,7 @@ export default function InvoicesNewJobModal({
               </div>
             </div>
             <div>
-              <label style={labelStyle}>Direct costs (£{isAdmin ? ", col AH" : ""})</label>
+              <label style={labelStyle}>Direct costs ({currencySymbol}{isAdmin ? ", col AH" : ""})</label>
               <input
                 style={inputStyle}
                 type="number"

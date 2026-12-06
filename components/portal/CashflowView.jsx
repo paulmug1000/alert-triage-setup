@@ -248,17 +248,14 @@ export default function CashflowView({
 
   // CSV export function
   const handleDownloadCsv = () => {
-    const headers = ["Category / Line Item", ...rollingMonths];
-    const csvRows = [headers.join(",")];
+    const exportRows = [["Category / Line Item", ...rollingMonths]];
 
     const addCsvRow = (label, vals) => {
-      const cleanLabel = `"${label.replace(/"/g, '""')}"`;
-      const cleanVals = vals.map((v) => `"${String(v).replace(/"/g, '""')}"`);
-      csvRows.push([cleanLabel, ...cleanVals].join(","));
+      exportRows.push([label, ...vals.map((v) => (v === undefined || v === null ? "" : String(v)))]);
     };
 
     // Excluding pipeline
-    csvRows.push('"Excluding pipeline"');
+    exportRows.push(["Excluding pipeline"]);
     addCsvRow("Opening balance", exclOpening);
     addCsvRow("Net cash movement", exclNet);
     exclDetails.forEach((d) => {
@@ -267,10 +264,10 @@ export default function CashflowView({
     addCsvRow("Closing balance", exclClosing);
 
     // Spacer
-    csvRows.push('""');
+    exportRows.push([""]);
 
     // Including pipeline
-    csvRows.push('"Including pipeline"');
+    exportRows.push(["Including pipeline"]);
     addCsvRow("Opening balance", inclOpening);
     addCsvRow("Net cash movement", inclNet);
     inclDetails.forEach((d) => {
@@ -279,7 +276,7 @@ export default function CashflowView({
     addCsvRow("Closing balance", inclClosing);
 
     const dateStr = new Date().toISOString().split("T")[0];
-    downloadCsv(`Pulse_Cashflow_Forecast_${dateStr}.csv`, csvRows.join("\n"));
+    downloadCsv(`Pulse_Cashflow_Forecast_${dateStr}.csv`, exportRows);
   };
 
   // Row data definitions matching WebApp.html exactly

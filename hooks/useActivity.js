@@ -4,9 +4,10 @@ const STORAGE_KEY_PREFIX = "pulse_activity_swr_v1:";
 
 function prepareCompactActivitySnapshot(data, targetClient) {
   if (!data) return null;
-  // If targetClient is not ALL, data is single client
+  // If targetClient is not ALL, store in unified schema matching localStorage reader
   if (targetClient && targetClient !== "ALL") {
-    const events = (data.events || []).slice(0, 50).map(e => ({
+    const rawEvents = data.clients?.[targetClient]?.events || data.events || [];
+    const events = rawEvents.slice(0, 50).map(e => ({
       id: e.id,
       timestamp: e.timestamp,
       timestampMs: e.timestampMs,
@@ -26,10 +27,14 @@ function prepareCompactActivitySnapshot(data, targetClient) {
       } : undefined
     }));
     return {
-      clientName: targetClient,
-      totalEvents: data.totalEvents || events.length,
-      events,
-      cachedAt: data.cachedAt
+      clients: {
+        [targetClient]: {
+          totalEvents: data.clients?.[targetClient]?.totalEvents || data.totalEvents || events.length,
+          events,
+        },
+      },
+      allEvents: [],
+      cachedAt: data.cachedAt,
     };
   }
 
@@ -194,22 +199,21 @@ export function useActivity(automationCommanderSheetId, allOutgoingsClients) {
 
         let updatedData;
         if (targetClient && targetClient !== "ALL") {
-          // Single client response
+          // Single client response (compute synchronously from ref so snapshot & return value are defined under React 18 batching)
           const clientResult = json.data || {};
-          setActivityData((prev) => {
-            updatedData = {
-              ...prev,
-              clients: {
-                ...prev.clients,
-                [targetClient]: {
-                  events: clientResult.events || [],
-                  totalEvents: clientResult.totalEvents || 0
-                }
-              },
-              cachedAt: clientResult.cachedAt || prev.cachedAt || new Date().toISOString()
-            };
-            return updatedData;
-          });
+          const prev = activityDataRef.current || { clients: {}, allEvents: [], cachedAt: null };
+          updatedData = {
+            ...prev,
+            clients: {
+              ...(prev.clients || {}),
+              [targetClient]: {
+                events: clientResult.events || [],
+                totalEvents: clientResult.totalEvents || 0
+              }
+            },
+            cachedAt: clientResult.cachedAt || prev.cachedAt || new Date().toISOString()
+          };
+          setActivityData(updatedData);
         } else {
           // All clients response
           updatedData = json.data || { clients: {}, allEvents: [], cachedAt: null };

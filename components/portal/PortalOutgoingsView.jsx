@@ -3,7 +3,7 @@ import Spinner from "../Spinner";
 import { PortalTableSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
 import { formatMoney, parseMoney, buildExpenseCategoryDeepDiveData } from "../../services/deepDiveHelper";
-import { downloadCsv, isPlaceholderExpense } from "../../utils/helpers";
+import { downloadCsv, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import AddContractorModal from "./AddContractorModal";
 import AddExpenseModal from "./AddExpenseModal";
 import ContractorExpenseModal from "./ContractorExpenseModal";
@@ -200,17 +200,20 @@ export default function PortalOutgoingsView({
         ? buildDividendCellNoteKey(name, monthLabel)
         : buildOutgoingCellNoteKey(name, monthLabel);
 
-  // Clear optimistic allocations and local new items when fresh server data arrives
+  // Clear optimistic allocations and local new items when fresh server data arrives,
+  // without wiping active inline edits or bulk edit mode mid-typing.
   useEffect(() => {
     setOptimisticAllocs({});
     setOptimisticBlocks({});
     setOptimisticDeliveryPcts({});
     setLocalNewItems([]);
     setLocalContractorUpdates({});
-    setActiveContractorCell(null);
-    inlineContractorEditRef.current = null;
-    setInlineContractorEdit(null);
-  }, [outgoingsData]);
+    if (!inlineContractorEditRef.current && !isEditing) {
+      setActiveContractorCell(null);
+      inlineContractorEditRef.current = null;
+      setInlineContractorEdit(null);
+    }
+  }, [outgoingsData, isEditing]);
 
   // Keep open popover updated when outgoingsData refreshes
   useEffect(() => {
@@ -685,30 +688,38 @@ export default function PortalOutgoingsView({
       }
 
       const updates = [];
-      const colRange = selectedYear === 1 ? "G:R" : selectedYear === 2 ? "V:AG" : "AK:AV";
-      const [startCol, endCol] = colRange.split(":");
+      const baseColIdx = selectedYear === 1 ? 6 : selectedYear === 2 ? 21 : 36;
+      const colIdxToLetter = (colIdx) => {
+        let temp = colIdx + 1;
+        let letter = "";
+        while (temp > 0) {
+          const rem = (temp - 1) % 26;
+          letter = String.fromCharCode(65 + rem) + letter;
+          temp = Math.floor((temp - 1) / 26);
+        }
+        return letter;
+      };
 
       itemsList.forEach((item) => {
         const edits = editValues[item.rowNumber];
         if (edits) {
           const origAlloc = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-          const safeEdits = edits.map((v, idx) => {
+          edits.forEach((v, idx) => {
             const isLocked = category === "expenses"
               ? Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[idx])
               : category === "contractors"
                 ? Boolean(item.lockedCells?.[selectedYear]?.[idx])
                 : false;
-            return isLocked ? (origAlloc[idx] !== undefined ? origAlloc[idx] : `${currencySymbol}0`) : v;
+            if (isLocked) return;
+            const origVal = origAlloc[idx] !== undefined ? origAlloc[idx] : `${currencySymbol}0`;
+            if (v !== origVal) {
+              const colLetter = colIdxToLetter(baseColIdx + idx);
+              updates.push({
+                range: `Outgoings!${colLetter}${item.rowNumber}`,
+                values: [[v]],
+              });
+            }
           });
-
-          const hasChanged = safeEdits.some((v, idx) => v !== origAlloc[idx]);
-
-          if (hasChanged) {
-            updates.push({
-              range: `Outgoings!${startCol}${item.rowNumber}:${endCol}${item.rowNumber}`,
-              values: [safeEdits],
-            });
-          }
         }
 
         // For Dividends: Check if Delivery % (Col E) changed
@@ -740,8 +751,8 @@ export default function PortalOutgoingsView({
           }),
         });
 
-        const resData = await res.json();
-        if (!resData.success) {
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData.success) {
           throw new Error(resData.error || "Failed to save outgoings data");
         }
 
@@ -766,7 +777,7 @@ export default function PortalOutgoingsView({
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error("Save outgoings error:", err);
-      setSaveError(err.message || "An error occurred while saving.");
+      setSaveError(isAdmin ? (err?.message || "An error occurred while saving.") : sanitizeSpreadsheetTerms(err?.message || "An error occurred while saving."));
     } finally {
       setIsSaving(false);
     }
@@ -1140,11 +1151,12 @@ export default function PortalOutgoingsView({
                               {expandedRows.has(item.rowNumber || idx) ? "▼" : "▶"}
                             </button>
                           )}
-                          {category === "contractors" ? (
+                          {category === "contractors" && !isReadOnly ? (
                             <span
                               onClick={() =>
                                 setEditingContractor({
                                   sheetRow: item.rowNumber,
+                                  outgoingItemUuid: item.outgoingItemUuid || null,
                                   name: item.name,
                                   vatFlag: item.vat || "Yes",
                                   invTiming: item.invoiceTiming || "Next",
@@ -1302,9 +1314,10 @@ export default function PortalOutgoingsView({
                                           allBlocks: monthBlocks,
                                           selectedYear,
                                           mIdx,
+                                          isMonthLocked: isMonthLockedForNonAdmin,
                                         });
                                       }}
-                                      title={`Click to edit · ${b.description || "Expense"} · ${status}${billSum?.count ? ` · ${billSum.count} note${billSum.count === 1 ? "" : "s"}` : ""}`}
+                                      title={`${(isReadOnly || isMonthLockedForNonAdmin) ? "Click to view" : "Click to edit"} · ${b.description || "Expense"} · ${status}${billSum?.count ? ` · ${billSum.count} note${billSum.count === 1 ? "" : "s"}` : ""}`}
                                       style={{
                                         padding: "2px 5px",
                                         borderRadius: "4px",
@@ -1356,6 +1369,7 @@ export default function PortalOutgoingsView({
                                         allBlocks: monthBlocks,
                                         selectedYear,
                                         mIdx,
+                                        isMonthLocked: isMonthLockedForNonAdmin,
                                       });
                                     }}
                                     title={`Add expense for ${item.name} (${mLabel})`}
@@ -2083,6 +2097,10 @@ export default function PortalOutgoingsView({
           allBlocks={contractorModalConfig.allBlocks}
           clientSheetId={clientSheetId}
           clientName={clientName}
+          isReadOnly={isReadOnly}
+          isMonthLocked={Boolean(contractorModalConfig.isMonthLocked)}
+          thousandsSeparator={thousandsSeparator}
+          currencySymbol={currencySymbol}
           onClose={() => setContractorModalConfig(null)}
           onSaveSuccess={(updatedBlocks) => {
             const { contractor, selectedYear: sYr, mIdx } = contractorModalConfig;
@@ -2119,10 +2137,17 @@ export default function PortalOutgoingsView({
         />
       )}
 
-      {editingContractor && (
+      {editingContractor && !isReadOnly && (
         <OutgoingsEditVendorModal
           contractor={editingContractor}
-          outgoingsClient={{ clientSheetId, clientName }}
+          outgoingItemUuid={editingContractor.outgoingItemUuid || null}
+          outgoingsClient={{
+            clientSheetId,
+            clientName,
+            masterSheetId: outgoingsData?.masterSheetId || "",
+          }}
+          surface="portal"
+          isReadOnly={isReadOnly}
           onClose={() => setEditingContractor(null)}
           onUpdated={(updated) => {
             if (updated) {

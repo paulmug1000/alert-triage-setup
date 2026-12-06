@@ -49,8 +49,12 @@ export async function exchangeMondayCodeForTokens({ code, redirectUri, customCli
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept": "application/json"
     },
-    body: bodyParams.toString()
+    body: bodyParams.toString(),
+    redirect: "manual",
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error("Monday.com OAuth endpoint returned an unexpected redirect.");
+  }
 
   const data = await res.json();
   if (!res.ok) {
@@ -81,8 +85,12 @@ export async function refreshMondayTokens(refreshToken, customClientId, customCl
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept": "application/json"
     },
-    body: bodyParams.toString()
+    body: bodyParams.toString(),
+    redirect: "manual",
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error("Monday.com OAuth endpoint returned an unexpected redirect.");
+  }
 
   const data = await res.json();
   if (!res.ok) {

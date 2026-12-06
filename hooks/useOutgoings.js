@@ -102,6 +102,8 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
   const loadOutgoings = async (client, bypassCache = false, silent = false, backgroundRefreshInbox = false) => {
     if (!client) return;
     if (outgoingsClient?.clientSheetId !== client.clientSheetId) {
+      setOutgoingsData(null);
+      setOutgoingsInbox([]);
       setDirectCostsJobs(null);
     }
     setOutgoingsClient(client);
@@ -136,6 +138,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
 
     if (hasGridCached) {
       setOutgoingsData({
+        clientSheetId: client.clientSheetId,
         contractors: cachedGrid.data.contractors,
         months: cachedGrid.data.months,
         directCostsMode: cachedGrid.data.directCostsMode || cachedInbox?.data?.directCostsMode || client?.directCostsMode || "Contractors",
@@ -165,28 +168,26 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
 
     const applyGridData = (gridData, fetchEpoch = null) => {
       if (gridData?.success) {
-        setOutgoingsData(prev => {
-          const fresh = gridData.contractors || [];
-          const merged = [...fresh];
-          if (prev?.contractors) {
-            for (const c of prev.contractors) {
-              if (!merged.some(m => m.sheetRow === c.sheetRow || (m.name || "").toLowerCase().trim() === (c.name || "").toLowerCase().trim())) {
-                merged.unshift(c);
-              }
-            }
-          }
-          const mergedGridData = {
-            ...gridData,
-            contractors: merged,
-          };
-          setCachedClientData(client.clientSheetId, "outgoings", mergedGridData, fetchEpoch);
-          return {
-            contractors: merged,
-            months: gridData.months,
-            directCostsMode: gridData.directCostsMode || prev?.directCostsMode || client?.directCostsMode || "Contractors",
-            makingUpCos: gridData.makingUpCos || prev?.makingUpCos || null,
-          };
-        });
+        const fresh = gridData.contractors || [];
+        const cachedPayload = {
+          ...gridData,
+          contractors: fresh,
+        };
+        setCachedClientData(client.clientSheetId, "outgoings", cachedPayload, fetchEpoch);
+        setOutgoingsData(prev => ({
+          clientSheetId: client.clientSheetId,
+          contractors: fresh,
+          months: gridData.months,
+          directCostsMode:
+            gridData.directCostsMode ||
+            (prev?.clientSheetId === client.clientSheetId ? prev?.directCostsMode : null) ||
+            client?.directCostsMode ||
+            "Contractors",
+          makingUpCos:
+            gridData.makingUpCos ||
+            (prev?.clientSheetId === client.clientSheetId ? prev?.makingUpCos : null) ||
+            null,
+        }));
         if (!silent) {
           if (getCurrentMonthIndex(gridData.months) >= 0) {
             setOutgoingsMonthOffset(computeDefaultMonthOffset(gridData.months));
@@ -238,28 +239,31 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
           return allInboxIds.has(id) || allInboxIds.has(clean) || activeLocalAssignedIds.has(id) || activeLocalAssignedIds.has(clean);
         };
 
+        const prunedIdsToRemove = [];
         setAssignedByClient(prev => {
           const next = { ...prev };
           const existingIds = prev[client.clientName] || new Set();
           const pruned = new Set([...existingIds].filter(id => shouldKeepAssignedId(id)));
           if (pruned.size > 0) next[client.clientName] = pruned;
           else delete next[client.clientName];
-
-          setAssignedAppIds(prevGlobal => {
-            const nextGlobal = new Set(prevGlobal);
-            const cNorm = client.clientName ? String(client.clientName).trim().toLowerCase() : "";
-            for (const id of existingIds) {
-              if (!shouldKeepAssignedId(id)) {
-                nextGlobal.delete(id);
-                const clean = String(id).replace(/^#/, "");
-                nextGlobal.delete(clean);
-                if (cNorm) nextGlobal.delete(`${cNorm}::${clean}`);
-              }
+          for (const id of existingIds) {
+            if (!shouldKeepAssignedId(id)) {
+              prunedIdsToRemove.push(id);
             }
-            return nextGlobal;
-          });
-
+          }
           return next;
+        });
+
+        setAssignedAppIds(prevGlobal => {
+          const nextGlobal = new Set(prevGlobal);
+          const cNorm = client.clientName ? String(client.clientName).trim().toLowerCase() : "";
+          for (const id of prunedIdsToRemove) {
+            nextGlobal.delete(id);
+            const clean = String(id).replace(/^#/, "");
+            nextGlobal.delete(clean);
+            if (cNorm) nextGlobal.delete(`${cNorm}::${clean}`);
+          }
+          return nextGlobal;
         });
 
         fetch("/api/triage", {

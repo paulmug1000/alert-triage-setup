@@ -33,8 +33,8 @@ import {
   invalidateClientNativeCalcCache,
 } from "./nativeClientCalcService.js";
 import { resolveAuthoritativeJobAnchor } from "./relationalJobsService.js";
-import { checkAndSyncClientSheetBridge } from "./clientSheetBridgeService.js";
 import { applyExternalSheetJobUpdatesDirect } from "./relationalViewsService.js";
+import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
 import { isCrmDeal } from "../utils/helpers.js";
 
 export const SERVICE_ACCOUNT_EMAIL = "alert-triage-backend@automation-commander.iam.gserviceaccount.com";
@@ -160,12 +160,12 @@ export function parseExternalNumericValue(unformattedVal, formattedVal) {
   }
   normalized = normalized.replace(/[£$€¥,\s]/g, "");
   if (!/^-?\d+(?:\.\d+)?$/.test(normalized)) {
-    return { ok: false, error: `External cell value "${candidate}" is not numeric.` };
+    return { ok: false, error: "External cell value is not numeric." };
   }
   let parsed = parseFloat(normalized);
   if (negativeParens && parsed > 0) parsed = -parsed;
   if (!Number.isFinite(parsed)) {
-    return { ok: false, error: `External cell value "${candidate}" is not a valid number.` };
+    return { ok: false, error: "External cell value is not a valid number." };
   }
   return { ok: true, value: Math.round(parsed * 100) / 100 };
 }
@@ -179,28 +179,45 @@ async function getExternalRawSheets_() {
   return after;
 }
 
-function formatGoogleSheetAccessError_(err, spreadsheetId) {
+export function formatGoogleSheetAccessError_(err, spreadsheetId, { isSysAdmin = false } = {}) {
   const status = Number(err?.code || err?.status || err?.response?.status || 0);
   const rawMsg = String(err?.message || "");
   if (status === 403 || /permission|caller does not have/i.test(rawMsg)) {
-    return `Access denied to Google Sheet (${spreadsheetId}). Please share the sheet with ${SERVICE_ACCOUNT_EMAIL} (Viewer access).`;
+    return isSysAdmin
+      ? `Access denied to Google Sheet (${spreadsheetId}). Please share the sheet with ${SERVICE_ACCOUNT_EMAIL} (Viewer access).`
+      : "Access denied to the external Google Sheet. Please check sharing permissions or contact your administrator.";
   }
   if (status === 404 || /requested entity was not found/i.test(rawMsg)) {
-    return `Google Sheet (${spreadsheetId}) was not found. Check the URL and ensure it is shared with ${SERVICE_ACCOUNT_EMAIL}.`;
+    return isSysAdmin
+      ? `Google Sheet (${spreadsheetId}) was not found. Check the URL and ensure it is shared with ${SERVICE_ACCOUNT_EMAIL}.`
+      : "The external Google Sheet could not be found. Please check the link or contact your administrator.";
   }
   if (/unable to parse range/i.test(rawMsg)) {
-    return "Tab name or cell coordinate was not found in the external Google Sheet.";
+    return isSysAdmin
+      ? "Tab name or cell coordinate was not found in the external Google Sheet."
+      : "The selected worksheet or cell could not be found in the external Google Sheet.";
   }
-  return rawMsg || "Failed to read from the external Google Sheet.";
+  return isSysAdmin && rawMsg ? rawMsg : "Failed to read from the external Google Sheet.";
 }
 
 /**
  * Inspects an external Google Sheet and lists its tabs.
  */
-export async function inspectExternalGoogleSheet({ spreadsheetUrl }) {
+export async function inspectExternalGoogleSheet({ spreadsheetUrl, isSysAdmin = false, sheets = null }) {
   const urlRes = parseGoogleSpreadsheetUrl(spreadsheetUrl);
   if (!urlRes.ok) {
     return { ok: false, error: urlRes.error };
+  }
+  try {
+    const sheetsForCheck = sheets || (await getSheetsClient());
+    await assertExternalCrmSpreadsheet(sheetsForCheck, urlRes.spreadsheetId);
+  } catch (guardErr) {
+    return {
+      ok: false,
+      error: isSysAdmin
+        ? (guardErr?.message || "Access denied: Cannot inspect internal resource.")
+        : "Access denied: This resource cannot be linked as an external source.",
+    };
   }
   const rawSheets = await getExternalRawSheets_();
   try {
@@ -233,7 +250,7 @@ export async function inspectExternalGoogleSheet({ spreadsheetUrl }) {
   } catch (err) {
     return {
       ok: false,
-      error: formatGoogleSheetAccessError_(err, urlRes.spreadsheetId),
+      error: formatGoogleSheetAccessError_(err, urlRes.spreadsheetId, { isSysAdmin }),
     };
   }
 }
@@ -241,13 +258,25 @@ export async function inspectExternalGoogleSheet({ spreadsheetUrl }) {
 /**
  * Previews and validates a single numeric cell from an external Google Sheet.
  */
-export async function previewExternalSheetCell({ spreadsheetUrl, sheetName, cellRef }) {
+export async function previewExternalSheetCell({ spreadsheetUrl, sheetName, cellRef, isSysAdmin = false, sheets = null }) {
   const urlRes = parseGoogleSpreadsheetUrl(spreadsheetUrl);
   if (!urlRes.ok) return { ok: false, error: urlRes.error };
   const tabRes = normalizeSheetTabName(sheetName);
   if (!tabRes.ok) return { ok: false, error: tabRes.error };
   const cellRes = normalizeCellRef(cellRef);
   if (!cellRes.ok) return { ok: false, error: cellRes.error };
+
+  try {
+    const sheetsForCheck = sheets || (await getSheetsClient());
+    await assertExternalCrmSpreadsheet(sheetsForCheck, urlRes.spreadsheetId);
+  } catch (guardErr) {
+    return {
+      ok: false,
+      error: isSysAdmin
+        ? (guardErr?.message || "Access denied: Cannot inspect internal resource.")
+        : "Access denied: This resource cannot be linked as an external source.",
+    };
+  }
 
   const a1Range = buildQuotedA1Range(tabRes.sheetName, cellRes.cellRef);
   const rawSheets = await getExternalRawSheets_();
@@ -287,7 +316,7 @@ export async function previewExternalSheetCell({ spreadsheetUrl, sheetName, cell
   } catch (err) {
     return {
       ok: false,
-      error: formatGoogleSheetAccessError_(err, urlRes.spreadsheetId),
+      error: formatGoogleSheetAccessError_(err, urlRes.spreadsheetId, { isSysAdmin }),
     };
   }
 }
@@ -490,6 +519,7 @@ async function invalidateClientAfterExternalSync_(sheets, ctx, dirtyTabs = ["Con
     ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
   ).catch(() => { });
   if (ctx?.clientName) {
+    const { checkAndSyncClientSheetBridge } = await import("./clientSheetBridgeService.js");
     await checkAndSyncClientSheetBridge(ctx.clientName, {
       direction: "both",
       dirtyTabsHint: Array.isArray(dirtyTabs) && dirtyTabs.length > 0 ? dirtyTabs : ["Confirmed", "Pipeline"],
@@ -586,7 +616,13 @@ export async function linkJobFieldToExternalSheet({
     );
   }
 
-  const preview = await previewExternalSheetCell({ spreadsheetUrl, sheetName, cellRef });
+  const preview = await previewExternalSheetCell({
+    spreadsheetUrl,
+    sheetName,
+    cellRef,
+    isSysAdmin: true,
+    sheets: sheetsApi,
+  });
   if (!preview.ok) {
     throw Object.assign(new Error(preview.error), { statusCode: 400 });
   }

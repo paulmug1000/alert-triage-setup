@@ -1,0 +1,664 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 10 STAGE 0: DIRECT RELATIONAL BRIDGE INBOUND COMMITTER
+ * ============================================================================
+ * Commits 3-way merged Google Sheet edits directly into normalized PostgreSQL /
+ * Supabase tables, evaluates intra-job semantic formulas, runs Pure Relational
+ * calc recalculation & native Master Comparisons, and executes hard
+ * read-after-write persistence checks from SQL — with zero dependency on
+ * `saveVirtualTabGrid_`, `getOrLoadVirtualTabGrid_`, or `_gridMemoryCache`.
+ * ============================================================================
+ */
+
+import { getSupabaseAdmin } from "../supabaseClient.js";
+import {
+  preloadClientRelationalJobsBundle,
+  reconcileClientRelationalJobsFromGrids,
+} from "../relationalJobsService.js";
+import { reconcileClientOperatingInputsFromGrids } from "../relationalInputsService.js";
+import {
+  reconcileClientFinancialsFromGrids,
+  invalidateClientRelationalFinancialsCache,
+} from "../relationalFinancialsService.js";
+import {
+  extractTypedKeyInfoFromGrids,
+  loadTenantKeyInfo,
+  upsertTenantKeyInfo,
+} from "../tenantKeyInfoService.js";
+import { synthesizeJobCalcsGrid } from "../calcEngine/jobCalcsGridSynthesizer.js";
+import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
+import { syncRelationalJobCustomFormulasDirect_ } from "../relationalJobFormulaSyncService.js";
+import {
+  computeAndPersistNativeMasterComparisons,
+  invalidateClientNativeMasterCompCache,
+} from "../nativeMasterComparisonService.js";
+import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js";
+import {
+  compileJobEntityA1FormulaToSemantic,
+  evaluateJobSemanticFormulasInMemory,
+} from "./sheetBridgeFormulaCompiler.js";
+import { projectRelationalTabsForBridge, projectRelationalTabForBridge } from "./sheetBridgeProjector.js";
+import {
+  JOB_COL_TO_FIELD,
+  INVOICE_REL_TO_FIELD,
+  EXPENSE_REL_TO_FIELD,
+} from "../phase8BridgeLayoutService.js";
+
+if (typeof window !== "undefined") {
+  throw new Error(
+    "SECURITY VIOLATION: services/sheetBridge/sheetBridgeInboundCommitter.js must never run in browser code."
+  );
+}
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const INPUT_TABS_SET = new Set(["Salaries", "Outgoings", "OutgNotes", "NBtoFind", "Budget", "Cash"]);
+const NOTE_TABS_SET = new Set(["Confirmed", "Pipeline", "Outgoings", "Cash", "Salaries", "NBtoFind", "Budget"]);
+const PERF_EDITABLE_ROWS = [2, 8, 9, 16, 17, 24, 25, 32, 42, 55, 72];
+const DEFAULT_PERF_ROW_META = {
+  2: { section: "header", line_label: "Forecast / Actual" },
+  55: { section: "tax", line_label: "Corporation tax rate (cashflow)" },
+  72: { section: "tax", line_label: "Corporation tax rate (actual)" },
+};
+const MASTER_COMP_AFFECTING_TABS = new Set(["Confirmed", "Pipeline", "Outgoings", "OutgNotes", "KeyInfo"]);
+
+function isMissingSemanticColumnErr_(err) {
+  const msg = String(err?.message || err || "");
+  const code = String(err?.code || "");
+  return (
+    code === "42703" ||
+    code === "PGRST204" ||
+    /semantic_formulas.*does not exist|could not find.*semantic_formulas/i.test(msg)
+  );
+}
+
+function mapClientTabsToMasterCompDomains_(tabs = []) {
+  const domainSet = new Set();
+  for (const t of tabs) {
+    if (t === "KeyInfo") return null;
+    if (t === "Confirmed") {
+      domainSet.add("inv");
+      domainSet.add("dir");
+      domainSet.add("crm");
+    } else if (t === "Pipeline") {
+      domainSet.add("crm");
+    } else if (t === "Outgoings" || t === "OutgNotes") {
+      domainSet.add("dir");
+    }
+  }
+  return [...domainSet];
+}
+
+function sliceFixedRow_(arr, start, len) {
+  const out = [];
+  for (let i = 0; i < len; i++) {
+    const v = arr[start + i];
+    out.push(v === undefined || v === null ? "" : v);
+  }
+  return out;
+}
+
+function parsePerfTotalOrNull_(arr, primaryCol, altCol) {
+  for (const c of [primaryCol, altCol]) {
+    const raw = arr[c];
+    if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+    let s = String(raw ?? "").replace(/[£$€,\s]/g, "").trim();
+    if (!s) continue;
+    const isPct = s.endsWith("%");
+    if (isPct) s = s.slice(0, -1).trim();
+    if (/^\((.*)\)$/.test(s)) s = `-${s.slice(1, -1).trim()}`;
+    if (s && /^-?\d+(?:\.\d+)?$/.test(s)) {
+      const n = Number(s);
+      return isPct ? n / 100 : n;
+    }
+  }
+  return null;
+}
+
+async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, tenantKeyInfo) {
+  if (!supabase || !ctx?.clientId || !Array.isArray(jobTabs) || jobTabs.length === 0) return;
+  const includeConfirmed = jobTabs.includes("Confirmed");
+  const includePipeline = jobTabs.includes("Pipeline");
+  const bundle = await preloadClientRelationalJobsBundle(ctx, { includeConfirmed, includePipeline }).catch(() => null);
+  if (!bundle) return;
+
+  const jobUpdates = [];
+  const invUpdates = [];
+  const expUpdates = [];
+
+  for (const tabName of jobTabs) {
+    const jobs = tabName === "Pipeline" ? bundle.jobsByTab?.Pipeline || [] : bundle.jobsByTab?.Confirmed || [];
+    const layoutByKey = bundle.bridgeLayoutByTab?.[tabName] || new Map();
+
+    for (const job of jobs) {
+      const jobPin = layoutByKey.get(`job:${job.id}`) || null;
+      const parentRow1 = Number(jobPin?.sheet_row_num || job.sheet_row_num || 0);
+      if (!Number.isInteger(parentRow1) || parentRow1 < 2) continue;
+      const invs = [...(bundle.invoicesByJobId?.get(job.id) || [])].sort(
+        (a, b) => (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0)
+      );
+      const exps = [...(bundle.expensesByJobId?.get(job.id) || [])].sort(
+        (a, b) => (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0)
+      );
+
+      const invPlacements = invs.map((inv, idx) => {
+        const pin = layoutByKey.get(`job_invoice:${inv.id}`) || null;
+        const rowOffset = Number(pin?.row_offset ?? inv.row_offset ?? 0);
+        const slotIndex = Number(pin?.slot_index ?? inv.slot_index ?? 0);
+        return {
+          invoice: inv,
+          orderIdx: Number.isInteger(Number(inv.slot_order)) ? Number(inv.slot_order) : idx,
+          rowNum: Number(pin?.sheet_row_num || parentRow1 + rowOffset),
+          rowOffset,
+          slotIndex,
+        };
+      });
+      const expPlacements = exps.map((exp, idx) => {
+        const pin = layoutByKey.get(`job_expense:${exp.id}`) || null;
+        const rowOffset = Number(pin?.row_offset ?? exp.row_offset ?? 0);
+        const slotIndex = Number(pin?.slot_index ?? exp.slot_index ?? 0);
+        return {
+          expense: exp,
+          orderIdx: Number.isInteger(Number(exp.slot_order)) ? Number(exp.slot_order) : idx,
+          rowNum: Number(pin?.sheet_row_num || parentRow1 + rowOffset),
+          rowOffset,
+          slotIndex,
+        };
+      });
+
+      const isJobCosting = Boolean(job.is_job_costing);
+      const compileEntityMap = (entityType, itemRow1, slotIndex, fieldFormulas = {}, customFormulas = {}, colToField) => {
+        const nextSem = {};
+        const seen = new Map();
+        for (const [k, v] of Object.entries(fieldFormulas || {})) {
+          if (!PROTOTYPE_KEYS.has(k) && !k.startsWith("fg:") && typeof v === "string" && v.trim().startsWith("=")) {
+            seen.set(k, v.trim());
+          }
+        }
+        for (const [k, v] of Object.entries(customFormulas || {})) {
+          if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || typeof v !== "string" || !v.trim().startsWith("=")) {
+            continue;
+          }
+          const cIdx = Number.parseInt(k, 10);
+          const fName = Number.isInteger(cIdx) ? colToField.get(cIdx) : k;
+          if (fName && !seen.has(fName)) {
+            seen.set(fName, v.trim());
+          }
+        }
+        for (const [fieldName, rawF] of seen.entries()) {
+          if (PROTOTYPE_KEYS.has(fieldName)) continue;
+          const compiled = compileJobEntityA1FormulaToSemantic(rawF, {
+            tabName,
+            isJobCosting,
+            entityType,
+            parentRow1,
+            itemRow1,
+            slotIndex,
+            invPlacements,
+            expPlacements,
+          });
+          if (compiled.ok && compiled.kind === "semantic" && compiled.semanticFormula) {
+            nextSem[fieldName] = compiled.semanticFormula;
+          }
+        }
+        return nextSem;
+      };
+
+      const nextJobSem = compileEntityMap(
+        "job",
+        parentRow1,
+        null,
+        job.field_formulas,
+        job.custom_formulas,
+        JOB_COL_TO_FIELD
+      );
+      const nextJobCopy = { ...job, semantic_formulas: nextJobSem };
+      const nextInvsCopy = invs.map((inv, idx) => {
+        const p = invPlacements[idx];
+        const nextSem = compileEntityMap(
+          "job_invoice",
+          p.rowNum,
+          p.slotIndex,
+          inv.field_formulas,
+          inv.custom_formulas,
+          INVOICE_REL_TO_FIELD
+        );
+        return { ...inv, semantic_formulas: nextSem };
+      });
+      const nextExpsCopy = exps.map((exp, idx) => {
+        const p = expPlacements[idx];
+        const nextSem = compileEntityMap(
+          "job_expense",
+          p.rowNum,
+          p.slotIndex,
+          exp.field_formulas,
+          exp.custom_formulas,
+          EXPENSE_REL_TO_FIELD
+        );
+        return { ...exp, semantic_formulas: nextSem };
+      });
+
+      const hasAnySem =
+        Object.keys(nextJobSem).length > 0 ||
+        nextInvsCopy.some((x) => Object.keys(x.semantic_formulas || {}).length > 0) ||
+        nextExpsCopy.some((x) => Object.keys(x.semantic_formulas || {}).length > 0) ||
+        Object.keys(job.semantic_formulas || {}).length > 0 ||
+        invs.some((x) => Object.keys(x.semantic_formulas || {}).length > 0) ||
+        exps.some((x) => Object.keys(x.semantic_formulas || {}).length > 0);
+
+      if (!hasAnySem) continue;
+
+      const evalRes = evaluateJobSemanticFormulasInMemory({
+        job: nextJobCopy,
+        invoices: nextInvsCopy,
+        expenses: nextExpsCopy,
+        tenantKeyInfo: tenantKeyInfo || {},
+      });
+
+      if (JSON.stringify(job.semantic_formulas || {}) !== JSON.stringify(nextJobSem)) {
+        jobUpdates.push({
+          id: job.id,
+          semantic_formulas: nextJobSem,
+        });
+      }
+      invs.forEach((orig, idx) => {
+        const updated = evalRes.invoices[idx];
+        if (!orig?.id || !updated) return;
+        const semChanged = JSON.stringify(orig.semantic_formulas || {}) !== JSON.stringify(updated.semantic_formulas || {});
+        if (semChanged) {
+          invUpdates.push({
+            id: orig.id,
+            semantic_formulas: updated.semantic_formulas || {},
+          });
+        }
+      });
+      exps.forEach((orig, idx) => {
+        const updated = evalRes.expenses[idx];
+        if (!orig?.id || !updated) return;
+        const semChanged = JSON.stringify(orig.semantic_formulas || {}) !== JSON.stringify(updated.semantic_formulas || {});
+        if (semChanged) {
+          expUpdates.push({
+            id: orig.id,
+            semantic_formulas: updated.semantic_formulas || {},
+          });
+        }
+      });
+    }
+  }
+
+  for (const [tableName, patchList] of [
+    ["pulse_jobs", jobUpdates],
+    ["pulse_job_invoices", invUpdates],
+    ["pulse_job_expenses", expUpdates],
+  ]) {
+    if (patchList.length === 0) continue;
+    for (const row of patchList) {
+      const { error } = await supabase
+        .from(tableName)
+        .update({ semantic_formulas: row.semantic_formulas })
+        .eq("client_id", ctx.clientId)
+        .eq("id", row.id);
+      if (error) {
+        if (isMissingSemanticColumnErr_(error)) return;
+        throw new Error(`Failed persisting ${tableName}.semantic_formulas: ${error.message}`);
+      }
+    }
+  }
+}
+
+async function commitPerformanceInboundRows_(supabase, ctx, perfGridValues = []) {
+  if (!supabase || !ctx?.clientId || !Array.isArray(perfGridValues) || perfGridValues.length === 0) return;
+
+  const { data: existingPerfRows, error: perfFetchErr } = await supabase
+    .from("pulse_financial_statements")
+    .select("id, row_index, section, line_label, raw_row")
+    .eq("client_id", ctx.clientId)
+    .eq("statement_type", "performance")
+    .in("row_index", PERF_EDITABLE_ROWS);
+  if (perfFetchErr) {
+    throw new Error(`Failed loading Performance rows (${ctx.clientName}): ${perfFetchErr.message}`);
+  }
+
+  const existingByRow = new Map((existingPerfRows || []).map((r) => [Number(r.row_index), r]));
+  const nowIso = new Date().toISOString();
+  const perfUpserts = [];
+
+  for (const rowNum of PERF_EDITABLE_ROWS) {
+    const r0 = rowNum - 1;
+    const gridRow = perfGridValues[r0];
+    const existingStmt = existingByRow.get(rowNum);
+    if (!Array.isArray(gridRow) && !existingStmt) continue;
+    const updatedRow = Array.isArray(gridRow) ? [...gridRow] : [...(existingStmt?.raw_row || [])];
+    const defaultMeta = DEFAULT_PERF_ROW_META[rowNum] || { section: "", line_label: "" };
+    perfUpserts.push({
+      client_id: ctx.clientId,
+      client_name: ctx.clientName,
+      statement_type: "performance",
+      row_index: rowNum,
+      section: existingStmt?.section || defaultMeta.section,
+      line_label: existingStmt?.line_label || String(updatedRow[0] || defaultMeta.line_label).trim(),
+      fy1_months: sliceFixedRow_(updatedRow, 6, 12),
+      fy1_total: parsePerfTotalOrNull_(updatedRow, 19, 18),
+      fy2_months: sliceFixedRow_(updatedRow, 21, 12),
+      fy2_total: parsePerfTotalOrNull_(updatedRow, 34, 33),
+      fy3_months: sliceFixedRow_(updatedRow, 36, 12),
+      fy3_total: parsePerfTotalOrNull_(updatedRow, 49, 48),
+      raw_row: updatedRow,
+      updated_at: nowIso,
+    });
+  }
+
+  if (perfUpserts.length > 0) {
+    const { error: perfUpdErr } = await supabase
+      .from("pulse_financial_statements")
+      .upsert(perfUpserts, { onConflict: "client_id,statement_type,row_index" });
+    if (perfUpdErr) {
+      throw new Error(`Failed saving Performance rows (${ctx.clientName}): ${perfUpdErr.message}`);
+    }
+    invalidateClientRelationalFinancialsCache(ctx.clientName);
+  }
+}
+
+async function commitKeyInfoInboundDirect_(supabase, ctx, keyInfoGridRec) {
+  if (!supabase || !ctx?.clientId || !Array.isArray(keyInfoGridRec?.values) || keyInfoGridRec.values.length === 0) {
+    return;
+  }
+  await reconcileClientFinancialsFromGrids(ctx, ["KeyInfo"], {
+    source: "in_memory",
+    preloadedGrids: {
+      KeyInfo: {
+        values_grid: keyInfoGridRec.values,
+        formulas_grid: keyInfoGridRec.formulas || keyInfoGridRec.values,
+        notes_grid: keyInfoGridRec.notes || {},
+      },
+    },
+  });
+  const existingTki = await loadTenantKeyInfo(ctx.clientId, { supabase, bypassCache: true }).catch(() => null);
+  const payload = extractTypedKeyInfoFromGrids({
+    clientId: ctx.clientId,
+    clientName: ctx.clientName,
+    normalizedKey: ctx.normalizedKey || String(ctx.clientName || "").trim().toLowerCase().replace(/[^a-z0-9]/g, ""),
+    clientKeyInfoGrid: keyInfoGridRec.values,
+    existingTenantKeyInfo: existingTki,
+    preserveMasterOnlyFields: true,
+  });
+  await upsertTenantKeyInfo(ctx, payload, { supabase });
+}
+
+/**
+ * Verifies against freshly reloaded SQL projections that every inbound Sheet
+ * edit and cell note persisted cleanly (aborting baseline update on failure).
+ */
+export async function verifyInboundBridgePersistenceDirect({
+  ctx,
+  mergeResults = [],
+  inboundAppliedTabs = [],
+  areBridgeCellsEquivalent,
+  isBridgeTextOnlyCell,
+  isCellInEditableBridgePosition,
+}) {
+  if (!ctx?.clientId || !Array.isArray(inboundAppliedTabs) || inboundAppliedTabs.length === 0) {
+    return;
+  }
+
+  const verifyTabs = new Set();
+  for (const item of mergeResults) {
+    if (!inboundAppliedTabs.includes(item.tabName)) continue;
+    const cellChanges = item.merge.inboundCellChanges || [];
+    const noteChanges = item.merge.inboundNoteChanges || [];
+    if (cellChanges.length === 0 && noteChanges.length === 0) continue;
+    verifyTabs.add(item.tabName);
+    if (
+      item.tabName === "Outgoings" &&
+      noteChanges.some((nChg) => nChg.row0 >= 12 && nChg.row0 <= 110)
+    ) {
+      verifyTabs.add("OutgNotes");
+    }
+  }
+  if (verifyTabs.size === 0) return;
+
+  const freshTabs = await projectRelationalTabsForBridge(ctx, [...verifyTabs], {
+    includeNotes: true,
+    valuesOnly: false,
+    bypassCache: true,
+  });
+
+  for (const item of mergeResults) {
+    if (!inboundAppliedTabs.includes(item.tabName)) continue;
+    const cellChanges = item.merge.inboundCellChanges || [];
+    const noteChanges = item.merge.inboundNoteChanges || [];
+    if (cellChanges.length === 0 && noteChanges.length === 0) continue;
+
+    const freshSupaRec = freshTabs[item.tabName] || null;
+    const freshOutgNotes =
+      item.tabName === "Outgoings" && noteChanges.some((nChg) => nChg.row0 >= 12 && nChg.row0 <= 110)
+        ? freshTabs.OutgNotes || null
+        : null;
+
+    for (const chg of cellChanges) {
+      const actualVal = freshSupaRec?.values_grid?.[chg.row0]?.[chg.col0] ?? "";
+      const actualForm = freshSupaRec?.formulas_grid?.[chg.row0]?.[chg.col0] ?? "";
+      const expectedVal = chg.to ?? "";
+      const mergedForm = item.merge.mergedFormulas?.[chg.row0]?.[chg.col0] ?? "";
+      const eqOpts = isBridgeTextOnlyCell(item.tabName, chg.row0, chg.col0)
+        ? { strictText: true }
+        : undefined;
+
+      const mergedIsFormula = typeof mergedForm === "string" && mergedForm.trim().startsWith("=");
+      const actualIsFormula = typeof actualForm === "string" && actualForm.trim().startsWith("=");
+      if (
+        !mergedIsFormula &&
+        actualIsFormula &&
+        isCellInEditableBridgePosition(item.tabName, chg.row0, chg.col0) &&
+        !(item.tabName === "Cash" && isCanonicalCashBlueprintFormula(actualForm, chg.row0 + 1))
+      ) {
+        throw new Error(
+          `[clientSheetBridge] Inbound formula-clear persistence verification failed for ${ctx.clientName} on ${item.tabName}!${chg.cellA1}: expected static value ${JSON.stringify(expectedVal)}, but stale formula ${JSON.stringify(actualForm)} remained. Aborting baseline update to protect Google Sheet edits.`
+        );
+      }
+
+      const matchesValue = areBridgeCellsEquivalent(actualVal, expectedVal, eqOpts);
+      const matchesFormula =
+        mergedIsFormula &&
+        String(actualForm || "").trim() === mergedForm.trim();
+      const isClearedRowTemplateDefault =
+        String(expectedVal ?? "").trim() === "" &&
+        String(freshSupaRec?.values_grid?.[chg.row0]?.[0] ?? "").trim() === "" &&
+        ((item.tabName === "Outgoings" && chg.col0 === 4 && (actualVal === 1 || actualVal === 0)) ||
+          (item.tabName === "Budget" && (chg.col0 === 1 || chg.col0 === 4) && (actualVal === 1 || actualVal === 0)));
+
+      if (!matchesValue && !matchesFormula && !isClearedRowTemplateDefault) {
+        throw new Error(
+          `[clientSheetBridge] Inbound persistence verification failed for ${ctx.clientName} on ${item.tabName}!${chg.cellA1}: expected ${JSON.stringify(expectedVal)}, got ${JSON.stringify(actualVal)}. Aborting baseline update to protect Google Sheet edits.`
+        );
+      }
+    }
+
+    for (const nChg of noteChanges) {
+      const expectedNote = String(nChg.to ?? "").trim();
+      const actualNote = String(freshSupaRec?.notes_grid?.[`${nChg.row0}:${nChg.col0}`] ?? "").trim();
+      if (actualNote !== expectedNote) {
+        throw new Error(
+          `[clientSheetBridge] Inbound note persistence verification failed for ${ctx.clientName} on ${item.tabName}!${nChg.cellA1}. Aborting baseline update to protect Google Sheet notes.`
+        );
+      }
+      if (freshOutgNotes && nChg.row0 >= 12 && nChg.row0 <= 110) {
+        const actualOutgNotesVal = String(
+          freshOutgNotes?.values_grid?.[nChg.row0]?.[nChg.col0] ?? ""
+        ).trim();
+        if (expectedNote === "") {
+          if (actualOutgNotesVal !== "") {
+            throw new Error(
+              `[clientSheetBridge] Inbound contractor entry persistence verification failed for ${ctx.clientName} on Outgoings!${nChg.cellA1} (pulse_contractor_entries did not persist). Aborting baseline update to protect Google Sheet notes.`
+            );
+          }
+        } else if (/\{(?:App ID|Amt):/i.test(expectedNote)) {
+          const expectedAppIds = [...expectedNote.matchAll(/\{App ID:\s*([^}]+?)\s*\}/gi)].map(
+            (m) => m[1].trim().toLowerCase()
+          );
+          const actualOutgLower = actualOutgNotesVal.toLowerCase();
+          const hasAllAppIds =
+            actualOutgNotesVal.length > 0 &&
+            expectedAppIds.every((id) => !id || actualOutgLower.includes(id));
+          if (!hasAllAppIds) {
+            throw new Error(
+              `[clientSheetBridge] Inbound contractor entry persistence verification failed for ${ctx.clientName} on Outgoings!${nChg.cellA1} (pulse_contractor_entries did not persist). Aborting baseline update to protect Google Sheet notes.`
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Commits all inbound merged tabs directly to Supabase relational tables,
+ * runs Pure Relational calc recomputation and Master Comparisons, and executes
+ * hard read-after-write verification directly against SQL.
+ */
+export async function commitInboundBridgeMergesDirect({
+  ctx,
+  mergeResults = [],
+  inboundAppliedTabs = [],
+  sheetNotesFetchFailed = false,
+  areBridgeCellsEquivalent,
+  isBridgeTextOnlyCell,
+  isCellInEditableBridgePosition,
+}) {
+  if (!ctx?.clientId) throw new Error("commitInboundBridgeMergesDirect requires valid client context.");
+  const supabase = getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase admin client unavailable.");
+
+  const inboundSet = new Set(inboundAppliedTabs);
+  const preloadedGrids = Object.create(null);
+  const allowClearAllNotesTabs = new Set();
+
+  for (const item of mergeResults) {
+    if (!inboundSet.has(item.tabName)) continue;
+    const allowClearAllNotes =
+      NOTE_TABS_SET.has(item.tabName) &&
+      (item.merge.inboundNoteChanges || []).length > 0 &&
+      !sheetNotesFetchFailed;
+    if (allowClearAllNotes) allowClearAllNotesTabs.add(item.tabName);
+    preloadedGrids[item.tabName] = {
+      values: item.merge.mergedValues || [],
+      values_grid: item.merge.mergedValues || [],
+      formulas: item.merge.mergedFormulas || [],
+      formulas_grid: item.merge.mergedFormulas || [],
+      notes: item.merge.mergedNotes || {},
+      notes_grid: item.merge.mergedNotes || {},
+      _notesLoaded: !sheetNotesFetchFailed,
+    };
+  }
+
+  if (inboundSet.has("OutgNotes") && !preloadedGrids.Outgoings) {
+    const outgItem = mergeResults.find((mr) => mr.tabName === "Outgoings");
+    if (outgItem) {
+      preloadedGrids.Outgoings = {
+        values: outgItem.merge.mergedValues || [],
+        values_grid: outgItem.merge.mergedValues || [],
+        formulas: outgItem.merge.mergedFormulas || [],
+        formulas_grid: outgItem.merge.mergedFormulas || [],
+        notes: outgItem.merge.mergedNotes || {},
+        notes_grid: outgItem.merge.mergedNotes || {},
+        _notesLoaded: !sheetNotesFetchFailed,
+      };
+    } else {
+      const freshOutg = await projectRelationalTabForBridge(ctx, "Outgoings", { includeNotes: true });
+      if (freshOutg) {
+        preloadedGrids.Outgoings = {
+          values: freshOutg.values_grid || [],
+          values_grid: freshOutg.values_grid || [],
+          formulas: freshOutg.formulas_grid || [],
+          formulas_grid: freshOutg.formulas_grid || [],
+          notes: freshOutg.notes_grid || {},
+          notes_grid: freshOutg.notes_grid || {},
+          _notesLoaded: true,
+        };
+      }
+    }
+  }
+
+  const jobTabs = inboundAppliedTabs.filter((t) => t === "Confirmed" || t === "Pipeline");
+  const tenantKeyInfo = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => ({}));
+
+  if (jobTabs.length > 0) {
+    for (const jt of jobTabs) {
+      const calcsTab = jt === "Pipeline" ? "PipeCalcs" : "ConfCalcs";
+      const calcsGrid = synthesizeJobCalcsGrid({
+        tabName: calcsTab,
+        sourceValuesGrid: preloadedGrids[jt].values,
+        tenantKeyInfo: tenantKeyInfo || {},
+      });
+      preloadedGrids[calcsTab] = { values: calcsGrid, formulas: calcsGrid, notes: {} };
+    }
+    await reconcileClientRelationalJobsFromGrids(ctx, jobTabs, {
+      preloadedGrids,
+      fromInboundSheetBridge: true,
+    });
+    await compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, tenantKeyInfo).catch((err) => {
+      console.warn(`[sheetBridgeInboundCommitter] Semantic formula compile warning (${ctx.clientName}):`, err?.message);
+    });
+    await syncRelationalJobCustomFormulasDirect_(supabase, ctx, jobTabs).catch((err) => {
+      console.warn(`[sheetBridgeInboundCommitter] Custom job formula sync warning (${ctx.clientName}):`, err?.message);
+    });
+  }
+
+  const inputTabs = inboundAppliedTabs.filter((t) => INPUT_TABS_SET.has(t));
+  if (inputTabs.length > 0) {
+    await reconcileClientOperatingInputsFromGrids(ctx, inputTabs, {
+      preloadedGrids,
+      allowClearAllNotes: inputTabs.some((t) => allowClearAllNotesTabs.has(t)),
+    });
+  }
+
+  if (inboundSet.has("Performance") && preloadedGrids.Performance?.values?.length) {
+    await commitPerformanceInboundRows_(supabase, ctx, preloadedGrids.Performance.values);
+  }
+
+  if (inboundSet.has("KeyInfo") && preloadedGrids.KeyInfo?.values?.length) {
+    await commitKeyInfoInboundDirect_(supabase, ctx, preloadedGrids.KeyInfo);
+  }
+
+  if (inboundAppliedTabs.length > 0) {
+    await recalculateClientPureRelational({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      persist: true,
+    });
+    invalidateClientRelationalFinancialsCache(ctx.clientName);
+  }
+
+  const compAffectedTabs = inboundAppliedTabs.filter((t) => MASTER_COMP_AFFECTING_TABS.has(t));
+  let masterCompRefreshed = false;
+  if (
+    compAffectedTabs.length > 0 &&
+    (ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational")
+  ) {
+    const domains = mapClientTabsToMasterCompDomains_(compAffectedTabs);
+    invalidateClientNativeMasterCompCache(ctx.clientName);
+    await computeAndPersistNativeMasterComparisons(ctx, {
+      source: "db",
+      ...(domains?.length ? { domains } : {}),
+    }).catch((compErr) => {
+      console.warn(
+        `[sheetBridgeInboundCommitter] Bridge comparison refresh warning (${ctx.clientName}):`,
+        compErr?.message
+      );
+    });
+    masterCompRefreshed = true;
+  }
+
+  await verifyInboundBridgePersistenceDirect({
+    ctx,
+    mergeResults,
+    inboundAppliedTabs,
+    areBridgeCellsEquivalent,
+    isBridgeTextOnlyCell,
+    isCellInEditableBridgePosition,
+  });
+
+  return {
+    committedTabs: [...inboundAppliedTabs],
+    masterCompRefreshed,
+  };
+}

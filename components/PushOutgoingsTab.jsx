@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
 import EditClientSelector from "./EditClientSelector";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function PushOutgoingsTab({
   allOutgoingsClients = [],
@@ -55,7 +56,7 @@ export default function PushOutgoingsTab({
   };
 
   // Load PLComp data when client changes
-  const loadPlCompData = useCallback(async (clientNameToLoad) => {
+  const loadPlCompData = useCallback(async (clientNameToLoad, { keepStatus = false } = {}) => {
     const target = clientNameToLoad || selectedClient;
     if (!target) {
       setPlData(null);
@@ -63,7 +64,7 @@ export default function PushOutgoingsTab({
     }
     setLoading(true);
     setError("");
-    setStatusMsg(null);
+    if (!keepStatus) setStatusMsg(null);
 
     try {
       const resp = await fetch("/api/triage", {
@@ -75,9 +76,9 @@ export default function PushOutgoingsTab({
           automationCommanderSheetId
         })
       });
-      const data = await resp.json();
-      if (!data.success) {
-        throw new Error(data.error || (isAdmin ? "Failed to load PLComp data" : "Failed to load P&L data"));
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.error || (isAdmin ? "Failed to load PLComp data" : "Failed to load P&L data"));
       }
       setPlData(data);
 
@@ -99,7 +100,8 @@ export default function PushOutgoingsTab({
       setCheckedMonthsStandard(initialCheckedStd);
     } catch (err) {
       console.error("Error loading PLComp data:", err);
-      setError(err.message);
+      const rawErr = err?.message || "Failed to load P&L data";
+      setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
     } finally {
       setLoading(false);
     }
@@ -179,19 +181,20 @@ export default function PushOutgoingsTab({
           automationCommanderSheetId
         })
       });
-      const data = await resp.json();
-      if (!data.success) {
-        throw new Error(data.error || "Failed to pull fresh P&L data");
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to pull fresh P&L data");
       }
       setStatusMsg({
         type: "success",
         text: `✓ ${data.message || "Fresh P&L pulled successfully."}`
       });
-      // Refresh table data and C1 timestamp
-      await loadPlCompData(selectedClient);
+      // Refresh table data and C1 timestamp while keeping status banner visible
+      await loadPlCompData(selectedClient, { keepStatus: true });
     } catch (err) {
       console.error("Pull P&L error:", err);
-      setStatusMsg({ type: "error", text: err.message });
+      const rawErr = err?.message || "Failed to pull fresh P&L data";
+      setStatusMsg({ type: "error", text: isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr) });
     } finally {
       setPullingPl(false);
     }
@@ -225,9 +228,9 @@ export default function PushOutgoingsTab({
           workMonthKey: eomMonthKey
         })
       });
-      const data = await resp.json();
-      if (!data.success) {
-        throw new Error(data.error || "Failed to push outgoings");
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to push outgoings");
       }
 
       let successText = `✓ Outgoings successfully pushed (${includeUnreconciled ? "including unreconciled items" : "not including unreconciled items"}) for ${selectedCols.length} month${selectedCols.length !== 1 ? "s" : ""}.`;
@@ -248,16 +251,18 @@ export default function PushOutgoingsTab({
       }
 
       if (data.warnings && data.warnings.length > 0) {
-        successText += ` Warnings: ${data.warnings.join("; ")}`;
+        const joinedWarn = data.warnings.join("; ");
+        successText += ` Warnings: ${isAdmin ? joinedWarn : sanitizeSpreadsheetTerms(joinedWarn)}`;
       }
 
       setStatusMsg({ type: "success", text: successText });
 
-      // Refresh PLComp data
-      await loadPlCompData(selectedClient);
+      // Refresh PLComp data while preserving status & warnings banner
+      await loadPlCompData(selectedClient, { keepStatus: true });
     } catch (err) {
       console.error("Push outgoings error:", err);
-      setStatusMsg({ type: "error", text: err.message });
+      const rawErr = err?.message || "Failed to push outgoings";
+      setStatusMsg({ type: "error", text: isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr) });
     } finally {
       setPushingOutgoings(false);
     }
@@ -780,12 +785,12 @@ export default function PushOutgoingsTab({
                         </td>
                         {row.values.map((val, vIdx) => {
                           const m = (activeData.months || [])[vIdx];
-                          const colLetter = m ? m.colLetter : "";
-                          const isColChecked = !!currentChecked[colLetter];
+                          const selKey = getMonthSelectionKey(m);
+                          const isColChecked = !!currentChecked[selKey];
                           const isZero = val === "0.00" || val === "0" || !val;
                           return (
                             <td
-                              key={colLetter || vIdx}
+                              key={selKey || vIdx}
                               style={{
                                 padding: "8px 16px",
                                 textAlign: "right",
@@ -818,13 +823,13 @@ export default function PushOutgoingsTab({
                         {section.totalLabel || (section.sectionKey === "delivery" ? "Total other expenses - delivery" : section.sectionKey === "nonDelivery" ? "Total other expenses - non-del" : `Total ${section.title.toLowerCase()}`)}
                       </td>
                       {(activeData.months || []).map((m, vIdx) => {
-                        const colLetter = m.colLetter;
-                        const isColChecked = !!currentChecked[colLetter];
+                        const selKey = getMonthSelectionKey(m);
+                        const isColChecked = !!currentChecked[selKey];
                         const totalVal = section.plTotals?.[vIdx] || "0.00";
                         const isZero = totalVal === "0.00" || totalVal === "0" || !totalVal;
                         return (
                           <td
-                            key={`total-${colLetter || vIdx}`}
+                            key={`total-${selKey || vIdx}`}
                             style={{
                               padding: "10px 16px",
                               textAlign: "right",
@@ -855,12 +860,12 @@ export default function PushOutgoingsTab({
                         {isAdmin ? "Existing Outgoings tab total" : "Existing Outgoings total"}
                       </td>
                       {(activeData.months || []).map((m, vIdx) => {
-                        const colLetter = m.colLetter;
-                        const isColChecked = !!currentChecked[colLetter];
+                        const selKey = getMonthSelectionKey(m);
+                        const isColChecked = !!currentChecked[selKey];
                         const outVal = section.outgoingsTotals?.[vIdx] || "0.00";
                         return (
                           <td
-                            key={`out-${colLetter || vIdx}`}
+                            key={`out-${selKey || vIdx}`}
                             style={{
                               padding: "6px 16px",
                               textAlign: "right",
@@ -892,14 +897,14 @@ export default function PushOutgoingsTab({
                         Difference (P&amp;L − Outgoings)
                       </td>
                       {(activeData.months || []).map((m, vIdx) => {
-                        const colLetter = m.colLetter;
-                        const isColChecked = !!currentChecked[colLetter];
+                        const selKey = getMonthSelectionKey(m);
+                        const isColChecked = !!currentChecked[selKey];
                         const diffVal = section.differences?.[vIdx] || "0.00";
                         const diffRaw = section.differencesRaw?.[vIdx] ?? 0;
                         const isExactZero = Math.abs(diffRaw) < 0.01;
                         return (
                           <td
-                            key={`diff-${colLetter || vIdx}`}
+                            key={`diff-${selKey || vIdx}`}
                             style={{
                               padding: "6px 16px 8px",
                               textAlign: "right",
@@ -942,9 +947,9 @@ export default function PushOutgoingsTab({
 
                             {/* Per-month breakdown comparison cards */}
                             <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "8px" }}>
-                              {(section.depreciationInfo.perMonth || []).map(pm => (
+                              {(section.depreciationInfo.perMonth || []).map((pm, pmIdx) => (
                                 <div
-                                  key={pm.colLetter}
+                                  key={getMonthSelectionKey(pm) || pm.monthHeader || pmIdx}
                                   style={{
                                     background: "#ffffff",
                                     border: `1px solid ${pm.matchesIfExcluded ? "#86efac" : "#fcd34d"}`,
@@ -1006,9 +1011,9 @@ export default function PushOutgoingsTab({
                             </p>
 
                             <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", marginTop: "8px" }}>
-                              {(section.rechargedRecoveryInfo.perMonth || []).map(pm => (
+                              {(section.rechargedRecoveryInfo.perMonth || []).map((pm, pmIdx) => (
                                 <div
-                                  key={pm.colLetter}
+                                  key={getMonthSelectionKey(pm) || pm.monthHeader || pmIdx}
                                   style={{
                                     background: "#ffffff",
                                     border: `1px solid ${pm.matchesIfExcluded ? "#86efac" : "#fcd34d"}`,

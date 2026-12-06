@@ -587,11 +587,43 @@ export async function saveNBToFindMonthlyValues({
   const isNbMonthlyCol = (colIdx) =>
     (colIdx >= 6 && colIdx <= 17) || (colIdx >= 21 && colIdx <= 32) || (colIdx >= 36 && colIdx <= 47);
 
+  const sheets = await getSheetsClient();
+  const rawEntries = [
+    ...Object.keys(monthlyValues && typeof monthlyValues === "object" ? monthlyValues : {}),
+    ...Object.keys(cellNotes && typeof cellNotes === "object" ? cellNotes : {}),
+  ];
+  const needsIsoMap = rawEntries.some((k) => /^\d{4}-\d{2}$/.test(String(k || "").trim()));
+  const isoMonthToColLetter = new Map();
+  if (needsIsoMap) {
+    const hdrResp = await withRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: clientSheetId,
+        range: "NBtoFind!A1:AV1",
+        valueRenderOption: "FORMATTED_VALUE",
+      })
+    );
+    const row0 = hdrResp.data?.values?.[0] || [];
+    for (let c = 0; c < row0.length; c++) {
+      if (!isNbMonthlyCol(c)) continue;
+      const parsed = parseMonthYearHeader(row0[c]);
+      if (parsed) {
+        const iso = `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}`;
+        isoMonthToColLetter.set(iso, colIdxToLetter(c));
+      }
+    }
+  }
+  const resolveNbColLetter = (rawKey) => {
+    const k = String(rawKey || "").trim();
+    if (/^\d{4}-\d{2}$/.test(k)) return isoMonthToColLetter.get(k) || "";
+    const cleanLetter = k.toUpperCase();
+    return /^[A-Z]{1,2}$/.test(cleanLetter) ? cleanLetter : "";
+  };
+
   const updates = [];
   if (monthlyValues && typeof monthlyValues === "object") {
-    for (const [colLetter, val] of Object.entries(monthlyValues)) {
-      const cleanLetter = String(colLetter).toUpperCase().trim();
-      if (!/^[A-Z]{1,2}$/.test(cleanLetter)) continue;
+    for (const [colKey, val] of Object.entries(monthlyValues)) {
+      const cleanLetter = resolveNbColLetter(colKey);
+      if (!cleanLetter || !/^[A-Z]{1,2}$/.test(cleanLetter)) continue;
       const colIdx = colLetterToNum(cleanLetter) - 1;
       if (!isNbMonthlyCol(colIdx)) continue;
       let cleanVal = String(val ?? "").trim();
@@ -607,13 +639,12 @@ export async function saveNBToFindMonthlyValues({
     }
   }
 
-  const sheets = await getSheetsClient();
   const hasNoteUpdates = Boolean(
     cellNotes &&
     typeof cellNotes === "object" &&
     Object.keys(cellNotes).some((k) => {
-      const cleanLetter = String(k).toUpperCase().trim();
-      if (!/^[A-Z]{1,2}$/.test(cleanLetter)) return false;
+      const cleanLetter = resolveNbColLetter(k);
+      if (!cleanLetter || !/^[A-Z]{1,2}$/.test(cleanLetter)) return false;
       return isNbMonthlyCol(colLetterToNum(cleanLetter) - 1);
     })
   );
@@ -636,9 +667,9 @@ export async function saveNBToFindMonthlyValues({
   if (cellNotes && typeof cellNotes === "object") {
     const gid = await getSheetGid(sheets, clientSheetId, "NBtoFind");
     const noteRequests = [];
-    for (const [colLetter, noteVal] of Object.entries(cellNotes)) {
-      const cleanLetter = String(colLetter).toUpperCase().trim();
-      if (!/^[A-Z]{1,2}$/.test(cleanLetter)) continue;
+    for (const [colKey, noteVal] of Object.entries(cellNotes)) {
+      const cleanLetter = resolveNbColLetter(colKey);
+      if (!cleanLetter || !/^[A-Z]{1,2}$/.test(cleanLetter)) continue;
       const colIdx = colLetterToNum(cleanLetter) - 1;
       if (!isNbMonthlyCol(colIdx)) continue;
       noteRequests.push({

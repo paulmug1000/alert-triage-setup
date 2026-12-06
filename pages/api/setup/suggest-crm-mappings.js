@@ -76,6 +76,12 @@ export default async function handler(req, res) {
     if (!clientName || !Array.isArray(fieldMappings)) {
       return res.status(400).json({ success: false, error: "Missing required clientName or fieldMappings payload." });
     }
+    if (fieldMappings.length > 30) {
+      return res.status(400).json({ success: false, error: "Too many field mappings in request (max 30)." });
+    }
+    if (Array.isArray(jobDefinitions) && jobDefinitions.length > 50) {
+      return res.status(400).json({ success: false, error: "Too many job definitions in request (max 50)." });
+    }
 
     if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
       return res.status(403).json({ success: false, error: "Access denied to this client." });

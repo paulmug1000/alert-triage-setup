@@ -74,7 +74,9 @@ export default async function handler(req, res) {
     if (!binding.authorized) {
       return res.status(binding.status || 403).json({
         success: false,
-        error: binding.error || "Forbidden: Access denied for this client."
+        error: sessionUser.isAdmin
+          ? (binding.error || "Forbidden: Access denied for this client.")
+          : "Forbidden: Access denied for this client."
       });
     }
   }

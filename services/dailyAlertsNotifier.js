@@ -1260,7 +1260,7 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       const cl = activeById.get(ti.client_id);
       if (!cl) continue;
       const st = String(ti.status || "").trim().toLowerCase();
-      if (st === "error" || st === "expired" || st === "revoked" || st === "reauth_required") {
+      if (st === "error" || st === "expired" || st === "revoked" || st === "reauth_required" || st === "reconnect_required") {
         pushClientIssue(cl.client_name, {
           tab: "Integration auth",
           cell: ti.tool || "integration",
@@ -1801,7 +1801,8 @@ async function runFullActiveClientsParityCheck_({
     phase7aReady,
   };
 
-  // Shard Native client calc into 2 balanced workers (Get Better in the smaller 5-client shard)
+  // Dynamically shard Native client calc into chunks of <= 10 clients (never exceeding /api/cron's 50-client cap)
+  // while keeping "Get Better" isolated in its own smaller shard of up to 5 clients.
   const calcCandidateNames = activeClients
     .filter((c) => {
       const mode = String(c?.client_compute_mode || "grid_gas").toLowerCase();
@@ -1813,8 +1814,14 @@ async function runFullActiveClientsParityCheck_({
     if (shardBSet.size >= 5) break;
     if (!shardBSet.has(name)) shardBSet.add(name);
   }
-  const calcShardB = calcCandidateNames.filter((n) => shardBSet.has(n));
-  const calcShardA = calcCandidateNames.filter((n) => !shardBSet.has(n));
+  const calcLeadShard = calcCandidateNames.filter((n) => shardBSet.has(n));
+  const calcRemaining = calcCandidateNames.filter((n) => !shardBSet.has(n));
+  const CALC_SHARD_SIZE = 10;
+  const calcShards = [];
+  if (calcLeadShard.length > 0) calcShards.push(calcLeadShard);
+  for (let i = 0; i < calcRemaining.length; i += CALC_SHARD_SIZE) {
+    calcShards.push(calcRemaining.slice(i, i + CALC_SHARD_SIZE));
+  }
 
   const invokeParityWorker_ = async (payload) => {
     const canDispatchHttp = Boolean(baseUrl && cronSecret);
@@ -1861,14 +1868,25 @@ async function runFullActiveClientsParityCheck_({
     return inlineRes;
   };
 
-  const [bridgedHealthRes, calcPartARes, calcPartBRes, relMasterRes] = await Promise.all([
+  const runWithLimit = async (items, limit, fn) => {
+    const out = new Array(items.length);
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < items.length) {
+        const idx = cursor++;
+        out[idx] = await fn(items[idx], idx);
+      }
+    };
+    const nWorkers = Math.min(limit, items.length);
+    await Promise.all(Array.from({ length: nWorkers }, worker));
+    return out;
+  };
+
+  const [bridgedHealthRes, calcShardResults, relMasterRes] = await Promise.all([
     invokeParityWorker_({ suiteGroup: "bridged_and_health" }),
-    calcShardA.length > 0
-      ? invokeParityWorker_({ suiteGroup: "client_calc_part", clientNames: calcShardA, phaseFlags })
-      : Promise.resolve({ report: { results: [] }, suiteFailures: [] }),
-    calcShardB.length > 0
-      ? invokeParityWorker_({ suiteGroup: "client_calc_part", clientNames: calcShardB, phaseFlags })
-      : Promise.resolve({ report: { results: [] }, suiteFailures: [] }),
+    runWithLimit(calcShards, 4, (shardNames) =>
+      invokeParityWorker_({ suiteGroup: "client_calc_part", clientNames: shardNames, phaseFlags })
+    ),
     invokeParityWorker_({ suiteGroup: "relational_and_master", hasUnretiredClients, phaseFlags }),
   ]);
 
@@ -1886,10 +1904,7 @@ async function runFullActiveClientsParityCheck_({
     platformIssues: Array.isArray(rawHealth.platformIssues) ? [...rawHealth.platformIssues] : [],
   };
   const natClientRep = {
-    results: [
-      ...(calcPartARes?.report?.results || []),
-      ...(calcPartBRes?.report?.results || []),
-    ],
+    results: calcShardResults.flatMap((res) => res?.report?.results || []),
   };
   const relReports = relMasterRes?.reports || {};
   const {

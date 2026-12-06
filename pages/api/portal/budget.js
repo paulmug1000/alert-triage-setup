@@ -374,12 +374,17 @@ export default async function handler(req, res) {
     });
 
     if (result.data?._noBudgetTab) {
+      const noBudgetMsg = sessionUser?.isAdmin
+        ? (result.data.message || "No Budget tab found for this client sheet")
+        : "No budget configured for this workspace";
       return res.status(200).json({
         success: true,
         hasBudget: false,
-        message: sessionUser?.isAdmin
-          ? (result.data.message || "No Budget tab found for this client sheet")
-          : "No budget configured for this workspace",
+        message: noBudgetMsg,
+        data: {
+          hasBudget: false,
+          message: noBudgetMsg,
+        },
       });
     }
 

@@ -585,7 +585,9 @@ export default function MonthView({
                   {(currMonth?.tableRows || currMonth?.rows || []).map((row, i) => {
                     let label = String(row.label || "").trim();
                     const lowerLabel = label.toLowerCase();
-                    if ((i === 12 && isRevMode) || lowerLabel === "direct costs" || lowerLabel === "pass-through costs") {
+                    if (lowerLabel === "direct costs" || lowerLabel === "pass-through costs") {
+                      label = isPassThroughMode ? "Pass-through costs" : "Hide";
+                    } else if (i === 12 && isRevMode && lowerLabel !== "other expenses - delivery") {
                       label = isPassThroughMode ? "Pass-through costs" : "Hide";
                     }
                     const value = String(row.value || "").trim();

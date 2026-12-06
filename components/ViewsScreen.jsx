@@ -592,7 +592,7 @@ export default function ViewsScreen({
                 isLoading={loadingKeyData || isRefreshing}
                 error={keyDataError}
                 onRefresh={() => handleRefreshCurrentView("contractors")}
-                isReadOnly={false}
+                isReadOnly={Boolean(user?.isReadOnly)}
                 isAdmin={Boolean(isAdmin)}
               />
             )}
@@ -609,7 +609,7 @@ export default function ViewsScreen({
                 isLoading={loadingKeyData || isRefreshing}
                 error={keyDataError}
                 onRefresh={() => handleRefreshCurrentView("expenses")}
-                isReadOnly={false}
+                isReadOnly={Boolean(user?.isReadOnly)}
                 isAdmin={Boolean(isAdmin)}
               />
             )}
@@ -640,7 +640,7 @@ export default function ViewsScreen({
                 isLoading={loadingKeyData || isRefreshing}
                 error={keyDataError}
                 onRefresh={() => handleRefreshCurrentView("salaries")}
-                isReadOnly={false}
+                isReadOnly={Boolean(user?.isReadOnly)}
               />
             )}
 
@@ -656,7 +656,7 @@ export default function ViewsScreen({
                 isLoading={loadingKeyData || isRefreshing}
                 error={keyDataError}
                 onRefresh={() => handleRefreshCurrentView("dividends")}
-                isReadOnly={false}
+                isReadOnly={Boolean(user?.isReadOnly)}
                 isAdmin={Boolean(isAdmin)}
               />
             )}
@@ -672,7 +672,7 @@ export default function ViewsScreen({
                 isLoading={loadingKeyData || isRefreshing}
                 error={keyDataError}
                 onRefresh={() => handleRefreshCurrentView("nbToFind")}
-                isReadOnly={false}
+                isReadOnly={Boolean(user?.isReadOnly)}
               />
             )}
           </div>

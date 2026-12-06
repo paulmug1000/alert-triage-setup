@@ -163,6 +163,9 @@ export async function checkRateLimit(bucket, identifier, maxRequests = 60, windo
   const cleanId = String(identifier || "anon").trim().toLowerCase().slice(0, 128);
   const key = `pma_rl:${cleanBucket}:${cleanId}`;
   try {
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(1000).catch(() => false);
+    }
     if (!redisClient?.isOpen) return { allowed: true, count: 0 };
     const count = await redisClient.incr(key);
     if (count === 1) {
@@ -706,6 +709,20 @@ function appendSetCookie(res, cookieStr) {
   const filtered = existingArr.filter((c) => !String(c).startsWith("pma_session="));
   filtered.push(cookieStr);
   res.setHeader("Set-Cookie", filtered.length === 1 ? filtered[0] : filtered);
+}
+
+/**
+ * Appends one or more Set-Cookie strings without overwriting any existing
+ * Set-Cookie headers (such as a refreshed pma_session cookie).
+ */
+export function appendResponseCookies(res, cookies) {
+  if (!res || typeof res.setHeader !== "function") return;
+  const newCookies = Array.isArray(cookies) ? cookies.filter(Boolean) : (cookies ? [String(cookies)] : []);
+  if (newCookies.length === 0) return;
+  const existing = typeof res.getHeader === "function" ? res.getHeader("Set-Cookie") : null;
+  const existingArr = Array.isArray(existing) ? existing : (existing ? [String(existing)] : []);
+  const combined = [...existingArr, ...newCookies];
+  res.setHeader("Set-Cookie", combined.length === 1 ? combined[0] : combined);
 }
 
 function buildSessionUser({ email, name, role, assignedClients, authProvider, isReadOnly }) {

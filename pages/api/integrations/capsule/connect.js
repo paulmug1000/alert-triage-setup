@@ -6,7 +6,7 @@
 
 import crypto from "crypto";
 import { buildCapsuleAuthUrl } from "../../../../services/capsuleService.js";
-import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
+import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit, appendResponseCookies } from "../../../../services/authService.js";
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
 import { isUserAuthorizedForClient, isReadOnlySession, verifyUserAuthorizedForSheet, matchesClientName } from "../../../../services/userPermissions.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
@@ -53,15 +53,18 @@ export default async function handler(req, res) {
       return res.status(403).json({ error: "Access denied to this client." });
     }
   }
-  if (!sessionUser.isAdmin && (masterSheetId || clientSheetId)) {
+  let resolvedClientName = targetName || "";
+  if (masterSheetId || clientSheetId) {
     const sheets = await getSheetsClient();
     if (masterSheetId) {
-      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, masterSheetId, targetName || "");
+      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, masterSheetId, resolvedClientName || "");
       if (!sheetAuth.authorized) return res.status(403).json({ error: "Access denied to this client." });
+      if (!resolvedClientName && sheetAuth.clientName) resolvedClientName = sheetAuth.clientName;
     }
     if (clientSheetId) {
-      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, clientSheetId, targetName || "");
+      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, clientSheetId, resolvedClientName || "");
       if (!sheetAuth.authorized) return res.status(403).json({ error: "Access denied to this client." });
+      if (!resolvedClientName && sheetAuth.clientName) resolvedClientName = sheetAuth.clientName;
     }
   }
 
@@ -75,8 +78,8 @@ export default async function handler(req, res) {
 
     const statePayload = {
       nonce,
-      clientKey: clientKey || clientName,
-      clientName: clientName || clientKey,
+      clientKey: clientKey || resolvedClientName,
+      clientName: clientName || resolvedClientName,
       masterSheetId: masterSheetId || "",
       clientSheetId: clientSheetId || "",
       redirectBack: sanitizedRedirectBack,
@@ -88,7 +91,7 @@ export default async function handler(req, res) {
     const isProd = process.env.NODE_ENV === "production";
     const cookieOptions = `Path=/api/integrations/capsule; HttpOnly; SameSite=Lax; Max-Age=900${isProd ? "; Secure" : ""}`;
 
-    res.setHeader("Set-Cookie", `pulse_capsule_nonce=${nonce}; ${cookieOptions}`);
+    appendResponseCookies(res, `pulse_capsule_nonce=${nonce}; ${cookieOptions}`);
 
     const authUrl = buildCapsuleAuthUrl({
       redirectUri,
@@ -99,7 +102,7 @@ export default async function handler(req, res) {
   } catch (err) {
     console.error("Capsule Connect initiation error:", err);
     return res.status(500).json({
-      error: sessionUser?.isAdmin ? (err.message || "Failed to initiate Capsule connection.") : sanitizeSpreadsheetTerms(err.message || "Failed to initiate Capsule connection.")
+      error: sessionUser?.isAdmin ? (err.message || "Failed to initiate Capsule connection.") : "Failed to initiate Capsule connection."
     });
   }
 }

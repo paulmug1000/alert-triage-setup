@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Spinner from "./Spinner";
 
 const GLOBAL_SECTIONS = [
@@ -186,6 +186,11 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
     return JSON.stringify(formState) !== initialSnapshot;
   }, [formState, initialSnapshot]);
 
+  const activeTaxYearRef = useRef(activeTaxYear);
+  useEffect(() => {
+    activeTaxYearRef.current = activeTaxYear;
+  }, [activeTaxYear]);
+
   const loadGlobalSettings = useCallback(async () => {
     if (!effectiveIsAdmin) return;
     setLoading(true);
@@ -203,7 +208,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
       setFleetStats(data.fleetStats || { totalActiveClients: 0, kpiMatchingDefaultCount: 0, kpiCustomOverrideCount: 0 });
       setEditingTaxDrafts({});
       const yrs = Object.keys(nextForm.payrollTaxTables || {}).sort();
-      if (yrs.length > 0 && !yrs.includes(activeTaxYear)) {
+      if (yrs.length > 0 && !yrs.includes(activeTaxYearRef.current)) {
         setActiveTaxYear(yrs[0]);
       }
     } catch (err) {
@@ -211,7 +216,7 @@ export default function GlobalSettingsView({ user, isAdmin = false, onRegisterNa
     } finally {
       setLoading(false);
     }
-  }, [effectiveIsAdmin, activeTaxYear]);
+  }, [effectiveIsAdmin]);
 
   useEffect(() => {
     loadGlobalSettings();

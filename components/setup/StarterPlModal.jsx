@@ -42,10 +42,10 @@ const SALARY_COL_DEFS = [
 
 const WIZARD_STEPS = [
   { num: 1, id: "salaries", label: "1. Salaries" },
-  { id: 2, id: "contractors", label: "2. Contractors" },
-  { id: 3, id: "dividends", label: "3. Dividends in lieu of salary" },
-  { id: 4, id: "expenses", label: "4. Other expenses" },
-  { id: 5, id: "pnl", label: "5. Full-year P&L" },
+  { num: 2, id: "contractors", label: "2. Contractors" },
+  { num: 3, id: "dividends", label: "3. Dividends in lieu of salary" },
+  { num: 4, id: "expenses", label: "4. Other expenses" },
+  { num: 5, id: "pnl", label: "5. Full-year P&L" },
 ];
 
 const MAPPING_SECTION_OPTIONS = [
@@ -233,11 +233,30 @@ export default function StarterPlModal({
   };
 
   useEffect(() => {
-    if (!isOpen || !clientName) return;
+    loadRequestIdRef.current++;
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort();
+    }
+    setData(null);
+    setFeedback(null);
     setCurrentStep(1);
     setPnlYearView(1);
+    setCheckedMonthKeys([]);
+    setExpenseItems([]);
+    setDepreciationItem(null);
+    setNonOpIncomeItems([]);
+    setNonOpExpenseItems([]);
+    setContractors([]);
+    setSalaryEmployees([]);
+    setDivMonthlyByKey({});
+    setMappingSelections({});
+    setHistoryVendorId("");
     setDragPayload(null);
     setDropHoverTarget(null);
+    if (!isOpen || !clientName) {
+      setLoading(false);
+      return;
+    }
     loadStarterPl();
     return () => {
       if (abortControllerRef.current) {

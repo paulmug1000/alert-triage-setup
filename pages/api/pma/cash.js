@@ -49,7 +49,10 @@ export default async function handler(req, res) {
       clientSheetId,
     });
     if (!binding.authorized) {
-      return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
+      return res.status(binding.status || 403).json({
+        success: false,
+        error: sessionUser.isAdmin ? (binding.error || "Access denied to this client.") : "Access denied to this client."
+      });
     }
     clientName = binding.clientName || clientName;
 
@@ -70,6 +73,7 @@ export default async function handler(req, res) {
         }));
         return res.status(200).json({
           ...data,
+          monthCols: (data.monthCols || []).map(({ colLetter: _cl, ...m }) => m),
           table1Rows: stripFormulas(data.table1Rows),
           table2Rows: stripFormulas(data.table2Rows),
         });
@@ -124,18 +128,23 @@ export default async function handler(req, res) {
       clientSheetId,
     });
     if (!binding.authorized) {
-      return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
+      return res.status(binding.status || 403).json({
+        success: false,
+        error: sessionUser.isAdmin ? (binding.error || "Access denied to this client.") : "Access denied to this client."
+      });
     }
     clientName = binding.clientName || clientName;
 
     try {
       if (action === "save_note") {
         const lineKey = req.body?.lineKey || null;
-        if (!sheetRow && !lineKey) return res.status(400).json({ success: false, error: "sheetRow or lineKey is required" });
+        const rowKey = req.body?.rowKey || null;
+        if (!sheetRow && !rowKey && !lineKey) return res.status(400).json({ success: false, error: "rowKey or lineKey is required" });
         const result = await saveCashCellNote({
           clientName: clientName || "Client",
           clientSheetId,
           sheetRow,
+          rowKey,
           colIdx,
           colLetter,
           lineKey,
@@ -144,6 +153,10 @@ export default async function handler(req, res) {
           userEmail: sessionUser.email,
           automationCommanderSheetId,
         });
+        if (!sessionUser.isAdmin && result && typeof result === "object") {
+          const { cellRef: _cr, sheetRow: _sr, colIdx: _ci, ...safeResult } = result;
+          return res.status(200).json(safeResult);
+        }
         return res.status(200).json(result);
       }
 

@@ -50,6 +50,7 @@ export default function Year0SetupModal({
   const [detectingDividends, setDetectingDividends] = useState(false);
   const [dividendHints, setDividendHints] = useState(null);
   const [detectDividendsError, setDetectDividendsError] = useState("");
+  const loadedScopeRef = React.useRef("");
 
   const hydrateFromPayload = (payload) => {
     setData(payload);
@@ -61,13 +62,24 @@ export default function Year0SetupModal({
   };
 
   useEffect(() => {
-    if (!isOpen || !clientName) return;
-    let active = true;
-    setLoading(true);
+    const scopeKey = `${clientName || ""}::${masterSheetId || ""}`;
+    loadedScopeRef.current = "";
+    setData(null);
     setFeedback(null);
+    setDeliveryPct("0");
+    setDividendInputs(Array(12).fill(""));
     setApplyAllDividendsVal("");
+    setRevAdjInputs(Array(12).fill(""));
+    setCosAdjInputs(Array(12).fill(""));
+    setOhAdjInputs(Array(12).fill(""));
     setDividendHints(null);
     setDetectDividendsError("");
+    if (!isOpen || !clientName) {
+      setLoading(false);
+      return;
+    }
+    let active = true;
+    setLoading(true);
 
     const params = new URLSearchParams({ clientName });
     if (masterSheetId) params.set("masterSheetId", masterSheetId);
@@ -79,6 +91,7 @@ export default function Year0SetupModal({
         if (!res.success) {
           setFeedback({ type: "error", message: res.error || "Failed to load Year 0 data." });
         } else {
+          loadedScopeRef.current = scopeKey;
           hydrateFromPayload(res);
         }
       })
@@ -163,10 +176,21 @@ export default function Year0SetupModal({
   };
 
   useEffect(() => {
-    if (!isOpen || !data?.hasYear0PL || !data?.accountingTool || dividendHints !== null || detectingDividends) return;
+    const scopeKey = `${clientName || ""}::${masterSheetId || ""}`;
+    if (
+      !isOpen ||
+      loading ||
+      loadedScopeRef.current !== scopeKey ||
+      !data?.hasYear0PL ||
+      !data?.accountingTool ||
+      dividendHints !== null ||
+      detectingDividends
+    ) {
+      return;
+    }
     handleDetectDividends();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, data?.hasYear0PL, data?.accountingTool]);
+  }, [isOpen, loading, clientName, masterSheetId, data?.hasYear0PL, data?.accountingTool]);
 
   const handleSave = async () => {
     setSaving(true);

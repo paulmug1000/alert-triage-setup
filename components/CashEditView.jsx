@@ -10,6 +10,13 @@ import CellNoteModal from "./CellNoteModal";
 import CashBankBreakdownModal from "./CashBankBreakdownModal";
 import EditClientSelector from "./EditClientSelector";
 import { formatMoney as universalFormatMoney, parseMoney } from "../services/deepDiveHelper";
+import {
+  CASH_ACTUAL_CLOSING_ROW_KEY,
+  CASH_T2_MIRROR_KEY_PAIRS,
+  cashRowNumToKey,
+  getCashRowMeta,
+  isCashCellEditableByRowKey,
+} from "../utils/cashRowKeys";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -71,7 +78,7 @@ export default function CashEditView({
   const { user } = useAuth();
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
 
   // Selected Client State
   const [selectedClient, setSelectedClient] = useState(() => {
@@ -90,7 +97,8 @@ export default function CashEditView({
 
   // Data & Matrix State
   const [cashData, setCashData] = useState(null);
-  const [matrix, setMatrix] = useState({}); // `${sheetRow}_${colIdx}` -> { formattedValue, formula, note, isEditable }
+  const [matrix, setMatrix] = useState({}); // `${rowKey}_${colIdx}` -> { formattedValue, formula, note, isEditable }
+  const matrixRef = useRef({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -98,23 +106,30 @@ export default function CashEditView({
   const [saveStatus, setSaveStatus] = useState("idle");
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
   const saveTimeoutRef = useRef(null);
-  const pendingUpdatesRef = useRef(new Map()); // key: `${sheetRow}_${colIdx}` -> { sheetRow, colIdx, colLetter, value }
-  const pendingNotesRef = useRef(new Map()); // key: `${sheetRow}_${colIdx}` -> { sheetRow, colIdx, colLetter, note }
+  const pendingUpdatesRef = useRef(new Map()); // key: `${rowKey}_${colIdx}` -> { rowKey, sheetRow?, colIdx, colLetter?, value }
+  const pendingNotesRef = useRef(new Map()); // key: `${rowKey}_${colIdx}` -> { rowKey, sheetRow?, colIdx, colLetter?, note }
+  const pendingClientRef = useRef(null);
+  const loadReqSeqRef = useRef(0);
+  const activeClientIdRef = useRef("");
+  activeClientIdRef.current = selectedClient?.clientSheetId ? cleanSheetId(selectedClient.clientSheetId) : "";
+  const readOnly = !isAdmin;
 
   // Undo / Redo History
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
 
   // Active Selected Cell & In-Place Editing
-  const [activeCell, setActiveCell] = useState(null); // { sheetRow, colIdx }
-  const [editingCell, setEditingCell] = useState(null); // { sheetRow, colIdx, editValue }
-  const [dragRange, setDragRange] = useState(null); // { startRow, startCol, endCol }
+  const [activeCell, setActiveCell] = useState(null); // { rowKey, colIdx }
+  const [editingCell, setEditingCell] = useState(null); // { rowKey, colIdx, editValue }
+  const [dragRange, setDragRange] = useState(null); // { startRowKey, startCol, endCol }
+  const dragRangeRef = useRef(null);
   const isDraggingRef = useRef(false);
   const internalClipboardRef = useRef(null); // { val, note }
 
   // Cell Note Modal State
   const [noteModal, setNoteModal] = useState({
     isOpen: false,
+    rowKey: null,
     sheetRow: null,
     colIdx: null,
     colLetter: "",
@@ -190,11 +205,14 @@ export default function CashEditView({
   const loadCashData = useCallback(async (client, bypassCache = false, silent = false) => {
     if (!client?.clientSheetId) return;
     const cleanId = cleanSheetId(client.clientSheetId);
+    const reqSeq = ++loadReqSeqRef.current;
+    const isStale = () => loadReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cleanId;
 
     // 1. Check L1 Memory / Global Prefetch Cache
     if (!bypassCache && !silent) {
       const cached = getCachedClientData(cleanId, "cash");
       if (cached?.data && !cached.isStale) {
+        if (isStale()) return;
         initDataState(cached.data, false);
         return;
       }
@@ -205,6 +223,7 @@ export default function CashEditView({
           try {
             setLoading(true);
             const d = await inFlight;
+            if (isStale()) return;
             if (d?.success) {
               initDataState(d, false);
               setLoading(false);
@@ -217,6 +236,7 @@ export default function CashEditView({
       }
     }
 
+    if (isStale()) return;
     if (!silent) {
       setLoading(true);
       setError(null);
@@ -226,6 +246,7 @@ export default function CashEditView({
       const url = `/api/pma/cash?clientSheetId=${encodeURIComponent(cleanId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? "&bypassCache=true" : ""}`;
       const res = await fetch(url);
       const json = await res.json();
+      if (isStale()) return;
 
       if (!res.ok || !json.success) {
         throw new Error(json.error || "Failed to load cash data");
@@ -238,10 +259,11 @@ export default function CashEditView({
       setCachedClientData(cleanId, "cash", json);
       initDataState(json, silent);
     } catch (err) {
+      if (isStale()) return;
       console.error("loadCashData error:", err);
       if (!silent) setError(err.message || "Failed to load cash data");
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && !isStale()) setLoading(false);
     }
   }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
@@ -252,11 +274,15 @@ export default function CashEditView({
 
     const populate = (rows) => {
       (rows || []).forEach((r) => {
+        const resolvedRowKey = r.rowKey || cashRowNumToKey(r.sheetRow) || r.lineKey || "";
         (r.cells || []).forEach((c) => {
-          newMatrix[`${c.sheetRow}_${c.colIdx}`] = {
-            sheetRow: c.sheetRow,
+          const cellRowKey = c.rowKey || resolvedRowKey || cashRowNumToKey(c.sheetRow);
+          if (!cellRowKey) return;
+          newMatrix[`${cellRowKey}_${c.colIdx}`] = {
+            rowKey: cellRowKey,
+            sheetRow: c.sheetRow ?? r.sheetRow ?? null,
             colIdx: c.colIdx,
-            colLetter: c.colLetter,
+            colLetter: c.colLetter || null,
             lineKey: r.lineKey || r.label || "",
             monthKey: c.monthKey || null,
             formattedValue: c.formattedValue || "",
@@ -275,6 +301,7 @@ export default function CashEditView({
     populate(payload.table1Rows);
     populate(payload.table2Rows);
 
+    matrixRef.current = newMatrix;
     setMatrix(newMatrix);
     if (!preserveViewState) {
       setUndoStack([]);
@@ -335,117 +362,115 @@ export default function CashEditView({
   const simulateCashFlow = useCallback((currentMatrix, monthCols) => {
     const updated = { ...currentMatrix };
     const numCols = monthCols.length;
+    const t1MovementKeys = [];
+    for (let r = 5; r <= 31; r++) t1MovementKeys.push(cashRowNumToKey(r));
+    const t2MovementKeys = [];
+    for (let r = 46; r <= 73; r++) t2MovementKeys.push(cashRowNumToKey(r));
 
     // Simulation for Table 1 (Excluding pipeline)
     for (let c = 1; c <= numCols; c++) {
-      // Row 4: Opening balance
+      // Table 1 Opening balance
       let openingBal = 0;
       if (c === 1) {
-        // Month 1 uses manual entry cell B4
-        openingBal = parseNum(updated[`4_${c}`]?.formattedValue);
+        // Month 1 uses manual opening balance entry
+        openingBal = parseNum(updated[`t1_opening_balance_${c}`]?.formattedValue);
       } else {
-        // Subsequent months use previous month's actual closing balance (Row 36) if present, else calculated closing balance (Row 34)
-        const prevActual = updated[`36_${c - 1}`]?.formattedValue;
+        // Subsequent months use previous month's actual closing balance if present, else calculated closing balance
+        const prevActual = updated[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${c - 1}`]?.formattedValue;
         if (prevActual && String(prevActual).trim() !== "" && Math.abs(parseNum(prevActual)) > 0.001) {
           openingBal = parseNum(prevActual);
         } else {
-          openingBal = parseNum(updated[`34_${c - 1}`]?.formattedValue);
+          openingBal = parseNum(updated[`t1_closing_balance_${c - 1}`]?.formattedValue);
         }
-        // Update Row 4 display
-        if (updated[`4_${c}`]) {
-          updated[`4_${c}`] = {
-            ...updated[`4_${c}`],
+        if (updated[`t1_opening_balance_${c}`]) {
+          updated[`t1_opening_balance_${c}`] = {
+            ...updated[`t1_opening_balance_${c}`],
             formattedValue: formatMoney(openingBal),
           };
         }
       }
 
-      // Sum all cash incoming & outgoing lines between Row 5 and Row 31
+      // Sum all Table 1 incoming & outgoing movement lines
       let netMovement = 0;
-      for (let r = 5; r <= 31; r++) {
-        const cell = updated[`${r}_${c}`];
+      for (const rk of t1MovementKeys) {
+        const cell = updated[`${rk}_${c}`];
         if (cell?.formattedValue) {
           netMovement += parseNum(cell.formattedValue);
         }
       }
 
-      // Row 32: Net cash movement
-      if (updated[`32_${c}`]) {
-        updated[`32_${c}`] = {
-          ...updated[`32_${c}`],
+      // Table 1 Net cash movement
+      if (updated[`t1_net_cash_movement_${c}`]) {
+        updated[`t1_net_cash_movement_${c}`] = {
+          ...updated[`t1_net_cash_movement_${c}`],
           formattedValue: formatMoney(netMovement),
         };
       }
 
-      // Row 34: Closing balance = Opening (Row 4) + Net movement (Row 32)
+      // Table 1 Closing balance = Opening + Net movement
       const closingBal = openingBal + netMovement;
-      if (updated[`34_${c}`]) {
-        updated[`34_${c}`] = {
-          ...updated[`34_${c}`],
+      if (updated[`t1_closing_balance_${c}`]) {
+        updated[`t1_closing_balance_${c}`] = {
+          ...updated[`t1_closing_balance_${c}`],
           formattedValue: formatMoney(closingBal),
         };
       }
 
-      // Row 37: Difference = If Actual closing (Row 36) is present, Actual - Closing
-      const actualVal = updated[`36_${c}`]?.formattedValue;
-      if (updated[`37_${c}`]) {
+      // Difference = Actual closing - Calculated closing (when present)
+      const actualVal = updated[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${c}`]?.formattedValue;
+      if (updated[`t1_difference_${c}`]) {
         if (actualVal && String(actualVal).trim() !== "") {
           const diff = parseNum(actualVal) - closingBal;
-          updated[`37_${c}`] = {
-            ...updated[`37_${c}`],
+          updated[`t1_difference_${c}`] = {
+            ...updated[`t1_difference_${c}`],
             formattedValue: formatMoney(diff),
           };
         } else {
-          updated[`37_${c}`] = {
-            ...updated[`37_${c}`],
+          updated[`t1_difference_${c}`] = {
+            ...updated[`t1_difference_${c}`],
             formattedValue: "",
           };
         }
       }
 
-      // Table 2 Linkage: Update linked rows in Table 2
-      // Row 45: Opening balance for Table 2
-      if (updated[`45_${c}`]) {
+      // Table 2 Linkage: Opening balance for Table 2
+      if (updated[`t2_opening_balance_${c}`]) {
         if (c === 1) {
-          updated[`45_${c}`] = { ...updated[`45_${c}`], formattedValue: formatMoney(openingBal) };
+          updated[`t2_opening_balance_${c}`] = { ...updated[`t2_opening_balance_${c}`], formattedValue: formatMoney(openingBal) };
         } else {
-          const prevActualTable2 = updated[`36_${c - 1}`]?.formattedValue;
-          const prevClosingTable2 = parseNum(updated[`76_${c - 1}`]?.formattedValue);
+          const prevActualTable2 = updated[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${c - 1}`]?.formattedValue;
+          const prevClosingTable2 = parseNum(updated[`t2_closing_balance_${c - 1}`]?.formattedValue);
           const t2Opening = (prevActualTable2 && String(prevActualTable2).trim() !== "")
             ? parseNum(prevActualTable2)
             : prevClosingTable2;
-          updated[`45_${c}`] = { ...updated[`45_${c}`], formattedValue: formatMoney(t2Opening) };
+          updated[`t2_opening_balance_${c}`] = { ...updated[`t2_opening_balance_${c}`], formattedValue: formatMoney(t2Opening) };
         }
       }
 
-      // Mirror Table 1 adjustment rows to Table 2
-      const mirroredRows = [
-        [7, 49], [9, 51], [11, 53], [13, 55], [15, 57], [17, 59],
-        [20, 62], [22, 64], [25, 67], [27, 69], [29, 71], [30, 72]
-      ];
-      mirroredRows.forEach(([srcRow, destRow]) => {
-        if (updated[`${srcRow}_${c}`] && updated[`${destRow}_${c}`]) {
-          updated[`${destRow}_${c}`] = {
-            ...updated[`${destRow}_${c}`],
-            formattedValue: updated[`${srcRow}_${c}`].formattedValue,
+      // Mirror Table 1 adjustment lines to Table 2
+      CASH_T2_MIRROR_KEY_PAIRS.forEach(([srcKey, destKey]) => {
+        if (updated[`${srcKey}_${c}`] && updated[`${destKey}_${c}`]) {
+          updated[`${destKey}_${c}`] = {
+            ...updated[`${destKey}_${c}`],
+            formattedValue: updated[`${srcKey}_${c}`].formattedValue,
           };
         }
       });
 
-      // Table 2 Net Cash Movement (Row 74) & Closing Balance (Row 76)
+      // Table 2 Net Cash Movement & Closing Balance
       let t2Net = 0;
-      for (let r = 46; r <= 73; r++) {
-        const cell = updated[`${r}_${c}`];
+      for (const rk of t2MovementKeys) {
+        const cell = updated[`${rk}_${c}`];
         if (cell?.formattedValue) {
           t2Net += parseNum(cell.formattedValue);
         }
       }
-      if (updated[`74_${c}`]) {
-        updated[`74_${c}`] = { ...updated[`74_${c}`], formattedValue: formatMoney(t2Net) };
+      if (updated[`t2_net_cash_movement_${c}`]) {
+        updated[`t2_net_cash_movement_${c}`] = { ...updated[`t2_net_cash_movement_${c}`], formattedValue: formatMoney(t2Net) };
       }
-      if (updated[`76_${c}`]) {
-        const t2Open = parseNum(updated[`45_${c}`]?.formattedValue);
-        updated[`76_${c}`] = { ...updated[`76_${c}`], formattedValue: formatMoney(t2Open + t2Net) };
+      if (updated[`t2_closing_balance_${c}`]) {
+        const t2Open = parseNum(updated[`t2_opening_balance_${c}`]?.formattedValue);
+        updated[`t2_closing_balance_${c}`] = { ...updated[`t2_closing_balance_${c}`], formattedValue: formatMoney(t2Open + t2Net) };
       }
     }
 
@@ -455,15 +480,14 @@ export default function CashEditView({
   // ─────────────────────────────────────────────────────────────────────────────
   // AUTO-SAVE DISPATCHER (DEBOUNCED BATCHING)
   // ─────────────────────────────────────────────────────────────────────────────
-  const triggerBatchSave = useCallback(async ({ confirmFormulaOverride = false } = {}) => {
-    if (!selectedClient?.clientSheetId) return;
-    const updates = Array.from(pendingUpdatesRef.current.values());
-    const cellNotes = Array.from(pendingNotesRef.current.values());
-
-    if (updates.length === 0 && cellNotes.length === 0) return;
-
+  const flushBatchSave = useCallback(async ({ targetClient, updates, cellNotes, confirmFormulaOverride = false } = {}) => {
+    if (!isAdmin || !targetClient?.clientSheetId) return;
+    if ((!updates || updates.length === 0) && (!cellNotes || cellNotes.length === 0)) return;
+    const targetCleanId = cleanSheetId(targetClient.clientSheetId);
     const isConfirmedOverride = confirmFormulaOverride === true;
-    setSaveStatus("saving");
+    if (activeClientIdRef.current === targetCleanId) {
+      setSaveStatus("saving");
+    }
 
     try {
       const res = await fetch("/api/pma/cash", {
@@ -471,8 +495,8 @@ export default function CashEditView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save_batch",
-          clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientName: targetClient.clientName,
+          clientSheetId: targetClient.clientSheetId,
           updates,
           cellNotes,
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
@@ -480,39 +504,58 @@ export default function CashEditView({
       });
       const data = await res.json();
       if (data?.requiresFormulaOverride) {
-        setSaveStatus("idle");
-        setFormulaOverridePrompt({
-          conflicts: data.formulaConflicts || [],
-          message: data.error || "",
-          onConfirmAction: () => triggerBatchSave({ confirmFormulaOverride: true }),
-        });
+        if (activeClientIdRef.current === targetCleanId) {
+          setSaveStatus("idle");
+          setFormulaOverridePrompt({
+            conflicts: data.formulaConflicts || [],
+            message: data.error || "",
+            onConfirmAction: () => flushBatchSave({ targetClient, updates, cellNotes, confirmFormulaOverride: true }),
+          });
+        }
         return;
       }
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to save cash changes");
       }
 
-      // Clear pending
-      pendingUpdatesRef.current.clear();
-      pendingNotesRef.current.clear();
-      setSaveStatus("saved");
-
-      // Auto-revert status to idle after 2.5 seconds
-      setTimeout(() => {
-        setSaveStatus((prev) => (prev === "saved" ? "idle" : prev));
-      }, 2500);
+      invalidateCachedClientData(targetCleanId, "cash");
+      if (activeClientIdRef.current === targetCleanId) {
+        setSaveStatus("saved");
+        setTimeout(() => {
+          setSaveStatus((prev) => (prev === "saved" ? "idle" : prev));
+        }, 2500);
+      }
     } catch (err) {
       console.error("Batch save error:", err);
-      setSaveStatus("error");
+      if (activeClientIdRef.current === targetCleanId) {
+        setSaveStatus("error");
+      }
     }
-  }, [selectedClient]);
+  }, [isAdmin, cleanSheetId, invalidateCachedClientData]);
+
+  const triggerBatchSave = useCallback(async ({ confirmFormulaOverride = false } = {}) => {
+    const targetClient = pendingClientRef.current || selectedClient;
+    if (!isAdmin || !targetClient?.clientSheetId) return;
+    const updates = Array.from(pendingUpdatesRef.current.values());
+    const cellNotes = Array.from(pendingNotesRef.current.values());
+    if (updates.length === 0 && cellNotes.length === 0) return;
+
+    pendingUpdatesRef.current.clear();
+    pendingNotesRef.current.clear();
+    pendingClientRef.current = null;
+    await flushBatchSave({ targetClient, updates, cellNotes, confirmFormulaOverride });
+  }, [isAdmin, selectedClient, flushBatchSave]);
 
   const queueSave = useCallback((cellUpdates = [], noteUpdates = []) => {
+    if (!isAdmin || !selectedClient?.clientSheetId) return;
+    pendingClientRef.current = selectedClient;
     cellUpdates.forEach((up) => {
-      pendingUpdatesRef.current.set(`${up.sheetRow}_${up.colIdx}`, up);
+      const k = `${up.rowKey || cashRowNumToKey(up.sheetRow)}_${up.colIdx}`;
+      pendingUpdatesRef.current.set(k, up);
     });
     noteUpdates.forEach((nu) => {
-      pendingNotesRef.current.set(`${nu.sheetRow}_${nu.colIdx}`, nu);
+      const k = `${nu.rowKey || cashRowNumToKey(nu.sheetRow)}_${nu.colIdx}`;
+      pendingNotesRef.current.set(k, nu);
     });
 
     setSaveStatus("saving");
@@ -520,100 +563,127 @@ export default function CashEditView({
     saveTimeoutRef.current = setTimeout(() => {
       triggerBatchSave();
     }, 600);
-  }, [triggerBatchSave]);
+  }, [isAdmin, selectedClient, triggerBatchSave]);
+
+  // Flush or clear any pending edits when switching clients or unmounting so edits never cross clients
+  useEffect(() => {
+    const pendingUpdatesMap = pendingUpdatesRef.current;
+    const pendingNotesMap = pendingNotesRef.current;
+    return () => {
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      const outgoingClient = pendingClientRef.current;
+      const updates = Array.from(pendingUpdatesMap.values());
+      const cellNotes = Array.from(pendingNotesMap.values());
+      pendingUpdatesMap.clear();
+      pendingNotesMap.clear();
+      pendingClientRef.current = null;
+      if (outgoingClient?.clientSheetId && (updates.length > 0 || cellNotes.length > 0)) {
+        void flushBatchSave({ targetClient: outgoingClient, updates, cellNotes });
+      }
+    };
+  }, [selectedClient?.clientSheetId, flushBatchSave]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // APPLY CELL VALUE CHANGES (WITH UNDO HISTORY & SIMULATION)
   // ─────────────────────────────────────────────────────────────────────────────
   const applyCellChanges = useCallback((changes = [], isUndoRedo = false) => {
-    if (!changes.length || !cashData?.monthCols) return;
+    if (!isAdmin || !changes.length || !cashData?.monthCols) return;
 
+    const prev = matrixRef.current || {};
+    const next = { ...prev };
     const undoRecord = [];
     const queuedValues = [];
     const queuedNotes = [];
 
-    setMatrix((prev) => {
-      const next = { ...prev };
+    changes.forEach(({ rowKey, sheetRow, colIdx, value, note }) => {
+      const resolvedRowKey = rowKey || cashRowNumToKey(sheetRow);
+      if (!resolvedRowKey) return;
+      const key = `${resolvedRowKey}_${colIdx}`;
+      const existing = next[key] || {};
+      const oldVal = existing.formattedValue ?? "";
+      const oldNote = existing.note ?? "";
 
-      changes.forEach(({ sheetRow, colIdx, value, note }) => {
-        const key = `${sheetRow}_${colIdx}`;
-        const existing = next[key] || {};
-        const oldVal = existing.formattedValue ?? "";
-        const oldNote = existing.note ?? "";
+      const isEditable = isCashCellEditableByRowKey(resolvedRowKey, colIdx);
+      let updatedVal = oldVal;
+      let updatedNote = oldNote;
+      const effectiveSheetRow = sheetRow ?? existing.sheetRow ?? null;
 
-        const isEditable = isCashCellEditable(sheetRow, colIdx);
-        let updatedVal = oldVal;
-        let updatedNote = oldNote;
-
-        // Apply numeric value if cell is editable
-        if (value !== undefined && isEditable) {
-          const rawNum = parseNum(value);
-          updatedVal = formatMoney(rawNum);
-          queuedValues.push({
-            sheetRow,
-            colIdx,
-            colLetter: existing.colLetter || colIdxToLetter(colIdx),
-            ...(existing.lineKey ? { lineKey: existing.lineKey } : {}),
-            ...(existing.monthKey ? { monthKey: existing.monthKey } : {}),
-            value: updatedVal,
-          });
-        }
-
-        // Apply note if provided (allowed for all cells Col B onwards)
-        if (note !== undefined && colIdx >= 1) {
-          updatedNote = String(note).trim();
-          queuedNotes.push({
-            sheetRow,
-            colIdx,
-            colLetter: existing.colLetter || colIdxToLetter(colIdx),
-            ...(existing.lineKey ? { lineKey: existing.lineKey } : {}),
-            ...(existing.monthKey ? { monthKey: existing.monthKey } : {}),
-            note: updatedNote,
-          });
-        }
-
-        next[key] = {
-          ...existing,
-          formattedValue: updatedVal,
-          note: updatedNote,
-          ...(sheetRow === 36 && value !== undefined
-            ? { numericValue: parseNum(value), bankBreakdown: null }
-            : {}),
-        };
-
-        undoRecord.push({
-          sheetRow,
+      // Apply numeric value if cell is editable
+      if (value !== undefined && isEditable) {
+        const rawNum = parseNum(value);
+        updatedVal = formatMoney(rawNum);
+        queuedValues.push({
+          rowKey: resolvedRowKey,
+          ...(effectiveSheetRow ? { sheetRow: effectiveSheetRow } : {}),
           colIdx,
-          oldValue: oldVal,
-          newValue: updatedVal,
-          oldNote,
-          newNote: updatedNote,
+          ...(existing.colLetter ? { colLetter: existing.colLetter } : {}),
+          ...(existing.lineKey ? { lineKey: existing.lineKey } : {}),
+          ...(existing.monthKey ? { monthKey: existing.monthKey } : {}),
+          value: updatedVal,
         });
-      });
+      }
 
-      // Instant local simulation
-      const simulated = simulateCashFlow(next, cashData.monthCols);
-      return simulated;
+      // Apply note if provided (allowed for all cells Col B onwards)
+      if (note !== undefined && colIdx >= 1) {
+        updatedNote = String(note).trim();
+        queuedNotes.push({
+          rowKey: resolvedRowKey,
+          ...(effectiveSheetRow ? { sheetRow: effectiveSheetRow } : {}),
+          colIdx,
+          ...(existing.colLetter ? { colLetter: existing.colLetter } : {}),
+          ...(existing.lineKey ? { lineKey: existing.lineKey } : {}),
+          ...(existing.monthKey ? { monthKey: existing.monthKey } : {}),
+          note: updatedNote,
+        });
+      }
+
+      next[key] = {
+        ...existing,
+        rowKey: resolvedRowKey,
+        colIdx,
+        formattedValue: updatedVal,
+        note: updatedNote,
+        ...(resolvedRowKey === CASH_ACTUAL_CLOSING_ROW_KEY && value !== undefined
+          ? { numericValue: parseNum(value), bankBreakdown: null }
+          : {}),
+      };
+
+      undoRecord.push({
+        rowKey: resolvedRowKey,
+        sheetRow: effectiveSheetRow,
+        colIdx,
+        oldValue: oldVal,
+        newValue: updatedVal,
+        oldNote,
+        newNote: updatedNote,
+      });
     });
 
+    const simulated = simulateCashFlow(next, cashData.monthCols);
+    matrixRef.current = simulated;
+    setMatrix(simulated);
+
     if (!isUndoRedo && undoRecord.length > 0) {
-      setUndoStack((prev) => [...prev, undoRecord]);
+      setUndoStack((prevStack) => [...prevStack, undoRecord]);
       setRedoStack([]);
     }
 
     queueSave(queuedValues, queuedNotes);
-  }, [cashData, formatMoney, queueSave, simulateCashFlow]);
+  }, [isAdmin, cashData, formatMoney, queueSave, simulateCashFlow]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // UNDO & REDO DISPATCHERS
   // ─────────────────────────────────────────────────────────────────────────────
   const handleUndo = useCallback(() => {
-    if (undoStack.length === 0) return;
+    if (!isAdmin || undoStack.length === 0) return;
     const lastAction = undoStack[undoStack.length - 1];
     setUndoStack((prev) => prev.slice(0, -1));
 
-    // Reverse changes
     const reverseChanges = lastAction.map((item) => ({
+      rowKey: item.rowKey,
       sheetRow: item.sheetRow,
       colIdx: item.colIdx,
       value: item.oldValue,
@@ -622,14 +692,15 @@ export default function CashEditView({
 
     applyCellChanges(reverseChanges, true);
     setRedoStack((prev) => [...prev, lastAction]);
-  }, [undoStack, applyCellChanges]);
+  }, [isAdmin, undoStack, applyCellChanges]);
 
   const handleRedo = useCallback(() => {
-    if (redoStack.length === 0) return;
+    if (!isAdmin || redoStack.length === 0) return;
     const actionToRedo = redoStack[redoStack.length - 1];
     setRedoStack((prev) => prev.slice(0, -1));
 
     const applyAgain = actionToRedo.map((item) => ({
+      rowKey: item.rowKey,
       sheetRow: item.sheetRow,
       colIdx: item.colIdx,
       value: item.newValue,
@@ -638,37 +709,45 @@ export default function CashEditView({
 
     applyCellChanges(applyAgain, true);
     setUndoStack((prev) => [...prev, actionToRedo]);
-  }, [redoStack, applyCellChanges]);
+  }, [isAdmin, redoStack, applyCellChanges]);
 
-  const openNoteModalForCell = useCallback((sheetRow, colIdx) => {
-    const key = `${sheetRow}_${colIdx}`;
-    const cellData = matrix[key];
-    const colLetter = cellData?.colLetter || colIdxToLetter(colIdx);
-    const monthLabel = cashData?.monthCols?.find((m) => m.colIdx === colIdx)?.label || `Col ${colLetter}`;
+  const openNoteModalForCell = useCallback((rowKey, colIdx) => {
+    const key = `${rowKey}_${colIdx}`;
+    const cellData = matrixRef.current?.[key] || matrix[key];
+    if (!isAdmin && !cellData?.note) return;
+    const sheetRow = cellData?.sheetRow ?? null;
+    const colLetter = cellData?.colLetter || (isSysAdmin ? colIdxToLetter(colIdx) : "");
+    const monthLabel =
+      cashData?.monthCols?.find((m) => m.colIdx === colIdx)?.label ||
+      (isSysAdmin && colLetter ? `Col ${colLetter}` : `Month ${colIdx}`);
 
-    // Find row label from Table 1 or Table 2
-    let rowLabel = `Row ${sheetRow}`;
-    const t1 = cashData?.table1Rows?.find((r) => r.sheetRow === sheetRow);
-    const t2 = cashData?.table2Rows?.find((r) => r.sheetRow === sheetRow);
+    const t1 = cashData?.table1Rows?.find((r) => (r.rowKey || cashRowNumToKey(r.sheetRow)) === rowKey);
+    const t2 = cashData?.table2Rows?.find((r) => (r.rowKey || cashRowNumToKey(r.sheetRow)) === rowKey);
+    let rowLabel = isSysAdmin && sheetRow ? `Row ${sheetRow}` : "Cash line";
     if (t1?.label) rowLabel = t1.label;
     else if (t2?.label) rowLabel = t2.label;
 
+    const zeroLabel = `${currencySymbol}0`;
     setNoteModal({
       isOpen: true,
+      rowKey,
       sheetRow,
       colIdx,
       colLetter,
       title: `${rowLabel} • ${monthLabel}`,
-      subtitle: isSysAdmin ? `Cell Cash!${colLetter}${sheetRow} • ${cellData?.formattedValue || "£0"}` : (cellData?.formattedValue || "£0"),
+      subtitle:
+        isSysAdmin && sheetRow && colLetter
+          ? `Cell Cash!${colLetter}${sheetRow} • ${cellData?.formattedValue || zeroLabel}`
+          : (cellData?.formattedValue || zeroLabel),
       initialNote: cellData?.note || "",
     });
-  }, [matrix, cashData, isSysAdmin]);
+  }, [isAdmin, matrix, cashData, isSysAdmin, currencySymbol]);
 
   const openBankBreakdownModalForCell = useCallback((colIdx) => {
-    if (user?.isReadOnly) return;
+    if (!isAdmin || user?.isReadOnly) return;
     const monthCol = cashData?.monthCols?.find((m) => m.colIdx === colIdx);
     if (!monthCol?.monthKey) return;
-    const cellData = matrix[`36_${colIdx}`];
+    const cellData = (matrixRef.current || matrix)[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${colIdx}`];
     setHoveredBreakdownCell(null);
     setBankModalError(null);
     setBankModal({
@@ -676,9 +755,9 @@ export default function CashEditView({
       colIdx,
       monthKey: monthCol.monthKey,
       monthLabel: monthCol.label || monthCol.monthKey,
-      colLetter: cellData?.colLetter || monthCol.colLetter || colIdxToLetter(colIdx),
+      colLetter: cellData?.colLetter || monthCol.colLetter || (isSysAdmin ? colIdxToLetter(colIdx) : ""),
     });
-  }, [user?.isReadOnly, cashData, matrix]);
+  }, [isAdmin, user?.isReadOnly, cashData, matrix, isSysAdmin]);
 
   const handleSaveBankBreakdown = async (accounts) => {
     if (!selectedClient?.clientSheetId || !bankModal.monthKey) return;
@@ -703,27 +782,35 @@ export default function CashEditView({
 
       const colIdx = bankModal.colIdx;
       const newFormatted = json.formattedValue || formatMoney(json.total ?? 0);
-      setMatrix((prev) => {
-        const key = `36_${colIdx}`;
-        const existing = prev[key] || { sheetRow: 36, colIdx, colLetter: bankModal.colLetter, isEditable: true };
-        const next = {
-          ...prev,
+      const prevMatrix = matrixRef.current || {};
+      const key = `${CASH_ACTUAL_CLOSING_ROW_KEY}_${colIdx}`;
+      const existing = prevMatrix[key] || {
+        rowKey: CASH_ACTUAL_CLOSING_ROW_KEY,
+        colIdx,
+        colLetter: bankModal.colLetter,
+        isEditable: true,
+      };
+      const nextMatrix = simulateCashFlow(
+        {
+          ...prevMatrix,
           [key]: {
             ...existing,
             formattedValue: newFormatted,
             numericValue: json.numericValue ?? json.total ?? 0,
             bankBreakdown: json.bankBreakdown || null,
           },
-        };
-        return simulateCashFlow(next, cashData?.monthCols || []);
-      });
+        },
+        cashData?.monthCols || []
+      );
+      matrixRef.current = nextMatrix;
+      setMatrix(nextMatrix);
 
       if (cashData) {
         const cleanId = cleanSheetId(selectedClient.clientSheetId);
         const updatedCashData = {
           ...cashData,
           table1Rows: (cashData.table1Rows || []).map((r) =>
-            r.sheetRow === 36
+            (r.rowKey || cashRowNumToKey(r.sheetRow)) === CASH_ACTUAL_CLOSING_ROW_KEY
               ? {
                   ...r,
                   cells: (r.cells || []).map((c) =>
@@ -778,27 +865,35 @@ export default function CashEditView({
       }
 
       const colIdx = bankModal.colIdx;
-      setMatrix((prev) => {
-        const key = `36_${colIdx}`;
-        const existing = prev[key] || { sheetRow: 36, colIdx, colLetter: bankModal.colLetter, isEditable: true };
-        const next = {
-          ...prev,
+      const prevMatrix = matrixRef.current || {};
+      const key = `${CASH_ACTUAL_CLOSING_ROW_KEY}_${colIdx}`;
+      const existing = prevMatrix[key] || {
+        rowKey: CASH_ACTUAL_CLOSING_ROW_KEY,
+        colIdx,
+        colLetter: bankModal.colLetter,
+        isEditable: true,
+      };
+      const nextMatrix = simulateCashFlow(
+        {
+          ...prevMatrix,
           [key]: {
             ...existing,
             formattedValue: "",
             numericValue: null,
             bankBreakdown: null,
           },
-        };
-        return simulateCashFlow(next, cashData?.monthCols || []);
-      });
+        },
+        cashData?.monthCols || []
+      );
+      matrixRef.current = nextMatrix;
+      setMatrix(nextMatrix);
 
       if (cashData) {
         const cleanId = cleanSheetId(selectedClient.clientSheetId);
         const updatedCashData = {
           ...cashData,
           table1Rows: (cashData.table1Rows || []).map((r) =>
-            r.sheetRow === 36
+            (r.rowKey || cashRowNumToKey(r.sheetRow)) === CASH_ACTUAL_CLOSING_ROW_KEY
               ? {
                   ...r,
                   cells: (r.cells || []).map((c) =>
@@ -826,6 +921,25 @@ export default function CashEditView({
     }
   };
 
+  const visibleRowKeys = useMemo(() => {
+    const keys = [];
+    if (table1Open) {
+      (cashData?.table1Rows || []).forEach((r) => {
+        if (r.isSpacer) return;
+        const k = r.rowKey || cashRowNumToKey(r.sheetRow);
+        if (k) keys.push(k);
+      });
+    }
+    if (table2Open) {
+      (cashData?.table2Rows || []).forEach((r) => {
+        if (r.isSpacer) return;
+        const k = r.rowKey || cashRowNumToKey(r.sheetRow);
+        if (k) keys.push(k);
+      });
+    }
+    return keys;
+  }, [cashData, table1Open, table2Open]);
+
   // ─────────────────────────────────────────────────────────────────────────────
   // KEYBOARD NAVIGATION & SHORTCUTS (CTRL+C, CTRL+V, CTRL+Z, SHIFT+F2)
   // ─────────────────────────────────────────────────────────────────────────────
@@ -839,6 +953,7 @@ export default function CashEditView({
 
       // Undo: Ctrl+Z / Cmd+Z
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        if (!isAdmin) return;
         e.preventDefault();
         handleUndo();
         return;
@@ -846,6 +961,7 @@ export default function CashEditView({
 
       // Redo: Ctrl+Y / Cmd+Y or Ctrl+Shift+Z / Cmd+Shift+Z
       if (((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") || ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "z")) {
+        if (!isAdmin) return;
         e.preventDefault();
         handleRedo();
         return;
@@ -853,15 +969,16 @@ export default function CashEditView({
 
       // Edit Note: Shift + F2
       if (e.shiftKey && e.key === "F2" && activeCell) {
+        if (!isAdmin) return;
         e.preventDefault();
-        openNoteModalForCell(activeCell.sheetRow, activeCell.colIdx);
+        openNoteModalForCell(activeCell.rowKey, activeCell.colIdx);
         return;
       }
 
       // Copy: Ctrl+C
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && activeCell && !editingCell) {
-        const key = `${activeCell.sheetRow}_${activeCell.colIdx}`;
-        const cellData = matrix[key];
+        const key = `${activeCell.rowKey}_${activeCell.colIdx}`;
+        const cellData = (matrixRef.current || matrix)[key];
         if (cellData) {
           internalClipboardRef.current = {
             val: cellData.formattedValue || "",
@@ -876,15 +993,16 @@ export default function CashEditView({
 
       // Paste: Ctrl+V
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v" && activeCell && !editingCell) {
+        if (!isAdmin) return;
         e.preventDefault();
-        const key = `${activeCell.sheetRow}_${activeCell.colIdx}`;
-        const target = matrix[key];
+        const key = `${activeCell.rowKey}_${activeCell.colIdx}`;
+        const target = (matrixRef.current || matrix)[key];
         if (!target) return;
 
         // Use internal clipboard if available (contains both value + note)
         if (internalClipboardRef.current) {
           applyCellChanges([{
-            sheetRow: activeCell.sheetRow,
+            rowKey: activeCell.rowKey,
             colIdx: activeCell.colIdx,
             value: internalClipboardRef.current.val,
             note: internalClipboardRef.current.note,
@@ -893,7 +1011,7 @@ export default function CashEditView({
           navigator.clipboard.readText().then((text) => {
             if (text) {
               applyCellChanges([{
-                sheetRow: activeCell.sheetRow,
+                rowKey: activeCell.rowKey,
                 colIdx: activeCell.colIdx,
                 value: text.trim(),
               }]);
@@ -905,61 +1023,67 @@ export default function CashEditView({
 
       // Arrow Key Navigation
       if (activeCell && !editingCell) {
-        const { sheetRow, colIdx } = activeCell;
+        const { rowKey, colIdx } = activeCell;
         const totalCols = cashData?.monthCols?.length || 36;
+        const rowPos = visibleRowKeys.indexOf(rowKey);
 
         if (e.key === "ArrowRight" && colIdx < totalCols) {
           e.preventDefault();
-          setActiveCell({ sheetRow, colIdx: colIdx + 1 });
+          setActiveCell({ rowKey, colIdx: colIdx + 1 });
         } else if (e.key === "ArrowLeft" && colIdx > 1) {
           e.preventDefault();
-          setActiveCell({ sheetRow, colIdx: colIdx - 1 });
-        } else if (e.key === "ArrowDown" && sheetRow < 76) {
+          setActiveCell({ rowKey, colIdx: colIdx - 1 });
+        } else if (e.key === "ArrowDown" && rowPos >= 0 && rowPos < visibleRowKeys.length - 1) {
           e.preventDefault();
-          setActiveCell({ sheetRow: sheetRow + 1, colIdx });
-        } else if (e.key === "ArrowUp" && sheetRow > 2) {
+          setActiveCell({ rowKey: visibleRowKeys[rowPos + 1], colIdx });
+        } else if (e.key === "ArrowUp" && rowPos > 0) {
           e.preventDefault();
-          setActiveCell({ sheetRow: sheetRow - 1, colIdx });
+          setActiveCell({ rowKey: visibleRowKeys[rowPos - 1], colIdx });
         } else if (e.key === "Enter" || e.key === "F2") {
-          const isEditable = isCashCellEditable(sheetRow, colIdx);
+          if (!isAdmin) return;
+          const isEditable = isCashCellEditableByRowKey(rowKey, colIdx);
           if (isEditable) {
             e.preventDefault();
-            if (sheetRow === 36) {
+            if (rowKey === CASH_ACTUAL_CLOSING_ROW_KEY) {
               openBankBreakdownModalForCell(colIdx);
             } else {
-              const curVal = matrix[`${sheetRow}_${colIdx}`]?.formattedValue || "";
-              setEditingCell({ sheetRow, colIdx, editValue: curVal });
+              const curVal = (matrixRef.current || matrix)[`${rowKey}_${colIdx}`]?.formattedValue || "";
+              setEditingCell({ rowKey, colIdx, editValue: curVal });
             }
           }
-        } else if ((e.key === "Delete" || e.key === "Backspace") && isCashCellEditable(sheetRow, colIdx)) {
+        } else if ((e.key === "Delete" || e.key === "Backspace") && isAdmin && isCashCellEditableByRowKey(rowKey, colIdx)) {
           e.preventDefault();
-          applyCellChanges([{ sheetRow, colIdx, value: "0" }]);
+          applyCellChanges([{ rowKey, colIdx, value: "0" }]);
         }
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [activeCell, editingCell, matrix, noteModal.isOpen, bankModal.isOpen, cashData, handleUndo, handleRedo, applyCellChanges, openNoteModalForCell, openBankBreakdownModalForCell]);
+  }, [isAdmin, activeCell, editingCell, matrix, visibleRowKeys, noteModal.isOpen, bankModal.isOpen, cashData, handleUndo, handleRedo, applyCellChanges, openNoteModalForCell, openBankBreakdownModalForCell]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // DRAG-TO-FILL MOUSE HANDLERS
   // ─────────────────────────────────────────────────────────────────────────────
-  const handleDragHandleMouseDown = (e, sheetRow, colIdx) => {
+  const handleDragHandleMouseDown = (e, rowKey, colIdx) => {
+    if (!isAdmin) return;
     e.stopPropagation();
     e.preventDefault();
     isDraggingRef.current = true;
-    setDragRange({ startRow: sheetRow, startCol: colIdx, endCol: colIdx });
+    const initialRange = { startRowKey: rowKey, startCol: colIdx, endCol: colIdx };
+    dragRangeRef.current = initialRange;
+    setDragRange(initialRange);
 
     const handleWindowMouseMove = (moveEvent) => {
       if (!isDraggingRef.current) return;
-      // Identify cell underneath mouse pointer
       const targetElem = document.elementFromPoint(moveEvent.clientX, moveEvent.clientY);
       const cellElem = targetElem?.closest("[data-cash-col-idx]");
       if (cellElem) {
         const targetCol = parseInt(cellElem.getAttribute("data-cash-col-idx"), 10);
-        if (!isNaN(targetCol)) {
-          setDragRange((prev) => (prev ? { ...prev, endCol: targetCol } : null));
+        if (!isNaN(targetCol) && dragRangeRef.current) {
+          const nextRange = { ...dragRangeRef.current, endCol: targetCol };
+          dragRangeRef.current = nextRange;
+          setDragRange(nextRange);
         }
       }
     };
@@ -969,32 +1093,33 @@ export default function CashEditView({
       window.removeEventListener("mousemove", handleWindowMouseMove);
       window.removeEventListener("mouseup", handleWindowMouseUp);
 
-      setDragRange((currentRange) => {
-        if (!currentRange || currentRange.startCol === currentRange.endCol) return null;
-        const row = currentRange.startRow;
-        const srcCol = currentRange.startCol;
-        const minCol = Math.min(srcCol, currentRange.endCol);
-        const maxCol = Math.max(srcCol, currentRange.endCol);
+      const currentRange = dragRangeRef.current;
+      dragRangeRef.current = null;
+      setDragRange(null);
 
-        const srcData = matrix[`${row}_${srcCol}`];
-        if (!srcData) return null;
+      if (!currentRange || currentRange.startCol === currentRange.endCol) return;
+      const targetRowKey = currentRange.startRowKey;
+      const srcCol = currentRange.startCol;
+      const minCol = Math.min(srcCol, currentRange.endCol);
+      const maxCol = Math.max(srcCol, currentRange.endCol);
 
-        const changes = [];
-        for (let c = minCol; c <= maxCol; c++) {
-          if (c === srcCol) continue;
-          changes.push({
-            sheetRow: row,
-            colIdx: c,
-            value: srcData.formattedValue,
-            note: srcData.note,
-          });
-        }
+      const srcData = (matrixRef.current || {})[`${targetRowKey}_${srcCol}`];
+      if (!srcData) return;
 
-        if (changes.length > 0) {
-          applyCellChanges(changes);
-        }
-        return null;
-      });
+      const changes = [];
+      for (let c = minCol; c <= maxCol; c++) {
+        if (c === srcCol) continue;
+        changes.push({
+          rowKey: targetRowKey,
+          colIdx: c,
+          value: srcData.formattedValue,
+          note: srcData.note,
+        });
+      }
+
+      if (changes.length > 0) {
+        applyCellChanges(changes);
+      }
     };
 
     window.addEventListener("mousemove", handleWindowMouseMove);
@@ -1005,24 +1130,24 @@ export default function CashEditView({
   // NOTE MODAL HANDLERS
   // ─────────────────────────────────────────────────────────────────────────────
   const handleSaveNote = async (newNoteText) => {
-    if (!noteModal.sheetRow || !noteModal.colIdx) return;
+    if (!isAdmin || !noteModal.rowKey || !noteModal.colIdx) return;
     applyCellChanges([{
+      rowKey: noteModal.rowKey,
       sheetRow: noteModal.sheetRow,
       colIdx: noteModal.colIdx,
       note: newNoteText,
     }]);
   };
 
-
-
   // ─────────────────────────────────────────────────────────────────────────────
   // CELL EDIT COMMIT / CANCEL
   // ─────────────────────────────────────────────────────────────────────────────
   const commitCellEdit = () => {
     if (!editingCell) return;
-    const { sheetRow, colIdx, editValue } = editingCell;
+    const { rowKey, colIdx, editValue } = editingCell;
     setEditingCell(null);
-    applyCellChanges([{ sheetRow, colIdx, value: editValue }]);
+    if (!isAdmin) return;
+    applyCellChanges([{ rowKey, colIdx, value: editValue }]);
   };
 
   // If no client selected, show standardized EditClientSelector
@@ -1156,6 +1281,7 @@ export default function CashEditView({
         {/* Right Tools: Undo/Redo, Auto-Save Status, Refresh */}
         <div style={{ display: "flex", alignItems: "center", gap: "12px", flexWrap: "wrap" }}>
           {/* Undo / Redo Buttons */}
+          {isAdmin && (
           <div style={{ display: "inline-flex", border: "1px solid #cbd5e1", borderRadius: "6px", overflow: "hidden" }}>
             <button
               type="button"
@@ -1193,6 +1319,7 @@ export default function CashEditView({
               ↷ Redo
             </button>
           </div>
+          )}
 
           {/* Save Status Badge */}
           {saveStatus === "saving" && (
@@ -1359,11 +1486,15 @@ export default function CashEditView({
             {/* ── TABLE BODY ─────────────────────────────────────────────────────── */}
             <tbody>
               {/* SECTION 1: Excluding Pipeline Header Banner */}
-              <tr>
+              <tr
+                onClick={() => setTable1Open((v) => !v)}
+                style={{ cursor: "pointer", userSelect: "none" }}
+              >
                 <td
-                  colSpan={monthCols.length + 1}
-                  onClick={() => setTable1Open((v) => !v)}
                   style={{
+                    position: "sticky",
+                    left: 0,
+                    zIndex: 4,
                     background: "#f1f5f9",
                     padding: "8px 14px",
                     fontWeight: 800,
@@ -1371,44 +1502,66 @@ export default function CashEditView({
                     color: "#0f172a",
                     borderTop: "1px solid #cbd5e1",
                     borderBottom: "1px solid #cbd5e1",
-                    cursor: "pointer",
-                    userSelect: "none",
+                    whiteSpace: "nowrap",
                   }}
                 >
                   <span style={{ marginRight: "8px", color: "#0047AB" }}>{table1Open ? "▼" : "▶"}</span>
                   <span>Excluding pipeline</span>
-                  <span style={{ marginLeft: "10px", fontSize: "11px", fontWeight: 500, color: "#64748b" }}>
-                    (Adjustments and actual closing balance are editable)
-                  </span>
+                </td>
+                <td
+                  colSpan={monthCols.length}
+                  style={{
+                    background: "#f1f5f9",
+                    padding: "8px 14px",
+                    fontSize: "11px",
+                    fontWeight: 500,
+                    color: "#64748b",
+                    borderTop: "1px solid #cbd5e1",
+                    borderBottom: "1px solid #cbd5e1",
+                  }}
+                >
+                  (Adjustments and actual closing balance are editable)
                 </td>
               </tr>
 
               {/* Render Table 1 Rows */}
-              {table1Open && (cashData.table1Rows || []).map((rowDef) => {
+              {table1Open && (cashData.table1Rows || []).map((rowDef, rIdx) => {
                 if (rowDef.isSpacer) return null;
+                const cleanRowLbl = String(rowDef.label || "").trim().toLowerCase();
+                const hasEditableCell = (rowDef.cells || []).some((c) => c?.isEditable);
+                if (!hasEditableCell && cleanRowLbl === "excluding pipeline") return null;
+                if (!hasEditableCell && cleanRowLbl === "vat") {
+                  const nonEmptyCells = (rowDef.cells || []).map((c) => String(c?.formattedValue || "").trim()).filter(Boolean);
+                  if (nonEmptyCells.length === 0 || nonEmptyCells.every((v) => v.toLowerCase() === "vat")) return null;
+                }
+                const rowKey = rowDef.rowKey || cashRowNumToKey(rowDef.sheetRow) || `t1_idx_${rIdx}`;
                 return (
                   <CashRow
-                    key={`t1_${rowDef.sheetRow}`}
+                    key={`t1_${rowKey}`}
                     rowDef={rowDef}
+                    rowKey={rowKey}
+                    currencySymbol={currencySymbol}
                     monthCols={monthCols}
                     matrix={matrix}
                     activeCell={activeCell}
                     editingCell={editingCell}
                     dragRange={dragRange}
-                    onCellClick={(sheetRow, colIdx) => {
-                      setActiveCell({ sheetRow, colIdx });
+                    readOnly={readOnly}
+                    onCellClick={(rk, colIdx) => {
+                      setActiveCell({ rowKey: rk, colIdx });
                       setEditingCell(null);
                     }}
-                    onCellDoubleClick={(sheetRow, colIdx) => {
-                      if (isCashCellEditable(sheetRow, colIdx)) {
-                        setActiveCell({ sheetRow, colIdx });
-                        if (sheetRow === 36) {
+                    onCellDoubleClick={(rk, colIdx) => {
+                      if (!isAdmin) return;
+                      if (isCashCellEditableByRowKey(rk, colIdx)) {
+                        setActiveCell({ rowKey: rk, colIdx });
+                        if (rk === CASH_ACTUAL_CLOSING_ROW_KEY) {
                           openBankBreakdownModalForCell(colIdx);
                         } else {
                           setEditingCell({
-                            sheetRow,
+                            rowKey: rk,
                             colIdx,
-                            editValue: matrix[`${sheetRow}_${colIdx}`]?.formattedValue || "",
+                            editValue: matrix[`${rk}_${colIdx}`]?.formattedValue || "",
                           });
                         }
                       }
@@ -1455,17 +1608,20 @@ export default function CashEditView({
                       hoveringNoteRef.current = isOverNote;
                       if (isOverNote) setHoveredBreakdownCell(null);
                     }}
-                    readOnly={Boolean(user?.isReadOnly)}
                   />
                 );
               })}
 
               {/* SECTION 2: Including Pipeline Header Banner */}
-              <tr>
+              <tr
+                onClick={() => setTable2Open((v) => !v)}
+                style={{ cursor: "pointer", userSelect: "none" }}
+              >
                 <td
-                  colSpan={monthCols.length + 1}
-                  onClick={() => setTable2Open((v) => !v)}
                   style={{
+                    position: "sticky",
+                    left: 0,
+                    zIndex: 4,
                     background: "#f1f5f9",
                     padding: "8px 14px",
                     fontWeight: 800,
@@ -1473,44 +1629,66 @@ export default function CashEditView({
                     color: "#0f172a",
                     borderTop: "2px solid #cbd5e1",
                     borderBottom: "1px solid #cbd5e1",
-                    cursor: "pointer",
-                    userSelect: "none",
+                    whiteSpace: "nowrap",
                   }}
                 >
                   <span style={{ marginRight: "8px", color: "#0047AB" }}>{table2Open ? "▼" : "▶"}</span>
                   <span>Including pipeline</span>
-                  <span style={{ marginLeft: "10px", fontSize: "11px", fontWeight: 500, color: "#64748b" }}>
-                    {isSysAdmin ? "(Linked dynamically to Table 1; B61, B63 and J61 overrides editable)" : "(Linked dynamically to Table 1; balance and debtor/creditor overrides editable)"}
-                  </span>
+                </td>
+                <td
+                  colSpan={monthCols.length}
+                  style={{
+                    background: "#f1f5f9",
+                    padding: "8px 14px",
+                    fontSize: "11px",
+                    fontWeight: 500,
+                    color: "#64748b",
+                    borderTop: "2px solid #cbd5e1",
+                    borderBottom: "1px solid #cbd5e1",
+                  }}
+                >
+                  {isSysAdmin ? "(Linked dynamically to Table 1; B61, B63 and J61 overrides editable)" : "(Linked dynamically to Table 1; balance and debtor/creditor overrides editable)"}
                 </td>
               </tr>
 
               {/* Render Table 2 Rows */}
-              {table2Open && (cashData.table2Rows || []).map((rowDef) => {
+              {table2Open && (cashData.table2Rows || []).map((rowDef, rIdx) => {
                 if (rowDef.isSpacer) return null;
+                const cleanRowLbl = String(rowDef.label || "").trim().toLowerCase();
+                const hasEditableCell = (rowDef.cells || []).some((c) => c?.isEditable);
+                if (!hasEditableCell && cleanRowLbl === "including pipeline") return null;
+                if (!hasEditableCell && cleanRowLbl === "vat") {
+                  const nonEmptyCells = (rowDef.cells || []).map((c) => String(c?.formattedValue || "").trim()).filter(Boolean);
+                  if (nonEmptyCells.length === 0 || nonEmptyCells.every((v) => v.toLowerCase() === "vat")) return null;
+                }
+                const rowKey = rowDef.rowKey || cashRowNumToKey(rowDef.sheetRow) || `t2_idx_${rIdx}`;
                 return (
                   <CashRow
-                    key={`t2_${rowDef.sheetRow}`}
+                    key={`t2_${rowKey}`}
                     rowDef={rowDef}
+                    rowKey={rowKey}
+                    currencySymbol={currencySymbol}
                     monthCols={monthCols}
                     matrix={matrix}
                     activeCell={activeCell}
                     editingCell={editingCell}
                     dragRange={dragRange}
-                    onCellClick={(sheetRow, colIdx) => {
-                      setActiveCell({ sheetRow, colIdx });
+                    readOnly={readOnly}
+                    onCellClick={(rk, colIdx) => {
+                      setActiveCell({ rowKey: rk, colIdx });
                       setEditingCell(null);
                     }}
-                    onCellDoubleClick={(sheetRow, colIdx) => {
-                      if (isCashCellEditable(sheetRow, colIdx)) {
-                        setActiveCell({ sheetRow, colIdx });
-                        if (sheetRow === 36) {
+                    onCellDoubleClick={(rk, colIdx) => {
+                      if (!isAdmin) return;
+                      if (isCashCellEditableByRowKey(rk, colIdx)) {
+                        setActiveCell({ rowKey: rk, colIdx });
+                        if (rk === CASH_ACTUAL_CLOSING_ROW_KEY) {
                           openBankBreakdownModalForCell(colIdx);
                         } else {
                           setEditingCell({
-                            sheetRow,
+                            rowKey: rk,
                             colIdx,
-                            editValue: matrix[`${sheetRow}_${colIdx}`]?.formattedValue || "",
+                            editValue: matrix[`${rk}_${colIdx}`]?.formattedValue || "",
                           });
                         }
                       }
@@ -1557,7 +1735,6 @@ export default function CashEditView({
                       hoveringNoteRef.current = isOverNote;
                       if (isOverNote) setHoveredBreakdownCell(null);
                     }}
-                    readOnly={Boolean(user?.isReadOnly)}
                   />
                 );
               })}
@@ -1678,7 +1855,7 @@ export default function CashEditView({
               </div>
             ) : null}
 
-            {!user?.isReadOnly && (
+            {isAdmin && (
               <div
                 style={{
                   marginTop: "6px",
@@ -1705,9 +1882,9 @@ export default function CashEditView({
         isSysAdmin={isSysAdmin}
         currencySymbol={currencySymbol}
         configuredBankAccounts={cashData?.bankAccounts || []}
-        initialBreakdown={bankModal.colIdx != null ? matrix[`36_${bankModal.colIdx}`]?.bankBreakdown || null : null}
-        currentCellNumericValue={bankModal.colIdx != null ? matrix[`36_${bankModal.colIdx}`]?.numericValue ?? null : null}
-        currentFormattedValue={bankModal.colIdx != null ? matrix[`36_${bankModal.colIdx}`]?.formattedValue || "" : ""}
+        initialBreakdown={bankModal.colIdx != null ? matrix[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${bankModal.colIdx}`]?.bankBreakdown || null : null}
+        currentCellNumericValue={bankModal.colIdx != null ? matrix[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${bankModal.colIdx}`]?.numericValue ?? null : null}
+        currentFormattedValue={bankModal.colIdx != null ? matrix[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${bankModal.colIdx}`]?.formattedValue || "" : ""}
         saving={bankModalSaving}
         error={bankModalError}
         onSave={handleSaveBankBreakdown}
@@ -1723,6 +1900,7 @@ export default function CashEditView({
         title={noteModal.title}
         subtitle={noteModal.subtitle}
         initialNote={noteModal.initialNote}
+        readOnly={readOnly}
         onSave={handleSaveNote}
         onDelete={() => handleSaveNote("")}
         onClose={() => setNoteModal((prev) => ({ ...prev, isOpen: false }))}
@@ -1758,6 +1936,8 @@ export default function CashEditView({
 // ─────────────────────────────────────────────────────────────────────────────
 function CashRow({
   rowDef,
+  rowKey,
+  currencySymbol = "£",
   monthCols,
   matrix,
   activeCell,
@@ -1776,14 +1956,18 @@ function CashRow({
   readOnly = false,
 }) {
   const { sheetRow, label, labelBg, isBold: isRowBold } = rowDef;
+  const resolvedMeta = rowDef.rowRole
+    ? rowDef
+    : getCashRowMeta(parseInt(sheetRow, 10));
+  const rowRole = resolvedMeta?.rowRole || "item";
+  const resolvedRowKey = rowKey || resolvedMeta?.rowKey || "";
 
   // Row Styling Variants based on accounting function
-  const isNetCashRow = sheetRow === 32 || sheetRow === 74;
-  const isClosingBalRow = sheetRow === 34 || sheetRow === 76;
-  const isOpeningBalRow = sheetRow === 4 || sheetRow === 45;
-  const isActualClosingRow = sheetRow === 36;
-  const isDiffRow = sheetRow === 37;
-  const isAdjustmentRow = label?.toLowerCase().includes("adjustment") || sheetRow === 29 || sheetRow === 30;
+  const isNetCashRow = rowRole === "net_cash_movement";
+  const isClosingBalRow = rowRole === "closing_balance";
+  const isOpeningBalRow = rowRole === "opening_balance";
+  const isActualClosingRow = rowRole === "actual_closing_balance" || resolvedRowKey === CASH_ACTUAL_CLOSING_ROW_KEY;
+  const isAdjustmentRow = Boolean(resolvedMeta?.isAdjustmentLine || resolvedMeta?.isManualOverrideNote || label?.toLowerCase().includes("adjustment"));
 
   // Background tint for special rows
   let rowBg = "#ffffff";
@@ -1791,6 +1975,8 @@ function CashRow({
   else if (isActualClosingRow) rowBg = "#eff6ff";
   else if (isNetCashRow) rowBg = "#f8fafc";
   else if (isAdjustmentRow) rowBg = "#fcfeff";
+
+  const zeroDisplay = `${currencySymbol}0`;
 
   return (
     <tr style={{ background: rowBg }}>
@@ -1828,21 +2014,20 @@ function CashRow({
 
       {/* 36 Monthly Value Cells (with source sheet background shading if present) */}
       {monthCols.map((m) => {
-        const key = `${sheetRow}_${m.colIdx}`;
+        const key = `${resolvedRowKey}_${m.colIdx}`;
         const cellData = matrix[key] || {};
-        const isEditable = isCashCellEditable(sheetRow, m.colIdx);
-        const isActive = activeCell?.sheetRow === sheetRow && activeCell?.colIdx === m.colIdx;
-        const isEditing = editingCell?.sheetRow === sheetRow && editingCell?.colIdx === m.colIdx;
+        const isEditable = !readOnly && isCashCellEditableByRowKey(resolvedRowKey, m.colIdx);
+        const isActive = activeCell?.rowKey === resolvedRowKey && activeCell?.colIdx === m.colIdx;
+        const isEditing = editingCell?.rowKey === resolvedRowKey && editingCell?.colIdx === m.colIdx;
 
         // Is this cell part of an active drag-to-fill selection?
         const isDragTarget =
           dragRange &&
-          dragRange.startRow === sheetRow &&
+          dragRange.startRowKey === resolvedRowKey &&
           m.colIdx >= Math.min(dragRange.startCol, dragRange.endCol) &&
           m.colIdx <= Math.max(dragRange.startCol, dragRange.endCol);
 
-        const val = cellData.formattedValue || "£0";
-        const hasNote = Boolean(cellData.note && String(cellData.note).trim());
+        const val = cellData.formattedValue || zeroDisplay;
         const cellBg = cellData.bgColor;
 
         let background = rowBg;
@@ -1864,13 +2049,14 @@ function CashRow({
           <td
             key={m.colIdx}
             data-cash-col-idx={m.colIdx}
-            onClick={() => onCellClick(sheetRow, m.colIdx)}
-            onDoubleClick={() => onCellDoubleClick(sheetRow, m.colIdx)}
+            onClick={() => onCellClick(resolvedRowKey, m.colIdx)}
+            onDoubleClick={() => onCellDoubleClick(resolvedRowKey, m.colIdx)}
             onMouseEnter={isActualClosingRow && onActualClosingHover ? (e) => onActualClosingHover(e, m, cellData) : undefined}
             onMouseLeave={isActualClosingRow && onActualClosingLeave ? onActualClosingLeave : undefined}
             onContextMenu={(e) => {
               e.preventDefault();
-              onOpenNoteModal(sheetRow, m.colIdx);
+              if (readOnly && !cellData.note) return;
+              onOpenNoteModal(resolvedRowKey, m.colIdx);
             }}
             style={{
               padding: isEditing ? "0" : "6px 10px",
@@ -1898,8 +2084,8 @@ function CashRow({
             >
               <CellNoteIndicator
                 note={cellData.note}
-                onClick={() => onOpenNoteModal(sheetRow, m.colIdx)}
-                showAddOnHover={true}
+                onClick={() => onOpenNoteModal(resolvedRowKey, m.colIdx)}
+                showAddOnHover={!readOnly}
               />
             </div>
 
@@ -1939,14 +2125,14 @@ function CashRow({
                   textUnderlineOffset: hasBreakdown ? "3px" : undefined,
                 }}
               >
-                {val === "£0" && !isEditable && !isClosingBalRow && !isNetCashRow ? "—" : val}
+                {val === zeroDisplay && !isEditable && !isClosingBalRow && !isNetCashRow ? "—" : val}
               </span>
             )}
 
             {/* Bottom-right Drag Fill Handle on Active Editable Cell */}
             {isActive && !isEditing && isEditable && !isActualClosingRow && (
               <div
-                onMouseDown={(e) => onDragStart(e, sheetRow, m.colIdx)}
+                onMouseDown={(e) => onDragStart(e, resolvedRowKey, m.colIdx)}
                 style={{
                   position: "absolute",
                   bottom: "-3px",

@@ -2620,7 +2620,7 @@ export async function pushOutgoingsToClientSheetDirect(
   };
 }
 
-export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = false } = {}) {
+export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = false, skipComparisonRecompute = false } = {}) {
   let sheetsApi =
     sheets ||
     (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
@@ -2652,7 +2652,9 @@ export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = fa
       });
       invalidateClientNativeCalcCache(ctx.clientName);
       invalidateClientNativeMasterCompCache(ctx.clientName);
-      await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"], source: "db" }).catch(() => { });
+      if (!skipComparisonRecompute) {
+        await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"], source: "db" }).catch(() => { });
+      }
     }
     return { success: true, notesCount: syncRes.notesCount };
   }
@@ -2676,7 +2678,9 @@ export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = fa
     });
     invalidateClientNativeCalcCache(ctx.clientName);
     invalidateClientNativeMasterCompCache(ctx.clientName);
-    await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"], source: "db" }).catch(() => { });
+    if (!skipComparisonRecompute) {
+      await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"], source: "db" }).catch(() => { });
+    }
   }
 
   return { success: true, notesCount: nonEmptyCount };
@@ -2684,7 +2688,7 @@ export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = fa
 
 export async function syncExpenseTransactionBreakdownDirect(
   ctx,
-  { sheets = null, injectedExpenseRows = null, skipBankAutoRecon = false, dryRun = false } = {}
+  { sheets = null, injectedExpenseRows = null, skipBankAutoRecon = false, dryRun = false, skipComparisonRecompute = false } = {}
 ) {
   let sheetsApi =
     sheets ||
@@ -3004,7 +3008,9 @@ export async function syncExpenseTransactionBreakdownDirect(
     invalidateMasterEngineCache(ctx.clientName, "client", ["Outgoings"], { invalidateSheetContext: false });
     invalidateClientNativeCalcCache(ctx.clientName);
     invalidateClientNativeMasterCompCache(ctx.clientName);
-    await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"], source: "db" }).catch(() => { });
+    if (!skipComparisonRecompute) {
+      await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"], source: "db" }).catch(() => { });
+    }
   }
 
   return {

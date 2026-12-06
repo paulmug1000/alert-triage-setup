@@ -716,12 +716,38 @@ export async function linkExcelToClient({
     updates.push({ range: "CRMList!AD2", values: [["System ID (Do Not Edit)"]] });
   }
 
-  if (tenantId || clientId || clientSecret) {
+  if (tenantId || clientId) {
     updates.push(
       { range: "KeyInfo!X33", values: [[safeCell(tenantId)]] },
-      { range: "KeyInfo!X34", values: [[safeCell(clientId)]] },
-      { range: "KeyInfo!X35", values: [[safeCell(clientSecret)]] }
+      { range: "KeyInfo!X34", values: [[safeCell(clientId)]] }
     );
+  }
+  if (clientSecret && clientKey) {
+    // Store Azure client secret encrypted in Vault instead of plaintext in KeyInfo!X35
+    const { getIntegrationTokens, saveIntegrationTokens } = await import("./vaultService.js");
+    const existingGrant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "excel" }).catch(() => null);
+    const existingTokens = existingGrant?.tokens || {};
+    await saveIntegrationTokens({
+      clientKey,
+      clientName: existingGrant?.clientName || clientKey,
+      masterSheetId,
+      tool: "excel",
+      tokens: {
+        accessToken: existingTokens.accessToken || "manual_azure_app_creds",
+        refreshToken: existingTokens.refreshToken || "",
+        idToken: existingTokens.idToken || "",
+        scope: existingTokens.scope || "",
+        expiresIn: existingGrant?.expiresAt
+          ? Math.max(60, Math.round((existingGrant.expiresAt - Date.now()) / 1000))
+          : 365 * 86400,
+        azureClientSecret: String(clientSecret).trim(),
+      },
+      metadata: {
+        ...(existingGrant?.metadata || {}),
+        azureTenantId: tenantId || existingGrant?.metadata?.azureTenantId || "",
+        azureClientId: clientId || existingGrant?.metadata?.azureClientId || "",
+      },
+    });
   }
 
   await withRetry(() =>

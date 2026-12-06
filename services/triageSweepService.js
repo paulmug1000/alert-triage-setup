@@ -4297,8 +4297,9 @@ export async function handleRunFlagSweep(req, res, sheets) {
                   delete snap.autoResolvedReason;
                   const furtherNotes = Array.isArray(snap.furtherNotes) ? snap.furtherNotes : [];
                   furtherNotes.push({
-                    date: detectedAtIso,
-                    note: "[Auto-Reopened] Underlying alert condition detected again on sheet"
+                    timestamp: detectedAtIso,
+                    text: "[Auto-reopened] Underlying alert condition detected again.",
+                    system: true,
                   });
                   snap.furtherNotes = furtherNotes;
                   snap.detectedAt = detectedAtIso;

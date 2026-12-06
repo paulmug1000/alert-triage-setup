@@ -783,6 +783,9 @@ export async function handleAddTaskNote(req, res, sheets) {
 
 export async function handleSnoozeTask(req, res, sheets) {
   const { fingerprintHash, fingerprintHashes, snoozedUntil, automationCommanderSheetId: acId, unsnooze, updateCachedOptions, newCachedOptionsJSON, alertData } = req.body;
+  if (Array.isArray(fingerprintHashes) && fingerprintHashes.length > 500) {
+    return res.status(400).json({ success: false, error: "Too many task fingerprints in batch (max 500)." });
+  }
   const hashes = Array.isArray(fingerprintHashes) && fingerprintHashes.length > 0
     ? fingerprintHashes
     : (fingerprintHash ? [fingerprintHash] : []);
@@ -966,6 +969,9 @@ export async function handleRevertTaskToAlert(req, res, sheets) {
 
 export async function handleResolveTask(req, res, sheets) {
   const { fingerprintHash, fingerprintHashes, automationCommanderSheetId: acId } = req.body;
+  if (Array.isArray(fingerprintHashes) && fingerprintHashes.length > 500) {
+    return res.status(400).json({ success: false, error: "Too many task fingerprints in batch (max 500)." });
+  }
   const hashes = Array.isArray(fingerprintHashes) && fingerprintHashes.length > 0
     ? fingerprintHashes
     : (fingerprintHash ? [fingerprintHash] : []);

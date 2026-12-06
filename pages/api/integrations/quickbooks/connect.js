@@ -12,7 +12,7 @@ import crypto from "crypto";
 import { buildQBAuthUrl } from "../../../../services/quickbooksService.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../../services/sheetsClient.js";
 import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, isReadOnlySession, verifyUserAuthorizedForSheet } from "../../../../services/userPermissions.js";
-import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
+import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit, appendResponseCookies } from "../../../../services/authService.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
 import { isSupabaseControlPlaneActive } from "../../../../services/supabaseClient.js";
@@ -59,15 +59,18 @@ export default async function handler(req, res) {
       return res.status(403).json({ error: "Access denied to this client." });
     }
   }
-  if (!sessionUser.isAdmin && (masterSheetId || clientSheetId)) {
+  let resolvedClientName = targetName || "";
+  if (masterSheetId || clientSheetId) {
     const sheets = await getSheetsClient();
     if (masterSheetId) {
-      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, masterSheetId, targetName || "");
+      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, masterSheetId, resolvedClientName || "");
       if (!sheetAuth.authorized) return res.status(403).json({ error: "Access denied to this client." });
+      if (!resolvedClientName && sheetAuth.clientName) resolvedClientName = sheetAuth.clientName;
     }
     if (clientSheetId) {
-      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, clientSheetId, targetName || "");
+      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, clientSheetId, resolvedClientName || "");
       if (!sheetAuth.authorized) return res.status(403).json({ error: "Access denied to this client." });
+      if (!resolvedClientName && sheetAuth.clientName) resolvedClientName = sheetAuth.clientName;
     }
   }
 
@@ -76,11 +79,10 @@ export default async function handler(req, res) {
   try {
     let resolvedMasterSheetId = masterSheetId || "";
     let resolvedClientSheetId = clientSheetId || "";
-    const targetName = clientName || clientKey;
 
-    if ((!resolvedMasterSheetId || !resolvedClientSheetId) && targetName) {
+    if ((!resolvedMasterSheetId || !resolvedClientSheetId) && resolvedClientName) {
       try {
-        const supaCtx = await resolveSupabaseSheetContext({ clientName: targetName }).catch(() => null);
+        const supaCtx = await resolveSupabaseSheetContext({ clientName: resolvedClientName }).catch(() => null);
         if (supaCtx) {
           if (!resolvedClientSheetId && supaCtx.clientSheetId) resolvedClientSheetId = supaCtx.clientSheetId;
           if (!resolvedMasterSheetId && supaCtx.masterSheetId) resolvedMasterSheetId = supaCtx.masterSheetId;
@@ -92,7 +94,7 @@ export default async function handler(req, res) {
             range: "AutoUpdates!A2:N500"
           });
           const rows = resp.data.values || [];
-          const match = rows.find(r => matchesClientName(r[0], targetName));
+          const match = rows.find(r => matchesClientName(r[0], resolvedClientName));
           if (match) {
             if (!resolvedClientSheetId && match[11]) {
               resolvedClientSheetId = extractSheetIdFromUrl(match[11]) || String(match[11]).trim();
@@ -119,8 +121,8 @@ export default async function handler(req, res) {
     // State payload carrying client identification and return path
     const statePayload = {
       nonce,
-      clientKey: clientKey || clientName,
-      clientName: clientName || clientKey,
+      clientKey: clientKey || resolvedClientName,
+      clientName: clientName || resolvedClientName,
       masterSheetId: resolvedMasterSheetId,
       clientSheetId: resolvedClientSheetId,
       redirectBack: sanitizedRedirectBack,
@@ -133,7 +135,7 @@ export default async function handler(req, res) {
     const isProd = process.env.NODE_ENV === "production";
     const cookieOptions = `Path=/api/integrations/quickbooks; HttpOnly; SameSite=Lax; Max-Age=900${isProd ? "; Secure" : ""}`;
 
-    res.setHeader("Set-Cookie", [
+    appendResponseCookies(res, [
       `pulse_qb_nonce=${nonce}; ${cookieOptions}`,
       `pulse_qb_verifier=${codeVerifier}; ${cookieOptions}`
     ]);
@@ -148,7 +150,7 @@ export default async function handler(req, res) {
   } catch (err) {
     console.error("QuickBooks Connect initiation error:", err);
     return res.status(500).json({
-      error: sessionUser?.isAdmin ? (err.message || "Failed to initiate QuickBooks connection.") : sanitizeSpreadsheetTerms(err.message || "Failed to initiate QuickBooks connection.")
+      error: sessionUser?.isAdmin ? (err.message || "Failed to initiate QuickBooks connection.") : "Failed to initiate QuickBooks connection."
     });
   }
 }

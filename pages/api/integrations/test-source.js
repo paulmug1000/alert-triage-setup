@@ -22,6 +22,9 @@ export const config = {
 };
 
 export default async function handler(req, res) {
+  if (req.method !== "GET" && req.method !== "POST") {
+    return res.status(405).json({ success: false, error: "Method not allowed." });
+  }
   if (String(req.headers["sec-fetch-site"] || "").toLowerCase() === "cross-site") {
     return res.status(403).json({ success: false, error: "Forbidden: Cross-site request blocked." });
   }
@@ -51,15 +54,13 @@ export default async function handler(req, res) {
 
   const sheets = await getSheetsClient();
 
-  if (!sessionUser.isAdmin) {
-    try {
-      const auth = await verifyUserAuthorizedForSheet(sessionUser, masterSheetId, clientKey, sheets);
-      if (!auth.authorized) {
-        return res.status(auth.status || 403).json({ success: false, error: auth.error });
-      }
-    } catch (authErr) {
-      return res.status(403).json({ success: false, error: "Access denied to this sheet." });
+  try {
+    const auth = await verifyUserAuthorizedForSheet(sessionUser, masterSheetId, clientKey, sheets);
+    if (!auth.authorized) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error });
     }
+  } catch (authErr) {
+    return res.status(403).json({ success: false, error: "Access denied to this sheet." });
   }
 
   const toolClean = String(tool || "").trim().toLowerCase();
@@ -135,7 +136,9 @@ export default async function handler(req, res) {
                 return res.status(200).json({
                   success: false,
                   reconnectRequired: true,
-                  error: `Google OAuth token refresh failed (${refErr.message}). Re-authorisation required.`
+                  error: sessionUser.isAdmin
+                    ? `Google OAuth token refresh failed (${refErr.message}). Re-authorisation required.`
+                    : "Google OAuth token refresh failed. Re-authorisation required."
                 });
               }
               gsAccessToken = grant.tokens.accessToken;
@@ -176,7 +179,7 @@ export default async function handler(req, res) {
       } catch (accessErr) {
         return res.status(200).json({
           success: false,
-          error: sessionUser.isAdmin ? accessErr.message : sanitizeSpreadsheetTerms(accessErr.message)
+          error: sessionUser.isAdmin ? accessErr.message : "Failed to access external Google Sheet. Please check sharing permissions."
         });
       }
     }
@@ -211,10 +214,12 @@ export default async function handler(req, res) {
         });
       }
 
-      // Step 1: Obtain Microsoft OAuth token (refresh if expired/expiring, or fallback to Azure App Credentials in X33:X35)
+      // Step 1: Obtain Microsoft OAuth token (refresh if expired/expiring, or fallback to Azure App Credentials in Vault / KeyInfo)
       let accessToken = null;
+      let vaultAzureSecret = "";
       if (clientKey || masterSheetId) {
         const grant = await getIntegrationTokens({ clientKey, masterSheetId, tool: "excel" }).catch(() => null);
+        vaultAzureSecret = String(grant?.tokens?.azureClientSecret || "").trim();
         if (grant?.reconnectRequired) {
           return res.status(200).json({
             success: false,
@@ -243,7 +248,9 @@ export default async function handler(req, res) {
                 return res.status(200).json({
                   success: false,
                   reconnectRequired: true,
-                  error: `Microsoft 365 OAuth token refresh failed (${refErr.message}). Re-authorisation required.`
+                  error: sessionUser.isAdmin
+                    ? `Microsoft 365 OAuth token refresh failed (${refErr.message}). Re-authorisation required.`
+                    : "Microsoft 365 OAuth token refresh failed. Re-authorisation required."
                 });
               }
               accessToken = grant.tokens.accessToken;
@@ -254,8 +261,9 @@ export default async function handler(req, res) {
         }
       }
 
+      const effectiveClientSecret = vaultAzureSecret || clientSecret;
       if (!accessToken) {
-        if (!tenantId || !clientId || !clientSecret) {
+        if (!tenantId || !clientId || !effectiveClientSecret) {
           return res.status(200).json({
             success: false,
             error: sessionUser.isAdmin
@@ -269,7 +277,7 @@ export default async function handler(req, res) {
         const tokenBody = new URLSearchParams({
           client_id: clientId,
           scope: "https://graph.microsoft.com/.default",
-          client_secret: clientSecret,
+          client_secret: effectiveClientSecret,
           grant_type: "client_credentials"
         });
 
@@ -279,12 +287,20 @@ export default async function handler(req, res) {
           body: tokenBody.toString(),
           redirect: "manual",
         });
+        if (tokenRes.status >= 300 && tokenRes.status < 400) {
+          return res.status(200).json({
+            success: false,
+            error: "Microsoft identity endpoint returned an unexpected redirect.",
+          });
+        }
 
         const tokenData = await tokenRes.json();
         if (!tokenRes.ok || !tokenData.access_token) {
           return res.status(200).json({
             success: false,
-            error: `Microsoft Azure authentication failed: ${tokenData.error_description || tokenData.error || tokenRes.statusText}`
+            error: sessionUser.isAdmin
+              ? `Microsoft Azure authentication failed: ${tokenData.error_description || tokenData.error || tokenRes.statusText}`
+              : "Microsoft Azure authentication failed. Please check your Microsoft credentials."
           });
         }
         accessToken = tokenData.access_token;
@@ -298,18 +314,33 @@ export default async function handler(req, res) {
       if (!cleanAddress || cleanAddress.toLowerCase() === "usedrange") {
         graphUrl = `https://graph.microsoft.com/v1.0/drives/${safeDriveId}/items/${safeFileId}/workbook/worksheets/${encodeURIComponent(sheetName)}/usedRange?$select=address,values`;
       } else {
+        if (!/^[A-Za-z]{1,3}\d{1,7}(:[A-Za-z]{1,3}\d{1,7})?$/.test(cleanAddress)) {
+          return res.status(400).json({
+            success: false,
+            error: "Invalid Excel range address format (expected A1 or A1:Z500)."
+          });
+        }
         graphUrl = `https://graph.microsoft.com/v1.0/drives/${safeDriveId}/items/${safeFileId}/workbook/worksheets/${encodeURIComponent(sheetName)}/range(address='${encodeURIComponent(cleanAddress)}')`;
       }
 
       const graphRes = await fetch(graphUrl, {
-        headers: { Authorization: `Bearer ${accessToken}` }
+        headers: { Authorization: `Bearer ${accessToken}` },
+        redirect: "manual",
       });
+      if (graphRes.status >= 300 && graphRes.status < 400) {
+        return res.status(200).json({
+          success: false,
+          error: "Microsoft Graph API returned an unexpected redirect.",
+        });
+      }
       const graphData = await graphRes.json();
 
       if (!graphRes.ok) {
         return res.status(200).json({
           success: false,
-          error: `Microsoft Graph API error: ${graphData.error?.message || graphRes.statusText}`
+          error: sessionUser.isAdmin
+            ? `Microsoft Graph API error: ${graphData.error?.message || graphRes.statusText}`
+            : "Microsoft Graph API error while reading workbook."
         });
       }
 
@@ -335,7 +366,7 @@ export default async function handler(req, res) {
       success: false,
       error: sessionUser?.isAdmin
         ? (err.message || "Failed to test spreadsheet source connection")
-        : sanitizeSpreadsheetTerms(err.message || "Failed to test spreadsheet source connection")
+        : "Failed to verify external connection."
     });
   }
 }

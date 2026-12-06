@@ -19,6 +19,7 @@ import {
   linkJobFieldToExternalSheet,
   unlinkJobExternalSheetField,
   syncSingleJobExternalLinks,
+  isClientExternalSheetLinkingEnabled,
 } from "../../../services/externalSheetLinksService.js";
 
 const ALLOWED_ACTIONS = new Set(["inspect", "preview", "link", "unlink", "sync_now"]);
@@ -67,11 +68,12 @@ export default async function handler(req, res) {
   }
 
   const sheets = await getSheetsClient();
+  const isSysAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
   const bindAuth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId || masterSheetId, clientName, sheets);
   if (!bindAuth.authorized) {
     return res.status(bindAuth.status || 403).json({
       success: false,
-      error: bindAuth.error || "Forbidden: Access denied to this client.",
+      error: isSysAdmin ? (bindAuth.error || "Forbidden: Access denied to this client.") : "Forbidden: Access denied to this client.",
     });
   }
   if (masterSheetId && clientSheetId) {
@@ -79,7 +81,7 @@ export default async function handler(req, res) {
     if (!masterAuth.authorized) {
       return res.status(masterAuth.status || 403).json({
         success: false,
-        error: masterAuth.error || "Forbidden: Mismatched masterSheetId.",
+        error: isSysAdmin ? (masterAuth.error || "Forbidden: Mismatched master workspace.") : "Forbidden: Mismatched workspace.",
       });
     }
   }
@@ -96,10 +98,35 @@ export default async function handler(req, res) {
   }));
 
   try {
+    if (action === "inspect" || action === "preview") {
+      const enabled = await isClientExternalSheetLinkingEnabled({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        clientSheetId: ctx.clientSheetId,
+        masterSheetId: ctx.masterSheetId,
+        sheets,
+      });
+      if (!enabled) {
+        return res.status(403).json({
+          success: false,
+          error: isSysAdmin
+            ? "External sheet linking is disabled for this client. Enable it in Main settings first."
+            : sanitizeSpreadsheetTerms("External linking is disabled for this client. Enable it in Main settings first."),
+        });
+      }
+    }
+
     if (action === "inspect") {
-      const inspectRes = await inspectExternalGoogleSheet({ spreadsheetUrl: body.spreadsheetUrl });
+      const inspectRes = await inspectExternalGoogleSheet({
+        spreadsheetUrl: body.spreadsheetUrl,
+        isSysAdmin,
+        sheets,
+      });
       if (!inspectRes.ok) {
-        return res.status(400).json({ success: false, error: inspectRes.error });
+        return res.status(400).json({
+          success: false,
+          error: isSysAdmin ? inspectRes.error : sanitizeSpreadsheetTerms(inspectRes.error || "Unable to inspect external source."),
+        });
       }
       return res.status(200).json({ success: true, ...inspectRes });
     }
@@ -109,9 +136,14 @@ export default async function handler(req, res) {
         spreadsheetUrl: body.spreadsheetUrl,
         sheetName: body.sheetName,
         cellRef: body.cellRef,
+        isSysAdmin,
+        sheets,
       });
       if (!prevRes.ok) {
-        return res.status(400).json({ success: false, error: prevRes.error });
+        return res.status(400).json({
+          success: false,
+          error: isSysAdmin ? prevRes.error : sanitizeSpreadsheetTerms(prevRes.error || "Unable to preview external value."),
+        });
       }
       return res.status(200).json({ success: true, ...prevRes });
     }

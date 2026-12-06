@@ -1,0 +1,804 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 10 STAGE 0: DIRECT RELATIONAL GOOGLE SHEET BRIDGE PROJECTOR
+ * ============================================================================
+ * Projects all 10 synced Client Sheet tabs (`Confirmed`, `Pipeline`,
+ * `Outgoings`, `OutgNotes`, `Salaries`, `NBtoFind`, `Budget`, `Cash`,
+ * `Performance`, `KeyInfo`, `Delivered`) plus headline tabs (`Dashboard`,
+ * `Year0Data`) directly from normalized PostgreSQL / Supabase tables.
+ *
+ * Strictly zero dependencies on:
+ *   - `getOrLoadVirtualTabGrid_` / `saveVirtualTabGrid_`
+ *   - `pulse_client_tab_blueprints`
+ *   - `masterEngineService` `_gridMemoryCache`
+ * ============================================================================
+ */
+
+import { getSupabaseAdmin } from "../supabaseClient.js";
+import {
+  preloadClientRelationalJobsBundle,
+  projectPhase8ModelToTabGrid,
+  buildCanonicalJobTabHeaderRow,
+  isJobTabRowOccupied,
+  parseNotesByRowCol_,
+} from "../relationalJobsService.js";
+import {
+  preloadClientRelationalInputsBundle,
+  reconstructRelationalTabFromBundle,
+  projectEmployeesToSalariesGrid,
+  projectOutgoingItemsToGrid,
+  projectContractorEntriesToOutgNotesGrid,
+  projectNbToFindRecordToGrid,
+  projectBudgetItemsToGrid,
+  projectCashAdjustmentsToGrid,
+  parseBudgetTabToItems,
+} from "../relationalInputsService.js";
+import {
+  PHASE5_FINANCIAL_TABS,
+  preloadClientRelationalFinancialsBundle,
+  reconstructRelationalFinancialTabFromBundle,
+  invalidateClientRelationalFinancialsCache,
+} from "../relationalFinancialsService.js";
+import {
+  loadTenantKeyInfo,
+  projectTenantKeyInfoToClientKeyInfoGrid,
+} from "../tenantKeyInfoService.js";
+import { buildClientHeaderYmLookups } from "../phase8BridgeLayoutService.js";
+import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js";
+import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
+import { isJobCostingStyle } from "../../utils/helpers.js";
+
+if (typeof window !== "undefined") {
+  throw new Error(
+    "SECURITY VIOLATION: services/sheetBridge/sheetBridgeProjector.js must never run in browser code."
+  );
+}
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+let _phase5Set = null;
+function isPhase5Tab_(tabName) {
+  if (!_phase5Set) _phase5Set = new Set(PHASE5_FINANCIAL_TABS);
+  return _phase5Set.has(tabName);
+}
+
+const MONTHLY_48_COLS = [
+  6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+  21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32,
+  36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+];
+
+const BUDGET_MANAGED_ROWS = new Set();
+for (let r = 5; r <= 9; r++) BUDGET_MANAGED_ROWS.add(r);
+for (let r = 13; r <= 17; r++) BUDGET_MANAGED_ROWS.add(r);
+for (let r = 21; r <= 25; r++) BUDGET_MANAGED_ROWS.add(r);
+for (let r = 58; r <= 112; r++) BUDGET_MANAGED_ROWS.add(r);
+for (let r = 118; r <= 120; r++) BUDGET_MANAGED_ROWS.add(r);
+for (let r = 126; r <= 143; r++) BUDGET_MANAGED_ROWS.add(r);
+for (let r = 149; r <= 251; r++) BUDGET_MANAGED_ROWS.add(r);
+
+function clone2D_(grid) {
+  if (!Array.isArray(grid)) return [];
+  return grid.map((r) => (Array.isArray(r) ? [...r] : []));
+}
+
+function extractMetaOnlyNotes_(notesGrid) {
+  if (!notesGrid || typeof notesGrid !== "object") return {};
+  const out = {};
+  if (notesGrid.__dateCells && typeof notesGrid.__dateCells === "object") {
+    out.__dateCells = notesGrid.__dateCells;
+  }
+  if (notesGrid.__bg_colors && typeof notesGrid.__bg_colors === "object") {
+    out.__bg_colors = notesGrid.__bg_colors;
+  }
+  if (notesGrid.__cashStaticOverrideCells && typeof notesGrid.__cashStaticOverrideCells === "object") {
+    out.__cashStaticOverrideCells = notesGrid.__cashStaticOverrideCells;
+  }
+  return out;
+}
+
+function overlaySparseReconForValuesOnly_(projectedVals = [], projectedForms = [], reconVals = [], opts = {}) {
+  const out = clone2D_(projectedVals);
+  const authStaticRows = opts?.authoritativeStaticRows0 instanceof Set ? opts.authoritativeStaticRows0 : null;
+  const authRowsPresent = opts?.authoritativeRowsPresent instanceof Set ? opts.authoritativeRowsPresent : null;
+  const maxRows = Math.max(
+    reconVals.length,
+    authRowsPresent ? Math.max(-1, ...authRowsPresent) + 1 : 0
+  );
+  for (let r = 0; r < maxRows; r++) {
+    const isAuthStatic = Boolean(authStaticRows && authStaticRows.has(r));
+    const isAuthPresent = Boolean(authRowsPresent && authRowsPresent.has(r));
+    const rRow = Array.isArray(reconVals[r]) ? reconVals[r] : [];
+    if (rRow.length === 0 && !isAuthPresent) continue;
+    while (out.length <= r) out.push([]);
+    const pFormRow = projectedForms[r] || [];
+    const maxC = isAuthPresent ? Math.max(out[r]?.length || 0, rRow.length) : rRow.length;
+    for (let c = 0; c < maxC; c++) {
+      const rv = rRow[c];
+      const cur = out[r][c];
+      const fStr = pFormRow[c];
+      const isFormulaCell = typeof fStr === "string" && fStr.startsWith("=");
+      const isCurEmpty = cur === "" || cur === null || cur === undefined;
+      if (rv === "" || rv === null || rv === undefined) {
+        if (isAuthPresent && !isFormulaCell && c >= 1 && !isCurEmpty) {
+          out[r][c] = "";
+        }
+        continue;
+      }
+      if (isAuthStatic) {
+        if (!isFormulaCell && (c >= 1 || isCurEmpty)) {
+          while (out[r].length < c) out[r].push("");
+          out[r][c] = rv;
+        }
+      } else if (isFormulaCell || isCurEmpty) {
+        while (out[r].length < c) out[r].push("");
+        out[r][c] = rv;
+      }
+    }
+  }
+  return out;
+}
+
+function budgetTemplateDefaultsForRow_(rowNum) {
+  if (rowNum >= 58 && rowNum <= 112) return { col1: 0, col4: 1 };
+  if (rowNum >= 126 && rowNum <= 143) return { col4: 1 };
+  if (rowNum >= 149 && rowNum <= 251) return { col4: 0 };
+  return {};
+}
+
+function clearUnoccupiedBudgetInputs_(valuesGrid, formulasGrid, notesGrid, rowsToClear) {
+  for (const rowNum of rowsToClear) {
+    if (!BUDGET_MANAGED_ROWS.has(rowNum)) continue;
+    const r0 = rowNum - 1;
+    const defs = budgetTemplateDefaultsForRow_(rowNum);
+    const defaultCell = (c) => {
+      if (c === 1 && defs.col1 !== undefined) return defs.col1;
+      if (c === 4 && defs.col4 !== undefined) return defs.col4;
+      return "";
+    };
+    while (valuesGrid.length <= r0) valuesGrid.push([]);
+    while (formulasGrid.length <= r0) formulasGrid.push([]);
+    if (Array.isArray(valuesGrid[r0])) {
+      for (let c = 0; c <= 4; c++) {
+        if (typeof formulasGrid?.[r0]?.[c] !== "string" || !formulasGrid[r0][c].startsWith("=")) {
+          valuesGrid[r0][c] = defaultCell(c);
+        }
+      }
+      for (const c of MONTHLY_48_COLS) {
+        if (c < valuesGrid[r0].length) {
+          if (typeof formulasGrid?.[r0]?.[c] !== "string" || !formulasGrid[r0][c].startsWith("=")) {
+            valuesGrid[r0][c] = "";
+          }
+        }
+      }
+    }
+    if (Array.isArray(formulasGrid?.[r0])) {
+      for (let c = 0; c <= 4; c++) {
+        if (typeof formulasGrid[r0][c] !== "string" || !formulasGrid[r0][c].startsWith("=")) {
+          formulasGrid[r0][c] = defaultCell(c);
+        }
+      }
+      for (const c of MONTHLY_48_COLS) {
+        if (c < formulasGrid[r0].length) {
+          if (typeof formulasGrid[r0][c] !== "string" || !formulasGrid[r0][c].startsWith("=")) {
+            formulasGrid[r0][c] = "";
+          }
+        }
+      }
+    }
+    if (notesGrid && typeof notesGrid === "object") {
+      const prefix = `${r0}:`;
+      for (const k of Object.keys(notesGrid)) {
+        if (k.startsWith(prefix)) delete notesGrid[k];
+      }
+    }
+  }
+}
+
+function buildDeliveredGridForBridge_(countVal) {
+  const valuesGrid = Array.from({ length: 81 }, () => []);
+  valuesGrid[0] = [];
+  if (countVal !== undefined && countVal !== null && countVal !== "") {
+    valuesGrid[80] = ["", "", "", Number.isFinite(Number(countVal)) ? Number(countVal) : countVal];
+  }
+  return valuesGrid;
+}
+
+/**
+ * Projects all requested Bridge tabs directly from normalized relational SQL
+ * tables (0 blueprint reads, 0 `_gridMemoryCache` virtual-grid dependencies).
+ */
+export async function projectRelationalTabsForBridge(
+  ctx,
+  tabNames = [],
+  {
+    includeNotes = true,
+    valuesOnly = false,
+    bypassCache = false,
+    jobsBundleOverride = null,
+    inputsBundleOverride = null,
+    financialsBundleOverride = null,
+    tenantKeyInfoOverride = null,
+    fallbackDeliveredD81 = undefined,
+  } = {}
+) {
+  if (!ctx?.clientId) {
+    throw new Error("projectRelationalTabsForBridge: valid client context with clientId is required.");
+  }
+
+  const reqTabs = [...new Set((Array.isArray(tabNames) ? tabNames : []).filter(Boolean))];
+  if (reqTabs.length === 0) return {};
+
+  if (bypassCache) {
+    invalidateClientRelationalFinancialsCache(ctx.clientName);
+  }
+
+  const reqSet = new Set(reqTabs);
+  const needConfJobs = reqSet.has("Confirmed");
+  const needPipeJobs = reqSet.has("Pipeline");
+  const needJobs = needConfJobs || needPipeJobs;
+  const needSalaries = reqSet.has("Salaries");
+  const needOutgoings = reqSet.has("Outgoings") || reqSet.has("OutgNotes");
+  const needOutgNotes = reqSet.has("OutgNotes");
+  const needNb = reqSet.has("NBtoFind");
+  const needBudget = reqSet.has("Budget");
+  const needCashAdj = reqSet.has("Cash");
+  const needAnyInputs = needSalaries || needOutgoings || needOutgNotes || needNb || needBudget || needCashAdj;
+  const needFin = reqTabs.some((t) => isPhase5Tab_(t)) || reqSet.has("KeyInfo");
+  const needTki = reqSet.has("KeyInfo") || needJobs;
+  const needDelivered = reqSet.has("Delivered");
+
+  const supabase = getSupabaseAdmin();
+
+  const [jobsBundle, inputsBundle, finBundle, tenantKeyInfo, deliveredMetaRes] = await Promise.all([
+    needJobs && !jobsBundleOverride
+      ? preloadClientRelationalJobsBundle(ctx, {
+          includeConfirmed: needConfJobs,
+          includePipeline: needPipeJobs,
+        })
+      : Promise.resolve(jobsBundleOverride),
+    needAnyInputs && !inputsBundleOverride
+      ? preloadClientRelationalInputsBundle(ctx, {
+          includeSalaries: needSalaries,
+          includeOutgoings: needOutgoings,
+          includeOutgNotes: needOutgNotes,
+          includeNbToFind: needNb,
+          includeBudget: needBudget,
+          includeCash: needCashAdj,
+        })
+      : Promise.resolve(inputsBundleOverride),
+    needFin && !financialsBundleOverride
+      ? preloadClientRelationalFinancialsBundle(ctx, { source: "db", includeFormulas: false })
+      : Promise.resolve(financialsBundleOverride),
+    needTki && !tenantKeyInfoOverride
+      ? loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null)
+      : Promise.resolve(tenantKeyInfoOverride),
+    needDelivered && (bypassCache || ctx.metadata?.btb_conversations_count === undefined) && supabase
+      ? supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle()
+      : Promise.resolve({ data: { metadata: ctx.metadata || {} }, error: null }),
+  ]);
+
+  const inputsYmLookups = inputsBundle
+    ? buildClientHeaderYmLookups({ rollups: inputsBundle.rollups, inputsBundle })
+    : null;
+
+  const isJobCostingTenant =
+    String(tenantKeyInfo?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+    Boolean((jobsBundle?.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing))) ||
+    Boolean((jobsBundle?.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing)));
+
+  const outByTab = {};
+
+  for (const tabName of reqTabs) {
+    if ((tabName === "Confirmed" || tabName === "Pipeline") && jobsBundle) {
+      const jobs = tabName === "Pipeline" ? jobsBundle.jobsByTab?.Pipeline || [] : jobsBundle.jobsByTab?.Confirmed || [];
+      const effBaseVals = [buildCanonicalJobTabHeaderRow(tabName, { isJobCosting: isJobCostingTenant })];
+      const projected = projectPhase8ModelToTabGrid({
+        tabName,
+        jobs,
+        invoicesByJobId: jobsBundle.invoicesByJobId,
+        expensesByJobId: jobsBundle.expensesByJobId,
+        retainerPeriodsByJobId: jobsBundle.retainerPeriodsByJobId,
+        bridgeLayoutByEntityKey: jobsBundle.bridgeLayoutByTab?.[tabName] || null,
+        baseValuesGrid: effBaseVals,
+        baseFormulasGrid: effBaseVals,
+        baseNotesGrid: {},
+      });
+      const finalVals = projected.valuesGrid;
+      const finalForms = !valuesOnly ? projected.formulasGrid : [];
+      const finalNotes = projected.notesGrid || {};
+      outByTab[tabName] = {
+        sheet_role: "client",
+        tab_name: tabName,
+        row_count: finalVals.length,
+        col_count: finalVals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+        values_grid: finalVals,
+        formulas_grid: finalForms,
+        notes_grid: includeNotes ? finalNotes : extractMetaOnlyNotes_(finalNotes),
+        updated_at: new Date().toISOString(),
+      };
+      continue;
+    }
+
+    if (tabName === "Salaries" && inputsBundle) {
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Salaries");
+      const baseVals = clone2D_(recon?.valuesGrid || []);
+      const baseNotes = { ...(recon?.notesGrid || {}) };
+      const projected = projectEmployeesToSalariesGrid({
+        employees: inputsBundle.employees || [],
+        baseValuesGrid: baseVals,
+        baseFormulasGrid: baseVals,
+        baseNotesGrid: baseNotes,
+        ymLookups: inputsYmLookups,
+      });
+      const salAuthStaticRows0 = new Set();
+      if (inputsBundle?.rollups?._salariesRollups?.rows) {
+        for (const k of Object.keys(inputsBundle.rollups._salariesRollups.rows)) {
+          const r0 = Number(k);
+          if (Number.isInteger(r0) && (r0 < 3 || r0 > 52)) salAuthStaticRows0.add(r0);
+        }
+      }
+      const finalVals =
+        recon?.valuesGrid?.length > 0
+          ? overlaySparseReconForValuesOnly_(
+              projected.valuesGrid,
+              projected.formulasGrid,
+              recon.valuesGrid,
+              salAuthStaticRows0.size > 0 ? { authoritativeStaticRows0: salAuthStaticRows0 } : undefined
+            )
+          : projected.valuesGrid;
+      const finalNotes = {
+        ...(recon?.notesGrid || {}),
+        ...(projected.notesGrid || {}),
+      };
+      if (baseNotes.__dateCells || projected.notesGrid?.__dateCells) {
+        finalNotes.__dateCells = {
+          ...(baseNotes.__dateCells || {}),
+          ...(projected.notesGrid?.__dateCells || {}),
+        };
+      }
+      outByTab[tabName] = {
+        sheet_role: "client",
+        tab_name: tabName,
+        row_count: finalVals.length,
+        col_count: finalVals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+        values_grid: finalVals,
+        formulas_grid: !valuesOnly ? projected.formulasGrid : [],
+        notes_grid: includeNotes ? finalNotes : extractMetaOnlyNotes_(finalNotes),
+        updated_at: new Date().toISOString(),
+      };
+      continue;
+    }
+
+    if (tabName === "Outgoings" && inputsBundle) {
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
+      const baseVals = clone2D_(recon?.valuesGrid || []);
+      while (baseVals.length < 226) baseVals.push([]);
+      const baseNotes = { ...(recon?.notesGrid || {}) };
+      const projected = projectOutgoingItemsToGrid({
+        items: inputsBundle.outgoingItems || [],
+        baseValuesGrid: baseVals,
+        baseFormulasGrid: baseVals,
+        baseNotesGrid: baseNotes,
+        ymLookups: inputsYmLookups,
+      });
+      const outRollupsRows = inputsBundle?.rollups?._outgoingsRollups?.rows;
+      const authoritativeRowsPresent = new Set(
+        [299, 303, 304].filter(
+          (r0) => outRollupsRows && Object.prototype.hasOwnProperty.call(outRollupsRows, String(r0))
+        )
+      );
+      const outAuthStaticRows0 = new Set([299, 303, 304]);
+      if (outRollupsRows && typeof outRollupsRows === "object") {
+        for (const k of Object.keys(outRollupsRows)) {
+          const r0 = Number(k);
+          if (
+            Number.isInteger(r0) &&
+            (r0 < 12 || r0 === 110 || (r0 >= 112 && r0 <= 116) || (r0 >= 119 && r0 <= 122) || r0 >= 226)
+          ) {
+            outAuthStaticRows0.add(r0);
+          }
+        }
+      }
+      const finalVals =
+        recon?.valuesGrid?.length > 0 || authoritativeRowsPresent.size > 0
+          ? overlaySparseReconForValuesOnly_(
+              projected.valuesGrid,
+              projected.formulasGrid,
+              recon?.valuesGrid || [],
+              { authoritativeStaticRows0: outAuthStaticRows0, authoritativeRowsPresent }
+            )
+          : projected.valuesGrid;
+      const finalNotes = {
+        ...(recon?.notesGrid || {}),
+        ...(projected.notesGrid || {}),
+      };
+      if (baseNotes.__dateCells || projected.notesGrid?.__dateCells) {
+        finalNotes.__dateCells = {
+          ...(baseNotes.__dateCells || {}),
+          ...(projected.notesGrid?.__dateCells || {}),
+        };
+      }
+      outByTab[tabName] = {
+        sheet_role: "client",
+        tab_name: tabName,
+        row_count: finalVals.length,
+        col_count: finalVals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+        values_grid: finalVals,
+        formulas_grid: !valuesOnly ? projected.formulasGrid : [],
+        notes_grid: includeNotes ? finalNotes : extractMetaOnlyNotes_(finalNotes),
+        updated_at: new Date().toISOString(),
+      };
+      continue;
+    }
+
+    if (tabName === "OutgNotes" && inputsBundle) {
+      const projected = projectContractorEntriesToOutgNotesGrid({
+        entries: inputsBundle.contractorEntries || [],
+        outgoingItems: inputsBundle.outgoingItems || [],
+        baseValuesGrid: [],
+        baseFormulasGrid: [],
+        baseNotesGrid: {},
+        ymLookups: inputsYmLookups,
+      });
+      const finalOutgNotes = { ...(projected.notesGrid || {}) };
+      outByTab[tabName] = {
+        sheet_role: "client",
+        tab_name: tabName,
+        row_count: projected.valuesGrid.length,
+        col_count: projected.valuesGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+        values_grid: projected.valuesGrid,
+        formulas_grid: !valuesOnly ? projected.formulasGrid : [],
+        notes_grid: includeNotes ? finalOutgNotes : extractMetaOnlyNotes_(finalOutgNotes),
+        updated_at: new Date().toISOString(),
+      };
+      continue;
+    }
+
+    if (tabName === "NBtoFind" && inputsBundle) {
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "NBtoFind");
+      const baseVals = clone2D_(recon?.valuesGrid || []);
+      const baseNotes = { ...(recon?.notesGrid || {}) };
+      const projected = projectNbToFindRecordToGrid({
+        record: inputsBundle.nbRecord || null,
+        baseValuesGrid: baseVals,
+        baseFormulasGrid: baseVals,
+        baseNotesGrid: baseNotes,
+        ymLookups: inputsYmLookups,
+      });
+      const nbAuthStaticRows0 = new Set();
+      if (inputsBundle?.nbRecord?.reconciled_rollups) {
+        for (const k of Object.keys(inputsBundle.nbRecord.reconciled_rollups)) {
+          const r0 = Number(k);
+          if (Number.isInteger(r0) && r0 >= 0) nbAuthStaticRows0.add(r0);
+        }
+      }
+      const finalVals =
+        recon?.valuesGrid?.length > 0
+          ? overlaySparseReconForValuesOnly_(
+              projected.valuesGrid,
+              projected.formulasGrid,
+              recon.valuesGrid,
+              nbAuthStaticRows0.size > 0 ? { authoritativeStaticRows0: nbAuthStaticRows0 } : undefined
+            )
+          : projected.valuesGrid;
+      const finalNotes = {
+        ...(recon?.notesGrid || {}),
+        ...(projected.notesGrid || {}),
+      };
+      if (baseNotes.__dateCells || projected.notesGrid?.__dateCells) {
+        finalNotes.__dateCells = {
+          ...(baseNotes.__dateCells || {}),
+          ...(projected.notesGrid?.__dateCells || {}),
+        };
+      }
+      outByTab[tabName] = {
+        sheet_role: "client",
+        tab_name: tabName,
+        row_count: finalVals.length,
+        col_count: finalVals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+        values_grid: finalVals,
+        formulas_grid: !valuesOnly ? projected.formulasGrid : [],
+        notes_grid: includeNotes ? finalNotes : extractMetaOnlyNotes_(finalNotes),
+        updated_at: new Date().toISOString(),
+      };
+      continue;
+    }
+
+    if (tabName === "Budget" && inputsBundle) {
+      const budItems = inputsBundle.budgetItems || [];
+      const occupied = new Set(budItems.map((it) => Number(it.sheet_row_num)).filter(Number.isInteger));
+      const recon = reconstructRelationalTabFromBundle(inputsBundle, "Budget");
+      const cleanBaseVals = clone2D_(recon?.valuesGrid || []);
+      const cleanBaseForms = clone2D_(recon?.valuesGrid || []);
+      const cleanBaseNotes = { ...(recon?.notesGrid || {}) };
+      const baseBudItems = parseBudgetTabToItems({
+        clientId: ctx.clientId,
+        clientName: ctx.clientName,
+        valuesGrid: cleanBaseVals,
+        formulasGrid: cleanBaseForms,
+        notesGrid: cleanBaseNotes,
+      });
+      const rowsToClear = new Set(
+        baseBudItems.map((it) => Number(it.sheet_row_num)).filter((rn) => Number.isInteger(rn) && !occupied.has(rn))
+      );
+      if (rowsToClear.size > 0) {
+        clearUnoccupiedBudgetInputs_(cleanBaseVals, cleanBaseForms, cleanBaseNotes, rowsToClear);
+      }
+      const projected = projectBudgetItemsToGrid({
+        items: budItems,
+        baseValuesGrid: cleanBaseVals,
+        baseFormulasGrid: cleanBaseForms,
+        baseNotesGrid: cleanBaseNotes,
+        ymLookups: inputsYmLookups,
+      });
+      const budAuthStaticRows0 = new Set();
+      if (inputsBundle?.rollups?._budgetRollups?.rows) {
+        const isBudgetInputRow1 = (rn) =>
+          (rn >= 5 && rn <= 9) ||
+          (rn >= 13 && rn <= 17) ||
+          (rn >= 21 && rn <= 25) ||
+          (rn >= 58 && rn <= 112) ||
+          (rn >= 118 && rn <= 120) ||
+          (rn >= 126 && rn <= 143) ||
+          (rn >= 149 && rn <= 251);
+        for (const k of Object.keys(inputsBundle.rollups._budgetRollups.rows)) {
+          const r0 = Number(k);
+          if (Number.isInteger(r0) && r0 >= 0 && !isBudgetInputRow1(r0 + 1)) budAuthStaticRows0.add(r0);
+        }
+      }
+      const finalVals =
+        recon?.valuesGrid?.length > 0
+          ? overlaySparseReconForValuesOnly_(
+              projected.valuesGrid,
+              projected.formulasGrid,
+              recon.valuesGrid,
+              budAuthStaticRows0.size > 0 ? { authoritativeStaticRows0: budAuthStaticRows0 } : undefined
+            )
+          : projected.valuesGrid;
+      const finalNotes = {
+        ...(recon?.notesGrid || {}),
+        ...(projected.notesGrid || {}),
+      };
+      if (cleanBaseNotes.__dateCells || projected.notesGrid?.__dateCells) {
+        finalNotes.__dateCells = {
+          ...(cleanBaseNotes.__dateCells || {}),
+          ...(projected.notesGrid?.__dateCells || {}),
+        };
+      }
+      outByTab[tabName] = {
+        sheet_role: "client",
+        tab_name: tabName,
+        row_count: finalVals.length,
+        col_count: finalVals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+        values_grid: finalVals,
+        formulas_grid: !valuesOnly ? projected.formulasGrid : [],
+        notes_grid: includeNotes ? finalNotes : extractMetaOnlyNotes_(finalNotes),
+        updated_at: new Date().toISOString(),
+      };
+      continue;
+    }
+
+    if (isPhase5Tab_(tabName) && finBundle) {
+      const finRec = reconstructRelationalFinancialTabFromBundle(finBundle, tabName, {
+        includeFormulas: false,
+      });
+      if (finRec) {
+        let finalVals = finRec.values_grid || [];
+        let finalForms = !valuesOnly ? finRec.values_grid || [] : [];
+        let finalNotes = { ...(finRec.notes_grid || {}) };
+        if (tabName === "Cash" && inputsBundle) {
+          const projected = projectCashAdjustmentsToGrid({
+            adjustments: inputsBundle.cashAdjustments || [],
+            baseValuesGrid: finalVals,
+            baseFormulasGrid: finalForms,
+            baseNotesGrid: finalNotes,
+            preferComputedFormulaValues: true,
+          });
+          finalVals = projected.valuesGrid;
+          if (!valuesOnly) finalForms = projected.formulasGrid;
+          finalNotes = projected.notesGrid;
+        }
+        outByTab[tabName] = {
+          sheet_role: "client",
+          tab_name: tabName,
+          row_count: Math.max(finRec.row_count || 0, finalVals.length),
+          col_count: Math.max(
+            finRec.col_count || 0,
+            finalVals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0)
+          ),
+          values_grid: finalVals,
+          formulas_grid: finalForms,
+          notes_grid: includeNotes ? finalNotes : extractMetaOnlyNotes_(finalNotes),
+          updated_at: finRec.updated_at || null,
+        };
+        continue;
+      }
+    }
+
+    if (tabName === "KeyInfo" && tenantKeyInfo) {
+      const kiGrid = projectTenantKeyInfoToClientKeyInfoGrid(
+        tenantKeyInfo,
+        finBundle?.config?.client_key_info_grid || []
+      );
+      outByTab[tabName] = {
+        sheet_role: "client",
+        tab_name: tabName,
+        row_count: kiGrid.length,
+        col_count: kiGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+        values_grid: kiGrid,
+        formulas_grid: !valuesOnly ? kiGrid : [],
+        notes_grid: {},
+        updated_at: tenantKeyInfo.updated_at || null,
+      };
+      continue;
+    }
+
+    if (tabName === "Delivered") {
+      const metaCount = deliveredMetaRes?.data?.metadata?.btb_conversations_count;
+      const effectiveCount =
+        metaCount !== undefined && metaCount !== null ? metaCount : fallbackDeliveredD81;
+      const deliveredVals = buildDeliveredGridForBridge_(effectiveCount);
+      outByTab[tabName] = {
+        sheet_role: "client",
+        tab_name: tabName,
+        row_count: deliveredVals.length,
+        col_count: 4,
+        values_grid: deliveredVals,
+        formulas_grid: !valuesOnly ? deliveredVals : [],
+        notes_grid: {},
+        updated_at: new Date().toISOString(),
+      };
+    }
+  }
+
+  return outByTab;
+}
+
+export async function projectRelationalTabForBridge(ctx, tabName, options = {}) {
+  const map = await projectRelationalTabsForBridge(ctx, [tabName], options);
+  return map[tabName] || null;
+}
+
+/**
+ * Compares all editable cell positions and notes on `tabName` between a
+ * legacy projected tab record and a direct SQL projected tab record.
+ * Used by `shadow` mode and Stage 0 parity gates.
+ */
+export function compareBridgeProjectedEditableCells(
+  tabName,
+  legacyRec = null,
+  directRec = null,
+  {
+    isEditableCellFn,
+    areEquivalentFn,
+    isTextOnlyCellFn = () => false,
+    isWithinNoteBoundsFn = () => true,
+    noteTabs = new Set(["Confirmed", "Pipeline", "Outgoings", "Cash", "Salaries", "NBtoFind", "Budget"]),
+    colToLetterFn = (c) => String(c),
+  } = {}
+) {
+  const diffs = [];
+  if (typeof isEditableCellFn !== "function" || typeof areEquivalentFn !== "function") {
+    throw new Error("compareBridgeProjectedEditableCells requires isEditableCellFn and areEquivalentFn.");
+  }
+
+  const lVals = Array.isArray(legacyRec?.values_grid) ? legacyRec.values_grid : [];
+  const dVals = Array.isArray(directRec?.values_grid) ? directRec.values_grid : [];
+  const lForms = Array.isArray(legacyRec?.formulas_grid) ? legacyRec.formulas_grid : [];
+  const dForms = Array.isArray(directRec?.formulas_grid) ? directRec.formulas_grid : [];
+
+  const headerRow =
+    (Array.isArray(lForms[0]) && lForms[0].length > 0 ? lForms[0] : null) ||
+    (Array.isArray(lVals[0]) && lVals[0].length > 0 ? lVals[0] : null) ||
+    (Array.isArray(dVals[0]) && dVals[0].length > 0 ? dVals[0] : []);
+  const isJobCosting =
+    tabName === "Confirmed" || tabName === "Pipeline"
+      ? isJobCostingStyle({ headers: headerRow })
+      : false;
+
+  const isJobsTab = tabName === "Confirmed" || tabName === "Pipeline";
+  const lNotesByRow = isJobsTab ? parseNotesByRowCol_(legacyRec?.notes_grid) : null;
+  const dNotesByRow = isJobsTab ? parseNotesByRowCol_(directRec?.notes_grid) : null;
+
+  const maxR = Math.max(lVals.length, dVals.length);
+  for (let r = 0; r < maxR; r++) {
+    const lr = Array.isArray(lVals[r]) ? lVals[r] : [];
+    const dr = Array.isArray(dVals[r]) ? dVals[r] : [];
+    const lfr = Array.isArray(lForms[r]) ? lForms[r] : [];
+    const dfr = Array.isArray(dForms[r]) ? dForms[r] : [];
+    if (
+      isJobsTab &&
+      r >= 1 &&
+      !isJobTabRowOccupied(tabName, r, lr, lfr, lNotesByRow?.get(r), { isJobCosting }) &&
+      !isJobTabRowOccupied(tabName, r, dr, dfr, dNotesByRow?.get(r), { isJobCosting })
+    ) {
+      continue;
+    }
+    const maxC = Math.max(lr.length, dr.length, lfr.length, dfr.length);
+
+    for (let c = 0; c < maxC; c++) {
+      if (!isEditableCellFn(tabName, r, c, { isJobCosting, headerRow })) continue;
+      const lv = lr[c] ?? "";
+      const dv = dr[c] ?? "";
+      const lf = typeof lfr[c] === "string" && lfr[c].trim().startsWith("=") ? lfr[c].trim() : "";
+      const df = typeof dfr[c] === "string" && dfr[c].trim().startsWith("=") ? dfr[c].trim() : "";
+      const eqOpts = isTextOnlyCellFn(tabName, r, c) ? { strictText: true } : undefined;
+
+      if (!areEquivalentFn(lv, dv, eqOpts)) {
+        // Formula-only cell where value was not pre-evaluated symmetrically vs direct
+        if (!(lf && df && lf === df)) {
+          diffs.push({
+            tabName,
+            kind: "value",
+            cellA1: `${colToLetterFn(c)}${r + 1}`,
+            row0: r,
+            col0: c,
+            legacy: lv,
+            direct: dv,
+          });
+        }
+      }
+      if (lf !== df) {
+        const isTemplateOnlyFormula =
+          !df &&
+          Boolean(lf) &&
+          areEquivalentFn(lv, dv, eqOpts) &&
+          ((tabName === "Cash" && isCanonicalCashBlueprintFormula(lf, r + 1)) ||
+            ((tabName === "Confirmed" || tabName === "Pipeline") &&
+              (isOverridableJobCostingDefaultFormula_(tabName, c, lf, isJobCosting) ||
+                (String(lv ?? "").trim() === "" && String(dv ?? "").trim() === ""))) ||
+            (tabName === "Budget" &&
+              r >= 57 &&
+              r <= 111 &&
+              String(lv ?? "").trim() === "" &&
+              String(dv ?? "").trim() === ""));
+        if (!isTemplateOnlyFormula) {
+          diffs.push({
+            tabName,
+            kind: "formula",
+            cellA1: `${colToLetterFn(c)}${r + 1}`,
+            row0: r,
+            col0: c,
+            legacy: lf,
+            direct: df,
+          });
+        }
+      }
+      if (diffs.length >= 25) return diffs;
+    }
+  }
+
+  if (noteTabs.has(tabName)) {
+    const lNotes = legacyRec?.notes_grid && typeof legacyRec.notes_grid === "object" ? legacyRec.notes_grid : {};
+    const dNotes = directRec?.notes_grid && typeof directRec.notes_grid === "object" ? directRec.notes_grid : {};
+    const noteKeys = new Set([
+      ...Object.keys(lNotes).filter((k) => k && !k.startsWith("__") && !PROTOTYPE_KEYS.has(k)),
+      ...Object.keys(dNotes).filter((k) => k && !k.startsWith("__") && !PROTOTYPE_KEYS.has(k)),
+    ]);
+    for (const k of noteKeys) {
+      const colon = k.indexOf(":");
+      if (colon <= 0) continue;
+      const r0 = parseInt(k.slice(0, colon), 10);
+      const c0 = parseInt(k.slice(colon + 1), 10);
+      if (!Number.isInteger(r0) || !Number.isInteger(c0)) continue;
+      if (!isWithinNoteBoundsFn(tabName, r0, c0)) continue;
+      if (!isEditableCellFn(tabName, r0, c0, { isJobCosting, headerRow })) continue;
+      const ln = String(lNotes[k] ?? "").trim();
+      const dn = String(dNotes[k] ?? "").trim();
+      if (ln !== dn) {
+        diffs.push({
+          tabName,
+          kind: "note",
+          cellA1: `${colToLetterFn(c0)}${r0 + 1}`,
+          row0: r0,
+          col0: c0,
+          legacy: ln,
+          direct: dn,
+        });
+        if (diffs.length >= 25) return diffs;
+      }
+    }
+  }
+
+  return diffs;
+}

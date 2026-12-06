@@ -173,22 +173,37 @@ const parseDeliveryFraction = (val) => {
   return Math.max(0, Math.min(1, num));
 };
 
+const getEmpKey = (emp, idx = 0) =>
+  emp?.employeeUuid || (emp?.sheetRow ? `row_${emp.sheetRow}` : `idx_${emp?.employeeIndex ?? emp?.index ?? idx}`);
+
+const getDivMonthKey = (m, idx = 0) =>
+  m?.isoMonth || m?.colLetter || String(idx);
+
 const applyOptimisticDividendUpdate = (prevData, { sheetRow = 118, monthlyAmounts = null, deliveryPct = undefined } = {}) => {
   if (!prevData?.dividends?.fyConfigs) return prevData;
   const sym = detectDividendCurrencySymbol(prevData.dividends);
   const nextFyConfigs = prevData.dividends.fyConfigs.map((fy) => {
     const prev118 = fy.row118 || { months: [], deliveryPct: "0%", total: `${sym}0` };
     const prev119 = fy.row119 || { months: [], deliveryPct: "", total: "", hasData: false };
-    const next118Months = (prev118.months || []).map((m) =>
-      sheetRow === 118 && monthlyAmounts && Object.prototype.hasOwnProperty.call(monthlyAmounts, m.colLetter)
-        ? { ...m, value: formatDividendWholeCurrency(monthlyAmounts[m.colLetter], sym) }
-        : m
-    );
-    const next119Months = (prev119.months || []).map((m) =>
-      sheetRow === 119 && monthlyAmounts && Object.prototype.hasOwnProperty.call(monthlyAmounts, m.colLetter)
-        ? { ...m, value: formatDividendWholeCurrency(monthlyAmounts[m.colLetter], sym) }
-        : m
-    );
+    const matchMonthVal = (m, idx) => {
+      if (!monthlyAmounts) return undefined;
+      const mk = getDivMonthKey(m, idx);
+      if (Object.prototype.hasOwnProperty.call(monthlyAmounts, mk)) return monthlyAmounts[mk];
+      if (m?.colLetter && Object.prototype.hasOwnProperty.call(monthlyAmounts, m.colLetter)) return monthlyAmounts[m.colLetter];
+      return undefined;
+    };
+    const next118Months = (prev118.months || []).map((m, idx) => {
+      const nextVal = sheetRow === 118 ? matchMonthVal(m, idx) : undefined;
+      return nextVal !== undefined
+        ? { ...m, value: formatDividendWholeCurrency(nextVal, sym) }
+        : m;
+    });
+    const next119Months = (prev119.months || []).map((m, idx) => {
+      const nextVal = sheetRow === 119 ? matchMonthVal(m, idx) : undefined;
+      return nextVal !== undefined
+        ? { ...m, value: formatDividendWholeCurrency(nextVal, sym) }
+        : m;
+    });
     const next118Pct = deliveryPct !== undefined && deliveryPct !== null ? String(deliveryPct) : prev118.deliveryPct;
     const sum118 = next118Months.reduce((acc, m) => acc + parseNum(m?.value), 0);
     const sum119 = next119Months.reduce((acc, m) => acc + parseNum(m?.value), 0);
@@ -490,7 +505,7 @@ export default function SalariesView({
         setError(err.message || "Failed to load salaries data");
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && reqSeq === fetchSalariesSeqRef.current) setLoading(false);
     }
   }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
@@ -533,7 +548,7 @@ export default function SalariesView({
 
   // ── SAVE EMPLOYEE HANDLER ──────────────────────────────────────────────────
   const handleSaveEmployee = async (updatedEmp) => {
-    if (!selectedClient || !updatedEmp || !updatedEmp.sheetRow) return;
+    if (!selectedClient || !updatedEmp || (!updatedEmp.sheetRow && !updatedEmp.employeeUuid && !updatedEmp.isNew)) return;
     setSaving(true);
     setError(null);
     try {
@@ -545,7 +560,7 @@ export default function SalariesView({
           clientName: selectedClient.clientName,
           masterSheetId: selectedClient.masterSheetId,
           clientSheetId: selectedClient.clientSheetId,
-          sheetRow: updatedEmp.sheetRow,
+          sheetRow: updatedEmp.sheetRow ?? null,
           employeeUuid: updatedEmp.employeeUuid || null,
           employeeData: {
             name: updatedEmp.name,
@@ -568,8 +583,10 @@ export default function SalariesView({
       // Optimistically update employee in salariesData so the list updates immediately without flashing
       setSalariesData((prev) => {
         if (!prev?.employees) return prev;
-        const nextEmployees = prev.employees.map((emp) =>
-          emp.sheetRow === updatedEmp.sheetRow
+        const nextEmployees = prev.employees.map((emp) => {
+          const matchesUuid = Boolean(updatedEmp.employeeUuid && emp.employeeUuid === updatedEmp.employeeUuid);
+          const matchesRow = Boolean(updatedEmp.sheetRow && emp.sheetRow === updatedEmp.sheetRow);
+          return matchesUuid || matchesRow
             ? {
                 ...emp,
                 name: String(updatedEmp.name || "").trim(),
@@ -584,12 +601,12 @@ export default function SalariesView({
                 notes: { ...(emp.notes || {}), name: String(updatedEmp.notes?.name || "") },
                 isPopulated: !!String(updatedEmp.name || "").trim(),
               }
-            : emp
-        );
+            : emp;
+        });
         return { ...prev, employees: nextEmployees };
       });
       setEditingEmployee(null);
-      showSuccess(`Saved employee "${updatedEmp.name || (isSysAdmin ? "Row " + updatedEmp.sheetRow : "employee")}" successfully.`);
+      showSuccess(`Saved employee "${updatedEmp.name || (isSysAdmin && updatedEmp.sheetRow ? "Row " + updatedEmp.sheetRow : "employee")}" successfully.`);
       fetchSalaries(selectedClient, true, true);
     } catch (err) {
       console.error("Save employee error:", err);
@@ -747,8 +764,10 @@ export default function SalariesView({
       });
     });
     const semanticMonthlyAmounts = {};
-    for (const [colLetter, val] of Object.entries(monthlyAmounts)) {
-      const key = colToIso.get(colLetter) || colLetter;
+    for (const [monthKey, val] of Object.entries(monthlyAmounts)) {
+      const key = /^\d{4}-\d{2}$/.test(String(monthKey || ""))
+        ? monthKey
+        : (colToIso.get(monthKey) || monthKey);
       semanticMonthlyAmounts[key] = val;
     }
 
@@ -759,13 +778,13 @@ export default function SalariesView({
       dividendSavedTimerRef.current = null;
     }
 
-    const cellKeys = Object.keys(monthlyAmounts).map((colLetter) => `${targetRow}:${colLetter}`);
+    const cellKeys = Object.keys(semanticMonthlyAmounts).map((mk) => `${targetRow}:${mk}`);
     cellKeys.forEach((ck) => {
       pendingDividendCountByKeyRef.current.set(ck, (pendingDividendCountByKeyRef.current.get(ck) || 0) + 1);
     });
     setPendingDividendCells(new Set(pendingDividendCountByKeyRef.current.keys()));
 
-    const optimisticData = applyOptimisticDividendUpdate(curData, { sheetRow: targetRow, monthlyAmounts });
+    const optimisticData = applyOptimisticDividendUpdate(curData, { sheetRow: targetRow, monthlyAmounts: semanticMonthlyAmounts });
     if (optimisticData && optimisticData !== curData) {
       salariesDataRef.current = optimisticData;
       setSalariesData(optimisticData);
@@ -903,10 +922,10 @@ export default function SalariesView({
     }
   };
 
-  const handleSaveDividendAmount = async (colLetter, newVal) => {
-    if (!selectedClient || !colLetter) return;
+  const handleSaveDividendAmount = async (monthKey, newVal) => {
+    if (!selectedClient || !monthKey) return;
     const targetRow = editingDividendMonth?.sheetRow || 118;
-    await saveDividendsBatch(targetRow, { [colLetter]: newVal }, "Updated dividend amount successfully.");
+    await saveDividendsBatch(targetRow, { [monthKey]: newVal }, "Updated dividend amount successfully.");
   };
 
   // Drag-fill mousemove (vertical-drift tolerant) & mouseup commit across dividend months
@@ -919,7 +938,7 @@ export default function SalariesView({
       if (!drag) return;
       const rowEl = dividendRowRefs.current?.[drag.sheetRow];
       if (!rowEl || !rowEl.children) return;
-      const colCount = drag.colLetters?.length || 0;
+      const colCount = drag.monthKeys?.length || 0;
       let matchedIdx = null;
       for (let i = 0; i < colCount; i += 1) {
         const cellEl = rowEl.children[i + 1]; // index 0 is description cell
@@ -953,9 +972,9 @@ export default function SalariesView({
         const monthlyAmounts = {};
         for (let idx = minIdx; idx <= maxIdx; idx += 1) {
           if (idx === drag.startIdx) continue;
-          const colLetter = drag.colLetters?.[idx];
-          if (colLetter) {
-            monthlyAmounts[colLetter] = drag.sourceValue;
+          const mk = drag.monthKeys?.[idx];
+          if (mk) {
+            monthlyAmounts[mk] = drag.sourceValue;
           }
         }
         const count = Object.keys(monthlyAmounts).length;
@@ -980,9 +999,10 @@ export default function SalariesView({
   // Quick Action: Add Employee to next available row
   const handleAddEmployee = () => {
     if (!salariesData?.employees) return;
-    const firstEmpty = salariesData.employees.find((e) => !e.isPopulated) || salariesData.employees[0];
+    const firstEmpty = salariesData.employees.find((e) => !e.isPopulated) || null;
     setEditingEmployee({
-      sheetRow: firstEmpty.sheetRow,
+      sheetRow: firstEmpty?.sheetRow ?? null,
+      employeeUuid: null,
       name: "",
       role: "",
       fteSalary: "£0.00",
@@ -1044,7 +1064,7 @@ export default function SalariesView({
         !q ||
         e.name.toLowerCase().includes(q) ||
         e.role.toLowerCase().includes(q) ||
-        String(e.sheetRow).includes(q);
+        (isSysAdmin && String(e.sheetRow || "").includes(q));
 
       if (matchesSearch) {
         if (isFormerEmployee(e)) {
@@ -1060,7 +1080,7 @@ export default function SalariesView({
       formerEmployees: former,
       allPopulatedEmployees: [...current, ...former],
     };
-  }, [salariesData?.employees, employeeSearch, isFormerEmployee]);
+  }, [salariesData?.employees, employeeSearch, isFormerEmployee, isSysAdmin]);
 
   // Filtered month amounts for right table (only populated rows WITH non-zero amounts!)
   const activeMonthAmounts = useMemo(() => {
@@ -1072,12 +1092,12 @@ export default function SalariesView({
       // 2. Only show employees in the right-hand table that have actual amounts against them (either actual or forecast)
       if (!hasMonthAmounts(ea)) return false;
       // 3. Search filter
-      if (q && !ea.name.toLowerCase().includes(q) && !String(ea.sheetRow).includes(q)) {
+      if (q && !ea.name.toLowerCase().includes(q) && !(isSysAdmin && String(ea.sheetRow || "").includes(q))) {
         return false;
       }
       return true;
     });
-  }, [currentMonth?.employeeAmounts, employeeSearch]);
+  }, [currentMonth?.employeeAmounts, employeeSearch, isSysAdmin]);
 
   const forecastInActualRows = useMemo(() => {
     if (!currentMonth?.isActualMonth) return [];
@@ -1085,9 +1105,10 @@ export default function SalariesView({
   }, [currentMonth?.isActualMonth, activeMonthAmounts]);
 
   const handleZeroOutMonthEmployee = async (ea, confirmFormulaOverride = false) => {
-    if (!selectedClient || !currentMonth?.colStartLetter || !ea?.sheetRow) return;
+    if (!selectedClient || (!currentMonth?.colStartLetter && !currentMonth?.isoMonth) || (!ea?.sheetRow && !ea?.employeeUuid)) return;
     const isConfirmedOverride = confirmFormulaOverride === true;
-    setZeroingRow(ea.sheetRow);
+    const empKey = getEmpKey(ea, ea.employeeIndex);
+    setZeroingRow(empKey);
     setError(null);
     try {
       const res = await fetch("/api/pma/salaries", {
@@ -1098,9 +1119,9 @@ export default function SalariesView({
           clientName: selectedClient.clientName,
           masterSheetId: selectedClient.masterSheetId,
           clientSheetId: selectedClient.clientSheetId,
-          sheetRow: ea.sheetRow,
+          ...(ea.sheetRow ? { sheetRow: ea.sheetRow } : {}),
           ...(ea.employeeUuid ? { employeeUuid: ea.employeeUuid } : {}),
-          colLetterStart: currentMonth.colStartLetter,
+          ...(currentMonth.colStartLetter ? { colLetterStart: currentMonth.colStartLetter } : {}),
           ...(currentMonth.isoMonth ? { monthKey: currentMonth.isoMonth } : {}),
           amounts: [0, 0, 0, 0, 0, 0, 0],
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
@@ -1202,7 +1223,7 @@ export default function SalariesView({
 
   const handleResetSingleForecastOverride = async (ea) => {
     if (!selectedClient || !currentMonth?.isoMonth || !ea) return;
-    const rowKey = ea.employeeUuid || ea.sheetRow || ea.employeeIndex;
+    const rowKey = getEmpKey(ea, ea.employeeIndex);
     setResettingRow(rowKey);
     setError(null);
     try {
@@ -1239,7 +1260,7 @@ export default function SalariesView({
     const isHovered = hoveredRowIndex === emp.index;
     return (
       <tr
-        key={emp.sheetRow}
+        key={getEmpKey(emp, emp.index)}
         onMouseEnter={() => setHoveredRowIndex(emp.index)}
         onMouseLeave={() => setHoveredRowIndex(null)}
         style={{
@@ -1971,7 +1992,7 @@ export default function SalariesView({
                     ) : (
                       activeMonthAmounts.map((ea) => {
                         const isHovered = hoveredRowIndex === ea.employeeIndex;
-                        const rowKey = ea.employeeUuid || ea.sheetRow || ea.employeeIndex;
+                        const rowKey = getEmpKey(ea, ea.employeeIndex);
                         const canEditForecast = Boolean(isAdmin && !user?.isReadOnly && !ea.isActual && currentMonth?.isoMonth);
                         const isSalaryHovered = canEditForecast && hoveredSalaryCell === rowKey;
                         const empNetPayment =
@@ -2108,7 +2129,7 @@ export default function SalariesView({
                               {currentMonth?.isActualMonth && !ea.isActual && !ea.isForecastOverride && !user?.isReadOnly && isAdmin && (
                                 <button
                                   type="button"
-                                  disabled={zeroingRow === ea.sheetRow}
+                                  disabled={zeroingRow === rowKey}
                                   onClick={() => handleZeroOutMonthEmployee(ea)}
                                   style={{
                                     marginLeft: "6px",
@@ -2119,11 +2140,11 @@ export default function SalariesView({
                                     border: "1px solid #fca5a5",
                                     background: "#fef2f2",
                                     color: "#b91c1c",
-                                    cursor: zeroingRow === ea.sheetRow ? "default" : "pointer",
+                                    cursor: zeroingRow === rowKey ? "default" : "pointer",
                                   }}
                                   title={`Zero out ${ea.name} for ${currentMonth.label}`}
                                 >
-                                  {zeroingRow === ea.sheetRow ? "Saving..." : "Zero out"}
+                                  {zeroingRow === rowKey ? "Saving..." : "Zero out"}
                                 </button>
                               )}
                             </td>
@@ -2501,8 +2522,8 @@ export default function SalariesView({
                       <th style={{ padding: "9px 12px", textAlign: "left", fontWeight: 700, color: "#475569", minWidth: "220px" }}>
                         Description
                       </th>
-                      {currentFy.monthCols.map((m) => (
-                        <th key={m.colLetter} style={{ padding: "9px 10px", fontWeight: 700, color: "#475569", minWidth: "75px" }}>
+                      {currentFy.monthCols.map((m, mIdx) => (
+                        <th key={getDivMonthKey(m, mIdx)} style={{ padding: "9px 10px", fontWeight: 700, color: "#475569", minWidth: "75px" }}>
                           {m.label}
                         </th>
                       ))}
@@ -2521,8 +2542,8 @@ export default function SalariesView({
                       const isDraggingThisRow = dividendDragState && dividendDragState.sheetRow === sheetRow;
                       const dragMin = isDraggingThisRow ? Math.min(dividendDragState.startIdx, dividendDragState.currentIdx) : -1;
                       const dragMax = isDraggingThisRow ? Math.max(dividendDragState.startIdx, dividendDragState.currentIdx) : -1;
-                      const hasRowPending = (row.months || []).some((m) =>
-                        pendingDividendCells.has(`${sheetRow}:${m.colLetter}`)
+                      const hasRowPending = (row.months || []).some((m, mIdx) =>
+                        pendingDividendCells.has(`${sheetRow}:${getDivMonthKey(m, mIdx)}`)
                       );
                       return (
                         <tr
@@ -2536,7 +2557,8 @@ export default function SalariesView({
                             {rowLabel}
                           </td>
                           {row.months.map((m, colIdx) => {
-                            const cellKey = `${sheetRow}:${m.colLetter}`;
+                            const mk = getDivMonthKey(m, colIdx);
+                            const cellKey = `${sheetRow}:${mk}`;
                             const isCellPending = pendingDividendCells.has(cellKey);
                             const isCellRecentlySaved = !isCellPending && recentlySavedDividendCells.has(cellKey);
                             const isInDragRange = isDraggingThisRow && colIdx >= dragMin && colIdx <= dragMax;
@@ -2553,13 +2575,14 @@ export default function SalariesView({
 
                             return (
                               <td
-                                key={m.colLetter}
+                                key={mk}
                                 onClick={() => {
                                   if (suppressDividendClickRef.current) return;
                                   if (canEditDividends) {
                                     setEditingDividendMonth({
                                       sheetRow,
-                                      colLetter: m.colLetter,
+                                      monthKey: mk,
+                                      colLetter: m.colLetter || "",
                                       label: m.label,
                                       value: m.value,
                                     });
@@ -2629,7 +2652,7 @@ export default function SalariesView({
                                         startIdx: colIdx,
                                         currentIdx: colIdx,
                                         sourceValue: m.value,
-                                        colLetters: row.months.map((item) => item.colLetter),
+                                        monthKeys: row.months.map((item, itemIdx) => getDivMonthKey(item, itemIdx)),
                                       };
                                       dividendDragRef.current = nextDrag;
                                       setDividendDragState(nextDrag);
@@ -3304,7 +3327,7 @@ export default function SalariesView({
                 id="editDividendInput"
                 onKeyDown={(e) => {
                   if (e.key === "Enter") {
-                    handleSaveDividendAmount(editingDividendMonth.colLetter, e.target.value);
+                    handleSaveDividendAmount(editingDividendMonth.monthKey || editingDividendMonth.colLetter, e.target.value);
                   }
                 }}
                 style={{
@@ -3337,7 +3360,7 @@ export default function SalariesView({
                 disabled={saving}
                 onClick={() => {
                   const val = document.getElementById("editDividendInput")?.value;
-                  handleSaveDividendAmount(editingDividendMonth.colLetter, val);
+                  handleSaveDividendAmount(editingDividendMonth.monthKey || editingDividendMonth.colLetter, val);
                 }}
                 style={{
                   padding: "6px 14px",

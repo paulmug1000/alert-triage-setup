@@ -93,21 +93,23 @@ export default async function handler(req, res) {
       tenantId: azureTenantId || "common"
     });
 
-    // 4. Fetch user profile from Microsoft Graph
+    // 4. Fetch user profile from Microsoft Graph (must succeed; fail closed on 3xx/401/403 or errors)
     let userEmail = "";
     let displayName = "";
-    try {
-      const meRes = await fetch("https://graph.microsoft.com/v1.0/me", {
-        headers: { Authorization: `Bearer ${tokens.accessToken}` }
-      });
-      if (meRes.ok) {
-        const meJson = await meRes.json();
-        userEmail = meJson.mail || meJson.userPrincipalName || "";
-        displayName = meJson.displayName || "";
-      }
-    } catch (meErr) {
-      console.warn("Note fetching Microsoft me info:", meErr.message);
+    const meRes = await fetch("https://graph.microsoft.com/v1.0/me", {
+      headers: { Authorization: `Bearer ${tokens.accessToken}` },
+      redirect: "manual",
+    });
+    if ((meRes.status >= 300 && meRes.status < 400) || meRes.status === 401 || meRes.status === 403 || !meRes.ok) {
+      console.warn(`⚠️ Excel identity verification failed for ${clientName}: HTTP ${meRes.status}`);
+      const separator = returnUrl.includes("?") ? "&" : "?";
+      const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+      const errMsg = "Microsoft authentication verification failed. Please sign in and grant access to continue.";
+      return res.redirect(`${returnUrl}${separator}integration=excel&status=error&error=verification_failed&message=${encodeURIComponent(errMsg)}${clientParam}`);
     }
+    const meJson = await meRes.json().catch(() => ({}));
+    userEmail = meJson.mail || meJson.userPrincipalName || "";
+    displayName = meJson.displayName || "";
 
     const accountLabel = userEmail ? `${displayName ? displayName + " " : ""}(${userEmail})` : "Microsoft 365 Account";
 
@@ -138,13 +140,16 @@ export default async function handler(req, res) {
         const separator = returnUrl.includes("?") ? "&" : "?";
         const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
         const pendingUrl = statePayload?.url ? `&url=${encodeURIComponent(statePayload.url)}` : "";
-        const helpfulMsg = accessErr.message
-          ? (userEmail && !accessErr.message.includes(userEmail)
-              ? `${accessErr.message} (Signed-in Microsoft 365 account: ${userEmail})`
-              : accessErr.message)
-          : (userEmail
-              ? `Your Microsoft 365 account (${userEmail}) does not have permission to access the specified Excel spreadsheet on SharePoint/OneDrive. Please ensure the file is shared with ${userEmail} or sign in with an account that has access.`
-              : `The Microsoft 365 account you signed in with does not have permission to access the specified Excel spreadsheet.`);
+        const nonAdminPermMsg = userEmail
+          ? `Your Microsoft 365 account (${userEmail}) does not have permission to access the specified Excel workbook on SharePoint/OneDrive. Please ensure the file is shared with ${userEmail} or sign in with an account that has access.`
+          : `The Microsoft 365 account you signed in with does not have permission to access the specified Excel workbook.`;
+        const helpfulMsg = initiatorCheck?.user?.isAdmin && accessErr.message
+          ? sanitizeSpreadsheetTerms(
+              userEmail && !accessErr.message.includes(userEmail)
+                ? `${accessErr.message} (Signed-in Microsoft 365 account: ${userEmail})`
+                : accessErr.message
+            )
+          : nonAdminPermMsg;
         return res.redirect(`${returnUrl}${separator}integration=excel&status=error&error=file_access_denied&message=${encodeURIComponent(helpfulMsg)}${clientParam}${pendingUrl}`);
       }
     }
@@ -230,6 +235,6 @@ export default async function handler(req, res) {
     console.error("Excel OAuth callback error:", err);
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
-    return res.redirect(`${returnUrl}${separator}integration=excel&status=error&message=${encodeURIComponent(sanitizeSpreadsheetTerms(err.message || "Connection failed"))}${clientParam}`);
+    return res.redirect(`${returnUrl}${separator}integration=excel&status=error&message=${encodeURIComponent(initiatorCheck?.user?.isAdmin ? sanitizeSpreadsheetTerms(err.message || "Connection failed") : "Connection failed. Please try again.")}${clientParam}`);
   }
 }

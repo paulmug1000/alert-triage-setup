@@ -3,7 +3,7 @@ import Spinner from "../Spinner";
 import DateInput from "../DateInput";
 import { PortalTableSkeleton } from "../Skeleton";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
-import { downloadCsv } from "../../utils/helpers";
+import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildEmployeeNoteKey } from "../../utils/pulseNotesKeys";
@@ -410,8 +410,8 @@ export default function PortalSalariesView({
           }),
         });
 
-        const resData = await res.json();
-        if (!resData.success) {
+        const resData = await res.json().catch(() => ({}));
+        if (!res.ok || !resData.success) {
           throw new Error(resData.error || "Failed to save salaries data");
         }
 
@@ -426,7 +426,7 @@ export default function PortalSalariesView({
       if (onRefresh) onRefresh();
     } catch (err) {
       console.error("Save salaries error:", err);
-      setSaveError(err.message || "An error occurred while saving salaries.");
+      setSaveError(sanitizeSpreadsheetTerms(err?.message || "An error occurred while saving salaries."));
     } finally {
       setIsSaving(false);
     }

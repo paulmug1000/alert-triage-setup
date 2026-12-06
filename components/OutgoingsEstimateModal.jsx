@@ -140,6 +140,7 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
   const [payDate, setPayDate] = useState(defaultPayDate);
   const [desc, setDesc] = useState("");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState("");
 
   useEffect(() => {
     if (selectedMonth) {
@@ -148,20 +149,37 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
     }
   }, [selectedMonth, contractor?.payTiming]);
 
+  const parsedAmountValue = parseFloat(String(amount ?? "").replace(/[£$€,\s]/g, ""));
+  const isValidPositiveAmount = Number.isFinite(parsedAmountValue) && parsedAmountValue > 0;
+
   const save = async () => {
-    if (!amount || !selectedMonth) return;
+    if (!selectedMonth || !isValidPositiveAmount) {
+      setSaveError("Please enter an amount greater than 0.");
+      return;
+    }
     setSaving(true);
-    const manualId = generatePlaceholderId(contractor?.name, dateStr);
-    const existing = (contractor.cells?.[selectedMonth.colLetter]?.blocks || []).filter(b => !b.appId.startsWith("UNRECON-GAP"));
-    await updateCell(contractor, selectedMonth.colLetter, [...existing, {
-      appId: manualId,
-      amount: parseFloat(amount),
-      status: "",
-      recDate: defaultRecDate,
-      payDate: payDate || defaultPayDate,
-      description: desc.trim() || `${contractor.name} expense`,
-    }]);
-    onClose();
+    setSaveError("");
+    try {
+      const manualId = generatePlaceholderId(contractor?.name, dateStr);
+      const existing = (contractor.cells?.[selectedMonth.colLetter]?.blocks || []).filter(b => !b.appId.startsWith("UNRECON-GAP"));
+      const ok = await updateCell(contractor, selectedMonth.colLetter, [...existing, {
+        appId: manualId,
+        amount: parsedAmountValue,
+        status: "",
+        recDate: defaultRecDate,
+        payDate: payDate || defaultPayDate,
+        description: desc.trim() || `${contractor.name} expense`,
+      }]);
+      if (ok === false) {
+        setSaveError("Failed to save estimate. Please try again.");
+        return;
+      }
+      onClose();
+    } catch (err) {
+      setSaveError(err?.message || "Failed to save estimate. Please try again.");
+    } finally {
+      setSaving(false);
+    }
   };
 
   const inputFont = mobileViewport ? "16px" : "14px";
@@ -185,7 +203,7 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
         padding: mobileViewport ? "8px" : "16px",
         boxSizing: "border-box",
       }}
-      onClick={e => { if (e.target === e.currentTarget) onClose(); }}>
+      onClick={e => { if (e.target === e.currentTarget && !saving) onClose(); }}>
       <div
         className="outgoings-estimate-modal-card"
         style={{
@@ -212,7 +230,7 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
             <h3 style={{ margin: 0, fontSize: "15px", fontWeight: "700" }}>Add estimate</h3>
             <div style={{ fontSize: "12px", color: "#666", marginTop: "2px" }}>{contractor.name}</div>
           </div>
-          <button onClick={onClose} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
+          <button onClick={() => { if (!saving) onClose(); }} disabled={saving} style={{ background: "none", border: "none", fontSize: "22px", cursor: saving ? "not-allowed" : "pointer", color: "#999" }}>×</button>
         </div>
         <div
           ref={bodyRef}
@@ -228,6 +246,11 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
             overscrollBehavior: "contain",
           }}
         >
+          {saveError && (
+            <div style={{ padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "12.5px", fontWeight: "600" }}>
+              {saveError}
+            </div>
+          )}
           <div>
             <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Month *</label>
             <select value={selectedMonthIdx} onChange={e => setSelectedMonthIdx(parseInt(e.target.value, 10))}
@@ -237,7 +260,7 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
           </div>
           <div>
             <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px" }}>Amount (£) *</label>
-            <input type="number" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} placeholder="0.00" autoFocus
+            <input type="number" step="0.01" min="0.01" value={amount} onChange={e => { setAmount(e.target.value); setSaveError(""); }} placeholder="0.00" autoFocus
               style={{ width: "100%", padding: "9px 11px", border: "1px solid #ddd", borderRadius: "6px", fontSize: inputFont, boxSizing: "border-box" }} />
           </div>
           <div>
@@ -259,10 +282,10 @@ export default function OutgoingsEstimateModal({ estimateData, outgoingsData, up
           justifyContent: "flex-end",
           flexShrink: 0,
         }}>
-          <button onClick={onClose} disabled={saving}
-            style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
-          <button onClick={save} disabled={!amount || saving}
-            style={{ padding: "8px 22px", background: !amount ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: !amount || saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}>
+          <button onClick={() => { if (!saving) onClose(); }} disabled={saving}
+            style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: saving ? "not-allowed" : "pointer", fontSize: "13px" }}>Cancel</button>
+          <button onClick={save} disabled={!isValidPositiveAmount || !selectedMonth || saving}
+            style={{ padding: "8px 22px", background: (!isValidPositiveAmount || !selectedMonth || saving) ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: (!isValidPositiveAmount || !selectedMonth || saving) ? "not-allowed" : "pointer", fontSize: "13px", fontWeight: "600", display: "inline-flex", alignItems: "center", gap: "6px" }}>
             {saving ? <><Spinner size={12} color="#fff" /> Adding...</> : "Add estimate"}
           </button>
         </div>

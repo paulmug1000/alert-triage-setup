@@ -797,11 +797,15 @@ export default function CashflowWorkbenchView({
   const tabName = reconData?.reconTabName || "";
 
   // Silently ensure month workspace is created in background
+  const autoProvisionAttemptedKeyRef = useRef("");
+  const provisionKey = `${selectedClient || ""}::${tabName || effectiveMonthKey || ""}`;
+
   const handleCreateTab = useCallback(async () => {
     if (!clientInfo?.reconSheetId && !clientInfo?.reconSheetUrl) {
       setTabError("No reconciliation configuration found for this client.");
       return;
     }
+    autoProvisionAttemptedKeyRef.current = provisionKey;
     setCreatingTab(true);
     setTabError("");
     try {
@@ -818,32 +822,32 @@ export default function CashflowWorkbenchView({
           clientName: selectedClient
         })
       });
-      const data = await resp.json();
-      if (!data.success) throw new Error(data.error || "Failed to initialize month workspace");
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.success) throw new Error(data?.error || "Failed to initialize month workspace");
 
       setLocalHasTargetTab(true);
       if (onTabCreated) onTabCreated(data.tabName);
       else if (onRefresh) onRefresh();
     } catch (err) {
-      console.warn("Month preparation transient error, checking if workspace completed in background:", err.message);
-      // Wait 4s and trigger refresh to allow Google Sheets background completion without false error
-      await new Promise(r => setTimeout(r, 4000));
-      if (onRefresh) {
-        onRefresh();
-      } else {
-        setTabError(err.message);
-      }
+      console.warn("Month preparation error:", err.message);
+      setTabError(err.message || "Failed to initialize month workspace");
     } finally {
       setCreatingTab(false);
     }
-  }, [clientInfo, tabName, reconData, effectiveMonthKey, selectedClient, onTabCreated, onRefresh]);
+  }, [clientInfo, tabName, reconData, effectiveMonthKey, selectedClient, provisionKey, onTabCreated, onRefresh]);
 
-  // Auto-provision month if missing in recon sheet
+  // Auto-provision month if missing in recon sheet (at most once per client/month selection)
   useEffect(() => {
-    if (reconData && reconData.hasTargetTab === false && !creatingTab && !tabError) {
+    if (
+      reconData &&
+      reconData.hasTargetTab === false &&
+      !creatingTab &&
+      !tabError &&
+      autoProvisionAttemptedKeyRef.current !== provisionKey
+    ) {
       handleCreateTab();
     }
-  }, [reconData, creatingTab, tabError, handleCreateTab]);
+  }, [reconData, creatingTab, tabError, provisionKey, handleCreateTab]);
 
   // Sync state with incoming reconData.bankTransactions / reconData.unreconciledItems
   // (Only depend on the transaction arrays so optimistic Cash table updates in CashflowReconTab never overwrite local transaction edits)
@@ -2493,8 +2497,15 @@ export default function CashflowWorkbenchView({
           Setting up {reconData?.targetMonthLabel || "the selected month"}.
         </p>
         {tabError && (
-          <div style={{ marginTop: "16px", color: "#dc2626", fontSize: "13px" }}>
-            ⚠️ {tabError}
+          <div style={{ marginTop: "16px", color: "#dc2626", fontSize: "13px", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
+            <span>{tabError}</span>
+            <button
+              type="button"
+              onClick={handleCreateTab}
+              style={{ padding: "6px 14px", background: "#0066cc", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}
+            >
+              Try again
+            </button>
           </div>
         )}
       </div>

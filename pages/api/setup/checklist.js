@@ -15,6 +15,44 @@ import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.j
 import { getClientChecklistState, updateClientChecklistTask } from "../../../services/setupService.js";
 import { sanitizeSpreadsheetTerms, assertTrustedOrigin } from "../../../utils/helpers.js";
 
+function redactNestedConfigForUser_(cfg) {
+  if (!cfg || typeof cfg !== "object") return cfg;
+  const out = { ...cfg };
+  if (out.integrations && typeof out.integrations === "object") {
+    out.integrations = { ...out.integrations };
+    if (out.integrations.xero && typeof out.integrations.xero === "object") {
+      const { availableTenants: _at, suggestedTenant: _st, metadata: xMeta, ...xRest } = out.integrations.xero;
+      const cleanXMeta = xMeta && typeof xMeta === "object" ? { ...xMeta } : xMeta;
+      if (cleanXMeta && typeof cleanXMeta === "object") {
+        delete cleanXMeta.availableTenants;
+        delete cleanXMeta.suggestedTenant;
+      }
+      out.integrations.xero = { ...xRest, ...(cleanXMeta !== undefined ? { metadata: cleanXMeta } : {}) };
+    }
+  }
+  if (out.accountingStatus && typeof out.accountingStatus === "object") {
+    const { availableTenants: _at2, suggestedTenant: _st2, metadata: aMeta, ...aRest } = out.accountingStatus;
+    const cleanAMeta = aMeta && typeof aMeta === "object" ? { ...aMeta } : aMeta;
+    if (cleanAMeta && typeof cleanAMeta === "object") {
+      delete cleanAMeta.availableTenants;
+      delete cleanAMeta.suggestedTenant;
+      delete cleanAMeta.azureTenantId;
+      delete cleanAMeta.azureClientId;
+    }
+    out.accountingStatus = { ...aRest, ...(cleanAMeta !== undefined ? { metadata: cleanAMeta } : {}) };
+  }
+  if (out.crmStatus && typeof out.crmStatus === "object") {
+    const { metadata: cMeta, ...cRest } = out.crmStatus;
+    const cleanCMeta = cMeta && typeof cMeta === "object" ? { ...cMeta } : cMeta;
+    if (cleanCMeta && typeof cleanCMeta === "object") {
+      delete cleanCMeta.azureTenantId;
+      delete cleanCMeta.azureClientId;
+    }
+    out.crmStatus = { ...cRest, ...(cleanCMeta !== undefined ? { metadata: cleanCMeta } : {}) };
+  }
+  return out;
+}
+
 function sanitizeChecklistStateForUser(state, sessionUser) {
   if (!state || sessionUser?.isAdmin) return state;
   const sanitizeTask = (t) =>
@@ -53,15 +91,60 @@ function sanitizeChecklistStateForUser(state, sessionUser) {
   }
   const progressPercent = totalTasks > 0 ? Math.round((completedCount / totalTasks) * 100) : 0;
 
+function redactNestedConfigForUser_(cfg) {
+  if (!cfg || typeof cfg !== "object") return cfg;
+  const out = { ...cfg };
+  if (out.integrations && typeof out.integrations === "object") {
+    out.integrations = { ...out.integrations };
+    if (out.integrations.xero && typeof out.integrations.xero === "object") {
+      const { availableTenants: _at, suggestedTenant: _st, metadata: xMeta, ...xRest } = out.integrations.xero;
+      const cleanXMeta = xMeta && typeof xMeta === "object" ? { ...xMeta } : xMeta;
+      if (cleanXMeta && typeof cleanXMeta === "object") {
+        delete cleanXMeta.availableTenants;
+        delete cleanXMeta.suggestedTenant;
+      }
+      out.integrations.xero = { ...xRest, ...(cleanXMeta !== undefined ? { metadata: cleanXMeta } : {}) };
+    }
+  }
+  if (out.accountingStatus && typeof out.accountingStatus === "object") {
+    const { availableTenants: _at2, suggestedTenant: _st2, metadata: aMeta, ...aRest } = out.accountingStatus;
+    const cleanAMeta = aMeta && typeof aMeta === "object" ? { ...aMeta } : aMeta;
+    if (cleanAMeta && typeof cleanAMeta === "object") {
+      delete cleanAMeta.availableTenants;
+      delete cleanAMeta.suggestedTenant;
+      delete cleanAMeta.azureTenantId;
+      delete cleanAMeta.azureClientId;
+    }
+    out.accountingStatus = { ...aRest, ...(cleanAMeta !== undefined ? { metadata: cleanAMeta } : {}) };
+  }
+  if (out.crmStatus && typeof out.crmStatus === "object") {
+    const { metadata: cMeta, ...cRest } = out.crmStatus;
+    const cleanCMeta = cMeta && typeof cMeta === "object" ? { ...cMeta } : cMeta;
+    if (cleanCMeta && typeof cleanCMeta === "object") {
+      delete cleanCMeta.azureTenantId;
+      delete cleanCMeta.azureClientId;
+    }
+    out.crmStatus = { ...cRest, ...(cleanCMeta !== undefined ? { metadata: cleanCMeta } : {}) };
+  }
+  return out;
+}
+
   const {
     availableTenants: _availableTenants,
     scriptIds: _scriptIds,
     provisioningStatus: _provisioningStatus,
+    clientMode: _clientMode,
+    masterMode: _masterMode,
+    hasRealClientSheet: _hasRealClientSheet,
+    hasRealMasterSheet: _hasRealMasterSheet,
+    hasRealReconSheet: _hasRealReconSheet,
+    config: rawConfig,
     ...safeState
   } = state;
 
   return {
     ...safeState,
+    ...(rawConfig !== undefined ? { config: redactNestedConfigForUser_(rawConfig) } : {}),
     totalTasks,
     completedCount,
     progressPercent,

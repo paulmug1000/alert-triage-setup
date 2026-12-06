@@ -417,6 +417,11 @@ export default function ExpensesView({
   const pendingUpdatesRef = useRef(new Map()); // `${sheetRow}_${colLetter}` -> { sheetRow, colLetter, value }
   const pendingNotesRef = useRef(new Map()); // `${sheetRow}_${colLetter}` -> { sheetRow, colLetter, note }
   const saveTimeoutRef = useRef(null);
+  const fetchReqSeqRef = useRef(0);
+  const activeClientIdRef = useRef("");
+  activeClientIdRef.current = selectedClient?.clientSheetId
+    ? (cleanSheetId ? cleanSheetId(selectedClient.clientSheetId) : selectedClient.clientSheetId)
+    : "";
   const tableScrollRef = useRef(null);
 
   // Quick Inline/Modal Amount Editing
@@ -515,9 +520,12 @@ export default function ExpensesView({
   const fetchExpenses = useCallback(async (client, bypassCache = false, silent = false) => {
     if (!client || !client.clientSheetId) return;
     const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+    const reqSeq = ++fetchReqSeqRef.current;
+    const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cleanId;
 
     const cached = !bypassCache ? getCachedClientData(client.clientSheetId, "expenses") : null;
     if (cached?.data) {
+      if (isStale()) return;
       setExpensesData(cached.data);
       if (!silent) {
         setSelectedFyIdx(cached.data.defaultFyIndex ?? 0);
@@ -533,6 +541,7 @@ export default function ExpensesView({
       if (inFlight) {
         try {
           await inFlight;
+          if (isStale()) return;
           const fresh = getCachedClientData(client.clientSheetId, "expenses");
           if (fresh?.data) {
             setExpensesData(fresh.data);
@@ -546,6 +555,7 @@ export default function ExpensesView({
       }
     }
 
+    if (isStale()) return;
     if (!silent) setError(null);
     try {
       const res = await fetch(
@@ -554,6 +564,7 @@ export default function ExpensesView({
         )}${bypassCache ? "&bypassCache=true" : ""}`
       );
       const data = await res.json();
+      if (isStale()) return;
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load expenses data");
       }
@@ -567,12 +578,13 @@ export default function ExpensesView({
       }
       setCachedClientData(client.clientSheetId, "expenses", data);
     } catch (err) {
+      if (isStale()) return;
       console.error("Failed to fetch expenses:", err);
       if (!silent) {
         setError(err.message || "Failed to load expenses data");
       }
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && !isStale()) setLoading(false);
     }
   }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
@@ -743,21 +755,25 @@ export default function ExpensesView({
         throw new Error(data.error || "Failed to save expense changes");
       }
 
+      const savedCleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+      const isSameActiveClient = activeClientIdRef.current === savedCleanId;
       // Only clear entries that haven't been superseded while the request was in flight
-      updateEntries.forEach(([k, sentItem]) => {
-        if (pendingUpdatesRef.current.get(k) === sentItem) {
-          pendingUpdatesRef.current.delete(k);
-        }
-      });
-      noteEntries.forEach(([k, sentItem]) => {
-        if (pendingNotesRef.current.get(k) === sentItem) {
-          pendingNotesRef.current.delete(k);
-        }
-      });
+      if (isSameActiveClient) {
+        updateEntries.forEach(([k, sentItem]) => {
+          if (pendingUpdatesRef.current.get(k) === sentItem) {
+            pendingUpdatesRef.current.delete(k);
+          }
+        });
+        noteEntries.forEach(([k, sentItem]) => {
+          if (pendingNotesRef.current.get(k) === sentItem) {
+            pendingNotesRef.current.delete(k);
+          }
+        });
+      }
 
-      if (pendingUpdatesRef.current.size > 0 || pendingNotesRef.current.size > 0) {
+      if (isSameActiveClient && (pendingUpdatesRef.current.size > 0 || pendingNotesRef.current.size > 0)) {
         triggerBatchSave();
-      } else {
+      } else if (isSameActiveClient) {
         setSaveStatus("saved");
         fetchExpenses(client, true, true);
         setTimeout(() => {
@@ -766,10 +782,13 @@ export default function ExpensesView({
       }
     } catch (err) {
       console.error("Batch save error:", err);
-      setSaveStatus("error");
-      setError(err.message || "Failed to save expense changes");
+      const errCleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+      if (activeClientIdRef.current === errCleanId) {
+        setSaveStatus("error");
+        setError(err.message || "Failed to save expense changes");
+      }
     }
-  }, [fetchExpenses]);
+  }, [fetchExpenses, cleanSheetId]);
 
   const queueBatchSave = useCallback((cellUpdates = [], noteUpdates = [], immediate = false) => {
     cellUpdates.forEach((up) => {
@@ -1120,7 +1139,7 @@ export default function ExpensesView({
     if (changes.length > 0) {
       applyCellChanges(changes);
     } else if (skippedLocked > 0) {
-      setError("Target cell is reconciled or read-only.");
+      setError("This entry is reconciled or read-only.");
     }
   }, [isAdmin, activeCell, currentFy, getCellDetails, rowIndexMap, monthIndexMap, visibleRows, applyCellChanges]);
 
@@ -3945,7 +3964,7 @@ export default function ExpensesView({
             onMouseEnter={(e) => { e.currentTarget.style.background = "#f1f5f9"; }}
             onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
           >
-            <span>Copy cell</span>
+            <span>Copy value</span>
             <span style={{ fontSize: "11px", color: "#94a3b8" }}>Ctrl+C</span>
           </button>
 
@@ -3972,7 +3991,7 @@ export default function ExpensesView({
             onMouseEnter={(e) => { if (contextMenu.canEdit) e.currentTarget.style.background = "#f1f5f9"; }}
             onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
           >
-            <span>Paste cell</span>
+            <span>Paste value</span>
             <span style={{ fontSize: "11px", color: "#94a3b8" }}>Ctrl+V</span>
           </button>
 

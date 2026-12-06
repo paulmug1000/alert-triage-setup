@@ -146,7 +146,9 @@ export async function handleGetAlerts(req, res) {
         const preActiveIds = new Set();
         for (const a of (pre.alerts || [])) {
           if (a.fingerprintHash) preActiveIds.add(a.fingerprintHash);
-          if (a.sheetName && a.rowNumber != null) preActiveIds.add(`${a.sheetName}-${a.rowNumber}`);
+          if (a.sheetName && a.rowNumber != null) {
+            preActiveIds.add(`${a.clientName || ""}:::${a.sheetName}-${a.rowNumber}`);
+          }
         }
         for (const na of (pre.noActionAlerts || [])) {
           if (na.fingerprintHash) preActiveIds.add(na.fingerprintHash);
@@ -154,10 +156,11 @@ export async function handleGetAlerts(req, res) {
         }
         const staleTargetIds = [];
         for (const a of (parsedSession.alerts || [])) {
+          const scopedRowKey = a.sheetName && a.rowNumber != null ? `${a.clientName || ""}:::${a.sheetName}-${a.rowNumber}` : "";
           const hasFp = a.fingerprintHash && preActiveIds.has(a.fingerprintHash);
-          const hasRow = a.sheetName && a.rowNumber != null && preActiveIds.has(`${a.sheetName}-${a.rowNumber}`);
+          const hasRow = scopedRowKey && preActiveIds.has(scopedRowKey);
           if (!hasFp && !hasRow) {
-            staleTargetIds.push(a.fingerprintHash || `${a.sheetName}-${a.rowNumber}`);
+            staleTargetIds.push(a.fingerprintHash || scopedRowKey);
           }
         }
         if (staleTargetIds.length > 0) {
@@ -183,7 +186,7 @@ export async function handleGetAlerts(req, res) {
             if (pa.fingerprintHash) staleProactiveKeys.push(pa.fingerprintHash);
             if (hash) staleProactiveKeys.push(hash);
             if (legacyHash) staleProactiveKeys.push(legacyHash);
-            if (pa.rowIndex != null) staleProactiveKeys.push(String(pa.rowIndex));
+            if (pa.rowIndex != null) staleProactiveKeys.push(`${pa.clientName || ""}:::row:${pa.rowIndex}`);
           }
         }
         if (staleProactiveKeys.length > 0) {
@@ -254,8 +257,10 @@ export function applyAlertRemovalToTriageData(data, targetIds, allowedClientChec
   const removedAlerts = [];
   const keptAlerts = [];
   for (const a of (data.alerts || [])) {
+    const scopedRowKey = `${a.clientName || ""}:::${a.sheetName}-${a.rowNumber}`;
     const isTarget = canRemove(a) && (
-      targetSet.has(`${a.sheetName}-${a.rowNumber}`)
+      targetSet.has(scopedRowKey)
+      || targetSet.has(`${a.sheetName}-${a.rowNumber}`)
       || (a.fingerprintHash && targetSet.has(a.fingerprintHash))
       || (a.id && targetSet.has(a.id))
       || targetSet.has(`${a.flagType || a.type}-${a.sheetName}-${a.rowNumber}`)
@@ -285,7 +290,7 @@ export function applyAlertRemovalToTriageData(data, targetIds, allowedClientChec
       || (pa.legacyAlertKey && targetSet.has(pa.legacyAlertKey))
       || (pa.metadata?.legacyAlertKey && targetSet.has(pa.metadata.legacyAlertKey))
       || (pa.fingerprintHash && targetSet.has(pa.fingerprintHash))
-      || (pa.rowIndex != null && targetSet.has(String(pa.rowIndex)))
+      || (pa.rowIndex != null && (targetSet.has(`${pa.clientName || ""}:::row:${pa.rowIndex}`) || targetSet.has(String(pa.rowIndex))))
     );
     if (isTarget) removedProactive.push(pa);
     else keptProactive.push(pa);
@@ -1171,6 +1176,12 @@ export async function handleResolveNoActionFlag(req, res, sheets) {
 export async function handleBulkResolveNoActionFlags(req, res, sheets) {
   const { sessionId, clientName, flags = [], clearedFlagKeys = [], preserveTaskStatus, automationCommanderSheetId: acIdResolve } = req.body;
   if (!sessionId || !clientName) return res.status(400).json({ success: false, error: "Missing required fields" });
+  if (Array.isArray(flags) && flags.length > 500) {
+    return res.status(400).json({ success: false, error: "Too many flags in batch (max 500)." });
+  }
+  if (Array.isArray(clearedFlagKeys) && clearedFlagKeys.length > 500) {
+    return res.status(400).json({ success: false, error: "Too many flag keys in batch (max 500)." });
+  }
   if (!Array.isArray(flags) || flags.length === 0) return res.status(200).json({ success: true, count: 0 });
 
   try {
@@ -2146,6 +2157,12 @@ export async function handleResolveProactiveAlert(req, res, sheets) {
 
 export async function handleBulkAcknowledgeProactiveAlerts(req, res, sheets) {
   const { alertKeys = [], alerts: rawAlerts = [], clientName, sessionId, automationCommanderSheetId: acId } = req.body;
+  if (Array.isArray(rawAlerts) && rawAlerts.length > 500) {
+    return res.status(400).json({ success: false, error: "Too many alerts in batch (max 500)." });
+  }
+  if (Array.isArray(alertKeys) && alertKeys.length > 500) {
+    return res.status(400).json({ success: false, error: "Too many alert keys in batch (max 500)." });
+  }
   const itemsToProcess = [];
   const seenKeys = new Set();
   if (Array.isArray(rawAlerts) && rawAlerts.length > 0) {

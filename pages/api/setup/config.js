@@ -50,22 +50,32 @@ export default async function handler(req, res) {
         return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
       }
     } catch (_) {
-      return res.status(403).json({ success: false, error: "Access denied to this spreadsheet." });
+      return res.status(403).json({ success: false, error: "Access denied to this client." });
     }
 
     try {
-      const config = await getClientSetupConfig({ clientName, masterSheetId });
-      if (!sessionUser.isAdmin && config && typeof config === "object") {
+      const rawConfig = await getClientSetupConfig({ clientName, masterSheetId });
+      let config = rawConfig;
+      if (!sessionUser.isAdmin && rawConfig && typeof rawConfig === "object") {
+        config = { ...rawConfig };
         if (config.integrations?.xero) {
+          config.integrations = { ...config.integrations, xero: { ...config.integrations.xero } };
           delete config.integrations.xero.availableTenants;
+          delete config.integrations.xero.suggestedTenant;
           if (config.integrations.xero.metadata) {
+            config.integrations.xero.metadata = { ...config.integrations.xero.metadata };
             delete config.integrations.xero.metadata.availableTenants;
+            delete config.integrations.xero.metadata.suggestedTenant;
           }
         }
         if (config.accountingStatus) {
+          config.accountingStatus = { ...config.accountingStatus };
           delete config.accountingStatus.availableTenants;
+          delete config.accountingStatus.suggestedTenant;
           if (config.accountingStatus.metadata) {
+            config.accountingStatus.metadata = { ...config.accountingStatus.metadata };
             delete config.accountingStatus.metadata.availableTenants;
+            delete config.accountingStatus.metadata.suggestedTenant;
           }
         }
       }
@@ -107,11 +117,11 @@ export default async function handler(req, res) {
         return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to modify this client." });
       }
     } catch (_) {
-      return res.status(403).json({ success: false, error: "Access denied to this spreadsheet." });
+      return res.status(403).json({ success: false, error: "Access denied to modify this client." });
     }
 
     try {
-      const updatedConfig = await saveClientSetupConfig({
+      const rawUpdatedConfig = await saveClientSetupConfig({
         clientName,
         masterSheetId,
         setupMode,
@@ -122,17 +132,27 @@ export default async function handler(req, res) {
         crmDrives,
         updatedBy: sessionUser.name || sessionUser.email
       });
-      if (!sessionUser.isAdmin && updatedConfig && typeof updatedConfig === "object") {
+      let updatedConfig = rawUpdatedConfig;
+      if (!sessionUser.isAdmin && rawUpdatedConfig && typeof rawUpdatedConfig === "object") {
+        updatedConfig = { ...rawUpdatedConfig };
         if (updatedConfig.integrations?.xero) {
+          updatedConfig.integrations = { ...updatedConfig.integrations, xero: { ...updatedConfig.integrations.xero } };
           delete updatedConfig.integrations.xero.availableTenants;
+          delete updatedConfig.integrations.xero.suggestedTenant;
           if (updatedConfig.integrations.xero.metadata) {
+            updatedConfig.integrations.xero.metadata = { ...updatedConfig.integrations.xero.metadata };
             delete updatedConfig.integrations.xero.metadata.availableTenants;
+            delete updatedConfig.integrations.xero.metadata.suggestedTenant;
           }
         }
         if (updatedConfig.accountingStatus) {
+          updatedConfig.accountingStatus = { ...updatedConfig.accountingStatus };
           delete updatedConfig.accountingStatus.availableTenants;
+          delete updatedConfig.accountingStatus.suggestedTenant;
           if (updatedConfig.accountingStatus.metadata) {
+            updatedConfig.accountingStatus.metadata = { ...updatedConfig.accountingStatus.metadata };
             delete updatedConfig.accountingStatus.metadata.availableTenants;
+            delete updatedConfig.accountingStatus.metadata.suggestedTenant;
           }
         }
       }

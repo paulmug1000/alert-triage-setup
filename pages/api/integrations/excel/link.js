@@ -51,7 +51,7 @@ export default async function handler(req, res) {
     rangeAddress = "",
     headerRowNum = "1",
     keyHeaders = ""
-  } = req.body;
+  } = req.body || {};
 
   if (!clientKey || ((!driveId || !fileId) && !url) || !sheetName) {
     return res.status(400).json({
@@ -76,11 +76,9 @@ export default async function handler(req, res) {
         error: "Could not resolve master configuration for this client."
       });
     }
-    if (!sessionUser.isAdmin) {
-      const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedMasterSheetId, clientKey, sheets);
-      if (!auth.authorized) {
-        return res.status(auth.status || 403).json({ success: false, error: auth.error });
-      }
+    const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedMasterSheetId, clientKey, sheets);
+    if (!auth.authorized) {
+      return res.status(auth.status || 403).json({ success: false, error: auth.error });
     }
   } catch (authErr) {
     return res.status(403).json({ success: false, error: "Failed to verify sheet authorization." });
@@ -194,7 +192,7 @@ export default async function handler(req, res) {
     console.error("Error linking Microsoft Excel CRM:", err);
     return res.status(500).json({
       success: false,
-      error: sessionUser?.isAdmin ? (err.message || "Failed to link Microsoft Excel CRM") : sanitizeSpreadsheetTerms(err.message || "Failed to link Microsoft Excel CRM")
+      error: sessionUser?.isAdmin ? (err.message || "Failed to link Microsoft Excel CRM") : "Failed to link Microsoft Excel CRM."
     });
   }
 }

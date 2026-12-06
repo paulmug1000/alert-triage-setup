@@ -29,7 +29,8 @@ function scrubMatchItemRow_(item) {
 
 function redactMatchScanForUser_(resObj, isAdmin) {
   if (isAdmin || !resObj || typeof resObj !== "object") return resObj;
-  const out = { ...resObj };
+  const { masterMode, ...out } = resObj;
+  out.canPullFreshCrm = Boolean(masterMode === "supabase");
   if (Array.isArray(out.clearMatches)) {
     out.clearMatches = out.clearMatches.map((m) => ({
       ...m,
@@ -40,25 +41,34 @@ function redactMatchScanForUser_(resObj, isAdmin) {
   if (Array.isArray(out.possibleMatches)) {
     out.possibleMatches = out.possibleMatches.map((m) => ({
       ...m,
+      pipelineRow: scrubMatchItemRow_(m?.pipelineRow),
       crmDeal: scrubMatchItemRow_(m?.crmDeal),
       candidateOptions: Array.isArray(m?.candidateOptions)
         ? m.candidateOptions.map(scrubMatchItemRow_)
         : m?.candidateOptions,
     }));
   }
+  if (Array.isArray(out.blankCodePipelineOptions)) {
+    out.blankCodePipelineOptions = out.blankCodePipelineOptions.map(scrubMatchItemRow_);
+  }
   if (Array.isArray(out.blankCodePipelineRows)) {
     out.blankCodePipelineRows = out.blankCodePipelineRows.map(scrubMatchItemRow_);
+  }
+  if (Array.isArray(out.unmatchedCrmDeals)) {
+    out.unmatchedCrmDeals = out.unmatchedCrmDeals.map(scrubMatchItemRow_);
   }
   if (Array.isArray(out.unmatchedDeals)) {
     out.unmatchedDeals = out.unmatchedDeals.map(scrubMatchItemRow_);
   }
   if (Array.isArray(out.skipped)) {
-    out.skipped = out.skipped.map((s) => ({
-      ...(s || {}),
-      ...(s?.rowNum !== undefined ? { lineId: s.rowNum } : {}),
-      rowNum: undefined,
-      reason: s?.reason ? sanitizeSpreadsheetTerms(s.reason) : s?.reason,
-    }));
+    out.skipped = out.skipped.map((s) => {
+      const { rowNum: _sr, ...sRest } = s || {};
+      return {
+        ...sRest,
+        ...(_sr !== undefined ? { lineId: _sr } : {}),
+        reason: s?.reason ? sanitizeSpreadsheetTerms(s.reason) : s?.reason,
+      };
+    });
   }
   if (typeof out.message === "string") {
     out.message = sanitizeSpreadsheetTerms(out.message);
@@ -110,7 +120,11 @@ export default async function handler(req, res) {
   if (req.method === "GET") {
     try {
       const scanResult = await scanBlankCodePipelineMatches({ clientName, masterSheetId });
-      return res.status(200).json(redactMatchScanForUser_(scanResult, isSysAdmin));
+      const payload = {
+        ...scanResult,
+        canPullFreshCrm: Boolean(scanResult?.masterMode === "supabase"),
+      };
+      return res.status(200).json(redactMatchScanForUser_(payload, isSysAdmin));
     } catch (err) {
       console.error("GET /api/setup/match-crm-pipeline error:", err);
       return res.status(500).json({ success: false, error: sessionUser.isAdmin ? err.message : "Request failed." });
@@ -138,7 +152,14 @@ export default async function handler(req, res) {
         }
         const scanResult = await scanBlankCodePipelineMatches({ clientName, masterSheetId });
         return res.status(200).json(
-          redactMatchScanForUser_({ ...scanResult, pulledFresh: supaCtx?.masterMode === "supabase" }, isSysAdmin)
+          redactMatchScanForUser_(
+            {
+              ...scanResult,
+              canPullFreshCrm: Boolean(supaCtx?.masterMode === "supabase" || scanResult?.masterMode === "supabase"),
+              pulledFresh: supaCtx?.masterMode === "supabase",
+            },
+            isSysAdmin
+          )
         );
       }
 

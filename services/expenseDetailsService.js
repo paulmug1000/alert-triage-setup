@@ -88,6 +88,28 @@ export function sanitizeDownloadFilename_(name) {
   return cleaned || "attachment";
 }
 
+/**
+ * Builds RFC 6266 / RFC 5987 HTTP-header-safe values for Content-Disposition and
+ * X-Pulse-Attachment-Filename so non-ASCII supplier filenames (e.g., €, —, accented chars)
+ * never trigger Node ERR_INVALID_CHAR HTTP 500 crashes.
+ */
+export function buildSafeAttachmentHeaders_(rawName, disposition = "inline", allowInline = false) {
+  const safeName = sanitizeDownloadFilename_(rawName);
+  const asciiName = safeName
+    .replace(/[^\x20-\x7e]+/g, "_")
+    .replace(/["\\;]+/g, "_")
+    .replace(/_+/g, "_")
+    .trim() || "attachment";
+  const encodedName = encodeURIComponent(safeName)
+    .replace(/['()*!]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+  const dispType = disposition === "inline" && allowInline ? "inline" : "attachment";
+  return {
+    asciiName,
+    contentDisposition: `${dispType}; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+    headerFilename: asciiName,
+  };
+}
+
 export function isAllowedDownloadUrl_(rawUrl) {
   try {
     const u = new URL(String(rawUrl || "").trim());

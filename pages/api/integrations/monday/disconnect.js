@@ -54,12 +54,12 @@ export default async function handler(req, res) {
     if (clientKey && !isUserAuthorizedForClient(sessionUser, clientKey)) {
       return res.status(403).json({ error: "Access denied to this client." });
     }
-    if (masterSheetId) {
-      const sheets = await getSheetsClient();
-      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, masterSheetId, targetClient || "");
-      if (!sheetAuth.authorized) {
-        return res.status(403).json({ error: "Access denied to this client." });
-      }
+  }
+  if (masterSheetId) {
+    const sheets = await getSheetsClient();
+    const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, masterSheetId, targetClient || "");
+    if (!sheetAuth.authorized) {
+      return res.status(403).json({ error: "Access denied to this client." });
     }
   }
 
@@ -79,7 +79,7 @@ export default async function handler(req, res) {
   } catch (err) {
     console.error("Monday.com disconnect error:", err);
     return res.status(500).json({
-      error: sessionUser?.isAdmin ? (err.message || "Failed to disconnect Monday.com integration.") : sanitizeSpreadsheetTerms(err.message || "Failed to disconnect Monday.com integration.")
+      error: sessionUser?.isAdmin ? (err.message || "Failed to disconnect Monday.com integration.") : "Failed to disconnect Monday.com integration."
     });
   }
 }

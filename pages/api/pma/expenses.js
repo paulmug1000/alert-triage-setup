@@ -61,7 +61,10 @@ export default async function handler(req, res) {
       sheets,
     });
     if (!bindAuth.authorized) {
-      return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
+      return res.status(bindAuth.status || 403).json({
+        success: false,
+        error: sessionUser.isAdmin ? (bindAuth.error || "Access denied to this client.") : "Access denied to this client."
+      });
     }
     clientName = bindAuth.clientName || clientName;
 
@@ -160,15 +163,23 @@ export default async function handler(req, res) {
       sheets,
     });
     if (!bindAuth.authorized) {
-      return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
+      return res.status(bindAuth.status || 403).json({
+        success: false,
+        error: sessionUser.isAdmin ? (bindAuth.error || "Access denied to this client.") : "Access denied to this client."
+      });
     }
     clientName = bindAuth.clientName || clientName;
 
     try {
       const outgoingItemUuid = req.body?.outgoingItemUuid || null;
+      const sanitizeExpResult = (r) => {
+        if (sessionUser.isAdmin || !r || typeof r !== "object") return r;
+        const { sheetRow: _sr, ...rest } = r;
+        return rest;
+      };
       // Action: save_metadata (Category, VAT, Delivery %)
       if (action === "save_metadata") {
-        if (!sheetRow && !outgoingItemUuid) return res.status(400).json({ success: false, error: "sheetRow is required" });
+        if (!sheetRow && !outgoingItemUuid) return res.status(400).json({ success: false, error: "row identifier is required" });
         const result = await saveExpenseMetadata({
           clientName: clientName || "Client",
           clientSheetId,
@@ -179,12 +190,12 @@ export default async function handler(req, res) {
           deliveryPct,
           userEmail: sessionUser.email,
         });
-        return res.status(200).json(result);
+        return res.status(200).json(sanitizeExpResult(result));
       }
 
       // Action: toggle_delivery (move between delivery and non-delivery)
       if (action === "toggle_delivery") {
-        if (!sheetRow && !outgoingItemUuid) return res.status(400).json({ success: false, error: "sheetRow is required" });
+        if (!sheetRow && !outgoingItemUuid) return res.status(400).json({ success: false, error: "row identifier is required" });
         const result = await toggleExpenseDelivery({
           clientName: clientName || "Client",
           clientSheetId,
@@ -193,12 +204,12 @@ export default async function handler(req, res) {
           targetDelivery,
           userEmail: sessionUser.email,
         });
-        return res.status(200).json(result);
+        return res.status(200).json(sanitizeExpResult(result));
       }
 
       // Action: save_amounts (update monthly expense amounts)
       if (action === "save_amounts") {
-        if (!sheetRow && !outgoingItemUuid) return res.status(400).json({ success: false, error: "sheetRow is required" });
+        if (!sheetRow && !outgoingItemUuid) return res.status(400).json({ success: false, error: "row identifier is required" });
         const result = await saveExpenseAmount({
           clientName: clientName || "Client",
           clientSheetId,
@@ -211,9 +222,9 @@ export default async function handler(req, res) {
           isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
         });
         if (result?.requiresFormulaOverride) {
-          return res.status(result.statusCode || 409).json(result);
+          return res.status(result.statusCode || 409).json(sanitizeExpResult(result));
         }
-        return res.status(200).json(result);
+        return res.status(200).json(sanitizeExpResult(result));
       }
 
       // Action: save_batch (batch update amounts and notes across rows/columns)
@@ -252,7 +263,7 @@ export default async function handler(req, res) {
           monthlyAmounts,
           userEmail: sessionUser.email,
         });
-        return res.status(200).json(result);
+        return res.status(200).json(sanitizeExpResult(result));
       }
 
       return res.status(400).json({ success: false, error: `Unknown action: ${action}` });

@@ -17,6 +17,7 @@ export default function BudgetView({
   isLoading,
   error,
   onRefresh,
+  isSenior = false,
 }) {
   const defaultYearIdx = useMemo(() => {
     if (allFYData?.currentYearIdx !== undefined && allFYData.currentYearIdx > 0) {
@@ -69,17 +70,53 @@ export default function BudgetView({
     return selectedYearIdx === 0 ? "FY26" : selectedYearIdx === 1 ? "FY27" : "FY28";
   }, [data, selectedYearIdx, allFYData, keyData]);
 
+  const currencySymbol = propCurrencySymbol || keyData?.currencySymbol || "£";
+  const thousandsSeparator = propThousandsSeparator || keyData?.thousandsSeparator || ",";
+
+  const cleanStr = (s) => String(s || "").toLowerCase().replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
+
   // Year blocks: Year 1 = cols 6..17, Year 2 = 21..32, Year 3 = 36..47
   const blkStart = selectedYearIdx === 0 ? 6 : (selectedYearIdx === 1 ? 21 : 36);
 
-  const getRowData = (rawRowIdx) => {
-    if (rawRowIdx === null || !rawVals[rawRowIdx]) return new Array(13).fill(0);
+  const resolveRowIndex = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
+    let effectiveRowIdx = rawRowIdx;
+    const matchesRow = (r) => {
+      const lbl = cleanStr(r?.[0]);
+      if (!lbl) return false;
+      if (excludeTerms.some((term) => lbl.includes(cleanStr(term)))) return false;
+      if (lbl.includes(cleanStr(fallbackLabel))) return true;
+      if (cleanStr(fallbackLabel) === "total costs of sale" && lbl.includes("total cost of sales")) return true;
+      return false;
+    };
+    if (fallbackLabel && (!rawVals[rawRowIdx] || !matchesRow(rawVals[rawRowIdx]))) {
+      const foundIdx = rawVals.findIndex((r) => matchesRow(r));
+      if (foundIdx !== -1) effectiveRowIdx = foundIdx;
+    }
+    return effectiveRowIdx;
+  };
+
+  const isBudgetRowMasked = (rawRowIdx, fallbackLabel = "") => {
+    const idx = resolveRowIndex(rawRowIdx, fallbackLabel);
+    const r = rawVals[idx];
+    if (!r) return Boolean(isSenior);
+    for (let m = 0; m < 12; m++) {
+      const rawCell = String(r?.[blkStart + m] ?? "").trim();
+      const mathCell = mathVals?.[idx]?.[blkStart + m];
+      const hasMath = typeof mathCell === "number" ? Number.isFinite(mathCell) : (String(mathCell ?? "").trim() !== "" && !isNaN(parseFloat(mathCell)));
+      if ((rawCell !== "" && rawCell !== "—") || hasMath) return false;
+    }
+    return true;
+  };
+
+  const getRowData = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
+    const effectiveRowIdx = resolveRowIndex(rawRowIdx, fallbackLabel, excludeTerms);
+    if (effectiveRowIdx === null || !rawVals[effectiveRowIdx]) return new Array(13).fill(0);
     const row = [];
     let total = 0;
     for (let m = 0; m < 12; m++) {
-      let val = parseFloat(mathVals?.[rawRowIdx]?.[blkStart + m]);
+      let val = parseFloat(mathVals?.[effectiveRowIdx]?.[blkStart + m]);
       if (isNaN(val)) {
-        val = parseMoney(rawVals?.[rawRowIdx]?.[blkStart + m]);
+        val = parseMoney(rawVals?.[effectiveRowIdx]?.[blkStart + m], thousandsSeparator);
       }
       row.push(val);
       total += val;
@@ -87,9 +124,6 @@ export default function BudgetView({
     row.push(total); // 13th item is Total
     return row;
   };
-
-  const currencySymbol = propCurrencySymbol || keyData?.currencySymbol || "£";
-  const thousandsSeparator = propThousandsSeparator || keyData?.thousandsSeparator || ",";
 
   const formatMoney = (val) => {
     return universalFormatMoney(val, 0, currencySymbol, thousandsSeparator);
@@ -166,17 +200,13 @@ export default function BudgetView({
             fontWeight: 600,
           }}
         >
-          Try Again
+          Try again
         </button>
       </div>
     );
   }
 
-  if (!data || rawVals.length === 0) {
-    return <BudgetSkeleton />;
-  }
-
-  if (data && !data.hasBudget) {
+  if (data && data.hasBudget === false) {
     return (
       <div
         style={{
@@ -189,9 +219,8 @@ export default function BudgetView({
           fontFamily: "'Kumbh Sans', sans-serif",
         }}
       >
-        <div style={{ fontSize: "2rem", marginBottom: "0.5rem" }}>📋</div>
         <h3 style={{ color: "#0047AB", fontWeight: 700, margin: "0 0 8px 0" }}>
-          No Budget Configured
+          No budget configured
         </h3>
         <p style={{ color: "#64748b", maxWidth: "460px", margin: "0 auto" }}>
           This client does not have budget tracking enabled or no budget data has been configured.
@@ -200,33 +229,54 @@ export default function BudgetView({
     );
   }
 
+  if (!data || rawVals.length === 0) {
+    return <BudgetSkeleton />;
+  }
+
   // Row Extraction matching WebApp.html blueprint
   const conf = getRowData(isRevMode ? 4 : 20);
   const pipe = getRowData(isRevMode ? 5 : 21);
   const nb = getRowData(isRevMode ? 6 : 22);
 
   const hasPassThroughRow = isRevMode && directCostsMode === "Pass-through";
-  const staffDel = getRowData(28);
+  const staffDel = getRowData(28, "staff costs - delivery");
   const dirCosts = hasPassThroughRow
-    ? getRowData(29)
+    ? getRowData(29, "pass-through costs")
     : new Array(13).fill(0);
-  const expDel = getRowData(hasPassThroughRow ? 30 : 29);
+  const expDel = getRowData(hasPassThroughRow ? 30 : 29, "other expenses - delivery");
 
-  const staffNonDel = getRowData(39);
-  const expNonDel = getRowData(40);
+  const staffNonDel = getRowData(39, "staff costs - non-delivery");
+  const expNonDel = getRowData(40, "other expenses - non-delivery");
+
+  const preTotalCoS = getRowData(32, "total costs of sale");
+  const preGp = getRowData(34, "gross profit", ["%", "margin"]);
+  const preTotalOverheads = getRowData(42, "total overheads");
+  const preOpProfit = getRowData(46, "operating profit", ["%", "margin"]);
+  const isStaffRedacted = Boolean(
+    isSenior ||
+    (isBudgetRowMasked(28, "staff costs - delivery") &&
+      isBudgetRowMasked(39, "staff costs - non-delivery") &&
+      (preTotalCoS.some((v) => Math.abs(v) > 0) || preTotalOverheads.some((v) => Math.abs(v) > 0)))
+  );
 
   const totalRev = conf.map((v, i) => v + pipe[i] + nb[i]);
-  const totalCoS = isRevMode
-    ? staffDel.map((v, i) => v + dirCosts[i] + expDel[i])
-    : staffDel.map((v, i) => v + expDel[i]);
-  const gp = totalRev.map((v, i) => v - totalCoS[i]);
+  const totalCoS = isStaffRedacted
+    ? preTotalCoS
+    : isRevMode
+      ? staffDel.map((v, i) => v + dirCosts[i] + expDel[i])
+      : staffDel.map((v, i) => v + expDel[i]);
+  const gp = isStaffRedacted ? preGp : totalRev.map((v, i) => v - totalCoS[i]);
   const gpMargin = gp.map((v, i) => (totalRev[i] ? v / totalRev[i] : 0));
 
-  const totalOverheads = staffNonDel.map((v, i) => v + expNonDel[i]);
+  const totalOverheads = isStaffRedacted
+    ? preTotalOverheads
+    : staffNonDel.map((v, i) => v + expNonDel[i]);
   const overheadsPct = totalOverheads.map((v, i) => (totalRev[i] ? v / totalRev[i] : 0));
-  const opProfit = gp.map((v, i) => v - totalOverheads[i]);
+  const opProfit = isStaffRedacted ? preOpProfit : gp.map((v, i) => v - totalOverheads[i]);
   const opProfitPct = opProfit.map((v, i) => (totalRev[i] ? v / totalRev[i] : 0));
-  const staffToIncPct = totalRev.map((v, i) => (totalRev[i] ? (staffDel[i] + staffNonDel[i]) / totalRev[i] : 0));
+  const staffToIncPct = isStaffRedacted
+    ? new Array(13).fill(null)
+    : totalRev.map((v, i) => (totalRev[i] ? (staffDel[i] + staffNonDel[i]) / totalRev[i] : 0));
 
   const showExtraRows = Boolean(allFYData?.years?.[0]?.rows?.length > 32);
 
@@ -248,7 +298,7 @@ export default function BudgetView({
     tableRows.push({ type: "section", label, height: 22 });
   };
 
-  const addDataRow = (label, dataArr, isCurrency, isBigTotal, isMargin, bg, color, isBold = false) => {
+  const addDataRow = (label, dataArr, isCurrency, isBigTotal, isMargin, bg, color, isBold = false, isRedacted = false) => {
     let accentBar = null;
     const l = String(label || "").toLowerCase();
     if (l.includes("gross profit margin") || l.includes("gross profit %")) accentBar = "#e69138";
@@ -263,6 +313,7 @@ export default function BudgetView({
       isCurrency,
       isBigTotal,
       isMargin,
+      isRedacted,
       accentBar,
       bg: bg || "#ffffff",
       color: color || "#0047AB",
@@ -288,7 +339,7 @@ export default function BudgetView({
   addSpacer(20);
 
   addSectionHeader("Costs of sale");
-  addDataRow("Staff costs - delivery", staffDel, true, false, false, "#ffffff", "#0047AB");
+  addDataRow("Staff costs - delivery", staffDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted);
   if (isRevMode && directCostsMode === "Pass-through") {
     addDataRow("Pass-through costs", dirCosts, true, false, false, "#ffffff", "#0047AB");
   }
@@ -302,7 +353,7 @@ export default function BudgetView({
   addSpacer(16);
 
   addSectionHeader("Overheads");
-  addDataRow("Staff costs - non-delivery", staffNonDel, true, false, false, "#ffffff", "#0047AB");
+  addDataRow("Staff costs - non-delivery", staffNonDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted);
   addDataRow("Other expenses - non-delivery", expNonDel, true, false, false, "#ffffff", "#0047AB");
   addSpacer(20);
   addDataRow("Total overheads", totalOverheads, true, true, false, "#45818e", "#ffffff");
@@ -314,9 +365,12 @@ export default function BudgetView({
   addSpacer(12);
   addDataRow("Operating profit %", opProfitPct, false, false, true, "#ffffff", "#0047AB");
 
-  if (showExtraRows) {
+  if (showExtraRows && !isStaffRedacted) {
     addSpacer(18);
     addDataRow(isRevMode ? "Staff costs to revenue %" : "Staff costs to income %", staffToIncPct, false, false, true, "#ffffff", "#0047AB");
+  } else if (showExtraRows && isStaffRedacted) {
+    addSpacer(18);
+    addDataRow(isRevMode ? "Staff costs to revenue %" : "Staff costs to income %", staffToIncPct, false, false, true, "#ffffff", "#0047AB", false, true);
   }
 
   const selectStyle = {
@@ -343,6 +397,10 @@ export default function BudgetView({
       if (r.type === "section") {
         exportRows.push([r.label]);
       } else if (r.type !== "spacer") {
+        if (r.isRedacted) {
+          exportRows.push([r.label, ...Array(12).fill("—"), "", "—"]);
+          return;
+        }
         const rowVals = Array.from({ length: 12 }).map((_, mIdx) => {
           const val = r.data[mIdx];
           return r.isCurrency ? formatMoney(val) : formatPct(val);
@@ -708,7 +766,7 @@ export default function BudgetView({
                       {/* 12 Month values */}
                       {Array.from({ length: 12 }).map((_, mIdx) => {
                         const val = r.data[mIdx];
-                        const displayVal = r.isCurrency ? formatMoney(val) : formatPct(val);
+                        const displayVal = r.isRedacted ? "—" : (r.isCurrency ? formatMoney(val) : formatPct(val));
 
                         if (isBigTotal) {
                           return (
@@ -731,7 +789,7 @@ export default function BudgetView({
                         }
 
                         if (isMargin) {
-                          const threshBg = getMarginColor(r.label, val);
+                          const threshBg = r.isRedacted ? null : getMarginColor(r.label, val);
                           return (
                             <td
                               key={mIdx}
@@ -787,7 +845,7 @@ export default function BudgetView({
                       {/* Total cell (Continuous unbroken Total column shading) */}
                       {(() => {
                         const totalVal = r.data[12];
-                        const displayTotal = r.isCurrency ? formatMoney(totalVal) : formatPct(totalVal);
+                        const displayTotal = r.isRedacted ? "—" : (r.isCurrency ? formatMoney(totalVal) : formatPct(totalVal));
                         const totalColBg = "rgba(0, 71, 171, 0.04)";
 
                         if (isBigTotal) {
@@ -811,7 +869,7 @@ export default function BudgetView({
                         }
 
                         if (isMargin) {
-                          const totalThreshBg = getMarginColor(r.label, totalVal);
+                          const totalThreshBg = r.isRedacted ? null : getMarginColor(r.label, totalVal);
                           return (
                             <td
                               style={{

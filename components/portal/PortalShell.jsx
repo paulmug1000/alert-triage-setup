@@ -1039,7 +1039,7 @@ export default function PortalShell({
                               )}
                             </div>
 
-                            {!user?.isReadOnly && user?.role !== "Senior (Restricted)" && (!t.connected || t.needsReconnect) && (
+                            {!user?.isReadOnly && user?.authProvider !== "EmailOTP" && !isSeniorRestricted && (!t.connected || t.needsReconnect) && (
                               <button
                                 type="button"
                                 onClick={() => {

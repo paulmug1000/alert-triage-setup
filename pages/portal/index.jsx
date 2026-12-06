@@ -283,9 +283,11 @@ export default function PortalPage({
       }
     } finally {
       clearTimeout(timeoutId);
-      inFlightPayloadRef.current = false;
-      if (!isSilent) {
-        setLoadingPayload(false);
+      if (client.clientSheetId === activeClientSheetIdRef.current) {
+        inFlightPayloadRef.current = false;
+        if (!isSilent) {
+          setLoadingPayload(false);
+        }
       }
     }
   }, []);
@@ -328,14 +330,22 @@ export default function PortalPage({
     }
     if (lastFetchedPayloadSheetIdRef.current !== sheetId) {
       lastFetchedPayloadSheetIdRef.current = sheetId;
+      inFlightPayloadRef.current = false;
+      inFlightPerfSheetIdRef.current = null;
+      inFlightCashSheetIdRef.current = null;
       inFlightKeyDataSheetIdRef.current = null;
+      inFlightBudgetSheetIdRef.current = null;
       keyDataLoadingVisibleRef.current = false;
       setPayload(null);
+      setPayloadError(null);
       setPerformanceData(null);
+      setPerfError(null);
       setCashflowData(null);
+      setCashError(null);
       setKeyData(null);
       setKeyDataError(null);
       setBudgetData(null);
+      setBudgetError(null);
       fetchPayload(selectedClient, false);
     } else if (!ssrSilentRevalidatedRef.current && initialPayload) {
       ssrSilentRevalidatedRef.current = true;
@@ -384,7 +394,7 @@ export default function PortalPage({
       if (inFlightPerfSheetIdRef.current === client.clientSheetId) {
         inFlightPerfSheetIdRef.current = null;
       }
-      if (!isSilent) {
+      if (!isSilent && client.clientSheetId === activeClientSheetIdRef.current) {
         setLoadingPerformance(false);
       }
     }
@@ -393,11 +403,11 @@ export default function PortalPage({
   // Fetch performance data when switching to a performance view or budget view (for actuals), or home view (if payload didn't bundle it)
   useEffect(() => {
     if (["dashboard", "ytd", "perfBreakdown", "scenarios", "viewBudget", "budgetVariance"].includes(activeView) && selectedClient?.clientSheetId) {
-      if (!performanceData && !loadingPerformance) {
+      if (!performanceData && !loadingPerformance && !perfError) {
         fetchPerformance(selectedClient, false);
       }
     } else if (activeView === "month" && selectedClient?.clientSheetId) {
-      if (payload && !loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance) {
+      if (payload && !loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance && !perfError) {
         const timer = setTimeout(() => {
           if (!inFlightPayloadRef.current && !dataStateRef.current.performanceData && !dataStateRef.current.loadingPerformance) {
             fetchPerformance(selectedClient, false);
@@ -406,7 +416,7 @@ export default function PortalPage({
         return () => clearTimeout(timer);
       }
     }
-  }, [activeView, selectedClient, payload, loadingPayload, performanceData, loadingPerformance, fetchPerformance]);
+  }, [activeView, selectedClient, payload, loadingPayload, performanceData, loadingPerformance, perfError, fetchPerformance]);
 
   const fetchCashflow = useCallback(async (client, bypassCache = false, isSilent = false) => {
     if (!client || !client.clientSheetId) return;
@@ -446,7 +456,7 @@ export default function PortalPage({
       if (inFlightCashSheetIdRef.current === client.clientSheetId) {
         inFlightCashSheetIdRef.current = null;
       }
-      if (!isSilent) {
+      if (!isSilent && client.clientSheetId === activeClientSheetIdRef.current) {
         setLoadingCashflow(false);
       }
     }
@@ -455,11 +465,11 @@ export default function PortalPage({
   // Fetch cashflow data when switching to a cash view
   useEffect(() => {
     if (["cash", "cashBreakdown"].includes(activeView) && selectedClient?.clientSheetId) {
-      if (!cashflowData && !loadingCashflow) {
+      if (!cashflowData && !loadingCashflow && !cashError) {
         fetchCashflow(selectedClient, false);
       }
     }
-  }, [activeView, selectedClient, cashflowData, loadingCashflow, fetchCashflow]);
+  }, [activeView, selectedClient, cashflowData, loadingCashflow, cashError, fetchCashflow]);
 
   const fetchKeyData = useCallback(async (client, bypassCache = false, isSilent = false) => {
     if (!client || !client.clientSheetId) return;
@@ -556,6 +566,10 @@ export default function PortalPage({
   const handleRefreshKeyData = () => {
     if (selectedClient) {
       fetchKeyData(selectedClient, true);
+      fetchPayload(selectedClient, true, true);
+      if (performanceData) fetchPerformance(selectedClient, true, true);
+      if (cashflowData) fetchCashflow(selectedClient, true, true);
+      if (budgetData) fetchBudget(selectedClient, true, true);
     }
   };
 
@@ -592,6 +606,8 @@ export default function PortalPage({
       if (client.clientSheetId !== activeClientSheetIdRef.current) return;
       if (data.success && data.data) {
         setBudgetData(data.data);
+      } else if (data.success && data.hasBudget === false) {
+        setBudgetData({ hasBudget: false, rawVals: [], years: [] });
       } else if (!isSilent) {
         throw new Error(data.error || "Failed to load budget data");
       }
@@ -606,7 +622,7 @@ export default function PortalPage({
       if (inFlightBudgetSheetIdRef.current === client.clientSheetId) {
         inFlightBudgetSheetIdRef.current = null;
       }
-      if (!isSilent) {
+      if (!isSilent && client.clientSheetId === activeClientSheetIdRef.current) {
         setLoadingBudget(false);
       }
     }
@@ -615,11 +631,11 @@ export default function PortalPage({
   // Fetch budget when switching to viewBudget or budgetVariance
   useEffect(() => {
     if (["viewBudget", "budgetVariance"].includes(activeView) && selectedClient?.clientSheetId) {
-      if (!budgetData && !loadingBudget) {
+      if (!budgetData && !loadingBudget && !budgetError) {
         fetchBudget(selectedClient, false);
       }
     }
-  }, [activeView, selectedClient, budgetData, loadingBudget, fetchBudget]);
+  }, [activeView, selectedClient, budgetData, loadingBudget, budgetError, fetchBudget]);
 
   // For Scenarios, we ensure both performance and key data are loaded
   useEffect(() => {
@@ -682,9 +698,26 @@ export default function PortalPage({
   const lastAutoRefreshAtRef = useRef(Date.now());
   useEffect(() => {
     if (!selectedClient?.clientSheetId) return;
+    const isClientOnly = Boolean(
+      user && !(!user.isReadOnly && (user.isAdmin || user.role === "Admin" || user.role === "ClientManager"))
+    );
+    const blockedBySetupGate =
+      setupStatus?.setupMode !== undefined
+        ? Boolean(setupStatus?.setupMode === true && !setupStatus?.pulseLive)
+        : Boolean(selectedClient?.setupMode === true && !selectedClient?.pulseLive);
+    if (isClientOnly && blockedBySetupGate) return;
     lastAutoRefreshAtRef.current = Date.now();
 
     const triggerSilentRefresh = () => {
+      // Avoid interrupting active inline edits or open modal workflows during background polls
+      if (typeof document !== "undefined") {
+        const activeTag = document.activeElement?.tagName;
+        const isEditingInput = activeTag === "INPUT" || activeTag === "TEXTAREA" || activeTag === "SELECT";
+        const hasOpenDialog = Boolean(document.querySelector('[role="dialog"]'));
+        if (isEditingInput || hasOpenDialog) {
+          return;
+        }
+      }
       lastAutoRefreshAtRef.current = Date.now();
       fetchPayload(selectedClient, false, true);
 
@@ -729,7 +762,7 @@ export default function PortalPage({
         document.removeEventListener("visibilitychange", handleVisibilityChange);
       }
     };
-  }, [selectedClient, activeView, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget]);
+  }, [selectedClient, activeView, user, setupStatus?.setupMode, setupStatus?.pulseLive, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget]);
 
   // Clear one-shot PMA -> Pulse handoff once mounted, and clear skeleton epoch once payload renders
   useEffect(() => {
@@ -1477,6 +1510,7 @@ export default function PortalPage({
 
               {activeView === "perfBreakdown" && (
                 <PerformanceBreakdownView
+                  key={selectedClient?.clientSheetId || "perfBreakdown"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={performanceData}
                   keyData={keyData}
@@ -1489,8 +1523,9 @@ export default function PortalPage({
                 />
               )}
 
-              {activeView === "cash" && (
+              {activeView === "cash" && hasCash && (
                 <CashflowView
+                  key={selectedClient?.clientSheetId || "cash"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={cashflowData}
                   keyData={keyData}
@@ -1503,8 +1538,9 @@ export default function PortalPage({
                 />
               )}
 
-              {activeView === "cashBreakdown" && (
+              {activeView === "cashBreakdown" && hasCash && (
                 <CashflowBreakdownView
+                  key={selectedClient?.clientSheetId || "cashBreakdown"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={cashflowData}
                   keyData={keyData}
@@ -1519,6 +1555,7 @@ export default function PortalPage({
 
               {activeView === "jobs" && (
                 <PortalJobsView
+                  key={selectedClient?.clientSheetId || "jobs"}
                   clientName={selectedClient?.clientName || "Client"}
                   clientSheetId={selectedClient?.clientSheetId}
                   data={keyData}
@@ -1534,6 +1571,7 @@ export default function PortalPage({
 
               {activeView === "contractors" && (
                 <PortalOutgoingsView
+                  key={`${selectedClient?.clientSheetId || "client"}_contractors`}
                   category="contractors"
                   clientName={selectedClient?.clientName || "Client"}
                   clientSheetId={selectedClient?.clientSheetId}
@@ -1550,6 +1588,7 @@ export default function PortalPage({
 
               {activeView === "expenses" && (
                 <PortalOutgoingsView
+                  key={`${selectedClient?.clientSheetId || "client"}_expenses`}
                   category="expenses"
                   clientName={selectedClient?.clientName || "Client"}
                   clientSheetId={selectedClient?.clientSheetId}
@@ -1564,8 +1603,9 @@ export default function PortalPage({
                 />
               )}
 
-              {activeView === "dividends" && (
+              {activeView === "dividends" && !isSeniorRestricted && (
                 <PortalOutgoingsView
+                  key={`${selectedClient?.clientSheetId || "client"}_dividends`}
                   category="dividends"
                   clientName={selectedClient?.clientName || "Client"}
                   clientSheetId={selectedClient?.clientSheetId}
@@ -1580,8 +1620,9 @@ export default function PortalPage({
                 />
               )}
 
-              {activeView === "salaries" && (
+              {activeView === "salaries" && !isSeniorRestricted && (
                 <PortalSalariesView
+                  key={selectedClient?.clientSheetId || "salaries"}
                   clientName={selectedClient?.clientName || "Client"}
                   clientSheetId={selectedClient?.clientSheetId}
                   data={keyData}
@@ -1596,6 +1637,7 @@ export default function PortalPage({
 
               {activeView === "nbtofind" && (
                 <PortalNBToFindView
+                  key={selectedClient?.clientSheetId || "nbtofind"}
                   clientName={selectedClient?.clientName || "Client"}
                   clientSheetId={selectedClient?.clientSheetId}
                   data={keyData}
@@ -1608,8 +1650,9 @@ export default function PortalPage({
                 />
               )}
 
-              {activeView === "viewBudget" && (
+              {activeView === "viewBudget" && hasBudget && (
                 <BudgetView
+                  key={selectedClient?.clientSheetId || "viewBudget"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={budgetData}
                   allFYData={performanceData}
@@ -1619,11 +1662,13 @@ export default function PortalPage({
                   isLoading={loadingBudget || loadingPerformance}
                   error={budgetError || perfError}
                   onRefresh={handleRefreshBudget}
+                  isSenior={isSeniorRestricted}
                 />
               )}
 
-              {activeView === "budgetVariance" && (
+              {activeView === "budgetVariance" && hasBudget && (
                 <BudgetVarianceView
+                  key={selectedClient?.clientSheetId || "budgetVariance"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={budgetData}
                   allFYData={performanceData}
@@ -1633,6 +1678,7 @@ export default function PortalPage({
                   isLoading={loadingBudget || loadingPerformance}
                   error={budgetError || perfError}
                   onRefresh={handleRefreshBudget}
+                  isSenior={isSeniorRestricted}
                 />
               )}
 

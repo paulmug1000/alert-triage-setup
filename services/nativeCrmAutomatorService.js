@@ -3524,6 +3524,7 @@ export async function runNativeCrmSequenceDirect(
         : null;
       pullRes = await pullNativeCrmDeals(ctx, {
         persistToDb: !dryRun,
+        skipComparisonRecompute: true,
         keyInfoOverride: keyInfoTab.valuesGrid,
         existingGridOverride: prePullDataFromCrmGrid,
         ...(overrideProps ? { scriptPropsOverride: overrideProps } : {}),
@@ -3581,6 +3582,11 @@ export async function runNativeCrmSequenceDirect(
       if (!dryRun && pullRes?.success && pullRes?.tool !== "none") {
         invalidateClientRelationalMasterCache(ctx.clientName);
         masterBundle = await preloadClientRelationalMasterBundle(ctx, { source: "db", tables: ["crmDeals"] });
+        const refreshedAlertGrid = masterBundle?.config?.data_chg_alert_grid;
+        if (Array.isArray(refreshedAlertGrid) && refreshedAlertGrid.length > 0) {
+          alertTab.valuesGrid = refreshedAlertGrid.map((r) => [...r]);
+          alertTab.formulasGrid = refreshedAlertGrid.map((r) => [...r]);
+        }
       }
 
       const freshDataFromCrmGrid = Array.isArray(pullRes?.nextGrid)

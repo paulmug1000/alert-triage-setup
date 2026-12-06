@@ -9,8 +9,7 @@
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { isUserAuthorizedForClient, isReadOnlySession } from "../../../../services/userPermissions.js";
-import { extractSheetIdFromUrl } from "../../../../services/sheetsClient.js";
-import { inspectGoogleSpreadsheet, refreshGoogleSheetTokens } from "../../../../services/googleSheetService.js";
+import { inspectGoogleSpreadsheet, refreshGoogleSheetTokens, extractCanonicalGoogleSheetId_ } from "../../../../services/googleSheetService.js";
 import { getIntegrationTokens, refreshStoredIntegrationToken, isOAuthReconnectError } from "../../../../services/vaultService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 
@@ -52,6 +51,19 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Missing url or sheetId parameter" });
   }
 
+  const canonicalUrlId = url ? extractCanonicalGoogleSheetId_(url) : null;
+  const canonicalRawId = sheetId ? extractCanonicalGoogleSheetId_(sheetId) : null;
+  if (url && !canonicalUrlId) {
+    return res.status(400).json({ success: false, error: "Invalid Google Sheet URL format." });
+  }
+  if (sheetId && !canonicalRawId) {
+    return res.status(400).json({ success: false, error: "Invalid Google Sheet ID format." });
+  }
+  if (canonicalUrlId && canonicalRawId && canonicalUrlId !== canonicalRawId) {
+    return res.status(400).json({ success: false, error: "Google Sheet URL and Sheet ID do not match." });
+  }
+  const canonicalRequestedSheetId = canonicalRawId || canonicalUrlId;
+
   try {
     // Check if client has a stored OAuth access token in Vault
     let accessToken = null;
@@ -69,8 +81,7 @@ export default async function handler(req, res) {
         const callerEmail = String(sessionUser.email || "").toLowerCase().trim();
         if (!grantOwner || callerEmail !== grantOwner) {
           const linkedSheetId = String(grant.metadata?.spreadsheetId || "").trim();
-          const requestedSheetId = extractSheetIdFromUrl(url || sheetId) || String(sheetId || "").trim();
-          if (!linkedSheetId || !requestedSheetId || requestedSheetId !== linkedSheetId) {
+          if (!linkedSheetId || !canonicalRequestedSheetId || canonicalRequestedSheetId !== linkedSheetId) {
             return res.status(403).json({
               success: false,
               error: "Please authorise with your own Google account to inspect a different spreadsheet."
@@ -106,8 +117,7 @@ export default async function handler(req, res) {
     }
 
     const inspection = await inspectGoogleSpreadsheet({
-      url,
-      sheetId,
+      sheetId: canonicalRequestedSheetId,
       accessToken,
       tabName,
       headerRowNum,
@@ -124,7 +134,7 @@ export default async function handler(req, res) {
     console.error("Error inspecting Google Sheet:", err);
     return res.status(200).json({
       success: false,
-      error: sessionUser.isAdmin ? (err.message || "Failed to inspect Google Sheet") : sanitizeSpreadsheetTerms(err.message || "Failed to inspect external source")
+      error: sessionUser.isAdmin ? (err.message || "Failed to inspect Google Sheet") : "Failed to inspect external source."
     });
   }
 }

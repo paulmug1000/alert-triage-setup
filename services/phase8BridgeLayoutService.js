@@ -4401,22 +4401,6 @@ export async function repackClientBridgeLayoutMap(
       });
     }
 
-    for (let i = 0; i < ghostInvIdsToDelete.length; i += 200) {
-      const { error: dErr } = await supabase
-        .from("pulse_job_invoices")
-        .delete()
-        .in("id", ghostInvIdsToDelete.slice(i, i + 200))
-        .eq("client_id", ctx.clientId);
-      if (dErr) throw new Error(`Failed deleting ghost formula invoices during repack: ${dErr.message}`);
-    }
-    for (let i = 0; i < ghostExpIdsToDelete.length; i += 200) {
-      const { error: dErr } = await supabase
-        .from("pulse_job_expenses")
-        .delete()
-        .in("id", ghostExpIdsToDelete.slice(i, i + 200))
-        .eq("client_id", ctx.clientId);
-      if (dErr) throw new Error(`Failed deleting ghost formula expenses during repack: ${dErr.message}`);
-    }
     for (let i = 0; i < jobPatches.length; i += 200) {
       const { error: uErr } = await supabase.from("pulse_jobs").upsert(jobPatches.slice(i, i + 200), { onConflict: "id" });
       if (uErr) throw new Error(`Failed upserting pulse_jobs during repack: ${uErr.message}`);
@@ -4438,17 +4422,58 @@ export async function repackClientBridgeLayoutMap(
       .filter(([k]) => !desiredEntityKeys.has(k))
       .map(([, v]) => v?.id)
       .filter(Boolean);
-    for (let i = 0; i < staleIds.length; i += 200) {
-      const { error: dErr } = await supabase.from("pulse_sheet_bridge_layout_map").delete().in("id", staleIds.slice(i, i + 200));
-      if (dErr) throw new Error(`Failed deleting stale bridge layout rows during repack: ${dErr.message}`);
-    }
-    for (let i = 0; i < layoutUpserts.length; i += 250) {
-      const { error: lErr } = await supabase
-        .from("pulse_sheet_bridge_layout_map")
-        .upsert(layoutUpserts.slice(i, i + 250), {
-          onConflict: "client_id,tab_name,entity_type,entity_id",
+
+    let committedViaRpc = false;
+    if (typeof supabase.rpc === "function") {
+      try {
+        const { error: rpcErr } = await supabase.rpc("commit_sheet_bridge_repack_tx", {
+          p_client_id: ctx.clientId,
+          p_ghost_inv_ids: ghostInvIdsToDelete,
+          p_ghost_exp_ids: ghostExpIdsToDelete,
+          p_stale_layout_ids: staleIds,
+          p_layout_upserts: layoutUpserts,
         });
-      if (lErr) throw new Error(`Failed upserting bridge layout rows during repack: ${lErr.message}`);
+        if (!rpcErr) {
+          committedViaRpc = true;
+        } else if (!/PGRST202|could not find the function|does not exist/i.test(String(rpcErr.message || rpcErr.code || ""))) {
+          throw new Error(`Transactional repack RPC failed: ${rpcErr.message}`);
+        }
+      } catch (rpcCaught) {
+        if (!/PGRST202|could not find the function|does not exist|rpc is not a function/i.test(String(rpcCaught?.message || ""))) {
+          throw rpcCaught;
+        }
+      }
+    }
+
+    if (!committedViaRpc) {
+      for (let i = 0; i < ghostInvIdsToDelete.length; i += 200) {
+        const { error: dErr } = await supabase
+          .from("pulse_job_invoices")
+          .delete()
+          .in("id", ghostInvIdsToDelete.slice(i, i + 200))
+          .eq("client_id", ctx.clientId);
+        if (dErr) throw new Error(`Failed deleting ghost formula invoices during repack: ${dErr.message}`);
+      }
+      for (let i = 0; i < ghostExpIdsToDelete.length; i += 200) {
+        const { error: dErr } = await supabase
+          .from("pulse_job_expenses")
+          .delete()
+          .in("id", ghostExpIdsToDelete.slice(i, i + 200))
+          .eq("client_id", ctx.clientId);
+        if (dErr) throw new Error(`Failed deleting ghost formula expenses during repack: ${dErr.message}`);
+      }
+      for (let i = 0; i < staleIds.length; i += 200) {
+        const { error: dErr } = await supabase.from("pulse_sheet_bridge_layout_map").delete().in("id", staleIds.slice(i, i + 200));
+        if (dErr) throw new Error(`Failed deleting stale bridge layout rows during repack: ${dErr.message}`);
+      }
+      for (let i = 0; i < layoutUpserts.length; i += 250) {
+        const { error: lErr } = await supabase
+          .from("pulse_sheet_bridge_layout_map")
+          .upsert(layoutUpserts.slice(i, i + 250), {
+            onConflict: "client_id,tab_name,entity_type,entity_id",
+          });
+        if (lErr) throw new Error(`Failed upserting bridge layout rows during repack: ${lErr.message}`);
+      }
     }
 
     if (

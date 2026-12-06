@@ -6320,7 +6320,10 @@ export async function runNativeInvoiceSequenceDirect(
 
     // Step 1: Pull fresh invoices via PullInvoicesBasedOn(true)
     try {
-      const pullRes = await pullNativeAccountingInvoices(ctx, { persistToDb: !dryRun });
+      const pullRes = await pullNativeAccountingInvoices(ctx, {
+        persistToDb: !dryRun,
+        skipComparisonRecompute: true,
+      });
       if (pullRes?.success) {
         invPullResult = {
           newInvoices: pullRes.newInvoices || [],

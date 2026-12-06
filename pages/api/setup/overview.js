@@ -41,7 +41,9 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "Client filter list exceeds maximum limit (500)." });
     }
     const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
-    const allOutgoingsClients = Array.isArray(rawClients) ? rawClients : [];
+    const allOutgoingsClients = Array.isArray(rawClients)
+      ? rawClients.filter((c) => c && typeof c === "object" && typeof c.clientName === "string" && c.clientName.trim())
+      : [];
     const overview = await getAllClientsSetupOverview(sheets, sessionUser, allOutgoingsClients);
     return res.status(200).json({ success: true, clients: overview });
   } catch (err) {

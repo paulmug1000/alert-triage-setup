@@ -544,6 +544,7 @@ async function fetchPipedriveCrm_({ accessToken, fetchImpl, sleepImpl, timeZone 
       stage_id: deal.stage_id,
       won_time: deal.won_time,
       add_time: deal.add_time,
+      update_time: deal.update_time,
       close_time: deal.close_time,
       expected_close_date: deal.expected_close_date,
       probability: deal.probability,
@@ -1977,6 +1978,7 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     fetchImpl = null,
     sleepImpl = null,
     persistToDb = true,
+    skipComparisonRecompute = false,
     keyInfoOverride = null,
     existingGridOverride = null,
     bridgeGridOverride = null,
@@ -2286,7 +2288,7 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     }
 
     invalidateClientRelationalMasterCache(ctx.clientName);
-    if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow") {
+    if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow")) {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["crm"] }).catch(() => { });
     }
   }

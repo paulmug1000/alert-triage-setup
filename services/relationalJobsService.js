@@ -35,6 +35,7 @@ import {
   INVOICE_REL_TO_FIELD,
   EXPENSE_REL_TO_FIELD,
 } from "./phase8BridgeLayoutService.js";
+import { renderJobSemanticFormulaToSheetA1 } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
 import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
@@ -234,7 +235,7 @@ function getExpenseSlotDefs_() {
   ];
 }
 
-function parseNotesByRowCol_(notesGrid) {
+export function parseNotesByRowCol_(notesGrid) {
   const byRow = new Map();
   if (!notesGrid || typeof notesGrid !== "object") return byRow;
   for (const [k, v] of Object.entries(notesGrid)) {
@@ -427,6 +428,20 @@ function isActiveJobOrChildRow_(r0, vRow, fRow, rowNotes, { tabName, isJobCostin
   }
 
   return false;
+}
+
+export function isJobTabRowOccupied(
+  tabName,
+  r0,
+  vRow = [],
+  fRow = [],
+  rowNotes = null,
+  { isJobCosting = false } = {}
+) {
+  return isActiveJobOrChildRow_(r0, Array.isArray(vRow) ? vRow : [], Array.isArray(fRow) ? fRow : [], rowNotes, {
+    tabName,
+    isJobCosting,
+  });
 }
 
 /**
@@ -1461,6 +1476,22 @@ export function projectPhase8ModelToTabGrid({
       const cIdx = JOB_FIELD_TO_COL.get(fName);
       if (cIdx !== undefined) mergedJobFormulas[`0:${cIdx}`] = expr;
     }
+    const isJobCostingFlag = Boolean(job.is_job_costing);
+    if (job.semantic_formulas && typeof job.semantic_formulas === "object") {
+      for (const [fName, semExpr] of Object.entries(job.semantic_formulas)) {
+        const cIdx = JOB_FIELD_TO_COL.get(fName);
+        if (cIdx === undefined || mergedJobFormulas[`0:${cIdx}`] || mergedJobFormulas[String(cIdx)]) continue;
+        const renderedA1 = renderJobSemanticFormulaToSheetA1(semExpr, {
+          tabName,
+          isJobCosting: isJobCostingFlag,
+          entityType: "job",
+          parentRow1: baseRow,
+          invPlacements: mappedInvMeta,
+          expPlacements: mappedExpMeta,
+        });
+        if (renderedA1) mergedJobFormulas[`0:${cIdx}`] = renderedA1;
+      }
+    }
     const mergedJobNotes = { ...(jobPin?.sheet_cell_notes || {}), ...(job.cell_notes || {}) };
     const synthExtra = job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {};
     for (const p of periods) {
@@ -1529,6 +1560,23 @@ export function projectPhase8ModelToTabGrid({
         const entry = [...INVOICE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
         if (entry) mergedInvFormulas[String(entry[0])] = expr;
       }
+      if (inv.semantic_formulas && typeof inv.semantic_formulas === "object") {
+        for (const [fName, semExpr] of Object.entries(inv.semantic_formulas)) {
+          const entry = [...INVOICE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
+          if (!entry || mergedInvFormulas[String(entry[0])]) continue;
+          const renderedA1 = renderJobSemanticFormulaToSheetA1(semExpr, {
+            tabName,
+            isJobCosting: isJobCostingFlag,
+            entityType: "job_invoice",
+            parentRow1: baseRow,
+            itemRow1: baseRow + rowOffset,
+            slotIndex,
+            invPlacements: mappedInvMeta,
+            expPlacements: mappedExpMeta,
+          });
+          if (renderedA1) mergedInvFormulas[String(entry[0])] = renderedA1;
+        }
+      }
       return {
         ...inv,
         row_offset: rowOffset,
@@ -1543,6 +1591,23 @@ export function projectPhase8ModelToTabGrid({
       for (const [fName, expr] of Object.entries(exp.field_formulas || {})) {
         const entry = [...EXPENSE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
         if (entry) mergedExpFormulas[String(entry[0])] = expr;
+      }
+      if (exp.semantic_formulas && typeof exp.semantic_formulas === "object") {
+        for (const [fName, semExpr] of Object.entries(exp.semantic_formulas)) {
+          const entry = [...EXPENSE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
+          if (!entry || mergedExpFormulas[String(entry[0])]) continue;
+          const renderedA1 = renderJobSemanticFormulaToSheetA1(semExpr, {
+            tabName,
+            isJobCosting: isJobCostingFlag,
+            entityType: "job_expense",
+            parentRow1: baseRow,
+            itemRow1: baseRow + rowOffset,
+            slotIndex,
+            invPlacements: mappedInvMeta,
+            expPlacements: mappedExpMeta,
+          });
+          if (renderedA1) mergedExpFormulas[String(entry[0])] = renderedA1;
+        }
       }
       return {
         ...exp,

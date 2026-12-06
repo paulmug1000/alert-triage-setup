@@ -51,8 +51,12 @@ export async function exchangePipedriveCodeForTokens({ code, redirectUri, custom
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept": "application/json"
     },
-    body: bodyParams.toString()
+    body: bodyParams.toString(),
+    redirect: "manual",
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error("Pipedrive OAuth endpoint returned an unexpected redirect.");
+  }
 
   const data = await res.json();
   if (!res.ok) {
@@ -85,8 +89,12 @@ export async function refreshPipedriveTokens(refreshToken, customClientId, custo
       "Content-Type": "application/x-www-form-urlencoded",
       "Accept": "application/json"
     },
-    body: bodyParams.toString()
+    body: bodyParams.toString(),
+    redirect: "manual",
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error("Pipedrive OAuth endpoint returned an unexpected redirect.");
+  }
 
   const data = await res.json();
   if (!res.ok) {

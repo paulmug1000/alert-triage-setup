@@ -3075,6 +3075,18 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
     adjRev: new Array(12).fill(0),
   };
 
+  const isSeniorRestricted = Boolean(scenariosConfig?.isSenior);
+  const isSourceRowRedacted = (rIdx, colM = null) => {
+    const row = activeYear.rows?.[rIdx];
+    if (!row || row.label === "Hide") return false;
+    if (colM === null || colM === 12) {
+      return row.totalVal === "—" || (row.totalMath === null && (row.totalVal === "" || row.totalVal === "—"));
+    }
+    const mv = row.monthlyValues?.[colM];
+    const mm = row.monthlyMath?.[colM];
+    return mv === "—" || (mm === null && (mv === undefined || mv === "" || mv === "—"));
+  };
+
   for (let m = 0; m <= 12; m++) {
     const isTotalCol = m === 12;
 
@@ -3170,8 +3182,8 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         deltaDC = 0;
       }
 
-      let adjDelStaffRaw = adjs.delStaff[m] || 0;
-      let adjNonDelStaffRaw = adjs.nonDelStaff[m] || 0;
+      let adjDelStaffRaw = isSeniorRestricted ? 0 : (adjs.delStaff[m] || 0);
+      let adjNonDelStaffRaw = isSeniorRestricted ? 0 : (adjs.nonDelStaff[m] || 0);
       let exactAdjDelExp = adjs.delExp[m] || 0;
       let exactAdjNonDelExp = adjs.nonDelExp[m] || 0;
       adjDelExp = Math.round(exactAdjDelExp);
@@ -3222,20 +3234,32 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         // expenses + PT DC rolled into Row 23 (Other expenses), Row 25 = Total outgoings, no Making up CoS.
         const dcInExpDelta = isRevMode && !isContractorsDirectMode ? (exactNewDC - exactOldDC) : 0;
         const dcInStaffDelta = isContractorsDirectMode ? (exactNewDC - exactOldDC) : 0;
-        const trueStaffTotal = (getOldVal(22) - basePS_del - basePS_nonDel) + dcInStaffDelta + adjDelStaffRaw + adjNonDelStaffRaw;
-        const newOtherExpTotal = getOldVal(23) + exactAdjDelExp + exactAdjNonDelExp + dcInExpDelta;
-        const pBaseNoGP = newTotalRev - trueStaffTotal - newOtherExpTotal;
+        const row22Masked = isSeniorRestricted || isSourceRowRedacted(22, m);
+        const derivedStaffTotal = row22Masked
+          ? (isSourceRowRedacted(25, m) ? null : (getOldVal(25) - getOldVal(23)))
+          : getOldVal(22);
 
-        if (!hasFinancialDeltas) {
+        if (derivedStaffTotal === null) {
           B_del = basePS_del;
           B_nonDel = basePS_nonDel;
           B = B_del + B_nonDel;
+          M = 0;
         } else {
-          B = p * pBaseNoGP;
-          B_del = B;
-          B_nonDel = 0;
+          const trueStaffTotal = (derivedStaffTotal - basePS_del - basePS_nonDel) + dcInStaffDelta + adjDelStaffRaw + adjNonDelStaffRaw;
+          const newOtherExpTotal = getOldVal(23) + exactAdjDelExp + exactAdjNonDelExp + dcInExpDelta;
+          const pBaseNoGP = newTotalRev - trueStaffTotal - newOtherExpTotal;
+
+          if (!hasFinancialDeltas) {
+            B_del = basePS_del;
+            B_nonDel = basePS_nonDel;
+            B = B_del + B_nonDel;
+          } else {
+            B = p * pBaseNoGP;
+            B_del = B;
+            B_nonDel = 0;
+          }
+          M = 0;
         }
-        M = 0;
 
         scenarioMeta.mCos[m] = 0;
         scenarioMeta.psDel[m] = Math.round(B_del);
@@ -3257,51 +3281,67 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         let newOtherExpDel = getOldVal(otherExpDelRowIdx) + exactAdjDelExp;
         let newOtherExpNonDel = getOldVal(23) + exactAdjNonDelExp;
 
-        let trueStaffDel =
-          (getOldVal(11) - baseM - basePS_del) +
-          (isContractorsDirectMode ? (exactNewDC - exactOldDC) : 0) +
-          adjDelStaffRaw;
-        let trueStaffNonDel = (getOldVal(22) - basePS_nonDel) + adjNonDelStaffRaw;
+        const row11Masked = isSeniorRestricted || isSourceRowRedacted(11, m);
+        const row22Masked = isSeniorRestricted || isSourceRowRedacted(22, m);
+        const oldStaffDel = row11Masked
+          ? (isSourceRowRedacted(15, m) ? null : (getOldVal(15) - (isRevMode && !isContractorsDirectMode ? exactOldDC : 0) - getOldVal(otherExpDelRowIdx)))
+          : getOldVal(11);
+        const oldStaffNonDel = row22Masked
+          ? (isSourceRowRedacted(25, m) ? null : (getOldVal(25) - getOldVal(23)))
+          : getOldVal(22);
 
-        let pBase = newTotalRev - newDirectCosts - newOtherExpDel - newOtherExpNonDel - trueStaffDel - trueStaffNonDel;
-
-        let targetCoS = newTotalRev * M_tgt;
-        let trueBaseCoS = newDirectCosts + newOtherExpDel + trueStaffDel;
-
-        if (!hasFinancialDeltas) {
+        if (oldStaffDel === null || oldStaffNonDel === null) {
           M = baseM;
           B_del = basePS_del;
           B_nonDel = basePS_nonDel;
           B = B_del + B_nonDel;
-        } else if (!hasSalaries) {
-          // Outgoings!G235 = IFERROR(G234*(G6/(G6+G7))) returns 0 when G6+G7=0
-          B = 0;
-          B_del = 0;
-          B_nonDel = 0;
-          M = (M_tgt > 0 && !forceZeroM) ? Math.max(0, targetCoS - trueBaseCoS) : 0;
         } else {
-          if (M_tgt > 0 && !forceZeroM) {
-            let denom = 1 - (p * d);
-            if (Math.abs(denom) < 1e-9) denom = 1;
-            let B_temp = (p * (pBase - targetCoS + trueBaseCoS)) / denom;
-            let M_temp = targetCoS - trueBaseCoS - (B_temp * d);
+          let trueStaffDel =
+            (oldStaffDel - baseM - basePS_del) +
+            (isContractorsDirectMode ? (exactNewDC - exactOldDC) : 0) +
+            adjDelStaffRaw;
+          let trueStaffNonDel = (oldStaffNonDel - basePS_nonDel) + adjNonDelStaffRaw;
 
-            if (M_temp < 0) {
+          let pBase = newTotalRev - newDirectCosts - newOtherExpDel - newOtherExpNonDel - trueStaffDel - trueStaffNonDel;
+
+          let targetCoS = newTotalRev * M_tgt;
+          let trueBaseCoS = newDirectCosts + newOtherExpDel + trueStaffDel;
+
+          if (!hasFinancialDeltas) {
+            M = baseM;
+            B_del = basePS_del;
+            B_nonDel = basePS_nonDel;
+            B = B_del + B_nonDel;
+          } else if (!hasSalaries) {
+            // Outgoings!G235 = IFERROR(G234*(G6/(G6+G7))) returns 0 when G6+G7=0
+            B = 0;
+            B_del = 0;
+            B_nonDel = 0;
+            M = (M_tgt > 0 && !forceZeroM) ? Math.max(0, targetCoS - trueBaseCoS) : 0;
+          } else {
+            if (M_tgt > 0 && !forceZeroM) {
+              let denom = 1 - (p * d);
+              if (Math.abs(denom) < 1e-9) denom = 1;
+              let B_temp = (p * (pBase - targetCoS + trueBaseCoS)) / denom;
+              let M_temp = targetCoS - trueBaseCoS - (B_temp * d);
+
+              if (M_temp < 0) {
+                M = 0;
+                B = p * pBase;
+              } else {
+                M = M_temp;
+                B = B_temp;
+              }
+            } else {
               M = 0;
               B = p * pBase;
-            } else {
-              M = M_temp;
-              B = B_temp;
             }
-          } else {
-            M = 0;
-            B = p * pBase;
+
+            if (M < 0) M = 0;
+
+            B_del = B * d;
+            B_nonDel = B * (1 - d);
           }
-
-          if (M < 0) M = 0;
-
-          B_del = B * d;
-          B_nonDel = B * (1 - d);
         }
 
         scenarioMeta.mCos[m] = Math.round(M);
@@ -3339,8 +3379,14 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
       adjNonDelExp = sumDeltaNonDelExp;
     }
 
+    const colSelector = isTotalCol ? null : m;
     const applyDelta = (rIdx, delta) => {
       if (rows[rIdx] && rows[rIdx].label !== "Hide") {
+        if ((isSeniorRestricted && (rIdx === 11 || rIdx === 22)) || isSourceRowRedacted(rIdx, colSelector)) {
+          if (isTotalCol) rows[rIdx].totalVal = "—";
+          else rows[rIdx].monthlyValues[m] = "—";
+          return;
+        }
         const visualBaseline = getVisualVal(rIdx);
         let valToFormat = visualBaseline + delta;
         if (rIdx === 4) {
@@ -3391,9 +3437,14 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         else rows[31].monthlyValues[m] = pct;
       }
       if (rows[33] && rows[33].label !== "Hide") {
-        const pct = formatPercent(newTotalRev ? getNewVal(22) / newTotalRev : 0);
-        if (isTotalCol) rows[33].totalVal = pct;
-        else rows[33].monthlyValues[m] = pct;
+        if (isSeniorRestricted || isSourceRowRedacted(33, colSelector) || isSourceRowRedacted(22, colSelector)) {
+          if (isTotalCol) rows[33].totalVal = "—";
+          else rows[33].monthlyValues[m] = "—";
+        } else {
+          const pct = formatPercent(newTotalRev ? getNewVal(22) / newTotalRev : 0);
+          if (isTotalCol) rows[33].totalVal = pct;
+          else rows[33].monthlyValues[m] = pct;
+        }
       }
     } else {
       applyDelta(11, adjDelStaff); // Staff costs delivery
@@ -3440,9 +3491,14 @@ export function mutateFYDataForScenarios(activeYear, scenariosConfig = {}) {
         else rows[31].monthlyValues[m] = pct;
       }
       if (rows[33] && rows[33].label !== "Hide") {
-        const pct = formatPercent(newTotalRev ? (getNewVal(22) + getNewVal(11)) / newTotalRev : 0);
-        if (isTotalCol) rows[33].totalVal = pct;
-        else rows[33].monthlyValues[m] = pct;
+        if (isSeniorRestricted || isSourceRowRedacted(33, colSelector) || isSourceRowRedacted(11, colSelector) || isSourceRowRedacted(22, colSelector)) {
+          if (isTotalCol) rows[33].totalVal = "—";
+          else rows[33].monthlyValues[m] = "—";
+        } else {
+          const pct = formatPercent(newTotalRev ? (getNewVal(22) + getNewVal(11)) / newTotalRev : 0);
+          if (isTotalCol) rows[33].totalVal = pct;
+          else rows[33].monthlyValues[m] = pct;
+        }
       }
     }
   }

@@ -103,6 +103,22 @@ export default async function handler(req, res) {
     }
 
     if (action === "save_balances") {
+      if (!Array.isArray(updates) || updates.length === 0) {
+        return res.status(400).json({ success: false, error: "Updates array is required." });
+      }
+      if (updates.length > 36) {
+        return res.status(400).json({ success: false, error: "Updates array exceeds maximum limit (36)." });
+      }
+      for (const item of updates) {
+        if (item?.accounts !== undefined) {
+          if (!Array.isArray(item.accounts)) {
+            return res.status(400).json({ success: false, error: "Item accounts must be an array." });
+          }
+          if (item.accounts.length > 50) {
+            return res.status(400).json({ success: false, error: "Bank breakdown accounts per period exceed maximum limit (50)." });
+          }
+        }
+      }
       const result = await saveCashOpeningBalances({
         clientName,
         masterSheetId: resolvedMasterId,

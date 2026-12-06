@@ -87,19 +87,21 @@ export default async function handler(req, res) {
       redirectUri
     });
 
-    // 4. Fetch user identity to store friendly connected account info
+    // 4. Fetch user identity to store friendly connected account info (must succeed; fail closed on 3xx/401/403)
     let userEmail = "";
-    try {
-      const userRes = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
-        headers: { Authorization: `Bearer ${tokens.accessToken}` }
-      });
-      if (userRes.ok) {
-        const uJson = await userRes.json();
-        userEmail = uJson.email || "";
-      }
-    } catch (uErr) {
-      console.warn("Note fetching Google userinfo:", uErr.message);
+    const userRes = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
+      headers: { Authorization: `Bearer ${tokens.accessToken}` },
+      redirect: "manual",
+    });
+    if ((userRes.status >= 300 && userRes.status < 400) || userRes.status === 401 || userRes.status === 403 || !userRes.ok) {
+      console.warn(`⚠️ Google identity verification failed for ${clientName}: HTTP ${userRes.status}`);
+      const separator = returnUrl.includes("?") ? "&" : "?";
+      const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
+      const errMsg = "Google authentication verification failed. Please sign in and grant access to continue.";
+      return res.redirect(`${returnUrl}${separator}integration=googlesheet&status=error&error=verification_failed&message=${encodeURIComponent(errMsg)}${clientParam}`);
     }
+    const uJson = await userRes.json().catch(() => ({}));
+    userEmail = uJson.email || "";
 
     // 5. Preserve any existing linked spreadsheet metadata if re-authorizing
     const existingGrant = await getIntegrationTokens({
@@ -143,6 +145,6 @@ export default async function handler(req, res) {
     console.error("Google Sheet OAuth callback error:", err);
     const separator = returnUrl.includes("?") ? "&" : "?";
     const clientParam = clientName && !returnUrl.includes("client=") ? `&client=${encodeURIComponent(clientName)}` : "";
-    return res.redirect(`${returnUrl}${separator}integration=googlesheet&status=error&message=${encodeURIComponent(sanitizeSpreadsheetTerms(err.message || "Connection failed"))}${clientParam}`);
+    return res.redirect(`${returnUrl}${separator}integration=googlesheet&status=error&message=${encodeURIComponent(initiatorCheck?.user?.isAdmin ? sanitizeSpreadsheetTerms(err.message || "Connection failed") : "Connection failed. Please try again.")}${clientParam}`);
   }
 }

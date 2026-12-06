@@ -109,7 +109,15 @@ export default function CashOpeningModal({
   };
 
   useEffect(() => {
-    if (!isOpen || !clientName) return;
+    reqIdRef.current++;
+    if (abortRef.current) abortRef.current.abort();
+    setData(null);
+    setEntries([]);
+    setFeedback(null);
+    if (!isOpen || !clientName) {
+      setLoading(false);
+      return;
+    }
     loadBalances();
     return () => {
       if (abortRef.current) abortRef.current.abort();

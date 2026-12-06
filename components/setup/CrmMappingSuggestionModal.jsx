@@ -26,11 +26,23 @@ export default function CrmMappingSuggestionModal({
   const [pipelineExcludedStatuses, setPipelineExcludedStatuses] = useState("");
 
   useEffect(() => {
-    if (!isOpen || !clientName) return;
+    setDetectedCrmTool("");
+    setTotalRecordsAnalysed(0);
+    setAvailableHeaders([]);
+    setUniqueStatusOptions([]);
+    setFieldMappings([]);
+    setConfirmedLikelihood("100%");
+    setConfirmedStatus("");
+    setConfirmedOperator("Or");
+    setPipelineExcludedStatuses("");
+    setFeedback(null);
+    if (!isOpen || !clientName) {
+      setLoading(false);
+      return;
+    }
 
     let isMounted = true;
     setLoading(true);
-    setFeedback(null);
 
     fetch(`/api/setup/suggest-crm-mappings?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(masterSheetId || "")}`)
       .then(res => res.json())

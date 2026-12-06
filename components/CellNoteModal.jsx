@@ -12,6 +12,7 @@ export default function CellNoteModal({
   title = "Note",
   subtitle = "",
   initialNote = "",
+  readOnly = false,
   onSave,
   onDelete,
   onClose,
@@ -174,12 +175,12 @@ export default function CellNoteModal({
             Note content
           </label>
           <textarea
-            autoFocus
+            autoFocus={!readOnly}
             rows={5}
             value={noteValue}
             onChange={(e) => setNoteValue(e.target.value)}
-            placeholder="Type your note here..."
-            disabled={saving}
+            placeholder={readOnly ? "No note" : "Type your note here..."}
+            disabled={saving || readOnly}
             style={{
               width: "100%",
               padding: "10px 12px",
@@ -187,6 +188,7 @@ export default function CellNoteModal({
               lineHeight: "1.5",
               borderRadius: "8px",
               border: "1px solid #cbd5e1",
+              background: readOnly ? "#f8fafc" : "#ffffff",
               outline: "none",
               boxSizing: "border-box",
               fontFamily: "inherit",
@@ -208,7 +210,7 @@ export default function CellNoteModal({
           }}
         >
           <div>
-            {initialNote && (
+            {!readOnly && initialNote && (
               <button
                 type="button"
                 disabled={saving}
@@ -245,29 +247,31 @@ export default function CellNoteModal({
                 cursor: saving ? "not-allowed" : "pointer",
               }}
             >
-              Cancel
+              {readOnly ? "Close" : "Cancel"}
             </button>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={handleSave}
-              style={{
-                padding: "7px 16px",
-                fontSize: "12px",
-                fontWeight: 700,
-                color: "#ffffff",
-                background: "#0047AB",
-                border: "none",
-                borderRadius: "6px",
-                cursor: saving ? "not-allowed" : "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "6px",
-              }}
-            >
-              {saving && <Spinner size={12} color="#ffffff" />}
-              <span>Save note</span>
-            </button>
+            {!readOnly && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={handleSave}
+                style={{
+                  padding: "7px 16px",
+                  fontSize: "12px",
+                  fontWeight: 700,
+                  color: "#ffffff",
+                  background: "#0047AB",
+                  border: "none",
+                  borderRadius: "6px",
+                  cursor: saving ? "not-allowed" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                }}
+              >
+                {saving && <Spinner size={12} color="#ffffff" />}
+                <span>Save note</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

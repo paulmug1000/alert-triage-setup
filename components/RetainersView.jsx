@@ -173,13 +173,20 @@ export default function RetainersView({
           setRetainersJobsLoading(true);
         }
       }
-    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!retainersClient?.clientSheetId && initialClient.clientSheetId))) {
+    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!retainersClient?.clientSheetId && initialClient?.clientSheetId))) {
       prevInitialClientRef.current = initialClient;
-      const clientObj = (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === initialClient.clientName?.toLowerCase()) || initialClient;
+      const initName = (typeof initialClient === "string" ? initialClient : initialClient?.clientName)?.trim()?.toLowerCase();
+      const matched = initName
+        ? (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === initName)
+        : null;
+      const fallbackObj = typeof initialClient === "string"
+        ? (initName ? { clientName: initialClient.trim() } : null)
+        : initialClient;
+      const clientObj = matched || fallbackObj;
       setRetainersClient(clientObj);
       if (clientObj?.clientSheetId) {
         loadRetainersJobs(clientObj);
-      } else {
+      } else if (clientObj) {
         setRetainersJobsLoading(true);
       }
     } else if (prevManagedClientRef.current) {
@@ -199,7 +206,8 @@ export default function RetainersView({
       !retainersJobsLoading &&
       !showCreateRetainerModal &&
       !retainersEditJob &&
-      !invoicesEditSlot,
+      !invoicesEditSlot &&
+      !directCostsEditSlot,
     onRevalidate: () => {
       if (retainersClient?.clientSheetId) {
         loadRetainersJobs(retainersClient, true, true);

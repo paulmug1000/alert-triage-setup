@@ -64,6 +64,9 @@ export default async function handler(req, res) {
   if (isAdvisorTarget && !sessionUser.isAdmin) {
     return res.status(403).json({ error: "Admin access required to disconnect advisor integration." });
   }
+  if (isAdvisorTarget && masterSheetId) {
+    return res.status(400).json({ error: "Central Xero advisor grant disconnect must not specify a client workspace ID." });
+  }
   if (!sessionUser.isAdmin && !isAdvisorTarget) {
     if (targetClient && !isUserAuthorizedForClient(sessionUser, targetClient)) {
       return res.status(403).json({ error: "Access denied to this client." });
@@ -71,12 +74,12 @@ export default async function handler(req, res) {
     if (clientKey && !isUserAuthorizedForClient(sessionUser, clientKey)) {
       return res.status(403).json({ error: "Access denied to this client." });
     }
-    if (masterSheetId) {
-      const sheets = await getSheetsClient();
-      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, masterSheetId, targetClient || "");
-      if (!sheetAuth.authorized) {
-        return res.status(403).json({ error: "Access denied to this client." });
-      }
+  }
+  if (!isAdvisorTarget && masterSheetId) {
+    const sheets = await getSheetsClient();
+    const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, masterSheetId, targetClient || "");
+    if (!sheetAuth.authorized) {
+      return res.status(403).json({ error: "Access denied to this client." });
     }
   }
 
@@ -127,7 +130,7 @@ export default async function handler(req, res) {
   } catch (err) {
     console.error("Xero disconnect error:", err);
     return res.status(500).json({
-      error: sessionUser?.isAdmin ? (err.message || "Failed to disconnect Xero integration.") : sanitizeSpreadsheetTerms(err.message || "Failed to disconnect Xero integration.")
+      error: sessionUser?.isAdmin ? (err.message || "Failed to disconnect Xero integration.") : "Failed to disconnect Xero integration."
     });
   }
 }

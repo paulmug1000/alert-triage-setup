@@ -128,6 +128,21 @@ export default async function handler(req, res) {
     }
 
     if (action === "push_to_outgoings") {
+      const boundedArrays = [
+        { name: "checkedMonthKeys", val: checkedMonthKeys, max: 48 },
+        { name: "outgoingsMonths", val: outgoingsMonths, max: 48 },
+        { name: "expenseItems", val: expenseItems, max: 300 },
+        { name: "nonOpIncomeItems", val: nonOpIncomeItems, max: 200 },
+        { name: "nonOpExpenseItems", val: nonOpExpenseItems, max: 200 },
+        { name: "contractors", val: contractors, max: 300 },
+        { name: "salaryEmployees", val: salaryEmployees, max: 300 },
+        { name: "dividends", val: dividends, max: 100 },
+      ];
+      for (const { name, val, max } of boundedArrays) {
+        if (val !== undefined && (!Array.isArray(val) || val.length > max)) {
+          return res.status(400).json({ success: false, error: `${name} must be an array of at most ${max} items.` });
+        }
+      }
       const result = await pushStarterPlSetup({
         clientName,
         masterSheetId: resolvedMasterId,

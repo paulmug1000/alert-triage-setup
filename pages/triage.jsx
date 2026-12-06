@@ -1017,8 +1017,11 @@ function TriageSystemContent({
   const handleNavExpenses = () => navigateWithGuard(() => { setActiveNav("expenses"); loadClients(); });
   const handleNavNBToFind = () => navigateWithGuard(() => { setActiveNav("nbtofind"); loadClients(); });
   const handleNavBudget = (clientName = "") => navigateWithGuard(() => {
-    if (typeof clientName === "string" && clientName.trim()) {
-      setEditStickyClient(clientName.trim());
+    if (clientName) {
+      const resolved = typeof clientName === "string"
+        ? (clientName.trim() ? resolveFullClient({ clientName: clientName.trim() }) : null)
+        : resolveFullClient(clientName);
+      if (resolved) setEditStickyClient(resolved);
     }
     setActiveNav("budget");
     loadClients();

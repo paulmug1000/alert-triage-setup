@@ -18,6 +18,7 @@ import { sanitizeFormulaInput, unwrapSheetId, resolveClientNameBySheetId } from 
 import { redisClient } from "./redisClient.js";
 import { scheduleWaitUntil_ } from "./alertState.js";
 import { evaluateSafeArithmetic, isCashCellEditable } from "../utils/helpers.js";
+import { getCashRowMeta, resolveCashRowKeyToNum } from "../utils/cashRowKeys.js";
 export { isCashCellEditable };
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
@@ -308,6 +309,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
         const rowCells = rowData[r - 1]?.values || [];
         const label = String(rowCells[0]?.formattedValue || "").trim();
         const tblPrefix = r >= 43 ? "t2:" : "t1:";
+        const rowMeta = getCashRowMeta(r);
         const labelBg = colorToCss(rowCells[0]?.effectiveFormat?.backgroundColor);
         const isBold = Boolean(rowCells[0]?.effectiveFormat?.textFormat?.bold);
 
@@ -356,6 +358,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
 
           const cellOut = {
             sheetRow: r,
+            rowKey: rowMeta.rowKey,
             colIdx: m.colIdx,
             colLetter: m.colLetter,
             monthKey: m.monthKey || null,
@@ -389,6 +392,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
 
         list.push({
           sheetRow: r,
+          ...rowMeta,
           lineKey: label ? `${tblPrefix}${label}` : "",
           label,
           labelBg,
@@ -517,8 +521,9 @@ export async function saveCashBatch({
 
   const validValueUpdates = [];
   for (const up of updates) {
-    const rowNum = parseInt(up.sheetRow, 10);
-    const colIdx = up.colIdx !== undefined ? parseInt(up.colIdx, 10) : colLetterToNum(up.colLetter) - 1;
+    const rawRowNum = parseInt(up.sheetRow, 10);
+    const rowNum = Number.isInteger(rawRowNum) ? rawRowNum : resolveCashRowKeyToNum(up.rowKey);
+    const colIdx = up.colIdx !== undefined && up.colIdx !== null && up.colIdx !== "" ? parseInt(up.colIdx, 10) : colLetterToNum(up.colLetter) - 1;
     if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 500 || !Number.isInteger(colIdx) || colIdx < 0 || colIdx > 100) {
       continue;
     }
@@ -555,8 +560,9 @@ export async function saveCashBatch({
   if (cellNotes && Array.isArray(cellNotes) && cellNotes.length > 0) {
     const gid = await getSheetGid(sheets, cleanId, "Cash");
     for (const cn of cellNotes) {
-      const rowNum = parseInt(cn.sheetRow, 10);
-      const colIdx = cn.colIdx !== undefined ? parseInt(cn.colIdx, 10) : colLetterToNum(cn.colLetter) - 1;
+      const rawRowNum = parseInt(cn.sheetRow, 10);
+      const rowNum = Number.isInteger(rawRowNum) ? rawRowNum : resolveCashRowKeyToNum(cn.rowKey);
+      const colIdx = cn.colIdx !== undefined && cn.colIdx !== null && cn.colIdx !== "" ? parseInt(cn.colIdx, 10) : colLetterToNum(cn.colLetter) - 1;
       if (!Number.isInteger(rowNum) || rowNum < 2 || rowNum > 500 || !Number.isInteger(colIdx) || colIdx < 1 || colIdx > 36) continue; // Skip out-of-bounds or column A
 
       validNoteRequests.push({
@@ -881,6 +887,7 @@ export async function saveCashCellNote({
   clientName,
   clientSheetId,
   sheetRow,
+  rowKey = null,
   colIdx,
   colLetter,
   lineKey = null,
@@ -896,6 +903,7 @@ export async function saveCashCellNote({
     clientName,
     clientSheetId: cleanId,
     sheetRow,
+    rowKey,
     colIdx,
     colLetter,
     lineKey,
@@ -928,8 +936,9 @@ export async function saveCashCellNote({
     };
   }
 
-  const rowNum = parseInt(sheetRow, 10);
-  const finalColIdx = colIdx !== undefined ? parseInt(colIdx, 10) : colLetterToNum(colLetter) - 1;
+  const rawRowNum = parseInt(sheetRow, 10);
+  const rowNum = Number.isInteger(rawRowNum) ? rawRowNum : resolveCashRowKeyToNum(rowKey);
+  const finalColIdx = colIdx !== undefined && colIdx !== null && colIdx !== "" ? parseInt(colIdx, 10) : colLetterToNum(colLetter) - 1;
 
   if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 100) {
     throw new Error("Invalid Cash row index: must be an integer between 1 and 100.");

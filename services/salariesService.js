@@ -796,20 +796,35 @@ export async function saveEmployeeData({
     return { success: true, message: directRes.message || "Employee updated successfully." };
   }
 
+  const targetSheetId = clientSheetId || masterSheetId;
+  const sheets = await getSheetsClient();
   const anchor = await resolveAuthoritativeInputAnchor({
-    spreadsheetId: clientSheetId || masterSheetId,
+    spreadsheetId: targetSheetId,
     clientName,
     entityType: "employee",
     entityUuid: employeeUuid,
     fallbackRowNum: sheetRow,
   });
   sheetRow = anchor.rowNum;
+  if (!sheetRow && !employeeUuid) {
+    const namesResp = await withRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: targetSheetId,
+        range: "Salaries!A4:A53",
+        valueRenderOption: "FORMATTED_VALUE",
+      })
+    );
+    const colA = namesResp.data?.values || [];
+    for (let i = 0; i < 50; i++) {
+      if (!String(colA[i]?.[0] || "").trim()) {
+        sheetRow = 4 + i;
+        break;
+      }
+    }
+  }
   if (!sheetRow || sheetRow < 4 || sheetRow > 53) {
     throw new Error("sheetRow must be between 4 and 53.");
   }
-
-  const sheets = await getSheetsClient();
-  const targetSheetId = clientSheetId || masterSheetId;
 
   const vals = [
     sanitizeFormulaInput(employeeData.name || ""),
@@ -959,14 +974,35 @@ export async function saveSalaryAmountOverride({
 
   const targetSheetId = clientSheetId || masterSheetId;
   const targetRow = clientSheetId ? sheetRow : 300 + sheetRow; // Client Sheet uses rows 4..53 (imported to Master 304..353)
-  const startColIdx = colLetterToIdx(String(colLetterStart || "").trim().toUpperCase());
+  const sheets = await getSheetsClient();
+  let startColIdx = colLetterStart ? colLetterToIdx(String(colLetterStart).trim().toUpperCase()) : NaN;
+  if ((isNaN(startColIdx) || startColIdx < 11) && monthKey && /^\d{4}-\d{2}$/.test(String(monthKey).trim())) {
+    const hdrResp = await withRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: targetSheetId,
+        range: "Salaries!L1:JC1",
+        valueRenderOption: "FORMATTED_VALUE",
+      })
+    );
+    const hdrRow = hdrResp.data?.values?.[0] || [];
+    const targetIso = String(monthKey).trim();
+    for (let i = 0; i < hdrRow.length; i += 7) {
+      const meta = parseHeaderMonthMeta_(hdrRow[i]);
+      if (meta) {
+        const iso = `${meta.year}-${String(meta.monthIdx + 1).padStart(2, "0")}`;
+        if (iso === targetIso) {
+          startColIdx = 11 + i;
+          break;
+        }
+      }
+    }
+  }
   if (isNaN(startColIdx) || startColIdx < 11 || (startColIdx - 11) % 7 !== 0 || amounts.length < 1 || amounts.length > 7 || startColIdx + amounts.length - 1 > 263) {
     throw new Error("Invalid salary override column range.");
   }
   const cleanStartLetter = colIdxToLetter(startColIdx);
   const endColLetter = colIdxToLetter(startColIdx + amounts.length - 1);
 
-  const sheets = await getSheetsClient();
   const sanitized = amounts.map((v) => sanitizeFormulaInput(v === null || v === undefined ? "" : v));
 
   await withRetry(() =>
@@ -1162,8 +1198,32 @@ export async function saveDividendsData({
   }
 
   if (monthlyAmounts && typeof monthlyAmounts === "object") {
-    Object.entries(monthlyAmounts).forEach(([colLetter, val]) => {
-      const cleanCol = String(colLetter || "").trim().toUpperCase();
+    const hasIsoKeys = Object.keys(monthlyAmounts).some((k) => /^\d{4}-\d{2}$/.test(String(k || "").trim()));
+    const isoToColLetter = new Map();
+    if (hasIsoKeys) {
+      const hdrResp = await withRetry(() =>
+        sheets.spreadsheets.values.get({
+          spreadsheetId: clientSheetId,
+          range: "Outgoings!A1:BA1",
+          valueRenderOption: "FORMATTED_VALUE",
+        })
+      );
+      const hdrRow = hdrResp.data?.values?.[0] || [];
+      for (let c = 0; c < hdrRow.length; c++) {
+        const isMonthlyCol = (c >= 6 && c <= 17) || (c >= 21 && c <= 32) || (c >= 36 && c <= 47);
+        if (!isMonthlyCol) continue;
+        const meta = parseHeaderMonthMeta_(hdrRow[c]);
+        if (meta) {
+          const iso = `${meta.year}-${String(meta.monthIdx + 1).padStart(2, "0")}`;
+          isoToColLetter.set(iso, colIdxToLetter(c));
+        }
+      }
+    }
+    Object.entries(monthlyAmounts).forEach(([rawKey, val]) => {
+      const trimmedKey = String(rawKey || "").trim();
+      const cleanCol = /^\d{4}-\d{2}$/.test(trimmedKey)
+        ? (isoToColLetter.get(trimmedKey) || "")
+        : trimmedKey.toUpperCase();
       if (/^[A-Z]{1,2}$/.test(cleanCol) && val !== undefined) {
         const colIdx = colLetterToIdx(cleanCol);
         const isMonthlyCol = (colIdx >= 6 && colIdx <= 17) || (colIdx >= 21 && colIdx <= 32) || (colIdx >= 36 && colIdx <= 47);

@@ -418,6 +418,26 @@ export default function PerformanceYTDView({
   };
 
 
+  const getYtdRowDisplay = (r, { forCsv = false } = {}) => {
+    const isAllRedacted =
+      Array.isArray(r?.monthVals) &&
+      r.monthVals.length > 0 &&
+      r.monthVals.every((v) => v === "—");
+    if (isAllRedacted) return "—";
+    const lbl = String(r?.label || "").trim().toLowerCase();
+    if (r?.isPct) {
+      if (lbl.includes("gross profit margin")) return formatPct(ytdGpMarginPct);
+      if (lbl.includes("overheads as %")) return formatPct(ytdOverheadsPct);
+      if (lbl.includes("operating profit %")) return formatPct(ytdOpMarginPct);
+      if (lbl.includes("staff ratio") || lbl.includes("staff costs to")) return formatPct(ytdStaffRatioPct);
+      return r.monthVals?.[r.monthVals.length - 1] || "";
+    }
+    if (forCsv) {
+      return formatMoney(r.ytdTotalVal);
+    }
+    return formatMoney(r.ytdTotalVal, 0, currencySymbol, thousandsSeparator);
+  };
+
   const handleDownloadCSV = () => {
     if (!activeYear) return;
     const fyName = (activeYear.fyLabel || activeYear.displayTitle || "YTD").replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -435,7 +455,7 @@ export default function PerformanceYTDView({
       .map((r) => [
         r.label || "",
         ...r.monthVals.map((v) => (v === "—" ? "" : v || "")),
-        r.isPct ? formatPct(r.ytdTotalVal) : formatMoney(r.ytdTotalVal),
+        getYtdRowDisplay(r, { forCsv: true }),
       ]);
 
     downloadCsv(`Pulse_Performance_YTD_${fyName}_${dateStr}.csv`, [header, ...rowsData]);
@@ -847,15 +867,7 @@ export default function PerformanceYTDView({
               const fontSize = rowStyle.isMajor ? "13px" : isMarginRow ? "11px" : rowStyle.isHeader ? "11px" : "11.5px";
 
               // YTD Total formatted string
-              let ytdDisplay = "";
-              if (row.isPct) {
-                if (label.toLowerCase().includes("gross profit margin")) ytdDisplay = formatPct(ytdGpMarginPct);
-                else if (label.toLowerCase().includes("overheads as %")) ytdDisplay = formatPct(ytdOverheadsPct);
-                else if (label.toLowerCase().includes("operating profit %")) ytdDisplay = formatPct(ytdOpMarginPct);
-                else ytdDisplay = row.monthVals[row.monthVals.length - 1] || "";
-              } else {
-                ytdDisplay = formatMoney(row.ytdTotalVal, 0, currencySymbol, thousandsSeparator);
-              }
+              const ytdDisplay = getYtdRowDisplay(row);
 
               return (
                 <tr

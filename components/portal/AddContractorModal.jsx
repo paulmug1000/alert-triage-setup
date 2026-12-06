@@ -2,6 +2,7 @@ import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "../Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
+import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
 export default function AddContractorModal({ clientSheetId, clientName, onClose, onSuccess }) {
   const [name, setName] = useState("");
@@ -41,8 +42,8 @@ export default function AddContractorModal({ clientSheetId, clientName, onClose,
         }),
       });
 
-      const resData = await res.json();
-      if (!resData.success) {
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData.success) {
         throw new Error(resData.error || "Failed to add contractor");
       }
 
@@ -52,7 +53,7 @@ export default function AddContractorModal({ clientSheetId, clientName, onClose,
       onClose();
     } catch (err) {
       console.error("Add contractor error:", err);
-      setError(err.message || "An unexpected error occurred");
+      setError(sanitizeSpreadsheetTerms(err?.message || "An unexpected error occurred"));
       setIsSubmitting(false);
     }
   };

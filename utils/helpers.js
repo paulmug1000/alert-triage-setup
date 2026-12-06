@@ -28,12 +28,19 @@ export function parseAutoMatchDrafts(raw, fallback = DEFAULT_AUTO_MATCH_DRAFTS) 
   return fallback;
 }
 
-export function stripCurrency(v) {
+export function stripCurrency(v, thousandsSeparator = ",") {
   if (v === null || v === undefined) return "";
   const s = String(v).trim();
   if (s.toLowerCase() === "undefined" || s.toLowerCase() === "null") return "";
-  // Strip currency symbols (£, $, €), commas, and any non-numeric chars except dot and minus
-  const clean = s.replace(/[^\d.-]/g, "").trim();
+  let normalized = s.replace(/[^\d.,-]/g, "").trim();
+  if (!normalized) return "";
+  if (thousandsSeparator === ".") {
+    // European formatting: dots separate thousands, comma marks decimal
+    normalized = normalized.replace(/\./g, "").replace(",", ".");
+  } else {
+    normalized = normalized.replace(/,/g, "");
+  }
+  const clean = normalized.replace(/[^\d.-]/g, "").trim();
   return isNaN(Number(clean)) || clean === "" ? "" : clean;
 }
 

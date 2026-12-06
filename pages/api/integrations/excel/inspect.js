@@ -149,7 +149,7 @@ export default async function handler(req, res) {
     console.error("Error inspecting Excel workbook:", err);
     return res.status(200).json({
       success: false,
-      error: sessionUser?.isAdmin ? (err.message || "Failed to inspect Excel workbook") : sanitizeSpreadsheetTerms(err.message || "Failed to inspect Excel workbook")
+      error: sessionUser?.isAdmin ? (err.message || "Failed to inspect Excel workbook") : "Failed to inspect Excel workbook."
     });
   }
 }

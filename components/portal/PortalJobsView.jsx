@@ -488,6 +488,8 @@ export default function PortalJobsView({
 
   const handleMoveInvoiceToTarget = async (targetJob, promptInfo) => {
     setIsMovingInvoice(true);
+    setSaveError(null);
+    let targetSaved = false;
     try {
       const inv = promptInfo.inv;
       const targetInvoices = Array.isArray(targetJob.invoices) ? [...targetJob.invoices] : [];
@@ -513,16 +515,18 @@ export default function PortalJobsView({
           },
         }),
       });
-      const resData = await res.json();
-      if (!resData.success) {
-        throw new Error(resData.error || "Failed to move invoice to target job");
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        throw new Error(resData?.error || "Failed to move invoice to target job");
       }
+      targetSaved = true;
 
-      const updatedInvoices = (editingJob?.invoices || []).filter((_, i) => i !== promptInfo.idx);
-      setEditingJob((prev) => ({ ...prev, invoices: updatedInvoices }));
+      const previousInvoices = editingJob?.invoices || [];
+      const updatedInvoices = previousInvoices.filter((_, i) => i !== promptInfo.idx);
+      setEditingJob((prev) => (prev ? { ...prev, invoices: updatedInvoices } : prev));
 
       if (editingJob?.jobUuid || editingJob?.rowNumber) {
-        await fetch("/api/portal/save-job", {
+        const removeRes = await fetch("/api/portal/save-job", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
@@ -534,12 +538,23 @@ export default function PortalJobsView({
             },
           }),
         });
+        const removeData = await removeRes.json().catch(() => ({}));
+        if (!removeRes.ok || !removeData?.success) {
+          setEditingJob((prev) => (prev ? { ...prev, invoices: previousInvoices } : prev));
+          throw new Error(
+            removeData?.error ||
+              "Invoice was added to the target job, but could not be removed from this job. Please refresh and verify both jobs to avoid duplication."
+          );
+        }
       }
 
       setMovingPromptInvoice(null);
       if (onRefresh) onRefresh();
     } catch (err) {
-      alert("Error moving invoice: " + err.message);
+      const cleanMsg = sanitizeSpreadsheetTerms(err?.message || "Failed to move invoice");
+      setSaveError(cleanMsg);
+      alert("Error moving invoice: " + cleanMsg);
+      if (targetSaved && onRefresh) onRefresh();
     } finally {
       setIsMovingInvoice(false);
     }
@@ -1278,7 +1293,7 @@ export default function PortalJobsView({
     const splitStr = String(job?.splitStr || "").trim();
     if (splitStr.toLowerCase().startsWith("[split]")) {
       setEnableSplit(true);
-      const rev = parseFloat(String(job?.revenue || "0").replace(/[^0-9.-]/g, "")) || 0;
+      const rev = parseMoney(job?.revenue || 0, thousandsSeparator);
       const initialLocked = parseSplitString(splitStr, [], rev);
       setLockedMonths(initialLocked);
       lockedMonthsRef.current = initialLocked;
@@ -1497,8 +1512,8 @@ export default function PortalJobsView({
   }, [editingJob?.startDate, editingJob?.endDate]);
 
   const totRev = useMemo(() => {
-    return parseFloat(String(editingJob?.revenue || "0").replace(/[^0-9.-]/g, "")) || 0;
-  }, [editingJob?.revenue]);
+    return parseMoney(editingJob?.revenue || 0, thousandsSeparator);
+  }, [editingJob?.revenue, thousandsSeparator]);
 
   const { validLocked, lockedSum, lockedCount, remaining, unlockedCount, evenSplit } = useMemo(() => {
     const vLocked = {};
@@ -1674,7 +1689,7 @@ export default function PortalJobsView({
     );
     const hasActualExpenses = (editingJob.directExpenses || []).some((exp) => {
       const hasData = Boolean(
-        (exp.amount && Math.abs(parseFloat(String(exp.amount).replace(/[£$€,\s]/g, ""))) > 0) ||
+        (exp.amount && Math.abs(parseMoney(exp.amount, thousandsSeparator)) > 0) ||
         (exp.desc && String(exp.desc).trim() !== "") ||
         (exp.appId && String(exp.appId).trim() !== "")
       );
@@ -4730,7 +4745,7 @@ export default function PortalJobsView({
                                     borderRadius: "3px 0 0 3px",
                                     transition: "width 0.3s ease",
                                   }}
-                                  title={`Received: ${currencySymbol}{formatSummaryNum(inv.receivedAmount)}`}
+                                  title={`Received: ${currencySymbol}${formatSummaryNum(inv.receivedAmount)}`}
                                 />
                               </div>
 
@@ -4746,7 +4761,7 @@ export default function PortalJobsView({
                                         <span>Payment {tIdx + 1}</span>
                                       </div>
                                       <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
-                                        {currencySymbol}{formatSummaryNum(parseFloat(stripCurrency(t.amount)) || 0)}
+                                        {currencySymbol}{formatSummaryNum(parseMoney(t.amount, thousandsSeparator))}
                                       </div>
                                       <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
                                         Sent: {toSheetDateFormat(t.sendDate) || "-"}
@@ -4999,11 +5014,11 @@ export default function PortalJobsView({
                                         fallbackSummary: {
                                           client: editingJob.client || "",
                                           jobName: editingJob.jobName || "",
-                                          amount: parseFloat(stripCurrency(inv.amount)) || 0,
+                                          amount: parseMoney(inv.amount, thousandsSeparator),
                                           sentDate: inv.sendDate || "",
                                           dueDate: calculatePaymentDate(inv.sendDate, inv.days) || "",
                                           status: currentStatus || "",
-                                          rechargedAmountGbp: parseFloat(stripCurrency(inv.ofWhichRechgd)) || 0,
+                                          rechargedAmountGbp: parseMoney(inv.ofWhichRechgd, thousandsSeparator),
                                         },
                                       })
                                     }
@@ -5103,7 +5118,7 @@ export default function PortalJobsView({
                                   );
                                 })()}
                                 <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
-                                  Total: {currencySymbol}{formatSummaryNum(parseFloat(stripCurrency(inv.amount)) || 0)}
+                                  Total: {currencySymbol}{formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}
                                 </div>
                                 {!isReadOnly && (
                                   <button
@@ -5146,7 +5161,7 @@ export default function PortalJobsView({
                                     borderRadius: "3px",
                                     transition: "width 0.3s ease",
                                   }}
-                                  title={`Paid: ${currencySymbol}{formatSummaryNum(parseFloat(stripCurrency(inv.amount)) || 0)}`}
+                                  title={`Paid: ${currencySymbol}${formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}`}
                                 />
                               </div>
                             )}
@@ -5163,7 +5178,7 @@ export default function PortalJobsView({
                                       <span>Payment received</span>
                                     </div>
                                     <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
-                                      {currencySymbol}{formatSummaryNum(parseFloat(stripCurrency(inv.amount)) || 0)}
+                                      {currencySymbol}{formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}
                                     </div>
                                     <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
                                       Sent: {toSheetDateFormat(inv.sendDate) || "-"}
@@ -5178,7 +5193,7 @@ export default function PortalJobsView({
                                     {isFieldLocked ? (
                                       <>
                                         <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
-                                          {currencySymbol}{formatSummaryNum(parseFloat(stripCurrency(inv.amount)) || 0)}
+                                          {currencySymbol}{formatSummaryNum(parseMoney(inv.amount, thousandsSeparator))}
                                         </div>
                                         <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
                                           Sent: {toSheetDateFormat(inv.sendDate) || "Unsent"}
@@ -5433,7 +5448,7 @@ export default function PortalJobsView({
                       >
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px" }}>
                           <div style={{ fontSize: "12.5px", fontWeight: "600", color: "#0f172a" }}>
-                            Move invoice {movingPromptInvoice.inv.ref ? `#${movingPromptInvoice.inv.ref}` : `(slot ${movingPromptInvoice.idx + 1})`} to another job
+                            Move invoice {movingPromptInvoice.inv.ref ? `#${movingPromptInvoice.inv.ref}` : `(invoice ${movingPromptInvoice.idx + 1})`} to another job
                           </div>
                           <button
                             type="button"
@@ -5774,7 +5789,7 @@ export default function PortalJobsView({
                                     borderRadius: "3px 0 0 3px",
                                     transition: "width 0.3s ease",
                                   }}
-                                  title={`Paid: ${currencySymbol}{formatSummaryNum(exp.paidAmount)}`}
+                                  title={`Paid: ${currencySymbol}${formatSummaryNum(exp.paidAmount)}`}
                                 />
                               </div>
 
@@ -5790,7 +5805,7 @@ export default function PortalJobsView({
                                         <span>Payment {tIdx + 1}</span>
                                       </div>
                                       <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
-                                        {currencySymbol}{formatSummaryNum(parseFloat(stripCurrency(t.amount)) || 0)}
+                                        {currencySymbol}{formatSummaryNum(parseMoney(t.amount, thousandsSeparator))}
                                       </div>
                                       <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
                                         Date: {toSheetDateFormat(t.recDate) || "-"}
@@ -6061,7 +6076,7 @@ export default function PortalJobsView({
                                           client: editingJob.client || "",
                                           jobName: editingJob.jobName || "",
                                           description: exp.desc || "",
-                                          amount: parseFloat(stripCurrency(exp.amount)) || 0,
+                                          amount: parseMoney(exp.amount, thousandsSeparator),
                                           date: exp.recDate || "",
                                           dueDate: calculatePaymentDate(exp.recDate, exp.days) || "",
                                           status: currentStatus || "",
@@ -6164,7 +6179,7 @@ export default function PortalJobsView({
                                   );
                                 })()}
                                 <div style={{ fontSize: "13px", fontWeight: 700, color: "#0f172a" }}>
-                                  Total: {currencySymbol}{formatSummaryNum(parseFloat(stripCurrency(exp.amount)) || 0)}
+                                  Total: {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
                                 </div>
                                 {!isReadOnly && (
                                   isActual ? (
@@ -6209,7 +6224,7 @@ export default function PortalJobsView({
                                     borderRadius: "3px",
                                     transition: "width 0.3s ease",
                                   }}
-                                  title={`Paid: ${currencySymbol}${formatSummaryNum(parseFloat(stripCurrency(exp.amount)) || 0)}`}
+                                  title={`Paid: ${currencySymbol}${formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}`}
                                 />
                               </div>
                             )}
@@ -6226,7 +6241,7 @@ export default function PortalJobsView({
                                       <span>Payment settled</span>
                                     </div>
                                     <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a", marginTop: "2px" }}>
-                                      {currencySymbol}{formatSummaryNum(parseFloat(stripCurrency(exp.amount)) || 0)}
+                                      {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
                                     </div>
                                     <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
                                       Received date: {toSheetDateFormat(exp.recDate) || "-"}
@@ -6241,7 +6256,7 @@ export default function PortalJobsView({
                                     {isFieldLocked ? (
                                       <>
                                         <div style={{ fontSize: "12.5px", fontWeight: 600, color: "#0f172a" }}>
-                                          {currencySymbol}{formatSummaryNum(parseFloat(stripCurrency(exp.amount)) || 0)}
+                                          {currencySymbol}{formatSummaryNum(parseMoney(exp.amount, thousandsSeparator))}
                                         </div>
                                         <div style={{ fontSize: "10px", color: "#64748b", marginTop: "2px" }}>
                                           Received date: {toSheetDateFormat(exp.recDate) || "Unset"}
@@ -6382,7 +6397,7 @@ export default function PortalJobsView({
                 );
                 const hasActualExpenses = showUnconfirmBtn && (editingJob.directExpenses || []).some((exp) => {
                   const hasData = Boolean(
-                    (exp.amount && Math.abs(parseFloat(String(exp.amount).replace(/[£$€,\s]/g, ""))) > 0) ||
+                    (exp.amount && Math.abs(parseMoney(exp.amount, thousandsSeparator)) > 0) ||
                     (exp.desc && String(exp.desc).trim() !== "") ||
                     (exp.appId && String(exp.appId).trim() !== "")
                   );
@@ -6615,7 +6630,7 @@ export default function PortalJobsView({
         );
         const realExpenses = (deleteJobPrompt.directExpenses || []).filter((exp) => {
           const hasData = Boolean(
-            (exp.amount && Math.abs(parseFloat(String(exp.amount).replace(/[£$€,\s]/g, ""))) > 0) ||
+            (exp.amount && Math.abs(parseMoney(exp.amount, thousandsSeparator)) > 0) ||
             (exp.desc && String(exp.desc).trim() !== "") ||
             (exp.appId && String(exp.appId).trim() !== "")
           );
@@ -6988,7 +7003,7 @@ export default function PortalJobsView({
               invoiceNo: newJobFromInvoice.inv.ref || "",
               client: editingJob?.client || clientName,
               job: editingJob?.jobName || "",
-              amount: parseFloat(String(newJobFromInvoice.inv.amount || "0").replace(/[£$€,\s]/g, "")) || 0,
+              amount: parseMoney(newJobFromInvoice.inv.amount || 0, thousandsSeparator),
               sentDate: newJobFromInvoice.inv.sendDate || "",
               daysToPay: parseInt(newJobFromInvoice.inv.days) || 30,
               status: newJobFromInvoice.inv.status || "",
@@ -7000,24 +7015,38 @@ export default function PortalJobsView({
             masterSheetId: data?.masterSheetId,
             defaultDaysToPay: 30,
           }}
+          surface="portal"
+          currencySymbol={currencySymbol}
           onClose={() => setNewJobFromInvoice(null)}
           onMarkPullPending={() => { }}
           onSuccess={async () => {
-            const updatedInvoices = (editingJob?.invoices || []).filter((_, i) => i !== newJobFromInvoice.idx);
-            setEditingJob((prev) => ({ ...prev, invoices: updatedInvoices }));
+            const previousInvoices = editingJob?.invoices || [];
+            const updatedInvoices = previousInvoices.filter((_, i) => i !== newJobFromInvoice.idx);
+            setEditingJob((prev) => (prev ? { ...prev, invoices: updatedInvoices } : prev));
             if (editingJob?.jobUuid || editingJob?.rowNumber) {
-              await fetch("/api/portal/save-job", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                  clientSheetId,
-                  clientName,
-                  job: {
-                    ...editingJob,
-                    invoices: updatedInvoices,
-                  },
-                }),
-              });
+              try {
+                const res = await fetch("/api/portal/save-job", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    clientSheetId,
+                    clientName,
+                    job: {
+                      ...editingJob,
+                      invoices: updatedInvoices,
+                    },
+                  }),
+                });
+                const resData = await res.json().catch(() => ({}));
+                if (!res.ok || !resData?.success) {
+                  throw new Error(resData?.error || "Failed to update source job after creating new job.");
+                }
+              } catch (saveErr) {
+                setEditingJob((prev) => (prev ? { ...prev, invoices: previousInvoices } : prev));
+                setSaveError(sanitizeSpreadsheetTerms(saveErr?.message || "Failed to update source job after creating new job."));
+                setNewJobFromInvoice(null);
+                return;
+              }
             }
             setNewJobFromInvoice(null);
             if (onRefresh) onRefresh();

@@ -11,6 +11,7 @@ import {
 } from "./cashBankBreakdownService.js";
 import { formatMoney as universalFormatMoney } from "./deepDiveHelper.js";
 import { evaluateSafeArithmetic, isCashCellEditable } from "../utils/helpers.js";
+import { resolveCashRowKeyToNum } from "../utils/cashRowKeys.js";
 import { buildCashSemanticKeys_ } from "./relationalInputsService.js";
 import { convertColMapToYmMap, splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite } from "./phase8BridgeLayoutService.js";
 import { commitDirectRelationalProjectionToEngine_, saveVirtualTabGrid_ } from "./masterEngineService.js";
@@ -610,8 +611,13 @@ export async function saveCashBatchDirect({
   const resolveCashTarget = (item, maxRow) => {
     let rowNum = parseInt(item?.sheetRow, 10);
     if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > maxRow) {
-      const lk = String(item?.lineKey || "").trim().toLowerCase();
-      rowNum = lk && rowByLineKey.has(lk) ? rowByLineKey.get(lk) : NaN;
+      const fromRowKey = resolveCashRowKeyToNum(item?.rowKey);
+      if (Number.isInteger(fromRowKey) && fromRowKey >= 1 && fromRowKey <= maxRow) {
+        rowNum = fromRowKey;
+      } else {
+        const lk = String(item?.lineKey || "").trim().toLowerCase();
+        rowNum = lk && rowByLineKey.has(lk) ? rowByLineKey.get(lk) : NaN;
+      }
     }
     let colIdx = NaN;
     if (item?.colIdx !== undefined && item?.colIdx !== null && item?.colIdx !== "") {
@@ -899,6 +905,7 @@ export async function saveCashCellNoteDirect({
   clientName,
   clientSheetId,
   sheetRow,
+  rowKey = null,
   colIdx,
   colLetter,
   lineKey = null,
@@ -909,6 +916,9 @@ export async function saveCashCellNoteDirect({
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
 
   let rowNum = parseInt(sheetRow, 10);
+  if (!Number.isInteger(rowNum) && rowKey) {
+    rowNum = resolveCashRowKeyToNum(rowKey);
+  }
   let finalColIdx =
     colIdx !== undefined && colIdx !== null && colIdx !== ""
       ? parseInt(colIdx, 10)

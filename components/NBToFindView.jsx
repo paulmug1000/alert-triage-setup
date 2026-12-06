@@ -112,6 +112,11 @@ export default function NBToFindView({
   const nbDataRef = useRef(nbData);
   nbDataRef.current = nbData;
   const saveRowMonthlyBatchRef = useRef(null);
+  const fetchReqSeqRef = useRef(0);
+  const activeClientIdRef = useRef("");
+  activeClientIdRef.current = selectedClient?.clientSheetId
+    ? (cleanSheetId ? cleanSheetId(selectedClient.clientSheetId) : selectedClient.clientSheetId)
+    : "";
 
   const [savingAction, setSavingAction] = useState(null);
 
@@ -165,9 +170,12 @@ export default function NBToFindView({
   const fetchNBData = useCallback(async (client, bypassCache = false, silent = false) => {
     if (!client || !client.clientSheetId) return;
     const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+    const reqSeq = ++fetchReqSeqRef.current;
+    const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cleanId;
 
     const cached = !bypassCache ? getCachedClientData(client.clientSheetId, "nbtofind") : null;
     if (cached?.data) {
+      if (isStale()) return;
       setNbData(cached.data);
       setSelectedFyIdx(cached.data.defaultFyIndex ?? 0);
       setTargetsSetting(cached.data.settings?.useTargets || "No");
@@ -184,6 +192,7 @@ export default function NBToFindView({
       if (inFlight) {
         try {
           await inFlight;
+          if (isStale()) return;
           const fresh = getCachedClientData(client.clientSheetId, "nbtofind");
           if (fresh?.data) {
             setNbData(fresh.data);
@@ -198,6 +207,7 @@ export default function NBToFindView({
       }
     }
 
+    if (isStale()) return;
     if (!silent) setError(null);
     try {
       const res = await fetch(
@@ -206,6 +216,7 @@ export default function NBToFindView({
         )}${bypassCache ? "&bypassCache=true" : ""}`
       );
       const data = await res.json();
+      if (isStale()) return;
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load New Business to Find data");
       }
@@ -218,10 +229,11 @@ export default function NBToFindView({
       setDirectCostsPct(data.settings?.directCostsPercentage || "0%");
       setCachedClientData(client.clientSheetId, "nbtofind", data);
     } catch (err) {
+      if (isStale()) return;
       console.error("Failed to fetch NBtoFind:", err);
       if (!silent) setError(err.message || "Failed to load New Business to Find data");
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && !isStale()) setLoading(false);
     }
   }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
@@ -371,13 +383,15 @@ export default function NBToFindView({
   };
 
   // ── SAVE ROW 25 YES/NO DROPDOWN (Underneath Each Month) ───────────────────
-  const handleToggleMonthActive = async (colLetter, currentVal, confirmFormulaOverride = false) => {
+  const handleToggleMonthActive = async (monthKeyOrCol, currentVal, colLetterOpt = "", confirmFormulaOverride = false) => {
     if (!selectedClient || !isAdmin) return;
     const nextVal = currentVal === "Yes" ? "No" : "Yes";
-    const monthKey = resolveIsoMonthForCol(nbData, colLetter);
+    const monthKey = /^\d{4}-\d{2}$/.test(String(monthKeyOrCol || ""))
+      ? monthKeyOrCol
+      : resolveIsoMonthForCol(nbData, monthKeyOrCol);
     const isConfirmedOverride = confirmFormulaOverride === true;
     setSaving(true);
-    setSavingAction(`month-${colLetter}`);
+    setSavingAction(`month-${monthKey}`);
     setError(null);
     try {
       const res = await fetch("/api/pma/nbtofind", {
@@ -400,7 +414,7 @@ export default function NBToFindView({
         setFormulaOverridePrompt({
           conflicts: data.formulaConflicts || [],
           message: data.error || "",
-          onConfirmAction: () => handleToggleMonthActive(colLetter, currentVal, true),
+          onConfirmAction: () => handleToggleMonthActive(monthKeyOrCol, currentVal, colLetterOpt, true),
         });
         return;
       }
@@ -413,9 +427,11 @@ export default function NBToFindView({
           if (fy?.months) {
             newFyData[fyKey] = {
               ...fy,
-              months: fy.months.map((m) =>
-                m.colLetter === colLetter ? { ...m, value: nextVal } : m
-              ),
+              months: fy.months.map((m, idx) => {
+                const mk = getNbMonthKey(m, idx);
+                const matches = mk === monthKeyOrCol || mk === monthKey || (colLetterOpt && m.colLetter === colLetterOpt);
+                return matches ? { ...m, value: nextVal } : m;
+              }),
             };
           }
         });
@@ -430,7 +446,7 @@ export default function NBToFindView({
           },
         };
       });
-      showSuccess(isSysAdmin ? `Updated ${colLetter}25 to ${nextVal}.` : `Updated month status to ${nextVal}.`);
+      showSuccess(isSysAdmin && colLetterOpt ? `Updated ${colLetterOpt}25 to ${nextVal}.` : `Updated month status to ${nextVal}.`);
       fetchNBData(selectedClient, true, true);
     } catch (err) {
       console.error("Toggle month error:", err);
@@ -450,8 +466,9 @@ export default function NBToFindView({
     setError(null);
     try {
       const semanticTargetInputs = {};
-      for (const [colLetter, val] of Object.entries(targetInputs || {})) {
-        semanticTargetInputs[resolveIsoMonthForCol(nbData, colLetter)] = val;
+      for (const [key, val] of Object.entries(targetInputs || {})) {
+        const semanticKey = /^\d{4}-\d{2}$/.test(String(key || "")) ? key : resolveIsoMonthForCol(nbData, key);
+        semanticTargetInputs[semanticKey] = val;
       }
       const res = await fetch("/api/pma/nbtofind", {
         method: "POST",
@@ -485,11 +502,11 @@ export default function NBToFindView({
           if (fy?.months) {
             newFyData[fyKey] = {
               ...fy,
-              months: fy.months.map((m) =>
-                targetInputs[m.colLetter] !== undefined
-                  ? { ...m, value: targetInputs[m.colLetter] }
-                  : m
-              ),
+              months: fy.months.map((m, idx) => {
+                const mk = getNbMonthKey(m, idx);
+                const nextVal = targetInputs[mk] !== undefined ? targetInputs[mk] : targetInputs[m.colLetter];
+                return nextVal !== undefined ? { ...m, value: nextVal } : m;
+              }),
             };
           }
         });
@@ -562,11 +579,16 @@ export default function NBToFindView({
           if (fy?.months) {
             newFyData[fyKey] = {
               ...fy,
-              months: fy.months.map((m) =>
-                m.colLetter === editingSingleCell.colLetter
+              months: fy.months.map((m, idx) => {
+                const mk = getNbMonthKey(m, idx);
+                const matches =
+                  (editingSingleCell.isoMonth && m.isoMonth === editingSingleCell.isoMonth) ||
+                  (editingSingleCell.colLetter && m.colLetter === editingSingleCell.colLetter) ||
+                  mk === semanticCellKey;
+                return matches
                   ? { ...m, value: singleCellValue, note: singleCellNoteValue }
-                  : m
-              ),
+                  : m;
+              }),
             };
           }
         });
@@ -811,8 +833,8 @@ export default function NBToFindView({
     if (!rowObj?.fyData?.[currentFy.id]) return;
     const months = rowObj.fyData[currentFy.id].months;
     const initial = {};
-    months.forEach((m) => {
-      initial[m.colLetter] = normalizeCurrency(m.value);
+    months.forEach((m, idx) => {
+      initial[getNbMonthKey(m, idx)] = normalizeCurrency(m.value);
     });
     setEditingTargetsRow(targetRow);
     setTargetInputs(initial);
@@ -1942,7 +1964,7 @@ export default function NBToFindView({
                           {isAdmin ? (
                             <button
                               type="button"
-                              onClick={() => handleToggleMonthActive(m.colLetter, m.value)}
+                              onClick={() => handleToggleMonthActive(getNbMonthKey(m, idx), m.value, m.colLetter || "")}
                               disabled={saving || loading}
                               style={{
                                 padding: "4px 8px",
@@ -2035,31 +2057,34 @@ export default function NBToFindView({
                 marginBottom: "20px",
               }}
             >
-              {currentFy.monthCols.map((m) => (
-                <div key={m.colLetter}>
-                  <label style={{ display: "block", fontSize: "11px", fontWeight: 700, color: "#475569", marginBottom: "4px" }}>
-                    {m.label}{isSysAdmin ? ` (${m.colLetter}${editingTargetsRow})` : ""}
-                  </label>
-                  <input
-                    type="text"
-                    value={targetInputs[m.colLetter] ?? ""}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setTargetInputs((prev) => ({ ...prev, [m.colLetter]: val }));
-                    }}
-                    placeholder={`${currencySymbol}0`}
-                    style={{
-                      width: "100%",
-                      padding: "6px 8px",
-                      fontSize: "13px",
-                      borderRadius: "4px",
-                      border: "1px solid #cbd5e1",
-                      outline: "none",
-                      boxSizing: "border-box",
-                    }}
-                  />
-                </div>
-              ))}
+              {currentFy.monthCols.map((m, idx) => {
+                const mk = getNbMonthKey(m, idx);
+                return (
+                  <div key={mk}>
+                    <label style={{ display: "block", fontSize: "11px", fontWeight: 700, color: "#475569", marginBottom: "4px" }}>
+                      {m.label}{isSysAdmin && m.colLetter ? ` (${m.colLetter}${editingTargetsRow})` : ""}
+                    </label>
+                    <input
+                      type="text"
+                      value={targetInputs[mk] ?? ""}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setTargetInputs((prev) => ({ ...prev, [mk]: val }));
+                      }}
+                      placeholder={`${currencySymbol}0`}
+                      style={{
+                        width: "100%",
+                        padding: "6px 8px",
+                        fontSize: "13px",
+                        borderRadius: "4px",
+                        border: "1px solid #cbd5e1",
+                        outline: "none",
+                        boxSizing: "border-box",
+                      }}
+                    />
+                  </div>
+                );
+              })}
             </div>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>

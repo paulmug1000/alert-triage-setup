@@ -151,6 +151,7 @@ export default async function handler(req, res) {
         noteId,
         body,
         scheduleBg,
+        expectedClientName: verifiedClientName,
       });
       return res.status(200).json({ success: true, ...result });
     }
@@ -162,19 +163,29 @@ export default async function handler(req, res) {
         noteId,
         status: action === "resolve" ? "resolved" : "open",
         scheduleBg,
+        expectedClientName: verifiedClientName,
       });
       return res.status(200).json({ success: true, ...result });
     }
 
     if (action === "edit") {
       const { noteId, body } = req.body || {};
-      const result = await editPulseNote({ sessionUser, noteId, body });
+      const result = await editPulseNote({
+        sessionUser,
+        noteId,
+        body,
+        expectedClientName: verifiedClientName,
+      });
       return res.status(200).json({ success: true, ...result });
     }
 
     if (action === "delete") {
       const { noteId } = req.body || {};
-      const result = await deletePulseNote({ sessionUser, noteId });
+      const result = await deletePulseNote({
+        sessionUser,
+        noteId,
+        expectedClientName: verifiedClientName,
+      });
       return res.status(200).json({ success: true, ...result });
     }
 

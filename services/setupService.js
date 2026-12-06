@@ -3341,14 +3341,47 @@ export async function provisionNewClientSystem({
 
   const cleanClientName = sanitizeFormulaInput(clientName.trim());
   const norm = normalizeKey(cleanClientName);
+  const safeAccountingTool = sanitizeFormulaInput(String(accountingTool || "None").trim() || "None");
+  const safeCrmTool = sanitizeFormulaInput(String(crmTool || "None").trim() || "None");
+  const safeCrmDrives = sanitizeFormulaInput(String(crmDrives || "NA").trim() || "NA");
   const needsClientSheet = clientMode === "sheet";
   const needsMasterSheet = masterMode === "sheet";
   const needsDriveFolder = needsClientSheet || needsMasterSheet;
+
+  if (isSupabaseConfigured()) {
+    const sb = getSupabaseAdmin();
+    if (sb) {
+      const { data: existingClient } = await sb
+        .from("clients")
+        .select("id, client_name")
+        .eq("normalized_key", norm)
+        .maybeSingle();
+      if (existingClient) {
+        const conflictErr = new Error(`A client matching "${existingClient.client_name || cleanClientName}" already exists.`);
+        conflictErr.statusCode = 409;
+        throw conflictErr;
+      }
+    }
+  }
 
   const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
   const sheets = (needsDriveFolder || !supaControlPlane) ? await getSheetsClient() : null;
   const drive = needsDriveFolder ? await getDriveClient() : null;
   if (!supaControlPlane && sheets) {
+    const autoCheckResp = await withRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: DEFAULT_AC_SHEET_ID,
+        range: "AutoUpdates!A2:A500",
+      })
+    ).catch(() => null);
+    const existingRow = (autoCheckResp?.data?.values || []).find(
+      (r) => normalizeKey(r?.[0] || "") === norm
+    );
+    if (existingRow) {
+      const conflictErr = new Error(`A client matching "${existingRow[0] || cleanClientName}" already exists.`);
+      conflictErr.statusCode = 409;
+      throw conflictErr;
+    }
     await ensureClientSetupTabs(sheets);
   }
 
@@ -3510,9 +3543,9 @@ export async function provisionNewClientSystem({
                 { range: "KeyInfo!C1", values: [[clientRefForSheet]] },
                 { range: "KeyInfo!D1", values: [[masterRefForSheet]] },
                 { range: "KeyInfo!G1", values: [[reconRefForSheet]] },
-                { range: "KeyInfo!Q4", values: [[accountingTool || "None"]] },
-                { range: "KeyInfo!Q8", values: [[crmTool || "None"]] },
-                { range: "KeyInfo!Q9", values: [[crmDrives || "NA"]] }
+                { range: "KeyInfo!Q4", values: [[safeAccountingTool]] },
+                { range: "KeyInfo!Q8", values: [[safeCrmTool]] },
+                { range: "KeyInfo!Q9", values: [[safeCrmDrives]] }
               ]
             },
             _bypassSupabaseVirtualSheet: true,

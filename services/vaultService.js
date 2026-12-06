@@ -15,7 +15,7 @@
  */
 
 import crypto from "crypto";
-import { redisClient } from "./redisClient.js";
+import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveClientNameBySheetId } from "./userPermissions.js";
@@ -651,7 +651,8 @@ export async function saveIntegrationTokens({
       accessToken: tokens.accessToken || "",
       refreshToken: tokens.refreshToken || "",
       idToken: tokens.idToken || "",
-      scope: tokens.scope || metadata.scope || ""
+      scope: tokens.scope || metadata.scope || "",
+      ...(tokens.azureClientSecret ? { azureClientSecret: tokens.azureClientSecret } : {}),
     };
     encryptedTokens = encryptPayload(sensitiveBundle, aad);
   }
@@ -1416,15 +1417,17 @@ export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTo
   const promise = (async () => {
     let hasRedisLock = false;
     const lockToken = crypto.randomUUID();
+    const LOCK_TTL_SECS = 25;
     try {
+      await ensureRedisConnected(500).catch(() => false);
       if (redisClient?.isOpen) {
-        // Try to acquire distributed Redis lock (valid for 20 seconds)
-        const acquired = await redisClient.set(redisLockKey, lockToken, { NX: true, EX: 20 });
+        // Try to acquire distributed Redis lock (valid for 25 seconds)
+        const acquired = await redisClient.set(redisLockKey, lockToken, { NX: true, EX: LOCK_TTL_SECS });
         if (!acquired) {
           console.log(`🔒 Token Broker: Another worker holds distributed lock for "${lockKey}". Waiting for fresh token...`);
-          // Spin-wait for up to 6 seconds for the active worker to finish and persist fresh tokens
-          for (let attempt = 0; attempt < 24; attempt++) {
-            await new Promise(r => setTimeout(r, 250));
+          // Spin-wait for up to ~18 seconds for the active worker to finish and persist fresh tokens
+          for (let attempt = 0; attempt < 60; attempt++) {
+            await new Promise(r => setTimeout(r, 300));
             if (getLatestTokenFn) {
               const fresh = await getLatestTokenFn();
               if (fresh && fresh.expiresIn >= 300) {
@@ -1433,7 +1436,22 @@ export async function refreshWithConcurrencyLock(lockKey, refreshFn, getLatestTo
               }
             }
           }
-          console.warn(`⚠️ Token Broker: Distributed lock wait timeout for "${lockKey}". Proceeding with local refresh attempt.`);
+          // Try once more to claim the lock in case the prior holder exited after releasing it
+          const retryAcquired = await redisClient.set(redisLockKey, lockToken, { NX: true, EX: LOCK_TTL_SECS });
+          if (!retryAcquired) {
+            if (getLatestTokenFn) {
+              const freshFinal = await getLatestTokenFn();
+              if (freshFinal && freshFinal.expiresIn >= 300) {
+                return freshFinal;
+              }
+            }
+            console.warn(`⚠️ Token Broker: Distributed lock wait timeout for "${lockKey}". Refusing unlocked concurrent refresh.`);
+            const contentionErr = new Error(`OAuth token refresh already in progress for "${lockKey}"; retry shortly.`);
+            contentionErr.code = "TOKEN_REFRESH_CONTENTION";
+            contentionErr.retryable = true;
+            throw contentionErr;
+          }
+          hasRedisLock = true;
         } else {
           hasRedisLock = true;
         }

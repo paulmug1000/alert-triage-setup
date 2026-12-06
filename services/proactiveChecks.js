@@ -5108,9 +5108,23 @@ export async function handleUpdatePartPaidDate(sheets, {
       throw new Error(`Invalid cell coordinate: ${cellCoord}`);
     }
     const cleanCellCoord = `${coordMatch[1].toUpperCase()}${parseInt(coordMatch[2], 10)}`;
+    const colLetters = coordMatch[1].toUpperCase();
     const parsedExpRow = parseInt(coordMatch[2], 10);
-    if (parsedExpRow < 12 || parsedExpRow > 228) {
-      throw new Error(`Invalid Outgoings row in cellCoord: ${cellCoord}`);
+    let colIdx = 0;
+    for (let i = 0; i < colLetters.length; i++) {
+      colIdx = colIdx * 26 + (colLetters.charCodeAt(i) - 64);
+    }
+    colIdx -= 1; // 0-indexed
+    const isEditableOutgoingsRow =
+      parsedExpRow !== 225 &&
+      parsedExpRow !== 226 &&
+      ((parsedExpRow >= 13 && parsedExpRow <= 110) || (parsedExpRow >= 126 && parsedExpRow <= 224));
+    const isEditableMonthlyCol =
+      (colIdx >= 6 && colIdx <= 17) ||
+      (colIdx >= 21 && colIdx <= 32) ||
+      (colIdx >= 36 && colIdx <= 47);
+    if (!isEditableOutgoingsRow || !isEditableMonthlyCol) {
+      throw new Error(`Invalid Outgoings cell coordinate: ${cellCoord}`);
     }
     cellCoord = cleanCellCoord;
 
@@ -5147,15 +5161,7 @@ export async function handleUpdatePartPaidDate(sheets, {
       updatedNote = `${updatedNote}\n\n[${timestamp}]: Expected pay date adjusted to ${formattedNewDate} by ${userEmail || "user"}.`;
     }
 
-    const match = cellCoord.match(/^([A-Z]+)(\d+)$/i);
-    if (!match) throw new Error(`Invalid cell coordinate: ${cellCoord}`);
-    const colLetters = match[1].toUpperCase();
-    const rowNum = parseInt(match[2], 10);
-    let colIdx = 0;
-    for (let i = 0; i < colLetters.length; i++) {
-      colIdx = colIdx * 26 + (colLetters.charCodeAt(i) - 64);
-    }
-    colIdx -= 1; // 0-indexed
+    const rowNum = parsedExpRow;
 
     await sheets.spreadsheets.batchUpdate({
       spreadsheetId: clientSheetId,

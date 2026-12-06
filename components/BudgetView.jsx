@@ -346,13 +346,23 @@ export default function BudgetView({
     }
   };
 
+  const fetchReqSeqRef = useRef(0);
+  const activeClientIdRef = useRef("");
+  activeClientIdRef.current = selectedClient?.clientSheetId
+    ? (cleanSheetId ? cleanSheetId(selectedClient.clientSheetId) : selectedClient.clientSheetId)
+    : (selectedClient?.masterSheetId || "");
+
   // Fetch Budget Data & Key Data with caching
   const fetchBudgetData = useCallback(async (client, bypassCache = false, silent = false) => {
     if (!client || (!client.clientSheetId && !client.masterSheetId)) return;
     const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+    const expectedKey = cleanId || client.masterSheetId || "";
+    const reqSeq = ++fetchReqSeqRef.current;
+    const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== expectedKey;
 
     const cached = (!bypassCache && !silent) ? getCachedClientData(client.clientSheetId, "budget") : null;
     if (cached?.data) {
+      if (isStale()) return;
       setBudgetData(cached.data);
       if (cached.data.defaultFyIndex !== undefined) {
         setSelectedFyIdx(cached.data.defaultFyIndex);
@@ -368,6 +378,7 @@ export default function BudgetView({
       if (inFlight) {
         try {
           await inFlight;
+          if (isStale()) return;
           const fresh = getCachedClientData(client.clientSheetId, "budget");
           if (fresh?.data) {
             setBudgetData(fresh.data);
@@ -380,6 +391,7 @@ export default function BudgetView({
         } catch { }
       }
     }
+    if (isStale()) return;
     if (!silent) setError(null);
     try {
       const [res, keyRes] = await Promise.all([
@@ -403,6 +415,7 @@ export default function BudgetView({
       ]);
 
       const data = await res.json();
+      if (isStale()) return;
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load budget data");
       }
@@ -414,16 +427,18 @@ export default function BudgetView({
 
       if (keyRes && keyRes.ok) {
         const kData = await keyRes.json();
+        if (isStale()) return;
         if (kData.success && kData.data) {
           setKeyData(kData.data);
           setCachedClientData(client.clientSheetId, "portal_key_data", kData.data);
         }
       }
     } catch (err) {
+      if (isStale()) return;
       console.error("fetchBudgetData error:", err);
       if (!silent) setError(err.message || "Failed to load budget data");
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && !isStale()) setLoading(false);
     }
   }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
@@ -834,10 +849,12 @@ export default function BudgetView({
   // CELL UPDATE HANDLER (OPTIMISTIC + PERSIST TO GOOGLE SHEETS)
   // ───────────────────────────────────────────────────────────────────────────
   const handleUpdateCell = async (sheetRow, colIdx, newValue, confirmFormulaOverride = false) => {
-    if (!selectedClient) return;
+    if (!isAdmin || !selectedClient) return;
+    const targetClient = selectedClient;
+    const targetKey = cleanSheetId ? cleanSheetId(targetClient.clientSheetId) : (targetClient.clientSheetId || targetClient.masterSheetId || "");
     const isConfirmedOverride = confirmFormulaOverride === true;
-    const clientKey = selectedClient.clientSheetId;
-    const masterKey = selectedClient.masterSheetId;
+    const clientKey = targetClient.clientSheetId;
+    const masterKey = targetClient.masterSheetId;
     const colLetter = colIndexToLetter(colIdx + 1);
 
     let displayVal = newValue;
@@ -894,18 +911,19 @@ export default function BudgetView({
           colIdx,
           value: newValue,
           rowDescription: rowDesc,
-          clientName: selectedClient.clientName,
+          clientName: targetClient.clientName,
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
 
       const data = await res.json();
+      if (activeClientIdRef.current !== targetKey) return;
       if (data?.requiresFormulaOverride) {
         setFormulaOverridePrompt({
           conflicts: data.formulaConflicts || [],
           message: data.error || "",
           onConfirmAction: () => handleUpdateCell(sheetRow, colIdx, newValue, true),
-          onCancelAction: () => fetchBudgetData(selectedClient, true),
+          onCancelAction: () => fetchBudgetData(targetClient, true),
         });
         return;
       }
@@ -920,8 +938,10 @@ export default function BudgetView({
       setTimeout(() => setSaveSuccessMsg(""), 3000);
     } catch (err) {
       console.error("update_view_cell error:", err);
-      setError(err.message || "Failed to update value");
-      fetchBudgetData(selectedClient, true);
+      if (activeClientIdRef.current === targetKey) {
+        setError(err.message || "Failed to update value");
+        fetchBudgetData(targetClient, true);
+      }
     }
   };
 
@@ -930,6 +950,7 @@ export default function BudgetView({
   // ───────────────────────────────────────────────────────────────────────────
   const handleOpenNoteModal = (sheetRow, colIdx, title, subtitle = "") => {
     const currentNote = matrix[sheetRow - 1]?.[colIdx]?.note || "";
+    if (!isAdmin && !currentNote) return;
     const cleanTitle = !isSysAdmin && title ? title.replace(/^Cell note:\s*/i, "Note: ") : (title || (isSysAdmin ? "Cell note" : "Note"));
     const cleanSubtitle = isSysAdmin
       ? (subtitle || `Budget row ${sheetRow}, column ${colIndexToLetter(colIdx + 1)}`)
@@ -944,10 +965,12 @@ export default function BudgetView({
   };
 
   const handleSaveCellNote = async (newNote) => {
-    if (!noteModalData || !selectedClient) return;
+    if (!isAdmin || !noteModalData || !selectedClient) return;
+    const targetClient = selectedClient;
+    const targetKey = cleanSheetId ? cleanSheetId(targetClient.clientSheetId) : (targetClient.clientSheetId || targetClient.masterSheetId || "");
     const { sheetRow, colIdx } = noteModalData;
-    const clientKey = selectedClient.clientSheetId || selectedClient.clientSpreadsheetId || selectedClient.spreadsheetId;
-    const masterKey = selectedClient.masterSpreadsheetId || selectedClient.masterSheetId;
+    const clientKey = targetClient.clientSheetId || targetClient.clientSpreadsheetId || targetClient.spreadsheetId;
+    const masterKey = targetClient.masterSpreadsheetId || targetClient.masterSheetId;
 
     // Optimistically update local matrix
     setBudgetData((prev) => {
@@ -975,11 +998,12 @@ export default function BudgetView({
           sheetRow,
           colIdx,
           note: newNote,
-          clientName: selectedClient.clientName,
+          clientName: targetClient.clientName,
         }),
       });
 
       const data = await res.json();
+      if (activeClientIdRef.current !== targetKey) return;
       if (!res.ok || !data.success) {
         throw new Error(data?.error || "Failed to update note");
       }
@@ -988,8 +1012,10 @@ export default function BudgetView({
       setTimeout(() => setSaveSuccessMsg(""), 3000);
     } catch (err) {
       console.error("update_cell_note error:", err);
-      setError(err.message || "Failed to update note");
-      fetchBudgetData(selectedClient, true);
+      if (activeClientIdRef.current === targetKey) {
+        setError(err.message || "Failed to update note");
+        fetchBudgetData(targetClient, true);
+      }
       throw err;
     }
   };
@@ -998,7 +1024,9 @@ export default function BudgetView({
   // SPREAD ROW HANDLER (FOR ROWS 5 & 13 ACROSS ACTIVE FY)
   // ───────────────────────────────────────────────────────────────────────────
   const handleSpreadRow = async (sheetRow, annualValStr, confirmFormulaOverride = false) => {
-    if (!selectedClient || !sheetRow) return;
+    if (!isAdmin || !selectedClient || !sheetRow) return;
+    const targetClient = selectedClient;
+    const targetKey = cleanSheetId ? cleanSheetId(targetClient.clientSheetId) : (targetClient.clientSheetId || targetClient.masterSheetId || "");
     const isConfirmedOverride = confirmFormulaOverride === true;
     const cleanNum = parseNum(annualValStr);
     const monthlyVal = Math.round(cleanNum / 12);
@@ -1059,6 +1087,7 @@ export default function BudgetView({
       });
 
       const data = await res.json();
+      if (activeClientIdRef.current !== targetKey) return;
       if (data?.requiresFormulaOverride) {
         setSavingSpread(false);
         setSpreadModal((prev) => ({ ...prev, isOpen: false }));
@@ -1066,7 +1095,7 @@ export default function BudgetView({
           conflicts: data.formulaConflicts || [],
           message: data.error || "",
           onConfirmAction: () => handleSpreadRow(sheetRow, annualValStr, true),
-          onCancelAction: () => fetchBudgetData(selectedClient, true),
+          onCancelAction: () => fetchBudgetData(targetClient, true),
         });
         return;
       }
@@ -1081,8 +1110,10 @@ export default function BudgetView({
       setTimeout(() => setSaveSuccessMsg(""), 3500);
     } catch (err) {
       console.error("spread_view_row error:", err);
-      setError(err.message || "Failed to spread row");
-      fetchBudgetData(selectedClient, true);
+      if (activeClientIdRef.current === targetKey) {
+        setError(err.message || "Failed to spread row");
+        fetchBudgetData(targetClient, true);
+      }
     } finally {
       setSavingSpread(false);
       setSpreadModal((prev) => ({ ...prev, isOpen: false }));
@@ -1091,6 +1122,7 @@ export default function BudgetView({
 
   // Helper for cell editable options
   const getEditableOpts = (sheetRow, colIdx, cellValue) => {
+    if (!isAdmin) return null;
     const isEditable = isBudgetCellEditable(sheetRow, colIdx);
     if (!isEditable) return null;
 
@@ -1772,7 +1804,7 @@ export default function BudgetView({
                       >
                         <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
                           <span>{r.label}</span>
-                          {r.isEditable && (
+                          {isAdmin && r.isEditable && (
                             <div style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
                               <span
                                 style={{
@@ -1809,7 +1841,7 @@ export default function BudgetView({
                                 }}
                                 title="Spread an annual amount evenly across all 12 months"
                               >
-                                ⚡ Spread
+                                Spread
                               </button>
                             </div>
                           )}
@@ -2354,7 +2386,7 @@ export default function BudgetView({
                   <span style={{ fontWeight: 600, color: "#7e22ce" }}>Making up CoS target{isSysAdmin ? " (B142)" : ""}:</span>
                   {savingKey === "142_1" ? (
                     <Spinner size={12} color="#7e22ce" />
-                  ) : isEditingCosTarget ? (
+                  ) : isAdmin && isEditingCosTarget ? (
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
                       <input
                         type="text"
@@ -2389,7 +2421,7 @@ export default function BudgetView({
                         }}
                       />
                     </div>
-                  ) : (
+                  ) : isAdmin ? (
                     <button
                       type="button"
                       onClick={() => {
@@ -2408,8 +2440,22 @@ export default function BudgetView({
                       }}
                       title="Click to edit desired CoS %"
                     >
-                      {matrix[141]?.[1]?.v || "50%"} ✏️
+                      {matrix[141]?.[1]?.v || "50%"}
                     </button>
+                  ) : (
+                    <span
+                      style={{
+                        background: "#f3e8ff",
+                        border: "1px solid #d8b4fe",
+                        color: "#6b21a8",
+                        fontWeight: 700,
+                        fontSize: "12px",
+                        padding: "1px 8px",
+                        borderRadius: "4px",
+                      }}
+                    >
+                      {matrix[141]?.[1]?.v || "50%"}
+                    </span>
                   )}
                 </div>
               </div>
@@ -3038,6 +3084,7 @@ export default function BudgetView({
         title={noteModalData?.title || (isSysAdmin ? "Cell note" : "Note")}
         subtitle={noteModalData?.subtitle || ""}
         initialNote={noteModalData?.initialNote || ""}
+        readOnly={!isAdmin}
         onSave={handleSaveCellNote}
         onClose={() => setNoteModalData(null)}
       />

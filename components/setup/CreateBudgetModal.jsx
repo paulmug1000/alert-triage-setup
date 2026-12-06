@@ -124,7 +124,21 @@ export default function CreateBudgetModal({
   };
 
   useEffect(() => {
-    if (!isOpen || !clientName) return;
+    loadReqIdRef.current++;
+    if (abortRef.current) abortRef.current.abort();
+    setData(null);
+    setFeedback(null);
+    setRevenueRows({ confirmed: {}, pipeline: {}, nbToFind: {} });
+    setDirectCostRows({ confirmed: {}, pipeline: {}, nbToFind: {} });
+    setSalaryRows([]);
+    setDividendRow({ name: "Div in lieu of salary", deliveryPct: 0, monthlyValues: {} });
+    setContractorRows([]);
+    setMakingUpCosPct("0");
+    setExpenseRows([]);
+    if (!isOpen || !clientName) {
+      setLoading(false);
+      return;
+    }
     loadSeededBudget();
     return () => {
       if (abortRef.current) abortRef.current.abort();

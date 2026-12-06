@@ -1,7 +1,8 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
-import { assertSetupClientSheetBinding, unwrapSheetId } from "../../../services/userPermissions.js";
+import { assertSetupClientSheetBinding, canAccessPma, unwrapSheetId } from "../../../services/userPermissions.js";
 import { fetchExpenseAttachmentBinaryForClient } from "../../../services/workspaces.js";
+import { buildSafeAttachmentHeaders_ } from "../../../services/expenseDetailsService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 export const config = {
@@ -19,6 +20,9 @@ export default async function handler(req, res) {
   const sessionUser = await resolveLiveSessionUser(req, res);
   if (!sessionUser) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
+  }
+  if (!canAccessPma(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Access restricted to PMA." });
   }
 
   const rl = await checkRateLimit(
@@ -96,14 +100,13 @@ export default async function handler(req, res) {
       });
     }
 
-    const wantInline = disposition === "inline" && result.allowInline;
-    const dispType = wantInline ? "inline" : "attachment";
+    const safeHeaders = buildSafeAttachmentHeaders_(result.fileName, disposition, result.allowInline);
     res.setHeader("Content-Type", result.mimeType);
-    res.setHeader("Content-Disposition", `${dispType}; filename="${result.fileName}"`);
+    res.setHeader("Content-Disposition", safeHeaders.contentDisposition);
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
-    res.setHeader("X-Pulse-Attachment-Filename", result.fileName);
+    res.setHeader("X-Pulse-Attachment-Filename", safeHeaders.headerFilename);
     return res.status(200).send(result.buffer);
   } catch (err) {
     console.error("❌ /api/pma/expense-attachment error:", err);

@@ -4,6 +4,36 @@ import Spinner from "./Spinner";
 import { useAuth } from "../hooks/useAuth";
 import { buildAlignedComparison, summarizeSettlementVariances } from "../utils/cashflowComparisonHelpers";
 import EditClientSelector from "./EditClientSelector";
+import { cashRowNumToKey } from "../utils/cashRowKeys";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+
+const getReconRowKey = (rowOrObj) => {
+  if (!rowOrObj) return "";
+  if (rowOrObj.rowKey) return rowOrObj.rowKey;
+  if (rowOrObj.sheetRow) return cashRowNumToKey(rowOrObj.sheetRow) || `t1_recon_${rowOrObj.sheetRow}`;
+  return "";
+};
+
+const getReconTargetAdjRowKey = (row) => {
+  if (!row) return null;
+  if (row.targetAdjustmentRowKey) return row.targetAdjustmentRowKey;
+  if (row.targetAdjustmentRow) return cashRowNumToKey(row.targetAdjustmentRow) || `t1_recon_${row.targetAdjustmentRow}`;
+  return null;
+};
+
+const DEFAULT_RECON_ADJ_ROW_KEY_BY_TYPE = {
+  confirmed_cash: cashRowNumToKey(7),
+  salaries: cashRowNumToKey(9),
+  dividends: cashRowNumToKey(11),
+  contractors: cashRowNumToKey(13),
+  direct_costs: cashRowNumToKey(15),
+  other_expenses: cashRowNumToKey(17),
+  corporation_tax: cashRowNumToKey(20),
+  vat: cashRowNumToKey(22),
+  non_operating_income: cashRowNumToKey(25),
+  non_operating_expenses: cashRowNumToKey(27),
+  other_cash_movements: cashRowNumToKey(30),
+};
 
 const CashflowWorkbenchView = dynamic(() => import("./CashflowWorkbenchView"), { ssr: false });
 
@@ -127,8 +157,9 @@ export default function CashflowReconTab({
   const handleApplySalariesNote = async () => {
     if (!reconData?.generatedSalariesNote || !currentClientInfo) return;
     const salariesRowObj = (reconData?.rows || []).find(r => r.mappedItemType === "salaries");
-    const targetAdjRow = salariesRowObj?.targetAdjustmentRow || 9;
-    if (!targetCol) return;
+    const targetAdjKey = getReconTargetAdjRowKey(salariesRowObj) || cashRowNumToKey(9);
+    const targetAdjRow = salariesRowObj?.targetAdjustmentRow ?? null;
+    if (!targetCol || !targetAdjKey) return;
 
     setApplyingSalariesNote(true);
     try {
@@ -139,7 +170,8 @@ export default function CashflowReconTab({
           action: "update_cash_cell_note",
           clientSheetId: currentClientInfo.clientSheetId,
           cashTabSheetId: reconData.cashTabSheetId,
-          sheetRow: targetAdjRow,
+          rowKey: targetAdjKey,
+          ...(targetAdjRow ? { sheetRow: targetAdjRow } : {}),
           colIdx: targetCol.colIdx,
           note: reconData.generatedSalariesNote,
           clientName: selectedClient,
@@ -153,7 +185,7 @@ export default function CashflowReconTab({
       setReconData(prev => {
         if (!prev) return prev;
         const newRows = prev.rows.map(r => {
-          if (r.sheetRow !== targetAdjRow) return r;
+          if (getReconRowKey(r) !== targetAdjKey) return r;
           const newCells = r.cells.map(c => {
             if (c.colIdx !== targetCol.colIdx) return c;
             return { ...c, note: reconData.generatedSalariesNote };
@@ -172,6 +204,7 @@ export default function CashflowReconTab({
 
   const handleApplyVarianceNote = async (baseRow, adjRow, adjCell) => {
     if (!adjRow || !adjCell || !currentClientInfo || !reconData) return;
+    const adjKey = getReconRowKey(adjRow);
     const mappedType = baseRow?.mappedItemType || adjRow?.mappedItemType || "";
     const varSummary = getSettlementVarianceForType(mappedType);
     if (!varSummary?.items?.length) return;
@@ -210,7 +243,8 @@ export default function CashflowReconTab({
           action: "update_cash_cell_note",
           clientSheetId: currentClientInfo.clientSheetId,
           cashTabSheetId: reconData.cashTabSheetId,
-          sheetRow: adjRow.sheetRow,
+          rowKey: adjKey,
+          ...(adjRow.sheetRow ? { sheetRow: adjRow.sheetRow } : {}),
           colIdx: adjCell.colIdx,
           note: finalNote,
           clientName: selectedClient,
@@ -223,7 +257,7 @@ export default function CashflowReconTab({
       setReconData(prev => {
         if (!prev) return prev;
         const newRows = prev.rows.map(r => {
-          if (r.sheetRow !== adjRow.sheetRow) return r;
+          if (getReconRowKey(r) !== adjKey) return r;
           const newCells = r.cells.map(c => {
             if (c.colIdx !== adjCell.colIdx) return c;
             return { ...c, note: finalNote };
@@ -380,6 +414,10 @@ export default function CashflowReconTab({
     return `${shifted.getFullYear()}-${String(shifted.getMonth() + 1).padStart(2, "0")}`;
   }, [eomMonthKey, monthDelta]);
 
+  const loadReqSeqRef = useRef(0);
+  const activeClientMonthKeyRef = useRef("");
+  activeClientMonthKeyRef.current = `${selectedClient || ""}::${effectiveMonthKey || ""}`;
+
   // Load Cashflow Recon Data
   const loadData = useCallback(async (clientNameToLoad, { silent = false } = {}) => {
     const targetName = clientNameToLoad || selectedClient;
@@ -388,6 +426,10 @@ export default function CashflowReconTab({
       setReconData(null);
       return;
     }
+
+    const reqSeq = ++loadReqSeqRef.current;
+    const expectedKey = `${targetName || ""}::${effectiveMonthKey || ""}`;
+    const isStale = () => loadReqSeqRef.current !== reqSeq || activeClientMonthKeyRef.current !== expectedKey;
 
     if (silent) {
       setIsRefreshing(true);
@@ -411,18 +453,22 @@ export default function CashflowReconTab({
         })
       });
       const data = await resp.json();
-      if (!data.success) {
-        throw new Error(data.error || "Failed to load cashflow recon data");
+      if (isStale()) return;
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to load cashflow recon data");
       }
       setReconData(data);
     } catch (err) {
+      if (isStale()) return;
       console.error("Error loading cashflow recon data:", err);
       setError(err.message);
     } finally {
-      if (silent) {
-        setIsRefreshing(false);
-      } else {
-        setLoading(false);
+      if (!isStale()) {
+        if (silent) {
+          setIsRefreshing(false);
+        } else {
+          setLoading(false);
+        }
       }
     }
   }, [selectedClient, allOutgoingsClients, effectiveMonthKey, automationCommanderSheetId]);
@@ -747,26 +793,34 @@ export default function CashflowReconTab({
 
   // Helper: check if recon figure is actively in use for a row
   const isReconUsedForRow = useCallback((row) => {
-    if (!row.mappedItemType || !row.targetAdjustmentRow || !effectiveReconActuals || !reconData?.rows) return false;
+    const adjKey = getReconTargetAdjRowKey(row);
+    if (!row.mappedItemType || !adjKey || !effectiveReconActuals || !reconData?.rows) return false;
 
-    // Check destination adjustment cell formula in target month column
-    const adjRowObj = reconData.rows.find(r => r.sheetRow === row.targetAdjustmentRow);
+    const adjRowObj = reconData.rows.find(r => getReconRowKey(r) === adjKey);
     const adjCell = adjRowObj?.cells.find(c => c.colIdx === targetCol?.colIdx);
+    let reconVal = 0;
+    if (row.mappedItemType === "confirmed_cash") reconVal = effectiveReconActuals.revenue;
+    else if (row.mappedItemType === "salaries") reconVal = effectiveReconActuals.salaries;
+    else if (row.mappedItemType === "dividends") reconVal = effectiveReconActuals.dividends;
+    else if (row.mappedItemType === "contractors") reconVal = effectiveReconActuals.contractors;
+    else if (row.mappedItemType === "direct_costs") reconVal = effectiveReconActuals.directCosts;
+    else if (row.mappedItemType === "other_expenses") reconVal = effectiveReconActuals.outgoings;
+    else if (row.mappedItemType === "corporation_tax") reconVal = effectiveReconActuals.corpTax;
+    else if (row.mappedItemType === "vat") reconVal = effectiveReconActuals.vat;
+    else if (row.mappedItemType === "non_operating_income") reconVal = effectiveReconActuals.nonOperatingIncome;
+    else if (row.mappedItemType === "non_operating_expenses") reconVal = effectiveReconActuals.nonOperatingExpenses;
+    else if (row.mappedItemType === "other_cash_movements") reconVal = effectiveReconActuals.other;
+
+    if (
+      adjCell?.hasFormula &&
+      adjCell?.reconMatchedTargetAmount !== null &&
+      adjCell?.reconMatchedTargetAmount !== undefined &&
+      Math.abs(adjCell.reconMatchedTargetAmount - Number(reconVal || 0)) < 0.01
+    ) {
+      return true;
+    }
     const raw = adjCell?.rawVal;
     if (typeof raw === "string" && (raw.startsWith("=") || /^['’]=/.test(raw))) {
-      let reconVal = 0;
-      if (row.mappedItemType === "confirmed_cash") reconVal = effectiveReconActuals.revenue;
-      else if (row.mappedItemType === "salaries") reconVal = effectiveReconActuals.salaries;
-      else if (row.mappedItemType === "dividends") reconVal = effectiveReconActuals.dividends;
-      else if (row.mappedItemType === "contractors") reconVal = effectiveReconActuals.contractors;
-      else if (row.mappedItemType === "direct_costs") reconVal = effectiveReconActuals.directCosts;
-      else if (row.mappedItemType === "other_expenses") reconVal = effectiveReconActuals.outgoings;
-      else if (row.mappedItemType === "corporation_tax") reconVal = effectiveReconActuals.corpTax;
-      else if (row.mappedItemType === "vat") reconVal = effectiveReconActuals.vat;
-      else if (row.mappedItemType === "non_operating_income") reconVal = effectiveReconActuals.nonOperatingIncome;
-      else if (row.mappedItemType === "non_operating_expenses") reconVal = effectiveReconActuals.nonOperatingExpenses;
-      else if (row.mappedItemType === "other_cash_movements") reconVal = effectiveReconActuals.other;
-
       const reconFixed = reconVal !== undefined && reconVal !== null ? Number(reconVal).toFixed(2) : "";
       if (reconFixed && (raw.includes(reconFixed) || raw.replace(/^['’]/, "").includes(reconFixed))) {
         return true;
@@ -777,11 +831,19 @@ export default function CashflowReconTab({
 
   // Helper: check if combined transfer recon figure is actively in use on VAT adjustment row
   const isReconUsedForTransfer = useCallback((elem) => {
-    const vatAdjRowNum = elem?.vatAdjRow?.sheetRow;
-    if (!vatAdjRowNum || !reconData?.rows || combinedTransferTxVal === null) return false;
+    const vatAdjKey = getReconRowKey(elem?.vatAdjRow);
+    if (!vatAdjKey || !reconData?.rows || combinedTransferTxVal === null) return false;
 
-    const adjRowObj = reconData.rows.find(r => r.sheetRow === vatAdjRowNum);
+    const adjRowObj = reconData.rows.find(r => getReconRowKey(r) === vatAdjKey);
     const adjCell = adjRowObj?.cells.find(c => c.colIdx === targetCol?.colIdx);
+    if (
+      adjCell?.isReconTransferFormula &&
+      adjCell?.reconMatchedTargetAmount !== null &&
+      adjCell?.reconMatchedTargetAmount !== undefined &&
+      Math.abs(adjCell.reconMatchedTargetAmount - combinedTransferTxVal) < 0.01
+    ) {
+      return true;
+    }
     const raw = adjCell?.rawVal;
     if (typeof raw === "string" && (raw.startsWith("=") || /^['’]=/.test(raw))) {
       const cleanRaw = raw.replace(/^['’]/, "").toUpperCase();
@@ -795,9 +857,10 @@ export default function CashflowReconTab({
   }, [reconData, combinedTransferTxVal, targetCol]);
 
   // Handle Mark Resolved Toggle
-  const handleToggleResolved = async (cell) => {
+  const handleToggleResolved = async (cell, fallbackRowKey = "") => {
     if (!reconData || !currentClientInfo || !cell) return;
-    const cellKey = `${cell.sheetRow}_${cell.colIdx}`;
+    const cellRowKey = getReconRowKey(cell) || fallbackRowKey;
+    const cellKey = `${cellRowKey}_${cell.colIdx}`;
     if (resolvingCellKey === cellKey) return;
     const targetState = !cell.isResolved;
     setResolvingCellKey(cellKey);
@@ -810,7 +873,8 @@ export default function CashflowReconTab({
           action: "toggle_cash_cell_resolved",
           clientSheetId: currentClientInfo.clientSheetId,
           cashTabSheetId: reconData.cashTabSheetId,
-          sheetRow: cell.sheetRow,
+          rowKey: cellRowKey,
+          ...(cell.sheetRow ? { sheetRow: cell.sheetRow } : {}),
           colIdx: cell.colIdx,
           resolved: targetState,
           clientName: selectedClient,
@@ -824,7 +888,7 @@ export default function CashflowReconTab({
       setReconData(prev => {
         if (!prev) return prev;
         const newRows = prev.rows.map(r => {
-          if (r.sheetRow !== cell.sheetRow) return r;
+          if (getReconRowKey(r) !== cellRowKey) return r;
           const newCells = r.cells.map(c => {
             if (c.colIdx !== cell.colIdx) return c;
             return {
@@ -837,7 +901,11 @@ export default function CashflowReconTab({
         });
         return { ...prev, rows: newRows };
       });
-      setSuccessMsg(isAdmin ? (targetState ? `Cell ${cell.colLetter}${cell.sheetRow} marked resolved.` : `Cell ${cell.colLetter}${cell.sheetRow} un-marked.`) : (targetState ? "Item marked resolved." : "Item unmarked."));
+      setSuccessMsg(
+        isAdmin && cell.colLetter && cell.sheetRow
+          ? (targetState ? `Cell ${cell.colLetter}${cell.sheetRow} marked resolved.` : `Cell ${cell.colLetter}${cell.sheetRow} un-marked.`)
+          : (targetState ? "Item marked resolved." : "Item unmarked.")
+      );
     } catch (err) {
       console.error("Error toggling resolved:", err);
       setError(err.message);
@@ -848,15 +916,17 @@ export default function CashflowReconTab({
 
   // Open Edit Cell Modal / Input
   const handleStartEdit = (row, cell) => {
-    const colObj = (reconData?.selectedCols || []).find(c => c.colIdx === cell.colIdx || c.colLetter === cell.colLetter);
-    const parentBaseRow = (reconData?.rows || []).find(r => r.targetAdjustmentRow === row.sheetRow);
+    const colObj = (reconData?.selectedCols || []).find(c => c.colIdx === cell.colIdx || (cell.colLetter && c.colLetter === cell.colLetter));
+    const adjKey = getReconRowKey(row);
+    const parentBaseRow = (reconData?.rows || []).find(r => getReconTargetAdjRowKey(r) === adjKey);
     const mappedType = row.mappedItemType || parentBaseRow?.mappedItemType || "";
     const curNum = (cell?.numVal !== undefined && cell?.numVal !== null) ? cell.numVal : parseAmount(cell?.v);
 
     setEditingCell({
-      sheetRow: row.sheetRow,
+      rowKey: adjKey,
+      sheetRow: row.sheetRow ?? null,
       colIdx: cell.colIdx,
-      colLetter: cell.colLetter,
+      colLetter: cell.colLetter || colObj?.colLetter || "",
       colLabel: colObj?.label || reconData?.targetMonthLabel || "",
       label: row.label,
       mappedItemType: mappedType,
@@ -866,7 +936,7 @@ export default function CashflowReconTab({
     });
     const rawStr = cell.rawVal !== null && cell.rawVal !== undefined ? String(cell.rawVal) : (cell.v || "");
     const cleanRaw = rawStr.replace(/^['’]=/, "=");
-    if (!isAdmin && cleanRaw.startsWith("=")) {
+    if (!isAdmin && (cleanRaw.startsWith("=") || cell.hasFormula)) {
       const displayNum = cell.v ? String(cell.v).replace(/[£,\s]/g, "") : "0";
       setEditValue(displayNum);
     } else {
@@ -894,20 +964,56 @@ export default function CashflowReconTab({
   };
 
   // Optimistically update adjustment cell(s) and summary rows in local state so the table updates in place without flashing
-  const applyOptimisticCellUpdates = useCallback((adjustmentsList = [], colLetter, resolvedRowNums = []) => {
+  const applyOptimisticCellUpdates = useCallback((adjustmentsList = [], colSelector = null, resolvedTargets = []) => {
     setReconData(prev => {
       if (!prev || !prev.rows) return prev;
-      const targetColObj = (prev.selectedCols || []).find(c => c.colLetter === colLetter) ||
+      const targetColObj =
+        (typeof colSelector === "object" && colSelector !== null
+          ? (prev.selectedCols || []).find(
+              c => c.colIdx === colSelector.colIdx || (colSelector.colLetter && c.colLetter === colSelector.colLetter)
+            )
+          : (prev.selectedCols || []).find(c => colSelector && c.colLetter === colSelector)) ||
         (prev.selectedCols || []).find(c => c.type === "target");
       if (!targetColObj) return prev;
       const colIdx = targetColObj.colIdx;
+      const colLetter = targetColObj.colLetter || (typeof colSelector === "string" ? colSelector : colSelector?.colLetter || "");
 
-      const resolvedSet = new Set(resolvedRowNums);
+      const resolvedSet = new Set(resolvedTargets);
       const adjMap = new Map();
       let totalDelta = 0;
 
-      adjustmentsList.forEach(({ sheetRow, rawVal, note }) => {
-        const adjRow = prev.rows.find(r => r.sheetRow === sheetRow);
+      const resolveSpecNumeric = (spec) => {
+        if (!spec || typeof spec !== "object") return null;
+        if (spec.kind === "single_recon") {
+          const refRow = prev.rows.find(r => getReconRowKey(r) === spec.baseRowKey);
+          const refCell = refRow?.cells.find(c => c.colIdx === colIdx);
+          const refVal = (refCell?.numVal !== undefined && refCell?.numVal !== null) ? refCell.numVal : parseAmount(refCell?.v);
+          return Number(spec.actualAmount) - refVal;
+        }
+        if (spec.kind === "transfer_recon") {
+          const sumKeys = [spec.corpBaseRowKey, spec.corpAdjRowKey, spec.vatBaseRowKey];
+          let sumRef = 0;
+          sumKeys.forEach(rk => {
+            const refRow = prev.rows.find(r => getReconRowKey(r) === rk);
+            const refCell = refRow?.cells.find(c => c.colIdx === colIdx);
+            const refVal = (refCell?.numVal !== undefined && refCell?.numVal !== null) ? refCell.numVal : parseAmount(refCell?.v);
+            sumRef += refVal;
+          });
+          return Number(spec.actualAmount) - sumRef;
+        }
+        if (spec.kind === "linked_offset") {
+          const refRow = prev.rows.find(r => getReconRowKey(r) === spec.sourceRowKey);
+          const refCell = refRow?.cells.find(c => c.colIdx === spec.targetColIdx);
+          const refVal = (refCell?.numVal !== undefined && refCell?.numVal !== null) ? refCell.numVal : parseAmount(refCell?.v);
+          return -refVal;
+        }
+        return null;
+      };
+
+      adjustmentsList.forEach(({ rowKey, sheetRow, rawVal, expectedNumVal, formulaSpec, note }) => {
+        const adjKey = rowKey || (sheetRow ? cashRowNumToKey(sheetRow) || `t1_recon_${sheetRow}` : "");
+        if (!adjKey) return;
+        const adjRow = prev.rows.find(r => getReconRowKey(r) === adjKey);
         const adjCell = adjRow?.cells.find(c => c.colIdx === colIdx);
         const oldVal = (adjCell?.numVal !== undefined && adjCell?.numVal !== null) ? adjCell.numVal : parseAmount(adjCell?.v);
         let newNumVal = null;
@@ -917,7 +1023,11 @@ export default function CashflowReconTab({
         const sumFormulaMatch = str.match(/^=\s*(-?\d+(?:\.\d+)?)\s*-\s*SUM\(\s*([A-Z]+)(\d+)\s*:\s*([A-Z]+)(\d+)\s*\)$/i);
         const addFormulaMatch = str.match(/^=\s*(-?\d+(?:\.\d+)?)\s*-\s*\(\s*([A-Z]+)(\d+)\s*\+\s*([A-Z]+)(\d+)\s*\+\s*([A-Z]+)(\d+)\s*\)$/i);
         const negCellMatch = str.match(/^=\s*-\s*([A-Z]+)(\d+)$/i);
-        if (formulaMatch) {
+        if (typeof expectedNumVal === "number" && Number.isFinite(expectedNumVal)) {
+          newNumVal = expectedNumVal;
+        } else if (formulaSpec) {
+          newNumVal = resolveSpecNumeric(formulaSpec);
+        } else if (formulaMatch) {
           const targetTotal = parseFloat(formulaMatch[1]);
           const refRowNum = parseInt(formulaMatch[3], 10);
           const refRow = prev.rows.find(r => r.sheetRow === refRowNum);
@@ -965,9 +1075,9 @@ export default function CashflowReconTab({
         if (newNumVal !== null && !isNaN(newNumVal)) {
           const delta = newNumVal - oldVal;
           totalDelta += delta;
-          adjMap.set(sheetRow, { rawVal: str, newNumVal, delta, note });
+          adjMap.set(adjKey, { rawVal: str, formulaSpec, newNumVal, delta, note });
         } else {
-          adjMap.set(sheetRow, { rawVal: str, newNumVal: null, delta: 0, note });
+          adjMap.set(adjKey, { rawVal: str, formulaSpec, newNumVal: null, delta: 0, note });
         }
       });
 
@@ -975,8 +1085,9 @@ export default function CashflowReconTab({
       const closingRowNum = closingRowObj?.sheetRow;
 
       const newRows = prev.rows.map(r => {
-        const adjUpdate = adjMap.get(r.sheetRow);
-        const isResolvedTarget = resolvedSet.has(r.sheetRow);
+        const rKey = getReconRowKey(r);
+        const adjUpdate = adjMap.get(rKey);
+        const isResolvedTarget = resolvedSet.has(rKey) || (r.sheetRow && resolvedSet.has(r.sheetRow));
         const lowerLabel = (r.label || "").toLowerCase().trim();
         const isNetRow = lowerLabel.includes("net cash movement");
         const isClosingRow = lowerLabel === "closing balance";
@@ -994,7 +1105,15 @@ export default function CashflowReconTab({
             updated.bg = RESOLVED_GREEN;
           }
           if (adjUpdate) {
-            updated.rawVal = adjUpdate.rawVal;
+            if (adjUpdate.rawVal !== undefined) updated.rawVal = adjUpdate.rawVal;
+            if (adjUpdate.formulaSpec) {
+              updated.hasFormula = true;
+              if (adjUpdate.formulaSpec.kind === "single_recon" || adjUpdate.formulaSpec.kind === "transfer_recon") {
+                updated.reconMatchedTargetAmount = Number(adjUpdate.formulaSpec.actualAmount);
+              }
+              if (adjUpdate.formulaSpec.kind === "transfer_recon") updated.isReconTransferFormula = true;
+              if (adjUpdate.formulaSpec.kind === "linked_offset") updated.isLinkedNextOffset = true;
+            }
             if (adjUpdate.newNumVal !== null) {
               updated.numVal = adjUpdate.newNumVal;
               updated.v = formatGBP(adjUpdate.newNumVal);
@@ -1010,7 +1129,10 @@ export default function CashflowReconTab({
           } else if (totalDelta !== 0 && isDiffRow && String(c.v || "").trim() !== "") {
             const curNum = (c.numVal !== undefined && c.numVal !== null) ? c.numVal : parseAmount(c.v);
             const rawUpper = String(c.rawVal || "").toUpperCase();
-            const isSubtracted = closingRowNum && rawUpper.includes(`-${colLetter.toUpperCase()}${closingRowNum}`);
+            const isSubtracted = Boolean(
+              c.isClosingSubtracted ||
+              (closingRowNum && colLetter && rawUpper.includes(`-${colLetter.toUpperCase()}${closingRowNum}`))
+            );
             const diffDelta = isSubtracted ? -totalDelta : totalDelta;
             const nextNum = curNum + diffDelta;
             updated.numVal = nextNum;
@@ -1038,8 +1160,8 @@ export default function CashflowReconTab({
       const noteChanged = finalNote !== String(targetEdit.currentNote || "").trim();
 
       applyOptimisticCellUpdates(
-        [{ sheetRow: targetEdit.sheetRow, rawVal: cleanVal, note: noteChanged ? finalNote : undefined }],
-        targetEdit.colLetter
+        [{ rowKey: targetEdit.rowKey, sheetRow: targetEdit.sheetRow, rawVal: cleanVal, note: noteChanged ? finalNote : undefined }],
+        { colIdx: targetEdit.colIdx, colLetter: targetEdit.colLetter }
       );
 
       const res = await fetch("/api/triage", {
@@ -1048,8 +1170,10 @@ export default function CashflowReconTab({
         body: JSON.stringify({
           action: "update_cash_adjustment",
           clientSheetId: currentClientInfo.clientSheetId,
-          colLetter: targetEdit.colLetter,
-          sheetRow: targetEdit.sheetRow,
+          rowKey: targetEdit.rowKey,
+          ...(targetEdit.sheetRow ? { sheetRow: targetEdit.sheetRow } : {}),
+          ...(targetEdit.colLetter ? { colLetter: targetEdit.colLetter } : {}),
+          colIdx: targetEdit.colIdx,
           value: cleanVal,
           clientName: selectedClient,
           automationCommanderSheetId,
@@ -1060,7 +1184,11 @@ export default function CashflowReconTab({
       }).then(r => r.json());
       if (!res.success) throw new Error(res.error || "Failed to save adjustment");
       setEditingCell(null);
-      setSuccessMsg(isAdmin ? `Adjustment saved to Cash!${targetEdit.colLetter}${targetEdit.sheetRow}` : "Adjustment saved.");
+      setSuccessMsg(
+        isAdmin && targetEdit.colLetter && targetEdit.sheetRow
+          ? `Adjustment saved to Cash!${targetEdit.colLetter}${targetEdit.sheetRow}`
+          : "Adjustment saved."
+      );
       // Silently reload table in background to recalculate all formula cells without unmounting
       await loadData(selectedClient, { silent: true });
     } catch (err) {
@@ -1081,69 +1209,45 @@ export default function CashflowReconTab({
 
     const itemType = row.mappedItemType;
     const recon = effectiveReconActuals;
-    const colLetter = targetMonthCell.colLetter;
-    const cellRef = `${colLetter}${row.sheetRow}`;
+    const colLetter = targetMonthCell?.colLetter || targetCol?.colLetter || "";
+    const colIdx = targetMonthCell?.colIdx ?? targetCol?.colIdx;
+    const baseRowKey = getReconRowKey(row);
+    const targetAdjRowKey = getReconTargetAdjRowKey(row) || DEFAULT_RECON_ADJ_ROW_KEY_BY_TYPE[itemType] || "";
+    const targetAdjustmentRow = row.targetAdjustmentRow ?? null;
 
-    let reconVal = 0;
-    let targetAdjustmentRow = row.targetAdjustmentRow;
-    let formula = "";
+    let reconVal = null;
+    if (itemType === "confirmed_cash") reconVal = recon.revenue || 0;
+    else if (itemType === "salaries") reconVal = recon.salaries || 0;
+    else if (itemType === "dividends") reconVal = recon.dividends || 0;
+    else if (itemType === "contractors") reconVal = recon.contractors || 0;
+    else if (itemType === "direct_costs") reconVal = recon.directCosts || 0;
+    else if (itemType === "other_expenses") reconVal = recon.outgoings || 0;
+    else if (itemType === "corporation_tax") reconVal = recon.corpTax || 0;
+    else if (itemType === "vat") reconVal = recon.vat || 0;
+    else if (itemType === "non_operating_income") reconVal = recon.nonOperatingIncome || 0;
+    else if (itemType === "non_operating_expenses") reconVal = recon.nonOperatingExpenses || 0;
+    else if (itemType === "other_cash_movements") reconVal = recon.other || 0;
+    else return;
 
-    if (itemType === "confirmed_cash") {
-      reconVal = recon.revenue || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 7; // Incoming cash adjustment row
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else if (itemType === "salaries") {
-      reconVal = recon.salaries || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 9; // Salaries adjustment
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else if (itemType === "dividends") {
-      reconVal = recon.dividends || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 11; // Dividends as salary adjustment
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else if (itemType === "contractors") {
-      reconVal = recon.contractors || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 13; // Contractors adjustment
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else if (itemType === "direct_costs") {
-      reconVal = recon.directCosts || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 15; // Direct costs adjustment
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else if (itemType === "other_expenses") {
-      reconVal = recon.outgoings || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 17; // Other expenses adjustment
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else if (itemType === "corporation_tax") {
-      reconVal = recon.corpTax || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 20; // Corporation tax adjustment
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else if (itemType === "vat") {
-      reconVal = recon.vat || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 22; // VAT adjustment
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else if (itemType === "non_operating_income") {
-      reconVal = recon.nonOperatingIncome || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 25; // Non-operating income adjustment
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else if (itemType === "non_operating_expenses") {
-      reconVal = recon.nonOperatingExpenses || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 27; // Non-operating expenses adjustment
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else if (itemType === "other_cash_movements") {
-      reconVal = recon.other || 0;
-      targetAdjustmentRow = row.targetAdjustmentRow || 30; // Other adjustments
-      formula = `=${reconVal.toFixed(2)}-${cellRef}`;
-    } else {
-      return;
-    }
+    const formulaSpec = {
+      kind: "single_recon",
+      actualAmount: reconVal,
+      baseRowKey,
+      ...(row.sheetRow ? { baseSheetRow: row.sheetRow } : {}),
+      colIdx,
+      ...(colLetter ? { colLetter } : {}),
+    };
+    const formula = colLetter && row.sheetRow ? `=${reconVal.toFixed(2)}-${colLetter}${row.sheetRow}` : undefined;
 
     // Find destination adjustment row in table data
-    const adjRowObj = reconData.rows.find(r => r.sheetRow === targetAdjustmentRow);
-    const adjCell = adjRowObj?.cells.find(c => c.colIdx === targetMonthCell.colIdx);
+    const adjRowObj = reconData.rows.find(r => getReconRowKey(r) === targetAdjRowKey);
+    const adjCell = adjRowObj?.cells.find(c => c.colIdx === colIdx);
     const currentVal = adjCell?.v ?? "";
     const rawVal = adjCell?.rawVal ?? "";
     const currentFormula = (typeof rawVal === "string" && (rawVal.startsWith("=") || /^['’]=/.test(rawVal))) ? rawVal.replace(/^['’]/, "") : "";
+    const hasExistingFormula = Boolean(currentFormula || adjCell?.hasFormula);
 
-    const baseCell = row.cells?.find(c => c.colIdx === targetMonthCell.colIdx);
+    const baseCell = row.cells?.find(c => c.colIdx === colIdx);
     const baseVal = (baseCell?.numVal !== undefined && baseCell?.numVal !== null) ? baseCell.numVal : parseAmount(baseCell?.v);
     const expectedAdjVal = Number((reconVal - baseVal).toFixed(2));
     const varSummary = getSettlementVarianceForType(itemType);
@@ -1152,7 +1256,7 @@ export default function CashflowReconTab({
       const suggested = generateSuggestedNotesForRow({
         rowLabel: row.label,
         mappedItemType: itemType,
-        targetMonthLabel: targetMonthCell.label || targetCol?.label || reconData?.targetMonthLabel,
+        targetMonthLabel: targetMonthCell?.label || targetCol?.label || reconData?.targetMonthLabel,
         targetAdjVal: expectedAdjVal,
         nextOffsetVal: null
       });
@@ -1164,17 +1268,19 @@ export default function CashflowReconTab({
     const num = parseFloat(cleanStr);
     const isNonZero = cleanStr !== "" && cleanStr !== "0" && cleanStr !== "0.00" && !isNaN(num) && num !== 0;
 
-    if (isNonZero || currentFormula) {
+    if (isNonZero || hasExistingFormula) {
       // Show warning modal
       setOverwriteModal({
         mappedItem: row.label,
         formula,
+        formulaSpec,
         targetRow: targetAdjustmentRow,
+        targetRowKey: targetAdjRowKey,
         colLetter,
-        colIdx: targetMonthCell.colIdx,
+        colIdx,
         currentValue: currentVal,
         currentFormula,
-        adjRowLabel: adjRowObj?.label || (isAdmin ? `Row ${targetAdjustmentRow}` : "Adjustment"),
+        adjRowLabel: adjRowObj?.label || (isAdmin && targetAdjustmentRow ? `Row ${targetAdjustmentRow}` : "Adjustment"),
         suggestedNote,
         applySuggestedNote: Boolean(suggestedNote),
         hasSettlementVariance: Boolean(suggestedNote)
@@ -1183,7 +1289,7 @@ export default function CashflowReconTab({
       // Overwrite safe: apply immediately (attach FX/settlement note if cell has no existing note)
       const existingNote = String(adjCell?.note || "").trim();
       const noteToWrite = (!existingNote && suggestedNote) ? suggestedNote : undefined;
-      executeApplyReconFormula(targetAdjustmentRow, colLetter, formula, noteToWrite, targetMonthCell.colIdx);
+      executeApplyReconFormula(targetAdjustmentRow, colLetter, formula, noteToWrite, colIdx, targetAdjRowKey, formulaSpec);
     }
   };
 
@@ -1196,41 +1302,59 @@ export default function CashflowReconTab({
 
     const col = targetColObj || targetCol;
     if (!col) return;
-    const colLetter = col.colLetter;
+    const colLetter = col.colLetter || "";
     const reconVal = combinedTransferTxVal || 0;
-    const targetAdjustmentRow = elem.vatAdjRow.sheetRow;
+    const targetAdjRowKey = getReconRowKey(elem.vatAdjRow);
+    const targetAdjustmentRow = elem.vatAdjRow.sheetRow ?? null;
 
     const r1 = elem.corpBaseRow.sheetRow;
     const r2 = elem.corpAdjRow.sheetRow;
     const r3 = elem.vatBaseRow.sheetRow;
-    const isContiguous = (r2 === r1 + 1) && (r3 === r2 + 1);
-    const formula = isContiguous
-      ? `=${reconVal.toFixed(2)}-SUM(${colLetter}${r1}:${colLetter}${r3})`
-      : `=${reconVal.toFixed(2)}-(${colLetter}${r1}+${colLetter}${r2}+${colLetter}${r3})`;
+    const isContiguous = Boolean(r1 && r2 && r3 && r2 === r1 + 1 && r3 === r2 + 1);
+    const formula = colLetter && r1 && r2 && r3
+      ? (isContiguous
+        ? `=${reconVal.toFixed(2)}-SUM(${colLetter}${r1}:${colLetter}${r3})`
+        : `=${reconVal.toFixed(2)}-(${colLetter}${r1}+${colLetter}${r2}+${colLetter}${r3})`)
+      : undefined;
+    const formulaSpec = {
+      kind: "transfer_recon",
+      actualAmount: reconVal,
+      corpBaseRowKey: getReconRowKey(elem.corpBaseRow),
+      corpAdjRowKey: getReconRowKey(elem.corpAdjRow),
+      vatBaseRowKey: getReconRowKey(elem.vatBaseRow),
+      ...(r1 ? { corpBaseSheetRow: r1 } : {}),
+      ...(r2 ? { corpAdjSheetRow: r2 } : {}),
+      ...(r3 ? { vatBaseSheetRow: r3 } : {}),
+      colIdx: col.colIdx,
+      ...(colLetter ? { colLetter } : {}),
+    };
 
-    const adjRowObj = reconData.rows.find(r => r.sheetRow === targetAdjustmentRow);
+    const adjRowObj = reconData.rows.find(r => getReconRowKey(r) === targetAdjRowKey);
     const adjCell = adjRowObj?.cells.find(c => c.colIdx === col.colIdx);
     const currentVal = adjCell?.v ?? "";
     const rawVal = adjCell?.rawVal ?? "";
     const currentFormula = (typeof rawVal === "string" && (rawVal.startsWith("=") || /^['’]=/.test(rawVal))) ? rawVal.replace(/^['’]/, "") : "";
+    const hasExistingFormula = Boolean(currentFormula || adjCell?.hasFormula);
 
     const cleanStr = String(rawVal || currentVal).replace(/[£,\s]/g, "").trim();
     const num = parseFloat(cleanStr);
     const isNonZero = cleanStr !== "" && cleanStr !== "0" && cleanStr !== "0.00" && !isNaN(num) && num !== 0;
 
-    if (isNonZero || currentFormula) {
+    if (isNonZero || hasExistingFormula) {
       setOverwriteModal({
         mappedItem: elem.title || "Tax transfers (Corporation tax & VAT)",
         formula,
+        formulaSpec,
         targetRow: targetAdjustmentRow,
+        targetRowKey: targetAdjRowKey,
         colLetter,
         colIdx: col.colIdx,
         currentValue: currentVal,
         currentFormula,
-        adjRowLabel: adjRowObj?.label || (isAdmin ? `Row ${targetAdjustmentRow}` : "Adjustment")
+        adjRowLabel: adjRowObj?.label || (isAdmin && targetAdjustmentRow ? `Row ${targetAdjustmentRow}` : "Adjustment")
       });
     } else {
-      executeApplyReconFormula(targetAdjustmentRow, colLetter, formula);
+      executeApplyReconFormula(targetAdjustmentRow, colLetter, formula, undefined, col.colIdx, targetAdjRowKey, formulaSpec);
     }
   };
 
@@ -1247,9 +1371,11 @@ export default function CashflowReconTab({
 
     try {
       const recon = effectiveReconActuals;
-      const colLetter = targetCol.colLetter;
+      const colLetter = targetCol.colLetter || "";
+      const colIdx = targetCol.colIdx;
       const adjustments = [];
       const resolvedRows = [];
+      const resolvedRowKeys = [];
 
       // Mapped items
       const mappedRows = (reconData.rows || []).filter(r => r.mappedItemType && !r.isAdjustmentRow);
@@ -1261,44 +1387,41 @@ export default function CashflowReconTab({
         if (isCombinedTransferMode && (itemType === "corporation_tax" || itemType === "vat")) {
           return; // Handled below as combined transfer
         }
-        const cellRef = `${colLetter}${row.sheetRow}`;
+        const baseKey = getReconRowKey(row);
         let reconVal = null;
-        let targetRow = row.targetAdjustmentRow;
+        const targetRow = row.targetAdjustmentRow ?? null;
+        const targetRowKey = getReconTargetAdjRowKey(row) || DEFAULT_RECON_ADJ_ROW_KEY_BY_TYPE[itemType] || "";
 
-        if (itemType === "confirmed_cash") {
-          reconVal = recon.revenue || 0;
-        } else if (itemType === "salaries") {
-          reconVal = recon.salaries || 0;
-        } else if (itemType === "dividends") {
-          reconVal = recon.dividends || 0;
-        } else if (itemType === "contractors") {
-          reconVal = recon.contractors || 0;
-        } else if (itemType === "direct_costs") {
-          reconVal = recon.directCosts || 0;
-        } else if (itemType === "other_expenses") {
-          reconVal = recon.outgoings || 0;
-        } else if (itemType === "corporation_tax") {
-          reconVal = recon.corpTax || 0;
-        } else if (itemType === "vat") {
-          reconVal = recon.vat || 0;
-        } else if (itemType === "non_operating_income") {
-          reconVal = recon.nonOperatingIncome || 0;
-        } else if (itemType === "non_operating_expenses") {
-          reconVal = recon.nonOperatingExpenses || 0;
-        } else if (itemType === "other_cash_movements") {
-          reconVal = recon.other || 0;
-        }
+        if (itemType === "confirmed_cash") reconVal = recon.revenue || 0;
+        else if (itemType === "salaries") reconVal = recon.salaries || 0;
+        else if (itemType === "dividends") reconVal = recon.dividends || 0;
+        else if (itemType === "contractors") reconVal = recon.contractors || 0;
+        else if (itemType === "direct_costs") reconVal = recon.directCosts || 0;
+        else if (itemType === "other_expenses") reconVal = recon.outgoings || 0;
+        else if (itemType === "corporation_tax") reconVal = recon.corpTax || 0;
+        else if (itemType === "vat") reconVal = recon.vat || 0;
+        else if (itemType === "non_operating_income") reconVal = recon.nonOperatingIncome || 0;
+        else if (itemType === "non_operating_expenses") reconVal = recon.nonOperatingExpenses || 0;
+        else if (itemType === "other_cash_movements") reconVal = recon.other || 0;
 
-        if (reconVal !== null && targetRow) {
-          const formula = `=${reconVal.toFixed(2)}-${cellRef}`;
+        if (reconVal !== null && (targetRowKey || targetRow)) {
+          const formula = colLetter && row.sheetRow ? `=${reconVal.toFixed(2)}-${colLetter}${row.sheetRow}` : undefined;
+          const formulaSpec = {
+            kind: "single_recon",
+            actualAmount: reconVal,
+            baseRowKey: baseKey,
+            ...(row.sheetRow ? { baseSheetRow: row.sheetRow } : {}),
+            colIdx,
+            ...(colLetter ? { colLetter } : {}),
+          };
           let note = undefined;
           const varSummary = getSettlementVarianceForType(itemType);
           if (varSummary?.items?.length > 0) {
-            const adjRowObj = (reconData.rows || []).find(r => r.sheetRow === targetRow);
-            const adjCell = adjRowObj?.cells?.find(c => c.colIdx === targetCol.colIdx);
+            const adjRowObj = (reconData.rows || []).find(r => getReconRowKey(r) === targetRowKey);
+            const adjCell = adjRowObj?.cells?.find(c => c.colIdx === colIdx);
             const existingNote = String(adjCell?.note || "").trim();
             if (!existingNote) {
-              const baseCell = row.cells?.find(c => c.colIdx === targetCol.colIdx);
+              const baseCell = row.cells?.find(c => c.colIdx === colIdx);
               const baseVal = (baseCell?.numVal !== undefined && baseCell?.numVal !== null) ? baseCell.numVal : parseAmount(baseCell?.v);
               const expectedAdjVal = Number((reconVal - baseVal).toFixed(2));
               const suggested = generateSuggestedNotesForRow({
@@ -1312,36 +1435,64 @@ export default function CashflowReconTab({
             }
           }
           const adjEntry = {
-            sheetRow: targetRow,
-            formula
+            rowKey: targetRowKey,
+            ...(targetRow ? { sheetRow: targetRow } : {}),
+            ...(formula ? { formula } : {}),
+            formulaSpec,
           };
           if (note !== undefined) adjEntry.note = note;
           adjustments.push(adjEntry);
-          resolvedRows.push(row.sheetRow);
+          if (targetRow && row.sheetRow) resolvedRows.push(row.sheetRow);
+          if (baseKey) resolvedRowKeys.push(baseKey);
         }
       });
 
-      if (isCombinedTransferMode && corpBaseRow && vatBaseRow && vatBaseRow.targetAdjustmentRow) {
+      if (isCombinedTransferMode && corpBaseRow && vatBaseRow && (getReconTargetAdjRowKey(vatBaseRow) || vatBaseRow.targetAdjustmentRow)) {
+        const vatAdjKey = getReconTargetAdjRowKey(vatBaseRow);
+        const corpAdjKey = getReconTargetAdjRowKey(corpBaseRow) || cashRowNumToKey(20);
         const r1 = corpBaseRow.sheetRow;
-        const r2 = corpBaseRow.targetAdjustmentRow || (r1 + 1);
+        const r2 = corpBaseRow.targetAdjustmentRow || (r1 ? r1 + 1 : null);
         const r3 = vatBaseRow.sheetRow;
-        const isContiguous = (r2 === r1 + 1) && (r3 === r2 + 1);
+        const isContiguous = Boolean(r1 && r2 && r3 && r2 === r1 + 1 && r3 === r2 + 1);
         const transferVal = combinedTransferTxVal || 0;
-        const transferFormula = isContiguous
-          ? `=${transferVal.toFixed(2)}-SUM(${colLetter}${r1}:${colLetter}${r3})`
-          : `=${transferVal.toFixed(2)}-(${colLetter}${r1}+${colLetter}${r2}+${colLetter}${r3})`;
+        const transferFormula = colLetter && r1 && r2 && r3
+          ? (isContiguous
+            ? `=${transferVal.toFixed(2)}-SUM(${colLetter}${r1}:${colLetter}${r3})`
+            : `=${transferVal.toFixed(2)}-(${colLetter}${r1}+${colLetter}${r2}+${colLetter}${r3})`)
+          : undefined;
 
         adjustments.push({
-          sheetRow: vatBaseRow.targetAdjustmentRow,
-          formula: transferFormula
+          rowKey: vatAdjKey,
+          ...(vatBaseRow.targetAdjustmentRow ? { sheetRow: vatBaseRow.targetAdjustmentRow } : {}),
+          ...(transferFormula ? { formula: transferFormula } : {}),
+          formulaSpec: {
+            kind: "transfer_recon",
+            actualAmount: transferVal,
+            corpBaseRowKey: getReconRowKey(corpBaseRow),
+            corpAdjRowKey: corpAdjKey,
+            vatBaseRowKey: getReconRowKey(vatBaseRow),
+            ...(r1 ? { corpBaseSheetRow: r1 } : {}),
+            ...(r2 ? { corpAdjSheetRow: r2 } : {}),
+            ...(r3 ? { vatBaseSheetRow: r3 } : {}),
+            colIdx,
+            ...(colLetter ? { colLetter } : {}),
+          },
         });
-        resolvedRows.push(corpBaseRow.sheetRow, vatBaseRow.sheetRow);
+        if (corpBaseRow.sheetRow) resolvedRows.push(corpBaseRow.sheetRow);
+        if (vatBaseRow.sheetRow) resolvedRows.push(vatBaseRow.sheetRow);
+        resolvedRowKeys.push(getReconRowKey(corpBaseRow), getReconRowKey(vatBaseRow));
       }
 
       applyOptimisticCellUpdates(
-        adjustments.map(a => a.note !== undefined ? { sheetRow: a.sheetRow, rawVal: a.formula, note: a.note } : { sheetRow: a.sheetRow, rawVal: a.formula }),
-        colLetter,
-        resolvedRows
+        adjustments.map(a => ({
+          rowKey: a.rowKey,
+          sheetRow: a.sheetRow,
+          rawVal: a.formula,
+          formulaSpec: a.formulaSpec,
+          ...(a.note !== undefined ? { note: a.note } : {}),
+        })),
+        { colIdx, colLetter },
+        [...resolvedRowKeys, ...resolvedRows]
       );
 
       const resp = await fetch("/api/triage", {
@@ -1351,10 +1502,11 @@ export default function CashflowReconTab({
           action: "batch_match_cashflow_actuals",
           clientSheetId: currentClientInfo.clientSheetId,
           cashTabSheetId: reconData.cashTabSheetId,
-          colIdx: targetCol.colIdx,
-          colLetter,
+          colIdx,
+          ...(colLetter ? { colLetter } : {}),
           adjustments,
           resolvedRows,
+          resolvedRowKeys,
           clientName: selectedClient,
           automationCommanderSheetId
         })
@@ -1363,7 +1515,7 @@ export default function CashflowReconTab({
       const res = await resp.json();
       if (!res.success) throw new Error(res.error || "Failed to match actuals");
 
-      adjustments.forEach(a => setReconAppliedRows(prev => new Set([...prev, a.sheetRow])));
+      adjustments.forEach(a => setReconAppliedRows(prev => new Set([...prev, a.rowKey || a.sheetRow])));
       setSuccessMsg(`Matched actuals applied and resolved for ${adjustments.length} cashflow items in ${reconData.targetMonthLabel || "target month"}.`);
       await loadData(selectedClient, { silent: true });
     } catch (err) {
@@ -1380,6 +1532,16 @@ export default function CashflowReconTab({
   const autoReconSyncTimerRef = useRef(null);
   useEffect(() => {
     prevLiveActualsRef.current = null;
+    if (autoReconSyncTimerRef.current) {
+      clearTimeout(autoReconSyncTimerRef.current);
+      autoReconSyncTimerRef.current = null;
+    }
+    return () => {
+      if (autoReconSyncTimerRef.current) {
+        clearTimeout(autoReconSyncTimerRef.current);
+        autoReconSyncTimerRef.current = null;
+      }
+    };
   }, [selectedClient, monthDelta]);
 
   useEffect(() => {
@@ -1388,7 +1550,7 @@ export default function CashflowReconTab({
     prevLiveActualsRef.current = liveSignedActuals;
     if (!prevActuals) return; // Initial hydration only
 
-    const colLetter = targetCol.colLetter;
+    const colLetter = targetCol.colLetter || "";
     const colIdx = targetCol.colIdx;
     const mappedRows = (reconData.rows || []).filter(r => r.mappedItemType && !r.isAdjustmentRow);
     const corpBaseRow = mappedRows.find(r => r.mappedItemType === "corporation_tax");
@@ -1398,8 +1560,9 @@ export default function CashflowReconTab({
     mappedRows.forEach(row => {
       const itemType = row.mappedItemType;
       if (isCombinedTransferMode && (itemType === "corporation_tax" || itemType === "vat")) return;
-      const targetRow = row.targetAdjustmentRow;
-      if (!targetRow) return;
+      const targetRow = row.targetAdjustmentRow ?? null;
+      const targetRowKey = getReconTargetAdjRowKey(row);
+      if (!targetRowKey && !targetRow) return;
 
       let reconVal = null;
       if (itemType === "confirmed_cash") reconVal = liveSignedActuals.revenue || 0;
@@ -1415,69 +1578,107 @@ export default function CashflowReconTab({
       else if (itemType === "other_cash_movements") reconVal = liveSignedActuals.other || 0;
       if (reconVal === null) return;
 
-      const adjRowObj = reconData.rows.find(r => r.sheetRow === targetRow);
+      const adjRowObj = reconData.rows.find(r => getReconRowKey(r) === targetRowKey);
       const adjCell = adjRowObj?.cells.find(c => c.colIdx === colIdx);
-      const raw = typeof adjCell?.rawVal === "string" ? adjCell.rawVal.replace(/^['’]/, "").trim() : "";
-      const cellRef = `${colLetter}${row.sheetRow}`;
-      const reconRegex = new RegExp(`^=\\s*(-?\\d+(?:\\.\\d+)?)\\s*-\\s*${cellRef}$`, "i");
-      const m = raw.match(reconRegex);
-      if (m) {
-        const existingTarget = parseFloat(m[1]);
-        if (!isNaN(existingTarget) && Math.abs(existingTarget - reconVal) >= 0.005) {
-          updatesToApply.push({
-            sheetRow: targetRow,
-            formula: `=${reconVal.toFixed(2)}-${cellRef}`
-          });
-        }
+      let existingTarget = adjCell?.hasFormula && !adjCell?.isReconTransferFormula ? adjCell?.reconMatchedTargetAmount : NaN;
+      if (existingTarget == null || isNaN(existingTarget)) {
+        const raw = typeof adjCell?.rawVal === "string" ? adjCell.rawVal.replace(/^['’]/, "").trim() : "";
+        const cellRef = colLetter && row.sheetRow ? `${colLetter}${row.sheetRow}` : "";
+        const m = cellRef ? raw.match(new RegExp(`^=\\s*(-?\\d+(?:\\.\\d+)?)\\s*-\\s*${cellRef}$`, "i")) : null;
+        existingTarget = m ? parseFloat(m[1]) : NaN;
+      }
+      if (!isNaN(existingTarget) && Math.abs(existingTarget - reconVal) >= 0.005) {
+        const formula = colLetter && row.sheetRow ? `=${reconVal.toFixed(2)}-${colLetter}${row.sheetRow}` : undefined;
+        updatesToApply.push({
+          rowKey: targetRowKey,
+          ...(targetRow ? { sheetRow: targetRow } : {}),
+          ...(formula ? { formula } : {}),
+          formulaSpec: {
+            kind: "single_recon",
+            actualAmount: reconVal,
+            baseRowKey: getReconRowKey(row),
+            ...(row.sheetRow ? { baseSheetRow: row.sheetRow } : {}),
+            colIdx,
+            ...(colLetter ? { colLetter } : {}),
+          },
+        });
       }
     });
 
-    if (isCombinedTransferMode && corpBaseRow && vatBaseRow && vatBaseRow.targetAdjustmentRow) {
-      const targetRow = vatBaseRow.targetAdjustmentRow;
-      const adjRowObj = reconData.rows.find(r => r.sheetRow === targetRow);
+    if (isCombinedTransferMode && corpBaseRow && vatBaseRow && (getReconTargetAdjRowKey(vatBaseRow) || vatBaseRow.targetAdjustmentRow)) {
+      const targetRow = vatBaseRow.targetAdjustmentRow ?? null;
+      const targetRowKey = getReconTargetAdjRowKey(vatBaseRow);
+      const adjRowObj = reconData.rows.find(r => getReconRowKey(r) === targetRowKey);
       const adjCell = adjRowObj?.cells.find(c => c.colIdx === colIdx);
-      const raw = typeof adjCell?.rawVal === "string" ? adjCell.rawVal.replace(/^['’]/, "").trim() : "";
-      if (/^=\s*(-?\d+(?:\.\d+)?)\s*-\s*(?:SUM\(|\()/i.test(raw)) {
-        const m = raw.match(/^=\s*(-?\d+(?:\.\d+)?)/i);
-        const existingTarget = m ? parseFloat(m[1]) : NaN;
-        const transferVal = combinedTransferTxVal || 0;
-        if (!isNaN(existingTarget) && Math.abs(existingTarget - transferVal) >= 0.005) {
-          const r1 = corpBaseRow.sheetRow;
-          const r2 = corpBaseRow.targetAdjustmentRow || (r1 + 1);
-          const r3 = vatBaseRow.sheetRow;
-          const isContiguous = (r2 === r1 + 1) && (r3 === r2 + 1);
-          const transferFormula = isContiguous
+      let existingTarget = adjCell?.isReconTransferFormula ? adjCell?.reconMatchedTargetAmount : NaN;
+      if (existingTarget == null || isNaN(existingTarget)) {
+        const raw = typeof adjCell?.rawVal === "string" ? adjCell.rawVal.replace(/^['’]/, "").trim() : "";
+        const m = /^=\s*(-?\d+(?:\.\d+)?)\s*-\s*(?:SUM\(|\()/i.test(raw) ? raw.match(/^=\s*(-?\d+(?:\.\d+)?)/i) : null;
+        existingTarget = m ? parseFloat(m[1]) : NaN;
+      }
+      const transferVal = combinedTransferTxVal || 0;
+      if (!isNaN(existingTarget) && Math.abs(existingTarget - transferVal) >= 0.005) {
+        const r1 = corpBaseRow.sheetRow;
+        const r2 = corpBaseRow.targetAdjustmentRow || (r1 ? r1 + 1 : null);
+        const r3 = vatBaseRow.sheetRow;
+        const isContiguous = Boolean(r1 && r2 && r3 && r2 === r1 + 1 && r3 === r2 + 1);
+        const transferFormula = colLetter && r1 && r2 && r3
+          ? (isContiguous
             ? `=${transferVal.toFixed(2)}-SUM(${colLetter}${r1}:${colLetter}${r3})`
-            : `=${transferVal.toFixed(2)}-(${colLetter}${r1}+${colLetter}${r2}+${colLetter}${r3})`;
-          updatesToApply.push({
-            sheetRow: targetRow,
-            formula: transferFormula
-          });
-        }
+            : `=${transferVal.toFixed(2)}-(${colLetter}${r1}+${colLetter}${r2}+${colLetter}${r3})`)
+          : undefined;
+        updatesToApply.push({
+          rowKey: targetRowKey,
+          ...(targetRow ? { sheetRow: targetRow } : {}),
+          ...(transferFormula ? { formula: transferFormula } : {}),
+          formulaSpec: {
+            kind: "transfer_recon",
+            actualAmount: transferVal,
+            corpBaseRowKey: getReconRowKey(corpBaseRow),
+            corpAdjRowKey: getReconTargetAdjRowKey(corpBaseRow) || cashRowNumToKey(20),
+            vatBaseRowKey: getReconRowKey(vatBaseRow),
+            ...(r1 ? { corpBaseSheetRow: r1 } : {}),
+            ...(r2 ? { corpAdjSheetRow: r2 } : {}),
+            ...(r3 ? { vatBaseSheetRow: r3 } : {}),
+            colIdx,
+            ...(colLetter ? { colLetter } : {}),
+          },
+        });
       }
     }
 
     if (updatesToApply.length > 0) {
       applyOptimisticCellUpdates(
-        updatesToApply.map(u => ({ sheetRow: u.sheetRow, rawVal: u.formula })),
-        colLetter,
+        updatesToApply.map(u => ({
+          rowKey: u.rowKey,
+          sheetRow: u.sheetRow,
+          rawVal: u.formula,
+          formulaSpec: u.formulaSpec,
+        })),
+        { colIdx, colLetter },
         []
       );
       if (autoReconSyncTimerRef.current) clearTimeout(autoReconSyncTimerRef.current);
+      const capturedClientSheetId = currentClientInfo.clientSheetId;
+      const capturedCashTabSheetId = reconData.cashTabSheetId;
+      const capturedClientName = selectedClient;
+      const capturedExpectedKey = activeClientMonthKeyRef.current;
       autoReconSyncTimerRef.current = setTimeout(async () => {
+        if (activeClientMonthKeyRef.current !== capturedExpectedKey) return;
         try {
           await fetch("/api/triage", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "batch_match_cashflow_actuals",
-              clientSheetId: currentClientInfo.clientSheetId,
-              cashTabSheetId: reconData.cashTabSheetId,
+              clientSheetId: capturedClientSheetId,
+              cashTabSheetId: capturedCashTabSheetId,
               colIdx,
-              colLetter,
+              ...(colLetter ? { colLetter } : {}),
               adjustments: updatesToApply,
               resolvedRows: [],
-              clientName: selectedClient,
+              resolvedRowKeys: [],
+              clientName: capturedClientName,
               automationCommanderSheetId
             })
           });
@@ -1488,24 +1689,34 @@ export default function CashflowReconTab({
     }
   }, [liveSignedActuals, reconData?.rows, reconData?.cashTabSheetId, targetCol, currentClientInfo, isCombinedTransferMode, combinedTransferTxVal, applyOptimisticCellUpdates, selectedClient, automationCommanderSheetId]);
 
-  const executeApplyReconFormula = async (targetRow, colLetter, formula, note = undefined, colIdx = undefined) => {
+  const executeApplyReconFormula = async (targetRow, colLetter, formula, note = undefined, colIdx = undefined, targetRowKey = null, formulaSpec = null) => {
     if (!currentClientInfo) return;
+    const resolvedColIdx = colIdx !== undefined ? colIdx : targetCol?.colIdx;
+    const resolvedRowKey = targetRowKey || (targetRow ? cashRowNumToKey(targetRow) || `t1_recon_${targetRow}` : "");
+    if (!resolvedRowKey && !targetRow) return;
     setApplyingRecon(true);
-    setApplyingReconRow(targetRow);
+    setApplyingReconRow(resolvedRowKey || targetRow);
     setError("");
     try {
-      const cleanFormula = typeof formula === "string" ? formula.trim().replace(/^['’]=/, "=") : formula;
-      const optimisticEntry = { sheetRow: targetRow, rawVal: cleanFormula };
+      const cleanFormula = typeof formula === "string" ? formula.trim().replace(/^['’]=/, "=") : undefined;
+      const optimisticEntry = {
+        rowKey: resolvedRowKey,
+        ...(targetRow ? { sheetRow: targetRow } : {}),
+        ...(cleanFormula !== undefined ? { rawVal: cleanFormula } : {}),
+        ...(formulaSpec ? { formulaSpec } : {}),
+      };
       if (note !== undefined) optimisticEntry.note = note;
-      applyOptimisticCellUpdates([optimisticEntry], colLetter);
+      applyOptimisticCellUpdates([optimisticEntry], { colIdx: resolvedColIdx, colLetter });
 
-      const resolvedColIdx = colIdx !== undefined ? colIdx : targetCol?.colIdx;
       const payload = {
         action: "update_cash_adjustment",
         clientSheetId: currentClientInfo.clientSheetId,
-        colLetter,
-        sheetRow: targetRow,
-        value: cleanFormula,
+        rowKey: resolvedRowKey,
+        ...(targetRow ? { sheetRow: targetRow } : {}),
+        ...(colLetter ? { colLetter } : {}),
+        ...(resolvedColIdx !== undefined ? { colIdx: resolvedColIdx } : {}),
+        ...(cleanFormula !== undefined ? { value: cleanFormula } : {}),
+        ...(formulaSpec ? { formulaSpec } : {}),
         clientName: selectedClient,
         automationCommanderSheetId
       };
@@ -1522,9 +1733,13 @@ export default function CashflowReconTab({
       });
       const res = await resp.json();
       if (!res.success) throw new Error(res.error || "Failed to apply recon formula");
-      setReconAppliedRows(prev => new Set([...prev, targetRow]));
+      setReconAppliedRows(prev => new Set([...prev, resolvedRowKey || targetRow]));
       setOverwriteModal(null);
-      setSuccessMsg(isAdmin ? `Applied formula ${cleanFormula} to Cash!${colLetter}${targetRow}` : "Reconciliation adjustment applied.");
+      setSuccessMsg(
+        isAdmin && colLetter && targetRow && cleanFormula
+          ? `Applied formula ${cleanFormula} to Cash!${colLetter}${targetRow}`
+          : "Reconciliation adjustment applied."
+      );
       // Silently reload table in background so cell values sync without unmounting the table
       await loadData(selectedClient, { silent: true });
     } catch (err) {
@@ -1544,8 +1759,9 @@ export default function CashflowReconTab({
     let generalDraft = parsed.generalNote;
     let pulseDraft = parsed.pulseNote;
 
-    const colObj = (reconData?.selectedCols || []).find(c => c.colIdx === cell.colIdx || c.colLetter === cell.colLetter);
-    const parentBaseRow = (reconData?.rows || []).find(r => r.targetAdjustmentRow === row.sheetRow);
+    const rowKey = getReconRowKey(row);
+    const colObj = (reconData?.selectedCols || []).find(c => c.colIdx === cell.colIdx || (cell.colLetter && c.colLetter === cell.colLetter));
+    const parentBaseRow = (reconData?.rows || []).find(r => getReconTargetAdjRowKey(r) === rowKey);
     const mappedType = row.mappedItemType || parentBaseRow?.mappedItemType || "";
     const isAdj = Boolean(row.isAdjustmentRow || (row.label && row.label.toLowerCase().includes("adjustment")));
     const cellVal = (cell?.numVal !== undefined && cell?.numVal !== null) ? cell.numVal : parseAmount(cell?.v);
@@ -1565,9 +1781,10 @@ export default function CashflowReconTab({
     setGeneralNoteDraft(generalDraft);
     setPulseNoteDraft(pulseDraft);
     setNoteModal({
-      sheetRow: row.sheetRow,
+      rowKey,
+      sheetRow: row.sheetRow ?? null,
       colIdx: cell.colIdx,
-      colLetter: cell.colLetter,
+      colLetter: cell.colLetter || colObj?.colLetter || "",
       colLabel: colObj?.label || reconData?.targetMonthLabel || "",
       label: row.label,
       parentLabel: parentBaseRow?.label || row.label,
@@ -1584,6 +1801,7 @@ export default function CashflowReconTab({
     setError("");
 
     const finalNote = formatCombinedNote(generalNoteDraft, pulseNoteDraft);
+    const modalRowKey = noteModal.rowKey || (noteModal.sheetRow ? cashRowNumToKey(noteModal.sheetRow) || `t1_recon_${noteModal.sheetRow}` : "");
 
     try {
       const resp = await fetch("/api/triage", {
@@ -1593,7 +1811,8 @@ export default function CashflowReconTab({
           action: "update_cash_cell_note",
           clientSheetId: currentClientInfo.clientSheetId,
           cashTabSheetId: reconData.cashTabSheetId,
-          sheetRow: noteModal.sheetRow,
+          rowKey: modalRowKey,
+          ...(noteModal.sheetRow ? { sheetRow: noteModal.sheetRow } : {}),
           colIdx: noteModal.colIdx,
           note: finalNote,
           clientName: selectedClient,
@@ -1607,7 +1826,7 @@ export default function CashflowReconTab({
       setReconData(prev => {
         if (!prev) return prev;
         const newRows = prev.rows.map(r => {
-          if (r.sheetRow !== noteModal.sheetRow) return r;
+          if (getReconRowKey(r) !== modalRowKey) return r;
           const newCells = r.cells.map(c => {
             if (c.colIdx !== noteModal.colIdx) return c;
             return { ...c, note: finalNote };
@@ -1618,7 +1837,11 @@ export default function CashflowReconTab({
       });
 
       setNoteModal(null);
-      setSuccessMsg(isAdmin ? `Note updated on Cash!${noteModal.colLetter}${noteModal.sheetRow}` : "Note updated.");
+      setSuccessMsg(
+        isAdmin && noteModal.colLetter && noteModal.sheetRow
+          ? `Note updated on Cash!${noteModal.colLetter}${noteModal.sheetRow}`
+          : "Note updated."
+      );
     } catch (err) {
       console.error("Error saving note:", err);
       setError(err.message);
@@ -1659,6 +1882,7 @@ export default function CashflowReconTab({
 
     let txVal = getCategoryTxAmount(mappedItemType, title || baseRow?.label || adjRow?.label);
     let reconFormula = "";
+    let reconFormulaSpec = null;
     let reconAdjVal = currentTargetAdjVal;
 
     if (isCombinedTransfer && combinedElem?.corpBaseRow && combinedElem?.corpAdjRow && combinedElem?.vatBaseRow) {
@@ -1675,13 +1899,37 @@ export default function CashflowReconTab({
       const r1 = combinedElem.corpBaseRow.sheetRow;
       const r2 = combinedElem.corpAdjRow.sheetRow;
       const r3 = combinedElem.vatBaseRow.sheetRow;
-      const isContiguous = (r2 === r1 + 1) && (r3 === r2 + 1);
-      reconFormula = isContiguous
-        ? `=${txVal.toFixed(2)}-SUM(${targetCol.colLetter}${r1}:${targetCol.colLetter}${r3})`
-        : `=${txVal.toFixed(2)}-(${targetCol.colLetter}${r1}+${targetCol.colLetter}${r2}+${targetCol.colLetter}${r3})`;
+      const isContiguous = Boolean(r1 && r2 && r3 && r2 === r1 + 1 && r3 === r2 + 1);
+      if (targetCol.colLetter && r1 && r2 && r3) {
+        reconFormula = isContiguous
+          ? `=${txVal.toFixed(2)}-SUM(${targetCol.colLetter}${r1}:${targetCol.colLetter}${r3})`
+          : `=${txVal.toFixed(2)}-(${targetCol.colLetter}${r1}+${targetCol.colLetter}${r2}+${targetCol.colLetter}${r3})`;
+      }
+      reconFormulaSpec = {
+        kind: "transfer_recon",
+        actualAmount: txVal,
+        corpBaseRowKey: getReconRowKey(combinedElem.corpBaseRow),
+        corpAdjRowKey: getReconRowKey(combinedElem.corpAdjRow),
+        vatBaseRowKey: getReconRowKey(combinedElem.vatBaseRow),
+        ...(r1 ? { corpBaseSheetRow: r1 } : {}),
+        ...(r2 ? { corpAdjSheetRow: r2 } : {}),
+        ...(r3 ? { vatBaseSheetRow: r3 } : {}),
+        colIdx: targetCol.colIdx,
+        ...(targetCol.colLetter ? { colLetter: targetCol.colLetter } : {}),
+      };
     } else if (baseRow && txVal !== null && txVal !== undefined) {
       reconAdjVal = txVal - baseVal;
-      reconFormula = `=${txVal.toFixed(2)}-${targetCol.colLetter}${baseRow.sheetRow}`;
+      if (targetCol.colLetter && baseRow.sheetRow) {
+        reconFormula = `=${txVal.toFixed(2)}-${targetCol.colLetter}${baseRow.sheetRow}`;
+      }
+      reconFormulaSpec = {
+        kind: "single_recon",
+        actualAmount: txVal,
+        baseRowKey: getReconRowKey(baseRow),
+        ...(baseRow.sheetRow ? { baseSheetRow: baseRow.sheetRow } : {}),
+        colIdx: targetCol.colIdx,
+        ...(targetCol.colLetter ? { colLetter: targetCol.colLetter } : {}),
+      };
     }
 
     const isReconAlreadyUsed = isCombinedTransfer
@@ -1689,7 +1937,7 @@ export default function CashflowReconTab({
       : (baseRow ? isReconUsedForRow(baseRow) : false);
     const hasUnreconciledVariance = txVal !== null && txVal !== undefined &&
       Math.abs((baseVal + currentTargetAdjVal) - txVal) >= 0.01;
-    const applyTargetReconDefault = Boolean(!isReconAlreadyUsed && hasUnreconciledVariance && reconFormula);
+    const applyTargetReconDefault = Boolean(!isReconAlreadyUsed && hasUnreconciledVariance && (reconFormula || reconFormulaSpec));
     const effectiveTargetAdjVal = applyTargetReconDefault ? reconAdjVal : currentTargetAdjVal;
 
     const varSummary = getSettlementVarianceForType(mappedItemType);
@@ -1701,10 +1949,13 @@ export default function CashflowReconTab({
 
     // Detect if next month already has a linked formula or custom value
     const nextRawStr = typeof nextAdjCell?.rawVal === "string" ? nextAdjCell.rawVal.replace(/^['’]/, "").trim() : "";
-    const linkedFormulaStr = `=-${targetCol.colLetter}${adjRow.sheetRow}`;
-    const hasExistingNextOffset = Math.abs(currentNextAdjVal) >= 0.005 || nextRawStr.startsWith("=");
-    const isExistingCustom = hasExistingNextOffset &&
-      nextRawStr.toUpperCase() !== linkedFormulaStr.toUpperCase();
+    const linkedFormulaStr = targetCol.colLetter && adjRow.sheetRow ? `=-${targetCol.colLetter}${adjRow.sheetRow}` : "";
+    const hasExistingNextOffset = Math.abs(currentNextAdjVal) >= 0.005 || Boolean(nextAdjCell?.hasFormula) || nextRawStr.startsWith("=");
+    const isLinkedFormulaAlready = Boolean(
+      nextAdjCell?.isLinkedNextOffset ||
+      (linkedFormulaStr && nextRawStr.toUpperCase() === linkedFormulaStr.toUpperCase())
+    );
+    const isExistingCustom = hasExistingNextOffset && !isLinkedFormulaAlready;
 
     const initialMode = isExistingCustom
       ? "custom"
@@ -1731,14 +1982,17 @@ export default function CashflowReconTab({
     setOffsetModal({
       title: title || baseRow?.label || adjRow?.label,
       mappedItemType,
+      baseRowKey: getReconRowKey(baseRow) || null,
       baseSheetRow: baseRow?.sheetRow || null,
-      adjSheetRow: adjRow.sheetRow,
+      adjRowKey: getReconRowKey(adjRow),
+      adjSheetRow: adjRow.sheetRow || null,
       adjRowLabel: adjRow.label,
       baseVal,
       txVal,
       currentTargetAdjVal,
       reconAdjVal,
       reconFormula,
+      reconFormulaSpec,
       isReconAlreadyUsed,
       hasUnreconciledVariance,
       applyTargetRecon: applyTargetReconDefault,
@@ -1788,17 +2042,27 @@ export default function CashflowReconTab({
 
     try {
       const m = offsetModal;
-      const linkedFormula = `=-${targetCol.colLetter}${m.adjSheetRow}`;
+      const adjRowKey = m.adjRowKey || (m.adjSheetRow ? cashRowNumToKey(m.adjSheetRow) || `t1_recon_${m.adjSheetRow}` : "");
+      const linkedFormula = targetCol.colLetter && m.adjSheetRow ? `=-${targetCol.colLetter}${m.adjSheetRow}` : undefined;
       let nextValueToWrite = "";
+      let nextValueSpec = null;
       if (!clearNextOnly) {
         if (m.offsetMode === "linked") {
-          nextValueToWrite = linkedFormula;
+          if (linkedFormula) nextValueToWrite = linkedFormula;
+          nextValueSpec = {
+            kind: "linked_offset",
+            sourceRowKey: adjRowKey,
+            ...(m.adjSheetRow ? { sourceSheetRow: m.adjSheetRow } : {}),
+            targetColIdx: targetCol.colIdx,
+            ...(targetCol.colLetter ? { targetColLetter: targetCol.colLetter } : {}),
+          };
         } else {
           const cleanCustom = String(m.customAmount || "0").replace(/[£,\s]/g, "").trim();
           nextValueToWrite = cleanCustom || "0";
         }
       }
 
+      const applyTargetSpec = !clearNextOnly && m.applyTargetRecon && m.reconFormulaSpec ? m.reconFormulaSpec : null;
       const targetValueToWrite = (!clearNextOnly && m.applyTargetRecon && m.reconFormula)
         ? m.reconFormula
         : undefined;
@@ -1811,17 +2075,24 @@ export default function CashflowReconTab({
         : formatCombinedNote(m.nextGeneralNote, m.nextPulseNote);
 
       // Optimistically update target column (if applying target recon or note) and next column
-      if (targetValueToWrite !== undefined) {
+      if (targetValueToWrite !== undefined || applyTargetSpec) {
         applyOptimisticCellUpdates(
-          [{ sheetRow: m.adjSheetRow, rawVal: targetValueToWrite, note: targetNoteCombined }],
-          targetCol.colLetter
+          [{
+            rowKey: adjRowKey,
+            sheetRow: m.adjSheetRow,
+            rawVal: targetValueToWrite,
+            formulaSpec: applyTargetSpec,
+            expectedNumVal: m.reconAdjVal,
+            note: targetNoteCombined,
+          }],
+          { colIdx: targetCol.colIdx, colLetter: targetCol.colLetter }
         );
       } else if (targetNoteCombined !== undefined) {
         setReconData(prev => {
           if (!prev) return prev;
           return {
             ...prev,
-            rows: prev.rows.map(r => r.sheetRow !== m.adjSheetRow ? r : {
+            rows: prev.rows.map(r => getReconRowKey(r) !== adjRowKey ? r : {
               ...r,
               cells: r.cells.map(c => c.colIdx !== targetCol.colIdx ? c : { ...c, note: targetNoteCombined })
             })
@@ -1829,9 +2100,21 @@ export default function CashflowReconTab({
         });
       }
 
+      const expectedNextNum = clearNextOnly
+        ? 0
+        : (m.offsetMode === "linked"
+          ? -(m.applyTargetRecon ? m.reconAdjVal : m.currentTargetAdjVal)
+          : parseAmount(nextValueToWrite));
       applyOptimisticCellUpdates(
-        [{ sheetRow: m.adjSheetRow, rawVal: nextValueToWrite, note: nextNoteCombined }],
-        nextCol.colLetter
+        [{
+          rowKey: adjRowKey,
+          sheetRow: m.adjSheetRow,
+          rawVal: nextValueToWrite,
+          formulaSpec: nextValueSpec,
+          expectedNumVal: expectedNextNum,
+          note: nextNoteCombined,
+        }],
+        { colIdx: nextCol.colIdx, colLetter: nextCol.colLetter }
       );
 
       const resp = await fetch("/api/triage", {
@@ -1841,14 +2124,17 @@ export default function CashflowReconTab({
           action: "apply_cash_future_offset",
           clientSheetId: currentClientInfo.clientSheetId,
           cashTabSheetId: reconData.cashTabSheetId,
-          sheetRow: m.adjSheetRow,
-          targetColLetter: targetCol.colLetter,
+          rowKey: adjRowKey,
+          ...(m.adjSheetRow ? { sheetRow: m.adjSheetRow } : {}),
+          ...(targetCol.colLetter ? { targetColLetter: targetCol.colLetter } : {}),
           targetColIdx: targetCol.colIdx,
-          targetValue: targetValueToWrite,
+          ...(targetValueToWrite !== undefined ? { targetValue: targetValueToWrite } : {}),
+          ...(applyTargetSpec ? { targetFormulaSpec: applyTargetSpec } : {}),
           targetNote: targetNoteCombined,
-          nextColLetter: nextCol.colLetter,
+          ...(nextCol.colLetter ? { nextColLetter: nextCol.colLetter } : {}),
           nextColIdx: nextCol.colIdx,
           nextValue: nextValueToWrite,
+          ...(nextValueSpec ? { nextValueSpec } : {}),
           nextNote: nextNoteCombined,
           clientName: selectedClient,
           automationCommanderSheetId
@@ -1857,8 +2143,8 @@ export default function CashflowReconTab({
       const res = await resp.json();
       if (!res.success) throw new Error(res.error || "Failed to save future month offset");
 
-      if (targetValueToWrite !== undefined) {
-        setReconAppliedRows(prev => new Set([...prev, m.adjSheetRow]));
+      if (targetValueToWrite !== undefined || applyTargetSpec) {
+        setReconAppliedRows(prev => new Set([...prev, adjRowKey || m.adjSheetRow]));
       }
       setOffsetModal(null);
       setSuccessMsg(
@@ -1909,15 +2195,18 @@ export default function CashflowReconTab({
     const rows = reconData.rows.filter(r => !r.isHeaderRow && !r.label.toLowerCase().includes("excluding pipeline"));
 
     const elements = [];
-    const visitedRowNums = new Set();
+    const visitedRowKeys = new Set();
 
     const corpBaseRow = rows.find(r => r.mappedItemType === "corporation_tax");
-    const corpAdjRow = corpBaseRow?.targetAdjustmentRow ? rows.find(r => r.sheetRow === corpBaseRow.targetAdjustmentRow) : null;
+    const corpAdjKey = getReconTargetAdjRowKey(corpBaseRow);
+    const corpAdjRow = corpAdjKey ? rows.find(r => getReconRowKey(r) === corpAdjKey) : null;
     const vatBaseRow = rows.find(r => r.mappedItemType === "vat");
-    const vatAdjRow = vatBaseRow?.targetAdjustmentRow ? rows.find(r => r.sheetRow === vatBaseRow.targetAdjustmentRow) : null;
+    const vatAdjKey = getReconTargetAdjRowKey(vatBaseRow);
+    const vatAdjRow = vatAdjKey ? rows.find(r => getReconRowKey(r) === vatAdjKey) : null;
 
-    rows.forEach(row => {
-      if (visitedRowNums.has(row.sheetRow)) return;
+    rows.forEach((row, idx) => {
+      const rKey = getReconRowKey(row) || `idx_${idx}`;
+      if (visitedRowKeys.has(rKey)) return;
 
       const lower = row.label.toLowerCase().trim();
       if (!lower) return; // skip empty spacing rows
@@ -1928,12 +2217,16 @@ export default function CashflowReconTab({
         (row.mappedItemType === "corporation_tax" || row.mappedItemType === "vat") &&
         corpBaseRow && corpAdjRow && vatBaseRow && vatAdjRow
       ) {
-        visitedRowNums.add(corpBaseRow.sheetRow);
-        visitedRowNums.add(corpAdjRow.sheetRow);
-        visitedRowNums.add(vatBaseRow.sheetRow);
-        visitedRowNums.add(vatAdjRow.sheetRow);
+        const cbKey = getReconRowKey(corpBaseRow);
+        const caKey = getReconRowKey(corpAdjRow);
+        const vbKey = getReconRowKey(vatBaseRow);
+        const vaKey = getReconRowKey(vatAdjRow);
+        visitedRowKeys.add(cbKey);
+        visitedRowKeys.add(caKey);
+        visitedRowKeys.add(vbKey);
+        visitedRowKeys.add(vaKey);
         elements.push({
-          id: `elem_tax_transfer_${corpBaseRow.sheetRow}`,
+          id: `elem_tax_transfer_${cbKey}`,
           type: "compound_transfer",
           title: "Tax transfers (Corporation tax & VAT)",
           corpTitle: corpBaseRow.label.replace(/\s*(outgoing|incoming)\s*/i, "").trim(),
@@ -1948,13 +2241,14 @@ export default function CashflowReconTab({
       }
 
       // Check if mapped base row with adjustment row
-      if (row.mappedItemType && row.targetAdjustmentRow && row.targetAdjustmentRow !== row.sheetRow) {
-        const adjRow = rows.find(r => r.sheetRow === row.targetAdjustmentRow);
+      const rowTargetAdjKey = getReconTargetAdjRowKey(row);
+      if (row.mappedItemType && rowTargetAdjKey && rowTargetAdjKey !== rKey) {
+        const adjRow = rows.find(r => getReconRowKey(r) === rowTargetAdjKey);
         if (adjRow) {
-          visitedRowNums.add(row.sheetRow);
-          visitedRowNums.add(adjRow.sheetRow);
+          visitedRowKeys.add(rKey);
+          visitedRowKeys.add(getReconRowKey(adjRow));
           elements.push({
-            id: `elem_${row.sheetRow}`,
+            id: `elem_${rKey}`,
             type: "compound",
             title: row.label.replace(/\s*(outgoing|incoming)\s*/i, "").trim(),
             baseRow: row,
@@ -1967,9 +2261,9 @@ export default function CashflowReconTab({
 
       // Check if adjustment row
       if (row.isAdjustmentRow) {
-        visitedRowNums.add(row.sheetRow);
+        visitedRowKeys.add(rKey);
         elements.push({
-          id: `elem_${row.sheetRow}`,
+          id: `elem_${rKey}`,
           type: "single",
           title: row.label,
           row: row,
@@ -1979,9 +2273,9 @@ export default function CashflowReconTab({
       }
 
       // Standalone row (Opening balance, Difference, Net cash movement, etc.)
-      visitedRowNums.add(row.sheetRow);
+      visitedRowKeys.add(rKey);
       elements.push({
-        id: `elem_${row.sheetRow}`,
+        id: `elem_${rKey}`,
         type: "single",
         title: row.label,
         row: row,
@@ -2548,7 +2842,7 @@ export default function CashflowReconTab({
           loading={loading}
           title="Select a client to reconcile cashflow:"
         />
-      ) : (loading || !reconData) ? (
+      ) : loading ? (
         <div style={{ textAlign: "center", padding: "80px 20px", background: "#ffffff", borderRadius: "12px", border: "1px solid #e2e8f0" }}>
           <Spinner size={32} />
           <p style={{ fontSize: "14px", fontWeight: "600", color: "#1e293b", marginTop: "14px", marginBottom: "4px" }}>
@@ -2558,6 +2852,34 @@ export default function CashflowReconTab({
             Retrieving figures for the selected month.
           </p>
         </div>
+      ) : !reconData ? (
+        error ? (
+          <div style={{ textAlign: "center", padding: "56px 20px", background: "#fef2f2", borderRadius: "12px", border: "1px solid #fecaca", color: "#991b1b" }}>
+            <p style={{ fontSize: "14px", fontWeight: "700", margin: "0 0 6px 0" }}>
+              Unable to load cashflow reconciliation data
+            </p>
+            <p style={{ fontSize: "13px", margin: "0 0 14px 0" }}>
+              {isAdmin ? error : sanitizeSpreadsheetTerms(error)}
+            </p>
+            <button
+              type="button"
+              onClick={() => loadData(selectedClient)}
+              style={{ padding: "7px 16px", background: "#dc2626", color: "#ffffff", border: "none", borderRadius: "6px", fontSize: "13px", fontWeight: "600", cursor: "pointer" }}
+            >
+              Try again
+            </button>
+          </div>
+        ) : (
+          <div style={{ textAlign: "center", padding: "80px 20px", background: "#ffffff", borderRadius: "12px", border: "1px solid #e2e8f0" }}>
+            <Spinner size={32} />
+            <p style={{ fontSize: "14px", fontWeight: "600", color: "#1e293b", marginTop: "14px", marginBottom: "4px" }}>
+              Loading cashflow recon data...
+            </p>
+            <p style={{ fontSize: "12px", color: "#64748b", margin: 0 }}>
+              Retrieving figures for the selected month.
+            </p>
+          </div>
+        )
       ) : (
         <>
           <CashflowWorkbenchView
@@ -3015,8 +3337,8 @@ export default function CashflowReconTab({
                                                 <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
                                                   {renderNoteButton(elem.corpBaseRow, corpBaseCell)}
                                                   <button
-                                                    onClick={() => handleToggleResolved(corpBaseCell)}
-                                                    disabled={resolvingCellKey === `${corpBaseCell?.sheetRow}_${corpBaseCell?.colIdx}`}
+                                                    onClick={() => handleToggleResolved(corpBaseCell, getReconRowKey(elem.corpBaseRow))}
+                                                    disabled={resolvingCellKey === `${getReconRowKey(elem.corpBaseRow)}_${corpBaseCell?.colIdx}`}
                                                     title={corpBaseCell?.isResolved ? "Un-mark resolved" : "Mark resolved"}
                                                     style={{
                                                       padding: "2px 7px",
@@ -3027,14 +3349,14 @@ export default function CashflowReconTab({
                                                       fontSize: "9px",
                                                       fontWeight: "700",
                                                       textTransform: "uppercase",
-                                                      cursor: resolvingCellKey === `${corpBaseCell?.sheetRow}_${corpBaseCell?.colIdx}` ? "wait" : "pointer",
+                                                      cursor: resolvingCellKey === `${getReconRowKey(elem.corpBaseRow)}_${corpBaseCell?.colIdx}` ? "wait" : "pointer",
                                                       flexShrink: 0,
                                                       display: "inline-flex",
                                                       alignItems: "center",
                                                       gap: "4px"
                                                     }}
                                                   >
-                                                    {resolvingCellKey === `${corpBaseCell?.sheetRow}_${corpBaseCell?.colIdx}` ? <Spinner size={9} /> : null}
+                                                    {resolvingCellKey === `${getReconRowKey(elem.corpBaseRow)}_${corpBaseCell?.colIdx}` ? <Spinner size={9} /> : null}
                                                     {corpBaseCell?.isResolved ? "Resolved" : "Resolve"}
                                                   </button>
                                                 </div>
@@ -3143,8 +3465,8 @@ export default function CashflowReconTab({
                                                 <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
                                                   {renderNoteButton(elem.vatBaseRow, vatBaseCell)}
                                                   <button
-                                                    onClick={() => handleToggleResolved(vatBaseCell)}
-                                                    disabled={resolvingCellKey === `${vatBaseCell?.sheetRow}_${vatBaseCell?.colIdx}`}
+                                                    onClick={() => handleToggleResolved(vatBaseCell, getReconRowKey(elem.vatBaseRow))}
+                                                    disabled={resolvingCellKey === `${getReconRowKey(elem.vatBaseRow)}_${vatBaseCell?.colIdx}`}
                                                     title={vatBaseCell?.isResolved ? "Un-mark resolved" : "Mark resolved"}
                                                     style={{
                                                       padding: "2px 7px",
@@ -3155,14 +3477,14 @@ export default function CashflowReconTab({
                                                       fontSize: "9px",
                                                       fontWeight: "700",
                                                       textTransform: "uppercase",
-                                                      cursor: resolvingCellKey === `${vatBaseCell?.sheetRow}_${vatBaseCell?.colIdx}` ? "wait" : "pointer",
+                                                      cursor: resolvingCellKey === `${getReconRowKey(elem.vatBaseRow)}_${vatBaseCell?.colIdx}` ? "wait" : "pointer",
                                                       flexShrink: 0,
                                                       display: "inline-flex",
                                                       alignItems: "center",
                                                       gap: "4px"
                                                     }}
                                                   >
-                                                    {resolvingCellKey === `${vatBaseCell?.sheetRow}_${vatBaseCell?.colIdx}` ? <Spinner size={9} /> : null}
+                                                    {resolvingCellKey === `${getReconRowKey(elem.vatBaseRow)}_${vatBaseCell?.colIdx}` ? <Spinner size={9} /> : null}
                                                     {vatBaseCell?.isResolved ? "Resolved" : "Resolve"}
                                                   </button>
                                                 </div>
@@ -3199,7 +3521,8 @@ export default function CashflowReconTab({
                                                   {renderNoteButton(elem.vatAdjRow, vatAdjCell)}
                                                   {(() => {
                                                     const isReconUsed = isReconUsedForTransfer(elem);
-                                                    const isThisRowApplying = applyingRecon && applyingReconRow === elem.vatAdjRow?.sheetRow;
+                                                    const vatAdjKey = getReconRowKey(elem.vatAdjRow);
+                                                    const isThisRowApplying = applyingRecon && (applyingReconRow === vatAdjKey || applyingReconRow === elem.vatAdjRow?.sheetRow);
                                                     return (
                                                       <button
                                                         onClick={() => handleUseCombinedTransferRecon(elem, col)}
@@ -3528,8 +3851,8 @@ export default function CashflowReconTab({
                                                 <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
                                                   {renderNoteButton(elem.baseRow, baseCell)}
                                                   <button
-                                                    onClick={() => handleToggleResolved(baseCell)}
-                                                    disabled={resolvingCellKey === `${baseCell?.sheetRow}_${baseCell?.colIdx}`}
+                                                    onClick={() => handleToggleResolved(baseCell, getReconRowKey(elem.baseRow))}
+                                                    disabled={resolvingCellKey === `${getReconRowKey(elem.baseRow)}_${baseCell?.colIdx}`}
                                                     title={baseCell?.isResolved ? "Un-mark resolved" : "Mark resolved"}
                                                     style={{
                                                       padding: "2px 7px",
@@ -3540,14 +3863,14 @@ export default function CashflowReconTab({
                                                       fontSize: "9px",
                                                       fontWeight: "700",
                                                       textTransform: "uppercase",
-                                                      cursor: resolvingCellKey === `${baseCell?.sheetRow}_${baseCell?.colIdx}` ? "wait" : "pointer",
+                                                      cursor: resolvingCellKey === `${getReconRowKey(elem.baseRow)}_${baseCell?.colIdx}` ? "wait" : "pointer",
                                                       flexShrink: 0,
                                                       display: "inline-flex",
                                                       alignItems: "center",
                                                       gap: "4px"
                                                     }}
                                                   >
-                                                    {resolvingCellKey === `${baseCell?.sheetRow}_${baseCell?.colIdx}` ? <Spinner size={9} /> : null}
+                                                    {resolvingCellKey === `${getReconRowKey(elem.baseRow)}_${baseCell?.colIdx}` ? <Spinner size={9} /> : null}
                                                     {baseCell?.isResolved ? "Resolved" : "Resolve"}
                                                   </button>
                                                 </div>
@@ -3717,7 +4040,14 @@ export default function CashflowReconTab({
                                                 {renderNoteButton(elem.adjRow, adjCell)}
                                                 {(() => {
                                                   const isReconUsed = isReconUsedForRow(elem.baseRow);
-                                                  const isThisRowApplying = applyingRecon && (applyingReconRow === elem.adjRow?.sheetRow || applyingReconRow === elem.baseRow?.targetAdjustmentRow);
+                                                  const adjKey = getReconRowKey(elem.adjRow);
+                                                  const targetAdjKey = getReconTargetAdjRowKey(elem.baseRow);
+                                                  const isThisRowApplying = applyingRecon && (
+                                                    applyingReconRow === adjKey ||
+                                                    applyingReconRow === targetAdjKey ||
+                                                    applyingReconRow === elem.adjRow?.sheetRow ||
+                                                    applyingReconRow === elem.baseRow?.targetAdjustmentRow
+                                                  );
                                                   return (
                                                     <button
                                                       onClick={() => handleUseReconFigures(elem.baseRow, elem.baseRow.cells[cIndex])}
@@ -4760,7 +5090,9 @@ export default function CashflowReconTab({
                   overwriteModal.colLetter,
                   overwriteModal.formula,
                   overwriteModal.applySuggestedNote ? overwriteModal.suggestedNote : undefined,
-                  overwriteModal.colIdx
+                  overwriteModal.colIdx,
+                  overwriteModal.targetRowKey,
+                  overwriteModal.formulaSpec
                 )}
                 disabled={applyingRecon}
                 style={{

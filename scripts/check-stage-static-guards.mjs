@@ -54,6 +54,11 @@ const SERVER_ONLY_IMPORTS = [
   "relationalJobFormulaSyncService",
   "tenantKeyInfoService",
   "pureRelationalCalcEngine",
+  "sheetBridgeProjector",
+  "sheetBridgeInboundCommitter",
+  "sheetBridgeFormattingSync",
+  "sheetBridgeFormulaCompiler",
+  "sheetBridge/",
   "sheetsClient",
   "redisClient",
 ];

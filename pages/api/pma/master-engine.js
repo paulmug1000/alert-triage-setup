@@ -224,7 +224,13 @@ export default async function handler(req, res) {
   );
 
   const sessionUser = isCronAuth ? null : await resolveLiveSessionUser(req, res);
-  if (!isCronAuth && (!sessionUser || !sessionUser.isAdmin || sessionUser.isReadOnly)) {
+  if (!isCronAuth && !sessionUser) {
+    return res.status(401).json({
+      success: false,
+      error: "Active session required.",
+    });
+  }
+  if (!isCronAuth && (!sessionUser.isAdmin || sessionUser.isReadOnly)) {
     return res.status(403).json({
       success: false,
       error: "Forbidden: System administrator access is required.",

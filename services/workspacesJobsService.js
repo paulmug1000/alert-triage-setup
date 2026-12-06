@@ -1921,6 +1921,9 @@ export async function handleUpdateJobField(req, res, sheets) {
 export async function handleUpdateJobFields(req, res, sheets) {
   const { clientSheetId, tabName, rowNum, updates = [], endClientName, jobName, invoices, jobUuid } = req.body;
   const hasInvoices = Array.isArray(invoices);
+  if (hasInvoices && invoices.length > 100) {
+    return res.status(400).json({ success: false, error: "Too many invoices in request (max 100)." });
+  }
   const safeUpdates = Array.isArray(updates) ? updates : [];
   if (!clientSheetId || !tabName || (!hasInvoices && safeUpdates.length === 0)) {
     return res.status(400).json({ success: false, error: "Missing required fields or empty updates" });

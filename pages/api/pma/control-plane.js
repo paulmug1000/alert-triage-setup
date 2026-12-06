@@ -385,7 +385,13 @@ export const config = {
 
 export default async function handler(req, res) {
   const sessionUser = await resolveLiveSessionUser(req, res);
-  if (!sessionUser || !sessionUser.isAdmin || sessionUser.isReadOnly) {
+  if (!sessionUser) {
+    return res.status(401).json({
+      success: false,
+      error: "Active session required.",
+    });
+  }
+  if (!sessionUser.isAdmin || sessionUser.isReadOnly) {
     return res.status(403).json({
       success: false,
       error: "Forbidden: System administrator access is required.",

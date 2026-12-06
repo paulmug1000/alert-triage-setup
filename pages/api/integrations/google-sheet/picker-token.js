@@ -50,7 +50,7 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Access denied to this client." });
   }
 
-  if (!sessionUser.isAdmin && masterSheetId) {
+  if (masterSheetId) {
     try {
       const sheets = await getSheetsClient();
       const auth = await verifyUserAuthorizedForSheet(sessionUser, masterSheetId, targetClient, sheets);
@@ -157,7 +157,7 @@ export default async function handler(req, res) {
     console.error("Error fetching Google Picker token:", err);
     return res.status(500).json({
       success: false,
-      error: sessionUser?.isAdmin ? (err.message || "Failed to initialize Google Picker token") : sanitizeSpreadsheetTerms(err.message || "Failed to initialize Google Picker token")
+      error: sessionUser?.isAdmin ? (err.message || "Failed to initialize Google Picker token") : "Failed to initialize file picker."
     });
   }
 }

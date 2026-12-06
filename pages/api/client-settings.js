@@ -76,7 +76,9 @@ export default async function handler(req, res) {
   if (!bindAuth.authorized) {
     return res.status(bindAuth.status || 403).json({
       success: false,
-      error: bindAuth.error || "Forbidden: Spreadsheet access denied for this client."
+      error: sessionUser.isAdmin
+        ? (bindAuth.error || "Forbidden: Spreadsheet access denied for this client.")
+        : "Forbidden: Access denied to this client."
     });
   }
 

@@ -102,8 +102,16 @@ export default function SelectBankAccountsModal({
   };
 
   useEffect(() => {
-    if (!isOpen || !clientName) return;
+    reqIdRef.current++;
+    if (abortRef.current) abortRef.current.abort();
+    setData(null);
+    setFeedback(null);
+    setRoleByKey({});
     setSearchQuery("");
+    if (!isOpen || !clientName) {
+      setLoading(false);
+      return;
+    }
     loadAccounts();
     return () => {
       if (abortRef.current) abortRef.current.abort();

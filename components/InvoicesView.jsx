@@ -216,16 +216,17 @@ export default function InvoicesView({
           }
         }
       }
-    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!invoicesClient?.clientSheetId && initialClient.clientSheetId))) {
-      const currentName = initialClient.clientName?.toLowerCase();
-      const clientObj =
-        (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientSheetId) ||
-        (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientSheetId) ||
-        initialClient;
+    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!invoicesClient?.clientSheetId && initialClient?.clientSheetId))) {
+      const initName = (typeof initialClient === "string" ? initialClient : initialClient?.clientName)?.trim()?.toLowerCase();
+      const matched = initName
+        ? (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === initName && c.clientSheetId) ||
+          (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === initName && c.clientSheetId)
+        : null;
+      const clientObj = matched || (typeof initialClient === "object" ? initialClient : (initName ? { clientName: initialClient.trim() } : null));
       setInvoicesClient(clientObj);
       if (clientObj?.clientSheetId) {
         prevInitialClientRef.current = initialClient;
-        const triggerKey = `${currentName}::${clientObj.clientSheetId}::${clientObj.masterSheetId || ""}`;
+        const triggerKey = `${initName}::${clientObj.clientSheetId}::${clientObj.masterSheetId || ""}`;
         if (lastTriggeredClientKeyRef.current !== triggerKey) {
           lastTriggeredClientKeyRef.current = triggerKey;
           loadInvoicesInbox(clientObj, false, false, Boolean(isModalOverlay));

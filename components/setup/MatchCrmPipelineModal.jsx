@@ -30,8 +30,11 @@ export default function MatchCrmPipelineModal({
     setSelectedMap(nextMap);
   }, []);
 
+  const loadScanSeqRef = React.useRef(0);
+
   const loadScan = useCallback(async () => {
     if (!clientName) return;
+    const seq = ++loadScanSeqRef.current;
     setLoading(true);
     setFeedback(null);
     try {
@@ -39,22 +42,30 @@ export default function MatchCrmPipelineModal({
         `/api/setup/match-crm-pipeline?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(masterSheetId || "")}`
       );
       const data = await res.json();
+      if (seq !== loadScanSeqRef.current) return;
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Could not scan CRM and pipeline matches.");
       }
       hydrateScan(data);
     } catch (err) {
+      if (seq !== loadScanSeqRef.current) return;
       setFeedback({ type: "error", message: err.message });
     } finally {
-      setLoading(false);
+      if (seq === loadScanSeqRef.current) setLoading(false);
     }
   }, [clientName, masterSheetId, hydrateScan]);
 
   useEffect(() => {
+    loadScanSeqRef.current++;
+    setScanData(null);
+    setSelectedMap({});
+    setFeedback(null);
     if (isOpen && clientName) {
       loadScan();
+    } else {
+      setLoading(false);
     }
-  }, [isOpen, clientName, loadScan]);
+  }, [isOpen, clientName, masterSheetId, loadScan]);
 
   if (!isOpen) return null;
 
@@ -264,7 +275,7 @@ export default function MatchCrmPipelineModal({
                   </span>
                 </div>
 
-                {scanData?.masterMode === "supabase" && (
+                {(scanData?.canPullFreshCrm ?? scanData?.masterMode === "supabase") && (
                   <button
                     type="button"
                     onClick={handlePullAndScan}

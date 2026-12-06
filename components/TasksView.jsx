@@ -5,7 +5,20 @@ import Skeleton, { PmaTasksSkeleton } from "./Skeleton";
 import TruncatedCode from "./TruncatedCode";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
-import { filterAnalysisResultsForAlert, getNoActionAnalysisBanner, stripRowInfo } from "../utils/helpers";
+import { filterAnalysisResultsForAlert, getNoActionAnalysisBanner, stripRowInfo, sanitizeSpreadsheetTerms } from "../utils/helpers";
+
+const sanitizeTaskTextForUser = (text, isAdmin) => {
+  if (isAdmin) return text;
+  return sanitizeSpreadsheetTerms(stripRowInfo(String(text ?? "")));
+};
+
+function formatTaskNoteDate(note, includeTime = false) {
+  const rawTs = note?.timestamp || note?.date || note?.createdAt;
+  if (!rawTs) return "-";
+  const d = new Date(rawTs);
+  if (Number.isNaN(d.getTime())) return "-";
+  return includeTime ? d.toLocaleString("en-GB") : d.toLocaleDateString("en-GB");
+}
 import { useTriage } from "../contexts/TriageContext";
 
 export default function TasksView({
@@ -844,7 +857,9 @@ export default function TasksView({
                             <span style={{ fontSize: "11px", background: "#fff3e0", color: "#e65100", padding: "2px 8px", borderRadius: "10px", fontWeight: "600" }}>Proactive</span>
                           )}
                         </div>
-                        <div style={{ fontSize: "13px", color: "#555", marginBottom: "6px" }}>{task.alertSummary}</div>
+                        <div style={{ fontSize: "13px", color: "#555", marginBottom: "6px" }}>
+                          {isAdmin ? task.alertSummary : stripRowInfo(sanitizeSpreadsheetTerms(task.alertSummary || ""))}
+                        </div>
 
                         <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", color: "#475569", marginBottom: "4px" }}>
                           <span style={{ fontSize: "12px" }}>👤</span>
@@ -856,7 +871,7 @@ export default function TasksView({
                         )}
                         {task.furtherNotes?.length > 0 && (
                           <div style={{ fontSize: "11px", color: "#888", marginTop: "2px" }}>
-                            {task.furtherNotes.length} note{task.furtherNotes.length > 1 ? "s" : ""} · Last: {new Date(task.furtherNotes[task.furtherNotes.length - 1].timestamp).toLocaleDateString("en-GB")}
+                            {task.furtherNotes.length} note{task.furtherNotes.length > 1 ? "s" : ""} · Last: {formatTaskNoteDate(task.furtherNotes[task.furtherNotes.length - 1], false)}
                           </div>
                         )}
                       </div>
@@ -1058,7 +1073,7 @@ export default function TasksView({
                 <span style={{ fontSize: "11px", background: "#fff3e0", color: "#e65100", padding: "2px 8px", borderRadius: "10px", fontWeight: "600" }}>Proactive</span>
               )}
             </div>
-            <div style={{ fontSize: "13px", color: "#555", marginBottom: "6px" }}>{isAdmin ? selectedTask.alertSummary : stripRowInfo(selectedTask.alertSummary)}</div>
+            <div style={{ fontSize: "13px", color: "#555", marginBottom: "6px" }}>{sanitizeTaskTextForUser(selectedTask.alertSummary, isAdmin)}</div>
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "14px", fontSize: "12px", color: "#64748b", marginTop: "4px" }}>
               <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                 <span>👤</span>
@@ -1099,21 +1114,25 @@ export default function TasksView({
 
         {selectedTask.taskNote && (
           <div style={{ marginTop: "12px", padding: "10px 12px", background: "#f3e8ff", borderRadius: "6px", fontSize: "13px", color: "#4c1d95" }}>
-            <strong>Note:</strong> {selectedTask.taskNote}
+            <strong>Note:</strong> {sanitizeTaskTextForUser(selectedTask.taskNote, isAdmin)}
           </div>
         )}
 
         {selectedTask.furtherNotes?.length > 0 && (
           <div style={{ marginTop: "12px" }}>
             <div style={{ fontSize: "12px", fontWeight: "600", color: "#888", marginBottom: "6px", textTransform: "uppercase", letterSpacing: "0.5px" }}>Notes Log</div>
-            {selectedTask.furtherNotes.map((n, i) => (
-              <div key={i} style={{ padding: "8px 12px", background: n.system ? "#f0f9ff" : "#fafafa", borderLeft: `3px solid ${n.system ? "#3b82f6" : "#7c3aed"}`, marginBottom: "6px", borderRadius: "0 4px 4px 0" }}>
-                <div style={{ fontSize: "12px", color: "#888", marginBottom: "2px" }}>
-                  {new Date(n.timestamp).toLocaleString("en-GB")}{n.system ? " · System" : ""}
+            {selectedTask.furtherNotes.map((n, i) => {
+              const rawText = n?.text || n?.note || "";
+              const displayText = isAdmin ? rawText : sanitizeSpreadsheetTerms(rawText);
+              return (
+                <div key={i} style={{ padding: "8px 12px", background: n.system ? "#f0f9ff" : "#fafafa", borderLeft: `3px solid ${n.system ? "#3b82f6" : "#7c3aed"}`, marginBottom: "6px", borderRadius: "0 4px 4px 0" }}>
+                  <div style={{ fontSize: "12px", color: "#888", marginBottom: "2px" }}>
+                    {formatTaskNoteDate(n, true)}{n.system ? " · System" : ""}
+                  </div>
+                  <div style={{ fontSize: "13px", color: "#333" }}>{displayText}</div>
                 </div>
-                <div style={{ fontSize: "13px", color: "#333" }}>{n.text}</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -1126,15 +1145,15 @@ export default function TasksView({
           {taskAlert.summary.client && <div style={{ fontSize: "13px" }}><strong>Client:</strong> {taskAlert.summary.client}</div>}
           {taskAlert.summary.sentDate && <div style={{ fontSize: "13px" }}><strong>Sent:</strong> {taskAlert.summary.sentDate}</div>}
           {taskAlert.summary.status && <div style={{ fontSize: "13px" }}><strong>Status:</strong> {taskAlert.summary.status}</div>}
-          {taskAlert.heading && <div style={{ fontSize: "13px" }}><strong>Alert:</strong> {isAdmin ? taskAlert.heading : stripRowInfo(taskAlert.heading)}</div>}
-          {taskAlert.detail && <div style={{ fontSize: "13px", marginTop: "4px", color: "#555" }}>{isAdmin ? taskAlert.detail : stripRowInfo(taskAlert.detail)}</div>}
+          {taskAlert.heading && <div style={{ fontSize: "13px" }}><strong>Alert:</strong> {isAdmin ? taskAlert.heading : sanitizeSpreadsheetTerms(stripRowInfo(taskAlert.heading))}</div>}
+          {taskAlert.detail && <div style={{ fontSize: "13px", marginTop: "4px", color: "#555" }}>{isAdmin ? taskAlert.detail : sanitizeSpreadsheetTerms(stripRowInfo(taskAlert.detail))}</div>}
         </div>
       )}
       {!taskAlert.summary && taskAlert.heading && (
         <div style={{ ...styles.alertSummary, marginBottom: "16px" }}>
           <div style={{ fontWeight: "700", fontSize: "13px", marginBottom: "8px", color: "#b45309" }}>ALERT DETAILS</div>
-          <div style={{ fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>{isAdmin ? taskAlert.heading : stripRowInfo(taskAlert.heading)}</div>
-          {taskAlert.detail && <div style={{ fontSize: "13px", color: "#555", marginTop: "4px" }}>{isAdmin ? taskAlert.detail : stripRowInfo(taskAlert.detail)}</div>}
+          <div style={{ fontSize: "13px", fontWeight: "600", marginBottom: "4px" }}>{isAdmin ? taskAlert.heading : sanitizeSpreadsheetTerms(stripRowInfo(taskAlert.heading))}</div>
+          {taskAlert.detail && <div style={{ fontSize: "13px", color: "#555", marginTop: "4px" }}>{isAdmin ? taskAlert.detail : sanitizeSpreadsheetTerms(stripRowInfo(taskAlert.detail))}</div>}
         </div>
       )}
 
@@ -1169,7 +1188,7 @@ export default function TasksView({
                     border: `1px solid ${r.status === "ok" ? "#c8e6c9" : r.status === "issue" ? "#ffccbc" : r.status === "awaiting_action" ? "#bfdbfe" : "#e0e0e0"}`,
                     background: r.status === "ok" ? "#f9fef9" : r.status === "issue" ? "#fff8f6" : r.status === "awaiting_action" ? "#f8faff" : "#fafafa",
                   }}>
-                    {r.message && <div style={{ fontSize: "12px", color: "#333", fontWeight: "600", marginBottom: "4px" }}>{isAdmin ? r.message : stripRowInfo(r.message)}</div>}
+                    {r.message && <div style={{ fontSize: "12px", color: "#333", fontWeight: "600", marginBottom: "4px" }}>{sanitizeTaskTextForUser(r.message, isAdmin)}</div>}
                     {(r.revenue || r.directCosts || r.startDate || r.endDate) && (
                       <div style={{ fontSize: "12px", color: "#555", marginBottom: "4px", display: "flex", flexWrap: "wrap", gap: "12px" }}>
                         {r.revenue && <span><strong>Revenue:</strong> {r.revenue}</span>}
@@ -1185,7 +1204,7 @@ export default function TasksView({
                           const re = /\(([^)]{17,})\)/g;
                           let last = 0, m;
                           const rawMsg = chk.message || "";
-                          const msg = isAdmin ? rawMsg : stripRowInfo(rawMsg);
+                          const msg = sanitizeTaskTextForUser(rawMsg, isAdmin);
                           while ((m = re.exec(msg)) !== null) {
                             if (m.index > last) parts.push(msg.slice(last, m.index));
                             parts.push(<TruncatedCode key={m.index} code={m[1]} />);
@@ -1217,10 +1236,10 @@ export default function TasksView({
           )}
           {taskDetailOptions.map((option, idx) => (
             <div key={idx} style={{ ...styles.optionCard, marginBottom: "12px" }}>
-              <div style={styles.optionTitle}>Option {idx + 1}: {isAdmin ? option.title : stripRowInfo(option.title)}</div>
+              <div style={styles.optionTitle}>Option {idx + 1}: {sanitizeTaskTextForUser(option.title, isAdmin)}</div>
               {option.matchType !== "info" && option.explanation && (
                 <div style={{ padding: "8px 10px", background: "#fff8e1", borderLeft: "3px solid #f59e0b", fontSize: "13px", marginBottom: "8px", borderRadius: "0 4px 4px 0" }}>
-                  {isAdmin ? option.explanation : stripRowInfo(option.explanation)}
+                  {sanitizeTaskTextForUser(option.explanation, isAdmin)}
                 </div>
               )}
               {option.facts && (
@@ -1234,7 +1253,7 @@ export default function TasksView({
                 <div style={{ fontSize: "13px", marginBottom: "8px" }}>
                   <strong>Actions:</strong>
                   {option.recommendedActions.map((a, i) => {
-                    const cleanAction = isAdmin ? a : stripRowInfo(a);
+                    const cleanAction = sanitizeTaskTextForUser(a, isAdmin);
                     return (
                       <div key={i} style={{ marginTop: "3px" }}>{i === 0 ? <strong style={{ color: "#059669" }}>✓ {cleanAction}</strong> : `• ${cleanAction}`}</div>
                     );
@@ -1290,15 +1309,20 @@ export default function TasksView({
                 const targetHash = selectedTask.fingerprintHash;
                 setUnsnoozingTaskHash(targetHash);
                 try {
-                  await fetch("/api/triage", {
+                  const res = await fetch("/api/triage", {
                     method: "POST", headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({ action: "snooze_task", fingerprintHash: targetHash, unsnooze: true, automationCommanderSheetId }),
                   });
+                  const data = await res.json().catch(() => ({}));
+                  if (!res.ok || !data?.success) {
+                    throw new Error(data?.error || `Failed to unsnooze task (HTTP ${res.status})`);
+                  }
                   setSelectedTask(prev => (prev?.fingerprintHash === targetHash ? { ...prev, isSnoozed: false, snoozedUntil: "" } : prev));
                   setTasks(prev => prev.map(t => t.fingerprintHash === targetHash ? { ...t, isSnoozed: false, snoozedUntil: "" } : t));
-                  setUnsnoozingTaskHash(prev => (prev === targetHash ? null : prev));
                   void loadTasks(tasksFilter, true);
                   refreshTaskCount?.(true);
+                } catch (err) {
+                  alert(sanitizeTaskTextForUser(err?.message || "Failed to unsnooze task.", isAdmin));
                 } finally {
                   setUnsnoozingTaskHash(prev => (prev === targetHash ? null : prev));
                 }

@@ -1,14 +1,22 @@
 import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { useAuth } from "../hooks/useAuth";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 
 export default function OutgoingsEditVendorModal({
   contractor,
   outgoingsClient,
+  outgoingItemUuid = null,
+  surface = "pma",
+  isReadOnly = false,
   onClose,
   onUpdated
 }) {
+  const { user } = useAuth();
+  const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
+  const effectiveReadOnly = Boolean(isReadOnly || user?.isReadOnly);
   const [vendorName, setVendorName] = useState(contractor?.name || "");
   const [vatFlag, setVatFlag] = useState(
     String(contractor?.vatFlag || "").toLowerCase().startsWith("n") ? "No" : "Yes"
@@ -33,6 +41,7 @@ export default function OutgoingsEditVendorModal({
 
   const handleSave = async (e) => {
     e?.preventDefault();
+    if (effectiveReadOnly) return;
     const cleanName = vendorName.trim();
     if (!cleanName) {
       setError("Please enter a contractor name");
@@ -48,17 +57,20 @@ export default function OutgoingsEditVendorModal({
     setSaving(true);
     setError("");
 
+    const resolvedItemUuid = outgoingItemUuid || contractor?.outgoingItemUuid || null;
+    const targetEndpoint = surface === "portal" ? "/api/portal/update-outgoing-vendor" : "/api/triage";
+
     try {
-      const res = await fetch("/api/triage", {
+      const res = await fetch(targetEndpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "update_outgoings_vendor",
+          ...(surface === "portal" ? {} : { action: "update_outgoings_vendor" }),
           clientSheetId: outgoingsClient?.clientSheetId,
           masterSheetId: outgoingsClient?.masterSheetId,
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
           sheetRow: contractor.sheetRow,
-          ...(contractor?.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
+          ...(resolvedItemUuid ? { outgoingItemUuid: resolvedItemUuid } : {}),
           vendorName: cleanName,
           vatFlag,
           invTiming,
@@ -68,15 +80,16 @@ export default function OutgoingsEditVendorModal({
       });
 
       const data = await res.json();
-      if (!data.success) {
-        setError(data.error || "Failed to update contractor");
+      if (!res.ok || !data?.success) {
+        const rawErr = data?.error || "Failed to update contractor";
+        setError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         setSaving(false);
         return;
       }
 
       const updatedVendor = data.vendor || {
         sheetRow: contractor.sheetRow,
-        ...(contractor?.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
+        ...(resolvedItemUuid ? { outgoingItemUuid: resolvedItemUuid } : {}),
         name: cleanName,
         vatFlag,
         invTiming,
@@ -95,7 +108,8 @@ export default function OutgoingsEditVendorModal({
       onClose();
     } catch (err) {
       console.error("Failed to update contractor:", err);
-      setError(err.message || "Failed to save contractor details");
+      const rawErr = err.message || "Failed to save contractor details";
+      setError(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       setSaving(false);
     }
   };
@@ -206,6 +220,7 @@ export default function OutgoingsEditVendorModal({
               type="text"
               value={vendorName}
               onChange={(e) => setVendorName(e.target.value)}
+              disabled={effectiveReadOnly || saving}
               required
               style={{
                 width: "100%",
@@ -227,6 +242,7 @@ export default function OutgoingsEditVendorModal({
               <select
                 value={vatFlag}
                 onChange={(e) => setVatFlag(e.target.value)}
+                disabled={effectiveReadOnly || saving}
                 style={{
                   width: "100%",
                   padding: "8px",
@@ -254,6 +270,7 @@ export default function OutgoingsEditVendorModal({
                   step="1"
                   value={deliveryPct}
                   onChange={(e) => setDeliveryPct(e.target.value)}
+                  disabled={effectiveReadOnly || saving}
                   style={{
                     width: "100%",
                     padding: "8px 24px 8px 11px",
@@ -278,6 +295,7 @@ export default function OutgoingsEditVendorModal({
               <select
                 value={invTiming}
                 onChange={(e) => setInvTiming(e.target.value)}
+                disabled={effectiveReadOnly || saving}
                 style={{
                   width: "100%",
                   padding: "8px",
@@ -300,6 +318,7 @@ export default function OutgoingsEditVendorModal({
               <select
                 value={payTiming}
                 onChange={(e) => setPayTiming(e.target.value)}
+                disabled={effectiveReadOnly || saving}
                 style={{
                   width: "100%",
                   padding: "8px",
@@ -362,14 +381,14 @@ export default function OutgoingsEditVendorModal({
             <button
               type="submit"
               form="outgoings-edit-vendor-form"
-              disabled={saving || !vendorName.trim()}
+              disabled={effectiveReadOnly || saving || !vendorName.trim()}
               style={{
                 padding: "8px 20px",
-                background: saving || !vendorName.trim() ? "#94a3b8" : "#2563eb",
+                background: effectiveReadOnly || saving || !vendorName.trim() ? "#94a3b8" : "#2563eb",
                 color: "#ffffff",
                 border: "none",
                 borderRadius: "6px",
-                cursor: saving || !vendorName.trim() ? "default" : "pointer",
+                cursor: effectiveReadOnly || saving || !vendorName.trim() ? "default" : "pointer",
                 fontSize: "13px",
                 fontWeight: "600",
                 display: "inline-flex",

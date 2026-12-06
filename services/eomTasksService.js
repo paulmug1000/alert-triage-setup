@@ -1117,6 +1117,9 @@ export async function handleEomUpdateTaskNotelet(req, res, sheets) {
 export async function handleEomReorderTasks(req, res, sheets) {
   const { automationCommanderSheetId, clientName: rClientName, orderedTaskIds } = req.body;
   if (!automationCommanderSheetId || !rClientName || !Array.isArray(orderedTaskIds) || orderedTaskIds.length === 0) return res.status(400).json({ success: false, error: "Missing required fields" });
+  if (orderedTaskIds.length > 200) {
+    return res.status(400).json({ success: false, error: "Too many ordered task IDs (max 200)." });
+  }
   const sessionUser = getSessionUser(req);
   try {
     const mirrorSheets = async () => {
@@ -1498,6 +1501,9 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
   const { automationCommanderSheetId, clientSheetId: cashClientSheetId, clientName: cashClientName, monthKey: cashTargetMonthKey, amounts, bankBreakdown } = req.body;
   if (!automationCommanderSheetId || !cashClientSheetId || !cashClientName || !cashTargetMonthKey || !Array.isArray(amounts) || amounts.length === 0) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
+  }
+  if (amounts.length > 100) {
+    return res.status(400).json({ success: false, error: "Too many cash amounts in request (max 100)." });
   }
   const sessionUser = getSessionUser(req);
   if (sessionUser) {
@@ -3396,7 +3402,7 @@ export async function handleEomPushOutgoings(req, res, sheets) {
       if (!gasData || gasData.success === false) {
         return res.status(200).json({
           success: false,
-          error: gasData?.error || "Push outgoings failed",
+          error: isAdmin ? (gasData?.error || "Push outgoings failed") : "Push outgoings failed.",
         });
       }
     } else {
@@ -3430,7 +3436,7 @@ export async function handleEomPushOutgoings(req, res, sheets) {
         });
       }
       if (!gasData.success) {
-        return res.status(200).json({ success: false, error: gasData.error || "Push outgoings failed" });
+        return res.status(200).json({ success: false, error: isAdmin ? (gasData.error || "Push outgoings failed") : "Push outgoings failed." });
       }
     }
 

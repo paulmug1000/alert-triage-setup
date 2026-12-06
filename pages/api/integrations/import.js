@@ -55,12 +55,17 @@ export default async function handler(req, res) {
   const expectedSecret = process.env.PULSE_INTERNAL_SECRET || "";
   const isMasterSecretValid = Boolean(expectedSecret && providedSecret && safeCompareSecret(providedSecret, expectedSecret));
 
-  const providedClientSecret = String(
+  const headerOrDedicatedSecret = String(
     req.headers["x-pulse-client-secret"] ||
     req.headers["x-client-secret"] ||
-    req.body?.clientSecret ||
+    req.body?.pulseClientSecret ||
     ""
   ).trim();
+  const legacyBodyPulseSecret =
+    !headerOrDedicatedSecret && String(req.body?.clientSecret || "").trim().startsWith("pcs_")
+      ? String(req.body.clientSecret).trim()
+      : "";
+  const providedClientSecret = headerOrDedicatedSecret || legacyBodyPulseSecret;
 
   let sessionUser = null;
   let isAdmin = false;
@@ -76,13 +81,22 @@ export default async function handler(req, res) {
     }
   }
 
-  if (!isAdmin && !providedClientSecret) {
+  if (!isAdmin && !providedClientSecret && !isMasterSecretValid) {
     console.warn("🚨 Integration Import: Missing client-specific secret.");
     return res.status(401).json({
       success: false,
       error: "Unauthorized: Client-specific secret (X-Pulse-Client-Secret) is required."
     });
   }
+
+  const resolveCustomOAuthCreds = (bodyObj) => {
+    if (!(isAdmin || isMasterSecretValid) || !bodyObj) return { customClientId: "", customClientSecret: "" };
+    const customClientId = String(bodyObj.oauthClientId || bodyObj.clientId || "").trim();
+    const rawOAuthSec = String(bodyObj.oauthClientSecret || "").trim();
+    const fallbackSec = String(bodyObj.clientSecret || "").trim();
+    const customClientSecret = rawOAuthSec || (!fallbackSec.startsWith("pcs_") ? fallbackSec : "");
+    return { customClientId, customClientSecret };
+  };
 
   const { tool = "xero", spreadsheetId: rawSpreadsheetId, clientName, refreshToken, tenantId } = req.body || {};
   const unwrappedSpreadsheetId = rawSpreadsheetId ? unwrapSheetId(String(rawSpreadsheetId).trim()) : "";
@@ -98,45 +112,61 @@ export default async function handler(req, res) {
   const resolvedSheetClient = await resolveClientNameBySheetId(sheets, spreadsheetId);
 
   if (!resolvedSheetClient) {
-    return res.status(403).json({ success: false, error: "Forbidden: Unrecognized spreadsheet ID." });
+    return res.status(isAuthorized || isMasterSecretValid ? 403 : 401).json({
+      success: false,
+      error: isAuthorized || isMasterSecretValid ? "Forbidden: Unrecognized spreadsheet ID." : "Unauthorized: Invalid credentials.",
+    });
   }
   if (clientName && !matchesClientName(clientName, resolvedSheetClient)) {
-    return res.status(403).json({ success: false, error: "Forbidden: Client name does not match spreadsheet ID." });
+    return res.status(isAuthorized || isMasterSecretValid ? 403 : 401).json({
+      success: false,
+      error: isAuthorized || isMasterSecretValid ? "Forbidden: Client name does not match spreadsheet ID." : "Unauthorized: Invalid credentials.",
+    });
   }
 
   if (!isAuthorized) {
-    if (!redisClient?.isOpen) {
-      return res.status(503).json({ success: false, error: "Authentication store unavailable." });
-    }
-    let registeredHash = null;
-    try {
-      registeredHash = await redisClient.get(redisSecretKey);
-    } catch (redisErr) {
-      console.error("❌ Integration Import: Error checking client secret in Redis:", redisErr.message);
-      return res.status(503).json({ success: false, error: "Authentication store error." });
-    }
-
-    const providedHash = crypto.createHash("sha256").update(providedClientSecret).digest("hex");
-    if (registeredHash) {
-      const isMatch = safeCompareSecret(providedHash, registeredHash) || safeCompareSecret(providedClientSecret, registeredHash);
-      if (isMatch) {
-        isAuthorized = true;
-        if (registeredHash.startsWith("pcs_")) {
-          await redisClient.set(redisSecretKey, providedHash).catch(() => { });
-        }
-      } else {
-        return res.status(401).json({ success: false, error: "Unauthorized: Invalid client-specific secret." });
-      }
+    if (!providedClientSecret && isMasterSecretValid) {
+      isAuthorized = true;
     } else {
-      if (isMasterSecretValid && resolvedSheetClient) {
-        try {
-          await redisClient.set(redisSecretKey, providedHash);
+      if (!redisClient?.isOpen) {
+        return res.status(503).json({ success: false, error: "Authentication store unavailable." });
+      }
+      let registeredHash = null;
+      try {
+        registeredHash = await redisClient.get(redisSecretKey);
+      } catch (redisErr) {
+        console.error("❌ Integration Import: Error checking client secret in Redis:", redisErr.message);
+        return res.status(503).json({ success: false, error: "Authentication store error." });
+      }
+
+      const providedHash = crypto.createHash("sha256").update(providedClientSecret).digest("hex");
+      if (registeredHash) {
+        const isMatch = safeCompareSecret(providedHash, registeredHash) || safeCompareSecret(providedClientSecret, registeredHash);
+        if (isMatch) {
           isAuthorized = true;
-        } catch (regErr) {
-          return res.status(503).json({ success: false, error: "Failed to persist client secret." });
+          if (registeredHash.startsWith("pcs_")) {
+            await redisClient.set(redisSecretKey, providedHash).catch(() => { });
+          }
+        } else {
+          return res.status(401).json({
+            success: false,
+            error: isMasterSecretValid ? "Unauthorized: Invalid client-specific secret." : "Unauthorized: Invalid credentials.",
+          });
         }
       } else {
-        return res.status(401).json({ success: false, error: "Unauthorized: Valid ecosystem secret and registered Master Sheet required for initial client registration." });
+        if (isMasterSecretValid && resolvedSheetClient) {
+          try {
+            await redisClient.set(redisSecretKey, providedHash);
+            isAuthorized = true;
+          } catch (regErr) {
+            return res.status(503).json({ success: false, error: "Failed to persist client secret." });
+          }
+        } else {
+          return res.status(401).json({
+            success: false,
+            error: isMasterSecretValid ? "Unauthorized: Valid ecosystem secret and registered Master Sheet required for initial client registration." : "Unauthorized: Invalid credentials.",
+          });
+        }
       }
     }
   }
@@ -163,22 +193,31 @@ export default async function handler(req, res) {
       // 2. Validate token directly with Xero
       const refreshed = await refreshXeroTokens(refreshToken);
 
-      // 3. Resolve organization metadata
-      let tenantName = "";
-      let activeTenantId = tenantId || "";
-
-      try {
-        const connections = await getXeroConnections(refreshed.accessToken);
-        if (connections && connections.length > 0) {
-          // If specific tenantId was provided, match it; otherwise use the first
-          const matched = activeTenantId ? connections.find(c => c.tenantId === activeTenantId) : connections[0];
-          const selected = matched || connections[0];
-          activeTenantId = selected.tenantId;
-          tenantName = selected.tenantName;
-        }
-      } catch (connErr) {
-        console.warn("⚠️ Xero connections fetch note during import:", connErr.message);
+      // 3. Resolve organization metadata (must verify connection with Xero API; fail closed on error or mismatch)
+      const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      let activeTenantId = String(tenantId || "").trim();
+      if (activeTenantId && !UUID_RE.test(activeTenantId)) {
+        return res.status(400).json({ success: false, error: "Invalid Xero tenantId format." });
       }
+
+      const connections = await getXeroConnections(refreshed.accessToken);
+      if (!Array.isArray(connections) || connections.length === 0) {
+        return res.status(401).json({
+          success: false,
+          error: "Provided Xero credentials could not be verified with any Xero organisation.",
+        });
+      }
+      const selected = activeTenantId
+        ? connections.find((c) => String(c.tenantId || "").toLowerCase() === activeTenantId.toLowerCase())
+        : connections[0];
+      if (!selected) {
+        return res.status(403).json({
+          success: false,
+          error: "Provided Xero tenantId is not authorised under these credentials.",
+        });
+      }
+      activeTenantId = selected.tenantId;
+      const tenantName = selected.tenantName || "";
 
       // 4. Encrypt and persist into Redis Vault
       const effectiveClientKey = authoritativeClientName || tenantName || spreadsheetId;
@@ -221,33 +260,34 @@ export default async function handler(req, res) {
       }
       console.log(`📥 Integration Import: Importing existing QuickBooks tokens for sheet: ${spreadsheetId}...`);
 
-      const { realmId = "", qbCompanyId = "", clientId = "", clientSecret = "" } = req.body;
+      const { realmId = "", qbCompanyId = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
       const rawRealmId = String(realmId || qbCompanyId || "").trim();
+      if (!rawRealmId) {
+        return res.status(400).json({ success: false, error: "Missing required QuickBooks realmId parameter." });
+      }
       let activeRealmId = "";
-      if (rawRealmId) {
-        try {
-          activeRealmId = assertValidQBRealmId(rawRealmId);
-          if (!/^\d{5,30}$/.test(activeRealmId)) {
-            return res.status(400).json({ success: false, error: "Invalid QuickBooks company ID (realmId)." });
-          }
-        } catch (qbErr) {
-          return res.status(400).json({ success: false, error: qbErr.message });
+      try {
+        activeRealmId = assertValidQBRealmId(rawRealmId);
+        if (!/^\d{5,30}$/.test(activeRealmId)) {
+          return res.status(400).json({ success: false, error: "Invalid QuickBooks company ID (realmId)." });
         }
+      } catch (qbErr) {
+        return res.status(400).json({ success: false, error: qbErr.message });
       }
 
       // Validate and refresh token with Intuit
-      const refreshed = await refreshQBTokens(refreshToken, clientId, clientSecret);
+      const refreshed = await refreshQBTokens(refreshToken, customClientId, customClientSecret);
 
-      // Resolve Company Name via QuickBooks API
-      let companyName = "";
-      try {
-        const info = await getQBCompanyInfo(refreshed.accessToken, activeRealmId);
-        if (info?.companyName) {
-          companyName = info.companyName;
-        }
-      } catch (infoErr) {
-        console.warn("⚠️ Note resolving QB company info during import:", infoErr.message);
+      // Resolve & verify Company Name via QuickBooks API (fail closed on 401/403)
+      const info = await getQBCompanyInfo(refreshed.accessToken, activeRealmId);
+      if (info?.authErrorStatus === 401 || info?.authErrorStatus === 403) {
+        return res.status(401).json({
+          success: false,
+          error: "Provided QuickBooks credentials could not be verified with Intuit API.",
+        });
       }
+      const companyName = info?.companyName || "";
 
       const effectiveClientKey = authoritativeClientName || companyName || spreadsheetId;
       const effectiveClientName = authoritativeClientName || companyName || effectiveClientKey;
@@ -286,12 +326,13 @@ export default async function handler(req, res) {
     if (cleanTool === "monday") {
       console.log(`📥 Integration Import: Importing existing Monday.com tokens for sheet: ${spreadsheetId}...`);
 
-      const { accessToken: rawAccessToken = "", token = "", apiKey = "", clientId = "", clientSecret = "" } = req.body;
+      const { accessToken: rawAccessToken = "", token = "", apiKey = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
       let activeAccessToken = rawAccessToken || token || apiKey || "";
       let activeRefreshToken = refreshToken || "";
 
       if (!activeAccessToken && activeRefreshToken) {
-        const refreshed = await refreshMondayTokens(activeRefreshToken, clientId, clientSecret);
+        const refreshed = await refreshMondayTokens(activeRefreshToken, customClientId, customClientSecret);
         activeAccessToken = refreshed.accessToken;
         activeRefreshToken = refreshed.refreshToken;
       }
@@ -346,12 +387,13 @@ export default async function handler(req, res) {
     if (cleanTool === "pipedrive") {
       console.log(`📥 Integration Import: Importing existing Pipedrive tokens for sheet: ${spreadsheetId}...`);
 
-      const { accessToken: rawAccessToken = "", token = "", apiToken = "", clientId = "", clientSecret = "" } = req.body;
+      const { accessToken: rawAccessToken = "", token = "", apiToken = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
       let activeAccessToken = rawAccessToken || token || apiToken || "";
       let activeRefreshToken = refreshToken || "";
 
       if (!activeAccessToken && activeRefreshToken) {
-        const refreshed = await refreshPipedriveTokens(activeRefreshToken, clientId, clientSecret);
+        const refreshed = await refreshPipedriveTokens(activeRefreshToken, customClientId, customClientSecret);
         activeAccessToken = refreshed.accessToken;
         activeRefreshToken = refreshed.refreshToken;
       }
@@ -459,12 +501,13 @@ export default async function handler(req, res) {
     if (cleanTool === "capsule") {
       console.log(`📥 Integration Import: Importing existing Capsule CRM tokens for sheet: ${spreadsheetId}...`);
 
-      const { accessToken: rawAccessToken = "", token = "", apiKey = "", clientId = "", clientSecret = "" } = req.body;
+      const { accessToken: rawAccessToken = "", token = "", apiKey = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
       let activeAccessToken = rawAccessToken || token || apiKey || "";
       let activeRefreshToken = refreshToken || "";
 
       if (!activeAccessToken && activeRefreshToken) {
-        const refreshed = await refreshCapsuleTokens(activeRefreshToken, clientId, clientSecret);
+        const refreshed = await refreshCapsuleTokens(activeRefreshToken, customClientId, customClientSecret);
         activeAccessToken = refreshed.accessToken;
         activeRefreshToken = refreshed.refreshToken;
       }
@@ -519,12 +562,13 @@ export default async function handler(req, res) {
     if (cleanTool === "close") {
       console.log(`📥 Integration Import: Importing existing Close CRM tokens for sheet: ${spreadsheetId}...`);
 
-      const { accessToken: rawAccessToken = "", token = "", apiKey = "", clientId = "", clientSecret = "" } = req.body;
+      const { accessToken: rawAccessToken = "", token = "", apiKey = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
       let activeAccessToken = rawAccessToken || token || apiKey || "";
       let activeRefreshToken = refreshToken || "";
 
       if (!activeAccessToken && activeRefreshToken) {
-        const refreshed = await refreshCloseTokens(activeRefreshToken, clientId, clientSecret);
+        const refreshed = await refreshCloseTokens(activeRefreshToken, customClientId, customClientSecret);
         activeAccessToken = refreshed.accessToken;
         activeRefreshToken = refreshed.refreshToken;
       }
@@ -579,12 +623,13 @@ export default async function handler(req, res) {
     if (cleanTool === "hubspot") {
       console.log(`📥 Integration Import: Importing existing HubSpot tokens for sheet: ${spreadsheetId}...`);
 
-      const { accessToken: rawAccessToken = "", token = "", apiKey = "", clientId = "", clientSecret = "" } = req.body;
+      const { accessToken: rawAccessToken = "", token = "", apiKey = "" } = req.body;
+      const { customClientId, customClientSecret } = resolveCustomOAuthCreds(req.body);
       let activeAccessToken = rawAccessToken || token || apiKey || "";
       let activeRefreshToken = refreshToken || "";
 
       if (!activeAccessToken && activeRefreshToken) {
-        const refreshed = await refreshHubSpotTokens(activeRefreshToken, clientId, clientSecret);
+        const refreshed = await refreshHubSpotTokens(activeRefreshToken, customClientId, customClientSecret);
         activeAccessToken = refreshed.accessToken;
         activeRefreshToken = refreshed.refreshToken;
       }

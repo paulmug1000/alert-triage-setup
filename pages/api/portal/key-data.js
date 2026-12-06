@@ -707,7 +707,7 @@ export async function buildPortalKeyDataPayload({
       withRetry(() =>
         sheets.spreadsheets.values.get({
           spreadsheetId: clientSheetId,
-          range: `${pipelineTitle}!A${targetPipeMaxRow + 1}:JF1000`,
+          range: `${pipelineTitle}!A${targetPipeMaxRow + 1}:JF5000`,
           valueRenderOption: "FORMATTED_VALUE",
         })
       )

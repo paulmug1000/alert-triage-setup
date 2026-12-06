@@ -96,6 +96,12 @@ export default async function handler(req, res) {
     }
 
     if (action === "save_bank_accounts") {
+      if (!Array.isArray(cashAccounts) || !Array.isArray(nonCashAccounts)) {
+        return res.status(400).json({ success: false, error: "cashAccounts and nonCashAccounts arrays are required." });
+      }
+      if (cashAccounts.length > 20 || nonCashAccounts.length > 20) {
+        return res.status(400).json({ success: false, error: "Bank account lists exceed maximum limit (20 per list)." });
+      }
       const result = await saveSetupBankAccounts({
         clientName,
         masterSheetId: resolvedMasterId,

@@ -32,6 +32,7 @@ import {
   getRetainerDurationMonths,
   toSheetDateFormat,
   countAssignedActiveIds,
+  sanitizeSpreadsheetTerms,
 } from "../utils/helpers";
 
 const formatCurrency = (val) => {
@@ -491,19 +492,22 @@ export default function OutgoingsView({
           }
         }
       }
-    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!outgoingsClient?.clientSheetId && initialClient.clientSheetId))) {
-      const currentName = initialClient.clientName?.toLowerCase();
-      const clientObj =
-        (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientSheetId) ||
-        (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientSheetId) ||
-        initialClient;
+    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!outgoingsClient?.clientSheetId && initialClient?.clientSheetId))) {
+      const initName = (typeof initialClient === "string" ? initialClient : initialClient?.clientName)?.trim()?.toLowerCase();
+      const matched = initName
+        ? (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === initName && c.clientSheetId) ||
+          (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === initName && c.clientSheetId)
+        : null;
+      const clientObj = matched || (typeof initialClient === "object" ? initialClient : (initName ? { clientName: initialClient.trim() } : null));
       if (clientObj?.clientSheetId) {
         prevInitialClientRef.current = initialClient;
-        const triggerKey = `${currentName}::${clientObj.clientSheetId}::${clientObj.masterSheetId || ""}`;
+        const triggerKey = `${initName}::${clientObj.clientSheetId}::${clientObj.masterSheetId || ""}`;
         if (lastTriggeredClientKeyRef.current !== triggerKey) {
           lastTriggeredClientKeyRef.current = triggerKey;
           loadOutgoings(clientObj, false, false, Boolean(isModalOverlay));
         }
+      } else if (clientObj) {
+        setOutgoingsClient(clientObj);
       }
     } else if (prevManagedClientRef.current && !managedClient) {
       prevManagedClientRef.current = null;
@@ -822,19 +826,8 @@ export default function OutgoingsView({
     setDirectCostsSavingCell(savingKey);
 
     const placedIds = new Set(toPlace.map(e => e.appId));
-    toPlace.forEach(exp => addAssignedAppId(exp.appId, outgoingsClient?.clientName));
-    removeAssignedExpenseAlerts([...placedIds], outgoingsClient?.clientName);
-    decrementClientExpenseCount(outgoingsClient?.clientName, toPlace.length, [...placedIds]);
-    setOutgoingsInbox(prev => {
-      const remaining = prev.filter(e => !placedIds.has(e.appId));
-      if (remaining.length === 0 && outgoingsClient) {
-        markClientCleared(outgoingsClient.clientName);
-      }
-      return remaining;
-    });
-    clearInboxSelection();
-    setOutgoingsPlacing(null);
-    outgoingsPlacingRef.current = null;
+    const prevInbox = outgoingsInbox;
+    setOutgoingsInbox(prev => prev.filter(e => !placedIds.has(e.appId)));
 
     const jobLastRow = job.rows[job.rows.length - 1]?.rowNum;
 
@@ -860,7 +853,21 @@ export default function OutgoingsView({
           jobRows: job.rows,
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || `Failed to place expense (HTTP ${res.status})`);
+      }
+
+      toPlace.forEach(exp => addAssignedAppId(exp.appId, outgoingsClient?.clientName));
+      removeAssignedExpenseAlerts([...placedIds], outgoingsClient?.clientName);
+      decrementClientExpenseCount(outgoingsClient?.clientName, toPlace.length, [...placedIds]);
+      if (prevInbox.filter(e => !placedIds.has(e.appId)).length === 0 && outgoingsClient) {
+        markClientCleared(outgoingsClient.clientName);
+      }
+      clearInboxSelection();
+      setOutgoingsPlacing(null);
+      outgoingsPlacingRef.current = null;
+
       if (outgoingsClient?.masterSheetId) {
         outgoingsPullPendingRef.current = { clientSheetId: outgoingsClient.clientSheetId, masterSheetId: outgoingsClient.masterSheetId };
       }
@@ -902,6 +909,10 @@ export default function OutgoingsView({
       }
     } catch (e) {
       console.error("assign_expense_to_job error:", e);
+      setOutgoingsInbox(prevInbox);
+      const rawMsg = e?.message || "Failed to place expense on job.";
+      const safeMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
+      alert(safeMsg);
     } finally {
       setDirectCostsSavingCell(null);
     }
@@ -1066,6 +1077,7 @@ export default function OutgoingsView({
 
   const updateCellsBatch = async (contractor, cellUpdates = []) => {
     if (!contractor || !Array.isArray(cellUpdates) || cellUpdates.length === 0) return true;
+    const targetClientSheetId = outgoingsClient?.clientSheetId;
     const prevContractors = outgoingsData?.contractors;
     const normalized = cellUpdates.map(u => {
       const existingTopNote = contractor.cells?.[u.colLetter]?.topNote || "";
@@ -1119,7 +1131,7 @@ export default function OutgoingsView({
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || `Failed to update contractor cells (HTTP ${res.status})`);
       }
-      if (data.updatedCosCells && Object.keys(data.updatedCosCells).length > 0) {
+      if (data.updatedCosCells && Object.keys(data.updatedCosCells).length > 0 && outgoingsClientRef.current?.clientSheetId === targetClientSheetId) {
         setOutgoingsData(prev => {
           if (!prev?.makingUpCos) return prev;
           const nextCells = { ...prev.makingUpCos.cells };
@@ -1183,22 +1195,24 @@ export default function OutgoingsView({
       };
     });
     const placedIds = new Set(toPlace.map(e => e.appId));
-    setOutgoingsInbox(prev => {
-      const remaining = prev.filter(e => !placedIds.has(e.appId));
-      if (remaining.length === 0 && outgoingsClient) {
-        markClientCleared(outgoingsClient.clientName);
-      }
-      return remaining;
-    });
+    const prevInbox = outgoingsInbox;
+    setOutgoingsInbox(prev => prev.filter(e => !placedIds.has(e.appId)));
+    const ok = await updateCell(contractor, colLetter, [...realBlocks, ...newBlocks]);
+    if (ok === false) {
+      setOutgoingsInbox(prevInbox);
+      return;
+    }
     toPlace.forEach(exp => {
       addAssignedAppId(exp.appId, outgoingsClient?.clientName);
     });
     removeAssignedExpenseAlerts([...placedIds], outgoingsClient?.clientName);
     decrementClientExpenseCount(outgoingsClient?.clientName, toPlace.length, [...placedIds]);
+    if (prevInbox.filter(e => !placedIds.has(e.appId)).length === 0 && outgoingsClient) {
+      markClientCleared(outgoingsClient.clientName);
+    }
     clearInboxSelection();
     setOutgoingsPlacing(null);
     outgoingsPlacingRef.current = null;
-    await updateCell(contractor, colLetter, [...realBlocks, ...newBlocks]);
   };
 
   const handleToggleMakingUpCosZero = async (colLetter, newZeroState) => {
@@ -1569,7 +1583,7 @@ export default function OutgoingsView({
         }
       });
 
-      if (data.updatedCosCells && Object.keys(data.updatedCosCells).length > 0) {
+      if (data.updatedCosCells && Object.keys(data.updatedCosCells).length > 0 && outgoingsClientRef.current?.clientSheetId === client.clientSheetId) {
         setOutgoingsData(prev => {
           if (!prev?.makingUpCos) return prev;
           const nextCells = { ...prev.makingUpCos.cells };
@@ -2890,22 +2904,24 @@ export default function OutgoingsView({
               };
             });
             const placedIds = new Set(expenseList.map(e => e.appId));
-            setOutgoingsInbox(prev => {
-              const remaining = prev.filter(e => !placedIds.has(e.appId));
-              if (remaining.length === 0 && outgoingsClient) {
-                markClientCleared(outgoingsClient.clientName);
-              }
-              return remaining;
-            });
+            const prevInbox = outgoingsInbox;
+            setOutgoingsInbox(prev => prev.filter(e => !placedIds.has(e.appId)));
+            const ok = await updateCell(contractor, colLetter, [...base, ...newBlocks]);
+            if (ok === false) {
+              setOutgoingsInbox(prevInbox);
+              return;
+            }
             expenseList.forEach(item => {
               addAssignedAppId(item.appId, outgoingsClient?.clientName);
             });
             removeAssignedExpenseAlerts([...placedIds], outgoingsClient?.clientName);
             decrementClientExpenseCount(outgoingsClient?.clientName, expenseList.length, [...placedIds]);
+            if (prevInbox.filter(e => !placedIds.has(e.appId)).length === 0 && outgoingsClient) {
+              markClientCleared(outgoingsClient.clientName);
+            }
             clearInboxSelection();
             setOutgoingsPlacing(null);
             outgoingsPlacingRef.current = null;
-            await updateCell(contractor, colLetter, [...base, ...newBlocks]);
             setOutgoingsReplacePrompt(null);
           } finally {
             setReplacingCellAction(null);
@@ -2938,22 +2954,24 @@ export default function OutgoingsView({
               };
             });
             const placedIds = new Set(expenseList.map(e => e.appId));
-            setOutgoingsInbox(prev => {
-              const remaining = prev.filter(e => !placedIds.has(e.appId));
-              if (remaining.length === 0 && outgoingsClient) {
-                markClientCleared(outgoingsClient.clientName);
-              }
-              return remaining;
-            });
+            const prevInbox = outgoingsInbox;
+            setOutgoingsInbox(prev => prev.filter(e => !placedIds.has(e.appId)));
+            const ok = await updateCell(contractor, colLetter, [...currentBlocksWithoutManual, ...reducedPlaceholderBlocks, ...newBlocks]);
+            if (ok === false) {
+              setOutgoingsInbox(prevInbox);
+              return;
+            }
             expenseList.forEach(item => {
               addAssignedAppId(item.appId, outgoingsClient?.clientName);
             });
             removeAssignedExpenseAlerts([...placedIds], outgoingsClient?.clientName);
             decrementClientExpenseCount(outgoingsClient?.clientName, expenseList.length, [...placedIds]);
+            if (prevInbox.filter(e => !placedIds.has(e.appId)).length === 0 && outgoingsClient) {
+              markClientCleared(outgoingsClient.clientName);
+            }
             clearInboxSelection();
             setOutgoingsPlacing(null);
             outgoingsPlacingRef.current = null;
-            await updateCell(contractor, colLetter, [...currentBlocksWithoutManual, ...reducedPlaceholderBlocks, ...newBlocks]);
             setOutgoingsReplacePrompt(null);
           } finally {
             setReplacingCellAction(null);

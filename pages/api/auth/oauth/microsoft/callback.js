@@ -90,8 +90,13 @@ export default async function handler(req, res) {
     const tokenRes = await fetch("https://login.microsoftonline.com/common/oauth2/v2.0/token", {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams(tokenPayload)
+      body: new URLSearchParams(tokenPayload),
+      redirect: "manual",
     });
+    if (tokenRes.status >= 300 && tokenRes.status < 400) {
+      res.redirect("/pma?auth_error=token_exchange_failed");
+      return;
+    }
 
     const tokenData = await tokenRes.json();
     if (!tokenRes.ok || !tokenData.access_token) {
@@ -156,8 +161,13 @@ export default async function handler(req, res) {
       idClaims.xms_edov === 1;
 
     const graphRes = await fetch("https://graph.microsoft.com/v1.0/me?$select=id,displayName,mail,userPrincipalName,userType", {
-      headers: { Authorization: `Bearer ${tokenData.access_token}` }
+      headers: { Authorization: `Bearer ${tokenData.access_token}` },
+      redirect: "manual",
     });
+    if (graphRes.status >= 300 && graphRes.status < 400) {
+      res.redirect("/pma?auth_error=failed_to_fetch_user_profile");
+      return;
+    }
 
     const graphUser = await graphRes.json();
     if (!graphRes.ok) {

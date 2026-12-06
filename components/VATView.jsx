@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
 import EditClientSelector from "./EditClientSelector";
 import { PmaVatSkeleton } from "./Skeleton";
@@ -70,6 +70,11 @@ export default function VATView({
   const [savingSection, setSavingSection] = useState(null);
   const [saveFeedback, setSaveFeedback] = useState({});
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
+  const fetchReqSeqRef = useRef(0);
+  const activeClientIdRef = useRef("");
+  activeClientIdRef.current = selectedClient?.clientSheetId
+    ? (cleanSheetId ? cleanSheetId(selectedClient.clientSheetId) : selectedClient.clientSheetId)
+    : "";
 
   // Sync client selection from managedClient or initialClient
   useEffect(() => {
@@ -127,9 +132,12 @@ export default function VATView({
   const fetchVatData = useCallback(async (client, bypassCache = false, silent = false) => {
     if (!client || !client.clientSheetId) return;
     const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+    const reqSeq = ++fetchReqSeqRef.current;
+    const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cleanId;
 
     const cached = !bypassCache ? getCachedClientData(client.clientSheetId, "vat") : null;
     if (isCompleteTaxesPayload_(cached?.data)) {
+      if (isStale()) return;
       setVatData(cached.data);
       if (!silent) {
         setSelectedFyIdx(cached.data.defaultFyIndex ?? 0);
@@ -145,6 +153,7 @@ export default function VATView({
       if (inFlight) {
         try {
           await inFlight;
+          if (isStale()) return;
           const fresh = getCachedClientData(client.clientSheetId, "vat");
           if (isCompleteTaxesPayload_(fresh?.data)) {
             setVatData(fresh.data);
@@ -158,6 +167,7 @@ export default function VATView({
       }
     }
 
+    if (isStale()) return;
     if (!silent) setError(null);
     try {
       const res = await fetch(
@@ -166,6 +176,7 @@ export default function VATView({
         )}${bypassCache ? "&bypassCache=true" : ""}`
       );
       const data = await res.json();
+      if (isStale()) return;
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load taxes data");
       }
@@ -175,10 +186,11 @@ export default function VATView({
       }
       setCachedClientData(client.clientSheetId, "vat", data);
     } catch (err) {
+      if (isStale()) return;
       console.error("Failed to fetch taxes data:", err);
       if (!silent) setError(err.message || "Failed to load taxes data");
     } finally {
-      if (!silent) setLoading(false);
+      if (!silent && !isStale()) setLoading(false);
     }
   }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 

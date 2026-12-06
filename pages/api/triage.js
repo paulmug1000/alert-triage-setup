@@ -435,7 +435,6 @@ export default async function handler(req, res) {
       "get_precompute_log",
       "get_build_options_log",
       "get_security_audit_log",
-      "get_security_audit_logs",
       "get_claude_settings",
       "check_claude_budget",
       "get_sweep_schedule",
@@ -521,12 +520,12 @@ export default async function handler(req, res) {
       process.env.CRON_SECRET,
     ].filter(Boolean).map(s => String(s).replace(/^["']|["']$/g, '').trim());
     const incomingSecret = String(req.body?.secret || req.headers["x-cron-secret"] || "").replace(/^["']|["']$/g, '').trim();
+    const agentAuthHeader = String(req.headers.authorization || "").trim();
     const isAgentAuthorized = Boolean(
       validAgentSecrets.length > 0 &&
-      incomingSecret &&
       validAgentSecrets.some(s =>
-        safeCompareSecret(incomingSecret, s) ||
-        safeCompareSecret(String(req.headers.authorization || "").trim(), `Bearer ${s}`)
+        (incomingSecret && safeCompareSecret(incomingSecret, s)) ||
+        (agentAuthHeader && safeCompareSecret(agentAuthHeader, `Bearer ${s}`))
       )
     );
     const internalSecret = (process.env.PULSE_INTERNAL_SECRET || "").trim();
@@ -580,6 +579,10 @@ export default async function handler(req, res) {
       ? null
       : await resolveLiveSessionUser(req, res, { sheets });
     installSheetIdBoundary(req, res, sessionUser);
+    const callerIsAdmin = Boolean(isSystemAuthorized || (sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")));
+    const formatTriageError = (err, fallback = "Request failed.") => (
+      callerIsAdmin ? (err?.message || fallback) : sanitizeSpreadsheetTerms(fallback)
+    );
 
     // Wrap res.json inside request lifecycle so non-admin callers never receive leaked spreadsheet terms from inner catch blocks
     const rawJsonFn = res.json.bind(res);
@@ -745,6 +748,12 @@ export default async function handler(req, res) {
           }
         }
 
+        if (Array.isArray(b.alertKeys) && b.alertKeys.length > 500) {
+          return res.status(400).json({ success: false, error: "Too many alert keys in batch (max 500)." });
+        }
+        if (Array.isArray(b.invoices) && b.invoices.length > 100) {
+          return res.status(400).json({ success: false, error: "Too many invoices in request (max 100)." });
+        }
         if (Array.isArray(b.updates) && b.updates.length > 0) {
           if (b.updates.length > 500) {
             return res.status(400).json({ success: false, error: "Too many update items in batch (max 500)." });
@@ -841,7 +850,7 @@ export default async function handler(req, res) {
         });
       } catch (err) {
         console.error("❌ get_user_preferences error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to load user preferences.") });
       }
 
     } else if (action === "update_user_preference") {
@@ -862,7 +871,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ update_user_preference error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to update user preference.") });
       }
 
     } else if (action === "emergency_flush_redis") {
@@ -1102,7 +1111,7 @@ export default async function handler(req, res) {
         return res.status(200).json(data);
       } catch (err) {
         console.error("❌ get_client_view_data error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to load client data.") });
       }
     } else if (action === "update_view_cell") {
       return await handleUpdateViewCell(req, res, sheets);
@@ -1118,16 +1127,15 @@ export default async function handler(req, res) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
         const rawData = await getCashflowReconData({ clientSheetId, masterSheetId, reconSheetUrl, reconSheetId, eomMonthKey, targetMonthKey, clientName });
-        const callerIsAdmin = Boolean(isSystemAuthorized || (!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")));
         const data = callerIsAdmin ? rawData : redactNonAdminReconPayload_(rawData);
         return res.status(200).json(data);
       } catch (err) {
         console.error("❌ get_cashflow_recon_data error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to load cash flow reconciliation data.") });
       }
     } else if (action === "update_cash_adjustment") {
       try {
-        const { clientSheetId, colLetter, sheetRow, value, note, cashTabSheetId, colIdx, clientName, automationCommanderSheetId } = req.body;
+        const { clientSheetId, colLetter, sheetRow, rowKey, value, formulaSpec, note, colIdx, clientName, automationCommanderSheetId } = req.body;
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
@@ -1135,9 +1143,10 @@ export default async function handler(req, res) {
           clientSheetId,
           colLetter,
           sheetRow,
+          rowKey,
           value,
+          formulaSpec,
           note,
-          cashTabSheetId,
           colIdx,
           clientName,
           automationCommanderSheetId,
@@ -1149,19 +1158,20 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ update_cash_adjustment error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to update cash adjustment.") });
       }
     } else if (action === "toggle_cash_cell_resolved") {
       try {
-        const { clientSheetId, cashTabSheetId, sheetRow, colIdx, resolved, clientName, automationCommanderSheetId } = req.body;
+        const { clientSheetId, sheetRow, rowKey, colIdx, colLetter, resolved, clientName, automationCommanderSheetId } = req.body;
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
         const result = await toggleCashCellResolved({
           clientSheetId,
-          cashTabSheetId,
           sheetRow,
+          rowKey,
           colIdx,
+          colLetter,
           resolved,
           clientName,
           automationCommanderSheetId
@@ -1172,19 +1182,20 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ toggle_cash_cell_resolved error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to update cash status.") });
       }
     } else if (action === "update_cash_cell_note") {
       try {
-        const { clientSheetId, cashTabSheetId, sheetRow, colIdx, note, clientName, automationCommanderSheetId } = req.body;
+        const { clientSheetId, sheetRow, rowKey, colIdx, colLetter, note, clientName, automationCommanderSheetId } = req.body;
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
         const result = await updateCashCellNote({
           clientSheetId,
-          cashTabSheetId,
           sheetRow,
+          rowKey,
           colIdx,
+          colLetter,
           note,
           clientName,
           automationCommanderSheetId
@@ -1195,21 +1206,23 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ update_cash_cell_note error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to update cash note.") });
       }
 
     } else if (action === "apply_cash_future_offset") {
       try {
         const {
           clientSheetId,
-          cashTabSheetId,
           sheetRow,
+          rowKey,
           targetColIdx,
           targetColLetter,
           nextColIdx,
           nextColLetter,
           targetValue,
+          targetFormulaSpec,
           nextValue,
+          nextValueSpec,
           targetNote,
           nextNote,
           clientName,
@@ -1218,17 +1231,18 @@ export default async function handler(req, res) {
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
-        const callerIsAdmin = Boolean(isSystemAuthorized || (!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")));
         const rawResult = await applyCashFutureOffset({
           clientSheetId,
-          cashTabSheetId,
           sheetRow,
+          rowKey,
           targetColIdx,
           targetColLetter,
           nextColIdx,
           nextColLetter,
           targetValue,
+          targetFormulaSpec,
           nextValue,
+          nextValueSpec,
           targetNote,
           nextNote,
           clientName,
@@ -1239,13 +1253,13 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ apply_cash_future_offset error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to apply future cash offset.") });
       }
 
     } else if (action === "batch_match_cashflow_actuals") {
       try {
-        const { clientSheetId, cashTabSheetId, colIdx, colLetter, adjustments, resolvedRows, clientName, automationCommanderSheetId } = req.body;
-        if ((Array.isArray(adjustments) && adjustments.length > 500) || (Array.isArray(resolvedRows) && resolvedRows.length > 500)) {
+        const { clientSheetId, colIdx, colLetter, adjustments, resolvedRows, resolvedRowKeys, clientName, automationCommanderSheetId } = req.body;
+        if ((Array.isArray(adjustments) && adjustments.length > 500) || (Array.isArray(resolvedRows) && resolvedRows.length > 500) || (Array.isArray(resolvedRowKeys) && resolvedRowKeys.length > 500)) {
           return res.status(400).json({ success: false, error: "Batch exceeds maximum allowed size (500 items)." });
         }
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId]))) {
@@ -1253,11 +1267,11 @@ export default async function handler(req, res) {
         }
         const result = await batchMatchCashflowActuals({
           clientSheetId,
-          cashTabSheetId,
           colIdx,
           colLetter,
           adjustments,
           resolvedRows,
+          resolvedRowKeys,
           clientName,
           automationCommanderSheetId,
           isAdmin: Boolean(sessionUser?.isAdmin || isSystemAuthorized)
@@ -1265,7 +1279,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ batch_match_cashflow_actuals error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to match actuals.") });
       }
 
     } else if (action === "set_recon_da1_platform") {
@@ -1283,7 +1297,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ set_recon_da1_platform error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to update reconciliation platform.") });
       }
 
     } else if (action === "ensure_recon_tab") {
@@ -1302,7 +1316,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ ensure_recon_tab error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to prepare reconciliation period.") });
       }
 
     } else if (action === "auto_provision_recon_tabs") {
@@ -1324,7 +1338,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ auto_provision_recon_tabs error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to provision reconciliation periods.") });
       }
 
     } else if (action === "fetch_api_bank_transactions") {
@@ -1342,7 +1356,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ fetch_api_bank_transactions error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to fetch bank transactions.") });
       }
 
     } else if (action === "check_bank_reconciliation_status") {
@@ -1361,7 +1375,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ check_bank_reconciliation_status error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to check bank reconciliation status.") });
       }
 
     } else if (action === "auto_reconcile_bank_feeds") {
@@ -1386,7 +1400,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ auto_reconcile_bank_feeds error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to reconcile bank feeds.") });
       }
 
     } else if (action === "recategorise_all_transactions") {
@@ -1405,7 +1419,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ recategorise_all_transactions error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to recategorise transactions.") });
       }
 
     } else if (action === "parse_unreconciled_items") {
@@ -1448,7 +1462,7 @@ export default async function handler(req, res) {
         return res.status(200).json({ success: true, ...result });
       } catch (err) {
         console.error("❌ parse_unreconciled_items error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to parse unreconciled items.") });
       }
 
     } else if (action === "update_recon_transaction_category") {
@@ -1457,7 +1471,6 @@ export default async function handler(req, res) {
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [reconSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
-        const callerIsAdmin = Boolean(isSystemAuthorized || (!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")));
         const rawResult = await updateReconTransactionCategory({
           reconSheetId,
           tabName,
@@ -1470,7 +1483,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ update_recon_transaction_category error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to update transaction category.") });
       }
 
     } else if (action === "sync_recon_bank_transactions") {
@@ -1488,7 +1501,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ sync_recon_bank_transactions error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to sync bank transactions.") });
       }
 
     } else if (action === "sync_recon_unreconciled_items") {
@@ -1506,7 +1519,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ sync_recon_unreconciled_items error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to sync unreconciled items.") });
       }
 
     } else if (action === "set_recon_month_ready") {
@@ -1525,7 +1538,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ set_recon_month_ready error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to update reconciliation ready status.") });
       }
 
     } else if (action === "dismiss_new_bank_transactions") {
@@ -1543,7 +1556,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ dismiss_new_bank_transactions error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to dismiss new bank transactions.") });
       }
 
     } else if (action === "sync_client_expense_breakdown") {
@@ -1562,11 +1575,11 @@ export default async function handler(req, res) {
 
         if (webAppUrl) {
           if (!isValidGoogleScriptUrl(webAppUrl)) {
-            return res.status(400).json({ success: false, error: "Invalid Master Web App URL configured for client." });
+            return res.status(400).json({ success: false, error: callerIsAdmin ? "Invalid Master Web App URL configured for client." : "Integration endpoint configuration error." });
           }
           const secret = (process.env.AGENT_TRIGGER_SECRET || "").trim();
           if (!secret) {
-            return res.status(500).json({ success: false, error: "AGENT_TRIGGER_SECRET is not configured on server" });
+            return res.status(500).json({ success: false, error: callerIsAdmin ? "AGENT_TRIGGER_SECRET is not configured on server" : "Sync service is not configured." });
           }
           const gasResp = await postGasWebAppLocked(webAppUrl, { secret, action: "sync_expense_breakdown", clientName });
           const gasText = await gasResp.text();
@@ -1576,12 +1589,12 @@ export default async function handler(req, res) {
           // Bust PMA & Portal caches so Outgoings, Expenses, and Cashflow immediately reflect updated actuals
           await invalidatePmaClientCache(clientSheetId, masterSheetId, ["outgoings", "expenses", "cash", "views"]).catch(() => { });
 
-          return res.status(200).json({ success: true, gasResult: gasData || gasText });
+          return res.status(200).json({ success: true, ...(callerIsAdmin ? { gasResult: gasData || gasText } : {}) });
         }
-        return res.status(200).json({ success: true, message: "No Master Web App URL configured" });
+        return res.status(200).json({ success: true, message: callerIsAdmin ? "No Master Web App URL configured" : "Sync service not configured." });
       } catch (err) {
         console.error("❌ sync_client_expense_breakdown error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to sync expense breakdown.") });
       }
 
     } else if (action === "classify_pl_category") {
@@ -1606,7 +1619,7 @@ export default async function handler(req, res) {
         return res.status(200).json(result);
       } catch (err) {
         console.error("❌ classify_pl_category error:", err);
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to classify category.") });
       }
 
     } else if (action === "trigger_refresh") {
@@ -1743,7 +1756,7 @@ export default async function handler(req, res) {
           clockStatus: clockStatus || null,
         });
       } catch (err) {
-        return res.status(500).json({ success: false, error: err.message });
+        return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to load Supabase mode clients.") });
       }
 
     } else if (action === "fire_outgoings_pull") {
@@ -2177,22 +2190,26 @@ export default async function handler(req, res) {
       return await handleEomResetTemplateStyles(req, res, sheets);
 
     } else if (action === "get_flag_sweep_log") {
-      const limit = Math.min(Math.max(parseInt(req.body.limit, 10) || 100, 1), 200);
-      const runs = await readFlagSweepLog(sheets, req.body.automationCommanderSheetId, limit);
+      const logParams = req.method === "GET" ? (req.query || {}) : (req.body || {});
+      const limit = Math.min(Math.max(parseInt(logParams.limit, 10) || 100, 1), 200);
+      const runs = await readFlagSweepLog(sheets, logParams.automationCommanderSheetId, limit);
       return res.status(200).json({ success: true, runs });
     } else if (action === "get_precompute_log") {
-      const limit = Math.min(Math.max(parseInt(req.body.limit, 10) || 100, 1), 200);
-      const runs = await readPrecomputeLog(sheets, req.body.automationCommanderSheetId, limit);
+      const logParams = req.method === "GET" ? (req.query || {}) : (req.body || {});
+      const limit = Math.min(Math.max(parseInt(logParams.limit, 10) || 100, 1), 200);
+      const runs = await readPrecomputeLog(sheets, logParams.automationCommanderSheetId, limit);
       return res.status(200).json({ success: true, runs });
     } else if (action === "get_build_options_log") {
-      const limit = Math.min(Math.max(parseInt(req.body.limit, 10) || 100, 1), 200);
-      const runs = await readBuildOptionsLog(sheets, req.body.automationCommanderSheetId, limit);
+      const logParams = req.method === "GET" ? (req.query || {}) : (req.body || {});
+      const limit = Math.min(Math.max(parseInt(logParams.limit, 10) || 100, 1), 200);
+      const runs = await readBuildOptionsLog(sheets, logParams.automationCommanderSheetId, limit);
       return res.status(200).json({ success: true, runs });
     } else if (action === "get_security_audit_log") {
       if (!sessionUser || !sessionUser.isAdmin) {
         return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });
       }
-      const logs = await fetchSecurityAuditLogs(sheets, req.body.automationCommanderSheetId);
+      const logParams = req.method === "GET" ? (req.query || {}) : (req.body || {});
+      const logs = await fetchSecurityAuditLogs(sheets, logParams.automationCommanderSheetId);
       return res.status(200).json({ success: true, logs });
 
     } else {

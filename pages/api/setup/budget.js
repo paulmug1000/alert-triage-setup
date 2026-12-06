@@ -118,6 +118,20 @@ export default async function handler(req, res) {
     }
 
     if (action === "save_budget") {
+      const boundedArrays = [
+        { name: "fy1Months", val: fy1Months, max: 48 },
+        { name: "historicalMonthKeys", val: historicalMonthKeys, max: 48 },
+        { name: "revenueRows", val: revenueRows, max: 300 },
+        { name: "directCostRows", val: directCostRows, max: 300 },
+        { name: "salaryRows", val: salaryRows, max: 300 },
+        { name: "contractorRows", val: contractorRows, max: 300 },
+        { name: "expenseRows", val: expenseRows, max: 300 },
+      ];
+      for (const { name, val, max } of boundedArrays) {
+        if (val !== undefined && (!Array.isArray(val) || val.length > max)) {
+          return res.status(400).json({ success: false, error: `${name} must be an array of at most ${max} items.` });
+        }
+      }
       const result = await saveBudgetSetupData({
         clientName,
         masterSheetId: resolvedMasterId,

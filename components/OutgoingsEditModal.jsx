@@ -298,8 +298,12 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
     setSaving(true);
     setSavedMsg("");
     setEditError("");
-    await updateCell(contractor, colLetter, currentBlocks, topNote);
+    const ok = await updateCell(contractor, colLetter, currentBlocks, topNote);
     setSaving(false);
+    if (ok === false) {
+      setEditError("Failed to save changes. Please try again.");
+      return;
+    }
     setSavedMsg("Saved ✓");
     await new Promise(r => setTimeout(r, 600));
     onClose();
@@ -314,7 +318,10 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
     const curAmt = parseFloat(String(b?.amount ?? "").replace(/[£$€,\s]/g, "")) || 0;
     const splitAmt = parseFloat(amt);
     if (!splitAmt || splitAmt <= 0 || splitAmt >= curAmt) return;
+    const prevBlocks = blocksRef.current;
+    const prevDirty = dirtyRef.current;
     setSaving(true);
+    setEditError("");
     try {
       const newSrcAmt = parseFloat((curAmt - splitAmt).toFixed(2));
       const newBlocks = blocks.map((bl, i) => i === blockIdx ? { ...bl, amount: newSrcAmt } : bl);
@@ -330,10 +337,16 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
           { colLetter: targetCol, blocks: tb },
         ]);
       } else {
-        await updateCell(contractor, colLetter, newBlocks, topNote);
-        await updateCell(contractor, targetCol, tb);
+        const ok1 = await updateCell(contractor, colLetter, newBlocks, topNote);
+        const ok2 = ok1 !== false ? await updateCell(contractor, targetCol, tb) : false;
+        ok = ok1 !== false && ok2 !== false;
       }
-      if (ok !== false) {
+      if (ok === false) {
+        blocksRef.current = prevBlocks;
+        dirtyRef.current = prevDirty;
+        setBlocks(prevBlocks);
+        setEditError("Failed to save split changes. Please try again.");
+      } else {
         setSplitAmts(prev => ({ ...prev, [`${blockIdx}_${targetCol}`]: "" }));
         setSavedMsg("Split saved ✓");
       }
@@ -346,8 +359,11 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
     if (!targetCol) return;
     const b = blocks[blockIdx];
     if (!b) return;
+    const prevBlocks = blocksRef.current;
+    const prevDirty = dirtyRef.current;
 
     setSaving(true);
+    setEditError("");
     try {
       const newBlocks = blocks.filter((_, idx) => idx !== blockIdx);
       blocksRef.current = newBlocks;
@@ -365,11 +381,17 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
           { colLetter: targetCol, blocks: targetBlocks },
         ]);
       } else {
-        await updateCell(contractor, colLetter, newBlocks, topNote);
-        await updateCell(contractor, targetCol, targetBlocks);
+        const ok1 = await updateCell(contractor, colLetter, newBlocks, topNote);
+        const ok2 = ok1 !== false ? await updateCell(contractor, targetCol, targetBlocks) : false;
+        ok = ok1 !== false && ok2 !== false;
       }
 
-      if (ok !== false) {
+      if (ok === false) {
+        blocksRef.current = prevBlocks;
+        dirtyRef.current = prevDirty;
+        setBlocks(prevBlocks);
+        setEditError("Failed to move item. Please try again.");
+      } else {
         setSavedMsg("Moved ✓");
       }
     } finally {
@@ -545,12 +567,22 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
                       type="button"
                       disabled={saving}
                       onClick={async () => {
+                        const prevBlocks = blocksRef.current;
+                        const prevDirty = dirtyRef.current;
                         setSaving(true);
+                        setEditError("");
                         try {
                           const newBlocks = blocksRef.current.filter((_, idx) => idx !== i);
                           blocksRef.current = newBlocks;
                           dirtyRef.current = false;
-                          await updateCell(contractor, colLetter, newBlocks, topNote);
+                          const ok = await updateCell(contractor, colLetter, newBlocks, topNote);
+                          if (ok === false) {
+                            blocksRef.current = prevBlocks;
+                            dirtyRef.current = prevDirty;
+                            setBlocks(prevBlocks);
+                            setEditError("Failed to return expense to inbox. Please try again.");
+                            return;
+                          }
                           onReturnToInbox({
                             appId: b.appId, amount: b.amount,
                             date: b.recDate ? toSheetDateFormat(b.recDate) : "", datePaid: b.payDate ? toSheetDateFormat(b.payDate) : "",

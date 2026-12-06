@@ -63,10 +63,12 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
       deliveryPct,
     });
     if (directVendorRes?.handled) {
+      const sessionUser = getSessionUser(req);
+      const isSysAdmin = Boolean(sessionUser && !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
       if (directVendorRes.alreadyExisted) {
         return res.status(200).json({
           success: true,
-          sheetRow: directVendorRes.sheetRow,
+          ...(isSysAdmin ? { sheetRow: directVendorRes.sheetRow } : {}),
           vendor: directVendorRes.vendor,
           alreadyExisted: true,
         });
@@ -89,7 +91,7 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
           clientName: directVendorRes.tenantClient,
         },
       }).catch(e => console.error("PMA log failed:", e));
-      return res.status(200).json({ success: true, sheetRow: directVendorRes.sheetRow, vendor: directVendorRes.vendor });
+      return res.status(200).json({ success: true, ...(isSysAdmin ? { sheetRow: directVendorRes.sheetRow } : {}), vendor: directVendorRes.vendor });
     }
 
     const checkResp = await sheets.spreadsheets.values.get({
@@ -117,7 +119,7 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
         };
         return res.status(200).json({
           success: true,
-          sheetRow: existingRow,
+          ...(Boolean(getSessionUser(req)?.isAdmin && !getSessionUser(req)?.isReadOnly) ? { sheetRow: existingRow } : {}),
           vendor: existingVendorObj,
           alreadyExisted: true,
         });
@@ -184,10 +186,14 @@ export async function handleCreateOutgoingsVendor(req, res, sheets) {
       cells: {},
     };
 
-    return res.status(200).json({ success: true, sheetRow: newRow, vendor: newVendorObj });
+    const vendorSession = getSessionUser(req);
+    const isVendorSysAdmin = Boolean(vendorSession && !vendorSession.isReadOnly && (vendorSession.isAdmin || vendorSession.role === "Admin"));
+    return res.status(200).json({ success: true, ...(isVendorSysAdmin ? { sheetRow: newRow } : {}), vendor: newVendorObj });
   } catch (err) {
     console.error("❌ create_outgoings_vendor error:", err);
-    return res.status(err?.statusCode || 500).json({ success: false, error: err.message });
+    const vendorSession = getSessionUser(req);
+    const isVendorSysAdmin = Boolean(vendorSession && !vendorSession.isReadOnly && (vendorSession.isAdmin || vendorSession.role === "Admin"));
+    return res.status(err?.statusCode || 500).json({ success: false, error: isVendorSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to create contractor.") });
   }
 }
 
@@ -249,7 +255,9 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
           clientName: directVendorUpd.tenantClient,
         },
       }).catch(e => console.error("PMA log failed:", e));
-      return res.status(200).json({ success: true, sheetRow: directVendorUpd.sheetRow, vendor: directVendorUpd.vendor });
+      const vendorSession = getSessionUser(req);
+      const isVendorSysAdmin = Boolean(vendorSession && !vendorSession.isReadOnly && (vendorSession.isAdmin || vendorSession.role === "Admin"));
+      return res.status(200).json({ success: true, ...(isVendorSysAdmin ? { sheetRow: directVendorUpd.sheetRow } : {}), vendor: directVendorUpd.vendor });
     }
 
     const cleanVendorName = String(vendorName || "").trim();
@@ -319,10 +327,14 @@ export async function handleUpdateOutgoingsVendor(req, res, sheets) {
       deliveryPct: pctString,
     };
 
-    return res.status(200).json({ success: true, sheetRow: rowNum, vendor: updatedVendorObj });
+    const vendorSession = getSessionUser(req);
+    const isVendorSysAdmin = Boolean(vendorSession && !vendorSession.isReadOnly && (vendorSession.isAdmin || vendorSession.role === "Admin"));
+    return res.status(200).json({ success: true, ...(isVendorSysAdmin ? { sheetRow: rowNum } : {}), vendor: updatedVendorObj });
   } catch (err) {
     console.error("❌ update_outgoings_vendor error:", err);
-    return res.status(err?.statusCode || 500).json({ success: false, error: err.message });
+    const vendorSession = getSessionUser(req);
+    const isVendorSysAdmin = Boolean(vendorSession && !vendorSession.isReadOnly && (vendorSession.isAdmin || vendorSession.role === "Admin"));
+    return res.status(err?.statusCode || 500).json({ success: false, error: isVendorSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to update contractor.") });
   }
 }
 

@@ -1188,6 +1188,7 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
     fetchImpl = null,
     sleepImpl = null,
     persistToDb = true,
+    skipComparisonRecompute = false,
     keyInfoOverride = null,
     existingGridOverride = null,
     scriptPropsOverride = null,
@@ -1445,7 +1446,7 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
       await saveVirtualTabGrid_(ctx, "master", "InvFromApp", nextGrid, nextGrid, {}).catch(() => { });
     }
     invalidateClientRelationalMasterCache(ctx.clientName);
-    if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow") {
+    if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow")) {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["inv"] }).catch(() => { });
     }
   }
@@ -2795,6 +2796,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     fetchImpl = null,
     sleepImpl = null,
     persistToDb = true,
+    skipComparisonRecompute = false,
     keyInfoOverride = null,
     existingGridOverride = null,
     legacyParentIdsOverride = null,
@@ -3106,7 +3108,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
       ).catch(() => { });
     }
     invalidateClientRelationalMasterCache(ctx.clientName);
-    if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow") {
+    if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow")) {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"] }).catch(() => { });
     }
   }

@@ -3,7 +3,7 @@ import SplitMonthCard from "./SplitMonthCard";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { useAuth } from "../hooks/useAuth";
 import { parseSplitString, formatSplitString } from "../services/splitHelper";
-import { parseVariableRetainerTag } from "../utils/helpers";
+import { parseVariableRetainerTag, sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function UnevenSplitModal({ editSplit, client, tabName, allowEnableSplit, onClose, onUpdateJobsData }) {
   const auth = useAuth();
@@ -153,15 +153,13 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
 
   let validationError = "";
   if (!startDate || !endDate) validationError = "Please ensure start date and end date are set to split revenue.";
-  else if (totalRev <= 0) validationError = "Total Revenue must be greater than zero.";
+  else if (totalRev <= 0) validationError = "Total revenue must be greater than zero.";
   else if (lockedSum > totalRev + 0.05) validationError = "Allocated revenue exceeds total job revenue.";
   else if (unlockedCount === 0 && Math.abs(remaining) > 0.05) validationError = "Total allocated revenue does not perfectly match the job revenue.";
 
-  const errorMsg = serverError || validationError;
-
   const handleSave = async (confirmFormulaOverride = false) => {
     const isConfirmedOverride = confirmFormulaOverride === true;
-    if (isActive && errorMsg) return;
+    if (isActive && validationError) return;
     setSaving(true);
     setServerError("");
     try {
@@ -272,7 +270,8 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
       });
       onClose();
     } catch (e) {
-      setServerError(e.message || "Failed to save revenue split");
+      const rawMsg = e?.message || "Failed to save revenue split";
+      setServerError(isSysAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg));
     } finally {
       setSaving(false);
     }
@@ -311,6 +310,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
             onChange={e => {
               const checked = e.target.checked;
               if (checked && !canEnableSplit) return;
+              setServerError("");
               setIsActive(checked);
               if (!checked) {
                 setLockedMonths({});
@@ -327,9 +327,9 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
         </label>
 
         {isActive && (
-          <div style={{ padding: "16px", background: "#f8fafc", border: `1px solid ${errorMsg ? '#ef4444' : '#e2e8f0'}`, borderRadius: "8px" }}>
-            {errorMsg ? (
-              <div style={{ color: "#ef4444", fontSize: "13px", fontWeight: "600", marginBottom: "12px" }}>{errorMsg}</div>
+          <div style={{ padding: "16px", background: "#f8fafc", border: `1px solid ${validationError ? '#ef4444' : '#e2e8f0'}`, borderRadius: "8px" }}>
+            {validationError ? (
+              <div style={{ color: "#ef4444", fontSize: "13px", fontWeight: "600", marginBottom: "12px" }}>{validationError}</div>
             ) : (
               <div style={{ color: "#0f172a", fontSize: "13px", marginBottom: "12px" }}>
                 Remaining £{remaining.toFixed(2)} auto-distributed across {unlockedCount} unlocked months (£{evenSplit.toFixed(2)}/mo).
@@ -351,6 +351,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
                     displayVal={valStr}
                     currencySymbol="£"
                     onCommit={(k, newVal) => {
+                      setServerError("");
                       setLockedMonths(prev => {
                         const next = { ...prev };
                         if (newVal === null || newVal === undefined || isNaN(newVal)) {
@@ -372,9 +373,15 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
           </div>
         )}
 
+        {serverError && (
+          <div style={{ marginTop: "12px", padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#b91c1c", fontSize: "13px", fontWeight: "600" }}>
+            {serverError}
+          </div>
+        )}
+
         <div style={{ display: "flex", gap: "8px", marginTop: "20px", justifyContent: "flex-end" }}>
-          <button onClick={onClose} style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>Cancel</button>
-          <button onClick={() => handleSave(false)} disabled={saving || (isActive && !!errorMsg)} style={{ padding: "8px 22px", background: (saving || (isActive && !!errorMsg)) ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}>
+          <button onClick={onClose} disabled={saving} style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: saving ? "not-allowed" : "pointer", fontSize: "13px" }}>Cancel</button>
+          <button onClick={() => handleSave(false)} disabled={saving || (isActive && !!validationError)} style={{ padding: "8px 22px", background: (saving || (isActive && !!validationError)) ? "#ccc" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: (saving || (isActive && !!validationError)) ? "not-allowed" : "pointer", fontSize: "13px", fontWeight: "600" }}>
             {saving ? "Saving..." : "Save changes"}
           </button>
         </div>

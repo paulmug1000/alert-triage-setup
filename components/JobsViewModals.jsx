@@ -167,7 +167,8 @@ export function JobsViewTopModals({ ctx }) {
 
               <div style={{ maxHeight: "240px", overflowY: "auto", border: "1px solid #e2e8f0", borderRadius: "8px", marginBottom: "20px" }}>
                 {(() => {
-                  const candidates = (jobsData || []).filter(j => getJobKey(j) !== getJobKey(deletingJob));
+                  const sourceTab = deletingJob?.tabName || "Confirmed";
+                  const candidates = (jobsData || []).filter(j => getJobKey(j) !== getJobKey(deletingJob) && (j.tabName || "Confirmed") === sourceTab);
                   const filtered = candidates.filter(j => {
                     if (!deleteJobMoveSearch.trim()) return true;
                     const q = deleteJobMoveSearch.toLowerCase();

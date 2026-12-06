@@ -78,6 +78,7 @@ const STRIP_NON_ADMIN_KEYS = new Set([
   "reconSheetScriptId",
   "backupSheetId",
   "backupSheetUrl",
+  "mgmtReportsFolderUrl",
 ]);
 
 function getTokenEncryptionKey() {

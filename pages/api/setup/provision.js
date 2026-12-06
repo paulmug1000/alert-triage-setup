@@ -79,6 +79,6 @@ export default async function handler(req, res) {
     return res.status(200).json({ success: true, ...result });
   } catch (err) {
     console.error("POST /api/setup/provision error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    return res.status(err?.statusCode || 500).json({ success: false, error: err.message });
   }
 }

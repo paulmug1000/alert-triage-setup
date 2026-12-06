@@ -1157,7 +1157,7 @@ export async function createPulseNote({
   };
 }
 
-async function fetchAuthorizedNote(sb, sessionUser, noteId) {
+async function fetchAuthorizedNote(sb, sessionUser, noteId, { expectedClientName = "" } = {}) {
   if (!noteId) {
     const err = new Error("noteId is required");
     err.statusCode = 400;
@@ -1188,6 +1188,12 @@ async function fetchAuthorizedNote(sb, sessionUser, noteId) {
     err.statusCode = 403;
     throw err;
   }
+  const cleanExpected = String(expectedClientName || "").trim().toLowerCase();
+  if (cleanExpected && String(row.client_name || "").trim().toLowerCase() !== cleanExpected) {
+    const err = new Error("Access denied: note does not belong to this workspace.");
+    err.statusCode = 403;
+    throw err;
+  }
   if (row.visibility_scope === "restricted_salary" && !canViewSalariesAndDividends(sessionUser)) {
     const err = new Error("Access denied to restricted note.");
     err.statusCode = 403;
@@ -1196,11 +1202,11 @@ async function fetchAuthorizedNote(sb, sessionUser, noteId) {
   return row;
 }
 
-export async function addPulseNoteReply({ sessionUser, noteId, body, scheduleBg = null }) {
+export async function addPulseNoteReply({ sessionUser, noteId, body, scheduleBg = null, expectedClientName = "" }) {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Database client unavailable.");
 
-  const existing = await fetchAuthorizedNote(sb, sessionUser, noteId);
+  const existing = await fetchAuthorizedNote(sb, sessionUser, noteId, { expectedClientName });
   const cleanBody = sanitizeNoteText(body, MAX_REPLY_BODY_LEN);
   if (!cleanBody) {
     throw new Error("Please enter a reply.");
@@ -1305,12 +1311,12 @@ export async function addPulseNoteReply({ sessionUser, noteId, body, scheduleBg 
   return { reply: mappedReply, note: mappedNote };
 }
 
-export async function setPulseNoteStatus({ sessionUser, noteId, status, scheduleBg = null }) {
+export async function setPulseNoteStatus({ sessionUser, noteId, status, scheduleBg = null, expectedClientName = "" }) {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Database client unavailable.");
 
   const targetStatus = status === "resolved" ? "resolved" : "open";
-  const existing = await fetchAuthorizedNote(sb, sessionUser, noteId);
+  const existing = await fetchAuthorizedNote(sb, sessionUser, noteId, { expectedClientName });
   const staffActor = isStaffUser(sessionUser);
   const actorEmail = String(sessionUser.email || "").trim().toLowerCase();
   const actorName = String(sessionUser.name || sessionUser.email || "").trim();
@@ -1384,11 +1390,11 @@ export async function setPulseNoteStatus({ sessionUser, noteId, status, schedule
   return { note: mappedNote };
 }
 
-export async function editPulseNote({ sessionUser, noteId, body }) {
+export async function editPulseNote({ sessionUser, noteId, body, expectedClientName = "" }) {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Database client unavailable.");
 
-  const existing = await fetchAuthorizedNote(sb, sessionUser, noteId);
+  const existing = await fetchAuthorizedNote(sb, sessionUser, noteId, { expectedClientName });
   const actorEmail = String(sessionUser.email || "").trim().toLowerCase();
   const isOwner = Boolean(actorEmail && existing.author_email?.toLowerCase() === actorEmail);
   if (!isOwner && !isStaffUser(sessionUser)) {
@@ -1424,11 +1430,11 @@ export async function editPulseNote({ sessionUser, noteId, body }) {
   return { note: notes[0] };
 }
 
-export async function deletePulseNote({ sessionUser, noteId }) {
+export async function deletePulseNote({ sessionUser, noteId, expectedClientName = "" }) {
   const sb = getSupabaseAdmin();
   if (!sb) throw new Error("Database client unavailable.");
 
-  const existing = await fetchAuthorizedNote(sb, sessionUser, noteId);
+  const existing = await fetchAuthorizedNote(sb, sessionUser, noteId, { expectedClientName });
   const actorEmail = String(sessionUser.email || "").trim().toLowerCase();
   const isOwner = Boolean(actorEmail && existing.author_email?.toLowerCase() === actorEmail);
   if (!isOwner && !isStaffUser(sessionUser)) {

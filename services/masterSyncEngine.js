@@ -758,31 +758,6 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
       }
     }
 
-    if (ctx?.clientMode === "supabase") {
-      await saveClientBlueprintCellRangeDirect_(ctx, {
-        tabName: "Delivered",
-        startRow0: 80,
-        startCol0: 3,
-        values2D: [[count]],
-        triggerRecompute: false,
-      });
-    } else {
-      const clientSheetId = ctx?.clientSheetId;
-      if (!clientSheetId) {
-        return { skipped: true, reason: "missing_client_sheet_id", count };
-      }
-      const sheetsClient = sheets || (await (await import("./sheetsClient.js")).getSheetsClient());
-
-      await sheetsClient.spreadsheets.values.update({
-        spreadsheetId: clientSheetId,
-        range: "Delivered!D81",
-        valueInputOption: "RAW",
-        requestBody: {
-          values: [[count]],
-        },
-      });
-    }
-
     if (supabase) {
       const { data: curClient, error: curErr } = await supabase
         .from("clients")
@@ -803,6 +778,38 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
           })
           .eq("client_name", targetClient);
       }
+    }
+
+    if (ctx?.clientMode === "supabase") {
+      if (ctx.bridgeCodecMode === "direct_sql") {
+        if (ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
+          const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
+          scheduleOutboundSheetBridgeSync(targetClient, ["Delivered"]);
+        }
+      } else {
+        await saveClientBlueprintCellRangeDirect_(ctx, {
+          tabName: "Delivered",
+          startRow0: 80,
+          startCol0: 3,
+          values2D: [[count]],
+          triggerRecompute: false,
+        });
+      }
+    } else {
+      const clientSheetId = ctx?.clientSheetId;
+      if (!clientSheetId) {
+        return { skipped: true, reason: "missing_client_sheet_id", count };
+      }
+      const sheetsClient = sheets || (await (await import("./sheetsClient.js")).getSheetsClient());
+
+      await sheetsClient.spreadsheets.values.update({
+        spreadsheetId: clientSheetId,
+        range: "Delivered!D81",
+        valueInputOption: "RAW",
+        requestBody: {
+          values: [[count]],
+        },
+      });
     }
 
     console.log(`[BtB Hook] Updated Delivered!D81 to ${count} active conversations.`);

@@ -60,7 +60,10 @@ export default async function handler(req, res) {
       clientSheetId,
     });
     if (!bindAuth.authorized) {
-      return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
+      return res.status(bindAuth.status || 403).json({
+        success: false,
+        error: sessionUser.isAdmin ? (bindAuth.error || "Access denied to this client.") : "Access denied to this client."
+      });
     }
     clientName = bindAuth.clientName || clientName;
 
@@ -154,7 +157,10 @@ export default async function handler(req, res) {
       clientSheetId,
     });
     if (!bindAuth.authorized) {
-      return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
+      return res.status(bindAuth.status || 403).json({
+        success: false,
+        error: sessionUser.isAdmin ? (bindAuth.error || "Access denied to this client.") : "Access denied to this client."
+      });
     }
     clientName = bindAuth.clientName || clientName;
 

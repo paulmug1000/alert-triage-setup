@@ -82,8 +82,12 @@ export async function exchangeGoogleSheetCodeForTokens({ code, redirectUri }) {
   const res = await fetch(GOOGLE_TOKEN_ENDPOINT, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: body.toString()
+    body: body.toString(),
+    redirect: "manual",
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error("Google OAuth endpoint returned an unexpected redirect.");
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.error) {
@@ -123,8 +127,12 @@ export async function refreshGoogleSheetTokens(refreshToken) {
   const res = await fetch(GOOGLE_TOKEN_ENDPOINT, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: body.toString()
+    body: body.toString(),
+    redirect: "manual",
   });
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error("Google OAuth endpoint returned an unexpected redirect.");
+  }
 
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.error) {
@@ -304,12 +312,35 @@ const BLOCKED_INTERNAL_SHEET_IDS = new Set([
 ].filter(Boolean));
 
 /**
+ * Strictly extracts a canonical Google Spreadsheet ID from either a bare ID
+ * or a valid https://docs.google.com/spreadsheets/d/<ID> URL, rejecting path/query/fragment tricks.
+ */
+export function extractCanonicalGoogleSheetId_(input) {
+  const raw = String(input || "").trim();
+  if (!raw) return null;
+  if (/^https?:\/\//i.test(raw)) {
+    let parsed;
+    try {
+      parsed = new URL(raw);
+    } catch {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "docs.google.com" && host !== "drive.google.com") return null;
+    const m = parsed.pathname.match(/^\/spreadsheets\/d\/([A-Za-z0-9_-]{10,120})(?:\/|$)/);
+    return m ? m[1] : null;
+  }
+  if (/^[A-Za-z0-9_-]{10,120}$/.test(raw)) return raw;
+  return null;
+}
+
+/**
  * Ensures a spreadsheet ID is an external CRM spreadsheet and NOT an internal
  * Pulse control-plane, template, Master, or Client spreadsheet (CRIT-03 remediation).
  */
 export async function assertExternalCrmSpreadsheet(sheets, spreadsheetId) {
-  const cleanId = extractSheetIdFromUrl(spreadsheetId) || String(spreadsheetId || "").trim();
-  if (!cleanId || !/^[A-Za-z0-9_-]{10,120}$/.test(cleanId)) {
+  const cleanId = extractCanonicalGoogleSheetId_(spreadsheetId);
+  if (!cleanId) {
     throw new Error("Invalid Google Sheet ID format.");
   }
   if (/^sb-(?:client|master|recon)-/i.test(cleanId) || BLOCKED_INTERNAL_SHEET_IDS.has(cleanId)) {
@@ -377,6 +408,7 @@ export async function assertExternalCrmSpreadsheet(sheets, spreadsheetId) {
   if (ownerClient) {
     throw new Error("Access denied: Cannot link or inspect an internal Pulse resource.");
   }
+  return cleanId;
 }
 
 /**
@@ -393,23 +425,34 @@ export async function inspectGoogleSpreadsheet({
   isAdmin = false,
   allowServiceAccountFallback = false
 }) {
-  const targetId = sheetId || (url ? extractSheetIdFromUrl(url) : null);
-  if (!targetId) {
+  const urlId = url ? extractCanonicalGoogleSheetId_(url) : null;
+  const rawId = sheetId ? extractCanonicalGoogleSheetId_(sheetId) : null;
+  if (url && !urlId) throw new Error("Invalid Google Sheet URL format.");
+  if (sheetId && !rawId) throw new Error("Invalid Google Sheet ID format.");
+  if (urlId && rawId && urlId !== rawId) {
+    throw new Error("Google Sheet URL and Sheet ID do not match.");
+  }
+  const candidateId = rawId || urlId;
+  if (!candidateId) {
     throw new Error("Invalid or missing Google Sheet URL / ID");
   }
   const sheetsForCheck = await getSheetsClient();
-  await assertExternalCrmSpreadsheet(sheetsForCheck, targetId);
+  const targetId = await assertExternalCrmSpreadsheet(sheetsForCheck, candidateId);
 
   let metadata = null;
   let sampleData = [];
 
   if (accessToken) {
     // 1. Fetch metadata via user's OAuth access token
-    const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${targetId}?fields=properties.title,sheets.properties`;
+    const encodedTargetId = encodeURIComponent(targetId);
+    const metaUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodedTargetId}?fields=properties.title,sheets.properties`;
     const metaRes = await fetch(metaUrl, {
       headers: { Authorization: `Bearer ${accessToken}` },
       redirect: "manual",
     });
+    if (metaRes.status >= 300 && metaRes.status < 400) {
+      throw new Error("Google Sheets API returned an unexpected redirect.");
+    }
     const metaJson = await metaRes.json();
     if (!metaRes.ok || metaJson.error) {
       const errMsg = metaJson.error?.message || metaRes.statusText || "";
@@ -454,11 +497,14 @@ export async function inspectGoogleSpreadsheet({
     if (accessToken) {
       const escapedTab = targetTab.replace(/'/g, "''");
       const rangeParam = encodeURIComponent(`'${escapedTab}'!1:10`);
-      const sampleUrl = `https://sheets.googleapis.com/v4/spreadsheets/${targetId}/values/${rangeParam}`;
+      const sampleUrl = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(targetId)}/values/${rangeParam}`;
       const sRes = await fetch(sampleUrl, {
         headers: { Authorization: `Bearer ${accessToken}` },
         redirect: "manual",
       });
+      if (sRes.status >= 300 && sRes.status < 400) {
+        throw new Error("Google Sheets API returned an unexpected redirect.");
+      }
       const sJson = await sRes.json();
       sampleData = sJson.values || [];
     } else {

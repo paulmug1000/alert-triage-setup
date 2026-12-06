@@ -46,7 +46,8 @@ export function useTriageEngine({
 
   const scopeClients = useCallback((clients) => {
     // Only Admin is an internal staff role able to see all clients
-    if (!user || user.isAdmin || user.role === "Admin") return clients || [];
+    if (!user) return [];
+    if (!user.isReadOnly && (user.isAdmin || user.role === "Admin")) return clients || [];
     return (clients || []).filter(c => isUserAuthorizedForClient(user, c.clientName));
   }, [user]);
 
@@ -69,7 +70,7 @@ export function useTriageEngine({
     if (rIdx != null) {
       const cName = obj.clientName || obj.metadata?.endClientName || obj.metadata?.clientName || "";
       if (cName) set.add(`row:${cName}:::${rIdx}`);
-      set.add(`row:${rIdx}`);
+      else set.add(`row:${rIdx}`);
     }
   }, []);
 
@@ -82,8 +83,11 @@ export function useTriageEngine({
     if (alert.fingerprintHash && set.has(`fp:${alert.fingerprintHash}`)) return true;
     if (alert.rowIndex != null) {
       const cName = alert.clientName || alert.metadata?.endClientName || alert.metadata?.clientName || "";
-      if (cName && set.has(`row:${cName}:::${alert.rowIndex}`)) return true;
-      if (set.has(`row:${alert.rowIndex}`)) return true;
+      if (cName) {
+        if (set.has(`row:${cName}:::${alert.rowIndex}`)) return true;
+      } else if (set.has(`row:${alert.rowIndex}`)) {
+        return true;
+      }
     }
     return false;
   }, []);
@@ -91,7 +95,8 @@ export function useTriageEngine({
   const scopeProactive = useCallback((alerts) => {
     const active = (alerts || []).filter(a => !isProactiveAlertDismissed(a));
     // Only Admin is an internal staff role able to see all clients and admin-only proactive types
-    if (!user || user.isAdmin || user.role === "Admin") return active;
+    if (!user) return [];
+    if (!user.isReadOnly && (user.isAdmin || user.role === "Admin")) return active;
     return active.filter(
       a => isUserAuthorizedForClient(user, a.clientName) && !ADMIN_ONLY_PROACTIVE_TYPES.has(a.alertType)
     );
@@ -449,7 +454,7 @@ export function useTriageEngine({
       // Neither precomputed data nor a running background refresh exists.
       // Only internal Admin users should ever trigger an ecosystem-wide background refresh.
       // Non-admins (e.g. ClientManager) do not have permissions and must never launch a sweep.
-      const isAdminUser = Boolean(user?.isAdmin || user?.role === "Admin");
+      const isAdminUser = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
       if (isAdminUser) {
         if (preResult?.systemHealth?.globalControls?.alertSweepsEnabled === false) {
           console.log("No precomputed data available, but global Alert sweeps toggle is off — skipping auto-refresh.");
@@ -535,7 +540,7 @@ export function useTriageEngine({
         }
         onRefreshTasks?.();
       } else if (!isBg) {
-        const isAdminUser = Boolean(user?.isAdmin || user?.role === "Admin");
+        const isAdminUser = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
         setError(isAdminUser ? "Cache is empty or stale. Please use '↻ Refresh' to run a full sweep." : "Alert data is currently updating. Please try reloading in a moment.");
       }
     } catch (err) {
@@ -552,7 +557,12 @@ export function useTriageEngine({
     }
   };
 
+  const selectClientSeqRef = useRef(0);
+  const selectAlertSeqRef = useRef(0);
+
   const selectClient = async (client) => {
+    const seq = ++selectClientSeqRef.current;
+    selectAlertSeqRef.current++;
     try {
       console.log(`\n📍 selectClient called: ${client.clientName}`);
       setSelectingClient(client.clientName);
@@ -582,6 +592,7 @@ export function useTriageEngine({
       console.log(`  Fetching alerts from Redis (sessionId: ${sessionId})`);
       const response = await fetch(`/api/triage?action=get_alerts&sessionId=${sessionId}`);
       const data = await response.json();
+      if (selectClientSeqRef.current !== seq || !isMountedRef.current) return;
 
       if (!data.success || !data.alerts) {
         console.error(`❌ Failed to load alerts from Redis`);
@@ -690,15 +701,19 @@ export function useTriageEngine({
         setScreen("alertSelection");
       }
     } catch (err) {
+      if (selectClientSeqRef.current !== seq) return;
       console.error(`❌ selectClient error: ${err.message}`);
       setAcceptError(`Failed to select client: ${err.message}`);
       console.error(err);
     } finally {
-      setSelectingClient(null);
+      if (selectClientSeqRef.current === seq) {
+        setSelectingClient(null);
+      }
     }
   };
 
   const selectAlert = async (alert) => {
+    const seq = ++selectAlertSeqRef.current;
     setBulkMode(false);
     setBulkSelected(new Set());
     try {
@@ -790,6 +805,7 @@ export function useTriageEngine({
       });
 
       const data = await response.json();
+      if (selectAlertSeqRef.current !== seq || !isMountedRef.current) return;
 
       if (!data.success) {
         console.error(`❌ Analysis failed: ${data.error}`);
@@ -837,6 +853,7 @@ export function useTriageEngine({
       setIsAnalyzing(false);
       checkExistingTask(alert);
     } catch (err) {
+      if (selectAlertSeqRef.current !== seq) return;
       console.error(`❌ selectAlert error: ${err.message}`);
       setAcceptError(`Failed to analyze alert: ${err.message}`);
       setIsAnalyzing(false);
@@ -1342,7 +1359,7 @@ export function useTriageEngine({
       if (ignoredFlagType === "crm") ignoredFlagType = "crmPipeAppDiscr";
 
       setClientsWithFlags(prev => prev.map(c => {
-        if (c.clientName !== selectedClient.clientName) return c;
+        if (c.clientName !== selectedClient?.clientName) return c;
         const updatedCounts = { ...c.alertCounts };
         const updatedFlags = { ...c.flags };
         if (updatedCounts[ignoredFlagType] > 0) updatedCounts[ignoredFlagType]--;

@@ -17,6 +17,24 @@ export default function ExcelLinkModal({
   const resolvedClientName = client?.clientName || clientName || "";
   const resolvedMasterSheetId = client?.masterSheetId || masterSheetId || "";
   const resolvedClientSheetId = client?.clientSheetId || clientSheetId || "";
+  const pendingUrlStorageScope = String(
+    resolvedClientName || resolvedMasterSheetId || resolvedClientSheetId || ""
+  )
+    .trim()
+    .toLowerCase();
+  const pendingUrlStorageKey = pendingUrlStorageScope
+    ? `pulse_pending_excel_url:${pendingUrlStorageScope}`
+    : "";
+
+  const clearPendingExcelUrl = () => {
+    if (typeof window === "undefined") return;
+    try {
+      window.sessionStorage.removeItem("pulse_pending_excel_url");
+      if (pendingUrlStorageKey) {
+        window.sessionStorage.removeItem(pendingUrlStorageKey);
+      }
+    } catch { }
+  };
 
   const [excelUrl, setExcelUrl] = useState(() => {
     if (initialUrl) return initialUrl;
@@ -27,9 +45,12 @@ export default function ExcelLinkModal({
     if (currentConfig?.metadata?.url) return currentConfig.metadata.url;
     if (currentConfig?.url) return currentConfig.url;
     if (client?.integrations?.excel?.metadata?.url) return client.integrations.excel.metadata.url;
-    if (typeof window !== "undefined") {
-      const cached = window.sessionStorage.getItem("pulse_pending_excel_url");
-      if (cached) return cached;
+    if (typeof window !== "undefined" && pendingUrlStorageKey) {
+      try {
+        window.sessionStorage.removeItem("pulse_pending_excel_url");
+        const cached = window.sessionStorage.getItem(pendingUrlStorageKey);
+        if (cached) return cached;
+      } catch { }
     }
     return "";
   });
@@ -92,8 +113,8 @@ export default function ExcelLinkModal({
       return;
     }
     setError(null);
-    if (typeof window !== "undefined") {
-      window.sessionStorage.setItem("pulse_pending_excel_url", trimmed);
+    if (typeof window !== "undefined" && pendingUrlStorageKey) {
+      window.sessionStorage.setItem(pendingUrlStorageKey, trimmed);
     }
     setIsLinkSubmitted(true);
     if (isConnected && !isClientView) {
@@ -229,6 +250,7 @@ export default function ExcelLinkModal({
         throw new Error(linkData.error || "Failed to link Excel workbook");
       }
 
+      clearPendingExcelUrl();
       onSuccess?.(linkData);
       onClose();
     } catch (err) {
@@ -297,6 +319,7 @@ export default function ExcelLinkModal({
       if (!data.success) {
         throw new Error(data.error || "Failed to link Excel workbook");
       }
+      clearPendingExcelUrl();
       onSuccess?.(data);
       onClose();
     } catch (err) {
@@ -308,8 +331,8 @@ export default function ExcelLinkModal({
 
   const handleExcelUrlChange = (newUrl) => {
     setExcelUrl(newUrl);
-    if (typeof window !== "undefined") {
-      window.sessionStorage.setItem("pulse_pending_excel_url", newUrl);
+    if (typeof window !== "undefined" && pendingUrlStorageKey) {
+      window.sessionStorage.setItem(pendingUrlStorageKey, newUrl);
     }
   };
 
@@ -342,8 +365,8 @@ export default function ExcelLinkModal({
       setError("Please enter your Excel workbook URL above before signing in.");
       return;
     }
-    if (typeof window !== "undefined") {
-      window.sessionStorage.setItem("pulse_pending_excel_url", excelUrl.trim());
+    if (typeof window !== "undefined" && pendingUrlStorageKey) {
+      window.sessionStorage.setItem(pendingUrlStorageKey, excelUrl.trim());
     }
     const q = new URLSearchParams({
       clientKey: resolvedClientName,

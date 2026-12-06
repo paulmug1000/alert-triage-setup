@@ -16,7 +16,8 @@
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { sanitizeFormulaInput, sanitizeJobSlice } from "./userPermissions.js";
-import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
+import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
+import { persistIsolatedJobPureEntityAdapter_ } from "./relationalJobWriteEngine.js";
 import {
   buildCanonicalJobTabHeaderRow,
   parseTabGridToRelationalModel,
@@ -579,6 +580,22 @@ async function persistSingleIsolatedJobGridDirect_({
   preservedExtraFields = null,
   addedMetaOverride = null,
 }) {
+  if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
+    return persistIsolatedJobPureEntityAdapter_({
+      supabase,
+      sbCtx,
+      tabName,
+      realParentRowNum,
+      existingJob,
+      headerRow,
+      mixedRows,
+      retainerSeriesId,
+      preservedNotesGrid,
+      preservedExtraFields,
+      addedMetaOverride,
+    });
+  }
+
   const vGrid = [headerRow];
   const fGrid = [headerRow];
   for (let idx = 0; idx < mixedRows.length; idx++) {
@@ -877,17 +894,20 @@ export async function savePortalJobDirect({
   if (!isDirectRelationalWriteEnabled(sbCtx, "jobs")) return { handled: false };
 
   const supabase = getSupabaseAdmin();
-  const [keyInfoRes, confGridRes, pipeGridRes] = await Promise.all([
-    getLiveClientTabGrid_(sbCtx, "KeyInfo"),
-    getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    getLiveClientTabGrid_(sbCtx, "Pipeline"),
+  const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  const [keyInfoRes, confGridRes, pipeGridRes, tkiDirect] = await Promise.all([
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "KeyInfo"),
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Confirmed"),
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Pipeline"),
+    isStage2Pure ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
   ]);
   const keyInfoGrid = keyInfoRes?.data?.values_grid || [];
 
-  // Validate [SPLIT] against KeyInfo!D16 (rowIdx 15, colIdx 3)
+  // Validate [SPLIT] against KeyInfo!D16 (via tenant_key_info when pure_entity)
   const incomingSplitStr = String(job.splitStr ?? job.unevenSplit ?? "").trim();
   if (incomingSplitStr.toLowerCase().startsWith("[split]")) {
-    const splitAllowed = String(keyInfoGrid?.[15]?.[3] ?? "").trim().toLowerCase() === "yes";
+    const splitRaw = isStage2Pure ? tkiDirect?.uneven_split : keyInfoGrid?.[15]?.[3];
+    const splitAllowed = String(splitRaw ?? "").trim().toLowerCase() === "yes";
     if (!splitAllowed) {
       return {
         handled: true,
@@ -919,9 +939,9 @@ export async function savePortalJobDirect({
       : pipeGridRes?.data?.values_grid?.[0] || [];
   if (
     targetHeaderRow.length === 0 &&
-    (sbCtx.storageMode === "pure_relational" || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.jobsMode === "relational")
+    (isStage2Pure || sbCtx.storageMode === "pure_relational" || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.jobsMode === "relational")
   ) {
-    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const tki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null));
     const jcFlag =
       String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
       Boolean(sbCtx?.metadata?.jobCosting);
@@ -1015,7 +1035,12 @@ export async function savePortalJobDirect({
     let code = String(job.projectCode || "").trim();
     if (!code && sourceJob?.project_code) code = String(sourceJob.project_code).trim();
     if (code) {
-      const { crmTool, crmDrives } = readCrmConfigFromKeyInfoGrid_(keyInfoGrid);
+      const { crmTool, crmDrives } = isStage2Pure
+        ? {
+            crmTool: String(tkiDirect?.crm_tool || "None").trim() || "None",
+            crmDrives: String(tkiDirect?.crm_drives || "NA").trim() || "NA",
+          }
+        : readCrmConfigFromKeyInfoGrid_(keyInfoGrid);
       if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives)) {
         return {
           handled: true,
@@ -2023,22 +2048,27 @@ export async function confirmPortalJobDirect({
     return { handled: false };
   }
 
-  const [invRes, expRes, perRes, keyInfoRes, pipeGridRes, confGridRes] = await Promise.all([
+  const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  const [invRes, expRes, perRes, keyInfoRes, pipeGridRes, confGridRes, tkiDirect] = await Promise.all([
     supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("slot_order", { ascending: true }),
     supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("slot_order", { ascending: true }),
     supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", pipeJob.id).order("period_index", { ascending: true }),
-    getLiveClientTabGrid_(sbCtx, "KeyInfo"),
-    getLiveClientTabGrid_(sbCtx, "Pipeline"),
-    getLiveClientTabGrid_(sbCtx, "Confirmed"),
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "KeyInfo"),
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Pipeline"),
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Confirmed"),
+    isStage2Pure ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
   ]);
 
   let pipeHeaderRow = pipeGridRes?.data?.values_grid?.[0] || [];
   let confHeaderRow = confGridRes?.data?.values_grid?.[0] || [];
   const isJcHint =
     Boolean(pipeJob.is_job_costing) ||
+    String(tkiDirect?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+    Boolean(sbCtx?.metadata?.jobCosting) ||
     isJobCostingStyle({ headers: confHeaderRow }) ||
     isJobCostingStyle({ headers: pipeHeaderRow });
   const isPureRel = Boolean(
+    isStage2Pure ||
     sbCtx?.phase8Mode === "pure_relational" ||
     sbCtx?.phase9CalcMode === "pure_relational" ||
     sbCtx?.gridStorageRetired
@@ -2098,7 +2128,12 @@ export async function confirmPortalJobDirect({
 
   let crmOverrideUsed = false;
   if (parentProjectCode) {
-    const { crmTool, crmDrives } = readCrmConfigFromKeyInfoGrid_(keyInfoGrid);
+    const { crmTool, crmDrives } = isStage2Pure
+      ? {
+          crmTool: String(tkiDirect?.crm_tool || "None").trim() || "None",
+          crmDrives: String(tkiDirect?.crm_drives || "NA").trim() || "NA",
+        }
+      : readCrmConfigFromKeyInfoGrid_(keyInfoGrid);
     if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives)) {
       if (isAdmin && crmOverride) {
         crmOverrideUsed = true;
@@ -2120,6 +2155,7 @@ export async function confirmPortalJobDirect({
   const markPipelineCopiedHelper_ = async () => {
     const nextScalars = { ...(pipeJob.raw_scalars || {}), "107": "Yes" };
     const nextForms = { ...(pipeJob.custom_formulas || {}) };
+    const nextSemForms = pipeJob.semantic_formulas && typeof pipeJob.semantic_formulas === "object" ? { ...pipeJob.semantic_formulas } : null;
     const isJCLikeFormula = isJobCosting && isJobCostingColJLikelihoodFormula(parentData[39]);
     const patch = {
       copied_to_confirmed: "Yes",
@@ -2132,10 +2168,16 @@ export async function confirmPortalJobDirect({
       nextScalars["9"] = 1;
       nextScalars["39"] = 1;
       delete nextForms["0:9"];
+      if (nextSemForms) delete nextSemForms.jc_likelihood_input;
     } else {
       patch.likelihood_pct = 1;
       nextScalars["39"] = 1;
       delete nextForms["0:39"];
+      if (nextSemForms) delete nextSemForms.likelihood_pct;
+    }
+    if (nextSemForms) {
+      delete nextSemForms.copied_to_confirmed;
+      patch.semantic_formulas = nextSemForms;
     }
     const sp = splitEntityFormulasAndNotes({ entityType: "job", record: { ...pipeJob, ...patch }, tabName: "Pipeline" });
     patch.field_formulas = sp.fieldFormulas;
@@ -2460,13 +2502,14 @@ export async function unconfirmPortalJobDirect({
     return { handled: false };
   }
 
-  const [invRes, expRes, perRes, keyInfoRes, confGridRes, pipeGridRes, allPipeJobs] = await Promise.all([
+  const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  const [invRes, expRes, perRes, keyInfoRes, confGridRes, pipeGridRes, allPipeJobs, tkiDirect] = await Promise.all([
     supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("slot_order", { ascending: true }),
     supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("slot_order", { ascending: true }),
     supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", confJob.id).order("period_index", { ascending: true }),
-    getLiveClientTabGrid_(sbCtx, "KeyInfo"),
-    getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    getLiveClientTabGrid_(sbCtx, "Pipeline"),
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "KeyInfo"),
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Confirmed"),
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Pipeline"),
     (async () => {
       const rows = [];
       for (let from = 0; ; from += 1000) {
@@ -2484,12 +2527,18 @@ export async function unconfirmPortalJobDirect({
       }
       return rows;
     })(),
+    isStage2Pure ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
   ]);
 
   let crmOverrideUsed = false;
   const confProjectCode = String(confJob.project_code ?? confJob.raw_scalars?.["2"] ?? "").trim();
   if (confProjectCode) {
-    const { crmTool, crmDrives } = readCrmConfigFromKeyInfoGrid_(keyInfoRes?.data?.values_grid || []);
+    const { crmTool, crmDrives } = isStage2Pure
+      ? {
+          crmTool: String(tkiDirect?.crm_tool || "None").trim() || "None",
+          crmDrives: String(tkiDirect?.crm_drives || "NA").trim() || "NA",
+        }
+      : readCrmConfigFromKeyInfoGrid_(keyInfoRes?.data?.values_grid || []);
     if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("confirmed", crmDrives)) {
       if (isAdmin && crmOverride) {
         crmOverrideUsed = true;
@@ -2508,9 +2557,9 @@ export async function unconfirmPortalJobDirect({
   let pipeHeaderRow = pipeGridRes?.data?.values_grid?.[0] || [];
   if (
     (confHeaderRow.length === 0 || pipeHeaderRow.length === 0) &&
-    (sbCtx.storageMode === "pure_relational" || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.jobsMode === "relational")
+    (isStage2Pure || sbCtx.storageMode === "pure_relational" || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.jobsMode === "relational")
   ) {
-    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const tki = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null));
     const jcFlag =
       Boolean(confJob?.is_job_costing) ||
       String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||

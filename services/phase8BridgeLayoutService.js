@@ -3638,7 +3638,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
   const effectiveTab = tabName === "Pipeline" ? "Pipeline" : "Confirmed";
   const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
 
-  const [{ data: job, error: jErr }, { data: invs }, { data: exps }, { data: periods }, { data: seriesList }, { data: layoutParentRows }, { data: layoutJobRows }, { data: maxLayoutRows }] =
+  const [{ data: job, error: jErr }, { data: invs }, { data: exps }, { data: periods }, { data: seriesList }, { data: layoutParentRows }, { data: layoutJobRows }, { data: maxLayoutRows }, { data: maxJobRows }] =
     await Promise.all([
       supabase.from("pulse_jobs").select("*").eq("client_id", ctx.clientId).eq("id", jobId).maybeSingle(),
       supabase.from("pulse_job_invoices").select("*").eq("client_id", ctx.clientId).eq("job_id", jobId),
@@ -3669,9 +3669,20 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
         .catch(() => ({ data: [] })),
       supabase
         .from("pulse_sheet_bridge_layout_map")
-        .select("sheet_row_num")
+        .select("sheet_row_num, child_row_count")
         .eq("client_id", ctx.clientId)
         .eq("tab_name", effectiveTab)
+        .order("sheet_row_num", { ascending: false })
+        .limit(1)
+        .then((r) => (r.error ? { data: [] } : r))
+        .catch(() => ({ data: [] })),
+      supabase
+        .from("pulse_jobs")
+        .select("sheet_row_num, sheet_child_row_count")
+        .eq("client_id", ctx.clientId)
+        .eq("tab_type", tabType)
+        .neq("id", jobId)
+        .not("sheet_row_num", "is", null)
         .order("sheet_row_num", { ascending: false })
         .limit(1)
         .then((r) => (r.error ? { data: [] } : r))
@@ -3680,10 +3691,11 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
 
   if (jErr || !job?.id) return { synced: false };
 
+  const minTabRow = effectiveTab === "Pipeline" ? 6 : 2;
   const parseValidRow_ = (v) => {
     if (v === null || v === undefined || v === "") return null;
     const n = Number(v);
-    return Number.isInteger(n) && n >= 2 ? n : null;
+    return Number.isInteger(n) && n >= minTabRow ? n : (Number.isInteger(n) && n >= 2 && (job?.sheet_row_num || layoutByKey?.size) ? n : null);
   };
   const parseValidNonNeg_ = (v) => {
     if (v === null || v === undefined || v === "") return null;
@@ -3694,11 +3706,15 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
   const seriesById = new Map((seriesList || []).map((s) => [s.id, s]));
   const existingLayoutRows = [...(layoutJobRows || []), ...(layoutParentRows || [])];
   const layoutByKey = new Map(existingLayoutRows.map((l) => [`${l.entity_type}:${l.entity_id}`, l]));
-  const maxExistingRow = parseValidRow_(maxLayoutRows?.[0]?.sheet_row_num) ?? 1;
+  const maxLayoutEnd = (Number(maxLayoutRows?.[0]?.sheet_row_num) || 0) + Math.max(0, Number(maxLayoutRows?.[0]?.child_row_count) || 0);
+  const maxJobsEnd = (Number(maxJobRows?.[0]?.sheet_row_num) || 0) + Math.max(0, Number(maxJobRows?.[0]?.sheet_child_row_count) || 0);
+  const maxExistingRow = Math.max(minTabRow - 1, maxLayoutEnd, maxJobsEnd);
   const oldRowNum =
-    parseValidRow_(job.sheet_row_num) ??
-    parseValidRow_(layoutByKey.get(`job:${job.id}`)?.sheet_row_num) ??
-    Math.max(2, maxExistingRow + 1);
+    (Number.isInteger(Number(job.sheet_row_num)) && Number(job.sheet_row_num) >= 2 ? Number(job.sheet_row_num) : null) ??
+    (Number.isInteger(Number(layoutByKey.get(`job:${job.id}`)?.sheet_row_num)) && Number(layoutByKey.get(`job:${job.id}`)?.sheet_row_num) >= 2
+      ? Number(layoutByKey.get(`job:${job.id}`)?.sheet_row_num)
+      : null) ??
+    Math.max(minTabRow, maxExistingRow + 1);
   const oldChildCount = Math.max(0, Number(job.sheet_child_row_count ?? layoutByKey.get(`job:${job.id}`)?.child_row_count ?? 0));
   const sortedPeriods = [...(periods || [])].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
   const isFixedRet = isFixedScheduleRetainerJob(job, seriesById) && sortedPeriods.length > 0;
@@ -3854,6 +3870,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
 
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: job, tabName: effectiveTab });
   const jobChanged =
+    Number(job.sheet_row_num || 0) !== oldRowNum ||
     Number(job.sheet_child_row_count || 0) !== newChildCount ||
     JSON.stringify(job.field_formulas || {}) !== JSON.stringify(jobSplit.fieldFormulas) ||
     JSON.stringify(job.field_notes || {}) !== JSON.stringify(jobSplit.fieldNotes);
@@ -3861,6 +3878,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
     const { error: jUpdErr } = await supabase
       .from("pulse_jobs")
       .update({
+        sheet_row_num: oldRowNum,
         sheet_child_row_count: newChildCount,
         field_formulas: jobSplit.fieldFormulas,
         field_notes: jobSplit.fieldNotes,
@@ -4168,6 +4186,7 @@ export async function repackClientBridgeLayoutMap(
         filteredExpByJobId.set(job.id, rawExps);
       }
     }
+    const minStartRow = tabName === "Pipeline" ? 6 : 2;
     const packed = packTabJobsToVirtualLayout({
       jobs,
       invoicesByJobId: filteredInvByJobId,
@@ -4176,10 +4195,10 @@ export async function repackClientBridgeLayoutMap(
       seriesById,
       bridgeLayoutByEntityKey: layoutByKey,
       honorPinnedBridgeLayout: false,
-      startRowNum: 2,
+      startRowNum: minStartRow,
     });
 
-    let cursorRow = 2;
+    let cursorRow = minStartRow;
     const jobPatches = [];
     const invPatches = [];
     const expPatches = [];

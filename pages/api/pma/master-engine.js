@@ -29,6 +29,8 @@ import {
   resolveSupabaseSheetContext,
   setClientStage1ReadMode,
   VALID_STAGE1_READ_MODES,
+  setClientStage2WriteMode,
+  VALID_STAGE2_WRITE_MODES,
 } from "../../../services/masterEngineService.js";
 import {
   inspectRelationalDomain,
@@ -2044,6 +2046,19 @@ export default async function handler(req, res) {
         });
       }
       const updated = await setClientStage1ReadMode(cleanClient, targetStage1);
+      const status = await getStage2Status(cleanClient);
+      return res.status(200).json({ success: true, updated, status });
+    }
+
+    if (action === "set_stage2_write_mode") {
+      const targetStage2 = String(req.body?.stage2WriteMode || "").trim().toLowerCase();
+      if (!VALID_STAGE2_WRITE_MODES.has(targetStage2)) {
+        return res.status(400).json({
+          success: false,
+          error: "Invalid stage2WriteMode. Expected 'legacy_grid', 'shadow_entity', or 'pure_entity'.",
+        });
+      }
+      const updated = await setClientStage2WriteMode(cleanClient, targetStage2);
       const status = await getStage2Status(cleanClient);
       return res.status(200).json({ success: true, updated, status });
     }

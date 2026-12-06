@@ -36,6 +36,7 @@ if (typeof window !== "undefined") {
 }
 
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const SHEET_ERROR_PREFIX_RE = /^#(REF!|ERROR!|NAME\?|VALUE!|DIV\/0!|N\/A|NUM!|NULL!)/i;
 const SHEET_EPOCH_UTC_MS = Date.UTC(1899, 11, 30);
 const MS_PER_DAY = 86400000;
 
@@ -43,80 +44,155 @@ const INV_SLOT_STARTS_0 = [41, 48, 55];
 const EXP_SLOT_STARTS_0 = [75, 82, 89];
 
 const STANDARD_JOB_COL_TO_FIELD = Object.freeze({
+  0: "customer_name", // A
+  1: "job_name", // B
+  2: "project_code", // C
   3: "date_confirmed", // D
+  4: "lead_source", // E
   17: "recharged_expenses", // R
+  30: "uneven_split", // AE
   32: "revenue", // AG
   33: "direct_costs", // AH
+  34: "vat_applicable", // AI
+  35: "job_type", // AJ
+  36: "product_line", // AK
   37: "start_date", // AL
   38: "end_date", // AM
   39: "likelihood_pct", // AN
+  107: "copied_to_confirmed", // DD
 });
 
 const STANDARD_JOB_FIELD_TO_COL = Object.freeze({
+  customer_name: 0,
+  job_name: 1,
+  project_code: 2,
   date_confirmed: 3,
+  lead_source: 4,
   recharged_expenses: 17,
+  uneven_split: 30,
   revenue: 32,
   direct_costs: 33,
+  vat_applicable: 34,
+  job_type: 35,
+  product_line: 36,
   start_date: 37,
   end_date: 38,
   likelihood_pct: 39,
+  copied_to_confirmed: 107,
 });
 
 const JC_JOB_COL_TO_FIELD = Object.freeze({
+  0: "customer_name", // A
+  1: "job_name", // B
+  2: "project_code", // C
   3: "date_confirmed", // D
-  5: "start_date", // F (JC start)
-  6: "end_date", // G (JC end)
-  8: "revenue", // I (JC job_revenue)
-  9: "likelihood_pct", // J (JC likelihood_input)
-  10: "direct_costs", // K (JC contractor_costs)
+  4: "lead_source", // E
+  5: "jc_start_date", // F (JC start)
+  6: "jc_end_date", // G (JC end)
+  7: "jc_fixed_variable", // H
+  8: "jc_job_revenue", // I (JC job_revenue)
+  9: "jc_likelihood_input", // J (JC likelihood_input)
+  10: "jc_contractor_costs", // K (JC contractor_costs)
+  12: "jc_equiv_days", // M (JC equiv days = I/KeyInfo!$D$12)
+  13: "jc_equiv_contractor_costs", // N (JC equiv contractor costs = M*KeyInfo!$D$13)
+  14: "jc_contractor_costs_check", // O (=N-K)
   16: "jc_external_costs", // Q
   17: "recharged_expenses", // R
   19: "jc_prop_succ_fee_pct", // T
+  20: "jc_prop_succ_fee_amt", // U (=(I-Q)*T)
+  21: "jc_prop_succ_fee_rec", // V
+  23: "jc_col_x", // X
+  24: "jc_col_y", // Y (=I*X)
+  27: "jc_inv_no", // AB
+  30: "uneven_split", // AE
   32: "revenue", // AG (computed total)
   33: "direct_costs", // AH (computed direct costs)
+  34: "vat_applicable", // AI
+  35: "job_type", // AJ
+  36: "product_line", // AK
   37: "start_date", // AL
   38: "end_date", // AM
   39: "likelihood_pct", // AN
+  40: "jc_date_err_check", // AO (=if(AL>AM,"Err",""))
+  107: "copied_to_confirmed", // DD
 });
 
-const JC_JOB_FIELD_TO_COL = Object.freeze({
-  date_confirmed: 3,
-  start_date: 5,
-  end_date: 6,
-  revenue: 8,
-  likelihood_pct: 9,
-  direct_costs: 10,
-  jc_external_costs: 16,
-  recharged_expenses: 17,
-  jc_prop_succ_fee_pct: 19,
-});
+const JC_JOB_FIELD_TO_COL = Object.freeze(
+  Object.fromEntries(Object.entries(JC_JOB_COL_TO_FIELD).map(([colStr, fieldName]) => [fieldName, Number(colStr)]))
+);
+
+const JOB_NON_NULLABLE_NUM_FIELDS = new Set(["revenue", "direct_costs", "recharged_expenses"]);
+const JOB_NULLABLE_NUM_FIELDS = new Set([
+  "jc_job_revenue",
+  "jc_likelihood_input",
+  "jc_contractor_costs",
+  "jc_external_costs",
+  "jc_prop_succ_fee_pct",
+  "likelihood_pct",
+  "jc_equiv_days",
+  "jc_equiv_contractor_costs",
+  "jc_contractor_costs_check",
+  "jc_prop_succ_fee_amt",
+  "jc_col_x",
+  "jc_col_y",
+]);
+const JOB_2DP_SQL_FIELDS = new Set([
+  "revenue",
+  "direct_costs",
+  "recharged_expenses",
+  "jc_job_revenue",
+  "jc_contractor_costs",
+  "jc_external_costs",
+]);
 
 const INV_REL_TO_SEMANTIC_FIELD = Object.freeze({
   0: "amount",
+  1: "invoice_ref",
   2: "send_date",
   3: "days_to_pay",
+  4: "status",
   5: "of_which_recharged",
+  6: "cost_month",
 });
 
 const INV_SEMANTIC_FIELD_TO_REL = Object.freeze({
   amount: 0,
+  invoice_ref: 1,
   send_date: 2,
   days_to_pay: 3,
+  status: 4,
   of_which_recharged: 5,
+  cost_month: 6,
 });
 
 const EXP_REL_TO_SEMANTIC_FIELD = Object.freeze({
+  0: "description",
   1: "amount",
+  2: "vat_applicable",
   3: "date",
   4: "days_to_pay",
+  5: "status",
+  6: "external_app_id",
 });
 
 const EXP_SEMANTIC_FIELD_TO_REL = Object.freeze({
+  description: 0,
   amount: 1,
+  vat_applicable: 2,
   received_date: 3,
   date: 3,
   days_to_pay: 4,
+  status: 5,
+  external_app_id: 6,
 });
+
+export function getCompilerJobColToFieldMap(isJobCosting = false) {
+  return isJobCosting ? JC_JOB_COL_TO_FIELD : STANDARD_JOB_COL_TO_FIELD;
+}
+
+export function getCompilerJobFieldToColMap(isJobCosting = false) {
+  return isJobCosting ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL;
+}
 
 let _keyInfoFieldToCellMap = null;
 function getKeyInfoFieldToCellMap_() {
@@ -182,11 +258,38 @@ function parseDateToSheetSerial_(raw) {
   return null;
 }
 
+function readEntityFieldValue_(targetObj, entityKind, fieldName, isJobCosting = false) {
+  if (!targetObj || typeof targetObj !== "object" || PROTOTYPE_KEYS.has(fieldName)) return "";
+  const exactMap = targetObj?.semantic_formulas?._exact;
+  if (exactMap && typeof exactMap === "object" && Object.prototype.hasOwnProperty.call(exactMap, fieldName)) {
+    const exVal = exactMap[fieldName];
+    if (typeof exVal === "number" && Number.isFinite(exVal)) {
+      const scalarNum = Number(targetObj[fieldName]);
+      if (Number.isFinite(scalarNum) && Math.abs(Math.round(exVal * 100) / 100 - Math.round(scalarNum * 100) / 100) < 1e-6) {
+        return exVal;
+      }
+    }
+  }
+  const direct = targetObj[fieldName];
+  if (direct !== undefined && direct !== null) return direct;
+  if (entityKind === "job") {
+    const col0 = (isJobCosting ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL)[fieldName];
+    if (Number.isInteger(col0) && targetObj.raw_scalars && Object.prototype.hasOwnProperty.call(targetObj.raw_scalars, String(col0))) {
+      return targetObj.raw_scalars[String(col0)];
+    }
+  }
+  const compMap = targetObj?.semantic_formulas?._computed;
+  if (compMap && typeof compMap === "object" && Object.prototype.hasOwnProperty.call(compMap, fieldName)) {
+    return compMap[fieldName];
+  }
+  return "";
+}
+
 function coerceMetricScalar_(raw, fieldName = "") {
-  if (raw === null || raw === undefined || raw === "") return 0;
-  if (typeof raw === "number") return Number.isFinite(raw) ? raw : 0;
+  if (raw === null || raw === undefined || raw === "") return "";
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : "";
   const s = String(raw).trim();
-  if (!s) return 0;
+  if (!s) return "";
   if (/date/i.test(fieldName)) {
     const ser = parseDateToSheetSerial_(s);
     if (ser !== null) return ser;
@@ -196,7 +299,9 @@ function coerceMetricScalar_(raw, fieldName = "") {
     if (Number.isFinite(pctNum)) return pctNum / 100;
   }
   const cleaned = Number(s.replace(/[£$€,\s]/g, ""));
-  if (Number.isFinite(cleaned)) return cleaned;
+  if (/^[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)$/.test(s.replace(/[£$€\s]/g, "")) && Number.isFinite(cleaned)) {
+    return cleaned;
+  }
   const dateFallback = parseDateToSheetSerial_(s);
   if (dateFallback !== null) return dateFallback;
   return s;
@@ -291,6 +396,7 @@ export function compileJobEntityA1FormulaToSemantic(rawFormula, context = {}) {
     slotIndex = null,
     invPlacements = [],
     expPlacements = [],
+    peerByRow1 = null,
   } = context || {};
 
   const { invByCoord, expByCoord } = buildPlacementIndex_(Number(parentRow1 || 0), invPlacements, expPlacements);
@@ -299,11 +405,6 @@ export function compileJobEntityA1FormulaToSemantic(rawFormula, context = {}) {
   let forceExternal = false;
   let forceUnresolvedSheetRef = false;
   const refs = [];
-
-  if (formulaRefsExternalOrCustomTab_(raw)) {
-    // Only IMPORTRANGE / custom tabs remain Bridge-owned unless every cross-tab ref is KeyInfo
-    // Double-check per token below instead of prematurely bailing if formula only uses KeyInfo!
-  }
 
   FORMULA_SEGMENT_SPLIT_RE.lastIndex = 0;
   const semanticFormula = raw.replace(
@@ -398,21 +499,59 @@ export function compileJobEntityA1FormulaToSemantic(rawFormula, context = {}) {
         }
       }
 
+      // Check same-tab cross-job or retainer-period peer placements (UUID-addressed)
+      if (peerByRow1 instanceof Map && peerByRow1.has(row1)) {
+        const peer = peerByRow1.get(row1);
+        if (peer?.entityType === "job" && peer.jobId) {
+          const pColMap = peer.isJobCosting ? JC_JOB_COL_TO_FIELD : STANDARD_JOB_COL_TO_FIELD;
+          const jField = pColMap[col0];
+          if (jField && !PROTOTYPE_KEYS.has(jField)) {
+            const semRef = `job_ref.${peer.jobId}.${jField}`;
+            refs.push(semRef);
+            return `@{${semRef}}`;
+          }
+        }
+        if (slotInfo?.kind === "inv") {
+          const peerInvId = peer?.invIdBySlot?.get(slotInfo.slotIndex);
+          const sf = INV_REL_TO_SEMANTIC_FIELD[slotInfo.relCol];
+          if (peerInvId && sf && !PROTOTYPE_KEYS.has(sf)) {
+            const semRef = `inv_ref.${peerInvId}.${sf}`;
+            refs.push(semRef);
+            return `@{${semRef}}`;
+          }
+        } else if (slotInfo?.kind === "exp") {
+          const peerExpId = peer?.expIdBySlot?.get(slotInfo.slotIndex);
+          const sf = EXP_REL_TO_SEMANTIC_FIELD[slotInfo.relCol];
+          if (peerExpId && sf && !PROTOTYPE_KEYS.has(sf)) {
+            const semRef = `exp_ref.${peerExpId}.${sf}`;
+            refs.push(semRef);
+            return `@{${semRef}}`;
+          }
+        }
+        if (peer?.entityType === "retainer_period" && peer.periodId) {
+          const pColMap = peer.isJobCosting ? JC_JOB_COL_TO_FIELD : STANDARD_JOB_COL_TO_FIELD;
+          const pField = pColMap[col0];
+          if (pField && !PROTOTYPE_KEYS.has(pField)) {
+            const semRef = `period_ref.${peer.periodId}.${pField}`;
+            refs.push(semRef);
+            return `@{${semRef}}`;
+          }
+        }
+      }
+
       forceUnresolvedSheetRef = true;
       return match;
     }
   );
 
-  if (forceExternal || formulaRefsExternalOrCustomTab_(raw) && !refs.every((r) => r.startsWith("keyinfo."))) {
-    if (forceExternal) {
-      return {
-        ok: true,
-        kind: "bridge_owned_external",
-        rawFormula: raw,
-        semanticFormula: "",
-        refs: [],
-      };
-    }
+  if (forceExternal) {
+    return {
+      ok: true,
+      kind: "bridge_owned_external",
+      rawFormula: raw,
+      semanticFormula: "",
+      refs: [],
+    };
   }
 
   if (forceUnresolvedSheetRef) {
@@ -455,6 +594,7 @@ export function renderJobSemanticFormulaToSheetA1(semanticFormula, placementCtx 
     slotIndex = null,
     invPlacements = [],
     expPlacements = [],
+    peerPlacementByEntityKey = null,
   } = placementCtx || {};
 
   const isConfTab = String(tabName || "").toLowerCase() !== "pipeline";
@@ -549,6 +689,58 @@ export function renderJobSemanticFormulaToSheetA1(semanticFormula, placementCtx 
       return `${colIdx0ToLetter(base + relCol)}${pInfo.row1}`;
     }
 
+    if (segments[0] === "job_ref" && segments.length === 3 && peerPlacementByEntityKey instanceof Map) {
+      const pInfo = peerPlacementByEntityKey.get(`job:${segments[1]}`);
+      const pFieldToCol = (pInfo?.isJobCosting ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL) || {};
+      const col0 = pFieldToCol[segments[2]];
+      if (!pInfo || !Number.isInteger(col0) || !Number.isInteger(pInfo.row1) || pInfo.row1 < 1) {
+        failed = true;
+        return _full;
+      }
+      return `${colIdx0ToLetter(col0)}${pInfo.row1}`;
+    }
+
+    if (segments[0] === "period_ref" && segments.length === 3 && peerPlacementByEntityKey instanceof Map) {
+      const pInfo = peerPlacementByEntityKey.get(`retainer_period:${segments[1]}`);
+      const pFieldToCol = (pInfo?.isJobCosting ? JC_JOB_FIELD_TO_COL : STANDARD_JOB_FIELD_TO_COL) || {};
+      const col0 = pFieldToCol[segments[2]];
+      if (!pInfo || !Number.isInteger(col0) || !Number.isInteger(pInfo.row1) || pInfo.row1 < 1) {
+        failed = true;
+        return _full;
+      }
+      return `${colIdx0ToLetter(col0)}${pInfo.row1}`;
+    }
+
+    if (segments[0] === "inv_ref" && segments.length === 3 && peerPlacementByEntityKey instanceof Map) {
+      const pInfo = peerPlacementByEntityKey.get(`job_invoice:${segments[1]}`);
+      const relCol = INV_SEMANTIC_FIELD_TO_REL[segments[2]];
+      if (!pInfo || !Number.isInteger(relCol) || (!isConfTab && relCol >= 5)) {
+        failed = true;
+        return _full;
+      }
+      const base = INV_SLOT_STARTS_0[pInfo.slotIndex];
+      if (base === undefined || !Number.isInteger(pInfo.row1) || pInfo.row1 < 1) {
+        failed = true;
+        return _full;
+      }
+      return `${colIdx0ToLetter(base + relCol)}${pInfo.row1}`;
+    }
+
+    if (segments[0] === "exp_ref" && segments.length === 3 && peerPlacementByEntityKey instanceof Map) {
+      const pInfo = peerPlacementByEntityKey.get(`job_expense:${segments[1]}`);
+      const relCol = EXP_SEMANTIC_FIELD_TO_REL[segments[2]];
+      if (!pInfo || !Number.isInteger(relCol)) {
+        failed = true;
+        return _full;
+      }
+      const base = EXP_SLOT_STARTS_0[pInfo.slotIndex];
+      if (base === undefined || !Number.isInteger(pInfo.row1) || pInfo.row1 < 1) {
+        failed = true;
+        return _full;
+      }
+      return `${colIdx0ToLetter(base + relCol)}${pInfo.row1}`;
+    }
+
     failed = true;
     return _full;
   });
@@ -565,33 +757,79 @@ export function evaluateJobSemanticFormulasInMemory({
   job,
   invoices = [],
   expenses = [],
+  retainerPeriods = [],
   tenantKeyInfo = {},
+  peerData = null,
 } = {}) {
   if (!job || typeof job !== "object") {
-    return { job, invoices, expenses, changedCount: 0, errors: [] };
+    return { job, invoices, expenses, retainerPeriods, changedCount: 0, errors: [] };
   }
 
   const nextJob = { ...job };
   const nextInvoices = (Array.isArray(invoices) ? invoices : []).map((inv) => ({ ...inv }));
   const nextExpenses = (Array.isArray(expenses) ? expenses : []).map((exp) => ({ ...exp }));
-  nextInvoices.sort((a, b) => (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0));
-  nextExpenses.sort((a, b) => (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0));
+  const nextPeriods = (Array.isArray(retainerPeriods) ? retainerPeriods : []).map((rp) => ({ ...rp }));
+  const hasExplicitOrder_ = (v) =>
+    v !== null && v !== undefined && v !== "" && Number.isInteger(Number(v));
+  const compareSemanticItems_ = (a, b) => {
+    const hasOrdA = hasExplicitOrder_(a.slot_order);
+    const hasOrdB = hasExplicitOrder_(b.slot_order);
+    if (hasOrdA && hasOrdB && Number(a.slot_order) !== Number(b.slot_order)) {
+      return Number(a.slot_order) - Number(b.slot_order);
+    }
+    const roDiff = (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0);
+    if (roDiff !== 0) return roDiff;
+    const siDiff = (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0);
+    if (siDiff !== 0) return siDiff;
+    if (hasOrdA !== hasOrdB) return hasOrdA ? -1 : 1;
+    return 0;
+  };
+  nextInvoices.sort(compareSemanticItems_);
+  nextExpenses.sort(compareSemanticItems_);
 
   const invByOrder = new Map();
-  nextInvoices.forEach((inv, idx) => {
-    const ord = Number.isInteger(Number(inv.slot_order)) ? Number(inv.slot_order) : idx;
+  let nextInvFreeOrd = 0;
+  nextInvoices.forEach((inv) => {
+    let ord = hasExplicitOrder_(inv.slot_order) && Number(inv.slot_order) >= 0 ? Number(inv.slot_order) : null;
+    if (ord === null || invByOrder.has(ord)) {
+      while (invByOrder.has(nextInvFreeOrd)) nextInvFreeOrd++;
+      ord = nextInvFreeOrd++;
+    }
     invByOrder.set(ord, inv);
   });
   const expByOrder = new Map();
-  nextExpenses.forEach((exp, idx) => {
-    const ord = Number.isInteger(Number(exp.slot_order)) ? Number(exp.slot_order) : idx;
+  let nextExpFreeOrd = 0;
+  nextExpenses.forEach((exp) => {
+    let ord = hasExplicitOrder_(exp.slot_order) && Number(exp.slot_order) >= 0 ? Number(exp.slot_order) : null;
+    if (ord === null || expByOrder.has(ord)) {
+      while (expByOrder.has(nextExpFreeOrd)) nextExpFreeOrd++;
+      ord = nextExpFreeOrd++;
+    }
     expByOrder.set(ord, exp);
   });
+
+  const isJobCosting = Boolean(nextJob.is_job_costing);
+  const primaryScope = { job: nextJob, invByOrder, expByOrder, isJobCosting };
+  const getScopeForJobId_ = (ownerJobId) => {
+    if (!ownerJobId || String(ownerJobId) === String(nextJob.id || "")) return primaryScope;
+    const pJob = peerData?.jobsById instanceof Map ? peerData.jobsById.get(ownerJobId) || null : null;
+    const pInvByOrder =
+      peerData?.invByOrderByJobId instanceof Map ? peerData.invByOrderByJobId.get(ownerJobId) || null : null;
+    const pExpByOrder =
+      peerData?.expByOrderByJobId instanceof Map ? peerData.expByOrderByJobId.get(ownerJobId) || null : null;
+    return {
+      job: pJob,
+      invByOrder: pInvByOrder,
+      expByOrder: pExpByOrder,
+      isJobCosting: pJob ? Boolean(pJob.is_job_costing) : isJobCosting,
+    };
+  };
 
   const errors = [];
   let changedCount = 0;
 
-  const evalEntityField = (entityKind, targetObj, fieldName, visiting = new Set()) => {
+  const evalEntityField = (entityKind, targetObj, fieldName, visiting = new Set(), scope = primaryScope) => {
+    if (!targetObj || PROTOTYPE_KEYS.has(fieldName) || String(fieldName).startsWith("_")) return "";
     const semForm = targetObj?.semantic_formulas?.[fieldName];
     if (typeof semForm === "string" && semForm.trim().startsWith("=")) {
       const nodeKey = `${entityKind}:${targetObj.id || ""}:${fieldName}`;
@@ -602,22 +840,24 @@ export function evaluateJobSemanticFormulasInMemory({
       try {
         const res = evaluateSemanticFormula(
           semForm,
-          (refKey, innerVisit) => resolveRef(refKey, entityKind, targetObj, innerVisit),
+          (refKey, innerVisit) => resolveRef(refKey, entityKind, targetObj, innerVisit, scope),
           { visiting }
         );
         if (!res.ok) {
           errors.push({ entityKind, entityId: targetObj.id || null, fieldName, error: res.error });
-          return coerceMetricScalar_(targetObj[fieldName], fieldName);
+          const rawExisting = readEntityFieldValue_(targetObj, entityKind, fieldName, Boolean(scope?.isJobCosting));
+          return coerceMetricScalar_(rawExisting, fieldName);
         }
         return res.value;
       } finally {
         visiting.delete(nodeKey);
       }
     }
-    return coerceMetricScalar_(targetObj?.[fieldName], fieldName);
+    const rawExisting = readEntityFieldValue_(targetObj, entityKind, fieldName, Boolean(scope?.isJobCosting));
+    return coerceMetricScalar_(rawExisting, fieldName);
   };
 
-  const resolveRef = (refKey, selfKind, selfObj, visiting) => {
+  const resolveRef = (refKey, selfKind, selfObj, visiting, scope = primaryScope) => {
     const parts = String(refKey || "").split(".");
     if (parts.some((p) => PROTOTYPE_KEYS.has(p))) return 0;
 
@@ -625,51 +865,165 @@ export function evaluateJobSemanticFormulasInMemory({
       return coerceMetricScalar_(tenantKeyInfo?.[parts[1]], parts[1]);
     }
     if (parts[0] === "job" && parts.length === 2) {
-      return evalEntityField("job", nextJob, parts[1], visiting);
+      return scope?.job ? evalEntityField("job", scope.job, parts[1], visiting, scope) : "";
     }
     if (parts[0] === "self" && parts.length === 2 && selfObj) {
       const canonicalField =
         selfKind === "job_expense" && parts[1] === "date" ? "received_date" : parts[1];
-      return evalEntityField(selfKind, selfObj, canonicalField, visiting);
+      return evalEntityField(selfKind, selfObj, canonicalField, visiting, scope);
     }
     if (parts[0] === "inv" && parts.length === 3) {
       const ord = Number(parts[1]);
-      const invObj = Number.isInteger(ord) ? invByOrder.get(ord) : null;
+      const invObj = Number.isInteger(ord) && scope?.invByOrder instanceof Map ? scope.invByOrder.get(ord) : null;
       if (!invObj) return 0;
-      return evalEntityField("job_invoice", invObj, parts[2], visiting);
+      return evalEntityField("job_invoice", invObj, parts[2], visiting, scope);
     }
     if (parts[0] === "exp" && parts.length === 3) {
       const ord = Number(parts[1]);
-      const expObj = Number.isInteger(ord) ? expByOrder.get(ord) : null;
+      const expObj = Number.isInteger(ord) && scope?.expByOrder instanceof Map ? scope.expByOrder.get(ord) : null;
       if (!expObj) return 0;
       const canonicalField = parts[2] === "date" ? "received_date" : parts[2];
-      return evalEntityField("job_expense", expObj, canonicalField, visiting);
+      return evalEntityField("job_expense", expObj, canonicalField, visiting, scope);
+    }
+    if (parts[0] === "job_ref" && parts.length === 3 && peerData?.jobsById instanceof Map) {
+      const pJob = peerData.jobsById.get(parts[1]);
+      return pJob ? evalEntityField("job", pJob, parts[2], visiting, getScopeForJobId_(pJob.id || parts[1])) : "";
+    }
+    if (parts[0] === "period_ref" && parts.length === 3 && peerData?.periodsById instanceof Map) {
+      const pPer = peerData.periodsById.get(parts[1]);
+      return pPer ? evalEntityField("retainer_period", pPer, parts[2], visiting, getScopeForJobId_(pPer.job_id)) : "";
+    }
+    if (parts[0] === "inv_ref" && parts.length === 3 && peerData?.invsById instanceof Map) {
+      const pInv = peerData.invsById.get(parts[1]);
+      return pInv ? evalEntityField("job_invoice", pInv, parts[2], visiting, getScopeForJobId_(pInv.job_id)) : "";
+    }
+    if (parts[0] === "exp_ref" && parts.length === 3 && peerData?.expsById instanceof Map) {
+      const pExp = peerData.expsById.get(parts[1]);
+      if (!pExp) return "";
+      const canonicalField = parts[2] === "date" ? "received_date" : parts[2];
+      return evalEntityField("job_expense", pExp, canonicalField, visiting, getScopeForJobId_(pExp.job_id));
     }
     return 0;
   };
 
   const applyEvaluatedField = (entityKind, targetObj, fieldName, rawVal) => {
-    if (rawVal === null || rawVal === undefined) return;
-    if (/date/i.test(fieldName)) {
+    if (rawVal === null || rawVal === undefined || PROTOTYPE_KEYS.has(fieldName)) return;
+    if (typeof rawVal === "string" && SHEET_ERROR_PREFIX_RE.test(rawVal.trim())) {
+      errors.push({ entityKind, entityId: targetObj.id || null, fieldName, error: rawVal.trim() });
+      return;
+    }
+
+    const updateExactMap_ = (fullFloat) => {
+      const round2Val = Math.round(fullFloat * 100) / 100;
+      const prevSf = targetObj.semantic_formulas && typeof targetObj.semantic_formulas === "object" ? targetObj.semantic_formulas : {};
+      const prevExact = prevSf._exact && typeof prevSf._exact === "object" ? prevSf._exact : {};
+      if (Math.abs(fullFloat - round2Val) > 1e-9) {
+        const prevExVal = prevExact[fieldName];
+        const hasPrevEx = prevExVal !== null && prevExVal !== undefined && prevExVal !== "" && Number.isFinite(Number(prevExVal));
+        if (!hasPrevEx || Math.abs(Number(prevExVal) - fullFloat) > 1e-12) {
+          targetObj.semantic_formulas = { ...prevSf, _exact: { ...prevExact, [fieldName]: fullFloat } };
+          changedCount++;
+        }
+      } else if (Object.prototype.hasOwnProperty.call(prevExact, fieldName)) {
+        const nextExact = { ...prevExact };
+        delete nextExact[fieldName];
+        const nextSf = { ...prevSf };
+        if (Object.keys(nextExact).length > 0) nextSf._exact = nextExact;
+        else delete nextSf._exact;
+        targetObj.semantic_formulas = nextSf;
+        changedCount++;
+      }
+    };
+
+    if (/date/i.test(fieldName) && !/err_check/i.test(fieldName)) {
       const formatted =
         typeof rawVal === "number" && rawVal >= 20000 && rawVal <= 90000
           ? toSheetDateFormat(rawVal)
-          : String(rawVal);
-      if (formatted && String(targetObj[fieldName] || "") !== String(formatted)) {
+          : String(rawVal).trim();
+      if (String(targetObj[fieldName] ?? "") !== String(formatted)) {
         targetObj[fieldName] = formatted;
         changedCount++;
       }
       return;
     }
-    if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
-      const rounded = Math.round(rawVal * 1e6) / 1e6;
-      const prev = Number(targetObj[fieldName]);
-      if (!Number.isFinite(prev) || Math.abs(prev - rounded) > 1e-6) {
-        targetObj[fieldName] = /pct|likelihood/i.test(fieldName) ? rounded : Math.round(rounded * 100) / 100;
+
+    const isJobIntermediate =
+      entityKind === "job" &&
+      !JOB_2DP_SQL_FIELDS.has(fieldName) &&
+      !Object.prototype.hasOwnProperty.call(targetObj, fieldName) &&
+      ["jc_equiv_days", "jc_equiv_contractor_costs", "jc_contractor_costs_check", "jc_prop_succ_fee_amt", "jc_col_x", "jc_col_y", "jc_date_err_check"].includes(fieldName);
+
+    if (isJobIntermediate) {
+      const col0 = JC_JOB_FIELD_TO_COL[fieldName];
+      const normVal =
+        typeof rawVal === "number" && Number.isFinite(rawVal)
+          ? Math.round(rawVal * 1e12) / 1e12
+          : String(rawVal);
+      const prevSf = targetObj.semantic_formulas && typeof targetObj.semantic_formulas === "object" ? targetObj.semantic_formulas : {};
+      const prevComp = prevSf._computed && typeof prevSf._computed === "object" ? prevSf._computed : {};
+      if (prevComp[fieldName] !== normVal) {
+        targetObj.semantic_formulas = { ...prevSf, _computed: { ...prevComp, [fieldName]: normVal } };
+        if (Number.isInteger(col0)) {
+          const prevRs = targetObj.raw_scalars && typeof targetObj.raw_scalars === "object" ? { ...targetObj.raw_scalars } : {};
+          if (normVal === "") delete prevRs[String(col0)];
+          else prevRs[String(col0)] = normVal;
+          targetObj.raw_scalars = prevRs;
+        }
         changedCount++;
       }
       return;
     }
+
+    if (rawVal === "") {
+      if (entityKind === "job") {
+        if (JOB_NON_NULLABLE_NUM_FIELDS.has(fieldName)) {
+          if (Number(targetObj[fieldName] || 0) !== 0) {
+            targetObj[fieldName] = 0;
+            changedCount++;
+          }
+          updateExactMap_(0);
+          return;
+        }
+        if (JOB_NULLABLE_NUM_FIELDS.has(fieldName)) {
+          if (targetObj[fieldName] !== null) {
+            targetObj[fieldName] = null;
+            changedCount++;
+          }
+          updateExactMap_(0);
+          return;
+        }
+      } else if (entityKind === "job_invoice" || entityKind === "job_expense") {
+        if (fieldName === "amount" || fieldName === "of_which_recharged") {
+          if (Number(targetObj[fieldName] || 0) !== 0) {
+            targetObj[fieldName] = 0;
+            changedCount++;
+          }
+          updateExactMap_(0);
+          return;
+        }
+        if (fieldName === "days_to_pay") {
+          if (targetObj[fieldName] !== null) {
+            targetObj[fieldName] = null;
+            changedCount++;
+          }
+          return;
+        }
+      }
+    }
+
+    if (typeof rawVal === "number" && Number.isFinite(rawVal)) {
+      const fullNum = Math.round(rawVal * 1e12) / 1e12;
+      const isPct = /pct|likelihood/i.test(fieldName);
+      const sqlVal = isPct ? Math.round(fullNum * 1e6) / 1e6 : Math.round(fullNum * 100) / 100;
+      const prev = targetObj[fieldName] === null || targetObj[fieldName] === undefined || targetObj[fieldName] === "" ? NaN : Number(targetObj[fieldName]);
+      if (!Number.isFinite(prev) || Math.abs(prev - sqlVal) > (isPct ? 1e-6 : 1e-9)) {
+        targetObj[fieldName] = sqlVal;
+        changedCount++;
+      }
+      if (!isPct) updateExactMap_(fullNum);
+      return;
+    }
+
     if (String(targetObj[fieldName] ?? "") !== String(rawVal)) {
       targetObj[fieldName] = String(rawVal);
       changedCount++;
@@ -678,6 +1032,7 @@ export function evaluateJobSemanticFormulasInMemory({
 
   for (const [entityKind, list] of [
     ["job", [nextJob]],
+    ["retainer_period", nextPeriods],
     ["job_invoice", nextInvoices],
     ["job_expense", nextExpenses],
   ]) {
@@ -685,7 +1040,12 @@ export function evaluateJobSemanticFormulasInMemory({
       const sfMap = item?.semantic_formulas && typeof item.semantic_formulas === "object" ? item.semantic_formulas : null;
       if (!sfMap) continue;
       for (const [fieldName, expr] of Object.entries(sfMap)) {
-        if (PROTOTYPE_KEYS.has(fieldName) || typeof expr !== "string" || !expr.trim().startsWith("=")) {
+        if (
+          PROTOTYPE_KEYS.has(fieldName) ||
+          fieldName.startsWith("_") ||
+          typeof expr !== "string" ||
+          !expr.trim().startsWith("=")
+        ) {
           continue;
         }
         try {
@@ -702,6 +1062,7 @@ export function evaluateJobSemanticFormulasInMemory({
     job: nextJob,
     invoices: nextInvoices,
     expenses: nextExpenses,
+    retainerPeriods: nextPeriods,
     changedCount,
     errors,
   };

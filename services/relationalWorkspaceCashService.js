@@ -14,7 +14,7 @@ import { evaluateSafeArithmetic, isCashCellEditable } from "../utils/helpers.js"
 import { resolveCashRowKeyToNum } from "../utils/cashRowKeys.js";
 import { buildCashSemanticKeys_ } from "./relationalInputsService.js";
 import { convertColMapToYmMap, splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite } from "./phase8BridgeLayoutService.js";
-import { commitDirectRelationalProjectionToEngine_, saveVirtualTabGrid_ } from "./masterEngineService.js";
+import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_, saveVirtualTabGrid_ } from "./masterEngineService.js";
 import { loadTenantKeyInfo, computeFyCalendar, MONTHLY_36_BAND_COLS } from "./tenantKeyInfoService.js";
 import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
 import {
@@ -215,14 +215,14 @@ export async function saveNBToFindMonthlyValuesDirect({
 
   const FIELD_TO_ROW = {
     manual_revenue_targets: 3,
+    confirmed_pct_target: 3,
     manual_direct_costs: 5,
+    weighted_pipeline_pct_target: 5,
     total_income_targets: 10,
     use_nb_flags: 25,
   };
-  let rowNum = parseInt(sheetRow, 10);
-  if (![3, 5, 10, 25].includes(rowNum) && fieldKey && FIELD_TO_ROW[String(fieldKey).trim()]) {
-    rowNum = FIELD_TO_ROW[String(fieldKey).trim()];
-  }
+  const semanticRow = fieldKey && FIELD_TO_ROW[String(fieldKey).trim()] ? FIELD_TO_ROW[String(fieldKey).trim()] : NaN;
+  let rowNum = Number.isInteger(semanticRow) ? semanticRow : parseInt(sheetRow, 10);
   if (![3, 5, 10, 25].includes(rowNum)) {
     throw new Error("Invalid NB to find entry specified.");
   }
@@ -571,8 +571,10 @@ export async function saveCashBatchDirect({
   }
 
   const supabase = getSupabaseAdmin();
-  const [bpResp, adjRows] = await Promise.all([
-    getLiveClientTabGrid_(sbCtx, "Cash"),
+  const isPureEntityCash = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  const [bpResp, tkiCash, adjRows] = await Promise.all([
+    isPureEntityCash ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Cash"),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
     (async () => {
       const all = [];
       for (let from = 0; ; from += 1000) {
@@ -594,6 +596,12 @@ export async function saveCashBatchDirect({
   const cashVGrid = Array.isArray(bpResp?.data?.values_grid) ? bpResp.data.values_grid : [];
   const headerRow = Array.isArray(cashVGrid[0]) ? cashVGrid[0] : [];
   const headerColMap = parseMonthlyHeaderColMap_(headerRow);
+  const tkiCal = tkiCash?.fyCalendar || (tkiCash?.fy_start_date ? computeFyCalendar(tkiCash.fy_start_date) : null);
+  if (headerColMap.byMonthKey.size === 0 && tkiCal?.months?.length) {
+    for (let i = 0; i < tkiCal.months.length && i < 36; i++) {
+      if (tkiCal.months[i]?.ym) headerColMap.byMonthKey.set(tkiCal.months[i].ym, 1 + i);
+    }
+  }
   const rowByLineKey = new Map();
   for (let r = 1; r < cashVGrid.length; r++) {
     const label = String(cashVGrid[r]?.[0] ?? "").trim().toLowerCase();
@@ -607,23 +615,41 @@ export async function saveCashBatchDirect({
       rowByLineKey.set(label, rowNum1);
     }
   }
+  for (const a of adjRows || []) {
+    const rn = Number(a.sheet_row_num);
+    if (!Number.isInteger(rn) || rn < 1 || rn > 500) continue;
+    for (const kRaw of [a.line_key, a.semantic_line_key]) {
+      const kLow = String(kRaw || "").trim().toLowerCase();
+      if (!kLow) continue;
+      const tblPrefix = rn >= 43 ? "t2:" : "t1:";
+      if (!rowByLineKey.has(`${tblPrefix}${kLow}`)) rowByLineKey.set(`${tblPrefix}${kLow}`, rn);
+      if (!rowByLineKey.has(kLow)) rowByLineKey.set(kLow, rn);
+    }
+  }
 
   const resolveCashTarget = (item, maxRow) => {
-    let rowNum = parseInt(item?.sheetRow, 10);
-    if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > maxRow) {
-      const fromRowKey = resolveCashRowKeyToNum(item?.rowKey);
+    let rowNum = NaN;
+    if (item?.rowKey) {
+      const fromRowKey = resolveCashRowKeyToNum(item.rowKey);
       if (Number.isInteger(fromRowKey) && fromRowKey >= 1 && fromRowKey <= maxRow) {
         rowNum = fromRowKey;
-      } else {
-        const lk = String(item?.lineKey || "").trim().toLowerCase();
-        rowNum = lk && rowByLineKey.has(lk) ? rowByLineKey.get(lk) : NaN;
       }
     }
+    if ((!Number.isInteger(rowNum) || rowNum < 1 || rowNum > maxRow) && item?.lineKey) {
+      const lk = String(item.lineKey).trim().toLowerCase();
+      if (lk && rowByLineKey.has(lk)) {
+        rowNum = rowByLineKey.get(lk);
+      }
+    }
+    if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > maxRow) {
+      rowNum = parseInt(item?.sheetRow, 10);
+    }
     let colIdx = NaN;
-    if (item?.colIdx !== undefined && item?.colIdx !== null && item?.colIdx !== "") {
+    const semYm = String(item?.periodYm || item?.monthKey || "").trim();
+    if (semYm && headerColMap.byMonthKey.has(semYm)) {
+      colIdx = headerColMap.byMonthKey.get(semYm);
+    } else if (item?.colIdx !== undefined && item?.colIdx !== null && item?.colIdx !== "") {
       colIdx = parseInt(item.colIdx, 10);
-    } else if (item?.monthKey && headerColMap.byMonthKey.has(String(item.monthKey).trim())) {
-      colIdx = headerColMap.byMonthKey.get(String(item.monthKey).trim());
     } else if (item?.colLetter) {
       colIdx = colLetterToNum(item.colLetter) - 1;
     }
@@ -795,26 +821,30 @@ export async function saveCashBankBreakdownDirect({
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
 
   const supabase = getSupabaseAdmin();
-  const [cashBpResp, kiBpResp] = await Promise.all([
-    getLiveClientTabGrid_(sbCtx, "Cash"),
-    getLiveClientTabGrid_(sbCtx, "KeyInfo"),
+  const isPureEntityBrk = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  const [cashBpResp, kiBpResp, tkiBrk] = await Promise.all([
+    isPureEntityBrk ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Cash"),
+    isPureEntityBrk ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "KeyInfo"),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
 
   const cashVGrid = Array.isArray(cashBpResp?.data?.values_grid) ? cashBpResp.data.values_grid : [];
   const hdrRow = Array.isArray(cashVGrid[0]) ? cashVGrid[0] : [];
   const { byMonthKey } = parseMonthlyHeaderColMap_(hdrRow);
+  const brkCal = tkiBrk?.fyCalendar || (tkiBrk?.fy_start_date ? computeFyCalendar(tkiBrk.fy_start_date) : null);
+  if (byMonthKey.size === 0 && brkCal?.months?.length) {
+    for (let i = 0; i < brkCal.months.length && i < 36; i++) {
+      if (brkCal.months[i]?.ym) byMonthKey.set(brkCal.months[i].ym, 1 + i);
+    }
+  }
   const targetColIdx = byMonthKey.get(cleanMonth) ?? -1;
   if (targetColIdx < 1 || targetColIdx > 36) {
     throw new Error(`Month "${cleanMonth}" was not found on the Cash tab.`);
   }
 
   let currencyRaw = String(kiBpResp?.data?.values_grid?.[16]?.[1] || "").trim().toUpperCase();
-  if (!currencyRaw && sbCtx?.clientId) {
-    try {
-      const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
-      const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase });
-      currencyRaw = String(tki?.primary_currency || tki?.currency_symbol || "").trim().toUpperCase();
-    } catch { }
+  if (!currencyRaw && tkiBrk) {
+    currencyRaw = String(tkiBrk?.primary_currency || tkiBrk?.currency_symbol || "").trim().toUpperCase();
   }
   const currencySymbol = currencyRaw === "USD" || currencyRaw === "$" ? "$" : currencyRaw === "EUR" || currencyRaw === "€" ? "€" : "£";
 
@@ -910,45 +940,90 @@ export async function saveCashCellNoteDirect({
   colLetter,
   lineKey = null,
   monthKey = null,
+  periodYm = null,
   note = "",
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
 
-  let rowNum = parseInt(sheetRow, 10);
-  if (!Number.isInteger(rowNum) && rowKey) {
-    rowNum = resolveCashRowKeyToNum(rowKey);
+  const effectiveMonthKey = periodYm || monthKey || null;
+  let rowNum = rowKey ? resolveCashRowKeyToNum(rowKey) : NaN;
+  if (!Number.isInteger(rowNum)) {
+    rowNum = parseInt(sheetRow, 10);
   }
-  let finalColIdx =
-    colIdx !== undefined && colIdx !== null && colIdx !== ""
-      ? parseInt(colIdx, 10)
-      : colLetter
-        ? colLetterToNum(colLetter) - 1
-        : NaN;
+  let finalColIdx = NaN;
 
-  if ((!Number.isInteger(rowNum) && lineKey) || (!Number.isInteger(finalColIdx) && monthKey)) {
-    const bpResp = await getLiveClientTabGrid_(sbCtx, "Cash");
-    const cashVGrid = Array.isArray(bpResp?.data?.values_grid) ? bpResp.data.values_grid : [];
-    if (!Number.isInteger(rowNum) && lineKey) {
-      const targetLk = String(lineKey).trim().toLowerCase();
-      const reqTbl = targetLk.startsWith("t2:") ? 2 : targetLk.startsWith("t1:") ? 1 : 0;
-      const bareLk = targetLk.replace(/^t[12]:/, "");
-      for (let r = 1; r < cashVGrid.length; r++) {
-        const rowNum1 = r + 1;
-        if (reqTbl === 1 && rowNum1 >= 43) continue;
-        if (reqTbl === 2 && rowNum1 < 43) continue;
-        if (String(cashVGrid[r]?.[0] ?? "").trim().toLowerCase() === bareLk) {
-          rowNum = rowNum1;
-          break;
+  const isPureEntityNote = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  if ((!Number.isInteger(rowNum) && lineKey) || effectiveMonthKey) {
+    const supabase = getSupabaseAdmin();
+    if (isPureEntityNote) {
+      const [tkiNote, adjNoteRows] = await Promise.all([
+        loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+        !Number.isInteger(rowNum) && lineKey
+          ? supabase
+              .from("pulse_cash_adjustments")
+              .select("sheet_row_num, line_key, semantic_line_key")
+              .eq("client_id", sbCtx.clientId)
+              .limit(1000)
+              .then((r) => r.data || [])
+          : Promise.resolve([]),
+      ]);
+      if (!Number.isInteger(rowNum) && lineKey) {
+        const targetLk = String(lineKey).trim().toLowerCase();
+        const reqTbl = targetLk.startsWith("t2:") ? 2 : targetLk.startsWith("t1:") ? 1 : 0;
+        const bareLk = targetLk.replace(/^t[12]:/, "");
+        for (const a of adjNoteRows) {
+          const rn = Number(a.sheet_row_num);
+          if (!Number.isInteger(rn)) continue;
+          if (reqTbl === 1 && rn >= 43) continue;
+          if (reqTbl === 2 && rn < 43) continue;
+          if (
+            String(a.line_key ?? "").trim().toLowerCase() === bareLk ||
+            String(a.semantic_line_key ?? "").trim().toLowerCase() === bareLk ||
+            String(a.semantic_line_key ?? "").trim().toLowerCase() === targetLk
+          ) {
+            rowNum = rn;
+            break;
+          }
+        }
+      }
+      if (!Number.isInteger(finalColIdx) && effectiveMonthKey) {
+        const noteCal = tkiNote?.fyCalendar || (tkiNote?.fy_start_date ? computeFyCalendar(tkiNote.fy_start_date) : null);
+        const mIdx = (noteCal?.months || []).findIndex((m) => m?.ym === String(effectiveMonthKey).trim());
+        if (mIdx >= 0 && mIdx < 36) finalColIdx = 1 + mIdx;
+      }
+    } else {
+      const bpResp = await getLiveClientTabGrid_(sbCtx, "Cash");
+      const cashVGrid = Array.isArray(bpResp?.data?.values_grid) ? bpResp.data.values_grid : [];
+      if (!Number.isInteger(rowNum) && lineKey) {
+        const targetLk = String(lineKey).trim().toLowerCase();
+        const reqTbl = targetLk.startsWith("t2:") ? 2 : targetLk.startsWith("t1:") ? 1 : 0;
+        const bareLk = targetLk.replace(/^t[12]:/, "");
+        for (let r = 1; r < cashVGrid.length; r++) {
+          const rowNum1 = r + 1;
+          if (reqTbl === 1 && rowNum1 >= 43) continue;
+          if (reqTbl === 2 && rowNum1 < 43) continue;
+          if (String(cashVGrid[r]?.[0] ?? "").trim().toLowerCase() === bareLk) {
+            rowNum = rowNum1;
+            break;
+          }
+        }
+      }
+      if (!Number.isInteger(finalColIdx) && effectiveMonthKey) {
+        const hdrMap = parseMonthlyHeaderColMap_(Array.isArray(cashVGrid[0]) ? cashVGrid[0] : []);
+        if (hdrMap.byMonthKey.has(String(effectiveMonthKey).trim())) {
+          finalColIdx = hdrMap.byMonthKey.get(String(effectiveMonthKey).trim());
         }
       }
     }
-    if (!Number.isInteger(finalColIdx) && monthKey) {
-      const hdrMap = parseMonthlyHeaderColMap_(Array.isArray(cashVGrid[0]) ? cashVGrid[0] : []);
-      if (hdrMap.byMonthKey.has(String(monthKey).trim())) {
-        finalColIdx = hdrMap.byMonthKey.get(String(monthKey).trim());
-      }
-    }
+  }
+  if (!Number.isInteger(finalColIdx)) {
+    finalColIdx =
+      colIdx !== undefined && colIdx !== null && colIdx !== ""
+        ? parseInt(colIdx, 10)
+        : colLetter
+          ? colLetterToNum(colLetter) - 1
+          : NaN;
   }
 
   if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 100) {
@@ -1054,9 +1129,11 @@ export async function markPipelineCopiedDirect({
 
   const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? { ...job.raw_scalars } : {};
   const customFormulas = job.custom_formulas && typeof job.custom_formulas === "object" ? { ...job.custom_formulas } : {};
+  const semanticFormulas = job.semantic_formulas && typeof job.semantic_formulas === "object" ? { ...job.semantic_formulas } : {};
   rawScalars["107"] = "Yes";
   delete customFormulas["0:107"];
   delete customFormulas["fg:0:107"];
+  delete semanticFormulas.copied_to_confirmed;
 
   const split = splitEntityFormulasAndNotes({
     entityType: "job",
@@ -1070,6 +1147,7 @@ export async function markPipelineCopiedDirect({
       copied_to_confirmed: "Yes",
       raw_scalars: rawScalars,
       custom_formulas: customFormulas,
+      semantic_formulas: semanticFormulas,
       field_formulas: split.fieldFormulas,
       field_notes: split.fieldNotes,
     })
@@ -1085,8 +1163,13 @@ export async function markPipelineCopiedDirect({
 export async function updatePerformanceInputCellDirect({
   clientSheetId,
   clientName,
-  rowNum,
-  colIdx,
+  rowNum = null,
+  colIdx = null,
+  section = "",
+  lineKey = "",
+  fieldKey = "",
+  fyId = "",
+  periodYm = "",
   value,
   deferBackgroundRecompute = false,
   confirmFormulaOverride = false,
@@ -1095,17 +1178,69 @@ export async function updatePerformanceInputCellDirect({
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
 
-  const targetRow = parseInt(rowNum, 10);
-  const targetCol = parseInt(colIdx, 10);
+  const supabase = getSupabaseAdmin();
+  const isPureEntityPerf = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  const PERF_FIELD_TO_ROW = {
+    forecast_actual: 2,
+    tax_rate_cashflow: 55,
+    tax_rate_actual: 72,
+  };
+  let targetRow = NaN;
+  if (fieldKey && PERF_FIELD_TO_ROW[String(fieldKey).trim()]) {
+    targetRow = PERF_FIELD_TO_ROW[String(fieldKey).trim()];
+  }
+  if (!Number.isInteger(targetRow) && (lineKey || section) && supabase) {
+    const { data: perfRows } = await supabase
+      .from("pulse_financial_statements")
+      .select("row_index, section, line_label")
+      .eq("client_id", sbCtx.clientId)
+      .eq("statement_type", "performance");
+    const lk = String(lineKey || "").trim().toLowerCase();
+    const secLow = String(section || "").trim().toLowerCase();
+    const match = (perfRows || []).find((r) => {
+      const lbl = String(r.line_label || "").trim().toLowerCase();
+      const s = String(r.section || "").trim().toLowerCase();
+      if (lk && secLow) return (lbl === lk || lbl.replace(/[^a-z0-9]+/g, "_") === lk) && s === secLow;
+      if (lk) return lbl === lk || lbl.replace(/[^a-z0-9]+/g, "_") === lk;
+      return secLow && s === secLow;
+    });
+    if (Number.isInteger(Number(match?.row_index))) targetRow = Number(match.row_index);
+  }
+  if (!Number.isInteger(targetRow)) {
+    targetRow = parseInt(rowNum, 10);
+  }
+
+  let targetCol = NaN;
+  if (periodYm && supabase) {
+    const tkiPerf = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const cal = tkiPerf?.fyCalendar || (tkiPerf?.fy_start_date ? computeFyCalendar(tkiPerf.fy_start_date) : null);
+    const mIdx = (cal?.months || []).findIndex((m) => m?.ym === String(periodYm).trim());
+    if (mIdx >= 0 && mIdx < 12) targetCol = 6 + mIdx;
+    else if (mIdx >= 12 && mIdx < 24) targetCol = 21 + (mIdx - 12);
+    else if (mIdx >= 24 && mIdx < 36) targetCol = 36 + (mIdx - 24);
+  } else if (fyId && String(fieldKey || "").toLowerCase().includes("total")) {
+    const fyLow = String(fyId).trim().toLowerCase();
+    if (fyLow === "fy1") targetCol = 18;
+    else if (fyLow === "fy2") targetCol = 33;
+    else if (fyLow === "fy3") targetCol = 48;
+  }
+  if (!Number.isInteger(targetCol) && colIdx !== null && colIdx !== undefined && colIdx !== "") {
+    targetCol = parseInt(colIdx, 10);
+  }
+
   if (!Number.isInteger(targetRow) || targetRow < 1 || !Number.isInteger(targetCol) || targetCol < 0) {
     throw new Error("Invalid Performance cell coordinate.");
   }
 
-  const { data: bp } = await getLiveClientTabGrid_(sbCtx, "Performance", {
-    valuesOnly: false,
-    includeNotes: true,
-  }).catch(() => ({ data: null }));
+  const bpResp = isPureEntityPerf
+    ? { data: null }
+    : await getLiveClientTabGrid_(sbCtx, "Performance", {
+        valuesOnly: false,
+        includeNotes: true,
+      }).catch(() => ({ data: null }));
+  const bp = bpResp?.data || null;
   const isPureRelFin =
+    isPureEntityPerf ||
     sbCtx.financialsMode === "relational" ||
     sbCtx.phase9CalcMode === "pure_relational" ||
     sbCtx.gridStorageRetired === true;
@@ -1118,7 +1253,6 @@ export async function updatePerformanceInputCellDirect({
   const notesGrid = bp?.notes_grid && typeof bp.notes_grid === "object" ? { ...bp.notes_grid } : {};
 
   const r0 = targetRow - 1;
-  const supabase = getSupabaseAdmin();
   const finCfgPre =
     supabase && isPureRelFin
       ? await Promise.resolve(

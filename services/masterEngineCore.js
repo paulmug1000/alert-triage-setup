@@ -670,6 +670,7 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
                   return m === "direct_sql" || m === "shadow" ? m : "legacy_virtual";
                 })(),
                 stage1ReadMode: resolveStage1ReadMode_(row),
+                stage2WriteMode: resolveStage2WriteMode_(row),
                 sheetBridgeMode: String(row.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
                 metadata: row.metadata && typeof row.metadata === "object" ? row.metadata : {},
                 clientSheetId: cId,
@@ -734,6 +735,58 @@ export function resolveStage1ReadMode_(ctxOrRow) {
     .trim()
     .toLowerCase();
   return VALID_STAGE1_READ_MODES.has(raw) ? raw : "legacy_grid";
+}
+
+export const VALID_STAGE2_WRITE_MODES = new Set(["legacy_grid", "shadow_entity", "pure_entity"]);
+
+export function resolveStage2WriteMode_(ctxOrRow) {
+  const raw = String(
+    ctxOrRow?._forceStage2WriteMode ||
+      ctxOrRow?.stage2WriteMode ||
+      ctxOrRow?.stage2_write_mode ||
+      ctxOrRow?.metadata?.stage2_write_mode ||
+      "legacy_grid"
+  )
+    .trim()
+    .toLowerCase();
+  return VALID_STAGE2_WRITE_MODES.has(raw) ? raw : "legacy_grid";
+}
+
+/**
+ * Admin toggle for a tenant's Phase 10 Stage 2 `stage2_write_mode`
+ * (`'legacy_grid' | 'shadow_entity' | 'pure_entity'`).
+ */
+export async function setClientStage2WriteMode(clientName, targetMode, { supabase: sbOverride = null } = {}) {
+  const cleanMode = String(targetMode || "legacy_grid").trim().toLowerCase();
+  if (!VALID_STAGE2_WRITE_MODES.has(cleanMode)) {
+    throw new Error(
+      `Invalid stage2_write_mode "${targetMode}". Expected "legacy_grid", "shadow_entity", or "pure_entity".`
+    );
+  }
+  const supabase = sbOverride || getSupabaseAdmin();
+  if (!supabase) throw new Error("Supabase is not configured.");
+
+  const { data: clientRow, error } = await supabase
+    .from("clients")
+    .select("id, client_name, metadata")
+    .eq("client_name", clientName)
+    .maybeSingle();
+  if (error || !clientRow) throw new Error(`Client "${clientName}" not found.`);
+
+  const nextMeta = {
+    ...(clientRow.metadata && typeof clientRow.metadata === "object" ? clientRow.metadata : {}),
+    stage2_write_mode: cleanMode,
+  };
+
+  const { error: upErr } = await supabase
+    .from("clients")
+    .update({ metadata: nextMeta })
+    .eq("id", clientRow.id);
+  if (upErr) throw new Error(`Failed updating stage2_write_mode for "${clientRow.client_name}": ${upErr.message}`);
+
+  invalidateSheetContextCache();
+  invalidateMasterEngineCache(clientRow.client_name, "client");
+  return { clientName: clientRow.client_name, stage2WriteMode: cleanMode };
 }
 
 /**

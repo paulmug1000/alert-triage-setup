@@ -814,6 +814,10 @@ export async function handleUpdateViewCell(req, res, sheets) {
       value: safeValue,
       outgoingItemUuid: req.body.outgoingItemUuid || null,
       budgetItemUuid: req.body.budgetItemUuid || null,
+      lineKey: req.body.lineKey || "",
+      section: req.body.section || "",
+      periodYm: req.body.periodYm || "",
+      fieldKey: req.body.fieldKey || "",
       confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
       isSysAdmin,
     });
@@ -1103,6 +1107,10 @@ export async function handleSpreadViewRow(req, res, sheets) {
       startColIdx,
       endColIdx,
       values: safeValues,
+      budgetItemUuid: req.body?.budgetItemUuid || null,
+      lineKey: req.body?.lineKey || "",
+      section: req.body?.section || "",
+      periodYms: Array.isArray(req.body?.periodYms) ? req.body.periodYms : null,
       confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
       isSysAdmin,
     });
@@ -1345,6 +1353,14 @@ export async function handleUpdateCellNote(req, res, sheets) {
       invoiceUuid,
       expenseUuid,
       fieldIdx,
+      outgoingItemUuid: req.body?.outgoingItemUuid || null,
+      budgetItemUuid: req.body?.budgetItemUuid || null,
+      employeeUuid: req.body?.employeeUuid || null,
+      rowKey: req.body?.rowKey || null,
+      lineKey: req.body?.lineKey || null,
+      periodYm: req.body?.periodYm || null,
+      monthKey: req.body?.monthKey || null,
+      fieldKey: req.body?.fieldKey || null,
     });
 
     if (directRes?.handled) {

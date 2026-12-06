@@ -49,7 +49,9 @@ import {
   bumpCrossInstanceTabRevision_,
   commitDirectRelationalProjectionToEngine_,
   flushImmediateAndScheduleBackgroundClientRecomputes,
+  resolveStage2WriteMode_,
 } from "./masterEngineService.js";
+import { syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import {
   formatTextForSheetUserEntered,
   getJobCostingRowFormulasMap,
@@ -445,6 +447,16 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
   nextRawCells[0] = newAmountNum;
   const nextCustomFormulas = keptInv.custom_formulas && typeof keptInv.custom_formulas === "object" ? { ...keptInv.custom_formulas } : {};
   delete nextCustomFormulas["0"];
+  const nextInvSemanticFormulas =
+    keptInv.semantic_formulas && typeof keptInv.semantic_formulas === "object"
+      ? { ...keptInv.semantic_formulas }
+      : {};
+  delete nextInvSemanticFormulas.amount;
+  if (nextInvSemanticFormulas._exact && typeof nextInvSemanticFormulas._exact === "object") {
+    nextInvSemanticFormulas._exact = { ...nextInvSemanticFormulas._exact };
+    delete nextInvSemanticFormulas._exact.amount;
+    if (Object.keys(nextInvSemanticFormulas._exact).length === 0) delete nextInvSemanticFormulas._exact;
+  }
   const invSplit = splitEntityFormulasAndNotes({
     entityType: "job_invoice",
     record: { ...keptInv, custom_formulas: nextCustomFormulas },
@@ -457,12 +469,45 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
       amount: newAmountNum,
       raw_cells: nextRawCells,
       custom_formulas: nextCustomFormulas,
+      semantic_formulas: nextInvSemanticFormulas,
       field_formulas: invSplit.fieldFormulas,
       field_notes: invSplit.fieldNotes,
     })
     .eq("id", keptInv.id)
     .eq("client_id", sbCtx.clientId);
   if (updInvErr) throw new Error(`Failed updating kept invoice amount: ${updInvErr.message}`);
+
+  if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
+    const [kjRes, kInvsRes, kExpsRes, kPersRes, tki] = await Promise.all([
+      supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).eq("id", keptInv.job_id).maybeSingle(),
+      supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).eq("job_id", keptInv.job_id),
+      supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).eq("job_id", keptInv.job_id),
+      supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).eq("job_id", keptInv.job_id),
+      loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})),
+    ]);
+    if (kjRes?.data?.id) {
+      const evalOut = syncAndEvaluatePureJobFormulas_({
+        tabName: "Confirmed",
+        job: kjRes.data,
+        invoices: kInvsRes.data || [],
+        expenses: kExpsRes.data || [],
+        retainerPeriods: kPersRes.data || [],
+        tenantKeyInfo: tki || {},
+        realParentRow1: Number.isInteger(Number(kjRes.data.sheet_row_num)) && Number(kjRes.data.sheet_row_num) >= 2 ? Number(kjRes.data.sheet_row_num) : 2,
+      });
+      if (evalOut?.job?.id) {
+        await supabase
+          .from("pulse_jobs")
+          .update({
+            semantic_formulas: evalOut.job.semantic_formulas || {},
+            raw_scalars: evalOut.job.raw_scalars || {},
+            extra_fields: evalOut.job.extra_fields || {},
+          })
+          .eq("id", evalOut.job.id)
+          .eq("client_id", sbCtx.clientId);
+      }
+    }
+  }
 
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: keptInv.job_id, repackSlots: false });
   await bumpCrossInstanceTabRevision_(sbCtx.clientName, "client", "Confirmed").catch(() => { });
@@ -525,17 +570,28 @@ export async function createTriageJobDirect({
   }
 
   const supabase = getSupabaseAdmin();
-  const { data: bp } = await getLiveClientTabGrid_(sbCtx, writeTab);
-  let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
-  if (
-    headerRow.length === 0 &&
-    (sbCtx.phase9CalcMode === "pure_relational" || sbCtx.storageMode === "pure_relational" || sbCtx.jobsMode === "relational")
-  ) {
-    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+  const isPureEntityWrite = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  let headerRow = [];
+  let cachedTki = null;
+  if (isPureEntityWrite) {
+    cachedTki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
     const jcFlag =
-      String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+      String(cachedTki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
       Boolean(sbCtx?.metadata?.jobCosting);
     headerRow = buildCanonicalJobTabHeaderRow(writeTab, { isJobCosting: jcFlag });
+  } else {
+    const { data: bp } = await getLiveClientTabGrid_(sbCtx, writeTab);
+    headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+    if (
+      headerRow.length === 0 &&
+      (sbCtx.phase9CalcMode === "pure_relational" || sbCtx.storageMode === "pure_relational" || sbCtx.jobsMode === "relational")
+    ) {
+      cachedTki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+      const jcFlag =
+        String(cachedTki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+        Boolean(sbCtx?.metadata?.jobCosting);
+      headerRow = buildCanonicalJobTabHeaderRow(writeTab, { isJobCosting: jcFlag });
+    }
   }
   if (headerRow.length === 0) return { handled: false };
   const isJobCosting = isJobCostingStyle({ headers: headerRow });
@@ -827,6 +883,7 @@ export async function createTriageJobDirect({
     .single();
   if (jInsErr) throw new Error(`Failed creating triage job: ${jInsErr.message}`);
 
+  let persistedTriageInvs = [];
   if (jobInvs.length > 0) {
     const invInserts = jobInvs.map(({ job_temp_key: _dropJtk, ...rest }) => {
       const invSplit = splitEntityFormulasAndNotes({
@@ -844,10 +901,12 @@ export async function createTriageJobDirect({
         field_notes: invSplit.fieldNotes,
       };
     });
-    const { error: iInsErr } = await supabase.from("pulse_job_invoices").insert(invInserts);
+    const { data: iInsData, error: iInsErr } = await supabase.from("pulse_job_invoices").insert(invInserts).select("*");
     if (iInsErr) throw new Error(`Failed creating triage job invoices: ${iInsErr.message}`);
+    persistedTriageInvs = iInsData || [];
   }
 
+  let persistedTriageExps = [];
   if (jobExps.length > 0) {
     const expInserts = jobExps.map(({ job_temp_key: _dropJtk, ...rest }) => {
       const expSplit = splitEntityFormulasAndNotes({
@@ -865,8 +924,62 @@ export async function createTriageJobDirect({
         field_notes: expSplit.fieldNotes,
       };
     });
-    const { error: eInsErr } = await supabase.from("pulse_job_expenses").insert(expInserts);
+    const { data: eInsData, error: eInsErr } = await supabase.from("pulse_job_expenses").insert(expInserts).select("*");
     if (eInsErr) throw new Error(`Failed creating triage job expenses: ${eInsErr.message}`);
+    persistedTriageExps = eInsData || [];
+  }
+
+  if (isPureEntityWrite) {
+    const tki = cachedTki || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
+    const evalOut = syncAndEvaluatePureJobFormulas_({
+      tabName: writeTab,
+      job: insertedJob,
+      invoices: persistedTriageInvs,
+      expenses: persistedTriageExps,
+      retainerPeriods: [],
+      tenantKeyInfo: tki || {},
+      realParentRow1: newRow,
+    });
+    const semUpds = [];
+    if (evalOut?.job?.id) {
+      semUpds.push(
+        supabase
+          .from("pulse_jobs")
+          .update({
+            semantic_formulas: evalOut.job.semantic_formulas || {},
+            raw_scalars: evalOut.job.raw_scalars || {},
+            extra_fields: evalOut.job.extra_fields || {},
+          })
+          .eq("id", evalOut.job.id)
+          .eq("client_id", sbCtx.clientId)
+      );
+    }
+    for (const inv of evalOut?.invoices || []) {
+      if (!inv?.id) continue;
+      semUpds.push(
+        supabase
+          .from("pulse_job_invoices")
+          .update({ semantic_formulas: inv.semantic_formulas || {}, raw_cells: inv.raw_cells || [] })
+          .eq("id", inv.id)
+          .eq("client_id", sbCtx.clientId)
+      );
+    }
+    for (const exp of evalOut?.expenses || []) {
+      if (!exp?.id) continue;
+      semUpds.push(
+        supabase
+          .from("pulse_job_expenses")
+          .update({ semantic_formulas: exp.semantic_formulas || {}, raw_cells: exp.raw_cells || [] })
+          .eq("id", exp.id)
+          .eq("client_id", sbCtx.clientId)
+      );
+    }
+    if (semUpds.length > 0) {
+      const semRes = await Promise.all(semUpds);
+      for (const r of semRes) {
+        if (r?.error) throw new Error(`Failed persisting triage semantic formulas: ${r.error.message}`);
+      }
+    }
   }
 
   const createdTypeCell = safeCreateUpdates.find((u) => u.offset === 0 && u.col === "AJ");
@@ -1262,8 +1375,15 @@ export async function applyTriageCellUpdatesDirect({
     }
 
     if (contractorEntryPayloads.length > 0) {
-      const { data: ogBp } = await getLiveClientTabGrid_(sbCtx, "Outgoings");
-      const ogHeaderRow = Array.isArray(ogBp?.values_grid?.[0]) ? ogBp.values_grid[0] : [];
+      let ogHeaderRow = [];
+      if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
+        for (const [cIdx, ym] of (ymLookups?.Outgoings?.colToYm || new Map()).entries()) {
+          ogHeaderRow[cIdx] = ym;
+        }
+      } else {
+        const { data: ogBp } = await getLiveClientTabGrid_(sbCtx, "Outgoings");
+        ogHeaderRow = Array.isArray(ogBp?.values_grid?.[0]) ? ogBp.values_grid[0] : [];
+      }
       await syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, ymLookups, contractorEntryPayloads, ogHeaderRow);
     }
     if (touchedMonthlyCols.size > 0) {
@@ -1297,8 +1417,9 @@ export async function applyTriageCellUpdatesDirect({
   }
 
   const tabType = writeTab === "Pipeline" ? "pipeline" : "confirmed";
-  const [{ data: bp }, { data: jobs, error: jobsErr }] = await Promise.all([
-    getLiveClientTabGrid_(sbCtx, writeTab),
+  const isPureEntityTriage = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  const [bpRes, jobsRes, tkiRes] = await Promise.all([
+    isPureEntityTriage ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, writeTab),
     fetchAllPagedRows(() =>
       supabase
         .from("pulse_jobs")
@@ -1308,15 +1429,22 @@ export async function applyTriageCellUpdatesDirect({
         .order("sheet_row_num", { ascending: true })
         .order("id", { ascending: true })
     ),
+    isPureEntityTriage ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
   ]);
+  const { data: bp } = bpRes || {};
+  const { data: jobs, error: jobsErr } = jobsRes || {};
   if (jobsErr) throw new Error(`Failed loading ${writeTab} jobs: ${jobsErr.message}`);
 
   let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
-  if (
+  if (isPureEntityTriage || (
     headerRow.length === 0 &&
     (sbCtx.phase9CalcMode === "pure_relational" || sbCtx.storageMode === "pure_relational" || sbCtx.jobsMode === "relational")
-  ) {
-    const jcFlag = Boolean((jobs || []).some((j) => Boolean(j?.is_job_costing)) || sbCtx?.metadata?.jobCosting);
+  )) {
+    const jcFlag = Boolean(
+      (jobs || []).some((j) => Boolean(j?.is_job_costing)) ||
+      String(tkiRes?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+      sbCtx?.metadata?.jobCosting
+    );
     headerRow = buildCanonicalJobTabHeaderRow(writeTab, { isJobCosting: jcFlag });
   }
   const isJobCostingWriteTab = isJobCostingStyle({ headers: headerRow });
@@ -1906,18 +2034,24 @@ export async function applyTriageSplitInvoiceDirect({
   }
 
   const supabase = getSupabaseAdmin();
-  const [jobsBundle, tolerances, bpRes] = await Promise.all([
+  const isPureEntitySplit = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  const [jobsBundle, tolerances, bpRes, splitTki] = await Promise.all([
     preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }),
     getToleranceValues(null, sbCtx.masterSheetId || clientSheetId).catch(() => null),
-    getLiveClientTabGrid_(sbCtx, "Confirmed"),
+    isPureEntitySplit ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Confirmed"),
+    isPureEntitySplit ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
   ]);
 
   const confirmedJobs = (jobsBundle?.confirmedJobs || []).filter(
     (j) => j && j.client_id === sbCtx.clientId && String(j.tab_type || "confirmed").toLowerCase() === "confirmed"
   );
   let headerRow = Array.isArray(bpRes?.data?.values_grid?.[0]) ? bpRes.data.values_grid[0] : [];
-  if (headerRow.length === 0) {
-    const jcFlag = Boolean(confirmedJobs.some((j) => Boolean(j?.is_job_costing)) || sbCtx?.metadata?.jobCosting);
+  if (isPureEntitySplit || headerRow.length === 0) {
+    const jcFlag = Boolean(
+      confirmedJobs.some((j) => Boolean(j?.is_job_costing)) ||
+      String(splitTki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+      sbCtx?.metadata?.jobCosting
+    );
     headerRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: jcFlag });
   }
   const isJobCostingWriteTab = isJobCostingStyle({ headers: headerRow });

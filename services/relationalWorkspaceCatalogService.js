@@ -30,8 +30,10 @@ import {
   bumpCrossInstanceTabRevision_,
   commitDirectRelationalProjectionToEngine_,
   invalidateSheetContextCache,
+  resolveStage2WriteMode_,
 } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import {
   ALLOWED_JOBS_WRITE_MODES,
   NBTF_MONTHLY_COL_SET,
@@ -1501,8 +1503,10 @@ export async function createJobFromInvoiceDirect({
   if (masterSheetId && !sbCtx.masterSheetId) sbCtx.masterSheetId = masterSheetId;
 
   const supabase = getSupabaseAdmin();
-  const [{ data: bp }, tols] = await Promise.all([
-    getLiveClientTabGrid_(sbCtx, "Confirmed"),
+  const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  const [{ data: bp }, tkiDirect, tols] = await Promise.all([
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Confirmed"),
+    isStage2Pure ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
     getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
       clientName: sbCtx.clientName,
       clientId: sbCtx.clientId,
@@ -1511,9 +1515,9 @@ export async function createJobFromInvoiceDirect({
   let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
   if (
     headerRow.length === 0 &&
-    (sbCtx.storageMode === "pure_relational" || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.jobsMode === "relational")
+    (isStage2Pure || sbCtx.storageMode === "pure_relational" || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.jobsMode === "relational")
   ) {
-    const tkiStyle = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const tkiStyle = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null));
     const jcFlag =
       String(tkiStyle?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
       Boolean(sbCtx?.metadata?.jobCosting);
@@ -1649,6 +1653,21 @@ export async function createJobFromInvoiceDirect({
       raw_scalars: rawScalars,
       custom_formulas: prefixedF,
       field_formulas: jobSplit.fieldFormulas,
+      ...(isStage2Pure
+        ? {
+            semantic_formulas: syncAndEvaluatePureJobFormulas_({
+              tabName: "Confirmed",
+              job: {
+                is_job_costing: isJobCosting,
+                raw_scalars: rawScalars,
+                custom_formulas: prefixedF,
+                field_formulas: jobSplit.fieldFormulas,
+              },
+              tenantKeyInfo: tkiDirect || {},
+              realParentRow1: newRow,
+            }).job.semantic_formulas,
+          }
+        : {}),
       extra_fields: { _addedMeta: buildJobAddedMeta("invoice") },
       cell_notes: {},
       field_notes: jobSplit.fieldNotes,
@@ -1749,14 +1768,22 @@ export async function markPipelineAlreadyConfirmedDirect({
   const job = resolved.job;
   if (!job?.id || job.tab_type !== "pipeline") return { handled: false };
 
-  // CRM Pipeline guard using virtual KeyInfo!Q8:Q9
+  // CRM Pipeline guard using KeyInfo!Q8:Q9 (via tenant_key_info when pure_entity)
   let crmOverrideUsed = false;
   const parentProjectCode = String(job.project_code || "").trim();
   if (parentProjectCode) {
-    const { data: kiGrid } = await getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null }));
-    const kiRows = kiGrid?.values_grid || [];
-    const crmTool = String(kiRows[7]?.[16] ?? "None").trim() || "None";
-    const crmDrives = String(kiRows[8]?.[16] ?? "NA").trim() || "NA";
+    let crmTool = "None";
+    let crmDrives = "NA";
+    if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
+      const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+      crmTool = String(tki?.crm_tool || "None").trim() || "None";
+      crmDrives = String(tki?.crm_drives || "NA").trim() || "NA";
+    } else {
+      const { data: kiGrid } = await getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null }));
+      const kiRows = kiGrid?.values_grid || [];
+      crmTool = String(kiRows[7]?.[16] ?? "None").trim() || "None";
+      crmDrives = String(kiRows[8]?.[16] ?? "NA").trim() || "NA";
+    }
     if (hasActiveCrmIntegration(crmTool) && isCrmDrivenTab("pipeline", crmDrives)) {
       if (isSysAdmin && crmOverride) {
         crmOverrideUsed = true;
@@ -2732,11 +2759,18 @@ export async function moveAccountingItemToJobDirect({
       if (!cellMap.has(ck)) cellMap.set(ck, m);
     }
 
-    const [ymLookups, { data: ogBp }] = await Promise.all([
+    const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+    const [ymLookups, ogBpRes] = await Promise.all([
       loadClientYmLookups_(sbCtx, supabase),
-      getLiveClientTabGrid_(sbCtx, "Outgoings"),
+      isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "Outgoings"),
     ]);
-    const ogHeaderRow = Array.isArray(ogBp?.values_grid?.[0]) ? ogBp.values_grid[0] : [];
+    let ogHeaderRow = Array.isArray(ogBpRes?.data?.values_grid?.[0]) ? ogBpRes.data.values_grid[0] : [];
+    if (ogHeaderRow.length === 0 && ymLookups?.Outgoings?.colToYm instanceof Map) {
+      ogHeaderRow = [];
+      for (const [cIdx, ym] of ymLookups.Outgoings.colToYm.entries()) {
+        ogHeaderRow[Number(cIdx)] = ym;
+      }
+    }
 
     const rowUpdatesByRow = new Map();
     const updatedCellsForEntries = [];
@@ -3389,19 +3423,104 @@ export async function saveTableDataDirect({
   clientSheetId,
   clientName,
   cellWrites = [],
+  entityWrites = [],
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
-  if (!Array.isArray(cellWrites) || cellWrites.length === 0) {
+  const hasCellWrites = Array.isArray(cellWrites) && cellWrites.length > 0;
+  const hasEntityWrites = Array.isArray(entityWrites) && entityWrites.length > 0;
+  if (!hasCellWrites && !hasEntityWrites) {
     return { handled: true, success: true, updatedCount: 0, clientName: sbCtx.clientName, masterSheetId: sbCtx.masterSheetId };
   }
 
   const supabase = getSupabaseAdmin();
   const ymLookups = await loadClientYmLookups_(sbCtx, supabase).catch(() => null);
-  const salWrites = cellWrites.filter((w) => w.tabName === "Salaries");
-  const outWrites = cellWrites.filter((w) => w.tabName === "Outgoings");
-  const nbWrites = cellWrites.filter((w) => w.tabName === "NBtoFind");
   const affectedTabs = [];
+  let entityWriteCount = 0;
+
+  // Semantic-first entity writes (coordinate-free Salaries / Outgoings / NBtoFind mutations)
+  if (hasEntityWrites) {
+    for (const ew of entityWrites) {
+      if (!ew || typeof ew !== "object") continue;
+      if (ew.employeeUuid && UUID_REGEX.test(String(ew.employeeUuid))) {
+        const { data: emp } = await supabase
+          .from("pulse_employees")
+          .select("*")
+          .eq("id", ew.employeeUuid)
+          .eq("client_id", sbCtx.clientId)
+          .maybeSingle();
+        if (!emp?.id) continue;
+        const patch = { ...(ew.fields || {}) };
+        if (ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
+          const nextYm = { ...(emp.monthly_ym_overrides || {}) };
+          for (const [ym, val] of Object.entries(ew.monthlyYmValues)) {
+            if (!PROTOTYPE_KEYS.has(ym)) nextYm[ym] = val;
+          }
+          patch.monthly_ym_overrides = nextYm;
+        }
+        const { error } = await supabase.from("pulse_employees").update(patch).eq("id", emp.id).eq("client_id", sbCtx.clientId);
+        if (error) throw new Error(`Failed semantic employee write: ${error.message}`);
+        entityWriteCount++;
+        affectedTabs.push("Salaries");
+      } else if (ew.outgoingItemUuid && UUID_REGEX.test(String(ew.outgoingItemUuid))) {
+        const { data: og } = await supabase
+          .from("pulse_outgoing_items")
+          .select("*")
+          .eq("id", ew.outgoingItemUuid)
+          .eq("client_id", sbCtx.clientId)
+          .maybeSingle();
+        if (!og?.id) continue;
+        const patch = { ...(ew.fields || {}) };
+        if (ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
+          const nextYm = { ...(og.monthly_ym_amounts || {}) };
+          for (const [ym, val] of Object.entries(ew.monthlyYmValues)) {
+            if (!PROTOTYPE_KEYS.has(ym)) nextYm[ym] = parseNullableNumeric_(val) ?? 0;
+          }
+          patch.monthly_ym_amounts = nextYm;
+          const nextCols = { ...(og.monthly_amounts || {}) };
+          for (const [ym, val] of Object.entries(ew.monthlyYmValues)) {
+            const cIdx = ymLookups?.Outgoings?.ymToCol?.get(ym);
+            if (Number.isInteger(cIdx)) nextCols[String(cIdx)] = parseNullableNumeric_(val) ?? 0;
+          }
+          patch.monthly_amounts = nextCols;
+        }
+        const { error } = await supabase.from("pulse_outgoing_items").update(patch).eq("id", og.id).eq("client_id", sbCtx.clientId);
+        if (error) throw new Error(`Failed semantic outgoings write: ${error.message}`);
+        entityWriteCount++;
+        affectedTabs.push("Outgoings");
+      } else if (ew.nbFieldKey && ew.monthlyYmValues && typeof ew.monthlyYmValues === "object") {
+        const { data: nbRec } = await supabase.from("pulse_nb_to_find").select("*").eq("client_id", sbCtx.clientId).maybeSingle();
+        if (!nbRec?.id) continue;
+        const colMapByField = {
+          manual_revenue_targets: ["manual_revenue_targets", "ym_manual_revenue_targets"],
+          manual_direct_costs: ["manual_direct_costs", "ym_manual_direct_costs"],
+          total_income_targets: ["total_income_targets", "ym_total_income_targets"],
+          use_nb_flags: ["use_nb_flags", "ym_use_nb_flags"],
+        };
+        const pair = colMapByField[ew.nbFieldKey];
+        if (!pair) continue;
+        const nextColObj = { ...(nbRec[pair[0]] || {}) };
+        const nextYmObj = { ...(nbRec[pair[1]] || {}) };
+        for (const [ym, val] of Object.entries(ew.monthlyYmValues)) {
+          if (PROTOTYPE_KEYS.has(ym)) continue;
+          nextYmObj[ym] = val;
+          const cIdx = ymLookups?.NBtoFind?.ymToCol?.get(ym);
+          if (Number.isInteger(cIdx)) nextColObj[String(cIdx)] = val;
+        }
+        const { error } = await supabase
+          .from("pulse_nb_to_find")
+          .update({ [pair[0]]: nextColObj, [pair[1]]: nextYmObj })
+          .eq("id", nbRec.id);
+        if (error) throw new Error(`Failed semantic NBtoFind write: ${error.message}`);
+        entityWriteCount++;
+        affectedTabs.push("NBtoFind");
+      }
+    }
+  }
+
+  const salWrites = (cellWrites || []).filter((w) => w.tabName === "Salaries");
+  const outWrites = (cellWrites || []).filter((w) => w.tabName === "Outgoings");
+  const nbWrites = (cellWrites || []).filter((w) => w.tabName === "NBtoFind");
 
   if (salWrites.length > 0) {
     const { data: existingEmps } = await supabase
@@ -3731,7 +3850,7 @@ export async function saveTableDataDirect({
   return {
     handled: true,
     success: true,
-    updatedCount: cellWrites.length,
+    updatedCount: (cellWrites?.length || 0) + entityWriteCount,
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };

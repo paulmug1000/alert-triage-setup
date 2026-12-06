@@ -43,6 +43,7 @@ export default function DbViewCoreSections({ ctx }) {
     handleSetMasterMode,
     handleSetSheetBridgeMode,
     handleSetStage1ReadMode,
+    handleSetStage2WriteMode,
     handleSheetBridgeSync,
     handleVerifySheetParity,
     hasClientVirtualTabs,
@@ -363,6 +364,34 @@ export default function DbViewCoreSections({ ctx }) {
                           background: isCur ? "#dbeafe" : "#ffffff",
                           borderColor: isCur ? "#2563eb" : "#cbd5e1",
                           color: isCur ? "#1e40af" : "#334155",
+                          cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
+                        }}
+                      >
+                        {modeVal}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569" }}>
+                    Direct write mode:
+                  </span>
+                  {["legacy_grid", "shadow_entity", "pure_entity"].map((modeVal) => {
+                    const isCur = (activeClientObj?.stage2WriteMode || "legacy_grid") === modeVal;
+                    return (
+                      <button
+                        key={modeVal}
+                        type="button"
+                        disabled={!s2Ready || isBusy || isCur}
+                        onClick={() => handleSetStage2WriteMode?.(modeVal)}
+                        style={{
+                          ...actionBtnBase,
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          background: isCur ? "#ede9fe" : "#ffffff",
+                          borderColor: isCur ? "#7c3aed" : "#cbd5e1",
+                          color: isCur ? "#5b21b6" : "#334155",
                           cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
                         }}
                       >
@@ -1700,6 +1729,34 @@ export default function DbViewCoreSections({ ctx }) {
                           background: isCur ? "#dbeafe" : "#ffffff",
                           borderColor: isCur ? "#2563eb" : "#cbd5e1",
                           color: isCur ? "#1e40af" : "#334155",
+                          cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
+                        }}
+                      >
+                        {modeVal}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#475569" }}>
+                    Direct write mode:
+                  </span>
+                  {["legacy_grid", "shadow_entity", "pure_entity"].map((modeVal) => {
+                    const isCur = (activeClientObj?.stage2WriteMode || "legacy_grid") === modeVal;
+                    return (
+                      <button
+                        key={modeVal}
+                        type="button"
+                        disabled={!s2Ready || isBusy || isCur}
+                        onClick={() => handleSetStage2WriteMode?.(modeVal)}
+                        style={{
+                          ...actionBtnBase,
+                          padding: "4px 8px",
+                          fontSize: "11px",
+                          background: isCur ? "#ede9fe" : "#ffffff",
+                          borderColor: isCur ? "#7c3aed" : "#cbd5e1",
+                          color: isCur ? "#5b21b6" : "#334155",
                           cursor: !s2Ready || isBusy || isCur ? "default" : "pointer",
                         }}
                       >

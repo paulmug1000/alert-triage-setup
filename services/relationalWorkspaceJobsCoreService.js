@@ -35,8 +35,15 @@ import {
 import { buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite } from "./phase8BridgeLayoutService.js";
-import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
+import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import {
+  reconcileJobPureEntityAdapter_,
+  syncAndEvaluatePureJobFormulas_,
+} from "./relationalJobWriteEngine.js";
+import {
+  getCompilerJobColToFieldMap,
+} from "./sheetBridge/sheetBridgeFormulaCompiler.js";
 import {
   detectJobFormulaConflicts_,
   buildFormulaOverrideWarningResponse,
@@ -212,6 +219,20 @@ function applySimpleJobScalarField_({ job, tabName, colLetters, colIdx, safeValu
   }
 
   const patch = { raw_scalars: rawScalars, extra_fields: extraFields, custom_formulas: tmpForm };
+  if (rowOffset === 0 && job.semantic_formulas && typeof job.semantic_formulas === "object") {
+    const colMap = getCompilerJobColToFieldMap(Boolean(job.is_job_costing));
+    const effSemField = colMap[effColIdx];
+    if (effSemField && !hasFormula && Object.prototype.hasOwnProperty.call(job.semantic_formulas, effSemField)) {
+      const nextSf = { ...job.semantic_formulas };
+      delete nextSf[effSemField];
+      if (nextSf._exact && Object.prototype.hasOwnProperty.call(nextSf._exact, effSemField)) {
+        nextSf._exact = { ...nextSf._exact };
+        delete nextSf._exact[effSemField];
+        if (Object.keys(nextSf._exact).length === 0) delete nextSf._exact;
+      }
+      patch.semantic_formulas = nextSf;
+    }
+  }
   if (rowOffset === 0 && !hasFormula) {
     if (effColLetters === "A") patch.customer_name = String(storedVal ?? "").trim();
     else if (effColLetters === "B") patch.job_name = String(storedVal ?? "").trim();
@@ -235,6 +256,15 @@ export async function resolveCrmSyncLockStateDirect_(sbCtx, tabName, job) {
   const projectCode = String(job?.project_code ?? job?.raw_scalars?.["2"] ?? "").trim();
   if (!projectCode) {
     return { isCrmSynced: false, crmTool: "None", crmDrives: "NA" };
+  }
+  if (resolveStage2WriteMode_(sbCtx) === "pure_entity" && sbCtx?.clientId) {
+    const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+    if (tki) {
+      const crmTool = String(tki.crm_tool || "None").trim() || "None";
+      const crmDrives = String(tki.crm_drives || "NA").trim() || "NA";
+      const isCrmSynced = Boolean(hasActiveCrmIntegration(crmTool) && isCrmDrivenTab(tabName, crmDrives));
+      return { isCrmSynced, crmTool, crmDrives };
+    }
   }
   const { data: kiGrid } = await getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null }));
   const kiRows = kiGrid?.values_grid || [];
@@ -1936,6 +1966,23 @@ export async function reconcileAndPersistJobSlotsDirect_({
   skipBridgeSync = false,
   mutateProjectedGridFn,
 }) {
+  if (resolveStage2WriteMode_(sbCtx) === "pure_entity") {
+    return reconcileJobPureEntityAdapter_({
+      sbCtx,
+      supabase,
+      tabName,
+      job,
+      normalizeKind,
+      extraChildRows,
+      jobBudgetOrRevenue,
+      tolerances,
+      repackSlots,
+      skipCommit,
+      skipBridgeSync,
+      mutateProjectedGridFn,
+    });
+  }
+
   const { data: bp } = await getLiveClientTabGrid_(sbCtx, tabName);
   let headerRow = Array.isArray(bp?.values_grid?.[0]) ? [...bp.values_grid[0]] : [];
   if (
@@ -2688,9 +2735,11 @@ export async function addNewJobDirect({
   }
 
   const supabase = getSupabaseAdmin();
-  const [{ data: bp }, kiRes, effectiveTols] = await Promise.all([
-    getLiveClientTabGrid_(sbCtx, effectiveTab),
-    getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null })),
+  const isStage2Pure = resolveStage2WriteMode_(sbCtx) === "pure_entity";
+  const [{ data: bp }, kiRes, tkiDirect, effectiveTols] = await Promise.all([
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, effectiveTab),
+    isStage2Pure ? Promise.resolve({ data: null }) : getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null })),
+    isStage2Pure ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
     tolerances
       ? Promise.resolve(tolerances)
       : getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
@@ -2701,9 +2750,9 @@ export async function addNewJobDirect({
   let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
   if (
     headerRow.length === 0 &&
-    (sbCtx.storageMode === "pure_relational" || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.jobsMode === "relational")
+    (isStage2Pure || sbCtx.storageMode === "pure_relational" || sbCtx.phase9CalcMode === "pure_relational" || sbCtx.jobsMode === "relational")
   ) {
-    const tkiStyle = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+    const tkiStyle = tkiDirect || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null));
     const jcFlag =
       String(tkiStyle?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
       Boolean(sbCtx?.metadata?.jobCosting);
@@ -2715,7 +2764,11 @@ export async function addNewJobDirect({
   // Guard: verify KeyInfo!D16 uneven split permission before mutating
   const rawSplitInput = sanitizeFormulaInput(jobData?.unevenSplit || jobData?.splitStr || "");
   if (rawSplitInput && String(rawSplitInput).trim().toLowerCase().startsWith("[split]")) {
-    const d16Val = String(kiRes?.data?.values_grid?.[15]?.[3] ?? "").trim().toLowerCase();
+    const d16Val = String(
+      (isStage2Pure ? tkiDirect?.uneven_split : kiRes?.data?.values_grid?.[15]?.[3]) ?? ""
+    )
+      .trim()
+      .toLowerCase();
     if (d16Val !== "yes") {
       throw Object.assign(
         new Error("Uneven revenue splits are not enabled for this client."),
@@ -3057,6 +3110,21 @@ export async function addNewJobDirect({
     raw_scalars: rawScalars,
     custom_formulas: prefixedF,
     field_formulas: jobSplit.fieldFormulas,
+    ...(isStage2Pure
+      ? {
+          semantic_formulas: syncAndEvaluatePureJobFormulas_({
+            tabName: effectiveTab,
+            job: {
+              is_job_costing: isJobCosting,
+              raw_scalars: rawScalars,
+              custom_formulas: prefixedF,
+              field_formulas: jobSplit.fieldFormulas,
+            },
+            tenantKeyInfo: tkiDirect || {},
+            realParentRow1: targetRow,
+          }).job.semantic_formulas,
+        }
+      : {}),
     extra_fields: extraFields,
     cell_notes: {},
     field_notes: jobSplit.fieldNotes,

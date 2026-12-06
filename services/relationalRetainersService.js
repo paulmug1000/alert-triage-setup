@@ -24,7 +24,13 @@ import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
-import { commitDirectRelationalProjectionToEngine_ } from "./masterEngineService.js";
+import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import {
+  buildTypedJobReadRecordsFromBundle,
+  buildCompatRowArrayFromTypedRecords,
+} from "./relationalJobReadService.js";
+import { syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import {
   preloadClientRelationalJobsBundle,
   buildRelationalFormattedTabRowsFromBundle,
@@ -422,6 +428,144 @@ export async function syncFixedRetainerPeriodsAndSeriesDirect_(
   return { seriesId, periods: [] };
 }
 
+async function loadRetainerEntityTabMeta_(
+  supabase,
+  sbCtx,
+  tabName = "Confirmed",
+  { isJcHint = false, loadKi = false } = {}
+) {
+  const stage2Mode = resolveStage2WriteMode_(sbCtx);
+  if (stage2Mode === "pure_entity") {
+    const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({}));
+    const isJobCosting = Boolean(
+      isJcHint || isJobCostingKeyInfoStyle_(tki?.job_costing_style) || sbCtx?.metadata?.jobCosting
+    );
+    const headerRow = buildCanonicalJobTabHeaderRow(tabName, { isJobCosting });
+    return { isPureEntity: true, headerRow, isJobCosting, tenantKeyInfo: tki || {}, kiRows: [] };
+  }
+  const [{ data: bp }, kiGridRes, kiStyleRes] = await Promise.all([
+    getLiveClientTabGrid_(sbCtx, tabName),
+    loadKi ? getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null })) : Promise.resolve({ data: null }),
+    supabase
+      .from("tenant_key_info")
+      .select("job_costing_style")
+      .eq("client_id", sbCtx.clientId)
+      .maybeSingle()
+      .then((r) => r)
+      .catch(() => ({ data: null })),
+  ]);
+  let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  const isJobCosting = Boolean(
+    isJcHint ||
+      isJobCostingKeyInfoStyle_(kiStyleRes?.data?.job_costing_style) ||
+      sbCtx?.metadata?.jobCosting ||
+      isJobCostingStyle({ headers: headerRow })
+  );
+  if (headerRow.length === 0 && isPureRelationalCtx_(sbCtx)) {
+    headerRow = buildCanonicalJobTabHeaderRow(tabName, { isJobCosting });
+  }
+  return {
+    isPureEntity: false,
+    headerRow,
+    isJobCosting,
+    tenantKeyInfo: kiStyleRes?.data || {},
+    kiRows: kiGridRes?.data?.values_grid || [],
+  };
+}
+
+async function syncPureRetainerJobSemanticFormulasDirect_(
+  supabase,
+  sbCtx,
+  { tabName = "Confirmed", jobIds = [], tenantKeyInfo = null } = {}
+) {
+  if (resolveStage2WriteMode_(sbCtx) !== "pure_entity") return;
+  const cleanIds = [...new Set((jobIds || []).filter(Boolean))];
+  if (cleanIds.length === 0) return;
+
+  const tki = tenantKeyInfo || (await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => ({})));
+  const [jobsRes, invRes, expRes, perRes] = await Promise.all([
+    supabase.from("pulse_jobs").select("*").eq("client_id", sbCtx.clientId).in("id", cleanIds),
+    supabase.from("pulse_job_invoices").select("*").eq("client_id", sbCtx.clientId).in("job_id", cleanIds),
+    supabase.from("pulse_job_expenses").select("*").eq("client_id", sbCtx.clientId).in("job_id", cleanIds),
+    supabase.from("pulse_retainer_periods").select("*").eq("client_id", sbCtx.clientId).in("job_id", cleanIds),
+  ]);
+  if (jobsRes.error) throw new Error(`Failed loading retainer jobs for semantic sync: ${jobsRes.error.message}`);
+
+  const invByJob = new Map();
+  for (const i of invRes.data || []) {
+    if (!invByJob.has(i.job_id)) invByJob.set(i.job_id, []);
+    invByJob.get(i.job_id).push(i);
+  }
+  const expByJob = new Map();
+  for (const e of expRes.data || []) {
+    if (!expByJob.has(e.job_id)) expByJob.set(e.job_id, []);
+    expByJob.get(e.job_id).push(e);
+  }
+  const perByJob = new Map();
+  for (const p of perRes.data || []) {
+    if (!perByJob.has(p.job_id)) perByJob.set(p.job_id, []);
+    perByJob.get(p.job_id).push(p);
+  }
+
+  const updates = [];
+  for (const job of jobsRes.data || []) {
+    const evalOut = syncAndEvaluatePureJobFormulas_({
+      tabName,
+      job,
+      invoices: invByJob.get(job.id) || [],
+      expenses: expByJob.get(job.id) || [],
+      retainerPeriods: perByJob.get(job.id) || [],
+      tenantKeyInfo: tki,
+      realParentRow1: parseValidRowNum_(job.sheet_row_num) ?? 2,
+    });
+    if (evalOut?.job?.id) {
+      updates.push(
+        supabase
+          .from("pulse_jobs")
+          .update({
+            semantic_formulas: evalOut.job.semantic_formulas || {},
+            raw_scalars: evalOut.job.raw_scalars || {},
+            extra_fields: evalOut.job.extra_fields || {},
+          })
+          .eq("id", evalOut.job.id)
+          .eq("client_id", sbCtx.clientId)
+      );
+    }
+    for (const inv of evalOut?.invoices || []) {
+      if (!inv?.id) continue;
+      updates.push(
+        supabase
+          .from("pulse_job_invoices")
+          .update({
+            semantic_formulas: inv.semantic_formulas || {},
+            raw_cells: inv.raw_cells || [],
+          })
+          .eq("id", inv.id)
+          .eq("client_id", sbCtx.clientId)
+      );
+    }
+    for (const exp of evalOut?.expenses || []) {
+      if (!exp?.id) continue;
+      updates.push(
+        supabase
+          .from("pulse_job_expenses")
+          .update({
+            semantic_formulas: exp.semantic_formulas || {},
+            raw_cells: exp.raw_cells || [],
+          })
+          .eq("id", exp.id)
+          .eq("client_id", sbCtx.clientId)
+      );
+    }
+  }
+  if (updates.length > 0) {
+    const results = await Promise.all(updates);
+    for (const r of results) {
+      if (r?.error) throw new Error(`Failed persisting pure retainer semantic formulas: ${r.error.message}`);
+    }
+  }
+}
+
 /**
  * Resolves a Fixed Retainer job + child rows + invoices + expenses in Supabase.
  */
@@ -522,7 +666,7 @@ async function loadConfirmedRetainerContextDirect_(
 
   if (!job?.id) return null;
 
-  const [invRes, expRes, perRes, headerRes] = await Promise.all([
+  const [invRes, expRes, perRes, headerMeta] = await Promise.all([
     supabase
       .from("pulse_job_invoices")
       .select("*")
@@ -543,18 +687,26 @@ async function loadConfirmedRetainerContextDirect_(
       .eq("client_id", sbCtx.clientId)
       .eq("job_id", job.id)
       .order("period_index", { ascending: true }),
-    getLiveClientTabGrid_(sbCtx, "Confirmed"),
+    resolveStage2WriteMode_(sbCtx) === "pure_entity"
+      ? loadRetainerEntityTabMeta_(supabase, sbCtx, "Confirmed", { isJcHint: Boolean(job.is_job_costing) })
+      : getLiveClientTabGrid_(sbCtx, "Confirmed"),
   ]);
 
   if (invRes.error) throw new Error(`Failed loading retainer invoices for ${job.id}: ${invRes.error.message}`);
   if (expRes.error) throw new Error(`Failed loading retainer expenses for ${job.id}: ${expRes.error.message}`);
   if (perRes.error) throw new Error(`Failed loading retainer periods for ${job.id}: ${perRes.error.message}`);
 
-  let headerRow = Array.isArray(headerRes?.data?.values_grid?.[0]) ? headerRes.data.values_grid[0] : [];
   const invoices = invRes.data || [];
   const expenses = expRes.data || [];
   const periods = perRes.data || [];
-  const isJobCosting = Boolean(job.is_job_costing) || isJobCostingStyle({ headers: headerRow });
+  let headerRow = headerMeta?.isPureEntity
+    ? headerMeta.headerRow
+    : Array.isArray(headerMeta?.data?.values_grid?.[0])
+      ? headerMeta.data.values_grid[0]
+      : [];
+  const isJobCosting = headerMeta?.isPureEntity
+    ? Boolean(job.is_job_costing || headerMeta.isJobCosting)
+    : Boolean(job.is_job_costing) || isJobCostingStyle({ headers: headerRow });
   if (headerRow.length === 0 && isPureRelationalCtx_(sbCtx)) {
     headerRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting });
   }
@@ -2758,6 +2910,10 @@ export async function changeRetainerMonthlyAmountDirect({
   }
 
   // Repack Confirmed layout map cleanly so oldJob + insertedNewJob + following jobs have zero collisions/formulas drift
+  await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobIds: [job.id, insertedNewJob.id],
+  });
   await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
 
@@ -3143,23 +3299,17 @@ export async function createFixedRetainerJobDirect({
   const rawSplitInput = sanitizeFormulaInput(unevenSplit || "");
   const needsSplitGuard = Boolean(rawSplitInput && String(rawSplitInput).trim().toLowerCase().startsWith("[split]"));
 
-  const [{ data: bp }, kiRes, kiStyleRes, tolerances] = await Promise.all([
-    getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    needsSplitGuard ? getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null })) : Promise.resolve({ data: null }),
-    supabase
-      .from("tenant_key_info")
-      .select("job_costing_style")
-      .eq("client_id", sbCtx.clientId)
-      .maybeSingle()
-      .then((r) => r)
-      .catch(() => ({ data: null })),
+  const [tabMetaRes, tolerances] = await Promise.all([
+    loadRetainerEntityTabMeta_(supabase, sbCtx, "Confirmed", { isJcHint: Boolean(useJobCostingCols), loadKi: needsSplitGuard }),
     getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
       clientName: sbCtx.clientName,
       clientId: sbCtx.clientId,
     }).catch(() => null),
   ]);
   if (needsSplitGuard) {
-    const d16Val = String(kiRes?.data?.values_grid?.[15]?.[3] ?? "").trim().toLowerCase();
+    const d16Val = tabMetaRes.isPureEntity
+      ? String(tabMetaRes.tenantKeyInfo?.uneven_split ?? "").trim().toLowerCase()
+      : String(tabMetaRes.kiRows?.[15]?.[3] ?? "").trim().toLowerCase();
     if (d16Val !== "yes") {
       return {
         handled: true,
@@ -3170,10 +3320,10 @@ export async function createFixedRetainerJobDirect({
     }
   }
 
-  let headerRow = Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : [];
+  let headerRow = tabMetaRes.headerRow || [];
   const isJcHint = Boolean(
     useJobCostingCols ||
-    isJobCostingKeyInfoStyle_(kiStyleRes?.data?.job_costing_style) ||
+    tabMetaRes.isJobCosting ||
     sbCtx?.metadata?.jobCosting
   );
   if (headerRow.length === 0 && isPureRelationalCtx_(sbCtx)) {
@@ -3481,6 +3631,11 @@ export async function createFixedRetainerJobDirect({
     billingIntervalMonths: intervalMonths,
     invoiceSendDay: invoiceSendDay || b51TargetDay,
   });
+  await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobIds: [insertedJob.id],
+    tenantKeyInfo: tabMetaRes.isPureEntity ? tabMetaRes.tenantKeyInfo : null,
+  });
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: insertedJob.id, repackSlots: false });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
 
@@ -3526,8 +3681,9 @@ export async function computeRetainerAlertResolutionDirect({
 
   const bundle = await preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true });
   if (!bundle) return { handled: false };
-  const formatted = buildRelationalFormattedTabRowsFromBundle(bundle, "Confirmed");
-  const rows = formatted?.rows || [];
+  const rows = resolveStage2WriteMode_(sbCtx) === "pure_entity"
+    ? buildCompatRowArrayFromTypedRecords(buildTypedJobReadRecordsFromBundle(bundle, "Confirmed"))
+    : (buildRelationalFormattedTabRowsFromBundle(bundle, "Confirmed")?.rows || []);
   if (rows.length === 0) return { handled: false };
 
   const findPlacedRowForJobId_ = (jId) => {
@@ -3746,8 +3902,9 @@ export async function computeRetainerSplitInvoicePreviewDirect({
   const retMod = await import("./retainers.js");
   const bundle = await preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: true });
   if (!bundle) return { handled: false };
-  const formatted = buildRelationalFormattedTabRowsFromBundle(bundle, "Confirmed");
-  const rows = formatted?.rows || [];
+  const rows = resolveStage2WriteMode_(sbCtx) === "pure_entity"
+    ? buildCompatRowArrayFromTypedRecords(buildTypedJobReadRecordsFromBundle(bundle, "Confirmed"))
+    : (buildRelationalFormattedTabRowsFromBundle(bundle, "Confirmed")?.rows || []);
   if (rows.length === 0) return { handled: false };
 
   const findPlacedRowForJobId_ = (jId) => {
@@ -4259,6 +4416,10 @@ export async function applyRetainerSplitInvoiceDirect({
     tabName: "Confirmed",
     job: insertedExtraJob,
   });
+  await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobIds: [insertedExtraJob.id],
+  });
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: insertedExtraJob.id, repackSlots: false });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
 
@@ -4391,11 +4552,11 @@ async function loadVariableRetainerSeriesDirect_(
       }
       return rows;
     })(),
-    getLiveClientTabGrid_(sbCtx, "Confirmed"),
+    loadRetainerEntityTabMeta_(supabase, sbCtx, "Confirmed"),
   ]);
 
   const confJobs = allConf || [];
-  let headerRow = Array.isArray(headerRes?.data?.values_grid?.[0]) ? headerRes.data.values_grid[0] : [];
+  let headerRow = headerRes?.headerRow || [];
 
   let anchorJob = null;
   if (jobUuid) {
@@ -4437,8 +4598,11 @@ async function loadVariableRetainerSeriesDirect_(
 
   const isJobCosting =
     seriesJobs.some((j) => Boolean(j?.is_job_costing)) ||
+    Boolean(headerRes?.isJobCosting) ||
     isJobCostingStyle({ headers: headerRow });
-  if (headerRow.length === 0 && isPureRelationalCtx_(sbCtx)) {
+  if (headerRes?.isPureEntity && !headerRes.isJobCosting && isJobCosting) {
+    headerRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: true });
+  } else if (headerRow.length === 0 && isPureRelationalCtx_(sbCtx)) {
     headerRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting });
   }
 
@@ -4587,7 +4751,7 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
     return { handled: true, success: false, error: "Base monthly revenue must be greater than zero" };
   }
 
-  const [tolerance, headerRes, kiStyleRes] = await Promise.all([
+  const [tolerance, tabMetaRes] = await Promise.all([
     getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
       clientName: sbCtx.clientName,
       clientId: sbCtx.clientId,
@@ -4596,20 +4760,11 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
       retainerExpenseDay: 28,
       defaultDaysToPay: 30,
     })),
-    getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    supabase
-      .from("tenant_key_info")
-      .select("job_costing_style")
-      .eq("client_id", sbCtx.clientId)
-      .maybeSingle()
-      .then((r) => r)
-      .catch(() => ({ data: null })),
+    loadRetainerEntityTabMeta_(supabase, sbCtx, "Confirmed", { isJcHint: Boolean(useJobCostingCols) }),
   ]);
 
-  let headerRow = Array.isArray(headerRes?.data?.values_grid?.[0]) ? headerRes.data.values_grid[0] : [];
-  const isJcKeyInfo = Boolean(
-    useJobCostingCols || isJobCostingKeyInfoStyle_(kiStyleRes?.data?.job_costing_style) || sbCtx?.metadata?.jobCosting
-  );
+  let headerRow = tabMetaRes?.headerRow || [];
+  const isJcKeyInfo = Boolean(useJobCostingCols || tabMetaRes?.isJobCosting || sbCtx?.metadata?.jobCosting);
   if (headerRow.length === 0 && isPureRelationalCtx_(sbCtx)) {
     headerRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJcKeyInfo });
   }
@@ -5165,6 +5320,11 @@ export async function createVariableRetainerSeriesDirect(params = {}) {
   if (insInvRes?.error) throw new Error(`Failed inserting variable retainer invoices: ${insInvRes.error.message}`);
   if (insExpRes?.error) throw new Error(`Failed inserting variable retainer expenses: ${insExpRes.error.message}`);
 
+  await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobIds: [...jobIdByRow.values()],
+    tenantKeyInfo: tabMetaRes?.isPureEntity ? tabMetaRes.tenantKeyInfo : null,
+  });
   for (const jId of jobIdByRow.values()) {
     await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: jId, repackSlots: false });
   }
@@ -5619,6 +5779,10 @@ export async function updateVariableRetainerBaseDirect({
     monthJobIds: [...keptMonths.map((m) => m.job.id), ...grownJobIds],
   });
 
+  await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobIds: [...keptMonths.map((m) => m.job.id), ...grownJobIds],
+  });
   if (clearRowCount > 0 || grownJobIds.length > 0) {
     await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   } else {
@@ -5682,7 +5846,7 @@ export async function updateVariableRetainerMonthDirect({
   }
   if (!job?.id) return { handled: false };
 
-  const [invRes, expRes, headerRes, kiStyleRes, tolerance] = await Promise.all([
+  const [invRes, expRes, tabMetaRes, tolerance] = await Promise.all([
     supabase
       .from("pulse_job_invoices")
       .select("*")
@@ -5697,14 +5861,7 @@ export async function updateVariableRetainerMonthDirect({
       .eq("job_id", job.id)
       .order("row_offset", { ascending: true })
       .order("slot_index", { ascending: true }),
-    getLiveClientTabGrid_(sbCtx, "Confirmed"),
-    supabase
-      .from("tenant_key_info")
-      .select("job_costing_style")
-      .eq("client_id", sbCtx.clientId)
-      .maybeSingle()
-      .then((r) => r)
-      .catch(() => ({ data: null })),
+    loadRetainerEntityTabMeta_(supabase, sbCtx, "Confirmed", { isJcHint: Boolean(job.is_job_costing) }),
     getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {
       clientName: sbCtx.clientName,
       clientId: sbCtx.clientId,
@@ -5713,10 +5870,10 @@ export async function updateVariableRetainerMonthDirect({
   if (invRes.error) throw new Error(`Failed loading variable retainer month invoices: ${invRes.error.message}`);
   if (expRes.error) throw new Error(`Failed loading variable retainer month expenses: ${expRes.error.message}`);
 
-  let headerRow = Array.isArray(headerRes?.data?.values_grid?.[0]) ? headerRes.data.values_grid[0] : [];
+  let headerRow = tabMetaRes?.headerRow || [];
   const isJobCosting =
     Boolean(job.is_job_costing) ||
-    isJobCostingKeyInfoStyle_(kiStyleRes?.data?.job_costing_style) ||
+    Boolean(tabMetaRes?.isJobCosting) ||
     isJobCostingStyle({ headers: headerRow });
   if (headerRow.length === 0 && isPureRelationalCtx_(sbCtx)) {
     headerRow = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting });
@@ -5938,6 +6095,10 @@ export async function updateVariableRetainerMonthDirect({
     }
   }
 
+  await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobIds: [job.id],
+  });
   await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: job.id, repackSlots: false });
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Confirmed"]);
 
@@ -6895,6 +7056,10 @@ export async function saveVariableRetainerSeriesDirect({
     monthJobIds: [...monthPlans.map((p) => p.m.job.id), ...grownJobIds],
   });
 
+  await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {
+    tabName: "Confirmed",
+    jobIds: [...monthPlans.map((p) => p.m.job.id), ...grownJobIds],
+  });
   if (childCountChanged || rowsToTrim.length > 0 || grownJobIds.length > 0) {
     await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Confirmed"], recompute: false, forceForOffBridge: true });
   } else {
@@ -7043,7 +7208,7 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
     return { handled: true, statusCode: 404, success: false, error: "Job not found." };
   }
 
-  const [invRes, expRes, linkedDealRes, tabGridRes, kiGridRes, kiStyleRes, tolerance] = await Promise.all([
+  const [invRes, expRes, linkedDealRes, tabMetaRes, tolerance] = await Promise.all([
     supabase
       .from("pulse_job_invoices")
       .select("*")
@@ -7065,15 +7230,7 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
       .eq("matched_job_id", job.id)
       .limit(1)
       .maybeSingle(),
-    getLiveClientTabGrid_(sbCtx, effectiveTab),
-    getLiveClientTabGrid_(sbCtx, "KeyInfo").catch(() => ({ data: null })),
-    supabase
-      .from("tenant_key_info")
-      .select("job_costing_style")
-      .eq("client_id", sbCtx.clientId)
-      .maybeSingle()
-      .then((r) => r)
-      .catch(() => ({ data: null })),
+    loadRetainerEntityTabMeta_(supabase, sbCtx, effectiveTab, { isJcHint: Boolean(job.is_job_costing), loadKi: true }),
     getToleranceValues(null, sbCtx.masterSheetId || sheetIdClean, {
       clientName: sbCtx.clientName,
       clientId: sbCtx.clientId,
@@ -7089,18 +7246,24 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
 
   const invRows = invRes.data || [];
   const expRows = expRes.data || [];
-  let headerRow = Array.isArray(tabGridRes?.data?.values_grid?.[0]) ? tabGridRes.data.values_grid[0] : [];
+  let headerRow = tabMetaRes?.headerRow || [];
   const isJobCosting =
     Boolean(job.is_job_costing) ||
-    isJobCostingKeyInfoStyle_(kiStyleRes?.data?.job_costing_style) ||
+    Boolean(tabMetaRes?.isJobCosting) ||
     isJobCostingStyle({ headers: headerRow });
   if (headerRow.length === 0 && isPureRelationalCtx_(sbCtx)) {
     headerRow = buildCanonicalJobTabHeaderRow(effectiveTab, { isJobCosting });
   }
 
-  const kiRows = kiGridRes?.data?.values_grid || [];
-  const crmTool = String(kiRows[7]?.[16] ?? sbCtx?.metadata?.crmTool ?? "None").trim() || "None";
-  const crmDrives = String(kiRows[8]?.[16] ?? sbCtx?.metadata?.crmDrives ?? "NA").trim() || "NA";
+  const kiRows = tabMetaRes?.kiRows || [];
+  const crmTool = (tabMetaRes?.isPureEntity
+    ? String(tabMetaRes.tenantKeyInfo?.crm_tool ?? sbCtx?.metadata?.crmTool ?? "None")
+    : String(kiRows[7]?.[16] ?? sbCtx?.metadata?.crmTool ?? "None")
+  ).trim() || "None";
+  const crmDrives = (tabMetaRes?.isPureEntity
+    ? String(tabMetaRes.tenantKeyInfo?.crm_drives ?? sbCtx?.metadata?.crmDrives ?? "NA")
+    : String(kiRows[8]?.[16] ?? sbCtx?.metadata?.crmDrives ?? "NA")
+  ).trim() || "NA";
   const hasCrmCode = Boolean(String(job.project_code || "").trim());
   const isCrmBlocked = Boolean(
     job.extra_fields?._externalLinks?.crmDealId ||
@@ -7473,6 +7636,11 @@ export async function convertJobToVariableRetainerDirect(params = {}) {
       if (pipeExpInsErr) throw new Error(`Failed inserting converted pipeline expenses: ${pipeExpInsErr.message}`);
     }
 
+    await syncPureRetainerJobSemanticFormulasDirect_(supabase, sbCtx, {
+      tabName: "Pipeline",
+      jobIds: [job.id],
+      tenantKeyInfo: tabMetaRes?.isPureEntity ? tabMetaRes.tenantKeyInfo : null,
+    });
     if (maxOffset !== prevChildCount) {
       await repackClientBridgeLayoutMap(sbCtx, { tabNames: ["Pipeline"], recompute: false, forceForOffBridge: true });
     } else {

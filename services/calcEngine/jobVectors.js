@@ -219,11 +219,15 @@ function round2_(n) {
 /**
  * Resolves full IEEE-754 float precision for repeating fractions (e.g. 1/3, 1/11) when
  * Postgres `numeric(14,2)` truncated the stored scalar, while ensuring any post-sync user
- * edit to the relational scalar always wins over stale `rawCells` or `field_formulas`.
+ * edit to the relational scalar always wins over stale `semantic_formulas._exact`,
+ * `rawCells`, or `field_formulas`.
  */
-function resolveFullPrecisionAmount_(scalarVal, formulaStr, rawCells, rawCellIdx, fallback = 0) {
+function resolveFullPrecisionAmount_(scalarVal, formulaStr, rawCells, rawCellIdx, fallback = 0, exactFloatVal = undefined) {
   const scalarNum = resolveScalarOrPureFormula_(scalarVal, formulaStr, fallback);
   const s2 = round2_(scalarNum);
+  if (typeof exactFloatVal === "number" && Number.isFinite(exactFloatVal) && Math.abs(round2_(exactFloatVal) - s2) < 1e-6) {
+    return exactFloatVal;
+  }
   const f = String(formulaStr || "").trim();
   if (f.startsWith("=")) {
     const ev = evaluateSemanticFormula(f, null, { strictNoSheetCoords: false });
@@ -504,8 +508,9 @@ export function computeJobVectors({
     if (!customerName && !jobName && !jobType) continue;
 
     const jobFormulas = job.field_formulas || {};
-    const revenue = resolveFullPrecisionAmount_(job.revenue, jobFormulas.revenue, job.raw_scalars, 32, 0);
-    const directCosts = resolveFullPrecisionAmount_(job.direct_costs, jobFormulas.direct_costs, job.raw_scalars, 33, 0);
+    const jobExact = job.semantic_formulas?._exact || {};
+    const revenue = resolveFullPrecisionAmount_(job.revenue, jobFormulas.revenue, job.raw_scalars, 32, 0, jobExact.revenue);
+    const directCosts = resolveFullPrecisionAmount_(job.direct_costs, jobFormulas.direct_costs, job.raw_scalars, 33, 0, jobExact.direct_costs);
     const income = revenue - directCosts;
     const rowVatYes = isYes_(job.vat_applicable);
     const likelihoodPct = normalizeLikelihoodPct_(job.likelihood_pct, isPipeline ? "pipeline" : "confirmed");
@@ -576,66 +581,102 @@ export function computeJobVectors({
     const hnRevBooked = isProject ? revenue : revenue * bookedMonths;
     const hmIncBooked = isProject ? income : income * bookedMonths;
 
-    // Group job's invoices and expenses cleanly between parent (`row_offset === 0`) and child offsets (`row_offset > 0`)
-    const jobInvs = [...(invByJob.get(job.id) || [])].sort(
-      (a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0)
-    );
-    const jobExps = [...(expByJob.get(job.id) || [])].sort(
-      (a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0)
-    );
+    // Group job's invoices and expenses cleanly between parent and Fixed-Retainer child periods
+    const hasExplicitSlotOrder_ = (v) =>
+      v !== null && v !== undefined && v !== "" && Number.isInteger(Number(v));
+    const compareItemsOrder_ = (a, b) => {
+      const hasOrderA = hasExplicitSlotOrder_(a.slot_order);
+      const hasOrderB = hasExplicitSlotOrder_(b.slot_order);
+      const hasCoordA = a.row_offset !== null && a.row_offset !== undefined && a.slot_index !== null && a.slot_index !== undefined;
+      const hasCoordB = b.row_offset !== null && b.row_offset !== undefined && b.slot_index !== null && b.slot_index !== undefined;
+      if (hasOrderA && hasOrderB && Number(a.slot_order) !== Number(b.slot_order)) {
+        return Number(a.slot_order) - Number(b.slot_order);
+      }
+      if (hasCoordA && hasCoordB) {
+        return (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0);
+      }
+      return (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0);
+    };
+    const jobInvs = [...(invByJob.get(job.id) || [])].sort(compareItemsOrder_);
+    const jobExps = [...(expByJob.get(job.id) || [])].sort(compareItemsOrder_);
     const jobPeriods = [...(periodsByJobId.get(job.id) || [])].sort(
       (a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0)
     );
+    const isFixedScheduleRetainer =
+      !isPipeline && isRetainer && !/^\[varret/i.test(String(job.uneven_split || "").trim());
 
-    const resolveOffset_ = (row) => {
-      const ro = Number(row.row_offset) || 0;
-      if (ro > 0) return ro;
+    const periodKeyByOffset = new Map();
+    jobPeriods.forEach((p, idx) => {
+      const mo = Number(p.metadata?.sourceRowOffset);
+      const off = Number.isInteger(mo) && mo > 0 ? mo : (Number(p.period_index) ?? idx) + 1;
+      periodKeyByOffset.set(off, `id:${p.id}`);
+    });
+
+    const resolvePeriodKey_ = (row) => {
+      if (!isFixedScheduleRetainer) return null;
       if (row.retainer_period_id && periodById.has(row.retainer_period_id)) {
-        const p = periodById.get(row.retainer_period_id);
-        const mo = Number(p.metadata?.sourceRowOffset);
-        return Number.isInteger(mo) && mo > 0 ? mo : (Number(p.period_index) || 0) + 1;
+        return `id:${row.retainer_period_id}`;
       }
-      return 0;
+      const ro = Number(row.row_offset);
+      if (Number.isInteger(ro) && ro > 0) {
+        return periodKeyByOffset.get(ro) || `off:${ro}`;
+      }
+      return null;
+    };
+
+    const isPipelineOverflowItem_ = (row, sortedIdx) => {
+      if (!isPipeline) return false;
+      const hasRo = row.row_offset !== null && row.row_offset !== undefined && row.row_offset !== "";
+      if (hasRo) return (Number(row.row_offset) || 0) > 0;
+      return sortedIdx >= 3;
     };
 
     const parentInvs = [];
-    const childInvsByOffset = new Map();
-    for (const inv of jobInvs) {
-      const off = resolveOffset_(inv);
-      if (off === 0) parentInvs.push(inv);
+    const childInvsByKey = new Map();
+    for (let invIdx = 0; invIdx < jobInvs.length; invIdx++) {
+      const inv = jobInvs[invIdx];
+      if (isPipelineOverflowItem_(inv, invIdx)) continue;
+      const pKey = resolvePeriodKey_(inv);
+      if (!pKey) parentInvs.push(inv);
       else {
-        if (!childInvsByOffset.has(off)) childInvsByOffset.set(off, []);
-        childInvsByOffset.get(off).push(inv);
+        if (!childInvsByKey.has(pKey)) childInvsByKey.set(pKey, []);
+        childInvsByKey.get(pKey).push(inv);
       }
     }
 
     const parentExps = [];
-    const childExpsByOffset = new Map();
-    for (const exp of jobExps) {
-      const off = resolveOffset_(exp);
-      if (off === 0) parentExps.push(exp);
+    const childExpsByKey = new Map();
+    for (let expIdx = 0; expIdx < jobExps.length; expIdx++) {
+      const exp = jobExps[expIdx];
+      if (isPipelineOverflowItem_(exp, expIdx)) continue;
+      const pKey = resolvePeriodKey_(exp);
+      if (!pKey) parentExps.push(exp);
       else {
-        if (!childExpsByOffset.has(off)) childExpsByOffset.set(off, []);
-        childExpsByOffset.get(off).push(exp);
+        if (!childExpsByKey.has(pKey)) childExpsByKey.set(pKey, []);
+        childExpsByKey.get(pKey).push(exp);
       }
     }
 
     const buildInvoiceStreams_ = (invList, vatFlag, parentIsRetainerRow, esForRow) => {
       const streams = [];
-      for (const inv of invList) {
-        const slotIdx = Number(inv.slot_index) || 0;
-        const amt = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0);
+      for (let idx = 0; idx < invList.length; idx++) {
+        const inv = invList[idx];
+        const hasExplicitSlot = inv.slot_index !== null && inv.slot_index !== undefined;
+        const slotIdx = hasExplicitSlot ? Number(inv.slot_index) || 0 : idx;
+        const invExact = inv.semantic_formulas?._exact || {};
+        const amt = resolveFullPrecisionAmount_(inv.amount, inv.field_formulas?.amount, inv.raw_cells, 0, 0, invExact.amount);
         const recharged = resolveFullPrecisionAmount_(
           inv.of_which_recharged,
           inv.field_formulas?.of_which_recharged,
           inv.raw_cells,
           5,
-          0
+          0,
+          invExact.of_which_recharged
         );
         const sendSerial = parseDateToExcelSerial(inv.send_date);
         const daysToPay = toNum_(inv.days_to_pay, 0);
         const paySerial = sendSerial !== null ? sendSerial + daysToPay : null;
-        const isRecurringSlot0 = parentIsRetainerRow && slotIdx === 0;
+        const isRecurringPrimary = parentIsRetainerRow && idx === 0 && (!hasExplicitSlot || slotIdx === 0);
 
         const grossAmt = amt * probMult * (vatFlag ? 1 + vatRate : 1);
         const vatAmt = amt * probMult * (vatFlag ? vatRate : 0);
@@ -644,14 +685,14 @@ export function computeJobVectors({
         const payStart = paySerial !== null ? monthStartSerial(paySerial) : null;
         const payEnd =
           paySerial !== null
-            ? isRecurringSlot0
+            ? isRecurringPrimary
               ? eomonthSerial(paySerial, esForRow - 1)
               : eomonthSerial(paySerial, 0)
             : null;
         const sentStart = sendSerial !== null ? monthStartSerial(sendSerial) : null;
         const sentEnd =
           sendSerial !== null
-            ? isPipeline && isRecurringSlot0
+            ? isPipeline && isRecurringPrimary
               ? eomonthSerial(sendSerial, esForRow === 0 ? 0 : esForRow - 1)
               : eomonthSerial(sendSerial, 0)
             : null;
@@ -678,14 +719,17 @@ export function computeJobVectors({
 
     const buildExpenseStreams_ = (expList, parentIsRetainerRow, esForRow) => {
       const streams = [];
-      for (const exp of expList) {
-        const slotIdx = Number(exp.slot_index) || 0;
-        const amt = resolveFullPrecisionAmount_(exp.amount, exp.field_formulas?.amount, exp.raw_cells, 1, 0);
+      for (let idx = 0; idx < expList.length; idx++) {
+        const exp = expList[idx];
+        const hasExplicitSlot = exp.slot_index !== null && exp.slot_index !== undefined;
+        const slotIdx = hasExplicitSlot ? Number(exp.slot_index) || 0 : idx;
+        const expExact = exp.semantic_formulas?._exact || {};
+        const amt = resolveFullPrecisionAmount_(exp.amount, exp.field_formulas?.amount, exp.raw_cells, 1, 0, expExact.amount);
         const recSerial = parseDateToExcelSerial(exp.received_date);
         const daysToPay = toNum_(exp.days_to_pay, 0);
         const paySerial = recSerial !== null ? recSerial + daysToPay : null;
         const expVatYes = isYes_(exp.vat_applicable);
-        const isRecurringSlot0 = parentIsRetainerRow && slotIdx === 0;
+        const isRecurringPrimary = parentIsRetainerRow && idx === 0 && (!hasExplicitSlot || slotIdx === 0);
 
         const grossAmt = amt * probMult * (expVatYes ? 1 + vatRate : 1);
         const vatAmt = amt * probMult * (expVatYes ? vatRate : 0);
@@ -694,14 +738,14 @@ export function computeJobVectors({
         const recStart = recSerial !== null ? monthStartSerial(recSerial) : null;
         const recEnd =
           recSerial !== null
-            ? isRecurringSlot0
+            ? isRecurringPrimary
               ? eomonthSerial(recSerial, esForRow - 1)
               : eomonthSerial(recSerial, 0)
             : null;
         const payStart = paySerial !== null ? monthStartSerial(paySerial) : null;
         const payEnd =
           paySerial !== null
-            ? isRecurringSlot0
+            ? isRecurringPrimary
               ? eomonthSerial(paySerial, esForRow - 1)
               : eomonthSerial(paySerial, 0)
             : null;
@@ -767,34 +811,52 @@ export function computeJobVectors({
       invoiceStreams: buildInvoiceStreams_(parentInvs, rowVatYes, isRetainer, esMonths),
       expenseStreams: buildExpenseStreams_(parentExps, isRetainer, esMonths),
     };
-    const pSlot0 = parentVector.invoiceStreams.find((s) => s.slotIndex === 0);
+    const pSlot0 = parentVector.invoiceStreams[0];
     parentVector.slot1InvAmount = pSlot0 ? pSlot0.netAmt : 0;
     vectors.push(parentVector);
 
     // Emit Confirmed Fixed-Retainer Child Row Vectors (never present in Pipeline)
-    if (!isPipeline) {
-      const periodByOffset = new Map();
-      for (const p of jobPeriods) {
+    if (isFixedScheduleRetainer) {
+      const childEntries = [];
+      const coveredPeriodKeys = new Set();
+      jobPeriods.forEach((p, idx) => {
+        const key = `id:${p.id}`;
+        coveredPeriodKeys.add(key);
         const mo = Number(p.metadata?.sourceRowOffset);
-        const off = Number.isInteger(mo) && mo > 0 ? mo : (Number(p.period_index) || 0) + 1;
-        periodByOffset.set(off, p);
+        const off = Number.isInteger(mo) && mo > 0 ? mo : (Number(p.period_index) || idx) + 1;
+        childEntries.push({
+          sortIdx: Number(p.period_index) ?? idx,
+          off,
+          periodRec: p,
+          cInvs: childInvsByKey.get(key) || [],
+          cExps: childExpsByKey.get(key) || [],
+        });
+      });
+      for (const key of new Set([...childInvsByKey.keys(), ...childExpsByKey.keys()])) {
+        if (coveredPeriodKeys.has(key)) continue;
+        const off = key.startsWith("off:") ? parseInt(key.slice(4), 10) : 999999;
+        childEntries.push({
+          sortIdx: off - 1,
+          off,
+          periodRec: null,
+          cInvs: childInvsByKey.get(key) || [],
+          cExps: childExpsByKey.get(key) || [],
+        });
       }
-      const allOffsets = new Set([...childInvsByOffset.keys(), ...childExpsByOffset.keys(), ...periodByOffset.keys()]);
-      const sortedOffsets = [...allOffsets].filter((n) => Number.isInteger(n) && n > 0).sort((a, b) => a - b);
+      childEntries.sort((a, b) => (a.off - b.off) || (a.sortIdx - b.sortIdx));
 
       let runningPrevApNet = 0;
 
-      for (const off of sortedOffsets) {
-        const cInvs = childInvsByOffset.get(off) || [];
-        const cExps = childExpsByOffset.get(off) || [];
-        const periodRec = periodByOffset.get(off) || null;
+      for (const entry of childEntries) {
+        const { off, periodRec, cInvs, cExps } = entry;
         // When `pulse_retainer_periods` row exists, its `vat_applicable` explicitly stores Confirmed!AI ("" => No VAT);
-        // only fall back to parent VAT when no `retainer_periods` record exists for that offset.
+        // only fall back to parent VAT when no `retainer_periods` record exists for that period.
         const childVatYes = periodRec ? isYes_(periodRec.vat_applicable) : rowVatYes;
 
-        const cSlot0 = cInvs.find((i) => (Number(i.slot_index) || 0) === 0);
+        const cSlot0 = cInvs[0] || null;
+        const cSlot0Exact = cSlot0?.semantic_formulas?._exact || {};
         const cAp = cSlot0
-          ? resolveFullPrecisionAmount_(cSlot0.amount, cSlot0.field_formulas?.amount, cSlot0.raw_cells, 0, 0)
+          ? resolveFullPrecisionAmount_(cSlot0.amount, cSlot0.field_formulas?.amount, cSlot0.raw_cells, 0, 0, cSlot0Exact.amount)
           : 0;
         const cAu = cSlot0
           ? resolveFullPrecisionAmount_(
@@ -802,7 +864,8 @@ export function computeJobVectors({
               cSlot0.field_formulas?.of_which_recharged,
               cSlot0.raw_cells,
               5,
-              0
+              0,
+              cSlot0Exact.of_which_recharged
             )
           : 0;
         const cApNet = cAp - cAu;
@@ -825,7 +888,7 @@ export function computeJobVectors({
             }
             cEt = cApNet / Math.max(1, cEs);
             const totalChildExp = cExps.reduce(
-              (acc, ex) => acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0),
+              (acc, ex) => acc + resolveFullPrecisionAmount_(ex.amount, ex.field_formulas?.amount, ex.raw_cells, 1, 0, ex.semantic_formulas?._exact?.amount),
               0
             );
             cEu = cEt - totalChildExp / Math.max(1, cEs);

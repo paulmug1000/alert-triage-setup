@@ -148,6 +148,12 @@ export const KEYINFO_CELL_TO_FIELD = Object.freeze({
   B17: "primary_currency",
   B20: "cashflow_contractors_method",
   D8: "direct_costs_mode",
+  D11: "job_costing_style",
+  D12: "standard_charge_out_rate",
+  D13: "contractor_day_rate",
+  D15: "revenue_spread_method",
+  D16: "uneven_split",
+  D18: "no_end_date_retainer_months",
   D21: "recharged_expenses_delivery_pct",
   F11: "profit_share_pct",
   G1: "recon_sheet_url",
@@ -900,6 +906,94 @@ function tokenizeSemanticExpr_(expr) {
   return { ok: true, tokens };
 }
 
+const SEMANTIC_EPOCH_UTC_MS_ = Date.UTC(1899, 11, 30);
+const SEMANTIC_MS_PER_DAY_ = 86400000;
+const SEMANTIC_MONTH_ABBR_ = {
+  jan: 0,
+  feb: 1,
+  mar: 2,
+  apr: 3,
+  may: 4,
+  jun: 5,
+  jul: 6,
+  aug: 7,
+  sep: 8,
+  oct: 9,
+  nov: 10,
+  dec: 11,
+};
+
+function parseFormulaDateSerial_(v) {
+  if (typeof v === "number") {
+    return Number.isFinite(v) ? Math.floor(v) : null;
+  }
+  if (v === null || v === undefined || v === "") return null;
+  const s = String(v).trim();
+  if (!s) return null;
+  if (/^-?\d+(?:\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) ? Math.floor(n) : null;
+  }
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  if (iso) {
+    return Math.round((Date.UTC(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3])) - SEMANTIC_EPOCH_UTC_MS_) / SEMANTIC_MS_PER_DAY_);
+  }
+  const dmy = s.match(/^(\d{1,2})[-/\s]([A-Za-z]{3})[-/\s](\d{2,4})$/);
+  if (dmy) {
+    const mIdx = SEMANTIC_MONTH_ABBR_[dmy[2].toLowerCase()];
+    if (mIdx !== undefined) {
+      let yr = Number(dmy[3]);
+      if (yr < 100) yr += 2000;
+      return Math.round((Date.UTC(yr, mIdx, Number(dmy[1])) - SEMANTIC_EPOCH_UTC_MS_) / SEMANTIC_MS_PER_DAY_);
+    }
+  }
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return Math.round(
+      (Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate()) - SEMANTIC_EPOCH_UTC_MS_) /
+        SEMANTIC_MS_PER_DAY_
+    );
+  }
+  return null;
+}
+
+function serialToUtcDate_(serial) {
+  return new Date(SEMANTIC_EPOCH_UTC_MS_ + Math.trunc(serial) * SEMANTIC_MS_PER_DAY_);
+}
+
+function datePartsToSerial_(year, monthZeroBased, day) {
+  return Math.round((Date.UTC(year, monthZeroBased, day) - SEMANTIC_EPOCH_UTC_MS_) / SEMANTIC_MS_PER_DAY_);
+}
+
+function eomonthFormulaSerial_(startVal, monthsOffset) {
+  const ser = parseFormulaDateSerial_(startVal);
+  if (ser === null) return 0;
+  const d = serialToUtcDate_(ser);
+  const off = Math.trunc(toEvalNum_(monthsOffset));
+  return datePartsToSerial_(d.getUTCFullYear(), d.getUTCMonth() + off + 1, 0);
+}
+
+function edateFormulaSerial_(startVal, monthsOffset) {
+  const ser = parseFormulaDateSerial_(startVal);
+  if (ser === null) return 0;
+  const d = serialToUtcDate_(ser);
+  const off = Math.trunc(toEvalNum_(monthsOffset));
+  const targetFirst = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + off, 1));
+  const lastDayOfTargetMonth = new Date(Date.UTC(targetFirst.getUTCFullYear(), targetFirst.getUTCMonth() + 1, 0)).getUTCDate();
+  return datePartsToSerial_(
+    targetFirst.getUTCFullYear(),
+    targetFirst.getUTCMonth(),
+    Math.min(d.getUTCDate(), lastDayOfTargetMonth)
+  );
+}
+
+function toConcatString_(v) {
+  if (v === null || v === undefined || v === "") return "";
+  if (typeof v === "boolean") return v ? "TRUE" : "FALSE";
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
+  return String(v);
+}
+
 function toEvalNum_(v) {
   if (typeof v === "number") return Number.isFinite(v) ? v : 0;
   if (typeof v === "boolean") return v ? 1 : 0;
@@ -917,6 +1011,12 @@ function isEvalTruthy_(v) {
 }
 
 function compareValues_(a, b) {
+  const isBlankA = a === null || a === undefined || a === "";
+  const isBlankB = b === null || b === undefined || b === "";
+  if (isBlankA && isBlankB) return 0;
+  if (isBlankA || isBlankB) {
+    return String(a ?? "").toLowerCase().localeCompare(String(b ?? "").toLowerCase());
+  }
   if (typeof a === "string" && typeof b === "string") {
     return a.toLowerCase().localeCompare(b.toLowerCase());
   }
@@ -1066,6 +1166,61 @@ export function evaluateSemanticFormula(expr, resolveMetricFn = null, options = 
         const v = argNodes[0] ? evalArg(argNodes[0]) : null;
         return typeof v === "number" && Number.isFinite(v);
       }
+      case "ISBLANK": {
+        const v = argNodes[0] ? evalArg(argNodes[0]) : "";
+        return v === null || v === undefined || v === "";
+      }
+      case "IFNA": {
+        try {
+          const val = argNodes[0] ? evalArg(argNodes[0]) : 0;
+          if (typeof val === "string" && val.trim().toUpperCase() === "#N/A") {
+            return argNodes[1] ? evalArg(argNodes[1]) : 0;
+          }
+          return val;
+        } catch (err) {
+          if (err?.code === "CYCLE_DETECTED") throw err;
+          return argNodes[1] ? evalArg(argNodes[1]) : 0;
+        }
+      }
+      case "EOMONTH": {
+        const start = argNodes[0] ? evalArg(argNodes[0]) : 0;
+        const off = argNodes[1] ? evalArg(argNodes[1]) : 0;
+        return eomonthFormulaSerial_(start, off);
+      }
+      case "EDATE": {
+        const start = argNodes[0] ? evalArg(argNodes[0]) : 0;
+        const off = argNodes[1] ? evalArg(argNodes[1]) : 0;
+        return edateFormulaSerial_(start, off);
+      }
+      case "DATE": {
+        const y = Math.trunc(toEvalNum_(argNodes[0] ? evalArg(argNodes[0]) : 1900));
+        const m = Math.trunc(toEvalNum_(argNodes[1] ? evalArg(argNodes[1]) : 1));
+        const d = Math.trunc(toEvalNum_(argNodes[2] ? evalArg(argNodes[2]) : 1));
+        const yr = y >= 0 && y < 1900 ? 1900 + y : y;
+        return datePartsToSerial_(yr, m - 1, d);
+      }
+      case "YEAR": {
+        const ser = parseFormulaDateSerial_(argNodes[0] ? evalArg(argNodes[0]) : 0);
+        if (ser === null) return 1900;
+        return serialToUtcDate_(ser).getUTCFullYear();
+      }
+      case "MONTH": {
+        const ser = parseFormulaDateSerial_(argNodes[0] ? evalArg(argNodes[0]) : 0);
+        if (ser === null) return 1;
+        return serialToUtcDate_(ser).getUTCMonth() + 1;
+      }
+      case "DAY": {
+        const ser = parseFormulaDateSerial_(argNodes[0] ? evalArg(argNodes[0]) : 0);
+        if (ser === null) return 1;
+        return serialToUtcDate_(ser).getUTCDate();
+      }
+      case "TODAY": {
+        const nowStr = new Date().toLocaleDateString("en-CA", { timeZone: "Europe/London" });
+        return parseFormulaDateSerial_(nowStr) || 0;
+      }
+      case "CONCAT":
+      case "CONCATENATE":
+        return argNodes.map((n) => toConcatString_(evalArg(n))).join("");
       case "N":
         return toEvalNum_(argNodes[0] ? evalArg(argNodes[0]) : 0);
       default:
@@ -1202,7 +1357,7 @@ export function evaluateSemanticFormula(expr, resolveMetricFn = null, options = 
       case "PCT":
         return toEvalNum_(evalAst(node.arg, depth + 1)) / 100;
       case "CONCAT":
-        return String(evalAst(node.left, depth + 1) ?? "") + String(evalAst(node.right, depth + 1) ?? "");
+        return toConcatString_(evalAst(node.left, depth + 1)) + toConcatString_(evalAst(node.right, depth + 1));
       case "CMP": {
         const cmp = compareValues_(evalAst(node.left, depth + 1), evalAst(node.right, depth + 1));
         if (node.op === "=") return cmp === 0;

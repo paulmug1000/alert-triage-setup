@@ -22,7 +22,14 @@ import {
 } from "./relationalJobsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { evaluateJobCostingTabFormulasInMemory } from "./nativeGridWorkspace.js";
-import { JOB_COL_TO_FIELD } from "./phase8BridgeLayoutService.js";
+import { JOB_COL_TO_FIELD, INVOICE_REL_TO_FIELD, EXPENSE_REL_TO_FIELD } from "./phase8BridgeLayoutService.js";
+import { resolveStage2WriteMode_ } from "./masterEngineCore.js";
+import {
+  compileJobEntityA1FormulaToSemantic,
+  evaluateJobSemanticFormulasInMemory,
+  getCompilerJobColToFieldMap,
+  getCompilerJobFieldToColMap,
+} from "./sheetBridge/sheetBridgeFormulaCompiler.js";
 import { isNoEndDateSentinel, toSheetDateFormat } from "../utils/helpers.js";
 
 if (typeof window !== "undefined") {
@@ -139,15 +146,359 @@ function valuesEqualLoose_(a, b, { isDateCol = false } = {}) {
  * Returns `true` if `custom_formulas` or `field_formulas` contains at least one
  * active `"="` spreadsheet formula (excluding `"fg:"` formatting entries).
  */
-export function hasActiveEqualsFormula_(customFormulas = null, fieldFormulas = null) {
-  for (const map of [customFormulas, fieldFormulas]) {
+export function hasActiveEqualsFormula_(customFormulas = null, fieldFormulas = null, semanticFormulas = null) {
+  for (const map of [customFormulas, fieldFormulas, semanticFormulas]) {
     if (!map || typeof map !== "object") continue;
     for (const [k, v] of Object.entries(map)) {
-      if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:")) continue;
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || k.startsWith("_")) continue;
       if (isFormulaStr_(v)) return true;
     }
   }
   return false;
+}
+
+const JOB_COMPILER_COLS_INV = {
+  amount: 0,
+  invoice_ref: 1,
+  send_date: 2,
+  days_to_pay: 3,
+  status: 4,
+  of_which_recharged: 5,
+  cost_month: 6,
+};
+
+const JOB_COMPILER_COLS_EXP = {
+  description: 0,
+  amount: 1,
+  vat_applicable: 2,
+  received_date: 3,
+  date: 3,
+  days_to_pay: 4,
+  status: 5,
+  external_app_id: 6,
+};
+
+function buildPureEntityFormulaStatesForTab_({
+  tabName,
+  placedJobs,
+  isJobCostingDefault,
+}) {
+  const peerByRow1 = new Map();
+  for (const pj of placedJobs) {
+    const isJc = isJobCostingDefault || Boolean(pj.job?.is_job_costing);
+    const invIdBySlotParent = new Map();
+    const expIdBySlotParent = new Map();
+    const invIdByRowAndSlot = new Map();
+    const expIdByRowAndSlot = new Map();
+    for (const m of pj.mappedInvMeta || []) {
+      const r1 = pj.baseRow + (Number(m.rowOffset) || 0);
+      if (!invIdByRowAndSlot.has(r1)) invIdByRowAndSlot.set(r1, new Map());
+      invIdByRowAndSlot.get(r1).set(m.slotIndex, m.item?.id);
+      if ((Number(m.rowOffset) || 0) === 0) invIdBySlotParent.set(m.slotIndex, m.item?.id);
+    }
+    for (const m of pj.mappedExpMeta || []) {
+      const r1 = pj.baseRow + (Number(m.rowOffset) || 0);
+      if (!expIdByRowAndSlot.has(r1)) expIdByRowAndSlot.set(r1, new Map());
+      expIdByRowAndSlot.get(r1).set(m.slotIndex, m.item?.id);
+      if ((Number(m.rowOffset) || 0) === 0) expIdBySlotParent.set(m.slotIndex, m.item?.id);
+    }
+    peerByRow1.set(pj.baseRow, {
+      entityType: "job",
+      jobId: pj.job?.id,
+      isJobCosting: isJc,
+      invIdBySlot: invIdBySlotParent,
+      expIdBySlot: expIdBySlotParent,
+    });
+    for (const p of pj.periods || []) {
+      const pIdx = Number(p.period_index);
+      const off = Number.isInteger(pIdx) && pj.periodBaseOffByIdx?.has(pIdx) ? pj.periodBaseOffByIdx.get(pIdx) : pIdx + 1;
+      const pRow1 = pj.baseRow + off;
+      if (!peerByRow1.has(pRow1)) {
+        peerByRow1.set(pRow1, {
+          entityType: "retainer_period",
+          jobId: pj.job?.id,
+          periodId: p.id,
+          isJobCosting: isJc,
+          invIdBySlot: invIdByRowAndSlot.get(pRow1) || new Map(),
+          expIdBySlot: expIdByRowAndSlot.get(pRow1) || new Map(),
+        });
+      }
+    }
+    for (let off = 1; off <= Math.max(0, Number(pj.maxChild) || 0); off++) {
+      const cRow1 = pj.baseRow + off;
+      if (!peerByRow1.has(cRow1)) {
+        peerByRow1.set(cRow1, {
+          entityType: "child_row",
+          jobId: pj.job?.id,
+          isJobCosting: isJc,
+          invIdBySlot: invIdByRowAndSlot.get(cRow1) || new Map(),
+          expIdBySlot: expIdByRowAndSlot.get(cRow1) || new Map(),
+        });
+      }
+    }
+  }
+
+  const states = [];
+  const jobsById = new Map();
+  const invsById = new Map();
+  const expsById = new Map();
+  const periodsById = new Map();
+  const invByOrderByJobId = new Map();
+  const expByOrderByJobId = new Map();
+  const hasExplicitSlotOrder_ = (v) =>
+    v !== null && v !== undefined && v !== "" && Number.isInteger(Number(v)) && Number(v) >= 0;
+  const resolveUniqueSlotOrders_ = (metaList) => {
+    const used = new Set();
+    let nextFree = 0;
+    return (metaList || []).map((m) => {
+      const rawOrder = m?.item?.slot_order;
+      if (hasExplicitSlotOrder_(rawOrder)) {
+        const n = Number(rawOrder);
+        if (!used.has(n)) {
+          used.add(n);
+          return n;
+        }
+      }
+      while (used.has(nextFree)) nextFree++;
+      used.add(nextFree);
+      return nextFree++;
+    });
+  };
+
+  for (const pj of placedJobs) {
+    const job = pj.job;
+    const isJc = isJobCostingDefault || Boolean(job?.is_job_costing);
+    const colToField = getCompilerJobColToFieldMap(isJc);
+    const clonedJob = {
+      ...job,
+      raw_scalars: job.raw_scalars && typeof job.raw_scalars === "object" ? { ...job.raw_scalars } : {},
+      extra_fields: job.extra_fields && typeof job.extra_fields === "object" ? { ...job.extra_fields } : {},
+      semantic_formulas: job.semantic_formulas && typeof job.semantic_formulas === "object" ? { ...job.semantic_formulas } : {},
+    };
+    if (clonedJob.semantic_formulas._exact) {
+      clonedJob.semantic_formulas._exact = { ...clonedJob.semantic_formulas._exact };
+    }
+    if (clonedJob.semantic_formulas._computed) {
+      clonedJob.semantic_formulas._computed = { ...clonedJob.semantic_formulas._computed };
+    }
+
+    const invResolvedOrders = resolveUniqueSlotOrders_(pj.mappedInvMeta);
+    const expResolvedOrders = resolveUniqueSlotOrders_(pj.mappedExpMeta);
+    const invPlacements = (pj.mappedInvMeta || []).map((m, idx) => ({
+      invoice: { ...m.item, slot_order: invResolvedOrders[idx] },
+      rowNum: pj.baseRow + (Number(m.rowOffset) || 0),
+      rowOffset: Number(m.rowOffset) || 0,
+      slotIndex: Number(m.slotIndex) || 0,
+    }));
+    const expPlacements = (pj.mappedExpMeta || []).map((m, idx) => ({
+      expense: { ...m.item, slot_order: expResolvedOrders[idx] },
+      rowNum: pj.baseRow + (Number(m.rowOffset) || 0),
+      rowOffset: Number(m.rowOffset) || 0,
+      slotIndex: Number(m.slotIndex) || 0,
+    }));
+
+    // Auto-compile legacy `field_formulas` and `custom_formulas` (`0:col`) when semantic entry missing
+    for (const [fName, expr] of Object.entries(job.field_formulas || {})) {
+      if (PROTOTYPE_KEYS.has(fName) || fName.startsWith("_") || !isFormulaStr_(expr)) continue;
+      if (!clonedJob.semantic_formulas[fName]) {
+        const comp = compileJobEntityA1FormulaToSemantic(expr, {
+          tabName,
+          isJobCosting: isJc,
+          entityType: "job",
+          parentRow1: pj.baseRow,
+          invPlacements,
+          expPlacements,
+          peerByRow1,
+        });
+        if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+          clonedJob.semantic_formulas[fName] = comp.semanticFormula;
+        }
+      }
+    }
+    for (const [k, expr] of Object.entries(job.custom_formulas || {})) {
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || !isFormulaStr_(expr)) continue;
+      const colon = k.indexOf(":");
+      if (colon <= 0) continue;
+      const off = parseInt(k.slice(0, colon), 10);
+      const col = parseInt(k.slice(colon + 1), 10);
+      if (!Number.isInteger(off) || off < 0 || !Number.isInteger(col)) continue;
+      const fName = colToField[col];
+      if (!fName || PROTOTYPE_KEYS.has(fName)) continue;
+      if (off === 0) {
+        if (!clonedJob.semantic_formulas[fName]) {
+          const comp = compileJobEntityA1FormulaToSemantic(expr, {
+            tabName,
+            isJobCosting: isJc,
+            entityType: "job",
+            parentRow1: pj.baseRow,
+            invPlacements,
+            expPlacements,
+            peerByRow1,
+          });
+          if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+            clonedJob.semantic_formulas[fName] = comp.semanticFormula;
+          }
+        }
+      } else {
+        const comp = compileJobEntityA1FormulaToSemantic(expr, {
+          tabName,
+          isJobCosting: isJc,
+          entityType: "job",
+          parentRow1: pj.baseRow + off,
+          invPlacements,
+          expPlacements,
+          peerByRow1,
+        });
+        if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+          if (!clonedJob.semantic_formulas._child || typeof clonedJob.semantic_formulas._child !== "object") {
+            clonedJob.semantic_formulas._child = {};
+          }
+          if (!clonedJob.semantic_formulas._child[k]) {
+            clonedJob.semantic_formulas._child[k] = comp.semanticFormula;
+          }
+        }
+      }
+    }
+
+    const jobInvByOrder = new Map();
+    const clonedInvs = (pj.mappedInvMeta || []).map((m, idx) => {
+      const inv = m.item;
+      const ord = invResolvedOrders[idx];
+      const cloned = {
+        ...inv,
+        slot_order: ord,
+        raw_cells: Array.isArray(inv.raw_cells) ? [...inv.raw_cells] : [],
+        semantic_formulas: inv.semantic_formulas && typeof inv.semantic_formulas === "object" ? { ...inv.semantic_formulas } : {},
+      };
+      if (cloned.semantic_formulas._exact) cloned.semantic_formulas._exact = { ...cloned.semantic_formulas._exact };
+      const r1 = pj.baseRow + (Number(m.rowOffset) || 0);
+      for (const [fName, expr] of Object.entries(inv.field_formulas || {})) {
+        if (!PROTOTYPE_KEYS.has(fName) && !fName.startsWith("_") && isFormulaStr_(expr) && !cloned.semantic_formulas[fName]) {
+          const comp = compileJobEntityA1FormulaToSemantic(expr, {
+            tabName,
+            isJobCosting: isJc,
+            entityType: "job_invoice",
+            parentRow1: pj.baseRow,
+            itemRow1: r1,
+            slotIndex: m.slotIndex,
+            invPlacements,
+            expPlacements,
+            peerByRow1,
+          });
+          if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+            cloned.semantic_formulas[fName] = comp.semanticFormula;
+          }
+        }
+      }
+      for (const [k, expr] of Object.entries(inv.custom_formulas || {})) {
+        if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || !isFormulaStr_(expr)) continue;
+        const rel = parseInt(k, 10);
+        const fName = INVOICE_REL_TO_FIELD.get(rel);
+        if (!fName || cloned.semantic_formulas[fName]) continue;
+        const comp = compileJobEntityA1FormulaToSemantic(expr, {
+          tabName,
+          isJobCosting: isJc,
+          entityType: "job_invoice",
+          parentRow1: pj.baseRow,
+          itemRow1: r1,
+          slotIndex: m.slotIndex,
+          invPlacements,
+          expPlacements,
+          peerByRow1,
+        });
+        if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+          cloned.semantic_formulas[fName] = comp.semanticFormula;
+        }
+      }
+      if (cloned.id) invsById.set(cloned.id, cloned);
+      jobInvByOrder.set(ord, cloned);
+      return { cloned, orig: inv, rowOffset: m.rowOffset, slotIndex: m.slotIndex };
+    });
+
+    const jobExpByOrder = new Map();
+    const clonedExps = (pj.mappedExpMeta || []).map((m, idx) => {
+      const exp = m.item;
+      const ord = expResolvedOrders[idx];
+      const cloned = {
+        ...exp,
+        slot_order: ord,
+        raw_cells: Array.isArray(exp.raw_cells) ? [...exp.raw_cells] : [],
+        semantic_formulas: exp.semantic_formulas && typeof exp.semantic_formulas === "object" ? { ...exp.semantic_formulas } : {},
+      };
+      if (cloned.semantic_formulas._exact) cloned.semantic_formulas._exact = { ...cloned.semantic_formulas._exact };
+      const r1 = pj.baseRow + (Number(m.rowOffset) || 0);
+      for (const [fName, expr] of Object.entries(exp.field_formulas || {})) {
+        if (!PROTOTYPE_KEYS.has(fName) && !fName.startsWith("_") && isFormulaStr_(expr) && !cloned.semantic_formulas[fName]) {
+          const comp = compileJobEntityA1FormulaToSemantic(expr, {
+            tabName,
+            isJobCosting: isJc,
+            entityType: "job_expense",
+            parentRow1: pj.baseRow,
+            itemRow1: r1,
+            slotIndex: m.slotIndex,
+            invPlacements,
+            expPlacements,
+            peerByRow1,
+          });
+          if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+            cloned.semantic_formulas[fName] = comp.semanticFormula;
+          }
+        }
+      }
+      for (const [k, expr] of Object.entries(exp.custom_formulas || {})) {
+        if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || !isFormulaStr_(expr)) continue;
+        const rel = parseInt(k, 10);
+        const fName = EXPENSE_REL_TO_FIELD.get(rel);
+        if (!fName || cloned.semantic_formulas[fName]) continue;
+        const comp = compileJobEntityA1FormulaToSemantic(expr, {
+          tabName,
+          isJobCosting: isJc,
+          entityType: "job_expense",
+          parentRow1: pj.baseRow,
+          itemRow1: r1,
+          slotIndex: m.slotIndex,
+          invPlacements,
+          expPlacements,
+          peerByRow1,
+        });
+        if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+          cloned.semantic_formulas[fName] = comp.semanticFormula;
+        }
+      }
+      if (cloned.id) expsById.set(cloned.id, cloned);
+      jobExpByOrder.set(ord, cloned);
+      return { cloned, orig: exp, rowOffset: m.rowOffset, slotIndex: m.slotIndex };
+    });
+
+    const clonedPeriods = (pj.periods || []).map((p) => {
+      const cloned = {
+        ...p,
+        semantic_formulas: p.semantic_formulas && typeof p.semantic_formulas === "object" ? { ...p.semantic_formulas } : {},
+      };
+      if (cloned.id) periodsById.set(cloned.id, cloned);
+      return cloned;
+    });
+
+    if (clonedJob.id) {
+      jobsById.set(clonedJob.id, clonedJob);
+      invByOrderByJobId.set(clonedJob.id, jobInvByOrder);
+      expByOrderByJobId.set(clonedJob.id, jobExpByOrder);
+    }
+    states.push({
+      pj,
+      isJc,
+      origJob: job,
+      clonedJob,
+      clonedInvs,
+      clonedExps,
+      clonedPeriods,
+    });
+  }
+
+  return {
+    states,
+    peerData: { jobsById, invsById, expsById, periodsById, invByOrderByJobId, expByOrderByJobId },
+  };
 }
 
 function collectFormulaKeysForEntity_(customFormulas = null, fieldFormulas = null, fieldToKeyFn = null) {
@@ -212,19 +563,19 @@ export async function syncRelationalJobCustomFormulasDirect_(
     // Fast path: skip tab if no job, invoice, or expense has any active "=" formula
     let anyActiveFormula = false;
     for (const job of jobs) {
-      if (hasActiveEqualsFormula_(job.custom_formulas, job.field_formulas)) {
+      if (hasActiveEqualsFormula_(job.custom_formulas, job.field_formulas, job.semantic_formulas)) {
         anyActiveFormula = true;
         break;
       }
       for (const inv of jobsBundle.invoicesByJobId?.get(job.id) || []) {
-        if (hasActiveEqualsFormula_(inv.custom_formulas, inv.field_formulas)) {
+        if (hasActiveEqualsFormula_(inv.custom_formulas, inv.field_formulas, inv.semantic_formulas)) {
           anyActiveFormula = true;
           break;
         }
       }
       if (anyActiveFormula) break;
       for (const exp of jobsBundle.expensesByJobId?.get(job.id) || []) {
-        if (hasActiveEqualsFormula_(exp.custom_formulas, exp.field_formulas)) {
+        if (hasActiveEqualsFormula_(exp.custom_formulas, exp.field_formulas, exp.semantic_formulas)) {
           anyActiveFormula = true;
           break;
         }
@@ -245,7 +596,239 @@ export async function syncRelationalJobCustomFormulasDirect_(
       retainerPeriodsByJobId: jobsBundle.retainerPeriodsByJobId,
       seriesById: jobsBundle.relLookup?.seriesById,
       bridgeLayoutByEntityKey,
+      tabName,
     });
+
+    if (resolveStage2WriteMode_(ctx) === "pure_entity") {
+      const { states, peerData } = buildPureEntityFormulaStatesForTab_({
+        tabName,
+        placedJobs,
+        isJobCostingDefault: isJobCosting,
+      });
+
+      const jobUpdates = [];
+      const invUpdates = [];
+      const expUpdates = [];
+
+      for (const st of states) {
+        const evalRes = evaluateJobSemanticFormulasInMemory({
+          job: st.clonedJob,
+          invoices: st.clonedInvs.map((x) => x.cloned),
+          expenses: st.clonedExps.map((x) => x.cloned),
+          retainerPeriods: st.clonedPeriods,
+          tenantKeyInfo: tki || {},
+          peerData,
+        });
+
+        const evJob = evalRes.job;
+        if (evJob.id) peerData.jobsById.set(evJob.id, evJob);
+        const pInvByOrd = evJob.id ? peerData.invByOrderByJobId?.get(evJob.id) : null;
+        for (const evInv of evalRes.invoices || []) {
+          if (evInv.id) peerData.invsById.set(evInv.id, evInv);
+          if (pInvByOrd && Number.isInteger(Number(evInv.slot_order))) {
+            pInvByOrd.set(Number(evInv.slot_order), evInv);
+          }
+        }
+        const pExpByOrd = evJob.id ? peerData.expByOrderByJobId?.get(evJob.id) : null;
+        for (const evExp of evalRes.expenses || []) {
+          if (evExp.id) peerData.expsById.set(evExp.id, evExp);
+          if (pExpByOrd && Number.isInteger(Number(evExp.slot_order))) {
+            pExpByOrd.set(Number(evExp.slot_order), evExp);
+          }
+        }
+        const jobPatch = {};
+        const scalarColsToCheck = [
+          "revenue",
+          "direct_costs",
+          "recharged_expenses",
+          "jc_job_revenue",
+          "jc_likelihood_input",
+          "jc_contractor_costs",
+          "jc_external_costs",
+          "jc_prop_succ_fee_pct",
+          "likelihood_pct",
+          "date_confirmed",
+          "start_date",
+          "end_date",
+          "jc_start_date",
+          "jc_end_date",
+          "jc_fixed_variable",
+          "jc_prop_succ_fee_rec",
+          "jc_inv_no",
+        ];
+        const fieldToCol = getCompilerJobFieldToColMap(st.isJc);
+        const nextScalars = { ...evJob.raw_scalars };
+        let scalarsChanged = JSON.stringify(st.origJob.raw_scalars || {}) !== JSON.stringify(nextScalars);
+        const nextExtra = { ...evJob.extra_fields };
+        let extraChanged = false;
+        const childSem = evJob.semantic_formulas?._child;
+        if (childSem && typeof childSem === "object") {
+          const singleEval = await import("./semanticFormulaService.js");
+          const colToFieldJc = getCompilerJobColToFieldMap(st.isJc);
+          for (const [k, semExpr] of Object.entries(childSem)) {
+            if (PROTOTYPE_KEYS.has(k) || typeof semExpr !== "string" || !semExpr.trim().startsWith("=")) continue;
+            const colon = k.indexOf(":");
+            if (colon <= 0) continue;
+            const col = parseInt(k.slice(colon + 1), 10);
+            const cRes = singleEval.evaluateSemanticFormula(semExpr, (refKey) => {
+              const parts = String(refKey || "").split(".");
+              if (parts.some((p) => PROTOTYPE_KEYS.has(p))) return 0;
+              if (parts[0] === "keyinfo" && parts.length === 2) return tki?.[parts[1]] ?? "";
+              if (parts[0] === "job" && parts.length === 2) return evJob?.[parts[1]] ?? nextScalars[String(fieldToCol[parts[1]])] ?? "";
+              if (parts[0] === "job_ref" && parts.length === 3) return peerData.jobsById.get(parts[1])?.[parts[2]] ?? "";
+              if (parts[0] === "period_ref" && parts.length === 3) return peerData.periodsById.get(parts[1])?.[parts[2]] ?? "";
+              if (parts[0] === "inv_ref" && parts.length === 3) return peerData.invsById.get(parts[1])?.[parts[2]] ?? "";
+              if (parts[0] === "exp_ref" && parts.length === 3) {
+                const f = parts[2] === "date" ? "received_date" : parts[2];
+                return peerData.expsById.get(parts[1])?.[f] ?? "";
+              }
+              return "";
+            });
+            if (!cRes.ok || isSheetErrorVal_(cRes.value)) continue;
+            const fName = colToFieldJc[col] || "";
+            const isDateCol = /date/i.test(fName);
+            const normVal = isDateCol && typeof cRes.value === "number" ? parseCellDateText_(cRes.value) : cRes.value;
+            if (!valuesEqualLoose_(nextExtra[k], normVal, { isDateCol })) {
+              if (normVal === "" || normVal === null || normVal === undefined) delete nextExtra[k];
+              else nextExtra[k] = normVal;
+              extraChanged = true;
+            }
+          }
+        }
+
+        for (const fName of scalarColsToCheck) {
+          const origV = st.origJob[fName];
+          const nextV = evJob[fName];
+          const same =
+            typeof origV === "number" && typeof nextV === "number"
+              ? Math.abs(origV - nextV) <= 1e-9
+              : valuesEqualLoose_(origV ?? "", nextV ?? "", { isDateCol: /date/i.test(fName) });
+          if (!same) {
+            jobPatch[fName] = nextV;
+            if (fName === "end_date") {
+              const nextNoEnd = isNoEndDateSentinel(nextV);
+              if (Boolean(st.origJob.no_end_date) !== nextNoEnd) jobPatch.no_end_date = nextNoEnd;
+            }
+          }
+          const cIdx = fieldToCol[fName];
+          if (Number.isInteger(cIdx) && typeof evJob.semantic_formulas?.[fName] === "string" && evJob.semantic_formulas[fName].startsWith("=")) {
+            const exactNum = evJob.semantic_formulas?._exact?.[fName];
+            const compatVal = typeof exactNum === "number" && Number.isFinite(exactNum) ? exactNum : nextV;
+            if (compatVal === "" || compatVal === null || compatVal === undefined) {
+              if (Object.prototype.hasOwnProperty.call(nextScalars, String(cIdx))) {
+                delete nextScalars[String(cIdx)];
+                scalarsChanged = true;
+              }
+            } else if (!valuesEqualLoose_(nextScalars[String(cIdx)], compatVal, { isDateCol: /date/i.test(fName) })) {
+              nextScalars[String(cIdx)] = compatVal;
+              scalarsChanged = true;
+            }
+          }
+        }
+        if (JSON.stringify(st.origJob.semantic_formulas || {}) !== JSON.stringify(evJob.semantic_formulas || {})) {
+          jobPatch.semantic_formulas = evJob.semantic_formulas;
+        }
+        if (scalarsChanged) jobPatch.raw_scalars = nextScalars;
+        if (extraChanged) jobPatch.extra_fields = nextExtra;
+        if (Object.keys(jobPatch).length > 0) {
+          jobUpdates.push({ id: st.origJob.id, patch: { ...jobPatch, updated_at: nowIso } });
+        }
+
+        const evalInvById = new Map(evalRes.invoices.map((x) => [x.id, x]));
+        for (const itemState of st.clonedInvs) {
+          const evInv = evalInvById.get(itemState.orig.id);
+          if (!evInv) continue;
+          const patch = {};
+          const prevRaw = Array.isArray(itemState.orig.raw_cells) ? [...itemState.orig.raw_cells] : [];
+          const colCount = tabName === "Pipeline" && itemState.slotIndex === 2 ? 5 : 7;
+          while (prevRaw.length < colCount) prevRaw.push("");
+          const nextRaw = [...prevRaw];
+          let rawChanged = false;
+
+          for (const [fName, rel] of Object.entries(JOB_COMPILER_COLS_INV)) {
+            if (rel >= colCount) continue;
+            const origV = itemState.orig[fName];
+            const nextV = evInv[fName];
+            const same =
+              typeof origV === "number" && typeof nextV === "number"
+                ? Math.abs(origV - nextV) <= 1e-9
+                : valuesEqualLoose_(origV ?? "", nextV ?? "", { isDateCol: rel === 2 });
+            if (!same) patch[fName] = nextV;
+            if (typeof evInv.semantic_formulas?.[fName] === "string" && evInv.semantic_formulas[fName].startsWith("=")) {
+              const exactNum = evInv.semantic_formulas?._exact?.[fName];
+              const compatVal = typeof exactNum === "number" && Number.isFinite(exactNum) ? exactNum : (nextV ?? "");
+              if (!valuesEqualLoose_(nextRaw[rel], compatVal, { isDateCol: rel === 2 })) {
+                nextRaw[rel] = compatVal;
+                rawChanged = true;
+              }
+            }
+          }
+          if (JSON.stringify(itemState.orig.semantic_formulas || {}) !== JSON.stringify(evInv.semantic_formulas || {})) {
+            patch.semantic_formulas = evInv.semantic_formulas;
+          }
+          if (rawChanged) patch.raw_cells = nextRaw;
+          if (Object.keys(patch).length > 0) {
+            invUpdates.push({ id: itemState.orig.id, patch: { ...patch, updated_at: nowIso } });
+          }
+        }
+
+        const evalExpById = new Map(evalRes.expenses.map((x) => [x.id, x]));
+        for (const itemState of st.clonedExps) {
+          const evExp = evalExpById.get(itemState.orig.id);
+          if (!evExp) continue;
+          const patch = {};
+          const prevRaw = Array.isArray(itemState.orig.raw_cells) ? [...itemState.orig.raw_cells] : [];
+          while (prevRaw.length < 7) prevRaw.push("");
+          const nextRaw = [...prevRaw];
+          let rawChanged = false;
+
+          for (const [fName, rel] of Object.entries(JOB_COMPILER_COLS_EXP)) {
+            const sqlField = fName === "date" ? "received_date" : fName;
+            if (fName === "date") continue;
+            const origV = itemState.orig[sqlField];
+            const nextV = evExp[sqlField];
+            const same =
+              typeof origV === "number" && typeof nextV === "number"
+                ? Math.abs(origV - nextV) <= 1e-9
+                : valuesEqualLoose_(origV ?? "", nextV ?? "", { isDateCol: rel === 3 });
+            if (!same) patch[sqlField] = nextV;
+            const semKey = fName === "received_date" && evExp.semantic_formulas?.date ? "date" : sqlField;
+            if (typeof evExp.semantic_formulas?.[semKey] === "string" && evExp.semantic_formulas[semKey].startsWith("=")) {
+              const exactNum = evExp.semantic_formulas?._exact?.[sqlField];
+              const compatVal = typeof exactNum === "number" && Number.isFinite(exactNum) ? exactNum : (nextV ?? "");
+              if (!valuesEqualLoose_(nextRaw[rel], compatVal, { isDateCol: rel === 3 })) {
+                nextRaw[rel] = compatVal;
+                rawChanged = true;
+              }
+            }
+          }
+          if (JSON.stringify(itemState.orig.semantic_formulas || {}) !== JSON.stringify(evExp.semantic_formulas || {})) {
+            patch.semantic_formulas = evExp.semantic_formulas;
+          }
+          if (rawChanged) patch.raw_cells = nextRaw;
+          if (Object.keys(patch).length > 0) {
+            expUpdates.push({ id: itemState.orig.id, patch: { ...patch, updated_at: nowIso } });
+          }
+        }
+      }
+
+      for (const u of jobUpdates) {
+        const { error } = await supabase.from("pulse_jobs").update(u.patch).eq("client_id", ctx.clientId).eq("id", u.id);
+        if (error) throw new Error(`Failed updating formula-derived pulse_jobs row: ${error.message}`);
+        totalUpdatedJobs++;
+      }
+      for (const u of invUpdates) {
+        const { error } = await supabase.from("pulse_job_invoices").update(u.patch).eq("client_id", ctx.clientId).eq("id", u.id);
+        if (error) throw new Error(`Failed updating formula-derived pulse_job_invoices row: ${error.message}`);
+        totalUpdatedInvoices++;
+      }
+      for (const u of expUpdates) {
+        const { error } = await supabase.from("pulse_job_expenses").update(u.patch).eq("client_id", ctx.clientId).eq("id", u.id);
+        if (error) throw new Error(`Failed updating formula-derived pulse_job_expenses row: ${error.message}`);
+        totalUpdatedExpenses++;
+      }
+      continue;
+    }
 
     const headerRow = buildCanonicalJobTabHeaderRow(tabName, { isJobCosting });
     const projected = projectPhase8ModelToTabGrid({

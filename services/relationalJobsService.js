@@ -1237,9 +1237,13 @@ export function buildPhase8PlacedJobsList_({
   retainerPeriodsByJobId = null,
   seriesById = null,
   bridgeLayoutByEntityKey = null,
+  tabName = null,
 } = {}) {
   const layoutByEntity = bridgeLayoutByEntityKey instanceof Map ? bridgeLayoutByEntityKey : new Map();
-  let cursorRow = 2;
+  const isPipelineTab =
+    String(tabName || "").trim().toLowerCase() === "pipeline" ||
+    (!tabName && Array.isArray(jobs) && jobs.length > 0 && String(jobs[0]?.tab_type || "").trim().toLowerCase() === "pipeline");
+  let cursorRow = isPipelineTab ? 6 : 2;
 
   const sortedJobs = [...(jobs || [])].sort((a, b) => {
     const la = parseValidSheetRow_(layoutByEntity.get(`job:${a.id}`)?.sheet_row_num ?? a.sheet_row_num);
@@ -1462,6 +1466,7 @@ export function projectPhase8ModelToTabGrid({
     retainerPeriodsByJobId,
     seriesById,
     bridgeLayoutByEntityKey: layoutByEntity,
+    tabName,
   });
 
   const enrichedJobs = [];
@@ -1479,6 +1484,7 @@ export function projectPhase8ModelToTabGrid({
     const isJobCostingFlag = Boolean(job.is_job_costing);
     if (job.semantic_formulas && typeof job.semantic_formulas === "object") {
       for (const [fName, semExpr] of Object.entries(job.semantic_formulas)) {
+        if (fName.startsWith("_") || typeof semExpr !== "string") continue;
         const cIdx = JOB_FIELD_TO_COL.get(fName);
         if (cIdx === undefined || mergedJobFormulas[`0:${cIdx}`] || mergedJobFormulas[String(cIdx)]) continue;
         const renderedA1 = renderJobSemanticFormulaToSheetA1(semExpr, {
@@ -1562,6 +1568,7 @@ export function projectPhase8ModelToTabGrid({
       }
       if (inv.semantic_formulas && typeof inv.semantic_formulas === "object") {
         for (const [fName, semExpr] of Object.entries(inv.semantic_formulas)) {
+          if (fName.startsWith("_") || typeof semExpr !== "string") continue;
           const entry = [...INVOICE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
           if (!entry || mergedInvFormulas[String(entry[0])]) continue;
           const renderedA1 = renderJobSemanticFormulaToSheetA1(semExpr, {
@@ -1594,6 +1601,7 @@ export function projectPhase8ModelToTabGrid({
       }
       if (exp.semantic_formulas && typeof exp.semantic_formulas === "object") {
         for (const [fName, semExpr] of Object.entries(exp.semantic_formulas)) {
+          if (fName.startsWith("_") || typeof semExpr !== "string") continue;
           const entry = [...EXPENSE_REL_TO_FIELD.entries()].find(([, v]) => v === fName);
           if (!entry || mergedExpFormulas[String(entry[0])]) continue;
           const renderedA1 = renderJobSemanticFormulaToSheetA1(semExpr, {

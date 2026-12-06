@@ -138,7 +138,7 @@ test("Cat32 (Portal UI feedback): MonthView non-wrapping arrows, centered Revenu
   assert.ok(monthSrc.indexOf("onClick={goPrevMonth}") < monthSrc.indexOf("{displayVal || monthPeriod}"));
   assert.ok(monthSrc.indexOf("{displayVal || monthPeriod}") < monthSrc.indexOf("onClick={goNextMonth}"));
   assert.ok(!monthSrc.includes("Projected cash"), "Projected cash tile should be removed from MonthView");
-  assert.match(monthSrc, /className="glance-col-revenue"[^>]*"center"/);
+  assert.ok(!/className="glance-col-revenue"[^>]*"center"/.test(monthSrc), "Revenue column should remain top-aligned");
 
   const shellSrc = fs.readFileSync(path.join(ROOT, "components/portal/PortalShell.jsx"), "utf8");
   assert.ok(!shellSrc.includes("portal-freshness-pill"), "Timestamp pill should be removed from PortalShell");

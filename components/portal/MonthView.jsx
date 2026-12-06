@@ -909,7 +909,7 @@ export default function MonthView({
 
             <div className="glance-grid">
               {/* Column 1: Income / Revenue */}
-              <div className="glance-col-revenue" style={{ display: "flex", flexDirection: "column", gap: "10px", justifyContent: "center" }}>
+              <div className="glance-col-revenue" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 <div>
                   <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "'Kumbh Sans', sans-serif" }}>
                     {primaryLabel}

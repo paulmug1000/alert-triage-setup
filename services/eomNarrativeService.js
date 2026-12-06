@@ -1,7 +1,7 @@
 import zlib from "zlib";
 import { getDriveClient, getSlidesClient, getSheetsClient, getGoogleAuth, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
-import { invokeClaude } from "./aiGateway.js";
+import { anthropic } from "./claudeClient.js";
 import { logClaudeUsage_ } from "./systemConfig.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
@@ -1883,17 +1883,11 @@ async function generateSingleSlideWithClaude_({
     const currentWords = countWords_(slide.draftText);
     const desiredMax = Math.min(lengthMetrics.maxAllowedWords, Math.max(12, Math.round(currentWords * 0.6)));
     const prevSample = sanitizeNarrativePunctuation_(slide.previousNarratives?.[0]?.text || "");
-    const tightenRes = await invokeClaude({
-      tier: "FAST",
-      system: FRACTIONAL_FD_SYSTEM_PROMPT,
-      cacheSystem: true,
-      maxTokens: 600,
+    const tightenMsg = await anthropic.messages.create({
+      model: "claude-sonnet-4-6",
+      max_tokens: 600,
       temperature: 0.15,
-      sheets,
-      automationCommanderSheetId: acId,
-      clientName: clientName || "",
-      feature: "narrative_shorten",
-      source: "narrative_workbench",
+      system: FRACTIONAL_FD_SYSTEM_PROMPT,
       messages: [
         {
           role: "user",
@@ -1907,7 +1901,22 @@ Output ONLY the shortened narrative text.`
         }
       ]
     });
-    const shortened = sanitizeNarrativePunctuation_(tightenRes.text || "");
+    await logClaudeUsage_(
+      sheets,
+      acId,
+      clientName || "",
+      "narrative_shorten",
+      tightenMsg.usage?.input_tokens || 0,
+      tightenMsg.usage?.output_tokens || 0,
+      "narrative_workbench"
+    ).catch(() => { });
+    const shortened = sanitizeNarrativePunctuation_(
+      (tightenMsg.content || [])
+        .filter(b => b.type === "text")
+        .map(b => b.text)
+        .join("\n")
+        .trim()
+    );
     return shortened || sanitizeNarrativePunctuation_(slide.draftText);
   }
 
@@ -1955,21 +1964,24 @@ Output ONLY the shortened narrative text.`
     text: promptText
   });
 
-  const primaryRes = await invokeClaude({
-    tier: "STANDARD",
-    system: FRACTIONAL_FD_SYSTEM_PROMPT,
-    cacheSystem: true,
-    maxTokens: 900,
+  const msg = await anthropic.messages.create({
+    model: "claude-sonnet-4-6",
+    max_tokens: 900,
     temperature: 0.2,
-    sheets,
-    automationCommanderSheetId: acId,
-    clientName: clientName || "",
-    feature: `eom_narrative_slide_${slide.slideNumber}`,
-    source: "reporting_narrative",
+    system: FRACTIONAL_FD_SYSTEM_PROMPT,
     messages: [{ role: "user", content: userContentBlocks }]
   });
 
-  let generatedText = sanitizeNarrativePunctuation_(primaryRes.text || "");
+  let generatedText = sanitizeNarrativePunctuation_(
+    (msg.content || [])
+      .filter(block => block.type === "text")
+      .map(block => block.text)
+      .join("\n")
+      .trim()
+  );
+
+  let totalInputTokens = msg.usage?.input_tokens || 0;
+  let totalOutputTokens = msg.usage?.output_tokens || 0;
 
   // Deterministic post-generation word-count enforcement:
   // If Claude exceeded maxAllowedWords (and user didn't explicitly ask for extra detail in steerText),
@@ -1987,17 +1999,11 @@ Output ONLY the shortened narrative text.`
         ? lengthMetrics.targetBullets + 1
         : lengthMetrics.targetBullets;
 
-    const tightenRes2 = await invokeClaude({
-      tier: "FAST",
-      system: FRACTIONAL_FD_SYSTEM_PROMPT,
-      cacheSystem: true,
-      maxTokens: 600,
+    const tightenMsg = await anthropic.messages.create({
+      model: "claude-sonnet-4-6",
+      max_tokens: 600,
       temperature: 0.1,
-      sheets,
-      automationCommanderSheetId: acId,
-      clientName: clientName || "",
-      feature: "narrative_tighten",
-      source: "reporting_narrative",
+      system: FRACTIONAL_FD_SYSTEM_PROMPT,
       messages: [
         {
           role: "user",
@@ -2018,11 +2024,31 @@ Output ONLY the condensed narrative text.`
       ]
     });
 
-    const tightenedText = sanitizeNarrativePunctuation_(tightenRes2.text || "");
+    const tightenedText = sanitizeNarrativePunctuation_(
+      (tightenMsg.content || [])
+        .filter(b => b.type === "text")
+        .map(b => b.text)
+        .join("\n")
+        .trim()
+    );
 
     if (tightenedText) {
       generatedText = tightenedText;
     }
+    totalInputTokens += tightenMsg.usage?.input_tokens || 0;
+    totalOutputTokens += tightenMsg.usage?.output_tokens || 0;
+  }
+
+  if (acId) {
+    logClaudeUsage_(
+      sheets,
+      acId,
+      clientName,
+      `eom_narrative_slide_${slide.slideNumber}`,
+      totalInputTokens,
+      totalOutputTokens,
+      "reporting_narrative"
+    ).catch(() => { });
   }
 
   return sanitizeNarrativePunctuation_(generatedText);

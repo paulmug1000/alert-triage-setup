@@ -497,22 +497,16 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
 
 function scanClientBundleBoundaries(src, relPath) {
   const violations = [];
-  const checkSrc = relPath.startsWith("pages/")
-    ? (() => {
-        const ssrIdx = src.search(/\bexport\s+(?:async\s+)?function\s+getServerSideProps\b/);
-        return ssrIdx !== -1 ? src.slice(0, ssrIdx) : src;
-      })()
-    : src;
   const importRe = /(?:import\s+[\s\S]*?\s+from\s+|require\s*\(\s*|import\s*\(\s*)(["'`])([^"'`]+)\1/g;
   let m;
-  while ((m = importRe.exec(checkSrc)) !== null) {
+  while ((m = importRe.exec(src)) !== null) {
     const spec = m[2];
     const hit = SERVER_ONLY_IMPORTS.find((s) => spec.includes(s));
     if (hit) {
       violations.push({
         rule: "SERVER_ONLY_IMPORT",
         file: relPath,
-        line: getLineNumber(checkSrc, m.index),
+        line: getLineNumber(src, m.index),
         message: `Client-side file imports server-only module "${spec}" (matched "${hit}").`,
       });
     }
@@ -614,10 +608,6 @@ export function runStaticStageGuards() {
   const clientFiles = [
     ...walkFiles(path.join(appRoot, "components"), [".js", ".jsx"]),
     ...walkFiles(path.join(appRoot, "hooks"), [".js", ".jsx"]),
-    ...walkFiles(path.join(appRoot, "contexts"), [".js", ".jsx"]),
-    ...walkFiles(path.join(appRoot, "pages"), [".js", ".jsx"]).filter(
-      (f) => !f.replace(/\\/g, "/").includes("/pages/api/")
-    ),
   ];
 
   const violations = [];

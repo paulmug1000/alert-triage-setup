@@ -27,7 +27,9 @@ import {
   extractJobAddedMeta,
   resolveAuthoritativeJobAnchor,
 } from "./relationalJobsService.js";
-import { preloadClientRelationalInputsBundle } from "./relationalInputsService.js";
+import {
+  preloadClientRelationalInputsBundle,
+} from "./relationalInputsService.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
 import { preloadClientRelationalMasterBundle } from "./relationalMasterService.js";
 import { evaluateRelationalDomainPayload } from "./relationalComparisonEngine.js";
@@ -1888,12 +1890,20 @@ function formatCatalogDateDisplay_(val) {
 
 function formatCatalogMonthHeader_(val) {
   if (typeof val === "number" && val > 20000 && val < 90000) {
-    const d = new Date(Math.round((val - 25569) * 86400 * 1000));
-    return `${SHORT_MONTHS_CAP[d.getUTCMonth()]}-${String(d.getUTCFullYear()).slice(-2)}`;
+    const d = new Date(new Date(1899, 11, 30).getTime() + val * 86400000);
+    return d.toLocaleString("en-GB", { month: "short", year: "2-digit" });
   }
   const s = normalizeStr_(val).replace(/^'/, "");
+  const ymMatch = /^(\d{4})-(\d{1,2})$/.exec(s);
+  if (ymMatch) {
+    const d = new Date(Number(ymMatch[1]), Number(ymMatch[2]) - 1, 1);
+    return d.toLocaleString("en-GB", { month: "short", year: "2-digit" });
+  }
   const d = parseCatalogAnyDate_(s);
-  if (d) return `${SHORT_MONTHS_CAP[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
+  if (d) {
+    const local = new Date(d.getUTCFullYear(), d.getUTCMonth(), 1);
+    return local.toLocaleString("en-GB", { month: "short", year: "2-digit" });
+  }
   return s;
 }
 
@@ -2246,14 +2256,17 @@ export async function loadAccountingCatalogDirect({
     const invFormatRule = normalizeStr_(invRes?.controls?.f1Format ?? invAppSeed?.[0]?.[5]);
     const excludeDeleted = normalizeStr_(invRes?.controls?.ca1Excl ?? invAppSeed?.[0]?.[78]).toLowerCase() !== "no";
 
-    // Build InvFromApp rows cleanly for metaIndex
-    const invHeaders = Array.isArray(loaded?.masterBundle?.config?.inv_from_app_headers)
-      ? loaded.masterBundle.config.inv_from_app_headers
+    // Build InvFromApp rows cleanly from masterBundle.accountingInvoices + config.inv_headers for metaIndex
+    const invHeaders = Array.isArray(loaded?.masterBundle?.config?.inv_headers)
+      ? loaded.masterBundle.config.inv_headers
       : [];
-    const invFromAppRows = [invHeaders];
-    for (const rec of loaded?.masterBundle?.invRecords || []) {
+    const invFromAppRows = invHeaders.length > 0 ? [invHeaders] : [[]];
+    const sortedInvRecs = [...(loaded?.masterBundle?.accountingInvoices || [])]
+      .filter((rec) => (rec?.record_kind || "invoice") === "invoice")
+      .sort((a, b) => (Number(a?.sort_order ?? a?.sheet_row_num ?? 0) || 0) - (Number(b?.sort_order ?? b?.sheet_row_num ?? 0) || 0));
+    for (const rec of sortedInvRecs) {
       const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
-      if (rNum > 5289) continue;
+      if (rNum > 5290) continue;
       if (Array.isArray(rec.raw_row) && rec.raw_row.length > 0) invFromAppRows.push(rec.raw_row);
     }
     const metaIndex = buildInvFromAppMetaMap(invFromAppRows, invFormatRule);
@@ -2434,14 +2447,17 @@ export async function loadAccountingCatalogDirect({
       }
     } else if (tki?.fyCalendar?.months) {
       for (const m of tki.fyCalendar.months) {
-        outColToLabel.set(m.colIdx, m.label || formatCatalogMonthHeader_(m.ym));
+        outColToLabel.set(m.colIdx, formatCatalogMonthHeader_(m.ym || m.label));
       }
     }
+    const contractorEntries = inputsBundle?.contractorEntries || [];
+    const hasNormalizedContractorEntries = contractorEntries.length > 0;
     const itemById = new Map();
     const itemByRow = new Map();
     for (const it of inputsBundle?.outgoingItems || []) {
       if (it?.id) itemById.set(it.id, it);
       if (Number.isInteger(Number(it?.sheet_row_num))) itemByRow.set(Number(it.sheet_row_num), it);
+      if (hasNormalizedContractorEntries) continue;
       const notesObj = it?.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
       const sheetRow = Number(it?.sheet_row_num) || 0;
       if (sheetRow >= 13 && sheetRow <= 110) {
@@ -2461,7 +2477,7 @@ export async function loadAccountingCatalogDirect({
         }
       }
     }
-    for (const ce of inputsBundle?.contractorEntries || []) {
+    for (const ce of contractorEntries) {
       const parentItem =
         (ce.outgoing_item_id && itemById.get(ce.outgoing_item_id)) ||
         (Number.isInteger(Number(ce.sheet_row_num)) && itemByRow.get(Number(ce.sheet_row_num))) ||
@@ -2684,3 +2700,4 @@ export async function loadAccountingCatalogDirect({
     assignedToOtherJobs,
   };
 }
+

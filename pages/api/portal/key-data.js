@@ -3,7 +3,6 @@ import { getSheetsClient, withRetry, extractSheetIdFromUrl, getSheetTitles } fro
 import { verifyUserAuthorizedForSheet, unwrapSheetId } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
-import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { parseMoney, formatMoney } from "../../../services/deepDiveHelper.js";
 import { isPlaceholderExpense, isJobCostingStyle, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { getClients } from "../../../services/workspaces.js";
@@ -108,13 +107,10 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
   }
 
-  // Universal Fail-Closed Authorization Guard: Supabase-first, defer getSheetsClient() past cache hits
-  let sheets = null;
-  let auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
-  if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
-    sheets = await getSheetsClient();
-    auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
-  }
+  const sheets = await getSheetsClient();
+
+  // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
+  const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
       success: false,
@@ -282,25 +278,13 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: KEYDATA_CACHE_TTL_SECS,
       redisTtlSecs: KEYDATA_REDIS_TTL_SECS,
-    fetchFreshFn: async () => {
-        const freshSheets = sheets || (await getSheetsClient());
-        return buildPortalKeyDataPayload({
-          sheets: freshSheets,
+      fetchFreshFn: () =>
+        buildPortalKeyDataPayload({
+          sheets,
           clientSheetId,
           clientName: auth.clientName || clientName,
-        });
-      },
+        }),
     });
-
-    const sanitizedData = sanitizeForUser(result.data);
-    let responseData = sanitizedData;
-    if (!sessionUser?.isAdmin && sanitizedData && typeof sanitizedData === "object") {
-      responseData = { ...sanitizedData };
-      delete responseData.jobsMode;
-      delete responseData.jobsReadMode;
-      delete responseData.inputsMode;
-      delete responseData.inputsReadMode;
-    }
 
     return res.status(200).json({
       success: true,
@@ -308,7 +292,7 @@ export default async function handler(req, res) {
       fromMemory: result.fromMemory,
       fromRedis: result.fromRedis,
       staleRevalidating: result.staleRevalidating,
-      data: responseData,
+      data: sanitizeForUser(result.data),
       cachedAt: result.cachedAt,
     });
   } catch (err) {

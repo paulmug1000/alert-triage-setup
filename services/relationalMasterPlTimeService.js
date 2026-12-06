@@ -51,11 +51,23 @@ function clone2D_(grid) {
 function applySparseCells_(grid, extraCells = []) {
   if (!Array.isArray(extraCells)) return;
   for (const cell of extraCells) {
-    if (!cell || !Number.isInteger(cell.r) || !Number.isInteger(cell.c)) continue;
-    if (cell.r < 0 || cell.c < 0 || cell.r >= 10000 || cell.c >= 500) continue;
-    while (grid.length <= cell.r) grid.push([]);
-    while (grid[cell.r].length <= cell.c) grid[cell.r].push("");
-    grid[cell.r][cell.c] = cell.v ?? "";
+    if (!cell) continue;
+    let r;
+    let c;
+    let v;
+    if (Array.isArray(cell)) {
+      if (cell.length < 3) continue;
+      [r, c, v] = cell;
+    } else {
+      r = cell.r;
+      c = cell.c;
+      v = cell.v;
+    }
+    if (!Number.isInteger(r) || !Number.isInteger(c)) continue;
+    if (r < 0 || c < 0 || r >= 10000 || c >= 500) continue;
+    while (grid.length <= r) grid.push([]);
+    while (grid[r].length <= c) grid[r].push("");
+    grid[r][c] = v ?? "";
   }
 }
 
@@ -315,7 +327,7 @@ export async function evaluateRelationalPLCompDirect(
     }
   }
 
-  if (!Array.isArray(plComp) || plComp.length === 0 || !Array.isArray(plFromApp) || plFromApp.length === 0) {
+  if (!Array.isArray(plComp) || plComp.length === 0 || !Array.isArray(plFromApp)) {
     return {
       grid: compactGrid2D(plComp),
       uniquePlCategories,

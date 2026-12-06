@@ -495,7 +495,7 @@ export default function CreateBudgetModal({
               Create budget — {clientName}
             </h2>
             <p style={{ margin: "2px 0 0", fontSize: "12px", color: "#64748B" }}>
-              Pre-populated from Confirmed + Pipeline + NB to find revenue, Staff salaries (actuals for historical months, projected for future), Dividends, Contractors, and Other expenses. Edit any cell before saving.
+              Pre-populated from Confirmed + Pipeline + NB to find revenue, Staff salaries (actuals for historical months, projected for future), Dividends, Contractors, and Other expenses. Edit any figure before saving.
             </p>
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>

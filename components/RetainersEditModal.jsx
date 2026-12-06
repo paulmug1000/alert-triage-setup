@@ -17,6 +17,7 @@ import {
   MAX_INPUT_MONTH,
   evaluateVariableRetainerConversionEligibility,
   extractJobRawSlotsForEligibility,
+  sanitizeSpreadsheetTerms,
 } from "../utils/helpers";
 
 // Converts a sheet-formatted date string like "15-Mar-26" (or a few other common
@@ -60,6 +61,11 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
   const bodyRef = React.useRef(null);
   const auth = useAuth();
   const isSysAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
+  const fmtErr = (msg) => (isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+  const currentJobNameRef = React.useRef(job?.jobName || "");
+  React.useEffect(() => {
+    currentJobNameRef.current = job?.jobName || "";
+  }, [job?.jobName]);
   const isReadOnly = Boolean(auth?.user?.isReadOnly);
   const isVarRet = Boolean(job?.isVariableRetainer);
   const [showConvertVarModal, setShowConvertVarModal] = React.useState(false);
@@ -198,7 +204,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
       onClose();
     } catch (err) {
       console.error("Delete retainer error:", err);
-      setError(err.message);
+      setError(fmtErr(err.message));
     } finally {
       setDeleting(false);
       setSavingMessage("");
@@ -207,7 +213,8 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
 
   const saveNameAndDate = async () => {
     setError("");
-    const nameChanged = jobName.trim() !== job.jobName;
+    const activeJobName = currentJobNameRef.current || job.jobName;
+    const nameChanged = jobName.trim() !== activeJobName;
     const startChanged = startDate !== jobStartISO;
     const endChanged = (noEndDate !== initialNoEndDate) || (!noEndDate && endDate !== jobEndISO);
     const effectiveNewEndSheet = noEndDate ? NO_END_DATE_SHEET_VALUE : isoToSheetDate(endDate);
@@ -238,6 +245,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
 
     setSaving(true);
     try {
+      let latestJobName = activeJobName;
       if (nameChanged) {
         setSavingMessage("Renaming job...");
         const res = await fetch("/api/triage", {
@@ -245,14 +253,17 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           body: JSON.stringify({
             action: "rename_retainer_job",
             clientName: clientName || "",
-            clientSheetId, oldClient: job.client, oldJobName: job.jobName, newJobName: jobName.trim(),
+            clientSheetId, oldClient: job.client, oldJobName: activeJobName, newJobName: jobName.trim(),
             parentRowNum: job.parentRowNum,
             ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
             ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
           }),
         });
-        const data = await res.json();
-        if (!data.success) { setError(data.error || "Failed to rename job"); setSaving(false); setSavingMessage(""); return; }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) { setError(fmtErr(data?.error || "Failed to rename job")); setSaving(false); setSavingMessage(""); return; }
+        latestJobName = jobName.trim();
+        currentJobNameRef.current = latestJobName;
+        if (onRenamedInPlace) onRenamedInPlace(latestJobName);
       }
 
       if (startChanged) {
@@ -263,7 +274,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
             action: "change_retainer_start_date",
             clientName: clientName || "",
             clientSheetId, masterSheetId,
-            client: job.client, jobName: nameChanged ? jobName.trim() : job.jobName, parentRowNum: job.parentRowNum,
+            client: job.client, jobName: latestJobName, parentRowNum: job.parentRowNum,
             ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
             ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
             newStartDate: isoToSheetDate(startDate),
@@ -272,8 +283,8 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
             newMonthlyAmount: amountChanged ? parsedWholeAmount : undefined,
           }),
         });
-        const data = await res.json();
-        if (!data.success) { setError(data.error || "Failed to change start date"); setSaving(false); setSavingMessage(""); return; }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) { setError(fmtErr(data?.error || "Failed to change start date")); setSaving(false); setSavingMessage(""); return; }
         onClose();
         if (onNeedsReload) onNeedsReload();
         return;
@@ -287,15 +298,15 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
             action: "change_retainer_end_date",
             clientName: clientName || "",
             clientSheetId, masterSheetId,
-            client: job.client, jobName: nameChanged ? jobName.trim() : job.jobName, parentRowNum: job.parentRowNum,
+            client: job.client, jobName: latestJobName, parentRowNum: job.parentRowNum,
             ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
             ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
             newEndDate: effectiveNewEndSheet,
             noEndDate,
           }),
         });
-        const data = await res.json();
-        if (!data.success) { setError(data.error || (data.blocked ? data.error : "Failed to change end date")); setSaving(false); setSavingMessage(""); return; }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) { setError(fmtErr(data?.error || (data?.blocked ? data.error : "Failed to change end date"))); setSaving(false); setSavingMessage(""); return; }
       }
 
       if (amountChanged && !startChanged) {
@@ -305,15 +316,15 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           body: JSON.stringify({
             action: "change_retainer_monthly_amount",
             clientName: clientName || "",
-            clientSheetId, client: job.client, jobName: nameChanged ? jobName.trim() : job.jobName, parentRowNum: job.parentRowNum,
+            clientSheetId, client: job.client, jobName: latestJobName, parentRowNum: job.parentRowNum,
             ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
             ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
             changeWholeRetainer: true,
             newMonthlyAmount: parsedWholeAmount,
           }),
         });
-        const data = await res.json();
-        if (!data.success) { setError(data.error || "Failed to change monthly amount"); setSaving(false); setSavingMessage(""); return; }
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success) { setError(fmtErr(data?.error || "Failed to change monthly amount")); setSaving(false); setSavingMessage(""); return; }
       }
 
       if (endChanged || amountChanged) {
@@ -322,11 +333,8 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
         return;
       }
 
-      if (nameChanged) {
-        onRenamedInPlace(jobName.trim());
-      }
       onClose();
-    } catch (e) { setError(e.message); setSaving(false); setSavingMessage(""); }
+    } catch (e) { setError(fmtErr(e.message)); setSaving(false); setSavingMessage(""); }
   };
 
   const saveAmountChange = async () => {
@@ -357,11 +365,11 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           changeMonth: mo - 1, changeYear: yr, newMonthlyAmount: parsedAmount,
         }),
       });
-      const data = await res.json();
-      if (!data.success) { setError(data.error || "Failed to change monthly amount"); setSaving(false); setSavingMessage(""); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) { setError(fmtErr(data?.error || "Failed to change monthly amount")); setSaving(false); setSavingMessage(""); return; }
       onClose();
       if (onNeedsReload) onNeedsReload();
-    } catch (e) { setError(e.message); setSaving(false); setSavingMessage(""); }
+    } catch (e) { setError(fmtErr(e.message)); setSaving(false); setSavingMessage(""); }
   };
 
   const saveVariableSeriesSettings = async () => {
@@ -385,7 +393,9 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
 
     setSaving(true);
     try {
-      const nameChanged = jobName.trim() !== job.jobName;
+      const activeJobName = currentJobNameRef.current || job.jobName;
+      const nameChanged = jobName.trim() !== activeJobName;
+      let latestSeriesName = activeJobName;
       if (nameChanged) {
         setSavingMessage("Renaming variable retainer series...");
         const renameRes = await fetch("/api/triage", {
@@ -396,20 +406,23 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
             clientName: clientName || "",
             clientSheetId,
             oldClient: job.client,
-            oldJobName: job.jobName,
+            oldJobName: activeJobName,
             newJobName: jobName.trim(),
             parentRowNum: job.parentRowNum,
             ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
             ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
           }),
         });
-        const renameData = await renameRes.json();
-        if (!renameData.success) {
-          setError(renameData.error || "Failed to rename series.");
+        const renameData = await renameRes.json().catch(() => ({}));
+        if (!renameRes.ok || !renameData?.success) {
+          setError(fmtErr(renameData?.error || "Failed to rename series."));
           setSaving(false);
           setSavingMessage("");
           return;
         }
+        latestSeriesName = jobName.trim();
+        currentJobNameRef.current = latestSeriesName;
+        if (onRenamedInPlace) onRenamedInPlace(latestSeriesName);
       }
 
       setSavingMessage("Updating base forecasts and runway...");
@@ -424,7 +437,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           clientSheetId,
           masterSheetId,
           client: job.client,
-          seriesName: nameChanged ? jobName.trim() : job.jobName,
+          seriesName: latestSeriesName,
           ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
           ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
           effectiveYear: effY || undefined,
@@ -436,9 +449,9 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           noEndDate,
         }),
       });
-      const baseData = await baseRes.json();
-      if (!baseData.success) {
-        setError(baseData.error || "Failed to update base forecasts.");
+      const baseData = await baseRes.json().catch(() => ({}));
+      if (!baseRes.ok || !baseData?.success) {
+        setError(fmtErr(baseData?.error || "Failed to update base forecasts."));
         setSaving(false);
         setSavingMessage("");
         return;
@@ -446,7 +459,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
       onClose();
       if (onNeedsReload) onNeedsReload();
     } catch (e) {
-      setError(e.message);
+      setError(fmtErr(e.message));
       setSaving(false);
       setSavingMessage("");
     }
@@ -482,18 +495,18 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
         }),
       });
-      const data = await res.json();
+      const data = await res.json().catch(() => ({}));
       if (data?.requiresFormulaOverride) {
         setFormulaOverridePrompt({
           conflicts: data.formulaConflicts || [],
-          message: data.error || "",
+          message: fmtErr(data.error || ""),
           mr,
           resetToBase,
         });
         return;
       }
-      if (!data.success) {
-        setError(data.error || "Failed to update month.");
+      if (!res.ok || !data?.success) {
+        setError(fmtErr(data?.error || "Failed to update month."));
         return;
       }
       setMonthDrafts((prev) => ({
@@ -505,7 +518,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
       }));
       if (onNeedsReload) onNeedsReload();
     } catch (e) {
-      setError(e.message);
+      setError(fmtErr(e.message));
     } finally {
       setSavingMonthRow(null);
     }

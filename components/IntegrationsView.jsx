@@ -5,6 +5,7 @@ import DeferredSearchInput from "./DeferredSearchInput";
 import Skeleton, { PmaIntegrationsSkeleton } from "./Skeleton";
 import GoogleSheetLinkModal from "./integrations/GoogleSheetLinkModal";
 import ExcelLinkModal from "./integrations/ExcelLinkModal";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 // ============================================================================
 // CONFIGURATION & METADATA FOR CRM INTEGRATIONS
@@ -306,6 +307,7 @@ export default function IntegrationsView({
         urlParams.delete("message");
         urlParams.delete("error");
         urlParams.delete("client");
+        urlParams.delete("masterSheetId");
         const newSearch = urlParams.toString();
         const newUrl = window.location.pathname + (newSearch ? `?${newSearch}` : "");
         window.history.replaceState({}, "", newUrl);
@@ -634,9 +636,9 @@ export default function IntegrationsView({
       const tasks = [];
       for (const client of clientsData) {
         // Accounting Tool
-        const accTool = String(client.accountingTool || "").toLowerCase();
-        if ((accTool === "xero" || accTool === "quickbooks" || accTool === "qb") && client.integrations?.[accTool === "qb" ? "quickbooks" : accTool]?.connected) {
-          tasks.push({ client, toolKey: accTool === "qb" ? "quickbooks" : accTool, toolName: accTool === "qb" ? "QuickBooks" : (accTool.charAt(0).toUpperCase() + accTool.slice(1)) });
+        const accTool = getAccountingToolType(client.accountingTool, client.integrations);
+        if (accTool !== "none" && client.integrations?.[accTool]?.connected) {
+          tasks.push({ client, toolKey: accTool, toolName: accTool === "quickbooks" ? "QuickBooks" : "Xero" });
         }
         // CRM Tool
         const crmTool = getCrmToolType(client.crmTool, client.integrations);
@@ -2480,14 +2482,13 @@ function EmptyToolCard({
 }) {
   const displayVal = configuredName || "None";
   const norm = String(configuredName || "").trim().toLowerCase();
-  const isOAuthTool = ["clickup", "close", "capsule", "hubspot", "monday", "pipedrive", "xero", "quickbooks"].some((t) => norm.includes(t));
-  const isSpreadsheetSource = norm && norm !== "none" && !isOAuthTool;
+  const isGoogle = norm.includes("sheet") || norm.includes("google");
+  const isExcel = norm.includes("excel");
+  const isSpreadsheetSource = isGoogle || isExcel;
 
   if (isSpreadsheetSource) {
-    const isGoogle = norm.includes("sheet");
-    const isExcel = norm.includes("excel");
-    const toolTitle = isGoogle ? "Google Sheet" : isExcel ? "Excel" : (configuredName || "Spreadsheet");
-    const iconText = isGoogle ? "GS" : isExcel ? "XL" : "SP";
+    const toolTitle = isGoogle ? "Google Sheet" : "Excel";
+    const iconText = isGoogle ? "GS" : "XL";
 
     const health = category === "CRM" ? automationHealth?.crm : automationHealth?.accounting;
     const status = health?.status || "inactive";
@@ -2576,7 +2577,7 @@ function EmptyToolCard({
                   {toolTitle}
                 </h3>
                 <span style={{ fontSize: "11.5px", color: "#64748b" }}>
-                  Spreadsheet source (direct ingestion)
+                  {isAdmin ? "Spreadsheet source (direct ingestion)" : "External file source (direct ingestion)"}
                 </span>
               </div>
             </div>
@@ -2613,7 +2614,7 @@ function EmptyToolCard({
               : status === "running"
                 ? `An automated ${category.toLowerCase()} sequence is currently executing${isAdmin ? " on the client Master Sheet" : ""}.`
                 : status === "error"
-                  ? `Automated sequence requires attention: ${health?.summary || health?.signalFeedback || "Latest run failed"}`
+                  ? `Automated sequence requires attention: ${isAdmin ? (health?.summary || health?.signalFeedback || "Latest run failed") : sanitizeSpreadsheetTerms(health?.summary || health?.signalFeedback || "Latest run failed")}`
                   : `This client uses ${toolTitle} as their ${category.toLowerCase()} data source without an active automation schedule.`}
           </p>
 
@@ -2654,7 +2655,7 @@ function EmptyToolCard({
                 Sequence summary
               </span>
               <span style={{ color: status === "error" ? "#dc2626" : "#334155", fontWeight: "500" }}>
-                {health?.summary || health?.signalFeedback || "No feedback recorded"}
+                {isAdmin ? (health?.summary || health?.signalFeedback || "No feedback recorded") : sanitizeSpreadsheetTerms(health?.summary || health?.signalFeedback || "No feedback recorded")}
               </span>
             </div>
           </div>
@@ -2676,7 +2677,7 @@ function EmptyToolCard({
                 {sourceTestResult.success ? "✓ Source connected and verified" : "✕ Source verification failed"}
               </div>
               <div style={{ wordBreak: "break-word" }}>
-                {sourceTestResult.message || sourceTestResult.error}
+                {isAdmin ? (sourceTestResult.message || sourceTestResult.error) : sanitizeSpreadsheetTerms(sourceTestResult.message || sourceTestResult.error)}
               </div>
             </div>
           )}

@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function RetainerChangeSendDatesModal({
   isOpen,
@@ -80,9 +81,9 @@ export default function RetainerChangeSendDatesModal({
         })
       });
 
-      const data = await res.json();
-      if (!data.success) {
-        throw new Error(data.error || "Failed to update retainer send dates.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to update retainer send dates.");
       }
 
       if (typeof onUpdated === "function") {
@@ -90,7 +91,8 @@ export default function RetainerChangeSendDatesModal({
       }
       onClose();
     } catch (err) {
-      setError(err.message);
+      const rawErr = err.message || "Failed to update retainer send dates.";
+      setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       setSaving(false);
     }
   };

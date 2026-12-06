@@ -5,7 +5,7 @@ import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
-import { stripRowInfo, cleanUserFacingText, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel } from "../utils/helpers";
+import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel } from "../utils/helpers";
 import JobMatchCard, { buildJobsFromRows } from "./JobMatchCard";
 import ExploreJobsModal from "./ExploreJobsModal";
 import OutgoingsContractorPickerModal from "./OutgoingsContractorPickerModal";
@@ -252,7 +252,7 @@ export default function TriageAnalysisView({
       const vatRaw = alert.summary?.vatAmount !== undefined && alert.summary?.vatAmount !== "" ? alert.summary.vatAmount : (alert.data?.accounting?.[8] ?? "0");
       const vatNum = parseFloat(String(vatRaw).replace(/[£$€,\s]/g, "")) || 0;
       const vat = Math.abs(vatNum) > 0.005 ? "Yes" : "No";
-      const txnId = alert.summary?.transactionId || alert.data?.accounting?.[11] || "";
+      const txnId = alert.summary?.transactionId || alert.data?.accounting?.[6] || "";
       const status = alert.summary?.status || alert.data?.accounting?.[5] || "Received";
 
       setPlacementPrompt({
@@ -338,7 +338,7 @@ export default function TriageAnalysisView({
     setAcceptError("");
     try {
       const newBlock = {
-        appId: alert.summary?.transactionId || alert.summary?.appId || alert.data?.accounting?.[11] || `EXP-${Date.now()}`,
+        appId: alert.summary?.transactionId || alert.summary?.appId || alert.data?.accounting?.[6] || `EXP-${Date.now()}`,
         amount: amt,
         status: status || "",
         recDate: date || "",
@@ -550,7 +550,7 @@ export default function TriageAnalysisView({
         await handleResolveAlertAfterPlacement(alert, expDesc);
       } else if (placementPrompt.type === "expense_contractor") {
         const newBlock = {
-          appId: alert.summary?.appId || alert.data?.accounting?.[11] || `EXP-${Date.now()}`,
+          appId: alert.summary?.transactionId || alert.summary?.appId || alert.data?.accounting?.[6] || `EXP-${Date.now()}`,
           amount: parseFloat(placementPrompt.amount) || 0,
           status: placementPrompt.status || "Received",
           recDate: placementPrompt.date || "",
@@ -1337,7 +1337,7 @@ export default function TriageAnalysisView({
 
         {acceptError && (
           <div style={{ ...styles.errorBanner, marginBottom: "16px" }}>
-            {acceptError}
+            {isAdmin ? acceptError : sanitizeSpreadsheetTerms(acceptError)}
             {acceptError.includes("go back to the alert list") && (
               <div style={{ marginTop: "10px" }}>
                 <button className="triage-btn"
@@ -3245,7 +3245,7 @@ export default function TriageAnalysisView({
 
               {acceptError && (
                 <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "12px" }}>
-                  {acceptError}
+                  {isAdmin ? acceptError : sanitizeSpreadsheetTerms(acceptError)}
                 </div>
               )}
 
@@ -3364,7 +3364,7 @@ export default function TriageAnalysisView({
 
               {acceptError && (
                 <div style={{ marginBottom: "12px", padding: "8px 12px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "6px", color: "#dc2626", fontSize: "12px" }}>
-                  {acceptError}
+                  {isAdmin ? acceptError : sanitizeSpreadsheetTerms(acceptError)}
                 </div>
               )}
 

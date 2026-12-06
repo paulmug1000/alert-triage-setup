@@ -610,6 +610,7 @@ export default function CashflowWorkbenchView({
   onRefresh,
   onTabCreated,
   isAdmin = false,
+  isReadOnly = false,
   groupedElements = [],
   targetCol = null,
   nextCol = null,
@@ -671,7 +672,7 @@ export default function CashflowWorkbenchView({
   const [isFinishingGuided, setIsFinishingGuided] = useState(false);
 
   const handleUpdateDa1Platform = async (newPlatform) => {
-    if (!clientInfo?.reconSheetId || !reconData?.reconTabName) return;
+    if (isReadOnly || !clientInfo?.reconSheetId || !reconData?.reconTabName) return;
     setUpdatingDa1(true);
     try {
       const resp = await fetch("/api/triage", {
@@ -713,7 +714,7 @@ export default function CashflowWorkbenchView({
   const [applyingSalariesNote, setApplyingSalariesNote] = useState(false);
 
   const handleApplySalariesNote = async () => {
-    if (!reconData?.generatedSalariesNote || !clientInfo?.clientSheetId) return;
+    if (isReadOnly || !reconData?.generatedSalariesNote || !clientInfo?.clientSheetId) return;
     const salariesRowObj = (reconData?.rows || []).find(r => r.mappedItemType === "salaries");
     const targetAdjRow = salariesRowObj?.targetAdjustmentRow || 9;
     if (!targetCol) return;
@@ -801,6 +802,7 @@ export default function CashflowWorkbenchView({
   const provisionKey = `${selectedClient || ""}::${tabName || effectiveMonthKey || ""}`;
 
   const handleCreateTab = useCallback(async () => {
+    if (isReadOnly) return;
     if (!clientInfo?.reconSheetId && !clientInfo?.reconSheetUrl) {
       setTabError("No reconciliation configuration found for this client.");
       return;
@@ -834,7 +836,7 @@ export default function CashflowWorkbenchView({
     } finally {
       setCreatingTab(false);
     }
-  }, [clientInfo, tabName, reconData, effectiveMonthKey, selectedClient, provisionKey, onTabCreated, onRefresh]);
+  }, [clientInfo, tabName, reconData, effectiveMonthKey, selectedClient, provisionKey, onTabCreated, onRefresh, isReadOnly]);
 
   // Auto-provision month if missing in recon sheet (at most once per client/month selection)
   useEffect(() => {
@@ -1045,6 +1047,7 @@ export default function CashflowWorkbenchView({
 
   // Dismiss "new" transaction highlights on Recon Sheet (resets background to white)
   const handleDismissAllNew = async (silent = false) => {
+    if (isReadOnly) return;
     if (!clientInfo?.reconSheetId || !tabName || dismissingNew) return;
     if (newTxnsCount === 0) {
       if (!silent) setApiMsg("No new transactions to dismiss");
@@ -1495,6 +1498,7 @@ export default function CashflowWorkbenchView({
 
   // 1c. Confirmation Pop-up for Overwrite All
   const handleConfirmOverwriteAll = () => {
+    if (isReadOnly) return;
     setCustomModal({
       title: "Confirm overwrite",
       message: "This will overwrite all existing transactions and categorisations — are you sure you want to do this?",
@@ -1623,6 +1627,7 @@ export default function CashflowWorkbenchView({
 
   // 2b. Intelligent Delta Update for Bank Transactions
   const handleUpdateBankTransactions = async () => {
+    if (isReadOnly) return;
     if (!clientInfo?.masterSheetId) {
       setCustomModal({
         title: "Configuration missing",
@@ -1757,6 +1762,7 @@ export default function CashflowWorkbenchView({
 
   // 3. Category Change Handler (Guaranteed single-row isolation — never match by shared sourceId across bank transfer legs)
   const handleCategoryChange = async (tx, newCategory) => {
+    if (isReadOnly) return;
     const isOutgoings = newCategory === "Outgoings";
     const updated = bankTxns.map((t) => {
       const isMatch = (t === tx) ||
@@ -1907,6 +1913,7 @@ export default function CashflowWorkbenchView({
   // 3b. Recategorise All Handler
   const [recategorising, setRecategorising] = useState(false);
   const handleRecategoriseAll = async () => {
+    if (isReadOnly) return;
     if (!bankTxns || bankTxns.length === 0) {
       setCustomModal({
         title: "No transactions",
@@ -2092,6 +2099,7 @@ export default function CashflowWorkbenchView({
   };
 
   const handleApplyUnreconciled = () => {
+    if (isReadOnly) return;
     const selectedItems = (parsedItems || []).filter(it => it.selected && (!filterOnlyUnreconSection || !parsedPreview?.hasUnreconSection || it.isUnreconSection !== false));
     if (selectedItems.length === 0) {
       setCustomModal({
@@ -2243,7 +2251,7 @@ export default function CashflowWorkbenchView({
 
   // Manual fallback sync if needed
   const handleSyncToRecon = async () => {
-    if (!clientInfo?.reconSheetId || !tabName) return;
+    if (isReadOnly || !clientInfo?.reconSheetId || !tabName) return;
     setSyncing(true);
     try {
       await triggerAutoSync(bankTxns, unreconItems);

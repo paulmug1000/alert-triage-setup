@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useMemo, useCallback } from "react";
+import React, { useState, useEffect, useMemo, useCallback, useRef } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { formatCurrency } from "./JobsView";
-import { isPlaceholderExpense, toSheetDateFormat } from "../utils/helpers";
+import { isPlaceholderExpense, toSheetDateFormat, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import OutgoingsNewVendorModal from "./OutgoingsNewVendorModal";
 
 export default function OutgoingsContractorPickerModal({
@@ -22,6 +22,7 @@ export default function OutgoingsContractorPickerModal({
   const [monthWindowOffset, setMonthWindowOffset] = useState(0);
   const [replacePrompt, setReplacePrompt] = useState(null);
   const [showNewVendorModal, setShowNewVendorModal] = useState(false);
+  const prevClientSheetIdRef = useRef(clientSheetId);
 
   const fetchOutgoings = useCallback(async (bypassCache = false) => {
     if (!clientSheetId) return;
@@ -37,13 +38,15 @@ export default function OutgoingsContractorPickerModal({
           bypassCache
         })
       });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Failed to load Outgoings data");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) throw new Error(data?.error || "Failed to load Outgoings data");
 
+      const isSameClient = prevClientSheetIdRef.current === clientSheetId;
+      prevClientSheetIdRef.current = clientSheetId;
       setContractors(prev => {
         const fresh = data.contractors || [];
         const merged = [...fresh];
-        if (Array.isArray(prev)) {
+        if (isSameClient && Array.isArray(prev)) {
           for (const p of prev) {
             if (!merged.some(m => m.sheetRow === p.sheetRow || (m.name || "").toLowerCase().trim() === (p.name || "").toLowerCase().trim())) {
               merged.unshift(p);
@@ -76,11 +79,12 @@ export default function OutgoingsContractorPickerModal({
         setMonthWindowOffset(Math.max(0, Math.min(maxOffset, targetMonthIdx - 2)));
       }
     } catch (err) {
-      setError(err.message);
+      const rawErr = err.message || "Failed to load Outgoings data";
+      setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
     } finally {
       setLoading(false);
     }
-  }, [clientSheetId, expense]);
+  }, [clientSheetId, expense, isAdmin]);
 
   useEffect(() => {
     if (!isOpen || !clientSheetId) {
@@ -88,9 +92,17 @@ export default function OutgoingsContractorPickerModal({
       setMonths([]);
       setError(null);
       setSearchQuery("");
+      setReplacePrompt(null);
+      setShowNewVendorModal(false);
       return;
     }
 
+    if (prevClientSheetIdRef.current !== clientSheetId) {
+      setContractors([]);
+      setMonths([]);
+      setReplacePrompt(null);
+      setShowNewVendorModal(false);
+    }
     fetchOutgoings(false);
   }, [isOpen, clientSheetId, fetchOutgoings]);
 

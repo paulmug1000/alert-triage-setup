@@ -295,9 +295,9 @@ export default function InvoicesEditModal({
           jobRowNums: job?.rows ? job.rows.map(r => r.rowNum) : [rowNum]
         }),
       });
-      const data = await res.json();
-      if (!data.success) {
-        const rawErr = data.error || "Failed to update invoice";
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const rawErr = data?.error || "Failed to update invoice";
         alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         return;
       }
@@ -313,7 +313,11 @@ export default function InvoicesEditModal({
         ...rechPayload,
       }, data);
       onClose();
-    } catch (e) { console.error("update_invoice_slot save error:", e); }
+    } catch (e) {
+      console.error("update_invoice_slot save error:", e);
+      const rawErr = e?.message || "Failed to update invoice";
+      alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+    }
     finally { setSaving(false); }
   };
 
@@ -436,9 +440,9 @@ export default function InvoicesEditModal({
         })
       });
 
-      const resData = await res.json();
-      if (!resData.success) {
-        const rawErr = resData.error || "Failed to move invoice";
+      const resData = await res.json().catch(() => ({}));
+      if (!res.ok || !resData?.success) {
+        const rawErr = resData?.error || "Failed to move invoice";
         alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         return;
       }

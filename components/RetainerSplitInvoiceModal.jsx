@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import { useAppGlobals } from "../hooks/useAppGlobals";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function RetainerSplitInvoiceModal({
   alertMeta,
@@ -83,9 +84,10 @@ export default function RetainerSplitInvoiceModal({
       });
       clearTimeout(timeoutId);
 
-      const data = await res.json();
-      if (!data.success) {
-        setError(data.error || "Could not compute the split.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const rawErr = data?.error || "Could not compute the split.";
+        setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       } else {
         setPreview(data);
         setSplitMode("extra_revenue");
@@ -96,7 +98,8 @@ export default function RetainerSplitInvoiceModal({
       if (e.name === "AbortError") {
         setError("Working out the split timed out. Please try again.");
       } else {
-        setError(e.message || "Could not compute the split.");
+        const rawErr = e.message || "Could not compute the split.";
+        setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       }
     } finally {
       setLoading(false);
@@ -164,9 +167,10 @@ export default function RetainerSplitInvoiceModal({
           costMonth: activeSplitMode === "recharged_expense" ? costMonth.trim() : "",
         }),
       });
-      const data = await res.json();
-      if (!data.success) {
-        setError(data.error || "Failed to apply the split.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const rawErr = data?.error || "Failed to apply the split.";
+        setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         setApplying(false);
         return;
       }
@@ -196,7 +200,8 @@ export default function RetainerSplitInvoiceModal({
       await onResolved(alertKey, alertMeta?.rowIndex);
       onClose();
     } catch (e) {
-      setError(e.message || "Failed to apply the split.");
+      const rawErr = e.message || "Failed to apply the split.";
+      setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       setApplying(false);
     }
   };

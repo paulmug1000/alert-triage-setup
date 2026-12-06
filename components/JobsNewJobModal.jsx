@@ -16,7 +16,8 @@ import {
   formatCurrency,
   normalizeLikelihoodInput,
   validateDateRange,
-  isValidDateInputValue
+  isValidDateInputValue,
+  sanitizeSpreadsheetTerms
 } from "../utils/helpers";
 
 export default function JobsNewJobModal({
@@ -567,9 +568,10 @@ export default function JobsNewJobModal({
         })
       });
 
-      const data = await res.json();
-      if (!data.success) {
-        setError(data.error || "Failed to create job.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const rawErr = data?.error || "Failed to create job.";
+        setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         setSaving(false);
         return;
       }
@@ -577,7 +579,8 @@ export default function JobsNewJobModal({
       onSuccess(data.targetTab || status, data.targetRow, data);
     } catch (err) {
       console.error("Error creating new job:", err);
-      setError(err.message || "Network error while creating job.");
+      const rawErr = err.message || "Network error while creating job.";
+      setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       setSaving(false);
     }
   };

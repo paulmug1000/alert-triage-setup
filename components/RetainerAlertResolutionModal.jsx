@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from "react";
 import Spinner from "./Spinner";
 import { useAppGlobals } from "../hooks/useAppGlobals";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function RetainerAlertResolutionModal({
   resolutionType,
@@ -77,9 +78,10 @@ export default function RetainerAlertResolutionModal({
       });
       clearTimeout(timeoutId);
 
-      const data = await res.json();
-      if (!data.success) {
-        setError(data.error || "Could not compute the resolution.");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const rawErr = data?.error || "Could not compute the resolution.";
+        setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       } else {
         setPreview(data);
       }
@@ -88,7 +90,8 @@ export default function RetainerAlertResolutionModal({
       if (e.name === "AbortError") {
         setError("Working out the retainer change timed out. Please try again.");
       } else {
-        setError(e.message || "Could not compute the resolution.");
+        const rawErr = e.message || "Could not compute the resolution.";
+        setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       }
     } finally {
       setLoading(false);
@@ -170,9 +173,10 @@ export default function RetainerAlertResolutionModal({
           }),
         });
       }
-      data = await res.json();
-      if (!data.success) {
-        setError(data.error || (data.blocked ? data.error : "Failed to apply the change."));
+      data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const rawErr = data?.error || (data?.blocked ? data.error : "Failed to apply the change.");
+        setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         setApplying(false);
         return;
       }
@@ -200,7 +204,8 @@ export default function RetainerAlertResolutionModal({
       await onResolved(alertKey, alertMeta?.rowIndex);
       onClose();
     } catch (e) {
-      setError(e.message || "Failed to apply the change.");
+      const rawErr = e.message || "Failed to apply the change.";
+      setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
       setApplying(false);
     }
   };

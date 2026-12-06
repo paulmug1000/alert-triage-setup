@@ -424,7 +424,7 @@ export default function JobsView({
   };
 
   const handleSaveCellNote = async (newNote) => {
-    if (!cellNoteModalConfig || !jobsClient?.clientSheetId) return;
+    if (isReadOnlyUser || !cellNoteModalConfig || !jobsClient?.clientSheetId) return;
     const { tabName, sheetRow, colLetter, onSaveSuccess } = cellNoteModalConfig;
     const res = await fetch("/api/triage", {
       method: "POST",
@@ -439,15 +439,16 @@ export default function JobsView({
         note: newNote,
       }),
     });
-    const data = await res.json();
-    if (!data.success) {
-      throw new Error(data.error || "Failed to update cell note");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      const rawErr = data?.error || (isSysAdmin ? "Failed to update cell note" : "Failed to update note");
+      throw new Error(isSysAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
     }
     if (onSaveSuccess) onSaveSuccess(newNote);
   };
 
   const handleAddNewInvoicePlaceholder = (job) => {
-    if (!job) return;
+    if (isReadOnlyUser || !job) return;
     const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
     const parentRow = job.rows?.[0] || job;
     const metrics = getJobFinancialMetrics(job, isRetainer, filterType !== "pipeline", undefined, undefined, noEndDateRetainerMonths);
@@ -505,7 +506,7 @@ export default function JobsView({
   };
 
   const handleAddNewExpensePlaceholder = (job) => {
-    if (!job) return;
+    if (isReadOnlyUser || !job) return;
     const isRetainer = String(job.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
     const parentRow = job.rows?.[0] || job;
     const metrics = getJobFinancialMetrics(job, isRetainer, filterType !== "pipeline", undefined, undefined, noEndDateRetainerMonths);
@@ -908,6 +909,7 @@ export default function JobsView({
 
   // Confirm a Pipeline job (moves to Confirmed tab)
   const handleConfirmJob = async (job, options = {}) => {
+    if (isReadOnlyUser) return;
     const isConfirmedOverride = options?.confirmFormulaOverride === true;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
@@ -1025,6 +1027,7 @@ export default function JobsView({
 
   // Unconfirm a Confirmed job (moves to Pipeline tab)
   const handleUnconfirmJob = async (job, optionalLikelihood, options = {}) => {
+    if (isReadOnlyUser) return;
     const isConfirmedOverride = options?.confirmFormulaOverride === true;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
@@ -1148,6 +1151,7 @@ export default function JobsView({
 
   // Mark a Pipeline job as already confirmed (sets likelihood to 100% and Copied to confirmed to Yes)
   const handleMarkAlreadyConfirmed = async (job) => {
+    if (isReadOnlyUser) return;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
     if (!parentRow || !jobsClient?.clientSheetId) return;
@@ -1261,7 +1265,7 @@ export default function JobsView({
 
   // Delete a job entirely by clearing the relevant cells on the row
   const handleDeleteJobDirect = async (job) => {
-    if (!job || !jobsClient?.clientSheetId) return;
+    if (isReadOnlyUser || !job || !jobsClient?.clientSheetId) return;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
     const rowNums = (job.rows && job.rows.length > 0)
@@ -1527,6 +1531,7 @@ export default function JobsView({
 
   // Save changes for a single job (with automatic confirm/unconfirm triggers when likelihood is edited)
   const handleSaveJob = async (job, options = {}) => {
+    if (isReadOnlyUser) return;
     const isConfirmedOverride = options?.confirmFormulaOverride === true;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
@@ -2438,29 +2443,31 @@ export default function JobsView({
               )}
 
               {/* Add job Button */}
-              <button
-                type="button"
-                onClick={() => {
-                  setNewJobModalInitialData(null);
-                  setShowAddJobModal(true);
-                }}
-                style={{
-                  padding: "7px 15px",
-                  borderRadius: "7px",
-                  border: "none",
-                  background: "#2563eb",
-                  color: "#ffffff",
-                  fontSize: "13px",
-                  fontWeight: "600",
-                  cursor: "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: "6px",
-                  boxShadow: "0 1px 3px rgba(37,99,235,0.3)"
-                }}
-              >
-                <span style={{ fontSize: "15px", fontWeight: "bold" }}>+</span> Add job
-              </button>
+              {!isReadOnlyUser && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewJobModalInitialData(null);
+                    setShowAddJobModal(true);
+                  }}
+                  style={{
+                    padding: "7px 15px",
+                    borderRadius: "7px",
+                    border: "none",
+                    background: "#2563eb",
+                    color: "#ffffff",
+                    fontSize: "13px",
+                    fontWeight: "600",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                    boxShadow: "0 1px 3px rgba(37,99,235,0.3)"
+                  }}
+                >
+                  <span style={{ fontSize: "15px", fontWeight: "bold" }}>+</span> Add job
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -3654,6 +3661,7 @@ export default function JobsView({
                                             onClick={(e) => {
                                               e.stopPropagation();
                                               setExtLinkModalTarget({
+                                                jobKey,
                                                 jobUuid: job.jobUuid || parentRow.jobUuid || null,
                                                 tabName,
                                                 rowNum: parentRow.rowNum || job.rowNum,
@@ -3801,6 +3809,7 @@ export default function JobsView({
                                             onClick={(e) => {
                                               e.stopPropagation();
                                               setExtLinkModalTarget({
+                                                jobKey,
                                                 jobUuid: job.jobUuid || parentRow.jobUuid || null,
                                                 tabName,
                                                 rowNum: parentRow.rowNum || job.rowNum,

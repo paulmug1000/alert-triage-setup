@@ -3184,7 +3184,7 @@ function EditableBudgetCell({
   return (
     <td
       onClick={onStartEdit}
-      title={isSysAdmin ? "Click to edit cell amount" : "Click to edit amount"}
+      title="Click to edit amount"
       style={{
         position: "relative",
         padding: "3px 4px",
@@ -3286,7 +3286,7 @@ function EditableGridCell({
   return (
     <td
       onClick={onStartEdit}
-      title={isSysAdmin ? "Click to edit cell" : "Click to edit"}
+      title="Click to edit"
       style={{
         position: "relative",
         padding: "5px 8px",

@@ -202,6 +202,7 @@ export default function SettingsView({
   // Handle immediate save of daily digest email preference
   const handleDailyAlertsEmailChange = async (e) => {
     const val = e.target.value;
+    const prevVal = dailyAlertsEmail;
     setDailyAlertsEmail(val);
     setPrefSaving(true);
     setPrefSavedMsg("");
@@ -215,14 +216,16 @@ export default function SettingsView({
           dailyAlertsEmail: val
         })
       });
-      const d = await res.json();
-      if (d.success) {
+      const d = await res.json().catch(() => ({}));
+      if (res.ok && d?.success) {
         setPrefSavedMsg("✓ Saved");
         setTimeout(() => setPrefSavedMsg(""), 3000);
       } else {
-        setPrefSavedMsg("Error: " + (d.error || "Failed to save"));
+        setDailyAlertsEmail(prevVal);
+        setPrefSavedMsg("Error: " + (d?.error || "Failed to save"));
       }
     } catch (err) {
+      setDailyAlertsEmail(prevVal);
       setPrefSavedMsg("Error: " + err.message);
     } finally {
       setPrefSaving(false);

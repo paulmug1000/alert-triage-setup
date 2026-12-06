@@ -121,8 +121,6 @@ export default async function handler(req, res) {
       const boundedArrays = [
         { name: "fy1Months", val: fy1Months, max: 48 },
         { name: "historicalMonthKeys", val: historicalMonthKeys, max: 48 },
-        { name: "revenueRows", val: revenueRows, max: 300 },
-        { name: "directCostRows", val: directCostRows, max: 300 },
         { name: "salaryRows", val: salaryRows, max: 300 },
         { name: "contractorRows", val: contractorRows, max: 300 },
         { name: "expenseRows", val: expenseRows, max: 300 },
@@ -130,6 +128,20 @@ export default async function handler(req, res) {
       for (const { name, val, max } of boundedArrays) {
         if (val !== undefined && (!Array.isArray(val) || val.length > max)) {
           return res.status(400).json({ success: false, error: `${name} must be an array of at most ${max} items.` });
+        }
+      }
+      for (const { name, val } of [
+        { name: "revenueRows", val: revenueRows },
+        { name: "directCostRows", val: directCostRows },
+      ]) {
+        if (val !== undefined) {
+          if (Array.isArray(val)) {
+            if (val.length > 300) {
+              return res.status(400).json({ success: false, error: `${name} must contain at most 300 items.` });
+            }
+          } else if (typeof val !== "object" || val === null || Object.keys(val).length > 50) {
+            return res.status(400).json({ success: false, error: `${name} is invalid or too large.` });
+          }
         }
       }
       const result = await saveBudgetSetupData({

@@ -4,7 +4,7 @@ import Spinner from "./Spinner";
 import { formatCurrency, JobDateInput, toSheetDateFormat } from "./JobsView";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
-import { stripRowInfo, isPlaceholderExpense, parseSheetDate } from "../utils/helpers";
+import { stripRowInfo, isPlaceholderExpense, parseSheetDate, sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function OutgoingsDetailModal({
   isOpen,
@@ -444,7 +444,8 @@ export default function OutgoingsDetailModal({
         onClose(true);
       }
     } catch (err) {
-      setOperationError("Error saving outgoings entry: " + err.message);
+      const msg = "Error saving outgoings entry: " + (err?.message || "Unknown error");
+      setOperationError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setSaving(false);
     }
@@ -502,7 +503,8 @@ export default function OutgoingsDetailModal({
         onClose();
       }, 600);
     } catch (err) {
-      setOperationError("Error deleting outgoings entry: " + err.message);
+      const msg = "Error deleting outgoings entry: " + (err?.message || "Unknown error");
+      setOperationError(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
     } finally {
       setDeleting(false);
     }
@@ -785,7 +787,7 @@ export default function OutgoingsDetailModal({
                 <strong>Alert log entry:</strong>{" "}
                 {(() => {
                   const cleaned = String(target.rawText).replace(/\s*[-–]\s*$/, "").trim();
-                  return isAdmin ? cleaned : stripRowInfo(cleaned);
+                  return isAdmin ? cleaned : sanitizeSpreadsheetTerms(stripRowInfo(cleaned));
                 })()}
               </div>
             )}

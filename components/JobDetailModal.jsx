@@ -1272,6 +1272,7 @@ export default function JobDetailModal({
   };
 
   const handleSaveCellNote = async (newNote) => {
+    if (isReadOnly) return;
     const { clientSheetId, client } = resolvedClientInfo;
     if (!cellNoteModalConfig || !clientSheetId) return;
     const { tabName: noteTab, sheetRow, colLetter, onSaveSuccess } = cellNoteModalConfig;
@@ -1288,9 +1289,10 @@ export default function JobDetailModal({
         note: newNote,
       }),
     });
-    const data = await res.json();
-    if (!data.success) {
-      throw new Error(data.error || "Failed to update cell note");
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      const rawErr = data?.error || (isAdmin ? "Failed to update cell note" : "Failed to update note");
+      throw new Error(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
     }
     if (onSaveSuccess) onSaveSuccess(newNote);
     setRecentlySaved(true);

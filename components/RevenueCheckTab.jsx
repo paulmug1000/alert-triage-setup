@@ -110,6 +110,7 @@ export default function RevenueCheckTab({
     const name = normalizeClientName(c);
     setSelectedClient(name);
     setComparison(null);
+    setNotesEdits({});
     setError("");
     setStatusMsg(null);
   };
@@ -130,6 +131,7 @@ export default function RevenueCheckTab({
     const nextKey = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
     setSelectedMonthKey(nextKey);
     setComparison(null);
+    setNotesEdits({});
     setError("");
     setStatusMsg(null);
   };
@@ -254,6 +256,7 @@ export default function RevenueCheckTab({
     const c = normalizeClientName(selectedClient);
     if (!c || !selectedMonthKey) return;
 
+    setError("");
     setNotesEdits(prev => ({
       ...prev,
       [itemKey]: { ...(prev[itemKey] || {}), saving: true }
@@ -272,9 +275,9 @@ export default function RevenueCheckTab({
           }
         })
       });
-      const data = await resp.json();
-      if (!data.success) {
-        throw new Error(data.error || "Failed to save note");
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.success) {
+        throw new Error(data?.error || "Failed to save note");
       }
 
       setComparison(data.comparison);
@@ -284,6 +287,7 @@ export default function RevenueCheckTab({
       }));
     } catch (err) {
       console.error("Error saving note:", err);
+      setError(err.message || "Failed to save note");
       setNotesEdits(prev => ({
         ...prev,
         [itemKey]: { ...(prev[itemKey] || {}), saving: false }

@@ -245,7 +245,7 @@ export default function DirectCostsEditModal({
           jobName: editSlot.jobName || "",
           expense: {
             description: isLocked ? (slot.description || description) : description,
-            amount: isLocked ? (parseFloat(slot.amount) || parseFloat(amount) || 0) : (parseFloat(amount) || 0),
+            amount: isLocked ? (parseFloat(stripCurrency(slot.amount)) || parseFloat(stripCurrency(amount)) || 0) : (parseFloat(stripCurrency(amount)) || 0),
             vat: isLocked ? (slot.vat || vat) : vat,
             date: isLocked ? (slot.date || date) : date,
             daysToPay: isPaid ? (parseInt(slot.daysToPay, 10) || parseInt(daysToPay, 10) || 30) : (parseInt(daysToPay, 10) || 30),
@@ -265,7 +265,7 @@ export default function DirectCostsEditModal({
       }
       onUpdateJobs?.(rowNum, slotNum, {
         description: isLocked ? (slot.description || description) : description,
-        amount: isLocked ? (parseFloat(slot.amount) || parseFloat(amount) || 0) : (parseFloat(amount) || 0),
+        amount: isLocked ? (parseFloat(stripCurrency(slot.amount)) || parseFloat(stripCurrency(amount)) || 0) : (parseFloat(stripCurrency(amount)) || 0),
         vat: isLocked ? (slot.vat || vat) : vat,
         date: isLocked ? (slot.date || date) : date,
         daysToPay: isPaid ? (parseInt(slot.daysToPay, 10) || parseInt(daysToPay, 10) || 30) : (parseInt(daysToPay, 10) || 30),

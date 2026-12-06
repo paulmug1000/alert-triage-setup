@@ -2,8 +2,12 @@ import React, { useState, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
+import { useAuth } from "../hooks/useAuth";
+import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsClient, onClose, onCreated }) {
+  const auth = useAuth?.() || {};
+  const isAdmin = Boolean(!auth?.user?.isReadOnly && (auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
   const exp = newVendorData?.exp || null;
@@ -50,8 +54,13 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
           vatFlag, invTiming, payTiming, deliveryPct: parsedPct,
         }),
       });
-      const data = await res.json();
-      if (!data.success) { setError(data.error || "Failed to create vendor"); setSaving(false); return; }
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) {
+        const rawErr = data?.error || "Failed to create vendor";
+        setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+        setSaving(false);
+        return;
+      }
       
       const createdVendor = data.vendor || {
         sheetRow: data.sheetRow,
@@ -70,7 +79,11 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
         }
       }
       onClose();
-    } catch(e) { setError(e.message); setSaving(false); }
+    } catch(e) {
+      const rawErr = e.message || "Failed to create vendor";
+      setError(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
+      setSaving(false);
+    }
   };
 
   const inputFont = mobileViewport ? "16px" : "14px";

@@ -1887,6 +1887,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                       </div>
 
                                       {/* Bottom Save Bar for Expanded Row */}
+                                      {!auth?.user?.isReadOnly && (
                                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", borderTop: "1px solid #e2e8f0", paddingTop: "12px", flexWrap: "wrap", gap: "10px" }}>
                                         <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                                           <button
@@ -2125,6 +2126,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                           </button>
                                         </div>
                                       </div>
+                                      )}
                                     </div>
                                   </td>
                                 </tr>

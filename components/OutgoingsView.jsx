@@ -323,7 +323,8 @@ export default function OutgoingsView({
 
   const {
     automationCommanderSheetId, assignedAppIds, assignedByClient,
-    setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, addAssignedAppId
+    setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, addAssignedAppId,
+    invalidateCachedClientData,
   } = useAppGlobals();
   const { clientsWithFlags, setClientsWithFlags, setClientAlerts, sessionId } = useTriage();
 
@@ -465,8 +466,7 @@ export default function OutgoingsView({
     directCostsShowAll, setDirectCostsShowAll,
     directCostsSavingCell, setDirectCostsSavingCell,
     outgoingsError,
-    loadOutgoings, loadDirectCostsJobs,
-    invalidateCachedClientData
+    loadOutgoings, loadDirectCostsJobs
   } = useOutgoings(assignedAppIds, assignedByClient, setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, automationCommanderSheetId, managedClient || initialClient);
 
   const prevInitialClientRef = React.useRef(null);
@@ -1038,8 +1038,9 @@ export default function OutgoingsView({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || `Failed to update cell (HTTP ${res.status})`);
+        throw new Error(data?.error || (isAdmin ? `Failed to update cell (HTTP ${res.status})` : `Failed to update amount (HTTP ${res.status})`));
       }
+      invalidateCachedClientData(outgoingsClient?.clientSheetId, "outgoings");
       if (data.updatedCosCell) {
         setOutgoingsData(prev => {
           if (!prev?.makingUpCos) return prev;
@@ -1068,7 +1069,7 @@ export default function OutgoingsView({
       if (prevContractors) {
         setOutgoingsData(prev => prev ? { ...prev, contractors: prevContractors } : prev);
       }
-      alert(e.message || "Failed to update cell");
+      alert(isAdmin ? (e.message || "Failed to update cell") : sanitizeSpreadsheetTerms(e.message || "Failed to update amount"));
       return false;
     } finally {
       setSavingContractorCellKey(prev => (prev === cellKey ? null : prev));
@@ -1129,8 +1130,9 @@ export default function OutgoingsView({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || `Failed to update contractor cells (HTTP ${res.status})`);
+        throw new Error(data?.error || (isAdmin ? `Failed to update contractor cells (HTTP ${res.status})` : `Failed to update contractor amounts (HTTP ${res.status})`));
       }
+      invalidateCachedClientData(targetClientSheetId, "outgoings");
       if (data.updatedCosCells && Object.keys(data.updatedCosCells).length > 0 && outgoingsClientRef.current?.clientSheetId === targetClientSheetId) {
         setOutgoingsData(prev => {
           if (!prev?.makingUpCos) return prev;
@@ -1160,7 +1162,7 @@ export default function OutgoingsView({
       if (prevContractors) {
         setOutgoingsData(prev => prev ? { ...prev, contractors: prevContractors } : prev);
       }
-      alert(e.message || "Failed to update contractor cells");
+      alert(isAdmin ? (e.message || "Failed to update contractor cells") : sanitizeSpreadsheetTerms(e.message || "Failed to update contractor amounts"));
       return false;
     } finally {
       setSavingContractorCellKey(prev => (prev === firstKey ? null : prev));
@@ -1574,8 +1576,9 @@ export default function OutgoingsView({
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
-        throw new Error(data?.error || `Failed to update contractor cells (HTTP ${res.status})`);
+        throw new Error(data?.error || (isAdmin ? `Failed to update contractor cells (HTTP ${res.status})` : `Failed to update contractor amounts (HTTP ${res.status})`));
       }
+      invalidateCachedClientData(client.clientSheetId, "outgoings");
 
       entries.forEach(([k, sentItem]) => {
         if (pendingContractorUpdatesRef.current.get(k) === sentItem) {
@@ -1863,7 +1866,7 @@ export default function OutgoingsView({
     } else if (skippedProtected > 0) {
       setOutgoingsNotice({
         title: "Cannot overwrite synced expenses",
-        message: "Target cell contains synced accounting bills and cannot be overwritten.",
+        message: "This entry contains synced accounting bills and cannot be overwritten.",
       });
     }
   }, [
@@ -1897,7 +1900,7 @@ export default function OutgoingsView({
     if (info.hasSyncedBills || info.hasPaidBlocks) {
       setOutgoingsNotice({
         title: "Cannot edit inline",
-        message: `${contractor.name} (${monthDisplay}) contains ${info.hasSyncedBills ? "synced accounting bills" : "paid entries"} and cannot be edited inline. Double-click the cell to view details or add another expense.`,
+        message: `${contractor.name} (${monthDisplay}) contains ${info.hasSyncedBills ? "synced accounting bills" : "paid entries"} and cannot be edited inline. Double-click to view details or add another expense.`,
       });
       return;
     }
@@ -2160,7 +2163,7 @@ export default function OutgoingsView({
         if (info.hasSyncedBills || info.hasPaidBlocks) {
           setOutgoingsNotice({
             title: "Cannot clear protected expenses",
-            message: `${contractor.name} (${fmtMonthLabel(monthObj.isoMonth || monthObj.label)}) contains ${info.hasSyncedBills ? "synced accounting bills" : "paid entries"}. Open the cell to manage them.`,
+            message: `${contractor.name} (${fmtMonthLabel(monthObj.isoMonth || monthObj.label)}) contains ${info.hasSyncedBills ? "synced accounting bills" : "paid entries"}. Open the entry to manage them.`,
           });
           return;
         }
@@ -3926,10 +3929,10 @@ export default function OutgoingsView({
                           Grid shortcuts
                         </div>
                         <ul style={{ margin: 0, paddingLeft: "15px", display: "flex", flexDirection: "column", gap: "4px" }}>
-                          <li>Click a cell to select and navigate with arrow keys.</li>
+                          <li>Click an entry to select and navigate with arrow keys.</li>
                           <li>Type a number, double-click, or press Enter to edit.</li>
                           <li>Use Ctrl+C / Ctrl+V or right-click to copy amounts as placeholder entries.</li>
-                          <li>Drag the cell corner handle along a row or column to fill.</li>
+                          <li>Drag the selection corner handle along a row or column to fill.</li>
                           <li>Use Ctrl+Z / Ctrl+Y to undo or redo edits.</li>
                         </ul>
                       </div>
@@ -5960,7 +5963,7 @@ export default function OutgoingsView({
             onMouseEnter={(e) => { e.currentTarget.style.background = "#f1f5f9"; }}
             onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
           >
-            <span>Edit cell details</span>
+            <span>Edit details</span>
             <span style={{ fontSize: "11px", color: "#94a3b8" }}>Enter</span>
           </button>
 

@@ -88,7 +88,8 @@ export default function CashflowReconTab({
   onClearManagedClient
 }) {
   const { user } = useAuth();
-  const isAdmin = !user?.isReadOnly && !!(user?.isAdmin || user?.role === "Admin");
+  const isReadOnly = Boolean(user?.isReadOnly);
+  const isAdmin = !isReadOnly && !!(user?.isAdmin || user?.role === "Admin");
 
   const [selectedClient, setSelectedClient] = useState(initialClient || managedClient?.clientName || "");
   const [reconData, setReconData] = useState(null);
@@ -273,6 +274,7 @@ export default function CashflowReconTab({
   };
 
   const handleToggleReconciledComplete = async () => {
+    if (isReadOnly) return;
     const tabName = reconData?.reconTabName || reconData?.tabName;
     if (!currentClientInfo?.reconSheetId || !tabName || updatingReconStatus) return;
     const nextVal = !reconData?.isReconciledComplete;
@@ -858,7 +860,7 @@ export default function CashflowReconTab({
 
   // Handle Mark Resolved Toggle
   const handleToggleResolved = async (cell, fallbackRowKey = "") => {
-    if (!reconData || !currentClientInfo || !cell) return;
+    if (isReadOnly || !reconData || !currentClientInfo || !cell) return;
     const cellRowKey = getReconRowKey(cell) || fallbackRowKey;
     const cellKey = `${cellRowKey}_${cell.colIdx}`;
     if (resolvingCellKey === cellKey) return;
@@ -1150,7 +1152,7 @@ export default function CashflowReconTab({
 
   // Save Adjustment Edit (plus any note update entered in the Edit Adjustment modal)
   const handleSaveEdit = async () => {
-    if (!editingCell || !currentClientInfo) return;
+    if (isReadOnly || !editingCell || !currentClientInfo) return;
     setSavingEdit(true);
     setError("");
     try {
@@ -1690,7 +1692,7 @@ export default function CashflowReconTab({
   }, [liveSignedActuals, reconData?.rows, reconData?.cashTabSheetId, targetCol, currentClientInfo, isCombinedTransferMode, combinedTransferTxVal, applyOptimisticCellUpdates, selectedClient, automationCommanderSheetId]);
 
   const executeApplyReconFormula = async (targetRow, colLetter, formula, note = undefined, colIdx = undefined, targetRowKey = null, formulaSpec = null) => {
-    if (!currentClientInfo) return;
+    if (isReadOnly || !currentClientInfo) return;
     const resolvedColIdx = colIdx !== undefined ? colIdx : targetCol?.colIdx;
     const resolvedRowKey = targetRowKey || (targetRow ? cashRowNumToKey(targetRow) || `t1_recon_${targetRow}` : "");
     if (!resolvedRowKey && !targetRow) return;
@@ -1796,7 +1798,7 @@ export default function CashflowReconTab({
   };
 
   const handleSaveNote = async () => {
-    if (!noteModal || !currentClientInfo || !reconData) return;
+    if (isReadOnly || !noteModal || !currentClientInfo || !reconData) return;
     setSavingNote(true);
     setError("");
 
@@ -2036,7 +2038,7 @@ export default function CashflowReconTab({
   }, [offsetModal, targetCol, nextCol, generateSuggestedNotesForRow]);
 
   const handleSaveOffset = async (clearNextOnly = false) => {
-    if (!offsetModal || !currentClientInfo || !reconData || !targetCol || !nextCol) return;
+    if (isReadOnly || !offsetModal || !currentClientInfo || !reconData || !targetCol || !nextCol) return;
     setSavingOffset(true);
     setError("");
 
@@ -2895,6 +2897,7 @@ export default function CashflowReconTab({
               loadData(selectedClient, { silent: Boolean(reconData) });
             }}
             isAdmin={isAdmin}
+            isReadOnly={isReadOnly}
             groupedElements={groupedElements}
             targetCol={targetCol}
             nextCol={nextCol}

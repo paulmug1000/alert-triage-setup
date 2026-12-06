@@ -166,7 +166,7 @@ export default function BudgetView({
   const { user } = useAuth();
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
 
   // Client State (synchronous initial selection from managedClient or initialClient to eliminate flash)
   const [selectedClient, setSelectedClient] = useState(() => {
@@ -928,12 +928,13 @@ export default function BudgetView({
         return;
       }
       if (!res.ok || !data.success) {
-        throw new Error(data?.error || `Failed to update cell (status ${res.status})`);
+        throw new Error(data?.error || (isSysAdmin ? `Failed to update cell (status ${res.status})` : `Failed to update amount (status ${res.status})`));
       }
 
       if (data.updatedMatrix) {
         setBudgetData((prev) => (prev ? { ...prev, matrix: data.updatedMatrix } : prev));
       }
+      invalidateCachedClientData(targetKey, "budget");
       setSaveSuccessMsg(isSysAdmin ? `Updated Row ${sheetRow} (${colLetter})` : "Budget updated");
       setTimeout(() => setSaveSuccessMsg(""), 3000);
     } catch (err) {
@@ -1008,6 +1009,7 @@ export default function BudgetView({
         throw new Error(data?.error || "Failed to update note");
       }
 
+      invalidateCachedClientData(targetKey, "budget");
       setSaveSuccessMsg(isSysAdmin ? `Updated note on Row ${sheetRow}` : "Note updated");
       setTimeout(() => setSaveSuccessMsg(""), 3000);
     } catch (err) {
@@ -1106,6 +1108,7 @@ export default function BudgetView({
       if (data.updatedMatrix) {
         setBudgetData((prev) => (prev ? { ...prev, matrix: data.updatedMatrix } : prev));
       }
+      invalidateCachedClientData(targetKey, "budget");
       setSaveSuccessMsg(`Spread ${formatMoney(cleanNum)} evenly across ${activeFyLabel}`);
       setTimeout(() => setSaveSuccessMsg(""), 3500);
     } catch (err) {
@@ -1635,7 +1638,7 @@ export default function BudgetView({
                     ? "Confirmed revenue and pass-through costs are editable"
                     : "Confirmed revenue is editable"}
               </span>
-              <span>Click any highlighted cell to edit, or use ⚡ spread</span>
+              <span>{isSysAdmin ? "Click any highlighted cell to edit, or use ⚡ spread" : "Click any highlighted figure to edit, or use spread"}</span>
             </div>
           </div>
 
@@ -1815,7 +1818,7 @@ export default function BudgetView({
                                   padding: "1px 6px",
                                   borderRadius: "4px",
                                 }}
-                                title="This row is editable cell-by-cell or via spread"
+                                title={isSysAdmin ? "This row is editable cell-by-cell or via spread" : "This row is editable month-by-month or via spread"}
                               >
                                 Editable
                               </span>
@@ -3181,7 +3184,7 @@ function EditableBudgetCell({
   return (
     <td
       onClick={onStartEdit}
-      title="Click to edit cell amount"
+      title={isSysAdmin ? "Click to edit cell amount" : "Click to edit amount"}
       style={{
         position: "relative",
         padding: "3px 4px",
@@ -3283,7 +3286,7 @@ function EditableGridCell({
   return (
     <td
       onClick={onStartEdit}
-      title="Click to edit cell"
+      title={isSysAdmin ? "Click to edit cell" : "Click to edit"}
       style={{
         position: "relative",
         padding: "5px 8px",

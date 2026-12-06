@@ -288,6 +288,12 @@ function TriageSystemContent({
   }, [activeNav, EDIT_NAV_KEYS]);
 
   useEffect(() => {
+    if (activeNav === "alerts" && screen === "ignoredAlerts" && !isAdmin) {
+      setScreen("clientSelection");
+    }
+  }, [activeNav, screen, isAdmin, setScreen]);
+
+  useEffect(() => {
     if (!alertAssignOverlay) return;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -1295,7 +1301,6 @@ function TriageSystemContent({
       // Screen: Ignored Alerts
       if (screen === "ignoredAlerts") {
         if (!isAdmin) {
-          setScreen("clientSelection");
           return null;
         }
         return (

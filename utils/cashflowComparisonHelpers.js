@@ -1150,3 +1150,92 @@ export function formatTaxTotalTooltip({ taxBreakdown = null, txVal = 0, combined
 
   return lines.join("\n");
 }
+
+const NON_CASH_KEYWORD_TOKENS_ = ["non-cash", "noncash", "unreconciled", "p&l"];
+
+function formatAmt2DP_(num) {
+  if (!Number.isFinite(num) || num === 0) return "";
+  return Math.abs(num).toFixed(2);
+}
+
+/**
+ * Filters non-cash P&L addition items using the same account, category, and
+ * search criteria as the Cashflow Recon bank transactions workbench bar.
+ */
+export function filterNonCashAdditions(
+  items = [],
+  { filterCategory = "ALL", filterAccount = "ALL", searchTerm = "" } = {}
+) {
+  if (!Array.isArray(items) || items.length === 0) return [];
+
+  const cleanAccountFilter = String(filterAccount || "ALL").trim();
+  const cleanCategoryFilter = String(filterCategory || "ALL").trim();
+  const targetAccountLower = cleanAccountFilter !== "ALL" ? cleanAccountFilter.toLowerCase() : "";
+  const targetCategoryLower = cleanCategoryFilter !== "ALL" ? cleanCategoryFilter.toLowerCase() : "";
+
+  const q = String(searchTerm || "").toLowerCase().trim();
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+
+  return items.filter((u) => {
+    if (!u || typeof u !== "object") return false;
+
+    if (targetAccountLower) {
+      const accLower = String(u.accountName || "").trim().toLowerCase();
+      if (accLower !== targetAccountLower) return false;
+    }
+
+    if (targetCategoryLower) {
+      if (targetCategoryLower !== "unreconciled" && targetCategoryLower !== "non-cash") {
+        const cashCatLower = String(u.cashflowCategory || "").trim().toLowerCase();
+        if (cashCatLower !== targetCategoryLower) return false;
+      }
+    }
+
+    if (tokens.length === 0) return true;
+
+    const outNum = Math.abs(parseTaxAmount_(u.outAmount ?? u.outAmt));
+    const inNum = Math.abs(parseTaxAmount_(u.inAmount ?? u.inAmt));
+    const rawNum = Math.abs(parseTaxAmount_(u.amount));
+    const displayNum = outNum || inNum || rawNum;
+    const outStr = outNum > 0 ? formatAmt2DP_(outNum) : "";
+    const inStr = inNum > 0 ? formatAmt2DP_(inNum) : "";
+    const amtStr = displayNum > 0 ? formatAmt2DP_(displayNum) : "";
+
+    const searchableText = [
+      u.payee,
+      u.particulars,
+      u.reference,
+      u.plCategory,
+      u.category,
+      u.accountName,
+      formatDateDMmmYy(u.date),
+      u.date,
+      outStr,
+      inStr,
+      amtStr,
+      outNum > 0 ? String(outNum) : "",
+      inNum > 0 ? String(inNum) : "",
+      displayNum > 0 ? String(displayNum) : "",
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .toLowerCase();
+
+    return tokens.every((token) => {
+      if (searchableText.includes(token)) return true;
+      const cleanToken = token.replace(/[£$€,]/g, "");
+      if (/^\d+(\.\d{1,2})?$/.test(cleanToken)) {
+        const searchVal = parseFloat(cleanToken);
+        if (!Number.isNaN(searchVal)) {
+          if (outNum > 0 && Math.abs(outNum - searchVal) < 0.009) return true;
+          if (inNum > 0 && Math.abs(inNum - searchVal) < 0.009) return true;
+          if (displayNum > 0 && Math.abs(displayNum - searchVal) < 0.009) return true;
+        }
+      }
+      if (token.length >= 3 && NON_CASH_KEYWORD_TOKENS_.some((kw) => kw.startsWith(token))) {
+        return true;
+      }
+      return false;
+    });
+  });
+}

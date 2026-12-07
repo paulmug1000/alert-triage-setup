@@ -10,6 +10,7 @@ import {
   summarizeSettlementVariances,
   buildCombinedTaxBreakdown,
   formatTaxTotalTooltip,
+  filterNonCashAdditions,
   getPulseCardDisplay,
   formatPulseRefLabel,
 } from "../utils/cashflowComparisonHelpers";
@@ -2464,6 +2465,15 @@ export default function CashflowWorkbenchView({
     return Array.from(set).filter(Boolean);
   }, [reconData, bankTxns, defaultAccount]);
 
+  const distinctFilterAccounts = useMemo(() => {
+    const set = new Set(distinctAccounts);
+    (nonCashUnreconItems || []).forEach(u => {
+      const acc = String(u.accountName || "").trim();
+      if (acc) set.add(acc);
+    });
+    return Array.from(set).filter(Boolean);
+  }, [distinctAccounts, nonCashUnreconItems]);
+
   // Filtered transactions for left pane
   const filteredTxns = useMemo(() => {
     const list = bankTxns.filter(tx => {
@@ -2549,70 +2559,25 @@ export default function CashflowWorkbenchView({
     return list;
   }, [bankTxns, filterAccount, filterCategory, searchTerm, groupByAccount, defaultAccount, getResolvedCategory]);
 
-  // Search-filtered non-cash P&L additions
+  // Search & filter-aware non-cash P&L additions
   const filteredNonCashUnreconItems = useMemo(() => {
-    if (!searchTerm) return nonCashUnreconItems;
-    const q = searchTerm.toLowerCase().trim();
-    const tokens = q.split(/\s+/).filter(Boolean);
-    if (tokens.length === 0) return nonCashUnreconItems;
-
-    return nonCashUnreconItems.filter(u => {
-      const outNum = parseAmount(u.outAmount || u.outAmt);
-      const inNum = parseAmount(u.inAmount || u.inAmt);
-      const rawNum = parseAmount(u.amount);
-      const displayNum = outNum || inNum || rawNum;
-      const outStr = outNum > 0 ? formatAmount2DP(outNum).toLowerCase() : "";
-      const inStr = inNum > 0 ? formatAmount2DP(inNum).toLowerCase() : "";
-      const amtStr = displayNum > 0 ? formatAmount2DP(displayNum).toLowerCase() : "";
-      const searchableText = [
-        u.payee,
-        u.particulars,
-        u.reference,
-        u.plCategory,
-        u.category,
-        u.accountName,
-        formatDateDMmmYy(u.date),
-        u.date,
-        outStr,
-        inStr,
-        amtStr,
-        outNum > 0 ? String(outNum) : "",
-        inNum > 0 ? String(inNum) : "",
-        displayNum > 0 ? String(displayNum) : "",
-        "non-cash",
-        "unreconciled",
-        "p&l"
-      ]
-        .filter(Boolean)
-        .join(" ")
-        .toLowerCase();
-
-      return tokens.every(token => {
-        if (searchableText.includes(token)) return true;
-        const cleanToken = token.replace(/[£,]/g, "");
-        if (/^\d+(\.\d{1,2})?$/.test(cleanToken)) {
-          const searchVal = parseFloat(cleanToken);
-          if (!isNaN(searchVal)) {
-            if (outNum > 0 && Math.abs(outNum - searchVal) < 0.009) return true;
-            if (inNum > 0 && Math.abs(inNum - searchVal) < 0.009) return true;
-            if (displayNum > 0 && Math.abs(displayNum - searchVal) < 0.009) return true;
-          }
-        }
-        return false;
-      });
+    return filterNonCashAdditions(nonCashUnreconItems, {
+      filterCategory,
+      filterAccount,
+      searchTerm,
     });
-  }, [nonCashUnreconItems, searchTerm]);
+  }, [nonCashUnreconItems, filterCategory, filterAccount, searchTerm]);
 
   // Dynamic Category Counts
   const catCounts = useMemo(() => {
-    const counts = { ALL: bankTxns.length, Unreconciled: 0 };
+    const counts = { ALL: bankTxns.length, Unreconciled: nonCashUnreconItems.length };
     bankTxns.forEach(t => {
       const c = getResolvedCategory(t);
       counts[c] = (counts[c] || 0) + 1;
       if (t.isReconciled === false) counts.Unreconciled = (counts.Unreconciled || 0) + 1;
     });
     return counts;
-  }, [bankTxns, getResolvedCategory]);
+  }, [bankTxns, nonCashUnreconItems.length, getResolvedCategory]);
 
   // Options for the Cashflow category filter drop-down
   const categoryFilterOptions = useMemo(() => {
@@ -2632,11 +2597,15 @@ export default function CashflowWorkbenchView({
     const tokens = q.split(/\s+/).filter(Boolean);
     const outNum = parseAmount(t.outAmount || t.outAmt);
     const inNum = parseAmount(t.inAmount || t.inAmt);
+    const rawNum = parseAmount(t.amount);
+    const displayNum = outNum || inNum || rawNum;
     const outStr = outNum > 0 ? formatAmount2DP(outNum).toLowerCase() : "";
     const inStr = inNum > 0 ? formatAmount2DP(inNum).toLowerCase() : "";
+    const amtStr = displayNum > 0 ? formatAmount2DP(displayNum).toLowerCase() : "";
     const outRaw = outNum > 0 ? String(outNum) : "";
     const inRaw = inNum > 0 ? String(inNum) : "";
-    const resolvedCat = (t.category || t.suggestedCategory || (inNum > 0 ? "Revenue" : "Outgoings")).toLowerCase();
+    const amtRaw = displayNum > 0 ? String(displayNum) : "";
+    const resolvedCat = t.isNonCash ? "" : (t.category || t.suggestedCategory || (inNum > 0 ? "Revenue" : "Outgoings")).toLowerCase();
     const plCat = String(t.plCategory || "").toLowerCase();
     const dateFormatted = formatDateDMmmYy(t.date).toLowerCase();
     const dateRaw = String(t.date || "").toLowerCase();
@@ -2645,7 +2614,7 @@ export default function CashflowWorkbenchView({
     const refText = String(t.reference || "").toLowerCase();
     const accText = String(t.accountName || defaultAccount || "").toLowerCase();
 
-    const searchableText = `${payeeText} ${particularsText} ${refText} ${resolvedCat} ${plCat} ${dateFormatted} ${dateRaw} ${accText} ${outStr} ${inStr} ${outRaw} ${inRaw}`;
+    const searchableText = `${payeeText} ${particularsText} ${refText} ${resolvedCat} ${plCat} ${dateFormatted} ${dateRaw} ${accText} ${outStr} ${inStr} ${amtStr} ${outRaw} ${inRaw} ${amtRaw}`;
 
     return tokens.every(token => {
       if (searchableText.includes(token)) return true;
@@ -2655,6 +2624,7 @@ export default function CashflowWorkbenchView({
         if (!isNaN(searchVal)) {
           if (outNum > 0 && Math.abs(outNum - searchVal) < 0.009) return true;
           if (inNum > 0 && Math.abs(inNum - searchVal) < 0.009) return true;
+          if (displayNum > 0 && Math.abs(displayNum - searchVal) < 0.009) return true;
         }
       }
       return false;
@@ -2668,10 +2638,8 @@ export default function CashflowWorkbenchView({
   }, [bankTxns, guidedReviewSearch, matchesReviewSearch]);
 
   const reviewNonCashItems = useMemo(() => {
-    if (!guidedReviewSearch) return nonCashUnreconItems;
-    const q = guidedReviewSearch.toLowerCase().trim();
-    return nonCashUnreconItems.filter(t => matchesReviewSearch(t, q));
-  }, [nonCashUnreconItems, guidedReviewSearch, matchesReviewSearch]);
+    return filterNonCashAdditions(nonCashUnreconItems, { searchTerm: guidedReviewSearch });
+  }, [nonCashUnreconItems, guidedReviewSearch]);
 
   if (!hasTargetTab || creatingTab) {
     return (
@@ -2866,7 +2834,7 @@ export default function CashflowWorkbenchView({
                         </option>
                       ))}
                     </select>
-                    {distinctAccounts.length > 0 && (
+                    {distinctFilterAccounts.length > 0 && (
                       <select
                         value={filterAccount}
                         onChange={e => setFilterAccount(e.target.value)}
@@ -2882,12 +2850,13 @@ export default function CashflowWorkbenchView({
                           maxWidth: "180px"
                         }}
                       >
-                        <option value="ALL">All accounts ({bankTxns.length})</option>
-                        {distinctAccounts.map(acc => {
-                          const count = bankTxns.filter(t => (t.accountName || defaultAccount) === acc).length;
+                        <option value="ALL">All accounts ({bankTxns.length + nonCashUnreconItems.length})</option>
+                        {distinctFilterAccounts.map(acc => {
+                          const cashCount = bankTxns.filter(t => (t.accountName || defaultAccount) === acc).length;
+                          const nonCashCount = nonCashUnreconItems.filter(u => String(u.accountName || "").trim().toLowerCase() === acc.toLowerCase()).length;
                           return (
                             <option key={acc} value={acc}>
-                              {acc} ({count})
+                              {acc} ({cashCount + nonCashCount})
                             </option>
                           );
                         })}
@@ -3191,7 +3160,7 @@ export default function CashflowWorkbenchView({
                     }}>
                       <div>
                         <div style={{ fontSize: "11.5px", fontWeight: "700", color: "#5b21b6" }}>
-                          Non-cash P&amp;L additions ({searchTerm ? `${filteredNonCashUnreconItems.length} of ${nonCashUnreconItems.length}` : filteredNonCashUnreconItems.length})
+                          Non-cash P&amp;L additions ({(searchTerm || filterCategory !== "ALL" || filterAccount !== "ALL") ? `${filteredNonCashUnreconItems.length} of ${nonCashUnreconItems.length}` : filteredNonCashUnreconItems.length})
                         </div>
                         <div style={{ fontSize: "10px", color: "#6d28d9" }}>
                           Excluded from cash flow totals; included in P&amp;L expenses until reconciled.
@@ -6044,7 +6013,7 @@ export default function CashflowWorkbenchView({
                   </div>
 
                   {/* Non-cash unreconciled items review table (P&L additions only) */}
-                  {nonCashUnreconItems.length > 0 && (
+                  {reviewNonCashItems.length > 0 && (
                     <div style={{ border: "1px solid #ddd6fe", borderRadius: "8px", overflow: "hidden", background: "#ffffff" }}>
                       <div style={{ padding: "8px 12px", background: "#f5f3ff", borderBottom: "1px solid #ddd6fe", display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
                         <span style={{ fontSize: "12px", fontWeight: "700", color: "#5b21b6" }}>

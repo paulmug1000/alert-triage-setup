@@ -14,7 +14,7 @@ const { computeCash } = await import("../../services/calcEngine/statementsCalc.j
 const { setControlPlaneSource } = await import("../../services/supabaseClient.js");
 const { getCashflowReconData } = await import("../../services/cashflowReconService.js");
 const { invalidateClientRelationalReconCache } = await import("../../services/relationalReconService.js");
-const { buildCombinedTaxBreakdown, formatTaxTotalTooltip } = await import("../../utils/cashflowComparisonHelpers.js");
+const { buildCombinedTaxBreakdown, formatTaxTotalTooltip, filterNonCashAdditions } = await import("../../utils/cashflowComparisonHelpers.js");
 
 function makeStrictHarness(fixture) {
   invalidateSheetContextCache();
@@ -372,4 +372,104 @@ test("Frontend guards: TaxTransferBreakdownDrawer is wired into both CashflowWor
   for (const lit of drawerTextLiterals) {
     assert.equal(/\brow\b/i.test(lit), false, `Drawer visible text must not expose 'row' (Rule 13): ${lit}`);
   }
+});
+
+test("filterNonCashAdditions filters by category, account, and search term without false-positive substring matches", () => {
+  const nonCashItems = [
+    {
+      rowNum: 4,
+      date: "14-Nov-26",
+      accountName: "Business credit card",
+      isNonCash: true,
+      payee: "Waitrose",
+      particulars: "Waitrose",
+      amount: 55,
+      outAmount: 55,
+      inAmount: 0,
+      isNegative: true,
+      plCategory: "Subsistence",
+      vatApplies: "No",
+    },
+    {
+      rowNum: 5,
+      date: "18-Nov-26",
+      accountName: "Business credit card",
+      isNonCash: true,
+      payee: "ITSU LONDON AT0123",
+      particulars: "ITSU LONDON AT0123",
+      amount: 13.99,
+      outAmount: 13.99,
+      inAmount: 0,
+      isNegative: true,
+      plCategory: "Subsistence",
+      vatApplies: "Yes",
+    },
+    {
+      rowNum: 6,
+      date: "24-Nov-26",
+      accountName: "Business credit card",
+      isNonCash: true,
+      payee: "John Lewis",
+      particulars: "John Lewis",
+      amount: 450,
+      outAmount: 450,
+      inAmount: 0,
+      isNegative: true,
+      plCategory: "Staff Christmas gifting trivial benefit",
+      vatApplies: "No",
+    },
+  ];
+
+  // Default: all items returned
+  assert.equal(filterNonCashAdditions(nonCashItems, {}).length, 3);
+
+  // Cashflow category filters hide non-cash items (except Unreconciled / Non-cash)
+  for (const cashCat of ["Outgoings", "Transfer", "VAT", "Salaries", "Revenue", "Contractors"]) {
+    assert.deepEqual(
+      filterNonCashAdditions(nonCashItems, { filterCategory: cashCat }),
+      [],
+      `Expected cashflow category "${cashCat}" to exclude all non-cash items`
+    );
+  }
+  assert.equal(filterNonCashAdditions(nonCashItems, { filterCategory: "Unreconciled" }).length, 3);
+
+  // Account filter
+  assert.deepEqual(
+    filterNonCashAdditions(nonCashItems, { filterAccount: "HSBC Small Business Current Account" }),
+    []
+  );
+  assert.equal(
+    filterNonCashAdditions(nonCashItems, { filterAccount: "Business credit card" }).length,
+    3
+  );
+
+  // Search term matches payee, P&L category, exact amount, account, and keyword prefixes
+  assert.deepEqual(
+    filterNonCashAdditions(nonCashItems, { searchTerm: "Waitrose" }).map((i) => i.payee),
+    ["Waitrose"]
+  );
+  assert.equal(filterNonCashAdditions(nonCashItems, { searchTerm: "Subsistence" }).length, 2);
+  assert.deepEqual(
+    filterNonCashAdditions(nonCashItems, { searchTerm: "450" }).map((i) => i.payee),
+    ["John Lewis"]
+  );
+  assert.deepEqual(
+    filterNonCashAdditions(nonCashItems, { searchTerm: "£13.99" }).map((i) => i.payee),
+    ["ITSU LONDON AT0123"]
+  );
+  assert.equal(filterNonCashAdditions(nonCashItems, { searchTerm: "credit card" }).length, 3);
+  assert.equal(filterNonCashAdditions(nonCashItems, { searchTerm: "non-cash" }).length, 3);
+  assert.equal(filterNonCashAdditions(nonCashItems, { searchTerm: "unreconciled" }).length, 3);
+  assert.equal(filterNonCashAdditions(nonCashItems, { searchTerm: "p&l" }).length, 3);
+
+  // Regression: partial cashflow tokens like "con" (Contractors), "cash", or "hmrc" must NOT falsely match
+  assert.deepEqual(filterNonCashAdditions(nonCashItems, { searchTerm: "con" }), []);
+  assert.deepEqual(filterNonCashAdditions(nonCashItems, { searchTerm: "cash" }), []);
+  assert.deepEqual(filterNonCashAdditions(nonCashItems, { searchTerm: "hmrc" }), []);
+
+  // Source-contract assertions for CashflowWorkbenchView
+  const wbSrc = fs.readFileSync(path.join(process.cwd(), "components/CashflowWorkbenchView.jsx"), "utf8");
+  assert.match(wbSrc, /filterNonCashAdditions\(nonCashUnreconItems,\s*\{\s*filterCategory,\s*filterAccount,\s*searchTerm,?\s*\}\)/);
+  assert.match(wbSrc, /\{filteredNonCashUnreconItems\.length > 0 && \(/);
+  assert.match(wbSrc, /\{reviewNonCashItems\.length > 0 && \(/);
 });

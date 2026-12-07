@@ -26,6 +26,7 @@ import {
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { tokenizeText, VALID_RECON_CATEGORIES } from "./bankTransactionsService.js";
+import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransactionsMerge.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered } from "./userPermissions.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
@@ -2359,11 +2360,16 @@ function runSerializedDirectReconWrite_(clientId, fn) {
   const key = String(clientId || "__default__");
   const prev = _directReconWriteQueueByClient.get(key) || Promise.resolve();
   const next = prev.then(fn, fn);
-  const cleanup = next.finally(() => {
-    if (_directReconWriteQueueByClient.get(key) === cleanup) {
-      _directReconWriteQueueByClient.delete(key);
-    }
-  });
+  const cleanup = next
+    .then(
+      () => {},
+      () => {}
+    )
+    .finally(() => {
+      if (_directReconWriteQueueByClient.get(key) === cleanup) {
+        _directReconWriteQueueByClient.delete(key);
+      }
+    });
   _directReconWriteQueueByClient.set(key, cleanup);
   return next;
 }
@@ -2535,8 +2541,13 @@ async function mutateReconPeriodGridDirect_(ctx, monthKey, mutateFn, options = {
 
     if (Array.isArray(options.syncItemTypes) && options.syncItemTypes.length > 0) {
       const targetTypeSet = new Set(options.syncItemTypes);
+      const onlyRowIdx =
+        typeof options.syncOnlyRowIndex === "function"
+          ? options.syncOnlyRowIndex()
+          : options.syncOnlyRowIndex;
+      const hasOnlyRowIdx = Number.isInteger(onlyRowIdx) && onlyRowIdx >= 1;
       const itemsToUpsert = parsed.items
-        .filter((it) => targetTypeSet.has(it.item_type))
+        .filter((it) => targetTypeSet.has(it.item_type) && (!hasOnlyRowIdx || it.row_index === onlyRowIdx))
         .map((it) => ({
           ...it,
           period_id: periodId,
@@ -2549,17 +2560,19 @@ async function mutateReconPeriodGridDirect_(ctx, monthKey, mutateFn, options = {
         "client_id,month_key,item_type,row_index"
       );
 
-      const keepKeys = new Set(itemsToUpsert.map((it) => `${it.item_type}::${it.row_index}`));
-      const staleIds = existingItems
-        .filter((r) => targetTypeSet.has(r.item_type) && !keepKeys.has(`${r.item_type}::${r.row_index}`))
-        .map((r) => r.id);
-      for (let i = 0; i < staleIds.length; i += 200) {
-        const { error: delErr } = await supabase
-          .from("bank_recon_items")
-          .delete()
-          .in("id", staleIds.slice(i, i + 200));
-        if (delErr) {
-          throw new Error(`bank_recon_items delete failed: ${delErr.message}`);
+      if (!hasOnlyRowIdx) {
+        const keepKeys = new Set(itemsToUpsert.map((it) => `${it.item_type}::${it.row_index}`));
+        const staleIds = existingItems
+          .filter((r) => targetTypeSet.has(r.item_type) && !keepKeys.has(`${r.item_type}::${r.row_index}`))
+          .map((r) => r.id);
+        for (let i = 0; i < staleIds.length; i += 200) {
+          const { error: delErr } = await supabase
+            .from("bank_recon_items")
+            .delete()
+            .in("id", staleIds.slice(i, i + 200));
+          if (delErr) {
+            throw new Error(`bank_recon_items delete failed: ${delErr.message}`);
+          }
         }
       }
     }
@@ -2606,6 +2619,7 @@ export async function updateReconTransactionCategoryDirect({
   tabName,
   rowNum,
   category,
+  expectedTx = null,
   clientName = "",
 }) {
   const ctx = await resolveDirectReconContext_({ reconSheetId, clientName });
@@ -2616,16 +2630,36 @@ export async function updateReconTransactionCategoryDirect({
   if (isNaN(cleanRow) || cleanRow < 3 || cleanRow > 500) {
     throw new Error(`Invalid bank transaction row number: ${rowNum}`);
   }
+  const safeExpectedTx = sanitizeExpectedBankTxn(expectedTx);
+  let resolvedRowNum = cleanRow;
+  let rowOrderChanged = false;
+
   await mutateReconPeriodGridDirect_(
     ctx,
     cleanTab,
-    (grid, notesGrid) =>
-      applyWriteToGrid2D_(
+    (grid, notesGrid) => {
+      if (safeExpectedTx) {
+        const resolution = resolveTargetBankTxnRow(grid, cleanRow, safeExpectedTx, {
+          startRowNum: 1,
+          minRowNum: 3,
+        });
+        if (resolution.conflict) {
+          const err = new Error(
+            "Transaction list changed in the background; please refresh before updating this category."
+          );
+          err.statusCode = 409;
+          err.code = "RECON_ROW_MISMATCH";
+          throw err;
+        }
+        resolvedRowNum = resolution.rowNum;
+        rowOrderChanged = Boolean(resolution.rowOrderChanged);
+      }
+      return applyWriteToGrid2D_(
         grid,
         {
           tabName: cleanTab,
-          startRow0: cleanRow - 1,
-          endRow0: cleanRow - 1,
+          startRow0: resolvedRowNum - 1,
+          endRow0: resolvedRowNum - 1,
           startCol0: 16,
           endCol0: 16,
           isSingleCellAnchor: true,
@@ -2637,10 +2671,12 @@ export async function updateReconTransactionCategoryDirect({
           valueInputOption: "USER_ENTERED",
           notesGrid,
         }
-      ),
+      );
+    },
     {
       recomputeFormulas: true,
       syncItemTypes: ["reconciled"],
+      syncOnlyRowIndex: () => resolvedRowNum,
       refreshPlAdds: false,
       refreshLearningMap: "if_complete",
       pmaCacheScopes: ["cash", "views"],
@@ -2651,7 +2687,9 @@ export async function updateReconTransactionCategoryDirect({
     handled: true,
     success: true,
     tabName: cleanTab,
-    rowNum: cleanRow,
+    rowNum: resolvedRowNum,
+    requestedRowNum: cleanRow,
+    rowOrderChanged,
     category,
     clientName: ctx.clientName,
   };

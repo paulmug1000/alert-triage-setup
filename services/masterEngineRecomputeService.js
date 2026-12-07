@@ -1634,7 +1634,7 @@ export async function syncPhase5FinancialsIfEnabled_(ctx, tabNames = [], preload
   }
 }
 
-export async function syncPhase4MasterIngestionIfEnabled_(ctx, tabNames = []) {
+export async function syncPhase4MasterIngestionIfEnabled_(ctx, tabNames = [], options = {}) {
   if (!ctx) return;
   const list = Array.isArray(tabNames) ? tabNames : [];
   if (list.includes("KeyInfo")) {
@@ -1647,7 +1647,11 @@ export async function syncPhase4MasterIngestionIfEnabled_(ctx, tabNames = []) {
   if (relevant.length === 0) return;
   try {
     const { reconcileClientMasterIngestionFromGrids } = await import("./relationalMasterService.js");
-    await reconcileClientMasterIngestionFromGrids(ctx, relevant);
+    const reconcileOpts =
+      ctx.masterComputeMode === "native"
+        ? { skipConfigUpsert: options?.skipConfigUpsert ?? true }
+        : {};
+    await reconcileClientMasterIngestionFromGrids(ctx, relevant, reconcileOpts);
   } catch (err) {
     console.warn(`[masterEngineService] Phase 4 relational master reconciliation warning (${ctx.clientName}):`, err?.message);
   }

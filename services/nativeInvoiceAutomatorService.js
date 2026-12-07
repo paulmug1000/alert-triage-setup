@@ -6763,7 +6763,7 @@ export async function runNativeInvoiceSequenceDirect(
           ? `[Accounting Download]\n` + pullSection.join("\n\n")
           : `[Accounting Download]\n• No new or updated invoices.`
       );
-    } else {
+    } else if (!skipPull) {
       logs.unshift(`Error: Accounting Download - Invoice pull returned no data (verify KeyInfo Q4 configuration).`);
       hasInvErrors = true;
       if (!firstError) firstError = `Error: Accounting Download - Invoice pull returned no data`;

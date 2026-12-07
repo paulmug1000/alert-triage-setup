@@ -966,3 +966,246 @@ export function performTransactionsUpdate({
     fallbackAddedTxns
   };
 }
+
+const MAX_EXPECTED_TX_STR_LEN = 300;
+
+function sanitizeExpectedStr_(val) {
+  if (val == null || typeof val === "object") return "";
+  return String(val).trim().slice(0, MAX_EXPECTED_TX_STR_LEN);
+}
+
+function toCentsSafe_(val) {
+  return Math.round(Math.abs(parseAmount(val)) * 100);
+}
+
+/**
+ * Validates and normalizes an optional client-supplied `expectedTx` fingerprint
+ * before matching against persisted Recon rows.
+ */
+export function sanitizeExpectedBankTxn(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const date = sanitizeExpectedStr_(raw.date);
+  const accountName = sanitizeExpectedStr_(raw.accountName);
+  const payee = sanitizeExpectedStr_(raw.payee);
+  const particulars = sanitizeExpectedStr_(raw.particulars);
+  const reference = sanitizeExpectedStr_(raw.reference);
+  const previousCategory = sanitizeExpectedStr_(raw.previousCategory);
+  const hasPrecomputedOutCents = Number.isInteger(raw.outCents) && raw.outCents >= 0;
+  const hasPrecomputedInCents = Number.isInteger(raw.inCents) && raw.inCents >= 0;
+  const outAmount = typeof raw.outAmount === "number" || typeof raw.outAmount === "string" ? raw.outAmount : 0;
+  const inAmount = typeof raw.inAmount === "number" || typeof raw.inAmount === "string" ? raw.inAmount : 0;
+  const outCents = hasPrecomputedOutCents ? raw.outCents : toCentsSafe_(outAmount);
+  const inCents = hasPrecomputedInCents ? raw.inCents : toCentsSafe_(inAmount);
+
+  if (!date && !payee && outCents === 0 && inCents === 0) {
+    return null;
+  }
+
+  return {
+    date,
+    accountName,
+    payee,
+    particulars,
+    reference,
+    previousCategory,
+    outCents,
+    inCents,
+  };
+}
+
+function extractRowTxnFields_(rowArr) {
+  if (!Array.isArray(rowArr)) return null;
+  const hasAny = Boolean(
+    rowArr[0] || rowArr[1] || rowArr[3] || rowArr[4] || rowArr[8] || rowArr[9]
+  );
+  if (!hasAny) return null;
+
+  const rawDate = rowArr[1] !== "" && rowArr[1] !== null && rowArr[1] !== undefined ? rowArr[1] : rowArr[0];
+  const rawRef = rowArr[6] || rowArr[5] || "";
+  const rawPayee = rowArr[3] || rowArr[4] || "";
+  const rawParticulars = rowArr[4] || "";
+  const rawAccount = rowArr[2] || "";
+  const rawCat = rowArr[16] || "";
+
+  return {
+    normDate: normalizeDateStr(rawDate),
+    normAccount: String(rawAccount).trim().toLowerCase(),
+    normPayee: String(rawPayee).trim().toLowerCase(),
+    normParticulars: String(rawParticulars).trim().toLowerCase(),
+    rawRef: String(rawRef).trim(),
+    normRef: String(rawRef).trim().toLowerCase(),
+    outCents: toCentsSafe_(rowArr[8]),
+    inCents: toCentsSafe_(rowArr[9]),
+    normCat: String(rawCat).trim().toLowerCase(),
+  };
+}
+
+function refsMatchRecon_(rowRef, rowNormRef, expectedRef) {
+  const expStr = String(expectedRef || "").trim();
+  if (!rowRef || !expStr) return true;
+  if (rowNormRef === expStr.toLowerCase()) return true;
+  // Handle legacy Excel serials stored for date-like references (e.g. "46295" vs "30/09/2026")
+  const rDate = normalizeDateStr(rowRef);
+  const eDate = normalizeDateStr(expStr);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rDate) && rDate === eDate) return true;
+  return false;
+}
+
+/**
+ * Checks whether a persisted 17-column Recon transaction row (`A..Q`) matches `expectedTx`.
+ */
+export function isBankTxnRowMatch(rowArr, expectedTx) {
+  const cleanExp = expectedTx && typeof expectedTx.outCents === "number"
+    ? expectedTx
+    : sanitizeExpectedBankTxn(expectedTx);
+  if (!cleanExp) return false;
+
+  const fields = extractRowTxnFields_(rowArr);
+  if (!fields) return false;
+
+  if (fields.outCents !== cleanExp.outCents || fields.inCents !== cleanExp.inCents) {
+    return false;
+  }
+
+  const expDate = normalizeDateStr(cleanExp.date);
+  if (expDate && fields.normDate && fields.normDate !== expDate) {
+    return false;
+  }
+
+  const expPayee = cleanExp.payee.toLowerCase();
+  if (expPayee && fields.normPayee !== expPayee) {
+    return false;
+  }
+
+  const expAccount = cleanExp.accountName.toLowerCase();
+  if (expAccount && fields.normAccount && fields.normAccount !== expAccount) {
+    return false;
+  }
+
+  const expPart = cleanExp.particulars.toLowerCase();
+  if (expPart && fields.normParticulars && fields.normParticulars !== expPart) {
+    return false;
+  }
+
+  if (!refsMatchRecon_(fields.rawRef, fields.normRef, cleanExp.reference)) {
+    return false;
+  }
+
+  return true;
+}
+
+function buildRowIdentitySignature_(rowArr) {
+  const f = extractRowTxnFields_(rowArr);
+  if (!f) return "";
+  return [
+    f.normDate,
+    f.normAccount,
+    f.normPayee,
+    f.normParticulars,
+    f.normRef,
+    f.outCents,
+    f.inCents,
+    f.normCat,
+  ].join("\u0000");
+}
+
+/**
+ * Resolves the target 1-based sheet row for a single-row category update,
+ * verifying `expectedTx` against `requestedRowNum` and relocating unambiguously
+ * if background sorting shifted row positions.
+ */
+export function resolveTargetBankTxnRow(
+  gridRows,
+  requestedRowNum,
+  expectedTx,
+  { startRowNum = 1, minRowNum = 3 } = {}
+) {
+  const cleanExp = sanitizeExpectedBankTxn(expectedTx);
+  if (!cleanExp) {
+    return {
+      rowNum: requestedRowNum,
+      rowOrderChanged: false,
+      verified: false,
+      conflict: false,
+    };
+  }
+
+  const rows = Array.isArray(gridRows) ? gridRows : [];
+  const requestedIdx = requestedRowNum - startRowNum;
+  if (requestedIdx >= 0 && requestedIdx < rows.length && isBankTxnRowMatch(rows[requestedIdx], cleanExp)) {
+    return {
+      rowNum: requestedRowNum,
+      rowOrderChanged: false,
+      verified: true,
+      conflict: false,
+    };
+  }
+
+  const matches = [];
+  for (let i = 0; i < rows.length; i++) {
+    const rowNum = i + startRowNum;
+    if (rowNum < minRowNum) continue;
+    const rowArr = rows[i];
+    if (isBankTxnRowMatch(rowArr, cleanExp)) {
+      matches.push({ rowNum, rowArr });
+    }
+  }
+
+  if (matches.length === 0) {
+    return { conflict: true, reason: "not_found", candidateCount: 0 };
+  }
+
+  if (matches.length === 1) {
+    return {
+      rowNum: matches[0].rowNum,
+      rowOrderChanged: matches[0].rowNum !== requestedRowNum,
+      verified: true,
+      conflict: false,
+    };
+  }
+
+  let pool = matches;
+  if (cleanExp.previousCategory) {
+    const normPrevCat = (
+      normalizeValidReconCategory(cleanExp.previousCategory) || cleanExp.previousCategory
+    ).toLowerCase();
+    const catMatches = matches.filter(
+      (m) => String(m.rowArr?.[16] || "").trim().toLowerCase() === normPrevCat
+    );
+    if (catMatches.length > 0) {
+      pool = catMatches;
+    }
+  }
+
+  if (pool.length === 1) {
+    return {
+      rowNum: pool[0].rowNum,
+      rowOrderChanged: pool[0].rowNum !== requestedRowNum,
+      verified: true,
+      conflict: false,
+    };
+  }
+
+  // Allow resolving genuinely identical duplicate lines (e.g. same-day identical £17.00 debits)
+  const firstSig = buildRowIdentitySignature_(pool[0].rowArr);
+  const allIdentical = Boolean(firstSig) && pool.every((m) => buildRowIdentitySignature_(m.rowArr) === firstSig);
+  if (allIdentical) {
+    let picked = pool[0];
+    let bestDist = Math.abs(picked.rowNum - requestedRowNum);
+    for (let i = 1; i < pool.length; i++) {
+      const dist = Math.abs(pool[i].rowNum - requestedRowNum);
+      if (dist < bestDist) {
+        bestDist = dist;
+        picked = pool[i];
+      }
+    }
+    return {
+      rowNum: picked.rowNum,
+      rowOrderChanged: picked.rowNum !== requestedRowNum,
+      verified: true,
+      conflict: false,
+    };
+  }
+
+  return { conflict: true, reason: "ambiguous", candidateCount: pool.length };
+}

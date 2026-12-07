@@ -101,6 +101,9 @@ export default function CashflowReconTab({
   // 3-Month Rolling Cashflow Modal State & Header Action Triggers
   const [isMatrixModalOpen, setIsMatrixModalOpen] = useState(false);
   const [workbenchActions, setWorkbenchActions] = useState(null);
+  const workbenchActionsRef = useRef(null);
+  workbenchActionsRef.current = workbenchActions;
+  const liveActualsFromUserEditRef = useRef(false);
 
   // Month navigation (allows shifting target month delta from default)
   const [monthDelta, setMonthDelta] = useState(0);
@@ -291,6 +294,7 @@ export default function CashflowReconTab({
     let ticker = null;
 
     try {
+      await workbenchActionsRef.current?.flushPendingWrites?.();
       const resp = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -354,6 +358,7 @@ export default function CashflowReconTab({
             ? "✓ Outgoings updated with actuals"
             : "✓ Outgoings reverted to forecast"
         });
+        await loadData(selectedClient, { silent: true });
         setTimeout(() => {
           setOutgoingsSyncProgress(prev => (prev.stage === "done" ? { active: false, percent: 0, stage: "", message: "" } : prev));
         }, 8000);
@@ -442,6 +447,10 @@ export default function CashflowReconTab({
     setError("");
 
     try {
+      if (silent) {
+        await workbenchActionsRef.current?.flushPendingWrites?.();
+        if (isStale()) return;
+      }
       const resp = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1546,11 +1555,16 @@ export default function CashflowReconTab({
     };
   }, [selectedClient, monthDelta]);
 
+  const handleLiveSignedActualsChange = useCallback((actuals, meta = {}) => {
+    liveActualsFromUserEditRef.current = Boolean(meta?.fromUserEdit);
+    setLiveSignedActuals(actuals);
+  }, []);
+
   useEffect(() => {
     if (!liveSignedActuals || !reconData?.rows || !targetCol || !currentClientInfo) return;
     const prevActuals = prevLiveActualsRef.current;
     prevLiveActualsRef.current = liveSignedActuals;
-    if (!prevActuals) return; // Initial hydration only
+    if (!prevActuals || !liveActualsFromUserEditRef.current) return; // Initial hydration or server reload only
 
     const colLetter = targetCol.colLetter || "";
     const colIdx = targetCol.colIdx;
@@ -2915,7 +2929,7 @@ export default function CashflowReconTab({
             onRequestMatchAll={() => setShowMatchConfirm(true)}
             onSwitchToMatrix={() => setIsMatrixModalOpen(true)}
             onRegisterActions={setWorkbenchActions}
-            onLiveSignedActualsChange={setLiveSignedActuals}
+            onLiveSignedActualsChange={handleLiveSignedActualsChange}
             onLiveUnreconItemsChange={setLiveUnreconItems}
             onLiveSettlementVariancesChange={setLiveSettlementVariances}
             onApplyVarianceNote={handleApplyVarianceNote}

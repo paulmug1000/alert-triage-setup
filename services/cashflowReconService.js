@@ -38,6 +38,7 @@ import {
 import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
 import { hydrateLiveReconPeriodGrid } from "./relationalReconLiveService.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
+import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransactionsMerge.js";
 
 
 // Google Sheets light green 3 (used on Incredibble Cash tab)
@@ -1852,6 +1853,7 @@ export async function updateReconTransactionCategory({
   tabName,
   rowNum,
   category,
+  expectedTx = null,
   clientName,
   automationCommanderSheetId
 }) {
@@ -1868,20 +1870,52 @@ export async function updateReconTransactionCategory({
   if (isNaN(cleanRow) || cleanRow < 3 || cleanRow > 500) {
     throw new Error("Invalid rowNum.");
   }
+  const safeExpectedTx = sanitizeExpectedBankTxn(expectedTx);
 
   const directRes = await updateReconTransactionCategoryDirect({
     reconSheetId: cleanId,
     tabName: cleanTab,
     rowNum: cleanRow,
     category,
+    expectedTx: safeExpectedTx,
     clientName,
   });
   if (directRes?.handled) {
-    return { success: true, tabName: cleanTab, rowNum: cleanRow, category };
+    return {
+      success: true,
+      tabName: cleanTab,
+      rowNum: directRes.rowNum,
+      requestedRowNum: directRes.requestedRowNum,
+      rowOrderChanged: Boolean(directRes.rowOrderChanged),
+      category,
+    };
   }
 
   const sheets = await getSheetsClient();
-  const targetRange = `'${cleanTab}'!Q${cleanRow}`;
+  let resolvedRowNum = cleanRow;
+  let rowOrderChanged = false;
+  if (safeExpectedTx) {
+    const verifyRes = await withRetry(() => sheets.spreadsheets.values.get({
+      spreadsheetId: cleanId,
+      range: `'${cleanTab}'!A3:Q500`,
+      valueRenderOption: "FORMATTED_VALUE",
+    }));
+    const resolution = resolveTargetBankTxnRow(verifyRes?.data?.values || [], cleanRow, safeExpectedTx, {
+      startRowNum: 3,
+      minRowNum: 3,
+    });
+    if (resolution.conflict) {
+      const err = new Error(
+        "Transaction list changed in the background; please refresh before updating this category."
+      );
+      err.statusCode = 409;
+      err.code = "RECON_ROW_MISMATCH";
+      throw err;
+    }
+    resolvedRowNum = resolution.rowNum;
+    rowOrderChanged = Boolean(resolution.rowOrderChanged);
+  }
+  const targetRange = `'${cleanTab}'!Q${resolvedRowNum}`;
 
   await withRetry(() => sheets.spreadsheets.values.update({
     spreadsheetId: cleanId,
@@ -1890,7 +1924,14 @@ export async function updateReconTransactionCategory({
     requestBody: { values: [[sanitizeFormulaInput(category || "")]] }
   }));
 
-  return { success: true, tabName: cleanTab, rowNum: cleanRow, category };
+  return {
+    success: true,
+    tabName: cleanTab,
+    rowNum: resolvedRowNum,
+    requestedRowNum: cleanRow,
+    rowOrderChanged,
+    category,
+  };
 }
 
 /**

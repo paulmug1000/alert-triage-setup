@@ -25,8 +25,12 @@ const {
   didPersistedUnreconItemsChange,
   enrichUnreconciledItemPredictions,
   autoReconcileClientBankTransactions,
+  fetchClientReconciledBankTransactions,
 } = await import("../../services/bankTransactionsService.js");
-const { performTransactionsUpdate } = await import("../../services/reconTransactionsMerge.js");
+const {
+  performTransactionsUpdate,
+  resolveTargetBankTxnRow,
+} = await import("../../services/reconTransactionsMerge.js");
 const { getLiveClientTabGrid_ } = await import("../../services/relationalWorkspaceService.js");
 const {
   updateReconTransactionCategory,
@@ -1414,4 +1418,324 @@ test("ensureReconTabExistsDirect sanitizes stale Template comparisons/breakdowns
   sanitizeReconTemplateCloneGrid(cloneTest, "2612");
   assert.equal(cloneTest[0][0], dec26Serial);
   assert.equal(cloneTest[4][34], "");
+});
+
+test("resolveTargetBankTxnRow handles exact match, shifted-row relocation, duplicate lines, and conflicts", () => {
+  const mkRow = (date, acc, payee, part, ref, outAmt, inAmt, cat) => [
+    date, date, acc, payee, part, ref, "", "", outAmt, inAmt, "", "", "", "", "", "", cat,
+  ];
+  // 0-indexed grid rows; row 24 -> idx 23, row 31 -> idx 30
+  const grid = Array.from({ length: 35 }, () => []);
+  grid[23] = mkRow("18-Nov-26", "Current Account", "HMRC", "HMRC", "", 1522.24, "", "Transfer");
+  grid[30] = mkRow("10-Nov-26", "Current Account", "Capsule", "DEB", "DEB", 19.8, "", "Outgoings");
+  grid[16] = mkRow("23-Nov-26", "Current Account", "Love Admin", "DD", "DD", 17, "", "Outgoings");
+  grid[18] = mkRow("23-Nov-26", "Current Account", "Love Admin", "DD", "DD", 17, "", "Outgoings");
+  grid[19] = mkRow("24-Nov-26", "Current Account", "Vendor X", "Part A", "", 50, "", "Outgoings");
+  grid[20] = mkRow("24-Nov-26", "Current Account", "Vendor X", "Part B", "", 50, "", "Contractors");
+
+  // 1. Exact match at requestedRowNum
+  const exactRes = resolveTargetBankTxnRow(grid, 24, {
+    date: "18-Nov-26",
+    accountName: "Current Account",
+    payee: "HMRC",
+    outAmount: 1522.24,
+    inAmount: 0,
+  });
+  assert.deepEqual(exactRes, { rowNum: 24, rowOrderChanged: false, verified: true, conflict: false });
+
+  // 2. Orinoco shifted-row scenario: browser sends stale rowNum 31 for HMRC -> resolves row 24, not Capsule
+  const shiftedRes = resolveTargetBankTxnRow(grid, 31, {
+    date: "18-Nov-26",
+    accountName: "Current Account",
+    payee: "HMRC",
+    particulars: "HMRC",
+    outAmount: 1522.24,
+    inAmount: 0,
+    previousCategory: "Transfer",
+  });
+  assert.deepEqual(shiftedRes, { rowNum: 24, rowOrderChanged: true, verified: true, conflict: false });
+
+  // 3. Identical duplicate lines (Love Admin £17) resolve to closest row when shifted
+  const dupRes = resolveTargetBankTxnRow(grid, 20, {
+    date: "23-Nov-26",
+    accountName: "Current Account",
+    payee: "Love Admin",
+    particulars: "DD",
+    reference: "DD",
+    outAmount: 17,
+    inAmount: 0,
+    previousCategory: "Outgoings",
+  });
+  assert.equal(dupRes.conflict, false);
+  assert.equal(dupRes.rowNum, 19);
+  assert.equal(dupRes.rowOrderChanged, true);
+
+  // 4. Not found -> conflict
+  const missingRes = resolveTargetBankTxnRow(grid, 31, {
+    date: "18-Nov-26",
+    payee: "Nonexistent Payee",
+    outAmount: 999.99,
+    inAmount: 0,
+  });
+  assert.equal(missingRes.conflict, true);
+  assert.equal(missingRes.reason, "not_found");
+
+  // 5. Ambiguous partial match -> conflict
+  const ambigRes = resolveTargetBankTxnRow(grid, 31, {
+    date: "24-Nov-26",
+    payee: "Vendor X",
+    outAmount: 50,
+    inAmount: 0,
+  });
+  assert.equal(ambigRes.conflict, true);
+  assert.equal(ambigRes.reason, "ambiguous");
+});
+
+test("updateReconTransactionCategory relocates shifted row by expectedTx, isolates single-row upsert, and throws 409 on mismatch", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  invalidateSheetContextCache();
+  invalidateClientRelationalReconCache();
+  const { rawSheets, supabase } = resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+  rawSheets.__failNext({ method: "*", error: new Error("FATAL: Google Sheets called in pure_relational mode") });
+
+  await syncReconBankTransactions({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    clientName: fixture.clientName,
+    transactions: [
+      {
+        date: "2026-11-18",
+        accountName: "Main Bank",
+        payee: "HMRC",
+        particulars: "HMRC",
+        reference: "",
+        outAmount: "1522.24",
+        inAmount: "",
+        category: "Transfer",
+        isReconciled: true,
+      },
+      {
+        date: "2026-11-10",
+        accountName: "Main Bank",
+        payee: "Capsule",
+        particulars: "DEB",
+        reference: "DEB",
+        outAmount: "19.80",
+        inAmount: "",
+        category: "Outgoings",
+        isReconciled: true,
+      },
+    ],
+  });
+
+  // Backdate Capsule's updated_at to verify single-row upsert leaves unrelated rows untouched
+  const itemsBefore = supabase
+    .__getRows("bank_recon_items")
+    .filter((it) => it.month_key === "2611" && it.item_type === "reconciled");
+  const hmrcBefore = itemsBefore.find((it) => it.payee === "HMRC");
+  const capsuleBefore = itemsBefore.find((it) => it.payee === "Capsule");
+  assert.equal(hmrcBefore.row_index, 3);
+  assert.equal(capsuleBefore.row_index, 4);
+  const hmrcPrevUpdatedAt = hmrcBefore.updated_at;
+  const capsulePrevUpdatedAt = capsuleBefore.updated_at;
+  await new Promise((r) => setTimeout(r, 15));
+
+  // Send stale rowNum=4 (Capsule's row) with expectedTx for HMRC -> must relocate to row 3
+  const res = await updateReconTransactionCategory({
+    reconSheetId: fixture.reconSheetId,
+    tabName: "2611",
+    rowNum: 4,
+    category: "PAYE",
+    expectedTx: {
+      date: "2026-11-18",
+      accountName: "Main Bank",
+      payee: "HMRC",
+      particulars: "HMRC",
+      outAmount: "1522.24",
+      inAmount: "",
+      previousCategory: "Transfer",
+    },
+    clientName: fixture.clientName,
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.rowNum, 3);
+  assert.equal(res.requestedRowNum, 4);
+  assert.equal(res.rowOrderChanged, true);
+
+  const itemsAfter = supabase
+    .__getRows("bank_recon_items")
+    .filter((it) => it.month_key === "2611" && it.item_type === "reconciled");
+  const hmrcAfter = itemsAfter.find((it) => it.row_index === 3);
+  const capsuleAfter = itemsAfter.find((it) => it.row_index === 4);
+  assert.equal(hmrcAfter.category, "PAYE");
+  assert.notEqual(hmrcAfter.updated_at, hmrcPrevUpdatedAt, "Target row must be updated");
+  assert.equal(capsuleAfter.category, "Outgoings", "Capsule must remain Outgoings");
+  assert.equal(capsuleAfter.updated_at, capsulePrevUpdatedAt, "Unrelated row must not be re-upserted");
+
+  // Unmatched expectedTx must fail with 409 RECON_ROW_MISMATCH and mutate nothing
+  await assert.rejects(
+    () =>
+      updateReconTransactionCategory({
+        reconSheetId: fixture.reconSheetId,
+        tabName: "2611",
+        rowNum: 4,
+        category: "Salaries",
+        expectedTx: {
+          date: "2026-11-15",
+          payee: "Deleted Tx",
+          outAmount: "99.00",
+          inAmount: "",
+        },
+        clientName: fixture.clientName,
+      }),
+    (err) => err?.statusCode === 409 && err?.code === "RECON_ROW_MISMATCH"
+  );
+  assert.equal(
+    supabase
+      .__getRows("bank_recon_items")
+      .find((it) => it.month_key === "2611" && it.item_type === "reconciled" && it.row_index === 4)?.category,
+    "Outgoings"
+  );
+});
+
+test("fetchClientReconciledBankTransactions returns descending date order matching performTransactionsUpdate", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
+  invalidateSheetContextCache();
+  invalidateClientRelationalReconCache();
+  resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+
+  const { saveIntegrationTokens } = await import("../../services/vaultService.js");
+  const prevEncKey = process.env.INTEGRATION_ENCRYPTION_KEY;
+  const origFetch = globalThis.fetch;
+
+  try {
+    process.env.INTEGRATION_ENCRYPTION_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    await saveIntegrationTokens({
+      clientKey: fixture.clientName,
+      clientName: fixture.clientName,
+      masterSheetId: fixture.masterSheetId,
+      tool: "xero",
+      tokens: { accessToken: "tok-test", refreshToken: "ref-test", expiresIn: 1800 },
+      metadata: { tenantId: "xero-tenant-1", tenantName: "Mock Org" },
+    });
+
+    const bankAccId = "00000000-0000-4000-8000-000000000111";
+    globalThis.fetch = async (url) => {
+      const u = String(url || "");
+      if (u.includes("/Accounts")) {
+        const accBody = {
+          Accounts: [{ AccountID: bankAccId, Name: "Main Bank", Code: "090", Type: "BANK", Status: "ACTIVE" }],
+        };
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => accBody,
+          text: async () => JSON.stringify(accBody),
+        };
+      }
+      if (u.includes("/BankTransactions")) {
+        // Return ascending dates from API to verify service sorts descending
+        const body = {
+          BankTransactions: [
+            {
+              BankTransactionID: "tx-1",
+              Type: "SPEND",
+              DateString: "2026-11-01T00:00:00",
+              Total: 25.0,
+              IsReconciled: true,
+              BankAccount: { AccountID: bankAccId, Name: "Main Bank" },
+              Contact: { Name: "Early Supplier" },
+              Reference: "R1",
+            },
+            {
+              BankTransactionID: "tx-2",
+              Type: "SPEND",
+              DateString: "2026-11-30T00:00:00",
+              Total: 150.0,
+              IsReconciled: true,
+              BankAccount: { AccountID: bankAccId, Name: "Main Bank" },
+              Contact: { Name: "Late Supplier" },
+              Reference: "R2",
+            },
+          ],
+        };
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => body,
+          text: async () => JSON.stringify(body),
+        };
+      }
+      if (u.includes("/Payments")) {
+        const payBody = { Payments: [] };
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => payBody,
+          text: async () => JSON.stringify(payBody),
+        };
+      }
+      if (u.includes("/BankTransfers")) {
+        const trfBody = { BankTransfers: [] };
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => trfBody,
+          text: async () => JSON.stringify(trfBody),
+        };
+      }
+      throw new Error(`Unexpected fetch URL: ${u}`);
+    };
+
+    const res = await fetchClientReconciledBankTransactions({
+      clientName: fixture.clientName,
+      masterSheetId: fixture.masterSheetId,
+      reconSheetId: fixture.reconSheetId,
+      monthKey: "2026-11",
+    });
+    assert.equal(res.success, true);
+    assert.equal(res.transactions.length, 2);
+    assert.equal(res.transactions[0].date, "2026-11-30");
+    assert.equal(res.transactions[1].date, "2026-11-01");
+
+    // Verify immediate performTransactionsUpdate produces identical order and didPersistedBankTxnsChange === false
+    const rawTxRows = res.transactions.map((t) => [
+      t.date,
+      t.date,
+      t.accountName,
+      t.payee,
+      t.particulars,
+      t.reference,
+      "",
+      "",
+      String(t.outAmount || ""),
+      String(t.inAmount || ""),
+      "", "", "", "", "", "",
+      t.category,
+    ]);
+    const mergeRes = performTransactionsUpdate({
+      currentBankTxns: res.transactions,
+      currentUnreconItems: [],
+      incomingApiTxns: res.transactions,
+      defaultAccount: "Main Bank",
+    });
+    assert.equal(didPersistedBankTxnsChange(rawTxRows, mergeRes.nextBankTxns), false);
+  } finally {
+    globalThis.fetch = origFetch;
+    if (prevEncKey === undefined) delete process.env.INTEGRATION_ENCRYPTION_KEY;
+    else process.env.INTEGRATION_ENCRYPTION_KEY = prevEncKey;
+  }
 });

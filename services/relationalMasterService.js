@@ -1548,15 +1548,44 @@ export async function relinkAccountingForeignKeysForClient_(
   return result;
 }
 
-async function linkRelationalMasterForeignKeys_(supabase, clientId) {
+async function linkRelationalMasterForeignKeys_(supabase, clientId, { domains = null } = {}) {
+  const domainSet =
+    domains instanceof Set
+      ? domains.size > 0
+        ? domains
+        : null
+      : Array.isArray(domains) && domains.length > 0
+        ? new Set(domains)
+        : null;
+  const runAll = !domainSet;
+  const accDomains = [];
+  if (runAll || domainSet.has("inv")) accDomains.push("inv");
+  if (runAll || domainSet.has("dir")) accDomains.push("dir");
+  const needCrm = runAll || domainSet.has("crm");
+  const needTime = runAll || domainSet.has("time");
+
   const [fkRes, crmRows, timeRows, jobsRows, empRows] = await Promise.all([
-    relinkAccountingForeignKeysForClient_(supabase, clientId, { domains: ["inv", "dir"], dryRun: false }),
-    fetchAllSelectByClientId_(supabase, "crm_deals_raw", "id, project_code, matched_job_id", clientId),
-    fetchAllSelectByClientId_(supabase, "time_entries_raw", "id, staff_name, employee_id", clientId, {
-      entry_kind: ["staff_config", "staff_month"],
-    }),
-    fetchAllSelectByClientId_(supabase, "pulse_jobs", "id, project_code, tab_type", clientId),
-    fetchAllSelectByClientId_(supabase, "pulse_employees", "id, employee_name", clientId),
+    accDomains.length > 0
+      ? relinkAccountingForeignKeysForClient_(supabase, clientId, { domains: accDomains, dryRun: false })
+      : Promise.resolve({
+          totalLinkedJobInvoices: 0,
+          totalLinkedJobExpenses: 0,
+          totalLinkedContractorEntries: 0,
+        }),
+    needCrm
+      ? fetchAllSelectByClientId_(supabase, "crm_deals_raw", "id, project_code, matched_job_id", clientId)
+      : Promise.resolve([]),
+    needTime
+      ? fetchAllSelectByClientId_(supabase, "time_entries_raw", "id, staff_name, employee_id", clientId, {
+          entry_kind: ["staff_config", "staff_month"],
+        })
+      : Promise.resolve([]),
+    needCrm
+      ? fetchAllSelectByClientId_(supabase, "pulse_jobs", "id, project_code, tab_type", clientId)
+      : Promise.resolve([]),
+    needTime
+      ? fetchAllSelectByClientId_(supabase, "pulse_employees", "id, employee_name", clientId)
+      : Promise.resolve([]),
   ]);
 
   const jobByCode = new Map();
@@ -1629,11 +1658,10 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
     tabsSet.has("PLFromApp") || tabsSet.has("Year0PLFromApp") || Boolean(options.forceFullUpsert);
   const needsCrm =
     tabsSet.has("DataFromCRM") || tabsSet.has("CRMList") || Boolean(options.forceFullUpsert);
-  const needsTime =
-    tabsSet.has("DataFromTime") ||
-    tabsSet.has("ProjectsFromTime") ||
-    tabsSet.has("TimeComp") ||
-    Boolean(options.forceFullUpsert);
+  const needsTimeData = tabsSet.has("DataFromTime") || Boolean(options.forceFullUpsert);
+  const needsTimeProjects = tabsSet.has("ProjectsFromTime") || Boolean(options.forceFullUpsert);
+  const needsTimeComp = tabsSet.has("TimeComp") || Boolean(options.forceFullUpsert);
+  const needsTime = needsTimeData || needsTimeProjects || needsTimeComp;
   const needsConfig =
     !options?.skipConfigUpsert &&
     (Boolean(options.forceFullUpsert) || [...tabsSet].some((t) => ALL_PHASE4_MASTER_TABS.includes(t)));
@@ -1653,11 +1681,9 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
     tabsToLoad.add("DataFromCRM");
     tabsToLoad.add("CRMList");
   }
-  if (needsTime) {
-    tabsToLoad.add("DataFromTime");
-    tabsToLoad.add("ProjectsFromTime");
-    tabsToLoad.add("TimeComp");
-  }
+  if (needsTimeData) tabsToLoad.add("DataFromTime");
+  if (needsTimeProjects) tabsToLoad.add("ProjectsFromTime");
+  if (needsTimeComp) tabsToLoad.add("TimeComp");
 
   const gridsMap = {};
   const gridsOverride = options?.gridsOverride && typeof options.gridsOverride === "object" ? options.gridsOverride : null;
@@ -1813,26 +1839,57 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
     const parsedTime = parseTimeTablesFromGrids({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
-      dataFromTimeGrid: gridsMap.DataFromTime || [],
-      projectsFromTimeGrid: gridsMap.ProjectsFromTime || [],
-      timeCompGrid: gridsMap.TimeComp || [],
+      dataFromTimeGrid: needsTimeData ? gridsMap.DataFromTime || [] : [],
+      projectsFromTimeGrid: needsTimeProjects ? gridsMap.ProjectsFromTime || [] : [],
+      timeCompGrid: needsTimeComp ? gridsMap.TimeComp || [] : [],
     });
-    await syncMasterIngestionRowsAdaptive_(supabase, {
-      table: "time_entries_raw",
-      clientId: ctx.clientId,
-      rows: parsedTime.rows,
-      semanticOnConflict: "client_id,entry_kind,source_record_key",
-      legacyOnConflict: "client_id,entry_kind,sheet_row_num",
-      staleKeyFnSemantic: (r) => `${r.entry_kind}::${r.source_record_key}`,
-      staleKeyFnLegacy: (r) => `${r.entry_kind}::${r.sheet_row_num}`,
-      selectColsSemantic: "id, entry_kind, source_record_key",
-      selectColsLegacy: "id, entry_kind, sheet_row_num",
-    });
-    summary.timeEntriesCount = parsedTime.rows.length;
+    const timePartitions = [
+      { enabled: needsTimeData, entryKind: "staff_month" },
+      { enabled: needsTimeProjects, entryKind: "project_month" },
+      { enabled: needsTimeComp, entryKind: "staff_config" },
+    ];
+    let totalTimeSynced = 0;
+    for (const part of timePartitions) {
+      if (!part.enabled) continue;
+      const partRows = parsedTime.rows.filter((r) => r.entry_kind === part.entryKind);
+      await syncMasterIngestionRowsAdaptive_(supabase, {
+        table: "time_entries_raw",
+        clientId: ctx.clientId,
+        rows: partRows,
+        partitionFilter: { entry_kind: part.entryKind },
+        semanticOnConflict: "client_id,entry_kind,source_record_key",
+        legacyOnConflict: "client_id,entry_kind,sheet_row_num",
+        staleKeyFnSemantic: (r) => `${r.entry_kind}::${r.source_record_key}`,
+        staleKeyFnLegacy: (r) => `${r.entry_kind}::${r.sheet_row_num}`,
+        selectColsSemantic: "id, entry_kind, source_record_key",
+        selectColsLegacy: "id, entry_kind, sheet_row_num",
+      });
+      totalTimeSynced += partRows.length;
+    }
+    summary.timeEntriesCount = totalTimeSynced;
   }
 
-  const fkLinks = await linkRelationalMasterForeignKeys_(supabase, ctx.clientId);
+  const fkDomains = [];
+  if (needsInv || needsRev) fkDomains.push("inv");
+  if (needsDir) fkDomains.push("dir");
+  if (needsCrm) fkDomains.push("crm");
+  if (needsTime) fkDomains.push("time");
+  const fkLinks = options.forceFullUpsert
+    ? await linkRelationalMasterForeignKeys_(supabase, ctx.clientId, { domains: null })
+    : fkDomains.length > 0
+      ? await linkRelationalMasterForeignKeys_(supabase, ctx.clientId, { domains: fkDomains })
+      : {
+          linkedJobInvoices: 0,
+          linkedJobExpenses: 0,
+          linkedContractorEntries: 0,
+          linkedCrmDeals: 0,
+          linkedTimeEntries: 0,
+        };
   invalidateClientRelationalMasterCache(ctx.clientName);
+  try {
+    const { invalidateClientNativeMasterCompCache } = await import("./nativeMasterComparisonService.js");
+    invalidateClientNativeMasterCompCache(ctx.clientName);
+  } catch (_) { }
 
   if (options.updateBackfillTimestamp) {
     const { data: cRow, error: cErr } = await supabase
@@ -1888,6 +1945,7 @@ export async function reconcileClientMasterIngestionFromGrids(
   if (targetTabs.length === 0 && !options.forceFullUpsert) return null;
 
   const key = String(ctx.clientName || ctx.clientId).trim().toLowerCase();
+  const hadPending = _pendingMasterReconcileByClient.has(key);
   const pendingEntry = _pendingMasterReconcileByClient.get(key) || { tabs: new Set(), opts: {} };
   for (const t of targetTabs) pendingEntry.tabs.add(t);
   const prevOpts = pendingEntry.opts || {};
@@ -1895,12 +1953,15 @@ export async function reconcileClientMasterIngestionFromGrids(
     prevOpts.gridsOverride || options?.gridsOverride
       ? { ...(prevOpts.gridsOverride || {}), ...(options?.gridsOverride || {}) }
       : undefined;
+  const mergedSkipConfigUpsert = hadPending
+    ? Boolean(prevOpts.skipConfigUpsert && options?.skipConfigUpsert)
+    : Boolean(options?.skipConfigUpsert);
   pendingEntry.opts = {
     ...prevOpts,
     ...options,
     forceFullUpsert: Boolean(prevOpts.forceFullUpsert || options?.forceFullUpsert),
     updateBackfillTimestamp: Boolean(prevOpts.updateBackfillTimestamp || options?.updateBackfillTimestamp),
-    skipConfigUpsert: Boolean(prevOpts.skipConfigUpsert && (options?.skipConfigUpsert ?? true)),
+    skipConfigUpsert: mergedSkipConfigUpsert,
     ...(mergedGridsOverride ? { gridsOverride: mergedGridsOverride } : {}),
   };
   _pendingMasterReconcileByClient.set(key, pendingEntry);

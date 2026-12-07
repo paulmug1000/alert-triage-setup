@@ -4865,7 +4865,7 @@ export async function runNativeExpenseSequenceDirect(
       } else {
         logs.unshift(`[Expenses Download]\n• No new or updated expenses.`);
       }
-    } else {
+    } else if (!skipPull) {
       logs.unshift(`Error: Expenses Download - Expenses pull returned no delta data.`);
       hasExpErrors = true;
       if (!firstError) firstError = `Error: Expenses Download - Expenses pull returned no delta data`;

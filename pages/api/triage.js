@@ -348,6 +348,7 @@ export default async function handler(req, res) {
       delete copy.cellRef;
       delete copy.reconSheetId;
       delete copy.reconSheetUrl;
+      delete copy.requestedRowNum;
       if (Array.isArray(copy.availableReconTabs)) {
         copy.availableReconTabs = copy.availableReconTabs.filter((t) => /^\d{4}$/.test(String(t || "").trim()));
       }
@@ -1467,7 +1468,7 @@ export default async function handler(req, res) {
 
     } else if (action === "update_recon_transaction_category") {
       try {
-        const { reconSheetId, tabName, rowNum, category, clientName, automationCommanderSheetId } = req.body;
+        const { reconSheetId, tabName, rowNum, category, expectedTx, clientName, automationCommanderSheetId } = req.body;
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [reconSheetId]))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
@@ -1476,12 +1477,20 @@ export default async function handler(req, res) {
           tabName,
           rowNum,
           category,
+          expectedTx,
           clientName,
           automationCommanderSheetId
         });
         const result = callerIsAdmin ? rawResult : redactNonAdminReconPayload_(rawResult);
         return res.status(200).json(result);
       } catch (err) {
+        if (err?.statusCode === 409 || err?.code === "RECON_ROW_MISMATCH") {
+          return res.status(409).json({
+            success: false,
+            code: "RECON_ROW_MISMATCH",
+            error: formatTriageError(err, "The transaction list changed in the background. Please refresh and try again."),
+          });
+        }
         console.error("❌ update_recon_transaction_category error:", err);
         return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to update transaction category.") });
       }

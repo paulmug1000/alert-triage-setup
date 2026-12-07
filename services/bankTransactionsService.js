@@ -635,9 +635,14 @@ export async function fetchClientReconciledBankTransactions({
     }
   }
 
-  // Sort by date ascending
-  transactions.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
-  nonCashTransactions.sort((a, b) => (a.date || "").localeCompare(b.date || ""));
+  // Sort by date descending (matching performTransactionsUpdate and historical Recon tabs)
+  const sortDescByDate = (a, b) => {
+    const bNorm = normalizeDateStr(b.date) || String(b.date || "");
+    const aNorm = normalizeDateStr(a.date) || String(a.date || "");
+    return bNorm.localeCompare(aNorm);
+  };
+  transactions.sort(sortDescByDate);
+  nonCashTransactions.sort(sortDescByDate);
 
   // Helper: Detect internal pot transfers within the same bank account (ALL pot transfers are excluded)
   const isInternalPotTransfer = (tx) => {

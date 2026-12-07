@@ -2695,6 +2695,12 @@ export async function saveVirtualTabGrid_(
         await syncStructuredKeyInfoFromGrid_(ctx, null, { dataChgAlertGrid: valuesGrid }).catch((e) =>
           console.warn("[masterEngineService] DataChgAlert relational sync warning:", e.message)
         );
+      } else if (tabName === "TimeComp" && ctx.masterIngestionMode === "relational") {
+        const { reconcileClientMasterIngestionFromGrids } = await import("./relationalMasterService.js");
+        await reconcileClientMasterIngestionFromGrids(ctx, ["TimeComp"], {
+          gridsOverride: { TimeComp: compactedValues },
+          skipConfigUpsert: true,
+        });
       }
       invalidateClientNativeMasterCompCache(ctx.clientName);
       if (
@@ -2718,12 +2724,25 @@ export async function saveVirtualTabGrid_(
           TimeComp: ["time"],
         };
         const targetDomains = tabName === "KeyInfo" ? null : masterTabDomainMap[tabName] || null;
-        await computeAndPersistNativeMasterComparisons(ctx, {
+        const compRes = await computeAndPersistNativeMasterComparisons(ctx, {
           source: "db",
           domains: targetDomains,
-        }).catch((e) =>
-          console.warn(`[masterEngineService] Native comparison refresh warning (${ctx.clientName}/${tabName}):`, e?.message)
-        );
+        }).catch((e) => {
+          console.warn(`[masterEngineService] Native comparison refresh warning (${ctx.clientName}/${tabName}):`, e?.message);
+          return null;
+        });
+        if (Array.isArray(compRes?.grids?.[tabName]) && compRes.grids[tabName].length > 0) {
+          const recomputedGrid = compactGrid2D(compRes.grids[tabName]);
+          cachedRecordOut.values_grid = recomputedGrid;
+          cachedRecordOut.formulas_grid = recomputedGrid;
+          cachedRecordOut.row_count = recomputedGrid.length;
+          cachedRecordOut.col_count = recomputedGrid.reduce(
+            (acc, r) => Math.max(acc, Array.isArray(r) ? r.length : 0),
+            0
+          );
+          cachedRecordOut.updated_at = compRes.computedAt || new Date().toISOString();
+          setGridMemoryCache_(cacheKey, cachedRecordOut);
+        }
       }
       await finishNonClientPersist_();
       return;

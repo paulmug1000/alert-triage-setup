@@ -554,10 +554,33 @@ export function auditAllOutgoingsGapsOnRepo(
 
     for (const tabName of ["Confirmed", "Pipeline"]) {
       const isConfTab = tabName === "Confirmed";
-      const jobs = repo.getJobs(tabName);
+      const jobs = [...repo.getJobs(tabName)];
       const calcMeta = repo.computeJobCalcMeta(tabName, nowDate);
 
-      for (const job of jobs) {
+      for (let jIdx = 0; jIdx < jobs.length; jIdx++) {
+        const job = jobs[jIdx];
+        const isVarRet = Boolean(getVarRetainerTagFromJob_(job).meta);
+        const isFixedRet = !isVarRet && isFixedRetainerJob_(repo, job);
+        const siblings = [];
+        if (!isFixedRet && !isCellEmptyStr_(job.job_name) && parseMoneyLocal_(job.direct_costs) > 0) {
+          while (jIdx + 1 + siblings.length < jobs.length) {
+            const nx = jobs[jIdx + 1 + siblings.length];
+            if (
+              (Number(nx.sheet_child_row_count) || 0) === 0 &&
+              !nx.retainer_series_id &&
+              String(nx.customer_name || "") === String(job.customer_name || "") &&
+              String(nx.job_name || "") === String(job.job_name || "") &&
+              parseMoneyLocal_(nx.direct_costs) === 0 &&
+              isCellEmptyStr_(nx.start_date)
+            ) {
+              siblings.push(nx);
+            } else {
+              break;
+            }
+          }
+        }
+        jIdx += siblings.length;
+
         if (!isConfTab) {
           const likRaw = job.likelihood_pct ?? job.raw_scalars?.["39"];
           const likNum = parseFloat(String(likRaw ?? "").replace(/[^0-9.-]/g, ""));
@@ -566,44 +589,45 @@ export function auditAllOutgoingsGapsOnRepo(
           if (isZeroLik || copiedRaw === "yes") continue;
         }
 
-        const isVarRet = Boolean(getVarRetainerTagFromJob_(job).meta);
-        const isFixedRet = !isVarRet && isFixedRetainerJob_(repo, job);
         const vec = calcMeta.get(job.id);
         const startDate = vec?.eqSerial ? serialToDate(vec.eqSerial) : parseDateAnyLocal_(job.start_date);
         const endDate = vec?.erSerial ? serialToDate(vec.erSerial) : parseDateAnyLocal_(job.end_date);
         const hasDates = Boolean(startDate && !Number.isNaN(startDate.getTime()) && endDate && !Number.isNaN(endDate.getTime()));
 
-        const exps = [...repo.getExpensesForJob(job.id)].sort(
-          (a, b) =>
-            (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) ||
-            (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0) ||
-            (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0)
-        );
+        const exps = [];
+        for (const gJob of [job, ...siblings]) {
+          const gExps = [...repo.getExpensesForJob(gJob.id)].sort(
+            (a, b) =>
+              (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) ||
+              (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0) ||
+              (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0)
+          );
+          exps.push(...gExps);
+        }
         const invs = [...repo.getInvoicesForJob(job.id)].sort(
           (a, b) => (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) || (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0)
         );
         const periods = repo.getPeriodsForJob(job.id);
 
         if (isFixedRet) {
-          // Fixed retainer: audit each period row (row_offset >= 1 when periods exist, or row_offset = 0)
+          // Fixed retainer: audit each period row with per-offset rowInterval (matches runExpenseSheetAudit_)
           const rawBudget = parseMoneyLocal_(job.direct_costs);
-          const childDates = invs
-            .filter((i) => (Number(i.row_offset) || 0) >= 1)
-            .map((i) => parseDateAnyLocal_(i.send_date))
-            .filter(Boolean);
-          let interval = 1;
-          if (childDates.length >= 2) {
-            const diffM = (childDates[1].getFullYear() - childDates[0].getFullYear()) * 12 + (childDates[1].getMonth() - childDates[0].getMonth());
-            if (diffM > 0) interval = diffM;
-          }
-          const periodTargetCost = rawBudget > 0 ? round2_(rawBudget * interval) : 0;
-          const periodOffsets = new Set(periods.map((_, idx) => idx + 1));
+          const periodOffsetsSet = new Set(periods.map((_, idx) => idx + 1));
           for (const inv of invs) {
-            if ((Number(inv.row_offset) || 0) >= 1) periodOffsets.add(Number(inv.row_offset));
+            if ((Number(inv.row_offset) || 0) >= 1) periodOffsetsSet.add(Number(inv.row_offset));
           }
-          const targetOffsets = periodOffsets.size > 0 ? [...periodOffsets].sort((a, b) => a - b) : [0];
+          if (periodOffsetsSet.size > 0) {
+            const parentAutoExps = exps.filter((e) => (Number(e.row_offset) || 0) === 0 && classifyExpenseEntityTier(e).isAuto);
+            if (parentAutoExps.length > 0) {
+              for (const pe of parentAutoExps) repo.removeExpense(job.id, pe.id);
+              repo.markJobTabDirty(tabName);
+              totalFixesCount++;
+            }
+          }
+          const targetOffsets = periodOffsetsSet.size > 0 ? [...periodOffsetsSet].sort((a, b) => a - b) : [0];
 
-          for (const off of targetOffsets) {
+          for (let tIdx = 0; tIdx < targetOffsets.length; tIdx++) {
+            const off = targetOffsets[tIdx];
             const slotExps = exps.filter((e) => (Number(e.row_offset) || 0) === off);
             let realFilled = 0;
             const manualExps = [];
@@ -612,9 +636,24 @@ export function auditAllOutgoingsGapsOnRepo(
               if (cls.isAuto) manualExps.push(ex);
               else if (cls.amt > 0) realFilled += cls.amt;
             }
-            const gapNeeded = hasDates ? periodTargetCost - realFilled : 0;
             const periodInv = invs.find((i) => (Number(i.row_offset) || 0) === off && (Number(i.slot_index) || 0) === 0);
             const parsedInvSend = periodInv ? parseDateAnyLocal_(periodInv.send_date) : null;
+            let rowInterval = 1;
+            const nextOff = targetOffsets[tIdx + 1];
+            if (nextOff !== undefined && parsedInvSend && !Number.isNaN(parsedInvSend.getTime())) {
+              const nextInv = invs.find((i) => (Number(i.row_offset) || 0) === nextOff && (Number(i.slot_index) || 0) === 0);
+              const d2 = nextInv ? parseDateAnyLocal_(nextInv.send_date) : null;
+              if (d2 && !Number.isNaN(d2.getTime())) {
+                const diffM = (d2.getFullYear() - parsedInvSend.getFullYear()) * 12 + (d2.getMonth() - parsedInvSend.getMonth());
+                if (diffM > 0) rowInterval = diffM;
+              }
+            }
+            const baseRowTarget =
+              off === 0
+                ? rawBudget
+                : (periodInv && parseMoneyLocal_(periodInv.amount) > 0 ? rawBudget : 0);
+            const periodTargetCost = baseRowTarget > 0 ? round2_(baseRowTarget * rowInterval) : 0;
+            const gapNeeded = hasDates ? periodTargetCost - realFilled : 0;
             const startYm = hasDates ? startDate.getFullYear() * 12 + startDate.getMonth() : -1;
             const sendYm = parsedInvSend ? parsedInvSend.getFullYear() * 12 + parsedInvSend.getMonth() : -1;
             let invDateSource =
@@ -626,9 +665,9 @@ export function auditAllOutgoingsGapsOnRepo(
             invDateSource.setDate(Math.min(retainerDayVal, new Date(invDateSource.getFullYear(), invDateSource.getMonth() + 1, 0).getDate()));
 
             if (gapNeeded > 0.05) {
-              const amountPerMonth = gapNeeded / interval;
+              const amountPerMonth = gapNeeded / rowInterval;
               const allocs = [];
-              for (let m = 0; m < interval; m++) {
+              for (let m = 0; m < rowInterval; m++) {
                 const ad = new Date(invDateSource);
                 ad.setMonth(ad.getMonth() + m);
                 allocs.push({ amt: round2_(amountPerMonth), date: ad });
@@ -742,12 +781,39 @@ export function auditAllOutgoingsGapsOnRepo(
           }
         }
 
+        const prevChildCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
         const groupGap = hasDates ? parentDirectCost - totalExpensed : 0;
         if (groupGap <= 0.05) {
           if (autoExps.length > 0) {
-            for (const a of autoExps) repo.removeExpense(job.id, a.id);
+            for (const a of autoExps) repo.removeExpense(a.job_id || job.id, a.id);
             repo.markJobTabDirty(tabName);
-            totalFixesCount++;
+            totalFixesCount += prevChildCount > 0 || siblings.length > 0 ? autoExps.length : 1;
+            logDetails.push(`[${tabName}] Removed balanced Placeholder Gap(s): ${job.customer_name} | ${job.job_name}`);
+          }
+          if (prevChildCount > 0 && siblings.length === 0) {
+            const remExps = repo.getExpensesForJob(job.id);
+            const maxUsedInvOff = invs.reduce((mx, inv) => Math.max(mx, Number(inv.row_offset) || 0), 0);
+            const maxUsedExpOff = remExps.reduce((mx, ex) => Math.max(mx, Number(ex.row_offset) || 0), 0);
+            const nextChildCount = Math.max(maxUsedInvOff, maxUsedExpOff);
+            if (nextChildCount < prevChildCount) {
+              const shrunk = prevChildCount - nextChildCount;
+              job.sheet_child_row_count = nextChildCount;
+              repo.upsertJob(tabName, job);
+              repo.markJobTabDirty(tabName);
+              totalFixesCount += shrunk;
+              logDetails.push(`[${tabName}] Removed ${shrunk} Empty Project Child Row(s): ${job.customer_name} | ${job.job_name}`);
+            }
+          } else if (siblings.length > 0) {
+            for (let sIdx = siblings.length - 1; sIdx >= 0; sIdx--) {
+              const sJob = siblings[sIdx];
+              if (repo.getInvoicesForJob(sJob.id).length === 0 && repo.getExpensesForJob(sJob.id).length === 0) {
+                repo.removeJob(sJob.id);
+                repo.markJobTabDirty(tabName);
+                totalFixesCount++;
+              } else {
+                break;
+              }
+            }
           }
           continue;
         }

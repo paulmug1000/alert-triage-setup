@@ -655,6 +655,13 @@ export default function CashflowWorkbenchView({
   const [syncMsg, setSyncMsg] = useState("");
   const [autoSaveStatus, setAutoSaveStatus] = useState("saved"); // "saved" | "saving" | "error"
   const autoSaveTimerRef = useRef(null);
+  const saveQueueRef = useRef(Promise.resolve());
+  const pendingSaveCountRef = useRef(0);
+  const needsRefreshAfterQueueRef = useRef(false);
+  const pendingDebounceArgsRef = useRef(null);
+  const onRefreshRef = useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+  const lastBankTxnsMutationWasUserEditRef = useRef(false);
 
   const [creatingTab, setCreatingTab] = useState(false);
   const [tabError, setTabError] = useState("");
@@ -964,6 +971,7 @@ export default function CashflowWorkbenchView({
         }
       });
 
+      lastBankTxnsMutationWasUserEditRef.current = false;
       setBankTxns(mappedBankTxns);
       setUnreconItems(rawUnreconItems);
     }
@@ -979,67 +987,97 @@ export default function CashflowWorkbenchView({
     }
   }, [reconData?.hasTargetTab, reconData?.trackedBankAccounts]);
 
-  // Background Auto-Save to Recon Sheet (Do not save during Guided Setup unless explicitly forced upon completion)
-  const triggerAutoSync = useCallback(async (txnsToSave, unreconToSave, options = {}) => {
-    if (isGuidedSetupOpen && !options.force) return;
-    if (!clientInfo?.reconSheetId || !tabName) return;
+  const assignReconciledRowNums = useCallback((list = []) => {
+    let reconIdx = 0;
+    return (list || []).map((t) => {
+      if (t && t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted") {
+        const assigned = { ...t, rowNum: reconIdx + 3 };
+        reconIdx++;
+        return assigned;
+      }
+      return t;
+    });
+  }, []);
+
+  const enqueueReconWrite = useCallback((taskFn) => {
+    pendingSaveCountRef.current += 1;
     setAutoSaveStatus("saving");
-    try {
-      // 1. Sync bank transactions (Filter to only reconciled bank transactions)
-      if (!options.unreconOnly) {
-        const reconciledOnly = (txnsToSave || []).filter(t => t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted");
-        const txResp = await fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "sync_recon_bank_transactions",
-            reconSheetId: clientInfo.reconSheetId,
-            tabName,
-            transactions: reconciledOnly,
-            clientName: selectedClient
-          })
-        });
-        const txData = await txResp.json();
-        if (!txData.success) throw new Error(txData.error || "Failed to auto-sync transactions");
-
-        // Assign rowNum (idx + 3) in memory ONLY for reconciled bank transactions
-        if (Array.isArray(reconciledOnly) && reconciledOnly.length > 0) {
-          setBankTxns(prev => {
-            let reconIdx = 0;
-            return prev.map((t) => {
-              if (t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted") {
-                const assigned = { ...t, rowNum: reconIdx + 3 };
-                reconIdx++;
-                return assigned;
-              }
-              return t;
-            });
-          });
+    const run = saveQueueRef.current.then(
+      () => taskFn(),
+      () => taskFn()
+    );
+    const settled = run
+      .then(
+        () => {},
+        () => {}
+      )
+      .finally(() => {
+        pendingSaveCountRef.current = Math.max(0, pendingSaveCountRef.current - 1);
+        if (pendingSaveCountRef.current === 0 && needsRefreshAfterQueueRef.current) {
+          needsRefreshAfterQueueRef.current = false;
+          setTimeout(() => {
+            onRefreshRef.current?.();
+          }, 0);
         }
-      }
+      });
+    saveQueueRef.current = settled;
+    return run;
+  }, []);
 
-      // 2. Sync unreconciled items if present (including empty array when all items are cleared)
-      if (Array.isArray(unreconToSave)) {
-        const unrecResp = await fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "sync_recon_unreconciled_items",
-            reconSheetId: clientInfo.reconSheetId,
-            tabName,
-            unreconciledItems: unreconToSave,
-            clientName: selectedClient
-          })
-        });
-        const unrecData = await unrecResp.json();
-        if (!unrecData.success) throw new Error(unrecData.error || "Failed to auto-sync unreconciled items");
+  // Background Auto-Save to Recon Sheet (Do not save during Guided Setup unless explicitly forced upon completion)
+  const triggerAutoSync = useCallback((txnsToSave, unreconToSave, options = {}) => {
+    if (isGuidedSetupOpen && !options.force) return Promise.resolve();
+    if (!clientInfo?.reconSheetId || !tabName) return Promise.resolve();
+    return enqueueReconWrite(async () => {
+      try {
+        // 1. Sync bank transactions (Filter to only reconciled bank transactions)
+        if (!options.unreconOnly) {
+          const reconciledOnly = (txnsToSave || []).filter(t => t.isReconciled !== false && !t.unreconRowNum && t.source !== "unreconciled_pasted");
+          const txResp = await fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "sync_recon_bank_transactions",
+              reconSheetId: clientInfo.reconSheetId,
+              tabName,
+              transactions: reconciledOnly,
+              clientName: selectedClient
+            })
+          });
+          const txData = await txResp.json();
+          if (!txData.success) throw new Error(txData.error || "Failed to auto-sync transactions");
+
+          // Assign rowNum (idx + 3) in memory ONLY for reconciled bank transactions
+          if (Array.isArray(reconciledOnly) && reconciledOnly.length > 0) {
+            setBankTxns(prev => assignReconciledRowNums(prev));
+          }
+        }
+
+        // 2. Sync unreconciled items if present (including empty array when all items are cleared)
+        if (Array.isArray(unreconToSave)) {
+          const unrecResp = await fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "sync_recon_unreconciled_items",
+              reconSheetId: clientInfo.reconSheetId,
+              tabName,
+              unreconciledItems: unreconToSave,
+              clientName: selectedClient
+            })
+          });
+          const unrecData = await unrecResp.json();
+          if (!unrecData.success) throw new Error(unrecData.error || "Failed to auto-sync unreconciled items");
+        }
+        if (pendingSaveCountRef.current <= 1) {
+          setAutoSaveStatus("saved");
+        }
+      } catch (err) {
+        console.warn("Background auto-sync error:", err);
+        setAutoSaveStatus("error");
       }
-      setAutoSaveStatus("saved");
-    } catch (err) {
-      console.warn("Background auto-sync error:", err);
-      setAutoSaveStatus("error");
-    }
-  }, [clientInfo, tabName, selectedClient, isGuidedSetupOpen]);
+    });
+  }, [clientInfo, tabName, selectedClient, isGuidedSetupOpen, enqueueReconWrite, assignReconciledRowNums]);
 
   // Count of newly imported bank transactions
   const newTxnsCount = useMemo(() => {
@@ -1081,11 +1119,45 @@ export default function CashflowWorkbenchView({
   const triggerDebouncedAutoSync = useCallback((txnsToSave, unreconToSave, options = {}) => {
     if (isGuidedSetupOpen && !options.force) return;
     setAutoSaveStatus("saving");
+    pendingDebounceArgsRef.current = { txnsToSave, unreconToSave, options };
     if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
     autoSaveTimerRef.current = setTimeout(() => {
-      triggerAutoSync(txnsToSave, unreconToSave, options);
+      autoSaveTimerRef.current = null;
+      const args = pendingDebounceArgsRef.current;
+      pendingDebounceArgsRef.current = null;
+      if (args) {
+        triggerAutoSync(args.txnsToSave, args.unreconToSave, args.options);
+      }
     }, 1200);
   }, [triggerAutoSync, isGuidedSetupOpen]);
+
+  const flushPendingWrites = useCallback(async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+      const args = pendingDebounceArgsRef.current;
+      pendingDebounceArgsRef.current = null;
+      if (args) {
+        await triggerAutoSync(args.txnsToSave, args.unreconToSave, args.options).catch(() => {});
+      }
+    }
+    await saveQueueRef.current;
+  }, [triggerAutoSync]);
+
+  useEffect(() => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    pendingDebounceArgsRef.current = null;
+    needsRefreshAfterQueueRef.current = false;
+    return () => {
+      if (autoSaveTimerRef.current) {
+        clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [selectedClient, tabName]);
 
   // Standardized category resolution with canonical casing
   const getResolvedCategory = useCallback((tx) => {
@@ -1314,7 +1386,7 @@ export default function CashflowWorkbenchView({
 
   useEffect(() => {
     if (onLiveSignedActualsChange && !isGuidedSetupOpen) {
-      onLiveSignedActualsChange(liveSignedActuals);
+      onLiveSignedActualsChange(liveSignedActuals, { fromUserEdit: lastBankTxnsMutationWasUserEditRef.current });
     }
   }, [liveSignedActuals, onLiveSignedActualsChange, isGuidedSetupOpen]);
 
@@ -1539,13 +1611,14 @@ export default function CashflowWorkbenchView({
       if (!data.success) throw new Error(data.error || "Failed to fetch transactions");
 
       if (data.transactions && data.transactions.length > 0) {
-        const mapped = data.transactions.map((tx, idx) => ({
+        const mapped = assignReconciledRowNums(data.transactions.map((tx, idx) => ({
           ...tx,
           id: tx.id || `api_${Date.now()}_${idx}`,
           accountName: tx.accountName || defaultAccount,
           category: tx.category || tx.suggestedCategory || (parseAmount(tx.inAmount) > 0 ? "Revenue" : "Outgoings"),
           suggestedCategory: tx.suggestedCategory || tx.category || (parseAmount(tx.inAmount) > 0 ? "Revenue" : "Outgoings")
-        }));
+        })));
+        lastBankTxnsMutationWasUserEditRef.current = true;
         setBankTxns(mapped);
         setApiMsg(`✓ Fetched ${mapped.length} reconciled transactions via ${data.tool?.toUpperCase()} API for tracked accounts.`);
         // Automatically save to the Recon Sheet in the background
@@ -1578,6 +1651,7 @@ export default function CashflowWorkbenchView({
       isConfirm: true,
       confirmText: "Restart month",
       onConfirm: async () => {
+        lastBankTxnsMutationWasUserEditRef.current = false;
         setBankTxns([]);
         setUnreconItems([]);
         await triggerAutoSync([], [], { force: true });
@@ -1658,13 +1732,14 @@ export default function CashflowWorkbenchView({
 
       // If no bank transactions or unreconciled items currently loaded, perform initial population
       if (bankTxns.length === 0 && unreconItems.length === 0) {
-        const mapped = incomingTxns.map((tx, idx) => ({
+        const mapped = assignReconciledRowNums(incomingTxns.map((tx, idx) => ({
           ...tx,
           id: tx.id || `api_${Date.now()}_${idx}`,
           accountName: tx.accountName || defaultAccount,
           category: tx.category || tx.suggestedCategory || (parseAmount(tx.inAmount) > 0 ? "Revenue" : "Outgoings"),
           suggestedCategory: tx.suggestedCategory || tx.category || (parseAmount(tx.inAmount) > 0 ? "Revenue" : "Outgoings")
-        }));
+        })));
+        lastBankTxnsMutationWasUserEditRef.current = true;
         setBankTxns(mapped);
         setApiMsg(`✓ Loaded ${mapped.length} reconciled transactions via ${data.tool?.toUpperCase()} API.`);
         triggerAutoSync(mapped, undefined);
@@ -1680,11 +1755,13 @@ export default function CashflowWorkbenchView({
         defaultAccount
       });
 
-      setBankTxns(result.nextBankTxns);
+      const indexedNextBankTxns = assignReconciledRowNums(result.nextBankTxns);
+      lastBankTxnsMutationWasUserEditRef.current = true;
+      setBankTxns(indexedNextBankTxns);
       setUnreconItems(result.nextUnreconItems);
 
       // Auto-save updated state to Recon Sheet in background
-      triggerAutoSync(result.nextBankTxns, result.nextUnreconItems);
+      triggerAutoSync(indexedNextBankTxns, result.nextUnreconItems);
 
       const nonCashClearedText = result.matchedNonCashCount > 0 ? `, ${result.matchedNonCashCount} non-cash P&L addition${result.matchedNonCashCount === 1 ? "" : "s"} cleared` : "";
       const msg = `✓ Update complete: ${result.newAddedCount} new transaction${result.newAddedCount === 1 ? "" : "s"} added${result.matchedFromUnreconCount > 0 ? ` (${result.matchedFromUnreconCount} cash unreconciled matched)` : ""}${nonCashClearedText}, ${result.updatedCount} updated${result.deletedCount > 0 ? `, ${result.deletedCount} removed` : ""}.`;
@@ -1722,9 +1799,11 @@ export default function CashflowWorkbenchView({
   const updateTxnsRef = useRef(handleUpdateBankTransactions);
   const restartMonthRef = useRef(handleRestartMonth);
   const addUnreconRef = useRef(handleOpenAddUnreconciled);
+  const flushPendingWritesRef = useRef(flushPendingWrites);
   updateTxnsRef.current = handleUpdateBankTransactions;
   restartMonthRef.current = handleRestartMonth;
   addUnreconRef.current = handleOpenAddUnreconciled;
+  flushPendingWritesRef.current = flushPendingWrites;
 
   useEffect(() => {
     if (onRegisterActions) {
@@ -1732,6 +1811,7 @@ export default function CashflowWorkbenchView({
         onUpdateBankTransactions: () => updateTxnsRef.current?.(),
         onRestartMonth: () => restartMonthRef.current?.(),
         onAddUnreconciled: () => addUnreconRef.current?.(),
+        flushPendingWrites: () => flushPendingWritesRef.current?.(),
         canAddUnreconciled: hasStartedRecon,
         updatingTxns,
         fetchingApi,
@@ -1765,6 +1845,17 @@ export default function CashflowWorkbenchView({
   const handleCategoryChange = async (tx, newCategory) => {
     if (isReadOnly) return;
     const isOutgoings = newCategory === "Outgoings";
+    const previousCategory = getResolvedCategory(tx);
+    const expectedTx = {
+      date: tx.date || "",
+      accountName: tx.accountName || "",
+      payee: tx.payee || "",
+      particulars: tx.particulars || "",
+      reference: tx.reference || "",
+      outAmount: tx.outAmount ?? tx.outAmt ?? "",
+      inAmount: tx.inAmount ?? tx.inAmt ?? "",
+      previousCategory
+    };
     const updated = bankTxns.map((t) => {
       const isMatch = (t === tx) ||
         (tx.id && t.id && t.id === tx.id) ||
@@ -1781,6 +1872,7 @@ export default function CashflowWorkbenchView({
       }
       return t;
     });
+    lastBankTxnsMutationWasUserEditRef.current = true;
     setBankTxns(updated);
 
     let updatedUnrecon = unreconItems;
@@ -1805,29 +1897,54 @@ export default function CashflowWorkbenchView({
     // Do not save to the Recon Sheet while in Guided Setup (saved upon Finish Guided Setup)
     if (isGuidedSetupOpen) return;
 
-    // If transaction has an active rowNum in the Recon sheet and wasn't an unreconciled P&L reset, update cell in Google Sheets
+    // If transaction has an active rowNum in the Recon sheet and wasn't an unreconciled P&L reset, update single row with identity check
     if (tx.rowNum && clientInfo?.reconSheetId && tabName && tx.isReconciled !== false) {
-      try {
-        const resp = await fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            action: "update_recon_transaction_category",
-            reconSheetId: clientInfo.reconSheetId,
-            tabName,
-            rowNum: tx.rowNum,
-            category: newCategory,
-            clientName: selectedClient,
-            automationCommanderSheetId
-          })
-        });
-        const resData = await resp.json().catch(() => null);
-        if (!resp.ok || resData?.success === false) {
-          console.warn("Failed background category cell update:", resData?.error || resp.statusText);
+      await enqueueReconWrite(async () => {
+        try {
+          const resp = await fetch("/api/triage", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "update_recon_transaction_category",
+              reconSheetId: clientInfo.reconSheetId,
+              tabName,
+              rowNum: tx.rowNum,
+              category: newCategory,
+              expectedTx,
+              clientName: selectedClient,
+              automationCommanderSheetId
+            })
+          });
+          const resData = await resp.json().catch(() => null);
+          if (!resp.ok || resData?.success === false) {
+            setAutoSaveStatus("error");
+            if (resp.status === 409 || resData?.code === "RECON_ROW_MISMATCH") {
+              setApiMsg("⚠️ The transaction list changed in the background — refreshing transactions so your category change can be applied cleanly.");
+            } else {
+              setApiMsg("⚠️ Could not save category change — refreshing transactions.");
+            }
+            needsRefreshAfterQueueRef.current = true;
+            return;
+          }
+          if (resData?.rowOrderChanged) {
+            if (resData?.rowNum) {
+              setBankTxns(prev => prev.map((t) => {
+                const isMatch = (t === tx) || (tx.id && t.id && t.id === tx.id);
+                return isMatch ? { ...t, rowNum: resData.rowNum } : t;
+              }));
+            }
+            needsRefreshAfterQueueRef.current = true;
+          }
+          if (pendingSaveCountRef.current <= 1) {
+            setAutoSaveStatus("saved");
+          }
+        } catch (e) {
+          console.warn("Failed background category cell update:", e);
+          setAutoSaveStatus("error");
+          setApiMsg("⚠️ Could not save category change — refreshing transactions.");
+          needsRefreshAfterQueueRef.current = true;
         }
-      } catch (e) {
-        console.warn("Failed background category cell update:", e);
-      }
+      });
     } else {
       // If transactions haven't been written to sheet rows yet or unreconciled item changed category, debounced save
       triggerDebouncedAutoSync(updated, updatedUnrecon);
@@ -1861,6 +1978,7 @@ export default function CashflowWorkbenchView({
       }
       return u;
     });
+    lastBankTxnsMutationWasUserEditRef.current = true;
     setBankTxns(updatedBank);
     setUnreconItems(updatedUnrecon);
     triggerAutoSync(updatedBank, updatedUnrecon, { unreconOnly: true });
@@ -1889,6 +2007,7 @@ export default function CashflowWorkbenchView({
   const handleRemoveUnreconItem = (tx) => {
     const updatedBank = bankTxns.filter(t => !((t === tx) || (tx.id && t.id && t.id === tx.id) || (!tx.id && tx.rowNum != null && t.rowNum != null && t.rowNum === tx.rowNum)));
     const updatedUnrecon = unreconItems.filter(u => !isSameUnreconEntry(u, tx));
+    lastBankTxnsMutationWasUserEditRef.current = true;
     setBankTxns(updatedBank);
     setUnreconItems(updatedUnrecon);
     triggerAutoSync(updatedBank, updatedUnrecon, { unreconOnly: true });
@@ -1938,11 +2057,12 @@ export default function CashflowWorkbenchView({
       const data = await resp.json();
       if (!data.success) throw new Error(data.error || "Failed to recategorise transactions");
 
-      const updated = (data.transactions || []).map((t, idx) => ({
+      const updated = assignReconciledRowNums((data.transactions || []).map((t, idx) => ({
         ...t,
         id: t.id || `recat_${Date.now()}_${idx}`,
         accountName: t.accountName || defaultAccount
-      }));
+      })));
+      lastBankTxnsMutationWasUserEditRef.current = true;
       setBankTxns(updated);
       setApiMsg(isAdmin
         ? `✓ Recategorised ${updated.length} bank transactions using historical learning from past Recon Sheet tabs.`
@@ -2181,6 +2301,7 @@ export default function CashflowWorkbenchView({
     const nextBankTxns = taggedBankItems.length > 0 ? [...bankTxns, ...taggedBankItems] : bankTxns;
     setUnreconItems(nextUnrecon);
     if (taggedBankItems.length > 0) {
+      lastBankTxnsMutationWasUserEditRef.current = true;
       setBankTxns(nextBankTxns);
     }
 

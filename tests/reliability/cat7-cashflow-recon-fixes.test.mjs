@@ -216,4 +216,13 @@ test("Frontend guards: CashflowWorkbenchView narrows reconData deps and both vie
   assert.match(tabSrc, /Actual balance missing/);
   assert.match(tabSrc, /Not entered/);
   assert.equal(/In Balance ✓/.test(tabSrc), false, "Sentence case Rule 11: In Balance ✓ must be In balance ✓");
+
+  // Row-order / category-save safety guards
+  assert.match(wbSrc, /expectedTx/);
+  assert.match(wbSrc, /enqueueReconWrite/);
+  assert.match(wbSrc, /assignReconciledRowNums/);
+  assert.match(wbSrc, /fromUserEdit:\s*lastBankTxnsMutationWasUserEditRef\.current/);
+  assert.match(tabSrc, /await workbenchActionsRef\.current\?\.flushPendingWrites\?\.\(\)/);
+  assert.match(tabSrc, /if \(syncData\?\.success\)[\s\S]*?await loadData\(selectedClient,\s*\{\s*silent:\s*true\s*\}\)/);
+  assert.match(tabSrc, /if \(!prevActuals \|\| !liveActualsFromUserEditRef\.current\) return;/);
 });

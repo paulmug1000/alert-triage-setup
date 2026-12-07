@@ -2874,10 +2874,12 @@ export async function updateVirtualTabCellsFromInspector({
   await saveVirtualTabGrid_(ctx, sheetRole, tabName, nextVals, nextForms, rec.notes_grid);
 
   if (sheetRole === "master") {
-    await recomputeMasterFormulasAfterVirtualWrite_(ctx, [tabName], sheets);
-    await syncPhase4MasterIngestionIfEnabled_(ctx, [tabName]);
-    if (sheets && masterMirrorRanges.length > 0) {
-      await mirrorMasterWriteToClientSheetIfNeeded_(ctx, sheets, masterMirrorRanges);
+    if (!(ctx.masterComputeMode === "native" && tabName === "TimeComp")) {
+      await recomputeMasterFormulasAfterVirtualWrite_(ctx, [tabName], sheets);
+      await syncPhase4MasterIngestionIfEnabled_(ctx, [tabName]);
+      if (sheets && masterMirrorRanges.length > 0) {
+        await mirrorMasterWriteToClientSheetIfNeeded_(ctx, sheets, masterMirrorRanges);
+      }
     }
   } else if (sheetRole === "recon") {
     await syncPhase4ReconIfEnabled_(ctx, [tabName]);

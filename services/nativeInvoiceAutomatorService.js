@@ -6098,7 +6098,11 @@ async function persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, workspac
   await invalidateClientActivityCache(ctx.clientName).catch(() => { });
 }
 
-export async function pushMatchedInvoicesToConfirmedDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
+export async function pushMatchedInvoicesToConfirmedDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPurePushInvDetailsDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+    return runPurePushInvDetailsDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid, invoiceMethod, autoMatchDrafts, invoiceMetaLookup }, clientTabs, invCompGrid] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
@@ -6123,7 +6127,11 @@ export async function pushMatchedInvoicesToConfirmedDirect(ctx, { sheets = null,
   return res;
 }
 
-export async function processPartPaidInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
+export async function processPartPaidInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureUpdatePartPaidInvoicesDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+    return runPureUpdatePartPaidInvoicesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, invFromAppGrid, invAppListGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
@@ -6144,7 +6152,11 @@ export async function processPartPaidInvoicesDirect(ctx, { sheets = null, dryRun
   return res;
 }
 
-export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
+export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureRollForwardUnsentStaleInvoicesDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+    return runPureRollForwardUnsentStaleInvoicesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, staleInvoicePushDays }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
@@ -6164,7 +6176,11 @@ export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryR
   return res;
 }
 
-export async function updateOverdueInvoicesInConfirmedDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
+export async function updateOverdueInvoicesInConfirmedDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureRollForwardOverdueInvoicesDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+    return runPureRollForwardOverdueInvoicesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid, staleInvoicePushDays }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
@@ -6185,7 +6201,11 @@ export async function updateOverdueInvoicesInConfirmedDirect(ctx, { sheets = nul
   return res;
 }
 
-export async function runRetainerInvoiceFixDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
+export async function runRetainerInvoiceFixDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureRetainerAuditDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+    return runPureRetainerAuditDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
@@ -6225,7 +6245,11 @@ export async function runRetainerInvoiceFixDirect(ctx, { sheets = null, dryRun =
   return res;
 }
 
-export async function runManualInvoiceGapScanDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
+export async function runManualInvoiceGapScanDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureAuditInvoiceGapsDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+    return runPureAuditInvoiceGapsDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid, staleInvoicePushDays }, clientTabs] = await Promise.all([
     loadInvoiceContextBundle_(ctx),
@@ -6272,8 +6296,24 @@ export async function runNativeInvoiceSequenceDirect(
     userEmail = "System",
     onProgress = null,
     nowDate = new Date(),
+    repoOverride = null,
+    skipPull = false,
+    evalOnly = false,
   } = {}
 ) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureInvoiceSequenceDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+    return runPureInvoiceSequenceDirect(ctx, {
+      sheets,
+      dryRun,
+      userEmail,
+      onProgress,
+      nowDate,
+      repoOverride,
+      skipPull,
+      evalOnly,
+    });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const progress = async (msg) => {
     if (typeof onProgress === "function") {

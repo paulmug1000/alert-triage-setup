@@ -23,6 +23,7 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext, invalidateMasterEngineCache } from "./masterEngineService.js";
+import { resolveStage3AutomatorMode_ } from "./masterEngineCore.js";
 import {
   NativeGridTab,
   parseA1RangeLocal_,
@@ -231,7 +232,7 @@ function getPipelineBlankZeroFieldKind_(crmHeader, destHeader, isJobCosting) {
   return null;
 }
 
-function getCrmSourceColumnPresence_(discrepancyData, columnHeaders) {
+export function getCrmSourceColumnPresence_(discrepancyData, columnHeaders) {
   const normHdr = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
   const hdrs = Array.isArray(columnHeaders) ? columnHeaders.slice(0, 13) : [];
   let revColIdx = hdrs.findIndex((h) => normHdr(h) === "revenue");
@@ -287,7 +288,7 @@ function isExistingNonZeroNumeric_(val, fieldKind) {
   return fieldKind === "revenue" ? Math.abs(num) > 0.005 : Math.abs(num) > 1e-6;
 }
 
-function resolvePipelineBlankZeroCell_(opts) {
+export function resolvePipelineBlankZeroCell_(opts) {
   const rawIncoming = opts.rawIncoming === null || opts.rawIncoming === undefined ? "" : opts.rawIncoming;
   const incomingVal = String(rawIncoming).trim().toUpperCase();
   const blankZeroKind =
@@ -666,7 +667,7 @@ function tokenJaccard_(a, b) {
   return union > 0 ? inter / union : 0;
 }
 
-function scoreBlankCodePair_(crmDeal, pipeCand) {
+export function scoreBlankCodePair_(crmDeal, pipeCand) {
   const cText1 = normMatchText_(crmDeal.client);
   const cText2 = normMatchText_(pipeCand.client);
   const cKey1 = normClientKey_(crmDeal.client);
@@ -733,7 +734,7 @@ function scoreBlankCodePair_(crmDeal, pipeCand) {
   return { score, isClear };
 }
 
-function buildBlankCodePipelineCandidates_(headers, allSourceData, actualSourceIdCol) {
+export function buildBlankCodePipelineCandidates_(headers, allSourceData, actualSourceIdCol) {
   const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
   const hNorm = (headers || []).map(norm);
   const findCol = (names, fallback) => {
@@ -773,7 +774,7 @@ function buildBlankCodePipelineCandidates_(headers, allSourceData, actualSourceI
   return candidates;
 }
 
-function findClearBlankCodePipelineMatch_(candidates, crmDeal, otherPendingCrmDeals) {
+export function findClearBlankCodePipelineMatch_(candidates, crmDeal, otherPendingCrmDeals) {
   if (!candidates || candidates.length === 0) return null;
   const scored = [];
   candidates.forEach((cand) => {
@@ -800,7 +801,7 @@ function findClearBlankCodePipelineMatch_(candidates, crmDeal, otherPendingCrmDe
   return best.cand;
 }
 
-function formatDateDdMmYyOrPass_(val, existingVal, timeZone = DEFAULT_TZ) {
+export function formatDateDdMmYyOrPass_(val, existingVal, timeZone = DEFAULT_TZ) {
   if (val instanceof Date) {
     return formatGasDate(val, timeZone, "dd/MM/yy");
   }
@@ -3430,8 +3431,24 @@ export async function runNativeCrmSequenceDirect(
     allowCrmSwingOverride = false,
     overrideApprovedBy = "",
     nowDate = new Date(),
+    skipPull = false,
+    repoOverride = null,
   } = {}
 ) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureCrmSequenceDirect } = await import("./automators/pureCrmAutomatorService.js");
+    return runPureCrmSequenceDirect(ctx, {
+      sheets,
+      dryRun,
+      userEmail,
+      onProgress,
+      allowCrmSwingOverride,
+      overrideApprovedBy,
+      nowDate,
+      skipPull,
+      repoOverride,
+    });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const progress = async (message) => {
     if (typeof onProgress === "function") {
@@ -3522,14 +3539,16 @@ export async function runNativeCrmSequenceDirect(
           }),
         }
         : null;
-      pullRes = await pullNativeCrmDeals(ctx, {
-        persistToDb: !dryRun,
-        skipComparisonRecompute: true,
-        keyInfoOverride: keyInfoTab.valuesGrid,
-        existingGridOverride: prePullDataFromCrmGrid,
-        ...(overrideProps ? { scriptPropsOverride: overrideProps } : {}),
-        nowDate,
-      });
+      pullRes = skipPull
+        ? { success: true, tool: "none", nextGrid: prePullDataFromCrmGrid }
+        : await pullNativeCrmDeals(ctx, {
+            persistToDb: !dryRun,
+            skipComparisonRecompute: true,
+            keyInfoOverride: keyInfoTab.valuesGrid,
+            existingGridOverride: prePullDataFromCrmGrid,
+            ...(overrideProps ? { scriptPropsOverride: overrideProps } : {}),
+            nowDate,
+          });
       if ((pullRes?.blocked || pullRes?.syncBlocked) && pullRes?.blockInfo) {
         crmSyncBlocked = pullRes.blockInfo;
       } else if (pullRes?.blocked || pullRes?.syncBlocked) {

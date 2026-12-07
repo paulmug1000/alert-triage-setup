@@ -14,7 +14,7 @@
  *      parseInt bug (`customer_name` overwritten by col > 0 formula values,
  *      `custom_formulas["0:0"]` / `["0"]`, `semantic_formulas.customer_name`).
  *   3. Re-align `pulse_master_sync_configs` (`crm_excel_bridge_grid` /
- *      `crm_google_bridge_grid`) and `pulse_crm_deals` back to surviving
+ *      `crm_google_bridge_grid`) and `crm_deals_raw` back to surviving
  *      canonical `pulse_jobs.project_code` UUIDs, repack bridge layouts,
  *      recompute Pure Relational statements & Master comparisons, and sync
  *      paired Client Google Sheets (`Rule 17`).
@@ -32,7 +32,13 @@ import { getSupabaseAdmin } from "../services/supabaseClient.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "../services/masterEngineService.js";
 import { loadTenantKeyInfo, projectTenantKeyInfoToClientKeyInfoGrid } from "../services/tenantKeyInfoService.js";
 import { parseTabGridToRelationalModel } from "../services/relationalJobsService.js";
-import { parseCrmDealsFromGrids, invalidateClientRelationalMasterCache } from "../services/relationalMasterService.js";
+import {
+  parseCrmDealsFromGrids,
+  invalidateClientRelationalMasterCache,
+  preloadClientRelationalMasterBundle,
+  reconstructRelationalMasterTabFromBundle,
+  syncMasterIngestionRowsAdaptive_,
+} from "../services/relationalMasterService.js";
 import {
   saveConnectorConfigPatch,
   readKeyInfoCellRaw,
@@ -44,8 +50,8 @@ import {
 } from "../services/phase8BridgeLayoutService.js";
 import {
   recalculateClientPureRelational,
-  invalidateClientPureRelationalCache,
 } from "../services/calcEngine/pureRelationalCalcEngine.js";
+import { invalidateClientRelationalFinancialsCache } from "../services/relationalFinancialsService.js";
 import { computeAndPersistNativeMasterComparisons } from "../services/nativeMasterComparisonService.js";
 import { pushSupabaseClientToSheet } from "../services/clientSheetBridgeService.js";
 import { getSheetsClient, withRetry } from "../services/sheetsClient.js";
@@ -122,15 +128,32 @@ function isCorruptedCustomerName(val) {
   return false;
 }
 
-async function fetchPagedRows(buildQueryFn, pageSize = 1000) {
-  const out = [];
-  for (let from = 0; ; from += pageSize) {
-    const { data, error } = await buildQueryFn().order("id", { ascending: true }).range(from, from + pageSize - 1);
-    if (error) throw new Error(`Paged query failed: ${error.message}`);
-    if (Array.isArray(data) && data.length > 0) out.push(...data);
-    if (!Array.isArray(data) || data.length < pageSize) break;
-  }
-  return out;
+function isJcFormulaCorruptedJob(job) {
+  if (!job || !job.is_job_costing) return false;
+  const cust = String(job.customer_name ?? "").trim();
+  return (
+    /^-?\d+(?:\.\d+)?$/.test(cust) ||
+    cust.startsWith("=") ||
+    Boolean(
+      job.custom_formulas?.["0:0"] ||
+        job.custom_formulas?.["0"] ||
+        job.semantic_formulas?.customer_name ||
+        job.field_formulas?.customer_name
+    )
+  );
+}
+
+function fetchAllPagedRows(buildQueryFn, pageSize = 1000) {
+  return (async () => {
+    const out = [];
+    for (let from = 0; ; from += pageSize) {
+      const { data, error } = await buildQueryFn().order("id", { ascending: true }).range(from, from + pageSize - 1);
+      if (error) throw new Error(`Paged query failed: ${error.message}`);
+      if (Array.isArray(data) && data.length > 0) out.push(...data);
+      if (!Array.isArray(data) || data.length < pageSize) break;
+    }
+    return out;
+  })();
 }
 
 async function deleteByIdsInChunks(supabase, table, clientId, ids = [], chunkSize = 200) {
@@ -160,6 +183,7 @@ function resolveBridgeColIndices(headers = [], keyInfoGrid = [], tool = "excel")
   let r = -1;
   let s = -1;
   let e = -1;
+  let l = -1;
   if (matchColsStr) {
     const parts = matchColsStr.split(",").map((p) => p.trim());
     c = resolveByName(parts[0]);
@@ -167,18 +191,21 @@ function resolveBridgeColIndices(headers = [], keyInfoGrid = [], tool = "excel")
     r = resolveByName(parts[2]);
     s = resolveByName(parts[3]);
     e = resolveByName(parts[4]);
+    l = resolveByName(parts[5]);
   }
   if (c === -1) c = headers.findIndex((h) => /^(?:client|lead|org|company|customer)/i.test(normHead(h)));
   if (j === -1) j = headers.findIndex((h, i) => i !== c && /^(?:job|deal|opportunity|task|title|name|nature)/i.test(normHead(h)));
   if (r === -1) r = headers.findIndex((h) => /^(?:value|amount|revenue|total|deal|fee)/i.test(normHead(h)));
   if (s === -1) s = headers.findIndex((h) => /^(?:start|month|target|live|date)/i.test(normHead(h)));
   if (e === -1) e = headers.findIndex((h, i) => i !== s && /^(?:end|close|completion)/i.test(normHead(h)));
+  if (l === -1) l = headers.findIndex((h) => /^(?:status|stage|milestone|prob|likelihood)/i.test(normHead(h)));
   const uuidIdx = headers.findIndex((h) => String(h || "").trim() === "System ID (Do Not Edit)");
-  return { client: c, job: j, rev: r, start: s, end: e, uuid: uuidIdx };
+  return { client: c, job: j, rev: r, start: s, end: e, like: l, uuid: uuidIdx };
 }
 
 function buildBlueprintCustomerResolvers(blueprints = [], clientId, clientName) {
   const byProjectCode = new Map();
+  const byTabInvoiceRef = new Map();
   const byTabJobRev = new Map();
   const byTabJob = new Map();
 
@@ -196,8 +223,16 @@ function buildBlueprintCustomerResolvers(blueprints = [], clientId, clientName) 
     });
     for (const pj of parsed.jobs || []) {
       const cust = String(pj.customer_name || "").trim();
+      if (!cust || isCorruptedCustomerName(cust)) continue;
+      for (const inv of pj.invoices || []) {
+        const ref = normText(inv.invoice_ref);
+        if (!ref || isPlaceholderInvoice(inv.invoice_ref, inv.status)) continue;
+        const irKey = `${tabType}|${ref}`;
+        if (!byTabInvoiceRef.has(irKey)) byTabInvoiceRef.set(irKey, new Set());
+        byTabInvoiceRef.get(irKey).add(cust);
+      }
       const jobNm = normText(pj.job_name);
-      if (!cust || isCorruptedCustomerName(cust) || !jobNm) continue;
+      if (!jobNm) continue;
       const pc = String(pj.project_code || "").trim().toLowerCase();
       if (pc && !byProjectCode.has(pc)) byProjectCode.set(pc, cust);
       const rev = round2(pj.revenue || pj.jc_job_revenue || 0);
@@ -209,7 +244,7 @@ function buildBlueprintCustomerResolvers(blueprints = [], clientId, clientName) 
       byTabJob.get(jKey).add(cust);
     }
   }
-  return { byProjectCode, byTabJobRev, byTabJob };
+  return { byProjectCode, byTabInvoiceRef, byTabJobRev, byTabJob };
 }
 
 function stripCorruptedCustomerFormulaFields(job) {
@@ -265,69 +300,55 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     cfgRes,
     bpRes,
   ] = await Promise.all([
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
         .from("pulse_jobs")
         .select("id, client_id, client_name, tab_type, sort_order, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, retainer_series_id, revenue, direct_costs, start_date, end_date, likelihood_pct, copied_to_confirmed, is_job_costing, jc_job_revenue, raw_scalars, custom_formulas, field_formulas, semantic_formulas, extra_fields, cell_notes, field_notes, created_at, updated_at")
         .eq("client_id", clientId)
     ),
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
         .from("pulse_job_invoices")
         .select("id, client_id, job_id, invoice_ref, status, amount, is_placeholder, accounting_invoice_id, created_at")
         .eq("client_id", clientId)
     ),
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
         .from("pulse_job_expenses")
         .select("id, client_id, job_id, description, status, amount, external_app_id, is_placeholder, accounting_direct_cost_id, created_at")
         .eq("client_id", clientId)
     ),
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
         .from("pulse_retainer_series")
         .select("id, client_id, tab_type, series_type, series_name, project_code, created_at")
         .eq("client_id", clientId)
     ),
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
         .from("pulse_retainer_periods")
         .select("id, client_id, job_id, period_index")
         .eq("client_id", clientId)
     ),
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
         .from("pulse_notes")
-        .select("id, client_id, job_id, tab_name:entity_type")
+        .select("id, client_id, job_id")
         .eq("client_id", clientId)
-    ).catch(async () =>
-      fetchPagedRows(() =>
-        supabase
-          .from("pulse_notes")
-          .select("id, client_id, job_id, entity_key")
-          .eq("client_id", clientId)
-      )
     ),
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
-        .from("pulse_crm_deals")
-        .select("id, client_id, external_deal_id, customer_name, deal_name, revenue, created_at")
+        .from("crm_deals_raw")
+        .select("id, client_id, sheet_row_num")
         .eq("client_id", clientId)
-    ).catch(async () =>
-      fetchPagedRows(() =>
-        supabase
-          .from("pulse_crm_deals")
-          .select("id, client_id, deal_id, client_name, job_name, revenue, created_at")
-          .eq("client_id", clientId)
-      )
     ),
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
         .from("pulse_sheet_bridge_layout_map")
         .select("id, client_id, tab_name, entity_type, entity_id, parent_entity_id, sheet_row_num, sheet_cell_formulas")
         .eq("client_id", clientId)
     ),
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
         .from("accounting_invoices")
         .select("id, client_id, invoice_number, contact_name")
@@ -442,13 +463,24 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     }
   }
 
-  // Helper to resolve effective (repaired) customer_name for any job
+  // Helper to resolve effective (repaired) customer_name for Job Costing corrupted rows
   const resolveCleanCustomerName = (job) => {
     const raw = String(job.customer_name || "").trim();
-    if (!isCorruptedCustomerName(raw)) return { customerName: raw, source: "clean" };
+    if (!isJcFormulaCorruptedJob(job) || !isCorruptedCustomerName(raw)) {
+      return { customerName: raw, source: "clean" };
+    }
     const pc = String(job.project_code || "").trim().toLowerCase();
     if (pc && bpResolvers.byProjectCode.has(pc)) {
       return { customerName: bpResolvers.byProjectCode.get(pc), source: "blueprint_uuid" };
+    }
+    for (const inv of invsByJob.get(job.id) || []) {
+      const ref = normText(inv.invoice_ref);
+      if (ref && !isPlaceholderInvoice(inv.invoice_ref, inv.status)) {
+        const sInv = bpResolvers.byTabInvoiceRef.get(`${job.tab_type}|${ref}`);
+        if (sInv && sInv.size === 1) {
+          return { customerName: [...sInv][0], source: "blueprint_invoice_ref" };
+        }
+      }
     }
     const jb = normText(job.job_name);
     const rv = round2(job.revenue || job.jc_job_revenue || 0);
@@ -480,6 +512,8 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
   const survivingByTabAndFuzzyPair = new Map();
   const survivingByTabAndPc = new Map();
   const survivingByTabAndJob = new Map();
+  const preIncidentConfirmedByPc = new Set();
+  const preIncidentPipelinePromotedPairs = new Set();
   for (const item of forcedSurvivors) {
     const resolved = resolveCleanCustomerName(item.job);
     item.resolvedCustomerName = resolved.customerName;
@@ -493,10 +527,28 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
       const pck = `${item.job.tab_type}|${pc}`;
       if (!survivingByTabAndPc.has(pck)) survivingByTabAndPc.set(pck, []);
       survivingByTabAndPc.get(pck).push(item);
+      if (item.job.tab_type === "confirmed" && String(item.job.created_at || "") < INCIDENT_START_ISO) {
+        preIncidentConfirmedByPc.add(pc);
+      }
     }
     const jk = `${item.job.tab_type}|${normText(item.job.job_name)}`;
     if (!survivingByTabAndJob.has(jk)) survivingByTabAndJob.set(jk, []);
     survivingByTabAndJob.get(jk).push(item);
+  }
+  for (const item of forcedSurvivors) {
+    const j = item.job;
+    const pc = String(j.project_code || "").trim().toLowerCase();
+    if (
+      j.tab_type === "pipeline" &&
+      String(j.created_at || "") < INCIDENT_START_ISO &&
+      String(j.copied_to_confirmed || "").trim().toLowerCase().startsWith("y") &&
+      pc &&
+      preIncidentConfirmedByPc.has(pc)
+    ) {
+      preIncidentPipelinePromotedPairs.add(
+        `pipeline|${fuzzyEntityName(item.resolvedCustomerName)}|${fuzzyEntityName(j.job_name)}`
+      );
+    }
   }
 
   // Classify post-incident candidates (zero real attachments)
@@ -519,6 +571,13 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
 
     const matchesExistingPc = pc && survivingByTabAndPc.has(`${j.tab_type}|${pc}`);
     const matchesExistingPair = fuzzyEntityName(resolved.customerName) && fuzzyEntityName(j.job_name) && survivingByTabAndFuzzyPair.has(fk);
+    const matchesAlreadyPromotedPipeline =
+      j.tab_type === "confirmed" &&
+      fuzzyEntityName(resolved.customerName) &&
+      fuzzyEntityName(j.job_name) &&
+      preIncidentPipelinePromotedPairs.has(
+        `pipeline|${fuzzyEntityName(resolved.customerName)}|${fuzzyEntityName(j.job_name)}`
+      );
     const isCorruptZeroSplitFragment =
       round2(j.revenue) === 0 &&
       round2(j.direct_costs) === 0 &&
@@ -531,7 +590,7 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
       (round2(j.revenue) === 0 && round2(j.direct_costs) === 0)
     );
 
-    if (matchesExistingPc || matchesExistingPair || isCorruptZeroSplitFragment || existingByJobSameTab) {
+    if (matchesExistingPc || matchesExistingPair || matchesAlreadyPromotedPipeline || isCorruptZeroSplitFragment || existingByJobSameTab) {
       deleteJobs.push(item);
       continue;
     }
@@ -579,6 +638,7 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
   const unresolvedSurvivors = [];
   for (const item of allSurvivors) {
     const j = item.job;
+    if (!isJcFormulaCorruptedJob(j)) continue;
     const cleanCust = item.resolvedCustomerName;
     const custWasCorrupted = isCorruptedCustomerName(j.customer_name);
     if (custWasCorrupted && isCorruptedCustomerName(cleanCust)) {
@@ -638,7 +698,8 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     ? rawBridgeGrid.map((r) => (Array.isArray(r) ? [...r] : []))
     : [];
   let bridgeRealignedCount = 0;
-  let bridgeUnmatchedCount = 0;
+  let bridgeInactiveOrSpeculativeCount = 0;
+  let bridgeActiveUnmatchedCount = 0;
   const matchedSurvivorIds = new Set();
 
   if (bridgeCols && bridgeCols.uuid >= 0 && bridgeCols.client >= 0 && bridgeCols.job >= 0) {
@@ -650,6 +711,7 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
       const bJob = String(bRow[bridgeCols.job] ?? "").trim();
       if (!bClient && !bJob) continue;
       const bRev = bridgeCols.rev >= 0 ? round2(parseMoney(bRow[bridgeCols.rev])) : 0;
+      const bLike = bridgeCols.like >= 0 ? String(bRow[bridgeCols.like] ?? "").trim() : "";
       const curUuid = String(bRow[bridgeCols.uuid] ?? "").trim();
 
       let best = null;
@@ -698,7 +760,15 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
           bridgeRealignedCount++;
         }
       } else {
-        bridgeUnmatchedCount++;
+        const isZeroOrInactive =
+          !bJob ||
+          (bridgeCols.like >= 0 &&
+            (bLike === "" || bLike === "0" || bLike === "0%" || /^(?:0(?:\.0+)?%?)$/.test(bLike) || /lost|dead|archive|cancel/i.test(bLike)));
+        if (isZeroOrInactive) {
+          bridgeInactiveOrSpeculativeCount++;
+        } else {
+          bridgeActiveUnmatchedCount++;
+        }
       }
     }
   }
@@ -778,7 +848,8 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     layoutMapFormulaRepairs: layoutRepairs.length,
     crmBridgeRowsTotal: Math.max(0, nextBridgeGrid.length - 1),
     crmBridgeRowsRealigned: bridgeRealignedCount,
-    crmBridgeRowsUnmatched: bridgeUnmatchedCount,
+    crmBridgeInactiveOrSpeculativeRows: bridgeInactiveOrSpeculativeCount,
+    crmBridgeActiveRowsUnmatched: bridgeActiveUnmatchedCount,
     existingCrmDealsCount: crmDeals.length,
     pairedGoogleSheetBefore: sheetInspectSummary,
   };
@@ -847,7 +918,7 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     { recompute: false, forceForOffBridge: true }
   );
 
-  // --- APPLY STEP D: Persist re-aligned CRM bridge grid & pulse_crm_deals ---
+  // --- APPLY STEP D: Persist re-aligned CRM bridge grid & crm_deals_raw ---
   if (nextBridgeGrid.length > 0 && bridgeKind) {
     const crmPatch = {
       crm_raw_headers: nextBridgeGrid[0] || [],
@@ -856,23 +927,37 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     if (bridgeKind === "googlesheet") crmPatch.crm_google_bridge_grid = nextBridgeGrid;
     await saveConnectorConfigPatch(ctx, crmPatch);
 
+    let crmListGrid = [];
+    const masterBundle = await preloadClientRelationalMasterBundle(ctx, {
+      source: "db",
+      tables: ["crmDeals"],
+    }).catch(() => null);
+    if (masterBundle) {
+      const reconCrmList = await reconstructRelationalMasterTabFromBundle(masterBundle, "CRMList", ctx).catch(() => null);
+      if (Array.isArray(reconCrmList)) crmListGrid = reconCrmList;
+    }
+
     const parsedCrm = parseCrmDealsFromGrids({
       clientId,
       clientName: ctx.clientName,
       dataFromCrmGrid: nextBridgeGrid,
-      crmListGrid: [],
+      crmListGrid,
     });
-    const oldDealIds = crmDeals.map((d) => d.id).filter(Boolean);
-    await deleteByIdsInChunks(supabase, "pulse_crm_deals", clientId, oldDealIds);
-    for (let i = 0; i < (parsedCrm.rows || []).length; i += 200) {
-      const chunk = parsedCrm.rows.slice(i, i + 200);
-      const { error } = await supabase.from("pulse_crm_deals").insert(chunk);
-      if (error) throw new Error(`Failed inserting cleaned pulse_crm_deals (${ctx.clientName}): ${error.message}`);
-    }
+    await syncMasterIngestionRowsAdaptive_(supabase, {
+      table: "crm_deals_raw",
+      clientId,
+      rows: parsedCrm.rows || [],
+      semanticOnConflict: "client_id,source_record_key",
+      legacyOnConflict: "client_id,sheet_row_num",
+      staleKeyFnSemantic: (r) => r.source_record_key,
+      staleKeyFnLegacy: (r) => String(r.sheet_row_num),
+      selectColsSemantic: "id, source_record_key",
+      selectColsLegacy: "id, sheet_row_num",
+    });
   }
 
   // --- APPLY STEP E: Recompute Pure Relational financials ---
-  invalidateClientPureRelationalCache(ctx.clientName);
+  invalidateClientRelationalFinancialsCache(ctx.clientName);
   invalidateClientRelationalMasterCache(ctx.clientName);
   await recalculateClientPureRelational({
     clientId,
@@ -887,7 +972,7 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     String(ctx.sheetBridgeMode || "").toLowerCase() === "live"
   ) {
     const sheets = await getSheetsClient();
-    const freshJobsAfter = await fetchPagedRows(() =>
+    const freshJobsAfter = await fetchAllPagedRows(() =>
       supabase
         .from("pulse_jobs")
         .select("id, tab_type, sheet_row_num, sheet_child_row_count")
@@ -938,13 +1023,13 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
 async function inspectOrCleanAutoLogsAndAlerts({ supabase, targetClients, apply }) {
   // 1. Find fy_months_by_index error rows in pulse_automation_logs
   const [detLogs, sumLogs] = await Promise.all([
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
         .from("pulse_automation_logs")
         .select("id, client_id, client_name, category, summary, details, created_at")
         .ilike("details", "%fy_months_by_index%")
     ),
-    fetchPagedRows(() =>
+    fetchAllPagedRows(() =>
       supabase
         .from("pulse_automation_logs")
         .select("id, client_id, client_name, category, summary, details, created_at")
@@ -984,7 +1069,7 @@ async function inspectOrCleanAutoLogsAndAlerts({ supabase, targetClients, apply 
 
   // 2. Find stale cached/pending_automation rows in alert_memory (never touch ignored/accepted)
   const targetClientSet = new Set(targetClients.map((n) => n.toLowerCase()));
-  const activeAlertMem = await fetchPagedRows(() =>
+  const activeAlertMem = await fetchAllPagedRows(() =>
     supabase
       .from("alert_memory")
       .select("id, client_name, alert_type, alert_summary, status, data_snapshot")

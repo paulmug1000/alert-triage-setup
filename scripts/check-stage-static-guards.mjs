@@ -70,6 +70,23 @@ const SERVER_ONLY_IMPORTS = [
   "sheetBridge/",
   "sheetsClient",
   "redisClient",
+  "automators/",
+  "relationalAutomatorRepo",
+  "pureOutgoingsAutomatorService",
+  "pureInvoiceAutomatorService",
+  "pureExpenseAutomatorService",
+  "pureCrmAutomatorService",
+];
+
+const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [
+  "nativeGridWorkspace",
+  "relationalAutomatorCore",
+  "jobCalcsGridSynthesizer",
+  "clientFormulaEngine",
+  "masterFormulaEngine",
+  "reconstructRelationalTabFromBundle",
+  "reconstructRelationalReconTabFromBundle",
+  "projectReconPeriodToGrid",
 ];
 
 function resolveAppRoot() {
@@ -600,6 +617,32 @@ function validateFreshnessRegistry(appRoot, schema) {
   return violations;
 }
 
+function scanStage3AutomatorBoundaries(appRoot) {
+  const violations = [];
+  const automatorDir = path.join(appRoot, "services", "automators");
+  const files = walkFiles(automatorDir, [".js", ".mjs"]);
+  for (const absPath of files) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    // Strip block comments and line comments before scanning so doc headers mentioning architectural rules don't false-positive
+    const codeOnly = src
+      .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+      .replace(/\/\/[^\n]*/g, "");
+    for (const token of STAGE3_AUTOMATOR_FORBIDDEN_TOKENS) {
+      const idx = codeOnly.indexOf(token);
+      if (idx !== -1) {
+        violations.push({
+          rule: "STAGE3_AUTOMATOR_FORBIDDEN_IMPORT",
+          file: relPath,
+          line: getLineNumber(src, idx),
+          message: `Stage 3 pure automator module "${relPath}" must not reference or import "${token}".`,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
 export function runStaticStageGuards() {
   const appRoot = resolveAppRoot();
   const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
@@ -618,6 +661,7 @@ export function runStaticStageGuards() {
 
   const violations = [];
   violations.push(...validateFreshnessRegistry(appRoot, schema));
+  violations.push(...scanStage3AutomatorBoundaries(appRoot));
 
   for (const absPath of serviceAndApiFiles) {
     const src = fs.readFileSync(absPath, "utf8");

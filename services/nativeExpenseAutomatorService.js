@@ -23,7 +23,7 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { isActiveClientRow, mapWithConcurrency, DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
-import { resolveSupabaseSheetContext, flushPendingClientRecomputes, colIdx0ToLetter } from "./masterEngineService.js";
+import { resolveSupabaseSheetContext, flushPendingClientRecomputes, colIdx0ToLetter, resolveStage3AutomatorMode_ } from "./masterEngineService.js";
 import {
   NativeGridTab,
   parseA1RangeLocal_,
@@ -236,7 +236,7 @@ function parseShortDdMmmYyExp_(raw) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-function checkExpenseStaleNoteDateGrace_(appDate, sheetDate, noteText, toleranceMonths) {
+export function checkExpenseStaleNoteDateGrace_(appDate, sheetDate, noteText, toleranceMonths) {
   if (!noteText || !(appDate instanceof Date) || Number.isNaN(appDate.getTime())) return false;
   if (!(sheetDate instanceof Date) || Number.isNaN(sheetDate.getTime())) return false;
   const re = /Receive date changed from\s+(\d{1,2}-[A-Za-z]{3}-\d{2,4})/gi;
@@ -4209,7 +4209,11 @@ async function persistExpenseMutationsAndComparisons_(
   await invalidateClientActivityCache(ctx.clientName).catch(() => { });
 }
 
-export async function pushMatchedDirectCostsDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
+export async function pushMatchedDirectCostsDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPurePushExpDetailsDirect } = await import("./automators/pureExpenseAutomatorService.js");
+    return runPurePushExpDetailsDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid, dirCompGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
@@ -4234,7 +4238,11 @@ export async function pushMatchedDirectCostsDirect(ctx, { sheets = null, dryRun 
   return res;
 }
 
-export async function runManualExpenseGapScanDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
+export async function runManualExpenseGapScanDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureAuditAllOutgoingsGapsDirect } = await import("./automators/pureExpenseAutomatorService.js");
+    return runPureAuditAllOutgoingsGapsDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid, staleExpensePushDays }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
@@ -4271,7 +4279,11 @@ export async function runManualExpenseGapScanDirect(ctx, { sheets = null, dryRun
   return res;
 }
 
-export async function processPartPaidExpensesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date() } = {}) {
+export async function processPartPaidExpensesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureUpdatePartPaidExpensesDirect } = await import("./automators/pureExpenseAutomatorService.js");
+    return runPureUpdatePartPaidExpensesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, jnlsFromAppGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
@@ -4293,8 +4305,12 @@ export async function processPartPaidExpensesDirect(ctx, { sheets = null, dryRun
 
 export async function updateStaleExpensesInConfirmedDirect(
   ctx,
-  { sheets = null, dryRun = false, nowDate = new Date() } = {}
+  { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}
 ) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureRollForwardStaleConfirmedExpensesDirect } = await import("./automators/pureExpenseAutomatorService.js");
+    return runPureRollForwardStaleConfirmedExpensesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid, alertGrid, staleExpensePushDays }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
@@ -4316,8 +4332,12 @@ export async function updateStaleExpensesInConfirmedDirect(
 
 export async function updateOverdueExpensesInOutgoingsDirect(
   ctx,
-  { sheets = null, dryRun = false, nowDate = new Date() } = {}
+  { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}
 ) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureRollForwardOverdueOutgoingsExpensesDirect } = await import("./automators/pureExpenseAutomatorService.js");
+    return runPureRollForwardOverdueOutgoingsExpensesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const [{ keyInfoGrid }, clientTabs] = await Promise.all([
     loadExpenseContextBundle_(ctx),
@@ -4346,8 +4366,24 @@ export async function runNativeExpenseSequenceDirect(
     userEmail = "System",
     onProgress = null,
     nowDate = new Date(),
+    repoOverride = null,
+    skipPull = false,
+    evalOnly = false,
   } = {}
 ) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { runPureExpenseSequenceDirect } = await import("./automators/pureExpenseAutomatorService.js");
+    return runPureExpenseSequenceDirect(ctx, {
+      sheets,
+      dryRun,
+      userEmail,
+      onProgress,
+      nowDate,
+      repoOverride,
+      skipPull,
+      evalOnly,
+    });
+  }
   const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
   const progress = async (msg) => {
     if (typeof onProgress === "function") {

@@ -139,14 +139,15 @@ function cleanJobRowPayload_(j, clientId, clientName) {
     client_id: clientId,
     client_name: clientName,
     tab_type: j.tab_type === "pipeline" ? "pipeline" : "confirmed",
-    series_id: j.series_id || null,
-    parent_job_id: j.parent_job_id || null,
+    retainer_series_id: j.retainer_series_id || j.series_id || null,
+    retainer_period_ym: String(j.retainer_period_ym ?? ""),
     sort_order: Number.isFinite(Number(j.sort_order)) ? Number(j.sort_order) : 0,
     sheet_row_num: j.sheet_row_num != null ? Number(j.sheet_row_num) : null,
     sheet_child_row_count: Math.max(0, Number(j.sheet_child_row_count) || 0),
     customer_name: String(j.customer_name ?? ""),
     job_name: String(j.job_name ?? ""),
     project_code: String(j.project_code ?? ""),
+    lead_owner: String(j.lead_owner ?? ""),
     date_confirmed: String(j.date_confirmed ?? ""),
     lead_source: String(j.lead_source ?? ""),
     job_type: String(j.job_type ?? "Project"),
@@ -164,11 +165,11 @@ function cleanJobRowPayload_(j, clientId, clientName) {
     jc_start_date: String(j.jc_start_date ?? ""),
     jc_end_date: String(j.jc_end_date ?? ""),
     jc_fixed_variable: String(j.jc_fixed_variable ?? ""),
-    jc_job_revenue: j.jc_job_revenue === "" || j.jc_job_revenue == null ? 0 : Number(j.jc_job_revenue),
+    jc_job_revenue: j.jc_job_revenue === "" || j.jc_job_revenue == null ? null : Number(j.jc_job_revenue),
     jc_likelihood_input: j.jc_likelihood_input === "" || j.jc_likelihood_input == null ? null : Number(j.jc_likelihood_input),
-    jc_contractor_costs: j.jc_contractor_costs === "" || j.jc_contractor_costs == null ? 0 : Number(j.jc_contractor_costs),
-    jc_external_costs: j.jc_external_costs === "" || j.jc_external_costs == null ? 0 : Number(j.jc_external_costs),
-    jc_prop_succ_fee_pct: j.jc_prop_succ_fee_pct === "" || j.jc_prop_succ_fee_pct == null ? 0 : Number(j.jc_prop_succ_fee_pct),
+    jc_contractor_costs: j.jc_contractor_costs === "" || j.jc_contractor_costs == null ? null : Number(j.jc_contractor_costs),
+    jc_external_costs: j.jc_external_costs === "" || j.jc_external_costs == null ? null : Number(j.jc_external_costs),
+    jc_prop_succ_fee_pct: j.jc_prop_succ_fee_pct === "" || j.jc_prop_succ_fee_pct == null ? null : Number(j.jc_prop_succ_fee_pct),
     jc_prop_succ_fee_rec: String(j.jc_prop_succ_fee_rec ?? ""),
     jc_inv_no: String(j.jc_inv_no ?? ""),
     uneven_split: String(j.uneven_split ?? ""),
@@ -179,7 +180,6 @@ function cleanJobRowPayload_(j, clientId, clientName) {
     field_formulas: j.field_formulas && typeof j.field_formulas === "object" ? j.field_formulas : {},
     field_notes: j.field_notes && typeof j.field_notes === "object" ? j.field_notes : {},
     semantic_formulas: j.semantic_formulas && typeof j.semantic_formulas === "object" ? j.semantic_formulas : {},
-    metadata: j.metadata && typeof j.metadata === "object" ? j.metadata : {},
   };
   return out;
 }
@@ -202,6 +202,7 @@ function cleanInvRowPayload_(inv, clientId, clientName) {
     status: String(inv.status ?? ""),
     of_which_recharged: Number(inv.of_which_recharged) || 0,
     cost_month: String(inv.cost_month ?? ""),
+    description: String(inv.description ?? ""),
     is_placeholder: Boolean(inv.is_placeholder),
     raw_cells: Array.isArray(inv.raw_cells) ? inv.raw_cells : buildCompatRawCellsForInvoice(inv, true),
     custom_formulas: inv.custom_formulas && typeof inv.custom_formulas === "object" ? inv.custom_formulas : {},
@@ -241,14 +242,20 @@ function cleanExpRowPayload_(exp, clientId, clientName) {
 }
 
 function cleanSeriesRowPayload_(s, clientId, clientName) {
+  const sType = String(s.series_type === "fixed_schedule" ? "fixed" : (s.series_type || "fixed"));
+  const sName = String(s.series_name ?? s.job_name ?? "");
   return {
     id: s.id,
     client_id: clientId,
     client_name: clientName,
     tab_type: s.tab_type === "pipeline" ? "pipeline" : "confirmed",
-    series_type: String(s.series_type || "fixed_schedule"),
+    series_type: sType,
+    series_key: String(
+      s.series_key ||
+      `${sType === "variable" ? "vr" : "fr"}::${String(s.customer_name || "").toLowerCase()}::${sName.toLowerCase()}`
+    ),
     customer_name: String(s.customer_name ?? ""),
-    job_name: String(s.job_name ?? ""),
+    series_name: sName,
     project_code: String(s.project_code ?? ""),
     product_line: String(s.product_line ?? ""),
     lead_source: String(s.lead_source ?? ""),
@@ -270,17 +277,24 @@ function cleanPeriodRowPayload_(p, clientId, clientName) {
     client_id: clientId,
     client_name: clientName,
     job_id: p.job_id,
-    series_id: p.series_id || null,
+    retainer_series_id: p.retainer_series_id || p.series_id || null,
     tab_type: p.tab_type === "pipeline" ? "pipeline" : "confirmed",
     period_index: Number(p.period_index) || 0,
+    period_ym: String(p.period_ym ?? (p.period_month ? String(p.period_month).slice(0, 7) : "")),
     customer_name: String(p.customer_name ?? ""),
     job_name: String(p.job_name ?? ""),
-    period_start_date: String(p.period_start_date ?? ""),
-    period_end_date: String(p.period_end_date ?? ""),
-    amount: Number(p.amount) || 0,
+    project_code: String(p.project_code ?? ""),
+    start_date: String(p.start_date ?? p.period_start_date ?? ""),
+    end_date: String(p.end_date ?? p.period_end_date ?? ""),
+    revenue: Number(p.revenue ?? p.amount ?? p.expected_amount) || 0,
+    direct_costs: Number(p.direct_costs) || 0,
     vat_applicable: String(p.vat_applicable ?? "Yes"),
-    custom_formulas: p.custom_formulas && typeof p.custom_formulas === "object" ? p.custom_formulas : {},
-    cell_notes: p.cell_notes && typeof p.cell_notes === "object" ? p.cell_notes : {},
+    job_type: String(p.job_type ?? ""),
+    product_line: String(p.product_line ?? ""),
+    likelihood_pct: p.likelihood_pct === "" || p.likelihood_pct == null ? null : Number(p.likelihood_pct),
+    field_formulas: p.field_formulas && typeof p.field_formulas === "object" ? p.field_formulas : {},
+    field_notes: p.field_notes && typeof p.field_notes === "object" ? p.field_notes : {},
+    semantic_formulas: p.semantic_formulas && typeof p.semantic_formulas === "object" ? p.semantic_formulas : {},
     metadata: p.metadata && typeof p.metadata === "object" ? p.metadata : {},
   };
 }
@@ -308,7 +322,6 @@ function cleanOutgoingItemPayload_(it, clientId, clientName) {
     cell_notes: it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {},
     field_formulas: it.field_formulas && typeof it.field_formulas === "object" ? it.field_formulas : {},
     field_notes: it.field_notes && typeof it.field_notes === "object" ? it.field_notes : {},
-    semantic_formulas: it.semantic_formulas && typeof it.semantic_formulas === "object" ? it.semantic_formulas : {},
   };
 }
 

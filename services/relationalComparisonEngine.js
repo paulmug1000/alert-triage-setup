@@ -974,7 +974,7 @@ function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders,
   return { dmObjs, efObjs };
 }
 
-function buildExistingPulseJobsByCodeFromEntityInputs_(entityInputs) {
+export function buildExistingPulseJobsByCodeFromEntityInputs_(entityInputs) {
   const confirmedByCode = new Map();
   const pipelineByCode = new Map();
   const scanList = (list, targetMap) => {
@@ -3383,7 +3383,7 @@ function serializeDirTab_(domainRes, tabName, seedTabs) {
   return g;
 }
 
-function serializeCrmTab_(domainRes, tabName, seedTabs) {
+export function serializeCrmTab_(domainRes, tabName, seedTabs) {
   if (tabName === "CRMList") {
     const g = clone2D_(seedTabs.CRMList || []);
     const st = domainRes.crmListState;

@@ -1,0 +1,3031 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 10 STAGE 3D: PURE ENTITY CRM AUTOMATOR
+ * ============================================================================
+ * Pure-relational replacement for `runNativeCrmSequenceDirect`:
+ *   - Pipeline CRM reconciliation (`evaluateUpdateCheckedRows_` / `Right_`)
+ *   - Confirmed CRM reconciliation (`PipeAndConf` / `Confirmed`)
+ *   - Pipeline -> Confirmed promotion (`Project`, `Fixed Retainer`, `[VarRetainer]`)
+ *   - InstantConfirmed auto-promotion (`DataChgAlert!B82 = YES`)
+ *   - Shared-`repo` Instant Gap Audit (`auditInvoiceGapsOnRepo` + `auditAllOutgoingsGapsOnRepo`)
+ *   - Atomic UoW commit (`repo.commit`) with live Google Sheet Bridge sync
+ *
+ * Architectural boundaries:
+ *   - Zero `NativeGridTab`, `relationalAutomatorCore`, `jobCalcsGridSynthesizer`,
+ *     `clientFormulaEngine`, or `masterFormulaEngine` imports.
+ *   - Evaluates CRM comparison state via `evaluateRelationalCrmDomain` with
+ *     `entityInputs: repo.buildComparisonEntityInputs()` and serializes
+ *     `CRMList` / `CRMComp` config grids directly via `serializeCrmTab_`.
+ * ============================================================================
+ */
+
+import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
+import { auditInvoiceGapsOnRepo } from "./pureInvoiceAutomatorService.js";
+import { auditAllOutgoingsGapsOnRepo } from "./pureExpenseAutomatorService.js";
+import {
+  buildCanonicalJobTabHeaderRow,
+  buildPhase8PlacedJobsList_,
+} from "../relationalJobsService.js";
+import {
+  buildBaseRawMasterTabsFromBundle,
+  buildMasterComparisonSeedGridsFromBundle,
+  invalidateClientRelationalMasterCache,
+  preloadClientRelationalMasterBundle,
+} from "../relationalMasterService.js";
+import {
+  buildExistingPulseJobsByCodeFromEntityInputs_,
+  evaluateRelationalCrmDomain,
+  serializeCrmTab_,
+} from "../relationalComparisonEngine.js";
+import { computeAndPersistNativeMasterComparisons, invalidateClientNativeMasterCompCache, syncMasterContextGridsToConfig } from "../nativeMasterComparisonService.js";
+import { invalidateMasterEngineCache } from "../masterEngineCore.js";
+import { invalidateClientActivityCache } from "../activityService.js";
+import { invalidatePmaClientCache } from "../cacheService.js";
+import { pullNativeCrmDeals } from "../nativeCrmPullService.js";
+import { insertAutomationLogEntries } from "../nativeSyncOrchestratorService.js";
+import { evaluateJobSemanticFormulasInMemory } from "../sheetBridge/sheetBridgeFormulaCompiler.js";
+import {
+  buildCompatRawCellsForExpense,
+  buildCompatRawCellsForInvoice,
+  generateAutoPlaceholderRef,
+} from "../domain/jobItemsDomainService.js";
+import { parseDateToExcelSerial } from "../calcEngine/jobVectors.js";
+import {
+  buildCrmSanitizerScriptPropUpdates,
+  extractCrmSanitizerTenantConfig,
+  loadClientClosedMonthsMeta,
+  parseCrmSanitizerProps,
+  todaySerialLondon,
+} from "../crmDataSanitizer.js";
+import {
+  persistConnectorScriptProperties,
+  sanitizeSheetCell_,
+} from "../nativeConnectorUtils.js";
+import { formatGasDate } from "../gasRuntime/sheetValueUtils.js";
+import { toSheetDateFormat } from "../../utils/helpers.js";
+import {
+  computeInclusiveRetainerMonths_,
+  computeUpdatedRollingLog_,
+  countRowsWithFlags_,
+  getDiscrepancySettings_,
+  isNonZeroRecharged_,
+  isPlaceholderInvoice_,
+  parseVariableRetainerTag_,
+  safeParseDays_,
+} from "../nativeInvoiceAutomatorService.js";
+import {
+  buildBlankCodePipelineCandidates_,
+  findClearBlankCodePipelineMatch_,
+  findColumnIndexes_,
+  formatDateDdMmYyOrPass_,
+  formatLogField_,
+  formatNewCrmLogEntry_,
+  getCrmColumnIndices_,
+  getCrmFieldChanges_,
+  getCrmSourceColumnPresence_,
+  getSettingsToHeadersMap_,
+  isJobCostingSheet_,
+  resolvePipelineBlankZeroCell_,
+  valuesAreDifferent_,
+} from "../nativeCrmAutomatorService.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("SECURITY VIOLATION: services/automators/pureCrmAutomatorService.js must never run in browser code.");
+}
+
+const DEFAULT_TZ = "Europe/London";
+const EPOCH_1899_MS = new Date(1899, 11, 30).getTime();
+const NO_END_DATE_SERIAL = 55153;
+
+function cloneGrid_(grid) {
+  if (!Array.isArray(grid)) return [];
+  return grid.map((r) => (Array.isArray(r) ? [...r] : []));
+}
+
+function parseA1_(a1Notation) {
+  const m = String(a1Notation || "").trim().match(/^([A-Za-z]+)(\d+)(?::([A-Za-z]+)(\d+))?$/);
+  if (!m) return null;
+  const toCol = (s) => {
+    let n = 0;
+    for (const ch of s.toUpperCase()) n = n * 26 + (ch.charCodeAt(0) - 64);
+    return n;
+  };
+  const c1 = toCol(m[1]);
+  const r1 = parseInt(m[2], 10);
+  const c2 = m[3] ? toCol(m[3]) : c1;
+  const r2 = m[4] ? parseInt(m[4], 10) : r1;
+  return { r1, c1, r2, c2 };
+}
+
+function makeGridAdapter_(grid) {
+  return {
+    valuesGrid: grid,
+    getValue(r1, c1) {
+      const row = grid[r1 - 1];
+      return Array.isArray(row) && c1 - 1 < row.length ? (row[c1 - 1] ?? "") : "";
+    },
+    getValues(r1 = 1, c1 = 1, numRows = null, numCols = null) {
+      const lr = numRows ?? Math.max(0, grid.length - r1 + 1);
+      const maxC = numCols ?? grid.reduce((mx, r) => Math.max(mx, Array.isArray(r) ? r.length : 0), 0);
+      const out = [];
+      for (let i = 0; i < lr; i++) {
+        const srcRow = grid[r1 - 1 + i] || [];
+        const rowOut = [];
+        for (let j = 0; j < maxC; j++) {
+          rowOut.push(srcRow[c1 - 1 + j] ?? "");
+        }
+        out.push(rowOut);
+      }
+      return out;
+    },
+    getRangeValues(a1OrR1, c1, nr, nc) {
+      if (typeof a1OrR1 === "string") {
+        const p = parseA1_(a1OrR1);
+        if (!p) return [[]];
+        return this.getValues(p.r1, p.c1, p.r2 - p.r1 + 1, p.c2 - p.c1 + 1);
+      }
+      return this.getValues(a1OrR1, c1, nr, nc);
+    },
+    setCell(r1, c1, val) {
+      while (grid.length < r1) grid.push([]);
+      if (!Array.isArray(grid[r1 - 1])) grid[r1 - 1] = [];
+      while (grid[r1 - 1].length < c1) grid[r1 - 1].push("");
+      grid[r1 - 1][c1 - 1] = val;
+    },
+    getA1(a1) {
+      const p = parseA1_(a1);
+      return p ? this.getValue(p.r1, p.c1) : "";
+    },
+    setA1(a1, val) {
+      const p = parseA1_(a1);
+      if (p) this.setCell(p.r1, p.c1, val);
+    },
+    getLastRow() {
+      return grid.length;
+    },
+    getLastColumn() {
+      return grid.reduce((mx, r) => Math.max(mx, Array.isArray(r) ? r.length : 0), 0);
+    },
+  };
+}
+
+function formatShortDateLocal_(val) {
+  if (val === null || val === undefined || val === "") return "";
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? "" : toSheetDateFormat(val);
+  }
+  if (typeof val === "number" && Number.isFinite(val) && val > 20000 && val < 90000) {
+    const d = new Date(EPOCH_1899_MS + Math.round(val) * 86400000);
+    return Number.isNaN(d.getTime()) ? String(val) : toSheetDateFormat(d);
+  }
+  const s = String(val).trim();
+  if (!s) return "";
+  if (s.includes("GMT") && /^[A-Z][a-z]{2} [A-Z][a-z]{2} \d{2}/.test(s)) {
+    const d = new Date(s);
+    if (!Number.isNaN(d.getTime())) return toSheetDateFormat(d);
+  }
+  const ser = parseDateToExcelSerial(s);
+  if (ser !== null) {
+    const d = new Date(EPOCH_1899_MS + Math.round(ser) * 86400000);
+    if (!Number.isNaN(d.getTime())) return toSheetDateFormat(d);
+  }
+  return s;
+}
+
+function parseDateAny_(val) {
+  if (val === null || val === undefined || val === "") return null;
+  if (val instanceof Date) return Number.isNaN(val.getTime()) ? null : val;
+  if (typeof val === "number" && Number.isFinite(val) && val > 20000 && val < 90000) {
+    return new Date(EPOCH_1899_MS + Math.round(val) * 86400000);
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+  const ser = parseDateToExcelSerial(s);
+  if (ser !== null) return new Date(EPOCH_1899_MS + Math.round(ser) * 86400000);
+  const d = new Date(s);
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+
+function ensureJobCostingSemanticFormulasLocal_(job, isConfirmed, forceReset = false) {
+  if (!job) return;
+  job.is_job_costing = true;
+  const nextSf = job.semantic_formulas && typeof job.semantic_formulas === "object" ? { ...job.semantic_formulas } : {};
+  const map = isConfirmed
+    ? {
+        jc_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
+        jc_equiv_days: "=@{job.jc_job_revenue}/@{keyinfo.standard_charge_out_rate}",
+        jc_equiv_contractor_costs: "=@{job.jc_equiv_days}*@{keyinfo.contractor_day_rate}",
+        jc_contractor_costs_check: "=@{job.jc_equiv_contractor_costs}-@{job.jc_contractor_costs}",
+        jc_prop_succ_fee_amt: "=(@{job.jc_job_revenue}-@{job.jc_external_costs})*@{job.jc_prop_succ_fee_pct}",
+        revenue: "=if(@{job.jc_job_revenue}=0,\"\",@{job.jc_job_revenue})",
+        direct_costs: "=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt}=0,\"\",@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt})",
+        start_date: "=@{job.jc_start_date}",
+        end_date: "=@{job.jc_end_date}",
+        jc_date_err_check: "=if(@{job.start_date}>@{job.end_date},\"Err\",\"\")",
+      }
+    : {
+        revenue: "=@{job.jc_job_revenue}",
+        direct_costs: "=if(@{job.revenue}=\"\",\"\",((@{job.revenue}/@{keyinfo.standard_charge_out_rate})*@{keyinfo.contractor_day_rate})+(@{job.revenue}*0.1))",
+        start_date: "=@{job.jc_start_date}",
+        end_date: "=@{job.jc_end_date}",
+        jc_date_err_check: "=if(@{job.start_date}>@{job.end_date},\"Err\",\"\")",
+      };
+  for (const [k, f] of Object.entries(map)) {
+    if (forceReset || !nextSf[k]) nextSf[k] = f;
+  }
+  job.semantic_formulas = nextSf;
+}
+
+const JOB_COL_META = Object.freeze({
+  0: { field: "customer_name", type: "text" },
+  1: { field: "job_name", type: "text" },
+  2: { field: "project_code", type: "text" },
+  3: { field: "date_confirmed", type: "date" },
+  4: { field: "lead_source", type: "text" },
+  5: { field: "jc_start_date", type: "date" },
+  6: { field: "jc_end_date", type: "date" },
+  7: { field: "jc_fixed_variable", type: "text" },
+  8: { field: "jc_job_revenue", type: "numNullable" },
+  9: { field: "jc_likelihood_input", type: "numNullable" },
+  10: { field: "jc_contractor_costs", type: "numNullable" },
+  16: { field: "jc_external_costs", type: "numNullable" },
+  17: { field: "recharged_expenses", type: "numZeroBlank" },
+  19: { field: "jc_prop_succ_fee_pct", type: "numNullable" },
+  21: { field: "jc_prop_succ_fee_rec", type: "text" },
+  27: { field: "jc_inv_no", type: "text" },
+  30: { field: "uneven_split", type: "text" },
+  32: { field: "revenue", type: "numZeroBlank" },
+  33: { field: "direct_costs", type: "numZeroBlank" },
+  34: { field: "vat_applicable", type: "text" },
+  35: { field: "job_type", type: "text" },
+  36: { field: "product_line", type: "text" },
+  37: { field: "start_date", type: "date" },
+  38: { field: "end_date", type: "date" },
+  39: { field: "likelihood_pct", type: "numNullable" },
+  107: { field: "copied_to_confirmed", type: "text" },
+});
+
+function readJobColForComparison_(job, col0) {
+  if (!job) return "";
+  const rs = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
+  const hasRaw = Object.prototype.hasOwnProperty.call(rs, String(col0));
+  const rawVal = hasRaw ? rs[String(col0)] : undefined;
+  const meta = JOB_COL_META[col0];
+  if (!meta) return hasRaw ? (rawVal ?? "") : "";
+
+  if (col0 === 38 && job.no_end_date && (rawVal === undefined || rawVal === "") && !job.end_date) {
+    return NO_END_DATE_SERIAL;
+  }
+
+  if (meta.type === "date") {
+    if (hasRaw && rawVal !== undefined && rawVal !== null && rawVal !== "") return rawVal;
+    const typed = job[meta.field];
+    if (!typed) return "";
+    const ser = parseDateToExcelSerial(typed);
+    return ser !== null ? ser : typed;
+  }
+
+  if (hasRaw && rawVal !== undefined && rawVal !== null && rawVal !== "") {
+    return rawVal;
+  }
+
+  const typed = job[meta.field];
+  if (typed === undefined || typed === null) return "";
+  if (meta.type === "numZeroBlank" && Number(typed) === 0) return "";
+  return typed;
+}
+
+function buildJobComparisonRow40_(job) {
+  const arr = new Array(40).fill("");
+  for (let c = 0; c < 40; c++) {
+    arr[c] = readJobColForComparison_(job, c);
+  }
+  return arr;
+}
+
+function writeJobColFromCrmCell_(repo, job, col0, rawVal, { isTextCol = false } = {}) {
+  const sanitized = sanitizeSheetCell_(isTextCol && typeof rawVal === "number" ? String(rawVal) : rawVal);
+  const meta = JOB_COL_META[col0];
+  if (!job.raw_scalars || typeof job.raw_scalars !== "object") job.raw_scalars = {};
+
+  if (!meta) {
+    job.raw_scalars[String(col0)] = sanitized ?? "";
+    return;
+  }
+
+  if (meta.type === "date") {
+    const parsed = parseDateAny_(sanitized);
+    const shortStr = parsed ? toSheetDateFormat(parsed) : formatShortDateLocal_(sanitized);
+    const patch = { [meta.field]: shortStr };
+    if (col0 === 38) {
+      patch.no_end_date = String(shortStr || "").includes("2050") || (typeof sanitized === "number" && sanitized >= 54789);
+    }
+    repo.syncJobRawScalars(job, patch);
+    if (parsed) {
+      const ser = parseDateToExcelSerial(parsed);
+      if (ser !== null) job.raw_scalars[String(col0)] = ser;
+    }
+    return;
+  }
+
+  if (meta.type === "numZeroBlank" || meta.type === "numNullable") {
+    if (sanitized === "" || sanitized === null || sanitized === undefined) {
+      const emptyTyped = meta.type === "numZeroBlank" ? 0 : null;
+      repo.syncJobRawScalars(job, { [meta.field]: emptyTyped });
+      job.raw_scalars[String(col0)] = "";
+      return;
+    }
+    const cleaned = typeof sanitized === "number"
+      ? sanitized
+      : Number(String(sanitized).replace(/[£$€,\s]/g, ""));
+    const finalNum = Number.isFinite(cleaned) ? cleaned : (meta.type === "numZeroBlank" ? 0 : null);
+    repo.syncJobRawScalars(job, { [meta.field]: finalNum });
+    job.raw_scalars[String(col0)] = Number.isFinite(cleaned) ? cleaned : (sanitized ?? "");
+    return;
+  }
+
+  repo.syncJobRawScalars(job, { [meta.field]: String(sanitized ?? "") });
+}
+
+function getTabRowPlacement_(repo, tabName) {
+  const isPipe = tabName === "Pipeline";
+  const jobs = isPipe ? repo.pipelineJobs : repo.confirmedJobs;
+  const layoutByEntityKey = repo.bridgeLayoutByTab?.[tabName] || new Map();
+  const placed = buildPhase8PlacedJobsList_({
+    jobs,
+    invoicesByJobId: repo.invoicesByJobId,
+    expensesByJobId: repo.expensesByJobId,
+    retainerPeriodsByJobId: repo.retainerPeriodsByJobId,
+    seriesById: repo.seriesById,
+    bridgeLayoutByEntityKey: layoutByEntityKey,
+    tabName,
+  });
+  let maxRow = 0;
+  for (const pj of placed) {
+    const endRow = pj.baseRow + Math.max(0, Number(pj.maxChild) || 0);
+    if (endRow > maxRow) maxRow = endRow;
+  }
+  return { placed, maxRow };
+}
+
+function jobHasRealLinkedInvoice_(repo, job) {
+  if (!job?.id) return false;
+  const invs = repo.getInvoicesForJob(job.id) || [];
+  for (const inv of invs) {
+    const ref = String(inv?.invoice_ref ?? "").trim();
+    if (!ref || ref === "0") continue;
+    if (!isPlaceholderInvoice_(ref)) return true;
+  }
+  return false;
+}
+
+function buildSourceHeaderIndexMap_(headers) {
+  const norm = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  const map = Object.create(null);
+  (headers || []).forEach((h, i) => {
+    const k = norm(h);
+    if (k && map[k] === undefined) map[k] = i;
+  });
+  return { norm, map };
+}
+
+function resolveTabHeaderCol1_(headers, targetHeader) {
+  const hLower = String(targetHeader || "").trim().toLowerCase();
+  const map = Object.create(null);
+  (headers || []).forEach((h, i) => {
+    const k = String(h || "").trim().toLowerCase();
+    if (k && map[k] === undefined) map[k] = i + 1;
+  });
+  let col = map[hLower];
+  if (!col && targetHeader === "Job name") col = map["job"];
+  if (!col && targetHeader === "Revenue") col = map["revenue (proj total / ongoing pm) - excl vat"];
+  if (!col && targetHeader === "Direct costs") col = map["direct costs (proj total / ongoing pm) - excl vat"];
+  if (!col && (hLower === "vat" || hLower === "vat?")) col = map["vat?"];
+  if (!col && targetHeader === "Date conf") {
+    const foundKey = Object.keys(map).find((k) => {
+      const clean = k.replace(/[^a-z]/g, "");
+      return clean.includes("dateconf") || clean.includes("confdate") || (clean.includes("date") && clean.includes("conf"));
+    });
+    if (foundKey) col = map[foundKey];
+  }
+  if (!col) {
+    const cleanTarget = hLower.replace(/[^a-z0-9]/g, "");
+    const idx = (headers || []).findIndex((h) => {
+      const cleanH = String(h || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+      return cleanH === cleanTarget;
+    });
+    if (idx !== -1) col = idx + 1;
+  }
+  return col || 0;
+}
+
+function copyPipelineJobToConfirmedPure_({
+  repo,
+  confirmedHeaders,
+  isTargetJobCosting,
+  details,
+  pipelineInvoices = null,
+  pipelineExpenses = null,
+  retainerDay = 0,
+  defaultDays = 30,
+  pipelineChildRows = null,
+  nowDate = new Date(),
+  keyInfoGrid = [],
+}) {
+  const daysVal = defaultDays && defaultDays > 0 ? defaultDays : 30;
+  if (details.projCode) {
+    const targetCode = String(details.projCode).trim().toUpperCase();
+    const exists = repo.confirmedJobs.some(
+      (j) => String(j.project_code || "").trim().toUpperCase() === targetCode
+    );
+    if (exists) {
+      return `Skipped Copy: Job with Project Code "${details.projCode}" already exists in Confirmed.`;
+    }
+  }
+
+  const { maxRow } = getTabRowPlacement_(repo, "Confirmed");
+  let nextSort = repo.confirmedJobs.reduce((mx, j) => Math.max(mx, Number(j.sort_order) || 0), -1) + 1;
+  let newRow = Math.max(2, maxRow + 1);
+
+  const getDynamicVal_ = (keys) => {
+    if (!details.dynamicPayload) return undefined;
+    for (const k of keys) {
+      if (details.dynamicPayload[k] !== undefined && details.dynamicPayload[k] !== "_SKIP_THIS_CELL_") {
+        return details.dynamicPayload[k];
+      }
+      const match = Object.keys(details.dynamicPayload).find(
+        (dk) => dk.trim().toLowerCase() === k.trim().toLowerCase()
+      );
+      if (match && details.dynamicPayload[match] !== undefined && details.dynamicPayload[match] !== "_SKIP_THIS_CELL_") {
+        return details.dynamicPayload[match];
+      }
+    }
+    return undefined;
+  };
+
+  const dynamicJobRev = getDynamicVal_(["Job revenue", "Job Revenue"]);
+  const dynamicRev = getDynamicVal_(["Revenue", "Revenue (Proj total / Ongoing pm) - excl VAT"]);
+  const effectiveRevenue =
+    details.revenue && details.revenue !== "_SKIP_THIS_CELL_"
+      ? details.revenue
+      : dynamicJobRev !== undefined
+        ? dynamicJobRev
+        : dynamicRev !== undefined
+          ? dynamicRev
+          : details.revenue;
+
+  const dynamicJobStart = getDynamicVal_(["Date job will start"]);
+  const dynamicStart = getDynamicVal_(["Start date", "Start Date"]);
+  const effectiveStartDate =
+    details.startDate && details.startDate !== "_SKIP_THIS_CELL_"
+      ? details.startDate
+      : dynamicJobStart !== undefined
+        ? dynamicJobStart
+        : dynamicStart !== undefined
+          ? dynamicStart
+          : details.startDate;
+
+  const dynamicJobEnd = getDynamicVal_(["Date job will end"]);
+  const dynamicEnd = getDynamicVal_(["End date", "End Date"]);
+  const effectiveEndDate =
+    details.endDate && details.endDate !== "_SKIP_THIS_CELL_"
+      ? details.endDate
+      : dynamicJobEnd !== undefined
+        ? dynamicJobEnd
+        : dynamicEnd !== undefined
+          ? dynamicEnd
+          : details.endDate;
+
+  const isRetainer = String(details.jobType || "").trim().toLowerCase() === "retainer";
+  const vrTag = parseVariableRetainerTag_(details.revUnevenSplit);
+  const isVarRetainer = Boolean(isRetainer && vrTag);
+  const isFixedRetainer = isRetainer && !isVarRetainer;
+
+  const createBlankConfirmedJob_ = (rowNumOverride = null) => {
+    const rNum = rowNumOverride ?? newRow++;
+    const j = {
+      id: repo.newUuid(),
+      client_id: repo.clientId,
+      client_name: repo.clientName,
+      tab_type: "confirmed",
+      retainer_series_id: null,
+      retainer_period_ym: "",
+      sort_order: nextSort++,
+      sheet_row_num: rNum,
+      sheet_child_row_count: 0,
+      customer_name: "",
+      job_name: "",
+      project_code: "",
+      lead_owner: "",
+      date_confirmed: formatShortDateLocal_(nowDate),
+      lead_source: "",
+      job_type: "Project",
+      product_line: "",
+      vat_applicable: "Yes",
+      revenue: 0,
+      direct_costs: 0,
+      recharged_expenses: 0,
+      start_date: "",
+      end_date: "",
+      no_end_date: false,
+      likelihood_pct: null,
+      copied_to_confirmed: "",
+      is_job_costing: isTargetJobCosting,
+      jc_start_date: "",
+      jc_end_date: "",
+      jc_fixed_variable: "",
+      jc_job_revenue: null,
+      jc_likelihood_input: null,
+      jc_contractor_costs: null,
+      jc_external_costs: null,
+      jc_prop_succ_fee_pct: null,
+      jc_prop_succ_fee_rec: "",
+      jc_inv_no: "",
+      uneven_split: "",
+      raw_scalars: {},
+      extra_fields: {},
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+      semantic_formulas: {},
+    };
+    if (isTargetJobCosting) ensureJobCostingSemanticFormulasLocal_(j, true, false);
+    return j;
+  };
+
+  const applyHeaderValToJob_ = (job, header, val) => {
+    if (val === "_SKIP_THIS_CELL_" || val === undefined) return;
+    const col1 = resolveTabHeaderCol1_(confirmedHeaders, header);
+    if (!col1) return;
+    const col0 = col1 - 1;
+    const hStr = String(header || "").toLowerCase();
+    const isTextField = /\b(code|ref|id|no\b|client|job)\b/i.test(hStr) || hStr === "invoice no";
+    writeJobColFromCrmCell_(repo, job, col0, val, { isTextCol: isTextField });
+  };
+
+  const applyBaseDynamicAndCore_ = (job) => {
+    if (details.dynamicPayload) {
+      for (const header of Object.keys(details.dynamicPayload)) {
+        const hNorm = String(header || "").trim().toLowerCase();
+        const cleanH = hNorm.replace(/[^a-z0-9]/g, "");
+        if (isFixedRetainer && (cleanH.includes("inv") || cleanH.includes("invoice"))) {
+          if (cleanH.includes("projectinvoice") || cleanH.includes("inv1") || cleanH.includes("inv2") || cleanH.includes("inv3")) {
+            continue;
+          }
+        }
+        if (cleanH.includes("inv") && (cleanH.includes("ref") || cleanH.includes("id") || cleanH.includes("no"))) {
+          const refVal = String(details.dynamicPayload[header] || "").trim();
+          if (isPlaceholderInvoice_(refVal)) continue;
+        }
+        if (isTargetJobCosting) {
+          if (
+            hNorm === "revenue" ||
+            hNorm === "revenue (proj total / ongoing pm) - excl vat" ||
+            hNorm === "direct costs" ||
+            hNorm === "direct costs (proj total / ongoing pm) - excl vat" ||
+            hNorm === "start date" ||
+            hNorm === "end date" ||
+            hNorm === "gross profit" ||
+            hNorm === "gross profit (excl. direct costs)" ||
+            hNorm === "% margin" ||
+            hNorm === "billable total" ||
+            hNorm === "variance"
+          ) {
+            continue;
+          }
+          const mappedCol1 = resolveTabHeaderCol1_(confirmedHeaders, header);
+          if (mappedCol1 && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(mappedCol1)) {
+            continue;
+          }
+        }
+        applyHeaderValToJob_(job, header, details.dynamicPayload[header]);
+      }
+    }
+
+    applyHeaderValToJob_(job, "Client", details.client);
+    applyHeaderValToJob_(job, "Job name", details.jobName);
+    applyHeaderValToJob_(job, "Project code", details.projCode);
+    applyHeaderValToJob_(job, "Date conf", details.dateConf);
+    applyHeaderValToJob_(job, "Project / retainer", details.jobType);
+    if (isTargetJobCosting) {
+      const finalJobRev =
+        effectiveRevenue !== "_SKIP_THIS_CELL_" ? effectiveRevenue : dynamicJobRev || dynamicRev || "";
+      applyHeaderValToJob_(job, "Job revenue", finalJobRev);
+      applyHeaderValToJob_(job, "Date job will start", effectiveStartDate !== "_SKIP_THIS_CELL_" ? effectiveStartDate : "");
+      applyHeaderValToJob_(job, "Date job will end", effectiveEndDate !== "_SKIP_THIS_CELL_" ? effectiveEndDate : "");
+    } else {
+      applyHeaderValToJob_(job, "Revenue", effectiveRevenue !== "_SKIP_THIS_CELL_" ? effectiveRevenue : "");
+      applyHeaderValToJob_(job, "Start date", effectiveStartDate !== "_SKIP_THIS_CELL_" ? effectiveStartDate : "");
+      applyHeaderValToJob_(job, "End date", effectiveEndDate !== "_SKIP_THIS_CELL_" ? effectiveEndDate : "");
+    }
+    if (details.revUnevenSplit) applyHeaderValToJob_(job, "RevUnevenSplit", details.revUnevenSplit);
+  };
+
+  const attachExpenseSlots_ = (job, rowOffset, expMap, slots = ["exp1", "exp2", "exp3"]) => {
+    if (!expMap) return;
+    slots.forEach((k, idx) => {
+      const e = expMap[k];
+      if (!e) return;
+      if ((parseFloat(e.amt) || 0) > 0 || e.desc) {
+        const expDays = safeParseDays_(e.days, `${rowOffset === 0 ? "Parent" : `Child ${rowOffset}`} Exp ${idx + 1}`) || daysVal;
+        const amtNum = parseFloat(String(e.amt ?? 0).replace(/[^0-9.-]/g, "")) || 0;
+        const expObj = {
+          id: repo.newUuid(),
+          client_id: repo.clientId,
+          client_name: repo.clientName,
+          job_id: job.id,
+          retainer_period_id: null,
+          accounting_direct_cost_id: null,
+          row_offset: rowOffset,
+          slot_index: idx,
+          slot_order: repo.getExpensesForJob(job.id).length,
+          description: String(e.desc ?? ""),
+          amount: amtNum,
+          vat_applicable: String(e.vat ?? "Yes") || "Yes",
+          received_date: formatShortDateLocal_(e.date),
+          days_to_pay: expDays,
+          status: String(e.status ?? ""),
+          external_app_id: String(e.id ?? ""),
+          is_placeholder: /^PLACE-EXP/i.test(String(e.id ?? "").trim()),
+          raw_cells: [],
+          custom_formulas: {},
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
+          semantic_formulas: {},
+        };
+        expObj.raw_cells = buildCompatRawCellsForExpense(expObj);
+        repo.upsertExpense(expObj);
+      }
+    });
+  };
+
+  const attachInvoiceSlots_ = (job, rowOffset, invMap, periodRec = null) => {
+    if (!invMap) return;
+    [1, 2, 3].forEach((slot) => {
+      const k = `inv${slot}`;
+      const v = invMap[k];
+      if (!v) return;
+      const refVal = String(v.ref || "").trim();
+      if (!isPlaceholderInvoice_(refVal) && (parseFloat(v.amt) || 0) > 0) {
+        const invDays = safeParseDays_(v.days, `${rowOffset === 0 ? "Parent" : `Child ${rowOffset}`} Inv ${slot}`) || daysVal;
+        const amtNum = parseFloat(String(v.amt ?? 0).replace(/[^0-9.-]/g, "")) || 0;
+        const invObj = {
+          id: repo.newUuid(),
+          client_id: repo.clientId,
+          client_name: repo.clientName,
+          job_id: job.id,
+          retainer_period_id: periodRec?.id || null,
+          accounting_invoice_id: null,
+          row_offset: rowOffset,
+          slot_index: slot - 1,
+          slot_order: repo.getInvoicesForJob(job.id).length,
+          amount: amtNum,
+          invoice_ref: refVal,
+          send_date: formatShortDateLocal_(v.date),
+          days_to_pay: invDays,
+          status: String(v.status ?? ""),
+          of_which_recharged: 0,
+          cost_month: "",
+          description: "",
+          is_placeholder: false,
+          raw_cells: [],
+          custom_formulas: {},
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
+          semantic_formulas: {},
+        };
+        invObj.raw_cells = buildCompatRawCellsForInvoice(invObj, true);
+        repo.upsertInvoice(invObj);
+      }
+    });
+  };
+
+  const targetDayVal = retainerDay && retainerDay > 0 ? retainerDay : 28;
+
+  // 1. Variable Retainer expansion
+  if (isVarRetainer && effectiveStartDate && effectiveStartDate !== "_SKIP_THIS_CELL_") {
+    const startDateVR = parseDateAny_(effectiveStartDate);
+    const isOngoingVR =
+      !effectiveEndDate ||
+      effectiveEndDate === "_SKIP_THIS_CELL_" ||
+      String(effectiveEndDate).includes("2050") ||
+      Boolean(vrTag.noEndDate);
+    const endDateVR = isOngoingVR ? new Date(2050, 11, 31) : parseDateAny_(effectiveEndDate);
+    if (startDateVR && !Number.isNaN(startDateVR.getTime())) {
+      const startYm = startDateVR.getFullYear() * 12 + startDateVR.getMonth();
+      const nowVR = new Date(nowDate);
+      const capYm = nowVR.getFullYear() * 12 + nowVR.getMonth() + 18;
+      const rawEndYm =
+        endDateVR && !Number.isNaN(endDateVR.getTime())
+          ? endDateVR.getFullYear() * 12 + endDateVR.getMonth()
+          : capYm;
+      const targetEndYm = Math.max(startYm, Math.min(rawEndYm, capYm));
+      const vrMonthsCount = targetEndYm - startYm + 1;
+
+      const rawBaseRev =
+        vrTag.baseRev > 0
+          ? vrTag.baseRev
+          : parseFloat(String(effectiveRevenue || "0").replace(/[^0-9.-]/g, "")) || 0;
+      const dynamicDCVal = getDynamicVal_(["Direct costs", "Direct Costs", "Direct costs (Proj total / Ongoing pm) - excl VAT"]);
+      const rawBaseDC =
+        vrTag.baseDC >= 0 && vrTag.baseDC !== undefined
+          ? vrTag.baseDC
+          : parseFloat(String(dynamicDCVal || "0").replace(/[^0-9.-]/g, "")) || 0;
+      const sendDayVR = Math.min(28, Math.max(1, vrTag.sendDay || targetDayVal));
+      const cleanSeriesName = String(vrTag.seriesName || details.jobName || "")
+        .replace(/[\r\n\t]+/g, " ")
+        .replace(/\|/g, "-")
+        .trim();
+      const vrEndTagStr =
+        vrTag.endDate ||
+        (isOngoingVR ? "31-Dec-2050" : formatGasDate(endDateVR, DEFAULT_TZ, "dd-MMM-yyyy"));
+      const aeTagStr = `[VarRetainer] ${cleanSeriesName} | baseRev:${rawBaseRev} | baseDC:${rawBaseDC} | end:${vrEndTagStr} | day:${sendDayVR}`;
+      const mShortNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const leadSrcVal = getDynamicVal_(["Lead src", "Lead source", "Lead Source"]);
+      const vatVal = getDynamicVal_(["VAT?", "VAT"]) || "Yes";
+      const prodLineVal = getDynamicVal_(["Product line", "Product Line", "Prod. line"]);
+      const pipeInv1Ref = pipelineInvoices && pipelineInvoices.inv1 ? String(pipelineInvoices.inv1.ref || "").trim() : "";
+      const pipeInv1HasReal = Boolean(pipeInv1Ref && !isPlaceholderInvoice_(pipeInv1Ref));
+      const pipeHasExp1 = Boolean(
+        pipelineExpenses && ((parseFloat(pipelineExpenses.exp1.amt) || 0) > 0 || pipelineExpenses.exp1.desc)
+      );
+
+      const seriesRec = {
+        id: repo.newUuid(),
+        client_id: repo.clientId,
+        client_name: repo.clientName,
+        tab_type: "confirmed",
+        series_type: "variable",
+        series_key: `vr::${String(details.client || "").trim().toLowerCase()}::${cleanSeriesName.toLowerCase()}`,
+        customer_name: String(details.client || ""),
+        series_name: cleanSeriesName,
+        project_code: String(details.projCode || ""),
+        product_line: String(prodLineVal || ""),
+        lead_source: String(leadSrcVal || ""),
+        vat_applicable: String(vatVal || "Yes"),
+        start_date: formatShortDateLocal_(startDateVR),
+        end_date: isOngoingVR ? "31-Dec-50" : formatShortDateLocal_(endDateVR),
+        no_end_date: isOngoingVR,
+        base_revenue: rawBaseRev,
+        base_direct_costs: rawBaseDC,
+        billing_interval_months: 1,
+        invoice_send_day: sendDayVR,
+        metadata: { source: "crm_pipeline_copy" },
+      };
+      repo.upsertSeries(seriesRec);
+
+      for (let m = 0; m < vrMonthsCount; m++) {
+        const ymVal = startYm + m;
+        const yr = Math.floor(ymVal / 12);
+        const mo = ((ymVal % 12) + 12) % 12;
+        const mStart = new Date(yr, mo, 1);
+        const mEnd = new Date(yr, mo + 1, 0);
+        const mJobName = `${cleanSeriesName} - ${mShortNames[mo]} ${yr}`;
+        const maxDim = mEnd.getDate();
+        const invDate = new Date(yr, mo, Math.min(sendDayVR, maxDim));
+        const expDate = new Date(yr, mo, Math.min(28, maxDim));
+
+        const mJob = createBlankConfirmedJob_();
+        mJob.retainer_series_id = seriesRec.id;
+        mJob.retainer_period_ym = `${yr}-${String(mo + 1).padStart(2, "0")}`;
+        if (m === 0) {
+          applyBaseDynamicAndCore_(mJob);
+          attachExpenseSlots_(mJob, 0, pipelineExpenses);
+        } else {
+          applyHeaderValToJob_(mJob, "Client", details.client);
+          applyHeaderValToJob_(mJob, "Project code", details.projCode);
+          applyHeaderValToJob_(mJob, "Project / retainer", "Retainer");
+          if (leadSrcVal !== undefined && leadSrcVal !== "") applyHeaderValToJob_(mJob, "Lead src", leadSrcVal);
+          applyHeaderValToJob_(mJob, "VAT?", vatVal);
+          if (prodLineVal !== undefined && prodLineVal !== "") applyHeaderValToJob_(mJob, "Product line", prodLineVal);
+        }
+        applyHeaderValToJob_(mJob, "Job name", mJobName);
+        applyHeaderValToJob_(mJob, "RevUnevenSplit", aeTagStr);
+        if (isTargetJobCosting) {
+          applyHeaderValToJob_(mJob, "Date job will start", mStart);
+          applyHeaderValToJob_(mJob, "Date job will end", mEnd);
+          applyHeaderValToJob_(mJob, "Job revenue", rawBaseRev);
+        } else {
+          applyHeaderValToJob_(mJob, "Start date", mStart);
+          applyHeaderValToJob_(mJob, "End date", mEnd);
+          applyHeaderValToJob_(mJob, "Revenue", rawBaseRev);
+          applyHeaderValToJob_(mJob, "Direct costs", rawBaseDC);
+        }
+
+        repo.upsertJob("Confirmed", mJob);
+
+        if ((m > 0 || !pipeInv1HasReal) && rawBaseRev > 0) {
+          const phInv = {
+            id: repo.newUuid(),
+            client_id: repo.clientId,
+            client_name: repo.clientName,
+            job_id: mJob.id,
+            retainer_period_id: null,
+            accounting_invoice_id: null,
+            row_offset: 0,
+            slot_index: 0,
+            slot_order: 0,
+            amount: rawBaseRev,
+            invoice_ref: "",
+            send_date: formatShortDateLocal_(invDate),
+            days_to_pay: (pipelineInvoices && pipelineInvoices.inv1 && pipelineInvoices.inv1.days) || daysVal,
+            status: "",
+            of_which_recharged: 0,
+            cost_month: "",
+            description: "",
+            is_placeholder: true,
+            raw_cells: [],
+            custom_formulas: {},
+            cell_notes: {},
+            field_formulas: {},
+            field_notes: {},
+            semantic_formulas: {},
+          };
+          phInv.raw_cells = buildCompatRawCellsForInvoice(phInv, true);
+          repo.upsertInvoice(phInv);
+        }
+        if ((m > 0 || !pipeHasExp1) && rawBaseDC > 0) {
+          const rand4 = Math.floor(1000 + Math.random() * 9000);
+          const phExp = {
+            id: repo.newUuid(),
+            client_id: repo.clientId,
+            client_name: repo.clientName,
+            job_id: mJob.id,
+            retainer_period_id: null,
+            accounting_direct_cost_id: null,
+            row_offset: 0,
+            slot_index: 0,
+            slot_order: 0,
+            description: "Placeholder - Direct cost",
+            amount: rawBaseDC,
+            vat_applicable: String(vatVal || "Yes"),
+            received_date: formatShortDateLocal_(expDate),
+            days_to_pay: daysVal,
+            status: "",
+            external_app_id: `PLACE-EXP-${mShortNames[mo]}-${String(yr).slice(-2)}-${rand4}`,
+            is_placeholder: true,
+            raw_cells: [],
+            custom_formulas: {},
+            cell_notes: {},
+            field_formulas: {},
+            field_notes: {},
+            semantic_formulas: {},
+          };
+          phExp.raw_cells = buildCompatRawCellsForExpense(phExp);
+          repo.upsertExpense(phExp);
+        }
+        if (isTargetJobCosting) {
+          evaluateJobSemanticFormulasInMemory({
+            job: mJob,
+            invoices: repo.getInvoicesForJob(mJob.id),
+            expenses: repo.getExpensesForJob(mJob.id),
+            tenantKeyInfo: repo.tenantKeyInfo,
+          });
+        }
+      }
+
+      const logClientVR = formatLogField_(details.client);
+      const logJobNameVR = formatLogField_(cleanSeriesName);
+      const logCodeVR = formatLogField_(details.projCode);
+      const codeSuffixVR = logCodeVR ? ` [${logCodeVR}]` : "";
+      return `Converted Pipeline Variable Retainer (${vrMonthsCount} months) to Confirmed: ${logClientVR} | ${logJobNameVR}${codeSuffixVR}`;
+    }
+  }
+
+  // Standard parent Confirmed job for Fixed Retainer / Project
+  const parentJob = createBlankConfirmedJob_();
+  applyBaseDynamicAndCore_(parentJob);
+  attachExpenseSlots_(parentJob, 0, pipelineExpenses);
+
+  // 2. Fixed Retainer
+  const keyInfoRetDur = String(makeGridAdapter_(keyInfoGrid).getA1("F18") || "Raw date rounding").trim() || "Raw date rounding";
+  if (
+    isFixedRetainer &&
+    (!pipelineChildRows || pipelineChildRows.length === 0) &&
+    effectiveStartDate &&
+    effectiveStartDate !== "_SKIP_THIS_CELL_" &&
+    effectiveEndDate &&
+    effectiveEndDate !== "_SKIP_THIS_CELL_" &&
+    effectiveRevenue &&
+    effectiveRevenue !== "_SKIP_THIS_CELL_"
+  ) {
+    const startDate = parseDateAny_(effectiveStartDate);
+    const endDate = parseDateAny_(effectiveEndDate);
+    let recurringAmt = parseFloat(String(effectiveRevenue).replace(/[^0-9.-]/g, "")) || 0;
+    let recurringDaysRaw = daysVal;
+    if (pipelineInvoices && pipelineInvoices.inv1?.days) recurringDaysRaw = pipelineInvoices.inv1.days;
+    if (recurringAmt === 0 && pipelineInvoices && (parseFloat(pipelineInvoices.inv1?.amt) || 0) > 0) {
+      recurringAmt = parseFloat(pipelineInvoices.inv1.amt);
+    }
+    const recurringDays = safeParseDays_(recurringDaysRaw, "Retainer Template");
+    const totalMonthsActual = computeInclusiveRetainerMonths_(startDate, endDate, keyInfoRetDur);
+    const rowsToCreate = Math.min(totalMonthsActual, 18);
+
+    if (totalMonthsActual >= 1 && startDate && !Number.isNaN(startDate.getTime())) {
+      const seriesRec = {
+        id: repo.newUuid(),
+        client_id: repo.clientId,
+        client_name: repo.clientName,
+        tab_type: "confirmed",
+        series_type: "fixed",
+        series_key: `fr::r${parentJob.sheet_row_num}::${String(details.client || "").trim().toLowerCase()}::${String(details.jobName || "").trim().toLowerCase()}`,
+        customer_name: String(details.client || ""),
+        series_name: String(details.jobName || ""),
+        project_code: String(details.projCode || ""),
+        product_line: String(parentJob.product_line || ""),
+        lead_source: String(parentJob.lead_source || ""),
+        vat_applicable: String(parentJob.vat_applicable || "Yes"),
+        start_date: formatShortDateLocal_(startDate),
+        end_date: formatShortDateLocal_(endDate),
+        no_end_date: Boolean(parentJob.no_end_date),
+        base_revenue: recurringAmt,
+        base_direct_costs: Number(parentJob.direct_costs) || 0,
+        billing_interval_months: 1,
+        invoice_send_day: targetDayVal,
+        metadata: { source: "crm_pipeline_copy" },
+      };
+      repo.upsertSeries(seriesRec);
+      parentJob.retainer_series_id = seriesRec.id;
+      parentJob.retainer_period_ym = `${startDate.getFullYear()}-${String(startDate.getMonth() + 1).padStart(2, "0")}`;
+      parentJob.sheet_child_row_count = rowsToCreate;
+      repo.upsertJob("Confirmed", parentJob);
+
+      for (let m = 0; m < rowsToCreate; m++) {
+        const pMonthDate = new Date(startDate.getFullYear(), startDate.getMonth() + m, 1);
+        const maxDaysInMonth = new Date(startDate.getFullYear(), startDate.getMonth() + m + 1, 0).getDate();
+        const invDate = new Date(startDate.getFullYear(), startDate.getMonth() + m, Math.min(targetDayVal, maxDaysInMonth));
+        const pVat = recurringAmt > 0 ? "Yes" : "No";
+        const periodRec = {
+          id: repo.newUuid(),
+          client_id: repo.clientId,
+          client_name: repo.clientName,
+          job_id: parentJob.id,
+          retainer_series_id: seriesRec.id,
+          tab_type: "confirmed",
+          period_index: m,
+          period_ym: formatGasDate(pMonthDate, DEFAULT_TZ, "yyyy-MM"),
+          customer_name: String(details.client || ""),
+          job_name: String(details.jobName || ""),
+          vat_applicable: pVat,
+          revenue: 0,
+          direct_costs: 0,
+          metadata: {
+            sourceRowOffset: m + 1,
+            childCols: {
+              "0": String(details.client || ""),
+              "1": String(details.jobName || ""),
+              "34": pVat,
+            },
+          },
+        };
+        repo.upsertPeriod(periodRec);
+        if (recurringAmt > 0) {
+          const phInv = {
+            id: repo.newUuid(),
+            client_id: repo.clientId,
+            client_name: repo.clientName,
+            job_id: parentJob.id,
+            retainer_period_id: periodRec.id,
+            accounting_invoice_id: null,
+            row_offset: m + 1,
+            slot_index: 0,
+            slot_order: repo.getInvoicesForJob(parentJob.id).length,
+            amount: recurringAmt,
+            invoice_ref: "",
+            send_date: formatShortDateLocal_(invDate),
+            days_to_pay: recurringDays || daysVal,
+            status: "",
+            of_which_recharged: 0,
+            cost_month: "",
+            description: "",
+            is_placeholder: true,
+            raw_cells: [],
+            custom_formulas: {},
+            cell_notes: {},
+            field_formulas: {},
+            field_notes: {},
+            semantic_formulas: {},
+          };
+          phInv.raw_cells = buildCompatRawCellsForInvoice(phInv, true);
+          repo.upsertInvoice(phInv);
+        }
+      }
+
+      if (isTargetJobCosting) {
+        evaluateJobSemanticFormulasInMemory({
+          job: parentJob,
+          invoices: repo.getInvoicesForJob(parentJob.id),
+          expenses: repo.getExpensesForJob(parentJob.id),
+          tenantKeyInfo: repo.tenantKeyInfo,
+        });
+      }
+
+      const logClient = formatLogField_(details.client);
+      const logJobName = formatLogField_(details.jobName);
+      const logCode = formatLogField_(details.projCode);
+      const codeSuffix = logCode ? ` [${logCode}]` : "";
+      return `Converted Pipeline Job to Confirmed Retainer: ${logClient} | ${logJobName}${codeSuffix}`;
+    }
+  }
+
+  repo.upsertJob("Confirmed", parentJob);
+
+  // 3. Project Child Row Copy
+  const isProject = !isRetainer;
+  if (isProject && pipelineChildRows && pipelineChildRows.length > 0) {
+    attachInvoiceSlots_(parentJob, 0, pipelineInvoices);
+    parentJob.sheet_child_row_count = pipelineChildRows.length;
+    for (let c = 0; c < pipelineChildRows.length; c++) {
+      const child = pipelineChildRows[c];
+      const off = c + 1;
+      parentJob.extra_fields[`${off}:0`] = String(details.client || "");
+      parentJob.extra_fields[`${off}:1`] = String(details.jobName || "");
+      if (child.revUnevenSplit) parentJob.extra_fields[`${off}:30`] = child.revUnevenSplit;
+      if (child.hasRealInv) parentJob.extra_fields[`${off}:34`] = "Yes";
+      attachInvoiceSlots_(parentJob, off, child.invoices);
+      attachExpenseSlots_(parentJob, off, child.expenses);
+    }
+    if (isTargetJobCosting) {
+      evaluateJobSemanticFormulasInMemory({
+        job: parentJob,
+        invoices: repo.getInvoicesForJob(parentJob.id),
+        expenses: repo.getExpensesForJob(parentJob.id),
+        tenantKeyInfo: repo.tenantKeyInfo,
+      });
+    }
+    const logClient = formatLogField_(details.client);
+    const logJobName = formatLogField_(details.jobName);
+    const logCode = formatLogField_(details.projCode);
+    const codeSuffix = logCode ? ` [${logCode}]` : "";
+    return `Converted Pipeline Project (with ${pipelineChildRows.length} child rows) to Confirmed: ${logClient} | ${logJobName}${codeSuffix}`;
+  }
+
+  // 4. Manual Invoice Copy (Fallback)
+  if (!isRetainer && pipelineInvoices) {
+    attachInvoiceSlots_(parentJob, 0, pipelineInvoices);
+  }
+  if (isTargetJobCosting) {
+    evaluateJobSemanticFormulasInMemory({
+      job: parentJob,
+      invoices: repo.getInvoicesForJob(parentJob.id),
+      expenses: repo.getExpensesForJob(parentJob.id),
+      tenantKeyInfo: repo.tenantKeyInfo,
+    });
+  }
+
+  const logClient = formatLogField_(details.client);
+  const logJobName = formatLogField_(details.jobName);
+  const logCode = formatLogField_(details.projCode);
+  const codeSuffix = logCode ? ` [${logCode}]` : "";
+  return `Copied Pipeline Project to Confirmed: ${logClient} | ${logJobName}${codeSuffix}`;
+}
+
+function buildPipelineJobCopyPayloads_(repo, pipeJob) {
+  const periods = [...(repo.getPeriodsForJob(pipeJob.id) || [])].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
+  const invs = repo.getInvoicesForJob(pipeJob.id) || [];
+  const exps = repo.getExpensesForJob(pipeJob.id) || [];
+
+  const invByOffSlot = new Map();
+  let maxChildOff = periods.length;
+  for (const inv of invs) {
+    const off = Math.max(0, Number(inv.row_offset) || 0);
+    const si = Math.max(0, Math.min(2, Number(inv.slot_index) || 0));
+    invByOffSlot.set(`${off}:${si}`, inv);
+    if (off > maxChildOff) maxChildOff = off;
+  }
+  const expByOffSlot = new Map();
+  for (const exp of exps) {
+    const off = Math.max(0, Number(exp.row_offset) || 0);
+    const si = Math.max(0, Math.min(2, Number(exp.slot_index) || 0));
+    expByOffSlot.set(`${off}:${si}`, exp);
+    if (off > maxChildOff) maxChildOff = off;
+  }
+
+  const extractInvsAtOff = (off) => {
+    const map = {};
+    [1, 2, 3].forEach((slot) => {
+      const iObj = invByOffSlot.get(`${off}:${slot - 1}`);
+      map[`inv${slot}`] = iObj
+        ? { amt: iObj.amount, date: iObj.send_date, status: iObj.status, ref: iObj.invoice_ref, days: iObj.days_to_pay }
+        : { amt: "", date: "", status: "", ref: "", days: "" };
+    });
+    return map;
+  };
+  const extractExpsAtOff = (off) => {
+    const map = {};
+    [1, 2, 3].forEach((slot) => {
+      const eObj = expByOffSlot.get(`${off}:${slot - 1}`);
+      map[`exp${slot}`] = eObj
+        ? { amt: eObj.amount, date: eObj.received_date, desc: eObj.description, id: eObj.external_app_id, status: eObj.status, days: eObj.days_to_pay, vat: eObj.vat_applicable }
+        : { amt: "", date: "", desc: "", id: "", status: "", days: "", vat: "" };
+    });
+    return map;
+  };
+
+  const parentInvoices = extractInvsAtOff(0);
+  const parentExpenses = extractExpsAtOff(0);
+
+  const extraFields = pipeJob.extra_fields && typeof pipeJob.extra_fields === "object" ? pipeJob.extra_fields : {};
+  for (const k of Object.keys(extraFields)) {
+    const m = k.match(/^(\d+):/);
+    if (m) {
+      const off = parseInt(m[1], 10);
+      if (off > maxChildOff) maxChildOff = off;
+    }
+  }
+  maxChildOff = Math.max(maxChildOff, Number(pipeJob.sheet_child_row_count) || 0);
+
+  const childRows = [];
+  for (let off = 1; off <= maxChildOff; off++) {
+    const childInvs = extractInvsAtOff(off);
+    const hasRealInv = [1, 2, 3].some((slot) => {
+      const v = childInvs[`inv${slot}`];
+      return v && !isPlaceholderInvoice_(String(v.ref || "").trim()) && (parseFloat(v.amt) || 0) > 0;
+    });
+    childRows.push({
+      revUnevenSplit: extraFields[`${off}:30`] || "",
+      hasRealInv,
+      invoices: childInvs,
+      expenses: extractExpsAtOff(off),
+    });
+  }
+
+  return {
+    revUnevenSplit: pipeJob.uneven_split || pipeJob.raw_scalars?.["30"] || "",
+    parentInvoices,
+    parentExpenses,
+    childRows,
+  };
+}
+
+function updateCheckedRowsOnRepo_({
+  repo,
+  side, // "left" | "right"
+  crmCompGrid,
+  alertGrid,
+  keyInfoGrid,
+  expectedStageName,
+  nowDate = new Date(),
+  allowMassDelete = false,
+  pausedConfirmedCodes = null,
+}) {
+  const alertAcc = makeGridAdapter_(alertGrid);
+  const kiAcc = makeGridAdapter_(keyInfoGrid);
+  const crmCompAcc = makeGridAdapter_(crmCompGrid);
+
+  const invoiceGenMode = alertAcc.getA1("B50") || "None";
+  const retainerDay = parseInt(alertAcc.getA1("B51"), 10) || 0;
+  const defaultDays = parseInt(alertAcc.getA1("B52"), 10) || 30;
+  const pipelineMode = kiAcc.getA1("Q9") || "";
+  const copyToConfFlag = alertAcc.getA1("B82") || "No";
+
+  const isLeft = side === "left";
+  const COLUMN_CONFIG = isLeft
+    ? {
+        checkboxCol: { section: "Dashboard compare", header: "Update?" },
+        dataStartCol: { section: "Actions required", header: "Client" },
+        idCol: { section: "Actions required", header: "Project code" },
+        copiedStatusColSrc: { section: "Actions required", header: "Copied to confirmed tab?" },
+        jobCol: { section: "Actions required", header: ["Job name", "Job"] },
+        revenueCol: { section: "Actions required", header: "Revenue" },
+        startDateCol: { section: "Actions required", header: "Start date" },
+        endDateCol: { section: "Actions required", header: "End date" },
+        jobTypeCol: { section: "Actions required", header: ["Project / retainer", "Type"] },
+        dateConfCol: { section: "Actions required", header: "Date conf" },
+        leadSrcCol: { section: "Actions required", header: "Lead src" },
+        directCostsCol: { section: "Actions required", header: "Direct costs" },
+        prodLineCol: { section: "Actions required", header: "Prod. line" },
+      }
+    : {
+        checkboxCol: { section: "CRM compare", header: "Push?" },
+        dataStartCol: { section: "Actions required 2", header: "Client" },
+        idCol: { section: "Actions required 2", header: "Project code" },
+        copiedStatusColSrc: { section: "Actions required 2", header: "Copied to confirmed tab?" },
+        jobCol: { section: "Actions required 2", header: ["Job name", "Job"] },
+        revenueCol: { section: "Actions required 2", header: "Revenue" },
+        startDateCol: { section: "Actions required 2", header: "Start date" },
+        endDateCol: { section: "Actions required 2", header: "End date" },
+        jobTypeCol: { section: "Actions required 2", header: ["Project / retainer", "Type"] },
+        dateConfCol: { section: "Actions required 2", header: "Date conf" },
+        leadSrcCol: { section: "Actions required 2", header: "Lead src" },
+        directCostsCol: { section: "Actions required 2", header: "Direct costs" },
+        prodLineCol: { section: "Actions required 2", header: "Prod. line" },
+      };
+
+  const result = { count: 0, jobsToCheck: [], revertedJobs: [], deletedJobs: [], logs: [] };
+  const lastCol = crmCompAcc.getLastColumn();
+  if (lastCol < 1 || crmCompAcc.getLastRow() < 5) return result;
+
+  const sectionHeaders = crmCompAcc.getValues(4, 1, 1, lastCol)[0] || [];
+  const columnHeaders = crmCompAcc.getValues(5, 1, 1, lastCol)[0] || [];
+  const foundColumns = findColumnIndexes_(sectionHeaders, columnHeaders, COLUMN_CONFIG);
+  const {
+    checkboxCol,
+    dataStartCol,
+    idCol,
+    copiedStatusColSrc,
+    revenueCol,
+    startDateCol,
+    endDateCol,
+    jobCol,
+    jobTypeCol,
+  } = foundColumns;
+
+  const sourceSheetName = String(crmCompAcc.getA1("B2") || "").trim();
+  const modeCleanGuard = String(pipelineMode || "").trim().toLowerCase();
+
+  if (expectedStageName && sourceSheetName !== expectedStageName) return result;
+  if (sourceSheetName === "Confirmed" && modeCleanGuard !== "pipeandconf" && modeCleanGuard !== "confirmed") {
+    return result;
+  }
+
+  const dashOrAppRange =
+    sourceSheetName === "Pipeline"
+      ? (isLeft ? "A59:B66" : "A72:B79")
+      : (isLeft ? "D59:E66" : "D72:E79");
+  const settings = getDiscrepancySettings_(alertAcc, dashOrAppRange);
+  const normalizeHdr = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+
+  if (sourceSheetName !== "Confirmed" && sourceSheetName !== "Pipeline") {
+    result.logs.push(`Error: CRM Workflow - Sheet '${sourceSheetName}' not found in Client Spreadsheet.`);
+    result.hasError = true;
+    result.error = `Sheet '${sourceSheetName}' not found in Client Spreadsheet.`;
+    return result;
+  }
+
+  const isConfSource = sourceSheetName === "Confirmed";
+  const sourceJobsList = repo.getJobs(sourceSheetName);
+  const isJobCosting = Boolean(
+    sourceJobsList.some((j) => j.is_job_costing) ||
+      String(kiAcc.getA1("D11") || "").trim().toLowerCase() === "jobcosting"
+  );
+  const sourceHeaders = buildCanonicalJobTabHeaderRow(sourceSheetName, { isJobCosting });
+  const settingsToHeadersMap = getSettingsToHeadersMap_(isJobCosting);
+
+  const excludedDataHeaders = [];
+  [...(settings.exclude || []), ...(settings.ignore || [])].forEach((setting) => {
+    const cleanSetting = String(setting).trim();
+    if (settingsToHeadersMap[cleanSetting]) {
+      settingsToHeadersMap[cleanSetting].forEach((h) => excludedDataHeaders.push(normalizeHdr(h)));
+    }
+  });
+
+  const copiedStatusColDest =
+    sourceSheetName === "Pipeline"
+      ? (() => {
+          const idx = sourceHeaders.findIndex((h) => normalizeHdr(h) === "copiedtoconfirmedtab");
+          return idx !== -1 ? idx + 1 : -1;
+        })()
+      : -1;
+
+  let actualSourceIdCol = sourceHeaders.findIndex((h) => normalizeHdr(h) === "projectcode") + 1;
+  if (actualSourceIdCol === 0) actualSourceIdCol = 3;
+  const sourceDataStartCol = 1;
+  const discrepancyDataNumCols = 40;
+
+  const discrepancyRows = crmCompAcc.getValues(6, 1, Math.min(1001, Math.max(0, crmCompAcc.getLastRow() - 5)), lastCol);
+  const crmColPresence =
+    sourceSheetName === "Pipeline"
+      ? getCrmSourceColumnPresence_(discrepancyRows, columnHeaders)
+      : { hasAnyRevenue: false, hasAnyLikelihood: false };
+
+  const { placed, maxRow } = getTabRowPlacement_(repo, sourceSheetName);
+  const placedByCode = new Map();
+  const placedByRowNum = new Map();
+  let activeSourceCount = 0;
+  for (const pj of placed) {
+    placedByRowNum.set(pj.baseRow, pj);
+    const codeU = String(pj.job.project_code || "").trim().toUpperCase();
+    if (codeU) {
+      activeSourceCount++;
+      if (!placedByCode.has(codeU)) placedByCode.set(codeU, pj);
+    }
+  }
+
+  let nextAvailableRow = isLeft ? Math.max(3, maxRow + 1) : (maxRow + 1);
+  if (nextAvailableRow < 2) nextAvailableRow = 2;
+
+  // Build blank-code pipeline candidates identically to `buildBlankCodePipelineCandidates_`
+  const blankCodeCandidates = [];
+  if (isLeft && sourceSheetName === "Pipeline") {
+    for (const pj of placed) {
+      const code = String(pj.job.project_code || "").trim();
+      if (code) continue;
+      const client = String(pj.job.customer_name || "").trim();
+      const job = String(pj.job.job_name || "").trim();
+      if (!client && !job) continue;
+      blankCodeCandidates.push({
+        rowNum: pj.baseRow,
+        jobObj: pj.job,
+        claimed: false,
+        client,
+        job,
+        revenue: readJobColForComparison_(pj.job, isJobCosting ? 8 : 32),
+        startDate: readJobColForComparison_(pj.job, isJobCosting ? 5 : 37),
+        endDate: readJobColForComparison_(pj.job, isJobCosting ? 6 : 38),
+        likelihood: readJobColForComparison_(pj.job, 39),
+      });
+    }
+  }
+
+  const pendingCrmDeals = [];
+  if (isLeft && sourceSheetName === "Pipeline" && blankCodeCandidates.length > 0) {
+    const likelColSrc = findColumnIndexes_(sectionHeaders, columnHeaders, {
+      likelCol: { section: "Actions required", header: ["% likel.", "Likelihood"] },
+    }).likelCol;
+    for (let k = 0; k < discrepancyRows.length; k++) {
+      if (discrepancyRows[k][checkboxCol - 1] !== true) continue;
+      const pCode = String(discrepancyRows[k][idCol - 1] || "").trim().toUpperCase();
+      if (!pCode || placedByCode.has(pCode)) continue;
+      pendingCrmDeals.push({
+        code: pCode,
+        client: dataStartCol > 0 ? discrepancyRows[k][dataStartCol - 1] : "",
+        job: jobCol > 0 ? discrepancyRows[k][jobCol - 1] : "",
+        revenue: revenueCol > 0 ? discrepancyRows[k][revenueCol - 1] : "",
+        startDate: startDateCol > 0 ? discrepancyRows[k][startDateCol - 1] : "",
+        endDate: endDateCol > 0 ? discrepancyRows[k][endDateCol - 1] : "",
+        likelihood: likelColSrc > 0 ? discrepancyRows[k][likelColSrc - 1] : "",
+      });
+    }
+  }
+
+  if (sourceSheetName === "Confirmed") {
+    let checkedDeleteCount = 0;
+    for (let k = 0; k < discrepancyRows.length; k++) {
+      if (
+        discrepancyRows[k][checkboxCol - 1] === true &&
+        String(discrepancyRows[k][copiedStatusColSrc - 1]) === "DELETE"
+      ) {
+        checkedDeleteCount++;
+      }
+    }
+    if (
+      !allowMassDelete &&
+      (checkedDeleteCount >= 10 || (checkedDeleteCount >= 5 && checkedDeleteCount / Math.max(1, activeSourceCount) >= 0.5))
+    ) {
+      return {
+        ...result,
+        hasError: true,
+        massDeleteBlocked: true,
+        error: `CRM mass-DELETE circuit breaker tripped: ${checkedDeleteCount} DELETE rows out of ${activeSourceCount} active Confirmed jobs.`,
+      };
+    }
+  }
+
+  const confirmedHeaders = isConfSource
+    ? sourceHeaders
+    : buildCanonicalJobTabHeaderRow("Confirmed", {
+        isJobCosting: Boolean(
+          repo.confirmedJobs.some((j) => j.is_job_costing) ||
+            String(kiAcc.getA1("D11") || "").trim().toLowerCase() === "jobcosting"
+        ),
+      });
+  const isTargetJobCosting = isJobCostingSheet_(confirmedHeaders, kiAcc);
+
+  for (let i = 0; i < discrepancyRows.length; i++) {
+    const row = discrepancyRows[i];
+    if (row[checkboxCol - 1] !== true) continue;
+
+    const rawUniqueId = row[idCol - 1];
+    if (!rawUniqueId || String(rawUniqueId).trim() === "") {
+      crmCompAcc.setCell(i + 6, checkboxCol, false);
+      continue;
+    }
+
+    const uniqueIdToFind = String(rawUniqueId).trim().toUpperCase();
+    const clientName = dataStartCol > 0 ? row[dataStartCol - 1] : "Unknown";
+    const jobName = jobCol > 0 ? row[jobCol - 1] : "Unknown";
+    const dataToCopy = row.slice(dataStartCol - 1, dataStartCol - 1 + discrepancyDataNumCols);
+    const sourceValue = String(row[copiedStatusColSrc - 1]);
+    let isDeletion = false;
+    let wasUpdated = false;
+
+    if (sourceSheetName === "Confirmed" && sourceValue === "DELETE") {
+      const targetPlaced = placedByCode.get(uniqueIdToFind);
+      if (targetPlaced) {
+        repo.removeJob(targetPlaced.job.id);
+        placedByCode.delete(uniqueIdToFind);
+        result.deletedJobs.push(uniqueIdToFind);
+        result.logs.push(
+          isLeft
+            ? `Deleted Confirmed Job: Row ${targetPlaced.baseRow}, ${clientName} (ID: ${uniqueIdToFind})`
+            : `[${sourceSheetName}] Deleted Job: Row ${targetPlaced.baseRow}, ${clientName} | ${jobName} (ID: ${uniqueIdToFind})`
+        );
+        isDeletion = true;
+        wasUpdated = true;
+      }
+    }
+
+    if (!isDeletion) {
+      let targetPlaced = placedByCode.get(uniqueIdToFind) || null;
+      let autoLinkedNote = "";
+
+      if (isLeft && !targetPlaced && sourceSheetName === "Pipeline" && blankCodeCandidates.length > 0) {
+        const likelColSrc = findColumnIndexes_(sectionHeaders, columnHeaders, {
+          likelCol: { section: "Actions required", header: ["% likel.", "Likelihood"] },
+        }).likelCol;
+        const matchedCand = findClearBlankCodePipelineMatch_(
+          blankCodeCandidates,
+          {
+            code: searchIdSafe_(uniqueIdToFind),
+            client: clientName,
+            job: jobName,
+            revenue: revenueCol > 0 ? row[revenueCol - 1] : "",
+            startDate: startDateCol > 0 ? row[startDateCol - 1] : "",
+            endDate: endDateCol > 0 ? row[endDateCol - 1] : "",
+            likelihood: likelColSrc > 0 ? row[likelColSrc - 1] : "",
+          },
+          pendingCrmDeals
+        );
+        if (matchedCand) {
+          matchedCand.claimed = true;
+          writeJobColFromCrmCell_(repo, matchedCand.jobObj, actualSourceIdCol - 1, uniqueIdToFind, { isTextCol: true });
+          repo.upsertJob("Pipeline", matchedCand.jobObj);
+          targetPlaced = placedByRowNum.get(matchedCand.rowNum) || { baseRow: matchedCand.rowNum, job: matchedCand.jobObj };
+          placedByCode.set(uniqueIdToFind, targetPlaced);
+          autoLinkedNote = `Auto-linked blank-code Row ${matchedCand.rowNum} -> ${uniqueIdToFind}`;
+          wasUpdated = true;
+        }
+      }
+
+      if (targetPlaced) {
+        const targetJob = targetPlaced.job;
+        const targetRow = targetPlaced.baseRow;
+        const existingValues = buildJobComparisonRow40_(targetJob);
+        const rowChanges = autoLinkedNote ? [autoLinkedNote] : [];
+
+        const jobIndexOffset = jobCol > 0 ? jobCol - dataStartCol : -1;
+        const revIndexOffset = revenueCol > 0 ? revenueCol - dataStartCol : -1;
+        const startIndexOffset = startDateCol > 0 ? startDateCol - dataStartCol : -1;
+
+        const oldClient = String(existingValues[0] || "").trim().toLowerCase();
+        const oldJob = jobIndexOffset >= 0 ? String(existingValues[jobIndexOffset] || "").trim().toLowerCase() : "";
+        const newClient = String(dataToCopy[0] || "").trim();
+        const newJob = jobIndexOffset >= 0 ? String(dataToCopy[jobIndexOffset] || "").trim() : "";
+
+        const clientChanged =
+          valuesAreDifferent_(existingValues[0], dataToCopy[0]) &&
+          newClient.toUpperCase() !== "IGNORE" &&
+          newClient.toUpperCase() !== "<IGNORE>";
+        const jobChanged =
+          jobIndexOffset >= 0 &&
+          valuesAreDifferent_(existingValues[jobIndexOffset], dataToCopy[jobIndexOffset]) &&
+          newJob.toUpperCase() !== "IGNORE" &&
+          newJob.toUpperCase() !== "<IGNORE>";
+        const protectConfirmedClient =
+          sourceSheetName === "Confirmed" && clientChanged
+            ? jobHasRealLinkedInvoice_(repo, targetJob)
+            : false;
+        const effectiveClientChanged = clientChanged && !protectConfirmedClient;
+
+        let touchedJcInput = false;
+        for (let j = 0; j < discrepancyDataNumCols; j++) {
+          const headerIndex = dataStartCol - 1 + j;
+          const crmHeader = normalizeHdr(columnHeaders[headerIndex]);
+          const destHeader = normalizeHdr(sourceHeaders[j]);
+          if (excludedDataHeaders.includes(crmHeader) || excludedDataHeaders.includes(destHeader)) continue;
+          if (protectConfirmedClient && (destHeader === "client" || j === 0)) continue;
+
+          const cNameStr = String(dataToCopy[0] === null || dataToCopy[0] === undefined ? "" : dataToCopy[0]).trim();
+          const jNameStr =
+            jobIndexOffset >= 0 && dataToCopy[jobIndexOffset] !== null && dataToCopy[jobIndexOffset] !== undefined
+              ? String(dataToCopy[jobIndexOffset]).trim()
+              : "";
+          const hasMatchedCrmIdentity = Boolean(
+            uniqueIdToFind &&
+              ((cNameStr && cNameStr.toUpperCase() !== "IGNORE" && cNameStr.toUpperCase() !== "<IGNORE>") ||
+                (jNameStr && jNameStr.toUpperCase() !== "IGNORE" && jNameStr.toUpperCase() !== "<IGNORE>"))
+          );
+          const blankZeroRes = resolvePipelineBlankZeroCell_({
+            sourceSheetName,
+            rawIncoming: dataToCopy[j],
+            crmHeader,
+            destHeader,
+            isJobCosting,
+            hasMatchedCrmIdentity,
+            crmColPresence,
+            existingVal: existingValues[j],
+            uniqueIdToFind,
+          });
+          const effectiveVal = blankZeroRes.effectiveVal;
+          const effectiveIncomingStr = blankZeroRes.effectiveIncomingStr;
+
+          if (
+            valuesAreDifferent_(existingValues[j], effectiveVal) &&
+            effectiveIncomingStr !== "IGNORE" &&
+            effectiveIncomingStr !== "<IGNORE>" &&
+            effectiveIncomingStr !== ""
+          ) {
+            const colToUpdate = sourceDataStartCol + j;
+            if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(colToUpdate)) continue;
+            const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
+            writeJobColFromCrmCell_(repo, targetJob, colToUpdate - 1, effectiveVal, { isTextCol: isCrmTextCol });
+            if (isJobCosting && [6, 7, 9, 11, 17, 20].includes(colToUpdate)) {
+              touchedJcInput = true;
+            }
+            wasUpdated = true;
+
+            const oldVal =
+              existingValues[j] instanceof Date
+                ? formatGasDate(existingValues[j], DEFAULT_TZ, "dd/MM/yy")
+                : existingValues[j];
+            const newVal = formatDateDdMmYyOrPass_(effectiveVal, existingValues[j], DEFAULT_TZ);
+            let logString = blankZeroRes.canCoerceBlankToZero
+              ? `${destHeader}: '${oldVal}' -> '0' (CRM blank)`
+              : `${destHeader}: '${oldVal}' -> '${newVal}'`;
+            if (!blankZeroRes.canCoerceBlankToZero && String(oldVal).trim() !== "" && String(newVal).trim() === "") {
+              logString = `⚠️ WARNING: CRM wiped data blank! ${logString}`;
+            }
+            rowChanges.push(logString);
+          }
+        }
+
+        if (isJobCosting && touchedJcInput) {
+          ensureJobCostingSemanticFormulasLocal_(targetJob, sourceSheetName === "Confirmed", false);
+          evaluateJobSemanticFormulasInMemory({
+            job: targetJob,
+            invoices: repo.getInvoicesForJob(targetJob.id),
+            expenses: repo.getExpensesForJob(targetJob.id),
+            tenantKeyInfo: repo.tenantKeyInfo,
+          });
+        }
+
+        if (effectiveClientChanged || jobChanged) {
+          let cascadeCount = 0;
+          const childPeriods = repo.getPeriodsForJob(targetJob.id) || [];
+          const sortedPeriods = [...childPeriods].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
+          for (let pi = 0; pi < sortedPeriods.length; pi++) {
+            const p = sortedPeriods[pi];
+            const cClient = String(p.customer_name || p.metadata?.childCols?.["0"] || "").trim().toLowerCase();
+            const cJob = String(p.job_name || p.metadata?.childCols?.["1"] || "").trim().toLowerCase();
+            if (cClient !== oldClient || cJob !== oldJob) break;
+            const cRev = Number(p.revenue) || 0;
+            if (cRev > 0 || (p.start_date && String(p.start_date).trim() !== "")) break;
+            if (!p.metadata) p.metadata = {};
+            if (!p.metadata.childCols) p.metadata.childCols = {};
+            if (effectiveClientChanged) {
+              p.customer_name = sanitizeSheetCell_(newClient);
+              p.metadata.childCols["0"] = sanitizeSheetCell_(newClient);
+            }
+            if (jobChanged) {
+              p.job_name = sanitizeSheetCell_(newJob);
+              p.metadata.childCols["1"] = sanitizeSheetCell_(newJob);
+            }
+            repo.upsertPeriod(p);
+            cascadeCount++;
+          }
+          if (sortedPeriods.length === 0 && Number(targetJob.sheet_child_row_count || 0) > 0) {
+            const extra = targetJob.extra_fields && typeof targetJob.extra_fields === "object" ? targetJob.extra_fields : {};
+            const maxOff = Number(targetJob.sheet_child_row_count) || 0;
+            for (let off = 1; off <= maxOff; off++) {
+              const cClient = String(extra[`${off}:0`] || "").trim().toLowerCase();
+              const cJob = String(extra[`${off}:1`] || "").trim().toLowerCase();
+              if (cClient !== oldClient || cJob !== oldJob) break;
+              const cRev = parseFloat(String(extra[`${off}:32`] || "").replace(/[^0-9.-]/g, "")) || 0;
+              const cStart = extra[`${off}:37`] || "";
+              if (cRev > 0 || (cStart && String(cStart).trim() !== "")) break;
+              if (effectiveClientChanged) extra[`${off}:0`] = sanitizeSheetCell_(newClient);
+              if (jobChanged) extra[`${off}:1`] = sanitizeSheetCell_(newJob);
+              cascadeCount++;
+            }
+          }
+          if (cascadeCount > 0) rowChanges.push(`Cascaded name updates to ${cascadeCount} child row(s)`);
+        }
+
+        if (sourceSheetName === "Pipeline" && copiedStatusColDest > 0 && copiedStatusColSrc > 0) {
+          const destValue = String(targetJob.copied_to_confirmed ?? "");
+          if (valuesAreDifferent_(sourceValue, destValue)) {
+            const inConf = repo.confirmedJobs.some(
+              (cj) => String(cj.project_code || "").trim().toUpperCase() === uniqueIdToFind
+            );
+            if (!(destValue === "Yes" && sourceValue === "No" && inConf)) {
+              repo.syncJobRawScalars(targetJob, { copied_to_confirmed: sourceValue });
+              wasUpdated = true;
+              const changeReason = destValue === "Yes" && sourceValue === "No" ? " (Reverted by Source)" : "";
+              rowChanges.push(`Copied Status: '${destValue}' -> '${sourceValue}'${changeReason}`);
+              if (sourceValue === "Yes") result.jobsToCheck.push(uniqueIdToFind);
+              if (destValue === "Yes" && sourceValue === "No") result.revertedJobs.push(uniqueIdToFind);
+            }
+          }
+        }
+
+        if (wasUpdated) {
+          repo.upsertJob(sourceSheetName, targetJob);
+          result.logs.push(
+            isLeft
+              ? `Updated ${sourceSheetName}: Row ${targetRow}, ${formatLogField_(clientName)} | ${formatLogField_(jobName)} - ${rowChanges.join(", ")}`
+              : `[${sourceSheetName}] Updated: Row ${targetRow}, ${formatLogField_(clientName)} | ${formatLogField_(jobName)} - ${rowChanges.join(", ")}`
+          );
+        }
+      } else {
+        if (
+          sourceSheetName === "Confirmed" &&
+          pausedConfirmedCodes instanceof Set &&
+          pausedConfirmedCodes.has(uniqueIdToFind)
+        ) {
+          result.logs.push(
+            `[CRM Closed-Month Guard] Paused creating Confirmed Job (${formatLogField_(clientName)} | ${formatLogField_(jobName)} [${uniqueIdToFind}]) because dates fall in an already-closed month.`
+          );
+          crmCompAcc.setCell(i + 6, checkboxCol, false);
+          continue;
+        }
+
+        const nextSort = repo.getJobs(sourceSheetName).reduce((mx, j) => Math.max(mx, Number(j.sort_order) || 0), -1) + 1;
+        const createdRowNum = nextAvailableRow++;
+        const newJob = {
+          id: repo.newUuid(),
+          client_id: repo.clientId,
+          client_name: repo.clientName,
+          tab_type: sourceSheetName === "Pipeline" ? "pipeline" : "confirmed",
+          retainer_series_id: null,
+          retainer_period_ym: "",
+          sort_order: nextSort,
+          sheet_row_num: createdRowNum,
+          sheet_child_row_count: 0,
+          customer_name: "",
+          job_name: "",
+          project_code: "",
+          lead_owner: "",
+          date_confirmed: "",
+          lead_source: "",
+          job_type: "Project",
+          product_line: "",
+          vat_applicable: "Yes",
+          revenue: 0,
+          direct_costs: 0,
+          recharged_expenses: 0,
+          start_date: "",
+          end_date: "",
+          no_end_date: false,
+          likelihood_pct: null,
+          copied_to_confirmed: "",
+          is_job_costing: isJobCosting,
+          jc_start_date: "",
+          jc_end_date: "",
+          jc_fixed_variable: "",
+          jc_job_revenue: null,
+          jc_likelihood_input: null,
+          jc_contractor_costs: null,
+          jc_external_costs: null,
+          jc_prop_succ_fee_pct: null,
+          jc_prop_succ_fee_rec: "",
+          jc_inv_no: "",
+          uneven_split: "",
+          raw_scalars: {},
+          extra_fields: {},
+          custom_formulas: {},
+          cell_notes: {},
+          field_formulas: {},
+          field_notes: {},
+          semantic_formulas: {},
+        };
+        if (isJobCosting) ensureJobCostingSemanticFormulasLocal_(newJob, sourceSheetName === "Confirmed", false);
+
+        for (let j = 0; j < discrepancyDataNumCols; j++) {
+          const val = dataToCopy[j];
+          const str = String(val).trim().toUpperCase();
+          const destColAbs = sourceDataStartCol + j;
+          if (str !== "IGNORE" && str !== "<IGNORE>" && str !== "") {
+            const isCrmTextCol = [1, 2, 3, 5, 37].includes(destColAbs) || destColAbs === actualSourceIdCol;
+            writeJobColFromCrmCell_(repo, newJob, destColAbs - 1, val, { isTextCol: isCrmTextCol });
+          }
+        }
+        if (sourceSheetName === "Confirmed") {
+          const destDateConfCol = sourceHeaders.findIndex((h) => String(h || "").trim().toLowerCase() === "date conf");
+          if (destDateConfCol !== -1) {
+            writeJobColFromCrmCell_(repo, newJob, destDateConfCol, nowDate);
+          }
+        }
+        if (isJobCosting) {
+          evaluateJobSemanticFormulasInMemory({
+            job: newJob,
+            invoices: [],
+            expenses: [],
+            tenantKeyInfo: repo.tenantKeyInfo,
+          });
+        }
+
+        repo.upsertJob(sourceSheetName, newJob);
+        const createdPlaced = { baseRow: createdRowNum, job: newJob };
+        placedByCode.set(uniqueIdToFind, createdPlaced);
+        targetPlaced = createdPlaced;
+        wasUpdated = true;
+
+        result.logs.push(
+          isLeft
+            ? `Created New ${sourceSheetName} Job: Row ${createdRowNum}, ${formatLogField_(clientName)} | ${formatLogField_(jobName)}`
+            : `[${sourceSheetName}] Created New Job: Row ${createdRowNum}, ${formatLogField_(clientName)} | ${formatLogField_(jobName)}`
+        );
+      }
+
+      // Copy Pipeline -> Confirmed
+      const isPipeline = sourceSheetName === "Pipeline";
+      const modeClean = String(pipelineMode).trim().toLowerCase();
+      const isPipelineMode = modeClean === "pipeline" || modeClean === "pipeandconf";
+      const isCopyEnabled = String(copyToConfFlag).trim().toLowerCase() === "yes";
+      const isReadyToCopy = String(sourceValue).trim().toLowerCase() === "yes";
+
+      let alreadyMarkedCopiedAndInConfirmed = false;
+      if (isPipeline && isPipelineMode && isCopyEnabled && isReadyToCopy && targetPlaced && copiedStatusColDest > 0) {
+        const existingCopiedVal = String(targetPlaced.job.copied_to_confirmed || "").trim().toLowerCase();
+        const inConf = repo.confirmedJobs.some(
+          (cj) => String(cj.project_code || "").trim().toUpperCase() === uniqueIdToFind
+        );
+        if (existingCopiedVal === "yes" && inConf) alreadyMarkedCopiedAndInConfirmed = true;
+      }
+
+      if (isPipeline && isPipelineMode && isCopyEnabled && isReadyToCopy && !alreadyMarkedCopiedAndInConfirmed) {
+        if (pausedConfirmedCodes instanceof Set && pausedConfirmedCodes.has(uniqueIdToFind)) {
+          result.logs.push(
+            `[CRM Closed-Month Guard] Paused copying Confirmed Job (${formatLogField_(clientName)} | ${formatLogField_(jobName)} [${uniqueIdToFind}]) because dates fall in an already-closed month.`
+          );
+        } else {
+          const dynamicData = {};
+          for (let j = 0; j < discrepancyDataNumCols; j++) {
+            const headerIndex = dataStartCol - 1 + j;
+            const crmHeaderRaw = String(columnHeaders[headerIndex] || "").trim();
+            if (!crmHeaderRaw) continue;
+            const val = dataToCopy[j];
+            const str = String(val).trim().toUpperCase();
+            if (str !== "IGNORE" && str !== "<IGNORE>") {
+              dynamicData[crmHeaderRaw] = val;
+            }
+          }
+          const sanitizeIgnore = (val) => {
+            const str = String(val).trim().toUpperCase();
+            return str === "IGNORE" || str === "<IGNORE>" ? "_SKIP_THIS_CELL_" : val;
+          };
+          const jobDetails = {
+            client: sanitizeIgnore(clientName),
+            jobName: sanitizeIgnore(jobName),
+            projCode: uniqueIdToFind,
+            revenue: revenueCol > 0 ? sanitizeIgnore(row[revenueCol - 1]) : "",
+            startDate: startDateCol > 0 ? sanitizeIgnore(row[startDateCol - 1]) : "",
+            endDate: endDateCol > 0 ? sanitizeIgnore(row[endDateCol - 1]) : "",
+            jobType: jobTypeCol > 0 ? sanitizeIgnore(String(row[jobTypeCol - 1])) : "Project",
+            dateConf: new Date(nowDate),
+            dynamicPayload: dynamicData,
+          };
+
+          let pipelineInvoiceData = null;
+          let pipelineExpenseData = null;
+          let pipelineChildRows = null;
+          if (targetPlaced?.job) {
+            const built = buildPipelineJobCopyPayloads_(repo, targetPlaced.job);
+            jobDetails.revUnevenSplit = built.revUnevenSplit;
+            pipelineInvoiceData = built.parentInvoices;
+            pipelineExpenseData = built.parentExpenses;
+            pipelineChildRows = built.childRows;
+          }
+
+          const copyLog = copyPipelineJobToConfirmedPure_({
+            repo,
+            confirmedHeaders,
+            isTargetJobCosting,
+            details: jobDetails,
+            pipelineInvoices: pipelineInvoiceData,
+            pipelineExpenses: pipelineExpenseData,
+            retainerDay,
+            defaultDays,
+            pipelineChildRows,
+            nowDate,
+            keyInfoGrid,
+          });
+
+          if (!copyLog.includes("Error") && !copyLog.includes("Skipped")) {
+            if (!pipelineInvoiceData) {
+              result.needsGapAudit = true;
+            }
+            if (copiedStatusColDest > 0 && targetPlaced?.job) {
+              repo.syncJobRawScalars(targetPlaced.job, { copied_to_confirmed: "Yes" });
+              repo.upsertJob("Pipeline", targetPlaced.job);
+              result.jobsToCheck.push(uniqueIdToFind);
+            }
+            wasUpdated = true;
+          }
+          result.logs.push(copyLog);
+        }
+      }
+    }
+
+    if (wasUpdated) result.count++;
+    crmCompAcc.setCell(i + 6, checkboxCol, false);
+  }
+
+  return result;
+}
+
+function searchIdSafe_(s) {
+  return String(s || "").trim().toUpperCase();
+}
+
+function processInstantConfirmedJobsPure_({
+  repo,
+  crmCompGrid,
+  crmListGrid,
+  keyInfoGrid,
+  alertGrid,
+  nowDate = new Date(),
+  pausedConfirmedCodes = null,
+}) {
+  const instantLogs = [];
+  const alertAcc = makeGridAdapter_(alertGrid);
+  const crmCompAcc = makeGridAdapter_(crmCompGrid);
+  const crmListAcc = makeGridAdapter_(crmListGrid);
+
+  const monthsBack = parseInt(alertAcc.getA1("B55"), 10) || 0;
+  const retainerDay = parseInt(alertAcc.getA1("B51"), 10) || 0;
+  const defaultDays = parseInt(alertAcc.getA1("B52"), 10) || 30;
+  let cutoffDate = null;
+  if (monthsBack > 0) {
+    cutoffDate = new Date(nowDate);
+    cutoffDate.setMonth(cutoffDate.getMonth() - monthsBack);
+    cutoffDate.setHours(0, 0, 0, 0);
+  }
+
+  const rawLike = String(crmListAcc.getA1("DD2")).trim();
+  const rawIncl = String(crmListAcc.getA1("DF2")).trim();
+  const logicType = String(crmListAcc.getA1("DH2")).trim().toLowerCase();
+
+  let op = "=";
+  const opMatch = rawLike.match(/^[<>=]+/);
+  if (opMatch) op = opMatch[0];
+
+  let val = 0;
+  const valMatch = rawLike.match(/[\d.]+/);
+  if (valMatch) {
+    val = parseFloat(valMatch[0]);
+    if (rawLike.includes("%")) val = val / 100;
+  }
+
+  const inclStatuses = rawIncl ? rawIncl.toLowerCase().split(",").map((s) => s.trim()).filter(String) : [];
+  const hasStatusRule = rawIncl !== "";
+
+  const lastRow = crmCompAcc.getLastRow();
+  if (lastRow < 6) return { needsGapAudit: false, logs: instantLogs };
+
+  const rawData = crmCompAcc.getValues(6, 1, lastRow - 5, 13);
+
+  const kiAcc = makeGridAdapter_(keyInfoGrid);
+  const isPipeJobCosting = Boolean(
+    repo.pipelineJobs.some((j) => j.is_job_costing) ||
+      String(kiAcc.getA1("D11") || "").trim().toLowerCase() === "jobcosting"
+  );
+  const isConfJobCosting = Boolean(
+    repo.confirmedJobs.some((j) => j.is_job_costing) ||
+      String(kiAcc.getA1("D11") || "").trim().toLowerCase() === "jobcosting"
+  );
+  const pipeHeadersRow = buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: isPipeJobCosting });
+  const confirmedHeaders = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isConfJobCosting });
+  const isTargetJobCosting = isJobCostingSheet_(confirmedHeaders, kiAcc);
+  const { norm: normalizeHdr } = buildSourceHeaderIndexMap_(pipeHeadersRow);
+  const pipeHeadersNorm = pipeHeadersRow.map(normalizeHdr);
+
+  const pipeCodes = new Set(repo.pipelineJobs.map((j) => String(j.project_code || "").trim()).filter(Boolean));
+  const confCodes = new Set(repo.confirmedJobs.map((j) => String(j.project_code || "").trim()).filter(Boolean));
+
+  const { placed: pipePlaced, maxRow: pipeMaxRow } = getTabRowPlacement_(repo, "Pipeline");
+  let nextAvailableRow = Math.max(3, pipeMaxRow + 1);
+  let createdJobsCount = 0;
+
+  const instantBlankCodeCandidates = [];
+  for (const pj of pipePlaced) {
+    const code = String(pj.job.project_code || "").trim();
+    if (code) continue;
+    const client = String(pj.job.customer_name || "").trim();
+    const job = String(pj.job.job_name || "").trim();
+    if (!client && !job) continue;
+    instantBlankCodeCandidates.push({
+      rowNum: pj.baseRow,
+      jobObj: pj.job,
+      claimed: false,
+      client,
+      job,
+      revenue: readJobColForComparison_(pj.job, isPipeJobCosting ? 8 : 32),
+      startDate: readJobColForComparison_(pj.job, isPipeJobCosting ? 5 : 37),
+      endDate: readJobColForComparison_(pj.job, isPipeJobCosting ? 6 : 38),
+      likelihood: readJobColForComparison_(pj.job, 39),
+    });
+  }
+
+  for (const row of rawData) {
+    const [client, job, projCode, revenue, directCosts, startDate, endDate, likelihood, status, jobType, leadSrc, dateAdded, prodLine] = row;
+    const codeStr = String(projCode).trim();
+    if (!codeStr) continue;
+
+    if (cutoffDate && startDate) {
+      const startObj = parseDateAny_(startDate);
+      if (startObj && startObj < cutoffDate) continue;
+    }
+
+    const hasLikeRule = Boolean(rawLike && valMatch);
+    let fb = parseFloat(likelihood) || 0;
+    if (String(likelihood).includes("%")) fb = fb / 100;
+
+    let likeCond = false;
+    if (hasLikeRule) {
+      if (op === "<") likeCond = fb < val;
+      else if (op === "<=") likeCond = fb <= val;
+      else if (op === ">") likeCond = fb > val;
+      else if (op === ">=") likeCond = fb >= val;
+      else likeCond = fb === val;
+    } else if (logicType === "and" && hasStatusRule) {
+      likeCond = true;
+    }
+
+    const statStr = String(status).trim().toLowerCase();
+    let statCond = logicType === "and" && hasLikeRule;
+    if (hasStatusRule) {
+      statCond = inclStatuses.some((s) => statStr.includes(s));
+    }
+
+    const isConfirmed =
+      hasLikeRule || hasStatusRule ? (logicType === "or" ? likeCond || statCond : likeCond && statCond) : false;
+
+    if (!isConfirmed) continue;
+
+    let inPipe = pipeCodes.has(codeStr);
+    const inConf = confCodes.has(codeStr);
+
+    if (!inPipe && !inConf && instantBlankCodeCandidates.length > 0) {
+      const matchedPipeCand = findClearBlankCodePipelineMatch_(
+        instantBlankCodeCandidates,
+        { code: codeStr, client, job, revenue, startDate, endDate, likelihood },
+        null
+      );
+      if (matchedPipeCand) {
+        matchedPipeCand.claimed = true;
+        writeJobColFromCrmCell_(repo, matchedPipeCand.jobObj, 2, codeStr, { isTextCol: true });
+        repo.upsertJob("Pipeline", matchedPipeCand.jobObj);
+        pipeCodes.add(codeStr);
+        inPipe = true;
+        instantLogs.push(`[CRM Pipeline] Auto-linked existing Row ${matchedPipeCand.rowNum} (${client} | ${job}) -> ${codeStr}`);
+      }
+    }
+
+    if (!inPipe && !inConf) {
+      const nextSort = repo.pipelineJobs.reduce((mx, j) => Math.max(mx, Number(j.sort_order) || 0), -1) + 1;
+      const newPipeJob = {
+        id: repo.newUuid(),
+        client_id: repo.clientId,
+        client_name: repo.clientName,
+        tab_type: "pipeline",
+        retainer_series_id: null,
+        retainer_period_ym: "",
+        sort_order: nextSort,
+        sheet_row_num: nextAvailableRow++,
+        sheet_child_row_count: 0,
+        customer_name: "",
+        job_name: "",
+        project_code: "",
+        lead_owner: "",
+        date_confirmed: "",
+        lead_source: "",
+        job_type: "Project",
+        product_line: "",
+        vat_applicable: "Yes",
+        revenue: 0,
+        direct_costs: 0,
+        recharged_expenses: 0,
+        start_date: "",
+        end_date: "",
+        no_end_date: false,
+        likelihood_pct: 1,
+        copied_to_confirmed: "",
+        is_job_costing: isPipeJobCosting,
+        jc_start_date: "",
+        jc_end_date: "",
+        jc_fixed_variable: "",
+        jc_job_revenue: null,
+        jc_likelihood_input: null,
+        jc_contractor_costs: null,
+        jc_external_costs: null,
+        jc_prop_succ_fee_pct: null,
+        jc_prop_succ_fee_rec: "",
+        jc_inv_no: "",
+        uneven_split: "",
+        raw_scalars: {},
+        extra_fields: {},
+        custom_formulas: {},
+        cell_notes: {},
+        field_formulas: {},
+        field_notes: {},
+        semantic_formulas: {},
+      };
+      if (isPipeJobCosting) ensureJobCostingSemanticFormulasLocal_(newPipeJob, false, false);
+
+      const cleanRevenue = parseFloat(String(revenue).replace(/[^0-9.-]/g, "")) || 0;
+      const vatStatus = cleanRevenue > 0 ? "Yes" : "No";
+      const dynamicPayload = {};
+
+      const setPipeHeaderVal = (possibleHeaders, insertVal) => {
+        const str = String(insertVal).trim().toUpperCase();
+        if (insertVal === "" || str === "IGNORE" || str === "<IGNORE>") return;
+        for (const ph of possibleHeaders) {
+          const colIdx = pipeHeadersNorm.indexOf(normalizeHdr(ph));
+          if (colIdx !== -1) {
+            const isCrmTextCol = [1, 2, 3, 5, 37].includes(colIdx + 1);
+            writeJobColFromCrmCell_(repo, newPipeJob, colIdx, insertVal, { isTextCol: isCrmTextCol });
+            if (pipeHeadersRow[colIdx]) dynamicPayload[pipeHeadersRow[colIdx]] = insertVal;
+            break;
+          }
+        }
+      };
+
+      setPipeHeaderVal(["Client"], client);
+      setPipeHeaderVal(["Job name", "Job"], job);
+      setPipeHeaderVal(["Project code", "Code", "Job ID"], projCode);
+      if (isPipeJobCosting) {
+        setPipeHeaderVal(["Job revenue"], revenue);
+        setPipeHeaderVal(["Date job will start"], startDate);
+        setPipeHeaderVal(["Date job will end"], endDate);
+      } else {
+        setPipeHeaderVal(["Revenue", "Revenue (Proj total / Ongoing pm) - excl VAT"], revenue);
+        setPipeHeaderVal(["Direct costs", "Direct costs (proj total / ongoing pm) - excl vat"], directCosts);
+        setPipeHeaderVal(["Start date"], startDate);
+        setPipeHeaderVal(["End date"], endDate);
+      }
+      setPipeHeaderVal(["% likel.", "Likelihood", "Probability"], 1);
+      setPipeHeaderVal(["Status"], status);
+      setPipeHeaderVal(["Project / retainer", "Job Type", "Type"], jobType);
+      setPipeHeaderVal(["Lead src", "Lead source"], leadSrc);
+      setPipeHeaderVal(["Date added", "Date added to pipeline", "Date originally added to pipeline"], dateAdded);
+      setPipeHeaderVal(["Prod. line", "Product line"], prodLine);
+      setPipeHeaderVal(["VAT", "VAT?"], vatStatus);
+
+      if (isPipeJobCosting) {
+        evaluateJobSemanticFormulasInMemory({
+          job: newPipeJob,
+          invoices: [],
+          expenses: [],
+          tenantKeyInfo: repo.tenantKeyInfo,
+        });
+      }
+      repo.upsertJob("Pipeline", newPipeJob);
+
+      const jobDetails = {
+        client,
+        jobName: job,
+        projCode: codeStr,
+        revenue,
+        startDate,
+        endDate,
+        jobType: jobType || "Project",
+        dateConf: new Date(nowDate),
+        dynamicPayload,
+      };
+
+      const isPausedConfirmed =
+        pausedConfirmedCodes instanceof Set && pausedConfirmedCodes.has(codeStr.toUpperCase());
+      if (isPausedConfirmed) {
+        instantLogs.push(
+          `[CRM Closed-Month Guard] Added Pipeline Job ${formatLogField_(client)} | ${formatLogField_(job)} (${codeStr}) but paused copying to Confirmed because dates fall in an already-closed month.`
+        );
+      } else {
+        let copyLog = "";
+        let copySuccess = false;
+        try {
+          copyLog = copyPipelineJobToConfirmedPure_({
+            repo,
+            confirmedHeaders,
+            isTargetJobCosting,
+            details: jobDetails,
+            pipelineInvoices: null,
+            pipelineExpenses: null,
+            retainerDay,
+            defaultDays,
+            pipelineChildRows: null,
+            nowDate,
+            keyInfoGrid,
+          });
+          if (copyLog && !copyLog.toLowerCase().includes("error")) copySuccess = true;
+        } catch (copyErr) {
+          copyLog = `Error copying to Confirmed: ${copyErr.message}`;
+        }
+        if (copySuccess) {
+          repo.syncJobRawScalars(newPipeJob, { copied_to_confirmed: "Yes" });
+          repo.upsertJob("Pipeline", newPipeJob);
+          instantLogs.push(
+            `[CRM Pipeline -> Confirmed] Auto-copied 100% Won Job: ${formatLogField_(client)} | ${formatLogField_(job)} (${codeStr})`
+          );
+          confCodes.add(codeStr);
+          createdJobsCount++;
+        } else {
+          instantLogs.push(`[CRM Error] Added Pipeline Job ${codeStr} but failed to copy to Confirmed: ${copyLog}`);
+        }
+      }
+      pipeCodes.add(codeStr);
+    } else if (inPipe && !inConf) {
+      if (pausedConfirmedCodes instanceof Set && pausedConfirmedCodes.has(codeStr.toUpperCase())) {
+        instantLogs.push(
+          `[CRM Closed-Month Guard] Paused copying 100% Won Job ${formatLogField_(client)} | ${formatLogField_(job)} (${codeStr}) to Confirmed because dates fall in an already-closed month.`
+        );
+        continue;
+      }
+      const existingPipeJob = repo.pipelineJobs.find(
+        (pj) => String(pj.project_code || "").trim().toUpperCase() === codeStr
+      );
+      if (existingPipeJob) {
+        const currentCopiedVal = String(existingPipeJob.copied_to_confirmed || "").trim().toLowerCase();
+        if (currentCopiedVal === "yes") continue;
+
+        const dynamicPayload = {};
+        pipeHeadersRow.forEach((h, colIdx) => {
+          const v = readJobColForComparison_(existingPipeJob, colIdx);
+          if (h && v !== "") dynamicPayload[h] = v;
+        });
+        const jobDetails = {
+          client: existingPipeJob.customer_name || client,
+          jobName: existingPipeJob.job_name || job,
+          projCode: codeStr,
+          revenue: readJobColForComparison_(existingPipeJob, isPipeJobCosting ? 8 : 32) || revenue,
+          startDate: readJobColForComparison_(existingPipeJob, isPipeJobCosting ? 5 : 37) || startDate,
+          endDate: readJobColForComparison_(existingPipeJob, isPipeJobCosting ? 6 : 38) || endDate,
+          jobType: existingPipeJob.job_type || jobType || "Project",
+          dateConf: new Date(nowDate),
+          dynamicPayload,
+        };
+
+        let copyLog = "";
+        let copySuccess = false;
+        try {
+          copyLog = copyPipelineJobToConfirmedPure_({
+            repo,
+            confirmedHeaders,
+            isTargetJobCosting,
+            details: jobDetails,
+            pipelineInvoices: null,
+            pipelineExpenses: null,
+            retainerDay,
+            defaultDays,
+            pipelineChildRows: null,
+            nowDate,
+            keyInfoGrid,
+          });
+          if (copyLog && !copyLog.toLowerCase().includes("error")) copySuccess = true;
+        } catch (copyErr) {
+          copyLog = `Error copying to Confirmed: ${copyErr.message}`;
+        }
+
+        if (copySuccess) {
+          repo.syncJobRawScalars(existingPipeJob, { copied_to_confirmed: "Yes" });
+          repo.upsertJob("Pipeline", existingPipeJob);
+          confCodes.add(codeStr);
+          createdJobsCount++;
+          instantLogs.push(
+            `[CRM Pipeline -> Confirmed] Auto-copied missing 100% Won Job: ${formatLogField_(jobDetails.client)} | ${formatLogField_(jobDetails.jobName)} (${codeStr})`
+          );
+        } else {
+          instantLogs.push(`[CRM Error] Recovery copy to Confirmed failed for ${codeStr}: ${copyLog}`);
+        }
+      }
+    }
+  }
+
+  return { needsGapAudit: createdJobsCount > 0, logs: instantLogs };
+}
+
+async function processCrmWorkflowPure_({
+  repo,
+  alertGrid,
+  keyInfoGrid,
+  stageName,
+  evalCrmCompFn,
+  nowDate = new Date(),
+  pausedConfirmedCodes = null,
+}) {
+  const kiAcc = makeGridAdapter_(keyInfoGrid);
+  const alertAcc = makeGridAdapter_(alertGrid);
+  const configuredCrmMode = String(kiAcc.getA1("Q9") || "").trim().toLowerCase();
+  if (stageName === "Confirmed" && configuredCrmMode !== "pipeandconf" && configuredCrmMode !== "confirmed") {
+    return {
+      updated: 0,
+      dashDisc: 0,
+      appDisc: 0,
+      jobsToCheck: [],
+      revertedJobs: [],
+      deletedJobs: [],
+      skippedRows: 0,
+      logs: [],
+      needsGapAudit: false,
+      lastCrmCompGrid: null,
+      lastCrmListGrid: null,
+    };
+  }
+
+  const valB55 = alertAcc.getA1("B55");
+  const valB56 = alertAcc.getA1("B56");
+  const CONFIG_RANGES = {
+    Pipeline: { Dashboard: "A59:B66", App: "A72:B79" },
+    Confirmed: { Dashboard: "D59:E66", App: "D72:E79" },
+  };
+
+  let curEval = evalCrmCompFn({ lookbackA2: valB55, stageB2: stageName, e2Value: true });
+  let crmCompGrid = curEval.CRMComp;
+
+  const getSectionColumnMap = (grid) => {
+    const sectionHeaders = grid[3] || [];
+    const colHeaders = grid[4] || [];
+    const VALID_SECTIONS = ["Dashboard compare", "Actions required", "CRM compare", "Actions required 2"];
+    const colToSectionMap = new Array(sectionHeaders.length);
+    for (let i = 0; i < sectionHeaders.length; i++) {
+      const sec = String(sectionHeaders[i] || "").trim();
+      if (VALID_SECTIONS.some((vs) => vs.toLowerCase() === sec.toLowerCase())) {
+        colToSectionMap[i] = sec.toLowerCase();
+      } else {
+        colToSectionMap[i] = i > 0 ? colToSectionMap[i - 1] : "";
+      }
+    }
+    const getIndexesInSec = (targetSection, targetHeaders) => {
+      const indexes = [];
+      for (let i = 0; i < colHeaders.length; i++) {
+        if (colToSectionMap[i] === targetSection.toLowerCase()) {
+          const h = String(colHeaders[i] || "").trim();
+          if (targetHeaders.includes(h)) indexes.push(i);
+        }
+      }
+      return indexes;
+    };
+    return { getIndexesInSec };
+  };
+
+  let totalUpdatedThisRun = 0;
+  const jobsToCheckList = [];
+  const revertedJobsList = [];
+  const deletedJobsList = [];
+  const logsList = [];
+  let needsGapAuditFlag = false;
+  let lastError = null;
+
+  // LEFT PASS
+  {
+    const { getIndexesInSec } = getSectionColumnMap(crmCompGrid);
+    const dashSettings = getDiscrepancySettings_(alertAcc, CONFIG_RANGES[stageName].Dashboard);
+    const dashIncIdx = getIndexesInSec("dashboard compare", dashSettings.include);
+    const dashExcIdx = getIndexesInSec("dashboard compare", dashSettings.exclude);
+    const dashPushIndexes = getIndexesInSec("dashboard compare", ["Update?", "Push?"]);
+    const dashPushIndex = dashPushIndexes.length > 0 ? dashPushIndexes[0] : -1;
+
+    if (dashPushIndex !== -1) {
+      let ticked = 0;
+      for (let i = 5; i < crmCompGrid.length; i++) {
+        const row = crmCompGrid[i] || [];
+        if (dashExcIdx.some((idx) => row[idx] === 1)) continue;
+        if (dashIncIdx.some((idx) => row[idx] === 1)) {
+          while (row.length <= dashPushIndex) row.push("");
+          row[dashPushIndex] = true;
+          crmCompGrid[i] = row;
+          ticked++;
+        }
+      }
+      if (ticked > 0) {
+        const res = updateCheckedRowsOnRepo_({
+          repo,
+          side: "left",
+          crmCompGrid,
+          alertGrid,
+          keyInfoGrid,
+          expectedStageName: stageName,
+          nowDate,
+          pausedConfirmedCodes,
+        });
+        totalUpdatedThisRun += res.count || 0;
+        if (res.jobsToCheck) jobsToCheckList.push(...res.jobsToCheck);
+        if (res.revertedJobs) revertedJobsList.push(...res.revertedJobs);
+        if (res.deletedJobs) deletedJobsList.push(...res.deletedJobs);
+        if (res.logs?.length) logsList.push(...res.logs);
+        if (res.needsGapAudit) needsGapAuditFlag = true;
+        if (res.hasError || res.error) lastError = res.error || "Left CRM update error";
+        if (res.massDeleteBlocked) {
+          return {
+            updated: totalUpdatedThisRun,
+            dashDisc: 0,
+            appDisc: 0,
+            jobsToCheck: jobsToCheckList,
+            revertedJobs: revertedJobsList,
+            deletedJobs: deletedJobsList,
+            skippedRows: 0,
+            logs: logsList,
+            needsGapAudit: false,
+            hasError: true,
+            massDeleteBlocked: true,
+            error: lastError,
+          };
+        }
+      }
+    }
+  }
+
+  // Mid-point recompute from in-memory entities if Left made updates
+  if (totalUpdatedThisRun > 0) {
+    curEval = evalCrmCompFn({ lookbackA2: valB55, stageB2: stageName, e2Value: true });
+    crmCompGrid = curEval.CRMComp;
+  }
+
+  // RIGHT PASS
+  let updatedRight = 0;
+  {
+    const { getIndexesInSec } = getSectionColumnMap(crmCompGrid);
+    const appSettings = getDiscrepancySettings_(alertAcc, CONFIG_RANGES[stageName].App);
+    const crmIncIdx = getIndexesInSec("crm compare", appSettings.include);
+    const crmExcIdx = getIndexesInSec("crm compare", appSettings.exclude);
+    const crmPushIndexes = getIndexesInSec("crm compare", ["Push?"]);
+    const crmPushIndex = crmPushIndexes.length > 0 ? crmPushIndexes[0] : -1;
+
+    if (crmPushIndex !== -1) {
+      let ticked = 0;
+      for (let i = 5; i < crmCompGrid.length; i++) {
+        const row = crmCompGrid[i] || [];
+        if (crmExcIdx.some((idx) => row[idx] === 1)) continue;
+        if (crmIncIdx.some((idx) => row[idx] === 1)) {
+          while (row.length <= crmPushIndex) row.push("");
+          row[crmPushIndex] = true;
+          crmCompGrid[i] = row;
+          ticked++;
+        }
+      }
+      if (ticked > 0) {
+        const res = updateCheckedRowsOnRepo_({
+          repo,
+          side: "right",
+          crmCompGrid,
+          alertGrid,
+          keyInfoGrid,
+          expectedStageName: stageName,
+          nowDate,
+          pausedConfirmedCodes,
+        });
+        updatedRight = res.count || 0;
+        totalUpdatedThisRun += updatedRight;
+        if (res.jobsToCheck) jobsToCheckList.push(...res.jobsToCheck);
+        if (res.revertedJobs) revertedJobsList.push(...res.revertedJobs);
+        if (res.deletedJobs) deletedJobsList.push(...res.deletedJobs);
+        if (res.logs?.length) logsList.push(...res.logs);
+        if (res.needsGapAudit) needsGapAuditFlag = true;
+        if (res.hasError || res.error) lastError = lastError || res.error || "Right CRM update error";
+        if (res.massDeleteBlocked) {
+          return {
+            updated: totalUpdatedThisRun,
+            dashDisc: 0,
+            appDisc: 0,
+            jobsToCheck: jobsToCheckList,
+            revertedJobs: revertedJobsList,
+            deletedJobs: deletedJobsList,
+            skippedRows: 0,
+            logs: logsList,
+            needsGapAudit: false,
+            hasError: true,
+            massDeleteBlocked: true,
+            error: lastError,
+          };
+        }
+      }
+    }
+  }
+
+  if (updatedRight > 0) {
+    curEval = evalCrmCompFn({ lookbackA2: valB55, stageB2: stageName, e2Value: true });
+    crmCompGrid = curEval.CRMComp;
+  }
+
+  const skippedCount = makeGridAdapter_(crmCompGrid).getA1("V4") || 0;
+
+  if (totalUpdatedThisRun > 0 && valB55 !== valB56) {
+    curEval = evalCrmCompFn({ lookbackA2: valB56, stageB2: stageName, e2Value: true });
+    crmCompGrid = curEval.CRMComp;
+  }
+
+  const { getIndexesInSec } = getSectionColumnMap(crmCompGrid);
+  const dashMismatchHeaders = [
+    "Missing job?", "Missing job", "Client mismatch?", "Job name mismatch?",
+    "Revenue mismatch?", "Start date mismatch?", "End date mismatch?", "% likel. mismatch",
+  ];
+  const crmMismatchHeaders = [
+    "Client mismatch?", "Job name mismatch?", "Revenue mismatch?",
+    "Start date mismatch?", "End date mismatch?", "% likel. mismatch",
+  ];
+  const allDashIdx = getIndexesInSec("dashboard compare", dashMismatchHeaders);
+  const allAppIdx = getIndexesInSec("crm compare", crmMismatchHeaders);
+
+  const dashDiscCount = countRowsWithFlags_(crmCompGrid, 5, allDashIdx);
+  const appDiscCount = countRowsWithFlags_(crmCompGrid, 5, allAppIdx);
+
+  if (totalUpdatedThisRun > 0 && valB55 !== valB56) {
+    curEval = evalCrmCompFn({ lookbackA2: valB55, stageB2: stageName, e2Value: true });
+  }
+
+  return {
+    updated: totalUpdatedThisRun,
+    dashDisc: dashDiscCount,
+    appDisc: appDiscCount,
+    jobsToCheck: [...new Set(jobsToCheckList)],
+    revertedJobs: [...new Set(revertedJobsList)],
+    deletedJobs: [...new Set(deletedJobsList)],
+    skippedRows: skippedCount,
+    logs: logsList,
+    needsGapAudit: needsGapAuditFlag,
+    hasError: Boolean(lastError),
+    error: lastError,
+    lastCrmCompGrid: curEval.CRMComp,
+    lastCrmListGrid: curEval.CRMList,
+  };
+}
+
+/**
+ * Pure-Entity replacement for `runNativeCrmSequenceDirect`.
+ */
+export async function runPureCrmSequenceDirect(
+  ctx,
+  {
+    dryRun = false,
+    userEmail = "System",
+    onProgress = null,
+    allowCrmSwingOverride = false,
+    overrideApprovedBy = "",
+    nowDate = new Date(),
+    skipPull = false,
+    repoOverride = null,
+  } = {}
+) {
+  const progress = async (message) => {
+    if (typeof onProgress === "function") {
+      await Promise.resolve(onProgress({ stage: "crm", message, done: false })).catch(() => {});
+    }
+  };
+
+  const repo =
+    repoOverride ||
+    (await loadPureAutomatorRepo(ctx, {
+      includeConfirmed: true,
+      includePipeline: true,
+      includeOutgoings: true,
+      includeMasterTables: ["crmDeals"],
+    }));
+
+  let masterBundle = repo.masterBundle;
+  const cfg = masterBundle?.config || {};
+  const keyInfoGrid = cloneGrid_(cfg.master_key_info_grid || []);
+  const alertGrid = cloneGrid_(cfg.data_chg_alert_grid || []);
+  const kiAcc = makeGridAdapter_(keyInfoGrid);
+  const alertAcc = makeGridAdapter_(alertGrid);
+
+  let updateCount = 0;
+  let isSuccess = true;
+  let msg = "";
+  let hasCrmErrors = false;
+  let firstCrmError = "";
+  let summaryText = "";
+  let crmSyncBlocked = null;
+  let crmDealsPulled = 0;
+  const logs = [];
+  let massDeleteAborted = false;
+
+  // Lock DataChgAlert!H4 = "YES", I4 = nowDate
+  alertAcc.setCell(4, 8, "YES");
+  alertAcc.setCell(4, 9, nowDate);
+  if (!dryRun) {
+    await syncMasterContextGridsToConfig(ctx, { DataChgAlert: alertGrid }).catch(() => {});
+  }
+
+  let workingCrmCompGrid = cloneGrid_(buildMasterComparisonSeedGridsFromBundle(masterBundle).CRMComp || []);
+  let workingCrmListGrid = cloneGrid_(buildMasterComparisonSeedGridsFromBundle(masterBundle).CRMList || []);
+
+  try {
+    await progress("Starting CRM sequence...");
+
+    if (allowCrmSwingOverride && !dryRun) {
+      await persistConnectorScriptProperties(ctx, {
+        CRM_SYNC_SWING_OVERRIDE_ONCE: JSON.stringify({
+          approvedBy: String(overrideApprovedBy || userEmail || "PMA User").slice(0, 120),
+          approvedAt: nowDate.toISOString(),
+          expiresAt: Date.now() + 15 * 60 * 1000,
+        }),
+      }).catch(() => {});
+    }
+
+    const crmMode = String(kiAcc.getA1("Q9") || "").trim();
+
+    // PRE-PULL SNAPSHOT
+    const prePullRawTabs = buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["DataFromCRM"]));
+    const prePullDataFromCrmGrid = cloneGrid_(prePullRawTabs.DataFromCRM || []);
+    crmDealsPulled = Math.max(0, prePullDataFromCrmGrid.length - 1);
+
+    const beforeCrmMap = new Map();
+    let crmHeaders = [];
+    let crmColIndices = { idIdx: 0, clientIdx: -1, jobIdx: -1, valueIdx: -1, statusIdx: -1 };
+    if (prePullDataFromCrmGrid.length > 1 && (prePullDataFromCrmGrid[0] || []).length > 0) {
+      crmHeaders = prePullDataFromCrmGrid[0];
+      crmColIndices = getCrmColumnIndices_(crmHeaders);
+      for (let i = 1; i < prePullDataFromCrmGrid.length; i++) {
+        const r = prePullDataFromCrmGrid[i];
+        const id = String(r?.[crmColIndices.idIdx] || "").trim();
+        if (id) beforeCrmMap.set(id, r);
+      }
+    } else if (prePullDataFromCrmGrid.length === 1 && (prePullDataFromCrmGrid[0] || []).length > 0) {
+      crmHeaders = prePullDataFromCrmGrid[0];
+      crmColIndices = getCrmColumnIndices_(crmHeaders);
+    }
+
+    while (workingCrmCompGrid.length <= 3) workingCrmCompGrid.push([]);
+    while (workingCrmCompGrid[3].length <= 20) workingCrmCompGrid[3].push("");
+    workingCrmCompGrid[3][20] = "Yes";
+
+    await progress("Downloading fresh opportunities from CRM...");
+
+    let pullRes = null;
+    let crmPullError = null;
+    let crmHardBlockedError = null;
+    try {
+      const overrideProps = allowCrmSwingOverride
+        ? {
+            CRM_SYNC_SWING_OVERRIDE_ONCE: JSON.stringify({
+              approvedBy: String(overrideApprovedBy || userEmail || "PMA User").slice(0, 120),
+              approvedAt: nowDate.toISOString(),
+              expiresAt: Date.now() + 15 * 60 * 1000,
+            }),
+          }
+        : null;
+      pullRes = skipPull
+        ? { success: true, tool: "none", nextGrid: prePullDataFromCrmGrid }
+        : await pullNativeCrmDeals(ctx, {
+            persistToDb: !dryRun,
+            skipComparisonRecompute: true,
+            keyInfoOverride: keyInfoGrid,
+            existingGridOverride: prePullDataFromCrmGrid,
+            ...(overrideProps ? { scriptPropsOverride: overrideProps } : {}),
+            nowDate,
+          });
+      if ((pullRes?.blocked || pullRes?.syncBlocked) && pullRes?.blockInfo) {
+        crmSyncBlocked = pullRes.blockInfo;
+      } else if (pullRes?.blocked || pullRes?.syncBlocked) {
+        crmHardBlockedError = pullRes?.lastError || "Native CRM pull blocked by safety circuit breaker.";
+        crmPullError = crmHardBlockedError;
+      } else if (!pullRes?.success) {
+        crmPullError = pullRes?.lastError || "Native CRM pull failed.";
+      }
+    } catch (pullErr) {
+      crmPullError = pullErr.message;
+    }
+
+    if (crmSyncBlocked) {
+      workingCrmCompGrid[3][20] = "No";
+      const sign = crmSyncBlocked.delta >= 0 ? "+" : "";
+      const blockSummary = `CRM sync paused (job count changed by >${crmSyncBlocked.thresholdPct}%)`;
+      const blockDetails =
+        `[CRM Sync Guard] Sync paused: ${crmSyncBlocked.crmTool} returned ${crmSyncBlocked.incomingCount} jobs vs ${crmSyncBlocked.existingCount} currently synced (${sign}${crmSyncBlocked.delta} jobs, ${sign}${crmSyncBlocked.pctChange}%; threshold ±${crmSyncBlocked.thresholdPct}%). Existing Pulse data was left unchanged. Fix CRM filters or approve override in PMA Alerts to proceed.`;
+      summaryText = blockSummary;
+      logs.push(blockDetails);
+      isSuccess = true;
+      msg = blockSummary;
+      await progress(blockSummary);
+
+      if (!dryRun) {
+        await insertAutomationLogEntries(
+          ctx,
+          [{ timestamp: nowDate.toISOString(), category: "CRM", summary: blockSummary, details: blockDetails }],
+          { source: "automator" }
+        ).catch(() => {});
+      }
+    } else if (crmHardBlockedError) {
+      if (workingCrmCompGrid[3]) workingCrmCompGrid[3][20] = "No";
+      hasCrmErrors = true;
+      isSuccess = false;
+      firstCrmError = `Error: CRM Download - ${crmHardBlockedError}`;
+      msg = firstCrmError;
+      summaryText = "Error: CRM Download";
+      logs.push(firstCrmError);
+      await progress(summaryText);
+
+      if (!dryRun) {
+        await insertAutomationLogEntries(
+          ctx,
+          [{ timestamp: nowDate.toISOString(), category: "CRM", summary: summaryText, details: logs.join("\n") }],
+          { source: "automator" }
+        ).catch(() => {});
+      }
+    } else {
+      if (!dryRun && pullRes?.success && pullRes?.tool !== "none") {
+        invalidateClientRelationalMasterCache(ctx.clientName);
+        masterBundle = await preloadClientRelationalMasterBundle(ctx, { source: "db", tables: ["crmDeals"] });
+        repo.masterBundle = masterBundle;
+        const refreshedAlertGrid = masterBundle?.config?.data_chg_alert_grid;
+        if (Array.isArray(refreshedAlertGrid) && refreshedAlertGrid.length > 0) {
+          for (let r = 0; r < refreshedAlertGrid.length; r++) {
+            alertGrid[r] = [...refreshedAlertGrid[r]];
+          }
+        }
+      }
+
+      const freshDataFromCrmGrid = Array.isArray(pullRes?.nextGrid)
+        ? pullRes.nextGrid
+        : buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["DataFromCRM"])).DataFromCRM || prePullDataFromCrmGrid;
+      crmDealsPulled = Math.max(0, freshDataFromCrmGrid.length - 1);
+
+      let effectiveMasterBundle = masterBundle;
+      if (dryRun && Array.isArray(pullRes?.nextGrid) && pullRes.nextGrid.length > 0 && pullRes?.tool !== "none") {
+        effectiveMasterBundle = {
+          ...(masterBundle || {}),
+          config: {
+            ...(masterBundle?.config || {}),
+            crm_raw_headers: freshDataFromCrmGrid[0] || [],
+          },
+          crmDeals: freshDataFromCrmGrid.slice(1).map((row, idx) => ({
+            id: null,
+            sort_order: idx + 2,
+            sheet_row_num: idx + 2,
+            raw_row: row,
+          })),
+        };
+      }
+
+      const postPullScriptProps = masterBundle?.config?.script_properties || cfg.script_properties || {};
+      const closedMonthsMeta = await loadClientClosedMonthsMeta(ctx, { keyInfoGrid }).catch(() => null);
+      const crmSanitizerContext = {
+        ...extractCrmSanitizerTenantConfig({
+          keyInfoGrid,
+          dataChgAlertGrid: alertGrid,
+          todaySerial: todaySerialLondon(nowDate),
+        }),
+        collector: new Map(),
+        pausedConfirmedCodes: new Set(),
+        activeRawFingerprintsByCode: new Map(),
+        scriptProperties: postPullScriptProps,
+        parsedProps: parseCrmSanitizerProps(postPullScriptProps),
+        existingPulseJobsByCode: buildExistingPulseJobsByCodeFromEntityInputs_(repo.buildComparisonEntityInputs()),
+        closedMonthsMeta,
+        crmTool: String(kiAcc.getA1("Q8") || "CRM").trim() || "CRM",
+        nowDate,
+        todaySerial: todaySerialLondon(nowDate),
+      };
+
+      const evalCrmCompFn = ({ lookbackA2, stageB2, e2Value = true }) => {
+        while (workingCrmCompGrid.length <= 1) workingCrmCompGrid.push([]);
+        while (workingCrmCompGrid[1].length <= 4) workingCrmCompGrid[1].push("");
+        workingCrmCompGrid[1][0] = lookbackA2;
+        workingCrmCompGrid[1][1] = stageB2;
+        workingCrmCompGrid[1][4] = e2Value;
+
+        const entityInputs = repo.buildComparisonEntityInputs();
+        crmSanitizerContext.existingPulseJobsByCode = buildExistingPulseJobsByCodeFromEntityInputs_(entityInputs);
+
+        const domainRes = evaluateRelationalCrmDomain({
+          clientId: repo.clientId,
+          clientName: repo.clientName,
+          masterBundle: effectiveMasterBundle,
+          confCalcsGrid: [],
+          pipeCalcsGrid: [],
+          dataChgAlertGrid: alertGrid,
+          keyInfoGrid,
+          crmListSeed: workingCrmListGrid,
+          crmCompSeed: workingCrmCompGrid,
+          crmMode: stageB2,
+          closedMonthsMeta,
+          crmSanitizerContext,
+          entityInputs,
+        });
+
+        workingCrmListGrid = serializeCrmTab_(domainRes, "CRMList", {
+          CRMList: workingCrmListGrid,
+          CRMComp: workingCrmCompGrid,
+        });
+        workingCrmCompGrid = serializeCrmTab_(domainRes, "CRMComp", {
+          CRMList: workingCrmListGrid,
+          CRMComp: workingCrmCompGrid,
+        });
+        return { domainRes, CRMList: workingCrmListGrid, CRMComp: workingCrmCompGrid };
+      };
+
+      await progress("Reconciling pipeline jobs against CRM...");
+      const pipeStats = await processCrmWorkflowPure_({
+        repo,
+        alertGrid,
+        keyInfoGrid,
+        stageName: "Pipeline",
+        evalCrmCompFn,
+        nowDate,
+        pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
+      });
+      if (pipeStats.hasError || pipeStats.error) {
+        hasCrmErrors = true;
+        if (!firstCrmError) firstCrmError = `Error: CRM Workflow - ${pipeStats.error}`;
+      }
+
+      let confStats = {
+        updated: 0,
+        dashDisc: 0,
+        appDisc: 0,
+        jobsToCheck: [],
+        revertedJobs: [],
+        deletedJobs: [],
+        skippedRows: 0,
+        logs: [],
+        needsGapAudit: false,
+      };
+      if (crmMode === "PipeAndConf") {
+        await progress("Reconciling confirmed jobs against CRM...");
+        confStats = await processCrmWorkflowPure_({
+          repo,
+          alertGrid,
+          keyInfoGrid,
+          stageName: "Confirmed",
+          evalCrmCompFn,
+          nowDate,
+          pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
+        });
+        if (confStats.hasError || confStats.error) {
+          hasCrmErrors = true;
+          if (!firstCrmError) firstCrmError = `Error: CRM Workflow - ${confStats.error}`;
+        }
+      }
+
+      massDeleteAborted = Boolean(pipeStats.massDeleteBlocked || confStats.massDeleteBlocked);
+
+      const copyToConfFlag = String(alertAcc.getA1("B82")).trim().toUpperCase();
+      let instantStats = { needsGapAudit: false, logs: [] };
+      try {
+        if (!massDeleteAborted && crmMode === "Pipeline" && copyToConfFlag === "YES") {
+          await progress("Processing instant 100% confirmed jobs...");
+          const evalInst = evalCrmCompFn({
+            lookbackA2: alertAcc.getA1("B55"),
+            stageB2: "Pipeline",
+            e2Value: true,
+          });
+          instantStats =
+            processInstantConfirmedJobsPure_({
+              repo,
+              crmCompGrid: evalInst.CRMComp,
+              crmListGrid: evalInst.CRMList,
+              keyInfoGrid,
+              alertGrid,
+              nowDate,
+              pausedConfirmedCodes: crmSanitizerContext.pausedConfirmedCodes,
+            }) || { needsGapAudit: false, logs: [] };
+        }
+      } catch (instErr) {
+        hasCrmErrors = true;
+        if (!firstCrmError) firstCrmError = `Error: Instant Confirmed Jobs - ${instErr.message}`;
+        if (!instantStats.logs) instantStats.logs = [];
+        instantStats.logs.push(`[CRM Error] Instant Confirmed Jobs: ${instErr.message}`);
+      }
+
+      if (workingCrmCompGrid[3]) workingCrmCompGrid[3][20] = "No";
+
+      // POST-PULL COMPARISON
+      const newCrmOpps = [];
+      const updatedCrmOpps = [];
+      if (freshDataFromCrmGrid.length > 1 && (freshDataFromCrmGrid[0] || []).length > 0) {
+        if (crmHeaders.length === 0) {
+          crmHeaders = freshDataFromCrmGrid[0];
+          crmColIndices = getCrmColumnIndices_(crmHeaders);
+        }
+        const afterCrmMap = new Map();
+        for (let i = 1; i < freshDataFromCrmGrid.length; i++) {
+          const r = freshDataFromCrmGrid[i];
+          const id = String(r?.[crmColIndices.idIdx] || "").trim();
+          if (id) afterCrmMap.set(id, r);
+        }
+
+        afterCrmMap.forEach((newRow, id) => {
+          if (!beforeCrmMap.has(id)) {
+            newCrmOpps.push(formatNewCrmLogEntry_(newRow, crmHeaders, crmColIndices));
+          } else {
+            const oldRow = beforeCrmMap.get(id);
+            const changes = getCrmFieldChanges_(oldRow, newRow, crmHeaders, crmColIndices, DEFAULT_TZ);
+            if (changes.length > 0) {
+              const client =
+                crmColIndices.clientIdx !== -1 && (newRow[crmColIndices.clientIdx] || oldRow[crmColIndices.clientIdx])
+                  ? String(newRow[crmColIndices.clientIdx] || oldRow[crmColIndices.clientIdx]).trim()
+                  : "";
+              const job =
+                crmColIndices.jobIdx !== -1 && (newRow[crmColIndices.jobIdx] || oldRow[crmColIndices.jobIdx])
+                  ? String(newRow[crmColIndices.jobIdx] || oldRow[crmColIndices.jobIdx]).trim()
+                  : "";
+              const title = client && job ? `${client} | ${job}` : client || job || "Opportunity";
+              updatedCrmOpps.push(`[ID: ${id}] ${title} - ${changes.join(", ")}`);
+            }
+          }
+        });
+      }
+
+      // SHARED-REPO INSTANT GAP AUDIT (`3B` + `3C`)
+      const requiresGapAudit =
+        !massDeleteAborted && Boolean(pipeStats.needsGapAudit || confStats.needsGapAudit || instantStats.needsGapAudit);
+      const cleanSlateLogs = [];
+      if (requiresGapAudit) {
+        await progress("Auditing invoice and expense gaps for updated jobs...");
+        await repo.refreshOutgoingsRow111InMemory();
+
+        const invGapRes = auditInvoiceGapsOnRepo(repo, {
+          alertGrid,
+          keyInfoGrid,
+          nowDate,
+        });
+        if (invGapRes?.hasError || invGapRes?.error) {
+          cleanSlateLogs.push(`Error: Audit Invoice Gaps - ${invGapRes.error}`);
+          hasCrmErrors = true;
+          if (!firstCrmError) firstCrmError = `Error: Audit Invoice Gaps - ${invGapRes.error}`;
+        } else if ((invGapRes?.count || 0) > 0) {
+          msg += ` | Inv Gaps: ${invGapRes.count}`;
+          cleanSlateLogs.push(`[CRM Automation] Auto-generated ${invGapRes.count} new invoices for Clean Slate jobs.`);
+        }
+
+        const expGapRes = await auditAllOutgoingsGapsOnRepo(repo, {
+          alertGrid,
+          keyInfoGrid,
+          writeToSheet: false,
+          nowDate,
+        });
+        if (expGapRes?.hasError || expGapRes?.error) {
+          cleanSlateLogs.push(`Error: Audit Expense Gaps - ${expGapRes.error}`);
+          hasCrmErrors = true;
+          if (!firstCrmError) firstCrmError = `Error: Audit Expense Gaps - ${expGapRes.error}`;
+        } else if ((expGapRes?.count || 0) > 0 || (expGapRes?.strictCount || 0) > 0) {
+          msg += ` | Exp Gaps: ${expGapRes.count}`;
+          let csMsg = `[CRM Automation] Auto-generated/Adjusted ${expGapRes.count} expense entries for Clean Slate jobs.`;
+          if (expGapRes.logs?.length > 0) {
+            csMsg += "\n" + expGapRes.logs.map((l) => (l.startsWith("•") ? l : `• ${l}`)).join("\n");
+          }
+          cleanSlateLogs.push(csMsg);
+        }
+      }
+
+      updateCount = massDeleteAborted ? 0 : (pipeStats.updated || 0) + (confStats.updated || 0);
+      if (msg === "") msg = massDeleteAborted ? (firstCrmError || "CRM mass-DELETE circuit breaker tripped") : "Run OK";
+
+      if (!massDeleteAborted) {
+        alertAcc.setCell(2, 34, pipeStats.dashDisc || 0); // AH2
+        alertAcc.setCell(2, 35, pipeStats.appDisc || 0);  // AI2
+        alertAcc.setCell(2, 36, confStats.dashDisc || 0); // AJ2
+        alertAcc.setCell(2, 37, confStats.appDisc || 0);  // AK2
+
+        const allJobsToCheck = [...(pipeStats.jobsToCheck || []), ...(confStats.jobsToCheck || [])];
+        const allReverted = [...(pipeStats.revertedJobs || []), ...(confStats.revertedJobs || [])];
+        const allDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
+        alertAcc.setCell(2, 40, allJobsToCheck.length > 0 ? "Yes" : "No"); // AN2
+        alertAcc.setCell(2, 41, allReverted.length > 0 ? "Yes" : "No");    // AO2
+        alertAcc.setCell(2, 42, allDeleted.length > 0 ? "Yes" : "No");     // AP2
+      }
+      const allReverted = [...(pipeStats.revertedJobs || []), ...(confStats.revertedJobs || [])];
+      const allDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
+
+      let crmLogs = [];
+      if (pullRes?.overrideUsed && pullRes?.overrideInfo) {
+        const approver = pullRes.overrideInfo.approvedBy || overrideApprovedBy || userEmail || "PMA User";
+        crmLogs.push(
+          `[CRM Sync Guard] One-time override approved by ${approver} — proceeded with sync (${pullRes.overrideInfo.existingCount} -> ${pullRes.overrideInfo.incomingCount} jobs).`
+        );
+      }
+
+      const crmPullSection = [];
+      if (newCrmOpps.length > 0) {
+        let text = `• New Opportunities (${newCrmOpps.length}):\n` + newCrmOpps.slice(0, 20).map((s) => `  - ${s}`).join("\n");
+        if (newCrmOpps.length > 20) text += `\n  ...and ${newCrmOpps.length - 20} more`;
+        crmPullSection.push(text);
+      }
+      if (updatedCrmOpps.length > 0) {
+        let text = `• Updated Opportunities (${updatedCrmOpps.length}):\n` + updatedCrmOpps.slice(0, 20).map((s) => `  - ${s}`).join("\n");
+        if (updatedCrmOpps.length > 20) text += `\n  ...and ${updatedCrmOpps.length - 20} more`;
+        crmPullSection.push(text);
+      }
+
+      if (crmPullError) {
+        crmLogs.push(`Error: CRM Download - ${crmPullError}`);
+        hasCrmErrors = true;
+        if (!firstCrmError) firstCrmError = `Error: CRM Download - ${crmPullError}`;
+      } else if (crmPullSection.length > 0) {
+        crmLogs.push(`[CRM Download]\n` + crmPullSection.join("\n\n"));
+      } else {
+        crmLogs.push(`[CRM Download]\n• No new or updated opportunities.`);
+      }
+
+      let sanitizerLogLines = [];
+      if (!massDeleteAborted && crmSanitizerContext) {
+        const propRes = buildCrmSanitizerScriptPropUpdates({
+          collector: crmSanitizerContext.collector,
+          previousScriptProperties: postPullScriptProps,
+          activeRawFingerprintsByCode: crmSanitizerContext.activeRawFingerprintsByCode,
+        });
+        if (!dryRun && (Object.keys(propRes.updates).length > 0 || propRes.clearKeys.length > 0)) {
+          await persistConnectorScriptProperties(ctx, propRes.updates, propRes.clearKeys).catch(() => {});
+        }
+        sanitizerLogLines = propRes.newlyDetectedLogs || [];
+      }
+
+      if (sanitizerLogLines.length > 0) crmLogs = crmLogs.concat(sanitizerLogLines);
+      if (cleanSlateLogs.length > 0) crmLogs = crmLogs.concat(cleanSlateLogs);
+      if (pipeStats.logs?.length > 0) crmLogs = crmLogs.concat(pipeStats.logs);
+      if (confStats.logs?.length > 0) crmLogs = crmLogs.concat(confStats.logs);
+      if (instantStats.logs?.length > 0) crmLogs = crmLogs.concat(instantStats.logs);
+
+      if (allReverted.length > 0) crmLogs.push(`[CRM] Pipeline 'Yes' reverted to 'No' for Job IDs: ${[...new Set(allReverted)].join(", ")}`);
+      if (allDeleted.length > 0) crmLogs.push(`[CRM] Permanent Deletions performed for Job IDs: ${[...new Set(allDeleted)].join(", ")}`);
+
+      const totalDeleted = (pipeStats.deletedJobs?.length || 0) + (confStats.deletedJobs?.length || 0);
+      const totalSkipped = (pipeStats.skippedRows || 0) + (confStats.skippedRows || 0);
+      if (totalDeleted > 0) crmLogs.push(`[CRM] Deleted ${totalDeleted} job(s) from Confirmed.`);
+      if (totalSkipped > 0) crmLogs.push(`[CRM] Skipped ${totalSkipped} rows due to matching logic or missing IDs.`);
+
+      const hasOtherCrmChanges =
+        sanitizerLogLines.length > 0 ||
+        cleanSlateLogs.length > 0 ||
+        (pipeStats.logs && pipeStats.logs.length > 0) ||
+        (confStats.logs && confStats.logs.length > 0) ||
+        (instantStats.logs && instantStats.logs.length > 0) ||
+        allReverted.length > 0 ||
+        allDeleted.length > 0 ||
+        totalDeleted > 0;
+      const hasRealCrmChanges = newCrmOpps.length > 0 || updatedCrmOpps.length > 0 || hasOtherCrmChanges;
+
+      if (hasCrmErrors) {
+        isSuccess = false;
+        msg = firstCrmError || "Error in CRM";
+        summaryText = hasRealCrmChanges ? "CRM Updates with errors" : firstCrmError || "Error in CRM";
+      } else if (hasRealCrmChanges) {
+        summaryText = "CRM Updates Applied";
+      } else {
+        crmLogs.push("No updates found in Pipeline or Confirmed.");
+        summaryText = "No changes required";
+      }
+
+      logs.push(...crmLogs);
+      await progress(summaryText);
+
+      // Atomic commit of entity changes (unless mass-DELETE aborted)
+      if (!dryRun && !massDeleteAborted) {
+        await repo.commit({
+          dryRun: false,
+          skipComparisonRecompute: true,
+        });
+      }
+
+      if (!dryRun) {
+        await insertAutomationLogEntries(
+          ctx,
+          [{ timestamp: nowDate.toISOString(), category: "CRM", summary: summaryText, details: logs.join("\n") }],
+          { source: "automator" }
+        ).catch(() => {});
+      }
+    }
+  } catch (e) {
+    isSuccess = false;
+    hasCrmErrors = true;
+    msg = "Error: CRM Sequence - " + e.message;
+    summaryText = "Error: CRM Sequence";
+    logs.push("Error: CRM Sequence - " + e.message);
+    if (workingCrmCompGrid[3]) workingCrmCompGrid[3][20] = "No";
+    await progress("Error: " + e.message);
+    if (!dryRun) {
+      await insertAutomationLogEntries(
+        ctx,
+        [{ timestamp: nowDate.toISOString(), category: "CRM", summary: "Error: CRM Sequence", details: "Error: CRM Sequence - " + e.message }],
+        { source: "automator" }
+      ).catch(() => {});
+    }
+  } finally {
+    const rawHistory = alertAcc.getA1("BM3");
+    const rolling = computeUpdatedRollingLog_(rawHistory, updateCount, isSuccess, msg || "Run OK", nowDate.getTime());
+    alertAcc.setCell(3, 65, rolling.historyJson); // BM3
+    alertAcc.setCell(3, 29, rolling.summary);     // AC3
+    alertAcc.setCell(3, 28, nowDate);             // AB3
+    alertAcc.setCell(4, 8, "NO");                 // H4
+
+    if (!dryRun) {
+      await syncMasterContextGridsToConfig(ctx, {
+        DataChgAlert: alertGrid,
+        CRMList: workingCrmListGrid,
+        CRMComp: workingCrmCompGrid,
+      }).catch(() => {});
+      invalidateClientRelationalMasterCache(ctx.clientName);
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+      invalidateMasterEngineCache(ctx.clientName, "master", null, { invalidateSheetContext: false });
+      await computeAndPersistNativeMasterComparisons(ctx, {
+        domains: msg.includes("Inv Gaps") || msg.includes("Exp Gaps") ? ["crm", "inv", "dir"] : ["crm"],
+        source: "db",
+      }).catch(() => {});
+      await invalidatePmaClientCache(
+        ctx.clientSheetId,
+        ctx.masterSheetId,
+        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+      ).catch(() => {});
+      await invalidateClientActivityCache(ctx.clientName).catch(() => {});
+    }
+  }
+
+  return {
+    success: isSuccess,
+    clientName: ctx.clientName,
+    userEmail,
+    updateCount,
+    crmDealsPulled,
+    crmSyncBlocked,
+    summary: summaryText,
+    logs,
+    hadError: hasCrmErrors,
+    dcaGrid: alertGrid,
+    keyInfoGrid,
+    crmListGrid: workingCrmListGrid,
+  };
+}

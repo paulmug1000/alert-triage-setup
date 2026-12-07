@@ -1993,6 +1993,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     deferBackgroundRecompute = false,
     skipPrimaryRelationalInputsSync = false,
     skipJobCustomFormulaSync = false,
+    skipComparisonRecompute = false,
   } = {}
 ) {
   if (!ctx?.clientName) return null;
@@ -2072,6 +2073,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     }
   }
   if (
+    !skipComparisonRecompute &&
     (ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational") &&
     Array.isArray(tabs)
   ) {

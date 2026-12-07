@@ -27,6 +27,7 @@ const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
 const { buildPureRelationalPhase9TenantFixture, makeSyntheticUuid } = await import("./fixtures/format-v2-snapshots.mjs");
 const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
+const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { invalidateTenantKeyInfoCache, computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
 const { getLondonTodaySerial_, utcYmdToSerial } = await import("../../services/calcEngine/jobVectors.js");
 const { computeBudgetModel, computeOutgoingsRollups } = await import("../../services/calcEngine/outgoingsCalc.js");
@@ -49,6 +50,7 @@ const SERVICES_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 
 function makeStrictHarness(fixture, extraOpts = {}) {
   invalidateSheetContextCache();
   invalidateClientRelationalFinancialsCache();
+  invalidateClientRelationalMasterCache();
   invalidateTenantKeyInfoCache();
   return resetOfflineHarness({
     supabaseSeed: fixture.tables,
@@ -617,4 +619,67 @@ test("Cat22.16 (B2-H3): Stale lock self-healing in masterSyncEngine logs timeout
   assert.ok(block.includes("computeUpdatedRollingLog_"), "Stale lock recovery must update rolling log AC/BM cells");
   assert.ok(block.includes("nextHdrs[3][20] = \"No\"") && block.includes("crm_comp_controls"), "Stale CRM lock recovery must reset CRMComp!U4 = No in crm_comp_controls");
   assert.ok(block.includes("insertExecutionLogEntry") && block.includes("insertAutomationLogEntries"));
+});
+
+test("Cat22.17: updateNativeSingleMonthPL syncs newly discovered P&L accounts into tenant_key_info.pl_categories", async () => {
+  const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.pulse_master_sync_configs = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      master_key_info_grid: [],
+      data_chg_alert_grid: [],
+      pl_headers: ["Description", "Mar-26", "Feb-26"],
+    },
+  ];
+  f.tables.accounting_pl_lines = [
+    {
+      id: makeSyntheticUuid(92217),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      source_tab: "PLFromApp",
+      sheet_row_num: 2,
+      sort_order: 2,
+      account_name: "600 - Office",
+      monthly_amounts: { "Mar-26": 100, "Feb-26": 100 },
+      raw_row: ["600 - Office", 100, 100],
+    },
+  ];
+  f.tables.tenant_key_info = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      pl_categories: ["Description", "600 - Office"],
+    },
+  ];
+  const h = makeStrictHarness(f);
+  const ctx = {
+    clientId: f.clientId,
+    clientName: f.clientName,
+    masterSheetId: f.masterSheetId,
+    clientSheetId: f.clientSheetId,
+    connectorPullMode: "native",
+    masterComputeMode: "relational",
+    phase9CalcMode: "pure_relational",
+  };
+  const freshPl = {
+    categories: new Map([
+      ["office", { originalTitle: "600 - Office", amount: 120 }],
+      ["charity", { originalTitle: "Charity", amount: 25.09 }],
+    ]),
+    depreciation: 0,
+  };
+  const updRes = await updateNativeSingleMonthPL(ctx, 2026, 2, freshPl);
+  assert.equal(updRes.success, true);
+
+  const plRows = h.supabase.__getRows("accounting_pl_lines");
+  assert.ok(
+    plRows.some((r) => r.account_name === "Charity"),
+    "New P&L account Charity must be persisted to accounting_pl_lines"
+  );
+  const tkiAfter = h.supabase.__getRows("tenant_key_info")[0];
+  assert.ok(
+    Array.isArray(tkiAfter?.pl_categories) && tkiAfter.pl_categories.includes("Charity"),
+    "tenant_key_info.pl_categories must automatically include newly discovered P&L account Charity"
+  );
 });

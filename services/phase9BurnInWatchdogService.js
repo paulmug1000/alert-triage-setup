@@ -489,7 +489,7 @@ export async function collectAndPersistPhase9BurnInTelemetry({
   const { error: upsertErr } = await supabase.from("system_config").upsert({
     key: PHASE9_BURNIN_TELEMETRY_KEY,
     value: telemetry,
-    description: "Daily Phase 9 multi-week burn-in parity telemetry (Live Google Sheets + AST shadow)",
+    description: "Daily live Google Sheet parity telemetry",
     updated_by: "System (Cron)",
   });
   if (upsertErr) {

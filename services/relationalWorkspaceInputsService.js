@@ -4818,6 +4818,7 @@ export async function provisionPlCategoryInOutgoingsDirect({
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
     deferBackgroundRecompute: resolvedMasterCtx?.masterMode === "supabase",
     skipPrimaryRelationalInputsSync: true,
+    skipComparisonRecompute: Boolean(options?.skipComparisonRecompute),
   });
 
   return {

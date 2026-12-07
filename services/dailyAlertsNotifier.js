@@ -2,7 +2,7 @@ import nodemailer from "nodemailer";
 import { createHash } from "crypto";
 import { getAllUsers, canAccessPma, canViewSalariesAndDividends, getCanonicalAcSheetId } from "./userPermissions.js";
 import { readAlertMemory, ensureAlertMemoryTab, readHandledAlertHashes, buildAlertFingerprint } from "./alertMemory.js";
-import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
+import { getSheetsClient, getPrimaryRawGoogleClients, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 const PRECOMPUTED_KEY = "triage_precomputed";
@@ -10,6 +10,8 @@ import {
   isActiveClientRow,
   matchesClientName,
   stripRowInfo,
+  parseSheetDate,
+  mapWithConcurrency,
   ADMIN_ONLY_ALERT_TYPES,
   KNOWN_PROACTIVE_ALERT_TYPES,
   sanitizeSpreadsheetTerms,
@@ -47,7 +49,7 @@ import {
   checkPhase7aDiscrepanciesSchemaStatus,
   verifyRelationalDiscrepanciesParity,
 } from "./relationalComparisonEngine.js";
-import { flushPendingClientRecomputes } from "./masterEngineService.js";
+import { flushPendingClientRecomputes, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { listClientSnapshots } from "./supabaseBackupService.js";
 import { extractHealTimeoutSeq_, isExecFailureRecoveredBySubsequentRuns_ } from "./systemHealthWatchdog.js";
 
@@ -613,10 +615,17 @@ async function seedAmdTabErrorStateFromAcSheet_(sheets, acId) {
  * of legacy GAS `checkAMDErrors()`) and sends "[AMD] Errors present" when newly detected errors
  * appear, resetting "Notified" when resolved.
  */
-export async function checkAndNotifyTabErrors({ sheets: providedSheets, automationCommanderSheetId, recipientOverride } = {}) {
+export async function checkAndNotifyTabErrors({
+  sheets: providedSheets,
+  automationCommanderSheetId,
+  recipientOverride,
+  dryRunEmail = false,
+  persistState = null,
+} = {}) {
   const sb = getSupabaseAdmin();
   const sheets = providedSheets || (await getSheetsClient().catch(() => null));
   const acId = automationCommanderSheetId || getCanonicalAcSheetId();
+  const shouldPersistState = persistState !== null ? Boolean(persistState) : !dryRunEmail;
 
   // 1. Load or seed notification state in Supabase system_config
   let notifState = null;
@@ -650,7 +659,7 @@ export async function checkAndNotifyTabErrors({ sheets: providedSheets, automati
     try {
       const { data: dbClients, error } = await sb
         .from("clients")
-        .select("client_name, status, metadata, client_mode, master_mode, client_sheet_id, master_sheet_id")
+        .select("id, client_name, status, metadata, client_mode, master_mode, client_sheet_id, master_sheet_id")
         .order("client_name", { ascending: true });
       if (!error && Array.isArray(dbClients) && dbClients.length > 0) {
         clientList = dbClients
@@ -659,9 +668,11 @@ export async function checkAndNotifyTabErrors({ sheets: providedSheets, automati
             return c.client_name && st !== "inactive" && st !== "archived" && st !== "suspended";
           })
           .map((c) => ({
+            clientId: c.id || null,
             clientName: String(c.client_name).trim(),
             clientMode: String(c.client_mode || "sheet").trim().toLowerCase(),
             clientSheetId: extractSheetIdFromUrl(c.client_sheet_id) || String(c.client_sheet_id || "").trim(),
+            sheetBridgeMode: String(c?.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
           }));
       }
     } catch (err) {
@@ -693,43 +704,103 @@ export async function checkAndNotifyTabErrors({ sheets: providedSheets, automati
     return { success: true, checked: 0, errorDetails: [], emailed: false };
   }
 
-  // 3. Batch-load Supabase virtual ErrorCheck grids for client_mode === "supabase" clients
-  //    Prefer relational pulse_financial_configs.error_check_grid (Phase 5/6) with fallback to master_sheet_grids.
-  const supabaseErrorGrids = new Map();
-  const supaClientNames = clientList.filter((c) => c.clientMode === "supabase").map((c) => c.clientName);
-  if (sb && supaClientNames.length > 0) {
+  // 3. Evaluate live SQL `pulse_jobs` dates/tokens + live bridged Client Google Sheets `ErrorCheck!B3:B4`
+  const sqlJobErrorsByClientId = new Map();
+  const sheetErrorsByClientName = new Map();
+  const supaClients = clientList.filter((c) => c.clientMode === "supabase" && !isTestParityClient(c.clientName));
+  const supaClientIds = supaClients.map((c) => c.clientId).filter(Boolean);
+
+  if (sb && supaClientIds.length > 0) {
     try {
-      const { data: finCfgRows } = await sb
-        .from("pulse_financial_configs")
-        .select("client_name, error_check_grid")
-        .in("client_name", supaClientNames)
-        .then((r) => r)
-        .catch(() => ({ data: [] }));
-      for (const cfg of finCfgRows || []) {
-        if (cfg.client_name && Array.isArray(cfg.error_check_grid) && cfg.error_check_grid.length > 0) {
-          supabaseErrorGrids.set(String(cfg.client_name).trim().toLowerCase(), cfg.error_check_grid);
+      const jobRows = await fetchAllRowsForHealth_(
+        sb,
+        "pulse_jobs",
+        "id, client_id, tab_type, start_date, end_date, jc_start_date, jc_end_date, no_end_date",
+        (q) => q.in("client_id", supaClientIds)
+      );
+      for (const j of jobRows) {
+        if (!j?.client_id) continue;
+        const tabKey = String(j.tab_type || "confirmed").trim().toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
+        let hasTabError = false;
+        for (const field of ["start_date", "end_date", "jc_start_date", "jc_end_date"]) {
+          const val = String(j[field] ?? "").trim();
+          if (!val) continue;
+          if (/^#(REF!|ERROR!|NAME\?|VALUE!|NUM!|N\/A)/i.test(val) || /^1970-/.test(val) || !parseSheetDate(val)) {
+            hasTabError = true;
+            break;
+          }
+        }
+        if (
+          !hasTabError &&
+          !j.no_end_date &&
+          /^\d{4}-\d{2}-\d{2}$/.test(String(j.start_date || "")) &&
+          /^\d{4}-\d{2}-\d{2}$/.test(String(j.end_date || "")) &&
+          j.end_date < j.start_date
+        ) {
+          hasTabError = true;
+        }
+        if (hasTabError) {
+          const prev = sqlJobErrorsByClientId.get(j.client_id) || { confirmed: false, pipeline: false };
+          prev[tabKey] = true;
+          sqlJobErrorsByClientId.set(j.client_id, prev);
         }
       }
     } catch (err) {
-      console.warn("[checkAndNotifyTabErrors] Failed loading Supabase ErrorCheck grids:", err.message);
+      console.warn("[checkAndNotifyTabErrors] Failed evaluating SQL pulse_jobs errors:", err.message);
     }
   }
 
-  // 4. Inspect ErrorCheck!B3:B4 per client (100% verbatim to GAS checkAMDErrors)
+  const bridgedSupaClients = supaClients.filter(
+    (c) => c.sheetBridgeMode === "live" && c.clientSheetId && !isVirtualSupabaseSheetId(c.clientSheetId)
+  );
+  if (bridgedSupaClients.length > 0) {
+    let rawSheets = null;
+    try {
+      ({ rawSheets } = getPrimaryRawGoogleClients());
+    } catch (_) {
+      rawSheets = null;
+    }
+    if (rawSheets) {
+      await mapWithConcurrency(bridgedSupaClients, 4, async (client) => {
+        try {
+          const ecResp = await withRetry(() =>
+            rawSheets.spreadsheets.values.get({
+              spreadsheetId: client.clientSheetId,
+              range: "ErrorCheck!B3:B4",
+              valueRenderOption: "FORMATTED_VALUE",
+            })
+          );
+          const vals = ecResp.data.values || [];
+          sheetErrorsByClientName.set(client.clientName.toLowerCase(), {
+            b3: String(vals[0]?.[0] ?? "").trim().toLowerCase(),
+            b4: String(vals[1]?.[0] ?? "").trim().toLowerCase(),
+            readOk: true,
+          });
+        } catch (err) {
+          console.warn(`[checkAndNotifyTabErrors] Could not read live ErrorCheck!B3:B4 for ${client.clientName}: ${err.message}`);
+        }
+      });
+    }
+  }
+
+  // 4. Inspect Confirmed & Pipeline error status per client
   const errorDetails = [];
   let checkedCount = 0;
 
   for (const client of clientList) {
+    if (isTestParityClient(client.clientName)) continue;
+
     let b3 = "";
     let b4 = "";
     let readOk = false;
 
     if (client.clientMode === "supabase") {
-      const grid = supabaseErrorGrids.get(client.clientName.toLowerCase());
-      if (Array.isArray(grid)) {
-        b3 = grid[2]?.[1] ?? "";
-        b4 = grid[3]?.[1] ?? "";
+      const sqlFlags = client.clientId ? sqlJobErrorsByClientId.get(client.clientId) : null;
+      const sheetFlags = sheetErrorsByClientName.get(client.clientName.toLowerCase()) || null;
+      if (client.clientId || sheetFlags?.readOk) {
         readOk = true;
+        b3 = sqlFlags?.confirmed || sheetFlags?.b3 === "yes" ? "Yes" : "No";
+        b4 = sqlFlags?.pipeline || sheetFlags?.b4 === "yes" ? "Yes" : "No";
       }
     } else if (sheets && client.clientSheetId) {
       try {
@@ -783,7 +854,7 @@ export async function checkAndNotifyTabErrors({ sheets: providedSheets, automati
   }
 
   // 5. Persist updated notification state in Supabase system_config
-  if (sb && stateNeedsSave) {
+  if (sb && stateNeedsSave && shouldPersistState) {
     try {
       notifState.updatedAt = new Date().toISOString();
       await sb.from("system_config").upsert({
@@ -806,7 +877,7 @@ export async function checkAndNotifyTabErrors({ sheets: providedSheets, automati
     const subject = "[AMD] Errors present";
     const textBody = errorDetails.join("\n");
 
-    if (emailPass) {
+    if (!dryRunEmail && emailPass) {
       const transporter = nodemailer.createTransport({
         host: "smtp.gmail.com",
         port: 465,
@@ -828,7 +899,7 @@ export async function checkAndNotifyTabErrors({ sheets: providedSheets, automati
         summary: `${subject}: ${errorDetails.join("; ")}`,
       }).catch(() => { });
     } else {
-      console.warn(`⚠️ [AMD Errors] PMA_EMAIL_APP_PASSWORD not set. Would send to ${recipient}: ${errorDetails.join("; ")}`);
+      console.warn(`⚠️ [AMD Errors] ${dryRunEmail ? "Dry-run" : "PMA_EMAIL_APP_PASSWORD not set"}. Would send to ${recipient}: ${errorDetails.join("; ")}`);
     }
   }
 
@@ -837,6 +908,7 @@ export async function checkAndNotifyTabErrors({ sheets: providedSheets, automati
     checked: checkedCount,
     errorDetails,
     emailed,
+    wouldEmail: errorDetails.length > 0,
   };
 }
 

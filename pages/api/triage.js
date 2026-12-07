@@ -138,6 +138,7 @@ import {
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "../../services/supabaseClient";
 import { getGlobalExecutionControls } from "../../services/globalExecutionControlsService";
 import { syncExpenseBreakdownToClientSheetNative } from "../../services/masterSyncEngine";
+import { loadQuarantinedPLCategoriesForClient } from "../../services/plQuarantineService";
 import { resolveLiveSessionUser, safeCompareSecret, sendOtp, verifyOtp, clearSessionCookie, revokeRequestSessionJti, getTrustedClientIp, checkRateLimit } from "../../services/authService";
 import {
   isUserAuthorizedForClient,
@@ -316,6 +317,7 @@ export default async function handler(req, res) {
       eom_add_zero_budget_category: ["budget", "expenses", "views"],
       set_recon_month_ready: ["outgoings", "expenses", "cash", "views"],
       sync_client_expense_breakdown: ["outgoings", "expenses", "cash", "views"],
+      classify_pl_category: ["outgoings", "budget", "expenses", "cash", "views", "dashboard"],
       update_part_paid_date: ["invoices", "jobs", "cash"],
       resolve_crm_sync_block: ["jobs", "views"],
       resolve_crm_data_correction: ["jobs", "views"],
@@ -1573,15 +1575,21 @@ export default async function handler(req, res) {
 
     } else if (action === "sync_client_expense_breakdown") {
       try {
-        const { clientName, automationCommanderSheetId, clientSheetId, masterSheetId } = req.body;
+        const { clientName, automationCommanderSheetId, clientSheetId, masterSheetId, targetMonthKey = "" } = req.body;
         if (!(await checkTriageClientAuth(sheets, sessionUser, clientName, [clientSheetId, masterSheetId].filter(Boolean)))) {
           return res.status(403).json({ success: false, error: "Access denied to this client" });
         }
         const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId || clientSheetId });
         if (supaCtx && supaCtx.masterMode === "supabase") {
-          const nativeRes = await syncExpenseBreakdownToClientSheetNative(sheets, supaCtx.clientName || clientName);
+          const nativeRes = await syncExpenseBreakdownToClientSheetNative(sheets, supaCtx.clientName || clientName, { targetMonthKey });
           await invalidatePmaClientCache(clientSheetId, masterSheetId, ["outgoings", "expenses", "cash", "views"]).catch(() => { });
-          return res.status(200).json({ success: true, engine: "supabase", result: nativeRes });
+          return res.status(200).json({
+            success: true,
+            engine: "supabase",
+            result: nativeRes,
+            quarantinedCategories: Array.isArray(nativeRes?.quarantinedCategories) ? nativeRes.quarantinedCategories : [],
+            newlyQuarantinedCount: Number(nativeRes?.newlyQuarantinedCount || 0),
+          });
         }
         const webAppUrl = await getClientWebAppUrl(sheets, clientName, automationCommanderSheetId);
 
@@ -1600,10 +1608,21 @@ export default async function handler(req, res) {
 
           // Bust PMA & Portal caches so Outgoings, Expenses, and Cashflow immediately reflect updated actuals
           await invalidatePmaClientCache(clientSheetId, masterSheetId, ["outgoings", "expenses", "cash", "views"]).catch(() => { });
+          const quarantinedCategories = await loadQuarantinedPLCategoriesForClient({
+            sbCtx: supaCtx,
+            clientName,
+            masterSheetId,
+            targetMonthKey,
+            sheets,
+          }).catch(() => []);
 
-          return res.status(200).json({ success: true, ...(callerIsAdmin ? { gasResult: gasData || gasText } : {}) });
+          return res.status(200).json({
+            success: true,
+            quarantinedCategories,
+            ...(callerIsAdmin ? { gasResult: gasData || gasText } : {}),
+          });
         }
-        return res.status(200).json({ success: true, message: callerIsAdmin ? "No Master Web App URL configured" : "Sync service not configured." });
+        return res.status(200).json({ success: true, quarantinedCategories: [], message: callerIsAdmin ? "No Master Web App URL configured" : "Sync service not configured." });
       } catch (err) {
         console.error("❌ sync_client_expense_breakdown error:", err);
         return res.status(500).json({ success: false, error: formatTriageError(err, "Failed to sync expense breakdown.") });

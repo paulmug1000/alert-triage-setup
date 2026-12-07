@@ -10,6 +10,13 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import PmaClientNoteBadge from "./PmaClientNoteBadge";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import {
+  aggregateSelectedMonths,
+  computeDividendsSelectedTotals,
+  formatPeriodLabel,
+  groupMonthsByFy,
+  normalizeSelectedMonthIndices,
+} from "../utils/salariesPeriodUtils";
 
 export const parseSheetDate = (dStr) => {
   if (!dStr) return null;
@@ -359,8 +366,14 @@ export default function SalariesView({
   const [saveSuccessMsg, setSaveSuccessMsg] = useState("");
 
   // Month & FY View Controls
-  const [selectedMonthIdx, setSelectedMonthIdx] = useState(() => salariesData?.defaultMonthIndex ?? 0);
+  const [selectedMonthIndices, setSelectedMonthIndices] = useState(() => [salariesData?.defaultMonthIndex ?? 0]);
   const [selectedFyIdx, setSelectedFyIdx] = useState(() => salariesData?.dividends?.defaultFyIndex ?? 0);
+  const [periodPickerOpen, setPeriodPickerOpen] = useState(false);
+  const [periodPickerMode, setPeriodPickerMode] = useState("single"); // "single" | "multi"
+  const [pickerDraftEmpty, setPickerDraftEmpty] = useState(false);
+  const [lastClickedMonthIdx, setLastClickedMonthIdx] = useState(null);
+  const [expandedEmpKeys, setExpandedEmpKeys] = useState(() => new Set());
+  const periodPickerRef = useRef(null);
   const [employeeSearch, setEmployeeSearch] = useState("");
   const [employeeTab, setEmployeeTab] = useState("all"); // "all" | "current" | "former"
   const [hoveredRowIndex, setHoveredRowIndex] = useState(null);
@@ -428,6 +441,11 @@ export default function SalariesView({
     setEditingActuals(null);
     setSavingActuals(false);
     setActualsError("");
+    setPeriodPickerOpen(false);
+    setPeriodPickerMode("single");
+    setPickerDraftEmpty(false);
+    setLastClickedMonthIdx(null);
+    setExpandedEmpKeys(new Set());
   }, [selectedClient?.clientSheetId]);
 
   const isActualsModalOpen = Boolean(editingActuals);
@@ -461,6 +479,28 @@ export default function SalariesView({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isActualsModalOpen, savingActuals, hasFormulaOverridePrompt]);
+
+  useEffect(() => {
+    if (!periodPickerOpen) return undefined;
+    const handlePointerDown = (e) => {
+      if (periodPickerRef.current && !periodPickerRef.current.contains(e.target)) {
+        setPeriodPickerOpen(false);
+        setPickerDraftEmpty(false);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setPeriodPickerOpen(false);
+        setPickerDraftEmpty(false);
+      }
+    };
+    window.addEventListener("mousedown", handlePointerDown);
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("mousedown", handlePointerDown);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [periodPickerOpen]);
 
   useEffect(() => {
     return () => {
@@ -525,8 +565,10 @@ export default function SalariesView({
     if (cached?.data) {
       salariesDataRef.current = cached.data;
       setSalariesData(cached.data);
-      setSelectedMonthIdx(cached.data.defaultMonthIndex ?? 0);
+      setSelectedMonthIndices([cached.data.defaultMonthIndex ?? 0]);
       setSelectedFyIdx(cached.data.dividends?.defaultFyIndex ?? 0);
+      setPeriodPickerOpen(false);
+      setExpandedEmpKeys(new Set());
       setDividendPctInput(cached.data.dividends?.fyConfigs?.[cached.data.dividends?.defaultFyIndex ?? 0]?.row118?.deliveryPct || "0%");
       setLoading(false);
       if (!cached.isStale) return;
@@ -544,8 +586,10 @@ export default function SalariesView({
           if (fresh?.data) {
             salariesDataRef.current = fresh.data;
             setSalariesData(fresh.data);
-            setSelectedMonthIdx(fresh.data.defaultMonthIndex ?? 0);
+            setSelectedMonthIndices([fresh.data.defaultMonthIndex ?? 0]);
             setSelectedFyIdx(fresh.data.dividends?.defaultFyIndex ?? 0);
+            setPeriodPickerOpen(false);
+            setExpandedEmpKeys(new Set());
             setDividendPctInput(fresh.data.dividends?.fyConfigs?.[fresh.data.dividends?.defaultFyIndex ?? 0]?.row118?.deliveryPct || "0%");
             setLoading(false);
             return;
@@ -569,8 +613,10 @@ export default function SalariesView({
       salariesDataRef.current = data;
       setSalariesData(data);
       if (!silent) {
-        setSelectedMonthIdx(data.defaultMonthIndex ?? 0);
+        setSelectedMonthIndices([data.defaultMonthIndex ?? 0]);
         setSelectedFyIdx(data.dividends?.defaultFyIndex ?? 0);
+        setPeriodPickerOpen(false);
+        setExpandedEmpKeys(new Set());
         setDividendPctInput(data.dividends?.fyConfigs?.[data.dividends?.defaultFyIndex ?? 0]?.row118?.deliveryPct || "0%");
       }
       setCachedClientData(client.clientSheetId, "salaries", data);
@@ -609,7 +655,8 @@ export default function SalariesView({
       !editingActuals &&
       !editingDividendMonth &&
       !editingDividendPct &&
-      !dividendDragState,
+      !dividendDragState &&
+      !periodPickerOpen,
     onRevalidate: () => {
       if (selectedClient?.clientSheetId && selectedClient?.masterSheetId) {
         fetchSalaries(selectedClient, true, true);
@@ -1100,16 +1147,96 @@ export default function SalariesView({
     return allOutgoingsClients.filter((c) => c.clientName?.toLowerCase().includes(q));
   }, [allOutgoingsClients, clientSearch]);
 
-  // Derived current month and FY
-  const currentMonth = salariesData?.months?.[selectedMonthIdx] || null;
+  // Derived current month / period and FY
+  const allMonths = useMemo(() => salariesData?.months || [], [salariesData?.months]);
+  const normalizedSelectedIndices = useMemo(
+    () =>
+      normalizeSelectedMonthIndices(
+        selectedMonthIndices,
+        allMonths.length,
+        salariesData?.defaultMonthIndex ?? 0
+      ),
+    [selectedMonthIndices, allMonths.length, salariesData?.defaultMonthIndex]
+  );
+  const selectedMonthIdx = normalizedSelectedIndices[0] ?? 0;
+  const isMultiMonth = normalizedSelectedIndices.length > 1;
+  const currentMonth = allMonths[selectedMonthIdx] || null;
   const currentFy = salariesData?.dividends?.fyConfigs?.[selectedFyIdx] || null;
-  const monthCurrencySym = detectMonthCurrencySymbol(currentMonth);
+  const monthCurrencySym = detectMonthCurrencySymbol(currentMonth || allMonths[0]);
+
+  const fyGroups = useMemo(
+    () => groupMonthsByFy(allMonths, salariesData?.dividends?.fyConfigs || []),
+    [allMonths, salariesData?.dividends?.fyConfigs]
+  );
+
+  const periodInfo = useMemo(
+    () => formatPeriodLabel(allMonths, normalizedSelectedIndices, fyGroups),
+    [allMonths, normalizedSelectedIndices, fyGroups]
+  );
+
+  const displayedPeriod = useMemo(
+    () => aggregateSelectedMonths(allMonths, normalizedSelectedIndices, { currencySym: monthCurrencySym }),
+    [allMonths, normalizedSelectedIndices, monthCurrencySym]
+  );
+
+  const dividendsSelected = useMemo(() => {
+    if (!isMultiMonth) return null;
+    const divSym = detectDividendCurrencySymbol(salariesData?.dividends);
+    return computeDividendsSelectedTotals(
+      salariesData?.dividends,
+      displayedPeriod?.selectedMonths || [],
+      currentFy,
+      divSym
+    );
+  }, [isMultiMonth, salariesData?.dividends, displayedPeriod?.selectedMonths, currentFy]);
+
+  const selectSingleMonth = useCallback((idx) => {
+    setSelectedMonthIndices([idx]);
+    setPickerDraftEmpty(false);
+    setLastClickedMonthIdx(idx);
+    setExpandedEmpKeys(new Set());
+  }, []);
+
+  const applyMultiMonthIndices = useCallback(
+    (nextIndices, { syncFyIndex = null, closePopover = false } = {}) => {
+      const normalized = normalizeSelectedMonthIndices(
+        nextIndices,
+        allMonths.length,
+        salariesData?.defaultMonthIndex ?? 0
+      );
+      if (normalized.length === 0) return;
+      setSelectedMonthIndices(normalized);
+      setPickerDraftEmpty(false);
+      setExpandedEmpKeys(new Set());
+      if (normalized.length > 0) {
+        setLastClickedMonthIdx(normalized[0]);
+      }
+      if (syncFyIndex !== null && salariesData?.dividends?.fyConfigs?.[syncFyIndex]) {
+        setSelectedFyIdx(syncFyIndex);
+        setDividendPctInput(salariesData.dividends.fyConfigs[syncFyIndex]?.row118?.deliveryPct || "0%");
+      }
+      if (closePopover) {
+        setPeriodPickerOpen(false);
+      }
+    },
+    [allMonths.length, salariesData?.defaultMonthIndex, salariesData?.dividends?.fyConfigs]
+  );
+
+  const toggleExpandedEmp = useCallback((rowKey) => {
+    setExpandedEmpKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(rowKey)) next.delete(rowKey);
+      else next.add(rowKey);
+      return next;
+    });
+  }, []);
+
   const getTotalNetPayment = (tierKey) => {
-    const precomputed = currentMonth?.netPaymentTotals?.[tierKey];
+    const precomputed = displayedPeriod?.netPaymentTotals?.[tierKey];
     if (precomputed !== undefined && precomputed !== null && precomputed !== "") {
       return precomputed;
     }
-    const arr = currentMonth?.colTotals?.[tierKey];
+    const arr = displayedPeriod?.colTotals?.[tierKey];
     if (!Array.isArray(arr) || arr.length < 7) return `${monthCurrencySym}0.00`;
     return formatSignedCurrency(
       parseNum(arr[0]) - parseNum(arr[1]) - parseNum(arr[3]) - parseNum(arr[4]) - parseNum(arr[6]),
@@ -1159,27 +1286,27 @@ export default function SalariesView({
     };
   }, [salariesData?.employees, employeeSearch, isFormerEmployee, isSysAdmin]);
 
-  // Filtered month amounts for right table (only populated rows WITH non-zero amounts!)
+  // Filtered month / period amounts for right table (only populated rows WITH non-zero amounts!)
   const activeMonthAmounts = useMemo(() => {
-    if (!currentMonth?.employeeAmounts) return [];
+    const sourceAmounts = displayedPeriod?.employeeAmounts || [];
     const q = employeeSearch.toLowerCase().trim();
-    return currentMonth.employeeAmounts.filter((ea) => {
+    return sourceAmounts.filter((ea) => {
       // 1. Only show rows that actually have data in them (populated employee)
       if (!ea.name || !ea.name.trim()) return false;
       // 2. Only show employees in the right-hand table that have actual amounts against them (either actual or forecast)
-      if (!hasMonthAmounts(ea)) return false;
+      if (isMultiMonth ? !ea.hasAnyAmounts : !hasMonthAmounts(ea)) return false;
       // 3. Search filter
       if (q && !ea.name.toLowerCase().includes(q) && !(isSysAdmin && String(ea.sheetRow || "").includes(q))) {
         return false;
       }
       return true;
     });
-  }, [currentMonth?.employeeAmounts, employeeSearch, isSysAdmin]);
+  }, [displayedPeriod?.employeeAmounts, isMultiMonth, employeeSearch, isSysAdmin]);
 
   const forecastInActualRows = useMemo(() => {
-    if (!currentMonth?.isActualMonth) return [];
+    if (isMultiMonth || !currentMonth?.isActualMonth) return [];
     return activeMonthAmounts.filter((ea) => !ea.isActual);
-  }, [currentMonth?.isActualMonth, activeMonthAmounts]);
+  }, [isMultiMonth, currentMonth?.isActualMonth, activeMonthAmounts]);
 
   const handleZeroOutMonthEmployee = async (ea, confirmFormulaOverride = false) => {
     if (!selectedClient || (!currentMonth?.colStartLetter && !currentMonth?.isoMonth) || (!ea?.sheetRow && !ea?.employeeUuid)) return;
@@ -2039,15 +2166,16 @@ export default function SalariesView({
                 boxShadow: "0 1px 3px rgba(0,0,0,0.05)",
                 display: "flex",
                 flexDirection: "column",
-                overflow: "hidden",
+                overflow: "visible",
               }}
             >
-              {/* Panel Header with Month Navigation */}
+              {/* Panel Header with Month / Period Navigation */}
               <div
                 style={{
                   padding: "10px 16px",
                   borderBottom: "1px solid #e2e8f0",
                   background: "#f8fafc",
+                  borderRadius: "8px 8px 0 0",
                   display: "flex",
                   alignItems: "center",
                   justifyContent: "space-between",
@@ -2055,9 +2183,11 @@ export default function SalariesView({
                   gap: "10px",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                  <span style={{ fontSize: "14px", fontWeight: 700, color: "#1e293b" }}>Monthly actuals</span>
-                  {currentMonth && (
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <span style={{ fontSize: "14px", fontWeight: 700, color: "#1e293b" }}>
+                    {isMultiMonth ? "Period totals" : "Monthly actuals"}
+                  </span>
+                  {!isMultiMonth && currentMonth && (
                     <span
                       style={{
                         padding: "2px 8px",
@@ -2072,7 +2202,7 @@ export default function SalariesView({
                       {currentMonth.isActualMonth ? "Actuals" : "Forecast"}
                     </span>
                   )}
-                  {currentMonth && !currentMonth.isActualMonth && currentMonth.hasForecastOverrides && (
+                  {!isMultiMonth && currentMonth && !currentMonth.isActualMonth && currentMonth.hasForecastOverrides && (
                     <span
                       style={{
                         padding: "2px 8px",
@@ -2087,7 +2217,7 @@ export default function SalariesView({
                       Edited forecasts
                     </span>
                   )}
-                  {forecastInActualRows.length > 0 && (
+                  {!isMultiMonth && forecastInActualRows.length > 0 && (
                     <span
                       style={{
                         padding: "2px 8px",
@@ -2102,76 +2232,532 @@ export default function SalariesView({
                       Partial actuals · {forecastInActualRows.length} on forecast
                     </span>
                   )}
+                  {isMultiMonth && displayedPeriod && (
+                    <span
+                      style={{
+                        padding: "2px 8px",
+                        borderRadius: "12px",
+                        fontSize: "11px",
+                        fontWeight: 700,
+                        background:
+                          displayedPeriod.periodStatus === "actual"
+                            ? "#dcfce7"
+                            : displayedPeriod.periodStatus === "forecast"
+                              ? "#eff6ff"
+                              : "#e0e7ff",
+                        color:
+                          displayedPeriod.periodStatus === "actual"
+                            ? "#166534"
+                            : displayedPeriod.periodStatus === "forecast"
+                              ? "#1d4ed8"
+                              : "#3730a3",
+                        border:
+                          displayedPeriod.periodStatus === "actual"
+                            ? "1px solid #bbf7d0"
+                            : displayedPeriod.periodStatus === "forecast"
+                              ? "1px solid #bfdbfe"
+                              : "1px solid #c7d2fe",
+                      }}
+                    >
+                      {displayedPeriod.periodStatus === "actual"
+                        ? "Actuals"
+                        : displayedPeriod.periodStatus === "forecast"
+                          ? "Forecast"
+                          : `Mixed · ${displayedPeriod.actualMonthCount} actual, ${displayedPeriod.forecastMonthCount} forecast`}
+                    </span>
+                  )}
                   <span style={{ fontSize: "12px", color: "#64748b" }}>
                     ({activeMonthAmounts.length} with amounts)
                   </span>
-                </div>
-
-                {/* Month Selector, Arrow Buttons & Edit Actuals Trigger */}
-                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                  {isMultiMonth && activeMonthAmounts.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => setSelectedMonthIdx((prev) => Math.max(0, prev - 1))}
-                      disabled={selectedMonthIdx <= 0}
-                      style={{
-                        background: "#fff",
-                        border: "1px solid #cbd5e1",
-                        borderRadius: "4px",
-                        padding: "4px 8px",
-                        cursor: selectedMonthIdx <= 0 ? "not-allowed" : "pointer",
-                        fontSize: "12px",
-                        color: selectedMonthIdx <= 0 ? "#cbd5e1" : "#1e293b",
-                        fontWeight: 700,
+                      onClick={() => {
+                        const allKeys = activeMonthAmounts.map((ea) => getEmpKey(ea, ea.employeeIndex));
+                        const allExpanded = allKeys.every((k) => expandedEmpKeys.has(k));
+                        setExpandedEmpKeys(allExpanded ? new Set() : new Set(allKeys));
                       }}
-                      title="Previous Month"
-                    >
-                      ◀
-                    </button>
-
-                    <select
-                      value={selectedMonthIdx}
-                      onChange={(e) => setSelectedMonthIdx(parseInt(e.target.value, 10))}
                       style={{
-                        padding: "5px 10px",
+                        background: "none",
+                        border: "none",
+                        padding: "2px 4px",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        color: "#0047AB",
+                        cursor: "pointer",
+                        textDecoration: "underline",
+                      }}
+                    >
+                      {activeMonthAmounts.every((ea) => expandedEmpKeys.has(getEmpKey(ea, ea.employeeIndex)))
+                        ? "Collapse all"
+                        : "Expand all"}
+                    </button>
+                  )}
+                </div>
+
+                {/* Period Selector, Arrow Buttons & Edit Actuals Trigger */}
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <div ref={periodPickerRef} style={{ position: "relative", display: "flex", alignItems: "center", gap: "6px" }}>
+                    {!isMultiMonth && (
+                      <button
+                        type="button"
+                        onClick={() => selectSingleMonth(Math.max(0, selectedMonthIdx - 1))}
+                        disabled={selectedMonthIdx <= 0}
+                        style={{
+                          background: "#fff",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "4px",
+                          padding: "4px 8px",
+                          cursor: selectedMonthIdx <= 0 ? "not-allowed" : "pointer",
+                          fontSize: "12px",
+                          color: selectedMonthIdx <= 0 ? "#cbd5e1" : "#1e293b",
+                          fontWeight: 700,
+                        }}
+                        title="Previous month"
+                      >
+                        ◀
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPeriodPickerOpen((prev) => {
+                          const next = !prev;
+                          if (next) {
+                            setPeriodPickerMode(isMultiMonth ? "multi" : "single");
+                            setPickerDraftEmpty(false);
+                          } else {
+                            setPickerDraftEmpty(false);
+                          }
+                          return next;
+                        });
+                      }}
+                      title={isMultiMonth ? periodInfo.fullTooltip : "Select month or multi-month period"}
+                      aria-expanded={periodPickerOpen}
+                      aria-haspopup="dialog"
+                      style={{
+                        padding: "5px 11px",
                         borderRadius: "6px",
-                        border: "1px solid #cbd5e1",
-                        background: "#fff",
+                        border: isMultiMonth || periodPickerOpen ? "1px solid #3b82f6" : "1px solid #cbd5e1",
+                        background: isMultiMonth ? "#eff6ff" : "#ffffff",
                         fontSize: "13px",
                         fontWeight: 700,
                         color: "#0047AB",
                         cursor: "pointer",
-                        outline: "none",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        boxShadow: periodPickerOpen ? "0 0 0 2px rgba(59, 130, 246, 0.2)" : "none",
                       }}
                     >
-                      {salariesData.months.map((m, idx) => (
-                        <option key={m.label + idx} value={idx}>
-                          {m.label} ({m.isActualMonth ? "Actuals" : m.hasForecastOverrides ? "Forecast · edited" : "Forecast"})
-                        </option>
-                      ))}
-                    </select>
-
-                    <button
-                      type="button"
-                      onClick={() => setSelectedMonthIdx((prev) => Math.min(salariesData.months.length - 1, prev + 1))}
-                      disabled={selectedMonthIdx >= salariesData.months.length - 1}
-                      style={{
-                        background: "#fff",
-                        border: "1px solid #cbd5e1",
-                        borderRadius: "4px",
-                        padding: "4px 8px",
-                        cursor: selectedMonthIdx >= salariesData.months.length - 1 ? "not-allowed" : "pointer",
-                        fontSize: "12px",
-                        color: selectedMonthIdx >= salariesData.months.length - 1 ? "#cbd5e1" : "#1e293b",
-                        fontWeight: 700,
-                      }}
-                      title="Next Month"
-                    >
-                      ▶
+                      <span>
+                        {isMultiMonth
+                          ? periodInfo.shortLabel
+                          : `${currentMonth?.label || "Select month"} (${currentMonth?.isActualMonth ? "Actuals" : currentMonth?.hasForecastOverrides ? "Forecast · edited" : "Forecast"})`}
+                      </span>
+                      <span style={{ fontSize: "10px", color: "#64748b" }}>{periodPickerOpen ? "▴" : "▾"}</span>
                     </button>
+
+                    {!isMultiMonth && (
+                      <button
+                        type="button"
+                        onClick={() => selectSingleMonth(Math.min(allMonths.length - 1, selectedMonthIdx + 1))}
+                        disabled={selectedMonthIdx >= allMonths.length - 1}
+                        style={{
+                          background: "#fff",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "4px",
+                          padding: "4px 8px",
+                          cursor: selectedMonthIdx >= allMonths.length - 1 ? "not-allowed" : "pointer",
+                          fontSize: "12px",
+                          color: selectedMonthIdx >= allMonths.length - 1 ? "#cbd5e1" : "#1e293b",
+                          fontWeight: 700,
+                        }}
+                        title="Next month"
+                      >
+                        ▶
+                      </button>
+                    )}
+
+                    {isMultiMonth && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          selectSingleMonth(selectedMonthIdx);
+                          setPeriodPickerMode("single");
+                          setPeriodPickerOpen(false);
+                        }}
+                        style={{
+                          padding: "5px 10px",
+                          borderRadius: "6px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          color: "#475569",
+                          cursor: "pointer",
+                        }}
+                        title={`Return to single month view (${currentMonth?.label || ""})`}
+                      >
+                        Single month
+                      </button>
+                    )}
+
+                    {/* Period Picker Popover */}
+                    {periodPickerOpen && (
+                      <div
+                        role="dialog"
+                        aria-label="Select period"
+                        style={{
+                          position: "absolute",
+                          top: "calc(100% + 6px)",
+                          right: 0,
+                          zIndex: 60,
+                          width: "min(92vw, 450px)",
+                          background: "#ffffff",
+                          border: "1px solid #cbd5e1",
+                          borderRadius: "10px",
+                          boxShadow: "0 16px 32px rgba(15, 23, 42, 0.16)",
+                          overflow: "hidden",
+                        }}
+                      >
+                        {/* Popover Header */}
+                        <div
+                          style={{
+                            padding: "10px 14px",
+                            background: "#f8fafc",
+                            borderBottom: "1px solid #e2e8f0",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
+                            <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "2px", borderRadius: "6px", gap: "2px" }}>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPeriodPickerMode("single");
+                                  setPickerDraftEmpty(false);
+                                }}
+                                style={{
+                                  padding: "3px 9px",
+                                  borderRadius: "4px",
+                                  border: "none",
+                                  fontSize: "11.5px",
+                                  fontWeight: periodPickerMode === "single" ? 700 : 500,
+                                  cursor: "pointer",
+                                  background: periodPickerMode === "single" ? "#ffffff" : "transparent",
+                                  color: periodPickerMode === "single" ? "#0047AB" : "#475569",
+                                  boxShadow: periodPickerMode === "single" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                                }}
+                              >
+                                Single month
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setPeriodPickerMode("multi");
+                                  setPickerDraftEmpty(false);
+                                }}
+                                style={{
+                                  padding: "3px 9px",
+                                  borderRadius: "4px",
+                                  border: "none",
+                                  fontSize: "11.5px",
+                                  fontWeight: periodPickerMode === "multi" ? 700 : 500,
+                                  cursor: "pointer",
+                                  background: periodPickerMode === "multi" ? "#ffffff" : "transparent",
+                                  color: periodPickerMode === "multi" ? "#0047AB" : "#475569",
+                                  boxShadow: periodPickerMode === "multi" ? "0 1px 2px rgba(0,0,0,0.08)" : "none",
+                                }}
+                              >
+                                Multiple months
+                              </button>
+                            </div>
+
+                            {periodPickerMode === "multi" && (
+                              <button
+                                type="button"
+                                onClick={() => setPickerDraftEmpty(true)}
+                                style={{
+                                  background: "none",
+                                  border: "none",
+                                  fontSize: "11.5px",
+                                  fontWeight: 600,
+                                  color: "#64748b",
+                                  cursor: "pointer",
+                                  textDecoration: "underline",
+                                }}
+                              >
+                                Clear
+                              </button>
+                            )}
+                          </div>
+                          <div style={{ marginTop: "6px", fontSize: "11px", color: "#64748b" }}>
+                            {periodPickerMode === "single"
+                              ? "Click a month to view it, or choose a preset or Shift-click for multiple months."
+                              : "Click months to toggle, or Shift-click to select a range."}
+                          </div>
+                        </div>
+
+                        {/* FY Groups & Month Grid */}
+                        <div style={{ maxHeight: "380px", overflowY: "auto", padding: "12px 14px", display: "flex", flexDirection: "column", gap: "12px" }}>
+                          {fyGroups.map((fy) => {
+                            const selectedSet = new Set(pickerDraftEmpty ? [] : normalizedSelectedIndices);
+                            const isFullFyActive =
+                              !pickerDraftEmpty &&
+                              fy.monthIndices.length > 0 &&
+                              fy.monthIndices.every((idx) => selectedSet.has(idx)) &&
+                              selectedSet.size === fy.monthIndices.length;
+
+                            return (
+                              <div
+                                key={fy.fyIndex}
+                                style={{
+                                  border: "1px solid #e2e8f0",
+                                  borderRadius: "8px",
+                                  padding: "9px 10px",
+                                  background: "#ffffff",
+                                }}
+                              >
+                                {/* FY Header + Presets */}
+                                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "6px", marginBottom: "8px" }}>
+                                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#1e293b" }}>{fy.label}</span>
+                                  <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPeriodPickerMode("multi");
+                                        applyMultiMonthIndices(fy.monthIndices, { syncFyIndex: fy.fyIndex });
+                                      }}
+                                      style={{
+                                        padding: "2px 7px",
+                                        borderRadius: "4px",
+                                        fontSize: "10.5px",
+                                        fontWeight: 700,
+                                        cursor: "pointer",
+                                        border: isFullFyActive ? "1px solid #0047AB" : "1px solid #bfdbfe",
+                                        background: isFullFyActive ? "#0047AB" : "#eff6ff",
+                                        color: isFullFyActive ? "#ffffff" : "#0047AB",
+                                      }}
+                                    >
+                                      Full FY
+                                    </button>
+                                    {fy.quarters.map((q) => {
+                                      const isQActive =
+                                        !pickerDraftEmpty &&
+                                        q.monthIndices.length > 0 &&
+                                        q.monthIndices.every((idx) => selectedSet.has(idx)) &&
+                                        selectedSet.size === q.monthIndices.length;
+                                      return (
+                                        <button
+                                          key={q.label}
+                                          type="button"
+                                          onClick={() => {
+                                            setPeriodPickerMode("multi");
+                                            applyMultiMonthIndices(q.monthIndices, { syncFyIndex: fy.fyIndex });
+                                          }}
+                                          style={{
+                                            padding: "2px 6px",
+                                            borderRadius: "4px",
+                                            fontSize: "10.5px",
+                                            fontWeight: 600,
+                                            cursor: "pointer",
+                                            border: isQActive ? "1px solid #0047AB" : "1px solid #cbd5e1",
+                                            background: isQActive ? "#0047AB" : "#f8fafc",
+                                            color: isQActive ? "#ffffff" : "#475569",
+                                          }}
+                                        >
+                                          {q.label}
+                                        </button>
+                                      );
+                                    })}
+                                    {fy.actualMonthIndices.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setPeriodPickerMode("multi");
+                                          applyMultiMonthIndices(fy.actualMonthIndices, { syncFyIndex: fy.fyIndex });
+                                        }}
+                                        style={{
+                                          padding: "2px 6px",
+                                          borderRadius: "4px",
+                                          fontSize: "10.5px",
+                                          fontWeight: 600,
+                                          cursor: "pointer",
+                                          border: "1px solid #bbf7d0",
+                                          background: "#f0fdf4",
+                                          color: "#166534",
+                                        }}
+                                      >
+                                        Actuals
+                                      </button>
+                                    )}
+                                    {fy.forecastMonthIndices.length > 0 && fy.actualMonthIndices.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setPeriodPickerMode("multi");
+                                          applyMultiMonthIndices(fy.forecastMonthIndices, { syncFyIndex: fy.fyIndex });
+                                        }}
+                                        style={{
+                                          padding: "2px 6px",
+                                          borderRadius: "4px",
+                                          fontSize: "10.5px",
+                                          fontWeight: 600,
+                                          cursor: "pointer",
+                                          border: "1px solid #bfdbfe",
+                                          background: "#eff6ff",
+                                          color: "#1d4ed8",
+                                        }}
+                                      >
+                                        Forecast
+                                      </button>
+                                    )}
+                                  </div>
+                                </div>
+
+                                {/* 6-column Month Grid */}
+                                <div style={{ display: "grid", gridTemplateColumns: "repeat(6, minmax(0, 1fr))", gap: "5px" }}>
+                                  {fy.months.map((m) => {
+                                    const isSelected = !pickerDraftEmpty && selectedSet.has(m.globalIdx);
+                                    const dotColor = m.isActualMonth
+                                      ? isSelected ? "#86efac" : "#16a34a"
+                                      : m.hasForecastOverrides
+                                        ? isSelected ? "#c7d2fe" : "#4f46e5"
+                                        : isSelected ? "#93c5fd" : "#3b82f6";
+                                    return (
+                                      <button
+                                        key={m.label + m.globalIdx}
+                                        type="button"
+                                        onClick={(e) => {
+                                          const idx = m.globalIdx;
+                                          if (e.shiftKey && lastClickedMonthIdx !== null) {
+                                            const start = Math.min(lastClickedMonthIdx, idx);
+                                            const end = Math.max(lastClickedMonthIdx, idx);
+                                            const range = Array.from({ length: end - start + 1 }, (_, k) => start + k);
+                                            setPeriodPickerMode("multi");
+                                            applyMultiMonthIndices(range);
+                                            return;
+                                          }
+                                          if (periodPickerMode === "single") {
+                                            selectSingleMonth(idx);
+                                            setPeriodPickerOpen(false);
+                                            return;
+                                          }
+                                          if (pickerDraftEmpty) {
+                                            setSelectedMonthIndices([idx]);
+                                            setPickerDraftEmpty(false);
+                                            setExpandedEmpKeys(new Set());
+                                            setLastClickedMonthIdx(idx);
+                                            return;
+                                          }
+                                          const nextSet = new Set(normalizedSelectedIndices);
+                                          if (nextSet.has(idx)) {
+                                            if (nextSet.size <= 1) {
+                                              setPickerDraftEmpty(true);
+                                              setLastClickedMonthIdx(idx);
+                                              return;
+                                            }
+                                            nextSet.delete(idx);
+                                          } else {
+                                            nextSet.add(idx);
+                                          }
+                                          applyMultiMonthIndices(Array.from(nextSet));
+                                          setLastClickedMonthIdx(idx);
+                                        }}
+                                        style={{
+                                          padding: "5px 4px",
+                                          borderRadius: "5px",
+                                          border: isSelected ? "1px solid #0047AB" : "1px solid #e2e8f0",
+                                          background: isSelected ? "#0047AB" : "#f8fafc",
+                                          color: isSelected ? "#ffffff" : "#1e293b",
+                                          fontSize: "11px",
+                                          fontWeight: isSelected ? 700 : 600,
+                                          cursor: "pointer",
+                                          display: "inline-flex",
+                                          alignItems: "center",
+                                          justifyContent: "center",
+                                          gap: "4px",
+                                          whiteSpace: "nowrap",
+                                        }}
+                                        title={`${m.label} (${m.isActualMonth ? "Actuals" : m.hasForecastOverrides ? "Edited forecast" : "Forecast"})`}
+                                      >
+                                        <span
+                                          style={{
+                                            width: "6px",
+                                            height: "6px",
+                                            borderRadius: "50%",
+                                            background: dotColor,
+                                            flexShrink: 0,
+                                          }}
+                                        />
+                                        <span>{m.label}</span>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {/* Popover Footer */}
+                        <div
+                          style={{
+                            padding: "8px 14px",
+                            background: "#f8fafc",
+                            borderTop: "1px solid #e2e8f0",
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "8px",
+                            flexWrap: "wrap",
+                          }}
+                        >
+                          <div style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "10.5px", color: "#64748b" }}>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                              <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#16a34a" }} />
+                              Actual
+                            </span>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                              <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#3b82f6" }} />
+                              Forecast
+                            </span>
+                            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                              <span style={{ width: "6px", height: "6px", borderRadius: "50%", background: "#4f46e5" }} />
+                              Edited forecast
+                            </span>
+                          </div>
+                          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                            <span style={{ fontSize: "11px", fontWeight: 600, color: "#475569" }}>
+                              {pickerDraftEmpty ? "0 selected" : `${normalizedSelectedIndices.length} selected`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPeriodPickerOpen(false);
+                                setPickerDraftEmpty(false);
+                              }}
+                              style={{
+                                padding: "4px 10px",
+                                borderRadius: "5px",
+                                border: "none",
+                                background: "#0047AB",
+                                color: "#ffffff",
+                                fontSize: "11.5px",
+                                fontWeight: 600,
+                                cursor: "pointer",
+                              }}
+                            >
+                              Done
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
-                  {isAdmin && currentMonth && (currentMonth.isoMonth || currentMonth.colStartLetter) && (
+                  {!isMultiMonth && isAdmin && currentMonth && (currentMonth.isoMonth || currentMonth.colStartLetter) && (
                     <button
                       type="button"
                       onClick={() => openEditActualsModal(null, 0)}
@@ -2210,7 +2796,7 @@ export default function SalariesView({
               </div>
 
               {/* Partial actuals warning banner */}
-              {forecastInActualRows.length > 0 && (
+              {!isMultiMonth && forecastInActualRows.length > 0 && (
                 <div
                   style={{
                     padding: "8px 14px",
@@ -2229,6 +2815,19 @@ export default function SalariesView({
                     <strong>Partial actuals:</strong> {forecastInActualRows.map((r) => r.name).join(", ")}{" "}
                     {forecastInActualRows.length === 1 ? "has" : "have"} no actuals entered for {currentMonth?.label} and {forecastInActualRows.length === 1 ? "is" : "are"} still pulling forecast figures.
                   </span>
+                </div>
+              )}
+              {isMultiMonth && displayedPeriod?.partialActualMonthLabels?.length > 0 && (
+                <div
+                  style={{
+                    padding: "8px 14px",
+                    background: "#fffbeb",
+                    borderBottom: "1px solid #fde68a",
+                    fontSize: "12px",
+                    color: "#92400e",
+                  }}
+                >
+                  Note: includes partial actuals in {displayedPeriod.partialActualMonthLabels.join(", ")} (some employees are still using forecast figures).
                 </div>
               )}
 
@@ -2253,9 +2852,198 @@ export default function SalariesView({
                     {activeMonthAmounts.length === 0 ? (
                       <tr>
                         <td colSpan={10} style={{ textAlign: "center", padding: "28px", color: "#64748b", fontStyle: "italic" }}>
-                          No employees with recorded amounts for {currentMonth?.label || "this month"}
+                          No employees with recorded amounts for {isMultiMonth ? periodInfo.shortLabel : (currentMonth?.label || "this month")}
                         </td>
                       </tr>
+                    ) : isMultiMonth ? (
+                      activeMonthAmounts.map((ea) => {
+                        const isHovered = hoveredRowIndex === ea.employeeIndex;
+                        const rowKey = getEmpKey(ea, ea.employeeIndex);
+                        const isExpanded = expandedEmpKeys.has(rowKey);
+                        const breakdownItems = Array.isArray(ea.monthlyBreakdown) ? ea.monthlyBreakdown : [];
+                        const filterZeroRows = normalizedSelectedIndices.length > 12;
+                        const visibleBreakdown = filterZeroRows
+                          ? breakdownItems.filter((item) => item.hasAmounts)
+                          : breakdownItems;
+                        const skippedBreakdownCount = breakdownItems.length - visibleBreakdown.length;
+                        const pillStyle =
+                          ea.type === "actual"
+                            ? { bg: "#dcfce7", color: "#166534", label: "Actual" }
+                            : ea.type === "forecast_override"
+                              ? { bg: "#e0e7ff", color: "#3730a3", label: "Edited forecast" }
+                              : ea.type === "mixed"
+                                ? { bg: "#fef3c7", color: "#92400e", label: "Mixed" }
+                                : { bg: "#eff6ff", color: "#2563eb", label: "Forecast" };
+
+                        return (
+                          <React.Fragment key={rowKey}>
+                            <tr
+                              onClick={() => toggleExpandedEmp(rowKey)}
+                              onMouseEnter={() => setHoveredRowIndex(ea.employeeIndex)}
+                              onMouseLeave={() => setHoveredRowIndex(null)}
+                              title="Click to expand monthly breakdown"
+                              style={{
+                                background: isExpanded
+                                  ? "#eff6ff"
+                                  : isHovered
+                                    ? "#f0f7ff"
+                                    : ea.employeeIndex % 2 === 0
+                                      ? "#ffffff"
+                                      : "#fafafa",
+                                borderBottom: "1px solid #f1f5f9",
+                                cursor: "pointer",
+                                transition: "background 0.1s",
+                              }}
+                            >
+                              <td style={{ padding: "6px 10px", textAlign: "left", fontWeight: 600, color: "#1e293b", whiteSpace: "nowrap" }}>
+                                <span
+                                  style={{
+                                    display: "inline-block",
+                                    width: "14px",
+                                    color: "#64748b",
+                                    fontSize: "11px",
+                                  }}
+                                >
+                                  {isExpanded ? "▾" : "▸"}
+                                </span>
+                                <span>{ea.name}</span>
+                                {ea.activeMonthCount < normalizedSelectedIndices.length && (
+                                  <span style={{ marginLeft: "6px", fontSize: "10.5px", fontWeight: 500, color: "#64748b" }}>
+                                    {ea.activeMonthCount}/{normalizedSelectedIndices.length} mos
+                                  </span>
+                                )}
+                              </td>
+                              <td style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap" }}>
+                                {ea.salary}
+                              </td>
+                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.eeNic}</td>
+                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.erNic}</td>
+                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.studentLoan}</td>
+                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.eePension}</td>
+                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.erPension}</td>
+                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.paye}</td>
+                              <td style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                                {ea.netPayment}
+                              </td>
+                              <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
+                                <span
+                                  title={ea.typeSummary || undefined}
+                                  style={{
+                                    display: "inline-block",
+                                    padding: "1px 6px",
+                                    borderRadius: "10px",
+                                    fontSize: "10px",
+                                    fontWeight: 700,
+                                    background: pillStyle.bg,
+                                    color: pillStyle.color,
+                                  }}
+                                >
+                                  {pillStyle.label}
+                                </span>
+                                {ea.typeSummary && (
+                                  <span style={{ marginLeft: "5px", fontSize: "10px", color: "#64748b" }}>
+                                    {ea.typeSummary}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+
+                            {isExpanded && (
+                              <>
+                                {visibleBreakdown.map((item) => {
+                                  const subPill =
+                                    item.isActual
+                                      ? { bg: "#dcfce7", color: "#166534", label: "Actual" }
+                                      : item.isForecastOverride
+                                        ? { bg: "#e0e7ff", color: "#3730a3", label: "Edited forecast" }
+                                        : { bg: "#eff6ff", color: "#2563eb", label: "Forecast" };
+                                  return (
+                                    <tr
+                                      key={`${rowKey}_sub_${item.monthIndex}`}
+                                      style={{
+                                        background: "#f8fafc",
+                                        borderBottom: "1px solid #eef2f6",
+                                        fontSize: "11px",
+                                      }}
+                                    >
+                                      <td
+                                        style={{
+                                          padding: "4px 10px 4px 26px",
+                                          textAlign: "left",
+                                          fontWeight: 600,
+                                          color: item.hasAmounts ? "#334155" : "#94a3b8",
+                                          borderLeft: "3px solid #93c5fd",
+                                          whiteSpace: "nowrap",
+                                        }}
+                                      >
+                                        {item.label}
+                                      </td>
+                                      {item.hasAmounts ? (
+                                        <>
+                                          <td style={{ padding: "4px 8px", color: "#1e293b", fontWeight: 600, whiteSpace: "nowrap" }}>{item.salary}</td>
+                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.eeNic}</td>
+                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.erNic}</td>
+                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.studentLoan}</td>
+                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.eePension}</td>
+                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.erPension}</td>
+                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.paye}</td>
+                                          <td style={{ padding: "4px 8px", color: "#1e293b", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                                            {item.netPayment}
+                                          </td>
+                                          <td style={{ padding: "4px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
+                                            <span
+                                              style={{
+                                                display: "inline-block",
+                                                padding: "1px 5px",
+                                                borderRadius: "8px",
+                                                fontSize: "9.5px",
+                                                fontWeight: 700,
+                                                background: subPill.bg,
+                                                color: subPill.color,
+                                              }}
+                                            >
+                                              {subPill.label}
+                                            </span>
+                                          </td>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 8px", color: "#cbd5e1" }}>—</td>
+                                          <td style={{ padding: "4px 8px", color: "#cbd5e1", borderLeft: "1px solid #e2e8f0" }}>—</td>
+                                          <td style={{ padding: "4px 8px", textAlign: "center", color: "#cbd5e1" }}>—</td>
+                                        </>
+                                      )}
+                                    </tr>
+                                  );
+                                })}
+                                {skippedBreakdownCount > 0 && (
+                                  <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                                    <td
+                                      colSpan={10}
+                                      style={{
+                                        padding: "4px 10px 4px 26px",
+                                        textAlign: "left",
+                                        fontSize: "10.5px",
+                                        fontStyle: "italic",
+                                        color: "#64748b",
+                                        borderLeft: "3px solid #cbd5e1",
+                                      }}
+                                    >
+                                      No recorded amounts in {skippedBreakdownCount} other selected {skippedBreakdownCount === 1 ? "month" : "months"}.
+                                    </td>
+                                  </tr>
+                                )}
+                              </>
+                            )}
+                          </React.Fragment>
+                        );
+                      })
                     ) : (
                       activeMonthAmounts.map((ea) => {
                         const isHovered = hoveredRowIndex === ea.employeeIndex;
@@ -2506,7 +3294,7 @@ export default function SalariesView({
                     {/* Row 55: Totals */}
                     <tr style={{ fontWeight: 700, color: "#0f172a" }}>
                       <td style={{ padding: "8px 10px", textAlign: "left" }}>Total (all)</td>
-                      {currentMonth?.colTotals?.all.map((val, idx) => (
+                      {displayedPeriod?.colTotals?.all.map((val, idx) => (
                         <td key={"tot_all_" + idx} style={{ padding: "8px 8px" }}>
                           {val}
                         </td>
@@ -2519,7 +3307,7 @@ export default function SalariesView({
                     {/* Row 57: Totals (delivery) */}
                     <tr style={{ color: "#166534", fontWeight: 600 }}>
                       <td style={{ padding: "6px 10px", textAlign: "left" }}>Total (delivery)</td>
-                      {currentMonth?.colTotals?.delivery.map((val, idx) => (
+                      {displayedPeriod?.colTotals?.delivery.map((val, idx) => (
                         <td key={"tot_del_" + idx} style={{ padding: "6px 8px" }}>
                           {val}
                         </td>
@@ -2532,7 +3320,7 @@ export default function SalariesView({
                     {/* Row 58: Totals (non-delivery) */}
                     <tr style={{ color: "#475569", fontWeight: 600 }}>
                       <td style={{ padding: "6px 10px", textAlign: "left" }}>Total (non-delivery)</td>
-                      {currentMonth?.colTotals?.nonDelivery.map((val, idx) => (
+                      {displayedPeriod?.colTotals?.nonDelivery.map((val, idx) => (
                         <td key={"tot_nondel_" + idx} style={{ padding: "6px 8px" }}>
                           {val}
                         </td>
@@ -2547,10 +3335,12 @@ export default function SalariesView({
               </div>
 
               {/* ── SUMMARY SECTION (ROWS 60 TO 77) ── */}
-              {currentMonth?.summary && (
-                <div style={{ padding: "14px 16px", borderTop: "1px solid #e2e8f0", background: "#f8fafc" }}>
+              {displayedPeriod?.summary && (
+                <div style={{ padding: "14px 16px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", borderRadius: "0 0 8px 8px" }}>
                   <div style={{ fontSize: "12px", fontWeight: 700, color: "#475569", textTransform: "uppercase", letterSpacing: "0.5px", marginBottom: "10px" }}>
-                    Monthly Financial & Bank Outflow Summary ({currentMonth.label})
+                    {isMultiMonth
+                      ? `Financial & bank outflow summary (${periodInfo.shortLabel})`
+                      : `Monthly financial & bank outflow summary (${currentMonth?.label || ""})`}
                   </div>
                   <div
                     style={{
@@ -2560,58 +3350,73 @@ export default function SalariesView({
                     }}
                   >
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                      <div style={{ fontSize: "11px", color: "#64748b" }}>Total Cost (before Employment Allowance)</div>
-                      <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>{currentMonth.summary.totalCostBeforeEA}</div>
+                      <div style={{ fontSize: "11px", color: "#64748b" }}>Total cost (before Employment Allowance)</div>
+                      <div style={{ fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>{displayedPeriod.summary.totalCostBeforeEA}</div>
                     </div>
 
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                      <div style={{ fontSize: "11px", color: "#64748b" }}>Employment Allowance b/f</div>
-                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{currentMonth.summary.employmentAllowanceBf}</div>
+                      <div style={{ fontSize: "11px", color: "#64748b" }}>
+                        {isMultiMonth
+                          ? `Employment Allowance b/f (opening ${displayedPeriod.eaBfMeta?.openingMonthLabel || ""})`
+                          : "Employment Allowance b/f"}
+                      </div>
+                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{displayedPeriod.summary.employmentAllowanceBf}</div>
+                      {isMultiMonth && displayedPeriod.eaBfMeta?.spansTaxYears && (
+                        <div style={{ fontSize: "10.5px", color: "#92400e", marginTop: "2px" }}>
+                          Spans April EA reset
+                        </div>
+                      )}
                     </div>
 
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                      <div style={{ fontSize: "11px", color: "#64748b" }}>Employment Allowance Usage</div>
-                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#166534" }}>{currentMonth.summary.employmentAllowanceUsage}</div>
+                      <div style={{ fontSize: "11px", color: "#64748b" }}>Employment Allowance usage</div>
+                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#166534" }}>{displayedPeriod.summary.employmentAllowanceUsage}</div>
                     </div>
 
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
-                      <div style={{ fontSize: "11px", color: "#64748b" }}>Adjusted Er NICs for month</div>
-                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{currentMonth.summary.adjustedErNic}</div>
+                      <div style={{ fontSize: "11px", color: "#64748b" }}>
+                        {isMultiMonth ? "Adjusted Er NICs for period" : "Adjusted Er NICs for month"}
+                      </div>
+                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{displayedPeriod.summary.adjustedErNic}</div>
                     </div>
 
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                       <div style={{ fontSize: "11px", color: "#64748b" }}>Delivery staff cost (post-EA)</div>
-                      <div style={{ fontSize: "14px", fontWeight: 700, color: "#166534" }}>{currentMonth.summary.totalDeliveryStaffCostPostEA}</div>
+                      <div style={{ fontSize: "14px", fontWeight: 700, color: "#166534" }}>{displayedPeriod.summary.totalDeliveryStaffCostPostEA}</div>
                     </div>
 
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                       <div style={{ fontSize: "11px", color: "#64748b" }}>Non-delivery staff cost (post-EA)</div>
-                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#475569" }}>{currentMonth.summary.totalNonDeliveryStaffCostPostEA}</div>
+                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#475569" }}>{displayedPeriod.summary.totalNonDeliveryStaffCostPostEA}</div>
                     </div>
 
                     <div style={{ background: "#eff6ff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #bfdbfe" }}>
-                      <div style={{ fontSize: "11px", color: "#1e40af" }}>Total due to HMRC for month</div>
-                      <div style={{ fontSize: "14px", fontWeight: 700, color: "#1d4ed8" }}>{currentMonth.summary.totalDueHmrc}</div>
+                      <div style={{ fontSize: "11px", color: "#1e40af" }}>
+                        {isMultiMonth ? "Total due to HMRC for period" : "Total due to HMRC for month"}
+                      </div>
+                      <div style={{ fontSize: "14px", fontWeight: 700, color: "#1d4ed8" }}>{displayedPeriod.summary.totalDueHmrc}</div>
                     </div>
 
                     <div style={{ background: "#fdf4ff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #f0abfc" }}>
-                      <div style={{ fontSize: "11px", color: "#86198f" }}>Bank outflow: Payroll</div>
-                      <div style={{ fontSize: "14px", fontWeight: 700, color: "#a21caf" }}>{currentMonth.summary.totalLeavingBankPayroll}</div>
+                      <div style={{ fontSize: "11px", color: "#86198f" }}>Bank outflow: payroll</div>
+                      <div style={{ fontSize: "14px", fontWeight: 700, color: "#a21caf" }}>{displayedPeriod.summary.totalLeavingBankPayroll}</div>
                     </div>
 
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                       <div style={{ fontSize: "11px", color: "#64748b" }}>Bank outflow: HMRC (prev period)</div>
-                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{currentMonth.summary.totalLeavingBankHmrc}</div>
+                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{displayedPeriod.summary.totalLeavingBankHmrc}</div>
                     </div>
 
                     <div style={{ background: "#fff", padding: "8px 12px", borderRadius: "6px", border: "1px solid #e2e8f0" }}>
                       <div style={{ fontSize: "11px", color: "#64748b" }}>Bank outflow: pension</div>
-                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{currentMonth.summary.totalLeavingBankPension}</div>
+                      <div style={{ fontSize: "14px", fontWeight: 600, color: "#334155" }}>{displayedPeriod.summary.totalLeavingBankPension}</div>
                     </div>
 
                     <div style={{ background: "#f0fdf4", padding: "8px 12px", borderRadius: "6px", border: "1px solid #bbf7d0", gridColumn: "span 2" }}>
-                      <div style={{ fontSize: "11px", color: "#166534", fontWeight: 600 }}>Total leaving bank account this month</div>
-                      <div style={{ fontSize: "16px", fontWeight: 800, color: "#15803d" }}>{currentMonth.summary.totalLeavingBankMonth}</div>
+                      <div style={{ fontSize: "11px", color: "#166534", fontWeight: 600 }}>
+                        {isMultiMonth ? "Total leaving bank account in period" : "Total leaving bank account this month"}
+                      </div>
+                      <div style={{ fontSize: "16px", fontWeight: 800, color: "#15803d" }}>{displayedPeriod.summary.totalLeavingBankMonth}</div>
                     </div>
                   </div>
                 </div>
@@ -2870,14 +3675,50 @@ export default function SalariesView({
                       <th style={{ padding: "9px 12px", textAlign: "left", fontWeight: 700, color: "#475569", minWidth: "220px" }}>
                         Description
                       </th>
-                      {currentFy.monthCols.map((m, mIdx) => (
-                        <th key={getDivMonthKey(m, mIdx)} style={{ padding: "9px 10px", fontWeight: 700, color: "#475569", minWidth: "75px" }}>
-                          {m.label}
-                        </th>
-                      ))}
+                      {currentFy.monthCols.map((m, mIdx) => {
+                        const isDivMonthSelected = Boolean(
+                          isMultiMonth && dividendsSelected?.selectedCurrentFyIdxSet?.has(mIdx)
+                        );
+                        return (
+                          <th
+                            key={getDivMonthKey(m, mIdx)}
+                            style={{
+                              padding: "9px 10px",
+                              fontWeight: 700,
+                              color: isDivMonthSelected ? "#0047AB" : "#475569",
+                              background: isDivMonthSelected ? "#eff6ff" : undefined,
+                              boxShadow: isDivMonthSelected ? "inset 0 -2px 0 #3b82f6" : undefined,
+                              minWidth: "75px",
+                            }}
+                          >
+                            {m.label}
+                          </th>
+                        );
+                      })}
                       <th style={{ padding: "9px 12px", fontWeight: 800, color: "#0047AB", background: "#f0f7ff", minWidth: "90px" }}>
-                        {currentFy.label} Total
+                        {currentFy.label} total
                       </th>
+                      {isMultiMonth && dividendsSelected && (
+                        <th
+                          title={periodInfo.fullTooltip}
+                          style={{
+                            padding: "9px 12px",
+                            fontWeight: 800,
+                            color: "#3730a3",
+                            background: "#eef2ff",
+                            borderLeft: "1px solid #c7d2fe",
+                            minWidth: "105px",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          <div>Selected ({normalizedSelectedIndices.length} mos)</div>
+                          {dividendsSelected.outsideCurrentFyCount > 0 && (
+                            <div style={{ fontSize: "10px", fontWeight: 600, color: "#4338ca" }}>
+                              Incl. other FY
+                            </div>
+                          )}
+                        </th>
+                      )}
                     </tr>
                   </thead>
                   <tbody>
@@ -2920,6 +3761,10 @@ export default function SalariesView({
                               canEditDividends &&
                               !saving &&
                               (isHovered || (isDraggingThisRow && colIdx === dividendDragState.startIdx));
+
+                            const isDivMonthSelected = Boolean(
+                              isMultiMonth && dividendsSelected?.selectedCurrentFyIdxSet?.has(colIdx)
+                            );
 
                             return (
                               <td
@@ -2969,6 +3814,8 @@ export default function SalariesView({
                                     ? "#eff6ff"
                                     : isCellRecentlySaved
                                     ? "#f0fdf4"
+                                    : isDivMonthSelected
+                                    ? "#f0f7ff"
                                     : "transparent",
                                   boxShadow: isInDragRange
                                     ? "inset 0 0 0 1.5px #0066cc"
@@ -3036,6 +3883,21 @@ export default function SalariesView({
                           >
                             {row.total}
                           </td>
+                          {isMultiMonth && dividendsSelected && (
+                            <td
+                              style={{
+                                padding: "9px 12px",
+                                fontWeight: 800,
+                                color: "#3730a3",
+                                background: "#eef2ff",
+                                borderLeft: "1px solid #c7d2fe",
+                                opacity: hasRowPending ? 0.85 : 1,
+                                transition: "opacity 0.2s",
+                              }}
+                            >
+                              {sheetRow === 119 ? dividendsSelected.row119Total : dividendsSelected.row118Total}
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -3043,7 +3905,7 @@ export default function SalariesView({
                     {/* Blank spacer row separating main dividend rows from totals */}
                     <tr style={{ height: "24px", background: "#ffffff" }}>
                       <td
-                        colSpan={currentFy.monthCols.length + 2}
+                        colSpan={currentFy.monthCols.length + (isMultiMonth && dividendsSelected ? 3 : 2)}
                         style={{ height: "24px", border: "none", background: "#ffffff", padding: 0 }}
                       />
                     </tr>
@@ -3064,14 +3926,35 @@ export default function SalariesView({
                       <td style={{ padding: "6px 12px", textAlign: "left", background: "#f8fafc" }}>
                         {currentFy.totalsDelivery.label}
                       </td>
-                      {currentFy.totalsDelivery.months.map((m, idx) => (
-                        <td key={"del_div_" + idx} style={{ padding: "6px 10px", background: "#f8fafc" }}>
-                          {m.value}
-                        </td>
-                      ))}
+                      {currentFy.totalsDelivery.months.map((m, idx) => {
+                        const isDivMonthSelected = Boolean(
+                          isMultiMonth && dividendsSelected?.selectedCurrentFyIdxSet?.has(idx)
+                        );
+                        return (
+                          <td
+                            key={"del_div_" + idx}
+                            style={{ padding: "6px 10px", background: isDivMonthSelected ? "#eff6ff" : "#f8fafc" }}
+                          >
+                            {m.value}
+                          </td>
+                        );
+                      })}
                       <td style={{ padding: "6px 12px", fontWeight: 700, background: "#f8fafc", color: "#334155" }}>
                         {currentFy.totalsDelivery.total}
                       </td>
+                      {isMultiMonth && dividendsSelected && (
+                        <td
+                          style={{
+                            padding: "6px 12px",
+                            fontWeight: 700,
+                            background: "#eef2ff",
+                            color: "#3730a3",
+                            borderLeft: "1px solid #c7d2fe",
+                          }}
+                        >
+                          {dividendsSelected.deliveryTotal}
+                        </td>
+                      )}
                     </tr>
 
                     {/* Row 121: Total div in lieu of salary - non-delivery */}
@@ -3089,14 +3972,35 @@ export default function SalariesView({
                       <td style={{ padding: "6px 12px", textAlign: "left", background: "#f8fafc" }}>
                         {currentFy.totalsNonDelivery.label}
                       </td>
-                      {currentFy.totalsNonDelivery.months.map((m, idx) => (
-                        <td key={"nondel_div_" + idx} style={{ padding: "6px 10px", background: "#f8fafc" }}>
-                          {m.value}
-                        </td>
-                      ))}
+                      {currentFy.totalsNonDelivery.months.map((m, idx) => {
+                        const isDivMonthSelected = Boolean(
+                          isMultiMonth && dividendsSelected?.selectedCurrentFyIdxSet?.has(idx)
+                        );
+                        return (
+                          <td
+                            key={"nondel_div_" + idx}
+                            style={{ padding: "6px 10px", background: isDivMonthSelected ? "#eff6ff" : "#f8fafc" }}
+                          >
+                            {m.value}
+                          </td>
+                        );
+                      })}
                       <td style={{ padding: "6px 12px", fontWeight: 700, background: "#f8fafc", color: "#334155" }}>
                         {currentFy.totalsNonDelivery.total}
                       </td>
+                      {isMultiMonth && dividendsSelected && (
+                        <td
+                          style={{
+                            padding: "6px 12px",
+                            fontWeight: 700,
+                            background: "#eef2ff",
+                            color: "#3730a3",
+                            borderLeft: "1px solid #c7d2fe",
+                          }}
+                        >
+                          {dividendsSelected.nonDeliveryTotal}
+                        </td>
+                      )}
                     </tr>
                   </tbody>
                 </table>

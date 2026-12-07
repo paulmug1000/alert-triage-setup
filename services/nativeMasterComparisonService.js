@@ -25,6 +25,13 @@ import {
   trimMasterCalcsGrid_,
   getLastClientEditTimestamp,
 } from "./masterEngineService.js";
+import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
+import {
+  loadTenantKeyInfo,
+  patchMasterGridsFromTenantKeyInfo,
+  computeFyCalendar,
+  computeDualFyCalendars,
+} from "./tenantKeyInfoService.js";
 import {
   PHASE4_CONFIG_AND_COMP_TABS,
   preloadClientRelationalMasterBundle,
@@ -288,6 +295,8 @@ function runMasterComparisonEvaluators_(
       invAppListSeed: grids.InvAppList || [],
       invDashListSeed: grids.InvDashList || [],
       invCompSeed: grids.InvComp || [],
+      confirmedJobsByRow: grids._confirmedJobsByRow || new Map(),
+      entityInputs: grids._entityInputs || null,
     });
     grids.InvAppList = serializeInvTab_(invRes, "InvAppList", grids);
     grids.InvDashList = serializeInvTab_(invRes, "InvDashList", grids);
@@ -324,6 +333,8 @@ function runMasterComparisonEvaluators_(
       jnlAppListSeed: grids.JnlAppList || [],
       dirDashListSeed: grids.DirDashList || [],
       dirCompSeed: grids.DirComp || [],
+      confirmedJobsByRow: grids._confirmedJobsByRow || new Map(),
+      entityInputs: grids._entityInputs || null,
     });
     grids.JnlAppList = serializeDirTab_(dirRes, "JnlAppList", grids);
     grids.DirDashList = serializeDirTab_(dirRes, "DirDashList", grids);
@@ -360,7 +371,10 @@ function runMasterComparisonEvaluators_(
       crmListSeed: grids.CRMList || [],
       crmCompSeed: grids.CRMComp || [],
       crmMode: requestedCrmMode || null,
-      crmSanitizerContext: grids._crmSanitizerContext || null,
+      jobsByRow: grids._jobsByRow || new Map(),
+      closedMonthsMeta: grids._closedMonthsMeta || null,
+      entityInputs: grids._entityInputs || null,
+      crmSanitizerContext: grids._entityInputs?.preferEntityInputs ? null : (grids._crmSanitizerContext || null),
     });
     grids.CRMList = serializeCrmTab_(crmRes, "CRMList", grids);
     grids.CRMComp = serializeCrmTab_(crmRes, "CRMComp", grids);
@@ -384,6 +398,10 @@ export async function evaluateNativeMasterComparisonsInMemory(
     clientCalcsMapOverride = null,
     inputsBundleOverride = null,
     contextGridsOverride = null,
+    entityInputsOverride = null,
+    confirmedJobsByRowOverride = null,
+    jobsByRowOverride = null,
+    closedMonthsMetaOverride = null,
     domains = null,
     skipPhase7aReplaced = false,
   } = {}
@@ -432,16 +450,23 @@ export async function evaluateNativeMasterComparisonsInMemory(
     source === "db" ||
     (source === "auto" && schema.schemaReady);
 
-  const [masterBundle, clientCalcsMap, inputsBundle, reconBundle] = await Promise.all([
+  const needPhase7aEntities =
+    !skipPhase7aReplaced &&
+    (!domainSet || domainSet.has("inv") || domainSet.has("dir") || domainSet.has("crm"));
+  const useEntity7a =
+    Boolean(entityInputsOverride) ||
+    Boolean(useDb && !clientCalcsMapOverride && needPhase7aEntities);
+
+  const [masterBundle, clientCalcsMap, inputsBundle, reconBundle, jobsBundle, loadedTki] = await Promise.all([
     masterBundleOverride ||
     preloadClientRelationalMasterBundle(ctx, {
       source: useDb ? "db" : "in_memory",
       ...(neededMasterTables ? { tables: neededMasterTables } : {}),
     }),
-    neededClientCalcTabs.length > 0
+    !useEntity7a && neededClientCalcTabs.length > 0
       ? (clientCalcsMapOverride ||
         projectRelationalTabsForBridge(ctx, neededClientCalcTabs))
-      : Promise.resolve({}),
+      : Promise.resolve(clientCalcsMapOverride || {}),
     needInputsBundle
       ? (inputsBundleOverride ||
         preloadClientRelationalInputsBundle(ctx, {
@@ -455,6 +480,15 @@ export async function evaluateNativeMasterComparisonsInMemory(
       : Promise.resolve(null),
     needReconBundle
       ? preloadClientRelationalReconBundle(ctx, { source: useDb ? "db" : "in_memory" }).catch(() => null)
+      : Promise.resolve(null),
+    useEntity7a && !entityInputsOverride
+      ? preloadClientRelationalJobsBundle(ctx, {
+          includeConfirmed: true,
+          includePipeline: !domainSet || domainSet.has("crm"),
+        }).catch(() => null)
+      : Promise.resolve(null),
+    useEntity7a && !entityInputsOverride && ctx.clientId
+      ? loadTenantKeyInfo(ctx.clientId, { supabase: getSupabaseAdmin() }).catch(() => null)
       : Promise.resolve(null),
   ]);
 
@@ -470,6 +504,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
     contextGridsOverride?.PLAdds || (!domainSet || domainSet.has("pl") ? cfg.master_pl_adds_grid : []) || []
   );
 
+  let effectiveTki = loadedTki;
   if (
     !contextGridsOverride?.KeyInfo &&
     ctx.clientId &&
@@ -478,9 +513,9 @@ export async function evaluateNativeMasterComparisonsInMemory(
       (!contextGridsOverride?.DataChgAlert && (!domainSet || domainSet.has("crm")) && dataChgAlert.length === 0))
   ) {
     try {
-      const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
-      const tki = await loadTenantKeyInfo(ctx.clientId, { supabase: getSupabaseAdmin() }).catch(() => null);
+      const tki = effectiveTki || (await loadTenantKeyInfo(ctx.clientId, { supabase: getSupabaseAdmin() }).catch(() => null));
       if (tki) {
+        effectiveTki = tki;
         const patched = patchMasterGridsFromTenantKeyInfo(tki, {
           masterKeyInfoGrid: masterKeyInfo,
           dataChgAlertGrid: dataChgAlert,
@@ -491,6 +526,30 @@ export async function evaluateNativeMasterComparisonsInMemory(
         }
       }
     } catch { }
+  }
+
+  let resolvedEntityInputs = entityInputsOverride || null;
+  if (useEntity7a && !resolvedEntityInputs) {
+    const dualCal = effectiveTki ? computeDualFyCalendars(effectiveTki) : null;
+    const fyCalendar =
+      dualCal?.bridgeFyCalendar ||
+      (effectiveTki?.fy_start_date ? computeFyCalendar(effectiveTki.fy_start_date) : null);
+    resolvedEntityInputs = {
+      preferEntityInputs: true,
+      confirmedJobs: jobsBundle?.jobsByTab?.Confirmed || [],
+      pipelineJobs: jobsBundle?.jobsByTab?.Pipeline || [],
+      invoicesByJobId: jobsBundle?.invoicesByJobId || new Map(),
+      expensesByJobId: jobsBundle?.expensesByJobId || new Map(),
+      retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId || new Map(),
+      seriesById: jobsBundle?.relLookup?.seriesById || new Map(),
+      bridgeLayoutByTab: jobsBundle?.bridgeLayoutByTab || {},
+      outgoingItems: inputsBundle?.outgoingItems || [],
+      contractorEntries: inputsBundle?.contractorEntries || [],
+      outgoingsRollups: inputsBundle?.rollups?._outgoingsRollups || null,
+      tenantKeyInfo: effectiveTki || {},
+      fyCalendar,
+      pulseFyCalendar: dualCal?.pulseFyCalendar || null,
+    };
   }
 
   const outRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") : null;
@@ -534,10 +593,12 @@ export async function evaluateNativeMasterComparisonsInMemory(
       : null;
 
   const needCrmSanitizer = (!domainSet || domainSet.has("crm")) && !skipPhase7aReplaced;
-  const closedMonthsMeta = needCrmSanitizer && useDb
-    ? await loadClientClosedMonthsMeta(ctx, { keyInfoGrid: masterKeyInfo }).catch(() => null)
-    : null;
-  const crmSanitizerContext = needCrmSanitizer
+  const resolvedClosedMonthsMeta = closedMonthsMetaOverride !== null
+    ? closedMonthsMetaOverride
+    : (needCrmSanitizer && useDb
+      ? await loadClientClosedMonthsMeta(ctx, { keyInfoGrid: masterKeyInfo }).catch(() => null)
+      : null);
+  const crmSanitizerContext = needCrmSanitizer && !resolvedEntityInputs?.preferEntityInputs
     ? {
       ...extractCrmSanitizerTenantConfig({ keyInfoGrid: masterKeyInfo, dataChgAlertGrid: dataChgAlert }),
       scriptProperties: cfg.script_properties || {},
@@ -546,7 +607,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
         confCalcsGrid: clientConfCalcs,
         pipeCalcsGrid: clientPipeCalcs,
       }),
-      closedMonthsMeta,
+      closedMonthsMeta: resolvedClosedMonthsMeta,
     }
     : null;
 
@@ -561,8 +622,14 @@ export async function evaluateNativeMasterComparisonsInMemory(
     OutgNotes: clientOutgNotes,
     PLAdds: reconPlAddsVals || masterPlAdds,
     ...(reconPlAddsVals ? { ReconPLAdds: reconPlAddsVals } : {}),
-    ...(crmSanitizerContext ? { _crmSanitizerContext: crmSanitizerContext } : {}),
   };
+  Object.defineProperties(grids, {
+    _entityInputs: { value: resolvedEntityInputs, enumerable: false, configurable: true, writable: true },
+    _confirmedJobsByRow: { value: confirmedJobsByRowOverride || new Map(), enumerable: false, configurable: true, writable: true },
+    _jobsByRow: { value: jobsByRowOverride || new Map(), enumerable: false, configurable: true, writable: true },
+    _closedMonthsMeta: { value: resolvedClosedMonthsMeta, enumerable: false, configurable: true, writable: true },
+    _crmSanitizerContext: { value: crmSanitizerContext, enumerable: false, configurable: true, writable: true },
+  });
 
   runMasterComparisonEvaluators_(grids, requestedCrmMode, ctx?.clientSheetId || "", domainSet, {
     skipPhase7aReplaced,
@@ -1246,7 +1313,6 @@ export async function loadMasterContextTabFromConfig(ctxOrClientName, tabName) {
   const grid = Array.isArray(data?.[col]) ? data[col] : [];
   if ((tabName === "KeyInfo" || tabName === "DataChgAlert") && (ctx.phase9CalcMode === "pure_relational" || grid.length === 0)) {
     try {
-      const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
       const tki = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
       if (tki) {
         const patched = patchMasterGridsFromTenantKeyInfo(

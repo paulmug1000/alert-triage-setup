@@ -970,12 +970,12 @@ export default function ClientSettingsView({
   const settingHighlightStyle = (settingId) =>
     highlightedSettingId && settingId && highlightedSettingId === settingId
       ? {
-          outline: "2px solid #2563EB",
-          outlineOffset: "4px",
-          borderRadius: "8px",
-          background: "#EFF6FF",
-          transition: "all 0.2s ease"
-        }
+        outline: "2px solid #2563EB",
+        outlineOffset: "4px",
+        borderRadius: "8px",
+        background: "#EFF6FF",
+        transition: "all 0.2s ease"
+      }
       : { transition: "all 0.2s ease" };
 
   // Live dynamic CRM transformation engine - only runs when CRM or Jobs tab is active
@@ -2794,7 +2794,7 @@ export default function ClientSettingsView({
                 opacity: selectedClientName ? 1 : 0.6
               }}
             >
-              {loading ? <Spinner size={12} color="#0066CC" /> : "↻"} {effectiveIsAdmin ? "Reload sheets" : "Reload settings"}
+              {loading ? <Spinner size={12} color="#0066CC" /> : "↻"} {effectiveIsAdmin ? "Reload settings" : "Reload settings"}
             </button>
 
             {isDirty && (

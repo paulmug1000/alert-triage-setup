@@ -2456,6 +2456,42 @@ export async function computeExpenseTransactionBreakdownEdits_({
     }
   }
 
+  // Catch any brand-new unmapped categories discovered during on-demand single-month live P&L pulls
+  if (allowQuarantine && plCompData && plUpdates.length > 0) {
+    const freshTitleSet = new Set();
+    const freshPlRows = [["Description"]];
+    for (const upd of plUpdates) {
+      const cats = upd?.freshPl?.categories;
+      if (!cats || typeof cats.forEach !== "function") continue;
+      cats.forEach((item) => {
+        const title = String(item?.originalTitle || "").trim();
+        if (title && !freshTitleSet.has(title.toLowerCase())) {
+          freshTitleSet.add(title.toLowerCase());
+          freshPlRows.push([title]);
+        }
+      });
+    }
+    if (freshPlRows.length > 1) {
+      const postQRes = computeQuarantineUnmappedPLCategories_({
+        plFromAppGrid: freshPlRows,
+        plCompGrid: plCompData,
+        keyInfoGrid,
+        outgoingsValues: nextOutgoingsValues,
+        knownNormCats,
+      });
+      if (postQRes.quarantined.length > 0) {
+        quarantined.push(...postQRes.quarantined);
+        autoLogEntries.push(...postQRes.autoLogEntries);
+        nextPlCompB180To229 = postQRes.nextPlCompB180To229;
+        for (const qItem of postQRes.quarantined) {
+          setGridCell_(plCompData, qItem.targetRow1 - 1, 1, qItem.safeTitle);
+          const qNorm = String(qItem.safeTitle || qItem.rawTitle || "").replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+          if (qNorm) quarantinedNormSet.add(qNorm);
+        }
+      }
+    }
+  }
+
   return {
     success: true,
     updatedMonthsCount,
@@ -2510,6 +2546,7 @@ export async function syncExpenseTransactionBreakdownDirect(
     skipComparisonRecompute = false,
     fetchSingleMonthPlFnOverride = null,
     nowDate = new Date(),
+    targetMonthKey = "",
   } = {}
 ) {
   void sheets;
@@ -2521,6 +2558,7 @@ export async function syncExpenseTransactionBreakdownDirect(
     skipComparisonRecompute,
     fetchSingleMonthPlFnOverride,
     nowDate,
+    targetMonthKey,
   });
 }
 

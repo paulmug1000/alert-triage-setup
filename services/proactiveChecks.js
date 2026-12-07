@@ -25,6 +25,8 @@ import {
 import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
 import { pushOutgoingsAndExpenseBreakdownNative } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
+import { detectPLSectionForAccount } from "./plQuarantineService.js";
+export { detectPLSectionForAccount };
 import {
   isDirectRelationalWriteEnabled,
   provisionPlCategoryInOutgoingsDirect,
@@ -2895,87 +2897,7 @@ export async function checkStaleUnreconGapExpenses_(clientName, clientSheetId, s
 }
 
 
-/**
- * Detects the enclosing section for an account name in PLFromApp!A:A
- * (e.g. Cost of sales / Operating expenses / Revenue / Other income / Other expenses)
- */
-export function detectPLSectionForAccount(plRows, targetName) {
-  if (!Array.isArray(plRows) || !targetName) return null;
-  const cleanTarget = String(targetName)
-    .replace(/^\d+\s*[-–]\s*/, "")
-    .toLowerCase()
-    .trim();
-  const rawTarget = String(targetName).toLowerCase().trim();
-  const isTargetOtherExpenses = /^other\s+expenses?$/i.test(cleanTarget);
-
-  let currentRawSection = "";
-  let currentSectionType = "";
-  let currentSuggestedChoice = "delivery_expense";
-
-  for (let i = 0; i < plRows.length; i++) {
-    const rawVal = String(plRows[i]?.[0] || "").trim();
-    if (!rawVal) continue;
-    const lower = rawVal.toLowerCase();
-
-    // Check if this row is a section header
-    if (/^(?:less\s+)?(?:cost\s+of\s+sales|cost\s+of\s+goods\s+sold|direct\s+costs?)/i.test(lower)) {
-      currentRawSection = rawVal;
-      currentSectionType = "Cost of sales (Direct costs)";
-      currentSuggestedChoice = "delivery_expense";
-      continue;
-    }
-    if (/^(?:less\s+)?(?:operating\s+expenses?|overheads?|expenses?|administrative\s+expenses?|admin\s+expenses?|indirect\s+expenses?)/i.test(lower)) {
-      currentRawSection = rawVal;
-      currentSectionType = "Operating expenses (Overheads)";
-      currentSuggestedChoice = "non_delivery_expense";
-      continue;
-    }
-    if (/^(?:income|revenue|turnover|trading\s+income)/i.test(lower) && !lower.startsWith("total ") && !lower.startsWith("net ")) {
-      currentRawSection = rawVal;
-      currentSectionType = "Revenue / Income";
-      currentSuggestedChoice = "revenue";
-      continue;
-    }
-    if (/^other\s+income|^non-operating\s+income/i.test(lower)) {
-      currentRawSection = rawVal;
-      currentSectionType = "Other income";
-      currentSuggestedChoice = "non_operating_income";
-      continue;
-    }
-    if (/^(?:less\s+)?(?:other\s+expenses?|non-operating\s+expenses?|finance\s+costs?)/i.test(lower)) {
-      currentRawSection = rawVal;
-      currentSectionType = "Other expenses";
-      currentSuggestedChoice = "non_operating_expense";
-      continue;
-    }
-
-    // Check if this row matches the target account
-    const normRow = rawVal.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-    if (lower === rawTarget || normRow === cleanTarget || (cleanTarget.length >= 4 && normRow.includes(cleanTarget)) || (normRow.length >= 4 && cleanTarget.includes(normRow))) {
-      if (currentRawSection) {
-        return {
-          rawSection: currentRawSection,
-          sectionType: currentSectionType,
-          suggestedClassification: isTargetOtherExpenses ? "non_delivery_expense" : currentSuggestedChoice
-        };
-      }
-    }
-  }
-
-  if (isTargetOtherExpenses) {
-    return {
-      rawSection: currentRawSection || "Operating expenses",
-      sectionType: currentSectionType || "Operating expenses (Overheads)",
-      suggestedClassification: "non_delivery_expense"
-    };
-  }
-
-  return currentRawSection ? {
-    rawSection: currentRawSection,
-    sectionType: currentSectionType,
-    suggestedClassification: currentSuggestedChoice
-  } : null;
-}
+// detectPLSectionForAccount moved to ./plQuarantineService.js and re-exported above.
 
 export async function checkQuarantinedPLCategories_(clientName, masterSheetId, sharedData, sheets) {
   const alerts = [];
@@ -3605,6 +3527,39 @@ export async function ensureCategoryInOutgoings_(sheets, clientSheetId, category
   return { targetSheetRow, cleanName, vatSetting };
 }
 
+const _inFlightOutgoingsClassifySync = new Map();
+const _queuedOutgoingsClassifySync = new Set();
+
+async function runCoalescedOutgoingsBreakdownSync_(clientName) {
+  const clientKey = String(clientName || "").trim().toLowerCase();
+  if (!clientKey) return;
+  if (_inFlightOutgoingsClassifySync.has(clientKey)) {
+    _queuedOutgoingsClassifySync.add(clientKey);
+    return;
+  }
+  const runPromise = (async () => {
+    do {
+      _queuedOutgoingsClassifySync.delete(clientKey);
+      try {
+        await pushOutgoingsAndExpenseBreakdownNative(null, clientName);
+      } catch (err) {
+        console.warn("⚠️ Native combined Outgoings & ExpenseBreakdown sync error:", err?.message || err);
+      }
+      try {
+        await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName);
+      } catch (_) { }
+    } while (_queuedOutgoingsClassifySync.delete(clientKey));
+  })();
+  _inFlightOutgoingsClassifySync.set(clientKey, runPromise);
+  try {
+    await runPromise;
+  } finally {
+    if (_inFlightOutgoingsClassifySync.get(clientKey) === runPromise) {
+      _inFlightOutgoingsClassifySync.delete(clientKey);
+    }
+  }
+}
+
 export async function handleClassifyPLCategory(sheets, {
   clientName,
   categoryName,
@@ -3768,6 +3723,7 @@ export async function handleClassifyPLCategory(sheets, {
         syncCfgRes,
         plPrefetch,
         supabaseActive,
+        prefetchedMemoryRows,
         callerSessionRaw,
       ] = await Promise.all([
         loadTenantKeyInfo(supaCtx.clientId, { supabase }),
@@ -3785,6 +3741,16 @@ export async function handleClassifyPLCategory(sheets, {
           ])
           : Promise.resolve([null, null]),
         isSupabaseControlPlaneActive(),
+        acId
+          ? queryAlertMemoryTargeted(null, acId, {
+            hashes: [fp, legacyFp],
+            clientName,
+            alertType: "unmapped_pl_category",
+          }).catch((amErr) => {
+            console.warn("Could not query AlertMemory row for classified category:", amErr.message);
+            return [];
+          })
+          : Promise.resolve([]),
         sessionId && redisClient?.isOpen
           ? redisClient.get(`triage_alerts:${sessionId}`).catch(() => null)
           : Promise.resolve(null),
@@ -3792,16 +3758,6 @@ export async function handleClassifyPLCategory(sheets, {
       if (syncCfgRes?.error) {
         throw new Error(`Failed loading pulse_master_sync_configs: ${syncCfgRes.error.message}`);
       }
-      const prefetchedMemoryRows = acId && supabaseActive
-        ? await queryAlertMemoryTargeted(null, acId, {
-          hashes: [fp, legacyFp],
-          clientName,
-          alertType: "unmapped_pl_category",
-        }).catch((amErr) => {
-          console.warn("Could not query AlertMemory row for classified category:", amErr.message);
-          return [];
-        })
-        : [];
       timings.prefetchMs = Date.now() - tPrefetchStart;
 
       const syncCfg = syncCfgRes?.data || {};
@@ -3862,8 +3818,13 @@ export async function handleClassifyPLCategory(sheets, {
         }
       }
 
-      if (Object.keys(tkiPatch).length > 0) {
-        await upsertTenantKeyInfo(supaCtx, tkiPatch, { supabase });
+      const existingPlCats = Array.isArray(tki?.pl_categories) ? [...tki.pl_categories] : [];
+      const alreadyInPlCats = existingPlCats.some(
+        (v) => String(v || "").trim().toLowerCase() === cleanName.toLowerCase()
+      );
+      if (!alreadyInPlCats && cleanName) {
+        existingPlCats.push(cleanName);
+        tkiPatch.pl_categories = existingPlCats;
       }
 
       // Remove classified category from PLComp quarantine (`pl_comp_meta.seedColsAtoE` rows 180..229)
@@ -3894,9 +3855,10 @@ export async function handleClassifyPLCategory(sheets, {
           cfgPatch.master_key_info_grid = patched.masterKeyInfoGrid;
         }
       }
-      if (Object.keys(cfgPatch).length > 0) {
-        await saveConnectorConfigPatch(supaCtx, cfgPatch);
-      }
+      await Promise.all([
+        Object.keys(tkiPatch).length > 0 ? upsertTenantKeyInfo(supaCtx, tkiPatch, { supabase }) : Promise.resolve(),
+        Object.keys(cfgPatch).length > 0 ? saveConnectorConfigPatch(supaCtx, cfgPatch) : Promise.resolve(),
+      ]);
 
       const [plAppRows, plCompRows] = plPrefetch;
       const outgoingsPrefetchedRel = needsOutgoingsProvision
@@ -3918,6 +3880,7 @@ export async function handleClassifyPLCategory(sheets, {
         if (mr.rowIndex != null) targetIds.push(String(mr.rowIndex));
       }
 
+      const nowStr = new Date().toLocaleString("en-GB", { timeZone: "Europe/London" });
       const tWriteStart = Date.now();
       await Promise.all([
         needsOutgoingsProvision
@@ -3927,7 +3890,7 @@ export async function handleClassifyPLCategory(sheets, {
             cleanName,
             classification === "delivery_expense",
             masterSheetId,
-            { clientName: supaCtx.clientName, prefetched: outgoingsPrefetchedRel }
+            { clientName: supaCtx.clientName, prefetched: outgoingsPrefetchedRel, skipComparisonRecompute: true }
           )
           : Promise.resolve(),
         (acId && supabaseActive)
@@ -3992,6 +3955,14 @@ export async function handleClassifyPLCategory(sheets, {
             }
           })()
           : Promise.resolve(),
+        insertAutomationLogEntries(supaCtx, [[
+          nowStr,
+          "EXPENSES",
+          `P&L Category Classified: "${cleanName}" -> ${classificationLabel}`,
+          `User ${userEmail || "admin"} classified quarantined category "${categoryName}" as ${classificationLabel}. Updated settings and cleared from quarantine.`,
+        ]], { source: "triage" }).catch((logErr) => {
+          console.warn("⚠️ Could not write classification to pulse_automation_logs:", logErr.message);
+        }),
       ]);
 
       invalidateClientNativeMasterCompCache(supaCtx.clientName);
@@ -3999,18 +3970,11 @@ export async function handleClassifyPLCategory(sheets, {
       timings.writeMs = Date.now() - tWriteStart;
       invalidatePrecomputedMemoryCache();
 
-      const nowStr = new Date().toLocaleString("en-GB", { timeZone: "Europe/London" });
-      const runRelBackground = async () => {
-        try {
-          await insertAutomationLogEntries(supaCtx, [[
-            nowStr,
-            "EXPENSES",
-            `P&L Category Classified: "${cleanName}" -> ${classificationLabel}`,
-            `User ${userEmail || "admin"} classified quarantined category "${categoryName}" as ${classificationLabel}. Updated settings and cleared from quarantine.`,
-          ]], { source: "triage" });
-        } catch (logErr) {
-          console.warn("⚠️ Could not write classification to pulse_automation_logs:", logErr.message);
+      const runRelBackground = async (yieldBeforeStart = false) => {
+        if (yieldBeforeStart) {
+          await new Promise((r) => setTimeout(r, 75));
         }
+
         await logPmaActivity(null, {
           clientName: supaCtx.clientName || clientName,
           category: "EXPENSES",
@@ -4049,14 +4013,7 @@ export async function handleClassifyPLCategory(sheets, {
           } catch (_) { }
         }
 
-        try {
-          await pushOutgoingsAndExpenseBreakdownNative(null, supaCtx.clientName || clientName);
-        } catch (err) {
-          console.warn("⚠️ Native combined Outgoings & ExpenseBreakdown sync error:", err.message);
-        }
-        try {
-          await flushImmediateAndScheduleBackgroundClientRecomputes(null, supaCtx.clientName || clientName);
-        } catch (_) { }
+        await runCoalescedOutgoingsBreakdownSync_(supaCtx.clientName || clientName);
         await invalidatePmaClientCache(
           supaCtx?.clientSheetId || null,
           supaCtx?.masterSheetId || masterSheetId || null,
@@ -4064,12 +4021,36 @@ export async function handleClassifyPLCategory(sheets, {
         ).catch(() => { });
       };
 
-      await runRelBackground();
-      await invalidatePmaClientCache(
-        supaCtx?.clientSheetId || null,
-        supaCtx?.masterSheetId || masterSheetId || null,
-        ["outgoings", "expenses", "cash", "views"]
-      ).catch(() => { });
+      timings.beforeBgMs = Date.now() - tStart;
+      try {
+        const { waitUntil } = await import("@vercel/functions");
+        if (typeof waitUntil === "function") {
+          waitUntil(runRelBackground(true));
+        } else {
+          await runRelBackground(false);
+        }
+      } catch (_) {
+        await runRelBackground(false);
+      }
+
+      const tInvStart = Date.now();
+      await Promise.all([
+        invalidatePmaClientCache(
+          supaCtx?.clientSheetId || null,
+          supaCtx?.masterSheetId || masterSheetId || null,
+          ["outgoings", "expenses", "cash", "views"]
+        ).catch(() => { }),
+        import("./clientSettingsService.js")
+          .then(({ invalidateClientSettingsOnlyCache }) =>
+            invalidateClientSettingsOnlyCache(supaCtx.clientName || clientName, { includeCrmPreview: false })
+          )
+          .catch(() => { }),
+      ]);
+      timings.invMs = Date.now() - tInvStart;
+
+      console.log(
+        `[classify_pl_category timing] client="${clientName}" cat="${cleanName}" relational=true preMs=${timings.prefetchMs} writeMs=${timings.writeMs} invMs=${timings.invMs} beforeBgMs=${timings.beforeBgMs} totalMs=${Date.now() - tStart}`
+      );
 
       return {
         success: true,

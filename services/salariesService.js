@@ -259,6 +259,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
     let clientForecastAmountsNum = [];
     let clientEffectiveAmountsNum = [];
     let clientEffectiveTotalsNum = [];
+    let clientSummaryNum = [];
     let employeeRowData = [];
     let relLookup = null;
     let usedRelReads = false;
@@ -308,6 +309,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         clientForecastAmountsNum = sliceRelationalTabValues(salState, "Salaries", { startRow0: 153, endRow0: 202, startCol0: 11, endCol0: 262, formatted: false });
         clientEffectiveAmountsNum = sliceRelationalTabValues(salState, "Salaries", { startRow0: 303, endRow0: 352, startCol0: 11, endCol0: 262, formatted: false });
         clientEffectiveTotalsNum = sliceRelationalTabValues(salState, "Salaries", { startRow0: 353, endRow0: 357, startCol0: 11, endCol0: 262, formatted: false });
+        clientSummaryNum = sliceRelationalTabValues(salState, "Salaries", { startRow0: 59, endRow0: 76, startCol0: 11, endCol0: 262, formatted: false });
         employeeRowData = buildRelationalSheetRowData(salState, "Salaries", { startRow0: 3, endRow0: 52, startCol0: 0, endCol0: 8, notesOnly: false });
         relLookup = bundle.relLookup;
       }
@@ -342,6 +344,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
               "Salaries!L154:JC203",
               "Salaries!L304:JC353",
               "Salaries!L354:JC358",
+              "Salaries!L60:JC77",
             ],
             valueRenderOption: "UNFORMATTED_VALUE",
           })
@@ -373,6 +376,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       clientForecastAmountsNum = clientNumRanges[1]?.values || [];
       clientEffectiveAmountsNum = clientNumRanges[2]?.values || [];
       clientEffectiveTotalsNum = clientNumRanges[3]?.values || [];
+      clientSummaryNum = clientNumRanges[4]?.values || [];
       employeeRowData = employeesGetResp.data?.sheets?.[0]?.data?.[0]?.rowData || [];
       relLookup = fetchedLookup;
     }
@@ -443,6 +447,24 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         notes,
         isPopulated: !!name,
       });
+    }
+
+    // =========================================================================
+    // PARSE CLIENT SHEET: "DIVIDENDS IN LIEU OF SALARY" (Outgoings Rows 118:121)
+    // =========================================================================
+    const dividendsSection = buildDividendsSectionFromRaw_({
+      outgoingsHeaders,
+      outgoingsDividendsRaw,
+      row118Uuid: relLookup?.outgoingsByRow?.get(118)?.id || null,
+      row119Uuid: relLookup?.outgoingsByRow?.get(119)?.id || null,
+    });
+    const fyByIsoMonth = new Map();
+    for (const fy of dividendsSection?.fyConfigs || []) {
+      for (const mc of fy.monthCols || []) {
+        if (mc?.isoMonth) {
+          fyByIsoMonth.set(mc.isoMonth, { fyIndex: fy.fyIndex, fyLabel: fy.label });
+        }
+      }
     }
 
     // =========================================================================
@@ -539,29 +561,46 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
       };
 
       const monthCurrencySym = detectSalaryCurrencySymbol_([summary.totalLeavingBankPayroll, ...colTotals.all]);
+      const toRawNum = (rawNum, fmtFallback) =>
+        rawNum !== undefined && rawNum !== null && rawNum !== ""
+          ? parseSalaryCellNum_(rawNum)
+          : parseSalaryCellNum_(fmtFallback);
       const row55Num = clientEffectiveTotalsNum[1] || [];
       const row57Num = clientEffectiveTotalsNum[3] || [];
       const row58Num = clientEffectiveTotalsNum[4] || [];
-      const pickTotalCell = (numRow, fmtArr, subIdx) => {
-        const raw = numRow[colOffset + subIdx];
-        if (raw !== undefined && raw !== null && raw !== "") return raw;
-        return fmtArr[subIdx];
+      const colTotalsNum = {
+        all: Array.from({ length: 7 }, (_, subIdx) => toRawNum(row55Num[colOffset + subIdx], colTotals.all[subIdx])),
+        delivery: Array.from({ length: 7 }, (_, subIdx) => toRawNum(row57Num[colOffset + subIdx], colTotals.delivery[subIdx])),
+        nonDelivery: Array.from({ length: 7 }, (_, subIdx) => toRawNum(row58Num[colOffset + subIdx], colTotals.nonDelivery[subIdx])),
       };
-      const computeTierNetPayment = (numRow, fmtArr) =>
-        formatSalaryTwoDecCurrency_(
-          computeSalaryNetPaymentNumeric_(
-            pickTotalCell(numRow, fmtArr, 0),
-            pickTotalCell(numRow, fmtArr, 1),
-            pickTotalCell(numRow, fmtArr, 3),
-            pickTotalCell(numRow, fmtArr, 4),
-            pickTotalCell(numRow, fmtArr, 6)
-          ),
-          monthCurrencySym
-        );
+      const computeTierNetPaymentNum = (numArr) =>
+        computeSalaryNetPaymentNumeric_(numArr[0], numArr[1], numArr[3], numArr[4], numArr[6]);
+      const netPaymentTotalsNum = {
+        all: computeTierNetPaymentNum(colTotalsNum.all),
+        delivery: computeTierNetPaymentNum(colTotalsNum.delivery),
+        nonDelivery: computeTierNetPaymentNum(colTotalsNum.nonDelivery),
+      };
       const netPaymentTotals = {
-        all: computeTierNetPayment(row55Num, colTotals.all),
-        delivery: computeTierNetPayment(row57Num, colTotals.delivery),
-        nonDelivery: computeTierNetPayment(row58Num, colTotals.nonDelivery),
+        all: formatSalaryTwoDecCurrency_(netPaymentTotalsNum.all, monthCurrencySym),
+        delivery: formatSalaryTwoDecCurrency_(netPaymentTotalsNum.delivery, monthCurrencySym),
+        nonDelivery: formatSalaryTwoDecCurrency_(netPaymentTotalsNum.nonDelivery, monthCurrencySym),
+      };
+      const getSummNumVal = (rowNum, fmtFallback) => {
+        const r = clientSummaryNum[rowNum - 60];
+        return toRawNum(r ? r[colOffset] : undefined, fmtFallback);
+      };
+      const summaryNum = {
+        totalCostBeforeEA: getSummNumVal(60, summary.totalCostBeforeEA),
+        employmentAllowanceBf: getSummNumVal(66, summary.employmentAllowanceBf),
+        employmentAllowanceUsage: getSummNumVal(67, summary.employmentAllowanceUsage),
+        adjustedErNic: getSummNumVal(68, summary.adjustedErNic),
+        totalDeliveryStaffCostPostEA: getSummNumVal(62, summary.totalDeliveryStaffCostPostEA),
+        totalNonDeliveryStaffCostPostEA: getSummNumVal(63, summary.totalNonDeliveryStaffCostPostEA),
+        totalDueHmrc: getSummNumVal(71, summary.totalDueHmrc),
+        totalLeavingBankPayroll: getSummNumVal(73, summary.totalLeavingBankPayroll),
+        totalLeavingBankHmrc: getSummNumVal(74, summary.totalLeavingBankHmrc),
+        totalLeavingBankPension: getSummNumVal(75, summary.totalLeavingBankPension),
+        totalLeavingBankMonth: getSummNumVal(77, summary.totalLeavingBankMonth),
       };
 
       const isoMonth = parsedM
@@ -627,17 +666,18 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         const hasAnyNetVal = [salary, eeNic, studentLoan, eePension, paye].some(
           (v) => v !== undefined && v !== null && String(v).trim() !== ""
         );
+        const empSalaryNum = toRawNum(pickEmpNum(0, salary), salary);
+        const empEeNicNum = toRawNum(pickEmpNum(1, eeNic), eeNic);
+        const empErNicNum = toRawNum(pickEmpNum(2, erNic), erNic);
+        const empStudLoanNum = toRawNum(pickEmpNum(3, studentLoan), studentLoan);
+        const empEePenNum = toRawNum(pickEmpNum(4, eePension), eePension);
+        const empErPenNum = toRawNum(pickEmpNum(5, erPension), erPension);
+        const empPayeNum = toRawNum(pickEmpNum(6, paye), paye);
+        const empNetNum = hasAnyNetVal
+          ? computeSalaryNetPaymentNumeric_(empSalaryNum, empEeNicNum, empStudLoanNum, empEePenNum, empPayeNum)
+          : 0;
         const netPayment = hasAnyNetVal
-          ? formatSalaryTwoDecCurrency_(
-            computeSalaryNetPaymentNumeric_(
-              pickEmpNum(0, salary),
-              pickEmpNum(1, eeNic),
-              pickEmpNum(3, studentLoan),
-              pickEmpNum(4, eePension),
-              pickEmpNum(6, paye)
-            ),
-            monthCurrencySym
-          )
+          ? formatSalaryTwoDecCurrency_(empNetNum, monthCurrencySym)
           : "";
 
         employeeAmounts.push({
@@ -657,11 +697,29 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           erPension,
           paye,
           netPayment,
+          numeric: {
+            salary: empSalaryNum,
+            eeNic: empEeNicNum,
+            erNic: empErNicNum,
+            studentLoan: empStudLoanNum,
+            eePension: empEePenNum,
+            erPension: empErPenNum,
+            paye: empPayeNum,
+            netPayment: empNetNum,
+          },
         });
       }
 
+      const fyMeta = (isoMonth && fyByIsoMonth.get(isoMonth)) || null;
+      const fallbackFyIdx = Math.floor(months.length / 12);
+      const fyIndex = fyMeta ? fyMeta.fyIndex : fallbackFyIdx;
+      const fyLabel =
+        fyMeta?.fyLabel || dividendsSection?.fyConfigs?.[fallbackFyIdx]?.label || `FY${fallbackFyIdx + 1}`;
+
       months.push({
         monthIndex: months.length,
+        fyIndex,
+        fyLabel,
         label: monthLabel,
         isoMonth,
         rawHeader: rawMonthHeader,
@@ -671,21 +729,14 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         isActualMonth: monthHasActuals,
         hasForecastOverrides: monthHasForecastOverrides,
         colTotals,
+        colTotalsNum,
         netPaymentTotals,
+        netPaymentTotalsNum,
         summary,
+        summaryNum,
         employeeAmounts,
       });
     }
-
-    // =========================================================================
-    // PARSE CLIENT SHEET: "DIVIDENDS IN LIEU OF SALARY" (Outgoings Rows 118:121)
-    // =========================================================================
-    const dividendsSection = buildDividendsSectionFromRaw_({
-      outgoingsHeaders,
-      outgoingsDividendsRaw,
-      row118Uuid: relLookup?.outgoingsByRow?.get(118)?.id || null,
-      row119Uuid: relLookup?.outgoingsByRow?.get(119)?.id || null,
-    });
 
     const result = {
       success: true,
@@ -718,7 +769,7 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         p.success &&
         Array.isArray(p.employees) &&
         Array.isArray(p.months) &&
-        (p.months.length === 0 || Boolean(p.months[0]?.netPaymentTotals))
+        (p.months.length === 0 || (Boolean(p.months[0]?.netPaymentTotals) && Boolean(p.months[0]?.summaryNum)))
       ),
     fetchFreshFn,
   });

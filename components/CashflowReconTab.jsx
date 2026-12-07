@@ -5,6 +5,7 @@ import TaxTransferBreakdownDrawer from "./TaxTransferBreakdownDrawer";
 import { useAuth } from "../hooks/useAuth";
 import { buildAlignedComparison, summarizeSettlementVariances, buildCombinedTaxBreakdown, formatTaxTotalTooltip } from "../utils/cashflowComparisonHelpers";
 import EditClientSelector from "./EditClientSelector";
+import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
 import { cashRowNumToKey } from "../utils/cashRowKeys";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
@@ -149,10 +150,11 @@ export default function CashflowReconTab({
 
   // Status and visual progress for Reconciled & ready automated P&L updates
   const [updatingReconStatus, setUpdatingReconStatus] = useState(false);
+  const [showEomCompleteWarnModal, setShowEomCompleteWarnModal] = useState(false);
   const [outgoingsSyncProgress, setOutgoingsSyncProgress] = useState({
     active: false,
     percent: 0,
-    stage: "", // "saving", "syncing", "done", "error"
+    stage: "", // "saving", "syncing", "done", "warning", "error"
     message: ""
   });
   const [salariesDrawerOpen, setSalariesDrawerOpen] = useState(false);
@@ -346,6 +348,7 @@ export default function CashflowReconTab({
           clientName: selectedClient,
           clientSheetId: currentClientInfo?.clientSheetId,
           masterSheetId: currentClientInfo?.masterSheetId,
+          targetMonthKey: reconData?.targetMonthKey || "",
           automationCommanderSheetId
         })
       });
@@ -354,18 +357,38 @@ export default function CashflowReconTab({
 
       const syncData = await syncResp.json();
       if (syncData?.success) {
-        setOutgoingsSyncProgress({
-          active: true,
-          percent: 100,
-          stage: "done",
-          message: nextVal
-            ? "✓ Outgoings updated with actuals"
-            : "✓ Outgoings reverted to forecast"
-        });
+        const heldCats = Array.isArray(syncData.quarantinedCategories) ? syncData.quarantinedCategories : [];
+        if (nextVal && heldCats.length > 0) {
+          setReconData(prev => prev ? ({ ...prev, quarantinedCategories: heldCats }) : prev);
+          const heldInMonthTotal = Math.round(
+            heldCats
+              .filter(c => c?.hasTargetMonthAmount)
+              .reduce((sum, c) => sum + (Number(c?.targetMonthAmount) || 0), 0) * 100
+          ) / 100;
+          const catWord = heldCats.length === 1 ? "category" : "categories";
+          const monthSuffix = Math.abs(heldInMonthTotal) >= 0.005
+            ? ` (${formatGBP(heldInMonthTotal)} in ${reconData?.targetMonthLabel || "this month"})`
+            : "";
+          setOutgoingsSyncProgress({
+            active: true,
+            percent: 100,
+            stage: "warning",
+            message: `Outgoings updated — ${heldCats.length} new accounting ${catWord} held pending mapping${monthSuffix}`
+          });
+        } else {
+          setOutgoingsSyncProgress({
+            active: true,
+            percent: 100,
+            stage: "done",
+            message: nextVal
+              ? "✓ Outgoings updated with actuals"
+              : "✓ Outgoings reverted to forecast"
+          });
+          setTimeout(() => {
+            setOutgoingsSyncProgress(prev => (prev.stage === "done" ? { active: false, percent: 0, stage: "", message: "" } : prev));
+          }, 8000);
+        }
         await loadData(selectedClient, { silent: true });
-        setTimeout(() => {
-          setOutgoingsSyncProgress(prev => (prev.stage === "done" ? { active: false, percent: 0, stage: "", message: "" } : prev));
-        }, 8000);
       } else {
         throw new Error(syncData?.error || "Sync returned an error");
       }
@@ -460,7 +483,9 @@ export default function CashflowReconTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "get_cashflow_recon_data",
+          clientName: targetName,
           clientSheetId: clientObj.clientSheetId,
+          ...(clientObj.masterSheetId ? { masterSheetId: clientObj.masterSheetId } : {}),
           reconSheetUrl: clientObj.reconSheetUrl,
           reconSheetId: clientObj.reconSheetId,
           eomMonthKey: effectiveMonthKey,
@@ -494,6 +519,8 @@ export default function CashflowReconTab({
     setLiveTaxBreakdown(null);
     setTaxDrawerOpen(false);
     setTaxTxnsListOpen(false);
+    setShowEomCompleteWarnModal(false);
+    setOutgoingsSyncProgress({ active: false, percent: 0, stage: "", message: "" });
     if (selectedClient) {
       sessionStorage.setItem("pma_cashflow_recon_client", selectedClient);
       loadData(selectedClient);
@@ -501,6 +528,10 @@ export default function CashflowReconTab({
       setReconData(null);
     }
   }, [selectedClient, loadData]);
+
+  const quarantinedCategories = useMemo(() => {
+    return Array.isArray(reconData?.quarantinedCategories) ? reconData.quarantinedCategories : [];
+  }, [reconData?.quarantinedCategories]);
 
   // Effective recon actuals: prefer live calculated totals from workbench if available, else sheet actuals
   const effectiveReconActuals = useMemo(() => {
@@ -2662,33 +2693,69 @@ export default function CashflowReconTab({
                 <div style={{ display: "flex", alignItems: "flex-start", gap: "10px", flexWrap: "wrap", justifyContent: "flex-end" }}>
                   {reconData && (
                     <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: "3px" }}>
-                      <label style={{
-                        display: "inline-flex",
-                        alignItems: "center",
-                        gap: "6px",
-                        cursor: updatingReconStatus ? "wait" : "pointer",
-                        userSelect: "none",
-                        padding: "5px 10px",
-                        borderRadius: "6px",
-                        background: reconData?.isReconciledComplete ? "#f0fdf4" : "#f8fafc",
-                        border: `1px solid ${reconData?.isReconciledComplete ? "#86efac" : "#cbd5e1"}`
-                      }}>
-                        <input
-                          type="checkbox"
-                          checked={Boolean(reconData?.isReconciledComplete)}
-                          disabled={updatingReconStatus}
-                          onChange={handleToggleReconciledComplete}
-                          style={{ width: "14px", height: "14px", cursor: "pointer", accentColor: "#15803d" }}
-                        />
-                        <span style={{
-                          fontSize: "12px",
-                          fontWeight: "600",
-                          color: reconData?.isReconciledComplete ? "#15803d" : "#475569"
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                        <label style={{
+                          display: "inline-flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          cursor: updatingReconStatus ? "wait" : "pointer",
+                          userSelect: "none",
+                          padding: "5px 10px",
+                          borderRadius: "6px",
+                          background: reconData?.isReconciledComplete
+                            ? (quarantinedCategories.length > 0 ? "#fffbeb" : "#f0fdf4")
+                            : "#f8fafc",
+                          border: `1px solid ${reconData?.isReconciledComplete
+                            ? (quarantinedCategories.length > 0 ? "#f59e0b" : "#86efac")
+                            : "#cbd5e1"}`
                         }}>
-                          Reconciled & ready for automated P&L updates
-                        </span>
-                        {updatingReconStatus && <Spinner size={11} />}
-                      </label>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(reconData?.isReconciledComplete)}
+                            disabled={updatingReconStatus}
+                            onChange={handleToggleReconciledComplete}
+                            style={{
+                              width: "14px",
+                              height: "14px",
+                              cursor: "pointer",
+                              accentColor: reconData?.isReconciledComplete && quarantinedCategories.length > 0 ? "#d97706" : "#15803d"
+                            }}
+                          />
+                          <span style={{
+                            fontSize: "12px",
+                            fontWeight: "600",
+                            color: reconData?.isReconciledComplete
+                              ? (quarantinedCategories.length > 0 ? "#92400e" : "#15803d")
+                              : "#475569"
+                          }}>
+                            Reconciled & ready for automated P&L updates
+                          </span>
+                          {updatingReconStatus && <Spinner size={11} />}
+                        </label>
+                        {reconData?.isReconciledComplete && quarantinedCategories.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const el = typeof document !== "undefined" ? document.getElementById("cashflow-unmapped-categories-banner") : null;
+                              el?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+                            }}
+                            style={{
+                              padding: "4px 9px",
+                              borderRadius: "999px",
+                              background: "#fef3c7",
+                              border: "1px solid #f59e0b",
+                              color: "#92400e",
+                              fontSize: "11px",
+                              fontWeight: "700",
+                              cursor: "pointer",
+                              whiteSpace: "nowrap"
+                            }}
+                            title="Jump to held accounting categories awaiting mapping"
+                          >
+                            Pending category mapping ({quarantinedCategories.length})
+                          </button>
+                        )}
+                      </div>
                       {/* Visual Progress Bar & Status for Outgoings P&L sync */}
                       {outgoingsSyncProgress.active && (
                         <div style={{
@@ -2698,8 +2765,8 @@ export default function CashflowReconTab({
                           display: "flex",
                           flexDirection: "column",
                           gap: "4px",
-                          background: "#ffffff",
-                          border: "1px solid #e2e8f0",
+                          background: outgoingsSyncProgress.stage === "warning" ? "#fffbeb" : "#ffffff",
+                          border: `1px solid ${outgoingsSyncProgress.stage === "warning" ? "#f59e0b" : "#e2e8f0"}`,
                           borderRadius: "6px",
                           padding: "6px 8px",
                           boxShadow: "0 1px 2px rgba(15, 23, 42, 0.05)"
@@ -2717,9 +2784,11 @@ export default function CashflowReconTab({
                               height: "100%",
                               background: outgoingsSyncProgress.stage === "error"
                                 ? "#ef4444"
-                                : outgoingsSyncProgress.stage === "done"
-                                  ? "#16a34a"
-                                  : "linear-gradient(90deg, #0284c7 0%, #38bdf8 100%)",
+                                : outgoingsSyncProgress.stage === "warning"
+                                  ? "#d97706"
+                                  : outgoingsSyncProgress.stage === "done"
+                                    ? "#16a34a"
+                                    : "linear-gradient(90deg, #0284c7 0%, #38bdf8 100%)",
                               transition: "width 0.4s ease, background 0.3s ease",
                               borderRadius: "4px"
                             }} />
@@ -2734,15 +2803,17 @@ export default function CashflowReconTab({
                             fontWeight: "500",
                             color: outgoingsSyncProgress.stage === "error"
                               ? "#dc2626"
-                              : outgoingsSyncProgress.stage === "done"
-                                ? "#15803d"
-                                : "#475569"
+                              : outgoingsSyncProgress.stage === "warning"
+                                ? "#92400e"
+                                : outgoingsSyncProgress.stage === "done"
+                                  ? "#15803d"
+                                  : "#475569"
                           }}>
                             <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
                               {(outgoingsSyncProgress.stage === "saving" || outgoingsSyncProgress.stage === "syncing") && <Spinner size={10} />}
                               <span>{outgoingsSyncProgress.message}</span>
                             </span>
-                            {outgoingsSyncProgress.stage !== "done" && outgoingsSyncProgress.stage !== "error" && (
+                            {outgoingsSyncProgress.stage !== "done" && outgoingsSyncProgress.stage !== "error" && outgoingsSyncProgress.stage !== "warning" && (
                               <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: "700", fontSize: "10.5px", color: "#0284c7" }}>
                                 {outgoingsSyncProgress.percent}%
                               </span>
@@ -2755,12 +2826,24 @@ export default function CashflowReconTab({
 
                   {linkedTask && onTaskMarkedDone && (
                     <button
-                      onClick={() => onTaskMarkedDone(selectedClient, linkedTask.taskId)}
+                      onClick={() => {
+                        if (!isLinkedTaskDone && quarantinedCategories.length > 0) {
+                          setShowEomCompleteWarnModal(true);
+                          return;
+                        }
+                        onTaskMarkedDone(selectedClient, linkedTask.taskId);
+                      }}
                       style={{
                         padding: "6px 12px",
-                        background: isLinkedTaskDone ? "#f0fdf4" : "#f1f5f9",
-                        border: isLinkedTaskDone ? "1px solid #86efac" : "1px solid #cbd5e1",
-                        color: isLinkedTaskDone ? "#166534" : "#475569",
+                        background: isLinkedTaskDone
+                          ? "#f0fdf4"
+                          : (quarantinedCategories.length > 0 ? "#fffbeb" : "#f1f5f9"),
+                        border: isLinkedTaskDone
+                          ? "1px solid #86efac"
+                          : (quarantinedCategories.length > 0 ? "1px solid #f59e0b" : "1px solid #cbd5e1"),
+                        color: isLinkedTaskDone
+                          ? "#166534"
+                          : (quarantinedCategories.length > 0 ? "#92400e" : "#475569"),
                         borderRadius: "6px",
                         fontSize: "12px",
                         fontWeight: "600",
@@ -2864,6 +2947,38 @@ export default function CashflowReconTab({
         <div style={{ padding: "10px 14px", background: "#f0fdf4", border: "1px solid #bbf7d0", borderRadius: "8px", color: "#15803d", fontSize: "13px", marginBottom: "14px" }}>
           ✓ {successMsg}
         </div>
+      )}
+
+      {reconData && quarantinedCategories.length > 0 && (
+        <UnmappedPlCategoriesBanner
+          bannerId="cashflow-unmapped-categories-banner"
+          categories={quarantinedCategories}
+          clientName={selectedClient}
+          masterSheetId={currentClientInfo?.masterSheetId || ""}
+          clientSheetId={currentClientInfo?.clientSheetId || ""}
+          automationCommanderSheetId={automationCommanderSheetId}
+          targetMonthLabel={reconData?.targetMonthLabel || ""}
+          highlightedMonthKeys={reconData?.targetMonthKey ? [reconData.targetMonthKey] : []}
+          isReadOnly={isReadOnly}
+          isAdmin={isAdmin}
+          onCategoryClassified={async ({ categoryName }) => {
+            const wasLast = quarantinedCategories.length <= 1;
+            setSuccessMsg(`Mapped "${categoryName}" and synced P&L actuals.`);
+            if (wasLast) {
+              setOutgoingsSyncProgress((prev) =>
+                prev.active && prev.stage === "warning"
+                  ? { active: true, percent: 100, stage: "done", message: "All categories mapped — P&L actuals up to date" }
+                  : prev
+              );
+              setTimeout(() => {
+                setOutgoingsSyncProgress((prev) =>
+                  prev.stage === "done" ? { active: false, percent: 0, stage: "", message: "" } : prev
+                );
+              }, 8000);
+            }
+            await loadData(selectedClient, { silent: true });
+          }}
+        />
       )}
 
       {/* Main Content Area */}
@@ -6008,6 +6123,96 @@ export default function CashflowReconTab({
           </div>
         );
       })()}
+
+      {/* EoM task complete warning modal when unmapped accounting categories are held */}
+      {showEomCompleteWarnModal && linkedTask && onTaskMarkedDone && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 10000,
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "10px",
+              maxWidth: "480px",
+              width: "100%",
+              padding: "20px 22px",
+              boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)",
+              border: "1px solid #f59e0b",
+            }}
+          >
+            <h3 style={{ margin: "0 0 8px 0", fontSize: "16px", fontWeight: "700", color: "#92400e" }}>
+              Unmapped accounting {quarantinedCategories.length === 1 ? "category" : "categories"} still held
+            </h3>
+            <p style={{ margin: "0 0 12px 0", fontSize: "13px", lineHeight: "1.5", color: "#334155" }}>
+              {quarantinedCategories.length === 1
+                ? "1 accounting category is still awaiting mapping and its costs are excluded from P&L actuals:"
+                : `${quarantinedCategories.length} accounting categories are still awaiting mapping and their costs are excluded from P&L actuals:`}
+            </p>
+            <ul style={{ margin: "0 0 16px 0", paddingLeft: "18px", fontSize: "12.5px", color: "#1e293b", maxHeight: "180px", overflowY: "auto" }}>
+              {quarantinedCategories.map((cat) => (
+                <li key={cat.categoryName} style={{ marginBottom: "4px" }}>
+                  <strong>{cat.cleanName || cat.categoryName}</strong>
+                  {cat.hasTargetMonthAmount
+                    ? ` — ${formatGBP(cat.targetMonthAmount)} held in ${reconData?.targetMonthLabel || "this month"}`
+                    : (cat.monthlyAmounts?.length > 0
+                      ? ` — held in other months`
+                      : "")}
+                </li>
+              ))}
+            </ul>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEomCompleteWarnModal(false);
+                  const el = typeof document !== "undefined" ? document.getElementById("cashflow-unmapped-categories-banner") : null;
+                  el?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+                }}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: "6px",
+                  border: "1px solid #d97706",
+                  background: "#fffbeb",
+                  color: "#92400e",
+                  fontSize: "12.5px",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                }}
+              >
+                Go back and map categories
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowEomCompleteWarnModal(false);
+                  onTaskMarkedDone(selectedClient, linkedTask.taskId);
+                }}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: "#0f172a",
+                  color: "#ffffff",
+                  fontSize: "12.5px",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                }}
+              >
+                Mark EoM task complete anyway
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

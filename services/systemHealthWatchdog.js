@@ -699,7 +699,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
   if (!client) return null;
 
   const [clientsRes, setupRes, controlsRes] = await Promise.all([
-    client.from("clients").select("id, client_name, status, phase9_calc_mode, metadata"),
+    client.from("clients").select("id, client_name, status, phase9_calc_mode, master_compute_mode, metadata"),
     client.from("client_setup_state").select("client_name, setup_status"),
     (async () => {
       try {
@@ -1099,6 +1099,38 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
             }
           }
         }
+
+        // Check #10 (Post-Stage-4E): Verify pure_relational tenants have hydrated relational core tables
+        const calcMode = String(c?.phase9_calc_mode || c?.metadata?.phase9_calc_mode || "").trim().toLowerCase();
+        if (calcMode === "pure_relational" && !isTestWatchdogClient_(cName)) {
+          const isNativeMaster =
+            String(c?.master_compute_mode || c?.metadata?.master_compute_mode || "").trim().toLowerCase() === "native";
+          const [tkiRes, discRes] = await Promise.all([
+            client.from("tenant_key_info").select("client_id").eq("client_id", c.id).maybeSingle(),
+            isNativeMaster
+              ? client.from("pulse_discrepancies").select("domain").eq("client_id", c.id).eq("side", "meta").limit(5)
+              : Promise.resolve({ data: [] }),
+          ]);
+          const stmtTypes = new Set(stmtRows.map((r) => String(r.statement_type || "").toLowerCase()));
+          if (!tkiRes?.error && !tkiRes?.data) {
+            wipedFormulaIssues.push({ clientName: cName, tab: "KeyInfo", kind: "unhydrated_relational_table" });
+          }
+          if (!stmtTypes.has("dashboard")) {
+            wipedFormulaIssues.push({ clientName: cName, tab: "Dashboard", kind: "unhydrated_relational_table" });
+          }
+          if (!stmtTypes.has("performance")) {
+            wipedFormulaIssues.push({ clientName: cName, tab: "Performance", kind: "unhydrated_relational_table" });
+          }
+          if (cashRows.length === 0) {
+            wipedFormulaIssues.push({ clientName: cName, tab: "Cash", kind: "unhydrated_relational_table" });
+          }
+          if (vatRows.length === 0) {
+            wipedFormulaIssues.push({ clientName: cName, tab: "VAT", kind: "unhydrated_relational_table" });
+          }
+          if (isNativeMaster && !discRes?.error && (!Array.isArray(discRes?.data) || discRes.data.length === 0)) {
+            wipedFormulaIssues.push({ clientName: cName, tab: "Discrepancies", kind: "unhydrated_relational_table" });
+          }
+        }
     } catch (_) { }
 
     // Master sync configs (`master_key_info_grid`)
@@ -1413,9 +1445,9 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
           : {};
       const dcaGrid = dcaByName.get(key) || null;
       const pairs = [
-        ["invoice", "Invoices", dcaGrid ? String(dcaGrid[1]?.[24] ?? "").trim() : s.inv_freq, s.last_inv_run],
-        ["crm", "CRM", dcaGrid ? String(dcaGrid[2]?.[24] ?? "").trim() : s.crm_freq, s.last_crm_run],
-        ["expense", "Expenses", dcaGrid ? String(dcaGrid[3]?.[24] ?? "").trim() : s.exp_freq, s.last_exp_run],
+        ["invoice", "Invoices", String(dcaGrid?.[1]?.[24] ?? "").trim() || s.inv_freq, s.last_inv_run],
+        ["crm", "CRM", String(dcaGrid?.[2]?.[24] ?? "").trim() || s.crm_freq, s.last_crm_run],
+        ["expense", "Expenses", String(dcaGrid?.[3]?.[24] ?? "").trim() || s.exp_freq, s.last_exp_run],
       ];
       for (const [seqKey, label, freqVal, lastIso] of pairs) {
         const pausedInfo = autoPausedMap?.[seqKey];
@@ -1562,7 +1594,18 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
 
   const integrityTelemetry = sysMap.get(INTEGRITY_TELEMETRY_KEY) || null;
   const breakerTelemetry = sysMap.get(CIRCUIT_BREAKER_TELEMETRY_KEY) || null;
-  const integrityAgeMs = integrityTelemetry?.checkedAt ? now - parseTimestampMs_(integrityTelemetry.checkedAt) : Infinity;
+  const integrityCheckedMs = parseTimestampMs_(integrityTelemetry?.checkedAt);
+  const integrityAgeMs = integrityCheckedMs > 0 ? now - integrityCheckedMs : Infinity;
+  if (integrityTelemetry && integrityCheckedMs > 0 && integrityAgeMs > INTEGRITY_TELEMETRY_MAX_AGE_MS) {
+    issues.push({
+      id: "integrity_monitor_stale",
+      severity: "warning",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Hourly database integrity check is overdue",
+      detail: `Last database integrity telemetry was recorded ${Math.round(integrityAgeMs / 60000)} minutes ago (expected hourly, threshold 180 minutes).`,
+    });
+  }
 
   // 7. pulse_jobs & job layout_map bloat (>1,000 rows or >=200 blank/orphan rows)
   const bloatedClients = Array.isArray(integrityTelemetry?.bloatedClients) ? integrityTelemetry.bloatedClients : [];
@@ -1655,7 +1698,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
       severity: "critical",
       immediateEmail: true,
       needsEmail: true,
-      title: `Wiped formulas or unhydrated derived views on ${wipedFormulaIssues.length} tab(s)`,
+      title: `Unhydrated relational views or wiped formulas on ${wipedFormulaIssues.length} tab(s)`,
       detail: wipedFormulaIssues
         .slice(0, 5)
         .map((w) => `${w.clientName}/${w.tab}: ${w.kind}`)
@@ -1761,7 +1804,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
       severity: hasCritBurnIn ? "critical" : "warning",
       immediateEmail: true,
       needsEmail: true,
-      title: `Phase 9 burn-in parity drift detected across ${affectedClients.length || burnInDrifts.length} client(s)`,
+      title: `Live Google Sheet parity drift detected across ${affectedClients.length || burnInDrifts.length} client(s)`,
       detail: burnInDrifts
         .slice(0, 5)
         .map((d) =>
@@ -1780,8 +1823,8 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
       severity: "warning",
       immediateEmail: true,
       needsEmail: true,
-      title: "Daily Phase 9 burn-in parity check is overdue",
-      detail: `Last Phase 9 burn-in parity telemetry was recorded ${hrsAgo} hours ago (expected every 24 hours).`,
+      title: "Daily Google Sheet parity check is overdue",
+      detail: `Last live Google Sheet parity telemetry was recorded ${hrsAgo} hours ago (expected every 24 hours).`,
     });
   }
 

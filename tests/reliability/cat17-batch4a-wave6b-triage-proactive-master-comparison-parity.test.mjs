@@ -1063,6 +1063,12 @@ test("Cat17.2: Proactive Checks parity — handleClassifyPLCategory relational M
     tkiAfter.contractor_categories?.some((c) => c.includes("Freelancers")),
     "contractor persisted to tenant_key_info.contractor_categories"
   );
+  assert.ok(
+    Array.isArray(tkiAfter.pl_categories) &&
+      tkiAfter.pl_categories.includes("Software") &&
+      tkiAfter.pl_categories.includes("Freelancers"),
+    "classified categories added to tenant_key_info.pl_categories"
+  );
   const cfgAfter = h.supabase.__getRows("pulse_master_sync_configs")[0];
   assert.equal(cfgAfter.pl_comp_meta.seedColsAtoE[179][1], "", "Quarantined Software cleared from pl_comp_meta");
   assert.equal(cfgAfter.pl_comp_meta.seedColsAtoE[180][1], "", "Quarantined Freelancers cleared from pl_comp_meta");
@@ -1159,6 +1165,48 @@ test("Cat17.2: Proactive Checks parity — handleClassifyPLCategory relational M
     ),
     "needsOutgoingsProvision inserts category into pulse_outgoing_items even with blank client_sheet_id"
   );
+
+  // 7. non_delivery_expense updates tenant_key_info.pl_categories immediately, logs synchronously, and offloads sync to waitUntil
+  await drainPendingWaitUntilTasks();
+  await h.supabase.from("clients").update({ client_sheet_id: f.clientSheetId }).eq("id", f.clientId);
+  const cfgBeforeCharity = h.supabase.__getRows("pulse_master_sync_configs")[0];
+  const seedWithCharity = cfgBeforeCharity.pl_comp_meta.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []));
+  seedWithCharity[181][1] = "Charity";
+  await h.supabase
+    .from("pulse_master_sync_configs")
+    .update({ pl_comp_meta: { ...cfgBeforeCharity.pl_comp_meta, seedColsAtoE: seedWithCharity } })
+    .eq("client_id", f.clientId);
+  clearAllCaches();
+  const autoLogsCountBeforeCharity = h.supabase.__getRows("pulse_automation_logs").length;
+  const clsCharityRes = await handleClassifyPLCategory(null, {
+    clientName: f.clientName,
+    categoryName: "Charity",
+    classification: "non_delivery_expense",
+    masterSheetId: f.masterSheetId,
+    clientSheetId: f.clientSheetId,
+    userEmail: ADMIN_USER.email,
+    isAdmin: true,
+  });
+  assert.equal(clsCharityRes.success, true);
+  assert.equal(clsCharityRes.handledRelational, true);
+  assert.ok(pendingWaitUntilTasks.size > 0, "Heavy Outgoings/breakdown sync must be offloaded to waitUntil");
+  const tkiCharity = h.supabase.__getRows("tenant_key_info")[0];
+  assert.ok(
+    Array.isArray(tkiCharity?.pl_categories) && tkiCharity.pl_categories.includes("Charity"),
+    "non_delivery_expense adds newly classified category to tenant_key_info.pl_categories"
+  );
+  const charityOutgoing = h.supabase
+    .__getRows("pulse_outgoing_items")
+    .find((it) => it.section === "expense" && String(it.name || "").trim() === "Charity");
+  assert.ok(charityOutgoing, "non_delivery_expense provisions category in pulse_outgoing_items");
+  assert.equal(Number(charityOutgoing.delivery_pct), 0, "non_delivery_expense sets delivery_pct=0");
+  const cfgAfterCharity = h.supabase.__getRows("pulse_master_sync_configs")[0];
+  assert.equal(cfgAfterCharity.pl_comp_meta.seedColsAtoE[181][1], "", "Quarantined Charity cleared from pl_comp_meta");
+  assert.ok(
+    h.supabase.__getRows("pulse_automation_logs").length > autoLogsCountBeforeCharity,
+    "Classification automation log persisted synchronously before waitUntil drains"
+  );
+  await drainPendingWaitUntilTasks();
 
   assert.equal(h.rawSheets.__calls.length, 0, "Cat17.2 must make 0 Google Sheets API calls");
 });

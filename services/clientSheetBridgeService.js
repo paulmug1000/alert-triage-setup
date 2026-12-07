@@ -305,7 +305,7 @@ async function isSheetBridgeBaselinesTableReady_(supabase, retryOpts = {}) {
   throw new Error(`pulse_sheet_bridge_baselines readiness check failed: ${error.message}`);
 }
 
-const CURRENT_NOTE_BOUNDS_VERSION = 3;
+const CURRENT_NOTE_BOUNDS_VERSION = 4;
 
 function isNewlyAddedNoteCoordForMigration_(tabName, r0, c0, fromVer = 1) {
   const v = Number(fromVer || 1);
@@ -322,6 +322,9 @@ function isNewlyAddedNoteCoordForMigration_(tabName, r0, c0, fromVer = 1) {
     if (tabName === "NBtoFind" && (r0 < 2 || c0 < 6 || (c0 >= 48 && c0 <= 49))) return true;
     if (tabName === "Budget" && (r0 === 250 || (c0 >= 48 && c0 <= 49))) return true;
   }
+  if (v < 4) {
+    if (tabName === "Outgoings" && ((r0 >= 261 && r0 <= 270) || (r0 >= 281 && r0 <= 290))) return true;
+  }
   return false;
 }
 
@@ -336,7 +339,7 @@ export function isCoordWithinFetchedNoteBounds_(tabName, r0, c0, fetchedNoteBoun
     return c0 >= Number(custom.startCol0 ?? 0) && c0 <= Number(custom.endCol0 ?? 1000);
   }
   if (tabName === "Outgoings") {
-    return r0 >= 12 && r0 <= 239 && c0 >= 6 && c0 <= 47;
+    return r0 >= 12 && r0 <= 290 && c0 >= 6 && c0 <= 47;
   }
   if (tabName === "Confirmed") {
     return r0 >= 1 && r0 <= 4999 && (c0 === 0 || (c0 >= 41 && c0 <= 95));
@@ -617,7 +620,7 @@ async function clearConsumedFormulaOverrides_(supabase, clientId, consumedEntrie
 }
 
 const NOTE_FETCH_RANGES = {
-  Outgoings: { range: "Outgoings!G13:AV240", startRow0: 12, endRow0: 239, startCol0: 6, endCol0: 47 },
+  Outgoings: { range: "Outgoings!G13:AV291", startRow0: 12, endRow0: 290, startCol0: 6, endCol0: 47 },
   Confirmed: { range: "Confirmed!AP2:CR1000", startRow0: 1, endRow0: 999, cols: [[0, 0], [41, 95]] },
   Pipeline: { range: "Pipeline!AP2:CR600", startRow0: 1, endRow0: 599, cols: [[0, 0], [41, 95]] },
   Cash: { range: "Cash!B1:AK76", startRow0: 0, endRow0: 75, startCol0: 1, endCol0: 36 },
@@ -882,7 +885,9 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
       (row0 >= 12 && row0 <= 109) ||
       row0 === 111 ||
       row0 === 117 ||
-      (row0 >= 125 && row0 <= 223);
+      (row0 >= 125 && row0 <= 223) ||
+      (row0 >= 261 && row0 <= 270) ||
+      (row0 >= 281 && row0 <= 290);
     const isAllowedCol =
       (col0 >= 0 && col0 <= 5) ||
       (col0 >= 6 && col0 <= 17) ||
@@ -2460,7 +2465,7 @@ export async function fetchRealSheetTabsAndNotes_(
       };
       noteRangesToFetch.push(`'Pipeline'!A2:A${endRow1}`, `'Pipeline'!AP2:CR${endRow1}`);
     } else if (t === "Outgoings") {
-      const endRow1 = Math.min(240, rowCap);
+      const endRow1 = Math.min(291, rowCap);
       fetchedNoteBoundsByTab.Outgoings = { startRow0: 12, endRow0: endRow1 - 1, startCol0: 6, endCol0: 47 };
       noteRangesToFetch.push(`'Outgoings'!G13:AV${endRow1}`);
     } else if (t === "Cash") {
@@ -3469,11 +3474,15 @@ function buildTabShiftKeyResolver_(tabName) {
       keyCols: new Set([0, 1]),
       extractAll: (grid) =>
         (grid || []).map((row, r0) => {
-          if (!Array.isArray(row) || r0 < 12 || r0 > 225 || outgoingsSkipRows0.has(r0)) return "";
+          if (!Array.isArray(row) || outgoingsSkipRows0.has(r0)) return "";
+          const isMainBand = r0 >= 12 && r0 <= 225;
+          const isNonOpIncBand = r0 >= 261 && r0 <= 270;
+          const isNonOpExpBand = r0 >= 281 && r0 <= 290;
+          if (!isMainBand && !isNonOpIncBand && !isNonOpExpBand) return "";
           const c = normShiftCell_(row[0]);
           const t = normShiftCell_(row[1]);
           if (!c) return "";
-          const sec = r0 < 110 ? "c" : r0 <= 122 ? "d" : "e";
+          const sec = r0 < 110 ? "c" : r0 <= 122 ? "d" : r0 <= 225 ? "e" : r0 <= 270 ? "ni" : "ne";
           return t ? `${sec}:${c}|${t}` : `${sec}:${c}`;
         }),
     };

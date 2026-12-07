@@ -554,12 +554,12 @@ export async function pushOutgoingsToClientSheetNative(
 /**
  * 2E. Verbatim native `syncExpenseTransactionBreakdownToClientSheet_`
  */
-export async function syncExpenseBreakdownToClientSheetNative(sheets, clientName) {
+export async function syncExpenseBreakdownToClientSheetNative(sheets, clientName, { targetMonthKey = "" } = {}) {
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
   const startMs = Date.now();
-  const res = await syncExpenseTransactionBreakdownDirect(ctx, { sheets });
+  const res = await syncExpenseTransactionBreakdownDirect(ctx, { sheets, targetMonthKey });
   const ok = res?.success !== false;
   await recordNativeExecutionLogSafe_(ctx, {
     fnName: "syncExpenseTransactionBreakdownToClientSheet_",

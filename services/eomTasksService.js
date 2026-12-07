@@ -28,6 +28,7 @@ import {
   getLiveClientTabGrid_,
 } from "./relationalWorkspaceService.js";
 import { pullLivePLToSupabaseNative, pushOutgoingsToClientSheetNative } from "./masterSyncEngine.js";
+import { loadQuarantinedPLCategoriesForClient } from "./plQuarantineService.js";
 import { formatSerialDateIfNumeric } from "./mgmtRepEngine.js";
 import {
   _verifiedDefaultTasksSheetIds,
@@ -2844,7 +2845,7 @@ export async function autoCompletePlcompTaskByName_(sheets, automationCommanderS
 }
 
 export async function handleEomGetPlCompData(req, res, sheets) {
-  const { clientName } = req.body;
+  const { clientName, workMonthKey = "" } = req.body;
   const automationCommanderSheetId = getCanonicalAcSheetId();
   if (!clientName || !automationCommanderSheetId) {
     return res.status(400).json({ success: false, error: "Missing clientName" });
@@ -2875,6 +2876,8 @@ export async function handleEomGetPlCompData(req, res, sheets) {
     let t87Resp;
     let outgoingsResp = null;
     let outgoingsHdrResp = null;
+    let loadedPlCompGrid = null;
+    let loadedPlCompB180To229 = null;
 
     if (supaCtx?.masterMode === "supabase" && supaCtx?.phase9CalcMode === "pure_relational") {
       const [{ loadPersistedOrEvaluateMasterComparisonTab }, { projectRelationalTabForBridge }] = await Promise.all([
@@ -2893,6 +2896,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
           })
           : Promise.resolve(null),
       ]);
+      loadedPlCompGrid = plCompGrid;
       const safePl = Array.isArray(plCompGrid) ? plCompGrid : [];
       c1Resp = { data: { values: safePl[0]?.[2] !== undefined && safePl[0]?.[2] !== "" ? [[safePl[0][2]]] : [] } };
       const slicedPl = safePl.slice(0, 595).map((row, rIdx) => {
@@ -2925,7 +2929,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
       const [plBatchResp, rawOutResp, rawOutHdrResp] = await Promise.all([
         withRetry(() => sheets.spreadsheets.values.batchGet({
           spreadsheetId: masterSheetId,
-          ranges: ["PLComp!C1", "PLComp!D1:Y595", "PLComp!F87:K87", "PLComp!T87:Y87"],
+          ranges: ["PLComp!C1", "PLComp!D1:Y595", "PLComp!F87:K87", "PLComp!T87:Y87", "PLComp!B180:B229"],
           valueRenderOption: "FORMATTED_VALUE"
         })),
         clientSheetId ? withRetry(() => sheets.spreadsheets.values.get({
@@ -2944,6 +2948,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
       dataResp = { data: { values: plRanges[1]?.values || [] } };
       f87Resp = { data: { values: plRanges[2]?.values || [] } };
       t87Resp = { data: { values: plRanges[3]?.values || [] } };
+      loadedPlCompB180To229 = plRanges[4]?.values || [];
       outgoingsResp = rawOutResp;
       outgoingsHdrResp = rawOutHdrResp;
     }
@@ -3383,9 +3388,21 @@ export async function handleEomGetPlCompData(req, res, sheets) {
     const sectionsStandard = buildSections(monthIndicesStandard, monthsStandard);
     const sectionsWithAdds = buildSections(monthIndicesWithAdds, monthsWithAdds);
 
+    const targetMonthKey = workMonthKey ? eomWorkMonthToTargetMonth_(workMonthKey) : "";
+    const quarantinedCategories = await loadQuarantinedPLCategoriesForClient({
+      sbCtx: supaCtx,
+      clientName: supaCtx?.clientName || clientName,
+      masterSheetId,
+      targetMonthKey,
+      sheets,
+      plCompGrid: loadedPlCompGrid,
+      plCompB180To229: loadedPlCompB180To229,
+    }).catch(() => []);
+
     return res.status(200).json({
       success: true,
       lastUpdated,
+      quarantinedCategories,
       includingUnreconciled: {
         months: monthsWithAdds,
         sections: sectionsWithAdds
@@ -3644,12 +3661,22 @@ export async function handleEomPushOutgoings(req, res, sheets) {
       }
     }
 
-    // 3. Check if the relevant EoM month was pushed
+    // 3. Check quarantined categories and whether the relevant EoM month was pushed
+    const targetMonthKeyForQuarantine = workMonthKey ? eomWorkMonthToTargetMonth_(workMonthKey) : "";
+    const quarantinedCategories = await loadQuarantinedPLCategoriesForClient({
+      sbCtx: supaCtx,
+      clientName: supaCtx?.clientName || clientName,
+      masterSheetId,
+      targetMonthKey: targetMonthKeyForQuarantine,
+      sheets,
+    }).catch(() => []);
+
     let markedTaskDone = false;
+    let skippedTaskCompleteDueToQuarantine = false;
     let relevantColLetter = null;
     let targetMonthLabel = "";
     if (workMonthKey) {
-      const targetMonthKey = eomWorkMonthToTargetMonth_(workMonthKey);
+      const targetMonthKey = targetMonthKeyForQuarantine;
       targetMonthLabel = eomKeyToMonthStr_(targetMonthKey) || "";
 
       for (let i = 0; i < headers.length; i++) {
@@ -3660,9 +3687,13 @@ export async function handleEomPushOutgoings(req, res, sheets) {
       }
 
       if (relevantColLetter && resolvedSelectedCols.includes(relevantColLetter)) {
-        markedTaskDone = await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, clientName, "push_outgoings", workMonthKey);
-        if (!markedTaskDone) {
-          markedTaskDone = await autoCompletePlcompTaskByName_(sheets, automationCommanderSheetId, clientName, workMonthKey);
+        if (quarantinedCategories.length > 0) {
+          skippedTaskCompleteDueToQuarantine = true;
+        } else {
+          markedTaskDone = await autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, clientName, "push_outgoings", workMonthKey);
+          if (!markedTaskDone) {
+            markedTaskDone = await autoCompletePlcompTaskByName_(sheets, automationCommanderSheetId, clientName, workMonthKey);
+          }
         }
       }
     }
@@ -3673,7 +3704,7 @@ export async function handleEomPushOutgoings(req, res, sheets) {
       category: "EOM",
       action: isInclUnrec ? "Pushed Outgoings (incl. unreconciled)" : "Pushed Outgoings",
       summary: `Pushed outgoings for ${clientName} (${(resolvedSelectedCols.length > 0 ? resolvedSelectedCols : selectedMonths).join(", ")})${isInclUnrec ? " [including unreconciled items]" : " [not including unreconciled items]"}${markedTaskDone ? " - EoM task marked Done" : ""}`,
-      details: { clientName, selectedMonths, resolvedSelectedCols, includeUnreconciled: isInclUnrec, markedTaskDone }
+      details: { clientName, selectedMonths, resolvedSelectedCols, includeUnreconciled: isInclUnrec, markedTaskDone, quarantinedCount: quarantinedCategories.length }
     }).catch(e => console.error("PMA log failed:", e));
 
     return res.status(200).json({
@@ -3681,6 +3712,8 @@ export async function handleEomPushOutgoings(req, res, sheets) {
       message: gasData.message || (isInclUnrec ? "Outgoings (including unreconciled items) pushed successfully." : "Outgoings pushed successfully."),
       warnings: gasData.warnings || [],
       markedTaskDone,
+      skippedTaskCompleteDueToQuarantine,
+      quarantinedCategories,
       targetMonthLabel
     });
   } catch (err) {

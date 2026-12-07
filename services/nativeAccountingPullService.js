@@ -3437,6 +3437,61 @@ async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid) {
   invalidateClientRelationalMasterCache(ctx.clientName);
 }
 
+async function syncTenantPlCategoriesFromDb_(ctx, { headerLabel = "Description", logLabel = "syncTenantPlCategoriesFromDb_" } = {}) {
+  if (!ctx?.clientId) return [];
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return [];
+
+  try {
+    const bundle = await preloadClientRelationalMasterBundle(ctx, {
+      source: "db",
+      tables: ["plLines"],
+    });
+    const plLines = Array.isArray(bundle?.accountingPlLines) ? bundle.accountingPlLines : [];
+    const plCategories = derivePlCategoriesFromLines(plLines, {
+      headerLabel: String(headerLabel || "Description").trim() || "Description",
+    });
+    if (plCategories.length === 0) return [];
+
+    const tki = await loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase });
+    const existingCats = Array.isArray(tki?.pl_categories) ? tki.pl_categories : [];
+    const isSame =
+      existingCats.length === plCategories.length &&
+      existingCats.every((val, idx) => val === plCategories[idx]);
+    if (isSame) return plCategories;
+
+    await upsertTenantKeyInfo(ctx, { pl_categories: plCategories }, { supabase });
+    if (ctx.phase9CalcMode !== "pure_relational") {
+      const [updatedTki, syncRow] = await Promise.all([
+        loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase }),
+        supabase
+          .from("pulse_master_sync_configs")
+          .select("master_key_info_grid")
+          .eq("client_id", ctx.clientId)
+          .maybeSingle()
+          .then((r) => r.data),
+      ]);
+      if (updatedTki && Array.isArray(syncRow?.master_key_info_grid) && syncRow.master_key_info_grid.length > 0) {
+        const { masterKeyInfoGrid } = patchMasterGridsFromTenantKeyInfo(updatedTki, {
+          masterKeyInfoGrid: syncRow.master_key_info_grid,
+        });
+        await saveConnectorConfigPatch(ctx, { master_key_info_grid: masterKeyInfoGrid });
+      }
+    }
+    await import("./clientSettingsService.js")
+      .then(({ invalidateClientSettingsOnlyCache }) =>
+        invalidateClientSettingsOnlyCache(ctx.clientName, { includeCrmPreview: false })
+      )
+      .catch(() => { });
+    return plCategories;
+  } catch (tkiPlErr) {
+    console.warn(`[${logLabel}] tenant_key_info pl_categories sync warning:`, tkiPlErr?.message || tkiPlErr);
+    return [];
+  } finally {
+    invalidateClientRelationalMasterCache(ctx.clientName);
+  }
+}
+
 // ============================================================================
 // PUBLIC ENGINE #3: NATIVE ROLLING P&L PULL (`PLFromApp`)
 // ============================================================================
@@ -3500,37 +3555,10 @@ export async function pullNativeProfitAndLoss(ctx, options = {}) {
 
   if (persistToDb) {
     await persistPlGridToRelationalTable_(ctx, "PLFromApp", nextGrid);
-    if (ctx?.clientId) {
-      try {
-        const supabase = getSupabaseAdmin();
-        if (supabase) {
-          const plLines = await preloadClientRelationalMasterBundle(ctx, { includePlLines: true }).then((b) => b?.plLines || []);
-          const plCategories = derivePlCategoriesFromLines(plLines, {
-            headerLabel: String(reportData.headers?.[0] || "Description").trim() || "Description",
-          });
-          if (plCategories.length > 0) {
-            await upsertTenantKeyInfo(ctx, { pl_categories: plCategories }, { supabase });
-            const [tki, syncRow] = await Promise.all([
-              loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase }),
-              supabase
-                .from("pulse_master_sync_configs")
-                .select("master_key_info_grid")
-                .eq("client_id", ctx.clientId)
-                .maybeSingle()
-                .then((r) => r.data),
-            ]);
-            if (tki && Array.isArray(syncRow?.master_key_info_grid) && syncRow.master_key_info_grid.length > 0) {
-              const { masterKeyInfoGrid } = patchMasterGridsFromTenantKeyInfo(tki, {
-                masterKeyInfoGrid: syncRow.master_key_info_grid,
-              });
-              await saveConnectorConfigPatch(ctx, { master_key_info_grid: masterKeyInfoGrid });
-            }
-          }
-        }
-      } catch (tkiPlErr) {
-        console.warn("[pullNativeProfitAndLoss] tenant_key_info pl_categories sync warning:", tkiPlErr.message);
-      }
-    }
+    await syncTenantPlCategoriesFromDb_(ctx, {
+      headerLabel: reportData.headers?.[0] || "Description",
+      logLabel: "pullNativeProfitAndLoss",
+    });
     await stampMasterCompTimestamp(ctx, "PLComp", "C1", nowDate);
     if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational") {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"] }).catch(() => { });
@@ -3623,6 +3651,10 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
 
   if (persistToDb) {
     await persistPlGridToRelationalTable_(ctx, "Year0PLFromApp", nextGrid);
+    await syncTenantPlCategoriesFromDb_(ctx, {
+      headerLabel: reportData.headers?.[0] || "Description",
+      logLabel: "pullNativeYear0ProfitAndLoss",
+    });
     if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational") {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"] }).catch(() => { });
     }
@@ -3868,6 +3900,10 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
 
   if (options.persistToDb !== false) {
     await persistPlGridToRelationalTable_(ctx, "PLFromApp", nextGrid);
+    await syncTenantPlCategoriesFromDb_(ctx, {
+      headerLabel: headers?.[0] || "Description",
+      logLabel: "updateNativeSingleMonthPL",
+    });
     if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational") {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"] }).catch(() => { });
     }

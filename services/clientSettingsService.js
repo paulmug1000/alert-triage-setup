@@ -175,6 +175,16 @@ function clearClientSettingsMemoryCache_(clientName, { includeCrmPreview = true 
   }
 }
 
+export async function invalidateClientSettingsOnlyCache(clientName, { includeCrmPreview = false } = {}) {
+  if (!clientName) return;
+  clearClientSettingsMemoryCache_(clientName, { includeCrmPreview });
+  if (redisClient?.isOpen) {
+    const keys = [getSettingsRedisKey(clientName)];
+    if (includeCrmPreview) keys.push(getCrmPreviewRedisKey(clientName));
+    await redisClient.del(keys).catch(() => { });
+  }
+}
+
 function sanitizeCachedSettings_(parsed) {
   if (!parsed || typeof parsed !== "object") return parsed;
   const clone = { ...parsed };

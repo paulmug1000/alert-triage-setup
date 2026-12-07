@@ -78,6 +78,7 @@ const SERVER_ONLY_IMPORTS = [
   "pureInvoiceAutomatorService",
   "pureExpenseAutomatorService",
   "pureCrmAutomatorService",
+  "plQuarantineService",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [

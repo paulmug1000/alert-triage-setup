@@ -44,6 +44,10 @@ import {
   computePullOutgoingsNotesGrid_,
   computePushOutgoingsGridEdits_,
 } from "../nativeOutgoingsSyncService.js";
+import {
+  extractQuarantinedPLCategoriesWithAmounts,
+  mergePlUpdatesIntoPlFromAppGrid,
+} from "../plQuarantineService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("services/automators/pureOutgoingsAutomatorService.js is server-only.");
@@ -561,6 +565,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     connStateOverride = null,
     fetchSingleMonthPlFnOverride = null,
     nowDate = new Date(),
+    targetMonthKey = "",
   } = {}
 ) {
   const repo =
@@ -804,9 +809,41 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     });
   }
 
+  const prevMetaForExtract = repo.masterBundle?.config?.pl_comp_meta || {};
+  const effectiveSeed = Array.isArray(prevMetaForExtract.seedColsAtoE)
+    ? prevMetaForExtract.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []))
+    : [];
+  const effectivePlComp = Array.isArray(plCompGrid)
+    ? plCompGrid.map((r) => (Array.isArray(r) ? [...r] : []))
+    : [];
+  for (const qItem of evalRes.quarantined || []) {
+    const r0 = qItem.targetRow1 - 1;
+    while (effectiveSeed.length <= r0) effectiveSeed.push([]);
+    while (effectiveSeed[r0].length <= 1) effectiveSeed[r0].push("");
+    effectiveSeed[r0][1] = qItem.safeTitle;
+    if (effectivePlComp.length > 179 || evalRes.quarantined.length > 0) {
+      while (effectivePlComp.length <= r0) effectivePlComp.push([]);
+      while (effectivePlComp[r0].length <= 1) effectivePlComp[r0].push("");
+      effectivePlComp[r0][1] = qItem.safeTitle;
+    }
+  }
+  const effectivePlFromApp =
+    Array.isArray(evalRes.plUpdates) && evalRes.plUpdates.length > 0
+      ? mergePlUpdatesIntoPlFromAppGrid(plFromAppGrid, evalRes.plUpdates)
+      : plFromAppGrid;
+  const quarantinedCategories = extractQuarantinedPLCategoriesWithAmounts({
+    plCompGrid: effectivePlComp,
+    plCompSeedColsAtoE: effectiveSeed,
+    plFromAppGrid: effectivePlFromApp,
+    targetMonthKey,
+    clientName: ctx?.clientName || "",
+  });
+
   return {
     success: true,
     updated: evalRes.updatedMonthsCount,
     skipped: evalRes.skippedMonthsCount,
+    quarantinedCategories,
+    newlyQuarantinedCount: (evalRes.quarantined || []).length,
   };
 }

@@ -40,6 +40,7 @@ import { hydrateLiveReconPeriodGrid } from "./relationalReconLiveService.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransactionsMerge.js";
 import { parseContractorDescription } from "../utils/cashflowComparisonHelpers.js";
+import { loadQuarantinedPLCategoriesForClient } from "./plQuarantineService.js";
 
 
 // Google Sheets light green 3 (used on Incredibble Cash tab)
@@ -461,6 +462,7 @@ export async function getCashflowReconData({
       ? useRelCompReads && sbCtx?.clientId
         ? loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "PLComp")
           .then((plCompGrid) => ({
+            _plCompGrid: plCompGrid,
             data: {
               valueRanges: [
                 { values: slicePlCompColE_(plCompGrid, 88, 595) },
@@ -471,7 +473,7 @@ export async function getCashflowReconData({
           .catch(() => null)
         : withRetry(() => sheets.spreadsheets.values.batchGet({
           spreadsheetId: cleanMasterSheetId,
-          ranges: ["PLComp!E89:E596", "PLComp!E30:E49"],
+          ranges: ["PLComp!E89:E596", "PLComp!E30:E49", "PLComp!B180:B229"],
           valueRenderOption: "FORMATTED_VALUE",
         })).catch(() => null)
       : Promise.resolve(null),
@@ -939,6 +941,7 @@ export async function getCashflowReconData({
           useRelCompReads && sbCtx?.clientId
             ? await loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "PLComp")
               .then((plCompGrid) => ({
+                _plCompGrid: plCompGrid,
                 data: {
                   valueRanges: [
                     { values: slicePlCompColE_(plCompGrid, 88, 595) },
@@ -950,7 +953,7 @@ export async function getCashflowReconData({
             : cleanMasterSheetId && sheets
               ? await withRetry(() => sheets.spreadsheets.values.batchGet({
                 spreadsheetId: cleanMasterSheetId,
-                ranges: ["PLComp!E89:E596", "PLComp!E30:E49"],
+                ranges: ["PLComp!E89:E596", "PLComp!E30:E49", "PLComp!B180:B229"],
                 valueRenderOption: "FORMATTED_VALUE"
               })).catch(() => null)
               : null
@@ -1478,6 +1481,17 @@ export async function getCashflowReconData({
     console.warn("Could not build staff payroll breakdown:", payErr.message);
   }
 
+  const resolvedTargetMonthKey = `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}`;
+  const quarantinedCategories = await loadQuarantinedPLCategoriesForClient({
+    sbCtx,
+    clientName: sbCtx?.clientName || clientName,
+    masterSheetId: cleanMasterSheetId,
+    targetMonthKey: resolvedTargetMonthKey,
+    sheets,
+    plCompGrid: prefetchedPlCompRes?._plCompGrid || null,
+    plCompB180To229: prefetchedPlCompRes?.data?.valueRanges?.[2]?.values || null,
+  }).catch(() => []);
+
   return {
     success: true,
     clientSheetId: cleanClientSheetId,
@@ -1486,11 +1500,12 @@ export async function getCashflowReconData({
     taxPaymentMethod: taxPaymentMethodRaw || "Actual",
     isTransfersMode: Boolean(isTransfersMode),
     targetMonthLabel: `${FULL_MONTH_NAMES[targetMonthInfo.month]} ${targetMonthInfo.year}`,
-    targetMonthKey: `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}`,
+    targetMonthKey: resolvedTargetMonthKey,
     reconTabName,
     hasTargetTab,
     canAutoCreateTab,
     isReconciledComplete: Boolean(isReconciledComplete),
+    quarantinedCategories,
     selectedCols,
     rows,
     reconActuals,

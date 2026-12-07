@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
 import EditClientSelector from "./EditClientSelector";
+import UnmappedPlCategoriesBanner from "./UnmappedPlCategoriesBanner";
+import { useAuth } from "../hooks/useAuth";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 export default function PushOutgoingsTab({
@@ -16,10 +18,13 @@ export default function PushOutgoingsTab({
   onClearManagedClient,
   isAdmin = false
 }) {
+  const { user } = useAuth();
+  const isReadOnly = Boolean(user?.isReadOnly);
   const [selectedClient, setSelectedClient] = useState(initialClient || managedClient?.clientName || "");
   const [plData, setPlData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [showPushHeldWarnModal, setShowPushHeldWarnModal] = useState(false);
 
   // Toggle for including unreconciled items (default: true)
   const [includeUnreconciled, setIncludeUnreconciled] = useState(true);
@@ -73,6 +78,7 @@ export default function PushOutgoingsTab({
         body: JSON.stringify({
           action: "eom_get_plcomp_data",
           clientName: target,
+          workMonthKey: eomMonthKey,
           automationCommanderSheetId
         })
       });
@@ -105,15 +111,20 @@ export default function PushOutgoingsTab({
     } finally {
       setLoading(false);
     }
-  }, [automationCommanderSheetId, selectedClient, isAdmin]);
+  }, [automationCommanderSheetId, selectedClient, isAdmin, eomMonthKey]);
 
   useEffect(() => {
+    setShowPushHeldWarnModal(false);
     if (selectedClient) {
       loadPlCompData(selectedClient);
     } else {
       setPlData(null);
     }
   }, [selectedClient, loadPlCompData]);
+
+  const quarantinedCategories = useMemo(() => {
+    return Array.isArray(plData?.quarantinedCategories) ? plData.quarantinedCategories : [];
+  }, [plData?.quarantinedCategories]);
 
   // Client info from allOutgoingsClients
   const currentClientInfo = useMemo(() => {
@@ -200,8 +211,18 @@ export default function PushOutgoingsTab({
     }
   };
 
-  // Push outgoings handler
-  const handlePushOutgoings = async () => {
+  const highlightedMonthKeys = useMemo(() => {
+    const months = activeData.months || [];
+    const checkedKeys = months
+      .filter((m) => !!currentChecked[getMonthSelectionKey(m)])
+      .map((m) => m.monthKey)
+      .filter(Boolean);
+    if (checkedKeys.length > 0) return checkedKeys;
+    return months.map((m) => m.monthKey).filter(Boolean);
+  }, [activeData.months, currentChecked]);
+
+  // Execute push outgoings request
+  const executePushOutgoings = async () => {
     if (!selectedClient) return;
     const selectedCols = Object.entries(currentChecked)
       .filter(([, checked]) => checked)
@@ -233,29 +254,41 @@ export default function PushOutgoingsTab({
         throw new Error(data?.error || "Failed to push outgoings");
       }
 
-      let successText = `✓ Outgoings successfully pushed (${includeUnreconciled ? "including unreconciled items" : "not including unreconciled items"}) for ${selectedCols.length} month${selectedCols.length !== 1 ? "s" : ""}.`;
-      if (data.markedTaskDone) {
-        successText += isAdmin
-          ? ` Task "Use PLComp..." automatically marked Done for ${data.targetMonthLabel || "the current month"}!`
-          : ` Push outgoings task automatically marked Done for ${data.targetMonthLabel || "the current month"}!`;
-        if (onTaskMarkedDone) {
-          // Find task id for this client
-          const clientTask = (eomAllTasks || []).find(t =>
-            t.clientName === selectedClient &&
-            (t.linkedFunction === "push_outgoings" || String(t.name || "").toLowerCase().includes("plcomp"))
-          );
-          if (clientTask) {
-            onTaskMarkedDone(selectedClient, clientTask.taskId);
+      const heldAfterPush = Array.isArray(data?.quarantinedCategories) ? data.quarantinedCategories : quarantinedCategories;
+      let statusType = "success";
+      let statusText = `Outgoings pushed (${includeUnreconciled ? "including unreconciled items" : "not including unreconciled items"}) for ${selectedCols.length} month${selectedCols.length !== 1 ? "s" : ""}.`;
+
+      if (heldAfterPush.length > 0) {
+        statusType = "warning";
+        const catWord = heldAfterPush.length === 1 ? "category is" : "categories are";
+        statusText = `Outgoings pushed for ${selectedCols.length} month${selectedCols.length !== 1 ? "s" : ""}, excluding ${heldAfterPush.length} new accounting ${catWord} held pending mapping below.`;
+        if (data.skippedTaskCompleteDueToQuarantine) {
+          statusText += " The EoM task was not marked complete because held costs are excluded from the P&L.";
+        }
+      } else {
+        statusText = `✓ ${statusText}`;
+        if (data.markedTaskDone) {
+          statusText += isAdmin
+            ? ` Task "Use PLComp..." automatically marked Done for ${data.targetMonthLabel || "the current month"}!`
+            : ` Push outgoings task automatically marked Done for ${data.targetMonthLabel || "the current month"}!`;
+          if (onTaskMarkedDone) {
+            const clientTask = (eomAllTasks || []).find(t =>
+              t.clientName === selectedClient &&
+              (t.linkedFunction === "push_outgoings" || String(t.name || "").toLowerCase().includes("plcomp"))
+            );
+            if (clientTask) {
+              onTaskMarkedDone(selectedClient, clientTask.taskId);
+            }
           }
         }
       }
 
       if (data.warnings && data.warnings.length > 0) {
         const joinedWarn = data.warnings.join("; ");
-        successText += ` Warnings: ${isAdmin ? joinedWarn : sanitizeSpreadsheetTerms(joinedWarn)}`;
+        statusText += ` Warnings: ${isAdmin ? joinedWarn : sanitizeSpreadsheetTerms(joinedWarn)}`;
       }
 
-      setStatusMsg({ type: "success", text: successText });
+      setStatusMsg({ type: statusType, text: statusText });
 
       // Refresh PLComp data while preserving status & warnings banner
       await loadPlCompData(selectedClient, { keepStatus: true });
@@ -266,6 +299,26 @@ export default function PushOutgoingsTab({
     } finally {
       setPushingOutgoings(false);
     }
+  };
+
+  // Push outgoings handler (guards when held categories exist)
+  const handlePushOutgoings = async () => {
+    if (!selectedClient) return;
+    const selectedCols = Object.entries(currentChecked)
+      .filter(([, checked]) => checked)
+      .map(([col]) => col);
+
+    if (selectedCols.length === 0) {
+      setStatusMsg({ type: "warning", text: "Please select at least one month checkbox to push." });
+      return;
+    }
+
+    if (quarantinedCategories.length > 0) {
+      setShowPushHeldWarnModal(true);
+      return;
+    }
+
+    await executePushOutgoings();
   };
 
   // Format last updated timestamp defensively (handles Google Sheets serial numbers or formatted strings)
@@ -517,6 +570,27 @@ export default function PushOutgoingsTab({
             ✕
           </button>
         </div>
+      )}
+
+      {selectedClient && !loading && quarantinedCategories.length > 0 && (
+        <UnmappedPlCategoriesBanner
+          bannerId="push-outgoings-unmapped-categories-banner"
+          categories={quarantinedCategories}
+          clientName={selectedClient}
+          masterSheetId={currentClientInfo?.masterSheetId || ""}
+          clientSheetId={currentClientInfo?.clientSheetId || ""}
+          automationCommanderSheetId={automationCommanderSheetId}
+          highlightedMonthKeys={highlightedMonthKeys}
+          isReadOnly={isReadOnly}
+          isAdmin={isAdmin}
+          onCategoryClassified={async ({ categoryName }) => {
+            setStatusMsg({
+              type: "success",
+              text: `✓ Mapped "${categoryName}" and synced P&L actuals.`,
+            });
+            await loadPlCompData(selectedClient, { keepStatus: true });
+          }}
+        />
       )}
 
       {/* Main Content Area */}
@@ -1111,6 +1185,92 @@ export default function PushOutgoingsTab({
                 }}
               >
                 {pushingOutgoings ? "Pushing..." : `Push selected month(s)${selectedColCount > 0 ? ` (${selectedColCount})` : ""}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirmation modal before pushing outgoings while unmapped accounting categories are held */}
+      {showPushHeldWarnModal && quarantinedCategories.length > 0 && (
+        <div
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 10000,
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              background: "#ffffff",
+              borderRadius: "10px",
+              maxWidth: "480px",
+              width: "100%",
+              padding: "20px 22px",
+              boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)",
+              border: "1px solid #f59e0b",
+            }}
+          >
+            <h3 style={{ margin: "0 0 8px 0", fontSize: "16px", fontWeight: "700", color: "#92400e" }}>
+              Unmapped accounting {quarantinedCategories.length === 1 ? "category" : "categories"} held pending mapping
+            </h3>
+            <p style={{ margin: "0 0 12px 0", fontSize: "13px", lineHeight: "1.5", color: "#334155" }}>
+              Pushing outgoings now will exclude the following held accounting {quarantinedCategories.length === 1 ? "category" : "categories"} from the P&amp;L until mapped:
+            </p>
+            <ul style={{ margin: "0 0 16px 0", paddingLeft: "18px", fontSize: "12.5px", color: "#1e293b", maxHeight: "180px", overflowY: "auto" }}>
+              {quarantinedCategories.map((cat) => (
+                <li key={cat.categoryName} style={{ marginBottom: "4px" }}>
+                  <strong>{cat.cleanName || cat.categoryName}</strong>
+                  {Array.isArray(cat.monthlyAmounts) && cat.monthlyAmounts.length > 0
+                    ? ` — ${cat.monthlyAmounts.slice(0, 3).map((m) => `${m.label}: £${Math.abs(Number(m.amount) || 0).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`).join(", ")}`
+                    : ""}
+                </li>
+              ))}
+            </ul>
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPushHeldWarnModal(false);
+                  const el = typeof document !== "undefined" ? document.getElementById("push-outgoings-unmapped-categories-banner") : null;
+                  el?.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+                }}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: "6px",
+                  border: "1px solid #d97706",
+                  background: "#fffbeb",
+                  color: "#92400e",
+                  fontSize: "12.5px",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                }}
+              >
+                Cancel and map categories first
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setShowPushHeldWarnModal(false);
+                  await executePushOutgoings();
+                }}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: "#0284c7",
+                  color: "#ffffff",
+                  fontSize: "12.5px",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                }}
+              >
+                Push anyway
               </button>
             </div>
           </div>

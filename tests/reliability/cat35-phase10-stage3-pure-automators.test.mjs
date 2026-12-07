@@ -1028,4 +1028,67 @@ test("S3.7 syncRelationalJobCustomFormulasDirect_ resolves _child formulas from 
   assert.equal(afterChildVal.extra_fields["1:32"], 5500, "Child offset 1 revenue propagated to col 32");
   assert.equal(afterChildVal.extra_fields["1:33"], 550, "Child offset 1 direct_costs propagated to col 33");
   assert.equal(afterChildVal.extra_fields["2:32"], undefined, "Child offset 2 remains blank");
+
+  // Drifted slot_order on chained retainer invoices must self-heal from custom_formulas
+  await harness.supabase.from("pulse_jobs").update({ sheet_child_row_count: 3 }).eq("id", jcJobId);
+  const invChain1Id = makeSyntheticUuid(9961);
+  const invChain2Id = makeSyntheticUuid(9962);
+  const invChain3Id = makeSyntheticUuid(9963);
+  await harness.supabase.from("pulse_job_invoices").insert([
+    {
+      id: invChain1Id,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      job_id: jcJobId,
+      row_offset: 1,
+      slot_index: 0,
+      slot_order: 2,
+      amount: 1000,
+      send_date: "1-May-26",
+      days_to_pay: 30,
+      status: "Planned",
+      raw_cells: [1000, "", "1-May-26", 30, "Planned", "", ""],
+    },
+    {
+      id: invChain2Id,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      job_id: jcJobId,
+      row_offset: 2,
+      slot_index: 0,
+      slot_order: 0,
+      amount: 1000,
+      send_date: "1-Dec-25",
+      days_to_pay: 30,
+      status: "Planned",
+      custom_formulas: { 2: `=eomonth(AR${baseRow + 1},0)+1` },
+      semantic_formulas: { send_date: "=eomonth(@{inv.0.send_date},0)+1" },
+      raw_cells: [1000, "", "1-Dec-25", 30, "Planned", "", ""],
+    },
+    {
+      id: invChain3Id,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      job_id: jcJobId,
+      row_offset: 3,
+      slot_index: 0,
+      slot_order: 1,
+      amount: 1000,
+      send_date: "1-Jan-26",
+      days_to_pay: 30,
+      status: "Planned",
+      custom_formulas: { 2: `=eomonth(AR${baseRow + 2},0)+1` },
+      semantic_formulas: { send_date: "=eomonth(@{inv.1.send_date},0)+1" },
+      raw_cells: [1000, "", "1-Jan-26", 30, "Planned", "", ""],
+    },
+  ]);
+  invalidateSheetContextCache(fixture.clientName);
+
+  await syncRelationalJobCustomFormulasDirect_(harness.supabase, ctx, ["Confirmed"]);
+
+  const invRowsAfter = harness.supabase.__getRows("pulse_job_invoices");
+  const chain2After = invRowsAfter.find((r) => r.id === invChain2Id);
+  const chain3After = invRowsAfter.find((r) => r.id === invChain3Id);
+  assert.equal(chain2After.send_date, "1-Jun-26", "Drifted inv offset 2 self-heals ordinal ref to 1-Jun-26");
+  assert.equal(chain3After.send_date, "1-Jul-26", "Drifted inv offset 3 self-heals ordinal ref to 1-Jul-26");
 });

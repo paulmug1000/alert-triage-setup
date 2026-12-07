@@ -185,6 +185,19 @@ const JOB_COMPILER_COLS_EXP = {
   external_app_id: 6,
 };
 
+function mayNeedOrdinalSemanticRefresh_(existingSem) {
+  return !existingSem || /@\{(?:inv|exp)\.\d+\./.test(existingSem);
+}
+
+function shouldAcceptCompiledSemantic_(existingSem, nextSem) {
+  if (!nextSem) return false;
+  if (!existingSem) return true;
+  if (existingSem === nextSem) return false;
+  if (!/@\{(?:inv|exp)\.\d+\./.test(existingSem) || !/@\{(?:inv|exp)\.\d+\./.test(nextSem)) return false;
+  const mask = (s) => String(s).replace(/@\{(inv|exp)\.\d+\./g, "@{$1.#.");
+  return mask(existingSem) === mask(nextSem);
+}
+
 function buildPureEntityFormulaStatesForTab_({
   tabName,
   placedJobs,
@@ -304,10 +317,11 @@ function buildPureEntityFormulaStatesForTab_({
       slotIndex: Number(m.slotIndex) || 0,
     }));
 
-    // Auto-compile legacy `field_formulas` and `custom_formulas` (`0:col`) when semantic entry missing
+    // Auto-compile legacy `field_formulas` and `custom_formulas` (`0:col`), plus self-heal drifted ordinal `@{inv|exp.<N>}` refs
     for (const [fName, expr] of Object.entries(job.field_formulas || {})) {
       if (PROTOTYPE_KEYS.has(fName) || fName.startsWith("_") || !isFormulaStr_(expr)) continue;
-      if (!clonedJob.semantic_formulas[fName]) {
+      const prevSem = clonedJob.semantic_formulas[fName];
+      if (mayNeedOrdinalSemanticRefresh_(prevSem)) {
         const comp = compileJobEntityA1FormulaToSemantic(expr, {
           tabName,
           isJobCosting: isJc,
@@ -317,7 +331,11 @@ function buildPureEntityFormulaStatesForTab_({
           expPlacements,
           peerByRow1,
         });
-        if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+        if (
+          comp.ok &&
+          (comp.kind === "semantic" || comp.kind === "literal") &&
+          shouldAcceptCompiledSemantic_(prevSem, comp.semanticFormula)
+        ) {
           clonedJob.semantic_formulas[fName] = comp.semanticFormula;
         }
       }
@@ -332,7 +350,8 @@ function buildPureEntityFormulaStatesForTab_({
       const fName = colToField[col];
       if (!fName || PROTOTYPE_KEYS.has(fName)) continue;
       if (off === 0) {
-        if (!clonedJob.semantic_formulas[fName]) {
+        const prevSem = clonedJob.semantic_formulas[fName];
+        if (mayNeedOrdinalSemanticRefresh_(prevSem)) {
           const comp = compileJobEntityA1FormulaToSemantic(expr, {
             tabName,
             isJobCosting: isJc,
@@ -342,25 +361,34 @@ function buildPureEntityFormulaStatesForTab_({
             expPlacements,
             peerByRow1,
           });
-          if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+          if (
+            comp.ok &&
+            (comp.kind === "semantic" || comp.kind === "literal") &&
+            shouldAcceptCompiledSemantic_(prevSem, comp.semanticFormula)
+          ) {
             clonedJob.semantic_formulas[fName] = comp.semanticFormula;
           }
         }
       } else {
-        const comp = compileJobEntityA1FormulaToSemantic(expr, {
-          tabName,
-          isJobCosting: isJc,
-          entityType: "job",
-          parentRow1: pj.baseRow + off,
-          invPlacements,
-          expPlacements,
-          peerByRow1,
-        });
-        if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
-          if (!clonedJob.semantic_formulas._child || typeof clonedJob.semantic_formulas._child !== "object") {
-            clonedJob.semantic_formulas._child = {};
-          }
-          if (!clonedJob.semantic_formulas._child[k]) {
+        const prevChildSem = clonedJob.semantic_formulas?._child?.[k];
+        if (mayNeedOrdinalSemanticRefresh_(prevChildSem)) {
+          const comp = compileJobEntityA1FormulaToSemantic(expr, {
+            tabName,
+            isJobCosting: isJc,
+            entityType: "job",
+            parentRow1: pj.baseRow + off,
+            invPlacements,
+            expPlacements,
+            peerByRow1,
+          });
+          if (
+            comp.ok &&
+            (comp.kind === "semantic" || comp.kind === "literal") &&
+            shouldAcceptCompiledSemantic_(prevChildSem, comp.semanticFormula)
+          ) {
+            if (!clonedJob.semantic_formulas._child || typeof clonedJob.semantic_formulas._child !== "object") {
+              clonedJob.semantic_formulas._child = {};
+            }
             clonedJob.semantic_formulas._child[k] = comp.semanticFormula;
           }
         }
@@ -380,7 +408,9 @@ function buildPureEntityFormulaStatesForTab_({
       if (cloned.semantic_formulas._exact) cloned.semantic_formulas._exact = { ...cloned.semantic_formulas._exact };
       const r1 = pj.baseRow + (Number(m.rowOffset) || 0);
       for (const [fName, expr] of Object.entries(inv.field_formulas || {})) {
-        if (!PROTOTYPE_KEYS.has(fName) && !fName.startsWith("_") && isFormulaStr_(expr) && !cloned.semantic_formulas[fName]) {
+        if (!PROTOTYPE_KEYS.has(fName) && !fName.startsWith("_") && isFormulaStr_(expr)) {
+          const prevSem = cloned.semantic_formulas[fName];
+          if (!mayNeedOrdinalSemanticRefresh_(prevSem)) continue;
           const comp = compileJobEntityA1FormulaToSemantic(expr, {
             tabName,
             isJobCosting: isJc,
@@ -392,7 +422,11 @@ function buildPureEntityFormulaStatesForTab_({
             expPlacements,
             peerByRow1,
           });
-          if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+          if (
+            comp.ok &&
+            (comp.kind === "semantic" || comp.kind === "literal") &&
+            shouldAcceptCompiledSemantic_(prevSem, comp.semanticFormula)
+          ) {
             cloned.semantic_formulas[fName] = comp.semanticFormula;
           }
         }
@@ -401,7 +435,8 @@ function buildPureEntityFormulaStatesForTab_({
         if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || !isFormulaStr_(expr)) continue;
         const rel = parseInt(k, 10);
         const fName = INVOICE_REL_TO_FIELD.get(rel);
-        if (!fName || cloned.semantic_formulas[fName]) continue;
+        const prevSem = fName ? cloned.semantic_formulas[fName] : undefined;
+        if (!fName || !mayNeedOrdinalSemanticRefresh_(prevSem)) continue;
         const comp = compileJobEntityA1FormulaToSemantic(expr, {
           tabName,
           isJobCosting: isJc,
@@ -413,7 +448,11 @@ function buildPureEntityFormulaStatesForTab_({
           expPlacements,
           peerByRow1,
         });
-        if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+        if (
+          comp.ok &&
+          (comp.kind === "semantic" || comp.kind === "literal") &&
+          shouldAcceptCompiledSemantic_(prevSem, comp.semanticFormula)
+        ) {
           cloned.semantic_formulas[fName] = comp.semanticFormula;
         }
       }
@@ -435,7 +474,9 @@ function buildPureEntityFormulaStatesForTab_({
       if (cloned.semantic_formulas._exact) cloned.semantic_formulas._exact = { ...cloned.semantic_formulas._exact };
       const r1 = pj.baseRow + (Number(m.rowOffset) || 0);
       for (const [fName, expr] of Object.entries(exp.field_formulas || {})) {
-        if (!PROTOTYPE_KEYS.has(fName) && !fName.startsWith("_") && isFormulaStr_(expr) && !cloned.semantic_formulas[fName]) {
+        if (!PROTOTYPE_KEYS.has(fName) && !fName.startsWith("_") && isFormulaStr_(expr)) {
+          const prevSem = cloned.semantic_formulas[fName];
+          if (!mayNeedOrdinalSemanticRefresh_(prevSem)) continue;
           const comp = compileJobEntityA1FormulaToSemantic(expr, {
             tabName,
             isJobCosting: isJc,
@@ -447,7 +488,11 @@ function buildPureEntityFormulaStatesForTab_({
             expPlacements,
             peerByRow1,
           });
-          if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+          if (
+            comp.ok &&
+            (comp.kind === "semantic" || comp.kind === "literal") &&
+            shouldAcceptCompiledSemantic_(prevSem, comp.semanticFormula)
+          ) {
             cloned.semantic_formulas[fName] = comp.semanticFormula;
           }
         }
@@ -456,7 +501,8 @@ function buildPureEntityFormulaStatesForTab_({
         if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || !isFormulaStr_(expr)) continue;
         const rel = parseInt(k, 10);
         const fName = EXPENSE_REL_TO_FIELD.get(rel);
-        if (!fName || cloned.semantic_formulas[fName]) continue;
+        const prevSem = fName ? cloned.semantic_formulas[fName] : undefined;
+        if (!fName || !mayNeedOrdinalSemanticRefresh_(prevSem)) continue;
         const comp = compileJobEntityA1FormulaToSemantic(expr, {
           tabName,
           isJobCosting: isJc,
@@ -468,7 +514,11 @@ function buildPureEntityFormulaStatesForTab_({
           expPlacements,
           peerByRow1,
         });
-        if (comp.ok && (comp.kind === "semantic" || comp.kind === "literal")) {
+        if (
+          comp.ok &&
+          (comp.kind === "semantic" || comp.kind === "literal") &&
+          shouldAcceptCompiledSemantic_(prevSem, comp.semanticFormula)
+        ) {
           cloned.semantic_formulas[fName] = comp.semanticFormula;
         }
       }

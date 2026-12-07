@@ -1745,7 +1745,11 @@ export function autoCategorizeTransaction(tx, learningMap = new Map()) {
   const isOutflow = outAmount > 0 && inAmount === 0;
   const isInflow = inAmount > 0 && outAmount === 0;
 
-  // If already tagged with high confidence (e.g. Sales invoice payment, Transfer, or explicit supplier refund), verify direction safety
+  // If already tagged with high confidence (e.g. Sales invoice payment, Transfer, TaxPayment, or explicit supplier refund), verify direction safety
+  if (tx.sourceType === "qb_tax_payment" || tx.sourceType === "qb_tax_refund") {
+    return { category: "VAT", confidence: 1.0, reason: "GL Mapped" };
+  }
+
   if (
     tx.suggestedCategory &&
     (

@@ -285,6 +285,34 @@ export async function fetchQuickBooksBankAccounts(accessToken, realmId) {
 }
 
 /**
+ * Resolves a QuickBooks transaction amount in the company's home currency.
+ */
+function resolveQbHomeAmount_(obj, amountField = "TotalAmt") {
+  if (obj?.HomeTotalAmt != null && obj.HomeTotalAmt !== "") {
+    return Math.round(Math.abs(parseFloat(obj.HomeTotalAmt) || 0) * 100) / 100;
+  }
+  const raw = Math.abs(parseFloat(obj?.[amountField]) || 0);
+  const exRate = parseFloat(obj?.ExchangeRate);
+  if (Number.isFinite(exRate) && exRate > 0 && exRate !== 1) {
+    return Math.round((raw * exRate) * 100) / 100;
+  }
+  return Math.round(raw * 100) / 100;
+}
+
+/**
+ * Returns true if all provided account names represent sub-accounts/pots
+ * belonging to the same parent bank account (QuickBooks `:` separator).
+ */
+function isInternalPotHierarchy_(accountNames = []) {
+  const clean = (accountNames || []).map(n => String(n || "").trim()).filter(Boolean);
+  if (clean.length < 2) return false;
+  if (!clean.some(n => n.includes(":"))) return false;
+  const parents = clean.map(n => (n.includes(":") ? n.split(":")[0].trim().toLowerCase() : n.toLowerCase()));
+  const firstParent = parents[0];
+  return Boolean(firstParent) && parents.every(p => p === firstParent);
+}
+
+/**
  * Fetches reconciled bank transactions for a specific bank account from QuickBooks Online API.
  * 
  * @param {Object} params
@@ -547,6 +575,150 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     }
   } catch (err) {
     console.warn("⚠️ Error fetching QB BillPayments:", err.message);
+  }
+
+  // 7. Tax Payments & Refunds (VAT / Sales Tax payments and refunds)
+  try {
+    const tpQuery = `select * from TaxPayment where PaymentDate >= '${startDate}' and PaymentDate <= '${endDate}' maxresults 1000`;
+    const tpUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(tpQuery)}&minorversion=73`;
+    const tpRes = await fetch(tpUrl, { method: "GET", headers, redirect: "manual" });
+    if (tpRes.ok) {
+      const tpData = await tpRes.json();
+      (tpData?.QueryResponse?.TaxPayment || []).forEach(tp => {
+        if (String(tp.PaymentAccountRef?.value || "").trim() !== cleanAccountId) return;
+        const txnDate = tp.PaymentDate || tp.TxnDate || "";
+        const amountField = tp.PaymentAmount != null && tp.PaymentAmount !== "" ? "PaymentAmount" : "TotalAmt";
+        const total = resolveQbHomeAmount_(tp, amountField);
+        if (!(total > 0)) return;
+        const isRefund = Boolean(tp.Refund === true || String(tp.Refund || "").toLowerCase() === "true");
+        const desc = String(tp.Description || tp.PrivateNote || "").trim();
+        const label = isRefund ? "VAT refund" : "VAT payment";
+
+        results.push({
+          sourceId: tp.Id,
+          sourceType: isRefund ? "qb_tax_refund" : "qb_tax_payment",
+          date: txnDate,
+          payee: "HMRC VAT",
+          particulars: desc ? `${label} - ${desc}` : label,
+          reference: tp.DocNumber || "",
+          outAmount: isRefund ? 0 : total,
+          inAmount: isRefund ? total : 0,
+          rawType: isRefund ? "VAT Refund" : "VAT Payment",
+          isReconciled: true,
+          suggestedCategory: "VAT",
+          category: "VAT"
+        });
+      });
+    }
+  } catch (err) {
+    console.warn("⚠️ Error fetching QB TaxPayments:", err.message);
+  }
+
+  // 8. Customer Refund Receipts (Money Out from bank/CC)
+  try {
+    const rrQuery = `select * from RefundReceipt where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
+    const rrUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(rrQuery)}&minorversion=73`;
+    const rrRes = await fetch(rrUrl, { method: "GET", headers, redirect: "manual" });
+    if (rrRes.ok) {
+      const rrData = await rrRes.json();
+      (rrData?.QueryResponse?.RefundReceipt || []).forEach(rr => {
+        if (String(rr.DepositToAccountRef?.value || "").trim() !== cleanAccountId) return;
+        const total = resolveQbHomeAmount_(rr, "TotalAmt");
+        if (!(total > 0)) return;
+        const payee = rr.CustomerRef?.name || "";
+        const lineDesc = (rr.Line || []).map(l => l.Description).filter(Boolean).join("; ");
+        const memo = rr.PrivateNote || lineDesc || (payee ? `Refund to ${payee}` : "Customer refund");
+
+        results.push({
+          sourceId: rr.Id,
+          sourceType: "qb_refund_receipt",
+          date: rr.TxnDate,
+          payee,
+          particulars: memo,
+          reference: rr.DocNumber || "",
+          outAmount: total,
+          inAmount: 0,
+          rawType: "RefundReceipt",
+          isReconciled: true,
+          suggestedCategory: null
+        });
+      });
+    }
+  } catch (err) {
+    console.warn("⚠️ Error fetching QB RefundReceipts:", err.message);
+  }
+
+  // 9. Bank-Posted Journal Entries (JournalEntry lines hitting this bank/CC account)
+  try {
+    const jeQuery = `select * from JournalEntry where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
+    const jeUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(jeQuery)}&minorversion=73`;
+    const jeRes = await fetch(jeUrl, { method: "GET", headers, redirect: "manual" });
+    if (jeRes.ok) {
+      const jeData = await jeRes.json();
+      (jeData?.QueryResponse?.JournalEntry || []).forEach(je => {
+        const allLines = Array.isArray(je.Line) ? je.Line : [];
+        const detailLines = allLines.filter(
+          l => l?.JournalEntryLineDetail && (l.DetailType === "JournalEntryLineDetail" || !l.DetailType)
+        );
+        const matchingLines = detailLines.filter(
+          l => String(l.JournalEntryLineDetail?.AccountRef?.value || "").trim() === cleanAccountId
+        );
+        if (matchingLines.length === 0) return;
+
+        const allAccountNames = detailLines
+          .map(l => String(l.JournalEntryLineDetail?.AccountRef?.name || "").trim())
+          .filter(Boolean);
+        if (isInternalPotHierarchy_(allAccountNames)) return;
+
+        const contraAccounts = [...new Set(
+          detailLines
+            .filter(l => String(l.JournalEntryLineDetail?.AccountRef?.value || "").trim() !== cleanAccountId)
+            .map(l => String(l.JournalEntryLineDetail?.AccountRef?.name || "").trim())
+            .filter(Boolean)
+        )];
+
+        const exRate = parseFloat(je.ExchangeRate);
+        const isHomeCurrencyAdj = Boolean(
+          je.HomeCurrencyAdjustment === true || String(je.HomeCurrencyAdjustment || "").toLowerCase() === "true"
+        );
+
+        matchingLines.forEach((line, idx) => {
+          const detail = line.JournalEntryLineDetail || {};
+          const rawAmt = parseFloat(line.Amount);
+          if (isNaN(rawAmt) || Math.abs(rawAmt) < 0.005) return;
+          const posting = String(detail.PostingType || "").trim().toLowerCase();
+          if (posting !== "debit" && posting !== "credit") return;
+
+          const isInflow = rawAmt < 0 ? (posting === "credit") : (posting === "debit");
+          const absAmt = Math.abs(rawAmt);
+          const total = (!isHomeCurrencyAdj && Number.isFinite(exRate) && exRate > 0 && exRate !== 1)
+            ? Math.round((absAmt * exRate) * 100) / 100
+            : Math.round(absAmt * 100) / 100;
+
+          const entityName = String(detail.Entity?.EntityRef?.name || "").trim();
+          const payee = entityName || (contraAccounts.length === 1 ? contraAccounts[0] : "") || "Journal entry";
+          const desc = String(line.Description || je.PrivateNote || "").trim();
+          const particulars = desc || (contraAccounts.length > 0 ? `Journal entry (${contraAccounts.join(", ")})` : "Journal entry");
+          const sourceId = matchingLines.length === 1 ? je.Id : `${je.Id}_${line.Id ?? idx}`;
+
+          results.push({
+            sourceId,
+            sourceType: "qb_journal_entry",
+            date: je.TxnDate,
+            payee,
+            particulars,
+            reference: je.DocNumber || "",
+            outAmount: isInflow ? 0 : total,
+            inAmount: isInflow ? total : 0,
+            rawType: "JournalEntry",
+            isReconciled: true,
+            suggestedCategory: null
+          });
+        });
+      });
+    }
+  } catch (err) {
+    console.warn("⚠️ Error fetching QB JournalEntries:", err.message);
   }
 
   return results;

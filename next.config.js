@@ -8,6 +8,14 @@ const nextConfig = {
   devIndicators: {
     buildActivity: false,
   },
+  experimental: {
+    outputFileTracingIncludes: {
+      "/api/triage": [
+        "./assets/fonts/**/*",
+        "./services/mgmtRepTemplateStyles.json",
+      ],
+    },
+  },
   async headers() {
     const isProd = process.env.NODE_ENV === "production";
     const scriptSrc = isProd

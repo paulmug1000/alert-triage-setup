@@ -203,9 +203,13 @@ function computeNiceAxisScale(minVal, maxVal, forceZero = true) {
 /**
  * Builds a smooth Catmull-Rom cubic bezier SVG path through a list of {x, y} points.
  */
-function buildSmoothSplinePath(points, tension = 0.22) {
+function buildSmoothSplinePath(points, tension = 0.22, clampYBounds = null) {
   if (!points || points.length === 0) return "";
   if (points.length === 1) return `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
+  const clampY = (y) => {
+    if (!clampYBounds || !Number.isFinite(clampYBounds.minY) || !Number.isFinite(clampYBounds.maxY)) return y;
+    return Math.max(clampYBounds.minY, Math.min(clampYBounds.maxY, y));
+  };
   let d = `M ${points[0].x.toFixed(1)} ${points[0].y.toFixed(1)}`;
   for (let i = 0; i < points.length - 1; i++) {
     const p0 = points[Math.max(0, i - 1)];
@@ -214,9 +218,9 @@ function buildSmoothSplinePath(points, tension = 0.22) {
     const p3 = points[Math.min(points.length - 1, i + 2)];
 
     const cp1x = p1.x + (p2.x - p0.x) * tension;
-    const cp1y = p1.y + (p2.y - p0.y) * tension;
+    const cp1y = clampY(p1.y + (p2.y - p0.y) * tension);
     const cp2x = p2.x - (p3.x - p1.x) * tension;
-    const cp2y = p2.y - (p3.y - p1.y) * tension;
+    const cp2y = clampY(p2.y - (p3.y - p1.y) * tension);
 
     d += ` C ${cp1x.toFixed(1)} ${cp1y.toFixed(1)}, ${cp2x.toFixed(1)} ${cp2y.toFixed(1)}, ${p2.x.toFixed(1)} ${p2.y.toFixed(1)}`;
   }
@@ -226,7 +230,7 @@ function buildSmoothSplinePath(points, tension = 0.22) {
 /**
  * 1. SPARKLINE RENDERER (256x100 miniature smooth line chart matching Google Sheets layout)
  *    Uses a transparent background, 0-baseline axis scaling, and Google Sheets' right-half
- *    plot coordinates (x: 118..249, y: 18..80) so it aligns directly beneath KPI figures on slides.
+ *    plot coordinates so it aligns directly beneath KPI figures on slides.
  */
 export function renderSparklineSvg({ values = [], width = 256, height = 100, color = "#4472c4" }) {
   width = safeSvgDim(width, 256);
@@ -242,10 +246,10 @@ export function renderSparklineSvg({ values = [], width = 256, height = 100, col
   const minV = scale.min;
   const maxV = scale.max;
   const span = maxV - minV || 1;
-  const plotLeft = width * (118 / 256);
-  const plotRight = width * (249 / 256);
-  const padTop = height * 0.18;
-  const padBottom = height * 0.2;
+  const plotLeft = width * (119 / 256);
+  const plotRight = width * (247 / 256);
+  const padTop = height * 0.22;
+  const padBottom = height * 0.23;
   const plotW = plotRight - plotLeft;
   const plotH = height - padTop - padBottom;
 
@@ -254,9 +258,9 @@ export function renderSparklineSvg({ values = [], width = 256, height = 100, col
     y: padTop + plotH - ((v - minV) / span) * plotH,
   }));
 
-  const pathD = buildSmoothSplinePath(pts, 0.2);
+  const pathD = buildSmoothSplinePath(pts, 0.2, { minY: padTop, maxY: padTop + plotH });
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
-    <path d="${pathD}" fill="none" stroke="${color}" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="${pathD}" fill="none" stroke="${color}" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/>
   </svg>`;
 }
 
@@ -284,7 +288,7 @@ export function renderPie3DSvg({
   if (total <= 0 || valid.length === 0) {
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
       <rect width="${width}" height="${height}" fill="#ffffff"/>
-      <text x="${width / 2}" y="${height / 2}" text-anchor="middle" font-family="Verdana, Arial, sans-serif" font-size="14" fill="#888">No data for period</text>
+      <text x="${width / 2}" y="${height / 2}" text-anchor="middle" font-family="Roboto, Arial, sans-serif" font-size="14" fill="#888">No data for period</text>
     </svg>`;
   }
 
@@ -416,7 +420,7 @@ export function renderPie3DSvg({
       const vx = cx + rx * 0.62 * cosM;
       const vy = cy + ry * 0.62 * sinM + 4;
       valueLabels.push(
-        `<text x="${vx.toFixed(1)}" y="${vy.toFixed(1)}" text-anchor="middle" font-family="Verdana, Arial, sans-serif" font-size="11.5" font-style="italic" fill="#000000">${escapeXml(s.valText)}</text>`
+        `<text x="${vx.toFixed(1)}" y="${vy.toFixed(1)}" text-anchor="middle" font-family="Roboto, Arial, sans-serif" font-size="11.5" font-style="italic" fill="#000000">${escapeXml(s.valText)}</text>`
       );
     }
 
@@ -948,7 +952,7 @@ export function renderCashflowLineSvg({
     );
     if (i < categories.length - 1 || categories.length <= 12) {
       gridEls.push(
-        `<text x="${x.toFixed(1)}" y="${padTop + plotH + 22}" text-anchor="middle" font-family="Arial, sans-serif" font-size="12.5" fill="#111111">${escapeXml(cat)}</text>`
+        `<text x="${x.toFixed(1)}" y="${padTop + plotH + 22}" text-anchor="middle" font-family="Roboto, Arial, sans-serif" font-size="12.5" fill="#111111">${escapeXml(cat)}</text>`
       );
     }
   });
@@ -959,7 +963,7 @@ export function renderCashflowLineSvg({
     const isZero = Math.abs(tick) < 0.001;
     gridEls.push(
       `<line x1="${padLeft}" y1="${y.toFixed(1)}" x2="${padLeft + plotW}" y2="${y.toFixed(1)}" stroke="${isZero ? "#333333" : "#dddddd"}" stroke-width="${isZero ? "1.2" : "1"}"/>`,
-      `<text x="${padLeft - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-family="Arial, sans-serif" font-size="12.5" fill="#111111">${escapeXml(formatGBP(tick))}</text>`
+      `<text x="${padLeft - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" font-family="Roboto, Arial, sans-serif" font-size="12.5" fill="#111111">${escapeXml(formatGBP(tick))}</text>`
     );
   }
 
@@ -992,7 +996,7 @@ export function renderCashflowLineSvg({
     const dashAttr = item.series.dashed ? ` stroke-dasharray="7,5"` : "";
     legendEls.push(
       `<line x1="${item.x}" y1="${legendY - 4}" x2="${item.x + 24}" y2="${legendY - 4}" stroke="${item.series.color}" stroke-width="3.5"${dashAttr}/>`,
-      `<text x="${item.x + 31}" y="${legendY}" font-family="Arial, sans-serif" font-size="12.5" fill="#222222">${escapeXml(item.series.name)}</text>`
+      `<text x="${item.x + 31}" y="${legendY}" font-family="Roboto, Arial, sans-serif" font-size="12.5" fill="#222222">${escapeXml(item.series.name)}</text>`
     );
   }
 

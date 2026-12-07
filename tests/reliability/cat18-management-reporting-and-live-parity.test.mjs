@@ -4,6 +4,7 @@ import {
 } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import zlib from "node:zlib";
 import {
   buildPureRelationalPhase9TenantFixture,
   makeSyntheticUuid,
@@ -28,9 +29,13 @@ const {
   computeNativeMgmtRepForClient,
   resolveCanonicalChartIdForSlideElement,
   updateGoogleSlidesPresentationNative,
+  rasterizeSvgToPngBuffer,
 } = await import("../../services/mgmtRepEngine.js");
 const {
   renderMgmtRepChartsFromGrid,
+  renderSparklineSvg,
+  renderPie3DSvg,
+  renderRevenueTrendLineSvg,
 } = await import("../../services/mgmtRepChartRenderer.js");
 const {
   updateReconTabNative_,
@@ -747,4 +752,413 @@ test("Cat18.4: EoM tools & narrative security, relational Recon, revenue fail-cl
   const driveCalls = h.rawSheets.__calls.filter((c) => String(c.method || "").startsWith("drive."));
   assert.equal(sheetCalls.length, 0, "EoM security & pure-relational tests made strictly zero Sheets calls");
   assert.equal(driveCalls.length, 2, "Only expected Drive ownership verification calls ran for unallowlisted presentation");
+});
+
+function countNonWhitePngPixelsInRect_(pngBuf, x0, y0, x1, y1) {
+  const w = pngBuf.readUInt32BE(16);
+  const h = pngBuf.readUInt32BE(20);
+  const ct = pngBuf[25];
+  const bpp = ct === 6 ? 4 : 3;
+  const idats = [];
+  for (let off = 8; off < pngBuf.length;) {
+    const len = pngBuf.readUInt32BE(off);
+    const type = pngBuf.toString("ascii", off + 4, off + 8);
+    if (type === "IDAT") idats.push(pngBuf.subarray(off + 8, off + 8 + len));
+    off += 12 + len;
+  }
+  const raw = zlib.inflateSync(Buffer.concat(idats));
+  const stride = w * bpp;
+  const px = Buffer.alloc(h * stride);
+  const paeth = (a, b, c) => {
+    const p = a + b - c;
+    const pa = Math.abs(p - a);
+    const pb = Math.abs(p - b);
+    const pc = Math.abs(p - c);
+    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+  };
+  for (let y = 0; y < h; y++) {
+    const f = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; x++) {
+      const byte = raw[y * (stride + 1) + 1 + x];
+      const a = x >= bpp ? px[y * stride + x - bpp] : 0;
+      const b = y > 0 ? px[(y - 1) * stride + x] : 0;
+      const c = x >= bpp && y > 0 ? px[(y - 1) * stride + x - bpp] : 0;
+      let v = byte;
+      if (f === 1) v = (byte + a) & 0xff;
+      else if (f === 2) v = (byte + b) & 0xff;
+      else if (f === 3) v = (byte + ((a + b) >> 1)) & 0xff;
+      else if (f === 4) v = (byte + paeth(a, b, c)) & 0xff;
+      px[y * stride + x] = v;
+    }
+  }
+  let count = 0;
+  for (let y = Math.max(0, y0); y < Math.min(h, y1); y++) {
+    for (let x = Math.max(0, x0); x < Math.min(w, x1); x++) {
+      const idx = y * stride + x * bpp;
+      const isAlphaInk = ct === 6 ? px[idx + 3] > 20 : true;
+      const isWhite = px[idx] > 240 && px[idx + 1] > 240 && px[idx + 2] > 240;
+      if (isAlphaInk && !isWhite) count++;
+    }
+  }
+  return count;
+}
+
+test("Cat18.5: Bundled Resvg chart fonts, sparkline clamping, Year0 fallback, PerfYTD anchored c14, clean BP spacers & Slides formatting", async () => {
+  // 1. Bundled Resvg fonts: verify pie & trend-line charts render visible text ink in label & legend zones
+  const pieSvg = renderPie3DSvg({
+    items: [
+      { label: "Client Alpha Ltd", value: 12000 },
+      { label: "Client Beta Co", value: 8000 },
+    ],
+  });
+  const piePng = rasterizeSvgToPngBuffer(pieSvg, 2);
+  // Left/right callout text margins on 1760x1080 (2x 880x540) — well outside leader lines in text zone
+  const leftLabelInk = countNonWhitePngPixelsInRect_(piePng, 35, 100, 150, 950);
+  const rightLabelInk = countNonWhitePngPixelsInRect_(piePng, 1610, 100, 1725, 950);
+  assert.ok(leftLabelInk > 150 && rightLabelInk > 150, `Pie PNG renders bundled Roboto callout labels (L=${leftLabelInk}, R=${rightLabelInk})`);
+
+  const trendSvg = renderRevenueTrendLineSvg({
+    categories: ["Jan 25", "Feb 25", "Mar 25"],
+    series: [
+      { name: "Total revenue", values: [10000, 15000, 20000] },
+      { name: "Gross profit", values: [5000, 7500, 10000] },
+      { name: "Operating profit", values: [1000, 2000, 4000] },
+    ],
+  });
+  const trendPng = rasterizeSvgToPngBuffer(trendSvg, 2);
+  // Y-axis currency labels reside on x in [10, 145] on 2096x1020
+  const yAxisLabelInk = countNonWhitePngPixelsInRect_(trendPng, 10, 40, 148, 860);
+  assert.ok(yAxisLabelInk > 200, `Trend-line PNG renders Y-axis currency text (${yAxisLabelInk} ink px)`);
+
+  // 2. Sparkline sizing & Y-clamping matching October proportions
+  const sparkSvg = renderSparklineSvg({ values: [0, 100, 0, 120, 10, 90] });
+  assert.ok(sparkSvg.includes('stroke-width="3.6"'), "Sparkline uses stroke-width=3.6 matching October weight");
+  const pathMatch = sparkSvg.match(/d="([^"]+)"/);
+  assert.ok(pathMatch, "Sparkline path generated");
+  const yNums = [];
+  for (const m of pathMatch[1].matchAll(/[-+]?\d+(?:\.\d+)?\s+([-+]?\d+(?:\.\d+)?)/g)) {
+    yNums.push(Number(m[1]));
+  }
+  assert.ok(yNums.length >= 4);
+  for (const yVal of yNums) {
+    assert.ok(yVal >= 22 - 0.05 && yVal <= 77 + 0.05, `Sparkline Y=${yVal} clamped within [22, 77]`);
+  }
+
+  // 3. Year 0 resolution + PerfYTD anchored c14 + BusinessPerformance clean spacer rows
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(18050),
+    clientName: "MgmtRep Year0 & YTD Co",
+    clientSheetId: "sb-client-mgmt-18050",
+    masterSheetId: "sb-master-mgmt-18050",
+    reconSheetId: "sb-recon-mgmt-18050",
+    includeTabHeaders: false,
+  });
+  f.tables.clients[0].grid_storage_retired = true;
+  f.tables.tenant_key_info[0].fy_start_date = "2026-01-01";
+  f.tables.pulse_client_tab_blueprints = [];
+  f.tables.users = [
+    { email: "admin@example.com", full_name: "Admin", role: "Admin", assigned_clients: ["*"], status: "Active", sheet_row_index: 2 },
+  ];
+
+  // Put zero rows in Budget rows 8..9 (indices 7..8 -> dRow 7, 8 spacer rows in Dashboard)
+  const baseBud = f.tables.pulse_budget_items[0];
+  f.tables.pulse_budget_items.push(
+    { ...baseBud, id: makeSyntheticUuid(18051), sheet_row_num: 8, name: "", monthly_amounts: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [String(6 + i), 0])) },
+    { ...baseBud, id: makeSyntheticUuid(18052), sheet_row_num: 9, name: "", monthly_amounts: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [String(6 + i), 0])) }
+  );
+
+  // Add Dashboard summary rows (9, 16, 18, 20, 26, 28, 30, 32)
+  const baseDash = f.tables.pulse_financial_statements.find((s) => s.statement_type === "dashboard" && s.row_index === 15);
+  const mkDash = (rowIdx, label, val) => ({
+    ...baseDash,
+    id: makeSyntheticUuid(18060 + rowIdx),
+    row_index: rowIdx,
+    line_label: label,
+    fy1_months: new Array(12).fill(val),
+    fy1_total: val * 12,
+    raw_row: [label, "", "", "", "", "", ...new Array(12).fill(val), val * 12],
+  });
+  f.tables.pulse_financial_statements.push(
+    mkDash(9, "Total revenue", 10000),
+    mkDash(18, "Gross profit", 6000),
+    mkDash(20, "Gross profit margin %", 0.6),
+    mkDash(26, "Total overheads", 3000),
+    mkDash(28, "Overheads as % of revenue", 0.3),
+    mkDash(30, "Operating profit", 3000),
+    mkDash(32, "Operating profit %", 0.3)
+  );
+
+  // Build 108-row all-zero master_year0_data_grid AND non-zero pulse_year0_lines
+  const y0Serials = Array.from({ length: 12 }, (_, m) => Math.round(Date.UTC(2025, m, 1) / 86400000) + 25569);
+  const zeroMasterY0 = Array.from({ length: 108 }, () => []);
+  zeroMasterY0[0] = ["", "", "", "", "", "", ...y0Serials];
+  zeroMasterY0[8] = ["Total revenue", "", "", "", "", "", ...new Array(12).fill(0)];
+  zeroMasterY0[17] = ["Gross profit", "", "", "", "", "", ...new Array(12).fill(0)];
+  zeroMasterY0[29] = ["Operating profit", "", "", "", "", "", ...new Array(12).fill(0)];
+
+  f.tables.pulse_master_sync_configs = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      master_key_info_grid: [["", ""], ["", "1-Jan-2026"]],
+      master_year0_data_grid: zeroMasterY0,
+      data_chg_alert_grid: [],
+      crm_comp_controls: {},
+    },
+  ];
+  f.tables.pulse_year0_lines = [
+    {
+      id: makeSyntheticUuid(18090),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      row_index: 1,
+      line_label: "",
+      fy0_months: y0Serials,
+      raw_row: ["", "", "", "", "", "", ...y0Serials],
+    },
+    {
+      id: makeSyntheticUuid(18091),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      row_index: 9,
+      line_label: "Total revenue",
+      fy0_months: new Array(12).fill(12345),
+      raw_row: ["Total revenue", "", "", "", "", "", ...new Array(12).fill(12345)],
+    },
+    {
+      id: makeSyntheticUuid(18092),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      row_index: 18,
+      line_label: "Gross profit",
+      fy0_months: new Array(12).fill(7000),
+      raw_row: ["Gross profit", "", "", "", "", "", ...new Array(12).fill(7000)],
+    },
+    {
+      id: makeSyntheticUuid(18093),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      row_index: 30,
+      line_label: "Operating profit",
+      fy0_months: new Array(12).fill(2500),
+      raw_row: ["Operating profit", "", "", "", "", "", ...new Array(12).fill(2500)],
+    },
+  ];
+  f.tables.pulse_financial_configs[0].tab_meta = {
+    ...(f.tables.pulse_financial_configs[0].tab_meta || {}),
+    Year0Data: { present: true, row_count: 35, col_count: 20, notes_grid: {} },
+  };
+  f.tables.system_config = [
+    { key: "template_snapshot::master::MgmtRep", value: { values_grid: Array.from({ length: 1800 }, () => []) } },
+  ];
+
+  makeStrictHarness(f);
+
+  // Check Month 1, Month 8, Month 11, Month 12 all anchor Total to col 15 (0-based c14) and leave col 14 (c13) blank
+  for (const mKey of ["2026-01", "2026-08", "2026-11", "2026-12"]) {
+    const res = await computeNativeMgmtRepForClient({
+      sheets: null,
+      clientName: f.clientName,
+      clientId: f.clientId,
+      clientSheetId: f.clientSheetId,
+      masterSheetId: f.masterSheetId,
+      reportMonthKey: mKey,
+      persistToSupabase: false,
+      forceMode: "relational",
+    });
+    const g = res.mgmtGrid;
+    assert.equal(g[543][14], "Total", `${mKey}: PerfYTD row 544 anchors Total in Col O (c14)`);
+    assert.equal(g[543][13], "", `${mKey}: PerfYTD row 544 leaves narrow spacer Col N (c13) blank`);
+    assert.ok(String(g[550][14] || "").startsWith("£"), `${mKey}: PerfYTD row 551 puts Total revenue sum in c14`);
+    assert.equal(g[550][13], "", `${mKey}: PerfYTD row 551 leaves c13 blank`);
+    // Year 0 fallback populated AC20 (row 20, c0=28) with £12,345 instead of £0
+    assert.equal(g[19][28], "£12,345", `${mKey}: Year0Data falls back to pulse_year0_lines when master_year0_data_grid is all zeros`);
+    // BusinessPerformance spacer rows (MgmtRep rows 112, 113 -> r0 111, 112) stay blank in Budget col X (c0=23)
+    assert.equal(g[111][23], "", `${mKey}: BusinessPerformance spacer dRow 7 leaves Budget col blank`);
+    assert.equal(g[112][23], "", `${mKey}: BusinessPerformance spacer dRow 8 leaves Budget col blank`);
+  }
+
+  // Also test the reverse: when master_year0_data_grid has non-zero data and pulse_year0_lines is all zeros
+  const nonZeroMasterY0 = Array.from({ length: 108 }, () => []);
+  nonZeroMasterY0[0] = ["", "", "", "", "", "", ...y0Serials];
+  nonZeroMasterY0[8] = ["Total revenue", "", "", "", "", "", ...new Array(12).fill(54321)];
+  f.tables.pulse_master_sync_configs[0].master_year0_data_grid = nonZeroMasterY0;
+  f.tables.pulse_year0_lines[1].fy0_months = new Array(12).fill(0);
+  f.tables.pulse_year0_lines[1].raw_row = ["Total revenue", "", "", "", "", "", ...new Array(12).fill(0)];
+  makeStrictHarness(f);
+  const resMasterY0 = await computeNativeMgmtRepForClient({
+    sheets: null,
+    clientName: f.clientName,
+    clientId: f.clientId,
+    clientSheetId: f.clientSheetId,
+    masterSheetId: f.masterSheetId,
+    reportMonthKey: "2026-11",
+    persistToSupabase: false,
+    forceMode: "relational",
+  });
+  assert.equal(resMasterY0.mgmtGrid[19][28], "£54,321", "Preserves populated master_year0_data_grid when pulse_year0_lines is zeros");
+
+  // 4. Slides table shading, PerfYTD c14 width floor (29.5pt -> 38pt), and row-sibling fontSize inheritance
+  const h2 = makeStrictHarness(f);
+  h2.supabase.storage = {
+    listBuckets: async () => ({ data: [{ name: "eom-report-charts" }] }),
+    from: () => ({
+      upload: async () => ({ error: null }),
+      createSignedUrl: async (p) => ({ data: { signedUrl: `https://example.test/${p}` } }),
+      remove: async () => ({ error: null }),
+    }),
+  };
+
+  const slidesReqs = [];
+  // Build a 1x20 PerfYTD-style table + 1x7 BusinessPerformance-style table (plus 1 extra col/row for out-of-range check)
+  const ytdRowCells = Array.from({ length: 20 }, (_, c) => {
+    if (c >= 1 && c <= 11) {
+      return { location: { rowIndex: 0, columnIndex: c }, text: { textElements: [{ textRun: { content: "Jan 26", style: { fontSize: { magnitude: 7, unit: "PT" } } } }] } };
+    }
+    if (c === 14) {
+      // Previously empty or 10pt fallback in c14
+      return { location: { rowIndex: 0, columnIndex: c }, text: { textElements: [{ textRun: { content: "", style: { fontSize: { magnitude: 10, unit: "PT" } } } }] } };
+    }
+    if (c === 16) {
+      return { location: { rowIndex: 0, columnIndex: c }, text: { textElements: [{ textRun: { content: "Budget total", style: { fontSize: { magnitude: 7, unit: "PT" } } } }] } };
+    }
+    return { location: { rowIndex: 0, columnIndex: c }, text: { textElements: [{ textRun: { content: "" } }] } };
+  });
+  const bpRowCells = Array.from({ length: 7 }, (_, c) => ({
+    location: { rowIndex: 0, columnIndex: c },
+    text: { textElements: [{ textRun: { content: "" } }] },
+  }));
+
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({
+        data: {
+          title: "PerfYTD & BP Test Deck",
+          slides: [
+            {
+              objectId: "slide_ytd",
+              pageElements: [
+                {
+                  objectId: "tbl_ytd",
+                  table: {
+                    rows: 1,
+                    columns: 20,
+                    tableColumns: Array.from({ length: 20 }, (_, c) => ({
+                      columnWidth: { magnitude: Math.round((c === 14 ? 29.5 : 30) * 12700), unit: "EMU" },
+                    })),
+                    tableRows: [{ tableCells: ytdRowCells }],
+                  },
+                },
+              ],
+              slideProperties: {
+                notesPage: { pageElements: [{ shape: { text: { textElements: [{ textRun: { content: "[PerfYTD]" } }] } } }] },
+              },
+            },
+            {
+              objectId: "slide_bp",
+              pageElements: [
+                {
+                  objectId: "tbl_bp",
+                  table: {
+                    rows: 1,
+                    columns: 7,
+                    tableColumns: Array.from({ length: 7 }, () => ({ columnWidth: { magnitude: 500000, unit: "EMU" } })),
+                    tableRows: [{ tableCells: bpRowCells }],
+                  },
+                },
+              ],
+              slideProperties: {
+                notesPage: { pageElements: [{ shape: { text: { textElements: [{ textRun: { content: "[BusinessPerformance]" } }] } } }] },
+              },
+            },
+          ],
+        },
+      }),
+      batchUpdate: async ({ requestBody }) => {
+        slidesReqs.push(...(requestBody.requests || []));
+        return { data: {} };
+      },
+    },
+  };
+
+  const mockGrid = Array.from({ length: 600 }, () => new Array(30).fill(""));
+  // PerfYTD row 544 (index 543): blank spacer at c13, "Total" at c14
+  mockGrid[543][1] = "Jan 26";
+  mockGrid[543][13] = "";
+  mockGrid[543][14] = "Total";
+  mockGrid[543][16] = "Budget total";
+  // BusinessPerformance row 106 (index 105): "Nov 26", "Actual", "" (blank spacer in blue/grey col W!), "Budget"
+  mockGrid[105][20] = "Nov 26";
+  mockGrid[105][21] = "Actual";
+  mockGrid[105][22] = "";
+  mockGrid[105][23] = "Budget";
+
+  const tplStyles = {
+    blocks: [
+      {
+        startRow: 543,
+        startCol: 0,
+        rows: [Array.from({ length: 20 }, () => ({ bg: "#0000ff", fg: "#ffffff", bold: true, fontSize: 12, align: "RIGHT" }))],
+      },
+      {
+        startRow: 105,
+        startCol: 20,
+        rows: [[
+          { bg: "#0000ff", fg: "#ffffff", bold: true },
+          { bg: "#0000ff", fg: "#ffffff", bold: true },
+          { bg: "#f3f3f3", fg: "#000000", bold: false }, // blank spacer col W has #f3f3f3 bg
+          { bg: "#0000ff", fg: "#ffffff", bold: true },
+          { bg: "#f3f3f3", fg: "#000000", bold: false },
+          { bg: "#0000ff", fg: "#ffffff", bold: true },
+          { bg: "#0000ff", fg: "#ffffff", bold: true },
+        ]],
+      },
+    ],
+    conditionalFormats: [],
+  };
+  h2.supabase.__setRows("system_config", [
+    { key: "mgmt_rep_template_styles", value: tplStyles, updated_at: new Date().toISOString() },
+  ]);
+  const { invalidateTemplateStylesCache } = await import("../../services/mgmtRepEngine.js");
+  invalidateTemplateStylesCache();
+
+  await updateGoogleSlidesPresentationNative({
+    presentationId: "1AbCdEfGhIjKlMnOpQrStUvWxYz789012",
+    mgmtGrid: mockGrid,
+    chartRefsList: [
+      { code: "[PerfYTD]", range: "A544:T544", label: "PerfYTD" },
+      { code: "[BusinessPerformance]", range: "U106:AA106", label: "BusinessPerformance" },
+    ],
+    targetMonthKey: "2026-11",
+    mode: "UPDATE",
+    skipChartRefresh: true,
+  });
+
+  const colWidthReq = slidesReqs.find((r) => r.updateTableColumnProperties?.objectId === "tbl_ytd");
+  assert.ok(colWidthReq, "Emits updateTableColumnProperties when PerfYTD c14 width < 38pt");
+  assert.deepEqual(colWidthReq.updateTableColumnProperties.columnIndices, [14]);
+  assert.equal(colWidthReq.updateTableColumnProperties.tableColumnProperties.columnWidth.magnitude, Math.round(38 * 12700));
+
+  const totalTextStyleReq = slidesReqs.find(
+    (r) =>
+      r.updateTextStyle?.objectId === "tbl_ytd" &&
+      r.updateTextStyle?.cellLocation?.columnIndex === 14
+  );
+  assert.equal(
+    totalTextStyleReq?.updateTextStyle?.style?.fontSize?.magnitude,
+    7,
+    "Inherits row sibling 7pt fontSize when writing Total into c14"
+  );
+
+  // Blank spacer cell col W (c=2) in [BusinessPerformance] must preserve alpha: 1 solid #f3f3f3 fill!
+  const bpBlankSpacerBg = slidesReqs.find(
+    (r) =>
+      r.updateTableCellProperties?.objectId === "tbl_bp" &&
+      r.updateTableCellProperties?.tableRange?.location?.columnIndex === 2
+  );
+  assert.equal(
+    bpBlankSpacerBg?.updateTableCellProperties?.tableCellProperties?.tableCellBackgroundFill?.solidFill?.alpha,
+    1,
+    "Blank in-range spacer cell preserves solid background fill (alpha: 1)"
+  );
 });

@@ -11,6 +11,7 @@
 
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import { Resvg } from "@resvg/resvg-js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSlidesClient, getSheetsClient } from "./sheetsClient.js";
@@ -238,6 +239,23 @@ export function hasNumericValue(val) {
 
 function roundCommercial_(n) {
   return n < 0 ? -Math.round(Math.abs(n)) : Math.round(n);
+}
+
+const YEAR0_SUMMARY_ROW_INDICES_0 = [3, 8, 11, 12, 15, 17, 22, 23, 25, 29];
+
+function hasNonZeroYear0Summary_(grid) {
+  if (!Array.isArray(grid) || grid.length === 0) return false;
+  for (const r0 of YEAR0_SUMMARY_ROW_INDICES_0) {
+    const row = grid[r0];
+    if (!Array.isArray(row)) continue;
+    for (let c0 = 6; c0 <= 17; c0++) {
+      const v = row[c0];
+      if (hasNumericValue(v) && Math.abs(parseNumber(v)) > 0.005) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 export function formatCurrencyGBP(val, showZero = true) {
@@ -688,8 +706,14 @@ export async function computeNativeMgmtRepForClient({
         masterKeyInfoGrid: masterGrids.KeyInfo,
       }).masterKeyInfoGrid;
     }
-    if ((!Array.isArray(masterGrids.Year0Data) || masterGrids.Year0Data.length === 0) && finRes?.tabs?.Year0Data) {
-      masterGrids.Year0Data = finRes.tabs.Year0Data.values_grid || [];
+    const relYear0Grid = finRes?.tabs?.Year0Data?.values_grid || [];
+    if (
+      relYear0Grid.length > 0 &&
+      (!Array.isArray(masterGrids.Year0Data) ||
+        masterGrids.Year0Data.length === 0 ||
+        (!hasNonZeroYear0Summary_(masterGrids.Year0Data) && hasNonZeroYear0Summary_(relYear0Grid)))
+    ) {
+      masterGrids.Year0Data = relYear0Grid;
     }
 
     const dashRec = finRes?.tabs?.Dashboard || { values_grid: [], notes_grid: {} };
@@ -1355,6 +1379,19 @@ export async function computeNativeMgmtRepForClient({
       const mRow = startRow1 + (dRow - 1);
       const bRow = getBudgetRowForDashRow(dRow);
       const label = getCell(dashGrid, dRow, 1);
+      const isSpacerOrHeader =
+        !label ||
+        dRow === 7 || dRow === 8 || dRow === 10 || dRow === 11 || dRow === 17 || dRow === 19 ||
+        dRow === 21 || dRow === 22 || dRow === 27 || dRow === 29 || dRow === 31;
+      if (isSpacerOrHeader) {
+        setCell(mRow, 21, label);
+        setCell(mRow, 22, "");
+        setCell(mRow, 24, "");
+        setCell(mRow, 26, "");
+        setCell(mRow, 27, "");
+        continue;
+      }
+
       const isMarginPctRow = dRow === 20 || dRow === 28 || dRow === 32;
       let actFmt = getCell(dashGrid, dRow, dashCol1);
       let budFmt = bRow > 0 ? getCell(budgetGrid, bRow, dashCol1) : "";
@@ -1372,13 +1409,9 @@ export async function computeNativeMgmtRepForClient({
       setCell(mRow, 24, budFmt);
 
       // Compute Var £ (Col Z = 26) and Var % (Col AA = 27) where applicable
-      const isSpacerOrHeader =
-        !label ||
-        dRow === 10 || dRow === 11 || dRow === 17 || dRow === 19 ||
-        dRow === 21 || dRow === 22 || dRow === 27 || dRow === 29 || dRow === 31;
       const isPipelineOrNbRow = dRow === 5 || dRow === 6 || dRow === 7 || dRow === 8;
 
-      if (isSpacerOrHeader || isMarginPctRow || isPipelineOrNbRow) {
+      if (isMarginPctRow || isPipelineOrNbRow) {
         setCell(mRow, 26, "");
         setCell(mRow, 27, "");
         continue;
@@ -1625,7 +1658,7 @@ export async function computeNativeMgmtRepForClient({
   setCell(546, 1, getCell(dashGrid, 3, 1));
   if (J2 > 0 && G2 >= J2) {
     const ytdMonthsCount = Math.min(12, K2 + 1);
-    const totalCol1 = 2 + ytdMonthsCount + 1;
+    const totalCol1 = 15; // Col O (0-based c14) — always anchored alongside narrow spacer Col N (c13)
 
     for (let offset = 0; offset < 14; offset++) {
       const col1 = 2 + offset;
@@ -1641,11 +1674,7 @@ export async function computeNativeMgmtRepForClient({
           formatShortMonth(addMonths(currFyStartYm, offset))
         );
         setCell(545, col1, getCell(dashGrid, 2, dashCol));
-      } else if (offset === ytdMonthsCount) {
-        setCell(542, col1, "");
-        setCell(544, col1, "");
-        setCell(545, col1, "");
-      } else if (offset === ytdMonthsCount + 1) {
+      } else if (col1 === totalCol1) {
         setCell(542, col1, "Total");
         setCell(544, col1, "Total");
         setCell(545, col1, "");
@@ -2860,12 +2889,40 @@ export function buildNativeStyledTables(mgmtGrid = [], chartRefsList = [], templ
 // HIGH-DPI SVG RASTERIZER & NATIVE GOOGLE SLIDES DECK UPDATER
 // ============================================================================
 
+let _cachedBundledChartFontFiles = null;
+
+function getBundledChartFontFiles_() {
+  if (_cachedBundledChartFontFiles !== null) return _cachedBundledChartFontFiles;
+  const fontNames = ["Roboto-Regular.ttf", "Roboto-Bold.ttf", "Roboto-Italic.ttf"];
+  const candidateDirs = [
+    path.join(process.cwd(), "assets", "fonts"),
+    path.join(process.cwd(), "pulse-management-system", "assets", "fonts"),
+  ];
+  try {
+    const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+    candidateDirs.push(path.resolve(moduleDir, "..", "assets", "fonts"));
+  } catch (_) { }
+
+  for (const dir of candidateDirs) {
+    const found = fontNames.map((n) => path.join(dir, n)).filter((p) => fs.existsSync(p));
+    if (found.length > 0) {
+      _cachedBundledChartFontFiles = found;
+      return found;
+    }
+  }
+  _cachedBundledChartFontFiles = [];
+  return [];
+}
+
 export function rasterizeSvgToPngBuffer(svgString, scale = 2) {
+  const fontFiles = getBundledChartFontFiles_();
   const resvg = new Resvg(svgString, {
     fitTo: { mode: "zoom", value: scale },
     font: {
-      loadSystemFonts: true,
-      defaultFontFamily: "Arial",
+      fontFiles,
+      loadSystemFonts: fontFiles.length === 0,
+      defaultFontFamily: "Roboto",
+      sansSerifFamily: "Roboto",
     },
   });
   const rendered = resvg.render();
@@ -2897,6 +2954,16 @@ function hexToRgbColor_(hex) {
     green: parseInt(clean.slice(2, 4), 16) / 255,
     blue: parseInt(clean.slice(4, 6), 16) / 255,
   };
+}
+
+function getSlidesCellFontSizePt_(cell) {
+  for (const te of cell?.text?.textElements || []) {
+    const fs = te?.textRun?.style?.fontSize;
+    if (fs?.unit === "PT" && Number.isFinite(Number(fs?.magnitude)) && Number(fs.magnitude) > 0) {
+      return Number(fs.magnitude);
+    }
+  }
+  return null;
 }
 
 function getSlideNotesAndText_(slide) {
@@ -3305,6 +3372,26 @@ export async function updateGoogleSlidesPresentationNative({
           const tblObjId = tblEl.objectId;
           const slideRows = tblEl.table.rows || 0;
           const slideCols = tblEl.table.columns || 0;
+          const matchedCodeLower = String(matchedTableDef.code || "").trim().toLowerCase();
+          if (matchedCodeLower === "[perfytd]" && slideCols > 14) {
+            const col14WidthEmu = Number(tblEl.table?.tableColumns?.[14]?.columnWidth?.magnitude || 0);
+            const col14WidthPt = col14WidthEmu / 12700;
+            const MIN_TOTAL_COL_PT = 38; // safely above Slides API 32pt (406400 EMU) minimum; fits 7-figure totals on 1 line
+            if (col14WidthPt > 0 && col14WidthPt < MIN_TOTAL_COL_PT) {
+              opGroups.push([
+                {
+                  updateTableColumnProperties: {
+                    objectId: tblObjId,
+                    columnIndices: [14],
+                    tableColumnProperties: {
+                      columnWidth: { magnitude: Math.round(MIN_TOTAL_COL_PT * 12700), unit: "EMU" },
+                    },
+                    fields: "columnWidth",
+                  },
+                },
+              ]);
+            }
+          }
           const alignMap = Object.assign(Object.create(null), {
             LEFT: "START",
             CENTER: "CENTER",
@@ -3332,6 +3419,43 @@ export async function updateGoogleSlidesPresentationNative({
             });
           });
 
+          const inheritRowSiblingFontSize =
+            slideCols >= 6 &&
+            matchedCodeLower !== "[monthsnapshot]" &&
+            matchedCodeLower !== "[quartersnapshot]";
+          const rowRefFontSizeByRow = new Map();
+          if (inheritRowSiblingFontSize) {
+            for (let r = 0; r < slideRows; r++) {
+              const freq = new Map();
+              for (let c = 1; c <= slideCols - 3; c++) {
+                const cell = headCellMap.get(`${r}:${c}`);
+                if (!cell) continue;
+                const txt = (cell?.text?.textElements || [])
+                  .map((te) => te.textRun?.content || "")
+                  .join("")
+                  .replace(/\n$/, "");
+                if (!txt.trim()) continue;
+                const fsPt = getSlidesCellFontSizePt_(cell);
+                if (fsPt !== null && fsPt >= 4 && fsPt <= 20) {
+                  freq.set(fsPt, (freq.get(fsPt) || 0) + 1);
+                }
+              }
+              if (freq.size > 0) {
+                let bestSize = null;
+                let bestCount = -1;
+                for (const [sz, cnt] of freq.entries()) {
+                  if (cnt > bestCount || (cnt === bestCount && sz < bestSize)) {
+                    bestSize = sz;
+                    bestCount = cnt;
+                  }
+                }
+                if (bestSize !== null) {
+                  rowRefFontSizeByRow.set(r, bestSize);
+                }
+              }
+            }
+          }
+
           for (let r = 0; r < slideRows; r++) {
             for (let c = 0; c < slideCols; c++) {
               if (coveredSubordinateSet.has(`${r}:${c}`)) continue;
@@ -3356,9 +3480,8 @@ export async function updateGoogleSlidesPresentationNative({
                 });
               }
 
-              const hasData = Boolean(cellDef && String(cellDef.text ?? "").trim() !== "");
               const rawBg = cellDef?.bg ? String(cellDef.bg).trim().toLowerCase() : "";
-              const useSolidColor = Boolean(hasData && rawBg && rawBg !== "#ffffff" && rawBg !== "#fff");
+              const useSolidColor = Boolean(cellDef && rawBg && rawBg !== "#ffffff" && rawBg !== "#fff");
               cellOps.push({
                 updateTableCellProperties: {
                   objectId: tblObjId,
@@ -3385,6 +3508,28 @@ export async function updateGoogleSlidesPresentationNative({
                 const newText = String(cellDef.text ?? "");
                 if (newText.length > 0) {
                   const slideAlign = alignMap[String(cellDef.align || "").toUpperCase()] || "START";
+                  const rowRefFontSize = inheritRowSiblingFontSize ? rowRefFontSizeByRow.get(r) ?? null : null;
+                  const existingFontSize = getSlidesCellFontSizePt_(existingCell);
+                  const shouldApplyRowRefFontSize = Boolean(
+                    inheritRowSiblingFontSize &&
+                    c >= 1 &&
+                    c <= slideCols - 3 &&
+                    rowRefFontSize !== null &&
+                    (existingText.length === 0 || !existingFontSize || existingFontSize > rowRefFontSize + 0.5)
+                  );
+                  const textStyleObj = {
+                    bold: Boolean(cellDef.bold),
+                    italic: Boolean(cellDef.italic),
+                    underline: Boolean(cellDef.underline),
+                    foregroundColor: {
+                      opaqueColor: { rgbColor: hexToRgbColor_(cellDef.fg || "#000000") },
+                    },
+                  };
+                  let textStyleFields = "bold,italic,underline,foregroundColor";
+                  if (shouldApplyRowRefFontSize) {
+                    textStyleObj.fontSize = { magnitude: rowRefFontSize, unit: "PT" };
+                    textStyleFields = "bold,italic,underline,foregroundColor,fontSize";
+                  }
                   cellOps.push(
                     {
                       insertText: {
@@ -3407,16 +3552,9 @@ export async function updateGoogleSlidesPresentationNative({
                       updateTextStyle: {
                         objectId: tblObjId,
                         cellLocation: { rowIndex: r, columnIndex: c },
-                        style: {
-                          bold: Boolean(cellDef.bold),
-                          italic: Boolean(cellDef.italic),
-                          underline: Boolean(cellDef.underline),
-                          foregroundColor: {
-                            opaqueColor: { rgbColor: hexToRgbColor_(cellDef.fg || "#000000") },
-                          },
-                        },
+                        style: textStyleObj,
                         textRange: { type: "ALL" },
-                        fields: "bold,italic,underline,foregroundColor",
+                        fields: textStyleFields,
                       },
                     }
                   );

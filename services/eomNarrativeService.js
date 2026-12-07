@@ -1886,7 +1886,6 @@ async function generateSingleSlideWithClaude_({
     const tightenMsg = await anthropic.messages.create({
       model: "claude-sonnet-4-6",
       max_tokens: 600,
-      temperature: 0.15,
       system: FRACTIONAL_FD_SYSTEM_PROMPT,
       messages: [
         {
@@ -1967,7 +1966,6 @@ Output ONLY the shortened narrative text.`
   const msg = await anthropic.messages.create({
     model: "claude-sonnet-4-6",
     max_tokens: 900,
-    temperature: 0.2,
     system: FRACTIONAL_FD_SYSTEM_PROMPT,
     messages: [{ role: "user", content: userContentBlocks }]
   });
@@ -2002,7 +2000,6 @@ Output ONLY the shortened narrative text.`
     const tightenMsg = await anthropic.messages.create({
       model: "claude-sonnet-4-6",
       max_tokens: 600,
-      temperature: 0.1,
       system: FRACTIONAL_FD_SYSTEM_PROMPT,
       messages: [
         {

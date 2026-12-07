@@ -22,9 +22,11 @@ const {
 const { redisClient } = await import("../../services/redisClient.js");
 const {
   AI_MODELS,
+  invokeClaude,
   wrapUntrustedData,
   estimateClaudeCostUsd,
 } = await import("../../services/aiGateway.js");
+const { anthropic } = await import("../../services/claudeClient.js");
 
 test("Cat32 (1A): shared margin threshold helpers match verbatim GAS boundary tiers", () => {
   assert.equal(parseThresholdPct(["50%"], 0, 0.4), 0.5);
@@ -147,4 +149,34 @@ test("Cat32 (Portal UI feedback): MonthView non-wrapping arrows, centered Revenu
   const cashSrc = fs.readFileSync(path.join(ROOT, "components/portal/CashflowView.jsx"), "utf8");
   assert.ok(!cashSrc.includes("Current closing"), "Current closing should be renamed to Latest closing");
   assert.match(cashSrc, /hasActualClosingForLatest \? "Latest closing" : "Latest closing \(forecast\)"/);
+});
+
+test("Cat32 (1B): invokeClaude omits removed 2026-10-21 sampling params (temperature, top_p, top_k) even if passed", async () => {
+  const prevCreate = anthropic.messages.create;
+  let capturedParams = null;
+  anthropic.messages.create = async (params) => {
+    capturedParams = params;
+    return {
+      content: [{ type: "text", text: "ok" }],
+      usage: { input_tokens: 10, output_tokens: 5 },
+    };
+  };
+  try {
+    const res = await invokeClaude({
+      tier: "STANDARD",
+      system: "Test system",
+      messages: [{ role: "user", content: "Hello" }],
+      temperature: 0.2,
+      top_p: 0.9,
+      top_k: 40,
+      enforceBudget: false,
+    });
+    assert.equal(res.text, "ok");
+    assert.ok(capturedParams && typeof capturedParams === "object");
+    assert.equal("temperature" in capturedParams, false, "temperature must not be forwarded to Anthropic");
+    assert.equal("top_p" in capturedParams, false, "top_p must not be forwarded to Anthropic");
+    assert.equal("top_k" in capturedParams, false, "top_k must not be forwarded to Anthropic");
+  } finally {
+    anthropic.messages.create = prevCreate;
+  }
 });

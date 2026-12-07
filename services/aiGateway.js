@@ -236,7 +236,6 @@ export async function invokeClaude({
   tools,
   toolChoice,
   maxTokens = 2000,
-  temperature,
   clientName = "",
   feature = "general",
   source = "",
@@ -262,9 +261,6 @@ export async function invokeClaude({
     max_tokens: maxTokens,
     messages,
   };
-  if (typeof temperature === "number") {
-    params.temperature = temperature;
-  }
   if (Array.isArray(system)) {
     params.system = system;
   } else if (typeof system === "string" && system.trim()) {

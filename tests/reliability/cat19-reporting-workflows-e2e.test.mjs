@@ -1005,6 +1005,9 @@ test("Cat19.4: Narrative workbench .pptx load, clone detection, draft save, Clau
       throw new Error(`Unexpected fetch in Narrative E2E: ${url}`);
     };
     anthropic.messages.create = async (opts) => {
+      assert.equal("temperature" in (opts || {}), false, "temperature must not be sent under Anthropic API 2026-10-21");
+      assert.equal("top_p" in (opts || {}), false, "top_p must not be sent under Anthropic API 2026-10-21");
+      assert.equal("top_k" in (opts || {}), false, "top_k must not be sent under Anthropic API 2026-10-21");
       const rawContent = opts?.messages?.[0]?.content;
       const userPrompt = Array.isArray(rawContent)
         ? rawContent.filter((b) => b?.type === "text").map((b) => b.text).join("\n")

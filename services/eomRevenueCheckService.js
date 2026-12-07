@@ -1577,7 +1577,6 @@ export async function handleEomExplainRevenueVariances(req, res, sheets) {
       tools: [REVENUE_EXPLANATION_TOOL],
       toolChoice: { type: "tool", name: "submit_revenue_variance_explanations" },
       maxTokens: 2500,
-      temperature: 0.2,
       sheets,
       automationCommanderSheetId,
       clientName,

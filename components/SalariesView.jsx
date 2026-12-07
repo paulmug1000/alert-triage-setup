@@ -280,6 +280,40 @@ const hasMonthAmounts = (ea) => {
   );
 };
 
+const ACTUAL_FIELD_LABELS = ["Salary", "Ee NICs", "Er NICs", "Stud. loan", "Ee pens.", "Er pens.", "PAYE"];
+
+const formatEditableAmount = (rawVal) => {
+  const n = parseNum(rawVal);
+  const rounded = Math.round(n * 100) / 100;
+  return rounded === 0 ? "0" : rounded.toFixed(2);
+};
+
+const parseActualInput = (rawStr) => {
+  if (rawStr === null || rawStr === undefined) return { ok: true, value: 0 };
+  const s = String(rawStr).trim();
+  if (!s) return { ok: true, value: 0 };
+  if (/^\s*=/.test(s)) return { ok: false, error: "Formulas are not allowed" };
+  const isParenNeg = s.startsWith("(") && s.endsWith(")");
+  let cleaned = s.replace(/[£$€,\s()]/g, "").trim();
+  if (isParenNeg && cleaned && !cleaned.startsWith("-")) {
+    cleaned = `-${cleaned}`;
+  }
+  if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) {
+    return { ok: false, error: "Enter a valid number" };
+  }
+  const n = Number(cleaned);
+  if (!Number.isFinite(n) || Math.abs(n) > 10_000_000) {
+    return { ok: false, error: "Enter a valid number" };
+  }
+  const rounded = Math.round(n * 100) / 100;
+  return { ok: true, value: rounded === 0 ? 0 : rounded };
+};
+
+const getCurrentCalendarYm = () => {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+};
+
 export default function SalariesView({
   allOutgoingsClients = [],
   styles = {},
@@ -335,8 +369,14 @@ export default function SalariesView({
   const [editingEmployee, setEditingEmployee] = useState(null); // { sheetRow, employeeData }
   const [editingForecastSalary, setEditingForecastSalary] = useState(null); // { employee, monthIndex, monthLabel, isoMonth, salaryInput, applyScope, endMonthIndex }
   const [savingForecast, setSavingForecast] = useState(false);
+  const [editingActuals, setEditingActuals] = useState(null);
+  const [savingActuals, setSavingActuals] = useState(false);
+  const [actualsError, setActualsError] = useState("");
+  const [hoveredActualCell, setHoveredActualCell] = useState(null); // { rowKey, fieldIdx }
   const [resettingRow, setResettingRow] = useState(null);
   const [hoveredSalaryCell, setHoveredSalaryCell] = useState(null);
+  const actualsInputRefs = useRef({});
+  const actualsRowRefs = useRef({});
   const [editingDividendMonth, setEditingDividendMonth] = useState(null); // { sheetRow, colLetter, label, value }
   const [editingDividendPct, setEditingDividendPct] = useState(false);
   const [savingDividendPct, setSavingDividendPct] = useState(false);
@@ -385,7 +425,42 @@ export default function SalariesView({
     setDividendSaveError("");
     setPendingDividendCells(new Set());
     setRecentlySavedDividendCells(new Set());
+    setEditingActuals(null);
+    setSavingActuals(false);
+    setActualsError("");
   }, [selectedClient?.clientSheetId]);
+
+  const isActualsModalOpen = Boolean(editingActuals);
+  const actualsFocusTarget = editingActuals?.focusTarget || null;
+  const hasFormulaOverridePrompt = Boolean(formulaOverridePrompt);
+
+  useEffect(() => {
+    if (!actualsFocusTarget) return;
+    const { rowKey, fieldIdx } = actualsFocusTarget;
+    const t = setTimeout(() => {
+      const rowEl = actualsRowRefs.current?.[rowKey];
+      if (rowEl && typeof rowEl.scrollIntoView === "function") {
+        rowEl.scrollIntoView({ block: "nearest" });
+      }
+      const inputEl = actualsInputRefs.current?.[`${rowKey}:${fieldIdx ?? 0}`];
+      if (inputEl && typeof inputEl.focus === "function") {
+        inputEl.focus();
+        if (typeof inputEl.select === "function") inputEl.select();
+      }
+    }, 30);
+    return () => clearTimeout(t);
+  }, [actualsFocusTarget]);
+
+  useEffect(() => {
+    if (!isActualsModalOpen) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape" && !savingActuals && !hasFormulaOverridePrompt) {
+        setEditingActuals(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isActualsModalOpen, savingActuals, hasFormulaOverridePrompt]);
 
   useEffect(() => {
     return () => {
@@ -525,11 +600,13 @@ export default function SalariesView({
       !loading &&
       !saving &&
       !savingForecast &&
+      !savingActuals &&
       resettingRow === null &&
       !savingDividendPct &&
       dividendSaveStatus !== "saving" &&
       !editingEmployee &&
       !editingForecastSalary &&
+      !editingActuals &&
       !editingDividendMonth &&
       !editingDividendPct &&
       !dividendDragState,
@@ -1255,6 +1332,158 @@ export default function SalariesView({
     }
   };
 
+  // ── EDIT ACTUALS MODAL HANDLERS ────────────────────────────────────────────
+  const openEditActualsModal = (focusRowKey = null, focusFieldIdx = 0) => {
+    if (!isAdmin || user?.isReadOnly || !currentMonth || (!currentMonth.isoMonth && !currentMonth.colStartLetter)) {
+      return;
+    }
+    const populatedAmounts = (currentMonth.employeeAmounts || []).filter(
+      (ea) => ea?.name && ea.name.trim() !== ""
+    );
+    const initialRows = [];
+    for (const ea of populatedAmounts) {
+      const rowKey = getEmpKey(ea, ea.employeeIndex);
+      if (!hasMonthAmounts(ea) && !ea.isActual && rowKey !== focusRowKey) {
+        continue;
+      }
+      const initialValues = [
+        ea.salary,
+        ea.eeNic,
+        ea.erNic,
+        ea.studentLoan,
+        ea.eePension,
+        ea.erPension,
+        ea.paye,
+      ].map(formatEditableAmount);
+      initialRows.push({
+        rowKey,
+        employeeUuid: ea.employeeUuid || null,
+        sheetRow: ea.sheetRow ?? null,
+        employeeIndex: ea.employeeIndex,
+        name: ea.name,
+        wasActual: Boolean(ea.isActual),
+        wasForecastOverride: Boolean(ea.isForecastOverride),
+        wasAdded: false,
+        initialValues,
+        values: [...initialValues],
+        isDirty: false,
+        isCleared: false,
+      });
+    }
+
+    const isoMonth = currentMonth.isoMonth || "";
+    const isFutureMonth = Boolean(isoMonth && isoMonth > getCurrentCalendarYm() && !currentMonth.isActualMonth);
+    setActualsError("");
+    setEditingActuals({
+      monthIndex: selectedMonthIdx,
+      monthLabel: currentMonth.label,
+      isoMonth,
+      colStartLetter: currentMonth.colStartLetter || "",
+      isFutureMonth,
+      focusRowKey,
+      focusTarget: focusRowKey ? { rowKey: focusRowKey, fieldIdx: focusFieldIdx } : null,
+      addEmployeeKey: "",
+      rows: initialRows,
+    });
+  };
+
+  const updateActualRowInDraft = (rowKey, updater) => {
+    setActualsError("");
+    setEditingActuals((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        rows: prev.rows.map((r) => (r.rowKey === rowKey ? updater(r) : r)),
+      };
+    });
+  };
+
+  const handleSaveActualsBatch = async (confirmFormulaOverride = false) => {
+    if (!selectedClient || !editingActuals) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
+    const dirtyRows = (editingActuals.rows || []).filter((r) => r.isCleared || r.isDirty || r.wasAdded);
+    if (dirtyRows.length === 0) return;
+
+    const entries = [];
+    for (const row of dirtyRows) {
+      if (row.isCleared) {
+        entries.push({
+          ...(row.employeeUuid ? { employeeUuid: row.employeeUuid } : {}),
+          ...(row.sheetRow ? { sheetRow: row.sheetRow } : {}),
+          employeeName: row.name,
+          clear: true,
+        });
+        continue;
+      }
+      const parsedAmounts = [];
+      for (let i = 0; i < 7; i += 1) {
+        const res = parseActualInput(row.values[i]);
+        if (!res.ok) {
+          setActualsError(`${row.name} — ${ACTUAL_FIELD_LABELS[i]}: ${res.error}.`);
+          return;
+        }
+        parsedAmounts.push(res.value);
+      }
+      entries.push({
+        ...(row.employeeUuid ? { employeeUuid: row.employeeUuid } : {}),
+        ...(row.sheetRow ? { sheetRow: row.sheetRow } : {}),
+        employeeName: row.name,
+        amounts: parsedAmounts,
+      });
+    }
+
+    setSavingActuals(true);
+    setActualsError("");
+    setError(null);
+    try {
+      const res = await fetch("/api/pma/salaries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_actuals_batch",
+          clientName: selectedClient.clientName,
+          masterSheetId: selectedClient.masterSheetId,
+          clientSheetId: selectedClient.clientSheetId,
+          ...(editingActuals.isoMonth ? { monthKey: editingActuals.isoMonth } : {}),
+          ...(editingActuals.colStartLetter ? { colLetterStart: editingActuals.colStartLetter } : {}),
+          monthLabel: editingActuals.monthLabel,
+          entries,
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => handleSaveActualsBatch(true),
+        });
+        return;
+      }
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to save salary actuals");
+      }
+
+      const savedLabel = editingActuals.monthLabel;
+      const updatedCount = Number(data.updatedCount || 0);
+      const clearedCount = Number(data.clearedCount || 0);
+      setEditingActuals(null);
+      if (clearedCount > 0 && updatedCount === 0) {
+        showSuccess(`Cleared actuals for ${clearedCount} employee${clearedCount === 1 ? "" : "s"} in ${savedLabel}.`);
+      } else if (clearedCount > 0) {
+        showSuccess(`Updated ${updatedCount} and cleared ${clearedCount} employee actuals for ${savedLabel}.`);
+      } else {
+        showSuccess(`Updated salary actuals for ${updatedCount} employee${updatedCount === 1 ? "" : "s"} in ${savedLabel}.`);
+      }
+      fetchSalaries(selectedClient, true, true);
+    } catch (err) {
+      console.error("Save salary actuals error:", err);
+      setActualsError(err.message || "Failed to save salary actuals");
+    } finally {
+      setSavingActuals(false);
+    }
+  };
+
   // Helper to render an employee row
   const renderEmployeeRow = (emp, isFormer = false) => {
     const isHovered = hoveredRowIndex === emp.index;
@@ -1437,7 +1666,7 @@ export default function SalariesView({
             <button
               type="button"
               onClick={() => selectedClient && fetchSalaries(selectedClient, true)}
-              disabled={loading || saving || dividendSaveStatus === "saving"}
+              disabled={loading || saving || savingActuals || dividendSaveStatus === "saving"}
               style={{
                 padding: "7px 14px",
                 background: "#f8fafc",
@@ -1446,7 +1675,7 @@ export default function SalariesView({
                 fontSize: "13px",
                 fontWeight: 600,
                 color: "#334155",
-                cursor: loading || dividendSaveStatus === "saving" ? "not-allowed" : "pointer",
+                cursor: loading || savingActuals || dividendSaveStatus === "saving" ? "not-allowed" : "pointer",
                 display: "inline-flex",
                 alignItems: "center",
                 gap: "6px",
@@ -1878,67 +2107,105 @@ export default function SalariesView({
                   </span>
                 </div>
 
-                {/* Month Selector & Arrow Buttons */}
-                <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedMonthIdx((prev) => Math.max(0, prev - 1))}
-                    disabled={selectedMonthIdx <= 0}
-                    style={{
-                      background: "#fff",
-                      border: "1px solid #cbd5e1",
-                      borderRadius: "4px",
-                      padding: "4px 8px",
-                      cursor: selectedMonthIdx <= 0 ? "not-allowed" : "pointer",
-                      fontSize: "12px",
-                      color: selectedMonthIdx <= 0 ? "#cbd5e1" : "#1e293b",
-                      fontWeight: 700,
-                    }}
-                    title="Previous Month"
-                  >
-                    ◀
-                  </button>
+                {/* Month Selector, Arrow Buttons & Edit Actuals Trigger */}
+                <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMonthIdx((prev) => Math.max(0, prev - 1))}
+                      disabled={selectedMonthIdx <= 0}
+                      style={{
+                        background: "#fff",
+                        border: "1px solid #cbd5e1",
+                        borderRadius: "4px",
+                        padding: "4px 8px",
+                        cursor: selectedMonthIdx <= 0 ? "not-allowed" : "pointer",
+                        fontSize: "12px",
+                        color: selectedMonthIdx <= 0 ? "#cbd5e1" : "#1e293b",
+                        fontWeight: 700,
+                      }}
+                      title="Previous Month"
+                    >
+                      ◀
+                    </button>
 
-                  <select
-                    value={selectedMonthIdx}
-                    onChange={(e) => setSelectedMonthIdx(parseInt(e.target.value, 10))}
-                    style={{
-                      padding: "5px 10px",
-                      borderRadius: "6px",
-                      border: "1px solid #cbd5e1",
-                      background: "#fff",
-                      fontSize: "13px",
-                      fontWeight: 700,
-                      color: "#0047AB",
-                      cursor: "pointer",
-                      outline: "none",
-                    }}
-                  >
-                    {salariesData.months.map((m, idx) => (
-                      <option key={m.label + idx} value={idx}>
-                        {m.label} ({m.isActualMonth ? "Actuals" : m.hasForecastOverrides ? "Forecast · edited" : "Forecast"})
-                      </option>
-                    ))}
-                  </select>
+                    <select
+                      value={selectedMonthIdx}
+                      onChange={(e) => setSelectedMonthIdx(parseInt(e.target.value, 10))}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "6px",
+                        border: "1px solid #cbd5e1",
+                        background: "#fff",
+                        fontSize: "13px",
+                        fontWeight: 700,
+                        color: "#0047AB",
+                        cursor: "pointer",
+                        outline: "none",
+                      }}
+                    >
+                      {salariesData.months.map((m, idx) => (
+                        <option key={m.label + idx} value={idx}>
+                          {m.label} ({m.isActualMonth ? "Actuals" : m.hasForecastOverrides ? "Forecast · edited" : "Forecast"})
+                        </option>
+                      ))}
+                    </select>
 
-                  <button
-                    type="button"
-                    onClick={() => setSelectedMonthIdx((prev) => Math.min(salariesData.months.length - 1, prev + 1))}
-                    disabled={selectedMonthIdx >= salariesData.months.length - 1}
-                    style={{
-                      background: "#fff",
-                      border: "1px solid #cbd5e1",
-                      borderRadius: "4px",
-                      padding: "4px 8px",
-                      cursor: selectedMonthIdx >= salariesData.months.length - 1 ? "not-allowed" : "pointer",
-                      fontSize: "12px",
-                      color: selectedMonthIdx >= salariesData.months.length - 1 ? "#cbd5e1" : "#1e293b",
-                      fontWeight: 700,
-                    }}
-                    title="Next Month"
-                  >
-                    ▶
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedMonthIdx((prev) => Math.min(salariesData.months.length - 1, prev + 1))}
+                      disabled={selectedMonthIdx >= salariesData.months.length - 1}
+                      style={{
+                        background: "#fff",
+                        border: "1px solid #cbd5e1",
+                        borderRadius: "4px",
+                        padding: "4px 8px",
+                        cursor: selectedMonthIdx >= salariesData.months.length - 1 ? "not-allowed" : "pointer",
+                        fontSize: "12px",
+                        color: selectedMonthIdx >= salariesData.months.length - 1 ? "#cbd5e1" : "#1e293b",
+                        fontWeight: 700,
+                      }}
+                      title="Next Month"
+                    >
+                      ▶
+                    </button>
+                  </div>
+
+                  {isAdmin && currentMonth && (currentMonth.isoMonth || currentMonth.colStartLetter) && (
+                    <button
+                      type="button"
+                      onClick={() => openEditActualsModal(null, 0)}
+                      disabled={loading || saving || savingActuals}
+                      style={{
+                        padding: "5px 11px",
+                        background: "#eff6ff",
+                        border: "1px solid #93c5fd",
+                        borderRadius: "6px",
+                        fontSize: "12px",
+                        fontWeight: 700,
+                        color: "#0047AB",
+                        cursor: loading || saving || savingActuals ? "not-allowed" : "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        transition: "background 0.15s, border-color 0.15s",
+                      }}
+                      onMouseEnter={(e) => {
+                        if (!(loading || saving || savingActuals)) {
+                          e.currentTarget.style.background = "#dbeafe";
+                          e.currentTarget.style.borderColor = "#60a5fa";
+                        }
+                      }}
+                      onMouseLeave={(e) => {
+                        e.currentTarget.style.background = "#eff6ff";
+                        e.currentTarget.style.borderColor = "#93c5fd";
+                      }}
+                      title={`Edit actual payroll figures for ${currentMonth.label}`}
+                    >
+                      <span>✎</span>
+                      <span>Edit actuals</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1994,7 +2261,18 @@ export default function SalariesView({
                         const isHovered = hoveredRowIndex === ea.employeeIndex;
                         const rowKey = getEmpKey(ea, ea.employeeIndex);
                         const canEditForecast = Boolean(isAdmin && !user?.isReadOnly && !ea.isActual && currentMonth?.isoMonth);
+                        const canEditActualRow = Boolean(
+                          isAdmin && !user?.isReadOnly && ea.isActual && (currentMonth?.isoMonth || currentMonth?.colStartLetter)
+                        );
                         const isSalaryHovered = canEditForecast && hoveredSalaryCell === rowKey;
+                        const actualRowFields = [
+                          { idx: 1, val: ea.eeNic },
+                          { idx: 2, val: ea.erNic },
+                          { idx: 3, val: ea.studentLoan },
+                          { idx: 4, val: ea.eePension },
+                          { idx: 5, val: ea.erPension },
+                          { idx: 6, val: ea.paye },
+                        ];
                         const empNetPayment =
                           ea.netPayment !== undefined && ea.netPayment !== null && ea.netPayment !== ""
                             ? ea.netPayment
@@ -2026,6 +2304,10 @@ export default function SalariesView({
                             </td>
                             <td
                               onClick={() => {
+                                if (canEditActualRow && !savingActuals) {
+                                  openEditActualsModal(rowKey, 0);
+                                  return;
+                                }
                                 if (!canEditForecast || savingForecast) return;
                                 const numSal = parseNum(ea.salary);
                                 setEditingForecastSalary({
@@ -2039,23 +2321,37 @@ export default function SalariesView({
                                 });
                               }}
                               onMouseEnter={() => {
-                                if (canEditForecast) setHoveredSalaryCell(rowKey);
+                                if (canEditActualRow) setHoveredActualCell({ rowKey, fieldIdx: 0 });
+                                else if (canEditForecast) setHoveredSalaryCell(rowKey);
                               }}
                               onMouseLeave={() => {
+                                if (canEditActualRow) {
+                                  setHoveredActualCell((prev) =>
+                                    prev?.rowKey === rowKey && prev?.fieldIdx === 0 ? null : prev
+                                  );
+                                }
                                 setHoveredSalaryCell((prev) => (prev === rowKey ? null : prev));
                               }}
-                              title={canEditForecast ? `Click to edit forecast salary for ${ea.name}` : undefined}
+                              title={
+                                canEditActualRow
+                                  ? `Click to edit actuals for ${ea.name}`
+                                  : canEditForecast
+                                    ? `Click to edit forecast salary for ${ea.name}`
+                                    : undefined
+                              }
                               style={{
                                 padding: "6px 8px",
                                 color: ea.isForecastOverride ? "#3730a3" : "#0f172a",
                                 fontWeight: 600,
-                                cursor: canEditForecast ? "pointer" : "default",
-                                background: isSalaryHovered
-                                  ? "#dbeafe"
-                                  : ea.isForecastOverride
-                                    ? "#eef2ff"
-                                    : "transparent",
-                                borderRadius: canEditForecast ? "4px" : undefined,
+                                cursor: canEditActualRow || canEditForecast ? "pointer" : "default",
+                                background:
+                                  (canEditActualRow && hoveredActualCell?.rowKey === rowKey && hoveredActualCell?.fieldIdx === 0) ||
+                                  isSalaryHovered
+                                    ? "#dbeafe"
+                                    : ea.isForecastOverride
+                                      ? "#eef2ff"
+                                      : "transparent",
+                                borderRadius: canEditActualRow || canEditForecast ? "4px" : undefined,
                                 transition: "background 0.15s",
                                 whiteSpace: "nowrap",
                               }}
@@ -2074,12 +2370,43 @@ export default function SalariesView({
                                 </span>
                               )}
                             </td>
-                            <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.eeNic || "-"}</td>
-                            <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.erNic || "-"}</td>
-                            <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.studentLoan || "-"}</td>
-                            <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.eePension || "-"}</td>
-                            <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.erPension || "-"}</td>
-                            <td style={{ padding: "6px 8px", color: "#475569" }}>{ea.paye || "-"}</td>
+                            {actualRowFields.map(({ idx: fIdx, val: fVal }) => {
+                              const isActualCellHovered =
+                                canEditActualRow &&
+                                hoveredActualCell?.rowKey === rowKey &&
+                                hoveredActualCell?.fieldIdx === fIdx;
+                              return (
+                                <td
+                                  key={fIdx}
+                                  onClick={() => {
+                                    if (canEditActualRow && !savingActuals) {
+                                      openEditActualsModal(rowKey, fIdx);
+                                    }
+                                  }}
+                                  onMouseEnter={() => {
+                                    if (canEditActualRow) setHoveredActualCell({ rowKey, fieldIdx: fIdx });
+                                  }}
+                                  onMouseLeave={() => {
+                                    if (canEditActualRow) {
+                                      setHoveredActualCell((prev) =>
+                                        prev?.rowKey === rowKey && prev?.fieldIdx === fIdx ? null : prev
+                                      );
+                                    }
+                                  }}
+                                  title={canEditActualRow ? `Click to edit actuals for ${ea.name}` : undefined}
+                                  style={{
+                                    padding: "6px 8px",
+                                    color: "#475569",
+                                    cursor: canEditActualRow ? "pointer" : "default",
+                                    background: isActualCellHovered ? "#dbeafe" : "transparent",
+                                    borderRadius: canEditActualRow ? "4px" : undefined,
+                                    transition: "background 0.15s",
+                                  }}
+                                >
+                                  {fVal || "-"}
+                                </td>
+                              );
+                            })}
                             <td style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                               {empNetPayment}
                             </td>
@@ -2105,6 +2432,27 @@ export default function SalariesView({
                               >
                                 {ea.isActual ? "Actual" : ea.isForecastOverride ? "Edited forecast" : "Forecast"}
                               </span>
+                              {canEditActualRow && (
+                                <button
+                                  type="button"
+                                  disabled={savingActuals}
+                                  onClick={() => openEditActualsModal(rowKey, 0)}
+                                  style={{
+                                    marginLeft: "6px",
+                                    background: "#f1f5f9",
+                                    border: "1px solid #cbd5e1",
+                                    borderRadius: "4px",
+                                    padding: "1px 5px",
+                                    fontSize: "10.5px",
+                                    cursor: savingActuals ? "default" : "pointer",
+                                    color: "#0047AB",
+                                    fontWeight: 600,
+                                  }}
+                                  title={`Edit actuals for ${ea.name}`}
+                                >
+                                  ✎
+                                </button>
+                              )}
                               {ea.isForecastOverride && !user?.isReadOnly && isAdmin && (
                                 <button
                                   type="button"
@@ -3286,6 +3634,728 @@ export default function SalariesView({
         </div>
       )}
 
+      {/* ── MODAL: EDIT MONTHLY ACTUALS ── */}
+      {editingActuals && (() => {
+        const draftRows = editingActuals.rows || [];
+        const activeDraftKeys = new Set(draftRows.map((r) => r.rowKey));
+        const availableToAdd = (currentMonth?.employeeAmounts || [])
+          .filter((ea) => ea?.name && ea.name.trim() !== "")
+          .filter((ea) => !activeDraftKeys.has(getEmpKey(ea, ea.employeeIndex)));
+
+        const colSums = [0, 0, 0, 0, 0, 0, 0];
+        let totalNetPay = 0;
+        let hasInvalidInputs = false;
+        let dirtyUpdateCount = 0;
+        let dirtyClearCount = 0;
+
+        for (const r of draftRows) {
+          if (r.isCleared) {
+            dirtyClearCount += 1;
+            continue;
+          }
+          if (r.isDirty || r.wasAdded) {
+            dirtyUpdateCount += 1;
+          }
+          const rowNums = [0, 0, 0, 0, 0, 0, 0];
+          for (let i = 0; i < 7; i += 1) {
+            const p = parseActualInput(r.values[i]);
+            if (!p.ok) {
+              if (r.isDirty || r.wasAdded) hasInvalidInputs = true;
+            } else {
+              rowNums[i] = p.value;
+              colSums[i] += p.value;
+            }
+          }
+          totalNetPay += rowNums[0] - rowNums[1] - rowNums[3] - rowNums[4] - rowNums[6];
+        }
+
+        const totalDirtyCount = dirtyUpdateCount + dirtyClearCount;
+        const employerCost = colSums[0] + colSums[2] + colSums[5];
+        const dueToHmrc = colSums[1] + colSums[2] + colSums[3] + colSums[6];
+        const totalPension = colSums[4] + colSums[5];
+
+        return (
+          <div
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(15, 23, 42, 0.5)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 1000,
+              padding: "16px",
+            }}
+            onClick={() => !savingActuals && setEditingActuals(null)}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="edit-actuals-modal-title"
+              style={{
+                background: "#ffffff",
+                borderRadius: "10px",
+                boxShadow: "0 20px 45px rgba(15, 23, 42, 0.25)",
+                border: "1px solid #cbd5e1",
+                width: "min(96vw, 1120px)",
+                maxHeight: "88vh",
+                display: "flex",
+                flexDirection: "column",
+                overflow: "hidden",
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Modal Header */}
+              <div
+                style={{
+                  padding: "16px 20px",
+                  borderBottom: "1px solid #e2e8f0",
+                  background: "#f8fafc",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "flex-start",
+                  gap: "12px",
+                }}
+              >
+                <div>
+                  <h3 id="edit-actuals-modal-title" style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#0f172a" }}>
+                    Edit actuals — {editingActuals.monthLabel}
+                  </h3>
+                  <div style={{ marginTop: "3px", fontSize: "12px", color: "#475569" }}>
+                    Enter actual payroll figures for each employee. Net payment and totals update automatically. Only modified employees are saved.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingActuals}
+                  onClick={() => setEditingActuals(null)}
+                  style={{
+                    background: "none",
+                    border: "none",
+                    fontSize: "18px",
+                    color: "#64748b",
+                    cursor: savingActuals ? "default" : "pointer",
+                    lineHeight: 1,
+                    padding: "2px 4px",
+                  }}
+                  aria-label="Close modal"
+                >
+                  ✕
+                </button>
+              </div>
+
+              {/* Banners */}
+              {editingActuals.isFutureMonth && (
+                <div
+                  style={{
+                    padding: "8px 20px",
+                    background: "#fffbeb",
+                    borderBottom: "1px solid #fde68a",
+                    fontSize: "12px",
+                    color: "#92400e",
+                  }}
+                >
+                  {editingActuals.monthLabel} is a future month. Saving actuals here will override the salary forecast until cleared.
+                </div>
+              )}
+              {actualsError && (
+                <div
+                  style={{
+                    padding: "8px 20px",
+                    background: "#fef2f2",
+                    borderBottom: "1px solid #fecaca",
+                    fontSize: "12.5px",
+                    color: "#b91c1c",
+                    fontWeight: 600,
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "10px",
+                  }}
+                >
+                  <span>{actualsError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setActualsError("")}
+                    style={{ background: "none", border: "none", color: "#b91c1c", cursor: "pointer", fontSize: "13px" }}
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {/* Scrollable Table */}
+              <div style={{ overflow: "auto", flex: 1 }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right" }}>
+                  <thead>
+                    <tr style={{ background: "#f1f5f9", position: "sticky", top: 0, zIndex: 10, borderBottom: "1px solid #cbd5e1" }}>
+                      <th style={{ padding: "8px 12px", textAlign: "left", fontWeight: 700, color: "#475569", minWidth: "140px" }}>
+                        Employee
+                      </th>
+                      {ACTUAL_FIELD_LABELS.map((lbl) => (
+                        <th key={lbl} style={{ padding: "8px 6px", fontWeight: 700, color: "#475569", minWidth: "82px", whiteSpace: "nowrap" }}>
+                          {lbl}
+                        </th>
+                      ))}
+                      <th style={{ padding: "8px 10px", fontWeight: 700, color: "#475569", borderLeft: "1px solid #e2e8f0", minWidth: "96px", whiteSpace: "nowrap" }}>
+                        Net payment
+                      </th>
+                      <th style={{ padding: "8px 8px", textAlign: "center", fontWeight: 700, color: "#475569", minWidth: "96px" }}>
+                        Status
+                      </th>
+                      <th style={{ padding: "8px 10px", textAlign: "center", fontWeight: 700, color: "#475569", minWidth: "135px" }}>
+                        Actions
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {draftRows.length === 0 ? (
+                      <tr>
+                        <td colSpan={11} style={{ textAlign: "center", padding: "26px", color: "#64748b", fontStyle: "italic" }}>
+                          No employees currently have figures for {editingActuals.monthLabel}. Use &ldquo;Add employee&rdquo; below to enter actuals.
+                        </td>
+                      </tr>
+                    ) : (
+                      draftRows.map((row, rIdx) => {
+                        const isFocused = editingActuals.focusRowKey === row.rowKey;
+                        const rowVals = row.values.map((v) => parseActualInput(v));
+                        const rowNet = row.isCleared
+                          ? 0
+                          : (rowVals[0].ok ? rowVals[0].value : 0) -
+                            (rowVals[1].ok ? rowVals[1].value : 0) -
+                            (rowVals[3].ok ? rowVals[3].value : 0) -
+                            (rowVals[4].ok ? rowVals[4].value : 0) -
+                            (rowVals[6].ok ? rowVals[6].value : 0);
+
+                        const rowBg = row.isCleared
+                          ? "#fffbeb"
+                          : row.isDirty || row.wasAdded
+                            ? "#eff6ff"
+                            : isFocused
+                              ? "#f0f9ff"
+                              : rIdx % 2 === 0
+                                ? "#ffffff"
+                                : "#fafafa";
+
+                        const statusLabel = row.isCleared
+                          ? "Reverting"
+                          : row.wasAdded
+                            ? "New actual"
+                            : row.isDirty
+                              ? "Modified"
+                              : row.wasActual
+                                ? "Actual"
+                                : row.wasForecastOverride
+                                  ? "Edited forecast"
+                                  : "Forecast";
+
+                        const statusPalette = row.isCleared
+                          ? { bg: "#fef3c7", color: "#92400e" }
+                          : row.wasAdded || row.isDirty
+                            ? { bg: "#e0e7ff", color: "#3730a3" }
+                            : row.wasActual
+                              ? { bg: "#dcfce7", color: "#166534" }
+                              : row.wasForecastOverride
+                                ? { bg: "#e0e7ff", color: "#3730a3" }
+                                : { bg: "#eff6ff", color: "#2563eb" };
+
+                        return (
+                          <tr
+                            key={row.rowKey}
+                            ref={(el) => {
+                              actualsRowRefs.current[row.rowKey] = el;
+                            }}
+                            style={{
+                              background: rowBg,
+                              borderBottom: "1px solid #f1f5f9",
+                            }}
+                          >
+                            <td
+                              style={{
+                                padding: "6px 12px",
+                                textAlign: "left",
+                                fontWeight: 600,
+                                color: row.isCleared ? "#92400e" : "#1e293b",
+                                textDecoration: row.isCleared ? "line-through" : "none",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {row.name}
+                            </td>
+
+                            {row.isCleared ? (
+                              <td
+                                colSpan={7}
+                                style={{
+                                  padding: "7px 10px",
+                                  textAlign: "center",
+                                  color: "#92400e",
+                                  fontStyle: "italic",
+                                  fontSize: "11.5px",
+                                }}
+                              >
+                                Will revert to default forecast on save
+                              </td>
+                            ) : (
+                              row.values.map((val, fIdx) => {
+                                const parsedCell = rowVals[fIdx];
+                                const isInvalid = !parsedCell.ok;
+                                return (
+                                  <td key={fIdx} style={{ padding: "5px 4px" }}>
+                                    <input
+                                      ref={(el) => {
+                                        actualsInputRefs.current[`${row.rowKey}:${fIdx}`] = el;
+                                      }}
+                                      type="text"
+                                      inputMode="decimal"
+                                      disabled={savingActuals}
+                                      value={val}
+                                      onFocus={(e) => e.target.select()}
+                                      onChange={(e) => {
+                                        const nextStr = e.target.value;
+                                        updateActualRowInDraft(row.rowKey, (cur) => {
+                                          const nextVals = [...cur.values];
+                                          nextVals[fIdx] = nextStr;
+                                          const changedFromInit = nextVals.some((v, idx) => v !== cur.initialValues[idx]);
+                                          return {
+                                            ...cur,
+                                            values: nextVals,
+                                            isDirty: cur.wasAdded || changedFromInit || !cur.wasActual,
+                                          };
+                                        });
+                                      }}
+                                      aria-label={`${row.name} ${ACTUAL_FIELD_LABELS[fIdx]}`}
+                                      style={{
+                                        width: "100%",
+                                        minWidth: "72px",
+                                        padding: "4px 6px",
+                                        fontSize: "12px",
+                                        fontWeight: fIdx === 0 ? 700 : 500,
+                                        textAlign: "right",
+                                        borderRadius: "4px",
+                                        border: isInvalid ? "1.5px solid #dc2626" : "1px solid #cbd5e1",
+                                        background: isInvalid ? "#fef2f2" : "#ffffff",
+                                        color: "#0f172a",
+                                        boxSizing: "border-box",
+                                        outline: "none",
+                                      }}
+                                      title={isInvalid ? parsedCell.error : undefined}
+                                    />
+                                  </td>
+                                );
+                              })
+                            )}
+
+                            <td
+                              style={{
+                                padding: "6px 10px",
+                                fontWeight: 700,
+                                color: row.isCleared ? "#94a3b8" : "#0f172a",
+                                borderLeft: "1px solid #e2e8f0",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {row.isCleared ? "—" : formatSignedCurrency(rowNet, monthCurrencySym)}
+                            </td>
+
+                            <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
+                              <span
+                                style={{
+                                  display: "inline-block",
+                                  padding: "2px 7px",
+                                  borderRadius: "10px",
+                                  fontSize: "10px",
+                                  fontWeight: 700,
+                                  background: statusPalette.bg,
+                                  color: statusPalette.color,
+                                }}
+                              >
+                                {statusLabel}
+                              </span>
+                            </td>
+
+                            <td style={{ padding: "6px 10px", textAlign: "center", whiteSpace: "nowrap" }}>
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                                {row.isCleared ? (
+                                  <button
+                                    type="button"
+                                    disabled={savingActuals}
+                                    onClick={() =>
+                                      updateActualRowInDraft(row.rowKey, (cur) => ({
+                                        ...cur,
+                                        isCleared: false,
+                                      }))
+                                    }
+                                    style={{
+                                      padding: "2px 7px",
+                                      fontSize: "11px",
+                                      fontWeight: 600,
+                                      borderRadius: "4px",
+                                      border: "1px solid #cbd5e1",
+                                      background: "#ffffff",
+                                      color: "#334155",
+                                      cursor: savingActuals ? "default" : "pointer",
+                                    }}
+                                  >
+                                    Undo
+                                  </button>
+                                ) : (
+                                  <>
+                                    {!row.wasActual && !row.wasAdded && !row.isDirty && (
+                                      <button
+                                        type="button"
+                                        disabled={savingActuals}
+                                        onClick={() =>
+                                          updateActualRowInDraft(row.rowKey, (cur) => ({
+                                            ...cur,
+                                            isDirty: true,
+                                          }))
+                                        }
+                                        style={{
+                                          padding: "2px 7px",
+                                          fontSize: "11px",
+                                          fontWeight: 600,
+                                          borderRadius: "4px",
+                                          border: "1px solid #93c5fd",
+                                          background: "#eff6ff",
+                                          color: "#0047AB",
+                                          cursor: savingActuals ? "default" : "pointer",
+                                        }}
+                                        title="Mark forecast figures to be saved as actuals"
+                                      >
+                                        Use forecast
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      disabled={savingActuals}
+                                      onClick={() =>
+                                        updateActualRowInDraft(row.rowKey, (cur) => ({
+                                          ...cur,
+                                          values: ["0", "0", "0", "0", "0", "0", "0"],
+                                          isDirty: true,
+                                          isCleared: false,
+                                        }))
+                                      }
+                                      style={{
+                                        padding: "2px 7px",
+                                        fontSize: "11px",
+                                        fontWeight: 600,
+                                        borderRadius: "4px",
+                                        border: "1px solid #cbd5e1",
+                                        background: "#f8fafc",
+                                        color: "#334155",
+                                        cursor: savingActuals ? "default" : "pointer",
+                                      }}
+                                      title="Set all 7 fields to 0"
+                                    >
+                                      Zero
+                                    </button>
+                                    {row.wasAdded ? (
+                                      <button
+                                        type="button"
+                                        disabled={savingActuals}
+                                        onClick={() =>
+                                          setEditingActuals((prev) =>
+                                            prev
+                                              ? {
+                                                  ...prev,
+                                                  rows: prev.rows.filter((x) => x.rowKey !== row.rowKey),
+                                                }
+                                              : prev
+                                          )
+                                        }
+                                        style={{
+                                          padding: "2px 7px",
+                                          fontSize: "11px",
+                                          fontWeight: 600,
+                                          borderRadius: "4px",
+                                          border: "1px solid #fca5a5",
+                                          background: "#fef2f2",
+                                          color: "#b91c1c",
+                                          cursor: savingActuals ? "default" : "pointer",
+                                        }}
+                                      >
+                                        Remove
+                                      </button>
+                                    ) : (
+                                      <>
+                                        {row.isDirty && (
+                                          <button
+                                            type="button"
+                                            disabled={savingActuals}
+                                            onClick={() =>
+                                              updateActualRowInDraft(row.rowKey, (cur) => ({
+                                                ...cur,
+                                                values: [...cur.initialValues],
+                                                isDirty: false,
+                                              }))
+                                            }
+                                            style={{
+                                              padding: "2px 7px",
+                                              fontSize: "11px",
+                                              fontWeight: 600,
+                                              borderRadius: "4px",
+                                              border: "1px solid #cbd5e1",
+                                              background: "#ffffff",
+                                              color: "#475569",
+                                              cursor: savingActuals ? "default" : "pointer",
+                                            }}
+                                            title="Revert changes for this employee"
+                                          >
+                                            Reset
+                                          </button>
+                                        )}
+                                        {row.wasActual && (
+                                          <button
+                                            type="button"
+                                            disabled={savingActuals}
+                                            onClick={() =>
+                                              updateActualRowInDraft(row.rowKey, (cur) => ({
+                                                ...cur,
+                                                isCleared: true,
+                                              }))
+                                            }
+                                            style={{
+                                              padding: "2px 7px",
+                                              fontSize: "11px",
+                                              fontWeight: 600,
+                                              borderRadius: "4px",
+                                              border: "1px solid #fca5a5",
+                                              background: "#fef2f2",
+                                              color: "#b91c1c",
+                                              cursor: savingActuals ? "default" : "pointer",
+                                            }}
+                                            title="Clear actuals so this month reverts to forecast"
+                                          >
+                                            Clear
+                                          </button>
+                                        )}
+                                      </>
+                                    )}
+                                  </>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })
+                    )}
+                  </tbody>
+                  <tfoot style={{ background: "#f8fafc", borderTop: "2px solid #cbd5e1" }}>
+                    <tr style={{ fontWeight: 700, color: "#0f172a" }}>
+                      <td style={{ padding: "8px 12px", textAlign: "left" }}>Total (all)</td>
+                      {colSums.map((sum, idx) => (
+                        <td key={idx} style={{ padding: "8px 6px", whiteSpace: "nowrap" }}>
+                          {formatSignedCurrency(sum, monthCurrencySym)}
+                        </td>
+                      ))}
+                      <td
+                        style={{
+                          padding: "8px 10px",
+                          color: "#a21caf",
+                          background: "#fdf4ff",
+                          borderLeft: "1px solid #e2e8f0",
+                          whiteSpace: "nowrap",
+                        }}
+                      >
+                        {formatSignedCurrency(totalNetPay, monthCurrencySym)}
+                      </td>
+                      <td colSpan={2} />
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+
+              {/* Live Summary Strip */}
+              <div
+                style={{
+                  padding: "10px 20px",
+                  background: "#f8fafc",
+                  borderTop: "1px solid #e2e8f0",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: "12px",
+                  fontSize: "12px",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "18px", flexWrap: "wrap" }}>
+                  <span>
+                    <span style={{ color: "#64748b" }}>Employer cost: </span>
+                    <strong style={{ color: "#0f172a" }}>{formatSignedCurrency(employerCost, monthCurrencySym)}</strong>
+                  </span>
+                  <span>
+                    <span style={{ color: "#64748b" }}>Due to HMRC: </span>
+                    <strong style={{ color: "#1d4ed8" }}>{formatSignedCurrency(dueToHmrc, monthCurrencySym)}</strong>
+                  </span>
+                  <span>
+                    <span style={{ color: "#64748b" }}>Total pension: </span>
+                    <strong style={{ color: "#334155" }}>{formatSignedCurrency(totalPension, monthCurrencySym)}</strong>
+                  </span>
+                  <span>
+                    <span style={{ color: "#64748b" }}>Net payroll: </span>
+                    <strong style={{ color: "#a21caf" }}>{formatSignedCurrency(totalNetPay, monthCurrencySym)}</strong>
+                  </span>
+                </div>
+                {dirtyClearCount > 0 && (
+                  <span style={{ fontSize: "11px", color: "#92400e" }}>
+                    Totals exclude rows reverting to forecast until saved.
+                  </span>
+                )}
+              </div>
+
+              {/* Modal Footer */}
+              <div
+                style={{
+                  padding: "12px 20px",
+                  borderTop: "1px solid #e2e8f0",
+                  background: "#ffffff",
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  flexWrap: "wrap",
+                  gap: "12px",
+                }}
+              >
+                {/* Add Employee Selector */}
+                <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                  {availableToAdd.length > 0 && (
+                    <>
+                      <select
+                        value={editingActuals.addEmployeeKey || ""}
+                        disabled={savingActuals}
+                        onChange={(e) =>
+                          setEditingActuals((prev) => (prev ? { ...prev, addEmployeeKey: e.target.value } : prev))
+                        }
+                        style={{
+                          padding: "6px 8px",
+                          borderRadius: "6px",
+                          border: "1px solid #cbd5e1",
+                          fontSize: "12px",
+                          color: "#334155",
+                          background: "#fff",
+                          maxWidth: "220px",
+                        }}
+                      >
+                        <option value="">Add employee...</option>
+                        {availableToAdd.map((ea) => {
+                          const k = getEmpKey(ea, ea.employeeIndex);
+                          return (
+                            <option key={k} value={k}>
+                              {ea.name}
+                            </option>
+                          );
+                        })}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={savingActuals || !editingActuals.addEmployeeKey}
+                        onClick={() => {
+                          const targetKey = editingActuals.addEmployeeKey;
+                          const emp = availableToAdd.find((ea) => getEmpKey(ea, ea.employeeIndex) === targetKey);
+                          if (!emp) return;
+                          const zeroVals = ["0", "0", "0", "0", "0", "0", "0"];
+                          setEditingActuals((prev) =>
+                            prev
+                              ? {
+                                  ...prev,
+                                  addEmployeeKey: "",
+                                  focusTarget: { rowKey: targetKey, fieldIdx: 0 },
+                                  rows: [
+                                    ...prev.rows,
+                                    {
+                                      rowKey: targetKey,
+                                      employeeUuid: emp.employeeUuid || null,
+                                      sheetRow: emp.sheetRow ?? null,
+                                      employeeIndex: emp.employeeIndex,
+                                      name: emp.name,
+                                      wasActual: false,
+                                      wasForecastOverride: false,
+                                      wasAdded: true,
+                                      initialValues: [...zeroVals],
+                                      values: [...zeroVals],
+                                      isDirty: true,
+                                      isCleared: false,
+                                    },
+                                  ],
+                                }
+                              : prev
+                          );
+                        }}
+                        style={{
+                          padding: "6px 10px",
+                          borderRadius: "6px",
+                          border: "1px solid #cbd5e1",
+                          background: "#f8fafc",
+                          fontSize: "12px",
+                          fontWeight: 600,
+                          color: !editingActuals.addEmployeeKey || savingActuals ? "#94a3b8" : "#0047AB",
+                          cursor: !editingActuals.addEmployeeKey || savingActuals ? "default" : "pointer",
+                        }}
+                      >
+                        Add
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {/* Save / Cancel Controls */}
+                <div style={{ display: "flex", alignItems: "center", gap: "10px", marginLeft: "auto" }}>
+                  {totalDirtyCount > 0 && (
+                    <span style={{ fontSize: "12px", color: "#475569" }}>
+                      {dirtyUpdateCount > 0 && `${dirtyUpdateCount} to update`}
+                      {dirtyUpdateCount > 0 && dirtyClearCount > 0 && " · "}
+                      {dirtyClearCount > 0 && `${dirtyClearCount} to clear`}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={savingActuals}
+                    onClick={() => setEditingActuals(null)}
+                    style={{
+                      padding: "7px 14px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#f8fafc",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      color: "#475569",
+                      cursor: savingActuals ? "default" : "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingActuals || totalDirtyCount === 0 || hasInvalidInputs}
+                    onClick={() => handleSaveActualsBatch(false)}
+                    style={{
+                      padding: "7px 16px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background:
+                        savingActuals || totalDirtyCount === 0 || hasInvalidInputs ? "#94a3b8" : "#0047AB",
+                      color: "#ffffff",
+                      fontSize: "12.5px",
+                      fontWeight: 600,
+                      cursor:
+                        savingActuals || totalDirtyCount === 0 || hasInvalidInputs ? "not-allowed" : "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    {savingActuals ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save actuals"}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* ── MODAL: EDIT DIVIDEND MONTHLY AMOUNT ── */}
       {editingDividendMonth && (
         <div
@@ -3388,7 +4458,7 @@ export default function SalariesView({
         conflicts={formulaOverridePrompt?.conflicts || []}
         message={formulaOverridePrompt?.message || ""}
         isAdmin={isSysAdmin}
-        saving={savingDividendPct || zeroingRow !== null}
+        saving={savingDividendPct || savingActuals || zeroingRow !== null}
         onCancel={() => setFormulaOverridePrompt(null)}
         onConfirm={() => {
           const actionFn = formulaOverridePrompt?.onConfirmAction;

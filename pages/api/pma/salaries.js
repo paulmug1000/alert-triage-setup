@@ -3,6 +3,7 @@ import {
   getSalariesData,
   saveEmployeeData,
   saveSalaryAmountOverride,
+  saveSalaryActualsBatch,
   saveSalaryForecastOverride,
   saveDividendsData,
 } from "../../../services/salariesService.js";
@@ -180,7 +181,7 @@ export default async function handler(req, res) {
       }
 
       if (action === "save_amount_override") {
-        const { sheetRow, employeeUuid, colLetterStart, monthKey, amounts } = req.body;
+        const { sheetRow, employeeUuid, employeeName, colLetterStart, monthKey, amounts } = req.body;
         const amtCount = Array.isArray(amounts)
           ? amounts.length
           : (amounts && typeof amounts === "object" ? Object.keys(amounts).length : 0);
@@ -193,9 +194,36 @@ export default async function handler(req, res) {
           clientName: clientName || "Client",
           sheetRow: sheetRow !== undefined && sheetRow !== null ? parseInt(sheetRow, 10) : null,
           employeeUuid: employeeUuid || null,
+          employeeName: employeeName || "",
           colLetterStart,
           monthKey: monthKey || null,
           amounts,
+          sessionUser,
+          confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
+          isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
+        });
+        if (result?.requiresFormulaOverride) {
+          return res.status(result.statusCode || 409).json(result);
+        }
+        return res.status(200).json(result);
+      }
+
+      if (action === "save_actuals_batch") {
+        const { monthKey, colLetterStart, monthLabel, entries } = req.body;
+        if (!Array.isArray(entries) || entries.length < 1 || entries.length > 50) {
+          return res.status(400).json({
+            success: false,
+            error: "Please provide between 1 and 50 employee actual entries.",
+          });
+        }
+        const result = await saveSalaryActualsBatch({
+          masterSheetId,
+          clientSheetId,
+          clientName: clientName || "Client",
+          monthKey: monthKey || null,
+          colLetterStart: colLetterStart || null,
+          monthLabel: monthLabel || "",
+          entries,
           sessionUser,
           confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
           isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),

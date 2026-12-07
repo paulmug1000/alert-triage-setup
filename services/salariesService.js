@@ -37,6 +37,7 @@ import {
 import {
   saveEmployeeDataDirect,
   saveSalaryAmountOverrideDirect,
+  saveSalaryActualsBatchDirect,
   saveSalaryForecastOverrideDirect,
   saveDividendsDataDirect,
 } from "./relationalWorkspaceService.js";
@@ -947,14 +948,16 @@ export async function saveSalaryAmountOverride({
   }
   if (directRes?.handled) {
     await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
+    const empDesc = employeeName ? `"${employeeName}"` : (sheetRow ? `row ${sheetRow}` : "employee");
+    const periodDesc = monthKey || colLetterStart || "selected month";
     scheduleWaitUntil_(() =>
       logPmaActivity({
         clientName: clientName || "Client",
         category: "SALARIES",
         userEmail: sessionUser?.email || "unknown",
         action: "UPDATE_SALARY_OVERRIDE",
-        summary: `Updated salary amount override for ${clientName || "Client"}`,
-        details: `Updated salary override row ${sheetRow} col ${colLetterStart} for client ${clientName}`,
+        summary: `Updated salary amount override for ${employeeName || "employee"} (${clientName || "Client"})`,
+        details: `Updated salary override for ${empDesc} (${periodDesc}) for client ${clientName}`,
       })
       , 25);
     return { success: true, message: "Salary amount override saved." };
@@ -1023,12 +1026,238 @@ export async function saveSalaryAmountOverride({
       category: "SALARIES",
       userEmail: sessionUser?.email || "unknown",
       action: "UPDATE_SALARY_OVERRIDE",
-      summary: `Updated salary amount override for ${clientName || "Client"}`,
-      details: `Updated salary override row ${targetRow} col ${colLetterStart} for client ${clientName}`,
+      summary: `Updated salary amount override for ${employeeName || "employee"} (${clientName || "Client"})`,
+      details: `Updated salary override row ${targetRow} col ${cleanStartLetter} for client ${clientName}`,
     })
     , 25);
 
   return { success: true, message: "Salary amount override saved." };
+}
+
+function parseGridSalaryActualNumber_(rawVal, fieldLabel = "Amount") {
+  if (rawVal === null || rawVal === undefined) return 0;
+  if (typeof rawVal === "number") {
+    if (!Number.isFinite(rawVal) || Math.abs(rawVal) > 10_000_000) {
+      const err = new Error(`${fieldLabel} must be a valid number.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    return Math.round(rawVal * 100) / 100;
+  }
+  const str = String(rawVal).trim();
+  if (!str) return 0;
+  if (/^\s*=/.test(str)) {
+    const err = new Error("Formulas are not allowed in salary actuals. Please enter a numeric amount.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const isParenNeg = str.startsWith("(") && str.endsWith(")");
+  let cleaned = str.replace(/[£$€,\s()]/g, "").trim();
+  if (isParenNeg && cleaned && !cleaned.startsWith("-")) {
+    cleaned = `-${cleaned}`;
+  }
+  if (!/^-?\d+(?:\.\d+)?$/.test(cleaned)) {
+    const err = new Error(`${fieldLabel} must be a valid number.`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const parsed = Number(cleaned);
+  if (!Number.isFinite(parsed) || Math.abs(parsed) > 10_000_000) {
+    const err = new Error(`${fieldLabel} must be a valid number.`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const rounded = Math.round(parsed * 100) / 100;
+  return rounded === 0 ? 0 : rounded;
+}
+
+export async function saveSalaryActualsBatch({
+  masterSheetId,
+  clientSheetId,
+  clientName,
+  monthKey = null,
+  colLetterStart = null,
+  monthLabel = "",
+  entries = [],
+  sessionUser,
+  confirmFormulaOverride = false,
+  isSysAdmin = null,
+}) {
+  if ((!masterSheetId && !clientSheetId) || (!colLetterStart && !monthKey)) {
+    const err = new Error("Client identifier and month selection are required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (!Array.isArray(entries) || entries.length === 0 || entries.length > 50) {
+    const err = new Error("Please provide between 1 and 50 employee actual entries.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const resolvedSysAdmin =
+    isSysAdmin !== null && isSysAdmin !== undefined
+      ? Boolean(isSysAdmin)
+      : Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+
+  const directRes = await saveSalaryActualsBatchDirect({
+    masterSheetId,
+    clientSheetId,
+    clientName,
+    monthKey,
+    colLetterStart,
+    entries,
+    confirmFormulaOverride: Boolean(confirmFormulaOverride),
+    isSysAdmin: resolvedSysAdmin,
+  });
+  if (directRes?.requiresFormulaOverride) {
+    return directRes;
+  }
+  if (directRes?.handled) {
+    await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
+    const periodDesc = monthLabel || directRes.monthKey || "month";
+    const totalTouched = (directRes.updatedCount || 0) + (directRes.clearedCount || 0);
+    scheduleWaitUntil_(
+      () =>
+        logPmaActivity({
+          clientName: clientName || "Client",
+          category: "SALARIES",
+          userEmail: sessionUser?.email || "unknown",
+          action: "UPDATE_SALARY_ACTUALS",
+          summary: `Updated salary actuals for ${periodDesc} (${totalTouched} employee${totalTouched === 1 ? "" : "s"}) for ${clientName || "Client"}`,
+          details: `Updated ${directRes.updatedCount || 0} and cleared ${directRes.clearedCount || 0} employee actuals for ${periodDesc} (${clientName || "Client"})`,
+        }).catch(() => { }),
+      25
+    );
+    return { success: true, ...directRes };
+  }
+
+  // Grid fallback (legacy / non-relational sheet mode)
+  const targetSheetId = clientSheetId || masterSheetId;
+  const sheets = await getSheetsClient();
+  let startColIdx = colLetterStart ? colLetterToIdx(String(colLetterStart).trim().toUpperCase()) : NaN;
+  if ((isNaN(startColIdx) || startColIdx < 11) && monthKey && /^\d{4}-\d{2}$/.test(String(monthKey).trim())) {
+    const hdrResp = await withRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: targetSheetId,
+        range: "Salaries!L1:JC1",
+        valueRenderOption: "FORMATTED_VALUE",
+      })
+    );
+    const hdrRow = hdrResp.data?.values?.[0] || [];
+    const targetIso = String(monthKey).trim();
+    for (let i = 0; i < hdrRow.length; i += 7) {
+      const meta = parseHeaderMonthMeta_(hdrRow[i]);
+      if (meta) {
+        const iso = `${meta.year}-${String(meta.monthIdx + 1).padStart(2, "0")}`;
+        if (iso === targetIso) {
+          startColIdx = 11 + i;
+          break;
+        }
+      }
+    }
+  }
+  if (isNaN(startColIdx) || startColIdx < 11 || (startColIdx - 11) % 7 !== 0 || startColIdx + 6 > 263) {
+    const err = new Error("Invalid salary actuals column range.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanStartLetter = colIdxToLetter(startColIdx);
+  const endColLetter = colIdxToLetter(startColIdx + 6);
+  const fieldLabels = ["Salary", "Ee NICs", "Er NICs", "Student loan", "Ee pension", "Er pension", "PAYE"];
+
+  const batchData = [];
+  const seenRows = new Set();
+  let updatedCount = 0;
+  let clearedCount = 0;
+
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") {
+      const err = new Error("Invalid employee actuals entry.");
+      err.statusCode = 400;
+      throw err;
+    }
+    const anchor = await resolveAuthoritativeInputAnchor({
+      spreadsheetId: targetSheetId,
+      clientName,
+      entityType: "employee",
+      entityUuid: entry.employeeUuid || null,
+      fallbackRowNum: entry.sheetRow ?? null,
+    });
+    const resolvedRow = anchor.rowNum;
+    if (!resolvedRow || resolvedRow < 4 || resolvedRow > 53) {
+      const err = new Error("Employee row reference must be between 4 and 53.");
+      err.statusCode = 400;
+      throw err;
+    }
+    if (seenRows.has(resolvedRow)) {
+      const err = new Error("Duplicate employee entry in salary actuals batch.");
+      err.statusCode = 400;
+      throw err;
+    }
+    seenRows.add(resolvedRow);
+
+    const targetRow = clientSheetId ? resolvedRow : 300 + resolvedRow;
+    let rowValues;
+    if (entry.clear) {
+      rowValues = ["", "", "", "", "", "", ""];
+      clearedCount += 1;
+    } else {
+      if (!Array.isArray(entry.amounts) || entry.amounts.length !== 7) {
+        const err = new Error("Each employee actuals entry must include all 7 payroll fields.");
+        err.statusCode = 400;
+        throw err;
+      }
+      rowValues = entry.amounts.map((v, idx) =>
+        sanitizeFormulaInput(parseGridSalaryActualNumber_(v, fieldLabels[idx] || "Amount"))
+      );
+      updatedCount += 1;
+    }
+
+    batchData.push({
+      range: `Salaries!${cleanStartLetter}${targetRow}:${endColLetter}${targetRow}`,
+      values: [rowValues],
+    });
+  }
+
+  await withRetry(() =>
+    sheets.spreadsheets.values.batchUpdate({
+      spreadsheetId: targetSheetId,
+      _deferBackgroundRecompute: Boolean(clientSheetId),
+      requestBody: {
+        valueInputOption: "USER_ENTERED",
+        data: batchData,
+      },
+    })
+  );
+
+  await invalidateSalariesCache(masterSheetId, clientSheetId);
+
+  const periodDesc = monthLabel || monthKey || cleanStartLetter;
+  const totalTouched = updatedCount + clearedCount;
+  scheduleWaitUntil_(
+    () =>
+      logPmaActivity({
+        clientName: clientName || "Client",
+        category: "SALARIES",
+        userEmail: sessionUser?.email || "unknown",
+        action: "UPDATE_SALARY_ACTUALS",
+        summary: `Updated salary actuals for ${periodDesc} (${totalTouched} employee${totalTouched === 1 ? "" : "s"}) for ${clientName || "Client"}`,
+        details: `Updated ${updatedCount} and cleared ${clearedCount} employee actuals for ${periodDesc} (${clientName || "Client"})`,
+      }).catch(() => { }),
+    25
+  );
+
+  return {
+    success: true,
+    monthKey: monthKey || null,
+    updatedCount,
+    clearedCount,
+    message:
+      clearedCount > 0 && updatedCount === 0
+        ? `Cleared actuals for ${clearedCount} employee${clearedCount === 1 ? "" : "s"}.`
+        : `Updated salary actuals for ${totalTouched} employee${totalTouched === 1 ? "" : "s"}.`,
+  };
 }
 
 export async function saveSalaryForecastOverride({

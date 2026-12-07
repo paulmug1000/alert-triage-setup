@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from "react";
 import { createPortal } from "react-dom";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import Spinner from "./Spinner";
+import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, isValidCalendarIsoDate, MIN_INPUT_DATE, MAX_INPUT_DATE } from "../utils/helpers";
 
 const STATUS_COLOURS = {
@@ -183,9 +184,10 @@ function CalendarDatePicker({ value, onChange, placeholder = "Select date" }) {
   );
 }
 
-export default function OutgoingsEditModal({ editCellData, outgoingsData, updateCell, updateCellsBatch, onReturnToInbox, onClose }) {
+export default function OutgoingsEditModal({ editCellData, outgoingsData, client, isAdmin = false, updateCell, updateCellsBatch, onReturnToInbox, onClose }) {
   const { contractor, colLetter, monthLabel } = editCellData;
-  const mobileViewport = useMobileVisualViewport(true);
+  const resolvedClient = client || editCellData?.client || null;
+  const mobileViewport = useMobileVisualViewport(Boolean(true));
   const bodyRef = useRef(null);
   const [blocks, setBlocks] = useState(
     (contractor.cells?.[colLetter]?.blocks || []).filter(b => !b.appId.startsWith("UNRECON-GAP"))
@@ -196,6 +198,26 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
   const [saving, setSaving] = useState(false);
   const [savedMsg, setSavedMsg] = useState("");
   const [splitAmts, setSplitAmts] = useState({});
+  const [viewingDetailsBlock, setViewingDetailsBlock] = useState(editCellData?.initialViewingBlock || null);
+
+  useEffect(() => {
+    setViewingDetailsBlock(editCellData?.initialViewingBlock || null);
+  }, [editCellData]);
+
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        if (viewingDetailsBlock) {
+          e.stopPropagation();
+          setViewingDetailsBlock(null);
+        } else if (!saving) {
+          onClose();
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [viewingDetailsBlock, saving, onClose]);
 
   // Month & Timing Date calculations (matching GAS 7_Cost_Sync.gs)
   const monthObj = outgoingsData?.months?.find(m => m.colLetter === colLetter);
@@ -403,7 +425,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Edit ${contractor?.name || "outgoings"}`}
+      aria-label={viewingDetailsBlock ? "Expense details" : `Edit ${contractor?.name || "outgoings"}`}
       style={{
         position: "fixed",
         top: mobileViewport ? `${mobileViewport.offsetTop}px` : 0,
@@ -425,8 +447,8 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
         style={{
           background: "#fff",
           borderRadius: "12px",
-          width: mobileViewport ? "100%" : "min(92vw, 660px)",
-          maxWidth: mobileViewport ? "100%" : "660px",
+          width: mobileViewport ? "100%" : (viewingDetailsBlock ? "min(92vw, 720px)" : "min(92vw, 660px)"),
+          maxWidth: mobileViewport ? "100%" : (viewingDetailsBlock ? "720px" : "660px"),
           maxHeight: mobileViewport ? "100%" : "min(85dvh, calc(100vh - 32px))",
           display: "flex",
           flexDirection: "column",
@@ -449,10 +471,34 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
           flexShrink: 0,
         }}>
           <div>
-            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700" }}>{contractor.name}</h3>
-            <div style={{ fontSize: "12px", color: "#666", marginTop: "2px" }}>{fmtMonthLabel(monthLabel)}</div>
+            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: "700" }}>
+              {viewingDetailsBlock ? "Expense details" : contractor.name}
+            </h3>
+            <div style={{ fontSize: "12px", color: "#666", marginTop: "2px" }}>
+              {viewingDetailsBlock ? `${contractor.name} · ${fmtMonthLabel(monthLabel)}` : fmtMonthLabel(monthLabel)}
+            </div>
           </div>
-          <button onClick={onClose} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+            {viewingDetailsBlock && (
+              <button
+                type="button"
+                onClick={() => setViewingDetailsBlock(null)}
+                style={{
+                  padding: "5px 10px",
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  cursor: "pointer",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  color: "#334155",
+                }}
+              >
+                Back to edit
+              </button>
+            )}
+            <button onClick={onClose} style={{ background: "none", border: "none", fontSize: "22px", cursor: "pointer", color: "#999" }}>×</button>
+          </div>
         </div>
 
         <div
@@ -466,6 +512,27 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
             overscrollBehavior: "contain",
           }}
         >
+        {viewingDetailsBlock ? (
+          <ExpenseDetailsContent
+            expenseId={viewingDetailsBlock.appId}
+            reference={viewingDetailsBlock.reference || ""}
+            description={viewingDetailsBlock.description || ""}
+            masterSheetId={resolvedClient?.masterSheetId || ""}
+            clientSheetId={resolvedClient?.clientSheetId || ""}
+            clientName={resolvedClient?.clientName || resolvedClient?.name || ""}
+            fallbackSummary={{
+              supplierName: contractor?.name || "",
+              description: viewingDetailsBlock.description || "",
+              amount: parseFloat(String(viewingDetailsBlock.amount ?? "").replace(/[£$€,\s]/g, "")) || 0,
+              date: viewingDetailsBlock.recDate || "",
+              datePaid: viewingDetailsBlock.payDate || "",
+              status: viewingDetailsBlock.status || "",
+            }}
+            surface="pma"
+            isAdmin={isAdmin}
+          />
+        ) : (
+        <>
 
         {/* ── SECTION 1: EXPENSES ────────────────────────────────────────── */}
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
@@ -502,7 +569,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
           const sc = getStatusColour(b.status);
           const stLower = String(b.status || "").trim().toLowerCase();
           const isPaid = stLower === "paid" || stLower.includes("part-paid (paid)");
-          const isRealBill = Boolean(b.appId && !isPlaceholderExpense(b.appId));
+          const isRealBill = Boolean(b.appId && String(b.appId).trim() !== "" && !isPlaceholderExpense(b.appId));
           const isAmountLocked = isRealBill || isPaid;
           const isDescriptionLocked = isRealBill || isPaid;
           const canEditRecDate = !isRealBill && !isPaid;
@@ -561,7 +628,36 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
                     )}
                   </div>
                 </div>
-                <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <div style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                  {isRealBill && (
+                    <button
+                      type="button"
+                      disabled={saving}
+                      onClick={() => setViewingDetailsBlock(b)}
+                      style={{
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                        padding: "4px 9px",
+                        background: "#ffffff",
+                        border: "1px solid #93c5fd",
+                        borderRadius: "5px",
+                        color: "#1d4ed8",
+                        fontSize: "11.5px",
+                        fontWeight: 600,
+                        cursor: saving ? "default" : "pointer",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                        <polyline points="14 2 14 8 20 8" />
+                        <line x1="16" y1="13" x2="8" y2="13" />
+                        <line x1="16" y1="17" x2="8" y2="17" />
+                      </svg>
+                      View bill details
+                    </button>
+                  )}
                   {!isPlaceholderExpense(b.appId) && (
                     <button
                       type="button"
@@ -935,26 +1031,49 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, update
             {editError}
           </div>
         )}
+        </>
+        )}
         </div>
         <div style={{
           display: "flex",
           gap: "8px",
           padding: mobileViewport ? "12px 16px" : "14px 24px 20px",
-          justifyContent: "flex-end",
+          justifyContent: viewingDetailsBlock ? "space-between" : "flex-end",
           borderTop: "1px solid #f0f0f0",
           background: "#fff",
           alignItems: "center",
           flexShrink: 0,
         }}>
-          {savedMsg && <span style={{ fontSize: "13px", color: "#2e7d32", fontWeight: "600", marginRight: "auto" }}>{savedMsg}</span>}
-          <button onClick={() => onClose()}
-            style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>
-            {dirtyRef.current || newAmount.trim() ? "Cancel" : "Close"}
-          </button>
-          <button onClick={save} disabled={saving}
-            style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
-            {saving ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save changes"}
-          </button>
+          {viewingDetailsBlock ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setViewingDetailsBlock(null)}
+                style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: 600, color: "#334155" }}
+              >
+                Back to edit
+              </button>
+              <button
+                type="button"
+                onClick={() => onClose()}
+                style={{ padding: "8px 18px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: 600, color: "#334155" }}
+              >
+                Close
+              </button>
+            </>
+          ) : (
+            <>
+              {savedMsg && <span style={{ fontSize: "13px", color: "#2e7d32", fontWeight: "600", marginRight: "auto" }}>{savedMsg}</span>}
+              <button onClick={() => onClose()}
+                style={{ padding: "8px 16px", background: "#f5f5f5", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>
+                {dirtyRef.current || newAmount.trim() ? "Cancel" : "Close"}
+              </button>
+              <button onClick={save} disabled={saving}
+                style={{ padding: "8px 22px", background: saving ? "#4caf50" : "#0066cc", color: "#fff", border: "none", borderRadius: "6px", cursor: saving ? "default" : "pointer", fontSize: "13px", fontWeight: "600", opacity: saving ? 0.8 : 1, display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                {saving ? <><Spinner size={12} color="#fff" /> Saving...</> : "Save changes"}
+              </button>
+            </>
+          )}
         </div>
       </div>
       <style>{`

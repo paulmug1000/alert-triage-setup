@@ -402,7 +402,7 @@ export default function ReportingTab({
         {
           id: "finalize",
           title: "Step 4: Finalising & logging",
-          detail: "Recording presentation link and completing EoM checklist task",
+          detail: "Recording presentation link and activity log",
           status: "pending"
         }
       ];
@@ -744,21 +744,21 @@ export default function ReportingTab({
             updateStage(2, "done", "No additional table batch needed", 92);
           }
 
-          // ── STAGE 4: FINALIZE (ReportsLog & EoM Checklist) ─────────────────────
+          // ── STAGE 4: FINALIZE (ReportsLog & Activity Log) ──────────────────────
           activeStageRefsRef.current = { stageIdx: 3, refs: [], stageStartMs: Date.now(), basePercent: 92, maxPercent: 99, clientName: client.clientName };
           updateStage(
             3,
             "running",
-            "Recording presentation link & updating EoM checklist task...",
+            "Recording presentation link & activity log...",
             95,
-            `${client.clientName}: Saving deck link & updating EoM checklist...`
+            `${client.clientName}: Saving deck link & activity log...`
           );
           setClientStatuses(prev => ({
             ...prev,
             [client.clientName]: {
               status: "running",
               message: "Step 4/4: Finalising & logging",
-              subDetail: "Updating presentation log & EoM checklist...",
+              subDetail: "Recording presentation link & activity log...",
               percent: 95,
               reportUrl: finalClientRes.reportUrl || null
             }
@@ -781,7 +781,7 @@ export default function ReportingTab({
           });
           const finData = await finResp.json();
           if (!finResp.ok || !finData?.success) {
-            throw new Error(finData?.error || "Failed to finalise report log and checklist task");
+            throw new Error(finData?.error || "Failed to finalise report log");
           }
 
           const totalClientSec = Math.max(1, Math.round((Date.now() - clientStartMs) / 1000));
@@ -789,7 +789,7 @@ export default function ReportingTab({
           updateStage(
             3,
             "done",
-            `Logged report & completed EoM task (total time: ${totalClientSec}s)`,
+            `Logged report (total time: ${totalClientSec}s)`,
             100,
             `${client.clientName}: ${mode === "GENERATE" ? "Report generated" : "Deck updated"} successfully (${totalClientSec}s).`
           );

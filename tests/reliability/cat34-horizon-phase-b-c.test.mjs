@@ -385,3 +385,75 @@ test("Cat34 (4): Static security & UI contracts on /api/portal/scenarios and Adm
   assert.match(cardSrc, /if \(!isSysAdmin \|\| !clientName\) return null;/);
   assert.match(cardSrc, /Horizon and Google Sheet 3-year window/);
 });
+
+test("Cat34 (5): buildHorizonKeyDataOverlay defaults Key Data currentYear to CURRENT FY (not NEXT FY)", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const harness = resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+  });
+  const baseInputs = await loadPureRelationalInputs(harness.supabase, fixture.clientId);
+  const result = runPureRelationalCalculation(baseInputs, {
+    rollingHorizon: true,
+    fyCount: 6,
+  });
+  const rolling = {
+    ok: true,
+    fyCount: result.fyCalendar.fyCount,
+    fyCalendar: result.fyCalendar,
+    bridgeFyCalendar: result.bridgeFyCalendar,
+    bridgeOffsetYears: 0,
+    result,
+    inputs: baseInputs,
+  };
+  const baseKeyData = {
+    currencySymbol: "£",
+    thousandsSeparator: ",",
+    outgoings: { headers: {}, fyLabels: {}, contractors: [], dividends: [], expenses: [] },
+    outgoingsMeta: {
+      salariesDel: [],
+      salariesNonDel: [],
+      salaryDelRatio: [],
+      directCostsAsContractors: [],
+      makingUpCosBase: [],
+      makingUpCosBaseConf: [],
+      makingUpCosHardZero: [],
+      profitShareBaseDel: [],
+      profitShareBaseNonDel: [],
+    },
+    nbtofind: { headers: {}, allocations: {}, totalTargets: {}, directCosts: {}, totalDirectCosts: {} },
+  };
+
+  const ymToUtcDate = (ym) => {
+    const [y, m] = String(ym).split("-").map(Number);
+    return new Date(Date.UTC(y, m - 1, 15));
+  };
+
+  const mFy1 = result.fyCalendar.months[0].ym;
+  const mFy2 = result.fyCalendar.months[12].ym;
+  const mFy3 = result.fyCalendar.months[24].ym;
+
+  const kdFy1 = buildHorizonKeyDataOverlay(rolling, baseKeyData, { now: ymToUtcDate(mFy1) });
+  assert.equal(kdFy1._horizonV, 3);
+  assert.equal(kdFy1.outgoings.currentYear, 1);
+  assert.equal(kdFy1.nbtofind.currentYear, 1);
+  assert.deepEqual(kdFy1.nbtofind.monthlyAllocations, kdFy1.nbtofind.allocations[1]);
+
+  const kdFy2 = buildHorizonKeyDataOverlay(rolling, baseKeyData, { now: ymToUtcDate(mFy2) });
+  assert.equal(kdFy2.outgoings.currentYear, 2);
+  assert.equal(kdFy2.nbtofind.currentYear, 2);
+  assert.deepEqual(kdFy2.nbtofind.monthlyAllocations, kdFy2.nbtofind.allocations[2]);
+
+  const kdFy3 = buildHorizonKeyDataOverlay(rolling, baseKeyData, { now: ymToUtcDate(mFy3) });
+  assert.equal(kdFy3.outgoings.currentYear, 3);
+  assert.equal(kdFy3.nbtofind.currentYear, 3);
+  assert.deepEqual(kdFy3.nbtofind.monthlyAllocations, kdFy3.nbtofind.allocations[3]);
+
+  const kdBefore = buildHorizonKeyDataOverlay(rolling, baseKeyData, { now: new Date(Date.UTC(2015, 0, 15)) });
+  assert.equal(kdBefore.outgoings.currentYear, 1);
+  assert.equal(kdBefore.nbtofind.currentYear, 1);
+
+  const kdAfter = buildHorizonKeyDataOverlay(rolling, baseKeyData, { now: new Date(Date.UTC(2045, 0, 15)) });
+  assert.equal(kdAfter.outgoings.currentYear, 6);
+  assert.equal(kdAfter.nbtofind.currentYear, 6);
+});

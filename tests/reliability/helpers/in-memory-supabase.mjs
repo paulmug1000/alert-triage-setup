@@ -557,6 +557,30 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
       if (state.op === "upsert") {
         const items = Array.isArray(state.payload) ? state.payload : [state.payload];
         const conflictCols = normalizeConflictCols(state.upsertOpts?.onConflict);
+        const effectiveConflictCols = conflictCols.length > 0 ? conflictCols : ["id"];
+        if (!state.upsertOpts?.ignoreDuplicates) {
+          const seenConflictKeys = new Set();
+          for (const item of items) {
+            if (!item || typeof item !== "object") continue;
+            const hasAllCols = effectiveConflictCols.every(
+              (c) => item[c] !== undefined && item[c] !== null
+            );
+            if (!hasAllCols) continue;
+            const tupleKey = JSON.stringify(effectiveConflictCols.map((c) => item[c]));
+            if (seenConflictKeys.has(tupleKey)) {
+              return {
+                data: null,
+                error: {
+                  message: "ON CONFLICT DO UPDATE command cannot affect row a second time",
+                  code: "21000",
+                },
+                count: null,
+                status: 500,
+              };
+            }
+            seenConflictKeys.add(tupleKey);
+          }
+        }
         const upserted = [];
         for (const item of items) {
           if (!item || typeof item !== "object") continue;

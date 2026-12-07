@@ -37,10 +37,7 @@ import {
   syncPulseNotesJobIdsForClient_,
 } from "../relationalJobsService.js";
 import { preloadClientRelationalInputsBundle } from "../relationalInputsService.js";
-import {
-  formatOutgoingsNoteBlocksLocal_,
-  parseOutgoingsNotePartsLocal_,
-} from "../relationalWorkspaceInputsService.js";
+import { isPlaceholderExpense } from "../../utils/helpers.js";
 import { preloadClientRelationalMasterBundle } from "../relationalMasterService.js";
 import {
   computeJobVectors,
@@ -131,6 +128,87 @@ function parseMonthColFyInfo_(colIdx) {
   if (colIdx >= 21 && colIdx <= 32) return { fyIndex: 2, monthIndex: colIdx - 21 };
   if (colIdx >= 36 && colIdx <= 47) return { fyIndex: 3, monthIndex: colIdx - 36 };
   return { fyIndex: 1, monthIndex: 0 };
+}
+
+function round2Repo_(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+function extractAppTagRepo_(rawBlock, key) {
+  const m = String(rawBlock || "").match(new RegExp(`\\{${key}:\\s*([^}]*)\\}`, "i"));
+  return m ? m[1].trim() : "";
+}
+
+function parseOutgoingsNoteStrToChunks_(noteStr) {
+  const str = String(noteStr || "");
+  if (!str.trim()) return [];
+  if (!str.includes("{App ID:")) {
+    return [
+      {
+        entry_type: "note",
+        block_order: 0,
+        external_app_id: "",
+        amount: 0,
+        status: "",
+        received_date: "",
+        payment_date: "",
+        description: str.trim(),
+        is_placeholder: false,
+        raw_block: str,
+        custom_formula: "",
+      },
+    ];
+  }
+
+  const chunks = str.split(/(?=\{App ID:)/);
+  const parsed = [];
+  let blockOrder = 0;
+  for (const chunk of chunks) {
+    if (!chunk) continue;
+    if (!chunk.startsWith("{App ID:")) {
+      parsed.push({
+        entry_type: "note",
+        block_order: blockOrder,
+        external_app_id: "",
+        amount: 0,
+        status: "",
+        received_date: "",
+        payment_date: "",
+        description: chunk.trim(),
+        is_placeholder: false,
+        raw_block: chunk,
+        custom_formula: "",
+      });
+      blockOrder++;
+      continue;
+    }
+
+    const appId = extractAppTagRepo_(chunk, "App ID");
+    const rawAmt = extractAppTagRepo_(chunk, "Amt");
+    const parsedAmt = parseFloat(String(rawAmt).replace(/[£$€,\s]/g, ""));
+    const amount = Number.isFinite(parsedAmt) ? parsedAmt : 0;
+    const status = extractAppTagRepo_(chunk, "Status");
+    const recDate = extractAppTagRepo_(chunk, "Rec date");
+    const payDate = extractAppTagRepo_(chunk, "Pay date");
+    const description = extractAppTagRepo_(chunk, "Description");
+    const isPh = isPlaceholderExpense(appId, description, status) || isAutoExpensePlaceholderId(appId);
+
+    parsed.push({
+      entry_type: isPh ? "placeholder" : "bill",
+      block_order: blockOrder,
+      external_app_id: appId,
+      amount,
+      status,
+      received_date: recDate,
+      payment_date: payDate,
+      description,
+      is_placeholder: isPh,
+      raw_block: chunk,
+      custom_formula: "",
+    });
+    blockOrder++;
+  }
+  return parsed;
 }
 
 function cleanJobRowPayload_(j, clientId, clientName) {
@@ -1067,6 +1145,7 @@ export async function loadPureAutomatorRepo(
         return targetItemIds ? targetItemIds.has(it.id) : true;
       });
 
+      const usedIds = new Set();
       for (const item of targets) {
         const rowNum = Number(item.sheet_row_num);
         const fNotes = item.field_notes && typeof item.field_notes === "object" ? item.field_notes : {};
@@ -1112,67 +1191,107 @@ export async function loadPureAutomatorRepo(
             else delete cNotes[String(colIdx)];
           }
 
-          // Existing entries for this (item.id, ym) in order for UUID preservation (Cat5 F5.6)
-          const existingCellEntries = contractorEntries.filter(
-            (e) =>
-              e.outgoing_item_id === item.id &&
-              String(e.period_ym || "").trim() === ym
-          );
-          const existingByAppId = new Map();
-          for (const e of existingCellEntries) {
-            const aid = String(e.external_app_id || "").trim().toLowerCase();
-            if (aid && !existingByAppId.has(aid)) existingByAppId.set(aid, e);
-          }
+          const matchesCell = (e) =>
+            (e.outgoing_item_id === item.id && String(e.period_ym || "").trim() === ym) ||
+            (colIdx != null &&
+              Number(e.sheet_row_num) === rowNum &&
+              Number(e.sheet_col_idx) === colIdx &&
+              (!e.period_ym || String(e.period_ym).trim() === ym));
+
+          // Existing entries for this cell in order for UUID preservation (Cat5 F5.6)
+          const existingCellEntries = contractorEntries.filter(matchesCell);
 
           // Remove old cell entries from contractorEntries before re-inserting preserved/updated ones
           for (let i = contractorEntries.length - 1; i >= 0; i--) {
-            if (
-              contractorEntries[i].outgoing_item_id === item.id &&
-              String(contractorEntries[i].period_ym || "").trim() === ym
-            ) {
+            if (matchesCell(contractorEntries[i])) {
               contractorEntries.splice(i, 1);
             }
           }
 
           if (!noteStr.trim()) continue;
-          const { blocks } = parseOutgoingsNotePartsLocal_(noteStr);
-          if (!blocks || blocks.length === 0) continue;
+          const parsedChunks = parseOutgoingsNoteStrToChunks_(noteStr);
+          if (parsedChunks.length === 0) continue;
 
           const effectiveColIdx = colIdx != null ? colIdx : (existingCellEntries[0]?.sheet_col_idx ?? 6);
           const { fyIndex, monthIndex } = parseMonthColFyInfo_(effectiveColIdx);
 
-          blocks.forEach((b, blockIdx) => {
-            const appId = String(b.appId || "").trim();
-            const isPl = isAutoExpensePlaceholderId(appId) || /placeholder entry/i.test(String(b.description || ""));
+          for (const ce of parsedChunks) {
+            const extK = String(ce.external_app_id || "").trim().toLowerCase();
+            const amtR = round2Repo_(ce.amount);
+            const rawTrim = String(ce.raw_block || "").trim();
+
             const matchedExisting =
-              (appId ? existingByAppId.get(appId.toLowerCase()) : null) ||
-              existingCellEntries[blockIdx] ||
+              existingCellEntries.find(
+                (e) =>
+                  !usedIds.has(e.id) &&
+                  e.entry_type === ce.entry_type &&
+                  String(e.external_app_id || "").trim().toLowerCase() === extK &&
+                  Math.abs(round2Repo_(e.amount) - amtR) <= 0.01 &&
+                  String(e.raw_block || "").trim() === rawTrim
+              ) ||
+              (extK
+                ? existingCellEntries.find(
+                    (e) =>
+                      !usedIds.has(e.id) &&
+                      String(e.external_app_id || "").trim().toLowerCase() === extK &&
+                      Math.abs(round2Repo_(e.amount) - amtR) <= 0.01
+                  )
+                : null) ||
+              (extK
+                ? existingCellEntries.find(
+                    (e) =>
+                      !usedIds.has(e.id) &&
+                      String(e.external_app_id || "").trim().toLowerCase() === extK
+                  )
+                : null) ||
+              (rawTrim
+                ? existingCellEntries.find(
+                    (e) => !usedIds.has(e.id) && String(e.raw_block || "").trim() === rawTrim
+                  )
+                : null) ||
+              existingCellEntries.find(
+                (e) =>
+                  !usedIds.has(e.id) &&
+                  e.entry_type === ce.entry_type &&
+                  Number(e.block_order) === Number(ce.block_order)
+              ) ||
               null;
-            const rawBlock = formatOutgoingsNoteBlocksLocal_("", [b], { normalizeDates: false });
+
+            const entryId = matchedExisting?.id || crypto.randomUUID();
+            usedIds.add(entryId);
+
+            const preservedCostFk =
+              ce.entry_type === "bill" &&
+              !ce.is_placeholder &&
+              matchedExisting?.accounting_direct_cost_id &&
+              String(matchedExisting.external_app_id || "").trim().toLowerCase() === extK
+                ? matchedExisting.accounting_direct_cost_id
+                : null;
+
             contractorEntries.push({
-              id: matchedExisting?.id || crypto.randomUUID(),
+              id: entryId,
               client_id: clientId,
               client_name: clientName,
               outgoing_item_id: item.id,
-              accounting_direct_cost_id: isPl ? null : (matchedExisting?.accounting_direct_cost_id || null),
-              entry_type: isPl ? "placeholder" : "bill",
+              accounting_direct_cost_id: preservedCostFk,
+              entry_type: ce.entry_type,
               sheet_row_num: rowNum,
               sheet_col_idx: effectiveColIdx,
               fy_index: fyIndex,
               month_index: monthIndex,
               period_ym: ym,
-              block_order: blockIdx,
-              external_app_id: appId,
-              amount: Number(b.amount) || 0,
-              status: String(b.status ?? ""),
-              received_date: String(b.recDate ?? ""),
-              payment_date: String(b.payDate ?? ""),
-              description: String(b.description ?? ""),
-              is_placeholder: isPl,
-              raw_block: rawBlock,
-              custom_formula: matchedExisting?.custom_formula || "",
+              block_order: ce.block_order,
+              external_app_id: ce.external_app_id,
+              amount: ce.amount,
+              status: ce.status,
+              received_date: ce.received_date,
+              payment_date: ce.payment_date,
+              description: ce.description,
+              is_placeholder: ce.is_placeholder,
+              raw_block: ce.raw_block,
+              custom_formula: matchedExisting?.custom_formula || ce.custom_formula || "",
             });
-          });
+          }
         }
       }
       outgoingItemsDirty = true;
@@ -1360,6 +1479,26 @@ export async function loadPureAutomatorRepo(
         );
       }
 
+      const assertUniqueIds_ = (table, rows) => {
+        if (!Array.isArray(rows) || rows.length === 0) return;
+        const seen = new Set();
+        for (const r of rows) {
+          if (!r || !r.id) continue;
+          if (seen.has(r.id)) {
+            throw new Error(`${table} upsert aborted pre-flight: duplicate id "${r.id}" in commit batch.`);
+          }
+          seen.add(r.id);
+        }
+      };
+
+      assertUniqueIds_("pulse_retainer_series", seriesUpserts);
+      assertUniqueIds_("pulse_jobs", jobUpserts);
+      assertUniqueIds_("pulse_retainer_periods", periodUpserts);
+      assertUniqueIds_("pulse_job_invoices", invUpserts);
+      assertUniqueIds_("pulse_job_expenses", expUpserts);
+      assertUniqueIds_("pulse_outgoing_items", outUpserts);
+      assertUniqueIds_("pulse_contractor_entries", ceUpserts);
+
       const chunkedDelete = async (table, ids) => {
         for (let i = 0; i < ids.length; i += COMMIT_CHUNK_SIZE) {
           const slice = ids.slice(i, i + COMMIT_CHUNK_SIZE);
@@ -1368,6 +1507,7 @@ export async function loadPureAutomatorRepo(
         }
       };
       const chunkedUpsert = async (table, rows) => {
+        if (!Array.isArray(rows) || rows.length === 0) return;
         for (let i = 0; i < rows.length; i += COMMIT_CHUNK_SIZE) {
           const slice = rows.slice(i, i + COMMIT_CHUNK_SIZE);
           const { error } = await supabase.from(table).upsert(slice, { onConflict: "id" });

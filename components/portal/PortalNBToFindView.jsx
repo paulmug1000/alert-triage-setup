@@ -21,7 +21,7 @@ export default function PortalNBToFindView({
 }) {
   const { openNotes, getEntitySummary } = usePulseNotes();
   const nbData = data?.nbtofind;
-  const [selectedYear, setSelectedYear] = useState(nbData?.currentYear || 2);
+  const [selectedYear, setSelectedYear] = useState(nbData?.currentYear || 1);
 
   useEffect(() => {
     if (nbData?.currentYear) {

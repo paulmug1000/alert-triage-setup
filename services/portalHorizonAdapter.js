@@ -552,7 +552,7 @@ function resolveItemMonthsN_(item, calMonths, totalMonths, offsetMonths) {
 export function buildHorizonKeyDataOverlay(
   rolling,
   baseKeyData,
-  { currencySymbol = "£", thousandsSeparator = ",", isSenior = false } = {}
+  { currencySymbol = "£", thousandsSeparator = ",", isSenior = false, now = null } = {}
 ) {
   if (!rolling?.result || !baseKeyData || typeof baseKeyData !== "object") return baseKeyData;
 
@@ -660,11 +660,20 @@ export function buildHorizonKeyDataOverlay(
     if (!Array.isArray(nextReconciledMonths[y])) nextReconciledMonths[y] = new Array(12).fill(false);
   }
 
-  // Determine currentOutgoingsYear from rolling calendar
-  const londonParts = new Date();
-  const curYm = `${londonParts.getUTCFullYear()}-${String(londonParts.getUTCMonth() + 1).padStart(2, "0")}`;
+  // Determine currentOutgoingsYear from rolling calendar (fyIndex in monthByYm is already 1-based)
+  const refNow = now instanceof Date && !Number.isNaN(now.getTime()) ? now : new Date();
+  const curYm = `${refNow.getUTCFullYear()}-${String(refNow.getUTCMonth() + 1).padStart(2, "0")}`;
   const curMonthEntry = rolling.fyCalendar?.monthByYm?.get(curYm);
-  const currentOutgoingsYear = curMonthEntry ? curMonthEntry.fyIndex + 1 : prevOut.currentYear || 1;
+  let currentOutgoingsYear;
+  if (curMonthEntry && Number.isInteger(curMonthEntry.fyIndex) && curMonthEntry.fyIndex >= 1) {
+    currentOutgoingsYear = Math.min(fyCount, curMonthEntry.fyIndex);
+  } else if (calMonths.length > 0 && curYm < (calMonths[0]?.ym || "")) {
+    currentOutgoingsYear = 1;
+  } else if (calMonths.length > 0 && curYm > (calMonths[calMonths.length - 1]?.ym || "")) {
+    currentOutgoingsYear = fyCount;
+  } else {
+    currentOutgoingsYear = Math.min(fyCount, Math.max(1, Number(prevOut.currentYear) || 1));
+  }
 
   // Extend outgoingsMeta to length fyCount (idx 0..fyCount-1)
   const prevMeta = baseKeyData.outgoingsMeta || {};
@@ -821,7 +830,7 @@ export function buildHorizonKeyDataOverlay(
 
   return {
     ...baseKeyData,
-    _horizonV: 2,
+    _horizonV: 3,
     horizon: {
       fyCount,
       fyStartIso: rolling.fyCalendar?.fyStartIso || null,
@@ -853,8 +862,10 @@ export function buildHorizonKeyDataOverlay(
       headers: nextNbHeaders,
       currentYear: currentOutgoingsYear,
       allocations: nextNbAlloc,
+      monthlyAllocations: nextNbAlloc[currentOutgoingsYear] || prevNb.monthlyAllocations || [],
       totalTargets: nextNbTotals,
       directCosts: nextNbDc,
+      monthlyDirectCosts: nextNbDc[currentOutgoingsYear] || prevNb.monthlyDirectCosts || [],
       totalDirectCosts: nextNbDcTotals,
     },
   };

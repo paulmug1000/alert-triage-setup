@@ -3,6 +3,7 @@ import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import Skeleton, { PmaOutgoingsTableSkeleton, PmaInvoicesTableSkeleton } from "./Skeleton";
 import OutgoingsEditModal from "./OutgoingsEditModal";
+import ExpenseDetailsModal from "./ExpenseDetailsModal";
 import DirectCostsEditModal from "./DirectCostsEditModal";
 import OutgoingsEstimateModal from "./OutgoingsEstimateModal";
 import OutgoingsNewVendorModal from "./OutgoingsNewVendorModal";
@@ -583,6 +584,7 @@ export default function OutgoingsView({
   const [editingContractor, setEditingContractor] = useState(null);
   const [vendorMismatchPrompt, setVendorMismatchPrompt] = useState(null);
   const [outgoingsNotice, setOutgoingsNotice] = useState(null);
+  const [viewingExpenseDetails, setViewingExpenseDetails] = useState(null);
 
   // Contractors Spreadsheet Copy/Paste, Drag-to-Fill & Undo/Redo
   const canEditContractors = !auth.user?.isReadOnly;
@@ -1545,6 +1547,7 @@ export default function OutgoingsView({
     setContractorContextMenu(null);
     setCellOverflowPopover(null);
     setGridHelpPopover(null);
+    setViewingExpenseDetails(null);
     inlineEditCellRef.current = null;
     inlineEditValueRef.current = "";
     inlineEditCancelledRef.current = false;
@@ -2042,7 +2045,8 @@ export default function OutgoingsView({
       outgoingsNotice ||
       selectedJobForDetail ||
       directCostsEditSlot ||
-      placeholderChoicePrompt
+      placeholderChoicePrompt ||
+      viewingExpenseDetails
     );
 
     const isTypingInFormControl = () => {
@@ -2278,6 +2282,7 @@ export default function OutgoingsView({
     selectedJobForDetail,
     directCostsEditSlot,
     placeholderChoicePrompt,
+    viewingExpenseDetails,
     filteredContractors,
     visibleMonths,
     outgoingsMonthOffset,
@@ -2466,7 +2471,8 @@ export default function OutgoingsView({
       !outgoingsNotice &&
       !selectedJobForDetail &&
       !directCostsEditSlot &&
-      !placeholderChoicePrompt,
+      !placeholderChoicePrompt &&
+      !viewingExpenseDetails,
     onRevalidate: () => {
       const client = outgoingsClientRef.current;
       if (!client?.clientSheetId) return;
@@ -2483,6 +2489,8 @@ export default function OutgoingsView({
         <OutgoingsEditModal
           editCellData={outgoingsEditCell}
           outgoingsData={outgoingsData}
+          client={resolvedClientForVendor || effectiveClientObj || outgoingsClient}
+          isAdmin={isAdmin}
           updateCell={updateCell}
           updateCellsBatch={updateCellsBatch}
           onReturnToInbox={(exp) => {
@@ -2495,6 +2503,16 @@ export default function OutgoingsView({
             });
           }}
           onClose={() => setOutgoingsEditCell(null)}
+        />
+      )}
+      {viewingExpenseDetails && (
+        <ExpenseDetailsModal
+          isOpen={Boolean(viewingExpenseDetails)}
+          target={viewingExpenseDetails}
+          expensesClient={resolvedClientForVendor || effectiveClientObj || outgoingsClient}
+          surface="pma"
+          isAdmin={isAdmin}
+          onClose={() => setViewingExpenseDetails(null)}
         />
       )}
       {placeholderChoicePrompt && (
@@ -3458,27 +3476,66 @@ export default function OutgoingsView({
                             </span>
                           )}
                         </div>
-                        {!isPassThroughScreen && (
-                          <button
-                            type="button"
-                            onClick={e => { e.stopPropagation(); setOutgoingsNewVendor({ exp }); }}
-                            title="Create new vendor for this expense"
-                            style={{
-                              fontSize: "9.5px",
-                              fontWeight: 600,
-                              padding: "1px 6px",
-                              background: "#f8fafc",
-                              border: "1px solid #cbd5e1",
-                              borderRadius: "4px",
-                              cursor: "pointer",
-                              color: "#475569",
-                              whiteSpace: "nowrap",
-                              flexShrink: 0,
-                            }}
-                          >
-                            + Vendor
-                          </button>
-                        )}
+                        <div style={{ display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
+                          {exp.appId && !isPlaceholderExpense(exp.appId) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setViewingExpenseDetails({
+                                  expenseId: exp.appId,
+                                  reference: exp.reference || "",
+                                  description: exp.description || "",
+                                  fallbackSummary: {
+                                    supplierName: vendor || exp.contactName || "",
+                                    description: description || exp.description || "",
+                                    amount: Number(exp.amount) || 0,
+                                    date: exp.date || "",
+                                    datePaid: exp.datePaid || "",
+                                    status: exp.status || "",
+                                    accountName: exp.accountName || "",
+                                  },
+                                });
+                              }}
+                              title="View bill details and attachments"
+                              style={{
+                                fontSize: "9.5px",
+                                fontWeight: 600,
+                                padding: "1px 6px",
+                                background: "#ffffff",
+                                border: "1px solid #bfdbfe",
+                                borderRadius: "4px",
+                                cursor: "pointer",
+                                color: "#1d4ed8",
+                                whiteSpace: "nowrap",
+                                flexShrink: 0,
+                              }}
+                            >
+                              Details
+                            </button>
+                          )}
+                          {!isPassThroughScreen && (
+                            <button
+                              type="button"
+                              onClick={e => { e.stopPropagation(); setOutgoingsNewVendor({ exp }); }}
+                              title="Create new vendor for this expense"
+                              style={{
+                                fontSize: "9.5px",
+                                fontWeight: 600,
+                                padding: "1px 6px",
+                                background: "#f8fafc",
+                                border: "1px solid #cbd5e1",
+                                borderRadius: "4px",
+                                cursor: "pointer",
+                                color: "#475569",
+                                whiteSpace: "nowrap",
+                                flexShrink: 0,
+                              }}
+                            >
+                              + Vendor
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   );
@@ -4166,7 +4223,7 @@ export default function OutgoingsView({
                               e.preventDefault();
                               setActiveContractorCell({ sheetRow: contractor.sheetRow, colLetter: m.colLetter });
                               const menuW = 230;
-                              const menuH = 175;
+                              const menuH = 210;
                               const x = typeof window !== "undefined" ? Math.min(e.clientX, window.innerWidth - menuW - 8) : e.clientX;
                               const y = typeof window !== "undefined" ? Math.min(e.clientY, window.innerHeight - menuH - 8) : e.clientY;
                               setContractorContextMenu({
@@ -4184,6 +4241,7 @@ export default function OutgoingsView({
                                 hasSyncedBills,
                                 hasPaidBlocks,
                                 hasPlaceholders,
+                                syncedBills: cellInfo.syncedBills || [],
                               });
                             }}
                             style={{
@@ -5713,6 +5771,42 @@ export default function OutgoingsView({
                       {b.description}
                     </div>
                   )}
+                  {Boolean(b.appId && !isPlaceholderExpense(b.appId)) && (
+                    <div style={{ display: "flex", justifyContent: "flex-end", marginTop: "3px" }}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const popContractor = cellOverflowPopover.contractor;
+                          setCellOverflowPopover(null);
+                          setViewingExpenseDetails({
+                            expenseId: b.appId,
+                            reference: b.reference || "",
+                            description: b.description || "",
+                            fallbackSummary: {
+                              supplierName: popContractor?.name || "",
+                              description: b.description || "",
+                              amount: amtNum,
+                              date: b.recDate || "",
+                              datePaid: b.payDate || "",
+                              status: b.status || "",
+                            },
+                          });
+                        }}
+                        style={{
+                          padding: "2px 7px",
+                          fontSize: "10.5px",
+                          fontWeight: 600,
+                          background: "#ffffff",
+                          border: "1px solid #93c5fd",
+                          borderRadius: "4px",
+                          color: "#1d4ed8",
+                          cursor: "pointer",
+                        }}
+                      >
+                        View bill details
+                      </button>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -5852,6 +5946,62 @@ export default function OutgoingsView({
             <span>Quick edit amount</span>
             <span style={{ fontSize: "11px", color: "#94a3b8" }}>0–9</span>
           </button>
+
+          {contractorContextMenu.syncedBills?.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const target = contractorContextMenu;
+                const bills = target.syncedBills || [];
+                setContractorContextMenu(null);
+                if (bills.length === 1) {
+                  const bill = bills[0];
+                  setViewingExpenseDetails({
+                    expenseId: bill.appId,
+                    reference: bill.reference || "",
+                    description: bill.description || "",
+                    fallbackSummary: {
+                      supplierName: target.contractor?.name || "",
+                      description: bill.description || "",
+                      amount: parseFloat(String(bill.amount ?? "").replace(/[£$€,\s]/g, "")) || 0,
+                      date: bill.recDate || "",
+                      datePaid: bill.payDate || "",
+                      status: bill.status || "",
+                    },
+                  });
+                } else {
+                  setOutgoingsEditCell({
+                    contractor: target.contractor,
+                    colLetter: target.colLetter,
+                    monthLabel: target.monthLabel,
+                    topNote: target.cell?.topNote || "",
+                  });
+                }
+              }}
+              style={{
+                width: "100%",
+                padding: "7px 12px",
+                background: "transparent",
+                border: "none",
+                textAlign: "left",
+                cursor: "pointer",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                color: "#1d4ed8",
+                fontWeight: 600,
+              }}
+              onMouseEnter={(e) => { e.currentTarget.style.background = "#eff6ff"; }}
+              onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
+            >
+              <span>View bill details</span>
+              {contractorContextMenu.syncedBills.length > 1 && (
+                <span style={{ fontSize: "11px", color: "#64748b", fontWeight: 500 }}>
+                  {contractorContextMenu.syncedBills.length} bills
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             type="button"

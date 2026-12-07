@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import Spinner from "./Spinner";
+import { ExpenseDetailsContent } from "./ExpenseDetailsModal";
 import { formatCurrency, JobDateInput, toSheetDateFormat } from "./JobsView";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
@@ -33,6 +34,7 @@ export default function OutgoingsDetailModal({
   const [deletedSuccess, setDeletedSuccess] = useState(false);
   const [operationError, setOperationError] = useState("");
   const [userEdited, setUserEdited] = useState(false);
+  const [viewingDetails, setViewingDetails] = useState(false);
   const userEditedRef = useRef(false);
 
   const resolvedClientInfo = useMemo(() => {
@@ -98,6 +100,7 @@ export default function OutgoingsDetailModal({
       setDeletedSuccess(false);
       setOperationError("");
       setUserEdited(false);
+      setViewingDetails(false);
       userEditedRef.current = false;
       return;
     }
@@ -119,6 +122,7 @@ export default function OutgoingsDetailModal({
     setDeletedSuccess(false);
     setOperationError("");
     setUserEdited(false);
+    setViewingDetails(false);
     userEditedRef.current = false;
 
     // Initial column & row determination
@@ -350,12 +354,17 @@ export default function OutgoingsDetailModal({
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === "Escape" && isOpen) {
-        onClose();
+        if (viewingDetails) {
+          e.stopPropagation();
+          setViewingDetails(false);
+        } else {
+          onClose();
+        }
       }
     };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, onClose]);
+    window.addEventListener("keydown", handleKeyDown, true);
+    return () => window.removeEventListener("keydown", handleKeyDown, true);
+  }, [isOpen, viewingDetails, onClose]);
 
   if (!isOpen || !target) return null;
 
@@ -363,6 +372,8 @@ export default function OutgoingsDetailModal({
   const sheetRow = resolvedSheetRow || (target.rowNum ? parseInt(target.rowNum, 10) : null);
   const cellCoordDisplay = colLetter && sheetRow ? `Cell ${colLetter}${sheetRow}` : (target.cellCoord || (sheetRow ? `Row ${sheetRow}` : ""));
 
+  const effectiveAppId = String(appIdVal || target.appId || "").trim();
+  const canViewDetails = Boolean(effectiveAppId && !isPlaceholderExpense(effectiveAppId));
   const canSave = Boolean(resolvedClientInfo.clientSheetId && colLetter && sheetRow);
 
   const handleSaveOutgoings = async () => {
@@ -539,7 +550,7 @@ export default function OutgoingsDetailModal({
         style={{
           background: "#ffffff",
           borderRadius: "12px",
-          width: mobileViewport ? "100%" : "min(94vw, 680px)",
+          width: mobileViewport ? "100%" : (viewingDetails ? "min(94vw, 720px)" : "min(94vw, 680px)"),
           height: mobileViewport ? "100%" : undefined,
           maxHeight: mobileViewport ? "100%" : "90dvh",
           display: "flex",
@@ -602,22 +613,42 @@ export default function OutgoingsDetailModal({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onClose(false)}
-            style={{
-              background: "#f1f5f9",
-              border: "1px solid #e2e8f0",
-              borderRadius: "6px",
-              padding: "6px 14px",
-              fontSize: "13px",
-              fontWeight: "600",
-              color: "#475569",
-              cursor: "pointer"
-            }}
-          >
-            ✕ Close
-          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexShrink: 0 }}>
+            {viewingDetails && (
+              <button
+                type="button"
+                onClick={() => setViewingDetails(false)}
+                style={{
+                  background: "#f8fafc",
+                  border: "1px solid #cbd5e1",
+                  borderRadius: "6px",
+                  padding: "6px 12px",
+                  fontSize: "12.5px",
+                  fontWeight: "600",
+                  color: "#334155",
+                  cursor: "pointer"
+                }}
+              >
+                Back to edit
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => onClose(false)}
+              style={{
+                background: "#f1f5f9",
+                border: "1px solid #e2e8f0",
+                borderRadius: "6px",
+                padding: "6px 14px",
+                fontSize: "13px",
+                fontWeight: "600",
+                color: "#475569",
+                cursor: "pointer"
+              }}
+            >
+              ✕ Close
+            </button>
+          </div>
         </div>
 
         {/* Content */}
@@ -626,6 +657,70 @@ export default function OutgoingsDetailModal({
           onFocusCapture={(e) => scrollFieldIntoViewOnMobile(e.target, bodyRef.current)}
           style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: mobileViewport ? "14px 16px" : "20px 24px", display: "flex", flexDirection: "column", gap: "16px", overscrollBehavior: "contain" }}
         >
+        {viewingDetails ? (
+          <ExpenseDetailsContent
+            expenseId={effectiveAppId}
+            description={description}
+            masterSheetId={resolvedClientInfo.client?.masterSheetId || target.client?.masterSheetId || ""}
+            clientSheetId={resolvedClientInfo.clientSheetId || ""}
+            clientName={resolvedClientInfo.client?.clientName || target.client?.clientName || target.clientName || ""}
+            fallbackSummary={{
+              supplierName: target.contractor || "",
+              description,
+              amount: parseFloat(String(amountVal).replace(/[£$€,\s]/g, "")) || 0,
+              date: recDateVal || "",
+              datePaid: payDateVal || "",
+              status: target.status || "",
+            }}
+            surface="pma"
+            isAdmin={isAdmin}
+          />
+        ) : (
+        <>
+          {canViewDetails && (
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "10px",
+                padding: "8px 12px",
+                background: "#f8fafc",
+                border: "1px solid #e2e8f0",
+                borderRadius: "8px",
+              }}
+            >
+              <span style={{ fontSize: "12px", color: "#475569" }}>
+                Want to inspect the bill breakdown and attachments?
+              </span>
+              <button
+                type="button"
+                onClick={() => setViewingDetails(true)}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "5px 11px",
+                  background: "#ffffff",
+                  border: "1px solid #93c5fd",
+                  borderRadius: "6px",
+                  color: "#1d4ed8",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  cursor: "pointer",
+                  whiteSpace: "nowrap",
+                }}
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <polyline points="14 2 14 8 20 8" />
+                  <line x1="16" y1="13" x2="8" y2="13" />
+                  <line x1="16" y1="17" x2="8" y2="17" />
+                </svg>
+                View bill details
+              </button>
+            </div>
+          )}
           {/* Overdue / Alert notice */}
           {target.weeksAgo && (
             <div
@@ -792,6 +887,8 @@ export default function OutgoingsDetailModal({
               </div>
             )}
           </div>
+        </>
+        )}
         </div>
 
         {/* Footer */}
@@ -808,6 +905,43 @@ export default function OutgoingsDetailModal({
             flexShrink: 0
           }}
         >
+          {viewingDetails ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setViewingDetails(false)}
+                style={{
+                  padding: "6px 14px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#334155",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  cursor: "pointer"
+                }}
+              >
+                Back to edit
+              </button>
+              <button
+                type="button"
+                onClick={() => onClose(false)}
+                style={{
+                  padding: "6px 16px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#334155",
+                  fontSize: "12px",
+                  fontWeight: "600",
+                  cursor: "pointer"
+                }}
+              >
+                Close
+              </button>
+            </>
+          ) : (
+          <>
           <div>
             {operationError ? (
               <span style={{ fontSize: "12px", color: "#dc2626", fontWeight: "600" }}>
@@ -933,6 +1067,8 @@ export default function OutgoingsDetailModal({
               Close
             </button>
           </div>
+          </>
+          )}
         </div>
       </div>
       <style>{`

@@ -1336,12 +1336,6 @@ export async function handleEomRunReportingAction(req, res, sheets) {
             if (ownCheck.ok) {
               await updateReportsLogMatrix_(sheets, REPORTING_CONTROL_SHEET_ID, cName, resItem.reportUrl, effectiveReportMonth);
             }
-            try {
-              const done = await autoCompleteTaskByKeyword_(sheets, acId, cName, effectiveWorkMonth, "monthly management report");
-              if (done) tasksCompletedCount++;
-            } catch (tErr) {
-              console.warn(`Task auto-completion note for ${cName}:`, tErr.message);
-            }
           } else if (mode === "EMAIL") {
             try {
               const done = await autoCompleteTaskByKeyword_(sheets, acId, cName, effectiveWorkMonth, "data request email");
@@ -1579,9 +1573,6 @@ export async function handleEomRunReportingAction(req, res, sheets) {
       const cName = resItem.clientName;
       if (resItem.success && resItem.reportUrl) {
         await updateReportsLogMatrix_(sheets, REPORTING_CONTROL_SHEET_ID, cName, resItem.reportUrl, effectiveReportMonth);
-        try {
-          await autoCompleteTaskByKeyword_(sheets, acId, cName, effectiveWorkMonth, "monthly management report");
-        } catch (_) { }
       }
     }
 

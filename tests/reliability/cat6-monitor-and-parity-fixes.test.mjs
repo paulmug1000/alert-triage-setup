@@ -48,6 +48,7 @@ const {
   loadRelationalDiscrepancies,
   invalidateClientRelationalDiscrepanciesCache,
   evaluateRelationalInvDomain,
+  evaluateRelationalDirDomain,
   evaluateRelationalCrmDomain,
 } = await import("../../services/relationalComparisonEngine.js");
 const {
@@ -72,6 +73,7 @@ const {
   updateJobFieldDirect,
   updateJobFieldsDirect,
 } = await import("../../services/relationalWorkspaceJobsCoreService.js");
+const { syncJobBridgeLayoutAfterDirectWrite } = await import("../../services/phase8BridgeLayoutService.js");
 
 function makeTki(overrides = {}) {
   const taxBand25a = {
@@ -2224,4 +2226,298 @@ test("25. Cash formula-to-formula bridge push succeeds when Drive is unchanged d
   assert.equal(childDm[11], "Project", "Part B4: child row Col AJ job_type (extra_fields 1:35) preserved");
   const childEf = crmRes.efRows.find((r) => r[2] === "CRM-417");
   assert.ok(childEf, "Part B4: child row with >= c2Start included in right-side efRows");
+});
+
+test("26. DirDashList preserves verbatim string dates, contractor reconciliation prevents duplicate UUIDs/upserts, and syncJobBridgeLayoutAfterDirectWrite emits uniform row-shift structural ops", async () => {
+  // Part A: DirDashList verbatim string received_date preservation
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(6997),
+    clientName: "Cat6 Dir Contractor Shift Client",
+    clientSheetId: "real-sheet-cat6-26",
+    masterSheetId: "sb-master-cat6-26",
+    reconSheetId: "sb-recon-cat6-26",
+  });
+  const job1 = f.tables.pulse_jobs[0];
+  job1.sheet_row_num = 10;
+  job1.sheet_child_row_count = 0;
+
+  const job2 = {
+    ...structuredClone(job1),
+    id: makeSyntheticUuid(6998),
+    sort_order: 1,
+    sheet_row_num: 11,
+    sheet_child_row_count: 0,
+    customer_name: "Beta Ltd",
+    job_name: "Adjacent Next Job",
+    project_code: "P9-002",
+    raw_scalars: {
+      ...(job1.raw_scalars || {}),
+      "0": "Beta Ltd",
+      "1": "Adjacent Next Job",
+      "2": "P9-002",
+    },
+  };
+  const job3 = {
+    ...structuredClone(job1),
+    id: makeSyntheticUuid(6999),
+    sort_order: 2,
+    sheet_row_num: 13,
+    sheet_child_row_count: 0,
+    customer_name: "Gamma Ltd",
+    job_name: "Gap-Separated Job",
+    project_code: "P9-003",
+    raw_scalars: {
+      ...(job1.raw_scalars || {}),
+      "0": "Gamma Ltd",
+      "1": "Gap-Separated Job",
+      "2": "P9-003",
+    },
+  };
+  f.tables.pulse_jobs.push(job2, job3);
+
+  // Give Job 1 three row_offset=0 invoices so adding a 4th (row_offset=1) overflows to child_row_count=1 even after full-tab repack
+  const baseInv = f.tables.pulse_job_invoices[0];
+  f.tables.pulse_job_invoices.push(
+    {
+      ...structuredClone(baseInv),
+      id: makeSyntheticUuid(7004),
+      slot_order: 1,
+      row_offset: 0,
+      slot_index: 1,
+      invoice_ref: "P9-INV-2",
+    },
+    {
+      ...structuredClone(baseInv),
+      id: makeSyntheticUuid(7005),
+      slot_order: 2,
+      row_offset: 0,
+      slot_index: 2,
+      invoice_ref: "P9-INV-3",
+    }
+  );
+
+  f.tables.pulse_job_expenses.push({
+    id: makeSyntheticUuid(7001),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    job_id: job1.id,
+    accounting_direct_cost_id: null,
+    slot_order: 0,
+    row_offset: 0,
+    slot_index: 0,
+    amount: 250,
+    description: "Vendor Cost",
+    vat_applicable: "Yes",
+    received_date: "31-Dec-26",
+    days_to_pay: 30,
+    status: "Received",
+    external_app_id: "EXT-1",
+    is_placeholder: false,
+    raw_cells: ["Vendor Cost", 250, "Yes", "31-Dec-26", 30, "Received", "EXT-1"],
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+    semantic_formulas: {},
+  });
+
+  // Part B seed: Outgoings row 13 contractor item + existing entry for split-dup-1
+  const outItemId = makeSyntheticUuid(7002);
+  const existingCeId = makeSyntheticUuid(7003);
+  f.tables.pulse_outgoing_items.push({
+    id: outItemId,
+    client_id: f.clientId,
+    client_name: f.clientName,
+    section: "contractor",
+    sort_order: 13,
+    sheet_row_num: 13,
+    name: "Contractor Alpha",
+    vat_applicable: "Yes",
+    invoice_timing: "Curr",
+    payment_timing: "Curr",
+    delivery_pct: 1,
+    is_hidden: false,
+    is_system_row: false,
+    monthly_amounts: { "28": 1500 },
+    monthly_ym_amounts: { "2026-11": 1500 },
+    fy_totals: {},
+    raw_scalars: { "0": "Contractor Alpha", "1": "Yes" },
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+  });
+  f.tables.pulse_contractor_entries.push({
+    id: existingCeId,
+    client_id: f.clientId,
+    client_name: f.clientName,
+    outgoing_item_id: outItemId,
+    accounting_direct_cost_id: null,
+    entry_type: "bill",
+    sheet_row_num: 13,
+    sheet_col_idx: 28,
+    fy_index: 2,
+    month_index: 4,
+    period_ym: "2026-11",
+    block_order: 0,
+    external_app_id: "split-dup-1",
+    amount: 1000,
+    status: "Paid",
+    received_date: "1-Nov-26",
+    payment_date: "1-Dec-26",
+    description: "Part payment 1",
+    is_placeholder: false,
+    raw_block: "{App ID: split-dup-1}{Amt: 1000}{Status: Paid}{Rec date: 1-Nov-26}{Pay date: 1-Dec-26}{Description: Part payment 1}",
+    custom_formula: "",
+  });
+
+  // Part C seed: live bridge mode, baseline, and layout map for jobs 1..3
+  f.tables.clients[0].metadata = {
+    ...(f.tables.clients[0].metadata || {}),
+    sheet_bridge_mode: "live",
+  };
+  f.tables.pulse_sheet_bridge_baselines = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      drive_version: "1",
+      note_bounds_version: 3,
+      tabs: {},
+    },
+  ];
+  f.tables.pulse_sheet_bridge_layout_map = [job1, job2, job3].map((j, idx) => ({
+    id: makeSyntheticUuid(7010 + idx),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    tab_name: "Confirmed",
+    entity_type: "job",
+    entity_id: j.id,
+    parent_entity_id: null,
+    sheet_row_num: j.sheet_row_num,
+    child_row_count: 0,
+    row_offset: 0,
+    slot_index: null,
+    sheet_cell_formulas: {},
+    sheet_cell_notes: {},
+    needs_repack: false,
+    last_human_edit_at: null,
+    layout_metadata: {},
+  }));
+
+  invalidateSheetContextCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateTenantKeyInfoCache();
+  invalidateMasterEngineCache();
+  invalidateClientRelationalDiscrepanciesCache(f.clientName);
+
+  const { supabase } = resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
+  const repo = await loadPureAutomatorRepo(ctx, {
+    includeConfirmed: true,
+    includePipeline: true,
+    includeOutgoings: true,
+    includeMasterTables: ["invoices", "directCosts", "crmDeals"],
+  });
+
+  // Assert Part A: DirDashList verbatim string date & computed paySerial
+  const seeds = buildMasterComparisonSeedGridsFromBundle(repo.masterBundle);
+  const dirRes = evaluateRelationalDirDomain({
+    clientId: repo.clientId,
+    clientName: repo.clientName,
+    masterBundle: repo.masterBundle,
+    confCalcsGrid: [],
+    keyInfoGrid: repo.masterBundle.config.master_key_info_grid,
+    jnlAppListSeed: seeds.JnlAppList,
+    dirDashListSeed: seeds.DirDashList,
+    dirCompSeed: seeds.DirComp,
+    entityInputs: repo.buildComparisonEntityInputs(),
+  });
+  const extRow = dirRes.dirDashState.slot1.find((o) => o.cells[9] === "EXT-1");
+  assert.ok(extRow, "Part A: EXT-1 row present in DirDashList slot1");
+  assert.equal(extRow.cells[6], "31-Dec-26", "Part A: verbatim string received_date preserved in DirDashList");
+  assert.equal(extRow.cells[7], 46417, "Part A: numeric paySerial still computed from string received_date");
+
+  // Assert Part B: duplicate App ID note blocks produce distinct UUIDs & commit cleanly without duplicate conflict key error
+  const outItem = repo.outgoingItems.find((it) => it.id === outItemId);
+  assert.ok(outItem, "Part B: Outgoings row 13 item loaded in repo");
+  const dupNote = [
+    "{App ID: split-dup-1}{Amt: 1000}{Status: Paid}{Rec date: 1-Nov-26}{Pay date: 1-Dec-26}{Description: Part payment 1}",
+    "{App ID: split-dup-1}{Amt: 500}{Status: Paid}{Rec date: 1-Nov-26}{Pay date: 15-Dec-26}{Description: Part payment 2}",
+  ].join("\n\n");
+  outItem.field_notes = { ...(outItem.field_notes || {}), "ym:2026-11": dupNote };
+  repo.reconcileContractorEntriesFromItemNotes([outItem]);
+  const cellCes = repo.contractorEntries.filter(
+    (ce) => ce.outgoing_item_id === outItemId && ce.period_ym === "2026-11"
+  );
+  assert.equal(cellCes.length, 2, "Part B: 2 contractor entries created for split note blocks");
+  assert.equal(
+    new Set(cellCes.map((ce) => ce.id)).size,
+    2,
+    "Part B: duplicate App ID blocks must receive distinct UUIDs (never collide on upsert)"
+  );
+  const commitSummary = await repo.commit({ dryRun: false, skipRecompute: true });
+  assert.equal(commitSummary.ceUpserts, 2, "Part B: repo.commit upserts both deduplicated contractor entries cleanly");
+
+  // Assert Part C: expanding Job 1 into Job 2 uniformly shifts Job 2 (11->12) and Job 3 (13->14) and records insertDimension structural op
+  const { error: childInvErr } = await supabase.from("pulse_job_invoices").insert({
+    id: makeSyntheticUuid(7020),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    job_id: job1.id,
+    accounting_invoice_id: null,
+    slot_order: 3,
+    row_offset: 1,
+    slot_index: 0,
+    amount: 500,
+    invoice_ref: "OVERFLOW-1",
+    send_date: "15-Dec-26",
+    days_to_pay: 30,
+    status: "",
+    of_which_recharged: 0,
+    cost_month: "",
+    description: "",
+    is_placeholder: true,
+    raw_cells: [500, "OVERFLOW-1", "15-Dec-26", 30, "", "", ""],
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+    semantic_formulas: {},
+  });
+  assert.equal(childInvErr, null);
+
+  const layoutRes = await syncJobBridgeLayoutAfterDirectWrite(supabase, ctx, {
+    tabName: "Confirmed",
+    jobId: job1.id,
+    repackSlots: false,
+  });
+  assert.equal(layoutRes.synced, true);
+  assert.equal(layoutRes.insertedRowCount, 1, "Part C: detected 1 inserted child row");
+
+  const updatedJobs = supabase.__getRows("pulse_jobs");
+  const uJob1 = updatedJobs.find((j) => j.id === job1.id);
+  const uJob2 = updatedJobs.find((j) => j.id === job2.id);
+  const uJob3 = updatedJobs.find((j) => j.id === job3.id);
+  assert.equal(uJob1.sheet_row_num, 10, "Part C: Job 1 stays at Row 10");
+  assert.equal(uJob1.sheet_child_row_count, 1, "Part C: Job 1 expanded to child_row_count 1");
+  assert.equal(uJob2.sheet_row_num, 12, "Part C: Job 2 shifted uniformly from Row 11 to Row 12");
+  assert.equal(uJob3.sheet_row_num, 14, "Part C: Job 3 shifted uniformly from Row 13 to Row 14 (blank gap preserved at Row 13)");
+
+  const baselinesAfter = supabase.__getRows("pulse_sheet_bridge_baselines");
+  const pendingOps = baselinesAfter[0]?.tabs?.__pending_structural_ops || [];
+  assert.ok(
+    pendingOps.some(
+      (op) =>
+        op.tabName === "Confirmed" &&
+        op.req?.insertDimension?.range?.dimension === "ROWS" &&
+        op.req.insertDimension.range.startIndex === 10 &&
+        op.req.insertDimension.range.endIndex === 11
+    ),
+    "Part C: insertDimension structural op recorded at 0-based startIndex 10 (1-indexed Row 11)"
+  );
 });

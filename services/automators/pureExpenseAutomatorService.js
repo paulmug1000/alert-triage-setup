@@ -2065,17 +2065,27 @@ function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDate, appD
 
 function createOutgoingsContractorRow_(repo, appData, nowDate = new Date()) {
   const contractors = getContractorItems_(repo);
-  const startRowNum = 113;
-  const maxContractorRow = 189;
+  const startRowNum = 13;
+  const maxContractorRow = 110;
   let lastPopulatedRowNum = startRowNum - 1;
   for (const it of contractors) {
     const rn = Number(it.sheet_row_num) || 0;
-    if (rn >= startRowNum && rn <= maxContractorRow && (String(it.name || "").trim() || String(it.vat_applicable || "").trim())) {
+    if (rn < startRowNum || rn > maxContractorRow) continue;
+    const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
+    const colA = String(Object.prototype.hasOwnProperty.call(rs, "0") ? rs["0"] : (it.name ?? "")).trim();
+    const colB = String(Object.prototype.hasOwnProperty.call(rs, "1") ? rs["1"] : "").trim();
+    const colC = String(Object.prototype.hasOwnProperty.call(rs, "2") ? rs["2"] : "").trim();
+    const colD = String(Object.prototype.hasOwnProperty.call(rs, "3") ? rs["3"] : "").trim();
+    if (colA || colB || colC || colD) {
       if (rn > lastPopulatedRowNum) lastPopulatedRowNum = rn;
     }
   }
   const targetRowNum = lastPopulatedRowNum + 1;
   if (targetRowNum > maxContractorRow) return null;
+
+  const existingAtTarget = (repo.outgoingItems || []).find(
+    (it) => Number(it?.sheet_row_num) === targetRowNum
+  );
 
   const appDateObj = parseDateAnyLocal_(appData.date) || new Date(nowDate);
   const targetYm = formatGasDate(appDateObj, "Europe/London", "yyyy-MM");
@@ -2084,11 +2094,11 @@ function createOutgoingsContractorRow_(repo, appData, nowDate = new Date()) {
   const vatStatus = parseFloat(appData.vat) > 0 ? "Yes" : "No";
 
   const newItem = {
-    id: repo.newUuid(),
+    id: existingAtTarget?.id || repo.newUuid(),
     client_id: repo.clientId,
     client_name: repo.clientName,
     section: "contractor",
-    sort_order: targetRowNum - 1,
+    sort_order: existingAtTarget?.sort_order ?? targetRowNum - 1,
     sheet_row_num: targetRowNum,
     name: appData.desc,
     vat_applicable: vatStatus,
@@ -2097,9 +2107,9 @@ function createOutgoingsContractorRow_(repo, appData, nowDate = new Date()) {
     delivery_pct: 1,
     is_hidden: false,
     is_system_row: false,
-    monthly_amounts: {},
-    monthly_ym_amounts: {},
-    fy_totals: {},
+    monthly_amounts: existingAtTarget?.monthly_amounts ? { ...existingAtTarget.monthly_amounts } : {},
+    monthly_ym_amounts: existingAtTarget?.monthly_ym_amounts ? { ...existingAtTarget.monthly_ym_amounts } : {},
+    fy_totals: existingAtTarget?.fy_totals ? { ...existingAtTarget.fy_totals } : {},
     raw_scalars: {
       "0": appData.desc,
       "1": vatStatus,
@@ -2108,10 +2118,11 @@ function createOutgoingsContractorRow_(repo, appData, nowDate = new Date()) {
       "4": 1,
       "5": 1,
     },
-    custom_formulas: {},
-    cell_notes: {},
-    field_notes: {},
-    metadata: {},
+    custom_formulas: existingAtTarget?.custom_formulas ? { ...existingAtTarget.custom_formulas } : {},
+    cell_notes: existingAtTarget?.cell_notes ? { ...existingAtTarget.cell_notes } : {},
+    field_notes: existingAtTarget?.field_notes ? { ...existingAtTarget.field_notes } : {},
+    field_formulas: existingAtTarget?.field_formulas ? { ...existingAtTarget.field_formulas } : {},
+    metadata: existingAtTarget?.metadata ? { ...existingAtTarget.metadata } : {},
   };
 
   repo.upsertOutgoingItem(newItem);

@@ -2712,11 +2712,19 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       colToYm: outgNotesLookups.Outgoings.colToYm,
     });
 
-    const byAppId = new Map();
+    const round2Ce_ = (v) => Math.round((Number(v) || 0) * 100) / 100;
+    const byCellAppEntries = new Map();
+    const byAppIdList = new Map();
     const byCellSlot = new Map();
     for (const ee of existingEntries) {
       const ak = normalizeTextKey_(ee.external_app_id);
-      if (ak && !ee.is_placeholder) byAppId.set(ak, ee);
+      if (ak && !ee.is_placeholder) {
+        const cellAppKey = `${ee.sheet_row_num}:${ee.sheet_col_idx}:${ak}`;
+        if (!byCellAppEntries.has(cellAppKey)) byCellAppEntries.set(cellAppKey, []);
+        byCellAppEntries.get(cellAppKey).push(ee);
+        if (!byAppIdList.has(ak)) byAppIdList.set(ak, []);
+        byAppIdList.get(ak).push(ee);
+      }
       byCellSlot.set(`${ee.sheet_row_num}:${ee.sheet_col_idx}:${ee.block_order}`, ee);
     }
 
@@ -2725,11 +2733,32 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     const toInsert = [];
     for (const ce of desiredEntries) {
       const ak = normalizeTextKey_(ce.external_app_id);
-      let prev = ak && !ce.is_placeholder ? byAppId.get(ak) : null;
-      if (prev && usedIds.has(prev.id)) prev = null;
+      const amtR = round2Ce_(ce.amount);
+      const rawTrim = String(ce.raw_block || "").trim();
+      const cellAppList = ak && !ce.is_placeholder ? (byCellAppEntries.get(`${ce.sheet_row_num}:${ce.sheet_col_idx}:${ak}`) || []) : [];
+      const appList = ak && !ce.is_placeholder ? (byAppIdList.get(ak) || []) : [];
+
+      let prev =
+        cellAppList.find(
+          (e) =>
+            !usedIds.has(e.id) &&
+            Math.abs(round2Ce_(e.amount) - amtR) <= 0.01 &&
+            String(e.raw_block || "").trim() === rawTrim
+        ) ||
+        cellAppList.find((e) => !usedIds.has(e.id) && Math.abs(round2Ce_(e.amount) - amtR) <= 0.01) ||
+        cellAppList.find((e) => !usedIds.has(e.id)) ||
+        null;
       if (!prev) {
         const slotCand = byCellSlot.get(`${ce.sheet_row_num}:${ce.sheet_col_idx}:${ce.block_order}`);
-        if (slotCand && !usedIds.has(slotCand.id)) prev = slotCand;
+        if (slotCand && !usedIds.has(slotCand.id) && slotCand.entry_type === ce.entry_type) {
+          prev = slotCand;
+        }
+      }
+      if (!prev && appList.length > 0) {
+        prev =
+          appList.find((e) => !usedIds.has(e.id) && Math.abs(round2Ce_(e.amount) - amtR) <= 0.01) ||
+          appList.find((e) => !usedIds.has(e.id)) ||
+          null;
       }
       if (prev) {
         usedIds.add(prev.id);

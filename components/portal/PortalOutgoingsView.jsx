@@ -148,7 +148,7 @@ export default function PortalOutgoingsView({
   isAdmin = false,
 }) {
   const outgoingsData = data?.outgoings;
-  const [selectedYear, setSelectedYear] = useState(outgoingsData?.currentYear || 2); // 1, 2, 3
+  const [selectedYear, setSelectedYear] = useState(outgoingsData?.currentYear || 1); // 1, 2, 3...
   const [expandedRows, setExpandedRows] = useState(() => new Set());
   const [contractorModalConfig, setContractorModalConfig] = useState(null);
 

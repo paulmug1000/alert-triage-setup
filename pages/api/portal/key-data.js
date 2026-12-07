@@ -37,10 +37,44 @@ const KEYDATA_CACHE_TTL_SECS = 60; // 60s L1 fresh window
 const KEYDATA_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
 
 function parseMonthYear(str) {
-  if (!str) return null;
-  const match = String(str).trim().match(/^([a-zA-Z]{3})[\s\-](\d{2,4})$/);
+  if (str === null || str === undefined || str === "") return null;
+  if (typeof str === "number" && Number.isFinite(str) && str >= 30000 && str <= 80000) {
+    const dt = new Date(Math.round((str - 25569) * 86400 * 1000));
+    return Number.isNaN(dt.getTime()) ? null : new Date(dt.getUTCFullYear(), dt.getUTCMonth(), 1);
+  }
+  const s = String(str).trim();
+  if (!s) return null;
+  if (/^\d{5}(\.\d+)?$/.test(s)) {
+    const serial = Number(s);
+    if (serial >= 30000 && serial <= 80000) {
+      const dt = new Date(Math.round((serial - 25569) * 86400 * 1000));
+      return Number.isNaN(dt.getTime()) ? null : new Date(dt.getUTCFullYear(), dt.getUTCMonth(), 1);
+    }
+  }
+  const isoMatch = s.match(/^(\d{4})-(\d{2})(?:-(\d{2}))?/);
+  if (isoMatch) {
+    const yr = parseInt(isoMatch[1], 10);
+    const m0 = parseInt(isoMatch[2], 10) - 1;
+    if (m0 >= 0 && m0 <= 11 && !Number.isNaN(yr)) {
+      return new Date(yr, m0, 1);
+    }
+  }
+  const match = s.match(/^([a-zA-Z]{3,9})[\s\-'\/]+(\d{2,4})$/);
   if (match) {
-    const months = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+    const months = {
+      jan: 0, january: 0,
+      feb: 1, february: 1,
+      mar: 2, march: 2,
+      apr: 3, april: 3,
+      may: 4,
+      jun: 5, june: 5,
+      jul: 6, july: 6,
+      aug: 7, august: 7,
+      sep: 8, sept: 8, september: 8,
+      oct: 9, october: 9,
+      nov: 10, november: 10,
+      dec: 11, december: 11,
+    };
     const m = months[match[1].toLowerCase()];
     let yr = parseInt(match[2], 10);
     if (yr < 100) yr += 2000;
@@ -48,7 +82,7 @@ function parseMonthYear(str) {
       return new Date(yr, m, 1);
     }
   }
-  const d = new Date(str);
+  const d = new Date(s);
   return isNaN(d.getTime()) ? null : d;
 }
 
@@ -279,7 +313,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: KEYDATA_CACHE_TTL_SECS,
       redisTtlSecs: KEYDATA_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p._horizonV === 2 && p.outgoingsMeta),
+      isValidPayload: (p) => Boolean(p && p._horizonV === 3 && p.outgoingsMeta),
       fetchFreshFn: () =>
         buildPortalKeyDataPayload({
           sheets,
@@ -1462,7 +1496,8 @@ export async function buildPortalKeyDataPayload({
   };
 
   const today = new Date();
-  let currentOutgoingsYear = 2; // Default to Year 2 (current financial year)
+  let matchedCurrentYear = null;
+  let fallbackYear = 1;
   const yearHeaders = {
     1: outgoingsHeadersY1,
     2: outgoingsHeadersY2,
@@ -1502,12 +1537,16 @@ export async function buildPortalKeyDataPayload({
         const start = new Date(first.getFullYear(), first.getMonth(), 1);
         const end = new Date(first.getFullYear(), first.getMonth() + 12, 0, 23, 59, 59);
         if (today >= start && today <= end) {
-          currentOutgoingsYear = y;
+          matchedCurrentYear = y;
           break;
+        }
+        if (today > end) {
+          fallbackYear = y;
         }
       }
     }
   }
+  const currentOutgoingsYear = matchedCurrentYear ?? fallbackYear;
 
   // Helper: Parse NBtoFind with 3 Years
   const nbHeadersY1 = (nbtofindRows[0] || []).slice(6, 18).map((h) => String(h || "").trim());
@@ -1607,7 +1646,7 @@ export async function buildPortalKeyDataPayload({
   }
 
   const keyDataPayload = {
-    _horizonV: 2,
+    _horizonV: 3,
     _cachedAt: new Date().toISOString(),
     outgoingsMeta,
     jobs: {

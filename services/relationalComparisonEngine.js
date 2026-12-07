@@ -703,10 +703,10 @@ function buildDirSlotsFromEntityInputs_(entityInputs, vatRate) {
       const gross = amt * (expVatYes ? 1 + vatRate : 1);
       const vatAmt = gross - amt;
       const rawRec = rawCells.length > 3 ? rawCells[3] : undefined;
-      const recSerial =
+      const recCell =
         rawRec !== undefined
-          ? (typeof rawRec === "number" ? rawRec : (toSerialOrNull(rawRec) ?? ""))
-          : parseDateToExcelSerial(exp.received_date);
+          ? (rawRec ?? "")
+          : (parseDateToExcelSerial(exp.received_date) ?? "");
       const rawDays = rawCells.length > 4 ? rawCells[4] : undefined;
       const daysVal =
         rawDays !== undefined && rawDays !== ""
@@ -714,7 +714,7 @@ function buildDirSlotsFromEntityInputs_(entityInputs, vatRate) {
           : exp.days_to_pay !== null && exp.days_to_pay !== undefined && exp.days_to_pay !== ""
             ? Number(exp.days_to_pay)
             : 0;
-      const numRec = typeof recSerial === "number" && Number.isFinite(recSerial) ? recSerial : toSerialOrNull(recSerial);
+      const numRec = typeof recCell === "number" && Number.isFinite(recCell) ? recCell : toSerialOrNull(recCell);
       const paySerial = numRec !== null ? numRec + (Number.isFinite(daysVal) ? daysVal : 0) : "";
       const desc = String(rawCells.length > 0 ? (rawCells[0] ?? "") : (exp.description ?? ""));
       const slotIdx = Number(m.slotIndex) || 0;
@@ -728,7 +728,7 @@ function buildDirSlotsFromEntityInputs_(entityInputs, vatRate) {
           gross,
           amt,
           vatAmt,
-          recSerial === null || recSerial === undefined ? "" : recSerial,
+          recCell,
           paySerial,
           String(rawCells.length > 5 ? (rawCells[5] ?? "") : (exp.status ?? "")),
           String(rawCells.length > 6 ? (rawCells[6] ?? "") : (exp.external_app_id ?? "")),

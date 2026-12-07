@@ -776,6 +776,14 @@ test("S3.5 3C pure Expense automator: gap creation, new contractor #ff9900 highl
   assert.ok(pushRes.updateCount >= 1);
   const newContractor = harness.supabase.__getRows("pulse_outgoing_items").find((it) => it.name === "Sprint dev");
   assert.ok(newContractor, "New contractor row created in pulse_outgoing_items");
+  assert.ok(
+    newContractor.sheet_row_num >= 13 && newContractor.sheet_row_num <= 110,
+    `Expected new contractor in rows 13..110, got ${newContractor.sheet_row_num}`
+  );
+  const createdCe = harness.supabase
+    .__getRows("pulse_contractor_entries")
+    .find((ce) => ce.outgoing_item_id === newContractor.id && ce.external_app_id === "BILL-NEW-C1");
+  assert.ok(createdCe, "New contractor entry persisted in pulse_contractor_entries");
   const nb = harness.supabase.__getRows("pulse_nb_to_find")[0];
   const expectedBgKey = `${Number(newContractor.sheet_row_num) - 1}:0`;
   assert.equal(nb.outgoings_rollups?.bgColors?.[expectedBgKey], "#ff9900");

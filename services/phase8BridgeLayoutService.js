@@ -3711,13 +3711,13 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
   const maxLayoutEnd = (Number(maxLayoutRows?.[0]?.sheet_row_num) || 0) + Math.max(0, Number(maxLayoutRows?.[0]?.child_row_count) || 0);
   const maxJobsEnd = (Number(maxJobRows?.[0]?.sheet_row_num) || 0) + Math.max(0, Number(maxJobRows?.[0]?.sheet_child_row_count) || 0);
   const maxExistingRow = Math.max(minTabRow - 1, maxLayoutEnd, maxJobsEnd);
+  const prevPinnedRow = parseValidRow_(layoutByKey.get(`job:${job.id}`)?.sheet_row_num);
+  const prevPinnedChild = parseValidNonNeg_(layoutByKey.get(`job:${job.id}`)?.child_row_count);
   const oldRowNum =
     (Number.isInteger(Number(job.sheet_row_num)) && Number(job.sheet_row_num) >= 2 ? Number(job.sheet_row_num) : null) ??
-    (Number.isInteger(Number(layoutByKey.get(`job:${job.id}`)?.sheet_row_num)) && Number(layoutByKey.get(`job:${job.id}`)?.sheet_row_num) >= 2
-      ? Number(layoutByKey.get(`job:${job.id}`)?.sheet_row_num)
-      : null) ??
+    prevPinnedRow ??
     Math.max(minTabRow, maxExistingRow + 1);
-  const oldChildCount = Math.max(0, Number(job.sheet_child_row_count ?? layoutByKey.get(`job:${job.id}`)?.child_row_count ?? 0));
+  const oldChildCount = Math.max(0, Number(job.sheet_child_row_count ?? prevPinnedChild ?? 0));
   const sortedPeriods = [...(periods || [])].sort((a, b) => (Number(a.period_index) || 0) - (Number(b.period_index) || 0));
   const isFixedRet = isFixedScheduleRetainerJob(job, seriesById) && sortedPeriods.length > 0;
 
@@ -3866,8 +3866,50 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
       .limit(1),
   ]);
   if (nextJobs?.[0] || nextLayoutJobs?.[0]) {
-    await repackClientBridgeLayoutMap(ctx, { tabNames: [effectiveTab], recompute: false, forceForOffBridge });
-    return { synced: true, fullTabRepacked: true };
+    const nextJobRowCandidates = [
+      Number(nextJobs?.[0]?.sheet_row_num),
+      Number(nextLayoutJobs?.[0]?.sheet_row_num),
+    ].filter((n) => Number.isInteger(n) && n > oldRowNum);
+    const nextJobRow1 = nextJobRowCandidates.length > 0 ? Math.min(...nextJobRowCandidates) : null;
+    const insertCount =
+      nextJobRow1 !== null && prevPinnedRow !== null && newChildCount > (prevPinnedChild ?? 0)
+        ? Math.max(0, oldRowNum + newChildCount + 1 - nextJobRow1)
+        : 0;
+    await repackClientBridgeLayoutMap(ctx, {
+      tabNames: [effectiveTab],
+      recompute: false,
+      forceForOffBridge,
+      ...(insertCount > 0 && insertCount <= 50
+        ? { uniformShiftAfterRow: { startRow1: nextJobRow1, delta: insertCount } }
+        : {}),
+    });
+    if (
+      insertCount > 0 &&
+      insertCount <= 50 &&
+      String(ctx?.sheetBridgeMode || "").trim().toLowerCase() !== "off" &&
+      !ctx?._suppressBridgeOutbound
+    ) {
+      const virtualGid = effectiveTab === "Pipeline" ? 2 : 1;
+      const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
+      await recordBridgeStructuralRequests(
+        ctx.clientName,
+        [
+          {
+            insertDimension: {
+              range: {
+                sheetId: virtualGid,
+                dimension: "ROWS",
+                startIndex: nextJobRow1 - 1,
+                endIndex: nextJobRow1 - 1 + insertCount,
+              },
+              inheritFromBefore: true,
+            },
+          },
+        ],
+        new Map([[virtualGid, { tab_name: effectiveTab }]])
+      );
+    }
+    return { synced: true, fullTabRepacked: true, insertedRowCount: insertCount };
   }
 
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: job, tabName: effectiveTab });
@@ -4109,7 +4151,7 @@ export async function syncJobBridgeLayoutAfterDirectWrite(
  */
 export async function repackClientBridgeLayoutMap(
   ctx,
-  { tabNames = ["Confirmed", "Pipeline"], targetJobId = null, recompute = true, forceForOffBridge = false } = {}
+  { tabNames = ["Confirmed", "Pipeline"], targetJobId = null, recompute = true, forceForOffBridge = false, uniformShiftAfterRow = null } = {}
 ) {
   if (!isSupabaseConfigured() || !ctx?.clientId) {
     return { success: false, repackedJobs: 0, changedTabs: [] };
@@ -4219,8 +4261,15 @@ export async function repackClientBridgeLayoutMap(
     for (const p of packed) {
       const job = p.job;
       const jobPin = layoutByKey.get(`job:${job.id}`);
-      const oldJobRow = Number(jobPin?.sheet_row_num ?? job.sheet_row_num ?? cursorRow);
-      const nextJobRow = Number.isInteger(oldJobRow) && oldJobRow >= cursorRow ? oldJobRow : cursorRow;
+      const rawOldJobRow = Number(jobPin?.sheet_row_num ?? job.sheet_row_num ?? cursorRow);
+      const shiftedOldJobRow =
+        uniformShiftAfterRow &&
+        Number.isInteger(rawOldJobRow) &&
+        rawOldJobRow >= Number(uniformShiftAfterRow.startRow1)
+          ? rawOldJobRow + Number(uniformShiftAfterRow.delta || 0)
+          : rawOldJobRow;
+      const oldJobRow = rawOldJobRow;
+      const nextJobRow = Number.isInteger(shiftedOldJobRow) && shiftedOldJobRow >= cursorRow ? shiftedOldJobRow : cursorRow;
       cursorRow = nextJobRow + p.childRowCount + 1;
 
       const rwJobF = rewriteFormulaMapForShift_(job.custom_formulas, { oldRow1: oldJobRow, newRow1: nextJobRow });

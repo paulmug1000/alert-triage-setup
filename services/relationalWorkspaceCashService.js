@@ -465,6 +465,7 @@ export async function createCashAdjustmentBatchWriter_({
     }
   }
 
+  const usedIds = new Set();
   const pendingByKey = new Map();
   const getOrInitAdj = (rowNum, colIdx) => {
     const key = `${rowNum}:${colIdx}`;
@@ -473,7 +474,13 @@ export async function createCashAdjustmentBatchWriter_({
     const derivedLineKey = String(cashValuesGrid[rowNum - 1]?.[0] ?? "").trim();
     const sem = buildCashSemanticKeys_({ rowNum, colIdx, lineKey: derivedLineKey, periodYm: derivedYm });
     const sk = `${sem.section_key}::${sem.period_ym}::${sem.semantic_line_key}`;
-    const ex = existingBySem.get(sk) || existingByCoord.get(key);
+    const semCand = existingBySem.get(sk);
+    let ex = semCand && !usedIds.has(semCand.id) ? semCand : null;
+    if (!ex) {
+      const coordCand = existingByCoord.get(key);
+      if (coordCand && !usedIds.has(coordCand.id)) ex = coordCand;
+    }
+    if (ex?.id) usedIds.add(ex.id);
     const entry = ex
       ? {
         ...ex,

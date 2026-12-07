@@ -962,7 +962,7 @@ test("Cat19.2: Full GENERATE -> SLIDES_BATCH (cached + stale month recompute) ->
   const latestCfg = h.supabase.__getRows("pulse_master_sync_configs").find((r) => r.client_id === f.clientId);
   assert.equal(latestCfg?.master_mgmt_rep_grid?.[0]?.[1], "Nov 2026", "Stale cached 2026-10 grid rejected and recomputed for 2026-11");
 
-  // Stage 4: FINALIZE auto-completes "Monthly management report" task
+  // Stage 4: FINALIZE does NOT auto-complete "Monthly management report" task (manual-only)
   const { req: finReq, res: finRes } = createMockReqRes({
     sessionUser: ADMIN_USER,
     body: {
@@ -977,9 +977,18 @@ test("Cat19.2: Full GENERATE -> SLIDES_BATCH (cached + stale month recompute) ->
   });
   await handleEomRunReportingAction(finReq, finRes, null);
   assert.equal(finRes.statusCode, 200);
-  assert.equal(finRes.body.tasksCompletedCount, 1, "FINALIZE auto-completed Monthly management report task");
+  assert.equal(finRes.body.tasksCompletedCount, 0, "FINALIZE must not auto-complete Monthly management report task");
+  const getEomStatusRow = () =>
+    h.supabase
+      .__getRows("eom_cycles_and_tasks")
+      .find((r) => r.work_month_key === "2026-11" && r.client_name === f.clientName);
+  assert.equal(
+    getEomStatusRow()?.tasks_payload?.statuses?.["task-rep-1"]?.status,
+    undefined,
+    "Monthly management report task remains unmarked after GENERATE FINALIZE"
+  );
 
-  // Stage 5: UPDATE single-step mode on 2026-10 does not copy deck again
+  // Stage 5: UPDATE single-step mode on 2026-10 does not copy deck again or auto-complete report task
   const { req: updReq, res: updRes } = createMockReqRes({
     sessionUser: ADMIN_USER,
     body: {
@@ -995,6 +1004,11 @@ test("Cat19.2: Full GENERATE -> SLIDES_BATCH (cached + stale month recompute) ->
   assert.equal(updRes.statusCode, 200);
   assert.equal(updRes.body.results[0].success, true);
   assert.equal(copiedCount, 1, "UPDATE mode reuses existing 2610 presentation without copying");
+  assert.equal(
+    getEomStatusRow()?.tasks_payload?.statuses?.["task-rep-1"]?.status,
+    undefined,
+    "Monthly management report task remains unmarked after UPDATE"
+  );
 
   // Stage 6: EMAIL mode dispatches to locked GAS Web App & auto-completes Data request email task
   const prevSecret = process.env.REPORTING_WEBAPP_SECRET;
@@ -1025,6 +1039,16 @@ test("Cat19.2: Full GENERATE -> SLIDES_BATCH (cached + stale month recompute) ->
     await handleEomRunReportingAction(emailReq, emailRes, null);
     assert.equal(emailRes.statusCode, 200);
     assert.equal(emailRes.body.success, true);
+    assert.equal(
+      getEomStatusRow()?.tasks_payload?.statuses?.["task-email-1"]?.status,
+      "done",
+      "EMAIL mode still auto-completes Data request email task"
+    );
+    assert.equal(
+      getEomStatusRow()?.tasks_payload?.statuses?.["task-rep-1"]?.status,
+      undefined,
+      "Monthly management report task remains unmarked after EMAIL mode"
+    );
   } finally {
     globalThis.fetch = prevFetch;
     if (prevSecret === undefined) delete process.env.REPORTING_WEBAPP_SECRET;

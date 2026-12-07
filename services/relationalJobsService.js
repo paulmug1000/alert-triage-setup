@@ -39,6 +39,7 @@ import {
   renderJobSemanticFormulaToSheetA1,
   getCompilerJobFieldToColMap,
 } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
+import { classifyInvoiceEntityTier, classifyExpenseEntityTier } from "./domain/jobItemsDomainService.js";
 import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
@@ -1563,6 +1564,39 @@ export function projectPhase8ModelToTabGrid({
       const pNotes = pPin?.sheet_cell_notes || p.metadata?.sheetCellNotes || {};
       for (const [nk, nv] of Object.entries(pNotes)) {
         if (nv) mergedJobNotes[`${off}:${nk}`] = nv;
+      }
+    }
+
+    if (periods.length === 0 && maxChild >= 1) {
+      const isConfProjTab = String(tabName || "Confirmed").trim().toLowerCase() !== "pipeline";
+      const occupiedChildOffsets = new Set();
+      for (const m of mappedInvMeta) {
+        const off = Number(m.rowOffset) || 0;
+        if (off >= 1 && !classifyInvoiceEntityTier(m.item, isConfProjTab).isEmpty) {
+          occupiedChildOffsets.add(off);
+        }
+      }
+      for (const m of mappedExpMeta) {
+        const off = Number(m.rowOffset) || 0;
+        if (off >= 1 && !classifyExpenseEntityTier(m.item).isEmpty) {
+          occupiedChildOffsets.add(off);
+        }
+      }
+      for (const off of occupiedChildOffsets) {
+        if ((synthExtra[`${off}:0`] === undefined || synthExtra[`${off}:0`] === "") && job.customer_name) {
+          synthExtra[`${off}:0`] = job.customer_name;
+        }
+        if ((synthExtra[`${off}:1`] === undefined || synthExtra[`${off}:1`] === "") && job.job_name) {
+          synthExtra[`${off}:1`] = job.job_name;
+        }
+        if (
+          (synthExtra[`${off}:34`] === undefined || synthExtra[`${off}:34`] === "") &&
+          job.vat_applicable !== undefined &&
+          job.vat_applicable !== null &&
+          job.vat_applicable !== ""
+        ) {
+          synthExtra[`${off}:34`] = job.vat_applicable;
+        }
       }
     }
 

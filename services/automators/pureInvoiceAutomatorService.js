@@ -23,7 +23,7 @@
  * ============================================================================
  */
 
-import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
+import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
 import { buildMasterComparisonSeedGridsFromBundle } from "../relationalMasterService.js";
 import {
   evaluateRelationalInvDomain,
@@ -1252,7 +1252,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
           }
           if (maxNewOffset > (Number(lastJob.sheet_child_row_count) || 0)) {
             if (isConfTab) confirmedOverflowRowsCreated += maxNewOffset - (Number(lastJob.sheet_child_row_count) || 0);
-            lastJob.sheet_child_row_count = maxNewOffset;
+            syncProjectChildRowExtraFields(lastJob, maxNewOffset);
             repo.upsertJob(tabName, lastJob);
           }
           repo.markJobTabDirty(tabName);
@@ -1540,12 +1540,12 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
       if (!isConfTab) {
         // Pipeline empty trailing cleanup only updates job child row count without touching expenses
         if ((Number(job.sheet_child_row_count) || 0) !== postMaxOffset) {
-          job.sheet_child_row_count = postMaxOffset;
+          syncProjectChildRowExtraFields(job, postMaxOffset);
           repo.upsertJob(tabName, job);
           jobChanged = true;
         }
       } else if (postMaxOffset > (Number(job.sheet_child_row_count) || 0)) {
-        job.sheet_child_row_count = postMaxOffset;
+        syncProjectChildRowExtraFields(job, postMaxOffset);
         repo.upsertJob(tabName, job);
       }
 
@@ -1892,7 +1892,11 @@ function processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         repo.upsertInvoice(ni);
       }
       if (maxOff > (Number(targetJob.sheet_child_row_count) || 0)) {
-        targetJob.sheet_child_row_count = maxOff;
+        if (!isFixedRetainerJob_(repo, targetJob)) {
+          syncProjectChildRowExtraFields(targetJob, maxOff);
+        } else {
+          targetJob.sheet_child_row_count = maxOff;
+        }
         repo.upsertJob("Confirmed", targetJob);
       }
       repo.markJobTabDirty("Confirmed");

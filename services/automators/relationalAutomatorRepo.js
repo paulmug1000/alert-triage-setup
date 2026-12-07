@@ -1502,3 +1502,47 @@ export async function loadPureAutomatorRepo(
 
   return repo;
 }
+
+export function syncProjectChildRowExtraFields(job, nextChildCount) {
+  if (!job || typeof job !== "object") return;
+  const cleanNext = Math.max(0, Number(nextChildCount) || 0);
+  const prevCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
+  if (!job.extra_fields || typeof job.extra_fields !== "object") job.extra_fields = {};
+  for (let off = 1; off <= cleanNext; off++) {
+    if ((job.extra_fields[`${off}:0`] === undefined || job.extra_fields[`${off}:0`] === "") && job.customer_name) {
+      job.extra_fields[`${off}:0`] = job.customer_name;
+    }
+    if ((job.extra_fields[`${off}:1`] === undefined || job.extra_fields[`${off}:1`] === "") && job.job_name) {
+      job.extra_fields[`${off}:1`] = job.job_name;
+    }
+    if (
+      (job.extra_fields[`${off}:34`] === undefined || job.extra_fields[`${off}:34`] === "") &&
+      job.vat_applicable !== undefined &&
+      job.vat_applicable !== null &&
+      job.vat_applicable !== ""
+    ) {
+      job.extra_fields[`${off}:34`] = job.vat_applicable;
+    }
+  }
+  const maxScan = Math.max(prevCount, cleanNext);
+  for (const k of Object.keys(job.extra_fields)) {
+    const colon = k.indexOf(":");
+    if (colon <= 0) continue;
+    const off = parseInt(k.slice(0, colon), 10);
+    if (Number.isInteger(off) && off > cleanNext && off <= Math.max(maxScan, off)) {
+      delete job.extra_fields[k];
+    }
+  }
+  if (job.custom_formulas && typeof job.custom_formulas === "object") {
+    for (const k of Object.keys(job.custom_formulas)) {
+      const rawK = k.startsWith("fg:") ? k.slice(3) : k;
+      const colon = rawK.indexOf(":");
+      if (colon <= 0) continue;
+      const off = parseInt(rawK.slice(0, colon), 10);
+      if (Number.isInteger(off) && off > cleanNext) {
+        delete job.custom_formulas[k];
+      }
+    }
+  }
+  job.sheet_child_row_count = cleanNext;
+}

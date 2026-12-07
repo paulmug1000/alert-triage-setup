@@ -50,6 +50,7 @@ const {
 const {
   buildMasterComparisonSeedGridsFromBundle,
 } = await import("../../services/relationalMasterService.js");
+const { projectPhase8ModelToTabGrid } = await import("../../services/relationalJobsService.js");
 const {
   pushOutgoingsPureEntity,
   pullOutgoingsNotesPureEntity,
@@ -1091,4 +1092,110 @@ test("S3.7 syncRelationalJobCustomFormulasDirect_ resolves _child formulas from 
   const chain3After = invRowsAfter.find((r) => r.id === invChain3Id);
   assert.equal(chain2After.send_date, "1-Jun-26", "Drifted inv offset 2 self-heals ordinal ref to 1-Jun-26");
   assert.equal(chain3After.send_date, "1-Jul-26", "Drifted inv offset 3 self-heals ordinal ref to 1-Jul-26");
+});
+
+// ============================================================================
+// S3.8: VERBATIM EXPENSE SLOT COMPACTION & BRIDGE PROJECT CHILD IDENTITY
+// ============================================================================
+
+test("S3.8 3C compacts multi-row expense slots, shrinks empty trailing rows, and projects child A/B/AI identity", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const baseJob = {
+    ...fixture.tables.pulse_jobs[0],
+    sheet_child_row_count: 2,
+    revenue: 10000,
+    direct_costs: 4000,
+    start_date: "2026-11-01",
+    end_date: "2026-12-31",
+    vat_applicable: "Yes",
+    extra_fields: {
+      "1:0": fixture.tables.pulse_jobs[0].customer_name,
+      "1:1": fixture.tables.pulse_jobs[0].job_name,
+      "2:0": fixture.tables.pulse_jobs[0].customer_name,
+      "2:1": fixture.tables.pulse_jobs[0].job_name,
+    },
+  };
+  fixture.tables.pulse_jobs = [baseJob];
+  fixture.tables.pulse_job_invoices = [];
+  fixture.tables.pulse_retainer_periods = [];
+  fixture.tables.pulse_job_expenses = [0, 1, 2, 3, 4].map((idx) => ({
+    id: makeSyntheticUuid(9970 + idx),
+    client_id: fixture.clientId,
+    client_name: fixture.clientName,
+    job_id: baseJob.id,
+    retainer_period_id: null,
+    row_offset: Math.floor(idx / 3),
+    slot_index: idx % 3,
+    slot_order: idx,
+    description: `Paid contractor ${idx + 1}`,
+    amount: 500,
+    vat_applicable: "Yes",
+    received_date: "15-Nov-26",
+    days_to_pay: 30,
+    status: "Paid",
+    external_app_id: `BILL-PAID-${idx + 1}`,
+    is_placeholder: false,
+    raw_cells: [`Paid contractor ${idx + 1}`, 500, "Yes", "15-Nov-26", 30, "Paid", `BILL-PAID-${idx + 1}`],
+  }));
+  // Leave (off=1, slot=2) blank and put placeholder at (off=2, slot=0) with exact remaining amount & future date
+  fixture.tables.pulse_job_expenses.push({
+    id: makeSyntheticUuid(9976),
+    client_id: fixture.clientId,
+    client_name: fixture.clientName,
+    job_id: baseJob.id,
+    retainer_period_id: null,
+    row_offset: 2,
+    slot_index: 0,
+    slot_order: 6,
+    description: "Placeholder Entry - Project Direct Cost",
+    amount: 1500,
+    vat_applicable: "No",
+    received_date: "31-Dec-26",
+    days_to_pay: 30,
+    status: "",
+    external_app_id: "PLACE-EXP-Dec-26-7777",
+    is_placeholder: true,
+    raw_cells: ["Placeholder Entry - Project Direct Cost", 1500, "No", "31-Dec-26", 30, "", "PLACE-EXP-Dec-26-7777"],
+  });
+
+  const harness = makeStage3StrictHarness(fixture, { sheetBridgeMode: "off", stage3Mode: "pure_entity" });
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const seeds = makeMasterSeedGrids();
+  seeds.alert[104][1] = "100 at end";
+  seeds.alert[105][1] = 28;
+  await harness.supabase
+    .from("pulse_master_sync_configs")
+    .update({ data_chg_alert_grid: seeds.alert })
+    .eq("client_id", fixture.clientId);
+
+  const fixedNow = new Date("2026-12-07T08:00:00.000Z");
+  const auditRes = await runPureAuditAllOutgoingsGapsDirect(ctx, { dryRun: false, nowDate: fixedNow });
+  // +2 from compacting slot 6 -> slot 5 + +1 from removing now-empty child offset 2
+  assert.equal(auditRes.count, 3, "Compaction (+2) and trailing empty row removal (+1) counted verbatim");
+
+  const updatedJob = harness.supabase.__getRows("pulse_jobs").find((j) => j.id === baseJob.id);
+  assert.equal(updatedJob.sheet_child_row_count, 1, "Empty trailing child offset 2 compacted away");
+  const updatedPlaceholder = harness.supabase.__getRows("pulse_job_expenses").find((e) => e.id === makeSyntheticUuid(9976));
+  assert.equal(updatedPlaceholder.row_offset, 1, "Placeholder compacted to offset 1");
+  assert.equal(updatedPlaceholder.slot_index, 2, "Placeholder compacted to slot 2");
+
+  // Bridge projection must also synthesize Col A/B/AI onto occupied project child rows when extra_fields lack them
+  const proj = projectPhase8ModelToTabGrid({
+    tabName: "Confirmed",
+    jobs: [
+      {
+        ...updatedJob,
+        sheet_child_row_count: 2,
+        extra_fields: {},
+      },
+    ],
+    invoicesByJobId: new Map(),
+    expensesByJobId: new Map([[updatedJob.id, harness.supabase.__getRows("pulse_job_expenses")]]),
+    retainerPeriodsByJobId: new Map(),
+  });
+  const baseR0 = Math.max(2, Number(updatedJob.sheet_row_num) || 2) - 1;
+  assert.equal(proj.valuesGrid[baseR0 + 1]?.[0], updatedJob.customer_name, "Projected occupied child row has Col A client");
+  assert.equal(proj.valuesGrid[baseR0 + 1]?.[1], updatedJob.job_name, "Projected occupied child row has Col B job name");
+  assert.equal(proj.valuesGrid[baseR0 + 1]?.[34], "Yes", "Projected occupied child row has Col AI VAT?");
+  assert.equal(proj.valuesGrid[baseR0 + 2]?.[0] ?? "", "", "Projected unoccupied trailing child row keeps Col A blank");
 });

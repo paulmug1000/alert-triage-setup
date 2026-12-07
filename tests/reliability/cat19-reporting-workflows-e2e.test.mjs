@@ -504,10 +504,10 @@ test("Cat19.1B: Overhead checkboxes stay anchored to category names when new acc
   });
 
   f.tables.pulse_outgoing_items = [
-    mkOutgoing(19111, 126, "600 - Office", 0, 500),
-    mkOutgoing(19112, 128, "Depreciation expense", 0, 100), // 1st duplicate (unchecked)
-    mkOutgoing(19113, 132, "620 - Unbudgeted Travel", 0, 250),
-    mkOutgoing(19114, 134, "510 - Freelance Delivery", 1, 800),
+    mkOutgoing(19111, 128, "600 - Office", 0, 500),
+    mkOutgoing(19112, 130, "Depreciation expense", 0, 100), // 1st duplicate (unchecked)
+    mkOutgoing(19113, 134, "620 - Unbudgeted Travel", 0, 250),
+    mkOutgoing(19114, 136, "510 - Freelance Delivery", 1, 800),
     mkOutgoing(19115, 224, "Depreciation expense", 0, 480), // 2nd duplicate (checked)
     mkOutgoing(19116, 227, "Total other expenses - non-del", 0, 1330, 1330, true),
   ];
@@ -580,12 +580,11 @@ test("Cat19.1B: Overhead checkboxes stay anchored to category names when new acc
   );
 
   // 2. Month 2: insert 3 new categories at top & middle of Outgoings, shifting every row's sheetRow!
-  const outRowsTable = h.supabase.__getRows("pulse_outgoing_items");
-  outRowsTable.push(
-    mkOutgoing(19131, 125, "000 - Brand New Top Category", 0, 0, 75),
+  await h.supabase.from("pulse_outgoing_items").insert([
+    mkOutgoing(19131, 126, "000 - Brand New Top Category", 0, 0, 75),
     mkOutgoing(19132, 127, "605 - Mid Inserted Marketing", 0, 0, 120),
-    mkOutgoing(19133, 130, "615 - Mid Inserted Legal", 0, 0, 90)
-  );
+    mkOutgoing(19133, 132, "615 - Mid Inserted Legal", 0, 0, 90),
+  ]);
   invalidateClientNativeCalcCache(f.clientName);
 
   const { req: m2GetReq, res: m2GetRes } = createMockReqRes({
@@ -609,10 +608,10 @@ test("Cat19.1B: Overhead checkboxes stay anchored to category names when new acc
   assert.equal(byAnchorM2.get("615 - mid inserted legal").checked, false, "New mid category 2 defaults unchecked");
 
   // 3. Wipe cached master_mgmt_rep_grid (forcing template fallback) and reload -> selections still survive!
-  const syncCfgRows = h.supabase.__getRows("pulse_master_sync_configs");
-  if (syncCfgRows[0]) {
-    syncCfgRows[0].master_mgmt_rep_grid = [];
-  }
+  await h.supabase
+    .from("pulse_master_sync_configs")
+    .update({ master_mgmt_rep_grid: [] })
+    .eq("client_id", f.clientId);
   const { req: wipeGetReq, res: wipeGetRes } = createMockReqRes({
     sessionUser: ADMIN_USER,
     body: { clientName: f.clientName, masterSheetId: f.masterSheetId, reportMonthKey: month2Key },
@@ -630,7 +629,9 @@ test("Cat19.1B: Overhead checkboxes stay anchored to category names when new acc
   for (const r of wipeGetRes.body.leftRows) {
     if (!r.isTotalRow) preShiftByName[r.categoryAnchorKey] = Boolean(r.checked);
   }
-  outRowsTable.push(mkOutgoing(19134, 124, "0000 - Concurrent Top Shift", 0, 0, 10));
+  await h.supabase.from("pulse_outgoing_items").insert([
+    mkOutgoing(19134, 129, "0000 - Concurrent Top Shift", 0, 0, 10),
+  ]);
   invalidateClientNativeCalcCache(f.clientName);
 
   const { req: addBudReq, res: addBudRes } = createMockReqRes({
@@ -669,8 +670,9 @@ test("Cat19.1B: Overhead checkboxes stay anchored to category names when new acc
   await handleEomConfirmOverheadExpenses(unchkConfReq, unchkConfRes, null);
   assert.equal(unchkConfRes.statusCode, 200);
   assert.equal(unchkConfRes.body.rightRows.length, 0);
+  const latestEomStateRow = h.supabase.__getRows("system_config").find((r) => r.key === "eom_reporting_control_state");
   assert.deepEqual(
-    eomStateRow?.value?.configsByClient?.[f.clientName]?.overheadCheckedCategories,
+    latestEomStateRow?.value?.configsByClient?.[f.clientName]?.overheadCheckedCategories,
     [],
     "Explicit empty array persisted when all categories unchecked"
   );

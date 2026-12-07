@@ -22,7 +22,7 @@
  * ============================================================================
  */
 
-import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
+import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
 import { buildMasterComparisonSeedGridsFromBundle } from "../relationalMasterService.js";
 import {
   evaluateRelationalDirDomain,
@@ -30,6 +30,7 @@ import {
 } from "../relationalComparisonEngine.js";
 import {
   classifyExpenseEntityTier,
+  classifyInvoiceEntityTier,
   generateAutoPlaceholderRef,
   isFixedScheduleRetainerEntity,
   normalizeJobItemsOrder,
@@ -628,7 +629,15 @@ export function auditAllOutgoingsGapsOnRepo(
 
           for (let tIdx = 0; tIdx < targetOffsets.length; tIdx++) {
             const off = targetOffsets[tIdx];
-            const slotExps = exps.filter((e) => (Number(e.row_offset) || 0) === off);
+            let slotExps = repo.getExpensesForJob(job.id).filter((e) => (Number(e.row_offset) || 0) === off);
+            if (!(periodOffsetsSet.size > 0 && off === 0)) {
+              const cCnt = compactExpenseBucketSlots_(repo, tabName, [job], 1, slotExps, { fixedRowOffset: off });
+              if (cCnt > 0) {
+                totalFixesCount += cCnt;
+                logDetails.push(`[${tabName}] Tidied Expense Slots: ${job.customer_name} | ${job.job_name}`);
+                slotExps = repo.getExpensesForJob(job.id).filter((e) => (Number(e.row_offset) || 0) === off);
+              }
+            }
             let realFilled = 0;
             const manualExps = [];
             for (const ex of slotExps) {
@@ -745,6 +754,39 @@ export function auditAllOutgoingsGapsOnRepo(
         }
 
         // Project or Variable Retainer Expense Gaps
+        const groupJobs = [job, ...siblings];
+        const rawChildCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
+        let effectivePrevChildCount = 0;
+        if (siblings.length === 0 && rawChildCount > 0) {
+          for (let off = 1; off <= rawChildCount; off++) {
+            const hasLabels =
+              !isCellEmptyStr_(job.extra_fields?.[`${off}:0`]) || !isCellEmptyStr_(job.extra_fields?.[`${off}:1`]);
+            const hasInv = invs.some(
+              (inv) => (Number(inv.row_offset) || 0) === off && !classifyInvoiceEntityTier(inv, isConfTab).isEmpty
+            );
+            const hasExp = exps.some(
+              (ex) => (Number(ex.row_offset) || 0) === off && !classifyExpenseEntityTier(ex).isEmpty
+            );
+            if (hasLabels || hasInv || hasExp) effectivePrevChildCount = off;
+          }
+        }
+        const groupRowCount = siblings.length > 0 ? groupJobs.length : 1 + effectivePrevChildCount;
+        const tidyCnt = compactExpenseBucketSlots_(repo, tabName, groupJobs, groupRowCount, exps);
+        if (tidyCnt > 0) {
+          totalFixesCount += tidyCnt;
+          logDetails.push(`[${tabName}] Tidied Expense Slots: ${job.customer_name} | ${job.job_name}`);
+          exps.length = 0;
+          for (const gJob of groupJobs) {
+            const gExps = [...repo.getExpensesForJob(gJob.id)].sort(
+              (a, b) =>
+                (Number(a.row_offset) || 0) - (Number(b.row_offset) || 0) ||
+                (Number(a.slot_index) || 0) - (Number(b.slot_index) || 0) ||
+                (Number(a.slot_order) || 0) - (Number(b.slot_order) || 0)
+            );
+            exps.push(...gExps);
+          }
+        }
+
         let parentDirectCost = parseMoneyLocal_(job.direct_costs);
         const nonAutoExps = [];
         const autoExps = [];
@@ -781,23 +823,26 @@ export function auditAllOutgoingsGapsOnRepo(
           }
         }
 
-        const prevChildCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
-        const groupGap = hasDates ? parentDirectCost - totalExpensed : 0;
-        if (groupGap <= 0.05) {
-          if (autoExps.length > 0) {
-            for (const a of autoExps) repo.removeExpense(a.job_id || job.id, a.id);
-            repo.markJobTabDirty(tabName);
-            totalFixesCount += prevChildCount > 0 || siblings.length > 0 ? autoExps.length : 1;
-            logDetails.push(`[${tabName}] Removed balanced Placeholder Gap(s): ${job.customer_name} | ${job.job_name}`);
-          }
-          if (prevChildCount > 0 && siblings.length === 0) {
+        const shrinkTrailingEmptyProjectRows_ = () => {
+          if (effectivePrevChildCount > 0 && siblings.length === 0) {
             const remExps = repo.getExpensesForJob(job.id);
-            const maxUsedInvOff = invs.reduce((mx, inv) => Math.max(mx, Number(inv.row_offset) || 0), 0);
-            const maxUsedExpOff = remExps.reduce((mx, ex) => Math.max(mx, Number(ex.row_offset) || 0), 0);
+            const maxUsedInvOff = invs.reduce(
+              (mx, inv) => (!classifyInvoiceEntityTier(inv, isConfTab).isEmpty ? Math.max(mx, Number(inv.row_offset) || 0) : mx),
+              0
+            );
+            const maxUsedExpOff = remExps.reduce(
+              (mx, ex) => (!classifyExpenseEntityTier(ex).isEmpty ? Math.max(mx, Number(ex.row_offset) || 0) : mx),
+              0
+            );
             const nextChildCount = Math.max(maxUsedInvOff, maxUsedExpOff);
-            if (nextChildCount < prevChildCount) {
-              const shrunk = prevChildCount - nextChildCount;
-              job.sheet_child_row_count = nextChildCount;
+            if (nextChildCount < effectivePrevChildCount) {
+              for (const gEx of remExps) {
+                if (classifyExpenseEntityTier(gEx).isEmpty && (Number(gEx.row_offset) || 0) > nextChildCount) {
+                  repo.removeExpense(job.id, gEx.id);
+                }
+              }
+              const shrunk = effectivePrevChildCount - nextChildCount;
+              syncProjectChildRowExtraFields(job, nextChildCount);
               repo.upsertJob(tabName, job);
               repo.markJobTabDirty(tabName);
               totalFixesCount += shrunk;
@@ -806,7 +851,9 @@ export function auditAllOutgoingsGapsOnRepo(
           } else if (siblings.length > 0) {
             for (let sIdx = siblings.length - 1; sIdx >= 0; sIdx--) {
               const sJob = siblings[sIdx];
-              if (repo.getInvoicesForJob(sJob.id).length === 0 && repo.getExpensesForJob(sJob.id).length === 0) {
+              const sHasInv = repo.getInvoicesForJob(sJob.id).some((inv) => !classifyInvoiceEntityTier(inv, isConfTab).isEmpty);
+              const sHasExp = repo.getExpensesForJob(sJob.id).some((ex) => !classifyExpenseEntityTier(ex).isEmpty);
+              if (!sHasInv && !sHasExp) {
                 repo.removeJob(sJob.id);
                 repo.markJobTabDirty(tabName);
                 totalFixesCount++;
@@ -815,6 +862,18 @@ export function auditAllOutgoingsGapsOnRepo(
               }
             }
           }
+        };
+
+        const isMultiRowGroup = effectivePrevChildCount > 0 || siblings.length > 0;
+        const groupGap = hasDates ? parentDirectCost - totalExpensed : 0;
+        if (groupGap <= 0.05) {
+          if (autoExps.length > 0) {
+            for (const a of autoExps) repo.removeExpense(a.job_id || job.id, a.id);
+            repo.markJobTabDirty(tabName);
+            totalFixesCount += isMultiRowGroup ? autoExps.length : 1;
+            logDetails.push(`[${tabName}] Removed balanced Placeholder Gap(s): ${job.customer_name} | ${job.job_name}`);
+          }
+          shrinkTrailingEmptyProjectRows_();
           continue;
         }
 
@@ -828,20 +887,14 @@ export function auditAllOutgoingsGapsOnRepo(
           latestRealDate
         );
 
-        const maxRowsCount = Math.max(1, Number(job.sheet_child_row_count) + 1, Math.ceil((nonAutoExps.length + allocations.length) / 3));
-        const slotsCap = Math.max(0, maxRowsCount * 3 - nonAutoExps.length);
-        const steps = Math.min(allocations.length, slotsCap);
-
-        let jobUpdated = false;
-        const nextAutoIds = new Set();
-        for (let idx = 0; idx < steps; idx++) {
-          const alloc = allocations[idx];
-          const existingAuto = autoExps[idx] || null;
-          let amt = round2_(alloc.amt);
-          if (idx === steps - 1 && allocations.length > steps) {
-            for (let j = idx + 1; j < allocations.length; j++) amt = round2_(amt + allocations[j].amt);
-          }
-          const rawPlanned = alloc.date instanceof Date ? new Date(alloc.date) : new Date(targetSeedDate);
+        const existingRowsCap = Math.max(0, groupRowCount * 3 - nonAutoExps.length);
+        const upsertOrCreateGroupSlot_ = (flatIdx, allocAmt, allocDate, existingAuto, descText) => {
+          const destRPos = Math.floor(flatIdx / 3);
+          const destSlot = flatIdx % 3;
+          const destJob = siblings.length > 0 ? (groupJobs[destRPos] || job) : job;
+          const destRowOffset = siblings.length > 0 ? 0 : destRPos;
+          const destSlotOrder = siblings.length > 0 ? destSlot : flatIdx;
+          const rawPlanned = allocDate instanceof Date ? new Date(allocDate) : new Date(targetSeedDate);
           rawPlanned.setHours(0, 0, 0, 0);
           let dateToWrite = rawPlanned < todayMidnight ? new Date(targetSeedDate) : new Date(rawPlanned);
           const exDate = existingAuto ? parseDateAnyLocal_(existingAuto.received_date) : null;
@@ -861,52 +914,161 @@ export function auditAllOutgoingsGapsOnRepo(
           }
 
           if (existingAuto) {
-            nextAutoIds.add(existingAuto.id);
-            if (Math.abs(parseMoneyLocal_(existingAuto.amount) - amt) > 0.01 || dateChanged) {
-              existingAuto.amount = amt;
+            const sameAmt = Math.abs(parseMoneyLocal_(existingAuto.amount) - allocAmt) <= 0.01;
+            const sameLoc =
+              (existingAuto.job_id || job.id) === destJob.id &&
+              (Number(existingAuto.row_offset) || 0) === destRowOffset &&
+              (Number(existingAuto.slot_index) || 0) === destSlot;
+            if (!sameAmt || dateChanged || !sameLoc) {
+              if ((existingAuto.job_id || job.id) !== destJob.id) {
+                repo.removeExpense(existingAuto.job_id || job.id, existingAuto.id);
+                existingAuto.job_id = destJob.id;
+              }
+              existingAuto.row_offset = destRowOffset;
+              existingAuto.slot_index = destSlot;
+              existingAuto.slot_order = destSlotOrder;
+              existingAuto.amount = allocAmt;
               if (dateChanged) existingAuto.received_date = formatShortDateLocal_(dateToWrite);
               repo.syncExpenseRawCells(existingAuto);
               repo.upsertExpense(existingAuto);
-              jobUpdated = true;
+              return { changed: !sameAmt || dateChanged, id: existingAuto.id };
             }
-          } else {
-            const created = createNewPlaceholderExpenseObj_(repo, job, {
-              amount: amt,
-              receivedDate: formatShortDateLocal_(dateToWrite),
-              desc: "Placeholder - Project Direct Cost",
-              rowOffset: null,
-              slotOrder: nonAutoExps.length + idx,
-            });
-            nextAutoIds.add(created.id);
-            repo.syncExpenseRawCells(created);
-            repo.upsertExpense(created);
-            jobUpdated = true;
+            return { changed: false, id: existingAuto.id };
           }
-        }
-        for (const a of autoExps) {
-          if (!nextAutoIds.has(a.id)) {
-            repo.removeExpense(job.id, a.id);
-            jobUpdated = true;
-          }
-        }
+          const created = createNewPlaceholderExpenseObj_(repo, destJob, {
+            amount: allocAmt,
+            receivedDate: formatShortDateLocal_(dateToWrite),
+            desc: descText,
+            rowOffset: destRowOffset,
+            slotIndex: destSlot,
+            slotOrder: destSlotOrder,
+          });
+          repo.syncExpenseRawCells(created);
+          repo.upsertExpense(created);
+          return { changed: true, id: created.id };
+        };
 
-        const norm = normalizeJobItemsOrder({
-          tabName,
-          job,
-          retainerPeriods: periods,
-          seriesRecord: (job.retainer_series_id || job.series_id) ? repo.seriesById.get(job.retainer_series_id || job.series_id) : null,
-          invoices: invs,
-          expenses: repo.getExpensesForJob(job.id),
-          kinds: ["expense"],
-        });
-        for (const ne of norm.expenses) {
-          repo.syncExpenseRawCells(ne);
-          repo.upsertExpense(ne);
-        }
-        if (jobUpdated) {
-          repo.markJobTabDirty(tabName);
-          totalFixesCount++;
-          logDetails.push(`[${tabName}] Gap-audited Direct Costs for ${job.customer_name} | ${job.job_name}`);
+        if (isMultiRowGroup) {
+          if (existingRowsCap >= allocations.length) {
+            let slotUpdates = 0;
+            const nextAutoIds = new Set();
+            for (let idx = 0; idx < allocations.length; idx++) {
+              const alloc = allocations[idx];
+              const res = upsertOrCreateGroupSlot_(
+                nonAutoExps.length + idx,
+                round2_(alloc.amt),
+                alloc.date,
+                autoExps[idx] || null,
+                "Placeholder Entry - Project Direct Cost"
+              );
+              nextAutoIds.add(res.id);
+              if (res.changed) slotUpdates++;
+            }
+            for (const a of autoExps) {
+              if (!nextAutoIds.has(a.id)) {
+                repo.removeExpense(a.job_id || job.id, a.id);
+                slotUpdates++;
+              }
+            }
+            if (slotUpdates > 0) {
+              repo.markJobTabDirty(tabName);
+              totalFixesCount += slotUpdates;
+              logDetails.push(`[${tabName}] Gap-audited Direct Costs for ${job.customer_name} | ${job.job_name}`);
+            }
+            shrinkTrailingEmptyProjectRows_();
+          } else {
+            const targetGroupJob = siblings.length > 0 ? groupJobs[groupJobs.length - 1] : job;
+            const newChildOff = siblings.length > 0 ? 1 : effectivePrevChildCount + 1;
+            const fourthMonthStart = new Date(startDate.getFullYear(), startDate.getMonth() + 3, retainerDayVal);
+            const overflowRules = calculateProjectSplit_(
+              groupGap,
+              expenseLogicMode,
+              fourthMonthStart,
+              endDate,
+              retainerDayVal,
+              0,
+              latestRealDate
+            );
+            for (let idx = 0; idx < Math.min(3, overflowRules.length); idx++) {
+              const rule = overflowRules[idx];
+              const rawPlanned = rule.date instanceof Date ? new Date(rule.date) : new Date(targetSeedDate);
+              rawPlanned.setHours(0, 0, 0, 0);
+              const safeRuleDate = rawPlanned < todayMidnight ? new Date(targetSeedDate) : new Date(rawPlanned);
+              const created = createNewPlaceholderExpenseObj_(repo, targetGroupJob, {
+                amount: round2_(rule.amt),
+                receivedDate: formatShortDateLocal_(safeRuleDate),
+                desc: "Placeholder Entry - Project Direct Cost",
+                rowOffset: newChildOff,
+                slotIndex: idx,
+                slotOrder: (nonAutoExps.length || 0) + idx,
+              });
+              repo.syncExpenseRawCells(created);
+              repo.upsertExpense(created);
+            }
+            syncProjectChildRowExtraFields(targetGroupJob, newChildOff);
+            repo.upsertJob(tabName, targetGroupJob);
+            repo.markJobTabDirty(tabName);
+            totalFixesCount += 1;
+            logDetails.push(`[${tabName}] Allocated Overflow Project Row Direct Cost for ${job.customer_name} | ${job.job_name}`);
+          }
+        } else {
+          const availableSlotsHere = Math.max(0, 3 - nonAutoExps.length);
+          const currentRules = allocations.slice(0, availableSlotsHere);
+          const overflowRules = allocations.slice(availableSlotsHere);
+          const overflowAmt = overflowRules.reduce((sum, r) => sum + (Number(r.amt) || 0), 0);
+          let rowWasUpdated = false;
+          const nextAutoIds = new Set();
+          for (let idx = 0; idx < currentRules.length; idx++) {
+            const alloc = currentRules[idx];
+            const res = upsertOrCreateGroupSlot_(
+              nonAutoExps.length + idx,
+              round2_(alloc.amt),
+              alloc.date,
+              autoExps[idx] || null,
+              "Placeholder Entry - Project Direct Cost"
+            );
+            nextAutoIds.add(res.id);
+            if (res.changed) rowWasUpdated = true;
+          }
+          for (const a of autoExps) {
+            if (!nextAutoIds.has(a.id)) {
+              repo.removeExpense(job.id, a.id);
+              rowWasUpdated = true;
+            }
+          }
+          if (rowWasUpdated) {
+            repo.markJobTabDirty(tabName);
+            totalFixesCount += 1;
+            logDetails.push(`[${tabName}] Gap-audited Direct Costs for ${job.customer_name} | ${job.job_name}`);
+          }
+          if (overflowAmt > 0.05) {
+            const fourthMonthStart = new Date(startDate.getFullYear(), startDate.getMonth() + 3, retainerDayVal);
+            const childRules =
+              overflowRules.length > 0
+                ? overflowRules
+                : calculateProjectSplit_(overflowAmt, expenseLogicMode, fourthMonthStart, endDate, retainerDayVal, 0, latestRealDate);
+            for (let idx = 0; idx < Math.min(3, childRules.length); idx++) {
+              const rule = childRules[idx];
+              const rawPlanned = rule.date instanceof Date ? new Date(rule.date) : new Date(targetSeedDate);
+              rawPlanned.setHours(0, 0, 0, 0);
+              const safeRuleDate = rawPlanned < todayMidnight ? new Date(targetSeedDate) : new Date(rawPlanned);
+              const created = createNewPlaceholderExpenseObj_(repo, job, {
+                amount: round2_(rule.amt),
+                receivedDate: formatShortDateLocal_(safeRuleDate),
+                desc: "Placeholder Entry - Project Direct Cost",
+                rowOffset: 1,
+                slotIndex: idx,
+                slotOrder: 3 + idx,
+              });
+              repo.syncExpenseRawCells(created);
+              repo.upsertExpense(created);
+            }
+            syncProjectChildRowExtraFields(job, 1);
+            repo.upsertJob(tabName, job);
+            repo.markJobTabDirty(tabName);
+            totalFixesCount += 1;
+            logDetails.push(`[${tabName}] Allocated Overflow Project Row Direct Cost for ${job.customer_name} | ${job.job_name}`);
+          }
         }
       }
     }
@@ -919,11 +1081,109 @@ export function auditAllOutgoingsGapsOnRepo(
   return { count: totalFixesCount, strictCount: strictGapCount, logs: logDetails };
 }
 
+function compactExpenseBucketSlots_(repo, tabName, groupJobs = [], rowCount = 1, expsInBucket = [], { fixedRowOffset = null } = {}) {
+  if (!groupJobs || groupJobs.length === 0 || rowCount <= 0) return 0;
+  const entries = Array.from({ length: rowCount * 3 }, (_, idx) => ({
+    rPos: Math.floor(idx / 3),
+    sIdx: idx % 3,
+    origOrder: idx,
+    tier: 3,
+    isEmpty: true,
+    exp: null,
+  }));
+  const jobRowByJobId = new Map(groupJobs.map((g, idx) => [g.id, idx]));
+  const overflowNonEmpty = [];
+  const emptyGhosts = [];
+
+  for (const ex of expsInBucket || []) {
+    const cls = classifyExpenseEntityTier(ex);
+    if (cls.isEmpty) {
+      emptyGhosts.push(ex);
+      continue;
+    }
+    const rPos =
+      fixedRowOffset !== null
+        ? 0
+        : groupJobs.length > 1
+          ? (jobRowByJobId.get(ex.job_id) ?? 0)
+          : Math.min(rowCount - 1, Math.max(0, Number(ex.row_offset) || 0));
+    const sIdx = Number(ex.slot_index);
+    const flatIdx = Number.isInteger(sIdx) && sIdx >= 0 && sIdx < 3 ? rPos * 3 + sIdx : -1;
+    if (flatIdx >= 0 && flatIdx < entries.length && entries[flatIdx].isEmpty) {
+      entries[flatIdx] = {
+        rPos: Math.floor(flatIdx / 3),
+        sIdx: flatIdx % 3,
+        origOrder: flatIdx,
+        tier: cls.tier,
+        isEmpty: false,
+        exp: ex,
+      };
+    } else {
+      overflowNonEmpty.push({ tier: cls.tier, exp: ex });
+    }
+  }
+
+  for (const item of overflowNonEmpty) {
+    const freeIdx = entries.findIndex((e) => e.isEmpty);
+    if (freeIdx !== -1) {
+      entries[freeIdx] = {
+        rPos: Math.floor(freeIdx / 3),
+        sIdx: freeIdx % 3,
+        origOrder: freeIdx,
+        tier: item.tier,
+        isEmpty: false,
+        exp: item.exp,
+      };
+    }
+  }
+
+  const sorted = [...entries].sort((a, b) => a.tier - b.tier || a.origOrder - b.origOrder);
+  const needsCompaction = sorted.some((src, idx) => {
+    const dest = entries[idx];
+    if (src.rPos === dest.rPos && src.sIdx === dest.sIdx) return false;
+    if (src.isEmpty && dest.isEmpty) return false;
+    return true;
+  });
+  if (!needsCompaction) return 0;
+
+  let compactedUpdates = 0;
+  for (let idx = 0; idx < entries.length; idx++) {
+    const dest = entries[idx];
+    const src = sorted[idx];
+    if (src.rPos === dest.rPos && src.sIdx === dest.sIdx) continue;
+    if (src.isEmpty && dest.isEmpty) continue;
+    if (!src.isEmpty && src.exp) {
+      const ex = src.exp;
+      if (groupJobs.length > 1) {
+        if ((ex.job_id || groupJobs[0]?.id) !== groupJobs[dest.rPos].id) {
+          repo.removeExpense(ex.job_id || groupJobs[0]?.id, ex.id);
+          ex.job_id = groupJobs[dest.rPos].id;
+        }
+        ex.row_offset = 0;
+        ex.slot_index = dest.sIdx;
+        ex.slot_order = dest.sIdx;
+      } else {
+        ex.row_offset = fixedRowOffset !== null ? fixedRowOffset : dest.rPos;
+        ex.slot_index = dest.sIdx;
+        ex.slot_order = fixedRowOffset !== null ? fixedRowOffset * 3 + dest.sIdx : idx;
+      }
+      repo.syncExpenseRawCells(ex);
+      repo.upsertExpense(ex);
+    }
+    compactedUpdates++;
+  }
+  for (const gEx of emptyGhosts) {
+    repo.removeExpense(gEx.job_id || groupJobs[0]?.id, gEx.id);
+  }
+  if (compactedUpdates > 0) repo.markJobTabDirty(tabName);
+  return compactedUpdates;
+}
+
 function isCellEmptyStr_(v) {
   return v === null || v === undefined || String(v).trim() === "";
 }
 
-function createNewPlaceholderExpenseObj_(repo, job, { amount, receivedDate, desc, rowOffset = null, slotOrder = 0 }) {
+function createNewPlaceholderExpenseObj_(repo, job, { amount, receivedDate, desc, rowOffset = null, slotIndex = null, slotOrder = 0 }) {
   return {
     id: repo.newUuid(),
     client_id: repo.clientId,
@@ -932,7 +1192,7 @@ function createNewPlaceholderExpenseObj_(repo, job, { amount, receivedDate, desc
     retainer_period_id: null,
     accounting_direct_cost_id: null,
     row_offset: rowOffset,
-    slot_index: rowOffset != null ? 0 : null,
+    slot_index: slotIndex !== null ? slotIndex : rowOffset != null ? 0 : null,
     slot_order: slotOrder,
     description: desc || "Placeholder - Direct Cost",
     amount: round2_(amount),

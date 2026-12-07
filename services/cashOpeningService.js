@@ -48,6 +48,7 @@ import {
 } from "./relationalReconService.js";
 import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
 import { isDirectRelationalWriteEnabled, saveCashBatchDirect } from "./relationalWorkspaceService.js";
+import { syncEomCachedBankAccountsForClient } from "./eomToolsCore.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -85,7 +86,7 @@ function normalizeStr(s) {
 /**
  * Extracts cash/bank account rows from a QuickBooks BalanceSheet report JSON.
  */
-function parseQuickBooksBalanceSheetBankAccounts(reportJson) {
+export function parseQuickBooksBalanceSheetBankAccounts(reportJson) {
   const accounts = [];
   const rootRows = reportJson?.Rows?.Row || [];
 
@@ -98,6 +99,24 @@ function parseQuickBooksBalanceSheetBankAccounts(reportJson) {
       /\bbank\b|\bcash\b|\bcash at bank\b|\bchecking\b|\bsavings\b/i.test(hdrTitle);
 
     if (row.type === "Section" && Array.isArray(row.Rows?.Row)) {
+      if (inBankSection && Array.isArray(row.Header?.ColData) && row.Header.ColData.length >= 2) {
+        const hdrId = String(row.Header.ColData[0]?.id || "").trim();
+        const hdrName = String(row.Header.ColData[0]?.value || "").trim();
+        const rawHdrVal = row.Header.ColData[row.Header.ColData.length - 1]?.value;
+        const hdrNum = parseFloat(String(rawHdrVal ?? "").replace(/,/g, ""));
+        if (hdrId && hdrName && !/^total\b/i.test(hdrName) && Number.isFinite(hdrNum)) {
+          accounts.push({
+            accountId: hdrId,
+            accountName: hdrName,
+            statementBalance: null,
+            closingXeroBalance: round2(hdrNum),
+            difference: 0,
+            hasStatementBalance: false,
+            isReconciled: false,
+            included: true,
+          });
+        }
+      }
       row.Rows.Row.forEach((child) => walk(child, isBankGroup));
       return;
     }
@@ -165,8 +184,12 @@ export async function fetchAccountingBankBalancesForMonth({ clientName, masterSh
 
   let cashAcctPairs = [];
   let nonCashAcctPairs = [];
+  let currencySymbol = "£";
   if (usePureRelReads) {
     const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+    if (tki?.currency_symbol) {
+      currencySymbol = String(tki.currency_symbol).trim() || "£";
+    }
     cashAcctPairs = (Array.isArray(tki?.bank_account_details) ? tki.bank_account_details : [])
       .map((a) => ({ name: String(a?.name || "").trim(), id: String(a?.id || "").trim() }))
       .filter((p) => p.name || p.id);
@@ -322,6 +345,7 @@ export async function fetchAccountingBankBalancesForMonth({ clientName, masterSh
     monthKey: cleanMonthKey,
     asOfLabel,
     accountingTool: auth.tool,
+    currencySymbol,
     status,
     accounts,
     statementTotal,
@@ -1241,6 +1265,11 @@ export async function saveSetupBankAccounts({
           }).catch((reconErr) => {
             console.warn("⚠️ saveSetupBankAccounts pulse_recon_configs sync warning:", reconErr.message);
           }),
+          syncEomCachedBankAccountsForClient(
+            flushTargetClient,
+            cleanCashDetails.map((a) => a.name),
+            "setup_bank_accounts"
+          ).catch(() => {}),
         ]);
         invalidateTenantKeyInfoCache(flushTargetClient, flushCtx.clientId);
         invalidateClientRelationalReconCache(flushTargetClient);

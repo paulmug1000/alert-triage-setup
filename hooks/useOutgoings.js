@@ -48,11 +48,29 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
   );
   const [outgoingsEditCell, setOutgoingsEditCell] = useState(null);
   const [directCostsEditSlot, setDirectCostsEditSlot] = useState(null);
+  const isExpAssignedInSet = (exp, assignedSet) => {
+    if (!assignedSet || assignedSet.size === 0) return false;
+    const rawId = String(exp?.appId ?? "").trim();
+    if (!rawId) return false;
+    const cleanId = rawId.replace(/^#/, "");
+    return (
+      assignedSet.has(exp.appId) ||
+      assignedSet.has(rawId) ||
+      assignedSet.has(cleanId) ||
+      assignedSet.has(cleanId.toLowerCase()) ||
+      assignedSet.has(`#${cleanId}`)
+    );
+  };
+
   const [outgoingsInbox, setOutgoingsInbox] = useState(() => {
     if (initialClient?.clientSheetId) {
       const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
       const cached = getCachedClientData(cleanId, "outgoings_inbox");
-      if (cached?.data?.inbox) return cached.data.inbox;
+      if (cached?.data?.inbox) {
+        const serverAssigned = assignedByClient?.[initialClient.clientName] || new Set();
+        const currentAssigned = new Set([...(assignedAppIds || []), ...serverAssigned]);
+        return cached.data.inbox.filter((exp) => !isExpAssignedInSet(exp, currentAssigned));
+      }
     }
     return [];
   });
@@ -155,7 +173,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
     if (hasInboxCached) {
       const serverAssigned = assignedByClient[client.clientName] || new Set();
       const currentAssigned = new Set([...assignedAppIds, ...serverAssigned]);
-      const freshInbox = (cachedInbox.data.inbox || []).filter(exp => !currentAssigned.has(exp.appId));
+      const freshInbox = (cachedInbox.data.inbox || []).filter(exp => !isExpAssignedInSet(exp, currentAssigned));
       setOutgoingsInbox(freshInbox);
       if (!silent) setOutgoingsInboxLoading(false);
     } else if (!silent) {
@@ -208,7 +226,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
         console.warn("Outgoings inbox: GAS lock active -", inboxData.lockMessage);
         const serverAssigned = assignedByClient[client.clientName] || new Set();
         const currentAssigned = new Set([...assignedAppIds, ...serverAssigned]);
-        const freshInbox = (inboxData.inbox || []).filter(exp => !currentAssigned.has(exp.appId));
+        const freshInbox = (inboxData.inbox || []).filter(exp => !isExpAssignedInSet(exp, currentAssigned));
         setOutgoingsInbox(freshInbox);
       } else {
         const allInboxIds = new Set((inboxData.inbox || []).map(e => e.appId));
@@ -282,7 +300,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
           ...Array.from(assignedAppIds).filter(id => shouldKeepAssignedId(id)),
           ...Array.from(serverAssigned).filter(id => shouldKeepAssignedId(id)),
         ]);
-        const freshInbox = (inboxData.inbox || []).filter(exp => !currentAssigned.has(exp.appId));
+        const freshInbox = (inboxData.inbox || []).filter(exp => !isExpAssignedInSet(exp, currentAssigned));
         setOutgoingsInbox(freshInbox);
       }
     };

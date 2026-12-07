@@ -36,7 +36,7 @@ import {
 } from "../../services/systemConfig";
 import {
   handleGetAllClients, handleGetAssignedExpenses, handleMarkExpenseAssigned,
-  handlePruneAssignedExpenses, handleGetOutgoingsInbox, handleGetInvoicesInbox, handleGetInvoiceDetails, handleGetExpenseDetails,
+  handlePruneAssignedExpenses, handleRemoveAssignedExpense, handleGetOutgoingsInbox, handleGetInvoicesInbox, handleGetInvoiceDetails, handleGetExpenseDetails,
   handleCreateOutgoingsVendor, handleUpdateOutgoingsVendor, handleGetOutgoings, handleGetDirectCostsJobs,
   handleGetInvoiceJobs, handleGetAllClientJobs, handleUpdateJobField, handleUpdateJobFields,
   handleAssignExpenseToJob, handleUpdateExpenseSlot, handleMoveExpenseToJob, handleAssignInvoiceToJob,
@@ -311,6 +311,7 @@ export default async function handler(req, res) {
       set_making_up_cos_target: ["outgoings", "views", "settings"],
       mark_expense_assigned: ["outgoings", "cash"],
       prune_assigned_expenses: ["outgoings", "cash"],
+      remove_assigned_expense: ["outgoings", "cash"],
       delete_invoice_from_pulse: ["invoices", "jobs", "cash"],
       eom_add_zero_budget_category: ["budget", "expenses", "views"],
       set_recon_month_ready: ["outgoings", "expenses", "cash", "views"],
@@ -890,6 +891,8 @@ export default async function handler(req, res) {
       return await handleMarkExpenseAssigned(req, res, sheets);
     } else if (action === "prune_assigned_expenses") {
       return await handlePruneAssignedExpenses(req, res, sheets);
+    } else if (action === "remove_assigned_expense") {
+      return await handleRemoveAssignedExpense(req, res, sheets);
     } else if (action === "get_outgoings_inbox") {
       return await handleGetOutgoingsInbox(req, res, sheets);
     } else if (action === "get_invoices_inbox") {
@@ -2110,7 +2113,7 @@ export default async function handler(req, res) {
       return await handleEomSaveCashBalance(req, res, sheets);
     } else if (action === "eom_autofetch_cash_balances") {
       const rlKey = sessionUser?.email || getTrustedClientIp(req);
-      const rl = await checkRateLimit("eom-autofetch-cash-balances", rlKey, 15, 60);
+      const rl = await checkRateLimit("eom-autofetch-cash-balances", rlKey, 30, 60);
       if (!rl.allowed) {
         return res.status(429).json({ success: false, error: "Too many cash auto-fetch requests. Please slow down and try again." });
       }

@@ -12,8 +12,10 @@ try {
 // connection leaks during Next.js Fast Refresh hot reloads.
 export const redisClient = global._redisClient || createClient({
   url: process.env.REDIS_URL,
+  pingInterval: 30000,
   socket: {
     family: 4,
+    keepAlive: 5000,
     rejectUnauthorized: process.env.REDIS_REJECT_UNAUTHORIZED === "false" ? false : true,
     connectTimeout: 15000 // Extended to 15s to see if it's just a slow cold start
   }
@@ -94,4 +96,27 @@ export async function scanRedisKeys(pattern, count = 250) {
     return [];
   }
   return [...new Set(matched)];
+}
+
+/**
+ * Bounds any Redis command promise with a hard timeout so half-open sockets fail
+ * over to DB/memory within a couple seconds instead of hanging a serverless handler.
+ */
+export async function withRedisTimeout(promiseOrFn, timeoutMs = 2500, label = "redis") {
+  const workPromise = Promise.resolve().then(() =>
+    typeof promiseOrFn === "function" ? promiseOrFn() : promiseOrFn
+  );
+  const ms = Math.max(50, Number(timeoutMs) || 2500);
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`Redis ${label} timed out after ${ms}ms`));
+    }, ms);
+    if (typeof timer?.unref === "function") timer.unref();
+  });
+  try {
+    return await Promise.race([workPromise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }

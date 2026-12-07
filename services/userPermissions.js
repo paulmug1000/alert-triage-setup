@@ -1,5 +1,5 @@
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
-import { redisClient } from "./redisClient.js";
+import { redisClient, withRedisTimeout } from "./redisClient.js";
 import {
   getSupabaseAdmin,
   isSupabaseConfigured,
@@ -111,9 +111,9 @@ export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, by
   const runLoad = async () => {
     const loadNow = Date.now();
     // Try Redis cache
-    if (!bypassCache) {
+    if (!bypassCache && redisClient?.isOpen) {
       try {
-        const cached = await redisClient.get(REDIS_USERS_KEY);
+        const cached = await withRedisTimeout(() => redisClient.get(REDIS_USERS_KEY), 2000, "users_get");
         if (cached) {
           const parsed = JSON.parse(cached);
           _usersMemoryCache = parsed;
@@ -159,7 +159,9 @@ export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, by
           _usersMemoryCache = users;
           _usersCachedAt = loadNow;
           try {
-            await redisClient.set(REDIS_USERS_KEY, JSON.stringify(users), { EX: REDIS_USERS_TTL_SECS });
+            if (redisClient?.isOpen) {
+              await withRedisTimeout(() => redisClient.set(REDIS_USERS_KEY, JSON.stringify(users), { EX: REDIS_USERS_TTL_SECS }), 2000, "users_set");
+            }
           } catch (_) { }
           return users;
         }
@@ -224,7 +226,9 @@ export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, by
       _usersCachedAt = loadNow;
       // Save to Redis
       try {
-        await redisClient.set(REDIS_USERS_KEY, JSON.stringify(users), { EX: REDIS_USERS_TTL_SECS });
+        if (redisClient?.isOpen) {
+          await withRedisTimeout(() => redisClient.set(REDIS_USERS_KEY, JSON.stringify(users), { EX: REDIS_USERS_TTL_SECS }), 2000, "users_set");
+        }
       } catch (e) {
         console.warn("⚠️ Redis set users cache error:", e.message);
       }

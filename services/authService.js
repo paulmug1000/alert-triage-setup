@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import nodemailer from "nodemailer";
 import jwt from "jsonwebtoken";
-import { redisClient, ensureRedisConnected } from "./redisClient.js";
+import { redisClient, ensureRedisConnected, withRedisTimeout } from "./redisClient.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { getAllUsers, getUserByEmail, updateUserLastLogin, getCanonicalAcSheetId, isUserAuthorizedForClient, isReadOnlySession, USER_REVOKED_AT_PREFIX } from "./userPermissions.js";
 import { unwrapRequestSheetIds, installSheetIdBoundary } from "./sheetTokenService.js";
@@ -212,10 +212,13 @@ export async function checkRateLimit(bucket, identifier, maxRequests = 60, windo
   try {
     if (!redisClient?.isOpen) await ensureRedisConnected(1000).catch(() => false);
     if (!redisClient?.isOpen) return checkMemoryRateLimit_(key, maxRequests, windowSecs);
-    let count = await evalRateLimitLua_(key, ttl);
+    let count = await withRedisTimeout(() => evalRateLimitLua_(key, ttl), 2500, "rate_limit");
     if (!Number.isFinite(count) || count <= 0) {
-      count = await redisClient.incr(key);
-      if (count === 1) await redisClient.expire(key, ttl);
+      count = await withRedisTimeout(async () => {
+        const c = await redisClient.incr(key);
+        if (c === 1) await redisClient.expire(key, ttl);
+        return c;
+      }, 2500, "rate_limit_incr");
     }
     return { allowed: count <= maxRequests, count };
   } catch (err) {
@@ -889,7 +892,7 @@ export async function isSessionJtiRevoked(jti) {
   try {
     await ensureRedisConnected(400);
     if (!redisClient?.isOpen) return false;
-    const val = await redisClient.get(`pma:revoked_jti:${String(jti)}`);
+    const val = await withRedisTimeout(() => redisClient.get(`pma:revoked_jti:${String(jti)}`), 2500, "session_check");
     return Boolean(val);
   } catch {
     return false;
@@ -994,10 +997,10 @@ export async function resolveLiveSessionUser(req, res = null, { sheets = null, b
     const [jtiRevoked, revHash, revokedAtRaw, initialUsers] = await Promise.all([
       sessionUser._jti ? isSessionJtiRevoked(sessionUser._jti) : Promise.resolve(false),
       !sessionUser._jti && sessionUser._rawTokenHash && redisClient?.isOpen
-        ? redisClient.get(`pma:revoked_tok_hash:${sessionUser._rawTokenHash}`).catch(() => null)
+        ? withRedisTimeout(() => redisClient.get(`pma:revoked_tok_hash:${sessionUser._rawTokenHash}`), 2500, "session_hash").catch(() => null)
         : Promise.resolve(null),
       redisClient?.isOpen
-        ? redisClient.get(`${USER_REVOKED_AT_PREFIX}${normEmail}`).catch(() => null)
+        ? withRedisTimeout(() => redisClient.get(`${USER_REVOKED_AT_PREFIX}${normEmail}`), 2500, "session_revoked_at").catch(() => null)
         : Promise.resolve(null),
       getAllUsers(sheets, getCanonicalAcSheetId(), forceDirBypass),
     ]);

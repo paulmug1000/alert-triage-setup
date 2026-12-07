@@ -323,7 +323,7 @@ export default function OutgoingsView({
 
   const {
     automationCommanderSheetId, assignedAppIds, assignedByClient,
-    setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, addAssignedAppId,
+    setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, addAssignedAppId, removeAssignedAppId,
     invalidateCachedClientData,
   } = useAppGlobals();
   const { clientsWithFlags, setClientsWithFlags, setClientAlerts, sessionId } = useTriage();
@@ -782,10 +782,29 @@ export default function OutgoingsView({
   }, [setClientsWithFlags, isPassThroughScreen]);
 
   useEffect(() => {
-    if (outgoingsClient && !outgoingsLoading && !outgoingsInboxLoading && outgoingsData && displayedInbox.length === 0) {
+    if (
+      outgoingsClient &&
+      !outgoingsLoading &&
+      !outgoingsInboxLoading &&
+      !directCostsSavingCell &&
+      !savingContractorCellKey &&
+      !replacingCellAction &&
+      outgoingsData &&
+      displayedInbox.length === 0
+    ) {
       markClientCleared(outgoingsClient.clientName);
     }
-  }, [displayedInbox.length, outgoingsClient, outgoingsLoading, outgoingsInboxLoading, outgoingsData, markClientCleared]);
+  }, [
+    displayedInbox.length,
+    outgoingsClient,
+    outgoingsLoading,
+    outgoingsInboxLoading,
+    directCostsSavingCell,
+    savingContractorCellKey,
+    replacingCellAction,
+    outgoingsData,
+    markClientCleared,
+  ]);
 
   useEffect(() => {
     if (outgoingsClient?.clientSheetId && !directCostsJobs && !directCostsLoading && (effectiveSubTab === "directCosts" || outgoingsData)) {
@@ -821,7 +840,7 @@ export default function OutgoingsView({
   };
 
   const executeExpensePlacement = async (job, toPlace, rowNum, slotNum, createNewRow = false, cellSavingKey = null) => {
-    if (!toPlace || toPlace.length === 0) return;
+    if (!toPlace || toPlace.length === 0 || directCostsSavingCell) return;
     const savingKey = cellSavingKey || (createNewRow ? getNewRowSavingKey(job) : `${rowNum}-${slotNum}`);
     setDirectCostsSavingCell(savingKey);
 
@@ -830,11 +849,14 @@ export default function OutgoingsView({
     setOutgoingsInbox(prev => prev.filter(e => !placedIds.has(e.appId)));
 
     const jobLastRow = job.rows[job.rows.length - 1]?.rowNum;
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 45000);
 
     try {
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           action: "assign_expense_to_job",
           sessionId,
@@ -910,10 +932,14 @@ export default function OutgoingsView({
     } catch (e) {
       console.error("assign_expense_to_job error:", e);
       setOutgoingsInbox(prevInbox);
-      const rawMsg = e?.message || "Failed to place expense on job.";
+      const rawMsg =
+        e?.name === "AbortError"
+          ? "Saving timed out. Please refresh to check whether the expense was placed, then try again."
+          : (e?.message || "Failed to place expense on job.");
       const safeMsg = isAdmin ? rawMsg : sanitizeSpreadsheetTerms(rawMsg);
       alert(safeMsg);
     } finally {
+      window.clearTimeout(timeoutId);
       setDirectCostsSavingCell(null);
     }
   };
@@ -2460,6 +2486,9 @@ export default function OutgoingsView({
           updateCell={updateCell}
           updateCellsBatch={updateCellsBatch}
           onReturnToInbox={(exp) => {
+            if (exp?.appId && removeAssignedAppId) {
+              removeAssignedAppId(exp.appId, outgoingsClient?.clientName);
+            }
             setOutgoingsInbox(prev => {
               if (prev.some(e => e.appId === exp.appId)) return prev;
               return [...prev, exp];

@@ -58,6 +58,8 @@ export function useEoM(sessionId) {
     return eomWorkMonthToTargetMonth(currentWorkMonthKey);
   });
   const [eomBankAccountsByClient, setEomBankAccountsByClient] = useState(null);
+  const [eomBankAccountDetailsByClient, setEomBankAccountDetailsByClient] = useState({});
+  const [eomCurrencySymbolByClient, setEomCurrencySymbolByClient] = useState({});
   const [eomBankAccountsLoadedAt, setEomBankAccountsLoadedAt] = useState("");
   const [eomBankAccountsLoading, setEomBankAccountsLoading] = useState(false);
   const [eomBankAccountsLoadResult, setEomBankAccountsLoadResult] = useState(null);
@@ -115,7 +117,10 @@ export function useEoM(sessionId) {
     eomTemplateDraft, setEomTemplateDraft, eomAddingNewTemplate, setEomAddingNewTemplate, eomNewTplName, setEomNewTplName,
     eomNewTplNotes, setEomNewTplNotes, eomNewTplLinkedFunction, setEomNewTplLinkedFunction, eomNewTplAlertCategories, setEomNewTplAlertCategories,
     eomAddingNewTemplateSaving, setEomAddingNewTemplateSaving, eomCashSubView, setEomCashSubView, eomCashMonthKey, setEomCashMonthKey,
-    eomBankAccountsByClient, setEomBankAccountsByClient, eomBankAccountsLoadedAt, setEomBankAccountsLoadedAt, eomBankAccountsLoading, setEomBankAccountsLoading,
+    eomBankAccountsByClient, setEomBankAccountsByClient,
+    eomBankAccountDetailsByClient, setEomBankAccountDetailsByClient,
+    eomCurrencySymbolByClient, setEomCurrencySymbolByClient,
+    eomBankAccountsLoadedAt, setEomBankAccountsLoadedAt, eomBankAccountsLoading, setEomBankAccountsLoading,
     eomBankAccountsLoadResult, setEomBankAccountsLoadResult, eomCashCompletedClients, setEomCashCompletedClients, eomCashProgressLoading, setEomCashProgressLoading,
     eomCashFlowQueue, setEomCashFlowQueue, eomCashFlowIndex, setEomCashFlowIndex, eomCashEntryClient, setEomCashEntryClient,
     eomCashEntryAmounts, setEomCashEntryAmounts, eomCashSaveStatus, setEomCashSaveStatus, eomCashSaveError, setEomCashSaveError,

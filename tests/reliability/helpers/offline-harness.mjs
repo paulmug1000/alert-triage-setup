@@ -298,6 +298,20 @@ export async function scanRedisKeys(pattern, count = 250) {
   const res = await globalThis._redisClient.scan(0, { MATCH: pattern, COUNT: count });
   return Array.isArray(res?.keys) ? res.keys : [];
 }
+export async function withRedisTimeout(promiseOrFn, timeoutMs = 2500, label = "redis") {
+  const workPromise = Promise.resolve().then(() => (typeof promiseOrFn === "function" ? promiseOrFn() : promiseOrFn));
+  const ms = Math.max(50, Number(timeoutMs) || 2500);
+  let timer;
+  const timeoutPromise = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(\`Redis \${label} timed out after \${ms}ms\`)), ms);
+    if (typeof timer?.unref === "function") timer.unref();
+  });
+  try {
+    return await Promise.race([workPromise, timeoutPromise]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
 `,
         };
       }

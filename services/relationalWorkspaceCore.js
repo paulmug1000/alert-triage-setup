@@ -389,10 +389,15 @@ export async function resolveDirectWriteContext_({ spreadsheetId, clientName }) 
   if (!isSupabaseConfigured()) return null;
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(spreadsheetId) || String(spreadsheetId || "").trim());
   if (!cleanId && !clientName) return null;
-  return await resolveSupabaseSheetContext({
-    spreadsheetId: cleanId || "",
-    clientName: String(clientName || "").trim(),
-  }).catch(() => null);
+  try {
+    return await resolveSupabaseSheetContext({
+      spreadsheetId: cleanId || "",
+      clientName: String(clientName || "").trim(),
+    });
+  } catch (err) {
+    console.warn("[resolveDirectWriteContext_] Context lookup failed:", err?.message || err);
+    return null;
+  }
 }
 
 // ============================================================================
@@ -565,6 +570,36 @@ export const formatTableDateCellText_ = (val) => {
   }
   return String(val ?? "").trim();
 };
+
+export function shiftFormulaRowsForIsolatedJob_(formula, minRow1, maxRow1, delta) {
+  if (typeof formula !== "string" || !delta || !formula.trim().startsWith("=")) return formula;
+  const segs = formula.split(/("(?:[^"]|"")*")/);
+  for (let i = 0; i < segs.length; i += 2) {
+    segs[i] = segs[i].replace(/(^|[^A-Z0-9_!])(\$?[A-Z]{1,3})(\$?)(\d+)(?![A-Z0-9_(])/gi, (m, pre, col, absRow, rowStr) => {
+      const r = parseInt(rowStr, 10);
+      if (Number.isInteger(r) && r >= minRow1 && r <= maxRow1) {
+        const nextR = r + delta;
+        if (nextR >= 1) return `${pre}${col}${absRow}${nextR}`;
+      }
+      return m;
+    });
+  }
+  return segs.join("");
+}
+
+export function shiftIsolatedGridFormulas_(formulasGrid, minRow1, maxRow1, delta) {
+  if (!Array.isArray(formulasGrid) || !delta) return;
+  for (let r0 = 1; r0 < formulasGrid.length; r0++) {
+    const fRow = formulasGrid[r0];
+    if (!Array.isArray(fRow)) continue;
+    for (let c0 = 0; c0 < fRow.length; c0++) {
+      const f = fRow[c0];
+      if (typeof f === "string" && f.trim().startsWith("=")) {
+        fRow[c0] = shiftFormulaRowsForIsolatedJob_(f, minRow1, maxRow1, delta);
+      }
+    }
+  }
+}
 
 export const mergePreservedOutOfWindowYmMap_ = (existingYmMap, newInWindowYmMap, inWindowYmMapOrSet) => {
   const out = {};

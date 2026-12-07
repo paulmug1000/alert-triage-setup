@@ -30,7 +30,8 @@ import {
   moveExpenseToJobDirect,
 } from "./relationalWorkspaceService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
-import { flushImmediateAndScheduleBackgroundClientRecomputes } from "./masterEngineService.js";
+import { flushImmediateAndScheduleBackgroundClientRecomputes, resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveAssignedAlertsInMemoryAndCache, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import { buildRetainerChildPlaceholderSlot } from "./retainers.js";
 import {
@@ -163,6 +164,23 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
         normalizedSlots: directAssignExp.normalizedSlots,
         ...(directAssignExp.updatedDirectCosts !== undefined ? { updatedDirectCosts: directAssignExp.updatedDirectCosts } : {}),
       });
+    }
+
+    if (isSupabaseConfigured()) {
+      const ctxCheck = await resolveSupabaseSheetContext({
+        spreadsheetId: sheetIdClean,
+        clientName: req.body.clientName || "",
+      }).catch(() => null);
+      if (
+        ctxCheck?.clientMode === "supabase" &&
+        ctxCheck?.jobsWriteMode === "relational_direct" &&
+        ctxCheck?.gridStorageRetired
+      ) {
+        return res.status(503).json({
+          success: false,
+          error: "Could not save expense right now. Please try again in a moment.",
+        });
+      }
     }
 
     const slotCols = {
@@ -523,7 +541,8 @@ export async function handleAssignExpenseToJob(req, res, sheets) {
     });
   } catch (err) {
     console.error("❌ assign_expense_to_job error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    const code = Number(err?.statusCode) >= 400 && Number(err?.statusCode) < 600 ? Number(err.statusCode) : 500;
+    return res.status(code).json({ success: false, error: err.message });
   }
 }
 

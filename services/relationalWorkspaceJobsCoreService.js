@@ -65,7 +65,11 @@ import {
   parseNullableLikelihood_,
   parseValidSheetRow_,
   resolveDirectWriteContext_,
+  shiftFormulaRowsForIsolatedJob_,
+  shiftIsolatedGridFormulas_,
 } from "./relationalWorkspaceCore.js";
+
+export { shiftIsolatedGridFormulas_ };
 
 function isProtectedJobFieldColDirect_(tabName, colIdx0) {
   if (!Number.isInteger(colIdx0) || colIdx0 < 0 || colIdx0 > 130) return true;
@@ -1566,36 +1570,6 @@ export function isSheetErrorCellVal_(v) {
   const s = v.trim();
   if (!s) return false;
   return SHEET_ERROR_CELL_RE_.test(s) || s.toUpperCase() === "NAN";
-}
-
-function shiftFormulaRowsForIsolatedJob_(formula, minRow1, maxRow1, delta) {
-  if (typeof formula !== "string" || !delta || !formula.trim().startsWith("=")) return formula;
-  const segs = formula.split(/("(?:[^"]|"")*")/);
-  for (let i = 0; i < segs.length; i += 2) {
-    segs[i] = segs[i].replace(/(^|[^A-Z0-9_!])(\$?[A-Z]{1,3})(\$?)(\d+)(?![A-Z0-9_(])/gi, (m, pre, col, absRow, rowStr) => {
-      const r = parseInt(rowStr, 10);
-      if (Number.isInteger(r) && r >= minRow1 && r <= maxRow1) {
-        const nextR = r + delta;
-        if (nextR >= 1) return `${pre}${col}${absRow}${nextR}`;
-      }
-      return m;
-    });
-  }
-  return segs.join("");
-}
-
-export function shiftIsolatedGridFormulas_(formulasGrid, minRow1, maxRow1, delta) {
-  if (!Array.isArray(formulasGrid) || !delta) return;
-  for (let r0 = 1; r0 < formulasGrid.length; r0++) {
-    const fRow = formulasGrid[r0];
-    if (!Array.isArray(fRow)) continue;
-    for (let c0 = 0; c0 < fRow.length; c0++) {
-      const f = fRow[c0];
-      if (typeof f === "string" && f.trim().startsWith("=")) {
-        fRow[c0] = shiftFormulaRowsForIsolatedJob_(f, minRow1, maxRow1, delta);
-      }
-    }
-  }
 }
 
 export function applyA1BatchToVirtualGrid_(valuesGrid, formulasGrid, batchData, tabName, { preserveFormulaEscape = false } = {}) {

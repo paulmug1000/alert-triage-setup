@@ -71,6 +71,7 @@ import {
   syncBankAccountsToReconKeyInfoGrid,
 } from "./relationalReconService.js";
 import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
+import { syncEomCachedBankAccountsForClient } from "./eomToolsCore.js";
 
 const REDIS_SETTINGS_PREFIX = "pulse:client_settings:";
 const REDIS_CRM_PREVIEW_PREFIX = "pulse:client_settings_crm:";
@@ -2850,6 +2851,11 @@ async function saveClientSettingsRelational_({
         console.warn("⚠️ Failed patching pulse_recon_configs.key_info_grid from saveClientSettings:", reconSyncErr.message);
       }
     })());
+    if (Array.isArray(settings.accounting.bankAccounts)) {
+      persistOps.push(
+        syncEomCachedBankAccountsForClient(resolvedName, trackedBankAccounts, "client_settings")
+      );
+    }
   }
 
   await Promise.all(persistOps);

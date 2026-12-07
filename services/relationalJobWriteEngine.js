@@ -60,6 +60,8 @@ import {
   DANGEROUS_FORMULA_FN_RE,
   UUID_REGEX,
   parseValidSheetRow_,
+  shiftFormulaRowsForIsolatedJob_,
+  shiftIsolatedGridFormulas_,
 } from "./relationalWorkspaceCore.js";
 
 function writeVirtualGridCellLocal_(valuesGrid, formulasGrid, tabName, r0, c0, rawInput, { preserveFormulaEscape = false } = {}) {
@@ -1391,6 +1393,7 @@ export async function reconcileJobPureEntityAdapter_({
   const notesGrid = { ...(projected.notesGrid || {}) };
   const jobPinRow = parseValidSheetRow_(bridgeLayoutByEntityKey?.get(`job:${job.id}`)?.sheet_row_num);
   const realParentRow = jobPinRow ?? parseValidSheetRow_(job.sheet_row_num) ?? 2;
+  const isoRowDelta = realParentRow - 2;
 
   const ensureRowLen = (r0) => {
     while (valuesGrid.length <= r0) valuesGrid.push([]);
@@ -1416,6 +1419,15 @@ export async function reconcileJobPureEntityAdapter_({
       valuesGrid[r0][34] = seedVat;
       formulasGrid[r0][34] = seedVat;
     }
+  }
+
+  if (isoRowDelta !== 0) {
+    shiftIsolatedGridFormulas_(
+      formulasGrid,
+      realParentRow,
+      realParentRow + maxExistingOffset + Math.max(0, extraChildRows) + 5,
+      -isoRowDelta
+    );
   }
 
   const allRowNums = [];
@@ -1667,6 +1679,35 @@ export async function reconcileJobPureEntityAdapter_({
 
   // Strip temporary IDs (`tmp-...`) before UUID matching in persistPureJobStateDiffDirect_
   const stripTempId = (it) => (typeof it.id === "string" && it.id.startsWith("tmp-") ? { ...it, id: undefined } : it);
+  if (isoRowDelta !== 0) {
+    const maxIsoRow1 = Math.max(2, valuesGrid.length + 2);
+    const restoreIsolatedFormulaMap_ = (mapObj) => {
+      if (!mapObj || typeof mapObj !== "object") return mapObj;
+      const out = { ...mapObj };
+      for (const [k, v] of Object.entries(out)) {
+        if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:")) continue;
+        if (typeof v === "string" && v.trim().startsWith("=")) {
+          out[k] = shiftFormulaRowsForIsolatedJob_(v, 2, maxIsoRow1, isoRowDelta);
+        }
+      }
+      return out;
+    };
+    evalRes.job = {
+      ...evalRes.job,
+      custom_formulas: restoreIsolatedFormulaMap_(evalRes.job.custom_formulas),
+      field_formulas: restoreIsolatedFormulaMap_(evalRes.job.field_formulas),
+    };
+    finalInvs = finalInvs.map((inv) => ({
+      ...inv,
+      custom_formulas: restoreIsolatedFormulaMap_(inv.custom_formulas),
+      field_formulas: restoreIsolatedFormulaMap_(inv.field_formulas),
+    }));
+    finalExps = finalExps.map((exp) => ({
+      ...exp,
+      custom_formulas: restoreIsolatedFormulaMap_(exp.custom_formulas),
+      field_formulas: restoreIsolatedFormulaMap_(exp.field_formulas),
+    }));
+  }
   const notesDidChange = Boolean(mutRes?.notesChanged) || combinedNormRes.relocations.length > 0;
 
   const persisted = await persistPureJobStateDiffDirect_({

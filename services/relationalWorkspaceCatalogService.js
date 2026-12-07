@@ -500,7 +500,12 @@ export async function assignExpenseToJobDirect({
     allowFallbackByNames: true,
   });
   const { job } = resolved;
-  if (!job?.id) return { handled: false };
+  if (!job?.id) {
+    if (sbCtx.gridStorageRetired) {
+      throw Object.assign(new Error("Target job could not be found. Please refresh and try again."), { statusCode: 404 });
+    }
+    return { handled: false };
+  }
 
   const effectiveTab = job.tab_type === "pipeline" ? "Pipeline" : "Confirmed";
   const tolerRes = await getToleranceValues(null, sbCtx.masterSheetId || clientSheetId, {

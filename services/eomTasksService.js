@@ -1403,23 +1403,109 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
 }
 
 export async function handleEomGetBankAccounts(req, res, sheets) {
-  const { automationCommanderSheetId } = req.body;
-  if (!automationCommanderSheetId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  const rawAcId = req.body?.automationCommanderSheetId;
+  const automationCommanderSheetId = rawAcId || getCanonicalAcSheetId();
+  const sb = isSupabaseConfigured() ? getSupabaseAdmin() : null;
+  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
+  if (!automationCommanderSheetId && !supaControlPlane) {
+    return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  }
   const sessionUser = getSessionUser(req);
   const canSeeClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
   try {
-    const sbState = await getEomSupabaseState_(sheets, automationCommanderSheetId, []);
+    const accountsByClient = {};
+    const accountDetailsByClient = {};
+    const currencySymbolByClient = {};
+    const supaClientSet = new Set();
+    let liveLoadedAt = "";
+
+    if (sb) {
+      try {
+        const { data: dbClients } = await sb
+          .from("clients")
+          .select("client_name, status, metadata, client_mode")
+          .order("client_name", { ascending: true });
+        const supaNames = [];
+        for (const c of dbClients || []) {
+          const cName = String(c?.client_name || "").trim();
+          if (!cName) continue;
+          const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
+          if (st === "inactive" || st === "archived" || st === "suspended") continue;
+          const mode = String(c?.client_mode || "sheet").trim().toLowerCase();
+          if (mode !== "supabase") continue;
+          if (!canSeeClient(cName)) continue;
+          supaClientSet.add(cName.toLowerCase());
+          supaNames.push(cName);
+        }
+
+        if (supaNames.length > 0) {
+          const { data: tkiRows } = await sb
+            .from("tenant_key_info")
+            .select("client_name, tracked_bank_accounts, bank_account_details, currency_symbol, updated_at")
+            .in("client_name", supaNames);
+          for (const row of tkiRows || []) {
+            const cName = String(row?.client_name || "").trim();
+            if (!cName || !canSeeClient(cName)) continue;
+            const rawDetails = Array.isArray(row.bank_account_details) ? row.bank_account_details : [];
+            const idByName = new Map();
+            for (const b of rawDetails) {
+              const bName = String(b?.name || "").trim();
+              const bId = String(b?.id || "").trim();
+              if (bName && bId && !idByName.has(bName.toLowerCase())) {
+                idByName.set(bName.toLowerCase(), bId);
+              }
+            }
+            let details = [];
+            if (Array.isArray(row.tracked_bank_accounts) && row.tracked_bank_accounts.length > 0) {
+              details = row.tracked_bank_accounts
+                .map((n) => String(n || "").trim())
+                .filter(Boolean)
+                .map((name) => ({ name, id: idByName.get(name.toLowerCase()) || "" }));
+            } else if (rawDetails.length > 0) {
+              details = rawDetails
+                .map((b) => ({ name: String(b?.name || "").trim(), id: String(b?.id || "").trim() }))
+                .filter((b) => b.name);
+            }
+            currencySymbolByClient[cName] = String(row.currency_symbol || "£").trim() || "£";
+            if (details.length > 0) {
+              accountsByClient[cName] = details.map((d) => d.name);
+              accountDetailsByClient[cName] = details;
+            }
+            if (row.updated_at && (!liveLoadedAt || String(row.updated_at) > liveLoadedAt)) {
+              liveLoadedAt = String(row.updated_at);
+            }
+          }
+        }
+      } catch (liveErr) {
+        console.warn("handleEomGetBankAccounts live tenant_key_info read warning:", liveErr?.message || liveErr);
+      }
+    }
+
+    const sbState = sb
+      ? await getEomSupabaseState_(sheets, automationCommanderSheetId, []).catch(() => null)
+      : null;
+
     if (sbState) {
-      const accountsByClient = {};
       Object.entries(sbState.globalPayload.bankAccountsByClient || {}).forEach(([cName, accts]) => {
-        if (canSeeClient(cName) && Array.isArray(accts) && accts.length > 0) {
-          accountsByClient[cName] = accts;
+        if (!canSeeClient(cName)) return;
+        if (supaClientSet.has(String(cName || "").trim().toLowerCase())) return;
+        if (Array.isArray(accts) && accts.length > 0) {
+          const clean = accts.map((n) => String(n || "").trim()).filter(Boolean);
+          if (clean.length > 0) {
+            accountsByClient[cName] = clean;
+            accountDetailsByClient[cName] = clean.map((name) => ({ name, id: "" }));
+          }
         }
       });
+    }
+
+    if (sbState || supaControlPlane || supaClientSet.size > 0) {
       return res.status(200).json({
         success: true,
         accountsByClient,
-        loadedAt: sbState.globalPayload.bankAccountsLoadedAt || "",
+        accountDetailsByClient,
+        currencySymbolByClient,
+        loadedAt: liveLoadedAt || sbState?.globalPayload?.bankAccountsLoadedAt || new Date().toISOString(),
       });
     }
 
@@ -1428,14 +1514,21 @@ export async function handleEomGetBankAccounts(req, res, sheets) {
     const rows = (resp.data.values || [])
       .filter(r => r[0] && r[1])
       .filter(r => canSeeClient(r[0]));
-    const accountsByClient = {};
     let loadedAt = "";
     rows.forEach(r => {
       if (!accountsByClient[r[0]]) accountsByClient[r[0]] = [];
+      if (!accountDetailsByClient[r[0]]) accountDetailsByClient[r[0]] = [];
       accountsByClient[r[0]].push(r[1]);
+      accountDetailsByClient[r[0]].push({ name: r[1], id: "" });
       if (r[2]) loadedAt = r[2];
     });
-    return res.status(200).json({ success: true, accountsByClient, loadedAt });
+    return res.status(200).json({
+      success: true,
+      accountsByClient,
+      accountDetailsByClient,
+      currencySymbolByClient,
+      loadedAt,
+    });
   } catch (err) {
     return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
   }

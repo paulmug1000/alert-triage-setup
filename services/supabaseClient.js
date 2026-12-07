@@ -20,6 +20,22 @@ if (typeof window !== "undefined") {
 }
 
 export const CONTROL_PLANE_SOURCE_REDIS_KEY = "pulse:config:control_plane_source";
+export const SUPABASE_FETCH_TIMEOUT_MS = 45000;
+
+function createBoundedSupabaseFetch_(timeoutMs = SUPABASE_FETCH_TIMEOUT_MS) {
+  return (input, init = {}) => {
+    const baseFetch = globalThis.fetch;
+    if (typeof AbortSignal?.timeout !== "function") {
+      return baseFetch(input, init);
+    }
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const signal =
+      init?.signal && typeof AbortSignal.any === "function"
+        ? AbortSignal.any([init.signal, timeoutSignal])
+        : init?.signal || timeoutSignal;
+    return baseFetch(input, { ...init, signal });
+  };
+}
 
 let _supabaseAdminInstance = null;
 let _cachedControlPlaneSource = null;
@@ -59,6 +75,9 @@ export function getSupabaseAdmin() {
       persistSession: false,
       autoRefreshToken: false,
       detectSessionInUrl: false,
+    },
+    global: {
+      fetch: createBoundedSupabaseFetch_(),
     },
   });
 

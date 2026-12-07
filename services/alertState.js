@@ -656,6 +656,18 @@ export async function reopenUnassignedAlertsInMemory(sheets, {
     const cleanExpIds = new Set(rawExpIds.filter((id) => !stillAssignedExps.has(id.toLowerCase())));
     if (cleanInvNos.size === 0 && cleanExpIds.size === 0) return;
 
+    if (clientName) {
+      await import("./workspacesShared.js")
+        .then(({ removeAssignedExpensesFromState_ }) =>
+          removeAssignedExpensesFromState_({
+            clientName,
+            appIds: [...cleanExpIds, ...cleanInvNos],
+            automationCommanderSheetId: targetAcId,
+          })
+        )
+        .catch(() => { });
+    }
+
     const cleanExpIdsLower = new Set([...cleanExpIds].map((id) => id.toLowerCase()));
     const alertTypes = [
       ...(cleanInvNos.size > 0 ? ["invoiceDashboardDiscr", "invoice"] : []),

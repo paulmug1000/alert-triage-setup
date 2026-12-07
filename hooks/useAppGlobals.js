@@ -303,6 +303,19 @@ export function AppGlobalsProvider({ children }) {
         }
         return nextMap;
       });
+      const cleanIdList = [...new Set(idList.map((raw) => String(raw).trim().replace(/^#/, "")).filter(Boolean))];
+      if (cleanIdList.length > 0 && typeof window !== "undefined") {
+        fetch("/api/triage", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "remove_assigned_expense",
+            automationCommanderSheetId,
+            clientName: cKey,
+            appIds: cleanIdList,
+          }),
+        }).catch((e) => console.error("remove_assigned_expense error:", e));
+      }
     }
   };
 

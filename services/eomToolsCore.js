@@ -498,6 +498,48 @@ export async function mutateEomGlobalPayload_(sheets, acSheetId, mutatorFn, upda
   return true;
 }
 
+/**
+ * Keeps the EoM global bankAccountsByClient cache synchronized whenever a client's
+ * tracked cash bank accounts are saved in Client Settings or Onboarding.
+ */
+export async function syncEomCachedBankAccountsForClient(clientName, accountNames, updatedBy = "System") {
+  const cleanClient = String(clientName || "").trim();
+  if (!cleanClient || !isSupabaseConfigured()) return false;
+  try {
+    const sb = getSupabaseAdmin();
+    if (!sb) return false;
+    if (!(await isEomSupabaseSeededV2_(sb))) return false;
+
+    const cleanNames = (Array.isArray(accountNames) ? accountNames : [])
+      .map((n) => String(n || "").trim())
+      .filter(Boolean);
+    const targetLower = cleanClient.toLowerCase();
+
+    return await mutateEomGlobalPayload_(
+      null,
+      getCanonicalAcSheetId(),
+      (gp) => {
+        const nextBankAccounts = {};
+        Object.entries(gp.bankAccountsByClient || {}).forEach(([k, v]) => {
+          if (String(k || "").trim().toLowerCase() !== targetLower) {
+            nextBankAccounts[k] = v;
+          }
+        });
+        if (cleanNames.length > 0) {
+          nextBankAccounts[cleanClient] = cleanNames;
+        }
+        gp.bankAccountsByClient = nextBankAccounts;
+        gp.bankAccountsLoadedAt = new Date().toISOString();
+        return gp;
+      },
+      updatedBy
+    );
+  } catch (err) {
+    console.warn(`⚠️ Failed to sync EoM bank accounts cache for ${cleanClient}:`, err?.message || err);
+    return false;
+  }
+}
+
 export async function mutateEomClientDefinitions_(sheets, acSheetId, clientName, mutatorFn, updatedBy = "System") {
   if (!isSupabaseConfigured() || !clientName) return false;
   const sb = getSupabaseAdmin();

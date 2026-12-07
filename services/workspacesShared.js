@@ -432,6 +432,32 @@ const ASSIGNED_EXPENSES_STATE_KEY = "assigned_expenses_state";
 
 const ASSIGNED_EXPENSES_REDIS_KEY = "pulse:assigned_expenses:state";
 
+export const ASSIGNED_EXPENSE_TTL_MS = 15 * 60 * 1000;
+
+export function filterActiveAssignedEntries_(entries = [], nowMs = Date.now()) {
+  if (!Array.isArray(entries) || entries.length === 0) return [];
+  const latestByKey = new Map();
+  for (const item of entries) {
+    const clientName = String(item?.clientName || "").trim();
+    const rawAppId = String(item?.appId ?? "").trim();
+    const cleanAppId = rawAppId.replace(/^#/, "");
+    if (!clientName || !cleanAppId) continue;
+    const assignedAtMs = Date.parse(String(item?.assignedAt || ""));
+    if (!Number.isFinite(assignedAtMs) || nowMs - assignedAtMs >= ASSIGNED_EXPENSE_TTL_MS) continue;
+    const dedupeKey = `${clientName.toLowerCase()}::${cleanAppId.toLowerCase()}`;
+    const prev = latestByKey.get(dedupeKey);
+    const prevMs = prev ? Date.parse(String(prev.assignedAt || "")) : -Infinity;
+    if (!prev || assignedAtMs >= prevMs) {
+      latestByKey.set(dedupeKey, {
+        clientName,
+        appId: cleanAppId,
+        assignedAt: new Date(assignedAtMs).toISOString(),
+      });
+    }
+  }
+  return [...latestByKey.values()];
+}
+
 function buildAssignedByClientMap_(entries = []) {
   const assignedByClient = {};
   for (const item of entries) {
@@ -497,28 +523,34 @@ export async function getOrSeedAssignedExpensesState_(sheets, automationCommande
   const nowIso = new Date().toISOString();
   const state = { entries, seededAt: nowIso, updatedAt: nowIso };
   if (sb) {
-    await sb.from("system_config").upsert({
-      key: ASSIGNED_EXPENSES_STATE_KEY,
-      value: state,
-      description: "Assigned expense tracking migrated from AssignedExpenses tab",
-      updated_by: "System (Migration Seed)",
-    });
+    await sb.from("system_config").upsert(
+      {
+        key: ASSIGNED_EXPENSES_STATE_KEY,
+        value: state,
+        description: "Assigned expense tracking migrated from AssignedExpenses tab",
+        updated_by: "System (Migration Seed)",
+      },
+      { onConflict: "key" }
+    );
   }
   return state;
 }
 
 async function saveAssignedExpensesState_(sb, entries, seededAt) {
   if (!sb) return;
-  await sb.from("system_config").upsert({
-    key: ASSIGNED_EXPENSES_STATE_KEY,
-    value: {
-      entries: Array.isArray(entries) ? entries : [],
-      seededAt: seededAt || new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
+  await sb.from("system_config").upsert(
+    {
+      key: ASSIGNED_EXPENSES_STATE_KEY,
+      value: {
+        entries: Array.isArray(entries) ? entries : [],
+        seededAt: seededAt || new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      },
+      description: "Assigned expense tracking migrated from AssignedExpenses tab",
+      updated_by: "System (Workspaces)",
     },
-    description: "Assigned expense tracking migrated from AssignedExpenses tab",
-    updated_by: "System (Workspaces)",
-  });
+    { onConflict: "key" }
+  );
 }
 
 export async function handleGetAssignedExpenses(req, res, sheets) {
@@ -540,7 +572,7 @@ export async function handleGetAssignedExpenses(req, res, sheets) {
       return filtered;
     };
 
-    if (!bypassCache && _assignedExpensesMemoryCache && (now - _assignedExpensesCachedAt < 60000)) {
+    if (!bypassCache && _assignedExpensesMemoryCache && (now - _assignedExpensesCachedAt < 15000)) {
       return res.status(200).json({ success: true, assignedByClient: filterAssignedForUser(_assignedExpensesMemoryCache) });
     }
 
@@ -558,12 +590,18 @@ export async function handleGetAssignedExpenses(req, res, sheets) {
       }
     }
 
+    const sb = getSupabaseAdmin();
     const state = await getOrSeedAssignedExpensesState_(sheets, aeAcId);
-    const assignedByClient = buildAssignedByClientMap_(state.entries || []);
+    const rawEntries = Array.isArray(state.entries) ? state.entries : [];
+    const activeEntries = filterActiveAssignedEntries_(rawEntries, now);
+    if (sb && activeEntries.length !== rawEntries.length) {
+      await saveAssignedExpensesState_(sb, activeEntries, state.seededAt).catch(() => { });
+    }
+    const assignedByClient = buildAssignedByClientMap_(activeEntries);
 
     if (redisClient?.isOpen) {
       try {
-        await redisClient.set(ASSIGNED_EXPENSES_REDIS_KEY, JSON.stringify(assignedByClient), { EX: 300 });
+        await redisClient.set(ASSIGNED_EXPENSES_REDIS_KEY, JSON.stringify(assignedByClient), { EX: 60 });
         await redisClient.del(legacyCacheKey).catch(() => { });
       } catch (e) {
         console.warn("⚠️ Redis set assigned expenses cache error:", e.message);
@@ -589,21 +627,34 @@ export async function handleMarkExpenseAssigned(req, res, sheets) {
     _assignedExpensesMemoryCache = null;
     _assignedExpensesCachedAt = 0;
     if (redisClient?.isOpen) {
-      redisClient.del(ASSIGNED_EXPENSES_REDIS_KEY).catch(() => { });
-      if (aeAcId) redisClient.del(`pulse:assigned_expenses:${aeAcId}`).catch(() => { });
+      await Promise.all([
+        redisClient.del(ASSIGNED_EXPENSES_REDIS_KEY).catch(() => { }),
+        aeAcId ? redisClient.del(`pulse:assigned_expenses:${aeAcId}`).catch(() => { }) : Promise.resolve(),
+      ]);
     }
 
     const clientClean = String(aeClientName).trim();
-    const appIdClean = String(aeAppId).trim();
-    const assignedAt = new Date().toISOString();
+    const appIdClean = String(aeAppId).trim().replace(/^#/, "");
+    if (!appIdClean) {
+      return res.status(400).json({ success: false, error: "Missing valid appId" });
+    }
+    const nowMs = Date.now();
+    const assignedAt = new Date(nowMs).toISOString();
 
     if (sb) {
       const state = await getOrSeedAssignedExpensesState_(sheets, aeAcId);
-      const entries = [...(state.entries || [])];
-      if (!entries.some((e) => e.clientName === clientClean && e.appId === appIdClean)) {
+      const entries = filterActiveAssignedEntries_(state.entries || [], nowMs);
+      const existingIdx = entries.findIndex(
+        (e) =>
+          matchesClientName(e.clientName, clientClean) &&
+          String(e.appId || "").trim().replace(/^#/, "").toLowerCase() === appIdClean.toLowerCase()
+      );
+      if (existingIdx >= 0) {
+        entries[existingIdx] = { clientName: clientClean, appId: appIdClean, assignedAt };
+      } else {
         entries.push({ clientName: clientClean, appId: appIdClean, assignedAt });
-        await saveAssignedExpensesState_(sb, entries, state.seededAt);
       }
+      await saveAssignedExpensesState_(sb, entries, state.seededAt);
     }
 
     const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
@@ -629,21 +680,28 @@ export async function handlePruneAssignedExpenses(req, res, sheets) {
   }
   try {
     const clientClean = String(aeClientName).trim();
-    const validSet = new Set(validAppIds.map((id) => String(id).trim()));
+    const validSet = new Set(validAppIds.map((id) => String(id).trim().replace(/^#/, "").toLowerCase()).filter(Boolean));
     let removed = 0;
 
     if (sb) {
       const state = await getOrSeedAssignedExpensesState_(sheets, aeAcId);
-      const entries = state.entries || [];
-      const keptEntries = entries.filter((e) => e.clientName !== clientClean || validSet.has(e.appId));
+      const entries = Array.isArray(state.entries) ? state.entries : [];
+      const activeEntries = filterActiveAssignedEntries_(entries);
+      const keptEntries = activeEntries.filter((e) => {
+        if (!matchesClientName(e.clientName, clientClean)) return true;
+        const normId = String(e.appId || "").trim().replace(/^#/, "").toLowerCase();
+        return validSet.has(normId);
+      });
       removed = entries.length - keptEntries.length;
       if (removed > 0) {
         await saveAssignedExpensesState_(sb, keptEntries, state.seededAt);
         _assignedExpensesMemoryCache = null;
         _assignedExpensesCachedAt = 0;
         if (redisClient?.isOpen) {
-          redisClient.del(ASSIGNED_EXPENSES_REDIS_KEY).catch(() => { });
-          if (aeAcId) redisClient.del(`pulse:assigned_expenses:${aeAcId}`).catch(() => { });
+          await Promise.all([
+            redisClient.del(ASSIGNED_EXPENSES_REDIS_KEY).catch(() => { }),
+            aeAcId ? redisClient.del(`pulse:assigned_expenses:${aeAcId}`).catch(() => { }) : Promise.resolve(),
+          ]);
         }
       }
     }
@@ -653,7 +711,7 @@ export async function handlePruneAssignedExpenses(req, res, sheets) {
       await ensureAssignedExpensesTab_(sheets, aeAcId);
       const resp = await sheets.spreadsheets.values.get({ spreadsheetId: aeAcId, range: "AssignedExpenses!A2:C50000" });
       const rows = resp.data.values || [];
-      const keptRows = rows.filter(r => !(r[0] === clientClean) || validSet.has(String(r[1] || "").trim()));
+      const keptRows = rows.filter(r => !(r[0] === clientClean) || validSet.has(String(r[1] || "").trim().replace(/^#/, "").toLowerCase()));
       if (keptRows.length !== rows.length) {
         await sheets.spreadsheets.values.clear({ spreadsheetId: aeAcId, range: `AssignedExpenses!A2:C${rows.length + 1}` });
         if (keptRows.length > 0) {
@@ -668,6 +726,88 @@ export async function handlePruneAssignedExpenses(req, res, sheets) {
     return res.status(200).json({ success: true, removed });
   } catch (err) {
     console.error("❌ prune_assigned_expenses error:", err);
+    return res.status(500).json({ success: false, error: err.message });
+  }
+}
+
+export async function removeAssignedExpensesFromState_({
+  clientName = "",
+  appIds = [],
+  automationCommanderSheetId = "",
+} = {}) {
+  const clientClean = String(clientName || "").trim();
+  const normRemoveSet = new Set(
+    (Array.isArray(appIds) ? appIds : [appIds])
+      .map((id) => String(id ?? "").trim().replace(/^#/, "").toLowerCase())
+      .filter(Boolean)
+  );
+  if (!clientClean || normRemoveSet.size === 0) {
+    return { removed: 0 };
+  }
+
+  _assignedExpensesMemoryCache = null;
+  _assignedExpensesCachedAt = 0;
+  if (redisClient?.isOpen) {
+    await Promise.all([
+      redisClient.del(ASSIGNED_EXPENSES_REDIS_KEY).catch(() => { }),
+      automationCommanderSheetId
+        ? redisClient.del(`pulse:assigned_expenses:${automationCommanderSheetId}`).catch(() => { })
+        : Promise.resolve(),
+    ]);
+  }
+
+  const sb = getSupabaseAdmin();
+  if (!sb) {
+    return { removed: 0 };
+  }
+
+  const state = await getOrSeedAssignedExpensesState_(null, automationCommanderSheetId);
+  const rawEntries = Array.isArray(state.entries) ? state.entries : [];
+  const activeEntries = filterActiveAssignedEntries_(rawEntries);
+  const keptEntries = activeEntries.filter((e) => {
+    if (!matchesClientName(e.clientName, clientClean)) return true;
+    const normEntryId = String(e.appId ?? "").trim().replace(/^#/, "").toLowerCase();
+    return !normRemoveSet.has(normEntryId);
+  });
+  const removed = rawEntries.length - keptEntries.length;
+  if (removed > 0) {
+    await saveAssignedExpensesState_(sb, keptEntries, state.seededAt);
+  }
+  return { removed };
+}
+
+export async function handleRemoveAssignedExpense(req, res, sheets) {
+  const { automationCommanderSheetId: aeAcId, clientName: aeClientName, appId, appIds } = req.body || {};
+  const rawCombined = [
+    ...(Array.isArray(appIds) ? appIds : []),
+    ...(appId !== undefined && appId !== null ? [appId] : []),
+  ];
+  const cleanIds = rawCombined
+    .map((id) => String(id ?? "").trim().replace(/^#/, ""))
+    .filter(Boolean);
+
+  if (rawCombined.length > 100) {
+    return res.status(400).json({ success: false, error: "Too many expense IDs in request (max 100)." });
+  }
+  const clientClean = String(aeClientName || "").trim();
+  if (!clientClean || cleanIds.length === 0) {
+    return res.status(400).json({ success: false, error: "Missing clientName or appId/appIds" });
+  }
+
+  const sessionUser = getSessionUser(req);
+  if (sessionUser && !sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientClean)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Access denied to this client." });
+  }
+
+  try {
+    const { removed } = await removeAssignedExpensesFromState_({
+      clientName: clientClean,
+      appIds: cleanIds,
+      automationCommanderSheetId: aeAcId,
+    });
+    return res.status(200).json({ success: true, removed });
+  } catch (err) {
+    console.error("❌ remove_assigned_expense error:", err);
     return res.status(500).json({ success: false, error: err.message });
   }
 }

@@ -117,10 +117,12 @@ async function run() {
     { getSupabaseAdmin, fetchAllPagedRows },
     { parseSheetDate },
     { recalculateClientPureRelational, comparePureRelationalWithStored },
+    { detectClientDuplicateJobsAndCrmBurst },
   ] = await Promise.all([
     import("../services/supabaseClient.js"),
     import("../utils/helpers.js"),
     import("../services/calcEngine/pureRelationalCalcEngine.js"),
+    import("../services/systemHealthWatchdog.js"),
   ]);
 
   const sb = getSupabaseAdmin();
@@ -168,7 +170,7 @@ async function run() {
     rollupRows,
     contractorEntries,
   ] = await Promise.all([
-    pagedInActive("pulse_jobs", "id, client_id, client_name, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, retainer_series_id, start_date, end_date, no_end_date, likelihood_pct"),
+    pagedInActive("pulse_jobs", "id, client_id, client_name, tab_type, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, revenue, is_job_costing, jc_job_revenue, jc_start_date, jc_end_date, retainer_series_id, start_date, end_date, no_end_date, likelihood_pct"),
     pagedInActive("pulse_job_invoices", "id, client_id, job_id, row_offset, invoice_ref, send_date, status, amount"),
     pagedInActive("pulse_job_expenses", "id, client_id, job_id, row_offset, description, received_date, status, amount"),
     pagedInActive("pulse_retainer_series", "id, client_id, series_type, series_name"),
@@ -406,6 +408,30 @@ async function run() {
       }
     }
     recordCheck("L8", `Pure-relational 2nd-pass idempotency (${pureClients.length} client(s))`, bad);
+  }
+
+  // L9. Zero multi-UUID (>=3) duplicate job signatures across active clients
+  {
+    const jobsByClientId = new Map();
+    for (const j of jobs) {
+      if (!j?.client_id) continue;
+      if (!jobsByClientId.has(j.client_id)) jobsByClientId.set(j.client_id, []);
+      jobsByClientId.get(j.client_id).push(j);
+    }
+    const bad = [];
+    for (const c of activeClients) {
+      const cJobs = jobsByClientId.get(c.id) || [];
+      const anomaly = detectClientDuplicateJobsAndCrmBurst({
+        clientName: c.client_name,
+        jobs: cJobs,
+      });
+      if (anomaly.hasDuplicates) {
+        bad.push(
+          `${c.client_name}: ${anomaly.duplicateGroupsCount} multi-UUID duplicate group(s) (max=${anomaly.maxDuplicateCopies}x, sample=${anomaly.duplicateSamples[0] || ""})`
+        );
+      }
+    }
+    recordCheck("L9", `Zero multi-UUID (>=3) duplicate job signatures (${activeClients.length} client(s))`, bad);
   }
 
   console.table(

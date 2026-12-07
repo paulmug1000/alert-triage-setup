@@ -914,8 +914,7 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
   });
   await repackClientBridgeLayoutMap(
     { ...ctx, _suppressBridgeOutbound: true },
-    ["Confirmed", "Pipeline"],
-    { recompute: false, forceForOffBridge: true }
+    { tabNames: ["Confirmed", "Pipeline"], recompute: false, forceForOffBridge: true }
   );
 
   // --- APPLY STEP D: Persist re-aligned CRM bridge grid & crm_deals_raw ---
@@ -995,7 +994,18 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     for (const [tName, maxSurvRow] of Object.entries(maxRowByTab)) {
       const prevLast = sheetInspectSummary?.[tName]?.currentSheetLastRow || 0;
       if (prevLast > maxSurvRow) {
-        rangesToClear.push(`${tName}!A${maxSurvRow + 1}:DA${prevLast + 20}`);
+        const startR = maxSurvRow + 1;
+        const endR = prevLast + 20;
+        // Clear ONLY editable input columns so canonical formula columns (M:O, U, AG:AH, AL:AM, AO, BW, DC) are never wiped
+        rangesToClear.push(
+          `${tName}!A${startR}:L${endR}`,
+          `${tName}!P${startR}:T${endR}`,
+          `${tName}!V${startR}:AF${endR}`,
+          `${tName}!AI${startR}:AK${endR}`,
+          `${tName}!AN${startR}:AN${endR}`,
+          `${tName}!AP${startR}:BV${endR}`,
+          `${tName}!BX${startR}:DB${endR}`
+        );
       }
     }
     if (rangesToClear.length > 0) {

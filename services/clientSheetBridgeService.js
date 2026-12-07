@@ -63,6 +63,8 @@ import { commitInboundBridgeMergesDirect } from "./sheetBridge/sheetBridgeInboun
 import {
   buildOutboundSlotFormattingRequests,
   buildJobRowGroupSyncRequests,
+  buildCanonicalInsertedRowFormulaRequests_,
+  extractCanonicalJobTabFormulaTemplates_,
 } from "./sheetBridge/sheetBridgeFormattingSync.js";
 
 export { BRIDGE_RELATIONAL_SYNC_TABLES };
@@ -1286,6 +1288,12 @@ export function computeThreeWayTabMerge({
       if (directRelationalProjection && !isEditablePos) {
         const isSheetFormNonEditable = typeof sheetForm === "string" && sheetForm.trim().startsWith("=");
         const isSheetErrNonEditable = typeof sheetVal === "string" && sheetVal.trim().startsWith("#");
+        if (isJobsTab && (!isSheetFormNonEditable || isSheetErrNonEditable)) {
+          mergedValues[r][c] = supaVal;
+          mergedFormulas[r][c] = isSupaFormula ? supaForm : supaVal;
+          nextBaseRow[c] = baseVal;
+          continue;
+        }
         const isCanonicalCashNonEditable =
           tabName === "Cash" &&
           isSheetFormNonEditable &&
@@ -1444,12 +1452,23 @@ export function computeThreeWayTabMerge({
         String(supaVal ?? "").trim() === "" &&
         areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts);
 
+      const isBrokenJcContractorDependency =
+        tabName === "Confirmed" &&
+        isJobCosting &&
+        c === 10 &&
+        isSheetFormula &&
+        isOverridableJobCostingDefaultFormula_(tabName, c, sheetForm, true) &&
+        !(typeof sfRow[12] === "string" && sfRow[12].trim().startsWith("=")) &&
+        (sheetVal === 0 || sheetVal === "0" || sheetVal === "") &&
+        (parseComparableNumber_(supaVal) ?? 0) > 0;
+
       const editableSheetFormulaNeedsPull =
         !isOutboundOnly &&
         isEditablePos &&
         isSheetFormula &&
         !isCanonicalCashTemplateFormula &&
         !isSheetErrorVal &&
+        !isBrokenJcContractorDependency &&
         !didSupaEditFormula &&
         !didSupaOverrideDefaultFormula &&
         !didSupaOverrideEditableFormula &&
@@ -1477,6 +1496,7 @@ export function computeThreeWayTabMerge({
         !isCoercedSheetArtifact &&
         !isExternallyLinkedCell &&
         !isAuthorizedFormulaOverride &&
+        !isBrokenJcContractorDependency &&
         !isOutboundOnly &&
         isEditablePos &&
         (editableSheetFormulaNeedsPull ||
@@ -3942,6 +3962,25 @@ export async function checkAndSyncClientSheetBridge(
         const preDiffCoreBatch = [];
         const executedPreDiffIds = new Set();
         const opsByTabForBaseline = createSafeMap_();
+        const jobTabTemplateCache = createSafeMap_();
+        const getPreShiftJobTabTemplates_ = async (tabName) => {
+          if (tabName !== "Confirmed" && tabName !== "Pipeline") return null;
+          if (jobTabTemplateCache[tabName]) return jobTabTemplateCache[tabName];
+          const tRes = await withRetry(() =>
+            rawSheets.spreadsheets.values.get({
+              spreadsheetId: ctx.clientSheetId,
+              range: `${tabName}!A1:DC25`,
+              valueRenderOption: "FORMULA",
+            })
+          ).catch(() => null);
+          const tForms = tRes?.data?.values || [];
+          const info = {
+            isJobCosting: isJobCostingStyle({ headers: tForms[0] || [] }),
+            ...extractCanonicalJobTabFormulaTemplates_(tForms),
+          };
+          jobTabTemplateCache[tabName] = info;
+          return info;
+        };
 
         for (const op of coreRowShiftOps) {
           let realGid = preShiftPropsByTitle[op.tabName]?.sheetId;
@@ -3975,6 +4014,20 @@ export async function checkAndSyncClientSheetBridge(
                   inheritFromBefore: true,
                 },
               });
+              if (op.tabName === "Confirmed" || op.tabName === "Pipeline") {
+                const tmpl = await getPreShiftJobTabTemplates_(op.tabName);
+                preDiffCoreBatch.push(
+                  ...buildCanonicalInsertedRowFormulaRequests_({
+                    tabName: op.tabName,
+                    sheetId: realGid,
+                    startIndex: curRows,
+                    endIndex: neededMax + 15,
+                    isJobCosting: Boolean(tmpl?.isJobCosting),
+                    canonicalBwTemplate: tmpl?.canonicalBwTemplate || null,
+                    canonicalDcTemplate: tmpl?.canonicalDcTemplate || null,
+                  })
+                );
+              }
               preRowCountByTab[op.tabName] = neededMax + 15;
             }
             if (Number(mov.destinationIndex || 0) > Number(mov.source.endIndex || 0)) {
@@ -3993,6 +4046,20 @@ export async function checkAndSyncClientSheetBridge(
             }
           }
           preDiffCoreBatch.push(rewritten);
+          if (insRange?.dimension === "ROWS" && (op.tabName === "Confirmed" || op.tabName === "Pipeline")) {
+            const tmpl = await getPreShiftJobTabTemplates_(op.tabName);
+            preDiffCoreBatch.push(
+              ...buildCanonicalInsertedRowFormulaRequests_({
+                tabName: op.tabName,
+                sheetId: realGid,
+                startIndex: Number(insRange.startIndex || 0),
+                endIndex: Number(insRange.endIndex || 0),
+                isJobCosting: Boolean(tmpl?.isJobCosting),
+                canonicalBwTemplate: tmpl?.canonicalBwTemplate || null,
+                canonicalDcTemplate: tmpl?.canonicalDcTemplate || null,
+              })
+            );
+          }
           if (op.tabName) {
             if (delRange?.dimension === "ROWS") {
               preRowCountByTab[op.tabName] = Math.max(
@@ -4564,6 +4631,21 @@ export async function checkAndSyncClientSheetBridge(
                 inheritFromBefore: true,
               },
             });
+            if (tName === "Confirmed" || tName === "Pipeline") {
+              const tForms = sheetBundle?.resultByTab?.[tName]?.formulas || [];
+              const tmpl = extractCanonicalJobTabFormulaTemplates_(tForms);
+              postShiftExpandBatch.push(
+                ...buildCanonicalInsertedRowFormulaRequests_({
+                  tabName: tName,
+                  sheetId: props.sheetId,
+                  startIndex: postRows,
+                  endIndex: reqMaxRow + 15,
+                  isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }),
+                  canonicalBwTemplate: tmpl.canonicalBwTemplate,
+                  canonicalDcTemplate: tmpl.canonicalDcTemplate,
+                })
+              );
+            }
             effectiveRowCountByTab[tName] = reqMaxRow + 15;
           }
         }
@@ -5549,6 +5631,21 @@ export async function pushSupabaseClientToSheet(clientName) {
             inheritFromBefore: true,
           },
         });
+        if (tName === "Confirmed" || tName === "Pipeline") {
+          const tForms = sheetBundle?.resultByTab?.[tName]?.formulas || [];
+          const tmpl = extractCanonicalJobTabFormulaTemplates_(tForms);
+          structuralBatch.push(
+            ...buildCanonicalInsertedRowFormulaRequests_({
+              tabName: tName,
+              sheetId: props.sheetId,
+              startIndex: props.rowCount,
+              endIndex: reqMaxRow + 15,
+              isJobCosting: isJobCostingStyle({ headers: tForms[0] || sheetBundle?.resultByTab?.[tName]?.values?.[0] || [] }),
+              canonicalBwTemplate: tmpl.canonicalBwTemplate,
+              canonicalDcTemplate: tmpl.canonicalDcTemplate,
+            })
+          );
+        }
       }
     }
     if (structuralBatch.length > 0) {

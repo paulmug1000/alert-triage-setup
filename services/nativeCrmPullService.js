@@ -293,6 +293,120 @@ export function guardNativeCrmRowCountSwing({
   };
 }
 
+/**
+ * Pre-write circuit breaker against same-row-count ID churn (e.g. a broken bridge or
+ * CRM pipeline filter minting brand-new IDs for an existing deal set).
+ * Blocks before `crm_deals_raw` or `crm_*_bridge_grid` are overwritten unless a one-time
+ * admin override is active.
+ */
+export function guardNativeCrmIdChurn({
+  existingGrid = [],
+  headers = [],
+  incomingRows = [],
+  idColIdx = 0,
+  crmTool = "",
+  overrideAllowed = false,
+  nowIso = new Date().toISOString(),
+}) {
+  const safeIdIdx = Number.isInteger(idColIdx) && idColIdx >= 0 ? idColIdx : 0;
+  let existingIdIdx = safeIdIdx;
+  if (Array.isArray(existingGrid?.[0]) && existingGrid[0].length > 0) {
+    const incomingIdHeader = String(headers?.[safeIdIdx] ?? "").trim().toLowerCase();
+    if (incomingIdHeader) {
+      const matched = existingGrid[0].findIndex((h) => String(h ?? "").trim().toLowerCase() === incomingIdHeader);
+      if (matched !== -1) existingIdIdx = matched;
+    } else {
+      const idHeaderIdx = existingGrid[0].findIndex((h) =>
+        /^(?:system\s*id(?:\s*\(do\s*not\s*edit\))?|opportunity\s*id|deal\s*id|task\s*id|id)$/i.test(String(h ?? "").trim())
+      );
+      if (idHeaderIdx !== -1) existingIdIdx = idHeaderIdx;
+    }
+  }
+
+  const existingIds = new Set();
+  for (let r = 1; r < (existingGrid || []).length; r++) {
+    const rawId = String(existingGrid[r]?.[existingIdIdx] ?? "").trim();
+    if (rawId) existingIds.add(rawId);
+  }
+
+  const incomingIds = new Set();
+  for (const row of incomingRows || []) {
+    const rawId = String(row?.[safeIdIdx] ?? "").trim();
+    if (rawId) incomingIds.add(rawId);
+  }
+
+  if (existingIds.size < 4 || incomingIds.size < 4) {
+    return {
+      allowed: true,
+      churnDetected: false,
+      existingIdsCount: existingIds.size,
+      incomingIdsCount: incomingIds.size,
+    };
+  }
+
+  let disappearedCount = 0;
+  for (const id of existingIds) {
+    if (!incomingIds.has(id)) disappearedCount++;
+  }
+  let brandNewCount = 0;
+  for (const id of incomingIds) {
+    if (!existingIds.has(id)) brandNewCount++;
+  }
+
+  const disappearedRatio = disappearedCount / existingIds.size;
+  const brandNewRatio = brandNewCount / incomingIds.size;
+
+  if (disappearedRatio >= 0.8 && brandNewRatio >= 0.8) {
+    const toolLabel = String(crmTool || "CRM").trim() || "CRM";
+    if (overrideAllowed) {
+      return {
+        allowed: true,
+        churnDetected: true,
+        overrideUsed: true,
+        disappearedCount,
+        brandNewCount,
+        disappearedRatio,
+        brandNewRatio,
+        existingIdsCount: existingIds.size,
+        incomingIdsCount: incomingIds.size,
+      };
+    }
+    const disappearedPct = Number((disappearedRatio * 100).toFixed(1));
+    const brandNewPct = Number((brandNewRatio * 100).toFixed(1));
+    const blockInfo = {
+      blockedAt: nowIso,
+      kind: "id_churn",
+      crmTool: toolLabel,
+      existingCount: existingIds.size,
+      incomingCount: incomingIds.size,
+      disappearedCount,
+      brandNewCount,
+      disappearedPct,
+      brandNewPct,
+    };
+    const reason =
+      `[CRM ID-Churn Circuit Breaker] Blocked ${toolLabel} pull: ` +
+      `${disappearedCount}/${existingIds.size} (${disappearedPct}%) existing deal IDs disappeared while ` +
+      `${brandNewCount}/${incomingIds.size} (${brandNewPct}%) incoming deal IDs are brand-new without one-time admin override.`;
+    return {
+      allowed: false,
+      churnDetected: true,
+      overrideUsed: false,
+      reason,
+      blockInfo,
+    };
+  }
+
+  return {
+    allowed: true,
+    churnDetected: false,
+    disappearedRatio,
+    brandNewRatio,
+    existingIdsCount: existingIds.size,
+    incomingIdsCount: incomingIds.size,
+  };
+}
+
 function countExistingCrmDataRows_(grid = []) {
   let count = 0;
   for (let i = 1; i < grid.length; i++) {
@@ -2292,6 +2406,46 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
       headers: existingGrid[0] || [],
       nextGrid: existingGrid,
       lastError: "",
+    };
+  }
+
+  const churnGuard = guardNativeCrmIdChurn({
+    existingGrid,
+    headers: connectorOut.headers,
+    incomingRows: connectorOut.rows,
+    idColIdx: connectorOut.idColIdx ?? 0,
+    crmTool: connectorOut.toolLabel || crmToolRaw,
+    overrideAllowed: Boolean(guardResult.overrideUsed),
+    nowIso: nowDate.toISOString(),
+  });
+  if (!churnGuard.allowed) {
+    if (persistToDb) {
+      await persistConnectorScriptProperties(
+        ctx,
+        churnGuard.blockInfo ? { CRM_SYNC_SWING_BLOCK_JSON: JSON.stringify(churnGuard.blockInfo) } : {},
+        guardResult.clearProps || []
+      );
+      await import("./systemHealthWatchdog.js")
+        .then(({ recordCircuitBreakerTripTelemetry }) =>
+          recordCircuitBreakerTripTelemetry({
+            clientName: ctx?.clientName || "",
+            subsystem: "crm_pull",
+            tabName: "DataFromCRM",
+            reason: churnGuard.reason,
+          })
+        )
+        .catch(() => {});
+    }
+    return {
+      success: false,
+      blocked: true,
+      syncBlocked: true,
+      idChurnBlocked: true,
+      overrideUsed: false,
+      tool,
+      blockInfo: churnGuard.blockInfo,
+      dataChanged: false,
+      lastError: churnGuard.reason,
     };
   }
 

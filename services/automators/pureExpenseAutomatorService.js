@@ -153,7 +153,7 @@ function makeMatrixAccessor_(grid = []) {
 
 function readExpDiscrepancySettings_(alertGrid = []) {
   const acc = makeMatrixAccessor_(alertGrid);
-  const rows = acc.getRange(112, 1, 6, 2); // A112:B117
+  const rows = acc.getRange(111, 1, 8, 2); // A111:B118 (matches getExpenseDiscrepancySettings_)
   const settings = { include: [], exclude: [], ignore: [] };
   for (const row of rows) {
     const headerName = String(row[0] ?? "").trim().replace(/\s+/g, " ");
@@ -1552,6 +1552,7 @@ function evaluateDirCompAndAutoTick_(repo, { alertGrid, keyInfoGrid, lookbackVal
       "Descr. Mismatch?": fl[2] === 1,
       "Amount mismatch?": fl[3] === 1,
       "Vat mismatch?": fl[4] === 1,
+      "VAT mismatch?": fl[4] === 1,
       "Rec date mismatch?": fl[5] === 1,
       "Pay date mismatch?": fl[6] === 1,
       "Status mismatch?": fl[7] === 1,
@@ -2213,7 +2214,7 @@ async function resolveExpCtxAndGrids_(ctx) {
     includeConfirmed: true,
     includePipeline: true,
     includeOutgoings: true,
-    includeMasterTables: ["config", "accountingDirectCosts"],
+    includeMasterTables: ["directCosts"],
   });
   const keyInfoGrid = repo.masterBundle?.config?.master_key_info_grid || repo.tenantKeyInfo?.master_key_info_grid || [];
   const alertGrid = (repo.masterBundle?.config?.data_chg_alert_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
@@ -2310,7 +2311,7 @@ export async function runPureExpenseSequenceDirect(
       includeConfirmed: true,
       includePipeline: true,
       includeOutgoings: true,
-      includeMasterTables: ["config", "accountingDirectCosts"],
+      includeMasterTables: ["directCosts"],
     }));
 
   const keyInfoGrid = repo.masterBundle?.config?.master_key_info_grid || repo.tenantKeyInfo?.master_key_info_grid || [];
@@ -2385,7 +2386,7 @@ export async function runPureExpenseSequenceDirect(
               includeConfirmed: true,
               includePipeline: true,
               includeOutgoings: true,
-              includeMasterTables: ["config", "accountingDirectCosts"],
+              includeMasterTables: ["directCosts"],
             });
           }
         }

@@ -80,6 +80,10 @@ import {
   todaySerialLondon,
   extractCrmSanitizerTenantConfig,
 } from "./crmDataSanitizer.js";
+import {
+  evaluateCrmPreCommitDuplicateAndSpikeGuard,
+  snapshotGridJobsForCrmBreaker,
+} from "./crmWriteCircuitBreaker.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeCrmAutomatorService.js must never run in browser code.");
@@ -3472,6 +3476,15 @@ export async function runNativeCrmSequenceDirect(
   let crmSyncBlocked = null;
   let crmDealsPulled = 0;
   const logs = [];
+  let writeBreakerAborted = false;
+  let circuitBreakerTrippedFlag = false;
+  let entityWriteSucceeded = false;
+  let recomputeOnlyError = false;
+  const isAutomatedRun =
+    !userEmail ||
+    userEmail === "System" ||
+    userEmail === "system@cron" ||
+    String(userEmail).startsWith("System (");
 
   // Lock DataChgAlert!H4 = "YES", I4 = nowDate (`5_Agent_Receiver.gs:554-556`)
   alertTab.setCell(4, 8, "YES", { recordRemote: false });
@@ -3549,7 +3562,11 @@ export async function runNativeCrmSequenceDirect(
             ...(overrideProps ? { scriptPropsOverride: overrideProps } : {}),
             nowDate,
           });
-      if ((pullRes?.blocked || pullRes?.syncBlocked) && pullRes?.blockInfo) {
+      if (pullRes?.idChurnBlocked) {
+        crmSyncBlocked = pullRes.blockInfo || null;
+        crmHardBlockedError = pullRes?.lastError || "Native CRM pull blocked by ID-churn safety circuit breaker.";
+        crmPullError = crmHardBlockedError;
+      } else if ((pullRes?.blocked || pullRes?.syncBlocked) && pullRes?.blockInfo) {
         crmSyncBlocked = pullRes.blockInfo;
       } else if (pullRes?.blocked || pullRes?.syncBlocked) {
         crmHardBlockedError = pullRes?.lastError || "Native CRM pull blocked by safety circuit breaker.";
@@ -3561,7 +3578,7 @@ export async function runNativeCrmSequenceDirect(
       crmPullError = pullErr.message;
     }
 
-    if (crmSyncBlocked) {
+    if (crmSyncBlocked && !crmHardBlockedError) {
       workingCrmCompGrid[3][20] = "No";
       const sign = crmSyncBlocked.delta >= 0 ? "+" : "";
       const blockSummary = `CRM sync paused (job count changed by >${crmSyncBlocked.thresholdPct}%)`;
@@ -3676,6 +3693,9 @@ export async function runNativeCrmSequenceDirect(
         return res;
       };
 
+      const preConfirmedSnap = snapshotGridJobsForCrmBreaker(clientTabs.Confirmed?.valuesGrid || [], "confirmed");
+      const prePipelineSnap = snapshotGridJobsForCrmBreaker(clientTabs.Pipeline?.valuesGrid || [], "pipeline");
+
       await progress("Reconciling pipeline jobs against CRM...");
       const pipeStats = await evaluateProcessCrmWorkflow_({
         alertTab,
@@ -3714,6 +3734,7 @@ export async function runNativeCrmSequenceDirect(
       }
 
       const massDeleteAborted = Boolean(pipeStats.massDeleteBlocked || confStats.massDeleteBlocked);
+      circuitBreakerTrippedFlag = massDeleteAborted;
 
       const copyToConfFlag = String(getTabCellValue_(alertTab, "B82")).trim().toUpperCase();
       let instantStats = { needsGapAudit: false, logs: [] };
@@ -3744,6 +3765,39 @@ export async function runNativeCrmSequenceDirect(
       }
 
       if (workingCrmCompGrid[3]) workingCrmCompGrid[3][20] = "No";
+
+      if (!massDeleteAborted) {
+        const dupBreakerRes = evaluateCrmPreCommitDuplicateAndSpikeGuard({
+          preConfirmed: preConfirmedSnap,
+          postConfirmed: snapshotGridJobsForCrmBreaker(clientTabs.Confirmed?.valuesGrid || [], "confirmed"),
+          prePipeline: prePipelineSnap,
+          postPipeline: snapshotGridJobsForCrmBreaker(clientTabs.Pipeline?.valuesGrid || [], "pipeline"),
+          isAutomated: isAutomatedRun,
+          allowOverride: Boolean(allowCrmSwingOverride || pullRes?.overrideUsed),
+          clientName: ctx.clientName,
+        });
+        if (dupBreakerRes.tripped) {
+          writeBreakerAborted = true;
+          hasCrmErrors = true;
+          isSuccess = false;
+          if (!firstCrmError) firstCrmError = dupBreakerRes.reason;
+          logs.push(dupBreakerRes.reason);
+          if (!dryRun) {
+            await import("./systemHealthWatchdog.js")
+              .then(({ recordCircuitBreakerTripTelemetry }) =>
+                recordCircuitBreakerTripTelemetry({
+                  clientName: ctx.clientName,
+                  subsystem: "crm_pull",
+                  tabName: dupBreakerRes.tabName,
+                  reason: dupBreakerRes.reason,
+                })
+              )
+              .catch(() => {});
+          }
+        }
+      }
+      const circuitBreakerAborted = massDeleteAborted || writeBreakerAborted;
+      circuitBreakerTrippedFlag = circuitBreakerAborted;
 
       // POST-PULL COMPARISON (`5_Agent_Receiver.gs:662-704`)
       const newCrmOpps = [];
@@ -3783,7 +3837,7 @@ export async function runNativeCrmSequenceDirect(
       }
 
       // INSTANT GAP AUDIT (`5_Agent_Receiver.gs:706-740`)
-      const requiresGapAudit = !massDeleteAborted && Boolean(pipeStats.needsGapAudit || confStats.needsGapAudit || instantStats.needsGapAudit);
+      const requiresGapAudit = !circuitBreakerAborted && Boolean(pipeStats.needsGapAudit || confStats.needsGapAudit || instantStats.needsGapAudit);
       const cleanSlateLogs = [];
       if (requiresGapAudit) {
         await progress("Auditing invoice and expense gaps for updated jobs...");
@@ -3846,33 +3900,45 @@ export async function runNativeCrmSequenceDirect(
       }
 
       // Persist all remaining CRM workspace mutations directly via Phase 8D relational SQL
-      const finalDirtyTabs = massDeleteAborted
+      const finalDirtyTabs = massDeleteAborted || writeBreakerAborted
         ? []
         : [clientTabs.Confirmed, clientTabs.Pipeline, clientTabs.Outgoings].filter((t) => t && t.dirty);
       if (finalDirtyTabs.length > 0 && !dryRun) {
-        await commitRelationalAutomatorWorkspace(ctx, clientTabs, finalDirtyTabs, {
-          sheetsApi,
-          dryRun: false,
-          syncOutgNotes: Boolean(clientTabs.Outgoings?.dirty),
-          commitSource: "crm",
-        });
+        const hadPriorErrors = hasCrmErrors;
+        try {
+          await commitRelationalAutomatorWorkspace(ctx, clientTabs, finalDirtyTabs, {
+            sheetsApi,
+            dryRun: false,
+            syncOutgNotes: Boolean(clientTabs.Outgoings?.dirty),
+            commitSource: "crm",
+          });
+          entityWriteSucceeded = true;
+        } catch (commitErr) {
+          if (commitErr?.recomputeOnlyError) {
+            entityWriteSucceeded = true;
+            recomputeOnlyError = !hadPriorErrors;
+          }
+          throw commitErr;
+        }
       }
 
-      updateCount = massDeleteAborted ? 0 : (pipeStats.updated || 0) + (confStats.updated || 0);
-      if (msg === "") msg = massDeleteAborted ? (firstCrmError || "CRM mass-DELETE circuit breaker tripped") : "Run OK";
+      updateCount = circuitBreakerAborted ? 0 : (pipeStats.updated || 0) + (confStats.updated || 0);
+      if (msg === "") msg = circuitBreakerAborted ? (firstCrmError || "CRM safety circuit breaker tripped") : "Run OK";
 
       if (!massDeleteAborted) {
-        alertTab.setCell(2, 34, pipeStats.dashDisc || 0, { recordRemote: false }); // AH2
-        alertTab.setCell(2, 35, pipeStats.appDisc || 0, { recordRemote: false });  // AI2
-        alertTab.setCell(2, 36, confStats.dashDisc || 0, { recordRemote: false }); // AJ2
-        alertTab.setCell(2, 37, confStats.appDisc || 0, { recordRemote: false });  // AK2
+        alertTab.setCell(2, 34, writeBreakerAborted ? getTabCellValue_(alertTab, "AH2") : (pipeStats.dashDisc || 0), { recordRemote: false }); // AH2
+        if (!writeBreakerAborted) {
+          alertTab.setCell(2, 35, pipeStats.appDisc || 0, { recordRemote: false });  // AI2
+          alertTab.setCell(2, 36, confStats.dashDisc || 0, { recordRemote: false }); // AJ2
+          alertTab.setCell(2, 37, confStats.appDisc || 0, { recordRemote: false });  // AK2
 
-        const allJobsToCheck = [...(pipeStats.jobsToCheck || []), ...(confStats.jobsToCheck || [])];
-        const allReverted = [...(pipeStats.revertedJobs || []), ...(confStats.revertedJobs || [])];
-        const allDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
-        alertTab.setCell(2, 40, allJobsToCheck.length > 0 ? "Yes" : "No", { recordRemote: false }); // AN2
-        alertTab.setCell(2, 41, allReverted.length > 0 ? "Yes" : "No", { recordRemote: false });    // AO2
-        alertTab.setCell(2, 42, allDeleted.length > 0 ? "Yes" : "No", { recordRemote: false });     // AP2
+          const allJobsToCheck = [...(pipeStats.jobsToCheck || []), ...(confStats.jobsToCheck || [])];
+          const allReverted = [...(pipeStats.revertedJobs || []), ...(confStats.revertedJobs || [])];
+          const allDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
+          alertTab.setCell(2, 40, allJobsToCheck.length > 0 ? "Yes" : "No", { recordRemote: false }); // AN2
+          alertTab.setCell(2, 41, allReverted.length > 0 ? "Yes" : "No", { recordRemote: false });    // AO2
+          alertTab.setCell(2, 42, allDeleted.length > 0 ? "Yes" : "No", { recordRemote: false });     // AP2
+        }
       }
       const allReverted = [...(pipeStats.revertedJobs || []), ...(confStats.revertedJobs || [])];
       const allDeleted = [...(pipeStats.deletedJobs || []), ...(confStats.deletedJobs || [])];
@@ -3907,7 +3973,7 @@ export async function runNativeCrmSequenceDirect(
         crmLogs.push(`[CRM Download]\n• No new or updated opportunities.`);
       }
 
-      const sanitizerLogLines = !massDeleteAborted
+      const sanitizerLogLines = !circuitBreakerAborted
         ? await persistCrmSanitizationStateAndLogs_(ctx, crmSanitizerContext, {
           dryRun,
           previousScriptProperties: postPullScriptProps,
@@ -4014,7 +4080,10 @@ export async function runNativeCrmSequenceDirect(
     crmSyncBlocked,
     summary: summaryText,
     logs,
-    hadError: hasCrmErrors,
+    hadError: hasCrmErrors || !isSuccess,
+    circuitBreakerTripped: Boolean(circuitBreakerTrippedFlag || writeBreakerAborted),
+    entityWriteSucceeded,
+    recomputeOnlyError,
     dcaGrid: alertTab.valuesGrid,
     keyInfoGrid: keyInfoTab.valuesGrid,
     crmListGrid: workingCrmListGrid,

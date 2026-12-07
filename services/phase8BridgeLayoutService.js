@@ -4188,7 +4188,15 @@ export async function repackClientBridgeLayoutMap(
         filteredExpByJobId.set(job.id, rawExps);
       }
     }
-    const minStartRow = tabName === "Pipeline" ? 6 : 2;
+    let minStartRow = tabName === "Pipeline" ? 6 : 2;
+    if (tabName === "Pipeline") {
+      for (const j of jobs) {
+        const pinRow = Number(layoutByKey.get(`job:${j.id}`)?.sheet_row_num ?? j.sheet_row_num ?? 0);
+        if (Number.isInteger(pinRow) && pinRow >= 2 && pinRow < minStartRow) {
+          minStartRow = pinRow;
+        }
+      }
+    }
     const packed = packTabJobsToVirtualLayout({
       jobs,
       invoicesByJobId: filteredInvByJobId,

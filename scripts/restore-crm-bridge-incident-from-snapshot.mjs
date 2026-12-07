@@ -561,8 +561,7 @@ async function restoreClientFromSnapshot({ supabase, target, apply, force }) {
   });
   await repackClientBridgeLayoutMap(
     { ...ctx, _suppressBridgeOutbound: true },
-    ["Confirmed", "Pipeline"],
-    { recompute: false, forceForOffBridge: true }
+    { tabNames: ["Confirmed", "Pipeline"], recompute: false, forceForOffBridge: true }
   );
 
   // E. Invalidate caches & recompute Pure Relational financials + Master comparisons

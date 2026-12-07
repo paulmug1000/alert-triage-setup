@@ -406,3 +406,145 @@ export function buildJobRowGroupSyncRequests({
 
   return requests;
 }
+
+export function extractCanonicalJobTabFormulaTemplates_(formulasGrid = []) {
+  let canonicalBwTemplate = null;
+  let canonicalDcTemplate = null;
+  const maxScan = Math.min(Array.isArray(formulasGrid) ? formulasGrid.length : 0, 100);
+  for (let r0 = 1; r0 < maxScan; r0++) {
+    const row = formulasGrid[r0];
+    if (!Array.isArray(row)) continue;
+    const r1 = r0 + 1;
+    if (!canonicalBwTemplate && typeof row[74] === "string" && row[74].trim().startsWith("=")) {
+      canonicalBwTemplate = { row1: r1, formula: row[74].trim() };
+    }
+    if (!canonicalDcTemplate && typeof row[106] === "string" && row[106].trim().startsWith("=")) {
+      canonicalDcTemplate = { row1: r1, formula: row[106].trim() };
+    }
+    if (canonicalBwTemplate && canonicalDcTemplate) break;
+  }
+  return { canonicalBwTemplate, canonicalDcTemplate };
+}
+
+function rewriteRow2TemplateFormula_(templateFormula, targetRow1, fromRow1 = 2) {
+  const f = String(templateFormula || "").trim();
+  if (!f.startsWith("=")) return "";
+  const re = new RegExp(`(?<![A-Za-z0-9_$])${fromRow1}(?![0-9])`, "g");
+  return f.replace(re, String(targetRow1));
+}
+
+function defaultBwFormulaForRow_(tabName, row1) {
+  if (tabName === "Confirmed") {
+    return (
+      `=IF(OR(A${row1}="", B${row1}=""), "-",\n` +
+      `  IF(AND(LEN(AL${row1})=0, N(AG${row1})=0, N(R${row1})=0), "-",\n` +
+      `    IF(AJ${row1}<>"Project", "NA",\n` +
+      `      (N(AG${row1}) + N(R${row1})) - (N(AP${row1}) + N(AW${row1}) + N(BD${row1})) - (SUMIFS(AP:AP, A:A, A${row1}, B:B, B${row1}, AL:AL, "") + SUMIFS(AW:AW, A:A, A${row1}, B:B, B${row1}, AL:AL, "") + SUMIFS(BD:BD, A:A, A${row1}, B:B, B${row1}, AL:AL, ""))\n` +
+      `    )\n` +
+      `  )\n` +
+      `)`
+    );
+  }
+  return (
+    `=IF(OR(A${row1}="", B${row1}=""), "-",\n` +
+    `  IF(AND(LEN(AL${row1})=0, N(AG${row1})=0), "-",\n` +
+    `    IF(AJ${row1}<>"Project", "NA",\n` +
+    `      AG${row1} - (N(AP${row1}) + N(AW${row1}) + N(BD${row1})) - (SUMIFS(AP:AP, A:A, A${row1}, B:B, B${row1}, AL:AL, "") + SUMIFS(AW:AW, A:A, A${row1}, B:B, B${row1}, AL:AL, "") + SUMIFS(BD:BD, A:A, A${row1}, B:B, B${row1}, AL:AL, ""))\n` +
+    `    )\n` +
+    `  )\n` +
+    `)`
+  );
+}
+
+function defaultDcFormulaForRow_(row1) {
+  return (
+    `=IF(OR(A${row1}="", B${row1}=""), "-",\n` +
+    `  IF(AND(LEN(AL${row1})=0, N(AH${row1})=0), "-",\n` +
+    `    IF(AJ${row1}<>"Project", "NA",\n` +
+    `      AH${row1} - (N(BY${row1}) + N(CF${row1}) + N(CM${row1})) - (SUMIFS(BY:BY, A:A, A${row1}, B:B, B${row1}, AL:AL, "") + SUMIFS(CF:CF, A:A, A${row1}, B:B, B${row1}, AL:AL, "") + SUMIFS(CM:CM, A:A, A${row1}, B:B, B${row1}, AL:AL, ""))\n` +
+    `    )\n` +
+    `  )\n` +
+    `)`
+  );
+}
+
+/**
+ * Builds `updateCells` requests (`fields: "userEnteredValue"`) populating canonical
+ * row formulas on newly inserted `Confirmed`/`Pipeline` rows so `insertDimension`
+ * never creates formula-less rows even if the row above had missing formulas.
+ */
+export function buildCanonicalInsertedRowFormulaRequests_({
+  tabName,
+  sheetId,
+  startIndex,
+  endIndex,
+  isJobCosting = false,
+  canonicalBwTemplate = null,
+  canonicalDcTemplate = null,
+} = {}) {
+  if ((tabName !== "Confirmed" && tabName !== "Pipeline") || !Number.isInteger(sheetId)) {
+    return [];
+  }
+  const sIdx = Math.max(1, Number(startIndex) || 0);
+  const eIdx = Number(endIndex) || 0;
+  if (eIdx <= sIdx) return [];
+
+  const bwBase =
+    canonicalBwTemplate && typeof canonicalBwTemplate.formula === "string" && canonicalBwTemplate.formula.startsWith("=")
+      ? canonicalBwTemplate
+      : null;
+  const dcBase =
+    canonicalDcTemplate && typeof canonicalDcTemplate.formula === "string" && canonicalDcTemplate.formula.startsWith("=")
+      ? canonicalDcTemplate
+      : null;
+
+  const requests = [];
+  for (let r0 = sIdx; r0 < eIdx; r0++) {
+    const r1 = r0 + 1;
+    const cellEntries = [];
+    if (isJobCosting) {
+      if (tabName === "Confirmed") {
+        cellEntries.push(
+          [10, `=M${r1}*KeyInfo!$D$13`],
+          [12, `=I${r1}/KeyInfo!$D$12`],
+          [13, `=M${r1}*KeyInfo!$D$13`],
+          [14, `=N${r1}-K${r1}`],
+          [20, `=(I${r1}-Q${r1})*T${r1}`],
+          [32, `=if(I${r1}=0,"",I${r1})`],
+          [33, `=if(K${r1}+Q${r1}+U${r1}=0,"",K${r1}+Q${r1}+U${r1})`],
+          [37, `=F${r1}`],
+          [38, `=G${r1}`]
+        );
+      } else {
+        cellEntries.push(
+          [32, `=I${r1}`],
+          [33, `=if(AG${r1}="","",((AG${r1}/KeyInfo!$D$12)*KeyInfo!$D$13)+(AG${r1}*0.1))`],
+          [37, `=F${r1}`],
+          [38, `=G${r1}`]
+        );
+      }
+    }
+    cellEntries.push(
+      [40, `=if(AL${r1}>AM${r1},"Err","")`],
+      [74, bwBase ? rewriteRow2TemplateFormula_(bwBase.formula, r1, bwBase.row1) : defaultBwFormulaForRow_(tabName, r1)],
+      [106, dcBase ? rewriteRow2TemplateFormula_(dcBase.formula, r1, dcBase.row1) : defaultDcFormulaForRow_(r1)]
+    );
+
+    for (const [col0, formulaValue] of cellEntries) {
+      requests.push({
+        updateCells: {
+          range: {
+            sheetId,
+            startRowIndex: r0,
+            endRowIndex: r0 + 1,
+            startColumnIndex: col0,
+            endColumnIndex: col0 + 1,
+          },
+          rows: [{ values: [{ userEnteredValue: { formulaValue } }] }],
+          fields: "userEnteredValue",
+        },
+      });
+    }
+  }
+  return requests;
+}

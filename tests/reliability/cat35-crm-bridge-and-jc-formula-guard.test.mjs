@@ -22,6 +22,7 @@ const {
 const { commitInboundBridgeMergesDirect } = await import(
   "../../services/sheetBridge/sheetBridgeInboundCommitter.js"
 );
+const { repackClientBridgeLayoutMap } = await import("../../services/phase8BridgeLayoutService.js");
 
 function makeStrictHarness(fixture) {
   invalidateSheetContextCache();
@@ -590,4 +591,331 @@ test("Cat35.5: spreadsheet CRM bridge circuit breaker fails closed when bridge g
     .eq("client_id", f.clientId)
     .maybeSingle();
   assert.deepEqual(savedCfg?.crm_excel_bridge_grid || [], []);
+});
+
+test("Cat35.6: directRelationalProjection guards missing JobCosting Confirmed formulas and prevents K=0 cascade", async () => {
+  const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.tenant_key_info[0].direct_costs_mode = "Contractors";
+  f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
+  f.tables.tenant_key_info[0].standard_charge_out_rate = 2750;
+  f.tables.tenant_key_info[0].contractor_day_rate = 2000;
+
+  const jcJobId = makeSyntheticUuid(9551);
+  f.tables.pulse_jobs = [
+    {
+      id: jcJobId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      tab_type: "confirmed",
+      sort_order: 1,
+      sheet_row_num: 2,
+      sheet_child_row_count: 0,
+      customer_name: "Transform UK",
+      job_name: "Domains team way forward",
+      project_code: makeSyntheticUuid(9552),
+      revenue: 16500,
+      direct_costs: 13650,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      product_line: "PL2",
+      start_date: "1-Jul-26",
+      end_date: "15-Sep-26",
+      is_job_costing: true,
+      jc_start_date: "1-Jul-26",
+      jc_end_date: "15-Sep-26",
+      jc_job_revenue: 16500,
+      jc_contractor_costs: 12000,
+      jc_external_costs: 0,
+      jc_prop_succ_fee_pct: 0.1,
+      raw_scalars: {
+        0: "Transform UK",
+        1: "Domains team way forward",
+        5: "1-Jul-26",
+        6: "15-Sep-26",
+        8: 16500,
+        10: 12000,
+        19: 0.1,
+        32: 16500,
+        33: 13650,
+        34: "Yes",
+        35: "Project",
+        36: "PL2",
+        37: "1-Jul-26",
+        38: "15-Sep-26",
+      },
+      custom_formulas: {
+        "0:10": "=M2*KeyInfo!$D$13",
+        "0:12": "=I2/KeyInfo!$D$12",
+        "0:13": "=M2*KeyInfo!$D$13",
+        "0:14": "=N2-K2",
+        "0:20": "=(I2-Q2)*T2",
+        "0:32": '=if(I2=0,"",I2)',
+        "0:33": '=if(K2+Q2+U2=0,"",K2+Q2+U2)',
+        "0:37": "=F2",
+        "0:38": "=G2",
+      },
+      field_formulas: {},
+      semantic_formulas: {},
+      extra_fields: {},
+      cell_notes: {},
+    },
+  ];
+  f.tables.pulse_job_invoices = [];
+  f.tables.pulse_job_expenses = [];
+  f.tables.pulse_retainer_series = [];
+  f.tables.pulse_retainer_periods = [];
+  f.tables.pulse_sheet_bridge_layout_map = [];
+
+  const harness = makeStrictHarness(f);
+  const ctx = {
+    clientId: f.clientId,
+    clientName: f.clientName,
+    masterSheetId: f.masterSheetId,
+    clientSheetId: f.clientSheetId,
+    clientMode: "supabase",
+    phase9CalcMode: "pure_relational",
+    masterComputeMode: "grid",
+  };
+
+  const hdr = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: true });
+  const baseRow = Array(108).fill("");
+  baseRow[0] = "Transform UK";
+  baseRow[1] = "Domains team way forward";
+  baseRow[2] = f.tables.pulse_jobs[0].project_code;
+  baseRow[5] = "1-Jul-26";
+  baseRow[6] = "15-Sep-26";
+  baseRow[8] = 16500;
+  baseRow[10] = 12000;
+  baseRow[12] = 6;
+  baseRow[13] = 12000;
+  baseRow[14] = 0;
+  baseRow[19] = 0.1;
+  baseRow[20] = 1650;
+  baseRow[32] = 16500;
+  baseRow[33] = 13650;
+  baseRow[34] = "Yes";
+  baseRow[35] = "Project";
+  baseRow[36] = "PL2";
+  baseRow[37] = "1-Jul-26";
+  baseRow[38] = "15-Sep-26";
+
+  // Simulate broken Sheet: M, N, O, U, AG, AH, AL, AM formulas were wiped (blank),
+  // causing Col K (=M2*KeyInfo!$D$13) to evaluate to 0 on the Sheet.
+  const brokenSheetVals = [...baseRow];
+  brokenSheetVals[10] = 0;
+  brokenSheetVals[12] = "";
+  brokenSheetVals[13] = "";
+  brokenSheetVals[14] = "";
+  brokenSheetVals[20] = "";
+  brokenSheetVals[32] = "";
+  brokenSheetVals[33] = "";
+  brokenSheetVals[37] = "";
+  brokenSheetVals[38] = "";
+
+  const brokenSheetForms = [...brokenSheetVals];
+  brokenSheetForms[10] = "=M2*KeyInfo!$D$13";
+
+  const supaForms = [...baseRow];
+  supaForms[10] = "=M2*KeyInfo!$D$13";
+  supaForms[32] = '=if(I2=0,"",I2)';
+  supaForms[33] = '=if(K2+Q2+U2=0,"",K2+Q2+U2)';
+  supaForms[37] = "=F2";
+  supaForms[38] = "=G2";
+
+  const merge = computeThreeWayTabMerge({
+    tabName: "Confirmed",
+    baselineValues: [hdr, baseRow],
+    baselineNotes: {},
+    sheetValues: [hdr, brokenSheetVals],
+    sheetFormulas: [hdr, brokenSheetForms],
+    sheetNotes: {},
+    supaValues: [hdr, baseRow],
+    supaFormulas: [hdr, supaForms],
+    supaNotes: {},
+    directRelationalProjection: true,
+  });
+
+  assert.equal(
+    merge.inboundCellChanges.some((c) => c.col0 === 10),
+    false,
+    "Broken Col K (=M2*D13 evaluating to 0 because M2 is blank) must NOT pull 0 inbound"
+  );
+  assert.equal(merge.mergedValues[1][32], 16500, "Authoritative Supabase revenue must remain 16500");
+  assert.equal(merge.mergedValues[1][33], 13650, "Authoritative Supabase direct_costs must remain 13650");
+  assert.equal(merge.mergedValues[1][37], "1-Jul-26", "Authoritative Supabase start_date must remain preserved");
+  assert.equal(merge.mergedValues[1][38], "15-Sep-26", "Authoritative Supabase end_date must remain preserved");
+
+  await commitInboundBridgeMergesDirect({
+    ctx,
+    mergeResults: [{ tabName: "Confirmed", merge }],
+    inboundAppliedTabs: ["Confirmed"],
+    areBridgeCellsEquivalent,
+    isBridgeTextOnlyCell: isBridgeTextOnlyCell_,
+    isCellInEditableBridgePosition,
+  });
+
+  const { data: storedRows } = await harness.supabase
+    .from("pulse_jobs")
+    .select("revenue, direct_costs, start_date, end_date, jc_contractor_costs")
+    .eq("id", jcJobId);
+  assert.equal(storedRows?.[0]?.revenue, 16500);
+  assert.equal(storedRows?.[0]?.direct_costs, 13650);
+  assert.equal(storedRows?.[0]?.jc_contractor_costs, 12000);
+  assert.equal(storedRows?.[0]?.start_date, "1-Jul-26");
+  assert.equal(storedRows?.[0]?.end_date, "15-Sep-26");
+});
+
+test("Cat35.7: directRelationalProjection ignores static non-editable Pipeline AG/AH/AL/AM values on Sheet", async () => {
+  const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
+  const pipeJobId = makeSyntheticUuid(9561);
+  f.tables.pulse_jobs = [
+    {
+      id: pipeJobId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      tab_type: "pipeline",
+      sort_order: 1,
+      sheet_row_num: 3,
+      sheet_child_row_count: 0,
+      customer_name: "Channel 4",
+      job_name: "Commercial Strategy",
+      project_code: makeSyntheticUuid(9562),
+      revenue: 55000,
+      direct_costs: 45500,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      product_line: "PL1",
+      start_date: "1-Feb-27",
+      end_date: "31-Mar-27",
+      is_job_costing: true,
+      jc_start_date: "1-Feb-27",
+      jc_end_date: "31-Mar-27",
+      jc_job_revenue: 55000,
+      raw_scalars: { 0: "Channel 4", 1: "Commercial Strategy", 8: 55000, 32: 55000, 33: 45500 },
+      custom_formulas: {},
+      field_formulas: {},
+      semantic_formulas: {},
+      extra_fields: {},
+      cell_notes: {},
+    },
+  ];
+  f.tables.pulse_job_invoices = [];
+  f.tables.pulse_job_expenses = [];
+  f.tables.pulse_retainer_series = [];
+  f.tables.pulse_retainer_periods = [];
+  f.tables.pulse_sheet_bridge_layout_map = [];
+
+  const hdr = buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: true });
+  const supaRow = Array(108).fill("");
+  supaRow[0] = "Channel 4";
+  supaRow[1] = "Commercial Strategy";
+  supaRow[5] = "1-Feb-27";
+  supaRow[6] = "31-Mar-27";
+  supaRow[8] = 55000;
+  supaRow[32] = 55000;
+  supaRow[33] = 45500;
+  supaRow[37] = "1-Feb-27";
+  supaRow[38] = "31-Mar-27";
+
+  // Simulate shifted static Sheet row where non-editable AG/AH hold stale numbers from another row
+  const sheetRow = [...supaRow];
+  sheetRow[32] = 1234;
+  sheetRow[33] = 567;
+  sheetRow[37] = "";
+  sheetRow[38] = "";
+
+  const merge = computeThreeWayTabMerge({
+    tabName: "Pipeline",
+    baselineValues: [hdr, [], supaRow],
+    sheetValues: [hdr, [], sheetRow],
+    sheetFormulas: [hdr, [], sheetRow], // No formulas on non-editable AG/AH/AL/AM
+    supaValues: [hdr, [], supaRow],
+    supaFormulas: [hdr, [], supaRow],
+    directRelationalProjection: true,
+  });
+
+  assert.equal(merge.mergedValues[2][32], 55000, "Shifted static Sheet AG must NOT overwrite Supabase revenue");
+  assert.equal(merge.mergedValues[2][33], 45500, "Shifted static Sheet AH must NOT overwrite Supabase direct_costs");
+  assert.equal(merge.mergedValues[2][37], "1-Feb-27");
+  assert.equal(merge.mergedValues[2][38], "31-Mar-27");
+});
+
+test("Cat35.8: repackClientBridgeLayoutMap preserves Pipeline jobs starting at Row 3 instead of shifting to Row 6", async () => {
+  const f = buildPureRelationalPhase9TenantFixture();
+  const pipeJobId = makeSyntheticUuid(9571);
+  f.tables.pulse_jobs = [
+    {
+      id: pipeJobId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      tab_type: "pipeline",
+      sort_order: 0,
+      sheet_row_num: 3,
+      sheet_child_row_count: 0,
+      customer_name: "Transform UK",
+      job_name: "Advisory",
+      project_code: makeSyntheticUuid(9572),
+      revenue: 50000,
+      direct_costs: 5000,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      product_line: "PL1",
+      start_date: "1-May-26",
+      end_date: "31-May-26",
+      raw_scalars: {},
+      custom_formulas: {},
+      field_formulas: {},
+      semantic_formulas: {},
+      extra_fields: {},
+      cell_notes: {},
+    },
+  ];
+  f.tables.pulse_job_invoices = [];
+  f.tables.pulse_job_expenses = [];
+  f.tables.pulse_retainer_series = [];
+  f.tables.pulse_retainer_periods = [];
+  f.tables.pulse_sheet_bridge_layout_map = [
+    {
+      id: makeSyntheticUuid(9573),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      tab_name: "Pipeline",
+      entity_type: "job",
+      entity_id: pipeJobId,
+      parent_entity_id: null,
+      sheet_row_num: 3,
+      child_row_count: 0,
+      row_offset: 0,
+      slot_index: null,
+      sheet_cell_formulas: {},
+      sheet_cell_notes: {},
+      needs_repack: false,
+      layout_metadata: {},
+    },
+  ];
+
+  const harness = makeStrictHarness(f);
+  const ctx = {
+    clientId: f.clientId,
+    clientName: f.clientName,
+    masterSheetId: f.masterSheetId,
+    clientSheetId: f.clientSheetId,
+    clientMode: "supabase",
+    phase9CalcMode: "pure_relational",
+    sheetBridgeMode: "live",
+    _suppressBridgeOutbound: true,
+  };
+
+  const res = await repackClientBridgeLayoutMap(ctx, {
+    tabNames: ["Pipeline"],
+    recompute: false,
+  });
+  assert.equal(res.success, true);
+
+  const { data: pipeRows } = await harness.supabase
+    .from("pulse_jobs")
+    .select("sheet_row_num")
+    .eq("id", pipeJobId);
+  assert.equal(pipeRows?.[0]?.sheet_row_num, 3, "Pipeline job starting at Row 3 must stay at Row 3");
 });

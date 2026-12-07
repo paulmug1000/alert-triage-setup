@@ -617,6 +617,173 @@ function validateFreshnessRegistry(appRoot, schema) {
   return violations;
 }
 
+function stripJsCommentsPreserveLines(src) {
+  return String(src || "")
+    .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
+    .replace(/\/\/[^\n]*/g, "");
+}
+
+function extractBalancedBlockFrom(src, openIndex, openChar = "{", closeChar = "}") {
+  let depth = 0;
+  for (let i = openIndex; i < src.length; i++) {
+    const ch = src[i];
+    if (ch === openChar) depth++;
+    else if (ch === closeChar) {
+      depth--;
+      if (depth === 0) return src.slice(openIndex, i + 1);
+    }
+  }
+  return "";
+}
+
+/**
+ * Verifies every column property read from `loadConnectorContextState().cfgRow`
+ * across `services/` is explicitly included in `loadConnectorContextState()`'s
+ * `.select(...)` column list in `services/nativeConnectorUtils.js`.
+ */
+export function scanConnectorContextCfgRowViolations({ utilsSource = "", consumerFiles = [] } = {}) {
+  const violations = [];
+  const strippedUtils = stripJsCommentsPreserveLines(utilsSource);
+  const fnMatch = /export\s+async\s+function\s+loadConnectorContextState\s*\(/.exec(strippedUtils);
+  if (!fnMatch) {
+    violations.push({
+      rule: "CONNECTOR_CFGROW_UNSELECTED_COLUMN",
+      file: "services/nativeConnectorUtils.js",
+      line: 1,
+      message: "Unable to locate loadConnectorContextState() in services/nativeConnectorUtils.js.",
+    });
+    return violations;
+  }
+
+  const braceIdx = strippedUtils.indexOf("{", fnMatch.index);
+  const fnBody = braceIdx !== -1 ? extractBalancedBlockFrom(strippedUtils, braceIdx) : "";
+  const selectedCols = new Set();
+
+  for (const arrayName of ["optionalCols", "selectCols"]) {
+    const arrRe = new RegExp(`(?:const|let|var)\\s+${arrayName}\\s*=\\s*\\[([\\s\\S]*?)\\]`, "m");
+    const am = arrRe.exec(fnBody);
+    if (am) {
+      const strRe = /["']([a-z0-9_]+)["']/gi;
+      let sm;
+      while ((sm = strRe.exec(am[1])) !== null) {
+        selectedCols.add(sm[1]);
+      }
+    }
+  }
+
+  if (selectedCols.size === 0) {
+    violations.push({
+      rule: "CONNECTOR_CFGROW_UNSELECTED_COLUMN",
+      file: "services/nativeConnectorUtils.js",
+      line: getLineNumber(utilsSource, fnMatch.index),
+      message: "Unable to parse selected columns inside loadConnectorContextState().",
+    });
+    return violations;
+  }
+
+  // Validate accesses inside loadConnectorContextState() itself
+  const fnCfgRe = /\bcfgRow\??\.([a-zA-Z_$][a-zA-Z0-9_$]*)/g;
+  let um;
+  while ((um = fnCfgRe.exec(fnBody)) !== null) {
+    const col = um[1];
+    if (!selectedCols.has(col)) {
+      violations.push({
+        rule: "CONNECTOR_CFGROW_UNSELECTED_COLUMN",
+        file: "services/nativeConnectorUtils.js",
+        line: getLineNumber(utilsSource, (braceIdx !== -1 ? braceIdx : 0) + um.index),
+        message: `Property "cfgRow.${col}" is read inside loadConnectorContextState(), but "${col}" is missing from selectCols.`,
+      });
+    }
+  }
+
+  // Validate all service files consuming loadConnectorContextState()
+  for (const fileObj of consumerFiles) {
+    const relPath = String(fileObj?.relPath || "").replace(/\\/g, "/");
+    const rawSrc = String(fileObj?.source || "");
+    const codeOnly = stripJsCommentsPreserveLines(rawSrc);
+    if (!/\bloadConnectorContextState\b/.test(codeOnly)) continue;
+
+    const wholeStateVars = new Set(["state"]);
+    const directCfgVars = new Set();
+
+    // Whole-object assignment: const state = await loadConnectorContextState(...)
+    const wholeRe = /(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=\s*(?:await\s+)?loadConnectorContextState\s*\(/g;
+    let wm;
+    while ((wm = wholeRe.exec(codeOnly)) !== null) {
+      wholeStateVars.add(wm[1]);
+    }
+
+    // Destructured assignment: const { keyInfoGrid, cfgRow } = await loadConnectorContextState(...)
+    const destrRe = /(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?loadConnectorContextState\s*\(/g;
+    let dm;
+    while ((dm = destrRe.exec(codeOnly)) !== null) {
+      const inner = dm[1];
+      const aliasRe = /\bcfgRow\b(?:\s*:\s*([A-Za-z_$][A-Za-z0-9_$]*))?/;
+      const am = aliasRe.exec(inner);
+      if (am) directCfgVars.add(am[1] || "cfgRow");
+    }
+
+    const seenAt = new Set();
+    const recordIfMissing = (col, idx) => {
+      if (!col || selectedCols.has(col)) return;
+      const key = `${idx}:${col}`;
+      if (seenAt.has(key)) return;
+      seenAt.add(key);
+      violations.push({
+        rule: "CONNECTOR_CFGROW_UNSELECTED_COLUMN",
+        file: relPath,
+        line: getLineNumber(rawSrc, idx),
+        message: `Property "cfgRow.${col}" is read from loadConnectorContextState(), but "${col}" is missing from loadConnectorContextState() selectCols.`,
+      });
+    };
+
+    for (const sVar of wholeStateVars) {
+      const accessRe = new RegExp(`\\b${sVar}\\.cfgRow\\??\\.([A-Za-z0-9_]+)`, "g");
+      let m;
+      while ((m = accessRe.exec(codeOnly)) !== null) {
+        recordIfMissing(m[1], m.index);
+      }
+    }
+
+    for (const cVar of directCfgVars) {
+      const accessRe = new RegExp(`\\b${cVar}\\??\\.([A-Za-z0-9_]+)`, "g");
+      let m;
+      while ((m = accessRe.exec(codeOnly)) !== null) {
+        recordIfMissing(m[1], m.index);
+      }
+    }
+  }
+
+  return violations;
+}
+
+export function validateConnectorContextCfgRowColumns(appRoot) {
+  const utilsRel = path.join("services", "nativeConnectorUtils.js");
+  const utilsAbs = path.join(appRoot, utilsRel);
+  if (!fs.existsSync(utilsAbs)) {
+    return [
+      {
+        rule: "CONNECTOR_CFGROW_UNSELECTED_COLUMN",
+        file: "services/nativeConnectorUtils.js",
+        line: 1,
+        message: "Missing services/nativeConnectorUtils.js.",
+      },
+    ];
+  }
+  const utilsSource = fs.readFileSync(utilsAbs, "utf8");
+  const serviceFiles = walkFiles(path.join(appRoot, "services"), [".js"]);
+  const consumerFiles = [];
+  for (const absPath of serviceFiles) {
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    if (relPath === "services/nativeConnectorUtils.js") continue;
+    consumerFiles.push({
+      relPath,
+      source: fs.readFileSync(absPath, "utf8"),
+    });
+  }
+  return scanConnectorContextCfgRowViolations({ utilsSource, consumerFiles });
+}
+
 function scanStage3AutomatorBoundaries(appRoot) {
   const violations = [];
   const automatorDir = path.join(appRoot, "services", "automators");
@@ -625,9 +792,7 @@ function scanStage3AutomatorBoundaries(appRoot) {
     const src = fs.readFileSync(absPath, "utf8");
     const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
     // Strip block comments and line comments before scanning so doc headers mentioning architectural rules don't false-positive
-    const codeOnly = src
-      .replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, " "))
-      .replace(/\/\/[^\n]*/g, "");
+    const codeOnly = stripJsCommentsPreserveLines(src);
     for (const token of STAGE3_AUTOMATOR_FORBIDDEN_TOKENS) {
       const idx = codeOnly.indexOf(token);
       if (idx !== -1) {
@@ -662,6 +827,7 @@ export function runStaticStageGuards() {
   const violations = [];
   violations.push(...validateFreshnessRegistry(appRoot, schema));
   violations.push(...scanStage3AutomatorBoundaries(appRoot));
+  violations.push(...validateConnectorContextCfgRowColumns(appRoot));
 
   for (const absPath of serviceAndApiFiles) {
     const src = fs.readFileSync(absPath, "utf8");

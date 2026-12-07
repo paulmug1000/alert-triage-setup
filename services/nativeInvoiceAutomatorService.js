@@ -6360,26 +6360,28 @@ export async function runNativeInvoiceSequenceDirect(
     await progress("Starting invoice sequence...");
 
     // Step 1: Pull fresh invoices via PullInvoicesBasedOn(true)
-    try {
-      const pullRes = await pullNativeAccountingInvoices(ctx, {
-        persistToDb: !dryRun,
-        skipComparisonRecompute: true,
-      });
-      if (pullRes?.success) {
-        invPullResult = {
-          newInvoices: pullRes.newInvoices || [],
-          updatedInvoices: pullRes.updatedInvoices || [],
-        };
-      } else {
-        pullConnErr = pullRes?.lastError || "Invoice pull returned failure.";
+    if (!skipPull) {
+      try {
+        const pullRes = await pullNativeAccountingInvoices(ctx, {
+          persistToDb: !dryRun,
+          skipComparisonRecompute: true,
+        });
+        if (pullRes?.success) {
+          invPullResult = {
+            newInvoices: pullRes.newInvoices || [],
+            updatedInvoices: pullRes.updatedInvoices || [],
+          };
+        } else {
+          pullConnErr = pullRes?.lastError || "Invoice pull returned failure.";
+        }
+      } catch (pullErr) {
+        pullConnErr = pullErr.message;
       }
-    } catch (pullErr) {
-      pullConnErr = pullErr.message;
-    }
 
-    const newInvCount = invPullResult?.newInvoices?.length || 0;
-    const updInvCount = invPullResult?.updatedInvoices?.length || 0;
-    await progress(`Invoices pulled: ${newInvCount} new, ${updInvCount} updated`);
+      const newInvCount = invPullResult?.newInvoices?.length || 0;
+      const updInvCount = invPullResult?.updatedInvoices?.length || 0;
+      await progress(`Invoices pulled: ${newInvCount} new, ${updInvCount} updated`);
+    }
 
     if (!dryRun && invPullResult) {
       invalidateClientRelationalMasterCache(ctx.clientName);

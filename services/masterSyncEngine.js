@@ -915,6 +915,119 @@ async function clearInFlightFlagsSafe_(supabase, clientName, fallbackFlags) {
   } catch (_) { }
 }
 
+const VALID_TRACKED_SEQS = ["invoice", "crm", "expense"];
+
+/**
+ * Updates per-sequence consecutive failure counters and auto-pauses scheduled
+ * cron runs after 3 consecutive automated failures. Clean runs (manual or
+ * scheduled) immediately reset the counter and lift any auto-pause.
+ */
+export function applySequenceErrorTrackingToScheduleFlags({
+  prevFlags = {},
+  isAutomated = true,
+  outcomesBySeq = {},
+  nowIso = new Date().toISOString(),
+  autoPauseThreshold = 3,
+} = {}) {
+  const rawCounts =
+    prevFlags?.consecutive_sync_errors && typeof prevFlags.consecutive_sync_errors === "object"
+      ? prevFlags.consecutive_sync_errors
+      : {};
+  const rawPaused =
+    prevFlags?.auto_paused_seqs && typeof prevFlags.auto_paused_seqs === "object"
+      ? prevFlags.auto_paused_seqs
+      : {};
+
+  const nextCounts = {};
+  const nextPaused = {};
+  for (const k of VALID_TRACKED_SEQS) {
+    if (Number.isFinite(Number(rawCounts[k]))) nextCounts[k] = Math.max(0, Number(rawCounts[k]));
+    if (rawPaused[k] && typeof rawPaused[k] === "object") nextPaused[k] = { ...rawPaused[k] };
+  }
+
+  const newlyPausedSeqs = [];
+  for (const seq of VALID_TRACKED_SEQS) {
+    if (!Object.prototype.hasOwnProperty.call(outcomesBySeq, seq) || !outcomesBySeq[seq]) continue;
+    const outcome = outcomesBySeq[seq];
+    if (outcome.hadError) {
+      const nextCount = (Number(nextCounts[seq]) || 0) + 1;
+      nextCounts[seq] = nextCount;
+      if (isAutomated && nextCount >= autoPauseThreshold) {
+        if (!nextPaused[seq]) newlyPausedSeqs.push(seq);
+        nextPaused[seq] = {
+          pausedAt: nextPaused[seq]?.pausedAt || nowIso,
+          consecutiveErrors: nextCount,
+          lastError: String(outcome.errorSummary || "Sequence failed").slice(0, 240),
+          lastFailedAt: nowIso,
+        };
+      }
+    } else {
+      nextCounts[seq] = 0;
+      delete nextPaused[seq];
+    }
+  }
+
+  return {
+    consecutive_sync_errors: nextCounts,
+    auto_paused_seqs: nextPaused,
+    newlyPausedSeqs,
+  };
+}
+
+/**
+ * Decouples downstream financial recompute failures from CRM preflight fingerprints:
+ * if CRM pull + entity writes succeeded and only `recalculateClientPureRelational`
+ * failed, preserves the captured fingerprint and sets `pendingRecomputeRetry: true`
+ * so unchanged external CRM files are not re-ingested on the next scheduled tick.
+ */
+export function resolvePostRunCrmPreflightState({
+  crmSeqRes,
+  prevPreflight = null,
+  capturedState = null,
+  nowIso = new Date().toISOString(),
+} = {}) {
+  if (!crmSeqRes) return prevPreflight || null;
+  if (crmSeqRes.crmSyncBlocked) {
+    return {
+      ...(prevPreflight || {}),
+      fingerprint: null,
+      pendingRecomputeRetry: false,
+      lastOutcome: "crm_sync_blocked",
+      lastCheckedAt: nowIso,
+    };
+  }
+  const hasErr = Boolean(crmSeqRes.hadError || crmSeqRes.success === false);
+  if (!hasErr) {
+    const base = capturedState || prevPreflight;
+    if (!base) return null;
+    return {
+      ...base,
+      pendingRecomputeRetry: false,
+      lastRecomputeError: null,
+    };
+  }
+  const preservedFp = capturedState?.fingerprint || prevPreflight?.fingerprint || null;
+  if (crmSeqRes.recomputeOnlyError && preservedFp) {
+    return {
+      ...(prevPreflight || {}),
+      ...(capturedState || {}),
+      fingerprint: preservedFp,
+      pendingRecomputeRetry: true,
+      lastOutcome: "recompute_failed_pending_retry",
+      lastRecomputeError: String(crmSeqRes.summary || "Financial recompute failed").slice(0, 240),
+      lastCheckedAt: nowIso,
+    };
+  }
+  if (!prevPreflight && !capturedState) return null;
+  return {
+    ...(prevPreflight || {}),
+    fingerprint: null,
+    pendingRecomputeRetry: false,
+    lastOutcome: "sync_had_error",
+    lastCheckedAt: nowIso,
+  };
+}
+
 /**
  * Runs the 100% verbatim GAS `runAgencyAutomator(runInv, runCrm, runExp)` sequence
  * for a client in `master_mode = 'supabase'`.
@@ -1056,11 +1169,13 @@ export async function runNativeMasterSync({
 
     const captureAcctPreflight = async (sequence, seqRes, prevState) => {
       if (!seqRes) return null;
-      if (seqRes.hadError) {
+      const seqFailed = Boolean(seqRes.hadError || seqRes.success === false);
+      if (seqFailed && !seqRes.recomputeOnlyError) {
         if (!prevState) return null;
         return {
           ...prevState,
           fingerprint: null,
+          pendingRecomputeRetry: false,
           lastOutcome: "sync_had_error",
           lastCheckedAt: new Date().toISOString(),
         };
@@ -1089,7 +1204,17 @@ export async function runNativeMasterSync({
             { source: "automator" }
           ).catch(() => { });
         }
-        return pfCapture?.state || null;
+        const baseState = pfCapture?.state || prevState || null;
+        if (seqFailed && seqRes.recomputeOnlyError && baseState?.fingerprint) {
+          return {
+            ...baseState,
+            pendingRecomputeRetry: true,
+            lastOutcome: "recompute_failed_pending_retry",
+            lastRecomputeError: String(seqRes.summary || "Financial recompute failed").slice(0, 240),
+            lastCheckedAt: new Date().toISOString(),
+          };
+        }
+        return baseState ? { ...baseState, pendingRecomputeRetry: false, lastRecomputeError: null } : null;
       } catch (pfErr) {
         console.warn(`[${sequence} Preflight] Baseline capture note for ${ctx.clientName}:`, pfErr.message);
         return null;
@@ -1101,14 +1226,11 @@ export async function runNativeMasterSync({
 
     let capturedCrmPreflightState = null;
     if (runCrm && crmSeqRes) {
-      if (crmSeqRes.crmSyncBlocked) {
-        capturedCrmPreflightState = {
-          ...(baseFlags?.crm_preflight || {}),
-          fingerprint: null,
-          lastOutcome: "crm_sync_blocked",
-          lastCheckedAt: new Date().toISOString(),
-        };
-      } else if (!crmSeqRes.hadError) {
+      let pfCapturedState = null;
+      const crmHadHardPullOrWriteError = Boolean(
+        crmSeqRes.crmSyncBlocked || ((crmSeqRes.hadError || crmSeqRes.success === false) && !crmSeqRes.recomputeOnlyError)
+      );
+      if (!crmHadHardPullOrWriteError) {
         try {
           const pfCapture = await captureCrmPreflightBaseline({
             ctx,
@@ -1119,7 +1241,7 @@ export async function runNativeMasterSync({
             completedAtIso: new Date().toISOString(),
             prevPreflight: baseFlags?.crm_preflight || null,
           });
-          if (pfCapture?.state) capturedCrmPreflightState = pfCapture.state;
+          if (pfCapture?.state) pfCapturedState = pfCapture.state;
           if (pfCapture?.autoLogError) {
             await insertAutomationLogEntries(
               ctx,
@@ -1137,19 +1259,23 @@ export async function runNativeMasterSync({
         } catch (pfErr) {
           console.warn(`[CRM Preflight] Baseline capture note for ${ctx.clientName}:`, pfErr.message);
         }
-      } else if (baseFlags?.crm_preflight) {
-        capturedCrmPreflightState = {
-          ...baseFlags.crm_preflight,
-          fingerprint: null,
-          lastOutcome: "sync_had_error",
-          lastCheckedAt: new Date().toISOString(),
-        };
       }
+      capturedCrmPreflightState = resolvePostRunCrmPreflightState({
+        crmSeqRes,
+        prevPreflight: baseFlags?.crm_preflight || null,
+        capturedState: pfCapturedState,
+        nowIso: new Date().toISOString(),
+      });
     }
 
     if (runCrm && ctx.clientName === "Beyond the Blueprint") {
       await syncBeyondTheBlueprintConversations_({ ctx, sheets });
     }
+
+    const invFailed = Boolean(runInv && invSeqRes && (invSeqRes.hadError || invSeqRes.success === false));
+    const crmFailed = Boolean(runCrm && crmSeqRes && (crmSeqRes.hadError || crmSeqRes.success === false));
+    const expFailed = Boolean(runExp && expSeqRes && (expSeqRes.hadError || expSeqRes.success === false));
+    const anyHadError = invFailed || crmFailed || expFailed;
 
     const summaryParts = [];
     if (invSeqRes) summaryParts.push(`INVOICES: ${invSeqRes.summary || "Completed"}`);
@@ -1159,6 +1285,7 @@ export async function runNativeMasterSync({
       fnName: fnLabel,
       triggerSource: triggerLabel,
       startMs,
+      status: anyHadError ? "Failed" : "Completed",
       summary: summaryParts.join(" | ") || `Completed ${activeSeqs.join(", ")} sequence`,
     });
     markMasterComparisonsFresh(ctx.clientName);
@@ -1177,11 +1304,35 @@ export async function runNativeMasterSync({
         }
       } catch (_) { }
     }
+    const outcomesBySeq = {};
+    if (runInv && invSeqRes) {
+      outcomesBySeq.invoice = { hadError: invFailed, errorSummary: invSeqRes.summary || "Invoice sequence failed" };
+    }
+    if (runCrm && crmSeqRes) {
+      outcomesBySeq.crm = { hadError: crmFailed, errorSummary: crmSeqRes.summary || "CRM sequence failed" };
+    }
+    if (runExp && expSeqRes) {
+      outcomesBySeq.expense = { hadError: expFailed, errorSummary: expSeqRes.summary || "Expense sequence failed" };
+    }
+    const errorTrackingFlags = applySequenceErrorTrackingToScheduleFlags({
+      prevFlags: latestSuccessFlags,
+      isAutomated,
+      outcomesBySeq,
+      nowIso: new Date().toISOString(),
+    });
+    if (errorTrackingFlags.newlyPausedSeqs.length > 0) {
+      console.warn(
+        `[MasterSyncEngine] Auto-paused scheduled sequence(s) for ${ctx.clientName} after repeated failures: ${errorTrackingFlags.newlyPausedSeqs.join(", ")}`
+      );
+    }
+
     const schedulePatch = {
       flags: {
         ...latestSuccessFlags,
         in_flight_since: null,
         in_flight_seqs: null,
+        consecutive_sync_errors: errorTrackingFlags.consecutive_sync_errors,
+        auto_paused_seqs: errorTrackingFlags.auto_paused_seqs,
         ...(capturedInvPreflightState ? { inv_preflight: capturedInvPreflightState } : {}),
         ...(capturedCrmPreflightState ? { crm_preflight: capturedCrmPreflightState } : {}),
         ...(capturedExpPreflightState ? { exp_preflight: capturedExpPreflightState } : {}),
@@ -1242,7 +1393,47 @@ export async function runNativeMasterSync({
       summary: `Error: ${nativeSeqErr.message}`,
     });
     if (hasSchedRow) {
-      await clearInFlightFlagsSafe_(supabase, ctx.clientName, baseFlags);
+      let latestErrFlags = baseFlags;
+      try {
+        const { data: latestSched } = await supabase
+          .from("sync_schedules")
+          .select("flags")
+          .eq("client_name", ctx.clientName)
+          .maybeSingle();
+        if (latestSched?.flags && typeof latestSched.flags === "object") {
+          latestErrFlags = latestSched.flags;
+        }
+      } catch (_) { }
+      const errOutcomesBySeq = {};
+      if (runInv && (!invSeqRes || invSeqRes.hadError || invSeqRes.success === false)) {
+        errOutcomesBySeq.invoice = { hadError: true, errorSummary: nativeSeqErr?.message || "Invoice error" };
+      }
+      if (runCrm && (!crmSeqRes || crmSeqRes.hadError || crmSeqRes.success === false)) {
+        errOutcomesBySeq.crm = { hadError: true, errorSummary: nativeSeqErr?.message || "CRM error" };
+      }
+      if (runExp && (!expSeqRes || expSeqRes.hadError || expSeqRes.success === false)) {
+        errOutcomesBySeq.expense = { hadError: true, errorSummary: nativeSeqErr?.message || "Expense error" };
+      }
+      const errTrack = applySequenceErrorTrackingToScheduleFlags({
+        prevFlags: latestErrFlags,
+        isAutomated,
+        outcomesBySeq: errOutcomesBySeq,
+        nowIso: new Date().toISOString(),
+      });
+      try {
+        await supabase
+          .from("sync_schedules")
+          .update({
+            flags: {
+              ...latestErrFlags,
+              in_flight_since: null,
+              in_flight_seqs: null,
+              consecutive_sync_errors: errTrack.consecutive_sync_errors,
+              auto_paused_seqs: errTrack.auto_paused_seqs,
+            },
+          })
+          .eq("client_name", ctx.clientName);
+      } catch (_) { }
     }
     await invalidateClientActivityCache(ctx.clientName).catch(() => { });
     throw nativeSeqErr;
@@ -1596,9 +1787,17 @@ export async function dispatchDueNativeMasterSyncs({
           if (lastMs < oldestLastRunMs) oldestLastRunMs = lastMs;
         }
       };
-      if (shouldRunUpdate(effectiveInvFreq, sched.last_inv_run)) recordDue("invoice", effectiveInvFreq, sched.last_inv_run);
-      if (shouldRunUpdate(effectiveCrmFreq, sched.last_crm_run)) recordDue("crm", effectiveCrmFreq, sched.last_crm_run);
-      if (shouldRunUpdate(effectiveExpFreq, sched.last_exp_run)) recordDue("expense", effectiveExpFreq, sched.last_exp_run);
+      const autoPausedSeqs =
+        flags?.auto_paused_seqs && typeof flags.auto_paused_seqs === "object" ? flags.auto_paused_seqs : {};
+      if (shouldRunUpdate(effectiveInvFreq, sched.last_inv_run) && !autoPausedSeqs.invoice) {
+        recordDue("invoice", effectiveInvFreq, sched.last_inv_run);
+      }
+      if (shouldRunUpdate(effectiveCrmFreq, sched.last_crm_run) && !autoPausedSeqs.crm) {
+        recordDue("crm", effectiveCrmFreq, sched.last_crm_run);
+      }
+      if (shouldRunUpdate(effectiveExpFreq, sched.last_exp_run) && !autoPausedSeqs.expense) {
+        recordDue("expense", effectiveExpFreq, sched.last_exp_run);
+      }
 
       if (dueTypes.length > 0) {
         if (isSupa) {
@@ -1940,23 +2139,103 @@ export async function dispatchDueNativeMasterSyncs({
                 const nowIso = new Date().toISOString();
                 item.types = item.types.filter((t) => t !== "crm");
                 schedPatch.last_crm_run = nowIso;
-                nextFlags.crm_preflight = {
-                  ...(nextFlags.crm_preflight || {}),
-                  lastCheckedAt: nowIso,
-                  lastSkippedAt: nowIso,
-                  lastOutcome: "unchanged_skipped",
-                };
-                hasScheduleUpdate = true;
-                console.log(
-                  `[CRM Preflight] ${item.clientName} (${pfRes.probe?.tool || "CRM"}): No changes detected — skipped full CRM sync.`
-                );
-                preflightSkips.push({
-                  clientName: item.clientName,
-                  mode: "supabase_preflight_skip",
-                  types: ["crm"],
-                  success: true,
-                  skippedUnchanged: true,
-                });
+                if (nextFlags.crm_preflight?.pendingRecomputeRetry && cRow?.id) {
+                  try {
+                    const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+                    await recalculateClientPureRelational({
+                      clientId: cRow.id,
+                      clientName: item.clientName,
+                      persist: true,
+                    });
+                    invalidateMasterEngineCache(item.clientName, "client", null, { invalidateSheetContext: false });
+                    nextFlags.crm_preflight = {
+                      ...(nextFlags.crm_preflight || {}),
+                      pendingRecomputeRetry: false,
+                      lastRecomputeError: null,
+                      lastCheckedAt: nowIso,
+                      lastOutcome: "recompute_retry_succeeded",
+                    };
+                    const clearedTrack = applySequenceErrorTrackingToScheduleFlags({
+                      prevFlags: nextFlags,
+                      isAutomated: true,
+                      outcomesBySeq: { crm: { hadError: false } },
+                      nowIso,
+                    });
+                    nextFlags.consecutive_sync_errors = clearedTrack.consecutive_sync_errors;
+                    nextFlags.auto_paused_seqs = clearedTrack.auto_paused_seqs;
+                    await insertExecutionLogEntry(
+                      { clientId: cRow.id, clientName: item.clientName, syncOrchestratorMode: "native" },
+                      {
+                        executedAt: nowIso,
+                        functionName: "runAgencyAutomator (CRM Recompute Retry)",
+                        triggerSource: "Scheduled (cron)",
+                        status: "Completed",
+                        summary: "CRM: Deferred financial recompute retry succeeded (unchanged CRM source skipped)",
+                        transcript: `[${nowIso.slice(11, 23)}] [INFO] Financial recompute succeeded without re-ingesting CRM.`,
+                      }
+                    ).catch(() => { });
+                    preflightSkips.push({
+                      clientName: item.clientName,
+                      mode: "supabase_recompute_retry_only",
+                      types: ["crm"],
+                      success: true,
+                      skippedUnchanged: true,
+                    });
+                  } catch (retryErr) {
+                    const retryErrTrack = applySequenceErrorTrackingToScheduleFlags({
+                      prevFlags: nextFlags,
+                      isAutomated: true,
+                      outcomesBySeq: { crm: { hadError: true, errorSummary: retryErr?.message || "Recompute retry failed" } },
+                      nowIso,
+                    });
+                    nextFlags.consecutive_sync_errors = retryErrTrack.consecutive_sync_errors;
+                    nextFlags.auto_paused_seqs = retryErrTrack.auto_paused_seqs;
+                    nextFlags.crm_preflight = {
+                      ...(nextFlags.crm_preflight || {}),
+                      pendingRecomputeRetry: true,
+                      lastCheckedAt: nowIso,
+                      lastOutcome: "recompute_retry_failed",
+                      lastRecomputeError: String(retryErr?.message || retryErr).slice(0, 240),
+                    };
+                    await insertExecutionLogEntry(
+                      { clientId: cRow.id, clientName: item.clientName, syncOrchestratorMode: "native" },
+                      {
+                        executedAt: nowIso,
+                        functionName: "runAgencyAutomator (CRM Recompute Retry)",
+                        triggerSource: "Scheduled (cron)",
+                        status: "Failed",
+                        summary: `CRM: Error: Deferred financial recompute retry failed - ${String(retryErr?.message || retryErr).slice(0, 180)}`,
+                        transcript: `[${nowIso.slice(11, 23)}] [ERROR] ${String(retryErr?.message || retryErr)}`,
+                      }
+                    ).catch(() => { });
+                    preflightSkips.push({
+                      clientName: item.clientName,
+                      mode: "supabase_recompute_retry_only",
+                      types: ["crm"],
+                      success: false,
+                      error: retryErr?.message || "Recompute retry failed",
+                    });
+                  }
+                  hasScheduleUpdate = true;
+                } else {
+                  nextFlags.crm_preflight = {
+                    ...(nextFlags.crm_preflight || {}),
+                    lastCheckedAt: nowIso,
+                    lastSkippedAt: nowIso,
+                    lastOutcome: "unchanged_skipped",
+                  };
+                  hasScheduleUpdate = true;
+                  console.log(
+                    `[CRM Preflight] ${item.clientName} (${pfRes.probe?.tool || "CRM"}): No changes detected — skipped full CRM sync.`
+                  );
+                  preflightSkips.push({
+                    clientName: item.clientName,
+                    mode: "supabase_preflight_skip",
+                    types: ["crm"],
+                    success: true,
+                    skippedUnchanged: true,
+                  });
+                }
               } else if (pfRes.decision === "defer_quiet_window") {
                 const nowIso = new Date().toISOString();
                 item.types = item.types.filter((t) => t !== "crm");

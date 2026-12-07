@@ -551,6 +551,8 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     plCompGridOverride = null,
     reconBundleOverride = null,
     connStateOverride = null,
+    fetchSingleMonthPlFnOverride = null,
+    nowDate = new Date(),
   } = {}
 ) {
   const repo =
@@ -564,7 +566,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
 
   const [plRes, connState] = await Promise.all([
     plCompGridOverride
-      ? Promise.resolve({ plCompGrid: plCompGridOverride })
+      ? Promise.resolve({ grid: plCompGridOverride })
       : evaluateRelationalPLCompDirect(ctx, {
           masterBundle: repo.masterBundle,
           tki: repo.tenantKeyInfo,
@@ -646,9 +648,12 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     expenseRows,
     storedFingerprints,
     activeMonthCache: plCacheMem,
-    nowDate: new Date(),
+    nowDate,
     allowQuarantine: true,
-    fetchSingleMonthPlFn: async (fromDateStr, toDateStr, targetYear, targetMonth) => {
+    fetchSingleMonthPlFn: async (fromDateStr, toDateStr, targetYear, targetMonth, monthKey) => {
+      if (typeof fetchSingleMonthPlFnOverride === "function") {
+        return fetchSingleMonthPlFnOverride(fromDateStr, toDateStr, targetYear, targetMonth, monthKey);
+      }
       const freshPl = await fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr, {
         keyInfoOverride: keyInfoGrid,
       });

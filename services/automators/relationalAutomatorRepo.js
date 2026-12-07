@@ -490,6 +490,21 @@ export async function loadPureAutomatorRepo(
   const clientName = String(ctx?.clientName || "").trim();
   if (!clientId) throw new Error(`Missing clientId for automator repo ("${clientName}").`);
 
+  const normalizedMasterTables = Array.isArray(includeMasterTables)
+    ? [...new Set(
+        includeMasterTables
+          .map((t) => {
+            if (t === "accountingInvoices") return "invoices";
+            if (t === "accountingDirectCosts") return "directCosts";
+            if (t === "accountingPlLines") return "plLines";
+            if (t === "crmDealsRaw") return "crmDeals";
+            if (t === "config") return null;
+            return t;
+          })
+          .filter(Boolean)
+      )]
+    : [];
+
   const needJobs = Boolean(includeConfirmed || includePipeline);
   const [tenantKeyInfoRes, jobsBundle, inputsBundle, masterBundle, initialCalcInputs] = await Promise.all([
     tenantKeyInfoOverride
@@ -516,7 +531,7 @@ export async function loadPureAutomatorRepo(
     masterBundleOverride
       ? Promise.resolve(masterBundleOverride)
       : Array.isArray(includeMasterTables) && includeMasterTables.length > 0
-        ? preloadClientRelationalMasterBundle(ctx, { source, tables: includeMasterTables })
+        ? preloadClientRelationalMasterBundle(ctx, { source, tables: normalizedMasterTables })
         : Promise.resolve(null),
     pureCalcInputsOverride
       ? Promise.resolve(pureCalcInputsOverride)
@@ -1165,7 +1180,7 @@ export async function loadPureAutomatorRepo(
 
     stageNewContractorHighlight(item, sheetRowNum = null) {
       const rNum = Number(sheetRowNum ?? item?.sheet_row_num);
-      if (!Number.isInteger(rNum) || rNum < 13 || rNum > 110) return;
+      if (!Number.isInteger(rNum) || rNum < 13 || rNum > 224) return;
       const r0 = rNum - 1;
       if (!nbToFindRow) {
         nbToFindRow = {
@@ -1426,25 +1441,8 @@ export async function loadPureAutomatorRepo(
         }
       }
 
-      if (hasEntityMutations && !skipRecompute) {
-        await recalculateClientPureRelational({
-          clientId,
-          clientName,
-          persist: true,
-        });
-        invalidateMasterEngineCache(clientName, "client", null, { invalidateSheetContext: false });
-        invalidateClientNativeCalcCache(clientName);
-        invalidateClientNativeMasterCompCache(clientName);
-      }
-
-      if (!skipComparisonRecompute && Array.isArray(comparisonDomains) && comparisonDomains.length > 0) {
-        await computeAndPersistNativeMasterComparisons(ctx, {
-          domains: comparisonDomains,
-          source: "db",
-        }).catch(() => {});
-      }
-
-      // Refresh baseline snapshots so repo remains reusable if caller continues mutating
+      // Refresh baseline snapshots immediately after entity commit so repo state
+      // matches persisted SQL rows even if downstream recompute throws.
       baselineSeries.clear();
       for (const s of seriesById.values()) baselineSeries.set(s.id, stableJson_(cleanSeriesRowPayload_(s, clientId, clientName)));
       baselineJobs.clear();
@@ -1471,6 +1469,32 @@ export async function loadPureAutomatorRepo(
       }
       nbOutgoingsRollupsDirty = false;
       stagedStructuralRequests.length = 0;
+
+      try {
+        if (hasEntityMutations && !skipRecompute) {
+          await recalculateClientPureRelational({
+            clientId,
+            clientName,
+            persist: true,
+          });
+          invalidateMasterEngineCache(clientName, "client", null, { invalidateSheetContext: false });
+          invalidateClientNativeCalcCache(clientName);
+          invalidateClientNativeMasterCompCache(clientName);
+        }
+
+        if (!skipComparisonRecompute && Array.isArray(comparisonDomains) && comparisonDomains.length > 0) {
+          await computeAndPersistNativeMasterComparisons(ctx, {
+            domains: comparisonDomains,
+            source: "db",
+          }).catch(() => {});
+        }
+      } catch (recomputeErr) {
+        if (recomputeErr && typeof recomputeErr === "object") {
+          recomputeErr.afterEntityCommit = true;
+          recomputeErr.recomputeOnlyError = true;
+        }
+        throw recomputeErr;
+      }
 
       return summary;
     },

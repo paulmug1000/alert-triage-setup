@@ -2171,7 +2171,7 @@ async function resolveContextAndGrids_(ctx) {
     includeConfirmed: true,
     includePipeline: true,
     includeOutgoings: false,
-    includeMasterTables: ["config", "accountingInvoices"],
+    includeMasterTables: ["invoices"],
   });
   const keyInfoGrid = repo.masterBundle?.config?.master_key_info_grid || repo.tenantKeyInfo?.master_key_info_grid || [];
   const alertGrid = (repo.masterBundle?.config?.data_chg_alert_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
@@ -2312,7 +2312,7 @@ export async function runPureInvoiceSequenceDirect(
       includeConfirmed: true,
       includePipeline: true,
       includeOutgoings: false,
-      includeMasterTables: ["config", "accountingInvoices"],
+      includeMasterTables: ["invoices"],
     }));
 
   const keyInfoGrid = repo.masterBundle?.config?.master_key_info_grid || repo.tenantKeyInfo?.master_key_info_grid || [];

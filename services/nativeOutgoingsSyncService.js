@@ -2581,16 +2581,18 @@ export async function pushOutgoingsToClientSheetDirect(
     selectedCheckboxes,
   });
   if (!evalRes.success) {
-    import("./systemHealthWatchdog.js")
-      .then(({ recordCircuitBreakerTripTelemetry }) =>
-        recordCircuitBreakerTripTelemetry({
-          clientName: ctx?.clientName || "",
-          subsystem: "outgoings_push",
-          tabName: "Outgoings",
-          reason: evalRes.error || "Push Outgoings evaluation aborted.",
-        })
-      )
-      .catch(() => {});
+    if (!dryRun) {
+      import("./systemHealthWatchdog.js")
+        .then(({ recordCircuitBreakerTripTelemetry }) =>
+          recordCircuitBreakerTripTelemetry({
+            clientName: ctx?.clientName || "",
+            subsystem: "outgoings_push",
+            tabName: "Outgoings",
+            reason: evalRes.error || "Push Outgoings evaluation aborted.",
+          })
+        )
+        .catch(() => {});
+    }
     return evalRes;
   }
 
@@ -2697,7 +2699,15 @@ export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = fa
 
 export async function syncExpenseTransactionBreakdownDirect(
   ctx,
-  { sheets = null, injectedExpenseRows = null, skipBankAutoRecon = false, dryRun = false, skipComparisonRecompute = false } = {}
+  {
+    sheets = null,
+    injectedExpenseRows = null,
+    skipBankAutoRecon = false,
+    dryRun = false,
+    skipComparisonRecompute = false,
+    fetchSingleMonthPlFnOverride = null,
+    nowDate = new Date(),
+  } = {}
 ) {
   if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
     const { syncExpenseTransactionBreakdownPureEntity } = await import("./automators/pureOutgoingsAutomatorService.js");
@@ -2706,6 +2716,8 @@ export async function syncExpenseTransactionBreakdownDirect(
       skipBankAutoRecon,
       dryRun,
       skipComparisonRecompute,
+      fetchSingleMonthPlFnOverride,
+      nowDate,
     });
   }
   let sheetsApi =
@@ -2823,9 +2835,12 @@ export async function syncExpenseTransactionBreakdownDirect(
     expenseRows,
     storedFingerprints,
     activeMonthCache: plCacheMem,
-    nowDate: new Date(),
+    nowDate,
     allowQuarantine: true,
-    fetchSingleMonthPlFn: async (fromDateStr, toDateStr, targetYear, targetMonth) => {
+    fetchSingleMonthPlFn: async (fromDateStr, toDateStr, targetYear, targetMonth, monthKey) => {
+      if (typeof fetchSingleMonthPlFnOverride === "function") {
+        return fetchSingleMonthPlFnOverride(fromDateStr, toDateStr, targetYear, targetMonth, monthKey);
+      }
       const freshPl = await fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr, {
         keyInfoOverride: keyInfoGrid,
       });
@@ -2837,16 +2852,18 @@ export async function syncExpenseTransactionBreakdownDirect(
   });
 
   if (!evalRes.success) {
-    import("./systemHealthWatchdog.js")
-      .then(({ recordCircuitBreakerTripTelemetry }) =>
-        recordCircuitBreakerTripTelemetry({
-          clientName: ctx?.clientName || "",
-          subsystem: "outgoings_breakdown",
-          tabName: "Outgoings",
-          reason: evalRes.error || "Expense breakdown evaluation aborted.",
-        })
-      )
-      .catch(() => {});
+    if (!dryRun) {
+      import("./systemHealthWatchdog.js")
+        .then(({ recordCircuitBreakerTripTelemetry }) =>
+          recordCircuitBreakerTripTelemetry({
+            clientName: ctx?.clientName || "",
+            subsystem: "outgoings_breakdown",
+            tabName: "Outgoings",
+            reason: evalRes.error || "Expense breakdown evaluation aborted.",
+          })
+        )
+        .catch(() => {});
+    }
     return evalRes;
   }
 

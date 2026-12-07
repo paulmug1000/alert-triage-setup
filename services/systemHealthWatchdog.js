@@ -30,6 +30,7 @@ import {
   GLOBAL_EXECUTION_CONTROLS_KEY,
   normalizeGlobalExecutionControls,
 } from "./globalExecutionControlsService.js";
+import { buildJobContentSignature } from "./crmWriteCircuitBreaker.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/systemHealthWatchdog.js must never run in browser code.");
@@ -575,7 +576,7 @@ export function extractHealTimeoutSeq_(summary) {
 
 function isAutomatorSeqErrorSummary_(funcName, summary) {
   if (!/^runAgencyAutomator\b/i.test(String(funcName || "").trim())) return false;
-  return /(?:^|\|\s*)(?:INVOICES|CRM|EXPENSES):\s*(?:Error\b|Adjustments made with errors\b)/i.test(
+  return /(?:^|\|\s*)(?:INVOICES|CRM|EXPENSES):\s*(?:Error\b|[^\n|]*\bwith errors\b)/i.test(
     String(summary || "")
   );
 }
@@ -617,7 +618,7 @@ export function extractExecLogSubsystems_(functionName, summary = "") {
       const secErr =
         isSafetyAbortExecLogSummary(sec) ||
         NON_CLEAN_EXEC_SUMMARY_RE.test(sec) ||
-        /^(?:INVOICES|CRM|EXPENSES):\s*(?:Error\b|Adjustments made with errors\b)/i.test(sec);
+        /^(?:INVOICES|CRM|EXPENSES):\s*(?:Error\b|[^\n|]*\bwith errors\b)/i.test(sec);
       if (secErr && !failingFromSections.includes(secSub)) {
         failingFromSections.push(secSub);
       }
@@ -729,6 +730,98 @@ export function filterActiveSyncFailures_({ execLogs = [], liveClientNames = nul
   return failures;
 }
 
+/**
+ * Detects (a) >= 3 active `pulse_jobs` sharing an identical normalized content signature
+ * across >= 3 distinct non-empty `project_code`s, and (b) abnormal 24-hour CRM creation
+ * bursts (>= 15 CRM-sourced logical deals AND >= 25% of pre-existing deals when baseline >= 4).
+ */
+export function detectClientDuplicateJobsAndCrmBurst({
+  clientName = "",
+  jobs = [],
+  nowMs = Date.now(),
+} = {}) {
+  const groupsBySig = new Map();
+  const recentCrmDealKeys = new Set();
+  const preExistingDealKeys = new Set();
+  const window24hStart = nowMs - 24 * 3600 * 1000;
+  const futureGuardMs = nowMs + 5 * 60 * 1000;
+
+  for (const j of jobs || []) {
+    if (!j || isBlankTemplatePulseJob_(j)) continue;
+    const customerName = String(j.customer_name || "").trim();
+    const jobName = String(j.job_name || "").trim();
+    if (!customerName && !jobName) continue;
+
+    const projectCode = String(j.project_code || "").trim().toUpperCase();
+    const tabType = String(j.tab_type || "confirmed").trim().toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
+    const useJcRev = Boolean(j.is_job_costing) && j.jc_job_revenue !== null && j.jc_job_revenue !== undefined && j.jc_job_revenue !== "";
+    const revenue = useJcRev ? j.jc_job_revenue : j.revenue;
+    const startDate = Boolean(j.is_job_costing) && String(j.jc_start_date || "").trim() ? j.jc_start_date : j.start_date;
+    const endDate = Boolean(j.is_job_costing) && String(j.jc_end_date || "").trim() ? j.jc_end_date : j.end_date;
+
+    const sig = buildJobContentSignature({
+      tabType,
+      customerName,
+      jobName,
+      revenue,
+      startDate,
+      endDate,
+    });
+    if (sig && projectCode) {
+      let bucket = groupsBySig.get(sig);
+      if (!bucket) {
+        bucket = { rowsCount: 0, codes: new Set(), sampleLabel: `${customerName || "?"} — ${jobName || "?"} [${tabType}]` };
+        groupsBySig.set(sig, bucket);
+      }
+      bucket.rowsCount++;
+      bucket.codes.add(projectCode);
+    }
+
+    const dealKey = String(j.retainer_series_id || "").trim() || projectCode || String(j.id || "");
+    if (!dealKey) continue;
+    const createdMs = parseTimestampMs_(j.created_at);
+    const crmSource = String(j?.extra_fields?._addedMeta?.source || "").trim().toLowerCase();
+    const isCrmSourced = crmSource === "crm" || crmSource === "crm_promoted";
+
+    if (createdMs > 0 && createdMs >= window24hStart && createdMs <= futureGuardMs) {
+      if (isCrmSourced) recentCrmDealKeys.add(dealKey);
+    } else {
+      preExistingDealKeys.add(dealKey);
+    }
+  }
+
+  let duplicateGroupsCount = 0;
+  let maxDuplicateCopies = 0;
+  const duplicateSamples = [];
+  for (const bucket of groupsBySig.values()) {
+    if (bucket.rowsCount >= 3 && bucket.codes.size >= 3) {
+      duplicateGroupsCount++;
+      if (bucket.codes.size > maxDuplicateCopies) maxDuplicateCopies = bucket.codes.size;
+      if (duplicateSamples.length < 4) {
+        duplicateSamples.push(`${bucket.sampleLabel} (${bucket.codes.size} UUID codes)`);
+      }
+    }
+  }
+
+  const recentCrmDealCount = recentCrmDealKeys.size;
+  const preExistingDealCount = preExistingDealKeys.size;
+  const hasCrmBurst =
+    recentCrmDealCount >= 15 &&
+    preExistingDealCount >= 4 &&
+    recentCrmDealCount >= Math.ceil(0.25 * preExistingDealCount);
+
+  return {
+    clientName,
+    hasDuplicates: duplicateGroupsCount > 0,
+    duplicateGroupsCount,
+    maxDuplicateCopies,
+    duplicateSamples,
+    hasCrmBurst,
+    recentCrmDealCount,
+    preExistingDealCount,
+  };
+}
+
 export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = {}) {
   const client = sb || getSupabaseAdmin();
   if (!client) return null;
@@ -772,6 +865,9 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
   const legacyErrorClientsMap = new Map();
   const wipedFormulaIssues = [];
   const ghostSlotIssues = [];
+  const duplicateJobClients = [];
+  const crmBurstClients = [];
+  const telemetryNowMs = Date.now();
 
   const addErrorSample = (clientName, loc, tabLabel = "") => {
     const resolvedTab = tabLabel || String(loc).split("!")[0];
@@ -822,9 +918,31 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     const cJobs = await fetchPagedWatchdogRows_(
       client,
       "pulse_jobs",
-      "id, client_id, tab_type, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, jc_job_revenue, start_date, end_date, date_confirmed, is_job_costing, custom_formulas",
+      "id, client_id, tab_type, retainer_series_id, sheet_row_num, sheet_child_row_count, customer_name, job_name, project_code, revenue, direct_costs, recharged_expenses, jc_job_revenue, jc_start_date, jc_end_date, start_date, end_date, date_confirmed, is_job_costing, custom_formulas, extra_fields, created_at",
       (q) => q.eq("client_id", c.id)
     );
+    if (!isTestWatchdogClient_(cName)) {
+      const crmAnomaly = detectClientDuplicateJobsAndCrmBurst({
+        clientName: cName,
+        jobs: cJobs,
+        nowMs: telemetryNowMs,
+      });
+      if (crmAnomaly.hasDuplicates) {
+        duplicateJobClients.push({
+          clientName: cName,
+          duplicateGroupsCount: crmAnomaly.duplicateGroupsCount,
+          maxDuplicateCopies: crmAnomaly.maxDuplicateCopies,
+          samples: crmAnomaly.duplicateSamples,
+        });
+      }
+      if (crmAnomaly.hasCrmBurst) {
+        crmBurstClients.push({
+          clientName: cName,
+          recentCrmDealCount: crmAnomaly.recentCrmDealCount,
+          preExistingDealCount: crmAnomaly.preExistingDealCount,
+        });
+      }
+    }
     const cLayout = await fetchPagedWatchdogRows_(
       client,
       "pulse_sheet_bridge_layout_map",
@@ -1365,6 +1483,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     legacyFormulaErrorClients: [...legacyErrorClientsMap.values()],
     wipedFormulaIssues,
     ghostSlotIssues,
+    duplicateJobClients,
+    crmBurstClients,
   };
 
   await client.from("system_config").upsert({
@@ -1477,7 +1597,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     sb
       ? sb
         .from("sync_schedules")
-        .select("client_name, automation_enabled, inv_freq, crm_freq, exp_freq, last_inv_run, last_crm_run, last_exp_run")
+        .select("client_name, automation_enabled, inv_freq, crm_freq, exp_freq, last_inv_run, last_crm_run, last_exp_run, flags")
       : Promise.resolve({ data: [] }),
     sb ? sb.from("pulse_master_sync_configs").select("client_name, data_chg_alert_grid") : Promise.resolve({ data: [] }),
     sb
@@ -1640,6 +1760,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   });
 
   const overdueSyncs = [];
+  const autoPausedSyncs = [];
   if (globalControls.automationsEnabled) {
     for (const s of schedRes?.data || []) {
       if (s?.automation_enabled === false) continue;
@@ -1647,13 +1768,28 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
       const key = name.toLowerCase();
       if (!key || isTestWatchdogClient_(name) || !liveClientNames.has(key)) continue;
 
+      const autoPausedMap =
+        s?.flags?.auto_paused_seqs && typeof s.flags.auto_paused_seqs === "object"
+          ? s.flags.auto_paused_seqs
+          : {};
       const dcaGrid = dcaByName.get(key) || null;
       const pairs = [
-        ["Invoices", dcaGrid ? String(dcaGrid[1]?.[24] ?? "").trim() : s.inv_freq, s.last_inv_run],
-        ["CRM", dcaGrid ? String(dcaGrid[2]?.[24] ?? "").trim() : s.crm_freq, s.last_crm_run],
-        ["Expenses", dcaGrid ? String(dcaGrid[3]?.[24] ?? "").trim() : s.exp_freq, s.last_exp_run],
+        ["invoice", "Invoices", dcaGrid ? String(dcaGrid[1]?.[24] ?? "").trim() : s.inv_freq, s.last_inv_run],
+        ["crm", "CRM", dcaGrid ? String(dcaGrid[2]?.[24] ?? "").trim() : s.crm_freq, s.last_crm_run],
+        ["expense", "Expenses", dcaGrid ? String(dcaGrid[3]?.[24] ?? "").trim() : s.exp_freq, s.last_exp_run],
       ];
-      for (const [label, freqVal, lastIso] of pairs) {
+      for (const [seqKey, label, freqVal, lastIso] of pairs) {
+        const pausedInfo = autoPausedMap?.[seqKey];
+        if (pausedInfo && typeof pausedInfo === "object") {
+          const errs = Number(pausedInfo.consecutiveErrors || 3);
+          const errSnippet = String(pausedInfo.lastError || "").trim().slice(0, 80);
+          autoPausedSyncs.push(
+            errSnippet
+              ? `${name} (${label}: auto-paused after ${errs} errors — ${errSnippet})`
+              : `${name} (${label}: auto-paused after ${errs} errors)`
+          );
+          continue;
+        }
         const parsedFreq = parseScheduleIntervalMs_(freqVal);
         if (!parsedFreq) continue;
         const lastMs = parseTimestampMs_(lastIso);
@@ -1671,20 +1807,31 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     }
   }
 
-  if (syncFailures.length > 0 || overdueSyncs.length > 0) {
+  if (syncFailures.length > 0 || overdueSyncs.length > 0 || autoPausedSyncs.length > 0) {
     const parts = [];
+    if (autoPausedSyncs.length > 0) {
+      parts.push(
+        `Auto-paused after repeated failures: ${autoPausedSyncs.slice(0, 4).join("; ")}${autoPausedSyncs.length > 4 ? ` (+${autoPausedSyncs.length - 4} more)` : ""}`
+      );
+    }
     if (syncFailures.length > 0) {
       parts.push(`Failed runs: ${syncFailures.slice(0, 4).join("; ")}${syncFailures.length > 4 ? ` (+${syncFailures.length - 4} more)` : ""}`);
     }
     if (overdueSyncs.length > 0) {
       parts.push(`Overdue schedules: ${overdueSyncs.slice(0, 4).join("; ")}${overdueSyncs.length > 4 ? ` (+${overdueSyncs.length - 4} more)` : ""}`);
     }
+    const hasCriticalSyncFailure = syncFailures.length > 0 || autoPausedSyncs.length > 0;
     issues.push({
       id: "master_sync_failures",
-      severity: syncFailures.length > 0 ? "critical" : "warning",
-      immediateEmail: syncFailures.length > 0,
+      severity: hasCriticalSyncFailure ? "critical" : "warning",
+      immediateEmail: hasCriticalSyncFailure,
       needsEmail: true,
-      title: syncFailures.length > 0 ? "Data sync failures detected" : "Scheduled data syncs are overdue",
+      title:
+        autoPausedSyncs.length > 0
+          ? "Data sync failures or auto-paused schedules detected"
+          : syncFailures.length > 0
+            ? "Data sync failures detected"
+            : "Scheduled data syncs are overdue",
       detail: parts.join(". "),
     });
   }
@@ -1996,6 +2143,44 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
       needsEmail: true,
       title: "Daily Phase 9 burn-in parity check is overdue",
       detail: `Last Phase 9 burn-in parity telemetry was recorded ${hrsAgo} hours ago (expected every 24 hours).`,
+    });
+  }
+
+  // 14. Multi-UUID duplicate job signatures & 24h CRM creation burst anomalies
+  const duplicateJobClients = (
+    Array.isArray(integrityTelemetry?.duplicateJobClients) ? integrityTelemetry.duplicateJobClients : []
+  ).filter((d) => d?.clientName && !isTestWatchdogClient_(d.clientName));
+  const crmBurstClients = (
+    Array.isArray(integrityTelemetry?.crmBurstClients) ? integrityTelemetry.crmBurstClients : []
+  ).filter((d) => d?.clientName && !isTestWatchdogClient_(d.clientName));
+  if (duplicateJobClients.length > 0 || crmBurstClients.length > 0) {
+    const anomalyParts = [];
+    if (duplicateJobClients.length > 0) {
+      anomalyParts.push(
+        `Duplicate job groups: ${duplicateJobClients
+          .slice(0, 4)
+          .map(
+            (d) =>
+              `${d.clientName} (${d.duplicateGroupsCount} group(s), max=${d.maxDuplicateCopies}x${Array.isArray(d.samples) && d.samples[0] ? `: ${d.samples[0]}` : ""})`
+          )
+          .join("; ")}`
+      );
+    }
+    if (crmBurstClients.length > 0) {
+      anomalyParts.push(
+        `24h CRM creation bursts: ${crmBurstClients
+          .slice(0, 4)
+          .map((d) => `${d.clientName} (+${d.recentCrmDealCount} CRM deals vs ${d.preExistingDealCount} pre-existing)`)
+          .join("; ")}`
+      );
+    }
+    issues.push({
+      id: "crm_duplicate_or_burst_anomaly",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: "Duplicate jobs or rapid CRM job growth detected",
+      detail: anomalyParts.join(". "),
     });
   }
 

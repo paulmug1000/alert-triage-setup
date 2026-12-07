@@ -61,6 +61,10 @@ import {
   persistConnectorScriptProperties,
   sanitizeSheetCell_,
 } from "../nativeConnectorUtils.js";
+import {
+  evaluateCrmPreCommitDuplicateAndSpikeGuard,
+  snapshotEntityJobsForCrmBreaker,
+} from "../crmWriteCircuitBreaker.js";
 import { formatGasDate } from "../gasRuntime/sheetValueUtils.js";
 import { toSheetDateFormat } from "../../utils/helpers.js";
 import {
@@ -2482,6 +2486,14 @@ export async function runPureCrmSequenceDirect(
   let crmDealsPulled = 0;
   const logs = [];
   let massDeleteAborted = false;
+  let writeBreakerAborted = false;
+  let entityWriteSucceeded = false;
+  let recomputeOnlyError = false;
+  const isAutomatedRun =
+    !userEmail ||
+    userEmail === "System" ||
+    userEmail === "system@cron" ||
+    String(userEmail).startsWith("System (");
 
   // Lock DataChgAlert!H4 = "YES", I4 = nowDate
   alertAcc.setCell(4, 8, "YES");
@@ -2558,7 +2570,11 @@ export async function runPureCrmSequenceDirect(
             ...(overrideProps ? { scriptPropsOverride: overrideProps } : {}),
             nowDate,
           });
-      if ((pullRes?.blocked || pullRes?.syncBlocked) && pullRes?.blockInfo) {
+      if (pullRes?.idChurnBlocked) {
+        crmSyncBlocked = pullRes.blockInfo || null;
+        crmHardBlockedError = pullRes?.lastError || "Native CRM pull blocked by ID-churn safety circuit breaker.";
+        crmPullError = crmHardBlockedError;
+      } else if ((pullRes?.blocked || pullRes?.syncBlocked) && pullRes?.blockInfo) {
         crmSyncBlocked = pullRes.blockInfo;
       } else if (pullRes?.blocked || pullRes?.syncBlocked) {
         crmHardBlockedError = pullRes?.lastError || "Native CRM pull blocked by safety circuit breaker.";
@@ -2570,7 +2586,7 @@ export async function runPureCrmSequenceDirect(
       crmPullError = pullErr.message;
     }
 
-    if (crmSyncBlocked) {
+    if (crmSyncBlocked && !crmHardBlockedError) {
       workingCrmCompGrid[3][20] = "No";
       const sign = crmSyncBlocked.delta >= 0 ? "+" : "";
       const blockSummary = `CRM sync paused (job count changed by >${crmSyncBlocked.thresholdPct}%)`;
@@ -2698,6 +2714,9 @@ export async function runPureCrmSequenceDirect(
         return { domainRes, CRMList: workingCrmListGrid, CRMComp: workingCrmCompGrid };
       };
 
+      const preConfirmedSnap = snapshotEntityJobsForCrmBreaker(repo.confirmedJobs, "confirmed");
+      const prePipelineSnap = snapshotEntityJobsForCrmBreaker(repo.pipelineJobs, "pipeline");
+
       await progress("Reconciling pipeline jobs against CRM...");
       const pipeStats = await processCrmWorkflowPure_({
         repo,
@@ -2773,6 +2792,38 @@ export async function runPureCrmSequenceDirect(
 
       if (workingCrmCompGrid[3]) workingCrmCompGrid[3][20] = "No";
 
+      if (!massDeleteAborted) {
+        const dupBreakerRes = evaluateCrmPreCommitDuplicateAndSpikeGuard({
+          preConfirmed: preConfirmedSnap,
+          postConfirmed: snapshotEntityJobsForCrmBreaker(repo.confirmedJobs, "confirmed"),
+          prePipeline: prePipelineSnap,
+          postPipeline: snapshotEntityJobsForCrmBreaker(repo.pipelineJobs, "pipeline"),
+          isAutomated: isAutomatedRun,
+          allowOverride: Boolean(allowCrmSwingOverride || pullRes?.overrideUsed),
+          clientName: ctx.clientName,
+        });
+        if (dupBreakerRes.tripped) {
+          writeBreakerAborted = true;
+          hasCrmErrors = true;
+          isSuccess = false;
+          if (!firstCrmError) firstCrmError = dupBreakerRes.reason;
+          logs.push(dupBreakerRes.reason);
+          if (!dryRun) {
+            await import("../systemHealthWatchdog.js")
+              .then(({ recordCircuitBreakerTripTelemetry }) =>
+                recordCircuitBreakerTripTelemetry({
+                  clientName: ctx.clientName,
+                  subsystem: "crm_pull",
+                  tabName: dupBreakerRes.tabName,
+                  reason: dupBreakerRes.reason,
+                })
+              )
+              .catch(() => {});
+          }
+        }
+      }
+      const circuitBreakerAborted = massDeleteAborted || writeBreakerAborted;
+
       // POST-PULL COMPARISON
       const newCrmOpps = [];
       const updatedCrmOpps = [];
@@ -2812,7 +2863,7 @@ export async function runPureCrmSequenceDirect(
 
       // SHARED-REPO INSTANT GAP AUDIT (`3B` + `3C`)
       const requiresGapAudit =
-        !massDeleteAborted && Boolean(pipeStats.needsGapAudit || confStats.needsGapAudit || instantStats.needsGapAudit);
+        !circuitBreakerAborted && Boolean(pipeStats.needsGapAudit || confStats.needsGapAudit || instantStats.needsGapAudit);
       const cleanSlateLogs = [];
       if (requiresGapAudit) {
         await progress("Auditing invoice and expense gaps for updated jobs...");
@@ -2852,10 +2903,12 @@ export async function runPureCrmSequenceDirect(
         }
       }
 
-      updateCount = massDeleteAborted ? 0 : (pipeStats.updated || 0) + (confStats.updated || 0);
-      if (msg === "") msg = massDeleteAborted ? (firstCrmError || "CRM mass-DELETE circuit breaker tripped") : "Run OK";
+      updateCount = circuitBreakerAborted ? 0 : (pipeStats.updated || 0) + (confStats.updated || 0);
+      if (msg === "") {
+        msg = circuitBreakerAborted ? (firstCrmError || "CRM safety circuit breaker tripped") : "Run OK";
+      }
 
-      if (!massDeleteAborted) {
+      if (!circuitBreakerAborted) {
         alertAcc.setCell(2, 34, pipeStats.dashDisc || 0); // AH2
         alertAcc.setCell(2, 35, pipeStats.appDisc || 0);  // AI2
         alertAcc.setCell(2, 36, confStats.dashDisc || 0); // AJ2
@@ -2902,7 +2955,7 @@ export async function runPureCrmSequenceDirect(
       }
 
       let sanitizerLogLines = [];
-      if (!massDeleteAborted && crmSanitizerContext) {
+      if (!circuitBreakerAborted && crmSanitizerContext) {
         const propRes = buildCrmSanitizerScriptPropUpdates({
           collector: crmSanitizerContext.collector,
           previousScriptProperties: postPullScriptProps,
@@ -2953,12 +3006,22 @@ export async function runPureCrmSequenceDirect(
       logs.push(...crmLogs);
       await progress(summaryText);
 
-      // Atomic commit of entity changes (unless mass-DELETE aborted)
-      if (!dryRun && !massDeleteAborted) {
-        await repo.commit({
-          dryRun: false,
-          skipComparisonRecompute: true,
-        });
+      // Atomic commit of entity changes (unless circuit breaker aborted)
+      if (!dryRun && !circuitBreakerAborted) {
+        const hadPriorErrors = hasCrmErrors;
+        try {
+          await repo.commit({
+            dryRun: false,
+            skipComparisonRecompute: true,
+          });
+          entityWriteSucceeded = true;
+        } catch (commitErr) {
+          if (commitErr?.recomputeOnlyError) {
+            entityWriteSucceeded = true;
+            recomputeOnlyError = !hadPriorErrors;
+          }
+          throw commitErr;
+        }
       }
 
       if (!dryRun) {
@@ -3023,7 +3086,10 @@ export async function runPureCrmSequenceDirect(
     crmSyncBlocked,
     summary: summaryText,
     logs,
-    hadError: hasCrmErrors,
+    hadError: hasCrmErrors || !isSuccess,
+    circuitBreakerTripped: Boolean(massDeleteAborted || writeBreakerAborted),
+    entityWriteSucceeded,
+    recomputeOnlyError,
     dcaGrid: alertGrid,
     keyInfoGrid,
     crmListGrid: workingCrmListGrid,

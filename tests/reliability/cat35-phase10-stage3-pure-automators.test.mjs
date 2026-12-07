@@ -51,6 +51,7 @@ const {
   buildMasterComparisonSeedGridsFromBundle,
 } = await import("../../services/relationalMasterService.js");
 const {
+  pushOutgoingsPureEntity,
   pullOutgoingsNotesPureEntity,
   syncExpenseTransactionBreakdownPureEntity,
 } = await import("../../services/automators/pureOutgoingsAutomatorService.js");
@@ -61,11 +62,13 @@ const {
   runPureRollForwardOverdueInvoicesDirect,
   runPureUpdatePartPaidInvoicesDirect,
   runPurePushInvDetailsDirect,
+  runPureInvoiceSequenceDirect,
 } = await import("../../services/automators/pureInvoiceAutomatorService.js");
 const {
   runPureAuditAllOutgoingsGapsDirect,
   runPurePushExpDetailsDirect,
   runPureUpdatePartPaidExpensesDirect,
+  runPureExpenseSequenceDirect,
 } = await import("../../services/automators/pureExpenseAutomatorService.js");
 const { runPureCrmSequenceDirect } = await import("../../services/automators/pureCrmAutomatorService.js");
 
@@ -85,17 +88,18 @@ function makeMasterSeedGrids() {
 
   const alert = Array.from({ length: 120 }, () => new Array(68).fill(""));
   alert[1][2] = "Confirmed"; // C2
-  // Invoice rules: A33:E36
-  alert[32][0] = "Missing invoice?"; alert[32][1] = "Include";
-  alert[33][0] = "Client mismatch"; alert[33][1] = "Include";
-  alert[34][0] = "Inv amt mismatch?"; alert[34][1] = "Include";
-  alert[35][0] = "Sent date mismatch?"; alert[35][1] = "Include";
-  alert[36][0] = "Status mismatch?"; alert[36][1] = "Include";
-  alert[37][0] = "Fully paid on mismatch?"; alert[37][1] = "Include";
-  alert[38][1] = "Include"; // B39
-  alert[42][1] = "Create new job"; // B43 missing inv handling
-  alert[43][1] = 20; // B44 days window
-  alert[44][1] = "Yes"; // B45 look in description
+  alert[31][1] = "All"; // B32 invoice lookback
+  // Invoice rules: A39:B45 + D39, F39, H39 (APPTEST layout)
+  alert[38][0] = "Missing invoice?"; alert[38][1] = "Include";
+  alert[38][3] = "Create new job"; // D39 missing inv handling
+  alert[38][5] = 20; // F39 days window
+  alert[38][7] = "Yes"; // H39 look in description
+  alert[39][0] = "Client mismatch"; alert[39][1] = "Include";
+  alert[40][0] = "Inv amt mismatch?"; alert[40][1] = "Include";
+  alert[41][0] = "Sent date mismatch?"; alert[41][1] = "Include";
+  alert[42][0] = "Duplicate inv no ?"; alert[42][1] = "Include";
+  alert[43][0] = "Fully paid on mismatch?"; alert[43][1] = "Include";
+  alert[44][0] = "Status mismatch?"; alert[44][1] = "Include";
   alert[46][1] = "No"; // B47 push sent/overdue roll
   alert[49][1] = "50-50"; // B50 invoice logic mode
   alert[50][1] = 28; // B51 retainer day
@@ -129,44 +133,79 @@ function makeMasterSeedGrids() {
   alert[73][3] = "Revenue mismatch?"; alert[73][4] = "Include";
   alert[74][3] = "Start date mismatch?"; alert[74][4] = "Include";
   alert[75][3] = "End date mismatch?"; alert[75][4] = "Include";
-  // Expense settings A102:B108
-  alert[101][0] = "Missing direct cost?"; alert[101][1] = "Include";
-  alert[102][0] = "Amt mismatch?"; alert[102][1] = "Include";
-  alert[103][0] = "Status mismatch?"; alert[103][1] = "Include";
-  alert[104][0] = "Rec date mismatch?"; alert[104][1] = "Include";
-  alert[105][0] = "Pay date mismatch?"; alert[105][1] = "Include";
-  alert[106][0] = "Desc mismatch?"; alert[106][1] = "Include";
-  alert[114][1] = "Contractor"; // B115 expense dest
-  alert[115][1] = "Yes"; // B116 highlight new
+  // Expense settings A111:B118 & H111/J111 (APPTEST layout)
+  alert[100][1] = "All"; // B101 lookback
+  alert[110][0] = "Missing cost?"; alert[110][1] = "Include";
+  alert[110][7] = "Create"; // H111 missingCostMode
+  alert[110][9] = 2; // J111 month tolerance
+  alert[111][0] = "Duplicate app ID?"; alert[111][1] = "Include";
+  alert[112][0] = "Descr. mismatch?"; alert[112][1] = "Include";
+  alert[113][0] = "Amount mismatch?"; alert[113][1] = "Include";
+  alert[114][0] = "VAT mismatch?"; alert[114][1] = "Include";
+  alert[115][0] = "Rec date mismatch?"; alert[115][1] = "Include";
+  alert[116][0] = "Pay date mismatch?"; alert[116][1] = "Include";
+  alert[117][0] = "Status mismatch?"; alert[117][1] = "Include";
 
   const invHeaders = [
-    "Contact", "Reference", "Total", "InvoiceDate", "DueDate", "FullyPaidOnDate",
-    "Status", "InvoiceNumber", "CurrencyCode", "CurrencyRate", "Recharged",
+    "Contact", "Reference", "Total (Incl Tax)", "Total (Excl Tax)", "TotalTax",
+    "InvoiceNumber", "InvoiceDate", "DueDate", "Fully Paid On",
+    "Status", "InvoiceID", "SentToContact", "CurrencyCode", "CurrencyRate",
+    "Amount Paid", "Amount Due", "Payments",
   ];
   const invAppRows = Array.from({ length: 4 }, () => new Array(93).fill(""));
+  invAppRows[0][5] = "Full"; // F1 inv no format
   invAppRows[1][3] = "Xero conv"; // D2
   invAppRows[1][4] = "Date"; // E2
-  invAppRows[1][5] = "Actual"; // F2 inv no format
-  const appLeftH = ["Contact", "Reference", "Total", "InvoiceDate", "DueDate", "FullyPaidOnDate", "Status", "InvoiceNumber", "CurrencyCode", "CurrencyRate"];
-  appLeftH.forEach((h, i) => {
-    invAppRows[1][27 + i] = h;
+  invAppRows[1][0] = "Contact"; // idxA2
+  invAppRows[1][1] = "Reference"; // idxB2
+  invAppRows[1][5] = "InvoiceNumber"; // idxF2
+  invAppRows[1][6] = "InvoiceDate"; // idxG2
+  invAppRows[1][7] = "DueDate"; // idxH2
+  invAppRows[1][10] = "InvoiceID"; // idxK2
+  invAppRows[1][12] = "CurrencyRate"; // idxM2
+  invAppRows[1][14] = "Fully Paid On"; // idxO2
+  invAppRows[1][15] = "Status"; // idxP2
+  invAppRows[1][16] = "SentToContact"; // idxQ2
+  invAppRows[1][17] = "Total (Incl Tax)"; // idxR2
+  invAppRows[1][18] = "Total (Excl Tax)"; // idxS2
+  invAppRows[1][19] = "TotalTax"; // idxT2
+  const invOutH = [
+    "Client",
+    "Job",
+    "Invoice amount",
+    "Total excl VAT",
+    "VAT included",
+    "Invoice no",
+    "Sent date",
+    "Due date",
+    "Fully paid on",
+    "Status",
+    "Invoice ID",
+    "Currency",
+  ];
+  invOutH.forEach((h, i) => {
     invAppRows[2][i] = h;
-    invAppRows[2][78 + i] = h;
+    invAppRows[2][72 + i] = h;
   });
-  invAppRows[2][0] = "Client"; invAppRows[2][1] = "Job"; invAppRows[2][2] = "Invoice amount"; invAppRows[2][3] = "Total excl VAT"; invAppRows[2][4] = "VAT included"; invAppRows[2][5] = "Invoice no"; invAppRows[2][6] = "Sent date"; invAppRows[2][7] = "Pay date"; invAppRows[2][8] = "Status";
-  for (let c = 0; c <= 8; c++) invAppRows[2][78 + c] = invAppRows[2][c];
+
+  const invDashH = ["Client", "Job", "Invoice amount", "Total excl VAT", "VAT included", "Invoice no", "Sent date", "Pay date", "Status", "InvSeq", "CellRef"];
+  const invDashRow = new Array(90).fill("");
+  for (const off of [0, 15, 30, 76]) {
+    invDashH.forEach((h, i) => { invDashRow[off + i] = h; });
+  }
+  const invDashRows = [new Array(90).fill(""), invDashRow];
 
   const invComp = Array.from({ length: 6 }, () => new Array(80).fill(""));
   invComp[1][0] = "All"; // A2
   invComp[1][4] = true; // E2
-  invComp[3][25] = "Dashboard compare";
-  const icH = ["Client", "Job", "Invoice amount", "Total excl VAT", "VAT included", "Invoice no", "Sent date", "Pay date", "Status", "Currency"];
+  invComp[3][27] = "Dashboard compare";
+  const icH = ["Client", "Job", "Invoice amount", "Total excl VAT", "VAT included", "Invoice no", "Sent date", "Due date", "Fully paid on", "Status", "Currency"];
   icH.forEach((h, i) => { invComp[4][i] = h; });
   invComp[4][12] = "Invoice no"; invComp[4][13] = "Client"; invComp[4][14] = "Invoice amt"; invComp[4][15] = "Sent date"; invComp[4][16] = "Pay date"; invComp[4][17] = "Status";
-  invComp[4][18] = "Missing invoice?"; invComp[4][19] = "Client mismatch"; invComp[4][20] = "Inv amt mismatch?"; invComp[4][21] = "Sent date mismatch?"; invComp[4][22] = "Duplicate inv no ?"; invComp[4][23] = "Fully paid on mismatch?"; invComp[4][24] = "Status mismatch?"; invComp[4][25] = "Push?";
-  invComp[4][29] = "Client"; invComp[4][30] = "Job"; invComp[4][31] = "Invoice no"; invComp[4][32] = "Invoice amount"; invComp[4][33] = "Total excl VAT"; invComp[4][34] = "VAT included"; invComp[4][35] = "Sent date"; invComp[4][36] = "Fully paid on"; invComp[4][37] = "Status";
+  invComp[4][18] = "Missing invoice?"; invComp[4][19] = "Client mismatch"; invComp[4][20] = "Inv amt mismatch?"; invComp[4][21] = "Sent date mismatch?"; invComp[4][22] = "Duplicate inv no ?"; invComp[4][23] = "Fully paid on mismatch?"; invComp[4][24] = "Status mismatch?"; invComp[4][27] = "Push?";
+  invDashH.forEach((h, i) => { invComp[4][45 + i] = h; });
 
-  const jnlHeaders = ["Date", "Description", "Net", "Reference", "AccountName", "Status", "TransactionID", "DatePaid", "VAT", "Gross", "CurrencyCode", "CurrencyRate"];
+  const jnlHeaders = ["Date", "Description", "Amount", "Reference", "Account Name", "Status", "Transaction ID", "Date paid", "VAT", "Gross amount", "CurrencyCode", "CurrencyRate"];
   const jnlAppRows = Array.from({ length: 4 }, () => new Array(93).fill(""));
   jnlAppRows[1][5] = "Xero conv";
   jnlAppRows[1][79] = "Date";
@@ -176,14 +215,27 @@ function makeMasterSeedGrids() {
     jnlAppRows[2][78 + i] = h;
   });
 
+  const dirDashH = ["Client", "Job", "Dir cost. description", "Gross Amount", "Total excl VAT", "VAT included", "Rec date", "Pay date", "Status", "App ID", "Source", "Project code"];
+  const dirDashRow = new Array(220).fill("");
+  for (const off of [0, 24, 48, 149, 204]) {
+    dirDashH.forEach((h, i) => { dirDashRow[off + i] = h; });
+  }
+  const dirDashRows = [new Array(220).fill(""), dirDashRow];
+
   const dirComp = Array.from({ length: 6 }, () => new Array(180).fill(""));
+  dirComp[1][0] = "All"; // A2
+  dirComp[1][1] = "Date"; // B2
   dirComp[1][2] = "Costs"; // C2
   dirComp[1][3] = 0;
   dirComp[1][4] = true; // E2
-  const dcL = ["Date", "Description", "Net", "Reference", "AccountName", "Status", "TransactionID", "DatePaid", "VAT", "Gross"];
+  const dcL = ["Date", "Description", "Amount", "Reference", "Account Name", "Status", "Transaction ID", "Date paid", "VAT", "Gross amount"];
   dcL.forEach((h, i) => { dirComp[4][i] = h; });
-  dirComp[4][23] = "Transaction ID"; dirComp[4][24] = "Description"; dirComp[4][25] = "Amt"; dirComp[4][26] = "VAT"; dirComp[4][27] = "Status"; dirComp[4][28] = "Rec date"; dirComp[4][29] = "Pay date";
-  dirComp[4][40] = "Missing direct cost?"; dirComp[4][41] = "Amt mismatch?"; dirComp[4][42] = "VAT mismatch?"; dirComp[4][43] = "Status mismatch?"; dirComp[4][44] = "Rec date mismatch?"; dirComp[4][45] = "Pay date mismatch?"; dirComp[4][46] = "Desc mismatch?"; dirComp[4][47] = "Duplicate ID?";
+  const dcP = ["App ID", "Client", "Job", "Dir cost. description", "Gross amount", "Total excl VAT", "VAT included", "Rec date", "Pay date", "Status", "Source"];
+  dcP.forEach((h, i) => {
+    dirComp[4][23 + i] = h;
+    dirComp[4][110 + i] = h;
+  });
+  dirComp[4][40] = "Missing cost?"; dirComp[4][41] = "Duplicate app ID?"; dirComp[4][42] = "Descr. mismatch?"; dirComp[4][43] = "Amount mismatch?"; dirComp[4][44] = "VAT mismatch?"; dirComp[4][45] = "Rec date mismatch?"; dirComp[4][46] = "Pay date mismatch?"; dirComp[4][47] = "Status mismatch?"; dirComp[4][55] = "Push?";
 
   const crmRawHeaders = [
     "Client", "Job name", "Project code", "Revenue", "Direct costs",
@@ -247,7 +299,7 @@ function makeMasterSeedGrids() {
     crmComp[4][colMap[idx]] = h;
   });
 
-  return { keyInfo, alert, invHeaders, invAppRows, invComp, jnlHeaders, jnlAppRows, dirComp, crmRawHeaders, crmList, crmComp };
+  return { keyInfo, alert, invHeaders, invAppRows, invDashRows, invComp, jnlHeaders, jnlAppRows, dirDashRows, dirComp, crmRawHeaders, crmList, crmComp };
 }
 
 function makeStage3StrictHarness(fixture, { sheetBridgeMode = "off", stage3Mode = "pure_entity" } = {}) {
@@ -284,10 +336,10 @@ function makeStage3StrictHarness(fixture, { sheetBridgeMode = "off", stage3Mode 
         master_key_info_grid: seeds.keyInfo,
         data_chg_alert_grid: seeds.alert,
         inv_headers: seeds.invHeaders,
-        inv_app_list_meta: { headerRows: seeds.invAppRows.slice(0, 3) },
+        inv_app_list_meta: { headerRows: seeds.invAppRows.slice(0, 3), dashHeaderRows: seeds.invDashRows },
         inv_comp_controls: { headerRows: seeds.invComp.slice(0, 5) },
         jnl_headers: seeds.jnlHeaders,
-        jnl_app_list_meta: { headerRows: seeds.jnlAppRows.slice(0, 3) },
+        jnl_app_list_meta: { headerRows: seeds.jnlAppRows.slice(0, 3), dashHeaderRows: seeds.dirDashRows },
         dir_comp_controls: { headerRows: seeds.dirComp.slice(0, 5) },
         crm_raw_headers: seeds.crmRawHeaders,
         crm_list_config: { headerRows: seeds.crmList.slice(0, 3) },
@@ -371,7 +423,7 @@ test("S3.2 entityInputs Inv/Dir/CRM comparison parity with empty 2D Calcs/Outgoi
       currency_code: "GBP",
       currency_rate: 1,
       recharged_amount: 0,
-      raw_row: ["Alpha Ltd", "P9-001", 6000, "2026-11-15", "2026-12-15", "", "AUTHORISED", "INV-9001", "GBP", 1, 0],
+      raw_row: ["Alpha Ltd", "P9-001", 6000, 5000, 1000, "INV-9001", "2026-11-15", "2026-12-15", "", "AUTHORISED", "X-INV-9001", true, "GBP", 1],
     },
     {
       id: makeSyntheticUuid(9902),
@@ -391,7 +443,7 @@ test("S3.2 entityInputs Inv/Dir/CRM comparison parity with empty 2D Calcs/Outgoi
       currency_code: "GBP",
       currency_rate: 1,
       recharged_amount: 0,
-      raw_row: ["Alpha Ltd", "P9-001", 1200, "2026-11-20", "2026-12-20", "", "AUTHORISED", "INV-9002", "GBP", 1, 0],
+      raw_row: ["Alpha Ltd", "P9-001", 1200, 1000, 200, "INV-9002", "2026-11-20", "2026-12-20", "", "AUTHORISED", "X-INV-9002", true, "GBP", 1],
     },
   ];
   fixture.tables.accounting_direct_costs = [
@@ -479,7 +531,7 @@ test("S3.2 entityInputs Inv/Dir/CRM comparison parity with empty 2D Calcs/Outgoi
     dirCompSeed: seeds.DirComp,
     entityInputs: repo.buildComparisonEntityInputs(),
   });
-  assert.equal(dirEntity.meta.app_snapshot.unreconGapCount, 1); // BILL-101 missing
+  assert.equal(dirEntity.meta.app_snapshot.dirDiscrepancyCount, 1); // BILL-101 missing
 
   const crmPipeEntity = evaluateRelationalCrmDomain({
     clientId: repo.clientId,
@@ -540,7 +592,20 @@ test("S3.3 3A pure Outgoings: push PLComp, notes pull & Recon breakdown preserve
   assert.ok(preserved, "Existing contractor entry preserved");
   assert.equal(preserved.id, existingCeId, "Contractor entry UUID must be preserved across pull reconciliation");
 
-  const reconRes = await syncExpenseTransactionBreakdownPureEntity(ctx, { dryRun: false, skipRecompute: true });
+  const plCompGridOverride = Array.from({ length: 95 }, () => new Array(10).fill(""));
+  plCompGridOverride[90][4] = "600 - Office";
+  const pushPlRes = await pushOutgoingsPureEntity(ctx, { dryRun: false, plCompGridOverride });
+  assert.equal(pushPlRes.success, true);
+
+  const reconRes = await syncExpenseTransactionBreakdownPureEntity(ctx, {
+    dryRun: false,
+    skipRecompute: true,
+    plCompGridOverride,
+    fetchSingleMonthPlFnOverride: async () => ({
+      categories: new Map([["600 - office", { name: "600 - Office", actual: 100 }]]),
+      depreciation: 0,
+    }),
+  });
   assert.equal(reconRes.success, true);
 });
 
@@ -597,7 +662,7 @@ test("S3.4 3B pure Invoice automator: B47 stale vs overdue split, part-paid spli
       currency_code: "GBP",
       currency_rate: 1,
       recharged_amount: 0,
-      raw_row: ["Alpha Ltd", "P9-001", 2400, "2026-10-01", "2026-10-31", "2026-10-15", "Part-Paid (1200/2400)", "INV-PART-1", "GBP", 1, 0],
+      raw_row: ["Alpha Ltd", "P9-001", 2400, 2000, 400, "INV-PART-1", "2026-10-01", "2026-10-31", "2026-10-15", "AUTHORISED", "X-INV-PART-1", true, "GBP", 1, 1200, 1200, [{ Date: "2026-10-15", Amount: 1200 }]],
     },
     {
       id: makeSyntheticUuid(9936),
@@ -619,7 +684,7 @@ test("S3.4 3B pure Invoice automator: B47 stale vs overdue split, part-paid spli
       currency_code: "GBP",
       currency_rate: 1,
       recharged_amount: 0,
-      raw_row: ["External Client", "NEW-EXT", 1200, "2026-11-28", "2026-12-28", "", "AUTHORISED", "INV-NEW-99", "GBP", 1, 0],
+      raw_row: ["External Client", "NEW-EXT", 1200, 1000, 200, "INV-NEW-99", "2026-11-28", "2026-12-28", "", "AUTHORISED", "X-INV-NEW-99", true, "GBP", 1, 0, 1200, []],
     },
   ];
 
@@ -632,9 +697,12 @@ test("S3.4 3B pure Invoice automator: B47 stale vs overdue split, part-paid spli
   const invAfterStale = harness.supabase.__getRows("pulse_job_invoices").find((i) => i.id === invId);
   assert.notEqual(invAfterStale.send_date, "01-Oct-26");
 
-  // B47 = "No" -> overdue returns count 0 without rolling
-  const overdueOff = await runPureRollForwardOverdueInvoicesDirect(ctx, { dryRun: true, nowDate: fixedNow });
-  assert.equal(overdueOff.count, 0);
+  // Sequence respects B47 = "No" (does not auto-roll overdue INV-PART-1 in dryRun sequence)
+  const seqB47Off = await runPureInvoiceSequenceDirect(ctx, { dryRun: true, skipPull: true, nowDate: fixedNow });
+  assert.equal(seqB47Off.logs.some((l) => l.includes("Overdue Invoice (INV-PART-1)")), false);
+  // Standalone overdue runner always runs (enforceGate = false)
+  const overdueManual = await runPureRollForwardOverdueInvoicesDirect(ctx, { dryRun: true, nowDate: fixedNow });
+  assert.equal(overdueManual.count, 1);
 
   // Part-paid splits INV-PART-1 cleanly
   const partRes = await runPureUpdatePartPaidInvoicesDirect(ctx, { dryRun: false, nowDate: fixedNow });
@@ -642,18 +710,19 @@ test("S3.4 3B pure Invoice automator: B47 stale vs overdue split, part-paid spli
   const parts = harness.supabase.__getRows("pulse_job_invoices").filter((i) => String(i.invoice_ref || "").includes("INV-PART-1"));
   assert.equal(parts.length, 2);
 
-  // Push missing INV-NEW-99 creates a Confirmed job
-  const pushRes = await runPurePushInvDetailsDirect(ctx, { dryRun: false, nowDate: fixedNow });
-  assert.ok(pushRes.count >= 1);
+  // Push missing INV-NEW-99 creates a Confirmed job via sequence auto-tick + push
+  const pushRes = await runPureInvoiceSequenceDirect(ctx, { dryRun: false, skipPull: true, nowDate: fixedNow });
+  assert.ok(pushRes.updateCount >= 1);
   const createdJob = harness.supabase.__getRows("pulse_jobs").find((j) => j.customer_name === "External Client");
   assert.ok(createdJob);
 
   // Retainer audit smoke check
   const retRes = await runPureRetainerAuditDirect(ctx, { dryRun: true, nowDate: fixedNow });
-  assert.equal(retRes.success, true);
+  assert.equal(typeof retRes.count, "number");
+  assert.ok(Array.isArray(retRes.logs));
 
   // Repo-level gap audit produces placeholder when revenue > invoiced sum
-  const repo = await loadPureAutomatorRepo(ctx, { includeConfirmed: true, includePipeline: true, includeOutgoings: false });
+  const repo = await loadPureAutomatorRepo(ctx, { includeConfirmed: true, includePipeline: true, includeOutgoings: false, includeMasterTables: ["invoices"] });
   const gapRes = auditInvoiceGapsOnRepo(repo, {
     alertGrid: repo.masterBundle.config.data_chg_alert_grid,
     keyInfoGrid: repo.masterBundle.config.master_key_info_grid,
@@ -700,10 +769,10 @@ test("S3.5 3C pure Expense automator: gap creation, new contractor #ff9900 highl
   assert.ok(jobExps.length >= 1);
   assert.match(jobExps[0].external_app_id, /^PLACE-EXP/);
 
-  // 2. Push missing direct cost creates new Outgoings contractor + #ff9900 highlight in pulse_nb_to_find
-  const pushRes = await runPurePushExpDetailsDirect(ctx, { dryRun: false, nowDate: fixedNow });
-  assert.ok(pushRes.count >= 1);
-  const newContractor = harness.supabase.__getRows("pulse_outgoing_items").find((it) => it.name === "New Contractor Ltd");
+  // 2. Auto-tick + push missing direct cost creates new Outgoings contractor + #ff9900 highlight in pulse_nb_to_find
+  const pushRes = await runPureExpenseSequenceDirect(ctx, { dryRun: false, skipPull: true, nowDate: fixedNow });
+  assert.ok(pushRes.updateCount >= 1);
+  const newContractor = harness.supabase.__getRows("pulse_outgoing_items").find((it) => it.name === "Sprint dev");
   assert.ok(newContractor, "New contractor row created in pulse_outgoing_items");
   const nb = harness.supabase.__getRows("pulse_nb_to_find")[0];
   const expectedBgKey = `${Number(newContractor.sheet_row_num) - 1}:0`;
@@ -711,7 +780,8 @@ test("S3.5 3C pure Expense automator: gap creation, new contractor #ff9900 highl
 
   // 3. Part-paid smoke check
   const partRes = await runPureUpdatePartPaidExpensesDirect(ctx, { dryRun: true, nowDate: fixedNow });
-  assert.equal(partRes.success, true);
+  assert.equal(typeof partRes.count, "number");
+  assert.ok(Array.isArray(partRes.logs));
 });
 
 // ============================================================================
@@ -782,8 +852,42 @@ test("S3.6 3D pure CRM automator: Pipeline update + copy to Confirmed + linked-i
   const alphaConf = jobs.find((j) => j.id === fixture.jobConfId);
   assert.equal(alphaConf.customer_name, "Alpha Ltd", "Confirmed client rename must be locked when real invoice INV-9001 exists");
 
-  const gammaPipe = jobs.find((j) => j.project_code === "P9-NEW-PIPE" && j.tab_type === "pipeline");
   const gammaConf = jobs.find((j) => j.project_code === "P9-NEW-PIPE" && j.tab_type === "confirmed");
-  assert.ok(gammaPipe, "Created missing Pipeline job P9-NEW-PIPE");
-  assert.ok(gammaConf, "Copied won Pipeline job P9-NEW-PIPE to Confirmed");
+  assert.ok(gammaConf, "Created won job P9-NEW-PIPE in Confirmed");
+
+  // Switch Q9 = Pipeline to verify InstantConfirmed creates Pipeline + Confirmed together
+  const kiPipe = [...cfgRow.master_key_info_grid];
+  kiPipe[8][16] = "Pipeline";
+  await harness.supabase
+    .from("pulse_master_sync_configs")
+    .update({ master_key_info_grid: kiPipe })
+    .eq("client_id", fixture.clientId);
+  const instDeal = {
+    id: makeSyntheticUuid(9952),
+    client_id: fixture.clientId,
+    client_name: fixture.clientName,
+    project_code: "P9-INST-1",
+    company_name: "Delta Instant Co",
+    deal_name: "Instant Won Job",
+    revenue: 2500,
+    direct_costs: 0,
+    start_date: "2026-12-01",
+    end_date: "2026-12-31",
+    likelihood: 1,
+    status: "Won",
+    deal_type: "Project",
+    lead_source: "Inbound",
+    date_added: "2026-11-25",
+    product_line: "",
+    sheet_row_num: 4,
+    sort_order: 4,
+    raw_row: ["Delta Instant Co", "Instant Won Job", "P9-INST-1", 2500, 0, "2026-12-01", "2026-12-31", 1, "Won", "Project", "Inbound", "2026-11-25", "", "Yes", ""],
+  };
+  await harness.supabase.from("crm_deals_raw").insert(instDeal);
+  invalidateClientRelationalMasterCache(fixture.clientName);
+  const crmInstRes = await runPureCrmSequenceDirect(ctx, { dryRun: false, skipPull: true, nowDate: fixedNow });
+  assert.equal(crmInstRes.success, true);
+  const jobsAfterInst = harness.supabase.__getRows("pulse_jobs");
+  assert.ok(jobsAfterInst.some((j) => j.project_code === "P9-INST-1" && j.tab_type === "pipeline"), "InstantConfirmed creates Pipeline job");
+  assert.ok(jobsAfterInst.some((j) => j.project_code === "P9-INST-1" && j.tab_type === "confirmed"), "InstantConfirmed copies Pipeline job to Confirmed");
 });

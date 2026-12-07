@@ -4505,49 +4505,51 @@ export async function runNativeExpenseSequenceDirect(
     }
 
     // Step 3: Fresh Accounting Cost Download + Breakdown
-    await progress("Downloading fresh expenses from accounting software...");
     let breakdownRes = null;
-    try {
-      const pullRes = await pullNativeAccountingDirectCosts(ctx, {
-        persistToDb: !dryRun,
-        skipComparisonRecompute: true,
-      });
-      if (pullRes?.success) {
-        expPullResult = {
-          newExpenses: pullRes.newExpenses || [],
-          updatedExpenses: pullRes.updatedExpenses || [],
-        };
-        if (Array.isArray(pullRes.allExpenseData)) {
-          try {
-            breakdownRes = await syncExpenseTransactionBreakdownDirect(ctx, {
-              sheets: sheetsApi,
-              injectedExpenseRows: pullRes.allExpenseData,
-              dryRun,
-              skipComparisonRecompute: true,
-            });
-            if (breakdownRes && breakdownRes.success === false) {
-              const bdErrMsg = `Error: Expense Breakdown - ${breakdownRes.error || "Failed or aborted"}`;
+    if (!skipPull) {
+      await progress("Downloading fresh expenses from accounting software...");
+      try {
+        const pullRes = await pullNativeAccountingDirectCosts(ctx, {
+          persistToDb: !dryRun,
+          skipComparisonRecompute: true,
+        });
+        if (pullRes?.success) {
+          expPullResult = {
+            newExpenses: pullRes.newExpenses || [],
+            updatedExpenses: pullRes.updatedExpenses || [],
+          };
+          if (Array.isArray(pullRes.allExpenseData)) {
+            try {
+              breakdownRes = await syncExpenseTransactionBreakdownDirect(ctx, {
+                sheets: sheetsApi,
+                injectedExpenseRows: pullRes.allExpenseData,
+                dryRun,
+                skipComparisonRecompute: true,
+              });
+              if (breakdownRes && breakdownRes.success === false) {
+                const bdErrMsg = `Error: Expense Breakdown - ${breakdownRes.error || "Failed or aborted"}`;
+                logs.push(bdErrMsg);
+                hasExpErrors = true;
+                if (!firstError) firstError = bdErrMsg;
+              }
+            } catch (bdErr) {
+              const bdErrMsg = `Error: Expense Breakdown - ${bdErr?.message || bdErr}`;
               logs.push(bdErrMsg);
               hasExpErrors = true;
               if (!firstError) firstError = bdErrMsg;
             }
-          } catch (bdErr) {
-            const bdErrMsg = `Error: Expense Breakdown - ${bdErr?.message || bdErr}`;
-            logs.push(bdErrMsg);
-            hasExpErrors = true;
-            if (!firstError) firstError = bdErrMsg;
           }
+        } else {
+          expPullError = pullRes?.lastError || "Expense pull returned failure.";
         }
-      } else {
-        expPullError = pullRes?.lastError || "Expense pull returned failure.";
+      } catch (pullErr) {
+        expPullError = pullErr.message;
       }
-    } catch (pullErr) {
-      expPullError = pullErr.message;
-    }
 
-    const expNewCount = expPullResult?.newExpenses?.length || 0;
-    const expUpdCount = expPullResult?.updatedExpenses?.length || 0;
-    await progress(`Expenses pulled: ${expNewCount} new, ${expUpdCount} updated`);
+      const expNewCount = expPullResult?.newExpenses?.length || 0;
+      const expUpdCount = expPullResult?.updatedExpenses?.length || 0;
+      await progress(`Expenses pulled: ${expNewCount} new, ${expUpdCount} updated`);
+    }
 
     if (!dryRun && expPullResult) {
       invalidateClientRelationalMasterCache(ctx.clientName);

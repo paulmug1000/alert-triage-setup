@@ -2165,17 +2165,25 @@ export async function commitRelationalAutomatorWorkspace(
 
   const dedupTabs = [...new Set(affectedTabs)];
   if (dedupTabs.length > 0) {
-    const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
-    await commitDirectRelationalProjectionToEngine_(ctx, dedupTabs, {
-      notesChangedTabs: [...notesChangedSet],
-      allowClearAllNotesTabs: [...allowClearNotesSet],
-      structuralRequests,
-      sheetGidByTabName: tracking.sheetGidByTabName,
-      deferBackgroundRecompute: Boolean(skipRecompute),
-      skipPrimaryRelationalInputsSync: true,
-      skipJobCustomFormulaSync: true,
-    });
-    invalidateClientNativeCalcCache(ctx.clientName);
+    try {
+      const { commitDirectRelationalProjectionToEngine_ } = await import("./masterEngineService.js");
+      await commitDirectRelationalProjectionToEngine_(ctx, dedupTabs, {
+        notesChangedTabs: [...notesChangedSet],
+        allowClearAllNotesTabs: [...allowClearNotesSet],
+        structuralRequests,
+        sheetGidByTabName: tracking.sheetGidByTabName,
+        deferBackgroundRecompute: Boolean(skipRecompute),
+        skipPrimaryRelationalInputsSync: true,
+        skipJobCustomFormulaSync: true,
+      });
+      invalidateClientNativeCalcCache(ctx.clientName);
+    } catch (projErr) {
+      if (projErr && typeof projErr === "object") {
+        projErr.afterEntityCommit = true;
+        projErr.recomputeOnlyError = true;
+      }
+      throw projErr;
+    }
   } else if (
     structuralRequests.length > 0 &&
     ctx.clientMode === "supabase" &&

@@ -45,6 +45,7 @@ const {
 const { evaluateRelationalDirDomain } = await import("../../services/relationalComparisonEngine.js");
 const { saveCashBatchDirect } = await import("../../services/relationalWorkspaceCashService.js");
 const { reconcileClientOperatingInputsFromGrids } = await import("../../services/relationalInputsService.js");
+const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 
 function buildMasterSeedsForDir() {
   const keyInfo = Array.from({ length: 30 }, () => new Array(50).fill(""));
@@ -117,6 +118,8 @@ function buildMasterSeedsForDir() {
   const dcP = ["App ID", "Client", "Job", "Dir cost. description", "Gross amount", "Total excl VAT", "VAT included", "Rec date", "Pay date", "Status", "Source"];
   dcP.forEach((h, i) => {
     dirComp[4][23 + i] = h;
+  });
+  dirDashH.slice(0, 11).forEach((h, i) => {
     dirComp[4][110 + i] = h;
   });
   dirComp[4][40] = "Missing cost?";
@@ -455,7 +458,10 @@ test("Cat38.1 multi-tranche part-paid contractor bill resolves without 21000 ups
     const leftMraya = dirRes.flaggedRows.filter(
       (r) => r.side === "app_vs_pulse" && (r.entity_key === tx1 || r.entity_key === tx2)
     );
+    assert.equal(leftMraya.length, 2, `Expected 2 matched Mraya rows in DirComp (${seedMode})`);
     for (const r of leftMraya) {
+      assert.equal(r.discrepancy_flags.missing, false, `${r.entity_key} missing must be false`);
+      assert.equal(r.discrepancy_flags.duplicateAppId, true, `${r.entity_key} duplicateAppId must be true`);
       assert.equal(r.discrepancy_flags.netMismatch, false, `${r.entity_key} netMismatch must be false`);
       assert.equal(r.discrepancy_flags.payDateMismatch, false, `${r.entity_key} payDateMismatch must be false`);
       assert.equal(r.discrepancy_flags.statusMismatch, false, `${r.entity_key} statusMismatch must be false`);
@@ -817,4 +823,297 @@ test("Cat38.5 reconcileClientOperatingInputsFromGrids preserves all UUIDs on mul
     [t1Id, t2Id],
     "Both tranche UUIDs must remain preserved in order"
   );
+});
+
+test("Cat38.6 recalculateClientPureRelational avoids 21000 month_index collision when fy_start_date shifts forward and back", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  // Put an untouched sentinel column inside raw_row for 2026-04 (originally month_index 13)
+  const april2026Row = fixture.tables.pulse_job_monthly_rollups.find((r) => r.iso_month === "2026-04");
+  assert.ok(april2026Row, "Fixture must seed 2026-04 rollup row at month_index 13");
+  assert.equal(april2026Row.month_index, 13);
+  april2026Row.raw_row = [...(april2026Row.raw_row || [])];
+  while (april2026Row.raw_row.length <= 99) april2026Row.raw_row.push("");
+  april2026Row.raw_row[99] = "SENTINEL_2026_04";
+
+  const harness = setupStrictHarness(fixture, { sheetBridgeMode: "off", stage3Mode: "pure_entity" });
+
+  // Advance FY start date by 12 months (2025-04-01 -> 2026-04-01)
+  await harness.supabase
+    .from("tenant_key_info")
+    .update({ fy_start_date: "2026-04-01" })
+    .eq("client_id", fixture.clientId);
+  invalidateTenantKeyInfoCache(fixture.clientId);
+  invalidateClientRelationalFinancialsCache(fixture.clientName);
+  invalidateClientNativeCalcCache(fixture.clientName);
+
+  const advRes = await recalculateClientPureRelational({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    persist: true,
+  });
+  assert.equal(advRes.ok, true);
+  assert.equal(advRes.persisted, true);
+
+  const rollupsAfterAdvance = harness.supabase
+    .__getRows("pulse_job_monthly_rollups")
+    .filter((r) => r.client_id === fixture.clientId)
+    .sort((a, b) => Number(a.month_index) - Number(b.month_index));
+  assert.equal(rollupsAfterAdvance.length, 36);
+  assert.deepEqual(
+    rollupsAfterAdvance.map((r) => Number(r.month_index)),
+    Array.from({ length: 36 }, (_, i) => i + 1),
+    "Advance FY must produce unique month_index 1..36"
+  );
+  assert.equal(rollupsAfterAdvance[0].iso_month, "2026-04");
+  assert.equal(rollupsAfterAdvance[35].iso_month, "2029-03");
+  assert.equal(
+    rollupsAfterAdvance[0].raw_row?.[99],
+    "SENTINEL_2026_04",
+    "Overlapping iso_month (2026-04) must carry forward untouched raw_row columns to month_index 1"
+  );
+
+  // Rewind FY start date back 12 months (2026-04-01 -> 2025-04-01)
+  await harness.supabase
+    .from("tenant_key_info")
+    .update({ fy_start_date: "2025-04-01" })
+    .eq("client_id", fixture.clientId);
+  invalidateTenantKeyInfoCache(fixture.clientId);
+  invalidateClientRelationalFinancialsCache(fixture.clientName);
+  invalidateClientNativeCalcCache(fixture.clientName);
+
+  const rewRes = await recalculateClientPureRelational({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    persist: true,
+  });
+  assert.equal(rewRes.ok, true);
+  assert.equal(rewRes.persisted, true);
+
+  const rollupsAfterRewind = harness.supabase
+    .__getRows("pulse_job_monthly_rollups")
+    .filter((r) => r.client_id === fixture.clientId)
+    .sort((a, b) => Number(a.month_index) - Number(b.month_index));
+  assert.equal(rollupsAfterRewind.length, 36);
+  assert.deepEqual(
+    rollupsAfterRewind.map((r) => Number(r.month_index)),
+    Array.from({ length: 36 }, (_, i) => i + 1),
+    "Rewind FY must produce unique month_index 1..36"
+  );
+  assert.equal(rollupsAfterRewind[0].iso_month, "2025-04");
+  assert.equal(rollupsAfterRewind[12].iso_month, "2026-04");
+  assert.equal(
+    rollupsAfterRewind[12].raw_row?.[99],
+    "SENTINEL_2026_04",
+    "Rewind FY must preserve 2026-04 raw_row columns back at month_index 13"
+  );
+});
+
+test("Cat38.7 expense alert reconciliation excludes duplicateAppId-only DirComp rows and auto-resolves alert_memory", async () => {
+  const tx1 = "39d65a1d-39a7-419a-b34d-0b4942f844cc";
+  const tx2 = "39d65a1d-39a7-419a-b34d-0b4942f844cc-2";
+  const desc1 = "Mraya Technologies Limited (Additional OCR support)";
+  const desc2 = "Mraya Technologies Limited (V2 Insights Build)";
+  const paidNote =
+    "07-Dec 12:30: Part-payment balance resolved to Paid (3-Dec-26)\n\n" +
+    `{App ID: ${tx1}}{Amt: 2945.91}{Status: Paid}{Rec date: 26-May-26}{Pay date: 28-Jul-26}{Description: ${desc1}}\n\n` +
+    `{App ID: ${tx1}}{Amt: 400.97}{Status: Paid}{Rec date: 26-May-26}{Pay date: 3-Dec-26}{Description: ${desc1}}\n\n` +
+    `{App ID: ${tx2}}{Amt: 4400.97}{Status: Paid}{Rec date: 26-May-26}{Pay date: 28-Jul-26}{Description: ${desc2}}\n\n` +
+    `{App ID: ${tx2}}{Amt: 599.03}{Status: Paid}{Rec date: 26-May-26}{Pay date: 3-Dec-26}{Description: ${desc2}}`;
+
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const row19Id = makeSyntheticUuid(9719);
+  const adc1Id = makeSyntheticUuid(9721);
+  const adc2Id = makeSyntheticUuid(9722);
+  const alert1Id = makeSyntheticUuid(9731);
+  const alert2Id = makeSyntheticUuid(9732);
+
+  fixture.tables.pulse_outgoing_items = [
+    {
+      id: row19Id,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      section: "contractor",
+      sort_order: 6,
+      sheet_row_num: 19,
+      name: "Maraya Technologies Limited",
+      vat_applicable: "No",
+      invoice_timing: "Next",
+      payment_timing: "Next",
+      delivery_pct: 1,
+      is_hidden: false,
+      is_system_row: false,
+      monthly_amounts: { "22": 8346.88 },
+      monthly_ym_amounts: { "2026-05": 8346.88 },
+      fy_totals: {},
+      raw_scalars: { "0": "Maraya Technologies Limited", "1": "No", "2": "Next", "3": "Next", "4": 1 },
+      custom_formulas: { "22": "=5000+3346.88" },
+      cell_notes: { "22": paidNote },
+      field_formulas: { "ym:2026-05": "=5000+3346.88" },
+      field_notes: { "ym:2026-05": paidNote },
+    },
+  ];
+  fixture.tables.pulse_contractor_entries = [
+    {
+      id: makeSyntheticUuid(9740),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      outgoing_item_id: row19Id,
+      accounting_direct_cost_id: null,
+      entry_type: "note",
+      sheet_row_num: 19,
+      sheet_col_idx: 22,
+      fy_index: 2,
+      month_index: 1,
+      period_ym: "2026-05",
+      block_order: 0,
+      external_app_id: "",
+      amount: 0,
+      status: "",
+      received_date: "",
+      payment_date: "",
+      description: "07-Dec 12:30: Part-payment balance resolved to Paid (3-Dec-26)",
+      is_placeholder: false,
+      raw_block: "07-Dec 12:30: Part-payment balance resolved to Paid (3-Dec-26)\n\n",
+      custom_formula: "",
+    },
+    ...[
+      [9741, 1, tx1, 2945.91, "28-Jul-26", desc1, adc1Id, "\n\n"],
+      [9742, 2, tx1, 400.97, "3-Dec-26", desc1, adc1Id, "\n\n"],
+      [9743, 3, tx2, 4400.97, "28-Jul-26", desc2, adc2Id, "\n\n"],
+      [9744, 4, tx2, 599.03, "3-Dec-26", desc2, adc2Id, ""],
+    ].map(([seed, order, appId, amt, payDate, desc, adcId, suffix]) => ({
+      id: makeSyntheticUuid(seed),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      outgoing_item_id: row19Id,
+      accounting_direct_cost_id: adcId,
+      entry_type: "bill",
+      sheet_row_num: 19,
+      sheet_col_idx: 22,
+      fy_index: 2,
+      month_index: 1,
+      period_ym: "2026-05",
+      block_order: order,
+      external_app_id: appId,
+      amount: amt,
+      status: "Paid",
+      received_date: "26-May-26",
+      payment_date: payDate,
+      description: desc,
+      is_placeholder: false,
+      raw_block: `{App ID: ${appId}}{Amt: ${amt}}{Status: Paid}{Rec date: 26-May-26}{Pay date: ${payDate}}{Description: ${desc}}${suffix}`,
+      custom_formula: "",
+    })),
+  ];
+  fixture.tables.accounting_direct_costs = [
+    {
+      id: adc1Id,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      external_id: tx1,
+      supplier_name: "Mraya Technologies Limited",
+      description: desc1,
+      reference: "#0001",
+      account_name: "312 - Contractor costs - project delivery",
+      txn_date: 46168,
+      due_date: 46198,
+      paid_date: 46359,
+      net_amount: 3346.88,
+      vat_amount: 0,
+      gross_amount: 3346.88,
+      amount_paid: 3346.88,
+      amount_due: 0,
+      status: "PAID",
+      currency_code: "GBP",
+      currency_rate: 1,
+      sheet_row_num: 30,
+      sort_order: 30,
+      raw_row: [46168, desc1, 3346.88, 0, 3346.88, "#0001", "312 - Contractor costs - project delivery", "PAID", tx1, 46359, "GBP", 1, 0, 3346.88, 46198],
+    },
+    {
+      id: adc2Id,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      external_id: tx2,
+      supplier_name: "Mraya Technologies Limited",
+      description: desc2,
+      reference: "#0001",
+      account_name: "312 - Contractor costs - project delivery",
+      txn_date: 46168,
+      due_date: 46198,
+      paid_date: 46359,
+      net_amount: 5000,
+      vat_amount: 0,
+      gross_amount: 5000,
+      amount_paid: 5000,
+      amount_due: 0,
+      status: "PAID",
+      currency_code: "GBP",
+      currency_rate: 1,
+      sheet_row_num: 31,
+      sort_order: 31,
+      raw_row: [46168, desc2, 5000, 0, 5000, "#0001", "312 - Contractor costs - project delivery", "PAID", tx2, 46359, "GBP", 1, 0, 5000, 46198],
+    },
+  ];
+  fixture.tables.alert_memory = [
+    {
+      id: alert1Id,
+      fingerprint_hash: "fp_cat38_7_1",
+      alert_type: "contractorsDashboardDiscr",
+      client_name: fixture.clientName,
+      alert_summary: "Maraya #0001 line 1",
+      cached_options_json: "[]",
+      status: "pending_automation",
+      ignore_reason: "",
+      first_seen: "2026-12-07T08:00:00.000Z",
+      last_seen: "2026-12-07T12:00:00.000Z",
+      last_rechecked: "2026-12-07T12:00:00.000Z",
+      data_snapshot: JSON.stringify({ summary: { transactionId: tx1 } }),
+      category: "discrepancy",
+    },
+    {
+      id: alert2Id,
+      fingerprint_hash: "fp_cat38_7_2",
+      alert_type: "contractorsDashboardDiscr",
+      client_name: fixture.clientName,
+      alert_summary: "Maraya #0001 line 2",
+      cached_options_json: "[]",
+      status: "pending_automation",
+      ignore_reason: "",
+      first_seen: "2026-12-07T08:00:00.000Z",
+      last_seen: "2026-12-07T12:00:00.000Z",
+      last_rechecked: "2026-12-07T12:00:00.000Z",
+      data_snapshot: JSON.stringify({ summary: { transactionId: tx2 } }),
+      category: "discrepancy",
+    },
+  ];
+
+  const harness = setupStrictHarness(fixture, { sheetBridgeMode: "off", stage3Mode: "pure_entity" });
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+
+  await runPureExpenseSequenceDirect(ctx, {
+    dryRun: false,
+    skipPull: true,
+    nowDate: new Date("2026-12-07T12:40:00.000Z"),
+  });
+
+  // DirComp still marks duplicateAppId: true (non-actionable), with all 7 actionable flags false
+  const dirRows = harness.supabase
+    .__getRows("pulse_discrepancies")
+    .filter((r) => r.client_id === fixture.clientId && r.domain === "dir" && r.side === "app_vs_pulse" && (r.entity_key === tx1 || r.entity_key === tx2));
+  assert.equal(dirRows.length, 2);
+  for (const r of dirRows) {
+    assert.equal(r.discrepancy_flags.missing, false, `Expected missing=false, got ${JSON.stringify(r)}`);
+    assert.equal(r.discrepancy_flags.duplicateAppId, true, `Expected duplicateAppId=true for ${r.entity_key}, got ${JSON.stringify(r)}`);
+    assert.equal(r.discrepancy_flags.netMismatch, false, `Expected netMismatch=false, got ${JSON.stringify(r)}`);
+    assert.equal(r.discrepancy_flags.payDateMismatch, false, `Expected payDateMismatch=false, got ${JSON.stringify(r)}`);
+    assert.equal(r.discrepancy_flags.statusMismatch, false, `Expected statusMismatch=false, got ${JSON.stringify(r)}`);
+  }
+
+  // Yet both pending_automation alert_memory entries must transition to auto_resolved
+  const alertsAfter = harness.supabase.__getRows("alert_memory").filter((a) => a.id === alert1Id || a.id === alert2Id);
+  assert.equal(alertsAfter.length, 2);
+  for (const a of alertsAfter) {
+    assert.equal(a.status, "auto_resolved", `Alert ${a.fingerprint_hash} must auto-resolve when only duplicateAppId is true`);
+  }
 });

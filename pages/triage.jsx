@@ -9,6 +9,7 @@ import PortalShell from "../components/portal/PortalShell";
 import ErrorBoundary from "../components/ErrorBoundary";
 import dynamic from "next/dynamic";
 import { calculateIntegrationsAttentionCount } from "../utils/integrationsBadge";
+import { getPmaPageTitle, VALID_PMA_EOM_SUBVIEWS } from "../utils/pmaPageTitle";
 
 // Core initial views loaded statically for instant render
 import ClientSelectionView from "../components/ClientSelectionView";
@@ -69,6 +70,7 @@ export default function TriageSystem({
   initialClients = [],
   initialIntegrations = null,
   initialExecutionControls = null,
+  initialQuery = null,
 }) {
   return (
     <TriageSystemWithGlobals
@@ -78,6 +80,7 @@ export default function TriageSystem({
       initialClients={initialClients}
       initialIntegrations={initialIntegrations}
       initialExecutionControls={initialExecutionControls}
+      initialQuery={initialQuery}
     />
   );
 }
@@ -89,25 +92,22 @@ function TriageSystemWithGlobals({
   initialClients = [],
   initialIntegrations = null,
   initialExecutionControls = null,
+  initialQuery = null,
 }) {
   const appGlobals = useAppGlobals();
   return (
-    <>
-      <Head>
-        <title>PMA - Pulse Management Area</title>
-      </Head>
-      <TaskProvider automationCommanderSheetId={appGlobals.automationCommanderSheetId} managedClient={appGlobals.managedClient}>
-        <TriageSystemContent
-          onBack={onBack}
-          appGlobals={appGlobals}
-          initialNav={initialNav}
-          initialUser={initialUser}
-          initialClients={initialClients}
-          initialIntegrations={initialIntegrations}
-          initialExecutionControls={initialExecutionControls}
-        />
-      </TaskProvider>
-    </>
+    <TaskProvider automationCommanderSheetId={appGlobals.automationCommanderSheetId} managedClient={appGlobals.managedClient}>
+      <TriageSystemContent
+        onBack={onBack}
+        appGlobals={appGlobals}
+        initialNav={initialNav}
+        initialUser={initialUser}
+        initialClients={initialClients}
+        initialIntegrations={initialIntegrations}
+        initialExecutionControls={initialExecutionControls}
+        initialQuery={initialQuery}
+      />
+    </TaskProvider>
   );
 }
 
@@ -119,6 +119,7 @@ function TriageSystemContent({
   initialClients = [],
   initialIntegrations = null,
   initialExecutionControls = null,
+  initialQuery = null,
 }) {
   const {
     automationCommanderSheetId, assignedAppIds, setAssignedAppIds,
@@ -164,6 +165,11 @@ function TriageSystemContent({
   const [activeNav, setActiveNav] = useState(() => {
     const normalizeNav = (n) => (n === "vat" ? "taxes" : n);
     if (initialNav) return normalizeNav(initialNav);
+    if (initialQuery && typeof initialQuery === "object") {
+      if (initialQuery.integration) return "integrations";
+      if (initialQuery.nav) return normalizeNav(initialQuery.nav);
+      return "home";
+    }
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
       if (p.get("integration")) return "integrations";
@@ -174,11 +180,38 @@ function TriageSystemContent({
     }
     return "home";
   });
+  const [eomSubView, setEomSubView] = useState(() => {
+    if (initialQuery && typeof initialQuery === "object") {
+      const sub = initialQuery.subview;
+      return sub && VALID_PMA_EOM_SUBVIEWS.has(sub) ? sub : "overview";
+    }
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      const sub = p.get("subview");
+      if (sub && VALID_PMA_EOM_SUBVIEWS.has(sub)) return sub;
+    }
+    return "overview";
+  });
+  const [setupEditingProcess, setSetupEditingProcess] = useState(() => {
+    if (initialQuery && typeof initialQuery === "object") {
+      return initialQuery.action === "edit-process" || initialQuery.mode === "edit-process";
+    }
+    if (typeof window !== "undefined") {
+      const p = new URLSearchParams(window.location.search);
+      return p.get("action") === "edit-process" || p.get("mode") === "edit-process";
+    }
+    return false;
+  });
   useEffect(() => {
     if (!authChecking && isAuthenticated && !isAdmin && activeNav === "db") {
       setActiveNav("home");
     }
   }, [authChecking, isAuthenticated, isAdmin, activeNav]);
+  useEffect(() => {
+    if (!authChecking && isAuthenticated && !isAdmin && (eomSubView === "reporting" || eomSubView === "time")) {
+      setEomSubView("overview");
+    }
+  }, [authChecking, isAuthenticated, isAdmin, eomSubView]);
   useEffect(() => {
     if (activeNav === "alerts") {
       window.scrollTo(0, 0);
@@ -259,6 +292,19 @@ function TriageSystemContent({
     if (query.noteId && typeof query.noteId === "string") {
       setNotesInitialId(query.noteId);
     }
+    if (query.tab && typeof query.tab === "string") {
+      setActiveViewTab(query.tab);
+    }
+    if (query.subview && typeof query.subview === "string" && VALID_PMA_EOM_SUBVIEWS.has(query.subview)) {
+      setEomSubView(query.subview);
+    } else if (asPath && !asPath.includes("subview=")) {
+      setEomSubView("overview");
+    }
+    if (query.action === "edit-process" || query.mode === "edit-process") {
+      setSetupEditingProcess(true);
+    } else if (asPath && !asPath.includes("action=edit-process") && !asPath.includes("mode=edit-process")) {
+      setSetupEditingProcess(false);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [router?.isReady, router?.asPath]);
   const [invoicesInitialClient, setInvoicesInitialClient] = useState(null);
@@ -266,6 +312,9 @@ function TriageSystemContent({
   const [editStickyClient, setEditStickyClient] = useState(null);
   const [viewsStickyClient, setViewsStickyClient] = useState(null);
   const [activeViewTab, setActiveViewTab] = useState(() => {
+    if (initialQuery && typeof initialQuery === "object") {
+      return initialQuery.tab || "fyPerformance";
+    }
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
       return p.get("tab") || "fyPerformance";
@@ -291,6 +340,9 @@ function TriageSystemContent({
     }
     if (activeNav !== "alerts") {
       setAlertAssignOverlay(null);
+    }
+    if (activeNav !== "setup") {
+      setSetupEditingProcess(false);
     }
   }, [activeNav, EDIT_NAV_KEYS]);
 
@@ -1010,6 +1062,7 @@ function TriageSystemContent({
   const handleNavSetup = (clientName = "") => navigateWithGuard(() => {
     fireOutgoingsPullIfPending();
     setSettingsSubsection("");
+    setSetupEditingProcess(false);
     if (typeof clientName === "string" && clientName.trim()) {
       setSetupClientName(clientName.trim());
     } else if (managedClient?.clientName) {
@@ -1020,7 +1073,7 @@ function TriageSystemContent({
     setActiveNav("setup");
     loadClients();
   });
-  const handleNavTools = () => navigateWithGuard(() => { setActiveNav("tools"); loadClients(); });
+  const handleNavTools = () => navigateWithGuard(() => { setEomSubView("overview"); setActiveNav("tools"); loadClients(); });
   const handleNavOutgoings = () => navigateWithGuard(() => { setActiveNav("outgoings"); loadClients(true); });
   const handleNavPassThrough = () => navigateWithGuard(() => { setActiveNav("passthrough"); loadClients(true); });
   const handleNavInvoices = () => navigateWithGuard(() => { setActiveNav("invoices"); loadClients(); });
@@ -1114,6 +1167,12 @@ function TriageSystemContent({
       } else if (normalizedNav === "views") {
         urlClient = managedName || stickyViewName;
         if (activeViewTab && activeViewTab !== "fyPerformance") params.set("tab", activeViewTab);
+      } else if (normalizedNav === "tools") {
+        urlClient = managedName;
+        if (eomSubView && eomSubView !== "overview") params.set("subview", eomSubView);
+      } else if (normalizedNav === "setup") {
+        urlClient = managedName || setupClientName;
+        if (setupEditingProcess && isAdmin) params.set("action", "edit-process");
       } else if (EDIT_NAV_KEYS.has(normalizedNav)) {
         urlClient = managedName || stickyEditName;
       } else {
@@ -1130,14 +1189,14 @@ function TriageSystemContent({
 
     if (current !== target && !window.location.search.includes("integration=")) {
       lastHandledAsPathRef.current = target;
-      const historyState = { nav: normalizedNav, tab: activeViewTab, client: urlClient || "" };
+      const historyState = { nav: normalizedNav, tab: activeViewTab, subview: eomSubView, client: urlClient || "" };
       if (isNavTransition) {
         window.history.pushState(historyState, "", target);
       } else {
         window.history.replaceState(historyState, "", target);
       }
     }
-  }, [activeNav, activeViewTab, setupClientName, settingsClientName, settingsSection, settingsSubsection, dbClientName, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly]);
+  }, [activeNav, activeViewTab, eomSubView, setupEditingProcess, isAdmin, setupClientName, settingsClientName, settingsSection, settingsSubsection, dbClientName, editStickyClient, viewsStickyClient, managedClient, EDIT_NAV_KEYS, authChecking, isAuthenticated, isPulseOnly, user?.isReadOnly]);
 
   useEffect(() => {
     const onPopState = (e) => {
@@ -1169,11 +1228,14 @@ function TriageSystemContent({
         }
         const tabParam = e.state?.tab || p.get("tab");
         if (tabParam) setActiveViewTab(tabParam);
+        const subParam = e.state?.subview || p.get("subview") || "overview";
+        setEomSubView(VALID_PMA_EOM_SUBVIEWS.has(subParam) ? subParam : "overview");
+        setSetupEditingProcess(p.get("action") === "edit-process" || p.get("mode") === "edit-process");
         const sectionParam = p.get("section");
         if (sectionParam) setSettingsSection(sectionParam);
         else setSettingsSection("main");
-        const subParam = p.get("subsection");
-        setSettingsSubsection(subParam || "");
+        const subSecParam = p.get("subsection");
+        setSettingsSubsection(subSecParam || "");
       } else if (e.state?.nav) {
         setActiveNav(e.state.nav === "vat" ? "taxes" : e.state.nav);
       }
@@ -1190,6 +1252,7 @@ function TriageSystemContent({
       const clientParam = p.get("client");
       const manageParam = p.get("manage");
       const tabParam = p.get("tab");
+      const subviewParam = p.get("subview");
       const sectionParam = p.get("section");
       const subsectionParam = p.get("subsection");
       if (clientParam) {
@@ -1208,6 +1271,12 @@ function TriageSystemContent({
         }
       }
       if (tabParam) setActiveViewTab(tabParam);
+      if (subviewParam && VALID_PMA_EOM_SUBVIEWS.has(subviewParam)) {
+        setEomSubView(subviewParam);
+      }
+      if (p.get("action") === "edit-process" || p.get("mode") === "edit-process") {
+        setSetupEditingProcess(true);
+      }
       if (sectionParam) setSettingsSection(sectionParam);
       if (subsectionParam) setSettingsSubsection(subsectionParam);
       const path = window.location.pathname.toLowerCase();
@@ -1230,84 +1299,146 @@ function TriageSystemContent({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialNav]);
 
-  // Page title and favicon are handled globally by Next.js <Head> in index.js
   useEffect(() => {
     window.scrollTo(0, 0);
   }, []);
+
+  const isPassThroughFallbackToContractors = useMemo(() => {
+    const activePassThroughClient = managedClient || outgoingsInitialClient || editStickyClient;
+    const fullMatched = activePassThroughClient?.clientName
+      ? ((allOutgoingsClients || []).find(
+          (c) => c.clientName?.toLowerCase() === activePassThroughClient.clientName.toLowerCase()
+        ) || activePassThroughClient)
+      : null;
+    return Boolean(fullMatched && fullMatched.directCostsMode && fullMatched.directCostsMode !== "Pass-through");
+  }, [managedClient, outgoingsInitialClient, editStickyClient, allOutgoingsClients]);
+
+  const singleAssignedName =
+    Array.isArray(user?.assignedClients) && user.assignedClients.length === 1 && user.assignedClients[0] !== "*"
+      ? user.assignedClients[0]
+      : "";
+
+  const pageTitle = useMemo(
+    () =>
+      getPmaPageTitle({
+        isAuthenticated: Boolean(isAuthenticated && user),
+        isPulseOnly,
+        singleAssignedName,
+        activeNav: hasMounted ? activeNav : (initialNav || activeNav),
+        screen,
+        activeViewTab,
+        eomSubView,
+        isAdmin,
+        setupEditingProcess,
+        isPassThroughFallbackToContractors,
+      }),
+    [
+      isAuthenticated,
+      user,
+      isPulseOnly,
+      singleAssignedName,
+      hasMounted,
+      activeNav,
+      initialNav,
+      screen,
+      activeViewTab,
+      eomSubView,
+      isAdmin,
+      setupEditingProcess,
+      isPassThroughFallbackToContractors,
+    ]
+  );
+
+  useEffect(() => {
+    if (typeof document !== "undefined" && pageTitle) {
+      document.title = pageTitle;
+    }
+  }, [pageTitle]);
 
   // --- AUTHENTICATION GATE ---
   // Never render NavShell or any PMA skeleton unless the user is already authenticated
   if (!isAuthenticated || !user) {
     return (
-      <AuthGateView
-        authStep={auth.authStep}
-        emailInput={auth.emailInput}
-        setEmailInput={auth.setEmailInput}
-        codeInput={auth.codeInput}
-        setCodeInput={auth.setCodeInput}
-        authError={auth.authError}
-        setAuthError={auth.setAuthError}
-        authLoading={auth.authLoading}
-        statusMessage={auth.statusMessage}
-        cooldown={auth.cooldown}
-        sendVerificationCode={auth.sendVerificationCode}
-        verifyCode={auth.verifyCode}
-        resetToEmailStep={auth.resetToEmailStep}
-      />
+      <>
+        <Head>
+          <title key="title">{pageTitle}</title>
+        </Head>
+        <AuthGateView
+          authStep={auth.authStep}
+          emailInput={auth.emailInput}
+          setEmailInput={auth.setEmailInput}
+          codeInput={auth.codeInput}
+          setCodeInput={auth.setCodeInput}
+          authError={auth.authError}
+          setAuthError={auth.setAuthError}
+          authLoading={auth.authLoading}
+          statusMessage={auth.statusMessage}
+          cooldown={auth.cooldown}
+          sendVerificationCode={auth.sendVerificationCode}
+          verifyCode={auth.verifyCode}
+          resetToEmailStep={auth.resetToEmailStep}
+        />
+      </>
     );
   }
 
   if (!hasMounted) {
-    const ssrNav = initialNav || "home";
+    const ssrNav = initialNav || activeNav || "home";
     const hasSsrClients = Array.isArray(initialClients) && initialClients.length > 0;
     return (
-      <TriageProvider value={triageEngine}>
-        <CreateTaskModal />
-        <NavShell activeNav={ssrNav} user={user} isAdmin={isAdmin} clients={initialClients}>
-          {ssrNav === "alerts" ? (
-            <PmaAlertsSkeleton />
-          ) : hasSsrClients ? (
-            <HomeView
-              clients={initialClients}
-              integrationsData={initialIntegrations?.allClients || []}
-              user={user}
-              isAdmin={isAdmin}
-              isLoadingAlerts={true}
-              executionControls={isAdmin ? executionControls : null}
-              savingExecutionControl={isAdmin ? savingExecutionControl : null}
-              executionControlsError={isAdmin ? executionControlsError : ""}
-              onToggleExecutionControl={isAdmin ? handleToggleExecutionControl : undefined}
-            />
-          ) : (
-            <PmaHomeSkeleton />
-          )}
-        </NavShell>
-      </TriageProvider>
+      <>
+        <Head>
+          <title key="title">{pageTitle}</title>
+        </Head>
+        <TriageProvider value={triageEngine}>
+          <CreateTaskModal />
+          <NavShell activeNav={ssrNav} user={user} isAdmin={isAdmin} clients={initialClients}>
+            {ssrNav === "alerts" ? (
+              <PmaAlertsSkeleton />
+            ) : hasSsrClients ? (
+              <HomeView
+                clients={initialClients}
+                integrationsData={initialIntegrations?.allClients || []}
+                user={user}
+                isAdmin={isAdmin}
+                isLoadingAlerts={true}
+                executionControls={isAdmin ? executionControls : null}
+                savingExecutionControl={isAdmin ? savingExecutionControl : null}
+                executionControlsError={isAdmin ? executionControlsError : ""}
+                onToggleExecutionControl={isAdmin ? handleToggleExecutionControl : undefined}
+              />
+            ) : (
+              <PmaHomeSkeleton />
+            )}
+          </NavShell>
+        </TriageProvider>
+      </>
     );
   }
 
   // ClientUser and Senior (Restricted) must never see or interact with PMA;
   // immediately render the Pulse shell + MonthViewSkeleton while router.replace("/pulse") completes.
   if (isPulseOnly) {
-    const singleAssignedName =
-      Array.isArray(user?.assignedClients) && user.assignedClients.length === 1 && user.assignedClients[0] !== "*"
-        ? user.assignedClients[0]
-        : "";
     return (
-      <PortalShell
-        clientName={singleAssignedName}
-        clients={[]}
-        onSelectClient={() => { }}
-        activeView="month"
-        onSelectView={() => { }}
-        user={user}
-        onLogout={logout}
-        hasBudget={true}
-        hasCash={true}
-        setupStatus={null}
-      >
-        <MonthViewSkeleton />
-      </PortalShell>
+      <>
+        <Head>
+          <title key="title">{pageTitle}</title>
+        </Head>
+        <PortalShell
+          clientName={singleAssignedName}
+          clients={[]}
+          onSelectClient={() => { }}
+          activeView="month"
+          onSelectView={() => { }}
+          user={user}
+          onLogout={logout}
+          hasBudget={true}
+          hasCash={true}
+          setupStatus={null}
+        >
+          <MonthViewSkeleton />
+        </PortalShell>
+      </>
     );
   }
 
@@ -1486,11 +1617,7 @@ function TriageSystemContent({
 
     // ── PASS-THROUGH COSTS SCREEN ───────────────────────────────────────────────
     if (activeNav === "passthrough") {
-      const activePassThroughClient = managedClient || outgoingsInitialClient || editStickyClient;
-      const fullMatched = activePassThroughClient?.clientName
-        ? ((allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === activePassThroughClient.clientName.toLowerCase()) || activePassThroughClient)
-        : null;
-      if (fullMatched && fullMatched.directCostsMode && fullMatched.directCostsMode !== "Pass-through") {
+      if (isPassThroughFallbackToContractors) {
         return (
           <OutgoingsView
             key="contractors-fallback"
@@ -1674,6 +1801,8 @@ function TriageSystemContent({
           managedClient={managedClient}
           onClearManagedClient={handleClearManagedClient}
           isAdmin={isAdmin}
+          activeSubView={eomSubView}
+          onSelectSubView={setEomSubView}
         />
       );
     }
@@ -1721,6 +1850,7 @@ function TriageSystemContent({
           isAdmin={isAdmin}
           managedClient={managedClient}
           onClearManagedClient={handleClearManagedClient}
+          onEditingProcessChange={setSetupEditingProcess}
           onClientsChanged={() => {
             loadClients(true);
             reloadFromCache?.(true);
@@ -1858,7 +1988,11 @@ function TriageSystemContent({
 
   // --- FINAL RENDER ---
   return (
-    <TriageProvider value={triageEngine}>
+    <>
+      <Head>
+        <title key="title">{pageTitle}</title>
+      </Head>
+      <TriageProvider value={triageEngine}>
       <CreateTaskModal />
       <NavShell
         activeNav={activeNav}
@@ -2141,6 +2275,7 @@ function TriageSystemContent({
         )}
       </NavShell>
     </TriageProvider>
+    </>
   );
 }
 

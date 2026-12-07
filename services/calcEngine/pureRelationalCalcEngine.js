@@ -1048,9 +1048,10 @@ export async function recalculateClientPureRelational({
 
   // 1. Update pulse_job_monthly_rollups
   const rollupByYm = new Map((inputs.existingRollups || []).map((r) => [String(r.iso_month || "").trim(), r]));
+  const rollupByMonthIdx = new Map((inputs.existingRollups || []).map((r) => [Number(r.month_index), r]));
   const rollupUpserts = result.calcsRollups.map((cr, idx) => {
-    const prev = rollupByYm.get(cr.ym) || inputs.existingRollups?.[idx];
-    const mIdx = prev ? Number(prev.month_index) : idx + 1;
+    const mIdx = idx + 1;
+    const prev = rollupByYm.get(cr.ym) || rollupByMonthIdx.get(mIdx) || inputs.existingRollups?.[idx];
     const rawRow = Array.isArray(prev?.raw_row) ? [...prev.raw_row] : [];
     rawRow[0] = result.fyCalendar.months[idx].startSerial;
     rawRow[4] = cr.pipeline_revenue;

@@ -2879,7 +2879,10 @@ export async function runPureExpenseSequenceDirect(
         if (Array.isArray(relDisc?.rows)) {
           const activeExpenseDiscrIds = new Set();
           for (const dRow of relDisc.rows) {
-            if (!Object.values(dRow.discrepancy_flags || {}).some(Boolean)) continue;
+            const f = dRow.discrepancy_flags || {};
+            if (!f.missing && !f.descMismatch && !f.netMismatch && !f.vatMismatch && !f.recDateMismatch && !f.payDateMismatch && !f.statusMismatch) {
+              continue;
+            }
             const txId = String(dRow.app_snapshot?.txId || "").trim().replace(/^#/, "");
             if (txId) activeExpenseDiscrIds.add(txId);
           }

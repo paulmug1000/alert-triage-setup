@@ -4948,8 +4948,10 @@ export async function runNativeExpenseSequenceDirect(
         if (Array.isArray(relDisc?.rows)) {
           activeExpenseDiscrIds = new Set();
           for (const dRow of relDisc.rows) {
-            const flags = dRow.discrepancy_flags || {};
-            if (!Object.values(flags).some(Boolean)) continue;
+            const f = dRow.discrepancy_flags || {};
+            if (!f.missing && !f.descMismatch && !f.netMismatch && !f.vatMismatch && !f.recDateMismatch && !f.payDateMismatch && !f.statusMismatch) {
+              continue;
+            }
             const txId = String(dRow.app_snapshot?.txId || "").trim().replace(/^#/, "");
             if (txId) activeExpenseDiscrIds.add(txId);
           }

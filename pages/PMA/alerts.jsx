@@ -1,4 +1,3 @@
-import Head from "next/head";
 import TriageSystem from "../triage";
 import { getSsrLiveSessionUser, canSsrUserAccessPma, getSsrInitialPmaData } from "../../services/ssrSession";
 
@@ -9,19 +8,14 @@ export default function PMAAlertsPage({
   initialExecutionControls = null,
 }) {
   return (
-    <>
-      <Head>
-        <title>Alerts - Pulse Management Area</title>
-      </Head>
-      <TriageSystem
-        initialNav="alerts"
-        onBack={() => {}}
-        initialUser={initialUser}
-        initialClients={initialClients}
-        initialIntegrations={initialIntegrations}
-        initialExecutionControls={initialExecutionControls}
-      />
-    </>
+    <TriageSystem
+      initialNav="alerts"
+      onBack={() => {}}
+      initialUser={initialUser}
+      initialClients={initialClients}
+      initialIntegrations={initialIntegrations}
+      initialExecutionControls={initialExecutionControls}
+    />
   );
 }
 

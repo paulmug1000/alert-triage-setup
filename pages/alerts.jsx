@@ -12,7 +12,7 @@ export default function AlertsPage() {
   return (
     <>
       <Head>
-        <title>Alerts - Pulse Management Area</title>
+        <title>PMA - Alerts</title>
       </Head>
     </>
   );

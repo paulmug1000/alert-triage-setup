@@ -18,7 +18,8 @@ export default function SetupView({
   isAdmin,
   managedClient,
   onClearManagedClient,
-  onClientsChanged
+  onClientsChanged,
+  onEditingProcessChange
 }) {
   const isUserAdmin = Boolean(
     !user?.isReadOnly && (isAdmin || user?.isAdmin || user?.role === "Admin") && user?.role !== "ClientManager"
@@ -35,6 +36,10 @@ export default function SetupView({
     }
     return false;
   });
+
+  useEffect(() => {
+    onEditingProcessChange?.(Boolean(isEditingProcess && isUserAdmin));
+  }, [isEditingProcess, isUserAdmin, onEditingProcessChange]);
 
   const handleOpenEditProcess = () => {
     setIsEditingProcess(true);

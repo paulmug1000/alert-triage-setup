@@ -81,7 +81,9 @@ export default function ToolsView({
   styles,
   managedClient,
   onClearManagedClient,
-  isAdmin: isAdminProp
+  isAdmin: isAdminProp,
+  activeSubView,
+  onSelectSubView
 }) {
   const { automationCommanderSheetId } = useAppGlobals();
   const { sessionId, computeAlertCheckCount, isLoading, startTriage } = useTriage();
@@ -89,7 +91,7 @@ export default function ToolsView({
   const isAdmin = isAdminProp !== undefined ? isAdminProp : (!auth?.user?.isReadOnly && !!(auth?.user?.isAdmin || auth?.user?.role === "Admin"));
   const isReadOnly = Boolean(auth?.user?.isReadOnly);
 
-  const [eomSubView, setEomSubView] = useState(() => {
+  const [internalEomSubView, setInternalEomSubView] = useState(() => {
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
       const sub = p.get("subview");
@@ -102,6 +104,11 @@ export default function ToolsView({
     }
     return "overview";
   }); // "overview" | "payroll" | "time" | "cash" | "cashflow_recon" | "push_outgoings" | "revenue_check" | "reporting"
+  const eomSubView = activeSubView || internalEomSubView;
+  const setEomSubView = useCallback((nextSub) => {
+    setInternalEomSubView(nextSub);
+    onSelectSubView?.(nextSub);
+  }, [onSelectSubView]);
   const [eomPushOutgoingsClient, setEomPushOutgoingsClient] = useState(managedClient?.clientName || "");
   const [eomCashflowReconClient, setEomCashflowReconClient] = useState(managedClient?.clientName || "");
   const [eomRevenueCheckClient, setEomRevenueCheckClient] = useState(managedClient?.clientName || "");
@@ -152,13 +159,13 @@ export default function ToolsView({
     } else {
       setEomDetailClient(null);
     }
-  }, [managedClient, setEomDetailClient]);
+  }, [managedClient, setEomDetailClient, setEomSubView]);
 
   useEffect(() => {
     if ((eomSubView === "reporting" || eomSubView === "time") && !isAdmin) {
       setEomSubView("overview");
     }
-  }, [eomSubView, isAdmin]);
+  }, [eomSubView, isAdmin, setEomSubView]);
 
   const [eomNbExcludeModal, setEomNbExcludeModal] = useState(null); // { taskId, clientName, clientSheetId }
   const [eomNbExcludeMode, setEomNbExcludeMode] = useState("target"); // "target" | "both"

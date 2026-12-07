@@ -2508,7 +2508,7 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     }
 
     invalidateClientRelationalMasterCache(ctx.clientName);
-    if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow")) {
+    if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational")) {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["crm"] }).catch(() => { });
     }
   }

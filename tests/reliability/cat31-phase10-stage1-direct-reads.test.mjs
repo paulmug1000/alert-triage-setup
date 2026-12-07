@@ -44,6 +44,9 @@ const { updateCellNoteDirect } = await import("../../services/relationalViewsSer
 const { fetchInvoiceDetailsForClient } = await import("../../services/workspacesShared.js");
 const { fetchExpenseDetailsForClient } = await import("../../services/expenseDetailsService.js");
 const { loadConnectorContextState } = await import("../../services/nativeConnectorUtils.js");
+const { buildDeepDiveData } = await import("../../services/deepDiveHelper.js");
+const { computeJobVectors, computeCalcsRollups } = await import("../../services/calcEngine/jobVectors.js");
+const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
 const {
   inspectRelationalDomain,
   inspectSheetBridgeDiagnostics,
@@ -533,4 +536,141 @@ test("S1.4 & S1.5 & S1.6 Connector guards, Stage 1 flag mutation, and Admin Insp
   await assert.rejects(() => setClientStage1ReadMode(fixture.clientName, "invalid_mode"), /Invalid stage1_read_mode/);
   const modeUpdate = await setClientStage1ReadMode(fixture.clientName, "shadow_entity", { supabase: h.supabase });
   assert.equal(modeUpdate.stage1ReadMode, "shadow_entity");
+});
+
+test("S1.7 Live computeJobVectors overrides stale extra_fields._calcs and populates missing _calcs with 0 deep-dive rounding drift", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  fixture.tables.tenant_key_info[0].fy_start_date = "1-Jan-2027";
+  fixture.tables.tenant_key_info[0].date_adjustment_rules = {
+    projectStartDate: "5-day adjust",
+    projectEndDate: "10-day adjust",
+    retainerDates: "10-day min",
+    retainerDur: "Raw date rounding",
+    moveCrmDatesIfPast: "Yes - to next month",
+    noEndDateRetainerMonths: 18,
+  };
+  fixture.tables.clients[0].metadata.relational_jobs_state = {
+    tabHeaders: {
+      hasConfCalcs: true,
+      hasPipeCalcs: true,
+    },
+  };
+
+  // Job 1: Pipeline project whose dates changed to 1-Jul-27..29-Feb-28 while _calcs still holds stale 1-Mar-27..31-Oct-27 (serials 46447..46691)
+  const stalePipeId = makeSyntheticUuid(9888);
+  const newPipeId = makeSyntheticUuid(9889);
+  fixture.tables.pulse_jobs = [
+    {
+      id: stalePipeId,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      tab_type: "pipeline",
+      sheet_row_num: 2,
+      sort_order: 2,
+      sheet_child_row_count: 0,
+      customer_name: "University of Oxford",
+      job_name: "Hearing Voices Fellowship",
+      project_code: "HV-88",
+      revenue: 55000,
+      direct_costs: 0,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      start_date: "1-Jul-27",
+      end_date: "29-Feb-28",
+      likelihood_pct: 0.9,
+      copied_to_confirmed: "No",
+      raw_scalars: { 0: "University of Oxford", 1: "Hearing Voices Fellowship", 2: "HV-88", 32: 55000, 33: 0, 34: "Yes", 35: "Project", 37: 46569, 38: 46812, 39: 0.9, 107: "No" },
+      extra_fields: {
+        _calcs: {
+          calcs: {
+            0: { 146: 46447, 147: 46691, 148: 8, 149: 6875, 150: 6875, 258: 6187.5, 259: 6187.5 },
+          },
+        },
+      },
+      custom_formulas: {},
+      cell_notes: {},
+    },
+    {
+      // Job 2: Newly created Pipeline project with NO _calcs at all and start/end needing KeyInfo 5-day / 10-day adjustment
+      // 28-Feb-27 with 5-day adjust -> shifts start to Mar 27; 5-May-27 with 10-day adjust -> shifts end to Apr 27 (2 months: Mar & Apr 27)
+      id: newPipeId,
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      tab_type: "pipeline",
+      sheet_row_num: 3,
+      sort_order: 3,
+      sheet_child_row_count: 0,
+      customer_name: "Birmingham",
+      job_name: "BRIGHT animation",
+      project_code: "BR-91",
+      revenue: 10000,
+      direct_costs: 0,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      start_date: "28-Feb-27",
+      end_date: "5-May-27",
+      likelihood_pct: 0.2,
+      copied_to_confirmed: "No",
+      raw_scalars: { 0: "Birmingham", 1: "BRIGHT animation", 2: "BR-91", 32: 10000, 33: 0, 34: "Yes", 35: "Project", 37: 46446, 38: 46512, 39: 0.2, 107: "No" },
+      extra_fields: {},
+      custom_formulas: {},
+      cell_notes: {},
+    },
+  ];
+  fixture.tables.pulse_job_invoices = [];
+  fixture.tables.pulse_job_expenses = [];
+  fixture.tables.pulse_retainer_periods = [];
+
+  makeStrictHarness(fixture);
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const bundle = await preloadClientRelationalJobsBundle(ctx, { includeConfirmed: true, includePipeline: true });
+  assert.ok(bundle?.tenantKeyInfo?.date_adjustment_rules, "Bundle must carry tenant_key_info date rules");
+
+  const directPipe = buildPortalJobsDirectFromBundle(bundle, "Pipeline");
+  const legacyRows = buildRelationalFormattedTabRowsFromBundle(bundle, "Pipeline", { useCalcsTab: true, maxColLimit: 265 }).rows;
+  const legacyPipe = parsePortalJobsFromFormattedRows({ rows: legacyRows, jobType: "Pipeline", relLookup: bundle.relLookup });
+  assert.deepEqual(directPipe, legacyPipe, "Direct and formatted parsers must stay identical");
+
+  const hv = directPipe.find((j) => j.jobName === "Hearing Voices Fellowship");
+  assert.equal(hv.eqStartDate, "2027-07-01");
+  assert.equal(hv.erEndDate, "2028-02-29");
+  assert.equal(Number(hv.origBaseRev), 6187.5);
+
+  const br = directPipe.find((j) => j.jobName === "BRIGHT animation");
+  assert.equal(br.eqStartDate, "2027-03-01");
+  assert.equal(br.erEndDate, "2027-04-30");
+  assert.equal(Number(br.origBaseRev), 1000);
+
+  // Verify 0 rounding adjustment against computeCalcsRollups across all 12 months of FY27 + FY28
+  const fyCalendar = computeFyCalendar({ fyStartRaw: "1-Jan-2027", fyCount: 2 });
+  const pipeVecs = computeJobVectors({
+    jobs: fixture.tables.pulse_jobs,
+    invoices: [],
+    expenses: [],
+    retainerPeriods: [],
+    tenantKeyInfo: fixture.tables.tenant_key_info[0],
+    tabType: "pipeline",
+  });
+  const rollups = computeCalcsRollups({
+    confirmedVectors: [],
+    pipelineVectors: pipeVecs,
+    tenantKeyInfo: fixture.tables.tenant_key_info[0],
+    fyCalendar,
+  });
+
+  const keyDataStub = { jobs: { all: directPipe, confirmed: [], pipeline: directPipe }, splitEnabled: false };
+  for (let m = 0; m < rollups.length; m++) {
+    const r = rollups[m];
+    const dd = buildDeepDiveData({
+      ddType: "pipeRev",
+      periodLabel: fyCalendar.months[m].label,
+      monthIndex: m % 12,
+      yearIndex: Math.floor(m / 12) + 1,
+      cellValue: r.pipeline_revenue,
+      keyData: keyDataStub,
+      isIncomeMode: false,
+    });
+    const rnd = (dd.items || []).find((it) => it.name === "Rounding adjustment");
+    assert.equal(rnd, undefined, `Expected 0 Rounding adjustment in ${fyCalendar.months[m].label}, got ${rnd?.amount}`);
+  }
 });

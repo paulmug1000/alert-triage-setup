@@ -15,6 +15,7 @@ import {
   serialToYMD,
   toSerialOrNull,
 } from "./masterFormulaEngine.js";
+import { parseFormattedNumericInput } from "../../utils/helpers.js";
 
 export { toSerialOrNull };
 
@@ -727,21 +728,15 @@ export function normalizeCellForStorage(
     }
 
     // Check if it's a plain number (avoid coercing 0-prefixed codes like "0012" or phone numbers)
-    if (/^-?(0|[1-9]\d*)(\.\d+)?$/.test(trimmed)) {
+    if (/^[+-]?(0|[1-9]\d*)(\.\d+)?$/.test(trimmed)) {
       const n = Number(trimmed);
-      if (Number.isFinite(n)) return n;
+      if (Number.isFinite(n)) return n === 0 ? 0 : n;
     }
-    // Check if it's a currency-prefixed or comma-grouped number (e.g. "£20080", "£20,080.00", "-£1,200", "20,080")
-    if (
-      /^-?[£$€]\s*-?(0|[1-9]\d*)(,\d{3})*(\.\d+)?$/.test(trimmed) ||
-      /^-?(0|[1-9]\d{0,2})(,\d{3})+(\.\d+)?$/.test(trimmed)
-    ) {
-      const isNeg = trimmed.includes("-");
-      const n = Number(trimmed.replace(/[£$€,\s-]/g, ""));
-      if (Number.isFinite(n)) return isNeg ? -n : n;
-    }
+    // Check if it's a currency-prefixed, signed, comma-grouped, leading-decimal, or accounting-parenthesized number
+    const formattedNum = parseFormattedNumericInput(trimmed, { allowPlain: true, allowParens: true });
+    if (formattedNum !== null) return formattedNum;
     // Check if it's a percentage in a percentage column
-    if (/^-?\d+(\.\d+)?%$/.test(trimmed)) {
+    if (/^[+-]?\d+(\.\d+)?%$/.test(trimmed)) {
       const n = Number(trimmed.slice(0, -1));
       if (Number.isFinite(n)) return n / 100;
     }

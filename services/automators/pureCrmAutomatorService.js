@@ -66,7 +66,7 @@ import {
   snapshotEntityJobsForCrmBreaker,
 } from "../crmWriteCircuitBreaker.js";
 import { formatGasDate } from "../gasRuntime/sheetValueUtils.js";
-import { toSheetDateFormat } from "../../utils/helpers.js";
+import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, toSheetDateFormat } from "../../utils/helpers.js";
 import {
   computeInclusiveRetainerMonths_,
   computeUpdatedRollingLog_,
@@ -100,6 +100,7 @@ if (typeof window !== "undefined") {
 const DEFAULT_TZ = "Europe/London";
 const EPOCH_1899_MS = new Date(1899, 11, 30).getTime();
 const NO_END_DATE_SERIAL = 55153;
+const CRM_INVOICE_GAP_IMPACT_COLS_1BASED_ = new Set([6, 7, 9, 10, 11, 17, 20, 33, 34, 36, 38, 39, 40]);
 
 function cloneGrid_(grid) {
   if (!Array.isArray(grid)) return [];
@@ -1219,7 +1220,7 @@ function updateCheckedRowsOnRepo_({
         prodLineCol: { section: "Actions required 2", header: "Prod. line" },
       };
 
-  const result = { count: 0, jobsToCheck: [], revertedJobs: [], deletedJobs: [], logs: [] };
+  const result = { count: 0, jobsToCheck: [], revertedJobs: [], deletedJobs: [], logs: [], needsInvoiceGapAudit: false };
   const lastCol = crmCompAcc.getLastColumn();
   if (lastCol < 1 || crmCompAcc.getLastRow() < 5) return result;
 
@@ -1527,6 +1528,9 @@ function updateCheckedRowsOnRepo_({
             if (isJobCosting && [11, 13, 14, 15, 21, 33, 34, 38, 39, 41].includes(colToUpdate)) continue;
             const isCrmTextCol = [1, 2, 3, 5, 37].includes(colToUpdate) || colToUpdate === actualSourceIdCol;
             writeJobColFromCrmCell_(repo, targetJob, colToUpdate - 1, effectiveVal, { isTextCol: isCrmTextCol });
+            if (CRM_INVOICE_GAP_IMPACT_COLS_1BASED_.has(colToUpdate)) {
+              result.needsInvoiceGapAudit = true;
+            }
             if (isJobCosting && [6, 7, 9, 11, 17, 20].includes(colToUpdate)) {
               touchedJcInput = true;
             }
@@ -1717,6 +1721,7 @@ function updateCheckedRowsOnRepo_({
         placedByCode.set(uniqueIdToFind, createdPlaced);
         targetPlaced = createdPlaced;
         wasUpdated = true;
+        result.needsInvoiceGapAudit = true;
 
         result.logs.push(
           isLeft
@@ -2262,6 +2267,7 @@ async function processCrmWorkflowPure_({
   const deletedJobsList = [];
   const logsList = [];
   let needsGapAuditFlag = false;
+  let needsInvoiceGapAuditFlag = false;
   let lastError = null;
 
   // LEFT PASS
@@ -2302,6 +2308,7 @@ async function processCrmWorkflowPure_({
         if (res.deletedJobs) deletedJobsList.push(...res.deletedJobs);
         if (res.logs?.length) logsList.push(...res.logs);
         if (res.needsGapAudit) needsGapAuditFlag = true;
+        if (res.needsInvoiceGapAudit) needsInvoiceGapAuditFlag = true;
         if (res.hasError || res.error) lastError = res.error || "Left CRM update error";
         if (res.massDeleteBlocked) {
           return {
@@ -2314,6 +2321,7 @@ async function processCrmWorkflowPure_({
             skippedRows: 0,
             logs: logsList,
             needsGapAudit: false,
+            needsInvoiceGapAudit: false,
             hasError: true,
             massDeleteBlocked: true,
             error: lastError,
@@ -2369,6 +2377,7 @@ async function processCrmWorkflowPure_({
         if (res.deletedJobs) deletedJobsList.push(...res.deletedJobs);
         if (res.logs?.length) logsList.push(...res.logs);
         if (res.needsGapAudit) needsGapAuditFlag = true;
+        if (res.needsInvoiceGapAudit) needsInvoiceGapAuditFlag = true;
         if (res.hasError || res.error) lastError = lastError || res.error || "Right CRM update error";
         if (res.massDeleteBlocked) {
           return {
@@ -2381,6 +2390,7 @@ async function processCrmWorkflowPure_({
             skippedRows: 0,
             logs: logsList,
             needsGapAudit: false,
+            needsInvoiceGapAudit: false,
             hasError: true,
             massDeleteBlocked: true,
             error: lastError,
@@ -2431,6 +2441,7 @@ async function processCrmWorkflowPure_({
     skippedRows: skippedCount,
     logs: logsList,
     needsGapAudit: needsGapAuditFlag,
+    needsInvoiceGapAudit: needsInvoiceGapAuditFlag,
     hasError: Boolean(lastError),
     error: lastError,
     lastCrmCompGrid: curEval.CRMComp,
@@ -2489,6 +2500,7 @@ export async function runPureCrmSequenceDirect(
   let writeBreakerAborted = false;
   let entityWriteSucceeded = false;
   let recomputeOnlyError = false;
+  let crmDirtyJobTabs = [];
   const isAutomatedRun =
     !userEmail ||
     userEmail === "System" ||
@@ -2742,6 +2754,7 @@ export async function runPureCrmSequenceDirect(
         skippedRows: 0,
         logs: [],
         needsGapAudit: false,
+        needsInvoiceGapAudit: false,
       };
       if (crmMode === "PipeAndConf") {
         await progress("Reconciling confirmed jobs against CRM...");
@@ -2862,44 +2875,66 @@ export async function runPureCrmSequenceDirect(
       }
 
       // SHARED-REPO INSTANT GAP AUDIT (`3B` + `3C`)
-      const requiresGapAudit =
+      const requiresInvGapAudit =
+        !circuitBreakerAborted &&
+        Boolean(
+          pipeStats.needsGapAudit ||
+            confStats.needsGapAudit ||
+            instantStats.needsGapAudit ||
+            pipeStats.needsInvoiceGapAudit ||
+            confStats.needsInvoiceGapAudit
+        );
+      const requiresExpGapAudit =
         !circuitBreakerAborted && Boolean(pipeStats.needsGapAudit || confStats.needsGapAudit || instantStats.needsGapAudit);
       const cleanSlateLogs = [];
-      if (requiresGapAudit) {
+      if (requiresInvGapAudit || requiresExpGapAudit) {
         await progress("Auditing invoice and expense gaps for updated jobs...");
-        await repo.refreshOutgoingsRow111InMemory();
 
-        const invGapRes = auditInvoiceGapsOnRepo(repo, {
-          alertGrid,
-          keyInfoGrid,
-          nowDate,
-        });
-        if (invGapRes?.hasError || invGapRes?.error) {
-          cleanSlateLogs.push(`Error: Audit Invoice Gaps - ${invGapRes.error}`);
-          hasCrmErrors = true;
-          if (!firstCrmError) firstCrmError = `Error: Audit Invoice Gaps - ${invGapRes.error}`;
-        } else if ((invGapRes?.count || 0) > 0) {
-          msg += ` | Inv Gaps: ${invGapRes.count}`;
-          cleanSlateLogs.push(`[CRM Automation] Auto-generated ${invGapRes.count} new invoices for Clean Slate jobs.`);
+        if (requiresInvGapAudit) {
+          const staleInvoicePushDays = parseStalePushDays(
+            repo.tenantKeyInfo?.automation_config?.invoices?.stalePushDays,
+            DEFAULT_STALE_PUSH_DAYS
+          );
+          const invGapRes = auditInvoiceGapsOnRepo(repo, {
+            alertGrid,
+            keyInfoGrid,
+            nowDate,
+            pushDays: staleInvoicePushDays,
+          });
+          if (invGapRes?.hasError || invGapRes?.error) {
+            cleanSlateLogs.push(`Error: Audit Invoice Gaps - ${invGapRes.error}`);
+            hasCrmErrors = true;
+            if (!firstCrmError) firstCrmError = `Error: Audit Invoice Gaps - ${invGapRes.error}`;
+          } else if ((invGapRes?.count || 0) > 0) {
+            msg += ` | Inv Gaps: ${invGapRes.count}`;
+            let invMsg = `[CRM Automation] Auto-generated/adjusted ${invGapRes.count} placeholder invoice(s).`;
+            if (invGapRes.logs?.length > 0) {
+              invMsg += "\n" + invGapRes.logs.map((l) => (l.startsWith("•") ? l : `• ${l}`)).join("\n");
+            }
+            cleanSlateLogs.push(invMsg);
+          }
         }
 
-        const expGapRes = await auditAllOutgoingsGapsOnRepo(repo, {
-          alertGrid,
-          keyInfoGrid,
-          writeToSheet: false,
-          nowDate,
-        });
-        if (expGapRes?.hasError || expGapRes?.error) {
-          cleanSlateLogs.push(`Error: Audit Expense Gaps - ${expGapRes.error}`);
-          hasCrmErrors = true;
-          if (!firstCrmError) firstCrmError = `Error: Audit Expense Gaps - ${expGapRes.error}`;
-        } else if ((expGapRes?.count || 0) > 0 || (expGapRes?.strictCount || 0) > 0) {
-          msg += ` | Exp Gaps: ${expGapRes.count}`;
-          let csMsg = `[CRM Automation] Auto-generated/Adjusted ${expGapRes.count} expense entries for Clean Slate jobs.`;
-          if (expGapRes.logs?.length > 0) {
-            csMsg += "\n" + expGapRes.logs.map((l) => (l.startsWith("•") ? l : `• ${l}`)).join("\n");
+        if (requiresExpGapAudit) {
+          await repo.refreshOutgoingsRow111InMemory();
+          const expGapRes = await auditAllOutgoingsGapsOnRepo(repo, {
+            alertGrid,
+            keyInfoGrid,
+            writeToSheet: false,
+            nowDate,
+          });
+          if (expGapRes?.hasError || expGapRes?.error) {
+            cleanSlateLogs.push(`Error: Audit Expense Gaps - ${expGapRes.error}`);
+            hasCrmErrors = true;
+            if (!firstCrmError) firstCrmError = `Error: Audit Expense Gaps - ${expGapRes.error}`;
+          } else if ((expGapRes?.count || 0) > 0 || (expGapRes?.strictCount || 0) > 0) {
+            msg += ` | Exp Gaps: ${expGapRes.count}`;
+            let csMsg = `[CRM Automation] Auto-generated/Adjusted ${expGapRes.count} expense entries for Clean Slate jobs.`;
+            if (expGapRes.logs?.length > 0) {
+              csMsg += "\n" + expGapRes.logs.map((l) => (l.startsWith("•") ? l : `• ${l}`)).join("\n");
+            }
+            cleanSlateLogs.push(csMsg);
           }
-          cleanSlateLogs.push(csMsg);
         }
       }
 
@@ -3010,10 +3045,11 @@ export async function runPureCrmSequenceDirect(
       if (!dryRun && !circuitBreakerAborted) {
         const hadPriorErrors = hasCrmErrors;
         try {
-          await repo.commit({
+          const commitRes = await repo.commit({
             dryRun: false,
             skipComparisonRecompute: true,
           });
+          crmDirtyJobTabs = Array.isArray(commitRes?.dirtyJobTabs) ? commitRes.dirtyJobTabs : [];
           entityWriteSucceeded = true;
         } catch (commitErr) {
           if (commitErr?.recomputeOnlyError) {
@@ -3064,8 +3100,10 @@ export async function runPureCrmSequenceDirect(
       invalidateClientRelationalMasterCache(ctx.clientName);
       invalidateClientNativeMasterCompCache(ctx.clientName);
       invalidateMasterEngineCache(ctx.clientName, "master", null, { invalidateSheetContext: false });
+      const touchedConfirmed =
+        crmDirtyJobTabs.includes("Confirmed") || msg.includes("Inv Gaps") || msg.includes("Exp Gaps");
       await computeAndPersistNativeMasterComparisons(ctx, {
-        domains: msg.includes("Inv Gaps") || msg.includes("Exp Gaps") ? ["crm", "inv", "dir"] : ["crm"],
+        domains: touchedConfirmed ? ["crm", "inv", "dir"] : ["crm", "dir"],
         source: "db",
       }).catch(() => {});
       await invalidatePmaClientCache(

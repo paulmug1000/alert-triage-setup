@@ -54,6 +54,10 @@ import {
   syncStructuredClientTablesFromGrids_,
   syncStructuredKeyInfoFromGrid_,
 } from "./masterEngineCore.js";
+import {
+  MASTER_COMP_AFFECTING_CLIENT_TABS,
+  mapClientTabsToMasterCompDomains as mapClientTabsToMasterCompDomains_,
+} from "./relationalDomainTables.js";
 
 export function isNonFormulaKeyInfoOnlyUpdates_(updatesList) {
   if (!Array.isArray(updatesList) || updatesList.length === 0) return false;
@@ -113,13 +117,13 @@ export function getAffectedMasterDomainsFromChanges_(changedTabs, changedCellsBy
     tabsSet.has("DataFromCRM") ||
     tabsSet.has("CRMList") ||
     tabsSet.has("ConfCalcs") ||
-    tabsSet.has("PipeCalcs");
+    tabsSet.has("PipeCalcs") ||
+    tabsSet.has("Performance");
   let needsPl =
     tabsSet.has("PLComp") ||
     tabsSet.has("PLFromApp") ||
     tabsSet.has("Year0PLFromApp") ||
-    tabsSet.has("PLAdds") ||
-    tabsSet.has("Outgoings");
+    tabsSet.has("PLAdds");
   let needsInv =
     tabsSet.has("InvFromApp") ||
     tabsSet.has("InvAppList") ||
@@ -132,8 +136,14 @@ export function getAffectedMasterDomainsFromChanges_(changedTabs, changedCellsBy
     tabsSet.has("DirDashList") ||
     tabsSet.has("DirComp") ||
     tabsSet.has("ConfCalcs") ||
+    tabsSet.has("PipeCalcs") ||
+    tabsSet.has("Performance") ||
     tabsSet.has("Outgoings") ||
-    tabsSet.has("OutgNotes");
+    tabsSet.has("OutgNotes") ||
+    tabsSet.has("Salaries") ||
+    tabsSet.has("Budget") ||
+    tabsSet.has("NBtoFind") ||
+    tabsSet.has("Dashboard");
   let needsYear0 =
     tabsSet.has("Year0PLFromApp") ||
     tabsSet.has("Year0Data");
@@ -167,6 +177,7 @@ export function getAffectedMasterDomainsFromChanges_(changedTabs, changedCellsBy
       for (const { r0, c0 } of kiCells) {
         // B2: tracker start date
         if (r0 === 1 && c0 === 1) {
+          needsCrm = true;
           needsPl = true;
           needsInv = true;
           needsDir = true;
@@ -175,8 +186,11 @@ export function getAffectedMasterDomainsFromChanges_(changedTabs, changedCellsBy
         } else if (r0 === 3 && c0 === 16) {
           // Q4: accounting tool
           needsInv = true;
+          needsDir = true;
+          needsPl = true;
         } else if (r0 === 8 && c0 === 1) {
           // B9: VAT rate
+          needsInv = true;
           needsDir = true;
         } else if ((r0 === 14 && c0 === 1) || (r0 === 7 && c0 === 3)) {
           // B15 (revenue focus), D8 (direct costs mode)
@@ -541,12 +555,12 @@ export async function recomputeMasterFormulasAfterVirtualWrite_(ctx, updatedTabN
     dirtyCandidates.add("CRMList");
     dirtyCandidates.add("CRMComp");
   }
+  if (needsDir || ( (needsPl || needsCrm || needsYear0) && (tabsSet.has("KeyInfo") || tabsSet.has("Outgoings")) )) {
+    snapMaster_("Outgoings");
+    evaluateOutgoingsMasterTab(grids);
+    dirtyCandidates.add("Outgoings");
+  }
   if (needsPl || needsCrm || needsYear0) {
-    if (tabsSet.has("KeyInfo") || tabsSet.has("Outgoings")) {
-      snapMaster_("Outgoings");
-      evaluateOutgoingsMasterTab(grids);
-      dirtyCandidates.add("Outgoings");
-    }
     snapMaster_("KeyInfo");
     if (needsPl) snapMaster_("PLComp");
     evaluateKeyInfoAndPLComp(grids, { clientSheetId: ctx?.clientSheetId || "" });
@@ -2667,33 +2681,6 @@ const CLIENT_TAB_DIRECT_DEPS = {
   Report: ["KeyInfo", "DataForReport", "Dashboard", "Cash"],
   DataForReport: ["Report", "KeyInfo"],
 };
-
-const MASTER_COMP_AFFECTING_CLIENT_TABS = new Set([
-  "Confirmed",
-  "ConfCalcs",
-  "Pipeline",
-  "PipeCalcs",
-  "Outgoings",
-  "OutgNotes",
-  "KeyInfo",
-]);
-
-function mapClientTabsToMasterCompDomains_(tabs = []) {
-  const domainSet = new Set();
-  for (const t of tabs) {
-    if (t === "KeyInfo") return null;
-    if (t === "Confirmed" || t === "ConfCalcs") {
-      domainSet.add("inv");
-      domainSet.add("dir");
-      domainSet.add("crm");
-    } else if (t === "Pipeline" || t === "PipeCalcs") {
-      domainSet.add("crm");
-    } else if (t === "Outgoings" || t === "OutgNotes") {
-      domainSet.add("dir");
-    }
-  }
-  return [...domainSet];
-}
 
 function triggerPhase9ShadowCheck_(ctx) {
   if (ctx?.phase9CalcMode !== "shadow" || !ctx?.clientId) return;

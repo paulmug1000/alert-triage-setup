@@ -44,6 +44,7 @@ import { invalidateClientRelationalFinancialsCache } from "./relationalFinancial
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
+import { parseAccountingFloat } from "../utils/helpers.js";
 
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const LONG_MONTHS = [
@@ -55,12 +56,8 @@ const LONG_MONTHS = [
  * Parses a spreadsheet number cell safely into a finite float (default 0).
  */
 export function parseYear0Number(val) {
-  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
-  if (val === null || val === undefined || val === "") return 0;
-  const cleaned = String(val).trim().replace(/[£$€,\s]/g, "");
-  if (!cleaned || cleaned === "-") return 0;
-  const n = parseFloat(cleaned);
-  return Number.isFinite(n) ? n : 0;
+  const parsed = parseAccountingFloat(val, { stripPercent: false, strict: false });
+  return parsed !== null ? parsed : 0;
 }
 
 /**
@@ -940,6 +937,28 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
     }).catch((err) => {
       console.warn("[year0SetupService] recalculateClientPureRelational warning:", err?.message || err);
     });
+    invalidateClientRelationalMasterCache(resolvedName);
+    invalidateClientRelationalFinancialsCache(resolvedName);
+    await Promise.allSettled([
+      import("./masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
+        invalidateMasterEngineCache(resolvedName, "client", null, { invalidateSheetContext: false })
+      ),
+      import("./nativeClientCalcService.js").then(({ invalidateClientNativeCalcCache }) =>
+        invalidateClientNativeCalcCache(resolvedName)
+      ),
+      import("./nativeMasterComparisonService.js").then(
+        async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+          invalidateClientNativeMasterCompCache(resolvedName);
+          if (
+            sbCtx.masterComputeMode === "native" ||
+            sbCtx.masterComputeMode === "shadow" ||
+            sbCtx.comparisonExecMode === "relational"
+          ) {
+            await computeAndPersistNativeMasterComparisons(sbCtx, { domains: ["pl"], source: "db" }).catch(() => {});
+          }
+        }
+      ),
+    ]);
 
     const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : null);
     await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["setup", "dashboard", "mgmtRep", "all"]).catch(() => { });
@@ -1449,6 +1468,14 @@ export async function saveYear0Adjustments({
     }).catch((err) => {
       console.warn("[year0SetupService] recalculateClientPureRelational warning:", err?.message || err);
     });
+    await Promise.allSettled([
+      import("./masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
+        invalidateMasterEngineCache(resolvedName, "client", null, { invalidateSheetContext: false })
+      ),
+      import("./nativeClientCalcService.js").then(({ invalidateClientNativeCalcCache }) =>
+        invalidateClientNativeCalcCache(resolvedName)
+      ),
+    ]);
 
     const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : null);
     await invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["setup", "dashboard", "mgmtRep", "all"]).catch(() => { });

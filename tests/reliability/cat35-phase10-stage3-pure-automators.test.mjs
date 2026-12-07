@@ -731,6 +731,119 @@ test("S3.4 3B pure Invoice automator: B47 stale vs overdue split, part-paid spli
     nowDate: fixedNow,
   });
   assert.ok(gapRes.count >= 0);
+
+  // Multi-offset PLACE-INV adjustments must count every modified slot (matching legacy updateCount)
+  const slotFixture = buildPureRelationalPhase9TenantFixture();
+  const baseJob = slotFixture.tables.pulse_jobs.find((j) => j.id === slotFixture.jobConfId);
+  baseJob.revenue = 12000;
+  baseJob.recharged_expenses = 0;
+  baseJob.start_date = "2026-11-01";
+  baseJob.end_date = "2027-02-28";
+  slotFixture.tables.pulse_jobs = [baseJob];
+  slotFixture.tables.pulse_job_invoices = [0, 1, 2, 3].map((idx) => ({
+    id: makeSyntheticUuid(9960 + idx),
+    client_id: slotFixture.clientId,
+    client_name: slotFixture.clientName,
+    job_id: slotFixture.jobConfId,
+    retainer_period_id: null,
+    accounting_invoice_id: null,
+    row_offset: Math.floor(idx / 3),
+    slot_index: idx % 3,
+    slot_order: idx,
+    amount: 2000,
+    invoice_ref: `PLACE-INV-MS-${idx}`,
+    send_date: `${10 + idx}-Nov-26`,
+    days_to_pay: 30,
+    status: "",
+    of_which_recharged: 0,
+    cost_month: "",
+    description: "",
+    is_placeholder: true,
+    raw_cells: { "0": 2000, "2": `${10 + idx}-Nov-26`, "3": 30, "4": "", "6": `PLACE-INV-MS-${idx}` },
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+    semantic_formulas: {},
+  }));
+  resetOfflineHarness({
+    supabaseSeed: slotFixture.tables,
+    supabaseOptions: { strictSchema: true },
+  });
+  invalidateSheetContextCache();
+  invalidateTenantKeyInfoCache();
+  const slotCtx = await resolveSupabaseSheetContext({ clientName: slotFixture.clientName });
+  const slotRepo = await loadPureAutomatorRepo(slotCtx, {
+    includeConfirmed: true,
+    includePipeline: false,
+    includeOutgoings: false,
+    includeMasterTables: ["invoices"],
+  });
+  const monthlyAlertGrid = Array.from({ length: 55 }, (_, r) => {
+    const srcRow = slotRepo.masterBundle?.config?.data_chg_alert_grid?.[r];
+    return Array.isArray(srcRow) ? [...srcRow] : [];
+  });
+  monthlyAlertGrid[49][1] = "Even-Split"; // B50 -> Even-Split so all 4 slots (offset 0 & 1) update in-place
+  const multiSlotRes = auditInvoiceGapsOnRepo(slotRepo, {
+    alertGrid: monthlyAlertGrid,
+    keyInfoGrid: slotRepo.masterBundle?.config?.master_key_info_grid || [],
+    nowDate: fixedNow,
+  });
+  assert.equal(multiSlotRes.count, 4);
+
+  // Single-row (prevMaxOffset === 0) multi-slot PLACE-INV adjustments must count once per row (matching legacy processRowGap_)
+  const singleFixture = buildPureRelationalPhase9TenantFixture();
+  const sJob = singleFixture.tables.pulse_jobs.find((j) => j.id === singleFixture.jobConfId);
+  sJob.revenue = 4000;
+  sJob.recharged_expenses = 0;
+  sJob.start_date = "2026-11-01";
+  sJob.end_date = "2026-12-31";
+  singleFixture.tables.pulse_jobs = [sJob];
+  singleFixture.tables.pulse_job_invoices = [0, 1].map((idx) => ({
+    id: makeSyntheticUuid(9970 + idx),
+    client_id: singleFixture.clientId,
+    client_name: singleFixture.clientName,
+    job_id: singleFixture.jobConfId,
+    retainer_period_id: null,
+    accounting_invoice_id: null,
+    row_offset: 0,
+    slot_index: idx,
+    slot_order: idx,
+    amount: 1000,
+    invoice_ref: `PLACE-INV-SR-${idx}`,
+    send_date: `${10 + idx}-Nov-26`,
+    days_to_pay: 30,
+    status: "",
+    of_which_recharged: 0,
+    cost_month: "",
+    description: "",
+    is_placeholder: true,
+    raw_cells: { "0": 1000, "2": `${10 + idx}-Nov-26`, "3": 30, "4": "", "6": `PLACE-INV-SR-${idx}` },
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+    semantic_formulas: {},
+  }));
+  resetOfflineHarness({
+    supabaseSeed: singleFixture.tables,
+    supabaseOptions: { strictSchema: true },
+  });
+  invalidateSheetContextCache();
+  invalidateTenantKeyInfoCache();
+  const singleCtx = await resolveSupabaseSheetContext({ clientName: singleFixture.clientName });
+  const singleRepo = await loadPureAutomatorRepo(singleCtx, {
+    includeConfirmed: true,
+    includePipeline: false,
+    includeOutgoings: false,
+    includeMasterTables: ["invoices"],
+  });
+  const singleRowRes = auditInvoiceGapsOnRepo(singleRepo, {
+    alertGrid: singleRepo.masterBundle?.config?.data_chg_alert_grid || [],
+    keyInfoGrid: singleRepo.masterBundle?.config?.master_key_info_grid || [],
+    nowDate: fixedNow,
+  });
+  assert.equal(singleRowRes.count, 1);
 });
 
 // ============================================================================
@@ -900,6 +1013,183 @@ test("S3.6 3D pure CRM automator: Pipeline update + copy to Confirmed + linked-i
   const jobsAfterInst = harness.supabase.__getRows("pulse_jobs");
   assert.ok(jobsAfterInst.some((j) => j.project_code === "P9-INST-1" && j.tab_type === "pipeline"), "InstantConfirmed creates Pipeline job");
   assert.ok(jobsAfterInst.some((j) => j.project_code === "P9-INST-1" && j.tab_type === "confirmed"), "InstantConfirmed copies Pipeline job to Confirmed");
+});
+
+test("S3.6b 3D pure CRM automator updates PLACE-INV placeholders on date shifts (forward & earlier) and new Pipeline jobs while keeping past-date floor", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const pipeJobId = fixture.jobPipeId;
+  const pipeJob = fixture.tables.pulse_jobs.find((j) => j.id === pipeJobId);
+  pipeJob.project_code = "P9-PIPE-DATES";
+  pipeJob.customer_name = "Oxford Univ";
+  pipeJob.job_name = "Hearing Voices Fellowship";
+  pipeJob.revenue = 55000;
+  pipeJob.direct_costs = 0;
+  pipeJob.start_date = "1-Mar-27";
+  pipeJob.end_date = "31-Oct-27";
+  pipeJob.likelihood_pct = 0.9;
+  pipeJob.raw_scalars = { 0: "Oxford Univ", 1: "Hearing Voices Fellowship", 2: "P9-PIPE-DATES", 32: 55000, 33: 0, 34: "Yes", 35: "Project", 37: 46447, 38: 46691, 39: 0.9, 107: "No" };
+  fixture.tables.pulse_jobs = [pipeJob];
+  fixture.tables.pulse_job_invoices = [
+    {
+      id: makeSyntheticUuid(9980),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      job_id: pipeJobId,
+      retainer_period_id: null,
+      accounting_invoice_id: null,
+      row_offset: 0,
+      slot_index: 0,
+      slot_order: 0,
+      amount: 27500,
+      invoice_ref: "PLACE-INV-Nov-26-3039",
+      send_date: "1-Mar-27",
+      days_to_pay: 30,
+      status: "",
+      of_which_recharged: 0,
+      cost_month: "",
+      description: "",
+      is_placeholder: true,
+      raw_cells: [27500, "PLACE-INV-Nov-26-3039", "1-Mar-27", 30, "", 0, ""],
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+      semantic_formulas: {},
+    },
+    {
+      id: makeSyntheticUuid(9981),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      job_id: pipeJobId,
+      retainer_period_id: null,
+      accounting_invoice_id: null,
+      row_offset: 0,
+      slot_index: 1,
+      slot_order: 1,
+      amount: 27500,
+      invoice_ref: "PLACE-INV-Nov-26-8932",
+      send_date: "31-Oct-27",
+      days_to_pay: 30,
+      status: "",
+      of_which_recharged: 0,
+      cost_month: "",
+      description: "",
+      is_placeholder: true,
+      raw_cells: [27500, "PLACE-INV-Nov-26-8932", "31-Oct-27", 30, "", 0, ""],
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+      semantic_formulas: {},
+    },
+  ];
+
+  // 1) CRM pushes dates forward (1-Mar-27..31-Oct-27 -> 1-Jul-27..29-Feb-28) + adds brand-new Pipeline job
+  fixture.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(9982),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "P9-PIPE-DATES",
+      company_name: "Oxford Univ",
+      deal_name: "Hearing Voices Fellowship",
+      revenue: 55000,
+      direct_costs: 0,
+      start_date: "2027-07-01",
+      end_date: "2028-02-29",
+      likelihood: 0.9,
+      status: "Proposal",
+      deal_type: "Project",
+      lead_source: "Direct",
+      date_added: "2026-11-01",
+      product_line: "",
+      sheet_row_num: 2,
+      sort_order: 2,
+      raw_row: ["Oxford Univ", "Hearing Voices Fellowship", "P9-PIPE-DATES", 55000, 0, "2027-07-01", "2028-02-29", 0.9, "Proposal", "Project", "Direct", "2026-11-01", "", "Yes", ""],
+    },
+    {
+      id: makeSyntheticUuid(9983),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      project_code: "P9-PIPE-NEW",
+      company_name: "Birmingham Univ",
+      deal_name: "BRIGHT animation",
+      revenue: 10000,
+      direct_costs: 0,
+      start_date: "2027-02-08",
+      end_date: "2027-06-30",
+      likelihood: 0.2,
+      status: "New",
+      deal_type: "Project",
+      lead_source: "Direct",
+      date_added: "2026-12-07",
+      product_line: "",
+      sheet_row_num: 3,
+      sort_order: 3,
+      raw_row: ["Birmingham Univ", "BRIGHT animation", "P9-PIPE-NEW", 10000, 0, "2027-02-08", "2027-06-30", 0.2, "New", "Project", "Direct", "2026-12-07", "", "Yes", ""],
+    },
+  ];
+
+  const harness = makeStage3StrictHarness(fixture, { sheetBridgeMode: "off", stage3Mode: "pure_entity" });
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const cfgRow = harness.supabase.__getRows("pulse_master_sync_configs")[0];
+  cfgRow.data_chg_alert_grid[49][1] = "50-50"; // B50
+  cfgRow.data_chg_alert_grid[50][1] = 28;      // B51
+  cfgRow.data_chg_alert_grid[51][1] = 30;      // B52
+  const kiFwd = [...cfgRow.master_key_info_grid];
+  kiFwd[8][16] = "Pipeline"; // Q9
+  await harness.supabase
+    .from("pulse_master_sync_configs")
+    .update({ data_chg_alert_grid: cfgRow.data_chg_alert_grid, master_key_info_grid: kiFwd })
+    .eq("client_id", fixture.clientId);
+
+  const fixedNow = new Date("2026-12-07T14:30:00.000Z");
+  const fwdRes = await runPureCrmSequenceDirect(ctx, { dryRun: false, skipPull: true, nowDate: fixedNow });
+  assert.equal(fwdRes.success, true);
+
+  const invsAfterFwd = harness.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === pipeJobId);
+  assert.deepEqual(invsAfterFwd.map((i) => i.send_date).sort(), ["1-Jul-27", "29-Feb-28"].sort(), "CRM forward date change must update Pipeline PLACE-INV immediately");
+
+  const newPipeJob = harness.supabase.__getRows("pulse_jobs").find((j) => j.project_code === "P9-PIPE-NEW");
+  assert.ok(newPipeJob, "New Pipeline job created");
+  const newPipeInvs = harness.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === newPipeJob.id);
+  assert.equal(newPipeInvs.length, 2, "New Pipeline job receives initial 50-50 PLACE-INV placeholders during CRM automation");
+  assert.deepEqual(newPipeInvs.map((i) => i.send_date).sort(), ["1-Feb-27", "30-Jun-27"].sort());
+
+  // 2) CRM moves future dates EARLIER (1-Jul-27..29-Feb-28 -> 1-Apr-27..30-Nov-27) -> placeholders pull back cleanly
+  await harness.supabase
+    .from("crm_deals_raw")
+    .update({
+      start_date: "2027-04-01",
+      end_date: "2027-11-30",
+      raw_row: ["Oxford Univ", "Hearing Voices Fellowship", "P9-PIPE-DATES", 55000, 0, "2027-04-01", "2027-11-30", 0.9, "Proposal", "Project", "Direct", "2026-11-01", "", "Yes", ""],
+    })
+    .eq("id", makeSyntheticUuid(9982));
+  invalidateClientRelationalMasterCache(fixture.clientName);
+
+  const earlierRes = await runPureCrmSequenceDirect(ctx, { dryRun: false, skipPull: true, nowDate: fixedNow });
+  assert.equal(earlierRes.success, true);
+  const invsAfterEarlier = harness.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === pipeJobId);
+  assert.deepEqual(invsAfterEarlier.map((i) => i.send_date).sort(), ["1-Apr-27", "30-Nov-27"].sort(), "CRM earlier date change on future Pipeline job must pull PLACE-INV earlier");
+
+  // 3) Past planned date guard: if rawPlannedDate < today and existing PLACE-INV is already later than today + pushDays, do NOT pull backward
+  await harness.supabase
+    .from("pulse_jobs")
+    .update({ start_date: "1-Nov-26", end_date: "31-Dec-26" })
+    .eq("id", pipeJobId);
+  await harness.supabase
+    .from("pulse_job_invoices")
+    .update({ send_date: "25-Dec-26", raw_cells: [27500, "PLACE-INV-Nov-26-3039", "25-Dec-26", 30, "", 0, ""] })
+    .eq("id", makeSyntheticUuid(9980));
+  const pastRepo = await loadPureAutomatorRepo(ctx, { includeConfirmed: false, includePipeline: true, includeOutgoings: false, includeMasterTables: [] });
+  auditInvoiceGapsOnRepo(pastRepo, {
+    alertGrid: cfgRow.data_chg_alert_grid,
+    keyInfoGrid: kiFwd,
+    nowDate: fixedNow,
+    pushDays: 10,
+  });
+  const pastSlot0 = pastRepo.getInvoicesForJob(pipeJobId).find((i) => i.id === makeSyntheticUuid(9980));
+  assert.equal(pastSlot0.send_date, "25-Dec-26", "Past-planned Pipeline PLACE-INV already later than today+10 must not roll backward");
 });
 
 // ============================================================================

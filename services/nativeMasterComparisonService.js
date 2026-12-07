@@ -1220,6 +1220,7 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
             "Outgoings",
             "OutgNotes",
             "KeyInfo",
+            "Performance",
             "Salaries",
             "Budget",
             "NBtoFind",

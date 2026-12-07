@@ -44,6 +44,10 @@ import {
   INVOICE_REL_TO_FIELD,
   EXPENSE_REL_TO_FIELD,
 } from "../phase8BridgeLayoutService.js";
+import {
+  MASTER_COMP_AFFECTING_CLIENT_TABS as MASTER_COMP_AFFECTING_TABS,
+  mapClientTabsToMasterCompDomains as mapClientTabsToMasterCompDomains_,
+} from "../relationalDomainTables.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -60,8 +64,6 @@ const DEFAULT_PERF_ROW_META = {
   55: { section: "tax", line_label: "Corporation tax rate (cashflow)" },
   72: { section: "tax", line_label: "Corporation tax rate (actual)" },
 };
-const MASTER_COMP_AFFECTING_TABS = new Set(["Confirmed", "Pipeline", "Outgoings", "OutgNotes", "KeyInfo"]);
-
 function isMissingSemanticColumnErr_(err) {
   const msg = String(err?.message || err || "");
   const code = String(err?.code || "");
@@ -70,23 +72,6 @@ function isMissingSemanticColumnErr_(err) {
     code === "PGRST204" ||
     /semantic_formulas.*does not exist|could not find.*semantic_formulas/i.test(msg)
   );
-}
-
-function mapClientTabsToMasterCompDomains_(tabs = []) {
-  const domainSet = new Set();
-  for (const t of tabs) {
-    if (t === "KeyInfo") return null;
-    if (t === "Confirmed") {
-      domainSet.add("inv");
-      domainSet.add("dir");
-      domainSet.add("crm");
-    } else if (t === "Pipeline") {
-      domainSet.add("crm");
-    } else if (t === "Outgoings" || t === "OutgNotes") {
-      domainSet.add("dir");
-    }
-  }
-  return [...domainSet];
 }
 
 function sliceFixedRow_(arr, start, len) {

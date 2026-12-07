@@ -49,14 +49,22 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
     "pulse_job_invoices",
     "pulse_retainer_periods",
     "pulse_retainer_series",
+    "pulse_sheet_bridge_layout_map",
     "accounting_invoices",
   ]),
   dir: Object.freeze([
     "tenant_key_info",
     "pulse_jobs",
     "pulse_job_expenses",
+    "pulse_retainer_periods",
+    "pulse_retainer_series",
+    "pulse_sheet_bridge_layout_map",
     "pulse_outgoing_items",
     "pulse_contractor_entries",
+    "pulse_employees",
+    "pulse_nb_to_find",
+    "pulse_budget_items",
+    "pulse_financial_statements",
     "accounting_direct_costs",
   ]),
   crm: Object.freeze([
@@ -64,6 +72,8 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
     "pulse_jobs",
     "pulse_retainer_periods",
     "pulse_retainer_series",
+    "pulse_sheet_bridge_layout_map",
+    "pulse_financial_statements",
     "crm_deals_raw",
   ]),
   pl: Object.freeze([
@@ -84,6 +94,51 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
   ]),
   bridge: BRIDGE_RELATIONAL_SYNC_TABLES,
 });
+
+export const MASTER_COMP_AFFECTING_CLIENT_TABS = new Set([
+  "Confirmed",
+  "ConfCalcs",
+  "Pipeline",
+  "PipeCalcs",
+  "Performance",
+  "Outgoings",
+  "OutgNotes",
+  "Salaries",
+  "Budget",
+  "NBtoFind",
+  "Dashboard",
+  "KeyInfo",
+]);
+
+/**
+ * Maps dirty Client tabs to the Master Comparison domains (`inv`, `dir`, `crm`, `pl`, `time`)
+ * that read from them directly or via downstream rollups (`Outgoings` Salaries / Making up CoS).
+ * Returns `null` when all domains must be recomputed (e.g. `KeyInfo`).
+ */
+export function mapClientTabsToMasterCompDomains(tabs = []) {
+  const domainSet = new Set();
+  for (const t of tabs || []) {
+    if (t === "KeyInfo") return null;
+    if (t === "Confirmed" || t === "ConfCalcs") {
+      domainSet.add("inv");
+      domainSet.add("dir");
+      domainSet.add("crm");
+    } else if (t === "Pipeline" || t === "PipeCalcs" || t === "Performance") {
+      domainSet.add("crm");
+      domainSet.add("dir");
+    } else if (
+      t === "Outgoings" ||
+      t === "OutgNotes" ||
+      t === "Salaries" ||
+      t === "Budget" ||
+      t === "NBtoFind" ||
+      t === "Dashboard"
+    ) {
+      domainSet.add("dir");
+    }
+  }
+  return [...domainSet];
+}
 
 export const CLIENT_PROBE_TABLES_BY_KIND = Object.freeze({
   jobs: Object.freeze([

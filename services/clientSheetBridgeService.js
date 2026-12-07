@@ -1498,8 +1498,19 @@ export function computeThreeWayTabMerge({
         isTextOnlyCell &&
         (isSheetCoercionOfExpectedText(sheetVal, baseVal) || isSheetCoercionOfExpectedText(sheetVal, supaVal));
 
+      const isSheetTextCurrencyArtifact =
+        !isTextOnlyCell &&
+        !isSheetFormula &&
+        !isSupaFormula &&
+        typeof sheetVal === "string" &&
+        /^[+-]?\s*[£$€]/.test(sheetVal.trim()) &&
+        typeof supaVal === "number" &&
+        Number.isFinite(supaVal) &&
+        areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts);
+
       const inChanged =
         !isCoercedSheetArtifact &&
+        !isSheetTextCurrencyArtifact &&
         !isExternallyLinkedCell &&
         !isAuthorizedFormulaOverride &&
         !isBrokenJcContractorDependency &&
@@ -1514,6 +1525,7 @@ export function computeThreeWayTabMerge({
 
       const unpulledHumanSheetEdit =
         !isCoercedSheetArtifact &&
+        !isSheetTextCurrencyArtifact &&
         !isExternallyLinkedCell &&
         !isAuthorizedFormulaOverride &&
         !didSupaEditFormula &&
@@ -1532,6 +1544,7 @@ export function computeThreeWayTabMerge({
 
       const outChanged =
         isCoercedSheetArtifact ||
+        isSheetTextCurrencyArtifact ||
         extNeedsSheetUpdate ||
         isAuthorizedFormulaOverride ||
         (!isPureFormulaRecalcDrift &&
@@ -3315,6 +3328,16 @@ function markBridgeDirtyTabsInRedis_(key, tabs, { bumpSeq = false, markRerun = f
   }
 }
 
+export function normalizeBridgeDirtyTabs(dirtyTabs = []) {
+  return [
+    ...new Set(
+      (Array.isArray(dirtyTabs) ? dirtyTabs : [])
+        .map((t) => (t === "OutgNotes" ? "Outgoings" : t))
+        .filter((t) => BRIDGE_BIDIRECTIONAL_TAB_SET.has(t) || BRIDGE_OUTBOUND_ONLY_SET.has(t))
+    ),
+  ];
+}
+
 /**
  * Schedules a 3-second debounced outbound bridge flush using Vercel `waitUntil`
  * so rapid edits (e.g. multiple triage placements) coalesce into one minimal
@@ -3325,9 +3348,7 @@ export function scheduleOutboundSheetBridgeSync(clientName, dirtyTabs = []) {
   const key = normalizeKey_(cleanName);
   if (!key || _suppressOutboundByClient.has(key)) return null;
 
-  const relevantTabs = (Array.isArray(dirtyTabs) ? dirtyTabs : []).filter(
-    (t) => BRIDGE_BIDIRECTIONAL_TAB_SET.has(t) || BRIDGE_OUTBOUND_ONLY_SET.has(t)
-  );
+  const relevantTabs = normalizeBridgeDirtyTabs(dirtyTabs);
   if (relevantTabs.length === 0) return null;
 
   markBridgeDirtyTabsInRedis_(key, relevantTabs, { bumpSeq: true });

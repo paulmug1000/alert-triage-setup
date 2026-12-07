@@ -4891,7 +4891,8 @@ export function runInvoiceSheetAudit_({
         if (isConfTab && isManualSlot && rawPlannedDate && rawPlannedDate < today) {
           dateToWrite = currentDateVal;
           dateChanged = false;
-        } else if (!isConfTab && dateToWrite < currentDateVal) {
+        } else if (!isConfTab && rawPlannedDate && rawPlannedDate < today && dateToWrite < currentDateVal) {
+          dateToWrite = currentDateVal;
           dateChanged = false;
         } else if (Math.abs(dateToWrite.getTime() - currentDateVal.getTime()) > 172800000) {
           dateChanged = true;
@@ -4991,7 +4992,7 @@ export function runInvoiceSheetAudit_({
         : -1;
     const sendMonthVal = isValidInvSend ? parsedInvSend.getFullYear() * 12 + parsedInvSend.getMonth() : -1;
 
-    if (isValidInvSend && (!isPlaceholderSlot1 || (startMonthVal !== -1 && sendMonthVal >= startMonthVal))) {
+    if (isValidInvSend && (!isPlaceholderSlot1 || (startMonthVal !== -1 && sendMonthVal === startMonthVal))) {
       anchorDate = parsedInvSend;
     } else {
       const baseDate = startDate instanceof Date && !Number.isNaN(startDate.getTime()) ? startDate : today;

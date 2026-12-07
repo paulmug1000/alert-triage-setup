@@ -75,25 +75,25 @@ import {
   evaluateVariableRetainerConversionEligibility,
   buildJobAddedMeta,
   normalizeClientJobCreationOrigin,
+  parseAccountingFloat,
 } from "../utils/helpers.js";
 
 function parseMoneyVal_(val) {
-  if (val === undefined || val === null || val === "") return 0;
-  const num = parseFloat(String(val).replace(/[£$€,\s]/g, ""));
-  return Number.isNaN(num) ? 0 : num;
+  const num = parseAccountingFloat(val, { stripPercent: false, strict: false });
+  return num !== null ? num : 0;
 }
 
 function parseMoneyOrBlank_(val) {
   if (val === undefined || val === null || val === "") return "";
   if (typeof val === "string" && val.trim().startsWith("=")) return sanitizeFormulaInput(val);
-  const num = parseFloat(String(val).replace(/[£$€,\s]/g, ""));
-  return Number.isNaN(num) ? sanitizeFormulaInput(String(val).trim()) : num;
+  const num = parseAccountingFloat(val, { stripPercent: false, strict: false });
+  return num !== null ? num : sanitizeFormulaInput(String(val).trim());
 }
 
 function parseNumberOrFallback_(val, defaultVal = "") {
   if (val === undefined || val === null || val === "") return defaultVal;
-  const num = parseFloat(String(val).replace(/[£$€,\s%]/g, ""));
-  if (!Number.isNaN(num)) return num;
+  const num = parseAccountingFloat(val, { stripPercent: true, strict: false });
+  if (num !== null) return num;
   return defaultVal !== "" ? defaultVal : sanitizeFormulaInput(String(val).trim());
 }
 

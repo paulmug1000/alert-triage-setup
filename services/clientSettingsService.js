@@ -2894,6 +2894,10 @@ async function saveClientSettingsRelational_({
     compDomains.add("dir");
     compDomains.add("crm");
     compDomains.add("pl");
+    compDomains.add("time");
+  }
+  if (settings.customisation?.makingUpCos !== undefined || hasMakingUpCos) {
+    compDomains.add("dir");
   }
   if (settings.accounting) {
     compDomains.add("inv");

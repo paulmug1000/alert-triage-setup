@@ -573,9 +573,46 @@ export async function loadPureRelationalInputs(supabase, clientId) {
     fetchPaginatedByClientId_(supabase, "pulse_job_monthly_rollups", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_financial_statements", clientId),
     fetchPaginatedByClientId_(supabase, "pulse_vat_schedules", clientId),
-    fetchPaginatedByClientId_(supabase, "pulse_cashflow_lines", clientId),
-    fetchPaginatedByClientId_(supabase, "pulse_year0_lines", clientId),
-  ]);
+      fetchPaginatedByClientId_(supabase, "pulse_cashflow_lines", clientId),
+      fetchPaginatedByClientId_(supabase, "pulse_year0_lines", clientId),
+    ]);
+
+  const reconTabsNeeded = new Set();
+  for (const adj of cashAdjustments || []) {
+    const f = String(adj?.formula || "");
+    const semF = String(adj?.semantic_formula || "");
+    if (/IMPORTRANGE/i.test(f)) {
+      const m = /"'?(\d{4})'?!/.exec(f) || /(\d{4})!/.exec(f);
+      if (m?.[1]) reconTabsNeeded.add(m[1]);
+    }
+    const semRx = /\brecon\.(\d{4})\.cell:/g;
+    let sm;
+    while ((sm = semRx.exec(semF)) !== null) {
+      if (sm[1]) reconTabsNeeded.add(sm[1]);
+    }
+  }
+  let reconGrids = null;
+  if (reconTabsNeeded.size > 0 && clientId) {
+    try {
+      const { preloadClientRelationalReconBundle, reconstructRelationalReconTabFromBundle } = await import(
+        "../relationalReconService.js"
+      );
+      const bundle = await preloadClientRelationalReconBundle(
+        { clientId, clientName: clientRow?.client_name || tenantKeyInfo?.client_name || "" },
+        { source: "db", targetMonthKeys: [...reconTabsNeeded] }
+      );
+      const loaded = Object.create(null);
+      for (const tabKey of reconTabsNeeded) {
+        const rec = reconstructRelationalReconTabFromBundle(bundle, tabKey);
+        if (rec && Array.isArray(rec.values_grid)) {
+          loaded[tabKey] = rec.values_grid;
+        }
+      }
+      if (Object.keys(loaded).length > 0) reconGrids = loaded;
+    } catch {
+      reconGrids = null;
+    }
+  }
 
   let tenantKeyInfo = tenantKeyInfoRes;
   if (!tenantKeyInfo && clientRow) {
@@ -613,6 +650,7 @@ export async function loadPureRelationalInputs(supabase, clientId) {
     existingVatRows,
     existingCashRows,
     existingYear0Rows,
+    reconGrids,
   };
 }
 
@@ -811,6 +849,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
     cashStaticMeta,
     tenantKeyInfo,
     fyCalendar,
+    reconGrids: inputs?.reconGrids || options.reconGrids || null,
   });
 
   const year0Result = computeYear0({

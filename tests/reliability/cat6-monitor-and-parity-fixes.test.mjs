@@ -65,6 +65,7 @@ const {
   checkAndSyncClientSheetBridge,
   computeSheetBridgePendingSync_,
   computeThreeWayTabMerge,
+  normalizeBridgeDirtyTabs,
 } = await import("../../services/clientSheetBridgeService.js");
 const { buildMasterComparisonSeedGridsFromBundle } = await import("../../services/relationalMasterService.js");
 const { loadPureAutomatorRepo, syncProjectChildRowExtraFields } = await import(
@@ -78,6 +79,16 @@ const {
   updateJobFieldsDirect,
 } = await import("../../services/relationalWorkspaceJobsCoreService.js");
 const { syncJobBridgeLayoutAfterDirectWrite } = await import("../../services/phase8BridgeLayoutService.js");
+const { sanitizeCashAdjustmentInput } = await import("../../services/cashflowReconService.js");
+const { sanitizeFormulaInput: sanitizeHelpersFormulaInput } = await import("../../utils/helpers.js");
+const { sanitizeFormulaInput: sanitizePermsFormulaInput } = await import("../../services/userPermissions.js");
+const { normalizeCellForStorage } = await import("../../services/gasRuntime/sheetValueUtils.js");
+const { parseYear0Number } = await import("../../services/year0SetupService.js");
+const { toNumOrZero } = await import("../../services/calcEngine/outgoingsCalc.js");
+const {
+  RELATIONAL_DOMAIN_TABLES,
+  mapClientTabsToMasterCompDomains,
+} = await import("../../services/relationalDomainTables.js");
 
 function makeTki(overrides = {}) {
   const taxBand25a = {
@@ -2783,4 +2794,168 @@ test("27. Blank-client multi-row jobs parse into one child-bearing parent and st
   assert.equal(repo.getJobs("Confirmed").length, 2, "Part B2: sibling job still retained with its April placeholder (not cleared as empty orphan)");
   assert.equal(repo.getInvoicesForJob(parentJob.id).length, 3, "Part B2: parent keeps 3 slots on Row 10");
   assert.equal(repo.getInvoicesForJob(sibJob.id).length, 1, "Part B2: blank-client sibling keeps 4th slot on Row 11");
+});
+
+test("Test 28 (Audit Remediation): Currency/accounting normalization, complete Master Comp domain maps, Recon->Cash live IMPORTRANGE eval, and Automator/Bridge ordering", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+
+  // Part A: Currency, comma & accounting-parenthesis normalization + formula-injection security
+  const samplePairs = [
+    ["-£974", "-974", -974],
+    ["-£181", "-181", -181],
+    ["- £974.50", "-974.5", -974.5],
+    ["+£500", "500", 500],
+    ["-1,500", "-1500", -1500],
+    ["(£500)", "-500", -500],
+    ["(1,200)", "-1200", -1200],
+    ["-£.50", "-0.5", -0.5],
+  ];
+  for (const [raw, expStr, expNum] of samplePairs) {
+    assert.equal(sanitizeCashAdjustmentInput(raw), expStr, `sanitizeCashAdjustmentInput(${raw})`);
+    assert.equal(normalizeCellForStorage("client", "Cash", 19, 24, raw, "USER_ENTERED"), expNum, `normalizeCellForStorage(${raw})`);
+    assert.equal(parseYear0Number(raw), expNum, `parseYear0Number(${raw})`);
+    assert.equal(toNumOrZero(raw), expNum, `toNumOrZero(${raw})`);
+    if (/^[+-]/.test(raw)) {
+      assert.equal(sanitizeHelpersFormulaInput(raw), expStr, `utils.sanitizeFormulaInput(${raw})`);
+      assert.equal(sanitizePermsFormulaInput(raw), expStr, `perms.sanitizeFormulaInput(${raw})`);
+    }
+  }
+  assert.equal(sanitizeCashAdjustmentInput("-.50"), "-.50", "sanitizeCashAdjustmentInput preserves valid JS number -.50");
+  assert.equal(normalizeCellForStorage("client", "Cash", 19, 24, "-.50", "USER_ENTERED"), -0.5, "normalizeCellForStorage coerces -.50 to -0.5");
+
+  // Preserved security & edge cases
+  for (const [fnName, fn] of [
+    ["sanitizeCashAdjustmentInput", sanitizeCashAdjustmentInput],
+    ["utils.sanitizeFormulaInput", sanitizeHelpersFormulaInput],
+    ["perms.sanitizeFormulaInput", sanitizePermsFormulaInput],
+  ]) {
+    assert.equal(fn("-500"), "-500", `${fnName} preserves -500`);
+    assert.equal(fn("+25.5"), "+25.5", `${fnName} preserves +25.5`);
+    assert.equal(fn('=HYPERLINK("https://evil.test")'), '\'=HYPERLINK("https://evil.test")', `${fnName} escapes HYPERLINK`);
+    if (fnName !== "sanitizeCashAdjustmentInput") {
+      assert.equal(fn("  @SUM(A1)"), "'@SUM(A1)", `${fnName} escapes leading @`);
+    }
+    assert.equal(fn("-foo"), "'-foo", `${fnName} escapes -foo`);
+  }
+  assert.equal(normalizeCellForStorage("client", "Cash", 19, 24, "0012", "USER_ENTERED"), "0012", "Leading-zero code preserved as text");
+
+  // clientFormulaEngine evaluates numeric currency/parens while rejecting forced text "'..."
+  const emptyCash = Array.from({ length: 40 }, () => Array(38).fill(""));
+  emptyCash[19][24] = "-£974";
+  emptyCash[21][24] = "(£500)";
+  emptyCash[24][24] = "'-£974"; // forced text must still throw #VALUE! on binary '+'
+  emptyCash[31][24] = "=Y20+Y22";
+  emptyCash[32][24] = "=Y25+1";
+  const calcRes = recalculateClientGrids(
+    { Cash: { values: structuredClone(emptyCash), formulas: structuredClone(emptyCash) } },
+    { changedTabs: ["Cash"] }
+  );
+  assert.equal(calcRes.Cash.values[31][24], -1474, "clientFormulaEngine arithmetic handles -£974 and (£500)");
+  assert.ok(String(calcRes.Cash.values[32][24]).startsWith("#VALUE!"), "clientFormulaEngine still rejects apostrophe-escaped '-£974");
+
+  const cashEditSrc = fs.readFileSync(path.join(process.cwd(), "components/CashEditView.jsx"), "utf8");
+  assert.match(cashEditSrc, /queuedValues\.push\(\{[\s\S]*?value:\s*rawNum,/, "CashEditView must queue numeric rawNum, not formatted string updatedVal");
+
+  // Part B: Master comparison domain maps & freshness registries
+  assert.deepEqual(mapClientTabsToMasterCompDomains(["Salaries"]), ["dir"]);
+  assert.deepEqual(mapClientTabsToMasterCompDomains(["Budget"]), ["dir"]);
+  assert.deepEqual(mapClientTabsToMasterCompDomains(["NBtoFind"]), ["dir"]);
+  assert.deepEqual(mapClientTabsToMasterCompDomains(["Dashboard"]), ["dir"]);
+  assert.deepEqual(mapClientTabsToMasterCompDomains(["Performance"]).sort(), ["crm", "dir"]);
+  assert.deepEqual(mapClientTabsToMasterCompDomains(["Pipeline"]).sort(), ["crm", "dir"]);
+  assert.deepEqual(mapClientTabsToMasterCompDomains(["Confirmed"]).sort(), ["crm", "dir", "inv"]);
+  assert.equal(mapClientTabsToMasterCompDomains(["KeyInfo"]), null);
+
+  for (const tbl of [
+    "pulse_employees",
+    "pulse_nb_to_find",
+    "pulse_budget_items",
+    "pulse_financial_statements",
+    "pulse_sheet_bridge_layout_map",
+  ]) {
+    assert.ok(RELATIONAL_DOMAIN_TABLES.dir.includes(tbl), `RELATIONAL_DOMAIN_TABLES.dir must include ${tbl}`);
+  }
+  assert.ok(RELATIONAL_DOMAIN_TABLES.crm.includes("pulse_financial_statements"));
+  assert.ok(RELATIONAL_DOMAIN_TABLES.crm.includes("pulse_sheet_bridge_layout_map"));
+  assert.ok(RELATIONAL_DOMAIN_TABLES.inv.includes("pulse_sheet_bridge_layout_map"));
+
+  // Part C: Live Recon IMPORTRANGE Cash evaluation + OutgNotes bridge normalization + Automator ordering
+  const fyCal = computeFyCalendar("2026-01-01");
+  const octIdx = fyCal.months.findIndex((m) => m.ym === "2026-10");
+  assert.equal(octIdx, 9, "2026-10 is m=9 (Col K) when FY starts 2026-01-01");
+  const makeRecon2610 = (x4Val) => {
+    const g = Array.from({ length: 5 }, () => Array(26).fill(""));
+    g[3][23] = x4Val; // X4
+    return g;
+  };
+  const baseOutg = {
+    R8: Array(36).fill(0),
+    R118: Array(36).fill(0),
+    R246: Array(36).fill(0),
+    R247: Array(36).fill(0),
+    R250: Array(36).fill(0).map((_, idx) => (idx === octIdx ? 12386.124 : 0)),
+    R273: Array(36).fill(0),
+    R293: Array(36).fill(0),
+  };
+  baseOutg.R250[octIdx] = 12386.124;
+  const calcsRollups = Array.from({ length: 36 }, () => ({ confirmed_cash_in: 0, confirmed_direct_costs_out: 0 }));
+  const cashAdjs = [
+    {
+      sheet_row_num: 17,
+      sheet_col_idx: 10,
+      period_ym: "2026-10",
+      formula: `=IMPORTRANGE(KeyInfo!$G$1, "'2610'!X4")-K16`,
+      raw_value: 2157.694,
+      numeric_value: 2157.69,
+    },
+    {
+      sheet_row_num: 17,
+      sheet_col_idx: 1,
+      period_ym: "2026-01",
+      formula: '=IMPORTRANGE("https://example.com","A1")',
+      raw_value: -16769.54,
+      numeric_value: -16769.54,
+    },
+  ];
+  const cashLive = computeCash({
+    calcsRollups,
+    outgoingsResult: baseOutg,
+    performanceResult: { rows: {}, fyTotals: [{}, {}, {}] },
+    vatResult: { rows: {} },
+    cashAdjustments: cashAdjs,
+    cashStaticMeta: {},
+    tenantKeyInfo: { fy_start_date: "2025-12-01" },
+    fyCalendar: fyCal,
+    reconGrids: { "2610": makeRecon2610(-11262.07) },
+  });
+  assert.ok(
+    Math.abs(cashLive.rows.R17[octIdx] - (-11262.07 - -12386.124)) < 0.001,
+    `Expected live Recon 2610 X4 eval ~1124.054, got ${cashLive.rows.R17[octIdx]}`
+  );
+  assert.equal(cashLive.rows.R17[0], -16769.54, "External IMPORTRANGE without reconGrids tab keeps raw_value fallback");
+
+  const { computeThreeWayTabMerge } = await import("../../services/clientSheetBridgeService.js");
+  const padCashRows = (row7) => [...Array.from({ length: 6 }, () => ["", ""]), row7];
+  const curArtMerge = computeThreeWayTabMerge({
+    tabName: "Cash",
+    baselineValues: padCashRows(["", "-£974"]),
+    sheetValues: padCashRows(["", "-£974"]),
+    sheetFormulas: padCashRows(["", "-£974"]),
+    supaValues: padCashRows(["", -974]),
+    supaFormulas: padCashRows(["", -974]),
+    allowInbound: true,
+    directRelationalProjection: true,
+  });
+  assert.equal(curArtMerge.outboundCellChanges.length, 1, "Bridge emits outbound fix when Sheet holds text '-£974' vs Supabase number -974");
+  assert.equal(curArtMerge.outboundCellChanges[0].cellA1, "B7");
+  assert.equal(curArtMerge.outboundCellChanges[0].to, -974);
+
+  assert.deepEqual(normalizeBridgeDirtyTabs(["OutgNotes"]), ["Outgoings"], "OutgNotes dirtiness normalizes to Outgoings for bridge sync");
+  const repoSrc = fs.readFileSync(path.join(process.cwd(), "services/automators/relationalAutomatorRepo.js"), "utf8");
+  const recalcPos = repoSrc.indexOf("await recalculateClientPureRelational({");
+  const bridgePos = repoSrc.indexOf("scheduleOutboundSheetBridgeSync(clientName, [...bridgeTabsSet]);");
+  assert.ok(recalcPos > 0 && bridgePos > recalcPos, "relationalAutomatorRepo.commit must schedule bridge sync AFTER recalculateClientPureRelational");
+  const expAutoSrc = fs.readFileSync(path.join(process.cwd(), "services/automators/pureExpenseAutomatorService.js"), "utf8");
+  assert.match(expAutoSrc, /forceRecompute:\s*hadPreReloadEntityMutations/, "pureExpenseAutomatorService must pass forceRecompute: hadPreReloadEntityMutations");
 });

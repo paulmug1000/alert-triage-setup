@@ -18,6 +18,14 @@ import {
 } from "../../services/relationalFinancialViewHelper.js";
 import { projectRelationalModelToTabGrid } from "../../services/relationalJobsService.js";
 import { sanitizeCashForUser } from "../../pages/api/portal/cash.js";
+import {
+  WHITE_RGB,
+  YELLOW_RGB,
+  CREAM_ORANGE_RGB,
+  ACTUAL_OPENING_PINK_RGB,
+  getCashEffectiveFormat,
+  cashRgbToCss,
+} from "../../utils/cashEffectiveFormat.js";
 
 test.after(async () => {
   try {
@@ -238,4 +246,98 @@ test("Phase 9 calc modes and pure_relational dispatch wiring invariants hold", (
   const recomputeSrc = fs.readFileSync(path.join(process.cwd(), "services", "masterEngineRecomputeService.js"), "utf8");
   assert.ok(recomputeSrc.includes('ctx.phase9CalcMode === "pure_relational"'));
   assert.ok(recomputeSrc.includes('ctx.phase9CalcMode === "shadow"'));
+});
+
+test("getCashEffectiveFormat & buildFinancialSheetRowData evaluate Cash CF shading dynamically", () => {
+  // 1. Positive values (> 0) on Corp Tax (r0=18,60) & VAT (r0=20,62) receive #FFF2CC regardless of column;
+  //    negative or 0 values stay white (including previously hardcoded cols 2, 9, 10, 19, 20, 23, 25, 31..36).
+  for (const r0 of [18, 20, 60, 62]) {
+    for (const c0 of [2, 5, 9, 10, 19, 20, 23, 25, 31, 36]) {
+      assert.deepEqual(
+        getCashEffectiveFormat(r0, c0, { cellValue: 250 }).backgroundColor,
+        { ...CREAM_ORANGE_RGB },
+        `Expected #FFF2CC for positive r0=${r0}, c0=${c0}`
+      );
+      assert.deepEqual(
+        getCashEffectiveFormat(r0, c0, { cellValue: -250 }).backgroundColor,
+        { ...WHITE_RGB },
+        `Expected white for negative r0=${r0}, c0=${c0}`
+      );
+      assert.deepEqual(
+        getCashEffectiveFormat(r0, c0, { cellValue: 0 }).backgroundColor,
+        { ...WHITE_RGB },
+        `Expected white for zero r0=${r0}, c0=${c0}`
+      );
+    }
+  }
+
+  // 2. Priority yellow placeholders: -1,000,000 on r0=18,20,60..67 and 50,000 on r0=20 (B:AK)
+  assert.deepEqual(getCashEffectiveFormat(18, 9, { cellValue: -1000000 }).backgroundColor, { ...YELLOW_RGB });
+  assert.deepEqual(getCashEffectiveFormat(60, 9, { cellValue: -1000000 }).backgroundColor, { ...YELLOW_RGB });
+  assert.deepEqual(getCashEffectiveFormat(20, 4, { cellValue: -1000000 }).backgroundColor, { ...YELLOW_RGB });
+  assert.deepEqual(getCashEffectiveFormat(20, 4, { cellValue: 50000 }).backgroundColor, { ...YELLOW_RGB });
+  assert.deepEqual(getCashEffectiveFormat(66, 4, { cellValue: 50000 }).backgroundColor, { ...YELLOW_RGB });
+
+  // 3. Static yellow Col B cells stay yellow when <= 0, and B19/B21/B61/B63 turn #FFF2CC when > 0
+  for (const r0 of [3, 7, 11, 15]) {
+    assert.deepEqual(getCashEffectiveFormat(r0, 1, { cellValue: 0 }).backgroundColor, { ...YELLOW_RGB });
+    assert.deepEqual(getCashEffectiveFormat(r0, 1, { cellValue: 100 }).backgroundColor, { ...YELLOW_RGB });
+  }
+  for (const r0 of [18, 20, 60, 62]) {
+    assert.deepEqual(getCashEffectiveFormat(r0, 1, { cellValue: 0 }).backgroundColor, { ...YELLOW_RGB });
+    assert.deepEqual(getCashEffectiveFormat(r0, 1, { cellValue: -500 }).backgroundColor, { ...YELLOW_RGB });
+    assert.deepEqual(getCashEffectiveFormat(r0, 1, { cellValue: 500 }).backgroundColor, { ...CREAM_ORANGE_RGB });
+  }
+
+  // 4. Float dust (1e-12) and text ("VAT" on r0=64) must NOT trigger #FFF2CC
+  assert.deepEqual(getCashEffectiveFormat(18, 5, { cellValue: 1e-12 }).backgroundColor, { ...WHITE_RGB });
+  assert.deepEqual(getCashEffectiveFormat(64, 3, { cellValue: "VAT" }).backgroundColor, { ...WHITE_RGB });
+
+  // 5. Table 2 range B61:AK68 (r0=60..67) follows > 0 -> #FFF2CC (e.g. r0=61, 63, 65)
+  for (const r0 of [61, 63, 65]) {
+    assert.deepEqual(getCashEffectiveFormat(r0, 4, { cellValue: 120 }).backgroundColor, { ...CREAM_ORANGE_RGB });
+    assert.deepEqual(getCashEffectiveFormat(r0, 4, { cellValue: -120 }).backgroundColor, { ...WHITE_RGB });
+  }
+
+  // 6. Opening balance rows 4 & 45 (r0=3, 44, c0>=2) turn pink iff valuesGrid[35][c0-1] is non-blank (incl 0)
+  const valuesGrid = Array.from({ length: 76 }, () => new Array(37).fill(""));
+  valuesGrid[0][1] = "Apr 25";
+  valuesGrid[0][2] = "May 25";
+  valuesGrid[0][3] = "Jun 25";
+  valuesGrid[18][2] = 450; // Table 1 Corp Tax May 25 -> #FFF2CC
+  valuesGrid[18][9] = -1000000; // Table 1 Corp Tax M9 -> #FFFF00
+  valuesGrid[20][3] = -300; // Table 1 VAT Jun 25 -> white
+  valuesGrid[62][2] = 100; // Table 2 VAT May 25 -> #FFF2CC
+  valuesGrid[35][1] = 0; // Actual closing balance Col B = 0 (non-blank) -> Col C (c0=2) opening pink
+  valuesGrid[35][2] = ""; // Actual closing balance Col C blank -> Col D (c0=3) opening white
+
+  const rowData = buildFinancialSheetRowData(
+    {
+      values_grid: valuesGrid,
+      formulas_grid: valuesGrid,
+      notes_grid: {
+        __bg_colors: {
+          "18:2": { red: 0.8509804, green: 0.91764706, blue: 0.827451 },
+        },
+      },
+    },
+    "Cash",
+    { startRow0: 0, endRow0: 75, startCol0: 0, endCol0: 36, includeFormulas: true }
+  );
+
+  assert.deepEqual(rowData[3].values[2].effectiveFormat.backgroundColor, { ...ACTUAL_OPENING_PINK_RGB });
+  assert.deepEqual(rowData[44].values[2].effectiveFormat.backgroundColor, { ...ACTUAL_OPENING_PINK_RGB });
+  assert.deepEqual(rowData[3].values[3].effectiveFormat.backgroundColor, { ...WHITE_RGB });
+  assert.deepEqual(rowData[44].values[3].effectiveFormat.backgroundColor, { ...WHITE_RGB });
+  assert.deepEqual(rowData[18].values[9].effectiveFormat.backgroundColor, { ...YELLOW_RGB });
+  assert.deepEqual(rowData[20].values[3].effectiveFormat.backgroundColor, { ...WHITE_RGB });
+  assert.deepEqual(rowData[62].values[2].effectiveFormat.backgroundColor, { ...CREAM_ORANGE_RGB });
+  assert.equal(cashRgbToCss(rowData[62].values[2].effectiveFormat.backgroundColor), "rgb(255,242,204)");
+
+  // 7. notes_grid.__bg_colors (Cashflow Recon resolved green) overrides getCashEffectiveFormat
+  assert.deepEqual(rowData[18].values[2].effectiveFormat.backgroundColor, {
+    red: 0.8509804,
+    green: 0.91764706,
+    blue: 0.827451,
+  });
 });

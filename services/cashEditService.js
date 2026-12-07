@@ -43,6 +43,7 @@ import {
   loadRelationalFinancialGrids,
   loadRelationalKeyInfoContext,
 } from "./relationalFinancialViewHelper.js";
+import { getCashEffectiveFormat, cashRgbToCss, isCashResolvedGreenCss } from "../utils/cashEffectiveFormat.js";
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -56,13 +57,7 @@ export function colIdxToLetter(colIdx) {
 }
 
 export function colorToCss(rgbColor) {
-  if (!rgbColor) return null;
-  const r = Math.round((rgbColor.red ?? 0) * 255);
-  const g = Math.round((rgbColor.green ?? 0) * 255);
-  const b = Math.round((rgbColor.blue ?? 0) * 255);
-  if (r === 255 && g === 255 && b === 255) return null;
-  const a = rgbColor.alpha !== undefined ? rgbColor.alpha : 1;
-  return a < 1 ? `rgba(${r},${g},${b},${a})` : `rgb(${r},${g},${b})`;
+  return cashRgbToCss(rgbColor);
 }
 
 const MONTH_NAMES = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
@@ -325,7 +320,7 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
               : (typeof cellData?.userEnteredValue?.numberValue === "number" ? cellData.userEnteredValue.numberValue : null);
           let note = cellData?.note || "";
           const isEditable = isCashCellEditable(r, m.colIdx);
-          const bgColor = colorToCss(cellData?.effectiveFormat?.backgroundColor);
+          let bgColor = colorToCss(cellData?.effectiveFormat?.backgroundColor);
           const cellBold = Boolean(cellData?.effectiveFormat?.textFormat?.bold);
 
           if (usedRelReads) {
@@ -351,6 +346,13 @@ export async function fetchCashData(clientName, clientSheetId, bypassCache = fal
               } else if (!formula) {
                 numericValue = null;
                 formattedValue = "";
+              }
+              if ((strVal !== "" || !formula) && !isCashResolvedGreenCss(bgColor)) {
+                bgColor = cashRgbToCss(
+                  getCashEffectiveFormat(r - 1, m.colIdx, {
+                    cellValue: numericValue !== null ? numericValue : formattedValue,
+                  }).backgroundColor
+                );
               }
             }
             note = adj?.cell_note || "";

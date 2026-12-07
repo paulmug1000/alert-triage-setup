@@ -218,7 +218,7 @@ export async function ensureFreshMasterComparisons(
           fetchLatestRelationalUpdatedAtMs(
             supabase,
             ctx.clientId,
-            getFreshnessTablesForDomains(["inv", "dir", "crm", "pl"])
+            getFreshnessTablesForDomains(["inv", "dir", "crm", "pl", "time"])
           );
         const [compMetaRes, discMetaRes, mSyncRes, rCfgRes, bpOrRelRes] = await Promise.all([
           supabase
@@ -248,7 +248,18 @@ export async function ensureFreshMasterComparisons(
               .from("pulse_client_tab_blueprints")
               .select("updated_at")
               .eq("client_id", ctx.clientId)
-              .in("tab_name", ["Confirmed", "Pipeline", "Outgoings", "OutgNotes"]),
+              .in("tab_name", [
+                "Confirmed",
+                "Pipeline",
+                "Outgoings",
+                "OutgNotes",
+                "KeyInfo",
+                "Performance",
+                "Salaries",
+                "Budget",
+                "NBtoFind",
+                "Dashboard",
+              ]),
         ]);
 
         let effectiveMasterSyncUpdatedMs = 0;

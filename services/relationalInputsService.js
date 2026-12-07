@@ -29,7 +29,7 @@ import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
 import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
-import { isActiveClientRow, isCashCellEditable, isPlaceholderExpense, mapWithConcurrency, toSheetDateFormat } from "../utils/helpers.js";
+import { isActiveClientRow, isCashCellEditable, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, toSheetDateFormat } from "../utils/helpers.js";
 import {
   buildContractorBillNoteKey,
   buildContractorRowNoteKey,
@@ -127,29 +127,12 @@ function normalizeTextKey_(v) {
 }
 
 function parseNumericOrDefault_(val, fallback = 0) {
-  if (val === undefined || val === null || val === "") return fallback;
-  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
-  const s = String(val).trim();
-  if (!s) return fallback;
-  const pct = s.endsWith("%");
-  const cleaned = s.replace(/[£$€,\s%]/g, "");
-  if (!cleaned) return fallback;
-  const n = Number(cleaned);
-  if (!Number.isFinite(n)) return fallback;
-  return pct ? n / 100 : n;
+  const n = parseAccountingFloat(val, { stripPercent: true, strict: true });
+  return n !== null ? n : fallback;
 }
 
 function parseNullableNumeric_(val) {
-  if (val === undefined || val === null || val === "") return null;
-  if (typeof val === "number") return Number.isFinite(val) ? val : null;
-  const s = String(val).trim();
-  if (!s) return null;
-  const pct = s.endsWith("%");
-  const cleaned = s.replace(/[£$€,\s%]/g, "");
-  if (!cleaned) return null;
-  const n = Number(cleaned);
-  if (!Number.isFinite(n)) return null;
-  return pct ? n / 100 : n;
+  return parseAccountingFloat(val, { stripPercent: true, strict: true });
 }
 
 function parseDeliveryFraction_(val, defaultVal = 0) {

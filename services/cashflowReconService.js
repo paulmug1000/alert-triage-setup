@@ -8,7 +8,7 @@ import { matchesClientName } from "./userPermissions.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { saveCashflowReconCellsDirect } from "./relationalViewsService.js";
-import { evaluateSafeArithmetic } from "../utils/helpers.js";
+import { evaluateSafeArithmetic, parseFormattedNumericInput } from "../utils/helpers.js";
 import { cashRowNumToKey, resolveCashRowKeyToNum } from "../utils/cashRowKeys.js";
 import { waitUntil } from "@vercel/functions";
 import { unwrapSheetId } from "./sheetTokenService.js";
@@ -122,6 +122,12 @@ export function sanitizeCashAdjustmentInput(val) {
 
   // 1. Valid finite numbers are always safe
   if (!isNaN(Number(str))) return str;
+
+  // 1b. Strictly normalize currency/comma/accounting-formatted numbers (e.g. "-£974", "£1,200", "(£500)")
+  const formattedNum = parseFormattedNumericInput(str, { allowPlain: true, allowParens: true });
+  if (formattedNum !== null) {
+    return String(formattedNum);
+  }
 
   // 2. If it begins with '=', validate if it's a safe spreadsheet formula
   if (str.startsWith("=")) {

@@ -1311,6 +1311,18 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
           { onConflict: "client_id" }
         );
       invalidateClientRelationalMasterCache(resolvedName);
+      await import("./nativeMasterComparisonService.js")
+        .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+          invalidateClientNativeMasterCompCache(resolvedName);
+          if (
+            sbCtx.masterComputeMode === "native" ||
+            sbCtx.masterComputeMode === "shadow" ||
+            sbCtx.comparisonExecMode === "relational"
+          ) {
+            await computeAndPersistNativeMasterComparisons(sbCtx, { domains: ["pl"], source: "db" }).catch(() => {});
+          }
+        })
+        .catch(() => {});
     } else {
       await withRetry(() =>
         sheets.spreadsheets.values.clear({ spreadsheetId: effectiveMasterId, range: "PLFromApp!A1:Z600" })
@@ -2292,6 +2304,29 @@ export async function pushStarterPlSetup({
     await Promise.allSettled([
       invalidateSalariesCache(effectiveMasterId, cleanClientId),
       invalidatePmaClientCache(cleanClientId, effectiveMasterId, ["outgoings", "budget", "cash", "dashboard", "expenses", "views", "all"]),
+      import("./masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
+        invalidateMasterEngineCache(resolvedName, "client", null, { invalidateSheetContext: false })
+      ),
+      import("./nativeClientCalcService.js").then(({ invalidateClientNativeCalcCache }) =>
+        invalidateClientNativeCalcCache(resolvedName)
+      ),
+      import("./nativeMasterComparisonService.js").then(
+        async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+          invalidateClientNativeMasterCompCache(resolvedName);
+          if (
+            sbCtx.masterComputeMode === "native" ||
+            sbCtx.masterComputeMode === "shadow" ||
+            sbCtx.comparisonExecMode === "relational"
+          ) {
+            await computeAndPersistNativeMasterComparisons(sbCtx, { domains: ["dir"], source: "db" }).catch(() => {});
+          }
+        }
+      ),
+      import("./clientSheetBridgeService.js").then(({ scheduleOutboundSheetBridgeSync }) => {
+        if (sbCtx.sheetBridgeMode && sbCtx.sheetBridgeMode !== "off") {
+          scheduleOutboundSheetBridgeSync(resolvedName, ["Outgoings", "Salaries"]);
+        }
+      }),
     ]);
 
     await logPmaActivity(null, {
@@ -2538,6 +2573,25 @@ export async function assignStarterPlCategoryMapping({
     }).catch((err) => {
       console.warn("[starterPlService] recalculateClientPureRelational warning:", err?.message || err);
     });
+    await Promise.allSettled([
+      import("./nativeMasterComparisonService.js").then(
+        async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+          invalidateClientNativeMasterCompCache(resolvedName);
+          if (
+            sbCtx.masterComputeMode === "native" ||
+            sbCtx.masterComputeMode === "shadow" ||
+            sbCtx.comparisonExecMode === "relational"
+          ) {
+            await computeAndPersistNativeMasterComparisons(sbCtx, { domains: ["pl"], source: "db" }).catch(() => {});
+          }
+        }
+      ),
+      import("./clientSheetBridgeService.js").then(({ scheduleOutboundSheetBridgeSync }) => {
+        if (sbCtx.sheetBridgeMode && sbCtx.sheetBridgeMode !== "off") {
+          scheduleOutboundSheetBridgeSync(resolvedName, ["KeyInfo"]);
+        }
+      }),
+    ]);
     await invalidatePmaClientCache(sbCtx.clientSheetId || null, effectiveMasterId, ["setup", "all"]).catch(() => {});
     await logPmaActivity(null, {
       clientName: resolvedName,

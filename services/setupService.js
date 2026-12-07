@@ -593,6 +593,18 @@ export async function saveClientSetupConfig({
           })
           .eq("client_id", existingClient.id);
 
+        await Promise.allSettled([
+          import("./tenantKeyInfoService.js").then(({ invalidateTenantKeyInfoCache }) =>
+            invalidateTenantKeyInfoCache(clientName, existingClient.id)
+          ),
+          import("./masterEngineService.js").then(({ invalidateSheetContextCache }) => {
+            invalidateSheetContextCache(realMasterSheetId);
+          }),
+          import("./relationalMasterService.js").then(({ invalidateClientRelationalMasterCache }) =>
+            invalidateClientRelationalMasterCache(clientName)
+          ),
+        ]);
+
         if (
           !record.setupMode &&
           existingClient.client_mode === "supabase" &&
@@ -2821,6 +2833,31 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
       clientName: targetClientName,
       persist: true,
     });
+    await Promise.allSettled([
+      import("./nativeClientCalcService.js").then(({ invalidateClientNativeCalcCache }) =>
+        invalidateClientNativeCalcCache(targetClientName)
+      ),
+      import("./relationalMasterService.js").then(({ invalidateClientRelationalMasterCache }) =>
+        invalidateClientRelationalMasterCache(targetClientName)
+      ),
+      import("./nativeMasterComparisonService.js").then(
+        async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+          invalidateClientNativeMasterCompCache(targetClientName);
+          if (
+            supaCtx.masterComputeMode === "native" ||
+            supaCtx.masterComputeMode === "shadow" ||
+            supaCtx.comparisonExecMode === "relational"
+          ) {
+            await computeAndPersistNativeMasterComparisons(supaCtx, { source: "db" }).catch(() => {});
+          }
+        }
+      ),
+      import("./clientSheetBridgeService.js").then(({ scheduleOutboundSheetBridgeSync }) => {
+        if (supaCtx.sheetBridgeMode && supaCtx.sheetBridgeMode !== "off") {
+          scheduleOutboundSheetBridgeSync(targetClientName, ["KeyInfo"]);
+        }
+      }),
+    ]);
     await invalidatePmaClientCache(supaCtx.clientSheetId || null, masterSheetId, ["setup", "settings", "vat", "cash", "views", "dashboard", "performance", "all"]).catch(() => { });
 
     logPmaActivity({

@@ -1130,7 +1130,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
             if (isConfTab && rawPlannedDate < today) {
               dateToWrite = exDate;
               dateChanged = false;
-            } else if (!isConfTab && dateToWrite.getTime() < exDate.getTime()) {
+            } else if (!isConfTab && rawPlannedDate < today && dateToWrite.getTime() < exDate.getTime()) {
               dateToWrite = exDate;
               dateChanged = false;
             } else if (Math.abs(dateToWrite.getTime() - exDate.getTime()) > 172800000) {
@@ -1306,7 +1306,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
             const startYm = startDate.getFullYear() * 12 + startDate.getMonth();
             const sendYm = existingSend ? existingSend.getFullYear() * 12 + existingSend.getMonth() : -1;
             const anchorD =
-              existingSend && (!slot1IsAuto || (startYm !== -1 && sendYm >= startYm))
+              existingSend && (!slot1IsAuto || (startYm !== -1 && sendYm === startYm))
                 ? existingSend
                 : new Date(
                     startDate.getFullYear(),
@@ -1318,7 +1318,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
             let dateToWrite = rawPlanned < today ? new Date(targetSeedDate.getTime()) : new Date(anchorD.getTime());
             let dateChanged = false;
             if (existingSend) {
-              if (dateToWrite.getTime() < existingSend.getTime()) {
+              if (rawPlanned < today && dateToWrite.getTime() < existingSend.getTime()) {
                 dateChanged = false;
                 dateToWrite = existingSend;
               } else if (Math.abs(dateToWrite.getTime() - existingSend.getTime()) > 172800000) {
@@ -1437,6 +1437,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
       const slotsToUse = Math.min(allocations.length, Math.max(0, slotCapacity - occCount));
 
       let jobChanged = false;
+      let changedSlots = 0;
       const changedOffsets = new Set();
       const nextAutoIds = new Set();
 
@@ -1463,7 +1464,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
           if (isConfTab && rawPlannedDate < today) {
             dateToWrite = exDate;
             dateChanged = false;
-          } else if (!isConfTab && dateToWrite.getTime() < exDate.getTime()) {
+          } else if (!isConfTab && rawPlannedDate < today && dateToWrite.getTime() < exDate.getTime()) {
             dateToWrite = exDate;
             dateChanged = false;
           } else if (Math.abs(dateToWrite.getTime() - exDate.getTime()) > 172800000) {
@@ -1485,6 +1486,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
             repo.syncInvoiceRawCells(existingAuto);
             repo.upsertInvoice(existingAuto);
             jobChanged = true;
+            changedSlots++;
             changedOffsets.add(Number(existingAuto.row_offset) || 0);
           }
         } else {
@@ -1518,6 +1520,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
           repo.syncInvoiceRawCells(created);
           repo.upsertInvoice(created);
           jobChanged = true;
+          changedSlots++;
           changedOffsets.add(Math.floor((nonAutoInvs.length + k) / 3));
         }
       }
@@ -1527,6 +1530,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
         if (!nextAutoIds.has(a.id)) {
           repo.removeInvoice(job.id, a.id);
           jobChanged = true;
+          changedSlots++;
           changedOffsets.add(Number(a.row_offset) || 0);
         }
       }
@@ -1564,7 +1568,11 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
 
       if (jobChanged) {
         repo.markJobTabDirty(tabName);
-        updateCount += Math.max(1, changedOffsets.size);
+        if (prevMaxOffset > 0) {
+          updateCount += Math.max(1, changedSlots + Math.max(0, prevMaxOffset - postMaxOffset));
+        } else {
+          updateCount += Math.max(1, (changedOffsets.has(0) ? 1 : 0) + postMaxOffset);
+        }
         logs.push(`[${tabName}] Gap-audited placeholders for ${job.customer_name} | ${job.job_name} (rem: ${remainingToInvoice})`);
       }
     }
@@ -2526,7 +2534,7 @@ export async function runPurePushInvDetailsDirect(ctx, { sheets = null, dryRun =
     autoTick: false,
     useExistingManualPushTicks: true,
   });
-  await repo.commit({ comparisonDomains: ["inv"], dryRun });
+  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
   return { count: res.count, processedInvoices: res.processedInvoices, logs: res.logs };
 }
 
@@ -2536,7 +2544,7 @@ export async function runPureUpdatePartPaidInvoicesDirect(ctx, { sheets = null, 
     : await resolveContextAndGrids_(ctx);
 
   const res = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate });
-  await repo.commit({ comparisonDomains: ["inv"], dryRun });
+  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
   return res;
 }
 
@@ -2546,7 +2554,7 @@ export async function runPureRollForwardUnsentStaleInvoicesDirect(ctx, { sheets 
     : await resolveContextAndGrids_(ctx);
 
   const res = updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid, nowDate, pushDays: stalePushDays });
-  await repo.commit({ comparisonDomains: ["inv"], dryRun });
+  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
   return res;
 }
 
@@ -2561,7 +2569,7 @@ export async function runPureRollForwardOverdueInvoicesDirect(ctx, { sheets = nu
     : await resolveContextAndGrids_(ctx);
 
   const res = updateOverdueInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays, enforceGate: false });
-  await repo.commit({ comparisonDomains: ["inv"], dryRun });
+  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
   return res;
 }
 
@@ -2575,7 +2583,7 @@ export async function runPureRetainerAuditDirect(ctx, { sheets = null, dryRun = 
     : await resolveContextAndGrids_(ctx);
 
   const res = auditRetainerInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate });
-  await repo.commit({ comparisonDomains: ["inv"], dryRun });
+  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
   return res;
 }
 
@@ -2590,7 +2598,7 @@ export async function runPureAuditInvoiceGapsDirect(ctx, { sheets = null, dryRun
     : await resolveContextAndGrids_(ctx);
 
   const res = auditInvoiceGapsOnRepo(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays });
-  await repo.commit({ comparisonDomains: ["inv"], dryRun });
+  await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
   return res;
 }
 
@@ -2830,7 +2838,7 @@ export async function runPureInvoiceSequenceDirect(
 
   if (!evalOnly) {
     await repo.commit({
-      comparisonDomains: ["inv"],
+      comparisonDomains: ["inv", "dir", "crm"],
       masterConfigGridPatches: dryRun ? null : { DataChgAlert: alertGrid },
       automationLogs: dryRun
         ? []

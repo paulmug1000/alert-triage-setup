@@ -59,6 +59,7 @@ import {
   isPlaceholderExpense,
   isPlaceholderInvoice,
   isVariableRetainerRow,
+  parseFormattedNumericInput,
   sanitizeFormulaInput,
   toSheetDateFormat,
 } from "../utils/helpers.js";
@@ -284,6 +285,10 @@ export function formatTriageCellValue_(val, colLetters = "", tabName = "Confirme
   const isTextCol = tabName === "Outgoings" ? OUTGOINGS_TEXT_ONLY_COLS.has(colLetters) : TEXT_ONLY_COLS.has(colLetters);
   if (isTextCol) {
     return sanitizeFormulaInput(v);
+  }
+  const formattedNum = parseFormattedNumericInput(v, { allowPlain: false, allowParens: true });
+  if (formattedNum !== null) {
+    return String(formattedNum);
   }
   v = v.replace(/^[£$€]/, "");
   const jsDateMatch = v.match(/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(\w{3})\s+(\d{1,2})\s+(\d{4})/);

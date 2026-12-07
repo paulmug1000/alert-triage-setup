@@ -2673,6 +2673,8 @@ export async function runPureExpenseSequenceDirect(
   let firstError = "";
   let expPullResult = null;
   let processedExpenseIds = [];
+  let hadPreReloadEntityMutations = false;
+  let hadPreReloadOutgoingsMutation = false;
 
   try {
     await progress("Starting expense sequence...");
@@ -2696,7 +2698,16 @@ export async function runPureExpenseSequenceDirect(
     // Step 3: Accounting Direct Costs Download + Breakdown (when !skipPull && !repoOverride)
     if (!skipPull && !repoOverride) {
       if (!dryRun && (repo.confirmedJobs.length > 0 || repo.outgoingItems.length > 0)) {
-        await repo.commit({ skipRecompute: true, skipComparisonRecompute: true, dryRun: false });
+        const midCommit = await repo.commit({ skipRecompute: true, skipComparisonRecompute: true, dryRun: false });
+        hadPreReloadEntityMutations = Boolean(midCommit?.hasEntityMutations);
+        hadPreReloadOutgoingsMutation = Boolean(
+          midCommit?.outgoingItemsDirty ||
+          (midCommit?.outUpserts || 0) > 0 ||
+          (midCommit?.outDeletes || 0) > 0 ||
+          (midCommit?.ceUpserts || 0) > 0 ||
+          (midCommit?.ceDeletes || 0) > 0 ||
+          hadPreReloadEntityMutations
+        );
       }
       try {
         const pullRes = await pullNativeAccountingDirectCosts(ctx, {
@@ -2852,6 +2863,8 @@ export async function runPureExpenseSequenceDirect(
 
   if (!evalOnly) {
     await repo.commit({
+      forceRecompute: hadPreReloadEntityMutations,
+      dirtyBridgeTabs: hadPreReloadOutgoingsMutation ? ["Outgoings"] : [],
       comparisonDomains: ["dir"],
       masterConfigGridPatches: dryRun ? null : { DataChgAlert: alertGrid },
       automationLogs: dryRun

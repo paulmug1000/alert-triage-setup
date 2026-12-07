@@ -717,6 +717,26 @@ export async function executeRollClientSheetWindow({
     persist: true,
     rollingHorizon: true,
   });
+  await Promise.allSettled([
+    import("../masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
+      invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false })
+    ),
+    import("../nativeClientCalcService.js").then(({ invalidateClientNativeCalcCache }) =>
+      invalidateClientNativeCalcCache(ctx.clientName)
+    ),
+    import("../nativeMasterComparisonService.js").then(
+      async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+        invalidateClientNativeMasterCompCache(ctx.clientName);
+        if (
+          ctx.masterComputeMode === "native" ||
+          ctx.masterComputeMode === "shadow" ||
+          ctx.comparisonExecMode === "relational"
+        ) {
+          await computeAndPersistNativeMasterComparisons(ctx, { source: "db" }).catch(() => {});
+        }
+      }
+    ),
+  ]);
 
   // 7. Push new 3-FY window out to paired Client Google Sheet & update baseline
   let outboundPush = null;

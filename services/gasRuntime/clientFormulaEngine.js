@@ -277,6 +277,32 @@ function isBlankVal(v) {
   return v === null || v === undefined || v === "";
 }
 
+function parseFormulaNumericText_(s) {
+  if (!s || s.startsWith("'")) return null;
+  const parenMatch = /^\(\s*(?:[£$€]\s*)?([\d,]+(?:\.\d+)?%?)\s*\)$/.exec(s);
+  if (parenMatch) {
+    const inner = parenMatch[1].replace(/,/g, "");
+    if (/^\d+(\.\d+)?%$/.test(inner)) {
+      const p = parseFloat(inner);
+      return Number.isFinite(p) ? -Math.abs(p) / 100 : null;
+    }
+    const n = Number(inner);
+    return Number.isFinite(n) ? (n === 0 ? 0 : -Math.abs(n)) : null;
+  }
+  // Signed currency or unsigned currency + comma-grouped numbers (e.g. "-£974", "- £974", "+£500", "£1,200")
+  const signedCur = /^([+-])\s*[£$€]\s*(?:0(?:\.\d+)?|[1-9]\d{0,2}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?|\.\d+)$/.test(s);
+  const cleaned = signedCur
+    ? `${s[0]}${s.replace(/^[+-]\s*[£$€]\s*/, "").replace(/,/g, "")}`
+    : s.replace(/^[£$€\s]+/, "").replace(/,/g, "");
+  if (!cleaned) return null;
+  if (/^[+-]?\d+(\.\d+)?%$/.test(cleaned)) {
+    const p = parseFloat(cleaned);
+    return Number.isFinite(p) ? p / 100 : null;
+  }
+  const n = Number(cleaned);
+  return Number.isFinite(n) ? n : null;
+}
+
 function toNumberOrZero(v) {
   if (isSheetError(v)) throw toErrorObject(v);
   if (v === null || v === undefined || v === "" || v === false) return 0;
@@ -284,10 +310,8 @@ function toNumberOrZero(v) {
   if (typeof v === "number") return Number.isFinite(v) ? v : 0;
   const s = String(v).trim();
   if (!s) return 0;
-  const cleaned = s.replace(/^[£$€\s]+/, "").replace(/,/g, "");
-  if (/^-?\d+(\.\d+)?%$/.test(cleaned)) return parseFloat(cleaned) / 100;
-  const n = Number(cleaned);
-  if (Number.isFinite(n)) return n;
+  const parsed = parseFormulaNumericText_(s);
+  if (parsed !== null) return parsed;
   if (/^\d{1,2}[-\/\s][A-Za-z]{3}/.test(s) || /^[A-Za-z]{3}[-\/\s]\d{1,2}$/.test(s)) {
     return parseDateValueString(s);
   }
@@ -303,11 +327,9 @@ function toNumberStrict(v) {
     return v;
   }
   const rawS = String(v).trim();
-  const s = rawS.replace(/^[£$€\s]+/, "").replace(/,/g, "");
-  if (!s) throw new SheetError("#VALUE!", "Empty string in numeric conversion");
-  if (/^-?\d+(\.\d+)?%$/.test(s)) return parseFloat(s) / 100;
-  const n = Number(s);
-  if (Number.isFinite(n)) return n;
+  if (!rawS) throw new SheetError("#VALUE!", "Empty string in numeric conversion");
+  const parsed = parseFormulaNumericText_(rawS);
+  if (parsed !== null) return parsed;
   if (/^\d{1,2}[-\/\s][A-Za-z]{3}/.test(rawS) || /^[A-Za-z]{3}[-\/\s]\d{1,2}$/.test(rawS)) {
     return parseDateValueString(rawS);
   }

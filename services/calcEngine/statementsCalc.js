@@ -1089,6 +1089,7 @@ export function computeCash({
   cashStaticMeta = {},
   tenantKeyInfo = {},
   fyCalendar,
+  reconGrids = null,
 } = {}) {
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
@@ -1197,6 +1198,27 @@ export function computeCash({
             return toNumOrZero(rowArrays.get(targetRowNum)?.[mTarget]);
           }
         }
+        if (ns === "recon" && metricKey && qualPart && reconGrids) {
+          const tabM = /^(\d{4})\.cell$/.exec(metricKey);
+          const coordM = /^([A-Z]{1,3})(\d+)$/.exec(String(qualPart).trim().toUpperCase());
+          if (tabM && coordM) {
+            const monthKey = tabM[1];
+            const colLet = coordM[1];
+            const rowStr = coordM[2];
+            const grid = reconGrids[monthKey];
+            if (Array.isArray(grid)) {
+              let col0 = 0;
+              for (let i = 0; i < colLet.length; i++) {
+                col0 = col0 * 26 + (colLet.charCodeAt(i) - 64);
+              }
+              col0 -= 1;
+              const row0 = parseInt(rowStr, 10) - 1;
+              if (row0 >= 0 && col0 >= 0) {
+                return toNumOrZero(grid[row0]?.[col0]);
+              }
+            }
+          }
+        }
         return null;
       },
       { strictNoSheetCoords: true }
@@ -1217,6 +1239,26 @@ export function computeCash({
     if (f.startsWith("=")) {
       const arith = evalSafeArithmeticFormula_(f);
       if (arith !== null) return { ok: true, value: arith };
+      if (/IMPORTRANGE/i.test(f) && reconGrids && fyCalendar) {
+        const compIr = compileA1FormulaToSemantic(f, {
+          contextTab: "Cash",
+          fyCalendar,
+          rowIndex1: rowNum || null,
+          colIndex0: m + 1,
+        });
+        if (
+          compIr.ok &&
+          compIr.semanticFormula &&
+          compIr.semanticFormula.startsWith("=") &&
+          Array.isArray(compIr.unresolvedRefs) &&
+          compIr.unresolvedRefs.length === 0
+        ) {
+          const evIr = evalCashSemanticExpr_(compIr.semanticFormula, m);
+          if (evIr.ok && Number.isFinite(evIr.value)) {
+            return { ok: true, value: evIr.value };
+          }
+        }
+      }
       // Prefer full-precision raw_value over 2dp-rounded numeric_value when custom/IMPORTRANGE formula exists
       if (!isBlankCell_(entry.raw_value)) {
         return { ok: true, value: toNumOrZero(entry.raw_value) };

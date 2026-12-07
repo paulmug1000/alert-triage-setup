@@ -22,6 +22,9 @@ import {
   reconstructHeaderArrayFromSparse_,
   NOTE_COL_INDICES_2C,
   ROLLUP_CALCS_COL_SET,
+  LIVE_VECTOR_CALCS_COL_SET,
+  buildLiveJobCalcsLookupFromBundle,
+  resolveLiveJobCalcsRow,
   getInvoiceSlotDefs_,
   getExpenseSlotDefs_,
   extractJobAddedMeta,
@@ -322,6 +325,7 @@ export function buildTypedJobReadRecordsFromBundle(
   const rowsByRowNum = new Map();
   const notesByRowCol = {};
   let maxRowNum = 1;
+  const liveCalcsLookup = useCalcsTab ? buildLiveJobCalcsLookupFromBundle(bundle, tabName) : null;
 
   for (const pj of placedJobs) {
     const {
@@ -357,12 +361,14 @@ export function buildTypedJobReadRecordsFromBundle(
     const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
     const rawExtraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
     const extraFields = { ...rawExtraFields };
+    const periodIdByBaseOff = new Map();
     for (const p of periods) {
       const pIdx = Number(p.period_index);
       const off =
         Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx)
           ? periodBaseOffByIdx.get(pIdx)
           : Number(p.period_index || 0) + 1;
+      if (p?.id && !periodIdByBaseOff.has(off)) periodIdByBaseOff.set(off, p.id);
       const span =
         Number.isInteger(pIdx) && periodSpanByIdx?.has(pIdx)
           ? Math.max(1, periodSpanByIdx.get(pIdx))
@@ -568,7 +574,23 @@ export function buildTypedJobReadRecordsFromBundle(
         if (calcsRollups && typeof calcsRollups === "object") {
           for (const [ck, cv] of Object.entries(calcsRollups)) {
             const c = parseInt(ck, 10);
-            if (!Number.isInteger(c) || !ROLLUP_CALCS_COL_SET.has(c)) continue;
+            if (!Number.isInteger(c) || !ROLLUP_CALCS_COL_SET.has(c) || LIVE_VECTOR_CALCS_COL_SET.has(c)) continue;
+            if (Number.isInteger(maxColLimit) && c > maxColLimit) continue;
+            if (isNonEmptyCell_(cv)) rawCellsMap[c] = cv;
+          }
+        }
+      }
+      if (useCalcsTab && liveCalcsLookup) {
+        const liveCols = resolveLiveJobCalcsRow(
+          liveCalcsLookup,
+          job.id,
+          off,
+          off > 0 ? (periodIdByBaseOff.get(off) || null) : null
+        );
+        if (liveCols) {
+          for (const [ck, cv] of Object.entries(liveCols)) {
+            const c = parseInt(ck, 10);
+            if (!Number.isInteger(c)) continue;
             if (Number.isInteger(maxColLimit) && c > maxColLimit) continue;
             if (isNonEmptyCell_(cv)) rawCellsMap[c] = cv;
           }

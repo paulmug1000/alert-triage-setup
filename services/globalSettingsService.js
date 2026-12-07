@@ -527,7 +527,9 @@ export async function saveGlobalSettings({
 
   const { data: clientRows, error: clientsErr } = await sb
     .from("clients")
-    .select("id, client_name, status, master_mode, client_mode, master_sheet_id, client_sheet_id, phase9_calc_mode, metadata");
+    .select(
+      "id, client_name, status, master_mode, client_mode, master_sheet_id, client_sheet_id, recon_sheet_id, phase9_calc_mode, master_compute_mode, comparison_exec_mode, metadata"
+    );
   if (clientsErr) {
     throw new Error(`Failed loading clients for propagation: ${clientsErr.message}`);
   }
@@ -700,6 +702,28 @@ export async function saveGlobalSettings({
             persist: true,
           });
           propagation.recalculatedClients++;
+          await import("./nativeClientCalcService.js")
+            .then(({ invalidateClientNativeCalcCache }) => invalidateClientNativeCalcCache(client.client_name))
+            .catch(() => {});
+          await import("./nativeMasterComparisonService.js")
+            .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
+              invalidateClientNativeMasterCompCache(client.client_name);
+              const mMode = String(client.master_compute_mode || client.metadata?.master_compute_mode || "").toLowerCase();
+              const cMode = String(client.comparison_exec_mode || client.metadata?.comparison_exec_mode || "").toLowerCase();
+              if (mMode === "native" || mMode === "shadow" || cMode === "relational") {
+                await computeAndPersistNativeMasterComparisons(
+                  {
+                    clientId: client.id,
+                    clientName: client.client_name,
+                    reconSheetId: client.recon_sheet_id || "",
+                    masterComputeMode: mMode,
+                    comparisonExecMode: cMode,
+                  },
+                  { domains: ["dir"], source: "db" }
+                ).catch(() => {});
+              }
+            })
+            .catch(() => {});
           if (String(client.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live") {
             const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
             scheduleOutboundSheetBridgeSync(client.client_name, [

@@ -5,7 +5,7 @@ import { extractSheetIdFromUrl } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
-import { toSheetDateFormat } from "../utils/helpers.js";
+import { toSheetDateFormat, parseAccountingFloat } from "../utils/helpers.js";
 import { projectPhase8ModelToTabGrid } from "./relationalJobsService.js";
 import { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle } from "./relationalInputsService.js";
 import { preloadClientRelationalJobsBundle, buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
@@ -87,20 +87,12 @@ function isFormulaStr_(val) {
 }
 
 export function parseNumericOrDefault_(val, fallback = 0) {
-  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
-  const s = String(val ?? "").replace(/[£$€,\s]/g, "").trim();
-  if (!s || s === "-") return fallback;
-  const n = Number(s);
-  return Number.isFinite(n) ? n : fallback;
+  const n = parseAccountingFloat(val, { stripPercent: false, strict: true });
+  return n !== null ? n : fallback;
 }
 
 export function parseNullableNumeric_(val) {
-  if (val === "" || val === null || val === undefined) return null;
-  if (typeof val === "number") return Number.isFinite(val) ? val : null;
-  const s = String(val).replace(/[£$€,\s%]/g, "").trim();
-  if (!s || s === "-") return null;
-  const n = Number(s);
-  return Number.isFinite(n) ? n : null;
+  return parseAccountingFloat(val, { stripPercent: true, strict: true });
 }
 
 export function parseNullableLikelihood_(val) {

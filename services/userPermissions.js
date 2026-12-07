@@ -1,4 +1,5 @@
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
+import { parseFormattedNumericInput } from "../utils/helpers.js";
 import { redisClient, withRedisTimeout } from "./redisClient.js";
 import {
   getSupabaseAdmin,
@@ -886,6 +887,12 @@ export function sanitizeFormulaInput(val) {
   if (!trimmed) return val;
   // If it's a valid finite number, it is safe (e.g. "-500", "+25.5")
   if (!isNaN(Number(trimmed))) return val;
+  // If it's a signed currency/comma-formatted number (e.g. "-£974", "-1,500", "+£500"),
+  // normalize to a clean finite numeric string instead of escaping as forced text.
+  if (/^[+-]/.test(trimmed)) {
+    const parsed = parseFormattedNumericInput(trimmed, { allowPlain: true, allowParens: false });
+    if (parsed !== null) return String(parsed);
+  }
   // If it starts with formula trigger characters or a leading single quote that Google Sheets strips on USER_ENTERED, neutralize it
   if (/^[\s'’]*[=+\-@]/.test(val)) {
     return `'${val.replace(/^[\s'’]+/, "")}`;

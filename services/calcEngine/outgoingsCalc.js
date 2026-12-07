@@ -22,6 +22,7 @@
 
 import { parseDateToExcelSerial, computeContractorCashScheduleFromEntries } from "./jobVectors.js";
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
+import { parseAccountingFloat } from "../../utils/helpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/outgoingsCalc.js is server-only and must not be imported in client code.");
@@ -57,16 +58,8 @@ export function blanks36() {
 }
 
 export function toNumOrZero(val) {
-  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
-  if (val === null || val === undefined || val === "" || typeof val === "boolean") return 0;
-  const s = String(val).trim();
-  if (!s || s.startsWith("#") || s.startsWith("=")) return 0;
-  const pct = s.endsWith("%");
-  const cleaned = s.replace(/[£$€,\s%]/g, "");
-  if (!cleaned) return 0;
-  const n = Number(cleaned);
-  if (!Number.isFinite(n)) return 0;
-  return pct ? n / 100 : n;
+  const n = parseAccountingFloat(val, { stripPercent: true, strict: true });
+  return n !== null ? n : 0;
 }
 
 function isBlankCell_(v) {

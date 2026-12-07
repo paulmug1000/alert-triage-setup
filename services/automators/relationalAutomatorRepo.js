@@ -1356,6 +1356,7 @@ export async function loadPureAutomatorRepo(
 
     async commit({
       skipRecompute = false,
+      forceRecompute = false,
       skipComparisonRecompute = false,
       comparisonDomains = [],
       dirtyBridgeTabs = [],
@@ -1460,6 +1461,9 @@ export async function loadPureAutomatorRepo(
         ceDeletes: ceDeletes.length,
         nbBgColorsDirty: nbOutgoingsRollupsDirty,
         nbOutgoingsRollupsDirty,
+        hasEntityMutations,
+        dirtyJobTabs: [...dirtyJobTabs],
+        outgoingItemsDirty,
       };
 
       if (dryRun) return summary;
@@ -1561,6 +1565,12 @@ export async function loadPureAutomatorRepo(
         String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off" ||
         Boolean(ctx?._suppressBridgeOutbound);
 
+      const bridgeTabsSet = new Set([
+        ...dirtyBridgeTabs,
+        ...(dirtyJobTabs.size > 0 ? [...dirtyJobTabs] : []),
+        ...(outgoingItemsDirty ? ["Outgoings", "OutgNotes"] : []),
+      ]);
+
       if (!effectiveBridgeOff) {
         if (dirtyJobTabs.size > 0) {
           await repackClientBridgeLayoutMap(ctx, {
@@ -1570,14 +1580,6 @@ export async function loadPureAutomatorRepo(
         }
         if (stagedStructuralRequests.length > 0) {
           await recordBridgeStructuralRequests(clientName, stagedStructuralRequests).catch(() => {});
-        }
-        const bridgeTabsSet = new Set([
-          ...dirtyBridgeTabs,
-          ...(dirtyJobTabs.size > 0 ? [...dirtyJobTabs] : []),
-          ...(outgoingItemsDirty ? ["Outgoings", "OutgNotes"] : []),
-        ]);
-        if (bridgeTabsSet.size > 0) {
-          scheduleOutboundSheetBridgeSync(clientName, [...bridgeTabsSet]);
         }
       }
 
@@ -1611,7 +1613,7 @@ export async function loadPureAutomatorRepo(
       stagedStructuralRequests.length = 0;
 
       try {
-        if (hasEntityMutations && !skipRecompute) {
+        if ((hasEntityMutations || forceRecompute) && !skipRecompute) {
           await recalculateClientPureRelational({
             clientId,
             clientName,
@@ -1620,6 +1622,10 @@ export async function loadPureAutomatorRepo(
           invalidateMasterEngineCache(clientName, "client", null, { invalidateSheetContext: false });
           invalidateClientNativeCalcCache(clientName);
           invalidateClientNativeMasterCompCache(clientName);
+        }
+
+        if (!effectiveBridgeOff && !skipRecompute && bridgeTabsSet.size > 0) {
+          scheduleOutboundSheetBridgeSync(clientName, [...bridgeTabsSet]);
         }
 
         if (!skipComparisonRecompute && Array.isArray(comparisonDomains) && comparisonDomains.length > 0) {

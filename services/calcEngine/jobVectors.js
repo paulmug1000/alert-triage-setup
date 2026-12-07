@@ -904,6 +904,7 @@ export function computeJobVectors({
           tabType: "confirmed",
           isChildRow: true,
           rowOffset: off,
+          periodId: periodRec?.id || null,
           customerName,
           jobName,
           customerJobKey: `${customerName.toLowerCase()}|${jobName.toLowerCase()}`,

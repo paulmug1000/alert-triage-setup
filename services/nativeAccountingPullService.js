@@ -1446,7 +1446,7 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
       await saveVirtualTabGrid_(ctx, "master", "InvFromApp", nextGrid, nextGrid, {}).catch(() => { });
     }
     invalidateClientRelationalMasterCache(ctx.clientName);
-    if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow")) {
+    if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational")) {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["inv"] }).catch(() => { });
     }
   }
@@ -3108,7 +3108,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
       ).catch(() => { });
     }
     invalidateClientRelationalMasterCache(ctx.clientName);
-    if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow")) {
+    if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational")) {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"] }).catch(() => { });
     }
   }
@@ -3532,7 +3532,7 @@ export async function pullNativeProfitAndLoss(ctx, options = {}) {
       }
     }
     await stampMasterCompTimestamp(ctx, "PLComp", "C1", nowDate);
-    if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow") {
+    if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational") {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"] }).catch(() => { });
     }
   }
@@ -3623,7 +3623,7 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
 
   if (persistToDb) {
     await persistPlGridToRelationalTable_(ctx, "Year0PLFromApp", nextGrid);
-    if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow") {
+    if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational") {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"] }).catch(() => { });
     }
   }
@@ -3868,7 +3868,7 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
 
   if (options.persistToDb !== false) {
     await persistPlGridToRelationalTable_(ctx, "PLFromApp", nextGrid);
-    if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow") {
+    if (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational") {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"] }).catch(() => { });
     }
   }
@@ -3955,6 +3955,10 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
     if (ctx.connectorPullMode !== "native") {
       await saveVirtualTabGrid_(ctx, "master", "KeyInfo", keyInfoGrid, keyInfoGrid, {}).catch(() => { });
     }
+    invalidateClientRelationalMasterCache(ctx.clientName);
+    await import("./nativeMasterComparisonService.js")
+      .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(ctx.clientName))
+      .catch(() => {});
   }
 
   return {

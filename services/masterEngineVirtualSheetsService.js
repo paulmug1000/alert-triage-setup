@@ -75,54 +75,7 @@ import {
   syncPhase2RelationalJobsIfEnabled_,
   syncPhase3OperatingInputsIfEnabled_,
 } from "./masterEngineRecomputeService.js";
-
-const CASH_GRAY_ROWS = new Set([6, 8, 10, 12, 14, 16, 19, 21, 24, 26, 28, 29, 35]);
-
-const CASH_CREAM_R18_60_COLS = new Set([2, 9, 10, 31, 32, 33, 34, 35, 36]);
-
-const CASH_CREAM_R20_COLS = new Set([19, 20, 23, 25]);
-
-const CASH_CREAM_R62_COLS = new Set([2, 19, 20]);
-
-function getCashEffectiveFormat_(r0, c0) {
-  const isBold =
-    r0 === 0 ||
-    r0 === 3 ||
-    r0 === 33 ||
-    r0 === 44 ||
-    r0 === 75 ||
-    (c0 === 0 && (r0 === 1 || r0 === 35 || r0 === 42));
-
-  let bg = { red: 1, green: 1, blue: 1 };
-  if (r0 === 0 && c0 <= 36) {
-    bg = { red: 56 / 255, green: 118 / 255, blue: 29 / 255 };
-  } else if ((r0 === 33 || r0 === 75) && c0 <= 36) {
-    bg = { red: 207 / 255, green: 226 / 255, blue: 243 / 255 };
-  } else if (CASH_GRAY_ROWS.has(r0) && c0 >= 1 && c0 <= 36) {
-    bg = { red: 239 / 255, green: 239 / 255, blue: 239 / 255 };
-  } else if (r0 === 3) {
-    if (c0 === 1) bg = { red: 1, green: 1, blue: 0 };
-    else if (c0 === 10 || c0 === 11) bg = { red: 234 / 255, green: 209 / 255, blue: 220 / 255 };
-  } else if ((r0 === 7 || r0 === 11 || r0 === 15) && c0 === 1) {
-    bg = { red: 1, green: 1, blue: 0 };
-  } else if (r0 === 18 || r0 === 60) {
-    if (c0 === 1) bg = { red: 1, green: 1, blue: 0 };
-    else if (CASH_CREAM_R18_60_COLS.has(c0)) bg = { red: 1, green: 242 / 255, blue: 204 / 255 };
-  } else if (r0 === 20) {
-    if (c0 === 1 || c0 === 2) bg = { red: 1, green: 1, blue: 0 };
-    else if (CASH_CREAM_R20_COLS.has(c0)) bg = { red: 1, green: 242 / 255, blue: 204 / 255 };
-  } else if (r0 === 44 && (c0 === 1 || c0 === 10 || c0 === 11)) {
-    bg = { red: 234 / 255, green: 209 / 255, blue: 220 / 255 };
-  } else if (r0 === 62) {
-    if (c0 === 1) bg = { red: 1, green: 1, blue: 0 };
-    else if (CASH_CREAM_R62_COLS.has(c0)) bg = { red: 1, green: 242 / 255, blue: 204 / 255 };
-  }
-
-  return {
-    backgroundColor: bg,
-    textFormat: { bold: isBold },
-  };
-}
+import { getCashEffectiveFormat } from "../utils/cashEffectiveFormat.js";
 
 /**
  * Intercepts Google Sheets v4 API calls from sheetsClient.js when a client's
@@ -1760,7 +1713,7 @@ export async function handleVirtualSheetsCall({
                 const noteStr = t.notes_grid?.[noteKey] || "";
                 const baseEffFmt =
                   t.tab_name === "Cash"
-                    ? getCashEffectiveFormat_(absR, absC)
+                    ? getCashEffectiveFormat(absR, absC, { cellValue: cellVal, displayValue: dispVal, valuesGrid: t.values_grid })
                     : { backgroundColor: { red: 1, green: 1, blue: 1 } };
                 const savedBg = t.notes_grid?.__bg_colors?.[`${absR}:${absC}`];
                 const effFmt = savedBg ? { ...baseEffFmt, backgroundColor: savedBg } : baseEffFmt;

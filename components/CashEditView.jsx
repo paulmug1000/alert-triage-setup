@@ -17,6 +17,13 @@ import {
   getCashRowMeta,
   isCashCellEditableByRowKey,
 } from "../utils/cashRowKeys";
+import {
+  getCashEffectiveFormat,
+  cashRgbToCss,
+  isCashResolvedGreenCss,
+} from "../utils/cashEffectiveFormat";
+
+const CASH_CF_ROW_NUMS = [4, 19, 21, 45, 61, 62, 63, 64, 65, 66, 67, 68];
 
 export function colIdxToLetter(colIdx) {
   let temp = colIdx + 1;
@@ -472,6 +479,25 @@ export default function CashEditView({
         const t2Open = parseNum(updated[`t2_opening_balance_${c}`]?.formattedValue);
         updated[`t2_closing_balance_${c}`] = { ...updated[`t2_closing_balance_${c}`], formattedValue: formatMoney(t2Open + t2Net) };
       }
+
+      const prevActualForPink = c > 1 ? updated[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${c - 1}`]?.formattedValue : "";
+      for (const rNum of CASH_CF_ROW_NUMS) {
+        const rk = cashRowNumToKey(rNum);
+        const cellKey = rk ? `${rk}_${c}` : "";
+        if (!cellKey || !updated[cellKey]) continue;
+        if (!isCashResolvedGreenCss(updated[cellKey].bgColor)) {
+          const nextBg = cashRgbToCss(
+            getCashEffectiveFormat(rNum - 1, c, {
+              cellValue: updated[cellKey].formattedValue,
+              prevActualClosingVal: prevActualForPink,
+            }).backgroundColor
+          );
+          updated[cellKey] = {
+            ...updated[cellKey],
+            bgColor: nextBg,
+          };
+        }
+      }
     }
 
     return updated;
@@ -622,7 +648,7 @@ export default function CashEditView({
           ...(existing.colLetter ? { colLetter: existing.colLetter } : {}),
           ...(existing.lineKey ? { lineKey: existing.lineKey } : {}),
           ...(existing.monthKey ? { monthKey: existing.monthKey } : {}),
-          value: updatedVal,
+          value: rawNum,
         });
       }
 

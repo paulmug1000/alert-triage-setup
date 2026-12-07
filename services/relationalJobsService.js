@@ -40,6 +40,7 @@ import {
   getCompilerJobFieldToColMap,
 } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
 import { classifyInvoiceEntityTier, classifyExpenseEntityTier } from "./domain/jobItemsDomainService.js";
+import { computeJobVectors } from "./calcEngine/jobVectors.js";
 import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
@@ -50,6 +51,7 @@ import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
   mapWithConcurrency,
+  parseAccountingFloat,
   parseVariableRetainerTag,
   toSheetDateFormat,
 } from "../utils/helpers.js";
@@ -133,29 +135,12 @@ function normalizeTextKey_(v) {
 }
 
 function parseNumericOrDefault_(val, fallback = 0) {
-  if (val === undefined || val === null || val === "") return fallback;
-  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
-  const s = String(val).trim();
-  if (!s) return fallback;
-  const pct = s.endsWith("%");
-  const cleaned = s.replace(/[£$€,\s%]/g, "");
-  if (!cleaned) return fallback;
-  const num = Number(cleaned);
-  if (!Number.isFinite(num)) return fallback;
-  return pct ? num / 100 : num;
+  const n = parseAccountingFloat(val, { stripPercent: true, strict: true });
+  return n !== null ? n : fallback;
 }
 
 function parseNullableNumeric_(val) {
-  if (val === undefined || val === null || val === "") return null;
-  if (typeof val === "number") return Number.isFinite(val) ? val : null;
-  const s = String(val).trim();
-  if (!s) return null;
-  const pct = s.endsWith("%");
-  const cleaned = s.replace(/[£$€,\s%]/g, "");
-  if (!cleaned) return null;
-  const num = Number(cleaned);
-  if (!Number.isFinite(num)) return null;
-  return pct ? num / 100 : num;
+  return parseAccountingFloat(val, { stripPercent: true, strict: true });
 }
 
 function parseNullableLikelihood_(val) {
@@ -630,6 +615,86 @@ function extractSlotsFromRow_(vRow, fRow, rowNotes, { tabName, rowOffset, r0 = 0
 
 const ROLLUP_CALCS_COLS = [74, 106, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 155, 156, 157, 158, 159, 160, 253, 254, 255, 256, 257, 258, 259, 260, 261, 262];
 export const ROLLUP_CALCS_COL_SET = new Set(ROLLUP_CALCS_COLS);
+export const LIVE_VECTOR_CALCS_COL_SET = new Set([144, 145, 146, 147, 148, 149, 150, 152, 253, 254, 257, 258, 259, 260]);
+
+export function buildLiveJobCalcsLookupFromBundle(bundle, tabName = "Confirmed", { asOfDate = null } = {}) {
+  const byJobOffset = new Map();
+  const byJobPeriodId = new Map();
+  if (!bundle) return { byJobOffset, byJobPeriodId };
+
+  const isPipeline = tabName === "Pipeline";
+  const jobs = isPipeline ? (bundle.jobsByTab?.Pipeline || []) : (bundle.jobsByTab?.Confirmed || []);
+  if (jobs.length === 0) return { byJobOffset, byJobPeriodId };
+
+  const invoices = [];
+  const expenses = [];
+  const retainerPeriods = [];
+  for (const job of jobs) {
+    if (!job?.id) continue;
+    const jInvs = bundle.invoicesByJobId?.get(job.id);
+    if (jInvs?.length) invoices.push(...jInvs);
+    const jExps = bundle.expensesByJobId?.get(job.id);
+    if (jExps?.length) expenses.push(...jExps);
+    const jPeriods = bundle.retainerPeriodsByJobId?.get(job.id);
+    if (jPeriods?.length) retainerPeriods.push(...jPeriods);
+  }
+
+  const vectors = computeJobVectors({
+    jobs,
+    invoices,
+    expenses,
+    retainerPeriods,
+    tenantKeyInfo: bundle.tenantKeyInfo || {},
+    tabType: isPipeline ? "pipeline" : "confirmed",
+    asOfDate,
+  });
+
+  for (const v of vectors || []) {
+    if (!v?.jobId) continue;
+    if (!v.isChildRow) {
+      byJobOffset.set(`${v.jobId}:0`, {
+        144: v.eoRev,
+        145: v.epInc,
+        146: v.eqSerial,
+        147: v.erSerial,
+        148: v.esMonths,
+        149: v.etRevPm,
+        150: v.euIncPm,
+        152: v.ewCostPm,
+        253: v.hasSplit,
+        254: v.totalDays,
+        257: v.ixOrigMonths,
+        258: v.iyOrigBaseRev,
+        259: v.izOrigBaseInc,
+        260: v.totalFlatMonths,
+      });
+    } else {
+      const childCols = {
+        146: v.eqSerial,
+        147: v.erSerial,
+        148: v.esMonths,
+        149: v.etRevPm,
+        150: v.euIncPm,
+        152: v.ewCostPm,
+      };
+      byJobOffset.set(`${v.jobId}:${v.rowOffset}`, childCols);
+      if (v.periodId) {
+        byJobPeriodId.set(`${v.jobId}:${v.periodId}`, childCols);
+      }
+    }
+  }
+
+  return { byJobOffset, byJobPeriodId };
+}
+
+export function resolveLiveJobCalcsRow(liveLookup, jobId, off, periodIdForOff = null) {
+  if (!liveLookup || !jobId) return null;
+  if (off > 0 && periodIdForOff) {
+    const byPeriod = liveLookup.byJobPeriodId?.get(`${jobId}:${periodIdForOff}`);
+    if (byPeriod) return byPeriod;
+  }
+  return liveLookup.byJobOffset?.get(`${jobId}:${off}`) || null;
+}
 
 function captureNonSlotRowIntoJob_(vRow, fRow, rowNotes, job, { tabName, rowOffset, calcsRow = null, dateCellsMap = null, r0 = 0 }) {
   const revCalcStart = tabName === "Confirmed" ? 62 : 60;
@@ -4326,12 +4391,25 @@ export async function preloadClientRelationalJobsBundle(
         ? "pipeline"
         : null;
 
-  let clMetaResp, jobs, invoices, expenses, series, retainerPeriods, layoutRows;
+  let clMetaResp, tenantKeyInfo, jobs, invoices, expenses, series, retainerPeriods, layoutRows;
+  const loadTenantKeyInfoForBundle_ = async () => {
+    try {
+      const { data, error } = await supabase
+        .from("tenant_key_info")
+        .select("vat_rate, uneven_split, date_adjustment_rules, no_end_date_retainer_months")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle();
+      return error ? null : data || null;
+    } catch {
+      return null;
+    }
+  };
   if (tabFilter) {
     const tabNameFilter = tabFilter === "pipeline" ? "Pipeline" : "Confirmed";
     let allInvoices, allExpenses;
-    [clMetaResp, jobs, allInvoices, allExpenses, series, retainerPeriods, layoutRows] = await Promise.all([
+    [clMetaResp, tenantKeyInfo, jobs, allInvoices, allExpenses, series, retainerPeriods, layoutRows] = await Promise.all([
       supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle(),
+      loadTenantKeyInfoForBundle_(),
       fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId, { tabType: tabFilter }),
       fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_job_expenses", ctx.clientId),
@@ -4345,8 +4423,9 @@ export async function preloadClientRelationalJobsBundle(
     invoices = jobIdSet.size > 0 ? allInvoices.filter((r) => jobIdSet.has(r.job_id)) : [];
     expenses = jobIdSet.size > 0 ? allExpenses.filter((r) => jobIdSet.has(r.job_id)) : [];
   } else {
-    [clMetaResp, jobs, invoices, expenses, series, retainerPeriods, layoutRows] = await Promise.all([
+    [clMetaResp, tenantKeyInfo, jobs, invoices, expenses, series, retainerPeriods, layoutRows] = await Promise.all([
       supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle(),
+      loadTenantKeyInfoForBundle_(),
       fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId),
       fetchAllRowsForClient_(supabase, "pulse_job_expenses", ctx.clientId),
@@ -4410,6 +4489,7 @@ export async function preloadClientRelationalJobsBundle(
   return {
     ctx,
     clientId: ctx.clientId,
+    tenantKeyInfo: tenantKeyInfo || null,
     tabHeaders,
     jobsByTab: { Confirmed: confirmedJobs, Pipeline: pipelineJobs },
     invoicesByJobId,
@@ -4581,6 +4661,7 @@ export function buildRelationalFormattedTabRowsFromBundle(
 
   const rows = [trimmedHeader];
   const notesByRowCol = {};
+  const liveCalcsLookup = useCalcsTab ? buildLiveJobCalcsLookupFromBundle(bundle, tabName) : null;
 
   for (const pj of placedJobs) {
     const { job, jobPin, baseRow, maxChild: maxOff, periods, periodBaseOffByIdx, periodSpanByIdx, mappedInvMeta, mappedExpMeta } = pj;
@@ -4607,11 +4688,13 @@ export function buildRelationalFormattedTabRowsFromBundle(
     const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
     const rawExtraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
     const extraFields = { ...rawExtraFields };
+    const periodIdByBaseOff = new Map();
     for (const p of periods) {
       const pIdx = Number(p.period_index);
       const off = Number.isInteger(pIdx) && periodBaseOffByIdx.has(pIdx)
         ? periodBaseOffByIdx.get(pIdx)
         : (Number(p.period_index || 0) + 1);
+      if (p?.id && !periodIdByBaseOff.has(off)) periodIdByBaseOff.set(off, p.id);
       const span = Number.isInteger(pIdx) && periodSpanByIdx?.has(pIdx)
         ? Math.max(1, periodSpanByIdx.get(pIdx))
         : 1;
@@ -4809,9 +4892,27 @@ export function buildRelationalFormattedTabRowsFromBundle(
         if (calcsRollups && typeof calcsRollups === "object") {
           for (const [ck, cv] of Object.entries(calcsRollups)) {
             const c = parseInt(ck, 10);
-            if (!Number.isInteger(c) || !ROLLUP_CALCS_COL_SET.has(c)) continue;
+            if (!Number.isInteger(c) || !ROLLUP_CALCS_COL_SET.has(c) || LIVE_VECTOR_CALCS_COL_SET.has(c)) continue;
             if (Number.isInteger(maxColLimit) && c > maxColLimit) continue;
             rawRow[c] = cv;
+          }
+        }
+      }
+      if (useCalcsTab && liveCalcsLookup) {
+        const liveCols = resolveLiveJobCalcsRow(
+          liveCalcsLookup,
+          job.id,
+          off,
+          off > 0 ? (periodIdByBaseOff.get(off) || null) : null
+        );
+        if (liveCols) {
+          for (const [ck, cv] of Object.entries(liveCols)) {
+            const c = parseInt(ck, 10);
+            if (!Number.isInteger(c)) continue;
+            if (Number.isInteger(maxColLimit) && c > maxColLimit) continue;
+            if (isNonEmptyCell_(cv)) {
+              rawRow[c] = cv;
+            }
           }
         }
       }

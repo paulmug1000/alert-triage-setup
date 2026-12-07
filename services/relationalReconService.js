@@ -21,6 +21,7 @@ import {
   clearRangeInGrid2D_,
   recomputeReconTabFormulasSync_,
   bumpCrossInstanceTabRevision_,
+  commitDirectRelationalProjectionToEngine_,
   hashTabNameToSheetId_,
 } from "./masterEngineService.js";
 import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
@@ -1084,7 +1085,13 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
       .upsert(cfgPayload, { onConflict: "client_id" });
     if (cfgErr) throw new Error(`pulse_recon_configs upsert failed: ${cfgErr.message}`);
 
-    if (ctx.masterComputeMode === "native" && rebuiltPlAddsGrid.length > 0 && !options.skipNativeCompRefresh) {
+    if (
+      (ctx.masterComputeMode === "native" ||
+        ctx.masterComputeMode === "shadow" ||
+        ctx.comparisonExecMode === "relational") &&
+      rebuiltPlAddsGrid.length > 0 &&
+      !options.skipNativeCompRefresh
+    ) {
       try {
         const {
           syncMasterContextGridsToConfig,
@@ -2599,6 +2606,33 @@ async function mutateReconPeriodGridDirect_(ctx, monthKey, mutateFn, options = {
       ctx.masterSheetId,
       options.pmaCacheScopes || ["cash", "views"]
     ).catch(() => {});
+
+    if (!options.skipCashRecompute) {
+      try {
+        const { data: cashAdjRefs, error: refErr } = await supabase
+          .from("pulse_cash_adjustments")
+          .select("id, formula, semantic_formula")
+          .eq("client_id", ctx.clientId)
+          .or(`formula.ilike.%IMPORTRANGE%${cleanTab}%,semantic_formula.ilike.%recon.${cleanTab}.cell:%`)
+          .limit(1);
+        if (!refErr && Array.isArray(cashAdjRefs) && cashAdjRefs.length > 0) {
+          const fullCtx =
+            ctx.phase9CalcMode || ctx.sheetBridgeMode
+              ? ctx
+              : (await resolveSupabaseSheetContext({
+                  spreadsheetId: ctx.clientSheetId || ctx.reconSheetId,
+                  clientName: ctx.clientName,
+                }).catch(() => null)) || ctx;
+          if (fullCtx?.clientId) {
+            await commitDirectRelationalProjectionToEngine_(fullCtx, ["Cash"], {
+              skipPrimaryRelationalInputsSync: true,
+            });
+          }
+        }
+      } catch (cashErr) {
+        console.warn(`[relationalReconService] Cash recompute hook warning (${ctx.clientName} ${cleanTab}):`, cashErr?.message || cashErr);
+      }
+    }
 
     return { periodRow: parsed.periodRow, items: parsed.items, ctx };
   });

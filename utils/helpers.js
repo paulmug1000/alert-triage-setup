@@ -952,6 +952,87 @@ export function filterClientsForUser(allClients, user) {
   });
 }
 
+const FORMATTED_NUM_MANTISSA =
+  "(?:0(?:\\.\\d+)?|[1-9]\\d{0,2}(?:,\\d{3})+(?:\\.\\d+)?|[1-9]\\d*(?:\\.\\d+)?|\\.\\d+)";
+const FORMATTED_PAREN_NUM_RE = new RegExp(
+  `^\\(\\s*(?:[£$€]\\s*)?${FORMATTED_NUM_MANTISSA}\\s*\\)$`
+);
+const FORMATTED_CURRENCY_NUM_RE = new RegExp(
+  `^(?:([+-])\\s*[£$€]\\s*|[£$€]\\s*([+-])?\\s*)${FORMATTED_NUM_MANTISSA}$`
+);
+const FORMATTED_COMMA_NUM_RE = /^([+-])?\s*([1-9]\d{0,2}(?:,\d{3})+(?:\.\d+)?)$/;
+const FORMATTED_PLAIN_NUM_RE = /^([+-])?(?:0(?:\.\d+)?|[1-9]\d*(?:\.\d+)?|\.\d+)$/;
+
+/**
+ * Strictly parses currency-formatted, comma-grouped, accounting-parenthesized,
+ * or signed numeric strings into a finite JS number (or null if invalid).
+ * Rejects leading-zero codes (e.g. "0012"), double signs, formulas, and text.
+ */
+export function parseFormattedNumericInput(val, { allowPlain = false, allowParens = true } = {}) {
+  if (typeof val === "number") return Number.isFinite(val) ? (val === 0 ? 0 : val) : null;
+  if (typeof val !== "string") return null;
+  const trimmed = val.trim();
+  if (!trimmed || trimmed.startsWith("'") || trimmed.startsWith("=")) return null;
+
+  if (allowParens && FORMATTED_PAREN_NUM_RE.test(trimmed)) {
+    const cleaned = trimmed.replace(/[()£$€,\s]/g, "");
+    const n = Number(cleaned);
+    if (Number.isFinite(n)) return n === 0 ? 0 : -Math.abs(n);
+    return null;
+  }
+
+  const curMatch = FORMATTED_CURRENCY_NUM_RE.exec(trimmed);
+  if (curMatch) {
+    const sign = curMatch[1] || curMatch[2] || "";
+    const cleaned = trimmed.replace(/[£$€,\s+-]/g, "");
+    const n = Number(cleaned);
+    if (Number.isFinite(n)) {
+      const signed = sign === "-" ? -Math.abs(n) : Math.abs(n);
+      return signed === 0 ? 0 : signed;
+    }
+    return null;
+  }
+
+  const commaMatch = FORMATTED_COMMA_NUM_RE.exec(trimmed);
+  if (commaMatch) {
+    const sign = commaMatch[1] || "";
+    const n = Number(commaMatch[2].replace(/,/g, ""));
+    if (Number.isFinite(n)) {
+      const signed = sign === "-" ? -Math.abs(n) : Math.abs(n);
+      return signed === 0 ? 0 : signed;
+    }
+    return null;
+  }
+
+  if (allowPlain && FORMATTED_PLAIN_NUM_RE.test(trimmed)) {
+    const n = Number(trimmed);
+    if (Number.isFinite(n)) return n === 0 ? 0 : n;
+  }
+
+  return null;
+}
+
+/**
+ * Parses numeric strings with optional currency symbols (£/$/€), comma grouping,
+ * percentages, and accounting parentheses (e.g. "(£500)" -> -500).
+ */
+export function parseAccountingFloat(val, { stripPercent = false, strict = false } = {}) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : null;
+  if (val === null || val === undefined || val === "" || typeof val === "boolean") return null;
+  const s = String(val).trim();
+  if (!s || s === "-" || s.startsWith("#") || s.startsWith("=")) return null;
+  const isParen = /^\([^)]+\)$/.test(s);
+  const inner = isParen ? s.slice(1, -1).trim() : s;
+  if (isParen && inner.includes("-")) return null;
+  const pct = stripPercent && inner.endsWith("%");
+  const cleaned = inner.replace(stripPercent ? /[£$€,\s%]/g : /[£$€,\s]/g, "");
+  if (!cleaned || cleaned === "-" || cleaned === "+") return null;
+  const n = strict ? Number(cleaned) : parseFloat(cleaned);
+  if (!Number.isFinite(n)) return null;
+  const signed = isParen ? (n === 0 ? 0 : -Math.abs(n)) : n;
+  return pct ? signed / 100 : signed;
+}
+
 /**
  * Sanitize user inputs to prevent CSV / Spreadsheet formula injection (CWE-1236).
  * Neutralizes strings starting with =, +, -, @ by prefixing with a single quote ',
@@ -963,6 +1044,12 @@ export function sanitizeFormulaInput(val) {
   if (!trimmed) return val;
   // If it's a valid finite number, it is safe (e.g. "-500", "+25.5")
   if (!isNaN(Number(trimmed))) return val;
+  // If it's a signed currency/comma-formatted number (e.g. "-£974", "-1,500", "+£500"),
+  // normalize to a clean finite numeric string instead of escaping as forced text.
+  if (/^[+-]/.test(trimmed)) {
+    const parsed = parseFormattedNumericInput(trimmed, { allowPlain: true, allowParens: false });
+    if (parsed !== null) return String(parsed);
+  }
   // If it starts with formula trigger characters (including after leading whitespace or quotes), neutralize it
   if (/^[\s'’]*[=+\-@]/.test(val)) {
     return `'${val.replace(/^[\s'’]+/, "")}`;

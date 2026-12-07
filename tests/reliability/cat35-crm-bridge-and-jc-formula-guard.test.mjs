@@ -384,3 +384,210 @@ test("Cat35.3: commitInboundBridgeMergesDirect does not map Job Costing '0:10'/'
   assert.ok(storedJob.semantic_formulas?.jc_contractor_costs, "jc_contractor_costs ('0:10') should compile properly");
   assert.ok(storedJob.semantic_formulas?.jc_equiv_days, "jc_equiv_days ('0:12') should compile properly");
 });
+
+test("Cat35.4: spreadsheet CRM bridge circuit breaker recovers UUIDs from crm_deals_raw when bridge grid is empty", async () => {
+  const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.tenant_key_info[0].crm_tool = "Excel";
+  f.tables.tenant_key_info[0].crm_connection_config = {
+    excel: {
+      driveId: "drive_excel_1",
+      fileId: "file_excel_1",
+      worksheetName: "Pipeline",
+      columnRow: "1",
+      keyHeaders: "Client,Job,Value,Start,End,Status",
+    },
+  };
+
+  const existingUuid1 = makeSyntheticUuid(9531);
+  const existingUuid2 = makeSyntheticUuid(9532);
+
+  const kiGrid = Array.from({ length: 45 }, () => Array(25).fill(""));
+  kiGrid[7][16] = "Excel";
+  kiGrid[35][23] = "drive_excel_1";
+  kiGrid[36][23] = "file_excel_1";
+  kiGrid[37][23] = "Pipeline";
+  kiGrid[39][23] = "1";
+  kiGrid[40][23] = "Client,Job,Value,Start,End,Status";
+
+  const crmHeaders = ["Client", "Job", "Value", "Start", "End", "Status", "System ID (Do Not Edit)"];
+  f.tables.pulse_master_sync_configs = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      master_key_info_grid: kiGrid,
+      data_chg_alert_grid: [],
+      crm_raw_headers: crmHeaders,
+      crm_google_bridge_grid: [],
+      crm_excel_bridge_grid: [], // Simulate unexpectedly empty bridge grid
+    },
+  ];
+  f.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(9533),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      external_id: existingUuid1,
+      deal_name: "Retainer Alpha",
+      company_name: "Acme Corp",
+      project_code: existingUuid1,
+      revenue: 5000,
+      sheet_row_num: 2,
+      sort_order: 2,
+      source_record_key: "Acme Corp|acme corp|retainer alpha",
+      raw_row: ["Acme Corp", "Retainer Alpha", 5000, "1-Dec-26", "31-Mar-27", "80%", existingUuid1],
+    },
+    {
+      id: makeSyntheticUuid(9534),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      external_id: existingUuid2,
+      deal_name: "Advisory Launch",
+      company_name: "Beta Ltd",
+      project_code: existingUuid2,
+      revenue: 12000,
+      sheet_row_num: 3,
+      sort_order: 3,
+      source_record_key: "Beta Ltd|beta ltd|advisory launch",
+      raw_row: ["Beta Ltd", "Advisory Launch", 12000, "15-Jan-27", "30-Apr-27", "50%", existingUuid2],
+    },
+  ];
+  f.tables.master_sheet_grids = [];
+
+  const harness = makeStrictHarness(f);
+  const ctx = {
+    clientId: f.clientId,
+    clientName: f.clientName,
+    masterSheetId: f.masterSheetId,
+    clientSheetId: f.clientSheetId,
+    clientMode: "supabase",
+    phase9CalcMode: "pure_relational",
+    connectorPullMode: "native",
+    stage1ReadMode: "pure_entity",
+    gridStorageRetired: true,
+  };
+
+  const excelUsedRangePayload = {
+    text: [
+      ["Client", "Job", "Value", "Start", "End", "Status"],
+      ["Acme Corp", "Retainer Alpha", "5000", "1-Dec-26", "31-Mar-27", "80%"],
+      ["Beta Ltd", "Advisory Launch", "12000", "15-Jan-27", "30-Apr-27", "50%"],
+    ],
+  };
+  const mockFetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => "application/json" },
+    text: async () => JSON.stringify(excelUsedRangePayload),
+    json: async () => excelUsedRangePayload,
+  });
+
+  const res = await pullNativeCrmDeals(ctx, {
+    tokenOverride: { accessToken: "fake-ms-token" },
+    fetchImpl: mockFetch,
+    persistToDb: true,
+    skipComparisonRecompute: true,
+  });
+  assert.equal(res.success, true);
+
+  const { data: savedCfg } = await harness.supabase
+    .from("pulse_master_sync_configs")
+    .select("crm_excel_bridge_grid")
+    .eq("client_id", f.clientId)
+    .maybeSingle();
+  const savedBridge = savedCfg?.crm_excel_bridge_grid || [];
+  assert.equal(savedBridge.length, 3);
+  const uuidCol = savedBridge[0].indexOf("System ID (Do Not Edit)");
+  assert.ok(uuidCol >= 0);
+  assert.equal(savedBridge[1][uuidCol], existingUuid1, "Recovered Row 1 UUID must match crm_deals_raw");
+  assert.equal(savedBridge[2][uuidCol], existingUuid2, "Recovered Row 2 UUID must match crm_deals_raw");
+});
+
+test("Cat35.5: spreadsheet CRM bridge circuit breaker fails closed when bridge grid is empty and crm_deals_raw has no recoverable System IDs", async () => {
+  const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.tenant_key_info[0].crm_tool = "Excel";
+  f.tables.tenant_key_info[0].crm_connection_config = {
+    excel: {
+      driveId: "drive_excel_1",
+      fileId: "file_excel_1",
+      worksheetName: "Pipeline",
+      columnRow: "1",
+      keyHeaders: "Client,Job,Value,Start,End,Status",
+    },
+  };
+
+  const kiGrid = Array.from({ length: 45 }, () => Array(25).fill(""));
+  kiGrid[7][16] = "Excel";
+  kiGrid[35][23] = "drive_excel_1";
+  kiGrid[36][23] = "file_excel_1";
+  kiGrid[37][23] = "Pipeline";
+  kiGrid[39][23] = "1";
+  kiGrid[40][23] = "Client,Job,Value,Start,End,Status";
+
+  f.tables.pulse_master_sync_configs = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      master_key_info_grid: kiGrid,
+      data_chg_alert_grid: [],
+      crm_raw_headers: ["Client", "Job", "Value", "Start", "End", "Status"], // Missing System ID column
+      crm_google_bridge_grid: [],
+      crm_excel_bridge_grid: [],
+    },
+  ];
+  f.tables.crm_deals_raw = [
+    {
+      id: makeSyntheticUuid(9541),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      external_id: "legacy-1",
+      deal_name: "Retainer Alpha",
+      company_name: "Acme Corp",
+      project_code: "",
+      revenue: 5000,
+      sheet_row_num: 2,
+      sort_order: 2,
+      source_record_key: "Acme Corp|acme corp|retainer alpha",
+      raw_row: ["Acme Corp", "Retainer Alpha", 5000, "1-Dec-26", "31-Mar-27", "80%"],
+    },
+  ];
+  f.tables.master_sheet_grids = [];
+
+  const harness = makeStrictHarness(f);
+  const ctx = {
+    clientId: f.clientId,
+    clientName: f.clientName,
+    masterSheetId: f.masterSheetId,
+    clientSheetId: f.clientSheetId,
+    clientMode: "supabase",
+    phase9CalcMode: "pure_relational",
+    connectorPullMode: "native",
+    stage1ReadMode: "pure_entity",
+    gridStorageRetired: true,
+  };
+
+  let fetchCalled = false;
+  const mockFetch = async () => {
+    fetchCalled = true;
+    throw new Error("Should not fetch when circuit breaker trips");
+  };
+
+  const res = await pullNativeCrmDeals(ctx, {
+    tokenOverride: { accessToken: "fake-ms-token" },
+    fetchImpl: mockFetch,
+    persistToDb: true,
+    skipComparisonRecompute: true,
+  });
+
+  assert.equal(res.success, false);
+  assert.equal(res.blocked, true);
+  assert.equal(res.syncBlocked, true);
+  assert.match(String(res.lastError || ""), /circuit breaker tripped/i);
+  assert.equal(fetchCalled, false, "Must fail closed before fetching external CRM or minting UUIDs");
+
+  const { data: savedCfg } = await harness.supabase
+    .from("pulse_master_sync_configs")
+    .select("crm_excel_bridge_grid")
+    .eq("client_id", f.clientId)
+    .maybeSingle();
+  assert.deepEqual(savedCfg?.crm_excel_bridge_grid || [], []);
+});

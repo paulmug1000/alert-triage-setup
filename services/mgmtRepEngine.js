@@ -35,6 +35,23 @@ const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep
 const EOM_CHART_STORAGE_BUCKET = "eom-report-charts";
 export const MGMT_REP_TEMPLATE_STYLES_KEY = "mgmt_rep_template_styles";
 const TEMPLATE_STYLES_CACHE_TTL_MS = 30000;
+const CURRENT_TEMPLATE_STYLE_DEFAULTS_VERSION = 2;
+const SUBHEAD_WHITE_BG_RANGES = new Set([
+  "A954:C954",
+  "A983:B983",
+  "A1016:C1016",
+  "A1081:D1081",
+  "A1112:D1112",
+  "A1143:D1143",
+]);
+const SUBHEAD_WHITE_BG_COORDS = new Set([
+  "953:0",
+  "982:0",
+  "1015:0",
+  "1080:0",
+  "1111:0",
+  "1142:0",
+]);
 
 let _cachedTemplateStyles = null;
 let _cachedSupabaseStylesPayload = null; // { styles, isCustomised, updatedAt }
@@ -49,6 +66,54 @@ function cloneTemplateStylesObj_(stylesObj) {
   } catch {
     return JSON.parse(JSON.stringify(stylesObj));
   }
+}
+
+function applyTemplateStyleBaselinePatches_(stylesObj) {
+  const patched = cloneTemplateStylesObj_(stylesObj);
+  const version = Number(patched?.styleDefaultsVersion || 0);
+  if (version < CURRENT_TEMPLATE_STYLE_DEFAULTS_VERSION && Array.isArray(patched.blocks)) {
+    for (const blk of patched.blocks) {
+      if (!blk || typeof blk !== "object") continue;
+      const rng = String(blk.range || "").trim().toUpperCase();
+      const coordKey = `${Number(blk.startRow)}:${Number(blk.startCol)}`;
+      const row0 = Array.isArray(blk.rows?.[0]) ? blk.rows[0] : null;
+      if (!row0) continue;
+
+      if (rng === "A643:T674" || coordKey === "642:0") {
+        if (row0[13] && String(row0[13].bg || "").toLowerCase() === "#0000ff") {
+          row0[13].fg = "#ffffff";
+        }
+        if (row0[15] && String(row0[15].bg || "").toLowerCase() === "#0000ff") {
+          row0[15].fg = "#ffffff";
+        }
+        if (row0[17] && String(row0[17].bg || "").toLowerCase() === "#f3f3f3") {
+          row0[17].bg = "#0000ff";
+          row0[17].fg = "#ffffff";
+        }
+        for (const idx of [18, 19]) {
+          const cell = row0[idx];
+          if (
+            cell &&
+            String(cell.bg || "").toLowerCase() === "#f3f3f3" &&
+            String(cell.fg || "").toLowerCase() === "#0047ab"
+          ) {
+            cell.bg = "#0000ff";
+            cell.fg = "#ffffff";
+          }
+        }
+      }
+
+      if (SUBHEAD_WHITE_BG_RANGES.has(rng) || SUBHEAD_WHITE_BG_COORDS.has(coordKey)) {
+        for (const cell of row0) {
+          if (cell && String(cell.bg || "").toLowerCase() === "#f3f3f3") {
+            cell.bg = "#ffffff";
+          }
+        }
+      }
+    }
+    patched.styleDefaultsVersion = CURRENT_TEMPLATE_STYLE_DEFAULTS_VERSION;
+  }
+  return patched;
 }
 
 function getTemplateStyles_() {
@@ -92,13 +157,17 @@ export async function loadMgmtRepTemplateStyles({ withMeta = false } = {}) {
         .eq("key", MGMT_REP_TEMPLATE_STYLES_KEY)
         .maybeSingle();
       if (!error && data?.value && Array.isArray(data.value.blocks)) {
+        const rawRemoteStyles = {
+          blocks: data.value.blocks,
+          conditionalFormats: Array.isArray(data.value.conditionalFormats)
+            ? data.value.conditionalFormats
+            : bundled.conditionalFormats || [],
+          ...(data.value.styleDefaultsVersion != null
+            ? { styleDefaultsVersion: Number(data.value.styleDefaultsVersion) }
+            : {}),
+        };
         const payload = {
-          styles: {
-            blocks: data.value.blocks,
-            conditionalFormats: Array.isArray(data.value.conditionalFormats)
-              ? data.value.conditionalFormats
-              : bundled.conditionalFormats || [],
-          },
+          styles: applyTemplateStyleBaselinePatches_(rawRemoteStyles),
           isCustomised: true,
           updatedAt: data.value.updatedAt || data.updated_at || null,
         };
@@ -112,7 +181,7 @@ export async function loadMgmtRepTemplateStyles({ withMeta = false } = {}) {
     }
   }
   const fallbackPayload = {
-    styles: bundled,
+    styles: applyTemplateStyleBaselinePatches_(bundled),
     isCustomised: false,
     updatedAt: null,
   };
@@ -176,6 +245,7 @@ export async function saveMgmtRepTemplateStyles(stylesObj = {}) {
   const nowIso = new Date().toISOString();
   const sanitized = sanitizeTemplateStylesPayload_(stylesObj, bundled.conditionalFormats || []);
   const valueToSave = {
+    styleDefaultsVersion: CURRENT_TEMPLATE_STYLE_DEFAULTS_VERSION,
     blocks: sanitized.blocks,
     conditionalFormats: sanitized.conditionalFormats,
     updatedAt: nowIso,
@@ -2753,7 +2823,7 @@ function evaluateConditionalRuleAtCell_(cf, r0, c0, mgmtGrid) {
  * from a 2D MgmtRep grid, applying exact base styles and conditional formatting rules.
  */
 export function buildNativeStyledTables(mgmtGrid = [], chartRefsList = [], templateStylesOverride = null) {
-  const tpl = templateStylesOverride || getTemplateStyles_();
+  const tpl = applyTemplateStyleBaselinePatches_(templateStylesOverride || getTemplateStyles_());
   const blocks = tpl.blocks || [];
   const condRules = tpl.conditionalFormats || [];
 
@@ -3423,6 +3493,10 @@ export async function updateGoogleSlidesPresentationNative({
             slideCols >= 6 &&
             matchedCodeLower !== "[monthsnapshot]" &&
             matchedCodeLower !== "[quartersnapshot]";
+          const isMultiMonthFinancialTable =
+            matchedCodeLower === "[perfytd]" ||
+            matchedCodeLower === "[fyforecast]" ||
+            matchedCodeLower === "[nextfyforecast]";
           const rowRefFontSizeByRow = new Map();
           if (inheritRowSiblingFontSize) {
             for (let r = 0; r < slideRows; r++) {
@@ -3517,6 +3591,14 @@ export async function updateGoogleSlidesPresentationNative({
                     rowRefFontSize !== null &&
                     (existingText.length === 0 || !existingFontSize || existingFontSize > rowRefFontSize + 0.5)
                   );
+                  let targetFontSizePt = null;
+                  if (isMultiMonthFinancialTable && r === 1 && c >= 1 && c <= 12) {
+                    if (!existingFontSize || existingFontSize < 4 || existingFontSize > 7) {
+                      targetFontSizePt = 5;
+                    }
+                  } else if (shouldApplyRowRefFontSize) {
+                    targetFontSizePt = rowRefFontSize;
+                  }
                   const textStyleObj = {
                     bold: Boolean(cellDef.bold),
                     italic: Boolean(cellDef.italic),
@@ -3526,8 +3608,8 @@ export async function updateGoogleSlidesPresentationNative({
                     },
                   };
                   let textStyleFields = "bold,italic,underline,foregroundColor";
-                  if (shouldApplyRowRefFontSize) {
-                    textStyleObj.fontSize = { magnitude: rowRefFontSize, unit: "PT" };
+                  if (targetFontSizePt !== null) {
+                    textStyleObj.fontSize = { magnitude: targetFontSizePt, unit: "PT" };
                     textStyleFields = "bold,italic,underline,foregroundColor,fontSize";
                   }
                   cellOps.push(
@@ -3566,6 +3648,103 @@ export async function updateGoogleSlidesPresentationNative({
               }
             }
           }
+
+          // Hide ghost borders on trailing blank rows under Total (e.g. Overheads/Util when fewer
+          // categories are shown month-to-month) while restoring clean borders on populated rows.
+          const isDynamicRowBorderTable = /^\[(overheads|util)\d+\]$/.test(matchedCodeLower);
+          if (isDynamicRowBorderTable && slideRows > 1 && slideCols > 0) {
+            let lastPopulatedRow = -1;
+            const checkRows = Math.min(slideRows, matchedTableDef.rowCount);
+            for (let r = 0; r < checkRows; r++) {
+              const rowArr = matchedTableDef.rows[r] || [];
+              if (rowArr.some((cell) => String(cell?.text ?? "").trim().length > 0)) {
+                lastPopulatedRow = r;
+              }
+            }
+
+            const borderOps = [];
+            const borderRgb = hexToRgbColor_("#f3f3f3");
+            const borderFields = "tableBorderFill.solidFill.color,tableBorderFill.solidFill.alpha";
+
+            if (lastPopulatedRow >= 1) {
+              borderOps.push({
+                updateTableBorderProperties: {
+                  objectId: tblObjId,
+                  tableRange: {
+                    location: { rowIndex: 1, columnIndex: 0 },
+                    rowSpan: lastPopulatedRow,
+                    columnSpan: slideCols,
+                  },
+                  borderPosition: "ALL",
+                  tableBorderProperties: {
+                    tableBorderFill: {
+                      solidFill: {
+                        color: { rgbColor: borderRgb },
+                        alpha: 1,
+                      },
+                    },
+                  },
+                  fields: borderFields,
+                },
+              });
+
+              if (lastPopulatedRow + 1 < slideRows) {
+                const trailingStart = lastPopulatedRow + 1;
+                const trailingCount = slideRows - trailingStart;
+                const clearPositions = ["LEFT", "RIGHT", "BOTTOM"];
+                if (slideCols > 1) clearPositions.push("INNER_VERTICAL");
+                if (trailingCount > 1) clearPositions.push("INNER_HORIZONTAL");
+                for (const borderPosition of clearPositions) {
+                  borderOps.push({
+                    updateTableBorderProperties: {
+                      objectId: tblObjId,
+                      tableRange: {
+                        location: { rowIndex: trailingStart, columnIndex: 0 },
+                        rowSpan: trailingCount,
+                        columnSpan: slideCols,
+                      },
+                      borderPosition,
+                      tableBorderProperties: {
+                        tableBorderFill: {
+                          solidFill: {
+                            color: { rgbColor: borderRgb },
+                            alpha: 0,
+                          },
+                        },
+                      },
+                      fields: borderFields,
+                    },
+                  });
+                }
+              }
+            } else {
+              borderOps.push({
+                updateTableBorderProperties: {
+                  objectId: tblObjId,
+                  tableRange: {
+                    location: { rowIndex: 1, columnIndex: 0 },
+                    rowSpan: slideRows - 1,
+                    columnSpan: slideCols,
+                  },
+                  borderPosition: "ALL",
+                  tableBorderProperties: {
+                    tableBorderFill: {
+                      solidFill: {
+                        color: { rgbColor: borderRgb },
+                        alpha: 0,
+                      },
+                    },
+                  },
+                  fields: borderFields,
+                },
+              });
+            }
+
+            if (borderOps.length > 0) {
+              opGroups.push(borderOps);
+            }
+          }
+
           tablesUpdatedList.push({
             code: matchedTableDef.code,
             slideNumber: sIdx + 1,

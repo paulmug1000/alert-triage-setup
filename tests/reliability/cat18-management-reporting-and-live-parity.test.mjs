@@ -4,6 +4,8 @@ import {
 } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import zlib from "node:zlib";
 import {
   buildPureRelationalPhase9TenantFixture,
@@ -27,6 +29,8 @@ const {
   parseRatioValue,
   parseMonthInfo,
   computeNativeMgmtRepForClient,
+  buildNativeStyledTables,
+  invalidateTemplateStylesCache,
   resolveCanonicalChartIdForSlideElement,
   updateGoogleSlidesPresentationNative,
   rasterizeSvgToPngBuffer,
@@ -1161,4 +1165,337 @@ test("Cat18.5: Bundled Resvg chart fonts, sparkline clamping, Year0 fallback, Pe
     1,
     "Blank in-range spacer cell preserves solid background fill (alpha: 1)"
   );
+});
+
+test("Cat18.6: Overheads trailing border cleanup/restoration, PerfYTD Row 1 5pt Actual/Forecast, FYForecast Var headers & Bookings/Pipeline white subheads", async () => {
+  // 1. Verify bundled mgmtRepTemplateStyles.json defaults
+  const bundledPath = path.join(process.cwd(), "services", "mgmtRepTemplateStyles.json");
+  const bundledStyles = JSON.parse(fs.readFileSync(bundledPath, "utf8"));
+  assert.ok(Number(bundledStyles.styleDefaultsVersion) >= 2, "Bundled template styles bumped to styleDefaultsVersion >= 2");
+
+  const fyBlk = bundledStyles.blocks.find((b) => String(b.range || "").trim().toUpperCase() === "A643:T674");
+  assert.ok(fyBlk, "Bundled styles include A643:T674 [FYForecast] block");
+  for (const colIdx of [17, 18, 19]) {
+    assert.equal(fyBlk.rows[0][colIdx].bg, "#0000ff", `Bundled FYForecast row 0 c${colIdx} uses #0000ff header bg`);
+    assert.equal(fyBlk.rows[0][colIdx].fg, "#ffffff", `Bundled FYForecast row 0 c${colIdx} uses #ffffff header fg`);
+  }
+
+  for (const subRange of ["A954:C954", "A983:B983", "A1016:C1016", "A1081:D1081", "A1112:D1112", "A1143:D1143"]) {
+    const blk = bundledStyles.blocks.find((b) => String(b.range || "").trim().toUpperCase() === subRange);
+    assert.ok(blk, `Bundled styles include ${subRange}`);
+    for (let c = 0; c < blk.rows[0].length; c++) {
+      assert.equal(blk.rows[0][c].bg, "#ffffff", `Bundled ${subRange} r0c${c} uses white background #ffffff`);
+    }
+  }
+
+  // 2. Stale pre-v2 Supabase system_config override should be automatically patched to v2 defaults
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(18060),
+    clientName: "Slides Formatting Co",
+    clientSheetId: "sb-client-mgmt-18060",
+    masterSheetId: "sb-master-mgmt-18060",
+    reconSheetId: "sb-recon-mgmt-18060",
+    includeTabHeaders: false,
+  });
+  const stalePreV2Styles = {
+    blocks: [
+      {
+        range: "AB371:AG391",
+        startRow: 370,
+        startCol: 27,
+        rows: Array.from({ length: 6 }, (_, r) =>
+          Array.from({ length: 6 }, () => ({
+            bg: r === 0 ? "#741b47" : "#f3f3f3",
+            fg: r === 0 ? "#ffffff" : "#0047ab",
+            bold: r === 0,
+            italic: false,
+            underline: false,
+            fontSize: 10,
+            align: r === 0 ? "RIGHT" : "LEFT",
+            valign: "MIDDLE",
+          }))
+        ),
+      },
+      {
+        range: "A544:T574",
+        startRow: 543,
+        startCol: 0,
+        rows: [
+          Array.from({ length: 20 }, () => ({ bg: "#0000ff", fg: "#ffffff", bold: true, italic: false, fontSize: 12, align: "RIGHT" })),
+          Array.from({ length: 20 }, () => ({ bg: "#f3f3f3", fg: "#0047ab", bold: false, italic: true, fontSize: 8, align: "RIGHT" })),
+        ],
+      },
+      {
+        range: "A643:T674",
+        startRow: 642,
+        startCol: 0,
+        rows: [
+          Array.from({ length: 20 }, (_, c) => {
+            if (c === 17) return { bg: "#f3f3f3", fg: "#000000", bold: false, italic: false, fontSize: 12, align: "" };
+            if (c === 18 || c === 19) return { bg: "#f3f3f3", fg: "#0047ab", bold: true, italic: true, fontSize: 10, align: "RIGHT" };
+            return { bg: "#0000ff", fg: "#ffffff", bold: true, italic: false, fontSize: 12, align: "RIGHT" };
+          }),
+          Array.from({ length: 20 }, () => ({ bg: "#f3f3f3", fg: "#0047ab", bold: false, italic: true, fontSize: 8, align: "RIGHT" })),
+        ],
+      },
+      {
+        range: "A954:C954",
+        startRow: 953,
+        startCol: 0,
+        rows: [Array.from({ length: 3 }, () => ({ bg: "#f3f3f3", fg: "#0563c1", bold: false, italic: false, fontSize: 14, align: "LEFT" }))],
+      },
+      {
+        range: "A1081:D1081",
+        startRow: 1080,
+        startCol: 0,
+        rows: [Array.from({ length: 4 }, () => ({ bg: "#f3f3f3", fg: "#0563c1", bold: false, italic: false, fontSize: 14, align: "LEFT" }))],
+      },
+    ],
+    conditionalFormats: [],
+  };
+
+  f.tables.system_config = [
+    { key: "mgmt_rep_template_styles", value: stalePreV2Styles, updated_at: "2026-11-19T09:37:52.561+00:00" },
+  ];
+
+  const h = makeStrictHarness(f);
+  h.supabase.storage = {
+    listBuckets: async () => ({ data: [{ name: "eom-report-charts" }] }),
+    from: () => ({
+      upload: async () => ({ error: null }),
+      createSignedUrl: async (p) => ({ data: { signedUrl: `https://example.test/${p}` } }),
+      remove: async () => ({ error: null }),
+    }),
+  };
+
+  const slidesReqs = [];
+  const mkTableSlide = (slideId, objId, noteCode, rowTexts, colCount, cellFontSizeFn = null) => ({
+    objectId: slideId,
+    pageElements: [
+      {
+        objectId: objId,
+        table: {
+          rows: rowTexts.length,
+          columns: colCount,
+          tableColumns: Array.from({ length: colCount }, () => ({ columnWidth: { magnitude: 500000, unit: "EMU" } })),
+          tableRows: rowTexts.map((rArr, r) => ({
+            tableCells: Array.from({ length: colCount }, (_, c) => {
+              const txt = String(rArr?.[c] ?? "");
+              const fs = cellFontSizeFn ? cellFontSizeFn(r, c, txt) : null;
+              return {
+                location: { rowIndex: r, columnIndex: c },
+                text: {
+                  textElements: [
+                    fs
+                      ? { textRun: { content: txt, style: { fontSize: { magnitude: fs, unit: "PT" } } } }
+                      : { textRun: { content: txt } },
+                  ],
+                },
+              };
+            }),
+          })),
+        },
+      },
+    ],
+    slideProperties: {
+      notesPage: { pageElements: [{ shape: { text: { textElements: [{ textRun: { content: noteCode } }] } } }] },
+    },
+  });
+
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({
+        data: {
+          title: "Round 2 Formatting Deck",
+          slides: [
+            mkTableSlide("slide_ovh_multi", "tbl_ovh_multi", "[Overheads20]", Array.from({ length: 6 }, () => new Array(6).fill("x")), 6),
+            mkTableSlide("slide_ovh_single", "tbl_ovh_single", "[Overheads30]", Array.from({ length: 5 }, () => new Array(6).fill("x")), 6),
+            mkTableSlide(
+              "slide_ytd_r1",
+              "tbl_ytd_r1",
+              "[PerfYTD]",
+              [new Array(20).fill("H"), new Array(20).fill("Actual")],
+              20,
+              (r, c) => (r === 1 && c >= 1 && c <= 5 ? 1 : r === 1 && c === 6 ? 5 : null)
+            ),
+            mkTableSlide("slide_fyf", "tbl_fyf", "[FYForecast]", [new Array(20).fill("H"), new Array(20).fill("Actual")], 20),
+            mkTableSlide("slide_bk12", "tbl_bk12", "[Bookings12]", [["Last 12m:", "", "£100"]], 3),
+            mkTableSlide("slide_pl12", "tbl_pl12", "[Pipeline12]", [["Last 12m:", "", "", "£200"]], 4),
+          ],
+        },
+      }),
+      batchUpdate: async ({ requestBody }) => {
+        slidesReqs.push(...(requestBody.requests || []));
+        return { data: {} };
+      },
+    },
+  };
+
+  const mockGrid = Array.from({ length: 1120 }, () => new Array(40).fill(""));
+  // Overheads populated rows 0..3 (row 3 is Total), trailing rows 4..5 empty
+  mockGrid[370][28] = "Nov 26";
+  mockGrid[370][29] = "Budget";
+  mockGrid[371][27] = "Rent";
+  mockGrid[371][28] = "£1,000";
+  mockGrid[372][27] = "Software";
+  mockGrid[372][28] = "£200";
+  mockGrid[373][27] = "Total";
+  mockGrid[373][28] = "£1,200";
+
+  // PerfYTD rows 0..1
+  mockGrid[543][1] = "Jan 26";
+  mockGrid[543][14] = "Total";
+  mockGrid[543][16] = "Budget total";
+  mockGrid[543][18] = "Var £";
+  mockGrid[543][19] = "Var %";
+  for (let c = 1; c <= 6; c++) mockGrid[544][c] = "Actual";
+
+  // FYForecast rows 0..1
+  mockGrid[642][1] = "Jan 26";
+  mockGrid[642][14] = "FY total";
+  mockGrid[642][16] = "FY budg. tot.";
+  mockGrid[642][17] = "";
+  mockGrid[642][18] = "Var £";
+  mockGrid[642][19] = "Var %";
+  for (let c = 1; c <= 12; c++) mockGrid[643][c] = c <= 11 ? "Actual" : "Forecast";
+
+  // Bookings12 & Pipeline12
+  mockGrid[953][0] = "Last 12 months - total booked:";
+  mockGrid[953][2] = "£157,340";
+  mockGrid[1080][0] = "Last 12 months - total added to pipeline:";
+  mockGrid[1080][3] = "£577,565";
+
+  invalidateTemplateStylesCache();
+  await updateGoogleSlidesPresentationNative({
+    presentationId: "1AbCdEfGhIjKlMnOpQrStUvWxYz789022",
+    mgmtGrid: mockGrid,
+    chartRefsList: [
+      { code: "[Overheads20]", range: "AB371:AG376", label: "Overheads 20" },
+      { code: "[Overheads30]", range: "AB371:AG375", label: "Overheads 30" },
+      { code: "[PerfYTD]", range: "A544:T545", label: "PerfYTD" },
+      { code: "[FYForecast]", range: "A643:T644", label: "FYForecast" },
+      { code: "[Bookings12]", range: "A954:C954", label: "Bookings12" },
+      { code: "[Pipeline12]", range: "A1081:D1081", label: "Pipeline12" },
+    ],
+    targetMonthKey: "2026-11",
+    mode: "UPDATE",
+    skipChartRefresh: true,
+  });
+
+  // Assert Slide 1 [Overheads20] borders (2 trailing blank rows r4..r5)
+  const ovhMultiBorders = slidesReqs
+    .map((r) => r.updateTableBorderProperties)
+    .filter((b) => b?.objectId === "tbl_ovh_multi");
+  const ovhMultiRestore = ovhMultiBorders.find(
+    (b) => b.tableRange?.location?.rowIndex === 1 && b.borderPosition === "ALL"
+  );
+  assert.ok(ovhMultiRestore, "Overheads20 restores visible borders across populated rows 1..3");
+  assert.equal(ovhMultiRestore.tableRange.rowSpan, 3);
+  assert.equal(ovhMultiRestore.tableBorderProperties.tableBorderFill.solidFill.alpha, 1);
+  assert.equal(ovhMultiRestore.fields, "tableBorderFill.solidFill.color,tableBorderFill.solidFill.alpha");
+
+  const ovhMultiClears = ovhMultiBorders.filter((b) => b.tableRange?.location?.rowIndex === 4);
+  assert.deepEqual(
+    ovhMultiClears.map((b) => b.borderPosition).sort(),
+    ["BOTTOM", "INNER_HORIZONTAL", "INNER_VERTICAL", "LEFT", "RIGHT"],
+    "Overheads20 clears all trailing borders except shared Total bottom border (TOP)"
+  );
+  for (const b of ovhMultiClears) {
+    assert.equal(b.tableRange.rowSpan, 2);
+    assert.equal(b.tableBorderProperties.tableBorderFill.solidFill.alpha, 0);
+  }
+
+  // Assert Slide 2 [Overheads30] borders (1 trailing blank row r4 -> NO INNER_HORIZONTAL)
+  const ovhSingleClears = slidesReqs
+    .map((r) => r.updateTableBorderProperties)
+    .filter((b) => b?.objectId === "tbl_ovh_single" && b.tableRange?.location?.rowIndex === 4);
+  assert.deepEqual(
+    ovhSingleClears.map((b) => b.borderPosition).sort(),
+    ["BOTTOM", "INNER_VERTICAL", "LEFT", "RIGHT"],
+    "Overheads30 omits INNER_HORIZONTAL when only 1 trailing blank row exists"
+  );
+
+  // Assert Slide 3 [PerfYTD] Row 1 Actual/Forecast 1pt fix -> 5pt (leaving existing 5pt intact)
+  const ytdR1C1Style = slidesReqs.find(
+    (r) =>
+      r.updateTextStyle?.objectId === "tbl_ytd_r1" &&
+      r.updateTextStyle?.cellLocation?.rowIndex === 1 &&
+      r.updateTextStyle?.cellLocation?.columnIndex === 1
+  )?.updateTextStyle;
+  assert.equal(ytdR1C1Style?.style?.fontSize?.magnitude, 5, "PerfYTD Row 1 1pt cell repaired to 5pt");
+
+  const ytdR1C6Style = slidesReqs.find(
+    (r) =>
+      r.updateTextStyle?.objectId === "tbl_ytd_r1" &&
+      r.updateTextStyle?.cellLocation?.rowIndex === 1 &&
+      r.updateTextStyle?.cellLocation?.columnIndex === 6
+  )?.updateTextStyle;
+  assert.equal(ytdR1C6Style?.style?.fontSize, undefined, "PerfYTD Row 1 existing 5pt cell does not override fontSize");
+
+  // Assert Slide 4 [FYForecast] Row 0 c17..c19 blue/white headers (even from pre-v2 stale DB row)
+  for (const c of [17, 18, 19]) {
+    const bgReq = slidesReqs.find(
+      (r) =>
+        r.updateTableCellProperties?.objectId === "tbl_fyf" &&
+        r.updateTableCellProperties?.tableRange?.location?.rowIndex === 0 &&
+        r.updateTableCellProperties?.tableRange?.location?.columnIndex === c
+    )?.updateTableCellProperties;
+    const fill = bgReq?.tableCellProperties?.tableCellBackgroundFill?.solidFill;
+    assert.equal(fill?.alpha, 1, `FYForecast r0c${c} has solid background`);
+    assert.equal(fill?.color?.rgbColor?.blue, 1, `FYForecast r0c${c} blue channel is 1 (#0000ff)`);
+    assert.equal(fill?.color?.rgbColor?.red, 0, `FYForecast r0c${c} red channel is 0 (#0000ff)`);
+  }
+  for (const c of [18, 19]) {
+    const txtReq = slidesReqs.find(
+      (r) =>
+        r.updateTextStyle?.objectId === "tbl_fyf" &&
+        r.updateTextStyle?.cellLocation?.rowIndex === 0 &&
+        r.updateTextStyle?.cellLocation?.columnIndex === c
+    )?.updateTextStyle;
+    const fgRgb = txtReq?.style?.foregroundColor?.opaqueColor?.rgbColor;
+    assert.deepEqual(fgRgb, { red: 1, green: 1, blue: 1 }, `FYForecast r0c${c} header text is white (#ffffff)`);
+  }
+
+  // Assert Slides 5 & 6 [Bookings12] & [Pipeline12] subhead cells are white/transparent (alpha: 0)
+  for (const [objId, colCount] of [["tbl_bk12", 3], ["tbl_pl12", 4]]) {
+    for (let c = 0; c < colCount; c++) {
+      const bgReq = slidesReqs.find(
+        (r) =>
+          r.updateTableCellProperties?.objectId === objId &&
+          r.updateTableCellProperties?.tableRange?.location?.columnIndex === c
+      )?.updateTableCellProperties;
+      assert.equal(
+        bgReq?.tableCellProperties?.tableCellBackgroundFill?.solidFill?.alpha,
+        0,
+        `${objId} c${c} subhead clears grey fill (alpha: 0)`
+      );
+    }
+  }
+
+  // 3. Verify explicit styleDefaultsVersion: 2 custom overrides are preserved (not clobbered by baseline patch)
+  const customV2Override = {
+    styleDefaultsVersion: 2,
+    blocks: [
+      {
+        range: "A643:T674",
+        startRow: 642,
+        startCol: 0,
+        rows: [
+          Array.from({ length: 20 }, (_, c) =>
+            c === 18
+              ? { bg: "#123456", fg: "#abcdef", bold: true, italic: false, fontSize: 10, align: "RIGHT" }
+              : { bg: "#0000ff", fg: "#ffffff", bold: true, italic: false, fontSize: 12, align: "RIGHT" }
+          ),
+        ],
+      },
+    ],
+    conditionalFormats: [],
+  };
+  const customTables = buildNativeStyledTables(
+    mockGrid,
+    [{ code: "[FYForecast]", range: "A643:T643", label: "FYForecast" }],
+    customV2Override
+  );
+  assert.equal(customTables[0].rows[0][18].bg, "#123456", "Explicit v2 custom override bg is preserved");
+  assert.equal(customTables[0].rows[0][18].fg, "#abcdef", "Explicit v2 custom override fg is preserved");
 });

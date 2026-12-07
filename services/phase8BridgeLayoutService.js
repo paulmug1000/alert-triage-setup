@@ -25,6 +25,7 @@ import {
   expandClientTabFromStorage_,
 } from "./masterEngineService.js";
 import {
+  buildCanonicalJobTabHeaderRow,
   preloadClientRelationalJobsBundle,
   projectRelationalModelToTabGrid,
   projectPhase8ModelToTabGrid,
@@ -600,10 +601,7 @@ export async function getPhase8FoundationOverviewStats(clientsData = []) {
         .select("client_id")
         .eq("needs_repack", true)
         .limit(500),
-      supabase
-        .from("pulse_master_comparisons")
-        .select("id", { count: "exact", head: true })
-        .in("comparison_type", PHASE7A_REPLACED_COMP_TYPES_LOCAL),
+      Promise.resolve({ count: 0 }),
     ]);
     const pendingClients = new Set((pendingRepackRes?.data || []).map((r) => r.client_id).filter(Boolean));
     return {
@@ -2674,12 +2672,24 @@ export async function verifyPhase8aFoundationParity({ clientName = null, onlyAct
       const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
       const plan = await buildPhase8TransformForClient_(supabase, ctx);
 
-      // Load client blueprints once for Confirmed/Pipeline/Salaries/Outgoings/Budget/NBtoFind
-      const bpRows = await fetchAllRowsByClientId_(supabase, "pulse_client_tab_blueprints", ctx.clientId, {
-        selectCols: "*",
-        orderCol: "tab_name",
-      });
-      const bpByTab = new Map((bpRows || []).map((r) => [r.tab_name, r]));
+      // Synthesize canonical empty job sheet templates in memory (0 blueprint DB queries)
+      const isJcBase = Boolean(plan.jobsBundle?.jobs?.some((j) => Boolean(j?.is_job_costing)));
+      const bpByTab = new Map(
+        ["Confirmed", "Pipeline"].map((t) => {
+          const hdr = buildCanonicalJobTabHeaderRow(t, { isJobCosting: isJcBase });
+          return [
+            t,
+            {
+              tab_name: t,
+              row_count: 2,
+              col_count: hdr.length,
+              values_grid: [hdr, []],
+              formulas_grid: [[], []],
+              notes_grid: {},
+            },
+          ];
+        })
+      );
 
       const allDiffs = [];
 
@@ -3334,13 +3344,6 @@ export async function verifyPhase8eInputsSemanticParity({ clientName = null, onl
         })
       );
 
-      // Load input tab blueprints once to verify project*ToGrid semantic-first parity across all 6 operating tabs
-      const inputBpRows = await fetchAllRowsByClientId_(supabase, "pulse_client_tab_blueprints", ctx.clientId, {
-        selectCols: "*",
-        orderCol: "tab_name",
-      });
-      const inputBpByTab = new Map((inputBpRows || []).map((r) => [r.tab_name, r]));
-
       const tabsToVerify = ["Salaries", "Outgoings", "OutgNotes", "NBtoFind", "Budget"];
       const tabSummaries = {};
       for (const tabName of tabsToVerify) {
@@ -3422,11 +3425,13 @@ export async function verifyPhase8eInputsSemanticParity({ clientName = null, onl
       };
 
       const expandInputBp = (tName) => {
-        const bp = inputBpByTab.get(tName);
-        if (!bp) return null;
-        const copy = { ...bp };
-        expandClientTabFromStorage_(copy, tName, { valuesOnly: false });
-        return copy;
+        const rec = reconstructRelationalTabFromBundle(bundle, tName);
+        if (!rec || !Array.isArray(rec.valuesGrid)) return null;
+        return {
+          values_grid: rec.valuesGrid,
+          formulas_grid: Array.isArray(rec.formulasGrid) ? rec.formulasGrid : rec.valuesGrid,
+          notes_grid: rec.notesGrid || {},
+        };
       };
 
       const salBp = expandInputBp("Salaries");
@@ -3459,15 +3464,14 @@ export async function verifyPhase8eInputsSemanticParity({ clientName = null, onl
         const sP = projectBudgetItemsToGrid({ items: strippedBundle.budgetItems || [], baseValuesGrid: budBp.values_grid, baseFormulasGrid: budBp.formulas_grid, baseNotesGrid: budBp.notes_grid, ymLookups: ymLookupsFull });
         tabSummaries.BudgetProject = compareProjections("Budget", bP, sP);
       }
-      const cashBp = expandInputBp("Cash");
       const { preloadClientRelationalFinancialsBundle, reconstructRelationalFinancialTabFromBundle } = await import(
         "./relationalFinancialsService.js"
       );
       const finBundle = await preloadClientRelationalFinancialsBundle(ctx, { source: "db", includeFormulas: false });
       const cashFinRec = finBundle ? reconstructRelationalFinancialTabFromBundle(finBundle, "Cash", { includeFormulas: false }) : null;
-      const cashBaseVals = cashFinRec?.values_grid?.length ? cashFinRec.values_grid : (cashBp?.values_grid || []);
-      const cashBaseForms = cashBp?.formulas_grid?.length ? cashBp.formulas_grid : cashBaseVals;
-      const cashBaseNotes = { ...(cashBp?.notes_grid || {}), ...(cashFinRec?.notes_grid || {}) };
+      const cashBaseVals = cashFinRec?.values_grid || [];
+      const cashBaseForms = cashBaseVals;
+      const cashBaseNotes = cashFinRec?.notes_grid || {};
       if (cashBaseVals.length > 0) {
         const bP = projectCashAdjustmentsToGrid({
           adjustments: bundle.cashAdjustments || [],
@@ -4239,8 +4243,15 @@ export async function repackClientBridgeLayoutMap(
         }
       }
     }
+    const isBridgeOff = String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off";
+    const packableJobs = isBridgeOff
+      ? jobs.filter((j) => {
+          const sr = Number(j.sheet_row_num);
+          return (j.sheet_row_num !== null && j.sheet_row_num !== undefined && j.sheet_row_num !== "" && Number.isInteger(sr) && sr >= 2) || layoutByKey.has(`job:${j.id}`);
+        })
+      : jobs;
     const packed = packTabJobsToVirtualLayout({
-      jobs,
+      jobs: packableJobs,
       invoicesByJobId: filteredInvByJobId,
       expensesByJobId: filteredExpByJobId,
       retainerPeriodsByJobId: jobsBundle.retainerPeriodsByJobId,
@@ -5774,10 +5785,7 @@ export async function verifyPhase8fFinalCutoverReadiness({ clientName = null, on
       .from("pulse_discrepancies")
       .select("client_id, domain")
       .eq("side", "meta"),
-    supabase
-      .from("pulse_master_comparisons")
-      .select("client_id, comparison_type")
-      .in("comparison_type", PHASE7A_REPLACED_COMP_TYPES_LOCAL),
+    Promise.resolve({ data: [], error: null }),
   ]);
 
   if (clientsRes.error) throw new Error(`Failed loading clients: ${clientsRes.error.message}`);

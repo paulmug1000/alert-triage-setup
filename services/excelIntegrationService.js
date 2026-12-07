@@ -14,6 +14,8 @@
 import { getSheetsClient, withRetry } from "./sheetsClient.js";
 import { redisClient } from "./redisClient.js";
 import { detectCandidateHeaderRow, suggestCrmColumnMapping } from "./googleSheetService.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { readSpreadsheetCrmConfigDirect, saveSpreadsheetCrmIntegrationDirect } from "./tenantKeyInfoService.js";
 
 const MS_OAUTH_BASE = "https://login.microsoftonline.com";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -661,7 +663,12 @@ export async function linkExcelToClient({
   assertSafeGraphId(resolvedFileId, "fileId");
   if (tenantId) assertSafeGraphId(tenantId, "tenantId");
 
-  const sheets = await getSheetsClient();
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientKey,
+    spreadsheetId: masterSheetId,
+  }).catch(() => null);
+  const isRelationalMaster = Boolean(sbCtx && sbCtx.masterMode === "supabase");
+  const sheets = isRelationalMaster ? null : await getSheetsClient();
   const rowNumStr = String(headerRowNum || "1").trim();
   const cleanRange = String(rangeAddress || "").trim();
   const cleanKeyHeaders = String(keyHeaders || "").trim();
@@ -670,30 +677,28 @@ export async function linkExcelToClient({
     return /^[=+\-@|\t\r]/.test(s) ? `'${s}` : s;
   };
 
-  const updates = [
-    { range: "KeyInfo!X36", values: [[safeCell(resolvedDriveId)]] },
-    { range: "KeyInfo!X37", values: [[safeCell(resolvedFileId)]] },
-    { range: "KeyInfo!X38", values: [[safeCell(sheetName)]] },
-    { range: "KeyInfo!X39", values: [[safeCell(cleanRange)]] },
-    { range: "KeyInfo!X40", values: [[safeCell(rowNumStr)]] },
-    { range: "KeyInfo!X41", values: [[safeCell(cleanKeyHeaders)]] },
-    { range: "KeyInfo!Q8", values: [["Excel"]] }
-  ];
-
   // Ensure CRMList!AD2 (Project code) defaults to "System ID (Do Not Edit)" unless mapped to a valid column
   let shouldDefaultAd2 = false;
   try {
-    const ad2Res = await withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: masterSheetId,
-        ranges: ["CRMList!AD2", "DataFromCRM!1:1"],
-        valueRenderOption: "FORMATTED_VALUE"
-      })
-    );
-    const curAd2 = String(ad2Res.data.valueRanges?.[0]?.values?.[0]?.[0] ?? "").trim();
-    const dfcHeaders = (ad2Res.data.valueRanges?.[1]?.values?.[0] || [])
-      .map((h) => String(h ?? "").trim())
-      .filter(Boolean);
+    let curAd2 = "";
+    let dfcHeaders = [];
+    if (isRelationalMaster) {
+      const cfg = await readSpreadsheetCrmConfigDirect(sbCtx);
+      curAd2 = String(cfg?.ad2 ?? "").trim();
+      dfcHeaders = Array.isArray(cfg?.dfcHeaders) ? cfg.dfcHeaders : [];
+    } else {
+      const ad2Res = await withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: masterSheetId,
+          ranges: ["CRMList!AD2", "DataFromCRM!1:1"],
+          valueRenderOption: "FORMATTED_VALUE"
+        })
+      );
+      curAd2 = String(ad2Res.data.valueRanges?.[0]?.values?.[0]?.[0] ?? "").trim();
+      dfcHeaders = (ad2Res.data.valueRanges?.[1]?.values?.[0] || [])
+        .map((h) => String(h ?? "").trim())
+        .filter(Boolean);
+    }
     const keyHdrList = cleanKeyHeaders
       .split(/[,;\n\r]+/)
       .map((h) => h.trim().toLowerCase())
@@ -712,16 +717,7 @@ export async function linkExcelToClient({
   } catch (e) {
     console.warn("Failed inspecting CRMList!AD2 during Excel link:", e.message);
   }
-  if (shouldDefaultAd2) {
-    updates.push({ range: "CRMList!AD2", values: [["System ID (Do Not Edit)"]] });
-  }
 
-  if (tenantId || clientId) {
-    updates.push(
-      { range: "KeyInfo!X33", values: [[safeCell(tenantId)]] },
-      { range: "KeyInfo!X34", values: [[safeCell(clientId)]] }
-    );
-  }
   if (clientSecret && clientKey) {
     // Store Azure client secret encrypted in Vault instead of plaintext in KeyInfo!X35
     const { getIntegrationTokens, saveIntegrationTokens } = await import("./vaultService.js");
@@ -750,15 +746,51 @@ export async function linkExcelToClient({
     });
   }
 
-  await withRetry(() =>
-    sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId: masterSheetId,
-      requestBody: {
-        valueInputOption: "RAW",
-        data: updates
-      }
-    })
-  );
+  if (isRelationalMaster) {
+    await saveSpreadsheetCrmIntegrationDirect(sbCtx, {
+      crmTool: "Excel",
+      excel: {
+        ...(tenantId || clientId ? { azureTenantId: safeCell(tenantId), azureClientId: safeCell(clientId) } : {}),
+        ...(clientSecret ? { hasAzureClientSecret: true } : {}),
+        driveId: safeCell(resolvedDriveId),
+        fileId: safeCell(resolvedFileId),
+        worksheetName: safeCell(sheetName),
+        range: safeCell(cleanRange),
+        columnRow: safeCell(rowNumStr),
+        keyHeaders: safeCell(cleanKeyHeaders),
+      },
+      setDefaultAd2: shouldDefaultAd2,
+    });
+  } else {
+    const updates = [
+      { range: "KeyInfo!X36", values: [[safeCell(resolvedDriveId)]] },
+      { range: "KeyInfo!X37", values: [[safeCell(resolvedFileId)]] },
+      { range: "KeyInfo!X38", values: [[safeCell(sheetName)]] },
+      { range: "KeyInfo!X39", values: [[safeCell(cleanRange)]] },
+      { range: "KeyInfo!X40", values: [[safeCell(rowNumStr)]] },
+      { range: "KeyInfo!X41", values: [[safeCell(cleanKeyHeaders)]] },
+      { range: "KeyInfo!Q8", values: [["Excel"]] }
+    ];
+    if (shouldDefaultAd2) {
+      updates.push({ range: "CRMList!AD2", values: [["System ID (Do Not Edit)"]] });
+    }
+    if (tenantId || clientId) {
+      updates.push(
+        { range: "KeyInfo!X33", values: [[safeCell(tenantId)]] },
+        { range: "KeyInfo!X34", values: [[safeCell(clientId)]] }
+      );
+    }
+
+    await withRetry(() =>
+      sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: masterSheetId,
+        requestBody: {
+          valueInputOption: "RAW",
+          data: updates
+        }
+      })
+    );
+  }
 
   // Update Redis cache
   const cleanClient = String(clientKey || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");

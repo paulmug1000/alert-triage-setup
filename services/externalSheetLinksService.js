@@ -29,10 +29,13 @@ import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
 } from "./masterEngineService.js";
 import {
-  loadNativeClientTabRecordsBatch,
-  invalidateClientNativeCalcCache,
-} from "./nativeClientCalcService.js";
-import { resolveAuthoritativeJobAnchor } from "./relationalJobsService.js";
+  loadTenantKeyInfo,
+  projectTenantKeyInfoToClientKeyInfoGrid,
+} from "./tenantKeyInfoService.js";
+import {
+  resolveAuthoritativeJobAnchor,
+} from "./relationalJobsService.js";
+import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import { applyExternalSheetJobUpdatesDirect } from "./relationalViewsService.js";
 import { assertExternalCrmSpreadsheet } from "./googleSheetService.js";
 import { isCrmDeal } from "../utils/helpers.js";
@@ -332,13 +335,10 @@ export async function isClientExternalSheetLinkingEnabled({
   sheets = null,
 } = {}) {
   try {
-    if (clientId) {
-      const recs = await loadNativeClientTabRecordsBatch(
-        { clientId, clientName, clientSheetId, masterSheetId },
-        ["KeyInfo"],
-        { source: "db", valuesOnly: true, includeNotes: false, skipDerivedHydration: true }
-      );
-      const val = recs?.KeyInfo?.values_grid?.[2]?.[8];
+    if (clientId || clientName) {
+      const tki = await loadTenantKeyInfo(clientId || clientName).catch(() => null);
+      const kiGrid = tki ? projectTenantKeyInfoToClientKeyInfoGrid(tki) : null;
+      const val = kiGrid?.[2]?.[8];
       if (val !== undefined && val !== null && String(val).trim() !== "") {
         return String(val).trim().toLowerCase() === "yes";
       }
@@ -512,7 +512,7 @@ async function invalidateClientAfterExternalSync_(sheets, ctx, dirtyTabs = ["Con
     "VAT",
     "Cash",
   ], { invalidateSheetContext: false });
-  invalidateClientNativeCalcCache(ctx.clientName);
+  invalidateClientRelationalFinancialsCache(ctx.clientName);
   await invalidatePmaClientCache(
     ctx.clientSheetId,
     ctx.masterSheetId || null,
@@ -531,15 +531,9 @@ async function invalidateClientAfterExternalSync_(sheets, ctx, dirtyTabs = ["Con
 
 async function checkJobIsCrmSynced_(ctx, job) {
   try {
-    const recs = await loadNativeClientTabRecordsBatch(ctx, ["KeyInfo"], {
-      source: "db",
-      valuesOnly: true,
-      includeNotes: false,
-      skipDerivedHydration: true,
-    });
-    const ki = recs?.KeyInfo?.values_grid || [];
-    const crmTool = String(ki?.[7]?.[16] || "None").trim();
-    const crmDrives = String(ki?.[8]?.[16] || "NA").trim();
+    const tki = await loadTenantKeyInfo(ctx.clientId || ctx.clientName).catch(() => null);
+    const crmTool = String(tki?.crm_tool || "None").trim();
+    const crmDrives = String(tki?.crm_drives || "NA").trim();
     const tabTitle = String(job?.tab_type || "").toLowerCase() === "pipeline" ? "Pipeline" : "Confirmed";
     return isCrmDeal(
       { tabName: tabTitle, projectCode: job?.project_code || "" },
@@ -673,7 +667,7 @@ export async function linkJobFieldToExternalSheet({
       ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs", "Calcs", "Dashboard", "VAT", "Cash"],
       { invalidateSheetContext: false }
     );
-    invalidateClientNativeCalcCache(ctx.clientName);
+    invalidateClientRelationalFinancialsCache(ctx.clientName);
     await invalidatePmaClientCache(
       ctx.clientSheetId,
       ctx.masterSheetId || null,
@@ -1160,7 +1154,7 @@ export async function syncAllExternalSheetLinks({
         ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs", "Calcs", "Dashboard", "VAT", "Cash"],
         { invalidateSheetContext: false }
       );
-      invalidateClientNativeCalcCache(cl.client_name);
+      invalidateClientRelationalFinancialsCache(cl.client_name);
       await invalidatePmaClientCache(
         effectiveClientSheetId,
         cl.master_sheet_id || null,

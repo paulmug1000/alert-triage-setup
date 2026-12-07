@@ -21,8 +21,6 @@ import { invalidateMasterEngineCache } from "./masterEngineService.js";
 import { escapeIlikeExact } from "../utils/helpers.js";
 
 const MAX_ZLIB_OUTPUT_BYTES = 50 * 1024 * 1024;
-const MAX_RESTORE_GRID_ROWS = 50000;
-const MAX_RESTORE_GRID_COLS = 600;
 const BACKUP_INDEX_LOCK_KEY = "pulse:lock:backup_index";
 const RELEASE_BACKUP_LOCK_LUA =
   "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
@@ -106,7 +104,6 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "accounting_pl_lines", domain: "master" },
   { table: "pulse_master_sync_configs", domain: "master" },
   { table: "pulse_sheet_bridge_baselines", domain: "master", optionalTable: true },
-  { table: "pulse_master_comparisons", domain: "master" },
   { table: "pulse_automation_logs", domain: "master" },
   { table: "pulse_execution_logs", domain: "master" },
   // Recon domain
@@ -138,7 +135,6 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_vat_schedules", domain: "client" },
   { table: "pulse_cashflow_lines", domain: "client" },
   { table: "pulse_financial_configs", domain: "client" },
-  { table: "pulse_client_tab_blueprints", domain: "client" },
   { table: "pulse_notes", domain: "client" },
   { table: "pulse_note_replies", domain: "client", keyedBy: "note_id" },
   { table: "eom_cycles_and_tasks", domain: "client", keyedBy: "client_name" },
@@ -196,6 +192,17 @@ async function fetchPaginatedEq_(sb, table, col, val, orderCol = "id", selectCol
   return rows;
 }
 
+const CLIENT_DOMAIN_EQUIVALENT_TAB_COUNT = 12;
+
+function computeRelationalClientTabCount_(tableCounts = {}) {
+  const hasRelationalClientData = RELATIONAL_BACKUP_TABLES.some(
+    (entry) => entry.domain === "client" && !entry.skipOnExport && Number(tableCounts?.[entry.table] || 0) > 0
+  );
+  if (hasRelationalClientData) return CLIENT_DOMAIN_EQUIVALENT_TAB_COUNT;
+  const bpCount = Number(tableCounts?.pulse_client_tab_blueprints || 0);
+  return bpCount > 0 ? bpCount : 0;
+}
+
 export async function collectClientRelationalSnapshotData(sb, clientRow) {
   const clientId = clientRow?.id;
   const clientName = String(clientRow?.client_name || "").trim();
@@ -212,7 +219,10 @@ export async function collectClientRelationalSnapshotData(sb, clientRow) {
   for (let i = 0; i < clientIdTables.length; i += 5) {
     const batch = clientIdTables.slice(i, i + 5);
     const results = await Promise.all(
-      batch.map(async ({ table, optionalTable }) => {
+      batch.map(async ({ table, optionalTable, skipOnExport }) => {
+        if (skipOnExport) {
+          return { table, rows: [], skippedOptional: true };
+        }
         const orderCol = CONFIG_CLIENT_PK_TABLES.has(table) ? "client_id" : "id";
         try {
           let rows = await fetchPaginatedEq_(sb, table, "client_id", clientId, orderCol);
@@ -254,6 +264,8 @@ export async function collectClientRelationalSnapshotData(sb, clientRow) {
     }
   }
   tables.pulse_note_replies = replyRows;
+  tables.pulse_client_tab_blueprints = [];
+  tableCounts.pulse_client_tab_blueprints = 0;
   tableCounts.pulse_note_replies = replyRows.length;
   totalRelationalRows += replyRows.length;
 
@@ -534,100 +546,35 @@ export async function createClientSnapshot({
   const safeTs = nowIso.replace(/[:.]/g, "-");
   const storagePath = `snapshots/${slug}/${safeTs}_${snapshotId}.json.gz`;
 
-  let snapshotPayload = null;
-  let metaExtras = {};
-
-  if (isNativeClient) {
-    const relData = await collectClientRelationalSnapshotData(sb, clientRow);
-    snapshotPayload = {
-      formatVersion: 2,
-      snapshotId,
-      clientName: canonicalName,
-      clientId: clientRow.id,
-      createdAt: nowIso,
-      createdBy,
-      triggerType,
-      label: String(label || "").trim(),
-      config: keyInfoRow || null,
-      tables: relData.tables,
-      tableCounts: relData.tableCounts,
-      totalRelationalRows: relData.totalRelationalRows,
-      tabs: [],
-    };
-    metaExtras = {
-      formatVersion: 2,
-      totalRelationalRows: relData.totalRelationalRows,
-      tableCounts: relData.tableCounts,
-      masterTabCount: 0,
-      reconTabCount: relData.tableCounts.bank_recon_periods || 0,
-      clientTabCount: relData.tableCounts.pulse_client_tab_blueprints || 0,
-      tabsByRole: { master: [], recon: [], client: [] },
-    };
-  } else {
-    // Legacy Format v1: Fetch tab metadata from master_sheet_grids in parallel batches of 6
-    const { data: tabMetaRows, error: metaErr } = await sb
-      .from("master_sheet_grids")
-      .select("sheet_role, tab_name, row_count, col_count, updated_at")
-      .eq("client_name", canonicalName)
-      .order("sheet_role", { ascending: true })
-      .order("tab_name", { ascending: true });
-
-    if (metaErr) {
-      throw new Error(`Could not list tabs for ${canonicalName}: ${metaErr.message}`);
-    }
-    if (!tabMetaRows || tabMetaRows.length === 0) {
-      throw new Error(`No Supabase workbook tabs found for ${canonicalName}. Sync or seed the client first.`);
-    }
-
-    const tabs = [];
-    const tabsByRole = { master: [], recon: [], client: [] };
-
-    for (let i = 0; i < tabMetaRows.length; i += 6) {
-      const batch = tabMetaRows.slice(i, i + 6);
-      const loadedBatch = await Promise.all(
-        batch.map(async (meta) => {
-          const { data: row, error: rErr } = await sb
-            .from("master_sheet_grids")
-            .select("sheet_role, tab_name, values_grid, formulas_grid, notes_grid, row_count, col_count, updated_at")
-            .eq("client_name", canonicalName)
-            .eq("sheet_role", meta.sheet_role)
-            .eq("tab_name", meta.tab_name)
-            .maybeSingle();
-          if (rErr) {
-            throw new Error(`Error reading ${meta.sheet_role}:${meta.tab_name}: ${rErr.message}`);
-          }
-          return row;
-        })
-      );
-      for (const row of loadedBatch) {
-        if (!row) continue;
-        tabs.push(row);
-        if (tabsByRole[row.sheet_role]) {
-          tabsByRole[row.sheet_role].push(row.tab_name);
-        }
-      }
-    }
-
-    snapshotPayload = {
-      formatVersion: 1,
-      snapshotId,
-      clientName: canonicalName,
-      clientId: clientRow?.id || null,
-      createdAt: nowIso,
-      createdBy,
-      triggerType,
-      label: String(label || "").trim(),
-      config: keyInfoRow || null,
-      tabs,
-    };
-    metaExtras = {
-      formatVersion: 1,
-      masterTabCount: tabsByRole.master.length,
-      reconTabCount: tabsByRole.recon.length,
-      clientTabCount: tabsByRole.client.length,
-      tabsByRole,
-    };
+  if (!clientRow?.id) {
+    throw new Error(`Client "${canonicalName}" not found in clients registry.`);
   }
+
+  const relData = await collectClientRelationalSnapshotData(sb, clientRow);
+  const snapshotPayload = {
+    formatVersion: 2,
+    snapshotId,
+    clientName: canonicalName,
+    clientId: clientRow.id,
+    createdAt: nowIso,
+    createdBy,
+    triggerType,
+    label: String(label || "").trim(),
+    config: keyInfoRow || null,
+    tables: relData.tables,
+    tableCounts: relData.tableCounts,
+    totalRelationalRows: relData.totalRelationalRows,
+    tabs: [],
+  };
+  const metaExtras = {
+    formatVersion: 2,
+    totalRelationalRows: relData.totalRelationalRows,
+    tableCounts: relData.tableCounts,
+    masterTabCount: 0,
+    reconTabCount: relData.tableCounts.bank_recon_periods || 0,
+    clientTabCount: computeRelationalClientTabCount_(relData.tableCounts),
+    tabsByRole: { master: [], recon: [], client: [] },
+  };
 
   const rawBuffer = Buffer.from(JSON.stringify(snapshotPayload), "utf8");
   const compressedBuffer = zlib.gzipSync(rawBuffer, { level: zlib.constants.Z_BEST_SPEED });
@@ -774,7 +721,7 @@ export async function importLocalSnapshotToCloud({
       tableCounts: safeCounts,
       masterTabCount: 0,
       reconTabCount: safeCounts.bank_recon_periods || 0,
-      clientTabCount: safeCounts.pulse_client_tab_blueprints || 0,
+      clientTabCount: computeRelationalClientTabCount_(safeCounts),
     };
   } else {
     const MAX_SNAPSHOT_ROWS = 50000;
@@ -913,13 +860,11 @@ export async function restoreClientSnapshot({
   const canonicalClient = cfgRow?.client_name || targetClientName;
   const clientId = cfgRow?.id || payload.clientId || null;
 
-  if (payload.formatVersion !== 2 && cfgRow?.grid_storage_retired) {
+  if (payload.formatVersion !== 2 || !payload.tables || typeof payload.tables !== "object") {
     throw new Error(
       `Cannot restore legacy Format v1 grid snapshot onto "${canonicalClient}" because grid storage is retired. Restore a Format v2 relational snapshot instead.`
     );
   }
-
-  if (payload.formatVersion === 2 && payload.tables && typeof payload.tables === "object") {
     if (!clientId) {
       throw new Error(`Cannot restore Format v2 snapshot for "${canonicalClient}" without a valid client_id.`);
     }
@@ -1338,7 +1283,7 @@ export async function restoreClientSnapshot({
       import("./relationalJobsService.js").then((m) => m.invalidateClientRelationalJobsCache?.(canonicalClient)).catch(() => { }),
       import("./relationalInputsService.js").then((m) => m.invalidateClientRelationalInputsCache?.(canonicalClient)).catch(() => { }),
       import("./relationalFinancialsService.js").then((m) => m.invalidateClientRelationalFinancialsCache?.(canonicalClient)).catch(() => { }),
-      import("./nativeClientCalcService.js").then((m) => m.invalidateClientNativeCalcCache?.(canonicalClient)).catch(() => { }),
+      import("./relationalJobsService.js").then((m) => m.invalidateClientRelationalJobsCache?.(canonicalClient)).catch(() => { }),
       import("./nativeMasterComparisonService.js").then((m) => m.invalidateClientNativeMasterCompCache?.(canonicalClient)).catch(() => { }),
       cfgRow?.client_sheet_id
         ? import("./cacheService.js").then((m) => m.invalidatePmaClientCache(cfgRow.client_sheet_id, cfgRow.master_sheet_id || null, ["all"])).catch(() => { })
@@ -1371,159 +1316,17 @@ export async function restoreClientSnapshot({
       restoredRowsCount,
       restoredMasterCount: 0,
       restoredReconCount: Array.isArray(payload.tables.bank_recon_periods) ? payload.tables.bank_recon_periods.length : 0,
-      restoredClientCount: Array.isArray(payload.tables.pulse_client_tab_blueprints) ? payload.tables.pulse_client_tab_blueprints.length : 0,
+      restoredClientCount: computeRelationalClientTabCount_(
+        Object.fromEntries(
+          RELATIONAL_BACKUP_TABLES.map(({ table }) => [
+            table,
+            Array.isArray(payload.tables?.[table]) ? payload.tables[table].length : 0,
+          ])
+        )
+      ),
       preRestoreSnapshotId: preRestoreSnapshot?.id || null,
       ...(sheetBridgeSyncWarning ? { sheetBridgeSyncWarning } : {}),
     };
-  }
-
-  // Filter tabs according to requested restore scope
-  const tabsToRestore = payload.tabs.filter((t) => {
-    if (!t || !t.sheet_role || !t.tab_name) return false;
-    if (scope === "client") return t.sheet_role === "client";
-    if (scope === "master_recon") return t.sheet_role === "master" || t.sheet_role === "recon";
-    if (scope === "single_tab") {
-      return (
-        String(t.sheet_role).trim() === String(targetRole || "").trim() &&
-        String(t.tab_name).trim() === String(targetTabName || "").trim()
-      );
-    }
-    return true;
-  });
-
-  if (tabsToRestore.length === 0) {
-    throw new Error(
-      scope === "single_tab"
-        ? `Tab "${targetRole}:${targetTabName}" was not found in this snapshot.`
-        : `No matching tabs found in snapshot for scope "${scope}".`
-    );
-  }
-
-  // Optional safety snapshot of current state before overwriting
-  let preRestoreSnapshot = null;
-  if (createPreRestoreBackup) {
-    try {
-      const scopeDesc =
-        scope === "single_tab"
-          ? `${targetRole}:${targetTabName}`
-          : scope === "client"
-            ? "Client Portal"
-            : scope === "master_recon"
-              ? "Master & Recon"
-              : "full workbook";
-      preRestoreSnapshot = await createClientSnapshot({
-        clientName: canonicalClient,
-        triggerType: "pre_restore",
-        label: `Auto-saved before restoring ${scopeDesc} from ${(payload.createdAt || "").slice(0, 16).replace("T", " ")}`,
-        createdBy: restoredBy,
-      });
-    } catch (preErr) {
-      console.warn("[supabaseBackupService] Could not create pre-restore safety snapshot:", preErr.message);
-    }
-  }
-
-  const nowIso = new Date().toISOString();
-  let restoredMasterCount = 0;
-  let restoredReconCount = 0;
-  let restoredClientCount = 0;
-
-  // Upsert one tab at a time (in parallel batches of 3) to prevent Postgres statement timeouts on large tabs
-  for (let i = 0; i < tabsToRestore.length; i += 3) {
-    const batch = tabsToRestore.slice(i, i + 3);
-    await Promise.all(
-      batch.map(async (tab) => {
-        const rawVals = Array.isArray(tab.values_grid) ? tab.values_grid : [];
-        if (rawVals.length > MAX_RESTORE_GRID_ROWS || rawVals.some((r) => Array.isArray(r) && r.length > MAX_RESTORE_GRID_COLS)) {
-          throw new Error(`Restored tab ${tab.sheet_role}:${tab.tab_name} exceeds maximum permitted grid dimensions.`);
-        }
-        const rawNotes = tab.notes_grid && typeof tab.notes_grid === "object" ? { ...tab.notes_grid } : {};
-        if (rawNotes.__compact_meta && typeof rawNotes.__compact_meta === "object") {
-          const clampedTotal = Math.min(Math.max(0, Math.trunc(Number(rawNotes.__compact_meta.totalRows) || 0)), MAX_RESTORE_GRID_ROWS);
-          const clampedTpl = Math.max(0, Math.min(Math.max(0, rawVals.length - 1), Math.trunc(Number(rawNotes.__compact_meta.templateRowIdx) || 0)));
-          rawNotes.__compact_meta = {
-            ...rawNotes.__compact_meta,
-            totalRows: clampedTotal,
-            templateRowIdx: clampedTpl,
-          };
-        }
-        const legacyEmbeddedForms = Array.isArray(rawNotes.__formulas_grid) ? rawNotes.__formulas_grid : null;
-        if (tab.sheet_role === "client") {
-          delete rawNotes.__formulas_grid;
-        }
-        const resolvedFormulas =
-          Array.isArray(tab.formulas_grid) && tab.formulas_grid.length > 0
-            ? tab.formulas_grid
-            : tab.sheet_role === "client" && legacyEmbeddedForms
-              ? legacyEmbeddedForms
-              : Array.isArray(tab.formulas_grid)
-                ? tab.formulas_grid
-                : null;
-        if (resolvedFormulas && (resolvedFormulas.length > MAX_RESTORE_GRID_ROWS || resolvedFormulas.some((r) => Array.isArray(r) && r.length > MAX_RESTORE_GRID_COLS))) {
-          throw new Error(`Restored formulas for ${tab.sheet_role}:${tab.tab_name} exceed maximum permitted grid dimensions.`);
-        }
-        const record = {
-          client_id: clientId,
-          client_name: canonicalClient,
-          sheet_role: tab.sheet_role,
-          tab_name: tab.tab_name,
-          values_grid: rawVals,
-          formulas_grid: resolvedFormulas,
-          notes_grid: rawNotes,
-          row_count: Math.min(Math.max(0, Number(tab.row_count) || rawVals.length), MAX_RESTORE_GRID_ROWS),
-          col_count: Math.min(Math.max(0, Number(tab.col_count) || 0), MAX_RESTORE_GRID_COLS),
-          updated_at: nowIso,
-        };
-        const { error: uErr } = await sb
-          .from("master_sheet_grids")
-          .upsert([record], { onConflict: "client_name,sheet_role,tab_name" });
-        if (uErr) {
-          throw new Error(`Failed restoring ${tab.sheet_role}:${tab.tab_name}: ${uErr.message}`);
-        }
-        if (tab.sheet_role === "master") restoredMasterCount++;
-        else if (tab.sheet_role === "recon") restoredReconCount++;
-        else if (tab.sheet_role === "client") restoredClientCount++;
-      })
-    );
-  }
-
-  // Restore tenant_key_info config when restoring full workbook or master+recon
-  const keyInfoPayload = payload.config?.keyInfo || (payload.config && !payload.config.master_mode ? payload.config : null);
-  if (keyInfoPayload && typeof keyInfoPayload === "object" && (scope === "all" || scope === "master_recon") && clientId) {
-    const cleanKi = {
-      client_id: clientId,
-      client_name: canonicalClient,
-      normalized_key: normalizeClientKey_(canonicalClient),
-      updated_at: nowIso,
-    };
-    for (const field of ALLOWED_TENANT_KEY_INFO_FIELDS) {
-      if (keyInfoPayload[field] !== undefined) {
-        cleanKi[field] = keyInfoPayload[field];
-      }
-    }
-    const { error: kiErr } = await sb
-      .from("tenant_key_info")
-      .upsert([cleanKi], { onConflict: "client_id" });
-    if (kiErr) {
-      console.warn(`[supabaseBackupService] Could not restore tenant_key_info for ${canonicalClient}:`, kiErr.message);
-    }
-  }
-
-  // Immediately clear all in-memory workbook caches for this client
-  invalidateMasterEngineCache(canonicalClient);
-
-  return {
-    clientName: canonicalClient,
-    sourceSnapshotId: sourceEntry?.id || payload.snapshotId || "uploaded",
-    sourceCreatedAt: payload.createdAt || null,
-    scope,
-    targetRole: scope === "single_tab" ? targetRole : null,
-    targetTabName: scope === "single_tab" ? targetTabName : null,
-    restoredTabsCount: tabsToRestore.length,
-    restoredMasterCount,
-    restoredReconCount,
-    restoredClientCount,
-    preRestoreSnapshotId: preRestoreSnapshot?.id || null,
-  };
 }
 
 /**

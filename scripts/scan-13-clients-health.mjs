@@ -38,10 +38,7 @@ import {
   isVirtualSupabaseSheetId,
   expandClientTabFromStorage_,
 } from "../services/masterEngineService.js";
-import {
-  PURE_FORMULA_DERIVED_TABS,
-  PHASE5_OUTPUT_TABS,
-} from "../services/relationalCalcService.js";
+import { PHASE5_FINANCIAL_TABS as PHASE5_OUTPUT_TABS } from "../services/relationalFinancialsService.js";
 import {
   listClientSnapshots,
   getSnapshotPayloadById,
@@ -1083,8 +1080,6 @@ function isIntentionalBlankFormula(formulaStr) {
 function analyzeWipedFormulas({
   clientTabsLive,
   masterTabsLive,
-  dbBlueprintsByTab,
-  snapBlueprintsByTab,
   dbJobs,
   financialConfigRow,
   phase5Counts,
@@ -1119,8 +1114,8 @@ function analyzeWipedFormulas({
   };
 
   // Detect JobCosting style & external links
-  const confHeaders = clientTabsLive?.Confirmed?.formattedValues?.[0] || dbBlueprintsByTab?.Confirmed?.valuesGrid?.[0] || [];
-  const keyInfoLive = clientTabsLive?.KeyInfo?.formattedValues || dbBlueprintsByTab?.KeyInfo?.valuesGrid || [];
+  const confHeaders = clientTabsLive?.Confirmed?.formattedValues?.[0] || [];
+  const keyInfoLive = clientTabsLive?.KeyInfo?.formattedValues || [];
   const keyInfoD11 = keyInfoLive?.[10]?.[3] ?? financialConfigRow?.client_key_info_grid?.[10]?.[3] ?? "";
   const isJobCosting = isJobCostingStyle({ headers: confHeaders, keyInfoD11 });
 
@@ -1160,53 +1155,18 @@ function analyzeWipedFormulas({
     }
   }
 
-  // Rule 1A: Live Client Sheet FORMULA vs Expanded DB Blueprint (or Snapshot Blueprint)
+  // Rule 1A: Live Client Sheet FORMULA vs Value Wipes
   for (const [tabName, liveTab] of Object.entries(clientTabsLive || {})) {
-    const refBp = dbBlueprintsByTab?.[tabName] || snapBlueprintsByTab?.[tabName] || null;
     const liveForms = liveTab.formulas || [];
     const liveVals = liveTab.formattedValues || [];
 
     if (tabName === "ConfCalcs" || tabName === "PipeCalcs") {
-      const refA1 = refBp?.formulasGrid?.[0]?.[0];
       const liveA1 = liveForms?.[0]?.[0];
-      if (isFormulaStr(refA1) && !isFormulaStr(liveA1)) {
-        if (addWipe("definition_wiped", tabName, "A1", "derivedClientTabs")) liveDefinitionWipes++;
-      }
       const hasJobs = activeRowsByTab[tabName === "ConfCalcs" ? "Confirmed" : "Pipeline"].size > 0;
       if (hasJobs && isFormulaStr(liveA1) && !isNonEmptyCell(liveVals?.[0]?.[0])) {
         if (addWipe("value_wiped", tabName, "A1", "derivedClientTabs")) liveValueWipes++;
       }
       continue;
-    }
-
-    if (refBp) {
-      const bpForms = refBp.formulasGrid || [];
-      const rowCap =
-        tabName === "Confirmed" || tabName === "Pipeline"
-          ? Math.min(liveForms.length, bpForms.length, liveTab.scannedRowLimit || bpForms.length)
-          : Math.min(liveForms.length, bpForms.length);
-
-      for (let r0 = 0; r0 < rowCap; r0++) {
-        if ((tabName === "Confirmed" || tabName === "Pipeline") && r0 >= 1 && !activeRowsByTab[tabName].has(r0)) {
-          continue;
-        }
-        const bpRow = bpForms[r0];
-        if (!Array.isArray(bpRow)) continue;
-        const liveRow = liveForms[r0] || [];
-        for (let c0 = 0; c0 < bpRow.length; c0++) {
-          const bf = bpRow[c0];
-          if (!isFormulaStr(bf)) continue;
-          if ((tabName === "Confirmed" || tabName === "Pipeline") && isJobCosting && c0 === 10) continue;
-          if ((tabName === "Confirmed" || tabName === "Pipeline") && externalLinksByTab[tabName].has(`${r0}:${c0}`)) {
-            continue;
-          }
-          const lf = liveRow[c0];
-          if (!isFormulaStr(lf)) {
-            const zone = classifyWipeZone(tabName, r0, c0);
-            if (addWipe("definition_wiped", tabName, toA1(r0, c0), zone)) liveDefinitionWipes++;
-          }
-        }
-      }
     }
 
     // Rule 2A: Live Value Wipes (FORMULA =... with blank FORMATTED_VALUE on key output/summary rows)
@@ -1215,8 +1175,7 @@ function analyzeWipedFormulas({
       if (!isFormulaStr(f)) return;
       const v = liveVals?.[r0]?.[c0];
       if (isNonEmptyCell(v)) return;
-      const snapVal = snapBlueprintsByTab?.[tabName]?.valuesGrid?.[r0]?.[c0];
-      if (!isIntentionalBlankFormula(f) || isNonEmptyCell(snapVal)) {
+      if (!isIntentionalBlankFormula(f)) {
         if (addWipe("value_wiped", tabName, toA1(r0, c0), zone)) liveValueWipes++;
       }
     };
@@ -1255,52 +1214,18 @@ function analyzeWipedFormulas({
     }
   }
 
-  // Rule 1B: DB Blueprint vs Latest Snapshot Expanded Blueprint
-  for (const [tabName, snapBp] of Object.entries(snapBlueprintsByTab || {})) {
-    const dbBp = dbBlueprintsByTab?.[tabName];
-    if (!dbBp) continue;
-    if (tabName === "ConfCalcs" || tabName === "PipeCalcs") {
-      if (isFormulaStr(snapBp.formulasGrid?.[0]?.[0]) && !isFormulaStr(dbBp.formulasGrid?.[0]?.[0])) {
-        if (addWipe("blueprint_vs_snapshot_wipe", tabName, "A1", "derivedClientTabs")) {
-          blueprintVsSnapshotWipes++;
-        }
-      }
-      continue;
-    }
-    const maxR = Math.min(snapBp.formulasGrid.length, dbBp.formulasGrid.length);
-    for (let r0 = 0; r0 < maxR; r0++) {
-      if ((tabName === "Confirmed" || tabName === "Pipeline") && r0 >= 1 && !activeRowsByTab[tabName].has(r0)) {
-        continue;
-      }
-      const sRow = snapBp.formulasGrid[r0] || [];
-      const dRow = dbBp.formulasGrid[r0] || [];
-      for (let c0 = 0; c0 < sRow.length; c0++) {
-        if (isFormulaStr(sRow[c0]) && !isFormulaStr(dRow[c0])) {
-          const zone = classifyWipeZone(tabName, r0, c0);
-          if (addWipe("blueprint_vs_snapshot_wipe", tabName, toA1(r0, c0), zone)) {
-            blueprintVsSnapshotWipes++;
-          }
-        }
-      }
-    }
-  }
-
-  // Rule 1C: Structural zone checks on live & DB blueprint
+  // Rule 1C: Structural zone checks on live Sheet
   // 1) Confirmed Col AP on fixed retainer series rows (where retainer_series_id is set)
   const confLiveForms = clientTabsLive?.Confirmed?.formulas || [];
-  const confDbForms = dbBlueprintsByTab?.Confirmed?.formulasGrid || [];
   for (const j of fixedRetainerJobsByTab.Confirmed) {
     const r1 = Number(j.sheet_row_num || 0);
     if (r1 < 2) continue;
     const r0 = r1 - 1;
     const liveHas = confLiveForms.length > r0 && isFormulaStr(confLiveForms[r0]?.[41]);
-    const dbHas = confDbForms.length > r0 && isFormulaStr(confDbForms[r0]?.[41]);
     if (confLiveForms.length > r0 && !liveHas) {
       if (addWipe("structural_missing_formula", "Confirmed", toA1(r0, 41), "confirmedColAp")) {
         liveDefinitionWipes++;
       }
-    } else if (confDbForms.length > r0 && !dbHas) {
-      addWipe("blueprint_structural_missing", "Confirmed", toA1(r0, 41), "confirmedColAp");
     }
   }
 
@@ -1308,7 +1233,6 @@ function analyzeWipedFormulas({
   if (isJobCosting) {
     for (const tab of ["Confirmed", "Pipeline"]) {
       const liveForms = clientTabsLive?.[tab]?.formulas || [];
-      const dbForms = dbBlueprintsByTab?.[tab]?.formulasGrid || [];
       for (const r0 of activeParentRowsByTab[tab]) {
         if (r0 < 1) continue;
         const expectedMap = getJobCostingRowFormulasMap(tab, r0 + 1);
@@ -1319,8 +1243,6 @@ function analyzeWipedFormulas({
             if (addWipe("structural_missing_formula", tab, toA1(r0, c0), "jobCostingCols")) {
               liveDefinitionWipes++;
             }
-          } else if (dbForms.length > r0 && !isFormulaStr(dbForms[r0]?.[c0])) {
-            addWipe("blueprint_structural_missing", tab, toA1(r0, c0), "jobCostingCols");
           }
         }
       }
@@ -1376,26 +1298,6 @@ function analyzeWipedFormulas({
       if (Number(cnt || 0) === 0) {
         unhydratedDerivedTabsCount++;
         addWipe("unhydrated_phase5_table", tbl, "rowCount=0", "derivedClientTabs");
-      }
-    }
-  }
-
-  for (const tabName of NON_STRIPPED_INPUT_TABS) {
-    const dbBp = dbBlueprintsByTab?.[tabName];
-    const snapBp = snapBlueprintsByTab?.[tabName];
-    if (!dbBp || !snapBp || dbBp.derivedStripped) continue;
-    const maxR = Math.min(dbBp.formulasGrid.length, snapBp.valuesGrid.length);
-    for (let r0 = 0; r0 < maxR; r0++) {
-      if ((tabName === "Confirmed" || tabName === "Pipeline") && r0 >= 1 && !activeRowsByTab[tabName].has(r0)) {
-        continue;
-      }
-      const fRow = dbBp.formulasGrid[r0] || [];
-      const dbVRow = dbBp.valuesGrid[r0] || [];
-      const snapVRow = snapBp.valuesGrid[r0] || [];
-      for (let c0 = 0; c0 < fRow.length; c0++) {
-        if (isFormulaStr(fRow[c0]) && !isNonEmptyCell(dbVRow[c0]) && isNonEmptyCell(snapVRow[c0])) {
-          addWipe("blueprint_value_unhydrated", tabName, toA1(r0, c0), classifyWipeZone(tabName, r0, c0));
-        }
       }
     }
   }
@@ -1690,7 +1592,6 @@ async function main() {
       cashAdjRes,
       cashBalRes,
       notesRes,
-      blueprintsRes,
       baselineRes,
       masterCfgRes,
       layoutMapRes,
@@ -1766,7 +1667,6 @@ async function main() {
         clientId,
         { nullCol: "deleted_at" }
       ),
-      fetchPaginatedByClientId(sb, "pulse_client_tab_blueprints", "*", clientId),
       fetchSingleByClientId(
         sb,
         "pulse_sheet_bridge_baselines",
@@ -1829,7 +1729,6 @@ async function main() {
       pulse_cash_adjustments: cashAdjRes.rows.length,
       pulse_cash_bank_balances: cashBalRes.rows.length,
       pulse_notes: notesRes.rows.length,
-      pulse_client_tab_blueprints: blueprintsRes.rows.length,
       pulse_sheet_bridge_layout_map: layoutMapRes.rows.length,
       pulse_financial_statements: finStmtRes.rows.length,
       pulse_vat_schedules: vatRes.rows.length,
@@ -1839,13 +1738,6 @@ async function main() {
     };
     for (const [tbl, cnt] of Object.entries(tableRowMap)) {
       if (cnt > 1000) bloatedTablesOver1000.push({ table: tbl, count: cnt });
-    }
-
-    // 2. Expand DB blueprints
-    const dbBlueprintsByTab = Object.create(null);
-    for (const bp of blueprintsRes.rows) {
-      const exp = expandBlueprintRowSafe(bp);
-      if (exp?.tabName) dbBlueprintsByTab[exp.tabName] = exp;
     }
 
     // 3. Load latest Format v2 snapshot (preferring daily_auto)
@@ -1861,7 +1753,6 @@ async function main() {
       tableCounts: {},
     };
     let snapPayload = null;
-    const snapBlueprintsByTab = Object.create(null);
 
     if (latestDaily?.id) {
       try {
@@ -1876,10 +1767,6 @@ async function main() {
           totalRelationalRows: Number(payload?.totalRelationalRows || 0),
           tableCounts: payload?.tableCounts || {},
         };
-        for (const sbp of payload?.tables?.pulse_client_tab_blueprints || []) {
-          const exp = expandBlueprintRowSafe(sbp);
-          if (exp?.tabName) snapBlueprintsByTab[exp.tabName] = exp;
-        }
       } catch (snapErr) {
         snapshotSummary = {
           ...snapshotSummary,
@@ -1974,12 +1861,6 @@ async function main() {
     for (const [tName, tData] of Object.entries(masterWorkbook.tabs || {})) {
       errTracker.scanGrid("liveMasterSheet", tName, tData.formattedValues, tData.formulas);
     }
-    for (const [tName, bp] of Object.entries(dbBlueprintsByTab)) {
-      errTracker.scanGrid("blueprints", tName, bp.valuesGrid, bp.formulasGrid);
-    }
-    for (const [tName, bp] of Object.entries(snapBlueprintsByTab)) {
-      errTracker.scanGrid("snapshot", tName, bp.valuesGrid, bp.formulasGrid);
-    }
 
     // Scan relational financial tables
     for (const row of finStmtRes.rows) errTracker.scanJsonValue("relationalTables", "pulse_financial_statements", row.id, row.raw_row);
@@ -1999,7 +1880,7 @@ async function main() {
     }
 
     const liveEcVals = clientWorkbook.tabs?.ErrorCheck?.formattedValues || [];
-    const dbEcVals = finCfgRes.row?.error_check_grid || dbBlueprintsByTab?.ErrorCheck?.valuesGrid || [];
+    const dbEcVals = finCfgRes.row?.error_check_grid || [];
     const errorCheckB3B4 = {
       live: [String(liveEcVals?.[2]?.[1] ?? ""), String(liveEcVals?.[3]?.[1] ?? "")],
       db: [String(dbEcVals?.[2]?.[1] ?? ""), String(dbEcVals?.[3]?.[1] ?? "")],
@@ -2025,8 +1906,6 @@ async function main() {
     const wipedFormulas = analyzeWipedFormulas({
       clientTabsLive: clientWorkbook.tabs,
       masterTabsLive: masterWorkbook.accessible ? masterWorkbook.tabs : null,
-      dbBlueprintsByTab,
-      snapBlueprintsByTab,
       dbJobs: jobsRes.rows,
       financialConfigRow: finCfgRes.row,
       phase5Counts: {
@@ -2043,20 +1922,18 @@ async function main() {
     const clientTabShapes = Object.create(null);
     const allClientTabNames = new Set([
       ...Object.keys(clientWorkbook.tabs || {}),
-      ...Object.keys(dbBlueprintsByTab || {}),
     ]);
     for (const tName of allClientTabNames) {
       const lt = clientWorkbook.tabs?.[tName];
-      const bp = dbBlueprintsByTab?.[tName];
       clientTabShapes[tName] = {
         liveRows: lt ? lt.formattedValues.length : 0,
         liveCols: lt ? Math.max(0, ...lt.formattedValues.map((r) => r?.length || 0)) : 0,
         liveGridRows: lt?.gridRows || 0,
         liveGridCols: lt?.gridCols || 0,
-        blueprintRows: bp ? bp.rowCount : 0,
-        blueprintCols: bp ? bp.colCount : 0,
-        blueprintFormatVersion: bp ? bp.blueprintFormatVersion : null,
-        derivedStripped: bp ? bp.derivedStripped : false,
+        blueprintRows: 0,
+        blueprintCols: 0,
+        blueprintFormatVersion: null,
+        derivedStripped: false,
         activeRows:
           tName === "Confirmed"
             ? confirmedDrift.liveActiveRows

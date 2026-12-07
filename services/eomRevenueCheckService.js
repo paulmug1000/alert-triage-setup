@@ -499,19 +499,24 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
   let confResp = null;
 
   if (isPureRelMaster) {
-    const [{ preloadClientRelationalMasterBundle, buildBaseRawMasterTabsFromBundle }, { loadNativeClientTabRecordsBatch }] =
-      await Promise.all([
-        import("./relationalMasterService.js"),
-        import("./nativeClientCalcService.js"),
-      ]);
-    const [mBundle, clientRecs] = await Promise.all([
+    const [
+      { preloadClientRelationalMasterBundle, buildBaseRawMasterTabsFromBundle },
+      { loadTenantKeyInfo, computeFyCalendar },
+      { preloadClientRelationalJobsBundle, projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow },
+      { computeJobVectors, computeMonthlyClientBreakdown },
+      { synthesizeMonthlyGrid },
+    ] = await Promise.all([
+      import("./relationalMasterService.js"),
+      import("./tenantKeyInfoService.js"),
+      import("./relationalJobsService.js"),
+      import("./calcEngine/jobVectors.js"),
+      import("./calcEngine/jobCalcsGridSynthesizer.js"),
+    ]);
+    const [mBundle, tki, jobsBundle] = await Promise.all([
       preloadClientRelationalMasterBundle(supaCtx, { tables: ["invoices"], source: "db" }),
+      hasValidMonth ? loadTenantKeyInfo(supaCtx.clientId || supaCtx.clientName).catch(() => null) : Promise.resolve(null),
       hasValidMonth
-        ? loadNativeClientTabRecordsBatch(supaCtx, ["Monthly", "Confirmed"], {
-          source: "db",
-          valuesOnly: true,
-          includeNotes: false,
-        })
+        ? preloadClientRelationalJobsBundle(supaCtx, { includeConfirmed: true, includePipeline: true })
         : Promise.resolve(null),
     ]);
     if (!mBundle) {
@@ -520,13 +525,65 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
     const built = buildBaseRawMasterTabsFromBundle(mBundle, ["RevFromApp"]);
     rfaResp = { data: { values: (built?.RevFromApp || []).slice(1, 5000) } };
     if (hasValidMonth) {
-      if (!clientRecs?.Monthly?.values_grid) {
-        throw new Error("Could not load relational Monthly revenue data.");
+      if (!jobsBundle) {
+        throw new Error("Could not load relational Confirmed/Pipeline jobs data.");
       }
-      monthlyResp = { data: { values: clientRecs.Monthly.values_grid.slice(0, 2850) } };
-      if (clientRecs?.Confirmed?.values_grid) {
-        confResp = { data: { values: clientRecs.Confirmed.values_grid.slice(1, 5000) } };
+      const isJobCostingTenant =
+        String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
+        Boolean((jobsBundle?.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing))) ||
+        Boolean((jobsBundle?.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing)));
+      const projConf = projectPhase8ModelToTabGrid({
+        tabName: "Confirmed",
+        jobs: jobsBundle?.jobsByTab?.Confirmed || [],
+        invoicesByJobId: jobsBundle?.invoicesByJobId,
+        expensesByJobId: jobsBundle?.expensesByJobId,
+        retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
+        seriesById: jobsBundle?.seriesById || null,
+        bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.Confirmed || null,
+        baseValuesGrid: [buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJobCostingTenant })],
+      });
+      confResp = { data: { values: (projConf?.valuesGrid || []).slice(1, 5000) } };
+
+      const allInvoices = [];
+      for (const invList of jobsBundle?.invoicesByJobId?.values?.() || []) {
+        if (Array.isArray(invList)) allInvoices.push(...invList);
       }
+      const allExpenses = [];
+      for (const expList of jobsBundle?.expensesByJobId?.values?.() || []) {
+        if (Array.isArray(expList)) allExpenses.push(...expList);
+      }
+      const allPeriods = [];
+      for (const pList of jobsBundle?.retainerPeriodsByJobId?.values?.() || []) {
+        if (Array.isArray(pList)) allPeriods.push(...pList);
+      }
+      const confVecs = computeJobVectors({
+        jobs: jobsBundle?.jobsByTab?.Confirmed || [],
+        invoices: allInvoices,
+        expenses: allExpenses,
+        retainerPeriods: allPeriods,
+        tenantKeyInfo: tki || {},
+        tabType: "confirmed",
+      });
+      const pipeVecs = computeJobVectors({
+        jobs: jobsBundle?.jobsByTab?.Pipeline || [],
+        invoices: allInvoices,
+        expenses: allExpenses,
+        retainerPeriods: allPeriods,
+        tenantKeyInfo: tki || {},
+        tabType: "pipeline",
+      });
+      const fyCal = computeFyCalendar(tki?.fy_start_date);
+      const bd = computeMonthlyClientBreakdown({
+        confirmedVectors: confVecs,
+        pipelineVectors: pipeVecs,
+        tenantKeyInfo: tki || {},
+        fyCalendar: fyCal,
+      });
+      const monthlyGrid = synthesizeMonthlyGrid({ monthlyBreakdown: bd, fyCalendar: fyCal });
+      if (!Array.isArray(monthlyGrid)) {
+        throw new Error("Could not compute relational Monthly revenue data.");
+      }
+      monthlyResp = { data: { values: monthlyGrid.slice(0, 2850) } };
     }
   } else {
     const activeSheets = sheets || (await getSheetsClient());

@@ -1,6 +1,6 @@
 import { google } from "googleapis";
 import { unwrapSheetId } from "./sheetTokenService.js";
-import { resolveSupabaseSheetContext, handleVirtualSheetsCall } from "./masterEngineService.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { isSupabaseControlPlaneActive } from "./supabaseClient.js";
 export { sanitizeFormulaInput } from "../utils/helpers.js";
 
@@ -411,14 +411,9 @@ function createPooledSheetsClient_(poolType = "interactive") {
         ((ctx.masterMode === "supabase" && (ctx.sheetRole === "master" || ctx.sheetRole === "recon")) ||
           (ctx.clientMode === "supabase" && ctx.sheetRole === "client"))
       ) {
-        const primaryRawSheets = getPoolEntries_()[0]?.rawSheets || null;
-        return handleVirtualSheetsCall({
-          namespace,
-          method,
-          params: resolvedParams,
-          ctx,
-          rawSheetsApi: primaryRawSheets,
-        });
+        throw new Error(
+          `Direct virtual-sheet Sheets API call (${namespace}.${method}) is retired for relational tenant "${ctx.clientName}" (${ctx.sheetRole}). Use direct-SQL services or getRawSheetsClient() for live Google Sheet Bridge operations.`
+        );
       }
     }
 

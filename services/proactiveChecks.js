@@ -1,6 +1,6 @@
 import { createHash } from "crypto";
 import { isPlaceholderInvoice, isPlaceholderExpense, toSheetDateFormat, toInputDateFormat, postGasWebAppLocked, isVariableRetainerRow, isFixedScheduleRetainer, parseVariableRetainerTag, computeInclusiveRetainerMonths } from "../utils/helpers.js";
-import { serialToDate, formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { serialToDate, formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { withRetry, colIndexToLetter, applySheetFontFormat, getSheetGid, sanitizeFormulaInput } from "./sheetsClient.js";
 import { formatTextForSheetUserEntered } from "../utils/helpers.js";
 import { getClientWebAppUrl, getAllClients } from "./workspaces.js";

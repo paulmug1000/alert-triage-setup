@@ -746,6 +746,10 @@ export function buildPureRelationalPhase9TenantFixture({
     sync_orchestrator_mode: "relational",
     phase8_mode: "pure_relational",
     phase9_calc_mode: phase9CalcMode,
+    bridge_codec_mode: "direct_sql",
+    stage1_read_mode: "pure_entity",
+    stage2_write_mode: "pure_entity",
+    stage3_automator_mode: "pure_entity",
     grid_storage_retired: true,
     metadata: {
       setupMode: false,
@@ -754,6 +758,11 @@ export function buildPureRelationalPhase9TenantFixture({
       crmTool: "HubSpot",
       crmDrives: "Pipeline",
       sheet_bridge_mode: "off",
+      bridge_codec_mode: "direct_sql",
+      stage1_read_mode: "pure_entity",
+      stage2_write_mode: "pure_entity",
+      stage3_automator_mode: "pure_entity",
+      grid_storage_retired: true,
       ...(includeTabHeaders
         ? {
             relational_jobs_state: {

@@ -4,8 +4,8 @@ import path from "path";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { extractSheetIdFromUrl } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
-import { formatGridForDisplay, normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
-import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
+import { formatGridForDisplay, normalizeCellForStorage } from "./utils/sheetValueUtils.js";
+import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import {
   invalidateMasterEngineCache,
   resolveSupabaseSheetContext,
@@ -171,24 +171,6 @@ export async function migrateClientMasterAndReconToSupabase(sheets, clientName =
       summary.plLinesCount = masterIngestRes.plLinesCount ?? summary.plLinesCount;
       summary.crmDealsCount = masterIngestRes.crmDealsCount ?? summary.crmDealsCount;
       summary.timeEntriesCount = masterIngestRes.timeEntriesCount ?? summary.timeEntriesCount;
-    }
-
-    // Seed GasScriptProps if not already initialized so the very first scheduled sync uses the Delta Update Engine cleanly
-    const { data: existingProps } = await supabase
-      .from("master_sheet_grids")
-      .select("values_grid")
-      .eq("client_id", ctx.clientId)
-      .eq("sheet_role", "master")
-      .eq("tab_name", "GasScriptProps")
-      .maybeSingle();
-
-    if (!existingProps?.values_grid || existingProps.values_grid.length < 2) {
-      const seedGrid = [
-        ["Key", "Value", "UpdatedAt"],
-        ["INV_LAST_IMPORT_MODE", migratedInvMode || "Whole", new Date().toISOString()],
-        ["EXP_LAST_IMPORT_MODE", "Whole", new Date().toISOString()],
-      ];
-      await saveVirtualTabGrid_(ctx, "master", "GasScriptProps", seedGrid, seedGrid, {});
     }
   }
 
@@ -1180,8 +1162,7 @@ export async function seedClientSheetToSupabase(sheets, clientName = "APPTEST") 
 }
 
 /**
- * Manually backfills the 13 normalised workbook mirror tables (Stage 2 raw mirrors &
- * Stage 4 client tables) directly from live virtual grids in `master_sheet_grids`.
+ * Manually backfills the relational Phase 4/5 tables from current native/relational sources.
  */
 export async function backfillNormalizedMirrorTablesFromVirtualGrids(clientName = "APPTEST") {
   const supabase = getSupabaseAdmin();
@@ -1189,32 +1170,6 @@ export async function backfillNormalizedMirrorTablesFromVirtualGrids(clientName 
 
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found in Supabase clients registry.`);
-
-  const masterSourceTabs = ["InvFromApp", "JnlsFromApp", "PLFromApp", "DataFromCRM", "TimeComp"];
-  const clientMirrorTabs = ["Confirmed", "Pipeline", "Outgoings", "Salaries", "Budget", "NBtoFind", "Cash"];
-
-  const [masterRes, reconRes, clientRes] = await Promise.all([
-    supabase
-      .from("master_sheet_grids")
-      .select("tab_name, values_grid")
-      .eq("client_name", ctx.clientName)
-      .eq("sheet_role", "master")
-      .in("tab_name", masterSourceTabs),
-    supabase
-      .from("master_sheet_grids")
-      .select("tab_name, values_grid")
-      .eq("client_name", ctx.clientName)
-      .eq("sheet_role", "recon"),
-    supabase
-      .from("master_sheet_grids")
-      .select("tab_name, sheet_role, values_grid, notes_grid, row_count, col_count")
-      .eq("client_name", ctx.clientName)
-      .or("sheet_role.eq.client,and(sheet_role.eq.master,tab_name.like.Client::%)"),
-  ]);
-
-  if (masterRes.error) throw new Error(`Master grid read failed: ${masterRes.error.message}`);
-  if (reconRes.error) throw new Error(`Recon grid read failed: ${reconRes.error.message}`);
-  if (clientRes.error) throw new Error(`Client grid read failed: ${clientRes.error.message}`);
 
   const summary = {
     success: true,
@@ -1229,7 +1184,6 @@ export async function backfillNormalizedMirrorTablesFromVirtualGrids(clientName 
     clientTabsBackfilled: 0,
   };
 
-  let usedPhase4RelationalBackfill = false;
   let relationalMasterSchemaReady = false;
   try {
     const {
@@ -1249,7 +1203,6 @@ export async function backfillNormalizedMirrorTablesFromVirtualGrids(clientName 
       summary.plLinesCount = p4?.counts?.plLines ?? 0;
       summary.crmDealsCount = p4?.counts?.crmDeals ?? 0;
       summary.timeEntriesCount = p4?.counts?.timeEntries ?? 0;
-      usedPhase4RelationalBackfill = true;
     }
   } catch (err) {
     console.warn(`[masterEngineService] Phase 4 relational backfill error (${ctx.clientName}):`, err?.message);
@@ -1258,18 +1211,6 @@ export async function backfillNormalizedMirrorTablesFromVirtualGrids(clientName 
     }
   }
 
-  if (!usedPhase4RelationalBackfill && !relationalMasterSchemaReady) {
-    for (const row of masterRes.data || []) {
-      const vGrid = Array.isArray(row.values_grid) ? row.values_grid : [];
-      if (row.tab_name === "InvFromApp") summary.invoicesCount = await syncInvoicesTableFromGrid_(ctx, vGrid);
-      else if (row.tab_name === "JnlsFromApp") summary.directCostsCount = await syncDirectCostsTableFromGrid_(ctx, vGrid);
-      else if (row.tab_name === "PLFromApp") summary.plLinesCount = await syncPLLinesTableFromGrid_(ctx, vGrid);
-      else if (row.tab_name === "DataFromCRM") summary.crmDealsCount = await syncCrmDealsTableFromGrid_(ctx, vGrid);
-      else if (row.tab_name === "TimeComp") summary.timeEntriesCount = await syncTimeEntriesTableFromGrid_(ctx, vGrid);
-    }
-  }
-
-  let usedPhase4ReconBackfill = false;
   try {
     const {
       checkPhase4ReconSchemaStatus,
@@ -1278,7 +1219,11 @@ export async function backfillNormalizedMirrorTablesFromVirtualGrids(clientName 
     } = await import("./relationalReconService.js");
     const stRecon = await checkPhase4ReconSchemaStatus();
     if (stRecon?.schemaReady) {
-      const reconTabNames = [...new Set((reconRes.data || []).map((r) => String(r.tab_name || "").trim()).filter((t) => isManagedReconTab(t)))];
+      const { data: periodRows } = await supabase
+        .from("bank_recon_periods")
+        .select("month_key")
+        .eq("client_id", ctx.clientId);
+      const reconTabNames = [...new Set((periodRows || []).map((r) => String(r.month_key || "").trim()).filter((t) => isManagedReconTab(t)))];
       if (reconTabNames.length > 0) {
         const p4r = await reconcileClientReconFromGrids(ctx, reconTabNames, {
           forceFullUpsert: true,
@@ -1287,75 +1232,9 @@ export async function backfillNormalizedMirrorTablesFromVirtualGrids(clientName 
         summary.reconPeriodsCount = p4r?.periodsCount ?? reconTabNames.filter((t) => /^\d{4}$/.test(t)).length;
         summary.learningPatternsCount = p4r?.learningRulesCount ?? 0;
       }
-      usedPhase4ReconBackfill = true;
     }
   } catch (err) {
     console.warn(`[masterEngineService] Phase 4C relational recon backfill warning (${ctx.clientName}):`, err?.message);
-  }
-
-  if (!usedPhase4ReconBackfill) {
-    const learningPatterns = new Map();
-    for (const row of reconRes.data || []) {
-      if (!/^\d{4}$/.test(String(row.tab_name || "").trim())) continue;
-      const vGrid = Array.isArray(row.values_grid) ? row.values_grid : [];
-      await syncReconPeriodAndItemsFromGrid_(ctx, row.tab_name, vGrid);
-      summary.reconPeriodsCount++;
-      for (let r = 2; r < Math.min(vGrid.length, 200); r++) {
-        const cells = vGrid[r] || [];
-        const payee = String(cells[3] || cells[4] || "").trim().toLowerCase();
-        const cat = String(cells[16] || "").trim();
-        if (payee && cat && !cat.startsWith("#")) {
-          const key = `${payee}:::${cat}`;
-          learningPatterns.set(key, {
-            match_pattern: payee,
-            category: cat,
-            confidence_count: (learningPatterns.get(key)?.confidence_count || 0) + 1,
-          });
-        }
-      }
-    }
-
-    if (learningPatterns.size > 0) {
-      const dedupByPattern = new Map();
-      for (const item of learningPatterns.values()) {
-        const existing = dedupByPattern.get(item.match_pattern);
-        if (!existing || item.confidence_count > existing.confidence_count) {
-          dedupByPattern.set(item.match_pattern, {
-            client_id: ctx.clientId,
-            client_name: ctx.clientName,
-            match_pattern: item.match_pattern,
-            category: item.category,
-            confidence_count: item.confidence_count,
-            updated_at: new Date().toISOString(),
-          });
-        }
-      }
-      const rows = [...dedupByPattern.values()];
-      await supabase.from("bank_recon_learning_map").delete().eq("client_name", ctx.clientName);
-      for (let i = 0; i < rows.length; i += 200) {
-        await supabase.from("bank_recon_learning_map").insert(rows.slice(i, i + 200));
-      }
-      summary.learningPatternsCount = rows.length;
-    }
-  }
-
-  const clientMirrorSet = new Set(clientMirrorTabs);
-  const clientGrids = {};
-  for (const row of clientRes.data || []) {
-    const cleanTab = String(row.tab_name || "").startsWith("Client::")
-      ? row.tab_name.slice(8)
-      : row.tab_name;
-    if (!clientMirrorSet.has(cleanTab) || clientGrids[cleanTab]) continue;
-    expandClientTabFromStorage_(row, cleanTab, { valuesOnly: true });
-    clientGrids[cleanTab] = {
-      values: row.values_grid || [],
-      notes: cleanTab === "Outgoings" ? row.notes_grid || {} : {},
-    };
-  }
-  const clientTabNames = Object.keys(clientGrids);
-  if (clientTabNames.length > 0) {
-    await syncStructuredClientTablesFromGrids_(ctx, clientGrids, clientTabNames, { force: true });
-    summary.clientTabsBackfilled = clientTabNames.length;
   }
 
   try {
@@ -1596,26 +1475,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
       .select("client_name, accounting_tool, crm_tool, crm_drives, client_materialized_at, updated_at")
       .then((r) => r)
       .catch(() => ({ data: [] })),
-    (async () => {
-      try {
-        const all = [];
-        for (let from = 0; ; from += 1000) {
-          const { data, error } = await supabase
-            .from("master_sheet_grids")
-            .select("client_name, sheet_role, tab_name, updated_at")
-            .order("client_name", { ascending: true })
-            .order("sheet_role", { ascending: true })
-            .order("tab_name", { ascending: true })
-            .range(from, from + 999);
-          if (error || !Array.isArray(data) || data.length === 0) break;
-          all.push(...data);
-          if (data.length < 1000) break;
-        }
-        return { data: all };
-      } catch {
-        return { data: [] };
-      }
-    })(),
+    Promise.resolve({ data: [] }),
     supabase
       .from("sync_schedules")
       .select("client_name, inv_freq, crm_freq, exp_freq, last_inv_run, last_crm_run, last_exp_run")
@@ -1626,13 +1486,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
       .select("client_id, tool, status")
       .then((r) => r)
       .catch(() => ({ data: [] })),
-    supabase
-      .from("master_sheet_grids")
-      .select("sheet_role, tab_name, row_count, col_count, updated_at")
-      .eq("client_name", targetClientName)
-      .order("tab_name", { ascending: true })
-      .then((r) => r)
-      .catch(() => ({ data: [] })),
+    Promise.resolve({ data: [] }),
     getSupabaseClockStatusAndSyncConfig().catch(() => null),
     import("./relationalJobsService.js")
       .then(({ getPhase2RelationalOverviewStats }) =>
@@ -1659,16 +1513,8 @@ export async function getStage2Status(targetClientName = "APPTEST") {
         getPhase5FinancialsOverviewStats()
       )
       .catch(() => null),
-    import("./nativeClientCalcService.js")
-      .then(({ getPhase6NativeComputeOverviewStats }) =>
-        getPhase6NativeComputeOverviewStats()
-      )
-      .catch(() => null),
-    import("./nativeConnectorsParityService.js")
-      .then(({ getPhase6NativeConnectorsOverviewStats }) =>
-        getPhase6NativeConnectorsOverviewStats()
-      )
-      .catch(() => null),
+    Promise.resolve({ schemaReady: true, retired: true, totalClientBlueprintTabs: 0 }),
+    Promise.resolve(null),
     import("./nativeSyncOrchestratorService.js")
       .then(({ getPhase6NativeSyncOverviewStats }) =>
         getPhase6NativeSyncOverviewStats()
@@ -1694,11 +1540,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
         checkPhase7cProactiveSchemaStatus()
       )
       .catch(() => null),
-    import("./relationalCalcService.js")
-      .then(({ getPhase7dCalcOverviewStats }) =>
-        getPhase7dCalcOverviewStats()
-      )
-      .catch(() => null),
+    Promise.resolve({ schemaReady: true, retired: true }),
     import("./nativeOutgoingsSyncService.js")
       .then(({ getPhase7eAutomatorOverviewStats }) =>
         getPhase7eAutomatorOverviewStats()
@@ -1710,24 +1552,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
       )
       .catch(() => null),
     Promise.resolve({ data: [] }),
-    (async () => {
-      try {
-        const all = [];
-        for (let from = 0; ; from += 1000) {
-          const { data, error } = await supabase
-            .from("pulse_client_tab_blueprints")
-            .select("client_id, tab_name, updated_at")
-            .order("id", { ascending: true })
-            .range(from, from + 999);
-          if (error || !Array.isArray(data) || data.length === 0) break;
-          all.push(...data);
-          if (data.length < 1000) break;
-        }
-        return { data: all };
-      } catch {
-        return { data: [] };
-      }
-    })(),
+    (async () => ({ data: [] }))(),
   ]);
 
   const schemaReady = _verifiedStage2SchemaReady || tableResults.every((t) => t.exists);
@@ -1839,13 +1664,27 @@ export async function getStage2Status(targetClientName = "APPTEST") {
     if (targetClientRow && targetSyncMode === "native") {
       if (availableTabs.client.length === 0) {
         const bps = blueprintsByClientId.get(targetClientRow.id) || [];
-        availableTabs.client = bps.map((bp) => ({
-          sheet_role: "client",
-          tab_name: bp.tab_name,
-          row_count: null,
-          col_count: null,
-          updated_at: bp.updated_at || null,
-        }));
+        const isPureRelTarget =
+          Boolean(targetClientRow.grid_storage_retired) ||
+          String(targetClientRow.phase9_calc_mode || targetClientRow.metadata?.phase9_calc_mode || "").trim().toLowerCase() === "pure_relational";
+        availableTabs.client =
+          bps.length > 0
+            ? bps.map((bp) => ({
+              sheet_role: "client",
+              tab_name: bp.tab_name,
+              row_count: null,
+              col_count: null,
+              updated_at: bp.updated_at || null,
+            }))
+            : isPureRelTarget
+              ? CORE_CLIENT_TABS.map((tab_name) => ({
+                sheet_role: "client",
+                tab_name,
+                row_count: null,
+                col_count: null,
+                updated_at: null,
+              }))
+              : [];
       }
       if (availableTabs.master.length === 0) {
         availableTabs.master = CORE_MASTER_TABS
@@ -1951,7 +1790,12 @@ export async function getStage2Status(targetClientName = "APPTEST") {
         nativeSyncState: c.metadata?.native_sync_state || null,
         masterTabCount: gs.masterTabCount || (String(c.sync_orchestrator_mode || "").toLowerCase() === "native" ? CORE_MASTER_TABS.length : 0),
         reconTabCount: gs.reconTabCount,
-        clientTabCount: gs.clientTabCount || (blueprintsByClientId.get(c.id)?.length || 0),
+        clientTabCount:
+          gs.clientTabCount ||
+          (blueprintsByClientId.get(c.id)?.length ||
+            ((c.grid_storage_retired || String(c.phase9_calc_mode || c.metadata?.phase9_calc_mode || "").trim().toLowerCase() === "pure_relational")
+              ? CORE_CLIENT_TABS.length
+              : 0)),
         hasExecLogs: gs.hasExecLogs || execLogClientIds.has(c.id),
         lastGridUpdatedAt: gs.lastUpdatedAt,
         materializedAt: ki?.client_materialized_at || null,
@@ -2449,29 +2293,11 @@ export async function getVirtualTabForInspector({
   let usedRelationalRecon = false;
   let usedRelationalFinancials = false;
   if (sheetRole === "client") {
-    const clientSelectCols = includeFormulas
-      ? "sheet_role, tab_name, row_count, col_count, values_grid, formulas_grid, notes_grid, updated_at"
-      : "sheet_role, tab_name, row_count, col_count, values_grid, notes_grid, updated_at";
-    const res = await supabase
-      .from("master_sheet_grids")
-      .select(clientSelectCols)
-      .eq("client_name", clientName)
-      .in("sheet_role", ["client", "master"])
-      .in("tab_name", [String(tabName), `Client::${String(tabName)}`]);
-    error = res.error;
-    const rows = Array.isArray(res.data) ? res.data : [];
-    data =
-      rows.find((r) => r.sheet_role === "client" && r.tab_name === String(tabName)) ||
-      rows.find((r) => r.sheet_role === "master" && r.tab_name === `Client::${String(tabName)}`) ||
-      null;
-    if (!error && data) {
-      expandClientTabFromStorage_(data, tabName, { valuesOnly: !includeFormulas });
-    }
+    const ctx = await resolveSupabaseSheetContext({ clientName }).catch(() => null);
     if (PHASE5_FINANCIAL_TAB_SET_.has(tabName) && forceFinancialsSource !== "grid") {
       try {
-        const ctx = await resolveSupabaseSheetContext({ clientName });
         const shouldUseRelationalFin =
-          forceFinancialsSource === "relational" || (ctx && ctx.financialsReadMode === "relational");
+          forceFinancialsSource === "relational" || (ctx && (ctx.financialsReadMode === "relational" || ctx.phase9CalcMode === "pure_relational"));
         if (shouldUseRelationalFin && ctx) {
           const {
             preloadClientRelationalFinancialsBundle,
@@ -2507,91 +2333,40 @@ export async function getVirtualTabForInspector({
       }
     } else if (!PHASE5_FINANCIAL_TAB_SET_.has(tabName) && forceFinancialsSource !== "grid") {
       try {
-        const ctx = await resolveSupabaseSheetContext({ clientName });
-        const shouldUseNativeCalc =
-          forceFinancialsSource === "relational" || (ctx && ctx.clientComputeMode === "native");
-        if (shouldUseNativeCalc && ctx) {
-          const { loadNativeClientTabRecord } = await import("./nativeClientCalcService.js");
-          const natRec = await loadNativeClientTabRecord(ctx, tabName, {
-            source: "db",
+        const shouldUseDirectProjection =
+          forceFinancialsSource === "relational" ||
+          Boolean(ctx && (ctx.clientComputeMode === "native" || ctx.phase9CalcMode === "pure_relational" || ctx.gridStorageRetired));
+        if (shouldUseDirectProjection && ctx) {
+          const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+          const projRec = await projectRelationalTabForBridge(ctx, tabName, {
             valuesOnly: !includeFormulas,
             includeNotes,
           });
-          if (natRec && Array.isArray(natRec.values_grid)) {
+          if (projRec && Array.isArray(projRec.values_grid)) {
             data = {
-              row_count: natRec.row_count || natRec.values_grid.length,
-              col_count: natRec.col_count || 0,
-              values_grid: natRec.values_grid,
+              row_count: projRec.row_count || projRec.values_grid.length,
+              col_count: projRec.col_count || 0,
+              values_grid: projRec.values_grid,
               formulas_grid: includeFormulas
-                ? natRec.formulas_grid || data?.formulas_grid || natRec.values_grid
+                ? projRec.formulas_grid || data?.formulas_grid || projRec.values_grid
                 : undefined,
               notes_grid:
-                natRec.notes_grid && Object.keys(natRec.notes_grid).length > 0
-                  ? natRec.notes_grid
+                projRec.notes_grid && Object.keys(projRec.notes_grid).length > 0
+                  ? projRec.notes_grid
                   : data?.notes_grid || {},
-              updated_at: natRec.updated_at || data?.updated_at || new Date().toISOString(),
+              updated_at: projRec.updated_at || data?.updated_at || new Date().toISOString(),
             };
             error = null;
             usedRelationalFinancials = true;
           }
         }
       } catch (natErr) {
-        console.warn(`[masterEngineService] Inspector native client calc fallback for ${clientName}/${tabName}:`, natErr?.message);
+        console.warn(`[masterEngineService] Inspector relational client projection fallback for ${clientName}/${tabName}:`, natErr?.message);
       }
     }
   } else {
-    const selectCols = includeFormulas
-      ? "row_count, col_count, values_grid, formulas_grid, notes_grid, updated_at"
-      : "row_count, col_count, values_grid, notes_grid, updated_at";
-    const isComparisonTab =
-      sheetRole === "master" &&
-      (tabName === "InvComp" || tabName === "DirComp" || tabName === "CRMComp");
-    const [res, clientEditRes] = await Promise.all([
-      supabase
-        .from("master_sheet_grids")
-        .select(selectCols)
-        .eq("client_name", clientName)
-        .eq("sheet_role", sheetRole)
-        .eq("tab_name", tabName)
-        .maybeSingle(),
-      isComparisonTab
-        ? supabase
-          .from("master_sheet_grids")
-          .select("updated_at")
-          .eq("client_name", clientName)
-          .in("tab_name", [
-            "Confirmed",
-            "Pipeline",
-            "Outgoings",
-            "Client::Confirmed",
-            "Client::Pipeline",
-            "Client::Outgoings",
-          ])
-          .order("updated_at", { ascending: false })
-          .limit(1)
-        : Promise.resolve({ data: null, error: null }),
-    ]);
-    data = res.data;
-    error = res.error;
-    try {
-      if (
-        isComparisonTab &&
-        !clientEditRes?.error &&
-        Array.isArray(clientEditRes?.data) &&
-        clientEditRes.data[0]?.updated_at &&
-        data?.updated_at
-      ) {
-        const latestClientMs = Date.parse(clientEditRes.data[0].updated_at);
-        const masterUpdatedMs = Date.parse(data.updated_at);
-        staleAgainstClientEdits = Boolean(
-          Number.isFinite(latestClientMs) &&
-          Number.isFinite(masterUpdatedMs) &&
-          latestClientMs > masterUpdatedMs + 2000
-        );
-      }
-    } catch (_) {
-      staleAgainstClientEdits = false;
-    }
+    data = null;
+    error = null;
 
     if (sheetRole === "master" && PHASE4_MASTER_TAB_SET_.has(tabName) && forceMasterSource !== "grid") {
       try {
@@ -3584,10 +3359,12 @@ export async function seedNewClientTemplatesToSupabase(
     ).catch(() => { });
   }
 
-  // 1. Seed Master & Recon virtual grids from snapshots if masterMode === 'supabase'
+  // 1. Seed Master & Recon directly into normalized relational SQL tables when masterMode === 'supabase'
   if (masterMode === "supabase") {
     if (masterSnap) {
       let templateInvMode = "Whole";
+      const masterValuesByTab = Object.create(null);
+      const masterAuxByTab = Object.create(null);
       for (const tabRec of masterSnap.tabs) {
         const tabName = tabRec.tabName;
         let vGrid = cloneGrid2D_(tabRec.valuesGrid);
@@ -3598,9 +3375,6 @@ export async function seedNewClientTemplatesToSupabase(
           fGrid = patchMasterKeyInfoOverrides(fGrid);
           const rawMode = String(vGrid[7]?.[6] || "Whole").trim();
           if (rawMode) templateInvMode = rawMode;
-          await syncStructuredKeyInfoFromGrid_(ctx, vGrid).catch((e) =>
-            console.warn("[seedNewClientTemplatesToSupabase] tenant_key_info sync warning:", e.message)
-          );
         } else if (tabName === "DataChgAlert") {
           const invFreq = String(vGrid[1]?.[24] || "").trim();
           const crmFreq = String(vGrid[2]?.[24] || "").trim();
@@ -3624,18 +3398,76 @@ export async function seedNewClientTemplatesToSupabase(
           }
         }
 
-        await saveVirtualTabGrid_(ctx, "master", tabName, vGrid, fGrid, {});
+        masterValuesByTab[tabName] = vGrid;
+        masterAuxByTab[tabName] = { values_grid: vGrid, formulas_grid: fGrid };
       }
 
-      const seedProps = [
-        ["Key", "Value", "UpdatedAt"],
-        ["INV_LAST_IMPORT_MODE", templateInvMode || "Whole", new Date().toISOString()],
-        ["EXP_LAST_IMPORT_MODE", "Whole", new Date().toISOString()],
-      ];
-      await saveVirtualTabGrid_(ctx, "master", "GasScriptProps", seedProps, seedProps, {});
+      if (masterValuesByTab.KeyInfo || masterValuesByTab.DataChgAlert) {
+        await syncStructuredKeyInfoFromGrid_(ctx, masterValuesByTab.KeyInfo || null, {
+          dataChgAlertGrid: masterValuesByTab.DataChgAlert || null,
+        }).catch((e) =>
+          console.warn("[seedNewClientTemplatesToSupabase] tenant_key_info sync warning:", e.message)
+        );
+      }
+
+      const [relMasterMod, natMasterCompMod, natSyncMod, natConnMod] = await Promise.all([
+        import("./relationalMasterService.js").catch(() => null),
+        import("./nativeMasterComparisonService.js").catch(() => null),
+        import("./nativeSyncOrchestratorService.js").catch(() => null),
+        import("./nativeConnectorUtils.js").catch(() => null),
+      ]);
+
+      const requiredMasterTabs = [...(relMasterMod?.ALL_PHASE4_MASTER_TABS || []), "KeyInfo"];
+      for (const reqTab of requiredMasterTabs) {
+        if (!Array.isArray(masterValuesByTab[reqTab])) {
+          masterValuesByTab[reqTab] = [];
+        }
+      }
+
+      if (typeof relMasterMod?.reconcileClientMasterIngestionFromGrids === "function") {
+        await relMasterMod
+          .reconcileClientMasterIngestionFromGrids(ctx, undefined, {
+            gridsOverride: masterValuesByTab,
+            forceFullUpsert: true,
+            updateBackfillTimestamp: true,
+          })
+          .catch((e) =>
+            console.warn("[seedNewClientTemplatesToSupabase] relationalMasterService reconcile warning:", e?.message)
+          );
+      }
+
+      if (typeof natMasterCompMod?.syncMasterContextGridsToConfig === "function") {
+        await natMasterCompMod
+          .syncMasterContextGridsToConfig(ctx, masterValuesByTab)
+          .catch((e) =>
+            console.warn("[seedNewClientTemplatesToSupabase] syncMasterContextGridsToConfig warning:", e?.message)
+          );
+      }
+
+      if (typeof natSyncMod?.saveMasterAuxTabsToConfig === "function") {
+        await natSyncMod
+          .saveMasterAuxTabsToConfig(ctx, masterAuxByTab)
+          .catch((e) =>
+            console.warn("[seedNewClientTemplatesToSupabase] saveMasterAuxTabsToConfig warning:", e?.message)
+          );
+      }
+
+      if (typeof natConnMod?.saveConnectorConfigPatch === "function") {
+        await natConnMod
+          .saveConnectorConfigPatch(ctx, {
+            script_properties: {
+              INV_LAST_IMPORT_MODE: templateInvMode || "Whole",
+              EXP_LAST_IMPORT_MODE: "Whole",
+            },
+          })
+          .catch((e) =>
+            console.warn("[seedNewClientTemplatesToSupabase] saveConnectorConfigPatch warning:", e?.message)
+          );
+      }
     }
 
     if (reconSnap) {
+      const reconRecordsByTab = Object.create(null);
       for (const tabRec of reconSnap.tabs) {
         const tabName = tabRec.tabName;
         let vGrid = cloneGrid2D_(tabRec.valuesGrid);
@@ -3644,7 +3476,25 @@ export async function seedNewClientTemplatesToSupabase(
           vGrid = patchGridCell_(patchGridCell_(vGrid, 0, 2, clientRef), 0, 3, masterRef);
           fGrid = patchGridCell_(patchGridCell_(fGrid, 0, 2, clientRef), 0, 3, masterRef);
         }
-        await saveVirtualTabGrid_(ctx, "recon", tabName, vGrid, fGrid, {});
+        reconRecordsByTab[tabName] = {
+          values_grid: vGrid,
+          formulas_grid: fGrid,
+          notes_grid: {},
+          row_count: vGrid.length,
+          col_count: vGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+        };
+      }
+      const reconMod = await import("./relationalReconService.js").catch(() => null);
+      if (typeof reconMod?.reconcileClientReconFromGrids === "function") {
+        await reconMod
+          .reconcileClientReconFromGrids(ctx, null, {
+            recordsOverride: reconRecordsByTab,
+            forceFullUpsert: true,
+            updateBackfillTimestamp: true,
+          })
+          .catch((e) =>
+            console.warn("[seedNewClientTemplatesToSupabase] relationalReconService reconcile warning:", e?.message)
+          );
       }
     }
   }
@@ -3908,7 +3758,7 @@ export async function seedNewClientTemplatesToSupabase(
     }
   }
 
-  // 3. Seed Client virtual grids from Supabase snapshot if clientMode === 'supabase'
+  // 3. Seed Client normalized relational tables directly from Supabase template snapshot if clientMode === 'supabase'
   if (clientMode === "supabase" && clientSnap) {
     const useMasterSnap = masterMode === "supabase" && Boolean(masterSnap);
     const sourceMasterId = masterMode === "sheet" && masterSheetId && !isVirtualSupabaseSheetId(masterSheetId)
@@ -3974,12 +3824,18 @@ export async function seedNewClientTemplatesToSupabase(
         formulasGrid = patchGridCell_(patchGridCell_(formulasGrid, 0, 2, clientRef), 0, 3, masterRef);
       }
 
+      const safeVals = valuesGrid.length > 0 ? valuesGrid : [[""]];
+      const safeForms = formulasGrid.length > 0 ? formulasGrid : safeVals;
       grids[tabName] = {
-        values: valuesGrid,
-        formulas: formulasGrid,
+        values: safeVals,
+        values_grid: safeVals,
+        formulas: safeForms,
+        formulas_grid: safeForms,
         notes: notesGrid,
+        notes_grid: notesGrid,
+        _notesLoaded: true,
+        _valuesOnlyLoaded: false,
       };
-      await saveVirtualTabGrid_(ctx, "client", tabName, valuesGrid, formulasGrid, notesGrid);
     }
 
     if (grids.KeyInfo?.values?.length) {
@@ -3991,88 +3847,175 @@ export async function seedNewClientTemplatesToSupabase(
       );
     }
 
-    if (shouldSyncNormalizedMirrorTables()) {
-      await syncStructuredClientTablesFromGrids_(ctx, grids).catch((e) =>
-        console.warn("[seedNewClientTemplatesToSupabase] Stage 4 relational sync warning:", e.message)
-      );
+    const [jobsMod, inputsMod, finMod] = await Promise.all([
+      import("./relationalJobsService.js").catch(() => null),
+      import("./relationalInputsService.js").catch(() => null),
+      import("./relationalFinancialsService.js").catch(() => null),
+    ]);
+
+    const requiredClientPreloadTabs = [
+      "Confirmed",
+      "Pipeline",
+      "ConfCalcs",
+      "PipeCalcs",
+      "Salaries",
+      "Outgoings",
+      "OutgNotes",
+      "NBtoFind",
+      "Budget",
+      "Cash",
+      "Performance",
+      ...(finMod?.PHASE5_FINANCIAL_TABS || []),
+    ];
+    for (const reqTab of requiredClientPreloadTabs) {
+      if (!grids[reqTab]) {
+        grids[reqTab] = {
+          values: [[""]],
+          values_grid: [[""]],
+          formulas: [[""]],
+          formulas_grid: [[""]],
+          notes: {},
+          notes_grid: {},
+          _notesLoaded: true,
+          _valuesOnlyLoaded: false,
+        };
+      }
+    }
+
+    if (typeof jobsMod?.reconcileClientRelationalJobsFromGrids === "function") {
+      await jobsMod
+        .reconcileClientRelationalJobsFromGrids(ctx, ["Confirmed", "Pipeline"], {
+          preloadedGrids: grids,
+          forceFullUpsert: true,
+          updateBackfillTimestamp: true,
+        })
+        .catch((e) =>
+          console.warn("[seedNewClientTemplatesToSupabase] relationalJobsService reconcile warning:", e?.message)
+        );
+    }
+    if (typeof inputsMod?.reconcileClientOperatingInputsFromGrids === "function") {
+      await inputsMod
+        .reconcileClientOperatingInputsFromGrids(ctx, undefined, {
+          preloadedGrids: grids,
+          forceFullUpsert: true,
+          updateBackfillTimestamp: true,
+        })
+        .catch((e) =>
+          console.warn("[seedNewClientTemplatesToSupabase] relationalInputsService reconcile warning:", e?.message)
+        );
+    }
+    if (typeof finMod?.reconcileClientFinancialsFromGrids === "function") {
+      await finMod
+        .reconcileClientFinancialsFromGrids(ctx, null, {
+          preloadedGrids: grids,
+          forceFullUpsert: true,
+          updateBackfillTimestamp: true,
+        })
+        .catch((e) =>
+          console.warn("[seedNewClientTemplatesToSupabase] relationalFinancialsService reconcile warning:", e?.message)
+        );
     }
   }
 
-  // Phase 6E: automatically promote newly seeded Supabase clients through relational + native backfill (independent Client vs Master domains)
+  // Stamp pure-relational / Stage 0-3 flags directly and run Phase 8/9 initialization (zero blueprints/legacy grids written)
   if (clientId && clientName && (clientMode === "supabase" || masterMode === "supabase")) {
     try {
-      const [jobsMod, inputsMod, masterMod, reconMod, finMod, cCalcMod, mCompMod, connMod, syncMod] = await Promise.all([
-        import("./relationalJobsService.js").catch(() => null),
-        import("./relationalInputsService.js").catch(() => null),
-        import("./relationalMasterService.js").catch(() => null),
-        import("./relationalReconService.js").catch(() => null),
-        import("./relationalFinancialsService.js").catch(() => null),
-        import("./nativeClientCalcService.js").catch(() => null),
-        import("./nativeMasterComparisonService.js").catch(() => null),
-        import("./nativeConnectorsParityService.js").catch(() => null),
-        import("./nativeSyncOrchestratorService.js").catch(() => null),
-      ]);
-
-      let allPromoted = clientMode === "supabase" && masterMode === "supabase";
-      const runPromotePair_ = async (label, backfillFn, ...promoteFns) => {
-        if (typeof backfillFn !== "function") {
-          allPromoted = false;
-          return;
-        }
-        try {
-          await backfillFn(clientName);
-          for (const pFn of promoteFns) {
-            if (typeof pFn === "function") await pFn(clientName);
-          }
-        } catch (stepErr) {
-          allPromoted = false;
-          console.warn(`[seedNewClientTemplatesToSupabase] ${label} promotion deferred for ${clientName}:`, stepErr?.message);
-        }
+      const nowIso = new Date().toISOString();
+      const { data: existingClientRow } = await supabase
+        .from("clients")
+        .select("metadata")
+        .eq("id", clientId)
+        .maybeSingle();
+      const existingMetaObj =
+        existingClientRow?.metadata && typeof existingClientRow.metadata === "object"
+          ? existingClientRow.metadata
+          : {};
+      const isBothSupabase = clientMode === "supabase" && masterMode === "supabase";
+      const clientFlagPatch = {
+        updated_at: nowIso,
+        ...(clientMode === "supabase"
+          ? {
+              jobs_mode: "relational",
+              jobs_read_mode: "relational",
+              jobs_write_mode: "relational_direct",
+              inputs_mode: "relational",
+              inputs_read_mode: "relational",
+              financials_mode: "relational",
+              financials_read_mode: "relational",
+              client_compute_mode: "native",
+              calc_exec_mode: "relational",
+              phase8_mode: "pure_relational",
+              phase9_calc_mode: "pure_relational",
+              bridge_codec_mode: "direct_sql",
+            }
+          : {}),
+        ...(masterMode === "supabase"
+          ? {
+              master_ingestion_mode: "relational",
+              master_read_mode: "relational",
+              recon_mode: "relational",
+              recon_read_mode: "relational",
+              master_compute_mode: "native",
+              connector_pull_mode: "native",
+              sync_orchestrator_mode: "native",
+              comparison_exec_mode: "relational",
+              proactive_exec_mode: "relational",
+              automator_exec_mode: "native",
+            }
+          : {}),
+        ...(isBothSupabase
+          ? {
+              grid_storage_retired: true,
+              grid_retired_at: nowIso,
+            }
+          : {}),
+        metadata: {
+          ...existingMetaObj,
+          ...(clientMode === "supabase"
+            ? {
+                bridge_codec_mode: "direct_sql",
+                stage1_read_mode: "pure_entity",
+                stage2_write_mode: "pure_entity",
+                stage3_automator_mode: "pure_entity",
+              }
+            : {}),
+        },
       };
+      await supabase.from("clients").update(clientFlagPatch).eq("id", clientId);
 
-      if (clientMode === "supabase") {
-        await runPromotePair_("jobs", jobsMod?.backfillClientRelationalJobs, (c) => jobsMod?.setClientJobsMode?.(c, "relational"), (c) => jobsMod?.setClientJobsReadMode?.(c, "relational"));
-        await runPromotePair_("inputs", inputsMod?.backfillClientOperatingInputs, (c) => inputsMod?.setClientInputsMode?.(c, "relational"), (c) => inputsMod?.setClientInputsReadMode?.(c, "relational"));
-        await runPromotePair_("financials", finMod?.backfillClientFinancials, (c) => finMod?.setClientFinancialsMode?.(c, "relational"), (c) => finMod?.setClientFinancialsReadMode?.(c, "relational"));
-        await runPromotePair_("client_compute", cCalcMod?.backfillClientNativeCalc, (c) => cCalcMod?.setClientComputeMode?.(c, "native"));
-      }
-      if (masterMode === "supabase") {
-        await runPromotePair_("master_ingestion", masterMod?.backfillClientMasterIngestion, (c) => masterMod?.setClientMasterIngestionMode?.(c, "relational"), (c) => masterMod?.setClientMasterReadMode?.(c, "relational"));
-        await runPromotePair_("recon", reconMod?.backfillClientRecon, (c) => reconMod?.setClientReconMode?.(c, "relational"), (c) => reconMod?.setClientReconReadMode?.(c, "relational"));
-        await runPromotePair_("master_compute", mCompMod?.backfillClientNativeMasterComparisons, (c) => mCompMod?.setClientMasterComputeMode?.(c, "native"));
-        await runPromotePair_("connectors", connMod?.backfillClientNativeConnectors, (c) => connMod?.setClientConnectorPullMode?.(c, "native"));
-        await runPromotePair_("sync_orchestrator", syncMod?.backfillClientNativeSync, (c) => syncMod?.setClientSyncOrchestratorMode?.(c, "native"));
-      }
+      _sheetContextCache.expiresAt = 0;
+      invalidateMasterEngineCache(clientName, null, null, { invalidateSheetContext: true });
 
-      if (allPromoted) {
-        const { retireClientGridStorage } = await import("./gridRetirementService.js");
-        const retRes = await retireClientGridStorage(clientName, {
-          dryRun: false,
-          createSafetyBackup: false,
-          triggeredBy: "Onboarding",
-        }).catch((retErr) => {
-          console.warn(`[seedNewClientTemplatesToSupabase] Phase 6E retirement deferred for ${clientName}:`, retErr?.message);
-          return null;
-        });
-        if (retRes?.success !== false) {
-          await promoteClientThroughPhase7And8(clientName, { triggeredBy: "Onboarding" }).catch((p78Err) => {
-            console.warn(`[seedNewClientTemplatesToSupabase] Phase 7/8 promotion deferred for ${clientName}:`, p78Err?.message);
-          });
-        }
+      const [{ backfillPhase8Foundation }, { loadTenantKeyInfo }, { recalculateClientPureRelational }] =
+        await Promise.all([
+          import("./phase8BridgeLayoutService.js"),
+          import("./tenantKeyInfoService.js"),
+          import("./calcEngine/pureRelationalCalcEngine.js"),
+        ]);
+
+      await backfillPhase8Foundation({ clientName, dryRun: false }).catch((p8Err) =>
+        console.warn(`[seedNewClientTemplatesToSupabase] Phase 8A foundation warning for ${clientName}:`, p8Err?.message)
+      );
+
+      const tki = await loadTenantKeyInfo(clientId || clientName, { bypassCache: true }).catch(() => null);
+      if (tki?.fy_start_date) {
+        await recalculateClientPureRelational(clientName, { persist: true }).catch((calcErr) =>
+          console.warn(`[seedNewClientTemplatesToSupabase] Pure-relational recalc note for ${clientName}:`, calcErr?.message)
+        );
       }
     } catch (autoErr) {
-      console.warn(`[seedNewClientTemplatesToSupabase] Phase 2-8 native promotion note for ${clientName}:`, autoErr?.message);
+      console.warn(`[seedNewClientTemplatesToSupabase] Pure-relational initialization note for ${clientName}:`, autoErr?.message);
     }
   }
 
-  invalidateMasterEngineCache(clientName);
+  _sheetContextCache.expiresAt = 0;
+  invalidateMasterEngineCache(clientName, null, null, { invalidateSheetContext: true });
   return { success: true };
 }
 
 /**
- * Idempotently promotes a newly onboarded (or deferred) Supabase client
- * through Phase 7E -> 7A -> 7B -> 7C -> 7D (with V2 blueprint compaction) ->
- * Phase 8A backfill -> Phase 8F `pure_relational` in strict dependency order.
+ * Idempotently ensures a Supabase client carries all pure-relational + Phase 8/9 +
+ * Stage 0-3 flags and Phase 8 foundation mappings without touching legacy blueprints.
  */
 export async function promoteClientThroughPhase7And8(clientName, { triggeredBy = "Onboarding" } = {}) {
   const cleanName = String(clientName || "").trim();
@@ -4091,76 +4034,75 @@ export async function promoteClientThroughPhase7And8(clientName, { triggeredBy =
     }
   };
 
-  // 1. Phase 7E: ensure native automator flag before Phase 8F check
-  await runStep_("phase7e_automator", async () => {
-    const { setClientAutomatorExecMode } = await import("./nativeOutgoingsSyncService.js");
-    return setClientAutomatorExecMode(cleanName, "native");
+  await runStep_("stamp_pure_relational_flags", async () => {
+    const supabase = getSupabaseAdmin();
+    const { data: row } = await supabase
+      .from("clients")
+      .select("id, metadata")
+      .ilike("client_name", cleanName)
+      .maybeSingle();
+    if (!row?.id) return { skipped: true };
+    const nowIso = new Date().toISOString();
+    const existingMeta = row.metadata && typeof row.metadata === "object" ? row.metadata : {};
+    await supabase
+      .from("clients")
+      .update({
+        jobs_mode: "relational",
+        jobs_read_mode: "relational",
+        jobs_write_mode: "relational_direct",
+        inputs_mode: "relational",
+        inputs_read_mode: "relational",
+        financials_mode: "relational",
+        financials_read_mode: "relational",
+        master_ingestion_mode: "relational",
+        master_read_mode: "relational",
+        recon_mode: "relational",
+        recon_read_mode: "relational",
+        client_compute_mode: "native",
+        master_compute_mode: "native",
+        connector_pull_mode: "native",
+        sync_orchestrator_mode: "native",
+        automator_exec_mode: "native",
+        comparison_exec_mode: "relational",
+        proactive_exec_mode: "relational",
+        calc_exec_mode: "relational",
+        phase8_mode: "pure_relational",
+        phase9_calc_mode: "pure_relational",
+        bridge_codec_mode: "direct_sql",
+        grid_storage_retired: true,
+        grid_retired_at: nowIso,
+        updated_at: nowIso,
+        metadata: {
+          ...existingMeta,
+          bridge_codec_mode: "direct_sql",
+          stage1_read_mode: "pure_entity",
+          stage2_write_mode: "pure_entity",
+          stage3_automator_mode: "pure_entity",
+        },
+      })
+      .eq("id", row.id);
+    return { stamped: true };
   });
 
-  // 2. Phase 7A: relational discrepancies + prune 8 retired legacy comparison blobs
-  const ok7a = await runStep_("phase7a_discrepancies", async () => {
-    const { setClientComparisonExecMode, pruneLegacyComparisonGridBlobs } = await import("./relationalComparisonEngine.js");
-    const modeRes = await setClientComparisonExecMode(cleanName, "relational");
-    const pruneRes = await pruneLegacyComparisonGridBlobs({ clientName: cleanName, dryRun: false });
-    return { modeRes, pruneRes };
-  });
-
-  // 3. Phase 7B: direct relational writes (MUST run BEFORE Phase 7D V2 blueprint compaction)
-  const ok7b = await runStep_("phase7b_direct_writes", async () => {
-    const { setClientJobsWriteMode } = await import("./relationalWorkspaceService.js");
-    return setClientJobsWriteMode(cleanName, "relational_direct");
-  });
-
-  // 4. Phase 7C: relational proactive checks (requires Phase 7A comparison_exec_mode='relational')
-  if (ok7a) {
-    await runStep_("phase7c_proactive", async () => {
-      const { setClientProactiveExecMode } = await import("./relationalProactiveService.js");
-      return setClientProactiveExecMode(cleanName, "relational");
-    });
-  }
-
-  // 5. Phase 7D: incremental financial core + V2 blueprint compaction (runs AFTER 7B)
-  const ok7d = await runStep_("phase7d_calc_and_compact", async () => {
-    const { setClientCalcExecMode, compactClientTabBlueprints } = await import("./relationalCalcService.js");
-    const modeRes = await setClientCalcExecMode(cleanName, "relational");
-    const compactRes = await compactClientTabBlueprints({ clientName: cleanName, dryRun: false });
-    return { modeRes, compactRes };
-  });
-
-  // 6. Phase 8A: bridge layout map, retainer periods & semantic inputs backfill
-  const ok8a = await runStep_("phase8a_foundation", async () => {
+  await runStep_("phase8a_foundation", async () => {
     const { backfillPhase8Foundation } = await import("./phase8BridgeLayoutService.js");
     return backfillPhase8Foundation({ clientName: cleanName, dryRun: false });
   });
 
-  // 7. Phase 8F: final readiness verify & promote to pure_relational
-  if (ok7a && ok7b && ok7d && ok8a) {
-    await runStep_("phase8f_pure_relational", async () => {
-      const { promoteClientsToPureRelational } = await import("./phase8BridgeLayoutService.js");
-      return promoteClientsToPureRelational({ clientName: cleanName, dryRun: false });
-    });
-  }
+  await runStep_("phase9_pure_relational_recalc", async () => {
+    const [{ loadTenantKeyInfo }, { recalculateClientPureRelational }] = await Promise.all([
+      import("./tenantKeyInfoService.js"),
+      import("./calcEngine/pureRelationalCalcEngine.js"),
+    ]);
+    const tki = await loadTenantKeyInfo(cleanName, { bypassCache: true });
+    if (!tki?.fy_start_date) {
+      return { skipped: true, reason: "tenant_key_info.fy_start_date not yet configured" };
+    }
+    return recalculateClientPureRelational(cleanName, { persist: true });
+  });
 
-  // 8. Phase 9: promote to pure_relational calc engine when Migration 0030 schema + FY start date are ready
-  if (ok7a && ok7b && ok7d && ok8a && stepResults.phase8f_pure_relational?.success) {
-    await runStep_("phase9_pure_relational", async () => {
-      const [{ checkPhase9FoundationSchemaStatus, loadTenantKeyInfo }, { setClientPhase9CalcMode }] = await Promise.all([
-        import("./tenantKeyInfoService.js"),
-        import("./calcEngine/pureRelationalCalcEngine.js"),
-      ]);
-      const p9Schema = await checkPhase9FoundationSchemaStatus({ bypassCache: true });
-      if (!p9Schema?.schemaReady) {
-        return { skipped: true, reason: "Migration 0030 schema not ready" };
-      }
-      const tki = await loadTenantKeyInfo(cleanName, { bypassCache: true });
-      if (!tki?.fy_start_date) {
-        return { skipped: true, reason: "tenant_key_info.fy_start_date not yet configured" };
-      }
-      return setClientPhase9CalcMode(cleanName, "pure_relational");
-    });
-  }
-
-  invalidateMasterEngineCache(cleanName);
+  _sheetContextCache.expiresAt = 0;
+  invalidateMasterEngineCache(cleanName, null, null, { invalidateSheetContext: true });
   return {
     success: Object.values(stepResults).every((s) => s.success),
     clientName: cleanName,

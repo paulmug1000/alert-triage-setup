@@ -1015,6 +1015,19 @@ export function evaluateJobSemanticFormulasInMemory({
       const fullNum = Math.round(rawVal * 1e12) / 1e12;
       const isPct = /pct|likelihood/i.test(fieldName);
       const sqlVal = isPct ? Math.round(fullNum * 1e6) / 1e6 : Math.round(fullNum * 100) / 100;
+      if (
+        entityKind === "job" &&
+        fieldName === "jc_contractor_costs" &&
+        typeof targetObj?.semantic_formulas?.jc_contractor_costs === "string" &&
+        Math.abs(sqlVal) <= 1e-9
+      ) {
+        if (targetObj.jc_contractor_costs !== null) {
+          targetObj.jc_contractor_costs = null;
+          changedCount++;
+        }
+        updateExactMap_(0);
+        return;
+      }
       const prev = targetObj[fieldName] === null || targetObj[fieldName] === undefined || targetObj[fieldName] === "" ? NaN : Number(targetObj[fieldName]);
       if (!Number.isFinite(prev) || Math.abs(prev - sqlVal) > (isPct ? 1e-6 : 1e-9)) {
         targetObj[fieldName] = sqlVal;

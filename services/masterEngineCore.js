@@ -2,13 +2,12 @@
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { redisClient } from "./redisClient.js";
 import { extractSheetIdFromUrl } from "./sheetsClient.js";
-import { formatCellForDisplay, normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
-import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
+import { formatCellForDisplay, normalizeCellForStorage } from "./utils/sheetValueUtils.js";
+import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import { extractTypedKeyInfoFromGrids, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";
 
 export const STAGE2_TABLES = [
   { name: "tenant_key_info", label: "Tenant KeyInfo & settings" },
-  { name: "master_sheet_grids", label: "Virtual Master, Recon & Client grids" },
   { name: "accounting_invoices", label: "Accounting invoices (InvFromApp)" },
   { name: "accounting_direct_costs", label: "Direct costs & bills (JnlsFromApp)" },
   { name: "accounting_pl_lines", label: "P&L monthly lines (PLFromApp)" },
@@ -438,9 +437,6 @@ export function invalidateMasterEngineCache(clientName = null, sheetRole = null,
     import("./relationalFinancialsService.js")
       .then(({ invalidateClientRelationalFinancialsCache }) => invalidateClientRelationalFinancialsCache(clientName))
       .catch(() => { });
-    import("./nativeClientCalcService.js")
-      .then(({ invalidateClientNativeCalcCache }) => invalidateClientNativeCalcCache(clientName, tabNames))
-      .catch(() => { });
   }
   if (!sheetRole || sheetRole === "master" || sheetRole === "client") {
     import("./nativeMasterComparisonService.js")
@@ -662,12 +658,12 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
                 automatorExecMode: String(row.automator_exec_mode || row.metadata?.automator_exec_mode || "native").trim().toLowerCase(),
                 phase8Mode: String(row.phase8_mode || row.metadata?.phase8_mode || "legacy_hybrid").trim().toLowerCase(),
                 phase9CalcMode: (() => {
-                  const m = String(row.phase9_calc_mode || row.metadata?.phase9_calc_mode || "blueprint_ast").trim().toLowerCase();
-                  return m === "pure_relational" || m === "shadow" ? m : "blueprint_ast";
+                  const m = String(row.phase9_calc_mode || row.metadata?.phase9_calc_mode || (row.client_mode === "supabase" ? "pure_relational" : "blueprint_ast")).trim().toLowerCase();
+                  return m === "pure_relational" || m === "shadow" || m === "blueprint_ast" ? m : "pure_relational";
                 })(),
                 bridgeCodecMode: (() => {
-                  const m = String(row.bridge_codec_mode || row.metadata?.bridge_codec_mode || "legacy_virtual").trim().toLowerCase();
-                  return m === "direct_sql" || m === "shadow" ? m : "legacy_virtual";
+                  const m = String(row.bridge_codec_mode || row.metadata?.bridge_codec_mode || (row.client_mode === "supabase" ? "direct_sql" : "legacy_virtual")).trim().toLowerCase();
+                  return m === "direct_sql" || m === "shadow" || m === "legacy_virtual" ? m : "direct_sql";
                 })(),
                 stage1ReadMode: resolveStage1ReadMode_(row),
                 stage2WriteMode: resolveStage2WriteMode_(row),
@@ -731,11 +727,11 @@ export function resolveStage1ReadMode_(ctxOrRow) {
     ctxOrRow?.stage1ReadMode ||
       ctxOrRow?.stage1_read_mode ||
       ctxOrRow?.metadata?.stage1_read_mode ||
-      "legacy_grid"
+      "pure_entity"
   )
     .trim()
     .toLowerCase();
-  return VALID_STAGE1_READ_MODES.has(raw) ? raw : "legacy_grid";
+  return VALID_STAGE1_READ_MODES.has(raw) ? raw : "pure_entity";
 }
 
 export const VALID_STAGE2_WRITE_MODES = new Set(["legacy_grid", "shadow_entity", "pure_entity"]);
@@ -746,11 +742,11 @@ export function resolveStage2WriteMode_(ctxOrRow) {
       ctxOrRow?.stage2WriteMode ||
       ctxOrRow?.stage2_write_mode ||
       ctxOrRow?.metadata?.stage2_write_mode ||
-      "legacy_grid"
+      "pure_entity"
   )
     .trim()
     .toLowerCase();
-  return VALID_STAGE2_WRITE_MODES.has(raw) ? raw : "legacy_grid";
+  return VALID_STAGE2_WRITE_MODES.has(raw) ? raw : "pure_entity";
 }
 
 export const VALID_STAGE3_AUTOMATOR_MODES = new Set(["legacy_grid", "shadow_entity", "pure_entity"]);
@@ -761,11 +757,11 @@ export function resolveStage3AutomatorMode_(ctxOrRow) {
       ctxOrRow?.stage3AutomatorMode ||
       ctxOrRow?.stage3_automator_mode ||
       ctxOrRow?.metadata?.stage3_automator_mode ||
-      "legacy_grid"
+      "pure_entity"
   )
     .trim()
     .toLowerCase();
-  return VALID_STAGE3_AUTOMATOR_MODES.has(raw) ? raw : "legacy_grid";
+  return VALID_STAGE3_AUTOMATOR_MODES.has(raw) ? raw : "pure_entity";
 }
 
 /**
@@ -1686,14 +1682,10 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
     if (sheetRole === "client" && ctx.clientComputeMode === "native") {
       try {
         const effectiveIncludeNotes = !valuesOnly || includeNotes;
-        const { loadNativeClientTabRecord } = await import("./nativeClientCalcService.js");
+        const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
         const [revBeforeLoad, relRec] = await Promise.all([
           revBeforeLoadPromise,
-          loadNativeClientTabRecord(ctx, tabName, {
-            source: "db",
-            valuesOnly,
-            includeNotes: effectiveIncludeNotes,
-          }),
+          projectRelationalTabForBridge(ctx, tabName),
         ]);
         if (relRec && Array.isArray(relRec.values_grid) && relRec.values_grid.length > 0) {
           const recOut = {
@@ -1923,8 +1915,8 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
         if (MASTER_TRANSIENT_CLIENT_MIRROR_TABS.has(tabName)) {
           if (ctx.clientComputeMode === "native") {
             const clientTargetTab = tabName === "MthlyClient" ? "Monthly" : tabName;
-            const { loadNativeClientTabRecord } = await import("./nativeClientCalcService.js");
-            const cRec = await loadNativeClientTabRecord(ctx, clientTargetTab, { source: "db", valuesOnly: true }).catch(() => null);
+            const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+            const cRec = await projectRelationalTabForBridge(ctx, clientTargetTab).catch(() => null);
             if (cRec && Array.isArray(cRec.values_grid)) {
               const compacted = compactGrid2D(cRec.values_grid);
               const recOut = {
@@ -1985,83 +1977,10 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
       }
     }
 
-    if (ctx.gridStorageRetired && ctx.clientComputeMode === "native" && ctx.masterComputeMode === "native" && ctx.syncOrchestratorMode === "native") {
-      return {
-        client_id: ctx.clientId,
-        client_name: ctx.clientName,
-        sheet_role: sheetRole,
-        tab_name: tabName,
-        values_grid: [],
-        formulas_grid: [],
-        notes_grid: {},
-        row_count: 0,
-        col_count: 0,
-      };
-    }
-
-    if (sheetRole === "client") {
-      const selectCols = !valuesOnly
-        ? "id, client_id, client_name, sheet_role, tab_name, values_grid, formulas_grid, notes_grid, row_count, col_count, updated_at"
-        : includeNotes
-          ? "id, client_id, client_name, sheet_role, tab_name, values_grid, notes_grid, row_count, col_count, updated_at"
-          : "id, client_id, client_name, sheet_role, tab_name, values_grid, row_count, col_count, updated_at";
-      const dbRole = _useClientRoleFallback ? "master" : "client";
-      const dbTab = _useClientRoleFallback ? `Client::${tabName}` : tabName;
-      const res = await supabase
-        .from("master_sheet_grids")
-        .select(selectCols)
-        .eq("client_name", ctx.clientName)
-        .eq("sheet_role", dbRole)
-        .eq("tab_name", dbTab)
-        .maybeSingle();
-      data = res.data;
-      error = res.error;
-      if (!error && !data && !_useClientRoleFallback) {
-        const legacyRes = await supabase
-          .from("master_sheet_grids")
-          .select(selectCols)
-          .eq("client_name", ctx.clientName)
-          .eq("sheet_role", "master")
-          .eq("tab_name", `Client::${tabName}`)
-          .maybeSingle();
-        if (!legacyRes.error && legacyRes.data) {
-          data = legacyRes.data;
-        }
-      }
-      if (!error && data) {
-        expandClientTabFromStorage_(data, tabName, { valuesOnly });
-        data._valuesOnlyLoaded = valuesOnly;
-        data._notesLoaded = !valuesOnly || includeNotes;
-        data._crossInstanceRev = revBeforeLoad;
-        const existing = _gridMemoryCache.get(cacheKey);
-        if (shouldStoreClientRecordInCache_(existing, { valuesOnly, includeNotes })) {
-          setGridMemoryCache_(cacheKey, data);
-        }
-        return data;
-      }
-    } else {
-      const res = await supabase
-        .from("master_sheet_grids")
-        .select("id, client_id, client_name, sheet_role, tab_name, values_grid, notes_grid, row_count, col_count, updated_at")
-        .eq("client_name", ctx.clientName)
-        .eq("sheet_role", sheetRole)
-        .eq("tab_name", tabName)
-        .maybeSingle();
-      data = res.data;
-      error = res.error;
-      if (!error && data) {
-        data.values_grid = compactGrid2D(data.values_grid || []);
-        data.formulas_grid = data.values_grid;
-        data._crossInstanceRev = revBeforeLoad;
-        setGridMemoryCache_(cacheKey, data);
-        return data;
-      }
-    }
-
-    // Lazy-seed from underlying Google Sheet if not yet in master_sheet_grids
+    // Lazy-seed from underlying Google Sheet if not yet cached and not a virtual Supabase ID
     const sourceSheetId =
       sheetRole === "recon" ? ctx.reconSheetId : sheetRole === "client" ? ctx.clientSheetId : ctx.masterSheetId;
-    if (rawSheetsApi && sourceSheetId) {
+    if (rawSheetsApi && sourceSheetId && !isVirtualSupabaseSheetId(sourceSheetId)) {
       try {
         const [valResp, formResp] = await Promise.all([
           rawSheetsApi.spreadsheets.values.get({
@@ -2140,57 +2059,9 @@ export async function getVirtualTabGridForWrite_(ctx, sheetRole, tabName, rawShe
       ) {
         _gridMemoryCache.delete(cacheKey);
       }
-    } else if (sheetRole === "client" && ctx.clientComputeMode === "native") {
-      if (ctx.phase9CalcMode === "pure_relational" || tabName === "Confirmed" || tabName === "Pipeline") {
-        // Pure relational tabs and relational jobs can change without touching blueprint JSONB; fail closed without Redis.
-        _gridMemoryCache.delete(cacheKey);
-      } else if (supabase && ctx.clientId) {
-        try {
-          const { data: bpMeta } = await supabase
-            .from("pulse_client_tab_blueprints")
-            .select("updated_at")
-            .eq("client_id", ctx.clientId)
-            .eq("tab_name", String(tabName))
-            .maybeSingle();
-          const dbUpdatedMs = bpMeta?.updated_at ? new Date(bpMeta.updated_at).getTime() : 0;
-          const cachedUpdatedMs = cached.record?.updated_at ? new Date(cached.record.updated_at).getTime() : 0;
-          if (!cachedUpdatedMs || (dbUpdatedMs > 0 && dbUpdatedMs > cachedUpdatedMs)) {
-            _gridMemoryCache.delete(cacheKey);
-          }
-        } catch (_) {
-          _gridMemoryCache.delete(cacheKey);
-        }
-      }
-    } else if (supabase) {
-      const skipGridStalenessCheck =
-        (sheetRole === "master" && (ctx.masterComputeMode === "native" || ctx.syncOrchestratorMode === "native")) ||
-        (sheetRole === "recon" && ctx.syncOrchestratorMode === "native");
-      if (!skipGridStalenessCheck) {
-        try {
-          const q = supabase
-            .from("master_sheet_grids")
-            .select("updated_at")
-            .eq("client_name", ctx.clientName);
-          let metaRow = null;
-          if (sheetRole === "client") {
-            const { data: candidates } = await q
-              .in("sheet_role", ["client", "master"])
-              .in("tab_name", [String(tabName), `Client::${String(tabName)}`]);
-            metaRow =
-              (candidates || []).find((r) => r.sheet_role === "client" && r.tab_name === String(tabName)) ||
-              (candidates || []).find((r) => r.sheet_role === "master" && r.tab_name === `Client::${String(tabName)}`) ||
-              null;
-          } else {
-            const resSingle = await q.eq("sheet_role", sheetRole).eq("tab_name", tabName).maybeSingle();
-            metaRow = resSingle?.data || null;
-          }
-          const dbUpdatedMs = metaRow?.updated_at ? new Date(metaRow.updated_at).getTime() : 0;
-          const cachedUpdatedMs = cached.record?.updated_at ? new Date(cached.record.updated_at).getTime() : 0;
-          if (dbUpdatedMs > 0 && (!cachedUpdatedMs || dbUpdatedMs > cachedUpdatedMs)) {
-            _gridMemoryCache.delete(cacheKey);
-          }
-        } catch (_) { }
-      }
+    } else {
+      // Fail closed on L1 cache reuse when Redis cross-instance revision tracking is unavailable.
+      _gridMemoryCache.delete(cacheKey);
     }
   }
   const effectiveOpts =
@@ -2410,132 +2281,6 @@ export async function saveVirtualTabGrid_(
       return;
     }
 
-    if (ctx.clientComputeMode === "native") {
-      const inMemoryRecord = {
-        client_id: ctx.clientId,
-        client_name: ctx.clientName,
-        sheet_role: "client",
-        tab_name: tabName,
-        values_grid: fullValues,
-        formulas_grid: fullFormulas,
-        notes_grid: { ...baseNotes },
-        row_count: fullValues.length,
-        col_count: maxCols,
-        updated_at: new Date().toISOString(),
-        _hasMigratedFormulasCol: true,
-        _notesLoaded: resolvedNotesLoaded,
-        _allowClearAllNotes: Boolean(options.allowClearAllNotes || existing._allowClearAllNotes),
-        _unreconciledPureRelationalWrite:
-          markUnreconciledPureRel || Boolean(existing._unreconciledPureRelationalWrite),
-        _crossInstanceRev: existing._crossInstanceRev ?? null,
-        _persistedImmediate: Boolean(options.markPersistedImmediate),
-        _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate || options.markPersistedImmediate),
-        _needsPhase3InputsSync: Boolean(options.markNeedsPhase3InputsSync),
-      };
-      delete inMemoryRecord.notes_grid.__formulas_grid;
-      delete inMemoryRecord.notes_grid.__compact_meta;
-      setGridMemoryCache_(cacheKey, inMemoryRecord);
-      if (!isPureRelCanonicalTab) {
-        const {
-          saveNativeClientTabBlueprint,
-        } = await import("./nativeClientCalcService.js");
-        await saveNativeClientTabBlueprint(ctx, tabName, fullValues, fullFormulas, baseNotes, {
-          ...options,
-          notesLoaded: resolvedNotesLoaded,
-        });
-      }
-      const nextCrossRev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", tabName);
-      if (nextCrossRev !== null) {
-        inMemoryRecord._crossInstanceRev = nextCrossRev;
-        stampRecordCrossInstanceRev_(ctx.clientName, "client", tabName, nextCrossRev);
-      }
-      return;
-    }
-
-    const dbSheetRole = _useClientRoleFallback ? "master" : "client";
-    const dbTabName = _useClientRoleFallback ? `Client::${tabName}` : tabName;
-
-    // Fast path for valuesOnly saves (downstream tabs whose formulas/notes did not change):
-    // avoid running compactFormulasGrid2D_ regex compaction across all rows once formulas_grid is migrated.
-    if (!options.memoryOnly && !_useClientRoleFallback && Boolean(options.valuesOnly) && existing._hasMigratedFormulasCol) {
-      let fastNextTplIdx = undefined;
-      let fastStoredValues = null;
-      if (
-        (tabName === "Confirmed" || tabName === "ConfCalcs" || tabName === "Pipeline" || tabName === "PipeCalcs") &&
-        fullValues.length > 350
-      ) {
-        const minDef = tabName === "Confirmed" || tabName === "ConfCalcs" ? 295 : 105;
-        const activeRow = findLastActiveClientJobRow_(fullValues, minDef);
-        const tplIdx = Math.min(fullValues.length - 2, activeRow + 2);
-        if (fullValues.length > tplIdx + 3) {
-          fastNextTplIdx = tplIdx;
-          if (existing._storedTemplateRowIdx === undefined || fastNextTplIdx === existing._storedTemplateRowIdx) {
-            fastStoredValues = [...fullValues.slice(0, tplIdx + 1), fullValues[fullValues.length - 1] || []].map((r) =>
-              trimTrailingEmptyCells_(r)
-            );
-          }
-        }
-      } else {
-        fastStoredValues = fullValues.map((r) => trimTrailingEmptyCells_(r));
-      }
-
-      if (fastStoredValues) {
-        const inMemoryRecord = {
-          client_id: ctx.clientId,
-          client_name: ctx.clientName,
-          sheet_role: "client",
-          tab_name: tabName,
-          values_grid: fullValues,
-          formulas_grid: fullFormulas,
-          notes_grid: { ...baseNotes },
-          row_count: fullValues.length,
-          col_count: maxCols,
-          updated_at: new Date().toISOString(),
-          _storedTemplateRowIdx: fastNextTplIdx ?? existing._storedTemplateRowIdx,
-          _hasMigratedFormulasCol: true,
-          _dbNotesJson: existing._dbNotesJson,
-          _dbFormulasJson: existing._dbFormulasJson,
-          _notesLoaded: existing._notesLoaded !== false,
-          _persistedImmediate: Boolean(options.markPersistedImmediate),
-          _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate || options.markPersistedImmediate),
-          _needsPhase3InputsSync: Boolean(options.markNeedsPhase3InputsSync),
-        };
-        delete inMemoryRecord.notes_grid.__formulas_grid;
-        delete inMemoryRecord.notes_grid.__compact_meta;
-        setGridMemoryCache_(cacheKey, inMemoryRecord);
-
-        const { error: updErr } = await supabase
-          .from("master_sheet_grids")
-          .update({
-            values_grid: fastStoredValues,
-            row_count: fullValues.length,
-            col_count: maxCols,
-            updated_at: inMemoryRecord.updated_at,
-          })
-          .eq("client_name", ctx.clientName)
-          .eq("sheet_role", dbSheetRole)
-          .eq("tab_name", dbTabName);
-        if (!updErr) {
-          const nextCrossRev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", tabName);
-          if (nextCrossRev !== null) {
-            inMemoryRecord._crossInstanceRev = nextCrossRev;
-            stampRecordCrossInstanceRev_(ctx.clientName, "client", tabName, nextCrossRev);
-          }
-          return;
-        }
-      }
-    }
-
-    const { storedValues, storedFormulas, storedNotes, totalRows } = compactClientTabForStorage_(
-      tabName,
-      fullValues,
-      fullFormulas,
-      baseNotes
-    );
-    const nextTplIdx = storedNotes.__compact_meta?.templateRowIdx;
-    const nextNotesJson = JSON.stringify(storedNotes);
-    const nextFormulasJson = JSON.stringify(storedFormulas);
-
     const inMemoryRecord = {
       client_id: ctx.clientId,
       client_name: ctx.clientName,
@@ -2544,82 +2289,22 @@ export async function saveVirtualTabGrid_(
       values_grid: fullValues,
       formulas_grid: fullFormulas,
       notes_grid: { ...baseNotes },
-      row_count: totalRows,
+      row_count: fullValues.length,
       col_count: maxCols,
       updated_at: new Date().toISOString(),
-      _storedTemplateRowIdx: nextTplIdx ?? existing._storedTemplateRowIdx,
       _hasMigratedFormulasCol: true,
-      _dbNotesJson: nextNotesJson,
-      _dbFormulasJson: nextFormulasJson,
-      _notesLoaded: true,
+      _notesLoaded: resolvedNotesLoaded,
+      _allowClearAllNotes: Boolean(options.allowClearAllNotes || existing._allowClearAllNotes),
+      _unreconciledPureRelationalWrite:
+        markUnreconciledPureRel || Boolean(existing._unreconciledPureRelationalWrite),
+      _crossInstanceRev: existing._crossInstanceRev ?? null,
       _persistedImmediate: Boolean(options.markPersistedImmediate),
       _persistedToDbImmediate: Boolean(options.markPersistedToDbImmediate || options.markPersistedImmediate),
       _needsPhase3InputsSync: Boolean(options.markNeedsPhase3InputsSync),
     };
     delete inMemoryRecord.notes_grid.__formulas_grid;
     delete inMemoryRecord.notes_grid.__compact_meta;
-
     setGridMemoryCache_(cacheKey, inMemoryRecord);
-
-    if (!_useClientRoleFallback && existing._hasMigratedFormulasCol) {
-      const updatePayload = {
-        values_grid: storedValues,
-        row_count: totalRows,
-        col_count: maxCols,
-        updated_at: inMemoryRecord.updated_at,
-      };
-      if (!existing._dbFormulasJson || nextFormulasJson !== existing._dbFormulasJson) {
-        updatePayload.formulas_grid = storedFormulas;
-      }
-      if (!existing._dbNotesJson || nextNotesJson !== existing._dbNotesJson) {
-        updatePayload.notes_grid = storedNotes;
-      }
-      const { error: updErr } = await supabase
-        .from("master_sheet_grids")
-        .update(updatePayload)
-        .eq("client_name", ctx.clientName)
-        .eq("sheet_role", dbSheetRole)
-        .eq("tab_name", dbTabName);
-      if (!updErr) {
-        const nextCrossRev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", tabName);
-        if (nextCrossRev !== null) {
-          inMemoryRecord._crossInstanceRev = nextCrossRev;
-          stampRecordCrossInstanceRev_(ctx.clientName, "client", tabName, nextCrossRev);
-        }
-        return;
-      }
-    }
-
-    const payload = {
-      client_id: ctx.clientId,
-      client_name: ctx.clientName,
-      sheet_role: dbSheetRole,
-      tab_name: dbTabName,
-      values_grid: storedValues,
-      formulas_grid: storedFormulas,
-      notes_grid: storedNotes,
-      row_count: totalRows,
-      col_count: maxCols,
-      updated_at: inMemoryRecord.updated_at,
-    };
-
-    let { error: upsertErr } = await supabase.from("master_sheet_grids").upsert(payload, {
-      onConflict: "client_name,sheet_role,tab_name",
-    });
-
-    if (upsertErr && !_useClientRoleFallback && upsertErr.message.includes("sheet_role")) {
-      _useClientRoleFallback = true;
-      payload.sheet_role = "master";
-      payload.tab_name = `Client::${tabName}`;
-      const retry = await supabase.from("master_sheet_grids").upsert(payload, {
-        onConflict: "client_name,sheet_role,tab_name",
-      });
-      upsertErr = retry.error;
-    }
-
-    if (upsertErr) {
-      throw new Error(`Supabase master_sheet_grids client upsert failed (${tabName}): ${upsertErr.message}`);
-    }
     const nextCrossRev = await bumpCrossInstanceTabRevision_(ctx.clientName, "client", tabName);
     if (nextCrossRev !== null) {
       inMemoryRecord._crossInstanceRev = nextCrossRev;
@@ -2871,16 +2556,6 @@ export async function saveVirtualTabGrid_(
     }
   }
 
-  if (ctx.gridStorageRetired && ctx.clientComputeMode === "native" && ctx.masterComputeMode === "native" && ctx.syncOrchestratorMode === "native") {
-    return false;
-  }
-
-  const { error: upsertErr } = await supabase.from("master_sheet_grids").upsert(payload, {
-    onConflict: "client_name,sheet_role,tab_name",
-  });
-  if (upsertErr) {
-    throw new Error(`Supabase master_sheet_grids upsert failed (${tabName}): ${upsertErr.message}`);
-  }
   await finishNonClientPersist_();
 
   // Keep live tenant_key_info synchronized unconditionally; normalized recon/master ingestion uses Phase 4 lossless services

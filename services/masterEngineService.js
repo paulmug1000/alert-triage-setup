@@ -54,9 +54,7 @@ export {
   recomputeClientFinancialsForDateRollover,
   resolvePhase2SyncTabsForRecomputePass_,
 } from "./masterEngineRecomputeService.js";
-export {
-  handleVirtualSheetsCall,
-} from "./masterEngineVirtualSheetsService.js";
+// Virtual-sheet Sheets API interceptor (`masterEngineVirtualSheetsService.js`) retired in Phase 10 Stage 4D.
 export {
   migrateClientMasterAndReconToSupabase,
   materializeClientSheetFromMaster,

@@ -28,11 +28,9 @@ import {
   allocateSheetRowsAtomic,
   getLiveClientTabGrid_,
   isDirectRelationalWriteEnabled,
-  isSheetErrorCellVal_,
   mergePreservedJobExtraFields_,
   resolveDirectWriteContext_,
   resolveSlotFkMapsDirect_,
-  shiftIsolatedGridFormulas_,
 } from "./relationalWorkspaceService.js";
 import {
   syncFixedRetainerPeriodsAndSeriesDirect_,
@@ -602,51 +600,6 @@ async function persistSingleIsolatedJobGridDirect_({
     const { values, formulas } = splitMixedRowToValuesAndFormulas_(mixedRows[idx] || []);
     vGrid.push(values);
     fGrid.push(formulas);
-  }
-
-  let hasActiveFormula = false;
-  for (let r0 = 1; r0 < fGrid.length && !hasActiveFormula; r0++) {
-    const fRow = fGrid[r0];
-    if (!Array.isArray(fRow)) continue;
-    for (let c0 = 0; c0 < fRow.length; c0++) {
-      if (typeof fRow[c0] === "string" && fRow[c0].trim().startsWith("=")) {
-        hasActiveFormula = true;
-        break;
-      }
-    }
-  }
-  if (hasActiveFormula) {
-    const beforeEvalValues = vGrid.map((r) => (Array.isArray(r) ? [...r] : []));
-    const evalFormulasGrid = fGrid.map((r) => (Array.isArray(r) ? [...r] : []));
-    const isoRowDelta = (Number.isInteger(Number(realParentRowNum)) && Number(realParentRowNum) >= 2 ? Number(realParentRowNum) : 2) - 2;
-    if (isoRowDelta !== 0) {
-      shiftIsolatedGridFormulas_(evalFormulasGrid, realParentRowNum, realParentRowNum + mixedRows.length + 5, -isoRowDelta);
-    }
-    const { evaluateJobCostingTabFormulasInMemory } = await import("./nativeGridWorkspace.js");
-    const evalTabObj = {
-      name: tabName,
-      valuesGrid: vGrid.map((r) => (Array.isArray(r) ? [...r] : [])),
-      formulasGrid: evalFormulasGrid,
-      notesGrid: preservedNotesGrid || {},
-    };
-    await evaluateJobCostingTabFormulasInMemory(sbCtx, {}, evalTabObj, { maxRow1: vGrid.length + 2 }).catch(() => false);
-    const evaluatedGrid = evalTabObj.valuesGrid || [];
-    for (let r0 = 1; r0 < evaluatedGrid.length; r0++) {
-      if (!Array.isArray(vGrid[r0])) vGrid[r0] = [];
-      const eRow = evaluatedGrid[r0] || [];
-      const efRow = evalFormulasGrid[r0] || [];
-      const prevRow = beforeEvalValues[r0] || [];
-      for (let c0 = 0; c0 < eRow.length; c0++) {
-        let nextV = eRow[c0];
-        if (typeof efRow[c0] === "string" && efRow[c0].trim().startsWith("=")) {
-          const prevV = prevRow[c0];
-          if (isSheetErrorCellVal_(nextV) && prevV !== undefined && prevV !== null && prevV !== "" && !isSheetErrorCellVal_(prevV)) {
-            nextV = prevV;
-          }
-        }
-        vGrid[r0][c0] = nextV;
-      }
-    }
   }
 
   const parsed = parseTabGridToRelationalModel({

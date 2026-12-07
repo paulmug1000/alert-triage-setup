@@ -3,10 +3,10 @@
  * PULSE STAGE 9C-1: PURE-RELATIONAL `ConfCalcs` / `PipeCalcs` / `Monthly`
  *                   & `Outgoings!R111` IN-MEMORY SYNTHESIZER
  * ============================================================================
- * Eliminates runtime dependence on frozen `pulse_client_tab_blueprints` rows
+ * Eliminates runtime dependence on retired `pulse_client_tab_blueprints` rows
  * for `ConfCalcs`, `PipeCalcs`, `Monthly`, and in-memory automator `Outgoings`
- * Row 111 ("Making up CoS") refreshes by synthesizing them 100% verbatim
- * from normalized relational models & `tenant_key_info`.
+ * Row 111 ("Making up CoS") refreshes; provides focused synthesis helpers for
+ * `sheetBridgeInboundCommitter.js`, `mgmtRepEngine.js`, and `eomRevenueCheckService.js`.
  *
  * Strictly zero Google Sheets API calls and zero blueprint DB queries.
  * ============================================================================

@@ -20,7 +20,7 @@ import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext, invalidateSheetContextCache } from "./masterEngineService.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { checkAllGASLocks } from "./sharedHelpers.js";
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays } from "../utils/helpers.js";
 import { buildInvCompLeftRows } from "./relationalComparisonEngine.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
@@ -602,11 +602,6 @@ export async function preloadClientRelationalProactiveBundle(
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const isPureRel = ctx.phase9CalcMode === "pure_relational";
-  const needBlueprints = !isPureRel && (includeJobs || includeInputs || includeFinancials);
-  const blueprintTabs = [];
-  if (includeJobs) blueprintTabs.push("Confirmed", "Pipeline");
-  if (includeInputs) blueprintTabs.push("Outgoings");
-  if (includeFinancials) blueprintTabs.push("Salaries");
 
   let plCompLoadFailed = false;
   const [
@@ -621,7 +616,6 @@ export async function preloadClientRelationalProactiveBundle(
     empRows,
     outgRows,
     nbRollupsRes,
-    bpHeadersRes,
     perfRowsRes,
     accInvRows,
     plCompGrid,
@@ -727,13 +721,6 @@ export async function preloadClientRelationalProactiveBundle(
         .eq("client_id", ctx.clientId)
         .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
-    needBlueprints && blueprintTabs.length > 0
-      ? supabase
-        .from("pulse_client_tab_blueprints")
-        .select("tab_name, row0:base_values_grid->0")
-        .eq("client_id", ctx.clientId)
-        .in("tab_name", [...new Set(blueprintTabs)])
-      : Promise.resolve({ data: [], error: null }),
     includeFinancials
       ? supabase
         .from("pulse_financial_statements")
@@ -773,7 +760,7 @@ export async function preloadClientRelationalProactiveBundle(
           .order("id", { ascending: true })
       )
       : Promise.resolve([]),
-    isPureRel || includeMasterMeta
+    includeMasterMeta || includeJobs || includeInputs || includeFinancials
       ? loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null)
       : Promise.resolve(null),
   ]);
@@ -782,7 +769,6 @@ export async function preloadClientRelationalProactiveBundle(
   if (autoLogRes?.error) throw new Error(`Failed loading pulse_automation_logs: ${autoLogRes.error.message}`);
   if (empRows?.error) throw new Error(`Failed loading pulse_employees: ${empRows.error.message}`);
   if (outgRows?.error) throw new Error(`Failed loading pulse_outgoing_items: ${outgRows.error.message}`);
-  if (bpHeadersRes?.error) throw new Error(`Failed loading blueprint headers: ${bpHeadersRes.error.message}`);
   if (perfRowsRes?.error) throw new Error(`Failed loading performance header rows: ${perfRowsRes.error.message}`);
 
   const syncCfg = syncCfgRes?.data || null;
@@ -873,9 +859,6 @@ export async function preloadClientRelationalProactiveBundle(
   }
 
   const headerByTab = new Map();
-  for (const r of bpHeadersRes?.data || []) {
-    if (r?.tab_name) headerByTab.set(r.tab_name, Array.isArray(r.row0) ? r.row0 : []);
-  }
   const isJobCostingTenant =
     String(tkiLoaded?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
     Boolean((jobsRows || []).some((j) => Boolean(j?.is_job_costing)));

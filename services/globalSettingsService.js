@@ -702,9 +702,6 @@ export async function saveGlobalSettings({
             persist: true,
           });
           propagation.recalculatedClients++;
-          await import("./nativeClientCalcService.js")
-            .then(({ invalidateClientNativeCalcCache }) => invalidateClientNativeCalcCache(client.client_name))
-            .catch(() => {});
           await import("./nativeMasterComparisonService.js")
             .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
               invalidateClientNativeMasterCompCache(client.client_name);

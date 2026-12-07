@@ -23,7 +23,7 @@ import { getAllClients } from "./workspaces.js";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
-import { formatGridForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatGridForDisplay } from "./utils/sheetValueUtils.js";
 
 const REDIS_ACTIVITY_PREFIX = "pulse:activity:";
 const CACHE_TTL_SECONDS = 7 * 24 * 3600; // 7 days permanent cache
@@ -1149,69 +1149,19 @@ async function fetchSupabaseAutoLogGridsBatch_(canonicalClientNames = []) {
   if (names.length === 0 || !isSupabaseConfigured()) {
     return { byLowerClientName, failed: false };
   }
-  const sb = getSupabaseAdmin();
-  if (!sb) {
+  if (!getSupabaseAdmin()) {
     return { byLowerClientName, failed: true };
   }
   try {
-    let clientRows = [];
-    const { data: cData, error: cErr } = await sb
-      .from("clients")
-      .select("client_name, sync_orchestrator_mode, metadata")
-      .in("client_name", names);
-    if (cErr && String(cErr.message || "").includes("sync_orchestrator_mode")) {
-      const fb = await sb.from("clients").select("client_name, metadata").in("client_name", names);
-      clientRows = fb.data || [];
-    } else {
-      clientRows = cData || [];
-    }
-
-    const nativeNames = [];
-    const legacyNamesSet = new Set(names);
-    for (const c of clientRows) {
-      const mode = String(c.sync_orchestrator_mode || c.metadata?.sync_orchestrator_mode || "grid_gas").trim().toLowerCase();
-      if (mode === "native" && c.client_name) {
-        nativeNames.push(c.client_name);
-        legacyNamesSet.delete(c.client_name);
+    const { loadBatchClientAutomationLogGrids } = await import("./nativeSyncOrchestratorService.js");
+    const relRes = await loadBatchClientAutomationLogGrids(names, { limitPerClient: 250 });
+    if (relRes && !relRes.failed && relRes.byLowerClientName) {
+      for (const [k, row] of relRes.byLowerClientName.entries()) {
+        byLowerClientName.set(k, row);
       }
+      return { byLowerClientName, failed: false };
     }
-
-    if (nativeNames.length > 0) {
-      try {
-        const { loadBatchClientAutomationLogGrids } = await import("./nativeSyncOrchestratorService.js");
-        const relRes = await loadBatchClientAutomationLogGrids(nativeNames, { limitPerClient: 250 });
-        if (!relRes.failed) {
-          for (const [k, row] of relRes.byLowerClientName.entries()) {
-            byLowerClientName.set(k, row);
-          }
-        } else {
-          nativeNames.forEach((n) => legacyNamesSet.add(n));
-        }
-      } catch (_) {
-        nativeNames.forEach((n) => legacyNamesSet.add(n));
-      }
-    }
-
-    const legacyNames = [...legacyNamesSet];
-    if (legacyNames.length > 0) {
-      const { data, error } = await sb
-        .from("master_sheet_grids")
-        .select("client_name, values_grid, notes_grid")
-        .eq("sheet_role", "master")
-        .eq("tab_name", "AutoLog")
-        .in("client_name", legacyNames);
-      if (error) {
-        if (nativeNames.length === 0) {
-          return { byLowerClientName, failed: true, error: error.message };
-        }
-      } else {
-        for (const row of data || []) {
-          const key = String(row?.client_name || "").trim().toLowerCase();
-          if (key) byLowerClientName.set(key, row);
-        }
-      }
-    }
-    return { byLowerClientName, failed: false };
+    return { byLowerClientName, failed: Boolean(relRes?.failed), error: relRes?.error };
   } catch (err) {
     return { byLowerClientName, failed: true, error: err?.message || "Supabase query error" };
   }

@@ -18,7 +18,7 @@
 
 import fs from "fs";
 import path from "path";
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import {
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
@@ -2178,4 +2178,301 @@ export function patchMasterGridsFromTenantKeyInfo(
 
   return { masterKeyInfoGrid: keyInfoGrid, dataChgAlertGrid: dcaGrid };
 }
+
+async function resolveMasterKeyInfoSupabaseClient_(supabase = null) {
+  if (supabase) return supabase;
+  const mod = await import("./supabaseClient.js");
+  return mod.getSupabaseAdmin();
+}
+
+async function resolveMasterSyncConfigRow_(sb, clientId) {
+  if (!sb || !clientId) return null;
+  const { data, error } = await sb
+    .from("pulse_master_sync_configs")
+    .select("client_id, master_key_info_grid, crm_list_config, crm_raw_headers")
+    .eq("client_id", clientId)
+    .maybeSingle();
+  if (error) {
+    throw new Error(`pulse_master_sync_configs load failed: ${error.message}`);
+  }
+  return data || null;
+}
+
+/**
+ * Direct-SQL helper for updating Master KeyInfo!X2 (Xero Tenant ID) and/or KeyInfo!X3 (QB Realm ID)
+ * without routing through legacy virtual Sheets calls.
+ */
+export async function persistMasterAccountingOrgIdDirect(
+  ctx,
+  { xeroTenantId, qbRealmId } = {},
+  { supabase = null } = {}
+) {
+  if (!ctx?.clientId) return { ok: false, reason: "missing_ctx" };
+  const sb = await resolveMasterKeyInfoSupabaseClient_(supabase);
+  if (!sb) return { ok: false, reason: "no_supabase" };
+
+  const existing = await loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase: sb }).catch(() => null);
+  const nextExtra =
+    existing?.key_info_extra && typeof existing.key_info_extra === "object"
+      ? { ...existing.key_info_extra }
+      : {};
+  let touched = false;
+  if (xeroTenantId !== undefined) {
+    nextExtra.xeroTenantId = String(xeroTenantId ?? "").trim();
+    touched = true;
+  }
+  if (qbRealmId !== undefined) {
+    nextExtra.qbRealmId = String(qbRealmId ?? "").trim();
+    touched = true;
+  }
+
+  if (touched) {
+    await upsertTenantKeyInfo(ctx, { key_info_extra: nextExtra }, { supabase: sb });
+  }
+
+  const syncCfg = await resolveMasterSyncConfigRow_(sb, ctx.clientId).catch(() => null);
+  if (syncCfg && Array.isArray(syncCfg.master_key_info_grid) && touched) {
+    const grid = clone2DGrid_(syncCfg.master_key_info_grid);
+    if (xeroTenantId !== undefined) setGridCell1_(grid, 2, "X", String(xeroTenantId ?? "").trim());
+    if (qbRealmId !== undefined) setGridCell1_(grid, 3, "X", String(qbRealmId ?? "").trim());
+    const { error: syncErr } = await sb
+      .from("pulse_master_sync_configs")
+      .update({ master_key_info_grid: grid, updated_at: new Date().toISOString() })
+      .eq("client_id", ctx.clientId);
+    if (syncErr) {
+      throw new Error(`persistMasterAccountingOrgIdDirect master grid update failed: ${syncErr.message}`);
+    }
+  }
+
+  invalidateTenantKeyInfoCache(ctx.clientName, ctx.clientId);
+  return { ok: true };
+}
+
+/**
+ * Reads typed + Master Sync Config spreadsheet CRM integration settings directly from Supabase
+ * (KeyInfo!X11:X15 Google Sheet config, KeyInfo!X33:X41 Excel config, KeyInfo!Q8, CRMList!AD2, DataFromCRM!1:1).
+ */
+export async function readSpreadsheetCrmConfigDirect(ctx, { supabase = null } = {}) {
+  if (!ctx?.clientId) return null;
+  const sb = await resolveMasterKeyInfoSupabaseClient_(supabase);
+  if (!sb) return null;
+
+  const [tki, syncCfg] = await Promise.all([
+    loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase: sb }).catch(() => null),
+    resolveMasterSyncConfigRow_(sb, ctx.clientId).catch(() => null),
+  ]);
+
+  const kiGrid = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
+  const mCell = (r1, colLetter) => {
+    const c0 = colLetterToIdx0_(colLetter);
+    return String(kiGrid?.[r1 - 1]?.[c0] ?? "").trim();
+  };
+
+  const conn = tki?.crm_connection_config && typeof tki.crm_connection_config === "object"
+    ? tki.crm_connection_config
+    : {};
+  const excelConn = conn.excel && typeof conn.excel === "object" ? conn.excel : {};
+
+  const rawX14 = mCell(14, "X");
+  const isX14LegacyUrl =
+    Boolean(rawX14) &&
+    !/^\d{1,4}$/.test(rawX14) &&
+    (rawX14.includes("docs.google.com") || /^[A-Za-z0-9_-]{15,120}$/.test(rawX14));
+
+  const crmRow2 = Array.isArray(syncCfg?.crm_list_config?.headerRows?.[1])
+    ? syncCfg.crm_list_config.headerRows[1]
+    : [];
+  const dfcHeaders = (Array.isArray(syncCfg?.crm_raw_headers) ? syncCfg.crm_raw_headers : [])
+    .map((h) => String(h ?? "").trim())
+    .filter(Boolean);
+
+  return {
+    crmTool: String(tki?.crm_tool || mCell(8, "Q") || "").trim(),
+    googleSheet: {
+      url: String(conn.googleSheetUrl || mCell(11, "X") || (isX14LegacyUrl ? rawX14 : "") || "").trim(),
+      tab: String(conn.googleSheetTab || mCell(12, "X") || mCell(15, "X") || "").trim(),
+      keyHeaders: String(conn.googleSheetKeyHeaders || mCell(13, "X") || "").trim(),
+      headerRow: String(conn.googleSheetHeaderRow || (/^\d{1,4}$/.test(rawX14) ? rawX14 : "") || "1").trim(),
+      x11Url: String(conn.googleSheetUrl || mCell(11, "X") || "").trim(),
+      x12Tab: String(conn.googleSheetTab || mCell(12, "X") || "").trim(),
+      x14Url: isX14LegacyUrl ? rawX14 : "",
+      x15Tab: mCell(15, "X"),
+    },
+    excel: {
+      azureTenantId: String(excelConn.azureTenantId || mCell(33, "X") || "").trim(),
+      azureClientId: String(excelConn.azureClientId || mCell(34, "X") || "").trim(),
+      hasAzureClientSecret: Boolean(excelConn.hasAzureClientSecret || mCell(35, "X")),
+      azureClientSecret: mCell(35, "X"),
+      driveId: String(excelConn.driveId || mCell(36, "X") || "").trim(),
+      fileId: String(excelConn.fileId || mCell(37, "X") || "").trim(),
+      worksheetName: String(excelConn.worksheetName || mCell(38, "X") || "").trim(),
+      range: String(excelConn.range || mCell(39, "X") || "").trim(),
+      columnRow: String(excelConn.columnRow || mCell(40, "X") || "").trim(),
+      keyHeaders: String(excelConn.keyHeaders || mCell(41, "X") || "").trim(),
+    },
+    ad2: String(crmRow2[29] ?? "").trim(),
+    dfcHeaders,
+  };
+}
+
+/**
+ * Direct-SQL helper for saving Google Sheet or Microsoft Excel CRM config
+ * (`tenant_key_info` + `pulse_master_sync_configs`). Never stores secrets in KeyInfo.
+ */
+export async function saveSpreadsheetCrmIntegrationDirect(
+  ctx,
+  { crmTool, googleSheet = null, excel = null, setDefaultAd2 = false } = {},
+  { supabase = null } = {}
+) {
+  if (!ctx?.clientId) return { ok: false, reason: "missing_ctx" };
+  const sb = await resolveMasterKeyInfoSupabaseClient_(supabase);
+  if (!sb) return { ok: false, reason: "no_supabase" };
+
+  const existing = await loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase: sb }).catch(() => null);
+  const prevConn = existing?.crm_connection_config && typeof existing.crm_connection_config === "object"
+    ? existing.crm_connection_config
+    : {};
+  const nextConn = { ...prevConn };
+
+  if (googleSheet && typeof googleSheet === "object") {
+    if (googleSheet.url !== undefined) nextConn.googleSheetUrl = String(googleSheet.url ?? "").trim();
+    if (googleSheet.tab !== undefined) nextConn.googleSheetTab = String(googleSheet.tab ?? "").trim();
+    if (googleSheet.keyHeaders !== undefined) nextConn.googleSheetKeyHeaders = String(googleSheet.keyHeaders ?? "").trim();
+    if (googleSheet.headerRow !== undefined) nextConn.googleSheetHeaderRow = String(googleSheet.headerRow ?? "").trim();
+  }
+
+  if (excel && typeof excel === "object") {
+    const prevExcel = prevConn.excel && typeof prevConn.excel === "object" ? prevConn.excel : {};
+    const nextExcel = { ...prevExcel };
+    if (excel.azureTenantId !== undefined) nextExcel.azureTenantId = String(excel.azureTenantId ?? "").trim();
+    if (excel.azureClientId !== undefined) nextExcel.azureClientId = String(excel.azureClientId ?? "").trim();
+    if (excel.hasAzureClientSecret !== undefined) nextExcel.hasAzureClientSecret = Boolean(excel.hasAzureClientSecret);
+    if (excel.driveId !== undefined) nextExcel.driveId = String(excel.driveId ?? "").trim();
+    if (excel.fileId !== undefined) nextExcel.fileId = String(excel.fileId ?? "").trim();
+    if (excel.worksheetName !== undefined) nextExcel.worksheetName = String(excel.worksheetName ?? "").trim();
+    if (excel.range !== undefined) nextExcel.range = String(excel.range ?? "").trim();
+    if (excel.columnRow !== undefined) nextExcel.columnRow = String(excel.columnRow ?? "").trim();
+    if (excel.keyHeaders !== undefined) nextExcel.keyHeaders = String(excel.keyHeaders ?? "").trim();
+    nextConn.excel = nextExcel;
+  }
+
+  const typedPatch = { crm_connection_config: nextConn };
+  if (crmTool !== undefined) typedPatch.crm_tool = String(crmTool ?? "").trim() || "None";
+
+  await upsertTenantKeyInfo(ctx, typedPatch, { supabase: sb });
+
+  const syncCfg = await resolveMasterSyncConfigRow_(sb, ctx.clientId).catch(() => null);
+  if (syncCfg) {
+    const syncUpdate = {};
+    if (Array.isArray(syncCfg.master_key_info_grid)) {
+      const grid = clone2DGrid_(syncCfg.master_key_info_grid);
+      if (crmTool !== undefined) setGridCell1_(grid, 8, "Q", String(crmTool ?? "").trim() || "None");
+      if (googleSheet && typeof googleSheet === "object") {
+        if (googleSheet.url !== undefined) setGridCell1_(grid, 11, "X", String(googleSheet.url ?? "").trim());
+        if (googleSheet.tab !== undefined) setGridCell1_(grid, 12, "X", String(googleSheet.tab ?? "").trim());
+        if (googleSheet.keyHeaders !== undefined) setGridCell1_(grid, 13, "X", String(googleSheet.keyHeaders ?? "").trim());
+        if (googleSheet.headerRow !== undefined) setGridCell1_(grid, 14, "X", String(googleSheet.headerRow ?? "").trim());
+        if (googleSheet.clearLegacyX15) setGridCell1_(grid, 15, "X", "");
+      }
+      if (excel && typeof excel === "object") {
+        if (excel.azureTenantId !== undefined) setGridCell1_(grid, 33, "X", String(excel.azureTenantId ?? "").trim());
+        if (excel.azureClientId !== undefined) setGridCell1_(grid, 34, "X", String(excel.azureClientId ?? "").trim());
+        if (excel.driveId !== undefined) setGridCell1_(grid, 36, "X", String(excel.driveId ?? "").trim());
+        if (excel.fileId !== undefined) setGridCell1_(grid, 37, "X", String(excel.fileId ?? "").trim());
+        if (excel.worksheetName !== undefined) setGridCell1_(grid, 38, "X", String(excel.worksheetName ?? "").trim());
+        if (excel.range !== undefined) setGridCell1_(grid, 39, "X", String(excel.range ?? "").trim());
+        if (excel.columnRow !== undefined) setGridCell1_(grid, 40, "X", String(excel.columnRow ?? "").trim());
+        if (excel.keyHeaders !== undefined) setGridCell1_(grid, 41, "X", String(excel.keyHeaders ?? "").trim());
+      }
+      syncUpdate.master_key_info_grid = grid;
+    }
+
+    if (setDefaultAd2 && syncCfg.crm_list_config && typeof syncCfg.crm_list_config === "object") {
+      const nextCrmListCfg = structuredClone(syncCfg.crm_list_config);
+      if (!Array.isArray(nextCrmListCfg.headerRows)) nextCrmListCfg.headerRows = [[], []];
+      while (nextCrmListCfg.headerRows.length < 2) nextCrmListCfg.headerRows.push([]);
+      if (!Array.isArray(nextCrmListCfg.headerRows[1])) nextCrmListCfg.headerRows[1] = [];
+      while (nextCrmListCfg.headerRows[1].length <= 29) nextCrmListCfg.headerRows[1].push("");
+      nextCrmListCfg.headerRows[1][29] = "System ID (Do Not Edit)";
+      syncUpdate.crm_list_config = nextCrmListCfg;
+    }
+
+    if (Object.keys(syncUpdate).length > 0) {
+      syncUpdate.updated_at = new Date().toISOString();
+      const { error: syncErr } = await sb
+        .from("pulse_master_sync_configs")
+        .update(syncUpdate)
+        .eq("client_id", ctx.clientId);
+      if (syncErr) {
+        throw new Error(`saveSpreadsheetCrmIntegrationDirect master sync update failed: ${syncErr.message}`);
+      }
+    }
+  }
+
+  invalidateTenantKeyInfoCache(ctx.clientName, ctx.clientId);
+  return { ok: true };
+}
+
+/**
+ * Direct-SQL helper for disconnecting Google Sheet (`X11:X15`) or Microsoft Excel (`X33:X41`)
+ * while preserving `crm_tool` (`Q8`).
+ */
+export async function clearSpreadsheetCrmIntegrationDirect(
+  ctx,
+  { type = "google_sheet" } = {},
+  { supabase = null } = {}
+) {
+  if (!ctx?.clientId) return { ok: false, reason: "missing_ctx" };
+  const sb = await resolveMasterKeyInfoSupabaseClient_(supabase);
+  if (!sb) return { ok: false, reason: "no_supabase" };
+
+  const existing = await loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase: sb }).catch(() => null);
+  const prevConn = existing?.crm_connection_config && typeof existing.crm_connection_config === "object"
+    ? existing.crm_connection_config
+    : {};
+  const nextConn = { ...prevConn };
+  const isExcel = String(type || "").toLowerCase() === "excel";
+
+  if (isExcel) {
+    nextConn.excel = {
+      azureTenantId: "",
+      azureClientId: "",
+      hasAzureClientSecret: false,
+      driveId: "",
+      fileId: "",
+      worksheetName: "",
+      range: "",
+      columnRow: "",
+      keyHeaders: "",
+    };
+  } else {
+    nextConn.googleSheetUrl = "";
+    nextConn.googleSheetTab = "";
+    nextConn.googleSheetKeyHeaders = "";
+    nextConn.googleSheetHeaderRow = "";
+  }
+
+  await upsertTenantKeyInfo(ctx, { crm_connection_config: nextConn }, { supabase: sb });
+
+  const syncCfg = await resolveMasterSyncConfigRow_(sb, ctx.clientId).catch(() => null);
+  if (syncCfg && Array.isArray(syncCfg.master_key_info_grid)) {
+    const grid = clone2DGrid_(syncCfg.master_key_info_grid);
+    if (isExcel) {
+      for (let r1 = 33; r1 <= 41; r1++) setGridCell1_(grid, r1, "X", "");
+    } else {
+      for (let r1 = 11; r1 <= 15; r1++) setGridCell1_(grid, r1, "X", "");
+    }
+    const { error: syncErr } = await sb
+      .from("pulse_master_sync_configs")
+      .update({ master_key_info_grid: grid, updated_at: new Date().toISOString() })
+      .eq("client_id", ctx.clientId);
+    if (syncErr) {
+      throw new Error(`clearSpreadsheetCrmIntegrationDirect master grid update failed: ${syncErr.message}`);
+    }
+  }
+
+  invalidateTenantKeyInfoCache(ctx.clientName, ctx.clientId);
+  return { ok: true };
+}
+
 

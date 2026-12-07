@@ -65,8 +65,8 @@ import {
 } from "../utils/helpers.js";
 import { safeCompareSecret } from "./authService.js";
 import { getCanonicalAcSheetId } from "./userPermissions.js";
-import { toSerialOrNull, edateSerial } from "./gasRuntime/masterFormulaEngine.js";
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { toSerialOrNull, edateSerial } from "./utils/sheetPrimitives.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
@@ -3254,34 +3254,19 @@ export async function handleRunFlagSweep(req, res, sheets) {
             const [{ data: sched }, { data: dcaRow }] = sb
               ? await Promise.all([
                 sb.from("sync_schedules").select("*").eq("client_name", supaCtx.clientName).maybeSingle(),
-                supaCtx.masterComputeMode === "native"
-                  ? sb
-                    .from("pulse_master_sync_configs")
-                    .select("data_chg_alert_grid")
-                    .eq("client_id", supaCtx.clientId)
-                    .maybeSingle()
-                    .then(async (r) => {
-                      if (Array.isArray(r?.data?.data_chg_alert_grid) && r.data.data_chg_alert_grid.length > 0) {
-                        return { data: { values_grid: r.data.data_chg_alert_grid } };
-                      }
-                      if (supaCtx.gridStorageRetired || supaCtx.stage1ReadMode === "pure_entity") {
-                        return { data: { values_grid: null } };
-                      }
-                      return sb
-                        .from("master_sheet_grids")
-                        .select("values_grid")
-                        .eq("client_name", supaCtx.clientName)
-                        .eq("sheet_role", "master")
-                        .eq("tab_name", "DataChgAlert")
-                        .maybeSingle();
-                    })
-                  : sb
-                    .from("master_sheet_grids")
-                    .select("values_grid")
-                    .eq("client_name", supaCtx.clientName)
-                    .eq("sheet_role", "master")
-                    .eq("tab_name", "DataChgAlert")
-                    .maybeSingle(),
+                sb
+                  .from("pulse_master_sync_configs")
+                  .select("data_chg_alert_grid")
+                  .eq("client_id", supaCtx.clientId)
+                  .maybeSingle()
+                  .then((r) => ({
+                    data: {
+                      values_grid:
+                        Array.isArray(r?.data?.data_chg_alert_grid) && r.data.data_chg_alert_grid.length > 0
+                          ? r.data.data_chg_alert_grid
+                          : null,
+                    },
+                  })),
               ])
               : [{ data: null }, { data: null }];
 

@@ -28,7 +28,6 @@ const { buildPureRelationalPhase9TenantFixture, makeConfirmedHeaders, makeSynthe
 const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const { invalidateTenantKeyInfoCache, computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
 const { invalidateClientRelationalDiscrepanciesCache } = await import("../../services/relationalComparisonEngine.js");
@@ -62,7 +61,6 @@ function makeStrictHarness(fixture, extraOpts = {}) {
   invalidateSheetContextCache();
   invalidateClientRelationalFinancialsCache();
   invalidateTenantKeyInfoCache();
-  invalidateClientNativeCalcCache();
   invalidateClientRelationalMasterCache();
   invalidateClientNativeMasterCompCache();
   invalidateClientRelationalDiscrepanciesCache();

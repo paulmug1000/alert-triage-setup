@@ -17,6 +17,8 @@ import { redisClient } from "./redisClient.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { saveIntegrationTokens, getIntegrationTokens, deleteIntegrationTokens } from "./vaultService.js";
 import { DEFAULT_AC_SHEET_ID, resolveClientNameBySheetId, matchesClientName } from "./userPermissions.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { readSpreadsheetCrmConfigDirect, saveSpreadsheetCrmIntegrationDirect } from "./tenantKeyInfoService.js";
 
 const GOOGLE_TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const GOOGLE_AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
@@ -570,20 +572,34 @@ export async function linkGoogleSheetToClient({
   const cleanKeyHeaders = String(keyHeaders || "").trim();
   const cleanTitle = String(spreadsheetTitle || "").trim();
 
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: clientKey,
+    spreadsheetId: masterSheetId,
+  }).catch(() => null);
+  const isRelationalMaster = Boolean(sbCtx && sbCtx.masterMode === "supabase");
+
   // Ensure CRMList!AD2 (Project code) defaults to "System ID (Do Not Edit)" unless mapped to a valid column
   let shouldDefaultAd2 = false;
   try {
-    const ad2Res = await withRetry(() =>
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: masterSheetId,
-        ranges: ["CRMList!AD2", "DataFromCRM!1:1"],
-        valueRenderOption: "FORMATTED_VALUE"
-      })
-    );
-    const curAd2 = String(ad2Res.data.valueRanges?.[0]?.values?.[0]?.[0] ?? "").trim();
-    const dfcHeaders = (ad2Res.data.valueRanges?.[1]?.values?.[0] || [])
-      .map((h) => String(h ?? "").trim())
-      .filter(Boolean);
+    let curAd2 = "";
+    let dfcHeaders = [];
+    if (isRelationalMaster) {
+      const cfg = await readSpreadsheetCrmConfigDirect(sbCtx);
+      curAd2 = String(cfg?.ad2 ?? "").trim();
+      dfcHeaders = Array.isArray(cfg?.dfcHeaders) ? cfg.dfcHeaders : [];
+    } else {
+      const ad2Res = await withRetry(() =>
+        sheets.spreadsheets.values.batchGet({
+          spreadsheetId: masterSheetId,
+          ranges: ["CRMList!AD2", "DataFromCRM!1:1"],
+          valueRenderOption: "FORMATTED_VALUE"
+        })
+      );
+      curAd2 = String(ad2Res.data.valueRanges?.[0]?.values?.[0]?.[0] ?? "").trim();
+      dfcHeaders = (ad2Res.data.valueRanges?.[1]?.values?.[0] || [])
+        .map((h) => String(h ?? "").trim())
+        .filter(Boolean);
+    }
     const keyHdrList = cleanKeyHeaders
       .split(/[,;\n\r]+/)
       .map((h) => h.trim().toLowerCase())
@@ -603,28 +619,42 @@ export async function linkGoogleSheetToClient({
     console.warn("Failed inspecting CRMList!AD2 during Google Sheet link:", e.message);
   }
 
-  // Write to KeyInfo!X11:X14, clear legacy X15, and set Q8 to Google Sheet
-  const batchData = [
-    { range: "KeyInfo!X11", values: [[url.trim()]] },
-    { range: "KeyInfo!X12", values: [[cleanTab]] },
-    { range: "KeyInfo!X13", values: [[cleanKeyHeaders]] },
-    { range: "KeyInfo!X14", values: [[rowNumStr]] },
-    { range: "KeyInfo!X15", values: [[""]] },
-    { range: "KeyInfo!Q8", values: [["Google Sheet"]] }
-  ];
-  if (shouldDefaultAd2) {
-    batchData.push({ range: "CRMList!AD2", values: [["System ID (Do Not Edit)"]] });
-  }
+  if (isRelationalMaster) {
+    await saveSpreadsheetCrmIntegrationDirect(sbCtx, {
+      crmTool: "Google Sheet",
+      googleSheet: {
+        url: url.trim(),
+        tab: cleanTab,
+        keyHeaders: cleanKeyHeaders,
+        headerRow: rowNumStr,
+        clearLegacyX15: true,
+      },
+      setDefaultAd2: shouldDefaultAd2,
+    });
+  } else {
+    // Write to KeyInfo!X11:X14, clear legacy X15, and set Q8 to Google Sheet
+    const batchData = [
+      { range: "KeyInfo!X11", values: [[url.trim()]] },
+      { range: "KeyInfo!X12", values: [[cleanTab]] },
+      { range: "KeyInfo!X13", values: [[cleanKeyHeaders]] },
+      { range: "KeyInfo!X14", values: [[rowNumStr]] },
+      { range: "KeyInfo!X15", values: [[""]] },
+      { range: "KeyInfo!Q8", values: [["Google Sheet"]] }
+    ];
+    if (shouldDefaultAd2) {
+      batchData.push({ range: "CRMList!AD2", values: [["System ID (Do Not Edit)"]] });
+    }
 
-  await withRetry(() =>
-    sheets.spreadsheets.values.batchUpdate({
-      spreadsheetId: masterSheetId,
-      requestBody: {
-        valueInputOption: "RAW",
-        data: batchData
-      }
-    })
-  );
+    await withRetry(() =>
+      sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: masterSheetId,
+        requestBody: {
+          valueInputOption: "RAW",
+          data: batchData
+        }
+      })
+    );
+  }
 
   // Invalidate and update Redis setup cache
   const cleanClient = String(clientKey || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_");

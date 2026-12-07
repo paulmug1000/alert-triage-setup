@@ -416,16 +416,16 @@ test("Cat21.7 (B1-C1): NativeGridTab.moveRows remaps cross-row and range formula
   assert.equal(tab.notesGrid["5:1"], "moved note");
 });
 
-test("Cat21.8 (B2-C1): runNativeCrmSequenceDirect treats blocked/syncBlocked without blockInfo as hard error and halts reconciliation", () => {
-  const src = fs.readFileSync(path.join(SERVICES_DIR, "nativeCrmAutomatorService.js"), "utf8");
-  const fnIdx = src.indexOf("export async function runNativeCrmSequenceDirect(");
+test("Cat21.8 (B2-C1): runPureCrmSequenceDirect treats blocked/syncBlocked without blockInfo as hard error and halts reconciliation", () => {
+  const src = fs.readFileSync(path.join(SERVICES_DIR, "automators/pureCrmAutomatorService.js"), "utf8");
+  const fnIdx = src.indexOf("export async function runPureCrmSequenceDirect(");
   assert.ok(fnIdx > 0);
   const body = src.slice(fnIdx, fnIdx + 9000);
   assert.ok(
     body.includes("let crmHardBlockedError = null;") &&
     body.includes("else if (pullRes?.blocked || pullRes?.syncBlocked)") &&
     body.includes("else if (crmHardBlockedError)"),
-    "runNativeCrmSequenceDirect must branch separately for hard circuit breakers lacking blockInfo so isSuccess becomes false and reconciliation is skipped"
+    "runPureCrmSequenceDirect must branch separately for hard circuit breakers lacking blockInfo so isSuccess becomes false and reconciliation is skipped"
   );
 });
 

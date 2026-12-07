@@ -108,7 +108,6 @@ function findOutgoingsRowByLabel(valuesGrid, searchSubstr) {
 
 async function run() {
   loadEnvLocalIfNeeded();
-  const { expandClientTabFromStorage_ } = await import("../services/masterEngineCore.js");
   const {
     loadPureRelationalInputs,
     runPureRelationalCalculation,
@@ -160,7 +159,7 @@ async function run() {
     }
 
     // Paginated loads of ALL relational inputs & rollup baseline for this client
-    const [jobs, invoices, expenses, retainerPeriods, employees, outgoingItems, contractorEntries, baselineRollups, bps, cfRows] =
+    const [jobs, invoices, expenses, retainerPeriods, employees, outgoingItems, contractorEntries, baselineRollups, nbToFindRow, cfRows] =
       await Promise.all([
         fetchAllPaginated(sb, "pulse_jobs", "*", (q) => q.eq("client_id", c.id)),
         fetchAllPaginated(sb, "pulse_job_invoices", "*", (q) => q.eq("client_id", c.id)),
@@ -171,11 +170,11 @@ async function run() {
         fetchAllPaginated(sb, "pulse_contractor_entries", "*", (q) => q.eq("client_id", c.id)),
         fetchAllPaginated(sb, "pulse_job_monthly_rollups", "*", (q) => q.eq("client_id", c.id), "month_index"),
         sb
-          .from("pulse_client_tab_blueprints")
-          .select("tab_name, row_count, col_count, base_values_grid, formulas_blueprint, notes_meta")
+          .from("pulse_nb_to_find")
+          .select("salaries_rollups")
           .eq("client_id", c.id)
-          .in("tab_name", ["Salaries", "Outgoings", "OutgNotes", "Calcs"])
-          .then((r) => r.data || []),
+          .maybeSingle()
+          .then((r) => r.data || null),
         sb
           .from("pulse_cashflow_lines")
           .select("row_index, line_label, raw_row")
@@ -184,40 +183,28 @@ async function run() {
           .then((r) => r.data || []),
       ]);
 
-    const expandBp = (tabName) => {
-      const bp = bps.find((b) => b.tab_name === tabName);
-      if (!bp) return null;
-      const mock = {
-        row_count: bp.row_count || 0,
-        col_count: bp.col_count || 0,
-        values_grid: Array.isArray(bp.base_values_grid) ? bp.base_values_grid : [],
-        formulas_grid: Array.isArray(bp.formulas_blueprint) ? bp.formulas_blueprint : [],
-        notes_grid: bp.notes_meta && typeof bp.notes_meta === "object" ? { ...bp.notes_meta } : {},
-      };
-      expandClientTabFromStorage_(mock, tabName);
-      return mock;
-    };
-
-    const salBp = expandBp("Salaries");
-    const outgBp = expandBp("Outgoings");
-    const outgNotesBp = expandBp("OutgNotes");
-    const calcsBp = expandBp("Calcs");
+    const salBp = null;
+    const outgBp = null;
+    const outgNotesBp = null;
+    const calcsBp = null;
     const notes = [];
 
-    // Extract any non-formula static summary cell overrides from Salaries blueprint (e.g. Thrive M0 R74 = 11395.92)
+    // Extract any non-formula static summary cell overrides from pulse_nb_to_find.salaries_rollups (e.g. Thrive M0 R74 = 11395.92)
     const salSummaryOverrides = {};
-    if (salBp?.formulas_grid) {
+    const salRows = nbToFindRow?.salaries_rollups?.rows;
+    if (salRows && typeof salRows === "object") {
       const overrideRows = [
-        [65, "eaAvailable"],
-        [73, "hmrcCash"],
-        [74, "pensionCash"],
+        ["65", "eaAvailable"],
+        ["73", "hmrcCash"],
+        ["74", "pensionCash"],
       ];
-      for (let m = 0; m < 36; m++) {
-        const colIdx = 11 + m * 7;
-        for (const [r0, fKey] of overrideRows) {
-          const f = salBp.formulas_grid[r0]?.[colIdx];
-          if (f !== "" && f !== undefined && f !== null && !String(f).startsWith("=")) {
-            const val = Number(f);
+      for (const [rKey, fKey] of overrideRows) {
+        const rObj = salRows[rKey];
+        if (!rObj || typeof rObj !== "object") continue;
+        for (let m = 0; m < 36; m++) {
+          const colKey = String(11 + m * 7);
+          if (Object.prototype.hasOwnProperty.call(rObj, colKey) && rObj[`__static_${colKey}`] === true) {
+            const val = Number(rObj[colKey]);
             if (Number.isFinite(val)) salSummaryOverrides[`${m}:${fKey}`] = val;
           }
         }

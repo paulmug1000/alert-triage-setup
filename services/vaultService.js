@@ -392,17 +392,6 @@ async function resolveExplicitSharedXeroTenant_({ record, clientKey, masterSheet
           if (Array.isArray(cfgRow?.master_key_info_grid)) {
             x2Val = String(cfgRow.master_key_info_grid?.[1]?.[23] || "").trim();
           }
-          if (!x2Val) {
-            const { data: kiRow } = await sb
-              .from("master_sheet_grids")
-              .select("values_grid")
-              .eq("client_name", targetName)
-              .eq("sheet_role", "master")
-              .eq("tab_name", "KeyInfo")
-              .limit(1)
-              .maybeSingle();
-            x2Val = String(kiRow?.values_grid?.[1]?.[23] || "").trim();
-          }
           if (UUID_REGEX.test(x2Val)) {
             const matched = availableTenants.find((t) => String(t.tenantId || "").trim().toLowerCase() === x2Val.toLowerCase());
             if (matched) return matched;

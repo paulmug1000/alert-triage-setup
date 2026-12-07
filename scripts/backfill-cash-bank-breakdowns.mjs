@@ -130,25 +130,19 @@ function parseQuickBooksBalanceSheetBankAccounts(reportJson) {
 }
 
 async function fetchClientCashAndKeyInfo(sb, sheets, clientRow) {
-  const mode = String(clientRow.client_mode || "sheet").toLowerCase();
-  if (mode === "supabase" && !clientRow.grid_storage_retired) {
-    const { data: grids } = await sb
-      .from("master_sheet_grids")
-      .select("tab_name, values_grid, formulas_grid")
-      .eq("client_name", clientRow.client_name)
-      .eq("sheet_role", "client")
-      .in("tab_name", ["Cash", "KeyInfo"]);
-    const byTab = {};
-    for (const g of grids || []) byTab[g.tab_name] = g;
+  const sheetId = clientRow.client_sheet_id;
+  if (!sheetId || String(sheetId).startsWith("sb-")) {
+    const { data: finCfg } = await sb
+      .from("pulse_financial_configs")
+      .select("client_key_info_grid")
+      .eq("client_id", clientRow.id)
+      .maybeSingle();
     return {
-      cashVals: byTab.Cash?.values_grid || [],
-      cashForms: byTab.Cash?.formulas_grid || [],
-      kiVals: byTab.KeyInfo?.values_grid || [],
+      cashVals: [],
+      cashForms: [],
+      kiVals: finCfg?.client_key_info_grid || [],
     };
   }
-
-  const sheetId = clientRow.client_sheet_id;
-  if (!sheetId) return { cashVals: [], cashForms: [], kiVals: [] };
   const [valResp, formResp] = await Promise.all([
     withRetry(() =>
       sheets.spreadsheets.values.batchGet({

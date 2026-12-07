@@ -709,6 +709,7 @@ test("Cat10.4 (C1, H6, M4, M5, M6, C4): confirmPortalJobDirect & unconfirmPortal
   f.tables.clients[0].metadata.relational_jobs_state.tabHeaders.Confirmed = makeJobCostingHeaders(false);
   f.tables.clients[0].metadata.relational_jobs_state.tabHeaders.Pipeline = makeJobCostingHeaders(true);
   f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
+  f.tables.tenant_key_info[0].crm_tool = "None";
 
   const pipeRetId = f.jobPipeId;
   const dupPipeRow9Id = makeSyntheticUuid(10401);

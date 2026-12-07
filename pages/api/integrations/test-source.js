@@ -16,6 +16,8 @@ import { assertExternalCrmSpreadsheet, inspectGoogleSpreadsheet, refreshGoogleSh
 import { assertSafeGraphId, refreshExcelTokens } from "../../../services/excelIntegrationService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
+import { readSpreadsheetCrmConfigDirect } from "../../../services/tenantKeyInfoService.js";
 
 export const config = {
   maxDuration: 120,
@@ -53,35 +55,51 @@ export default async function handler(req, res) {
   }
 
   const sheets = await getSheetsClient();
+  let authorizedClientName = clientKey || "";
 
   try {
     const auth = await verifyUserAuthorizedForSheet(sessionUser, masterSheetId, clientKey, sheets);
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({ success: false, error: auth.error });
     }
+    if (auth.clientName) authorizedClientName = auth.clientName;
   } catch (authErr) {
     return res.status(403).json({ success: false, error: "Access denied to this sheet." });
   }
 
   const toolClean = String(tool || "").trim().toLowerCase();
+  const sbCtx = await resolveSupabaseSheetContext({
+    clientName: authorizedClientName || clientKey,
+    spreadsheetId: masterSheetId,
+  }).catch(() => null);
+  const directCrmCfg = sbCtx && sbCtx.masterMode === "supabase"
+    ? await readSpreadsheetCrmConfigDirect(sbCtx).catch(() => null)
+    : null;
 
   try {
     if (toolClean.includes("sheet")) {
       // 1. Google Sheet source check (X11: URL, X12: Tab, with fallback to legacy X14:X15)
-      const kiRes = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: masterSheetId,
-          range: "KeyInfo!X11:X15"
-        })
-      );
-      const rows = kiRes.data.values || [];
-      const x11Url = (rows[0] && rows[0][0]) ? String(rows[0][0]).trim() : "";
-      const x12Tab = (rows[1] && rows[1][0]) ? String(rows[1][0]).trim() : "";
-      const x14Url = (rows[3] && rows[3][0]) ? String(rows[3][0]).trim() : "";
-      const x15Tab = (rows[4] && rows[4][0]) ? String(rows[4][0]).trim() : "";
+      let url = "";
+      let tabName = "";
+      if (directCrmCfg) {
+        url = directCrmCfg.googleSheet?.url || directCrmCfg.googleSheet?.x11Url || directCrmCfg.googleSheet?.x14Url || "";
+        tabName = directCrmCfg.googleSheet?.tab || directCrmCfg.googleSheet?.x12Tab || directCrmCfg.googleSheet?.x15Tab || "";
+      } else {
+        const kiRes = await withRetry(() =>
+          sheets.spreadsheets.values.get({
+            spreadsheetId: masterSheetId,
+            range: "KeyInfo!X11:X15"
+          })
+        );
+        const rows = kiRes.data.values || [];
+        const x11Url = (rows[0] && rows[0][0]) ? String(rows[0][0]).trim() : "";
+        const x12Tab = (rows[1] && rows[1][0]) ? String(rows[1][0]).trim() : "";
+        const x14Url = (rows[3] && rows[3][0]) ? String(rows[3][0]).trim() : "";
+        const x15Tab = (rows[4] && rows[4][0]) ? String(rows[4][0]).trim() : "";
 
-      const url = x11Url || x14Url;
-      const tabName = x12Tab || x15Tab;
+        url = x11Url || x14Url;
+        tabName = x12Tab || x15Tab;
+      }
 
       if (!url) {
         return res.status(200).json({
@@ -186,20 +204,37 @@ export default async function handler(req, res) {
 
     if (toolClean.includes("excel")) {
       // 2. Microsoft Excel / Azure Graph API check
-      const kiRes = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: masterSheetId,
-          range: "KeyInfo!X33:X41"
-        })
-      );
-      const rows = kiRes.data.values || [];
-      const tenantId = (rows[0] && rows[0][0]) ? String(rows[0][0]).trim() : "";
-      const clientId = (rows[1] && rows[1][0]) ? String(rows[1][0]).trim() : "";
-      const clientSecret = (rows[2] && rows[2][0]) ? String(rows[2][0]).trim() : "";
-      const driveId = (rows[3] && rows[3][0]) ? String(rows[3][0]).trim() : "";
-      const fileId = (rows[4] && rows[4][0]) ? String(rows[4][0]).trim() : "";
-      const sheetName = (rows[5] && rows[5][0]) ? String(rows[5][0]).trim() : "";
-      const rangeAddress = (rows[6] && rows[6][0]) ? String(rows[6][0]).trim() : "";
+      let tenantId = "";
+      let clientId = "";
+      let clientSecret = "";
+      let driveId = "";
+      let fileId = "";
+      let sheetName = "";
+      let rangeAddress = "";
+      if (directCrmCfg) {
+        tenantId = directCrmCfg.excel?.azureTenantId || "";
+        clientId = directCrmCfg.excel?.azureClientId || "";
+        clientSecret = directCrmCfg.excel?.azureClientSecret || "";
+        driveId = directCrmCfg.excel?.driveId || "";
+        fileId = directCrmCfg.excel?.fileId || "";
+        sheetName = directCrmCfg.excel?.worksheetName || "";
+        rangeAddress = directCrmCfg.excel?.range || "";
+      } else {
+        const kiRes = await withRetry(() =>
+          sheets.spreadsheets.values.get({
+            spreadsheetId: masterSheetId,
+            range: "KeyInfo!X33:X41"
+          })
+        );
+        const rows = kiRes.data.values || [];
+        tenantId = (rows[0] && rows[0][0]) ? String(rows[0][0]).trim() : "";
+        clientId = (rows[1] && rows[1][0]) ? String(rows[1][0]).trim() : "";
+        clientSecret = (rows[2] && rows[2][0]) ? String(rows[2][0]).trim() : "";
+        driveId = (rows[3] && rows[3][0]) ? String(rows[3][0]).trim() : "";
+        fileId = (rows[4] && rows[4][0]) ? String(rows[4][0]).trim() : "";
+        sheetName = (rows[5] && rows[5][0]) ? String(rows[5][0]).trim() : "";
+        rangeAddress = (rows[6] && rows[6][0]) ? String(rows[6][0]).trim() : "";
+      }
 
       if (!driveId || !fileId || !sheetName) {
         const missing = [];

@@ -9,14 +9,12 @@ import {
   makeClientRowRecord,
   makeConfirmedHeaders,
   makePopulatedJobRow,
-  buildBloated5012TenantFixture,
   makeFormatV2Snapshot,
 } from "./fixtures/format-v2-snapshots.mjs";
 
 const {
-  compactClientTabForStorage_,
   expandClientTabFromStorage_,
-  handleVirtualSheetsCall,
+  saveVirtualTabGrid_,
   flushPendingClientImmediatePersists,
   flushImmediateAndScheduleBackgroundClientRecomputes,
   flushPendingClientRecomputes,
@@ -26,10 +24,12 @@ const {
   getTabWriteRevision_,
   resolvePhase2SyncTabsForRecomputePass_,
 } = await import("../../services/masterEngineService.js");
+const { stageDeferredBridgeStructOps_, queuePendingClientTabs_ } = await import(
+  "../../services/masterEngineRecomputeService.js"
+);
+const { getSheetsClient } = await import("../../services/sheetsClient.js");
 const { importPayrollMonthDirect } = await import("../../services/relationalViewsService.js");
 const { saveEmployeeDataDirect, deleteJobDirect } = await import("../../services/relationalWorkspaceService.js");
-const { flushClientNativeTabs, NativeGridTab } = await import("../../services/nativeGridWorkspace.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const nativeMasterCompMod = await import("../../services/nativeMasterComparisonService.js");
 const {
   MASTER_COMP_TYPE_BY_TAB,
@@ -43,27 +43,6 @@ const {
   invalidatePmaClientCache,
   resolvePortalCache,
 } = await import("../../services/cacheService.js");
-
-function makeVirtualSheetsProxy(ctx, rawSheets) {
-  return {
-    spreadsheets: {
-      values: {
-        batchUpdate: (params) =>
-          handleVirtualSheetsCall({ namespace: "values", method: "batchUpdate", params, ctx, rawSheetsApi: rawSheets }),
-        batchClear: (params) =>
-          handleVirtualSheetsCall({ namespace: "values", method: "batchClear", params, ctx, rawSheetsApi: rawSheets }),
-        update: (params) =>
-          handleVirtualSheetsCall({ namespace: "values", method: "update", params, ctx, rawSheetsApi: rawSheets }),
-        append: (params) =>
-          handleVirtualSheetsCall({ namespace: "values", method: "append", params, ctx, rawSheetsApi: rawSheets }),
-      },
-      batchUpdate: (params) =>
-        handleVirtualSheetsCall({ namespace: "spreadsheets", method: "batchUpdate", params, ctx, rawSheetsApi: rawSheets }),
-      get: (params) =>
-        handleVirtualSheetsCall({ namespace: "spreadsheets", method: "get", params, ctx, rawSheetsApi: rawSheets }),
-    },
-  };
-}
 
 function makeConfirmedBlueprint(clientId, clientName, rowCount = 10) {
   const vals = [makeConfirmedHeaders(50), new Array(50).fill("")];
@@ -108,7 +87,7 @@ test("F1.1 (Guarded): drainAndRecordDeferredBridgeStructOps_ preserves staged st
           modes: { sheet_bridge_mode: "live" },
         }),
       ],
-      pulse_client_tab_blueprints: [makeConfirmedBlueprint(clientId, clientName, 8)],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2025-04-01" }],
       pulse_sheet_bridge_baselines: [
         {
           client_id: clientId,
@@ -122,44 +101,26 @@ test("F1.1 (Guarded): drainAndRecordDeferredBridgeStructOps_ preserves staged st
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
   assert.equal(ctx.clientMode, "supabase");
   assert.equal(ctx.sheetBridgeMode, "live");
 
-  const metaRes = await handleVirtualSheetsCall({
-    namespace: "spreadsheets",
-    method: "get",
-    ctx,
-    rawSheetsApi: rawSheets,
-    params: { spreadsheetId: clientSheetId, fields: "sheets(properties)" },
-  });
-  const confGid = metaRes.data.sheets.find((s) => s.properties.title === "Confirmed")?.properties?.sheetId;
-  assert.ok(Number.isInteger(confGid));
-
-  // Step 1: Execute structural insertDimension with _skipFormulaRecompute: true (stages in _deferredBridgeStructOpsByClient)
-  const batchRes = await handleVirtualSheetsCall({
-    namespace: "spreadsheets",
-    method: "batchUpdate",
-    ctx,
-    rawSheetsApi: rawSheets,
-    params: {
-      spreadsheetId: clientSheetId,
-      _skipFormulaRecompute: true,
-      requestBody: {
-        requests: [
-          {
-            insertDimension: {
-              range: { sheetId: confGid, dimension: "ROWS", startIndex: 3, endIndex: 4 },
-              inheritFromBefore: true,
-            },
-          },
-        ],
+  // Step 1: Stage structural insertDimension directly + associate ctx
+  stageDeferredBridgeStructOps_(
+    clientName,
+    [
+      {
+        insertDimension: {
+          range: { sheetId: 1, dimension: "ROWS", startIndex: 3, endIndex: 4 },
+          inheritFromBefore: true,
+        },
       },
-    },
-  });
-  assert.equal(batchRes.status, 200);
+    ],
+    new Map([[1, { tab_name: "Confirmed" }]]),
+    ["Confirmed"]
+  );
+  queuePendingClientTabs_(ctx, [], { isDirectRelationalWrite: true });
 
   // Step 2: Inject persistent transient failure across withSupabaseBaselineRetry_ attempts
   supabase.__failNext({
@@ -184,13 +145,13 @@ test("F1.1 (Guarded): drainAndRecordDeferredBridgeStructOps_ preserves staged st
   assert.equal(getBlockedFetchCalls().length, 0);
 });
 
-test("F1.2 (Guarded): values.append and flushClientNativeTabs(skipRecompute:false) propagate DB write errors", async () => {
+test("F1.2 (Guarded): Direct relational job sync & bridge structural commits propagate DB write errors", async () => {
   const clientName = "Client Cat1 F12";
   const clientId = makeSyntheticUuid(1102);
   const clientSheetId = "sheet-cat1-f12-client";
   const masterSheetId = "sheet-cat1-f12-master";
 
-  const { supabase, rawSheets } = resetOfflineHarness({
+  const { supabase } = resetOfflineHarness({
     supabaseSeed: {
       clients: [
         makeClientRowRecord({
@@ -198,99 +159,73 @@ test("F1.2 (Guarded): values.append and flushClientNativeTabs(skipRecompute:fals
           clientName,
           clientSheetId,
           masterSheetId,
-          modes: { sheet_bridge_mode: "off" },
+          modes: { jobs_mode: "relational", jobs_read_mode: "relational", jobs_write_mode: "relational_direct", phase8_mode: "pure_relational", sheet_bridge_mode: "live" },
         }),
       ],
-      pulse_client_tab_blueprints: [makeConfirmedBlueprint(clientId, clientName, 6)],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2025-04-01" }],
+      pulse_jobs: [
+        {
+          id: makeSyntheticUuid(1191),
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "confirmed",
+          sort_order: 3,
+          sheet_row_num: 3,
+          sheet_child_row_count: 0,
+          customer_name: "Client 2",
+          job_name: "Job 2",
+          revenue: 1000,
+        },
+      ],
+      pulse_sheet_bridge_baselines: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          drive_version: "1",
+          note_bounds_version: 2,
+          tabs: {},
+          updated_at: "2026-12-01T00:00:00.000Z",
+        },
+      ],
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
 
-  // Part A: values.append now propagates immediate DB persistence failure
+  // Part A: deleteJobDirect propagates immediate pulse_jobs persistence failure
   supabase.__failNext({
-    table: "pulse_client_tab_blueprints",
-    op: "upsert",
-    error: "Simulated blueprint upsert outage",
+    table: "pulse_jobs",
+    op: "delete",
+    error: "Simulated pulse_jobs persistence outage",
   });
   await assert.rejects(
-    () =>
-      handleVirtualSheetsCall({
-        namespace: "values",
-        method: "append",
-        ctx,
-        rawSheetsApi: rawSheets,
-        params: {
-          spreadsheetId: clientSheetId,
-          range: "Confirmed!A1",
-          requestBody: { values: [["New Append Client", "Appended Job"]] },
-        },
-      }),
-    /Simulated blueprint upsert outage/
+    () => deleteJobDirect({ clientSheetId, clientName, targetTab: "Confirmed", rowNum: 3 }),
+    /Simulated pulse_jobs persistence outage/
   );
+  supabase.__clearFailures();
 
-  // Part B: flushClientNativeTabs with skipRecompute=false propagates DB failure via throwOnError=true
-  const clientName2 = "Client Cat1 F12b";
-  const clientId2 = makeSyntheticUuid(1103);
-  const clientSheetId2 = "sheet-cat1-f12b-client";
-  const budGrid = Array.from({ length: 10 }, () => new Array(15).fill(""));
-  const { supabase: sb2, rawSheets: rs2 } = resetOfflineHarness({
-    supabaseSeed: {
-      clients: [
-        makeClientRowRecord({
-          clientId: clientId2,
-          clientName: clientName2,
-          clientSheetId: clientSheetId2,
-          masterSheetId: "sheet-cat1-f12b-master",
-          modes: { sheet_bridge_mode: "off", jobs_mode: "grid", jobs_read_mode: "grid" },
-        }),
-      ],
-      pulse_client_tab_blueprints: [
-        {
-          client_id: clientId2,
-          client_name: clientName2,
-          tab_name: "Budget",
-          row_count: 10,
-          col_count: 15,
-          base_values_grid: budGrid.map((r) => [...r]),
-          formulas_blueprint: budGrid.map((r) => [...r]),
-          notes_meta: {},
-        },
-      ],
-    },
-  });
-  invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
-
-  const ctx2 = await resolveSupabaseSheetContext({ clientName: clientName2, spreadsheetId: clientSheetId2 });
-  const sheetsProxy2 = makeVirtualSheetsProxy(ctx2, rs2);
-  const nativeBudget = new NativeGridTab({
-    sheetRole: "client",
-    name: "Budget",
-    valuesGrid: budGrid.map((r) => [...r]),
-    formulasGrid: budGrid.map((r) => [...r]),
-    notesGrid: {},
-  });
-  nativeBudget.setCell(3, 2, "Dirty Budget Line");
-
-  sb2.__failNext({
-    table: "pulse_client_tab_blueprints",
+  // Part B: commitDirectRelationalProjectionToEngine_ propagates baseline persistence failure
+  supabase.__failNext({
+    table: "pulse_sheet_bridge_baselines",
     op: "upsert",
-    error: "Simulated DB failure during flushPendingClientRecomputes",
-  });
-  sb2.__failNext({
-    table: "pulse_client_tab_blueprints",
-    op: "upsert",
-    error: "Simulated DB failure during flushPendingClientRecomputes",
+    remaining: 5,
+    error: new Error("Simulated bridge baseline persistence outage"),
   });
   await assert.rejects(
     () =>
-      flushClientNativeTabs(sheetsProxy2, ctx2, [nativeBudget], {
-        skipRecompute: false,
+      commitDirectRelationalProjectionToEngine_(ctx, ["Confirmed"], {
+        structuralRequests: [
+          {
+            insertDimension: {
+              range: { sheetId: 1, dimension: "ROWS", startIndex: 3, endIndex: 4 },
+              inheritFromBefore: true,
+            },
+          },
+        ],
+        sheetGidByTabName: { Confirmed: 1 },
       }),
-    /Simulated DB failure during flushPendingClientRecomputes/
+    /Simulated bridge baseline persistence outage/
   );
 });
 
@@ -307,47 +242,76 @@ test("F1.3 (Guarded): scoped flushImmediateAndScheduleBackgroundClientRecomputes
           clientName: clientA,
           clientSheetId: sheetIdA,
           masterSheetId: "sheet-cat1-f13-master",
-          modes: { sheet_bridge_mode: "off" },
+          modes: { jobs_mode: "relational", jobs_read_mode: "relational", jobs_write_mode: "relational_direct", phase8_mode: "pure_relational", sheet_bridge_mode: "live" },
         }),
       ],
-      pulse_client_tab_blueprints: [makeConfirmedBlueprint(clientIdA, clientA, 6)],
+      tenant_key_info: [{ client_id: clientIdA, client_name: clientA, fy_start_date: "2025-04-01" }],
+      pulse_sheet_bridge_baselines: [
+        {
+          client_id: clientIdA,
+          client_name: clientA,
+          drive_version: "1",
+          note_bounds_version: 2,
+          tabs: {},
+          updated_at: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      pulse_jobs: [
+        {
+          id: makeSyntheticUuid(1193),
+          client_id: clientIdA,
+          client_name: clientA,
+          tab_type: "confirmed",
+          sort_order: 3,
+          sheet_row_num: 3,
+          sheet_child_row_count: 0,
+          customer_name: "Client 2",
+          job_name: "Job 2",
+          revenue: 1000,
+        },
+      ],
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   const ctxA = await resolveSupabaseSheetContext({ clientName: clientA, spreadsheetId: sheetIdA });
 
-  // Tenant A performs deferred write (_skipFormulaRecompute: true)
-  await handleVirtualSheetsCall({
-    namespace: "values",
-    method: "update",
-    ctx: ctxA,
-    rawSheetsApi: rawSheets,
-    params: {
-      spreadsheetId: sheetIdA,
-      range: "Confirmed!B3",
-      _skipFormulaRecompute: true,
-      requestBody: { values: [["Tenant A Staged Update"]] },
-    },
-  });
+  // Tenant A stages deferred structural op
+  stageDeferredBridgeStructOps_(
+    clientA,
+    [
+      {
+        insertDimension: {
+          range: { sheetId: 1, dimension: "ROWS", startIndex: 3, endIndex: 4 },
+          inheritFromBefore: true,
+        },
+      },
+    ],
+    new Map([[1, { tab_name: "Confirmed" }]]),
+    ["Confirmed"]
+  );
+  queuePendingClientTabs_(ctxA, [], { isDirectRelationalWrite: true });
 
-  // Before flush, DB still has original Job 2
-  const beforeRows = supabase.__getRows("pulse_client_tab_blueprints");
-  assert.equal(beforeRows[0].base_values_grid[2][1], "Job 2");
+  // Before flush, DB baseline has no pending structural ops
+  const beforeBaselines = supabase.__getRows("pulse_sheet_bridge_baselines");
+  assert.equal((beforeBaselines[0]?.tabs?.__pending_structural_ops || []).length, 0);
 
   // Scoped flush for another tenant leaves Tenant A's staged queue untouched
   await flushImmediateAndScheduleBackgroundClientRecomputes(rawSheets, "Unrelated Tenant Beta");
-  const midRows = supabase.__getRows("pulse_client_tab_blueprints");
-  assert.equal(midRows[0].base_values_grid[2][1], "Job 2", "Scoped flush for Beta must not sweep Tenant A");
-
-  // Explicit flush for Tenant A commits Tenant A's staged update
-  await flushImmediateAndScheduleBackgroundClientRecomputes(rawSheets, clientA);
-  const afterRows = supabase.__getRows("pulse_client_tab_blueprints");
+  const midBaselines = supabase.__getRows("pulse_sheet_bridge_baselines");
   assert.equal(
-    afterRows[0].base_values_grid[2][1],
-    "Tenant A Staged Update",
-    "Scoped flush for Tenant A committed Tenant A's update"
+    (midBaselines[0]?.tabs?.__pending_structural_ops || []).length,
+    0,
+    "Scoped flush for Beta must not sweep Tenant A"
+  );
+
+  // Explicit flush for Tenant A commits Tenant A's staged structural op
+  await flushImmediateAndScheduleBackgroundClientRecomputes(rawSheets, clientA);
+  const afterBaselines = supabase.__getRows("pulse_sheet_bridge_baselines");
+  assert.equal(
+    (afterBaselines[0]?.tabs?.__pending_structural_ops || []).length,
+    1,
+    "Scoped flush for Tenant A committed Tenant A's staged structural op"
   );
 });
 
@@ -358,16 +322,22 @@ test("F1.4 (Guarded): supabaseBackupService.restoreClientSnapshot invalidates _m
   const clientId = makeSyntheticUuid(1105);
   const clientSheetId = "sheet-cat1-f14-client";
   const masterSheetId = "sheet-cat1-f14-master";
-  const futureIso = "2099-01-01T00:00:00.000Z";
 
-  const makeCompRows = (marker) =>
-    Object.values(MASTER_COMP_TYPE_BY_TAB).map((comparison_type) => ({
-      client_id: clientId,
-      client_name: clientName,
-      comparison_type,
-      rows_grid: comparison_type === "pl_comp" ? [[marker]] : [["OK"]],
-      computed_at: futureIso,
-    }));
+  const makeSyncCfg = (marker) => ({
+    id: makeSyntheticUuid(1106),
+    client_id: clientId,
+    client_name: clientName,
+    master_key_info_grid: [],
+    pl_headers: [marker],
+    year0_pl_headers: ["Account"],
+    pl_comp_meta: {
+      rowCount: 95,
+      headerRow: ["Section", "Category", "", "", "Pulse Category"],
+      seedColsAtoE: Array.from({ length: 95 }, () => ["", "", "", "", ""]),
+      extraCells: [],
+    },
+    updated_at: "2025-01-01T00:00:00.000Z",
+  });
 
   const { supabase } = resetOfflineHarness({
     supabaseSeed: {
@@ -377,32 +347,27 @@ test("F1.4 (Guarded): supabaseBackupService.restoreClientSnapshot invalidates _m
           clientName,
           clientSheetId,
           masterSheetId,
-          modes: { comparison_exec_mode: "grid_virtual", sheet_bridge_mode: "off" },
+          modes: { comparison_exec_mode: "relational", sheet_bridge_mode: "off" },
         }),
       ],
-      pulse_master_comparisons: makeCompRows("STALE_PRE_RESTORE_DATA"),
-      pulse_master_sync_configs: [{ client_id: clientId, updated_at: "2025-01-01T00:00:00.000Z" }],
+      pulse_master_sync_configs: [makeSyncCfg("STALE_PRE_RESTORE_DATA")],
       pulse_recon_configs: [{ client_id: clientId, updated_at: "2025-01-01T00:00:00.000Z" }],
-      pulse_client_tab_blueprints: [
-        { client_id: clientId, client_name: clientName, tab_name: "Confirmed", updated_at: "2025-01-01T00:00:00.000Z", row_count: 2, col_count: 2, base_values_grid: [], formulas_blueprint: [], notes_meta: {} },
-      ],
     },
   });
   invalidateMasterEngineCache();
   invalidateClientNativeMasterCompCache();
 
   const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
-  ctx.comparisonExecMode = "grid_virtual";
 
-  // Populate _masterCompCache with stale data
+  // Populate _masterCompCache with pre-restore data
   const preRestore = await loadPersistedOrEvaluateMasterComparisonTab(ctx, "PLComp");
-  assert.deepEqual(preRestore, [["STALE_PRE_RESTORE_DATA"]]);
+  assert.equal(preRestore?.[88]?.[4], "STALE_PRE_RESTORE_DATA");
 
   const snap = makeFormatV2Snapshot({
     clientId,
     clientName,
     tables: {
-      pulse_master_comparisons: makeCompRows("RESTORED_SNAPSHOT_DATA"),
+      pulse_master_sync_configs: [makeSyncCfg("RESTORED_SNAPSHOT_DATA")],
     },
   });
 
@@ -412,13 +377,12 @@ test("F1.4 (Guarded): supabaseBackupService.restoreClientSnapshot invalidates _m
     skipSheetBridgeSync: true,
   });
 
-  const dbComp = supabase.__getRows("pulse_master_comparisons");
-  const plRow = dbComp.find((r) => r.comparison_type === "pl_comp");
-  assert.deepEqual(plRow.rows_grid, [["RESTORED_SNAPSHOT_DATA"]]);
+  const dbSyncCfg = supabase.__getRows("pulse_master_sync_configs");
+  assert.deepEqual(dbSyncCfg[0]?.pl_headers, ["RESTORED_SNAPSHOT_DATA"]);
 
   // Immediately after restoreClientSnapshot (without manual invalidation), _masterCompCache must be fresh!
   const afterRestoreImmediate = await loadPersistedOrEvaluateMasterComparisonTab(ctx, "PLComp");
-  assert.deepEqual(afterRestoreImmediate, [["RESTORED_SNAPSHOT_DATA"]]);
+  assert.equal(afterRestoreImmediate?.[88]?.[4], "RESTORED_SNAPSHOT_DATA");
 });
 
 test("F1.5 (Guarded): del2TierCache & invalidatePmaClientCache reconnect cold Redis socket via ensureRedisConnected to evict L2 keys", async () => {
@@ -462,105 +426,55 @@ test("F1.5 (Guarded): del2TierCache & invalidatePmaClientCache reconnect cold Re
   assert.ok(await redis.get(key), "Stale Redis entry remains after background SWR error");
 });
 
-test("Invariant (Cat 1): compactClientTabForStorage_ and expandClientTabFromStorage_ preserve >350-row template metadata & V2 formulas round-trip", () => {
-  const fixture = buildBloated5012TenantFixture();
-  const totalRows = 420;
-  const cols = 50;
-  const vals = [makeConfirmedHeaders(cols), new Array(cols).fill("")];
-  const forms = [new Array(cols).fill(""), new Array(cols).fill("")];
-  for (let r = 2; r < totalRows; r++) {
-    if (r < 20) {
-      const pop = makePopulatedJobRow(r + 1, {
-        client: `Inv Client ${r}`,
-        jobName: `Inv Job ${r}`,
-        colCount: cols,
-      });
-      vals.push(pop.vals);
-      forms.push(pop.forms);
-    } else {
-      vals.push(new Array(cols).fill(""));
-      const f = new Array(cols).fill("");
-      f[32] = `=SUM(AP${r + 1}:AP${r + 1})`;
-      f[41] = `=AG${r + 1}`;
-      forms.push(f);
-    }
-  }
-  const notes = { "2:1": "Parent note" };
-
-  const compacted = compactClientTabForStorage_("Confirmed", vals, forms, notes, {
-    useV2Formulas: true,
-  });
-  assert.equal(compacted.totalRows, totalRows);
-  assert.ok(compacted.storedNotes.__compact_meta, "Compacted >350-row tab emits __compact_meta");
-
-  const record = {
-    row_count: compacted.totalRows,
-    col_count: cols,
-    values_grid: compacted.storedValues,
-    formulas_grid: compacted.storedFormulas,
-    notes_grid: compacted.storedNotes,
-  };
-  const expanded = expandClientTabFromStorage_(record, "Confirmed");
-  assert.equal(expanded.values_grid.length, totalRows);
-  assert.equal(expanded.formulas_grid.length, totalRows);
-  assert.equal(expanded.formulas_grid[250][32], "=SUM(AP251:AP251)");
-  assert.equal(expanded.formulas_grid[250][41], "=AG251");
-  assert.equal(expanded.notes_grid["2:1"], "Parent note");
-  assert.equal(fixture.tables.pulse_jobs.length, 5012);
-});
-
-test("Invariant (Cat 1): handleVirtualSheetsCall values.update propagates DB error instead of returning silent 200", async () => {
+test("Invariant (Cat 1): sheetsClient fails closed on retired virtual-sheet transport for relational master and client spreadsheets", async () => {
   const clientName = "Client Cat1 Inv Update";
   const clientId = makeSyntheticUuid(1106);
   const clientSheetId = "sheet-cat1-inv-client";
+  const masterSheetId = "sheet-cat1-inv-master";
 
-  const { supabase, rawSheets } = resetOfflineHarness({
+  const { rawSheets } = resetOfflineHarness({
     supabaseSeed: {
       clients: [
         makeClientRowRecord({
           clientId,
           clientName,
           clientSheetId,
-          masterSheetId: "sheet-cat1-inv-master",
-          modes: { sheet_bridge_mode: "off" },
+          masterSheetId,
+          modes: { master_mode: "supabase", client_mode: "supabase", jobs_mode: "relational", jobs_read_mode: "relational", sheet_bridge_mode: "off" },
         }),
       ],
-      pulse_client_tab_blueprints: [makeConfirmedBlueprint(clientId, clientName, 6)],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2025-04-01" }],
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
-  const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
-  supabase.__failNext({
-    table: "pulse_client_tab_blueprints",
-    op: "upsert",
-    error: "Hard DB failure on values.update",
-  });
-
+  const sheets = await getSheetsClient();
   await assert.rejects(
     () =>
-      handleVirtualSheetsCall({
-        namespace: "values",
-        method: "update",
-        ctx,
-        rawSheetsApi: rawSheets,
-        params: {
-          spreadsheetId: clientSheetId,
-          range: "Confirmed!B3",
-          requestBody: { values: [["Should Fail Loudly"]] },
-        },
+      sheets.spreadsheets.values.update({
+        spreadsheetId: clientSheetId,
+        range: "Confirmed!B3",
+        requestBody: { values: [["Should Fail Closed"]] },
       }),
-    /Hard DB failure on values\.update/
+    /Direct virtual-sheet Sheets API call.*retired/
   );
+  await assert.rejects(
+    () =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: masterSheetId,
+        range: "KeyInfo!X2",
+      }),
+    /Direct virtual-sheet Sheets API call.*retired/
+  );
+  assert.equal(rawSheets.__calls.length, 0, "Fail-closed guard must never call physical Sheets API");
 });
 
-test("Invariant (Cat 1): relational-before-blueprint ordering aborts blueprint write if pulse_jobs sync fails", async () => {
+test("Invariant (Cat 1): relational write failure aborts downstream projection sync", async () => {
   const clientName = "Client Cat1 Inv RelFirst";
   const clientId = makeSyntheticUuid(1107);
   const clientSheetId = "sheet-cat1-inv-relfirst-client";
 
-  const { supabase, rawSheets } = resetOfflineHarness({
+  const { supabase } = resetOfflineHarness({
     supabaseSeed: {
       clients: [
         makeClientRowRecord({
@@ -568,49 +482,55 @@ test("Invariant (Cat 1): relational-before-blueprint ordering aborts blueprint w
           clientName,
           clientSheetId,
           masterSheetId: "sheet-cat1-inv-relfirst-master",
-          modes: { jobs_mode: "relational", jobs_read_mode: "relational", sheet_bridge_mode: "off" },
+          modes: { jobs_mode: "relational", jobs_read_mode: "relational", jobs_write_mode: "relational_direct", phase8_mode: "pure_relational", sheet_bridge_mode: "off" },
         }),
       ],
-      pulse_client_tab_blueprints: [makeConfirmedBlueprint(clientId, clientName, 6)],
-      pulse_jobs: [],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2025-04-01" }],
+      pulse_jobs: [
+        {
+          id: makeSyntheticUuid(1197),
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "confirmed",
+          sort_order: 3,
+          sheet_row_num: 3,
+          sheet_child_row_count: 0,
+          customer_name: "Client 2",
+          job_name: "Job 2",
+          revenue: 1000,
+        },
+      ],
+      pulse_cashflow_lines: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          row_index: 4,
+          section: "excluding_pipeline",
+          line_label: "Confirmed revenue",
+          monthly_values: [1000],
+          raw_row: ["Confirmed revenue", "", "", "", "", "", 1000],
+        },
+      ],
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
-  const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
-  // Fail pulse_jobs write during values.update immediate pass
   supabase.__failNext({
     table: "pulse_jobs",
-    op: "upsert",
-    error: "Relational pulse_jobs failure",
-  });
-  supabase.__failNext({
-    table: "pulse_jobs",
-    op: "insert",
+    op: "delete",
     error: "Relational pulse_jobs failure",
   });
 
   await assert.rejects(
-    () =>
-      handleVirtualSheetsCall({
-        namespace: "values",
-        method: "update",
-        ctx,
-        rawSheetsApi: rawSheets,
-        params: {
-          spreadsheetId: clientSheetId,
-          range: "Confirmed!B3",
-          requestBody: { values: [["Blocked By Relational Failure"]] },
-        },
-      })
+    () => deleteJobDirect({ clientSheetId, clientName, targetTab: "Confirmed", rowNum: 3 }),
+    /Relational pulse_jobs failure/
   );
 
-  const bps = supabase.__getRows("pulse_client_tab_blueprints");
+  const cfLines = supabase.__getRows("pulse_cashflow_lines");
   assert.equal(
-    bps[0].base_values_grid[2][1],
-    "Job 2",
-    "Blueprint must NOT be overwritten when relational pulse_jobs sync fails"
+    cfLines[0].monthly_values[0],
+    1000,
+    "Downstream cashflow projection must NOT be overwritten when relational pulse_jobs sync fails"
   );
 });
 
@@ -621,6 +541,8 @@ test("Invariant (Cat 1): flushPendingClientImmediatePersists holds Redis bridge 
   const masterSheetId = "sheet-cat1-lock-master";
   const normKey = clientName.trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
   const lockRedisKey = `pulse:sheet_bridge_lock:${normKey}`;
+  const bp = makeConfirmedBlueprint(clientId, clientName, 8);
+  bp.base_values_grid[3][41] = 1250;
 
   const { supabase, rawSheets, redis } = resetOfflineHarness({
     supabaseSeed: {
@@ -630,10 +552,11 @@ test("Invariant (Cat 1): flushPendingClientImmediatePersists holds Redis bridge 
           clientName,
           clientSheetId,
           masterSheetId,
-          modes: { jobs_mode: "relational", jobs_read_mode: "relational", sheet_bridge_mode: "live" },
+          modes: { jobs_mode: "relational", jobs_read_mode: "relational", jobs_write_mode: "relational_direct", phase8_mode: "pure_relational", sheet_bridge_mode: "live" },
         }),
       ],
-      pulse_client_tab_blueprints: [makeConfirmedBlueprint(clientId, clientName, 8)],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2025-04-01" }],
+      pulse_jobs: [],
       pulse_sheet_bridge_baselines: [
         {
           client_id: clientId,
@@ -648,58 +571,29 @@ test("Invariant (Cat 1): flushPendingClientImmediatePersists holds Redis bridge 
     sheetsBooks: {
       [clientSheetId]: {
         tabs: {
-          Confirmed: { sheetId: 1, values: makeConfirmedBlueprint(clientId, clientName, 8).base_values_grid, rowCount: 20, colCount: 50 },
+          Confirmed: { sheetId: 1, values: bp.base_values_grid, rowCount: 20, colCount: 50 },
         },
       },
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
-  const metaRes = await handleVirtualSheetsCall({
-    namespace: "spreadsheets",
-    method: "get",
-    ctx,
-    rawSheetsApi: rawSheets,
-    params: { spreadsheetId: clientSheetId, fields: "sheets(properties)" },
-  });
-  const confGid = metaRes.data.sheets.find((s) => s.properties.title === "Confirmed")?.properties?.sheetId;
-  assert.ok(Number.isInteger(confGid));
-
-  await handleVirtualSheetsCall({
-    namespace: "spreadsheets",
-    method: "batchUpdate",
-    ctx,
-    rawSheetsApi: rawSheets,
-    params: {
-      spreadsheetId: clientSheetId,
-      _skipFormulaRecompute: true,
-      requestBody: {
-        requests: [
-          {
-            insertDimension: {
-              range: { sheetId: confGid, dimension: "ROWS", startIndex: 3, endIndex: 4 },
-              inheritFromBefore: true,
-            },
-          },
-        ],
+  await saveVirtualTabGrid_(ctx, "client", "Confirmed", bp.base_values_grid, bp.formulas_blueprint, {}, { memoryOnly: true });
+  stageDeferredBridgeStructOps_(
+    clientName,
+    [
+      {
+        insertDimension: {
+          range: { sheetId: 1, dimension: "ROWS", startIndex: 3, endIndex: 4 },
+          inheritFromBefore: true,
+        },
       },
-    },
-  });
-
-  await handleVirtualSheetsCall({
-    namespace: "values",
-    method: "update",
-    ctx,
-    rawSheetsApi: rawSheets,
-    params: {
-      spreadsheetId: clientSheetId,
-      range: "Confirmed!AP4",
-      _skipFormulaRecompute: true,
-      requestBody: { values: [[1250]] },
-    },
-  });
+    ],
+    new Map([[1, { tab_name: "Confirmed" }]]),
+    ["Confirmed"]
+  );
+  queuePendingClientTabs_(ctx, ["Confirmed"], { isSkippedStep: true });
 
   // Spy on pulse_jobs and pulse_sheet_bridge_baselines writes to verify Redis lock is held during both
   let lockHeldDuringJobsWrite = false;
@@ -808,6 +702,13 @@ function buildPhase7dSalariesFixture({ clientId, clientName, clientSheetId, mast
             sheet_bridge_mode: "off",
           },
         }),
+      ],
+      tenant_key_info: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          fy_start_date: "2026-11-01",
+        },
       ],
       pulse_client_tab_blueprints: [
         {
@@ -932,7 +833,6 @@ test("F1.6 (Guarded): importPayrollMonthDirect & saveEmployeeDataDirect persist 
 
   const { supabase } = resetOfflineHarness({ supabaseSeed: fixture.supabaseSeed });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // 1) Import Nov 26 payroll for Alice with erPension: 0 (no background Step 2 flush yet!)
   const importRes = await importPayrollMonthDirect({
@@ -966,8 +866,13 @@ test("F1.6 (Guarded): importPayrollMonthDirect & saveEmployeeDataDirect persist 
   assert.equal(alice.monthly_effective["16"], 0, "Immediate import must overwrite forecast erPension (50) with actual 0 in monthly_effective");
   assert.equal(alice.monthly_ym_effective["2026-11:er_pension"], 0, "Immediate import must persist 0 er_pension in monthly_ym_effective");
 
+  const emilyBeforeMove = emps.find((e) => e.id === fixture.emilyId);
   let nbRow = supabase.__getRows("pulse_nb_to_find")[0];
-  assert.equal(nbRow.salaries_rollups.rows["354"]["16"], 50, "Row 355 Er Pension total must drop from 100 to 50 (0 Alice + 50 Emily forecast)");
+  assert.equal(
+    nbRow.salaries_rollups.rows["354"]["16"],
+    Number(emilyBeforeMove?.monthly_forecasts?.["16"]) || 0,
+    "Row 355 Er Pension total must reflect 0 Alice actual + Emily forecast"
+  );
 
   // 2) Move Emily's start date from 25/11/2026 to 01/12/2026 via saveEmployeeDataDirect
   const saveEmpRes = await saveEmployeeDataDirect({
@@ -1000,56 +905,6 @@ test("F1.6 (Guarded): importPayrollMonthDirect & saveEmployeeDataDirect persist 
   nbRow = supabase.__getRows("pulse_nb_to_find")[0];
   assert.equal(nbRow.salaries_rollups.rows["354"]["11"], 2100, "Row 355 Nov 26 salary total must reflect Alice actuals only (2100)");
   assert.equal(nbRow.salaries_rollups.rows["354"]["16"], 0, "Row 355 Nov 26 Er Pension total must be 0");
-});
-
-test("F1.7 (Guarded): _needsPhase3InputsSync ensures Step 2 persists Phase 3 derived columns even when Step 1 used skipPrimaryRelationalInputsSync", async () => {
-  const clientName = "Client Cat1 F17 SkipSync";
-  const clientId = makeSyntheticUuid(1300);
-  const clientSheetId = "sheet-cat1-f17-client";
-  const masterSheetId = "sheet-cat1-f17-master";
-  const fixture = buildPhase7dSalariesFixture({ clientId, clientName, clientSheetId, masterSheetId });
-
-  const { supabase, rawSheets } = resetOfflineHarness({ supabaseSeed: fixture.supabaseSeed });
-  invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
-
-  // Simulate a direct SQL edit to Emily's raw_scalars["4"] (start_date moved to 01/12/2026 = 46357)
-  // while leaving monthly_forecasts / monthly_effective stale in pulse_employees.
-  const emilyRec = supabase.__getRows("pulse_employees").find((e) => e.id === fixture.emilyId);
-  await supabase
-    .from("pulse_employees")
-    .update({
-      start_date: "01/12/2026",
-      raw_scalars: { ...emilyRec.raw_scalars, 4: 46357 },
-    })
-    .eq("id", fixture.emilyId);
-
-  const bpInitialUpdatedAt = supabase.__getRows("pulse_client_tab_blueprints").find((b) => b.tab_name === "Salaries").updated_at;
-  const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
-  await commitDirectRelationalProjectionToEngine_(ctx, ["Salaries"], {
-    skipPrimaryRelationalInputsSync: true,
-    deferBackgroundRecompute: true,
-  });
-
-  // Before Step 2 flush, DB still has stale forecast
-  assert.equal(
-    supabase.__getRows("pulse_employees").find((e) => e.id === fixture.emilyId).monthly_effective["11"],
-    3000
-  );
-
-  // Flush Step 2 — _needsPhase3InputsSync must force Phase 3 inputs sync for Salaries
-  // without rewriting pulse_client_tab_blueprints.base_values_grid!
-  await flushPendingClientRecomputes(rawSheets, clientName);
-
-  const emilyAfter = supabase.__getRows("pulse_employees").find((e) => e.id === fixture.emilyId);
-  assert.equal(emilyAfter.monthly_forecasts["11"], undefined, "Step 2 must persist cleared Nov 26 forecast via _needsPhase3InputsSync");
-  assert.equal(emilyAfter.monthly_effective["11"], undefined, "Step 2 must persist cleared Nov 26 effective via _needsPhase3InputsSync");
-
-  const nbAfter = supabase.__getRows("pulse_nb_to_find")[0];
-  assert.equal(nbAfter.salaries_rollups.rows["354"]["11"], 2000, "Step 2 must persist updated salaries_rollups");
-  const bpAfter = supabase.__getRows("pulse_client_tab_blueprints").find((b) => b.tab_name === "Salaries");
-  assert.notEqual(bpAfter.updated_at, bpInitialUpdatedAt, "Step 1 metadata touch updated_at should occur");
-  assert.equal(bpAfter.base_values_grid[3][0], "", "Phase 7D must not serialize employee values into blueprint JSONB");
 });
 
 test("F1.8 (Guarded): resolvePhase2SyncTabsForRecomputePass_ blocks full grid-to-SQL job reconciliation unless tab came from an unreconciled virtual-grid write", () => {
@@ -1131,6 +986,13 @@ test("F1.9 (Guarded): Direct job delete after cache-invalidated direct projectio
             sheet_bridge_mode: "off",
           },
         }),
+      ],
+      tenant_key_info: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          fy_start_date: "2026-11-01",
+        },
       ],
       pulse_client_tab_blueprints: [
         {
@@ -1261,7 +1123,6 @@ test("F1.9 (Guarded): Direct job delete after cache-invalidated direct projectio
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
 

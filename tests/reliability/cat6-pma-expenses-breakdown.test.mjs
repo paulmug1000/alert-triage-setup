@@ -312,15 +312,29 @@ test("fetchExpensesData returns identical 12-slot transactionsByMonth across gri
   memoryCache.clear();
 
   const fx = buildTestOutgoingsFixtures();
+  // Physical Sheet grid read requires legacy client_mode="sheet" (virtual-sheet transport for supabase mode retired in Stage 4D)
+  const gridSupabaseSeed = structuredClone(fx.supabaseSeed);
+  gridSupabaseSeed.clients[0].client_mode = "sheet";
+  gridSupabaseSeed.clients[0].inputs_read_mode = "grid";
   resetOfflineHarness({
-    supabaseSeed: fx.supabaseSeed,
+    supabaseSeed: gridSupabaseSeed,
     supabaseOptions: { strictSchema: true },
-    sheetsSeed: fx.sheetsSeed,
+    sheetsBooks: fx.sheetsSeed,
   });
 
   const gridData = await fetchExpensesData(fx.clientName, fx.clientSheetId, true, {
     _forceInputsReadMode: "grid",
   });
+
+  invalidateSheetContextCache();
+  invalidateTenantKeyInfoCache();
+  memoryCache.clear();
+  resetOfflineHarness({
+    supabaseSeed: fx.supabaseSeed,
+    supabaseOptions: { strictSchema: true },
+    sheetsBooks: fx.sheetsSeed,
+  });
+
   const relData = await fetchExpensesData(fx.clientName, fx.clientSheetId, true, {
     _forceInputsReadMode: "relational",
   });
@@ -353,7 +367,7 @@ test("fetchExpensesData rejects stale cached payloads that lack transactionsByMo
   resetOfflineHarness({
     supabaseSeed: fx.supabaseSeed,
     supabaseOptions: { strictSchema: true },
-    sheetsSeed: fx.sheetsSeed,
+    sheetsBooks: fx.sheetsSeed,
   });
 
   const stalePayload = {
@@ -380,7 +394,7 @@ test("buildPmaExpensesOutgoingsAdapter feeds Pulse category and totals breakdown
   resetOfflineHarness({
     supabaseSeed: fx.supabaseSeed,
     supabaseOptions: { strictSchema: true },
-    sheetsSeed: fx.sheetsSeed,
+    sheetsBooks: fx.sheetsSeed,
   });
 
   const expData = await fetchExpensesData(fx.clientName, fx.clientSheetId, true);

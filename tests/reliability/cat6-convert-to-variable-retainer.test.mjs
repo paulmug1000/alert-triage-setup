@@ -19,7 +19,6 @@ const {
   convertJobToVariableRetainerDirect,
 } = await import("../../services/relationalRetainersService.js");
 const { invalidateMasterEngineCache } = await import("../../services/masterEngineService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { getCanonicalAcSheetId } = await import("../../services/userPermissions.js");
 const {
   handleConvertJobToVariableRetainer,
@@ -149,6 +148,7 @@ test("convertJobToVariableRetainerDirect: Confirmed Project (0 actuals) & Fixed 
           modes: { jobs_write_mode: "relational_direct", jobs_mode: "relational", jobs_read_mode: "relational", sheet_bridge_mode: "shadow" },
         }),
       ],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2025-04-01" }],
       pulse_retainer_series: [
         {
           id: fixedSeriesId,
@@ -274,7 +274,6 @@ test("convertJobToVariableRetainerDirect: Confirmed Project (0 actuals) & Fixed 
   });
   seedAcBook(clientName, clientSheetId, masterSheetId);
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // A. Convert Confirmed Project (0 actuals) -> 3 months (Mar..May 2026)
   const projConv = await convertJobToVariableRetainerDirect({
@@ -387,6 +386,7 @@ test("convertJobToVariableRetainerDirect: Pipeline Project converts in-place & d
           modes: { jobs_write_mode: "relational_direct", jobs_mode: "relational", jobs_read_mode: "relational", sheet_bridge_mode: "shadow" },
         }),
       ],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2025-04-01" }],
       pulse_jobs: [
         {
           id: pipeJobId,
@@ -481,7 +481,6 @@ test("convertJobToVariableRetainerDirect: Pipeline Project converts in-place & d
   });
   seedAcBook(clientName, clientSheetId, masterSheetId);
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // Pipeline in-place conversion
   const pipeRes = await convertJobToVariableRetainerDirect({
@@ -640,7 +639,6 @@ test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Co
   });
   seedAcBook(clientName, clientSheetId, masterSheetId);
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // 1. Read-only user blocked with 403
   const { req: roReq, res: roRes } = createMockReqRes({

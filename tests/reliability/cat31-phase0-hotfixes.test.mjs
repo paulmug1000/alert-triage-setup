@@ -172,11 +172,11 @@ test("P0-3, P0-8b/c/d, P0-9: Portal & PMA hotfixes invariants hold in source", (
   const portalIdxSrc = readRel("pages/portal/index.jsx");
   assert.ok(portalIdxSrc.includes("isEditingInput || hasOpenDialog"), "Portal 60s poll must skip while editing or modal open");
 
-  // P0-8d: Expense & CRM automators sync alertTab.valuesGrid after bundle reload
-  const expAutoSrc = readRel("services/nativeExpenseAutomatorService.js");
-  assert.ok(expAutoSrc.includes("alertTab.valuesGrid = alertGrid.map((r) => [...r]);"));
-  const crmAutoSrc = readRel("services/nativeCrmAutomatorService.js");
-  assert.ok(crmAutoSrc.includes("alertTab.valuesGrid = refreshedAlertGrid.map((r) => [...r]);"));
+  // P0-8d: Expense & CRM pure automators refresh alertGrid after bundle reload
+  const expAutoSrc = readRel("services/automators/pureExpenseAutomatorService.js");
+  assert.ok(expAutoSrc.includes("const refreshedAlertGrid = repo.masterBundle?.config?.data_chg_alert_grid;"));
+  const crmAutoSrc = readRel("services/automators/pureCrmAutomatorService.js");
+  assert.ok(crmAutoSrc.includes("const refreshedAlertGrid = masterBundle?.config?.data_chg_alert_grid;"));
 
   // P0-9a: TasksView safe note date formatting & triageSweepService timestamp/text schema
   const sweepSrc = readRel("services/triageSweepService.js");
@@ -225,9 +225,9 @@ test("P0-11: Automator sequences pass skipComparisonRecompute: true to inner pul
   const accPull = readRel("services/nativeAccountingPullService.js");
   const crmPull = readRel("services/nativeCrmPullService.js");
   const outSync = readRel("services/nativeOutgoingsSyncService.js");
-  const invAuto = readRel("services/nativeInvoiceAutomatorService.js");
-  const expAuto = readRel("services/nativeExpenseAutomatorService.js");
-  const crmAuto = readRel("services/nativeCrmAutomatorService.js");
+  const invAuto = readRel("services/automators/pureInvoiceAutomatorService.js");
+  const expAuto = readRel("services/automators/pureExpenseAutomatorService.js");
+  const crmAuto = readRel("services/automators/pureCrmAutomatorService.js");
 
   assert.ok(accPull.includes("skipComparisonRecompute = false"));
   assert.ok(crmPull.includes("skipComparisonRecompute = false"));

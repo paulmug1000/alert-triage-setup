@@ -39,7 +39,7 @@ import {
   projectPLLinesToGrid,
   syncMasterIngestionRowsAdaptive_,
 } from "./relationalMasterService.js";
-import { evaluateYear0Data } from "./gasRuntime/masterFormulaEngine.js";
+import { evaluateYear0Data } from "./calcEngine/year0Calc.js";
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -943,9 +943,6 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
       import("./masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
         invalidateMasterEngineCache(resolvedName, "client", null, { invalidateSheetContext: false })
       ),
-      import("./nativeClientCalcService.js").then(({ invalidateClientNativeCalcCache }) =>
-        invalidateClientNativeCalcCache(resolvedName)
-      ),
       import("./nativeMasterComparisonService.js").then(
         async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
           invalidateClientNativeMasterCompCache(resolvedName);
@@ -1471,9 +1468,6 @@ export async function saveYear0Adjustments({
     await Promise.allSettled([
       import("./masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
         invalidateMasterEngineCache(resolvedName, "client", null, { invalidateSheetContext: false })
-      ),
-      import("./nativeClientCalcService.js").then(({ invalidateClientNativeCalcCache }) =>
-        invalidateClientNativeCalcCache(resolvedName)
       ),
     ]);
 

@@ -244,8 +244,8 @@ test("Phase 9 calc modes and pure_relational dispatch wiring invariants hold", (
   assert.ok(coreSrc.includes("phase9_calc_mode"));
   assert.ok(coreSrc.includes("phase9CalcMode"));
   const recomputeSrc = fs.readFileSync(path.join(process.cwd(), "services", "masterEngineRecomputeService.js"), "utf8");
-  assert.ok(recomputeSrc.includes('ctx.phase9CalcMode === "pure_relational"'));
-  assert.ok(recomputeSrc.includes('ctx.phase9CalcMode === "shadow"'));
+  assert.ok(recomputeSrc.includes("recalculateClientPureRelational"));
+  assert.ok(!recomputeSrc.includes("clientFormulaEngine"));
 });
 
 test("getCashEffectiveFormat & buildFinancialSheetRowData evaluate Cash CF shading dynamically", () => {

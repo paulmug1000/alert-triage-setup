@@ -79,7 +79,6 @@ const { evalSafeArithmeticFormula_ } = await import("../services/calcEngine/outg
 const { parseHeaderDate_ } = await import("../services/nativeOutgoingsSyncService.js");
 const { resolveSupabaseSheetContext } = await import("../services/masterEngineService.js");
 const { commitDirectRelationalProjectionToEngine_ } = await import("../services/masterEngineRecomputeService.js");
-const { invalidateClientNativeCalcCache } = await import("../services/nativeClientCalcService.js");
 const { invalidatePmaClientCache } = await import("../services/cacheService.js");
 const { redisClient } = await import("../services/redisClient.js");
 
@@ -279,7 +278,6 @@ try {
       await commitDirectRelationalProjectionToEngine_(ctx, ["Outgoings"], {
         skipPrimaryRelationalInputsSync: true,
       });
-      invalidateClientNativeCalcCache(ctx.clientName);
       await invalidatePmaClientCache(cl.client_sheet_id, cl.master_sheet_id);
 
       const [{ data: afterStmts }, { data: afterNb }, { data: afterItems }] = await Promise.all([

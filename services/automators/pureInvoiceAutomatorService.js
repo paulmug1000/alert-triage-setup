@@ -39,7 +39,7 @@ import {
   normalizeJobItemsOrder,
   retDetectIntervalMonths,
 } from "../domain/jobItemsDomainService.js";
-import { dateToSerial, formatGasDate, serialToDate } from "../gasRuntime/sheetValueUtils.js";
+import { dateToSerial, formatGasDate, serialToDate } from "../utils/sheetValueUtils.js";
 import { pullNativeAccountingInvoices } from "../nativeAccountingPullService.js";
 import { sanitizeSheetCell_ } from "../nativeConnectorUtils.js";
 import { invalidatePmaClientCache } from "../cacheService.js";
@@ -75,6 +75,7 @@ import {
   isNonZeroRecharged_,
   isPlaceholderExpense_,
   isPlaceholderInvoice_,
+  isSheetErrorToken_,
   normalizeClientMatchText_,
   normalizeInvoiceRef,
   normalizeInvoiceRef_,
@@ -2104,7 +2105,7 @@ function computeInvCompEvaluation_(repo, { alertGrid, keyInfoGrid, lookbackVal, 
     });
   }
 
-  return { domainRes, rows, dashDisc, appDisc, settings, missingAct, allowDupOverride, flagHeaderToCompareIdx };
+  return { domainRes, invCompSeed, rows, dashDisc, appDisc, settings, missingAct, allowDupOverride, flagHeaderToCompareIdx };
 }
 
 function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = new Date(), autoTick = true, missingOnly = false, useExistingManualPushTicks = false } = {}) {
@@ -2573,6 +2574,98 @@ export async function runPureRollForwardOverdueInvoicesDirect(ctx, { sheets = nu
   return res;
 }
 
+function detectCollapsedRepoInvoiceInputs_(
+  repo,
+  { checkConfirmed = true, checkPipeline = false, clientName = "" } = {}
+) {
+  const reportCollapse = (tabName, reason) => {
+    import("../systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: clientName || repo?.clientName || "",
+          subsystem: "invoice_inputs",
+          tabName,
+          reason,
+        })
+      )
+      .catch(() => {});
+    return { collapsed: true, reason };
+  };
+
+  const checkLists = [];
+  if (checkConfirmed) checkLists.push([repo?.confirmedJobs || [], "Confirmed"]);
+  if (checkPipeline) checkLists.push([repo?.pipelineJobs || [], "Pipeline"]);
+
+  for (const [jobs, tabName] of checkLists) {
+    const collapsedRefs = [];
+    for (const job of jobs) {
+      const hasIdentity =
+        String(job?.customer_name ?? "").trim() !== "" ||
+        String(job?.job_name ?? "").trim() !== "";
+      if (!hasIdentity) continue;
+
+      const agRaw = job?.total_value ?? job?.raw_scalars?.["32"];
+      const agForm = String(job?.field_formulas?.total_value || job?.custom_formulas?.["32"] || "").trim();
+      const ifZeroMatch = /^=\s*IF\s*\(\s*\$?I\$?(\d+)\s*=\s*(?:0|""|'')\s*,\s*""\s*,/i.exec(agForm);
+      const directIMatch = /^=\s*\$?I\$?(\d+)\s*$/i.exec(agForm);
+      const refRow = ifZeroMatch ? Number(ifZeroMatch[1]) : directIMatch ? Number(directIMatch[1]) : 0;
+      const colINum = Number(job?.raw_scalars?.["8"] ?? 0);
+      const isExpectedBlankAg =
+        agForm.startsWith("=") &&
+        !isSheetErrorToken_(agRaw) &&
+        refRow > 0 &&
+        (!job?.sheet_row_num || Number(job.sheet_row_num) === refRow) &&
+        Number.isFinite(colINum) &&
+        Math.abs(colINum) <= 0.01;
+
+      if (
+        isSheetErrorToken_(job?.total_value) ||
+        isSheetErrorToken_(job?.raw_scalars?.["32"]) ||
+        (agForm.startsWith("=") &&
+          (agRaw === "" || agRaw === null || agRaw === undefined) &&
+          !isExpectedBlankAg)
+      ) {
+        collapsedRefs.push(job?.sheet_row_num || job?.job_code || job?.job_name || "job");
+        continue;
+      }
+
+      const agNum = Number(agRaw);
+      if (!Number.isFinite(agNum) || agNum <= 0.05) continue;
+
+      const invs =
+        typeof repo?.getInvoicesForJob === "function"
+          ? repo.getInvoicesForJob(job.id)
+          : repo?.invoicesByJobId?.get(job.id) || [];
+      for (const inv of invs) {
+        const slotForm = String(
+          inv?.field_formulas?.amount || inv?.custom_formulas?.["0"] || inv?.custom_formulas?.amount || ""
+        ).trim();
+        if (!slotForm.startsWith("=") || slotForm.includes("!") || !/\$?AG\$?\d+/i.test(slotForm)) continue;
+        const amtRaw = inv?.amount;
+        const amtNum = Number(amtRaw);
+        if (
+          amtRaw === "" ||
+          amtRaw === null ||
+          amtRaw === undefined ||
+          isSheetErrorToken_(amtRaw) ||
+          !Number.isFinite(amtNum) ||
+          Math.abs(amtNum) <= 0.01
+        ) {
+          collapsedRefs.push(job?.sheet_row_num || job?.job_code || job?.job_name || "job");
+          break;
+        }
+      }
+    }
+    if (collapsedRefs.length > 0) {
+      return reportCollapse(
+        tabName,
+        `Error: ${tabName} invoice formula/AG cell(s) collapsed to blank/0/error (jobs/rows: ${collapsedRefs.slice(0, 15).join(", ")}).`
+      );
+    }
+  }
+  return { collapsed: false, reason: "" };
+}
+
 export async function runPureRetainerAuditDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, alertGrid } = repoOverride
     ? {
@@ -2581,6 +2674,21 @@ export async function runPureRetainerAuditDirect(ctx, { sheets = null, dryRun = 
         alertGrid: (repoOverride.masterBundle?.config?.data_chg_alert_grid || []).map((r) => [...r]),
       }
     : await resolveContextAndGrids_(ctx);
+
+  const preRetGuard = detectCollapsedRepoInvoiceInputs_(repo, {
+    checkConfirmed: true,
+    checkPipeline: false,
+    clientName: ctx?.clientName || "",
+  });
+  if (preRetGuard.collapsed) {
+    return {
+      count: 0,
+      logs: [preRetGuard.reason],
+      flagAlertSheet: false,
+      hasError: true,
+      error: preRetGuard.reason,
+    };
+  }
 
   const res = auditRetainerInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate });
   await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
@@ -2596,6 +2704,20 @@ export async function runPureAuditInvoiceGapsDirect(ctx, { sheets = null, dryRun
         stalePushDays: DEFAULT_STALE_PUSH_DAYS,
       }
     : await resolveContextAndGrids_(ctx);
+
+  const preGapGuard = detectCollapsedRepoInvoiceInputs_(repo, {
+    checkConfirmed: true,
+    checkPipeline: true,
+    clientName: ctx?.clientName || "",
+  });
+  if (preGapGuard.collapsed) {
+    return {
+      count: 0,
+      logs: [preGapGuard.reason],
+      hasError: true,
+      error: preGapGuard.reason,
+    };
+  }
 
   const res = auditInvoiceGapsOnRepo(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays });
   await repo.commit({ comparisonDomains: ["inv", "dir", "crm"], dryRun });
@@ -2669,8 +2791,18 @@ export async function runPureInvoiceSequenceDirect(
   let msg = "Run OK";
   const processedAll = new Set();
   const invStats = { updated: 0, dashDisc: 0, appDisc: 0, logs: [], processedInvoices: [] };
+  let b33InvCompSeed = null;
 
   try {
+    const seqGuard = detectCollapsedRepoInvoiceInputs_(repo, {
+      checkConfirmed: true,
+      checkPipeline: true,
+      clientName: ctx?.clientName || "",
+    });
+    if (seqGuard.collapsed) {
+      throw new Error(seqGuard.reason);
+    }
+
     // Step 2: Retainer Audit
     if (String(dca.getCell("B48")).trim() === "Yes") {
       await progress("Auditing retainer schedules...");
@@ -2815,6 +2947,7 @@ export async function runPureInvoiceSequenceDirect(
       lookbackVal: dca.getCell("B33"),
       autoTick: false,
     });
+    b33InvCompSeed = b33Summary.invCompSeed;
     invStats.dashDisc = b33Summary.dashDisc;
     invStats.appDisc = b33Summary.appDisc;
     dca.setCell("AF2", invStats.dashDisc);
@@ -2839,7 +2972,12 @@ export async function runPureInvoiceSequenceDirect(
   if (!evalOnly) {
     await repo.commit({
       comparisonDomains: ["inv", "dir", "crm"],
-      masterConfigGridPatches: dryRun ? null : { DataChgAlert: alertGrid },
+      masterConfigGridPatches: dryRun
+        ? null
+        : {
+            DataChgAlert: alertGrid,
+            ...(b33InvCompSeed ? { InvComp: b33InvCompSeed } : {}),
+          },
       automationLogs: dryRun
         ? []
         : [

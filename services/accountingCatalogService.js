@@ -1306,19 +1306,13 @@ export async function refreshAccountingCatalogSource({
         dcaGrid = cfg.data_chg_alert_grid;
       }
     }
-    if (sb && !supaCtx.gridStorageRetired && supaCtx.stage1ReadMode !== "pure_entity" && (keyInfoGrid.length === 0 || dcaGrid.length === 0)) {
-      const missingTabs = [
-        ...(keyInfoGrid.length === 0 ? ["KeyInfo"] : []),
-        ...(dcaGrid.length === 0 ? ["DataChgAlert"] : []),
-      ];
-      const { data: gridRows } = await sb
-        .from("master_sheet_grids")
-        .select("tab_name, values_grid")
-        .eq("client_name", supaCtx.clientName)
-        .in("tab_name", missingTabs);
-      for (const r of gridRows || []) {
-        if (r.tab_name === "KeyInfo" && keyInfoGrid.length === 0) keyInfoGrid = r.values_grid || [];
-        else if (r.tab_name === "DataChgAlert" && dcaGrid.length === 0) dcaGrid = r.values_grid || [];
+    if (sb && supaCtx?.clientId && (keyInfoGrid.length === 0 || dcaGrid.length === 0)) {
+      const { loadMasterContextTabFromConfig } = await import("./nativeMasterComparisonService.js");
+      if (keyInfoGrid.length === 0) {
+        keyInfoGrid = (await loadMasterContextTabFromConfig(supaCtx, "KeyInfo")) || [];
+      }
+      if (dcaGrid.length === 0) {
+        dcaGrid = (await loadMasterContextTabFromConfig(supaCtx, "DataChgAlert")) || [];
       }
     }
 

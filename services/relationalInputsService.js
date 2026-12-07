@@ -26,7 +26,7 @@ import {
   invalidateSheetContextCache,
 } from "./masterEngineService.js";
 import { getClientCashBankBreakdowns } from "./cashBankBreakdownService.js";
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { isActiveClientRow, isCashCellEditable, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, toSheetDateFormat } from "../utils/helpers.js";
@@ -1664,8 +1664,17 @@ export function parseCashTabToAdjustments({
       const f = fRow[c];
       const noteStr = rowNotes.get(c) || "";
       const hasValOrForm = editable && (isNonEmptyCell_(val) || isFormulaStr_(f));
-      if (!hasValOrForm && !noteStr) continue;
-      const isClearedCoreTombstone = Boolean(noteStr && !isNonEmptyCell_(val) && !isFormulaStr_(f));
+      const hasClearedCoreStaticOverride = Boolean(
+        editable &&
+        CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum) &&
+        !isNonEmptyCell_(val) &&
+        !isFormulaStr_(f) &&
+        notesGrid?.__cashStaticOverrideCells?.[`${r0}:${c}`]
+      );
+      if (!hasValOrForm && !noteStr && !hasClearedCoreStaticOverride) continue;
+      const isClearedCoreTombstone = Boolean(
+        (noteStr || hasClearedCoreStaticOverride) && !isNonEmptyCell_(val) && !isFormulaStr_(f)
+      );
 
       const parsedYm = parseHeaderYearMonth_(headerRow[c]);
       const sem = buildCashSemanticKeys_({ rowNum, colIdx: c, lineKey, periodYm: parsedYm });
@@ -1733,11 +1742,13 @@ export function projectCashAdjustmentsToGrid({
     const rowNum = r0 + 1;
     const keepComputedCore = preferComputedFormulaValues && CASH_FORMULA_CORE_EDITABLE_ROWS.has(rowNum);
     for (let c = 1; c <= 36; c++) {
-      if (isCashCellEditable(rowNum, c) && !keepComputedCore) {
-        if (Array.isArray(valuesGrid[r0]) && c < valuesGrid[r0].length) valuesGrid[r0][c] = "";
-        if (Array.isArray(formulasGrid[r0]) && c < formulasGrid[r0].length) formulasGrid[r0][c] = "";
+      if (isCashCellEditable(rowNum, c)) {
+        if (!keepComputedCore) {
+          if (Array.isArray(valuesGrid[r0]) && c < valuesGrid[r0].length) valuesGrid[r0][c] = "";
+          if (Array.isArray(formulasGrid[r0]) && c < formulasGrid[r0].length) formulasGrid[r0][c] = "";
+        }
+        delete notesGrid[`${r0}:${c}`];
       }
-      delete notesGrid[`${r0}:${c}`];
     }
   }
 

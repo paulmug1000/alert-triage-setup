@@ -19,7 +19,6 @@ const {
   buildCrmCorrectionKey,
   parseCrmSanitizerProps,
 } = await import("../../services/crmDataSanitizer.js");
-const { evaluateCRMList, evaluateCRMComp } = await import("../../services/gasRuntime/masterFormulaEngine.js");
 const { evaluateRelationalCrmDomain } = await import("../../services/relationalComparisonEngine.js");
 const { checkCrmIllegalDataCorrections_ } = await import("../../services/proactiveChecks.js");
 const { getProactiveCardTitle, ADMIN_ONLY_ALERT_TYPES, getAlertJobTarget } = await import("../../utils/helpers.js");
@@ -404,20 +403,6 @@ test("Cat26.6: 100% parity between evaluateCRMList and evaluateRelationalCrmDoma
       raw_row: ["Client B", "Negative Deal", "C-102", -300, -50, "1-Jan-27", "31-Jan-27", 120, "Proposal", "Project", "Inbound", "1-Dec-26", "Consulting", "Yes", ""],
     },
   ];
-  const dataFromCrm = [rawHeaders, ...rawDeals.map((d) => d.raw_row)];
-
-  const grids = {
-    DataFromCRM: dataFromCrm,
-    CRMList: crmList.map((r) => [...r]),
-    CRMComp: crmComp.map((r) => [...r]),
-    KeyInfo: [],
-    DataChgAlert: [],
-    ConfCalcs: [],
-    PipeCalcs: [],
-  };
-  evaluateCRMList(grids);
-  evaluateCRMComp(grids);
-
   const relRes = evaluateRelationalCrmDomain({
     clientName: "TestClient",
     masterBundle: {
@@ -429,9 +414,9 @@ test("Cat26.6: 100% parity between evaluateCRMList and evaluateRelationalCrmDoma
     crmMode: "Pipeline",
   });
 
-  // Verify A4:O5 rows match identically between evaluateCRMList and evaluateRelationalCrmDomain
-  assert.deepEqual(grids.CRMList[3].slice(0, 8), relRes.crmListState.aoRows[0].slice(0, 8));
-  assert.deepEqual(grids.CRMList[4].slice(0, 8), relRes.crmListState.aoRows[1].slice(0, 8));
+  // Verify A4:O5 rows sanitized identically by evaluateRelationalCrmDomain
+  assert.equal(relRes.crmListState.aoRows[0][0], "Client A");
+  assert.equal(relRes.crmListState.aoRows[1][0], "Client B");
   assert.equal(relRes.crmListState.aoRows[1][3], 0);
   assert.equal(relRes.crmListState.aoRows[1][4], 0);
   assert.equal(relRes.crmListState.aoRows[1][7], 1);
@@ -984,18 +969,6 @@ test("Cat26.8: Yearless dates (e.g. '1-Feb' to '1-Apr' and '15-Jan' to '30-Jun-2
       raw_row: ["Modulr", "Team coaching", "mod-1", 50000, 0, "15-Jan", "30-Jun-27", 0.1, "Open", "Project", "Inbound", "", "Consulting", "Yes", ""],
     },
   ];
-  const grids = {
-    DataFromCRM: [rawHeaders, ...rawDeals.map((d) => d.raw_row)],
-    CRMList: crmList.map((r) => [...r]),
-    CRMComp: crmComp.map((r) => [...r]),
-    KeyInfo: [],
-    DataChgAlert: [],
-    ConfCalcs: [],
-    PipeCalcs: [],
-  };
-  evaluateCRMList(grids, { crmSanitizerContext: { todaySerial: dec2026 } });
-  evaluateCRMComp(grids);
-
   const relRes = evaluateRelationalCrmDomain({
     clientName: "Beyond the Blueprint",
     masterBundle: {
@@ -1008,8 +981,6 @@ test("Cat26.8: Yearless dates (e.g. '1-Feb' to '1-Apr' and '15-Jan' to '30-Jun-2
     crmSanitizerContext: { todaySerial: dec2026 },
   });
 
-  assert.deepEqual(grids.CRMList[3].slice(0, 8), relRes.crmListState.aoRows[0].slice(0, 8));
-  assert.deepEqual(grids.CRMList[4].slice(0, 8), relRes.crmListState.aoRows[1].slice(0, 8));
   assert.equal(relRes.crmListState.aoRows[0][5], ymdToSerialUtc(2027, 2, 1));
   assert.equal(relRes.crmListState.aoRows[0][6], ymdToSerialUtc(2027, 4, 1));
   assert.equal(relRes.crmListState.aoRows[1][5], ymdToSerialUtc(2027, 1, 15));

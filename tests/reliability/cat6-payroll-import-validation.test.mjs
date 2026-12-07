@@ -15,7 +15,6 @@ const {
 
 const { importPayrollMonthDirect } = await import("../../services/relationalViewsService.js");
 const { invalidateMasterEngineCache } = await import("../../services/masterEngineService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 
 function buildElevenLikeFailingExtraction() {
   return {
@@ -420,6 +419,7 @@ test("cat6-payroll-import-validation: importPayrollMonthDirect flags prior-month
           },
         }),
       ],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2026-04-01" }],
       pulse_client_tab_blueprints: [
         {
           client_id: clientId,
@@ -506,7 +506,6 @@ test("cat6-payroll-import-validation: importPayrollMonthDirect flags prior-month
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // Bad Nov 26 import: eePension missing (0) while Oct 26 had 146.76 and Nov 26 erPension is 110.07
   const badRes = await importPayrollMonthDirect({

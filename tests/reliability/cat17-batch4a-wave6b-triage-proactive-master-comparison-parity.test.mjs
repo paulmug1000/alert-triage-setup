@@ -53,7 +53,7 @@ const {
   invalidateClientYmLookupsCache,
   saveSalaryForecastOverrideDirect,
 } = await import("../../services/relationalWorkspaceService.js");
-const { invalidateClientNativeCalcCache, loadNativeClientTabRecordsBatch } = await import("../../services/nativeClientCalcService.js");
+const { projectRelationalTabsForBridge } = await import("../../services/sheetBridge/sheetBridgeProjector.js");
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
 const {
   invalidateClientRelationalDiscrepanciesCache,
@@ -95,7 +95,6 @@ const {
   handleClassifyPLCategory,
   checkSalaryForecastInActualMonth_,
 } = await import("../../services/proactiveChecks.js");
-const { saveClientBlueprintCellRangeDirect_ } = await import("../../services/relationalAutomatorCore.js");
 const {
   refreshNativeChartOfAccountsDirect,
   extractDashboardRevenueDataFromRelationalJobs,
@@ -158,7 +157,6 @@ function clearAllCaches() {
   invalidateClientRelationalMasterCache();
   invalidateTenantKeyInfoCache();
   invalidateClientYmLookupsCache();
-  invalidateClientNativeCalcCache();
   invalidateClientNativeMasterCompCache();
   invalidateClientRelationalDiscrepanciesCache();
   invalidatePrecomputedMemoryCache();
@@ -1165,35 +1163,10 @@ test("Cat17.2: Proactive Checks parity — handleClassifyPLCategory relational M
   assert.equal(h.rawSheets.__calls.length, 0, "Cat17.2 must make 0 Google Sheets API calls");
 });
 
-test("Cat17.3: saveClientBlueprintCellRangeDirect_ positional args preservation & refreshNativeChartOfAccounts purity", async () => {
+test("Cat17.3: refreshNativeChartOfAccounts purity", async () => {
   const f = makeWave6bPureRelFixture();
-  const deliveredGrid = Array.from({ length: 85 }, () => new Array(10).fill(""));
-  deliveredGrid[1][3] = "KeepMe";
-  f.tables.pulse_client_tab_blueprints = [
-    {
-      client_id: f.clientId,
-      client_name: f.clientName,
-      tab_name: "Delivered",
-      row_count: 85,
-      col_count: 10,
-      base_values_grid: deliveredGrid,
-      base_formulas_grid: deliveredGrid,
-      notes_grid: {},
-    },
-  ];
   const h = makeStrictHarness(f);
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-
-  await saveClientBlueprintCellRangeDirect_(ctx, {
-    tabName: "Delivered",
-    startRow0: 80,
-    startCol0: 3,
-    values2D: [[7]],
-    triggerRecompute: false,
-  });
-  const delivBp = h.supabase.__getRows("pulse_client_tab_blueprints").find((b) => b.tab_name === "Delivered");
-  assert.equal(delivBp.base_values_grid[1][3], "KeepMe", "Existing Delivered!D2 cell must be preserved");
-  assert.equal(delivBp.base_values_grid[80][3], 7, "Delivered!D81 cell updated to 7");
 
   // refreshNativeChartOfAccountsDirect + pure_relational KeyInfo skip
   const mockFetch = async () => {
@@ -2842,8 +2815,7 @@ test("Cat17.14: pure_relational inbound Sheet Bridge round-trips all tabs withou
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
   const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
-  const initialRecs = await loadNativeClientTabRecordsBatch(ctx, initialTabs, {
-    source: "db",
+  const initialRecs = await projectRelationalTabsForBridge(ctx, initialTabs, {
     includeNotes: true,
   });
 
@@ -3085,8 +3057,7 @@ test("Cat17.15: checkAndSyncClientSheetBridge read-after-write baseline guard ab
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
   const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
-  const initialRecs = await loadNativeClientTabRecordsBatch(ctx, initialTabs, {
-    source: "db",
+  const initialRecs = await projectRelationalTabsForBridge(ctx, initialTabs, {
     includeNotes: true,
   });
 

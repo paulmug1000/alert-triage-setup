@@ -1,22 +1,9 @@
 // Split module from masterEngineService.js (masterEngineRecomputeService.js)
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import {
-  evaluateOutgoingsMasterTab,
-  evaluateInvAppList,
-  evaluateInvDashList,
-  evaluateInvComp,
-  evaluateJnlAppList,
-  evaluateDirDashList,
-  evaluateDirComp,
-  evaluateCRMList,
-  evaluateCRMComp,
-  evaluateKeyInfoAndPLComp,
-  evaluateTimeComp,
-  evaluateYear0Data,
-  compactGrid2D,
-} from "./gasRuntime/masterFormulaEngine.js";
-import { recalculateClientGrids } from "./gasRuntime/clientFormulaEngine.js";
+import { evaluateOutgoingsMasterTab } from "./utils/sheetPrimitives.js";
+import { evaluateYear0Data } from "./calcEngine/year0Calc.js";
+import { computeDerivedKeyInfoFields } from "./tenantKeyInfoService.js";
 import {
   parseA1Range,
   getOrLoadVirtualTabGrid_,
@@ -463,46 +450,10 @@ export async function recomputeMasterFormulasAfterVirtualWrite_(ctx, updatedTabN
   const grids = Object.create(null);
   const recordsByTab = {};
   const clientKey = String(ctx.clientName || "").toLowerCase();
-  const missingMasterTabs = [];
-  let nativeCompTabsSet = null;
-  if (ctx.masterComputeMode === "native") {
-    try {
-      const { MASTER_COMP_TYPE_BY_TAB } = await import("./nativeMasterComparisonService.js");
-      nativeCompTabsSet = new Set([
-        "KeyInfo",
-        "DataChgAlert",
-        "PLAdds",
-        ...Object.keys(MASTER_COMP_TYPE_BY_TAB || {}),
-      ]);
-    } catch { }
-  }
   for (const t of masterTabsNeeded) {
     const cached = _gridMemoryCache.get(`${clientKey}::master::${t}`);
     if (cached && cached.expiresAt > Date.now() && !cached.record._valuesOnlyLoaded) {
       recordsByTab[t] = cached.record;
-    } else if (ctx.masterReadMode === "relational" && PHASE4_MASTER_TAB_SET_.has(t)) {
-      // Phase 4 relational tables are loaded via getOrLoadVirtualTabGrid_ below
-      continue;
-    } else if (nativeCompTabsSet && nativeCompTabsSet.has(t)) {
-      // Phase 6B native master context & comparison tabs are loaded via getOrLoadVirtualTabGrid_ below
-      continue;
-    } else {
-      missingMasterTabs.push(t);
-    }
-  }
-  const supabase = getSupabaseAdmin();
-  if (missingMasterTabs.length > 0 && supabase && !ctx.gridStorageRetired) {
-    const { data: mRows } = await supabase
-      .from("master_sheet_grids")
-      .select("id, client_id, client_name, sheet_role, tab_name, values_grid, notes_grid, row_count, col_count")
-      .eq("client_name", ctx.clientName)
-      .eq("sheet_role", "master")
-      .in("tab_name", missingMasterTabs);
-    for (const r of mRows || []) {
-      r.values_grid = compactGrid2D(r.values_grid || []);
-      r.formulas_grid = r.values_grid;
-      recordsByTab[r.tab_name] = r;
-      setGridMemoryCache_(`${clientKey}::master::${r.tab_name}`, r);
     }
   }
   const tabsToLoadList = [...masterTabsNeeded].filter((t) => !recordsByTab[t]);
@@ -547,57 +498,41 @@ export async function recomputeMasterFormulasAfterVirtualWrite_(ctx, updatedTabN
   };
 
   const dirtyCandidates = new Set();
-  if (needsCrm) {
-    snapMaster_("CRMList");
-    snapMaster_("CRMComp");
-    evaluateCRMList(grids);
-    evaluateCRMComp(grids);
-    dirtyCandidates.add("CRMList");
-    dirtyCandidates.add("CRMComp");
-  }
-  if (needsDir || ( (needsPl || needsCrm || needsYear0) && (tabsSet.has("KeyInfo") || tabsSet.has("Outgoings")) )) {
+  if (needsDir || ((needsPl || needsCrm || needsYear0) && (tabsSet.has("KeyInfo") || tabsSet.has("Outgoings")))) {
     snapMaster_("Outgoings");
     evaluateOutgoingsMasterTab(grids);
     dirtyCandidates.add("Outgoings");
   }
   if (needsPl || needsCrm || needsYear0) {
     snapMaster_("KeyInfo");
-    if (needsPl) snapMaster_("PLComp");
-    evaluateKeyInfoAndPLComp(grids, { clientSheetId: ctx?.clientSheetId || "" });
+    if (Array.isArray(grids.KeyInfo) && grids.KeyInfo.length > 0) {
+      const derivedKi = computeDerivedKeyInfoFields({
+        fy_start_date: grids.KeyInfo?.[1]?.[1] ?? "",
+        vat_quarters: grids.KeyInfo?.[5]?.[1] ?? "",
+        revenue_or_income_mode: grids.KeyInfo?.[14]?.[1] ?? "Revenue",
+        direct_costs_mode: grids.KeyInfo?.[7]?.[3] ?? "Contractors",
+        existingCorpTaxDeadline: grids.KeyInfo?.[3]?.[1] ?? "",
+        fyStartSerial: typeof grids.KeyInfo?.[1]?.[1] === "number" ? grids.KeyInfo[1][1] : null,
+      });
+      const setKiCell = (r, c, val) => {
+        while (grids.KeyInfo.length <= r) grids.KeyInfo.push([]);
+        while (grids.KeyInfo[r].length <= c) grids.KeyInfo[r].push("");
+        grids.KeyInfo[r][c] = val ?? "";
+      };
+      if (derivedKi.e2 !== null) setKiCell(1, 4, derivedKi.e2);
+      if (derivedKi.f2 !== null) setKiCell(1, 5, derivedKi.f2);
+      if (derivedKi.corp_tax_deadline !== "") setKiCell(3, 1, derivedKi.corp_tax_deadline);
+      if (derivedKi.e6 !== null) setKiCell(5, 4, derivedKi.e6);
+      if (derivedKi.f6 !== null) setKiCell(5, 5, derivedKi.f6);
+      if (derivedKi.vat_payment_months !== "") setKiCell(6, 1, derivedKi.vat_payment_months);
+      if (derivedKi.setupWarning !== "") setKiCell(8, 3, derivedKi.setupWarning);
+    }
     dirtyCandidates.add("KeyInfo");
-    if (needsPl) dirtyCandidates.add("PLComp");
   }
   if (needsYear0 && grids.Year0Data?.length > 0) {
     snapMaster_("Year0Data");
     evaluateYear0Data(grids);
     dirtyCandidates.add("Year0Data");
-  }
-  if (needsTime && grids.TimeComp?.length > 0) {
-    snapMaster_("TimeComp");
-    evaluateTimeComp(grids);
-    dirtyCandidates.add("TimeComp");
-  }
-  if (needsInv) {
-    snapMaster_("InvAppList");
-    snapMaster_("InvDashList");
-    snapMaster_("InvComp");
-    evaluateInvAppList(grids);
-    evaluateInvDashList(grids);
-    evaluateInvComp(grids);
-    dirtyCandidates.add("InvAppList");
-    dirtyCandidates.add("InvDashList");
-    dirtyCandidates.add("InvComp");
-  }
-  if (needsDir) {
-    snapMaster_("JnlAppList");
-    snapMaster_("DirDashList");
-    snapMaster_("DirComp");
-    evaluateJnlAppList(grids);
-    evaluateDirDashList(grids);
-    evaluateDirComp(grids);
-    dirtyCandidates.add("JnlAppList");
-    dirtyCandidates.add("DirDashList");
-    dirtyCandidates.add("DirComp");
   }
 
   const changedMasterTabs = [...dirtyCandidates].filter(
@@ -1452,93 +1387,6 @@ export function getLastClientEditTimestamp(clientName) {
   return _lastClientEditTimestampMap.get(String(clientName).trim().toLowerCase()) || 0;
 }
 
-function formulaRefsMissingSheetInMap_(f, currentTab, loadedMap) {
-  if (typeof f !== "string" || !f.includes("!")) return false;
-  const stripped = f.replace(/"(?:""|[^"])*"/g, "");
-  const hasTab = (name) =>
-    loadedMap instanceof Set ? loadedMap.has(name) : Boolean(loadedMap && loadedMap[name]);
-  const matches = stripped.matchAll(/(?:'([^']+)'|([A-Za-z0-9_]+))!/g);
-  for (const m of matches) {
-    const refTab = m[1] || m[2];
-    if (refTab && refTab !== currentTab && refTab !== "REF" && !hasTab(refTab)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-let _coreClientFormulaTabsSet = null;
-function getCoreClientFormulaTabsSet_() {
-  if (!_coreClientFormulaTabsSet) {
-    _coreClientFormulaTabsSet = new Set([
-      ...CORE_CLIENT_TABS,
-      "REF",
-      "AppData",
-      "FormCheck",
-    ]);
-  }
-  return _coreClientFormulaTabsSet;
-}
-
-async function loadReferencedReconGridsForClientFormulas_(ctx, formulaGrids, rawSheetsApi = null) {
-  const reconTabs = new Set();
-  const rx = /IMPORTRANGE\s*\(\s*(?:KeyInfo!)?\$?G\$?1\s*,\s*"([^"]+)"/gi;
-  for (const fGrid of formulaGrids || []) {
-    if (!Array.isArray(fGrid)) continue;
-    for (let r = 0; r < fGrid.length; r++) {
-      const row = fGrid[r];
-      if (!Array.isArray(row)) continue;
-      for (let c = 0; c < row.length; c++) {
-        const f = row[c];
-        if (typeof f !== "string" || !f.includes("!") || !/IMPORTRANGE/i.test(f)) continue;
-        rx.lastIndex = 0;
-        let m;
-        while ((m = rx.exec(f)) !== null) {
-          const refRange = m[1] || "";
-          const bang = refRange.indexOf("!");
-          if (bang > 0) {
-            const tabName = refRange.slice(0, bang).trim().replace(/^'|'$/g, "");
-            if (tabName) reconTabs.add(tabName);
-          }
-        }
-      }
-    }
-  }
-  if (reconTabs.size === 0) return null;
-  const out = Object.create(null);
-  if (ctx?.reconReadMode === "relational") {
-    try {
-      const {
-        isManagedReconTab,
-        preloadClientRelationalReconBundle,
-        reconstructRelationalReconTabFromBundle,
-      } = await import("./relationalReconService.js");
-      const bundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
-      for (const tabName of reconTabs) {
-        if (!isManagedReconTab(tabName)) continue;
-        const relRec = reconstructRelationalReconTabFromBundle(bundle, tabName);
-        if (relRec && Array.isArray(relRec.values_grid)) {
-          out[tabName] = { values: relRec.values_grid };
-        }
-      }
-    } catch { }
-  }
-  const missingReconTabs = [...reconTabs].filter((t) => !out[t]);
-  if (missingReconTabs.length > 0) {
-    await Promise.all(
-      missingReconTabs.map(async (tabName) => {
-        const rec = await getOrLoadVirtualTabGrid_(ctx, "recon", tabName, rawSheetsApi, {
-          valuesOnly: true,
-        }).catch(() => null);
-        if (rec && Array.isArray(rec.values_grid)) {
-          out[tabName] = { values: rec.values_grid };
-        }
-      })
-    );
-  }
-  return Object.keys(out).length > 0 ? out : null;
-}
-
 export async function syncPhase2RelationalJobsIfEnabled_(ctx, tabNames = [], preloadedGrids = null, { throwOnError = false } = {}) {
   if (!ctx || ctx.jobsMode !== "relational") return;
   const mapped = [];
@@ -1939,81 +1787,6 @@ async function runSingleImmediateClientTabsPass_(
     };
   }
 
-  // Wipe self-contained formula cells on each target tab so recalculateClientGrids computes fresh values
-  const preservedFormulaValues = new Map();
-  const refsMissingPreserved = new Map();
-  for (const tabName of immediateEvalTabs) {
-    const entry = localGrids[tabName];
-    if (!entry) continue;
-    const { values: vGrid, formulas: fGrid } = entry;
-    const maxWipeR =
-      (tabName === "Confirmed" || tabName === "ConfCalcs" || tabName === "Pipeline" || tabName === "PipeCalcs") &&
-        fGrid.length > 350
-        ? Math.min(fGrid.length, findLastActiveClientJobRow_(vGrid, tabName.startsWith("Conf") ? 295 : 105) + 4)
-        : fGrid.length;
-    for (let r = 0; r < maxWipeR; r++) {
-      const rowF = fGrid[r] || [];
-      for (let c = 0; c < rowF.length; c++) {
-        const f = rowF[c];
-        if (typeof f === "string" && f.startsWith("=")) {
-          const curV = vGrid[r]?.[c];
-          if (typeof curV === "string" && curV.startsWith("#REF! (Array result was not expanded")) {
-            continue;
-          }
-          if (tabName === "DataForReport" && (c === 6 || r === 2)) {
-            continue;
-          }
-          const refsMissing = formulaRefsMissingSheetInMap_(f, tabName, localGrids);
-          const hasImportRange = /IMPORTRANGE\s*\(/i.test(f);
-          if (
-            (refsMissing || hasImportRange) &&
-            curV !== "" &&
-            curV !== null &&
-            curV !== undefined &&
-            !(typeof curV === "string" && curV.startsWith("#VALUE! (Cannot coerce 'Symbol("))
-          ) {
-            preservedFormulaValues.set(`${tabName}!${r},${c}`, curV);
-          }
-          if (refsMissing) {
-            if (
-              curV !== "" &&
-              curV !== null &&
-              curV !== undefined &&
-              !(typeof curV === "string" && curV.startsWith("#VALUE! (Cannot coerce 'Symbol("))
-            ) {
-              refsMissingPreserved.set(`${tabName}!${r},${c}`, curV);
-            }
-            continue;
-          }
-          if (vGrid[r]) vGrid[r][c] = "";
-        }
-      }
-    }
-  }
-
-  const reconGrids = localGrids.Cash?.formulas
-    ? await loadReferencedReconGridsForClientFormulas_(ctx, [localGrids.Cash.formulas], rawSheetsApi)
-    : null;
-
-  recalculateClientGrids(localGrids, {
-    changedTabs: immediateEvalTabs,
-    onlyTabs: new Set(immediateEvalTabs),
-    reconGrids,
-    preservedFormulaValues,
-  });
-
-  for (const [key, prevVal] of refsMissingPreserved.entries()) {
-    const bangIdx = key.lastIndexOf("!");
-    if (bangIdx <= 0) continue;
-    const tName = key.slice(0, bangIdx);
-    const [rStr, cStr] = key.slice(bangIdx + 1).split(",");
-    const rIdx = Number(rStr);
-    const cIdx = Number(cStr);
-    if (localGrids[tName]?.values?.[rIdx]) {
-      localGrids[tName].values[rIdx][cIdx] = prevVal;
-    }
-  }
-
   const isPhase7dRelational = ctx.clientComputeMode === "native" && ctx.calcExecMode === "relational";
   const metaTouchTabsImmediate = [];
   const immediateWriteTabs = [];
@@ -2097,10 +1870,6 @@ async function runSingleImmediateClientTabsPass_(
       throw relSyncErr;
     }
 
-    const sbTouch =
-      metaTouchTabsImmediate.length > 0 && ctx.clientId && ctx.phase9CalcMode !== "pure_relational"
-        ? getSupabaseAdmin()
-        : null;
     await Promise.all([
       ...immediateWriteTabs.map((t) => {
         const isFullySelfContained = FULLY_SELF_CONTAINED_CLIENT_TABS.has(t);
@@ -2137,17 +1906,6 @@ async function runSingleImmediateClientTabsPass_(
           }
         )
       ),
-      ...(sbTouch
-        ? [
-          Promise.resolve(
-            sbTouch
-              .from("pulse_client_tab_blueprints")
-              .update({ updated_at: new Date().toISOString() })
-              .eq("client_id", ctx.clientId)
-              .in("tab_name", metaTouchTabsImmediate)
-          ).catch(() => { }),
-        ]
-        : []),
       ...(autoDerivedDashboard && localGrids.Dashboard
         ? [
           saveVirtualTabGrid_(
@@ -2249,153 +2007,13 @@ export async function commitDirectRelationalProjectionToEngine_(
     invalidateClientRelationalMasterCache(ctx.clientName);
   } catch { }
 
-  // Phase 9B-1: Pure Relational Calculation Engine direct dispatch (`phase9_calc_mode === 'pure_relational'`)
-  if (
-    ctx.phase9CalcMode === "pure_relational" &&
-    ctx.clientId &&
-    !tabs.includes("Report") &&
-    !tabs.includes("DataForReport")
-  ) {
-    await Promise.all(
-      tabs.map((t) => bumpCrossInstanceTabRevision_(ctx.clientName, "client", t))
-    ).catch(() => []);
-    if (
-      Array.isArray(structuralRequests) &&
-      structuralRequests.length > 0 &&
-      ctx.clientMode === "supabase" &&
-      !ctx._suppressBridgeOutbound &&
-      ctx.sheetBridgeMode &&
-      ctx.sheetBridgeMode !== "off"
-    ) {
-      const metaBySheetId = new Map();
-      if (sheetGidByTabName instanceof Map) {
-        for (const [k, v] of sheetGidByTabName.entries()) {
-          if (v && typeof v === "object" && v.tab_name) metaBySheetId.set(k, v);
-          else if (typeof k === "string" && (typeof v === "number" || typeof v === "string")) {
-            metaBySheetId.set(v, { tab_name: k });
-          }
-        }
-      } else if (sheetGidByTabName && typeof sheetGidByTabName === "object") {
-        for (const [k, v] of Object.entries(sheetGidByTabName)) {
-          if (PROTOTYPE_KEYS.has(k)) continue;
-          if (v && typeof v === "object" && v.tab_name) metaBySheetId.set(Number.isFinite(Number(k)) ? Number(k) : k, v);
-          else if (typeof v === "number" || typeof v === "string") metaBySheetId.set(v, { tab_name: k });
-        }
-      }
-      const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
-      await recordBridgeStructuralRequests(ctx.clientName, structuralRequests, metaBySheetId);
-    }
-    const jobTabsToSync = tabs.filter((t) => t === "Confirmed" || t === "Pipeline");
-    if (!skipJobCustomFormulaSync && jobTabsToSync.length > 0) {
-      const { syncRelationalJobCustomFormulasDirect_ } = await import("./relationalJobFormulaSyncService.js");
-      const supabase = getSupabaseAdmin();
-      if (supabase) {
-        await syncRelationalJobCustomFormulasDirect_(supabase, ctx, jobTabsToSync).catch((fErr) => {
-          console.warn(`[masterEngineService] Custom job formula sync warning (${ctx.clientName}):`, fErr?.message);
-        });
-      }
-    }
-    const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
-    const p9Res = await recalculateClientPureRelational({
-      clientId: ctx.clientId,
-      clientName: ctx.clientName,
-      persist: true,
-    });
-    await import("./cacheService.js")
-      .then(({ invalidatePmaClientCache }) =>
-        invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
-      )
-      .catch(() => { });
-    let nativeCompMod = null;
-    if (ctx.masterComputeMode === "native") {
-      nativeCompMod = await import("./nativeMasterComparisonService.js").catch(() => null);
-      if (nativeCompMod?.invalidateClientNativeMasterCompCache) {
-        nativeCompMod.invalidateClientNativeMasterCompCache(ctx.clientName);
-      }
-    }
-    if (
-      (ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational") &&
-      Array.isArray(tabs)
-    ) {
-      const compDomains = mapClientTabsToMasterCompDomains_(tabs);
-      if (compDomains === null || (Array.isArray(compDomains) && compDomains.length > 0)) {
-        try {
-          const { computeAndPersistNativeMasterComparisons } =
-            nativeCompMod || (await import("./nativeMasterComparisonService.js"));
-          await computeAndPersistNativeMasterComparisons(ctx, {
-            source: "db",
-            ...(compDomains ? { domains: compDomains } : {}),
-          });
-        } catch (compErr) {
-          console.warn(`[masterEngineService] Direct comparison refresh warning (${ctx.clientName}):`, compErr?.message);
-        }
-      }
-    }
-    if (!ctx._suppressBridgeOutbound && ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
-      const bridgePromise = import("./clientSheetBridgeService.js")
-        .then(({ scheduleOutboundSheetBridgeSync }) =>
-          scheduleOutboundSheetBridgeSync(ctx.clientName, tabs)
-        )
-        .catch(() => { });
-      try {
-        if (typeof waitUntil === "function") waitUntil(bridgePromise);
-      } catch { }
-    }
-    return {
-      grids: {},
-      inputsBundle: { outgoingItems: p9Res?.inputs?.outgoingItems || [] },
-      phase9CalcMode: "pure_relational",
-      counts: p9Res?.counts || null,
-    };
+  // Phase 9B-1: Pure Relational Calculation Engine direct dispatch (`pure_relational`)
+  if (!ctx.clientId) {
+    return { grids: {}, inputsBundle: null };
   }
-
-  const bundleOut = {};
-  const needKeyInfoWarm = true;
-  const needDashboardWarm = tabs.includes("Outgoings") && !tabs.includes("Dashboard");
-  const keyInfoEntry = needKeyInfoWarm ? _gridMemoryCache.get(`${clientKeyLower}::client::KeyInfo`) : null;
-  const dashEntry = needDashboardWarm ? _gridMemoryCache.get(`${clientKeyLower}::client::Dashboard`) : null;
-  const shouldWarmKeyInfo = needKeyInfoWarm && !(keyInfoEntry && keyInfoEntry.expiresAt > Date.now());
-  const shouldWarmDash = needDashboardWarm && !(dashEntry && dashEntry.expiresAt > Date.now());
-
-  let directRevMap = new Map();
-  try {
-    const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
-    const [directRevs, loadedMap] = await Promise.all([
-      Promise.all(
-        tabs.map(async (t) => [t, await bumpCrossInstanceTabRevision_(ctx.clientName, "client", t)])
-      ),
-      loadNativeClientTabRecordsBatch(ctx, tabs, {
-        source: "db",
-        valuesOnly: false,
-        includeNotes: true,
-        bundleOut,
-      }),
-      shouldWarmKeyInfo
-        ? getOrLoadVirtualTabGrid_(ctx, "client", "KeyInfo", null, { valuesOnly: true }).catch(() => null)
-        : Promise.resolve(null),
-      shouldWarmDash
-        ? getOrLoadVirtualTabGrid_(ctx, "client", "Dashboard", null, { valuesOnly: true }).catch(() => null)
-        : Promise.resolve(null),
-    ]);
-    directRevMap = new Map(directRevs);
-    for (const t of tabs) {
-      const rec = loadedMap?.[t];
-      if (!rec || !Array.isArray(rec.values_grid) || rec.values_grid.length === 0) continue;
-      setGridMemoryCache_(`${clientKeyLower}::client::${t}`, {
-        client_id: ctx.clientId,
-        client_name: ctx.clientName,
-        sheet_role: "client",
-        tab_name: t,
-        ...rec,
-        _valuesOnlyLoaded: false,
-        _notesLoaded: true,
-        _crossInstanceRev: directRevMap.get(t) ?? null,
-      });
-    }
-  } catch (err) {
-    console.warn(`[masterEngineService] Direct projection reload warning (${ctx.clientName}):`, err?.message);
-  }
-
+  await Promise.all(
+    tabs.map((t) => bumpCrossInstanceTabRevision_(ctx.clientName, "client", t))
+  ).catch(() => []);
   if (
     Array.isArray(structuralRequests) &&
     structuralRequests.length > 0 &&
@@ -2422,31 +2040,70 @@ export async function commitDirectRelationalProjectionToEngine_(
     const { recordBridgeStructuralRequests } = await import("./clientSheetBridgeService.js");
     await recordBridgeStructuralRequests(ctx.clientName, structuralRequests, metaBySheetId);
   }
-
-  queuePendingClientTabs_(ctx, tabs, {
-    isSkippedStep: true,
-    isDirectRelationalWrite: true,
-    notesChangedTabs,
-    allowClearAllNotesTabs,
-  });
-  const notesChangedLen = notesChangedTabs instanceof Set ? notesChangedTabs.size : Array.isArray(notesChangedTabs) ? notesChangedTabs.length : 0;
-  const allowClearLen = allowClearAllNotesTabs instanceof Set ? allowClearAllNotesTabs.size : Array.isArray(allowClearAllNotesTabs) ? allowClearAllNotesTabs.length : 0;
-  const canSkipNotesFkSync =
-    notesChangedLen === 0 &&
-    allowClearLen === 0 &&
-    (!Array.isArray(structuralRequests) || structuralRequests.length === 0);
-  const passRes = await runSingleImmediateClientTabsPass_(ctx, [], null, {
-    deferBackgroundRecompute,
-    skipPrimaryRelationalJobsSync: true,
-    skipPrimaryRelationalInputsSync,
-    preloadedInputsBundle: bundleOut.inputsBundle || null,
-    skipNotesFkSync: canSkipNotesFkSync,
-    deferClientMetadataUpdate: true,
-    preBumpedRevMap: directRevMap,
-  });
+  const jobTabsToSync = tabs.filter((t) => t === "Confirmed" || t === "Pipeline");
+  if (!skipJobCustomFormulaSync && jobTabsToSync.length > 0) {
+    const { syncRelationalJobCustomFormulasDirect_ } = await import("./relationalJobFormulaSyncService.js");
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      await syncRelationalJobCustomFormulasDirect_(supabase, ctx, jobTabsToSync).catch((fErr) => {
+        console.warn(`[masterEngineService] Custom job formula sync warning (${ctx.clientName}):`, fErr?.message);
+      });
+    }
+  }
+  let p9Res = null;
+  if (!tabs.every((t) => t === "Report" || t === "DataForReport")) {
+    const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+    p9Res = await recalculateClientPureRelational({
+      clientId: ctx.clientId,
+      clientName: ctx.clientName,
+      persist: true,
+    });
+  }
+  await import("./cacheService.js")
+    .then(({ invalidatePmaClientCache }) =>
+      invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
+    )
+    .catch(() => { });
+  let nativeCompMod = null;
+  if (ctx.masterComputeMode === "native") {
+    nativeCompMod = await import("./nativeMasterComparisonService.js").catch(() => null);
+    if (nativeCompMod?.invalidateClientNativeMasterCompCache) {
+      nativeCompMod.invalidateClientNativeMasterCompCache(ctx.clientName);
+    }
+  }
+  if (
+    (ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational") &&
+    Array.isArray(tabs)
+  ) {
+    const compDomains = mapClientTabsToMasterCompDomains_(tabs);
+    if (compDomains === null || (Array.isArray(compDomains) && compDomains.length > 0)) {
+      try {
+        const { computeAndPersistNativeMasterComparisons } =
+          nativeCompMod || (await import("./nativeMasterComparisonService.js"));
+        await computeAndPersistNativeMasterComparisons(ctx, {
+          source: "db",
+          ...(compDomains ? { domains: compDomains } : {}),
+        });
+      } catch (compErr) {
+        console.warn(`[masterEngineService] Direct comparison refresh warning (${ctx.clientName}):`, compErr?.message);
+      }
+    }
+  }
+  if (!ctx._suppressBridgeOutbound && ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
+    const bridgePromise = import("./clientSheetBridgeService.js")
+      .then(({ scheduleOutboundSheetBridgeSync }) =>
+        scheduleOutboundSheetBridgeSync(ctx.clientName, tabs)
+      )
+      .catch(() => { });
+    try {
+      if (typeof waitUntil === "function") waitUntil(bridgePromise);
+    } catch { }
+  }
   return {
-    grids: passRes?.localGrids || {},
-    inputsBundle: bundleOut.inputsBundle || null,
+    grids: {},
+    inputsBundle: { outgoingItems: p9Res?.inputs?.outgoingItems || [] },
+    phase9CalcMode: "pure_relational",
+    counts: p9Res?.counts || null,
   };
 }
 
@@ -2652,60 +2309,6 @@ export async function recomputeClientFinancialsForDateRollover(
   };
 }
 
-const CLIENT_TAB_DIRECT_DEPS = {
-  KeyInfo: [],
-  Confirmed: [],
-  Pipeline: [],
-  Salaries: ["KeyInfo"],
-  ConfCalcs: ["Confirmed", "KeyInfo"],
-  PipeCalcs: ["Pipeline", "KeyInfo"],
-  Calcs: ["ConfCalcs", "PipeCalcs", "KeyInfo"],
-  ErrorCheck: ["ConfCalcs", "PipeCalcs"],
-  RevenueConf: ["ConfCalcs", "KeyInfo"],
-  RevenuePipe: ["PipeCalcs", "KeyInfo"],
-  Budget: ["KeyInfo", "Performance"],
-  NBtoFind: ["KeyInfo", "Budget", "Dashboard"],
-  OutgNotes: ["Outgoings", "KeyInfo"],
-  Outgoings: ["KeyInfo", "Salaries", "Performance", "Dashboard", "Confirmed", "Monthly"],
-  Performance: ["KeyInfo", "Calcs", "NBtoFind", "Outgoings"],
-  Dashboard: ["Performance", "ErrorCheck", "KeyInfo", "Outgoings", "Calcs"],
-  Monthly: ["KeyInfo", "Dashboard", "Outgoings", "ConfCalcs", "PipeCalcs", "OutgNotes"],
-  VAT: ["KeyInfo", "Outgoings", "Calcs"],
-  Cash: ["KeyInfo", "Calcs", "Outgoings", "Performance", "VAT"],
-  GPbyPL: ["Performance", "Outgoings", "KeyInfo", "Dashboard", "Calcs"],
-  Year0Data: ["Performance", "KeyInfo", "ErrorCheck"],
-  InvoicesSent: ["Monthly"],
-  CashIncomingConf: ["Monthly"],
-  CashIncomingPipe: ["Monthly"],
-  ContrPayments: ["Monthly", "KeyInfo"],
-  Report: ["KeyInfo", "DataForReport", "Dashboard", "Cash"],
-  DataForReport: ["Report", "KeyInfo"],
-};
-
-function triggerPhase9ShadowCheck_(ctx) {
-  if (ctx?.phase9CalcMode !== "shadow" || !ctx?.clientId) return;
-  import("./calcEngine/pureRelationalCalcEngine.js")
-    .then(async ({ recalculateClientPureRelational, comparePureRelationalWithStored }) => {
-      const p9Res = await recalculateClientPureRelational({
-        clientId: ctx.clientId,
-        clientName: ctx.clientName,
-        persist: false,
-      });
-      const cmp = comparePureRelationalWithStored({
-        inputs: p9Res.inputs,
-        result: p9Res.result,
-        tolerance: 0.01,
-      });
-      if (cmp.diffCount > 0) {
-        console.warn(
-          `[phase9-shadow] ${ctx.clientName} diffCount=${cmp.diffCount}`,
-          JSON.stringify(cmp.diffs.slice(0, 5))
-        );
-      }
-    })
-    .catch((e) => console.warn("[phase9-shadow] check warning:", e?.message));
-}
-
 async function reconcilePureRelationalGridsBeforeCalc_(
   ctx,
   clientKey,
@@ -2895,8 +2498,6 @@ async function reconcilePureRelationalGridsBeforeCalc_(
     }
   }
   invalidateMasterEngineCache(ctx.clientName, "client", reconciledTabs);
-  const { invalidateClientNativeCalcCache } = await import("./nativeClientCalcService.js");
-  invalidateClientNativeCalcCache(ctx.clientName);
 
   return { reconciledTabs };
 }
@@ -2904,922 +2505,60 @@ async function reconcilePureRelationalGridsBeforeCalc_(
 async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs, rawSheetsApi, options = {}) {
   const nonFormulaTabs = new Set(["Sessions", "AppLog", "Welcome"]);
   const hasCalcRelevantChange = allUpdatedTabs.some((t) => !nonFormulaTabs.has(t));
-  if (!hasCalcRelevantChange) {
+  if (!hasCalcRelevantChange || !ctx?.clientId) {
+    return { affectsMasterComparisons: false, masterCompDomains: [] };
+  }
+  if (allUpdatedTabs.every((t) => t === "Report" || t === "DataForReport" || nonFormulaTabs.has(t))) {
     return { affectsMasterComparisons: false, masterCompDomains: [] };
   }
 
-  const changedSet = new Set(allUpdatedTabs);
-
-  // Phase 9B-1: Pure Relational Calculation Engine direct execution (`phase9_calc_mode === 'pure_relational'`)
-  if (
-    ctx.phase9CalcMode === "pure_relational" &&
-    ctx.clientId &&
-    !changedSet.has("Report") &&
-    !changedSet.has("DataForReport")
-  ) {
-    await reconcilePureRelationalGridsBeforeCalc_(ctx, clientKey, allUpdatedTabs, {
-      allowClearAllNotesTabs: options?.allowClearAllNotesTabs,
-    });
-    const jobTabsToSync = allUpdatedTabs.filter((t) => t === "Confirmed" || t === "Pipeline");
-    if (!options?.skipJobCustomFormulaSync && jobTabsToSync.length > 0) {
-      const { syncRelationalJobCustomFormulasDirect_ } = await import("./relationalJobFormulaSyncService.js");
-      const supabase = getSupabaseAdmin();
-      if (supabase) {
-        await syncRelationalJobCustomFormulasDirect_(supabase, ctx, jobTabsToSync).catch((fErr) => {
-          console.warn(`[masterEngineService] Custom job formula sync warning (${ctx.clientName}):`, fErr?.message);
-        });
-      }
-    }
-    const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
-    await recalculateClientPureRelational({
-      clientId: ctx.clientId,
-      clientName: ctx.clientName,
-      persist: true,
-    });
-    invalidateMasterEngineCache(ctx.clientName, "client");
-    const { invalidateClientNativeCalcCache } = await import("./nativeClientCalcService.js");
-    invalidateClientNativeCalcCache(ctx.clientName);
-    await import("./cacheService.js")
-      .then(({ invalidatePmaClientCache }) =>
-        invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
-      )
-      .catch(() => { });
-    if (ctx.masterComputeMode === "native") {
-      import("./nativeMasterComparisonService.js")
-        .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(ctx.clientName))
-        .catch(() => { });
-    }
-    if (
-      !ctx._suppressBridgeOutbound &&
-      ctx.clientMode === "supabase" &&
-      ctx.sheetBridgeMode &&
-      ctx.sheetBridgeMode !== "off"
-    ) {
-      import("./clientSheetBridgeService.js")
-        .then(({ scheduleOutboundSheetBridgeSync }) =>
-          scheduleOutboundSheetBridgeSync(ctx.clientName, allUpdatedTabs)
-        )
-        .catch(() => { });
-    }
-    const masterCompTabsP9 = allUpdatedTabs.filter((t) => MASTER_COMP_AFFECTING_CLIENT_TABS.has(t));
-    return {
-      affectsMasterComparisons: masterCompTabsP9.length > 0,
-      masterCompDomains: masterCompTabsP9.length > 0 ? mapClientTabsToMasterCompDomains_(masterCompTabsP9) : [],
-      phase9CalcMode: "pure_relational",
-    };
-  }
-
-  // Phase 7D: Incremental Financial Core evaluation (skips 9 sheet-only tabs; 0 JSONB blueprint re-writes)
-  if (
-    ctx.clientComputeMode === "native" &&
-    ctx.calcExecMode === "relational" &&
-    !changedSet.has("Report") &&
-    !changedSet.has("DataForReport")
-  ) {
-    try {
-      const {
-        CORE_FINANCIAL_CALC_TABS,
-        evaluateIncrementalFinancialCore,
-        PURE_FORMULA_DERIVED_TABS,
-        PHASE5_OUTPUT_TABS,
-      } = await import("./relationalCalcService.js");
-      const supabase7d = getSupabaseAdmin();
-      const trackedCrossRevTabs7d = [
-        "Confirmed",
-        "Pipeline",
-        "Salaries",
-        "Outgoings",
-        "OutgNotes",
-        "Budget",
-        "NBtoFind",
-        "Cash",
-        "KeyInfo",
-      ];
-      const startRevByTab7d = {};
-      for (const t of CORE_CLIENT_TABS) {
-        startRevByTab7d[t] = getTabWriteRevision_(ctx.clientName, "client", t);
-      }
-      const startCrossRevByTab7d = await getCrossInstanceTabRevisionsBatch_(
-        ctx.clientName,
-        "client",
-        trackedCrossRevTabs7d
-      );
-
-      const cachedPreloaded = Object.create(null);
-      const alreadyEvaluated7d = new Set();
-      const wasPersistedToDbImmediate7d = new Set();
-      const needsPhase3InputsSync7d = new Set();
-      const loadCheckTabs = [...new Set([...CORE_FINANCIAL_CALC_TABS, "Monthly"])];
-      for (const t of loadCheckTabs) {
-        const entry = _gridMemoryCache.get(`${clientKey}::client::${t}`);
-        if (entry && entry.expiresAt > Date.now() && !entry.record?._valuesOnlyLoaded) {
-          const liveCrossRev = startCrossRevByTab7d.get(t);
-          if (
-            liveCrossRev !== undefined &&
-            liveCrossRev !== null &&
-            entry.record?._crossInstanceRev !== undefined &&
-            String(entry.record._crossInstanceRev) !== String(liveCrossRev)
-          ) {
-            _gridMemoryCache.delete(`${clientKey}::client::${t}`);
-            continue;
-          }
-          cachedPreloaded[t] = entry.record;
-          if (entry.record._persistedImmediate) {
-            entry.record._persistedImmediate = false;
-            alreadyEvaluated7d.add(t);
-          }
-          if (entry.record._persistedToDbImmediate) {
-            entry.record._persistedToDbImmediate = false;
-            wasPersistedToDbImmediate7d.add(t);
-          }
-          if (entry.record._needsPhase3InputsSync) {
-            entry.record._needsPhase3InputsSync = false;
-            needsPhase3InputsSync7d.add(t);
-          }
-        }
-      }
-
-      const incRes = await evaluateIncrementalFinancialCore(ctx, allUpdatedTabs, {
-        preloadedRecordsByTab: cachedPreloaded,
-        alreadyEvaluatedTabs: alreadyEvaluated7d,
-        source: "db",
-      });
-
-      const endCrossRevByTab7d = await getCrossInstanceTabRevisionsBatch_(
-        ctx.clientName,
-        "client",
-        trackedCrossRevTabs7d
-      );
-      const crossInstanceConcurrentTabs7d = new Set();
-      for (const t of trackedCrossRevTabs7d) {
-        const startCross = startCrossRevByTab7d.get(t);
-        const endCross = endCrossRevByTab7d.get(t);
-        if (
-          startCross !== null &&
-          startCross !== undefined &&
-          endCross !== null &&
-          endCross !== undefined &&
-          String(endCross) !== String(startCross) &&
-          getTabWriteRevision_(ctx.clientName, "client", t) === startRevByTab7d[t]
-        ) {
-          crossInstanceConcurrentTabs7d.add(t);
-          if (t === "Confirmed") crossInstanceConcurrentTabs7d.add("ConfCalcs");
-          if (t === "Pipeline") crossInstanceConcurrentTabs7d.add("PipeCalcs");
-        }
-      }
-
-      const phase5Set = new Set(PHASE5_OUTPUT_TABS);
-      const concurrentTabs7d = [];
-      const dirtyTabs7d = [];
-      for (const t of Object.keys(incRes.grids || {})) {
-        if (nonFormulaTabs.has(t) || incRes.unaffectedTabs.has(t) || alreadyEvaluated7d.has(t)) continue;
-        if (!incRes.grids[t]?.values?.length) continue;
-        if (getTabWriteRevision_(ctx.clientName, "client", t) !== startRevByTab7d[t]) {
-          concurrentTabs7d.push(t);
-          continue;
-        }
-        if (crossInstanceConcurrentTabs7d.has(t)) {
-          continue;
-        }
-        if (incRes.evaluatedTabs.includes(t) || incRes.changedPhase5Tabs.includes(t) || (changedSet.has(t) && !wasPersistedToDbImmediate7d.has(t))) {
-          dirtyTabs7d.push(t);
-        }
-      }
-      if (concurrentTabs7d.length > 0) {
-        queuePendingClientTabs_(ctx, concurrentTabs7d);
-      }
-      const localConcurrentSet7d = new Set(concurrentTabs7d);
-      const anyConcurrent7d = (t) => localConcurrentSet7d.has(t) || crossInstanceConcurrentTabs7d.has(t);
-
-      // Refresh in-memory cache with fresh Phase 5 / Financial Core grids
-      for (const t of dirtyTabs7d) {
-        if (t === "Monthly" && incRes.usedMonthlyContractorSlice) continue;
-        const g = incRes.grids[t];
-        if (!g) continue;
-        const prevRec = cachedPreloaded[t] || {};
-        setGridMemoryCache_(`${clientKey}::client::${t}`, {
-          ...prevRec,
-          client_id: ctx.clientId,
-          client_name: ctx.clientName,
-          sheet_role: "client",
-          tab_name: t,
-          row_count: g.values.length,
-          col_count: Math.max(Number(prevRec.col_count) || 0, g.values.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0)),
-          values_grid: g.values,
-          formulas_grid: g.formulas,
-          notes_grid: prevRec.notes_grid || g.notes || {},
-          updated_at: new Date().toISOString(),
-          _valuesOnlyLoaded: false,
-          _notesLoaded: true,
-          _crossInstanceRev: endCrossRevByTab7d.get(t) ?? prevRec._crossInstanceRev ?? null,
-        });
-      }
-
-      const phaseSyncTabs7d = [...new Set([...allUpdatedTabs, ...dirtyTabs7d])];
-      const valueChanged7dSet = new Set(incRes.valueChangedTabs || []);
-      const unreconciledVirtualJobTabs7d =
-        options?.unreconciledVirtualJobTabs instanceof Set ? options.unreconciledVirtualJobTabs : new Set();
-      const { fullPhase2Tabs: candidateFullPhase2Tabs7d, calcsOnlyPhase2Tabs: calcsOnlyPhase2Tabs7d } =
-        resolvePhase2SyncTabsForRecomputePass_({
-          phaseSyncTabs: phaseSyncTabs7d,
-          changedSet,
-          wasPersistedToDbImmediate: wasPersistedToDbImmediate7d,
-          unreconciledVirtualJobTabs: unreconciledVirtualJobTabs7d,
-          isConcurrentFn: anyConcurrent7d,
-        });
-      let fullPhase2Tabs7d = candidateFullPhase2Tabs7d;
-      if (fullPhase2Tabs7d.length > 0) {
-        const preSyncCrossRevByTab = await getCrossInstanceTabRevisionsBatch_(
-          ctx.clientName,
-          "client",
-          fullPhase2Tabs7d
-        );
-        fullPhase2Tabs7d = fullPhase2Tabs7d.filter((t) => {
-          if (getTabWriteRevision_(ctx.clientName, "client", t) !== startRevByTab7d[t]) {
-            return false;
-          }
-          const startCross = startCrossRevByTab7d.get(t);
-          const curCross = preSyncCrossRevByTab.get(t);
-          if (
-            startCross !== null &&
-            startCross !== undefined &&
-            curCross !== null &&
-            curCross !== undefined &&
-            String(curCross) !== String(startCross)
-          ) {
-            return false;
-          }
-          return true;
-        });
-      }
-      if (fullPhase2Tabs7d.length > 0) {
-        if (hasDeferredBridgeStructOps_(ctx)) {
-          const { withClientSheetBridgeLock } = await import("./clientSheetBridgeService.js");
-          await withClientSheetBridgeLock(ctx.clientName, async () => {
-            await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs7d, incRes.grids);
-            await drainAndRecordDeferredBridgeStructOps_(ctx);
-          });
-        } else {
-          await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs7d, incRes.grids);
-        }
-      }
-      if (calcsOnlyPhase2Tabs7d.length > 0) {
-        await syncPhase2RelationalJobCalcsOnlyIfEnabled_(ctx, calcsOnlyPhase2Tabs7d, incRes.grids);
-      }
-      await syncPhase3OperatingInputsIfEnabled_(
-        ctx,
-        phaseSyncTabs7d.filter(
-          (t) =>
-            !anyConcurrent7d(t) &&
-            (!wasPersistedToDbImmediate7d.has(t) ||
-              valueChanged7dSet.has(t) ||
-              needsPhase3InputsSync7d.has(t))
-        ),
-        incRes.grids,
-        { allowClearAllNotes: Boolean(ctx._suppressBridgeOutbound) }
-      );
-
-      let queuedCrossInstanceRetry = false;
-      if (incRes.changedPhase5Tabs.length > 0 && crossInstanceConcurrentTabs7d.size === 0) {
-        const preloadedPhase5 = {};
-        for (const p5 of PHASE5_OUTPUT_TABS) {
-          const g5 = incRes.grids[p5];
-          if (g5?.values?.length) {
-            preloadedPhase5[p5] = {
-              values_grid: g5.values,
-              formulas_grid: g5.formulas,
-              notes_grid: g5.notes || {},
-              updated_at: new Date().toISOString(),
-            };
-          }
-        }
-        await syncPhase5FinancialsIfEnabled_(ctx, incRes.changedPhase5Tabs, preloadedPhase5);
-      } else if (
-        incRes.changedPhase5Tabs.length > 0 &&
-        crossInstanceConcurrentTabs7d.size > 0 &&
-        options?.allowCrossInstanceRetry
-      ) {
-        queuePendingClientTabs_(ctx, [...crossInstanceConcurrentTabs7d]);
-        queuedCrossInstanceRetry = true;
-      }
-
-      // Metadata-only updated_at touch on master comparison input tabs (0 JSONB bytes written)
-      const touchInputTabs = phaseSyncTabs7d.filter(
-        (t) =>
-          !anyConcurrent7d(t) &&
-          (t === "Confirmed" || t === "Pipeline" || t === "Outgoings" || t === "OutgNotes")
-      );
-      if (supabase7d && ctx.clientId && ctx.phase9CalcMode !== "pure_relational" && touchInputTabs.length > 0 && crossInstanceConcurrentTabs7d.size === 0) {
-        try {
-          await supabase7d
-            .from("pulse_client_tab_blueprints")
-            .update({ updated_at: new Date().toISOString() })
-            .eq("client_id", ctx.clientId)
-            .in("tab_name", touchInputTabs);
-        } catch { }
-      }
-
-      // Persist any non-Phase5, non-pure-derived, non-already-persisted dirty tab (e.g. non-relational notes)
-      const fallbackBpPersistTabs = dirtyTabs7d.filter(
-        (t) =>
-          !phase5Set.has(t) &&
-          !PURE_FORMULA_DERIVED_TABS.has(t) &&
-          !wasPersistedToDbImmediate7d.has(t) &&
-          !alreadyEvaluated7d.has(t) &&
-          !touchInputTabs.includes(t)
-      );
-      if (fallbackBpPersistTabs.length > 0) {
-        await Promise.all(
-          fallbackBpPersistTabs.map((t) =>
-            saveVirtualTabGrid_(
-              ctx,
-              "client",
-              t,
-              incRes.grids[t].values,
-              incRes.grids[t].formulas,
-              cachedPreloaded[t]?.notes_grid || {},
-              { valuesOnly: !changedSet.has(t) }
-            )
-          )
-        );
-      }
-
-      if (ctx.phase9CalcMode === "shadow") {
-        triggerPhase9ShadowCheck_(ctx);
-      }
-      if (ctx.masterComputeMode === "native") {
-        import("./nativeMasterComparisonService.js")
-          .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(ctx.clientName))
-          .catch(() => { });
-      }
-
-      if (dirtyTabs7d.length > 0) {
-        await import("./cacheService.js")
-          .then(({ invalidatePmaClientCache }) =>
-            invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
-          )
-          .catch(() => { });
-        if (ctx.clientSheetId && incRes.grids.Dashboard?.values?.length) {
-          import("./portalDataService.js")
-            .then(({ warmPortalHomeFromVirtualGrids }) =>
-              warmPortalHomeFromVirtualGrids({
-                clientSheetId: ctx.clientSheetId,
-                clientName: ctx.clientName,
-                keyInfoValues: incRes.grids.KeyInfo?.values || [],
-                dashboardValues: incRes.grids.Dashboard?.values || [],
-                year0Values: incRes.grids.Year0Data?.values || [],
-              })
-            )
-            .catch(() => { });
-        }
-      }
-
-      const refreshedExpiry7d = Date.now() + GRID_CACHE_TTL_MS;
-      for (const tabName of CORE_CLIENT_TABS) {
-        const entry = _gridMemoryCache.get(`${clientKey}::client::${tabName}`);
-        if (entry) entry.expiresAt = refreshedExpiry7d;
-      }
-
-      if (
-        !ctx._suppressBridgeOutbound &&
-        ctx.clientMode === "supabase" &&
-        ctx.sheetBridgeMode &&
-        ctx.sheetBridgeMode !== "off"
-      ) {
-        const bridgeTabs7d = [...new Set([...allUpdatedTabs, ...dirtyTabs7d])];
-        await drainAndRecordDeferredBridgeStructOps_(ctx);
-        if (bridgeTabs7d.length > 0) {
-          import("./clientSheetBridgeService.js")
-            .then(({ scheduleOutboundSheetBridgeSync }) =>
-              scheduleOutboundSheetBridgeSync(ctx.clientName, bridgeTabs7d)
-            )
-            .catch(() => { });
-        }
-      }
-
-      const masterCompTabs7d = phaseSyncTabs7d.filter((t) => MASTER_COMP_AFFECTING_CLIENT_TABS.has(t));
-      return {
-        affectsMasterComparisons: masterCompTabs7d.length > 0,
-        masterCompDomains: masterCompTabs7d.length > 0 ? mapClientTabsToMasterCompDomains_(masterCompTabs7d) : [],
-        queuedCrossInstanceRetry,
-      };
-    } catch (err7d) {
-      console.warn(`[masterEngineService] Phase 7D incremental calc fallback (${ctx.clientName}):`, err7d?.message);
-    }
-  }
-
-  const unaffectedTabs = new Set();
-  if (!changedSet.has("KeyInfo")) {
-    unaffectedTabs.add("KeyInfo");
-    if (!changedSet.has("Salaries")) {
-      unaffectedTabs.add("Salaries");
-    }
-    if (!changedSet.has("Budget")) {
-      unaffectedTabs.add("Budget");
-    }
-    if (!changedSet.has("DataForReport") && !changedSet.has("Report")) {
-      unaffectedTabs.add("DataForReport");
-    }
-    if (!changedSet.has("Confirmed") && !changedSet.has("ConfCalcs") && !changedSet.has("RevenueConf")) {
-      unaffectedTabs.add("Confirmed");
-      unaffectedTabs.add("ConfCalcs");
-      unaffectedTabs.add("RevenueConf");
-      if (!changedSet.has("CashIncomingConf")) unaffectedTabs.add("CashIncomingConf");
-      if (!changedSet.has("InvoicesSent")) unaffectedTabs.add("InvoicesSent");
-    }
-    if (!changedSet.has("Pipeline") && !changedSet.has("PipeCalcs") && !changedSet.has("RevenuePipe")) {
-      unaffectedTabs.add("Pipeline");
-      unaffectedTabs.add("PipeCalcs");
-      unaffectedTabs.add("RevenuePipe");
-      if (!changedSet.has("CashIncomingPipe")) unaffectedTabs.add("CashIncomingPipe");
-    }
-    if (
-      unaffectedTabs.has("ConfCalcs") &&
-      unaffectedTabs.has("PipeCalcs") &&
-      !changedSet.has("Calcs") &&
-      !changedSet.has("ErrorCheck")
-    ) {
-      unaffectedTabs.add("Calcs");
-      unaffectedTabs.add("ErrorCheck");
-      if (
-        unaffectedTabs.has("Budget") &&
-        !changedSet.has("NBtoFind") &&
-        !changedSet.has("Dashboard")
-      ) {
-        unaffectedTabs.add("NBtoFind");
-      }
-      if (
-        unaffectedTabs.has("Salaries") &&
-        unaffectedTabs.has("NBtoFind") &&
-        !changedSet.has("Outgoings") &&
-        !changedSet.has("OutgNotes") &&
-        !changedSet.has("Monthly") &&
-        !changedSet.has("Performance") &&
-        !changedSet.has("Dashboard")
-      ) {
-        unaffectedTabs.add("Outgoings");
-        unaffectedTabs.add("OutgNotes");
-        unaffectedTabs.add("Monthly");
-        unaffectedTabs.add("Performance");
-        unaffectedTabs.add("Dashboard");
-        if (!changedSet.has("ContrPayments")) unaffectedTabs.add("ContrPayments");
-        if (!changedSet.has("Year0Data")) unaffectedTabs.add("Year0Data");
-        if (!changedSet.has("VAT")) unaffectedTabs.add("VAT");
-        if (!changedSet.has("GPbyPL")) unaffectedTabs.add("GPbyPL");
-      }
-    }
-  }
-
-  function isMonthlyColUnaffected_(c) {
-    if (!unaffectedTabs.has("KeyInfo")) return false;
-    if (c >= 175 && c <= 185 && unaffectedTabs.has("OutgNotes")) return true;
-    if ((c === 10 || (c >= 41 && c <= 57) || (c >= 83 && c <= 105)) && unaffectedTabs.has("PipeCalcs")) return true;
-    if (
-      (c === 2 ||
-        (c >= 17 && c <= 39) ||
-        (c >= 59 && c <= 81) ||
-        (c >= 107 && c <= 130) ||
-        (c >= 142 && c <= 167)) &&
-      unaffectedTabs.has("ConfCalcs")
-    ) {
-      return true;
-    }
-    return false;
-  }
-
-  // Record per-tab write revisions at pass start to prevent overwriting concurrent user edits
-  const startRevByTab = {};
-  for (const t of CORE_CLIENT_TABS) {
-    startRevByTab[t] = getTabWriteRevision_(ctx.clientName, "client", t);
-  }
-
-  const supabase = getSupabaseAdmin();
-  const recordsByTab = {};
-  const prevSnapshots = {};
-  const grids = Object.create(null);
-  const preservedFormulaValues = new Map();
-  const alreadyEvaluatedTabs = new Set();
-  const wasPersistedToDbImmediate = new Set();
-
-  // Compute exact set of unaffected tabs actually read by any affected tab
-  const neededUnaffectedDeps = new Set();
-  for (const tabName of CORE_CLIENT_TABS) {
-    if (nonFormulaTabs.has(tabName) || unaffectedTabs.has(tabName)) continue;
-    const deps = CLIENT_TAB_DIRECT_DEPS[tabName] || [];
-    for (const d of deps) {
-      if (tabName === "Monthly") {
-        if (d === "ConfCalcs" && unaffectedTabs.has("ConfCalcs") && isMonthlyColUnaffected_(2)) continue;
-        if (d === "PipeCalcs" && unaffectedTabs.has("PipeCalcs") && isMonthlyColUnaffected_(10)) continue;
-        if (d === "OutgNotes" && unaffectedTabs.has("OutgNotes") && isMonthlyColUnaffected_(175)) continue;
-      }
-      neededUnaffectedDeps.add(d);
-    }
-  }
-
-  // 1. Check in-memory cache first; batch-load only affected tabs + needed direct dependencies
-  const missingAffectedTabs = [];
-  const missingUnaffectedTabs = [];
-  const missingUnaffectedWithNotesTabs = [];
-  for (const tabName of CORE_CLIENT_TABS) {
-    if (nonFormulaTabs.has(tabName)) continue;
-    const cacheKey = `${clientKey}::client::${tabName}`;
-    const cached = _gridMemoryCache.get(cacheKey);
-    const isUnneededUnaffected = unaffectedTabs.has(tabName) && !neededUnaffectedDeps.has(tabName);
-    const isUnaffected = unaffectedTabs.has(tabName);
-    const requiresNotes = isUnaffected && tabName === "Outgoings" && !unaffectedTabs.has("OutgNotes");
-    if (
-      cached &&
-      cached.expiresAt > Date.now() &&
-      doesCachedClientRecordSatisfy_(cached.record, { valuesOnly: isUnaffected, includeNotes: requiresNotes })
-    ) {
-      recordsByTab[tabName] = cached.record;
-      if (cached.record._persistedImmediate) {
-        cached.record._persistedImmediate = false;
-        alreadyEvaluatedTabs.add(tabName);
-      }
-      if (cached.record._persistedToDbImmediate) {
-        cached.record._persistedToDbImmediate = false;
-        wasPersistedToDbImmediate.add(tabName);
-      }
-      if (cached.record._needsPhase3InputsSync) {
-        cached.record._needsPhase3InputsSync = false;
-      }
-    } else if (isUnneededUnaffected) {
-      recordsByTab[tabName] = { values_grid: [], formulas_grid: [], notes_grid: {}, _skippedFetch: true };
-    } else if (requiresNotes) {
-      missingUnaffectedWithNotesTabs.push(tabName);
-    } else if (isUnaffected) {
-      missingUnaffectedTabs.push(tabName);
-    } else {
-      missingAffectedTabs.push(tabName);
-    }
-  }
-
-  if (
-    (missingAffectedTabs.length > 0 || missingUnaffectedTabs.length > 0 || missingUnaffectedWithNotesTabs.length > 0) &&
-    supabase
-  ) {
-    if (ctx.clientComputeMode === "native") {
-      try {
-        const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
-        const allMissingTabs = [
-          ...missingAffectedTabs,
-          ...missingUnaffectedWithNotesTabs,
-          ...missingUnaffectedTabs,
-        ];
-        const missingCrossRevs = await getCrossInstanceTabRevisionsBatch_(ctx.clientName, "client", allMissingTabs);
-        const loadedMap = await loadNativeClientTabRecordsBatch(ctx, allMissingTabs, {
-          source: "db",
-          valuesOnly: false,
-          includeNotes: true,
-        });
-        for (const t of allMissingTabs) {
-          const rec = loadedMap[t];
-          if (!rec) continue;
-          const isAff = missingAffectedTabs.includes(t);
-          const reqNotes = missingUnaffectedWithNotesTabs.includes(t);
-          rec._valuesOnlyLoaded = !isAff;
-          rec._notesLoaded = isAff || reqNotes;
-          rec._crossInstanceRev = missingCrossRevs.get(t) ?? null;
-          recordsByTab[t] = rec;
-          const existing = _gridMemoryCache.get(`${clientKey}::client::${t}`);
-          if (shouldStoreClientRecordInCache_(existing, { valuesOnly: !isAff, includeNotes: rec._notesLoaded })) {
-            setGridMemoryCache_(`${clientKey}::client::${t}`, rec);
-          }
-        }
-      } catch (natLoadErr) {
-        console.warn(`[masterEngineService] Native client batch load fallback (${ctx.clientName}):`, natLoadErr?.message);
-      }
-    }
-
-    const stillMissingAffected = missingAffectedTabs.filter((t) => !recordsByTab[t]);
-    const stillMissingUnaffNotes = missingUnaffectedWithNotesTabs.filter((t) => !recordsByTab[t]);
-    const stillMissingUnaff = missingUnaffectedTabs.filter((t) => !recordsByTab[t]);
-
-    const dbRole = _useClientRoleFallback ? "master" : "client";
-    const queries = [];
-    if (!ctx.gridStorageRetired && stillMissingAffected.length > 0) {
-      const targetNames = _useClientRoleFallback
-        ? stillMissingAffected.map((t) => `Client::${t}`)
-        : stillMissingAffected;
-      const CHUNK_SIZE = 5;
-      for (let i = 0; i < targetNames.length; i += CHUNK_SIZE) {
-        const chunk = targetNames.slice(i, i + CHUNK_SIZE);
-        queries.push(
-          supabase
-            .from("master_sheet_grids")
-            .select("id, client_id, client_name, sheet_role, tab_name, values_grid, formulas_grid, notes_grid, row_count, col_count")
-            .eq("client_name", ctx.clientName)
-            .eq("sheet_role", dbRole)
-            .in("tab_name", chunk)
-            .then(({ data }) => ({ rows: data || [], valuesOnly: false, includeNotes: true }))
-        );
-      }
-    }
-    if (!ctx.gridStorageRetired && stillMissingUnaffNotes.length > 0) {
-      const targetNames = _useClientRoleFallback
-        ? stillMissingUnaffNotes.map((t) => `Client::${t}`)
-        : stillMissingUnaffNotes;
-      queries.push(
-        supabase
-          .from("master_sheet_grids")
-          .select("id, client_id, client_name, sheet_role, tab_name, values_grid, notes_grid, row_count, col_count")
-          .eq("client_name", ctx.clientName)
-          .eq("sheet_role", dbRole)
-          .in("tab_name", targetNames)
-          .then(({ data }) => ({ rows: data || [], valuesOnly: true, includeNotes: true }))
-      );
-    }
-    if (!ctx.gridStorageRetired && stillMissingUnaff.length > 0) {
-      const targetNames = _useClientRoleFallback
-        ? stillMissingUnaff.map((t) => `Client::${t}`)
-        : stillMissingUnaff;
-      queries.push(
-        supabase
-          .from("master_sheet_grids")
-          .select("id, client_id, client_name, sheet_role, tab_name, values_grid, row_count, col_count")
-          .eq("client_name", ctx.clientName)
-          .eq("sheet_role", dbRole)
-          .in("tab_name", targetNames)
-          .then(({ data }) => ({ rows: data || [], valuesOnly: true, includeNotes: false }))
-      );
-    }
-    const queryResults = await Promise.all(queries);
-    for (const { rows, valuesOnly, includeNotes } of queryResults) {
-      for (const r of rows) {
-        const cleanTab = r.tab_name.startsWith("Client::") ? r.tab_name.slice(8) : r.tab_name;
-        if (!recordsByTab[cleanTab]) {
-          expandClientTabFromStorage_(r, cleanTab, { valuesOnly });
-          r._valuesOnlyLoaded = valuesOnly;
-          r._notesLoaded = !valuesOnly || includeNotes;
-          recordsByTab[cleanTab] = r;
-          const existing = _gridMemoryCache.get(`${clientKey}::client::${cleanTab}`);
-          if (shouldStoreClientRecordInCache_(existing, { valuesOnly, includeNotes })) {
-            setGridMemoryCache_(`${clientKey}::client::${cleanTab}`, r);
-          }
-        }
-      }
-    }
-  }
-
-  for (const tabName of CORE_CLIENT_TABS) {
-    if (nonFormulaTabs.has(tabName)) continue;
-    let rec = recordsByTab[tabName];
-    if (rec && rec._skippedFetch) {
-      continue;
-    }
-    if (!rec) {
-      const isUnaff = unaffectedTabs.has(tabName);
-      rec = await getOrLoadVirtualTabGrid_(ctx, "client", tabName, rawSheetsApi, {
-        valuesOnly: isUnaff,
-        includeNotes: isUnaff && tabName === "Outgoings" && !unaffectedTabs.has("OutgNotes"),
-      });
-      recordsByTab[tabName] = rec;
-    }
-    const origVals = Array.isArray(rec.values_grid) ? rec.values_grid : [];
-    const isUnaffected = unaffectedTabs.has(tabName) || alreadyEvaluatedTabs.has(tabName);
-
-    if (isUnaffected) {
-      grids[tabName] = {
-        values: origVals,
-        formulas: rec.formulas_grid || [],
-        notes: rec.notes_grid || {},
-        _valuesOnlyLoaded: Boolean(rec._valuesOnlyLoaded),
-        _notesLoaded: rec._notesLoaded !== false,
-      };
-      continue;
-    }
-
-    prevSnapshots[tabName] = snapshotClientValuesForDiff_(tabName, origVals);
-
-    const vGrid = origVals.map((r) => (Array.isArray(r) ? [...r] : []));
-    const fGrid =
-      Array.isArray(rec.formulas_grid) && rec.formulas_grid.length > 0
-        ? rec.formulas_grid
-        : vGrid.map((r) => [...r]);
-
-    // Wipe formula cell values (except blocked spill #REF! and DataForReport external IMPORTRANGE cols/rows)
-    // so recalculateClientGrids computes fresh values across all dependent tabs
-    const maxWipeR =
-      (tabName === "Confirmed" || tabName === "ConfCalcs" || tabName === "Pipeline" || tabName === "PipeCalcs") &&
-        fGrid.length > 350
-        ? Math.min(fGrid.length, findLastActiveClientJobRow_(vGrid, tabName.startsWith("Conf") ? 295 : 105) + 4)
-        : fGrid.length;
-    for (let r = 0; r < maxWipeR; r++) {
-      const rowF = fGrid[r] || [];
-      for (let c = 0; c < rowF.length; c++) {
-        const f = rowF[c];
-        if (typeof f === "string" && f.startsWith("=")) {
-          if (tabName === "Monthly" && isMonthlyColUnaffected_(c)) {
-            continue;
-          }
-          const curV = vGrid[r]?.[c];
-          if (typeof curV === "string" && curV.startsWith("#REF! (Array result was not expanded")) {
-            continue;
-          }
-          if (tabName === "DataForReport" && (c === 6 || r === 2)) {
-            continue;
-          }
-          const refsNonCore = formulaRefsMissingSheetInMap_(f, tabName, getCoreClientFormulaTabsSet_());
-          const hasImportRange = /IMPORTRANGE\s*\(/i.test(f);
-          if (
-            (refsNonCore || hasImportRange) &&
-            curV !== "" &&
-            curV !== null &&
-            curV !== undefined &&
-            !(typeof curV === "string" && curV.startsWith("#VALUE! (Cannot coerce 'Symbol("))
-          ) {
-            preservedFormulaValues.set(`${tabName}!${r},${c}`, curV);
-          }
-          if (refsNonCore) {
-            continue;
-          }
-          if (tabName === "Calcs" && curV !== "" && curV !== undefined && curV !== null) {
-            const refsPipe = f.includes("PipeCalcs");
-            const refsConf = f.includes("ConfCalcs");
-            if (refsPipe && !refsConf && unaffectedTabs.has("PipeCalcs")) continue;
-            if (refsConf && !refsPipe && unaffectedTabs.has("ConfCalcs")) continue;
-          }
-          if (vGrid[r]) vGrid[r][c] = "";
-        }
-      }
-    }
-
-    grids[tabName] = {
-      values: vGrid,
-      formulas: fGrid,
-      notes: rec.notes_grid || {},
-    };
-  }
-
-  const reconGrids =
-    grids.Cash?.formulas && !unaffectedTabs.has("Cash")
-      ? await loadReferencedReconGridsForClientFormulas_(ctx, [grids.Cash.formulas], rawSheetsApi)
-      : null;
-
-  recalculateClientGrids(grids, {
-    changedTabs: allUpdatedTabs,
-    unaffectedTabs,
-    alreadyEvaluatedTabs,
-    reconGrids,
-    preservedFormulaValues,
+  // Phase 9B-1: Pure Relational Calculation Engine direct execution
+  await reconcilePureRelationalGridsBeforeCalc_(ctx, clientKey, allUpdatedTabs, {
+    allowClearAllNotesTabs: options?.allowClearAllNotesTabs,
   });
-
-  // 2. Persist any unpersisted updated tabs plus any downstream tabs whose evaluated values changed
-  //    (guarding against overwriting any tab mutated concurrently during this pass)
-  const concurrentUpdatedTabs = [];
-  const dirtyTabs = CORE_CLIENT_TABS.filter((t) => {
-    if (nonFormulaTabs.has(t) || unaffectedTabs.has(t) || alreadyEvaluatedTabs.has(t) || !grids[t]?.values?.length) {
-      return false;
+  const jobTabsToSync = allUpdatedTabs.filter((t) => t === "Confirmed" || t === "Pipeline");
+  if (!options?.skipJobCustomFormulaSync && jobTabsToSync.length > 0) {
+    const { syncRelationalJobCustomFormulasDirect_ } = await import("./relationalJobFormulaSyncService.js");
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      await syncRelationalJobCustomFormulasDirect_(supabase, ctx, jobTabsToSync).catch((fErr) => {
+        console.warn(`[masterEngineService] Custom job formula sync warning (${ctx.clientName}):`, fErr?.message);
+      });
     }
-    if (getTabWriteRevision_(ctx.clientName, "client", t) !== startRevByTab[t]) {
-      concurrentUpdatedTabs.push(t);
-      return false;
-    }
-    if (changedSet.has(t) && !wasPersistedToDbImmediate.has(t)) return true;
-    return snapshotClientValuesForDiff_(t, grids[t].values) !== prevSnapshots[t];
-  });
-
-  if (concurrentUpdatedTabs.length > 0) {
-    queuePendingClientTabs_(ctx, concurrentUpdatedTabs);
   }
-
-  await Promise.all(
-    dirtyTabs.map((t) =>
-      saveVirtualTabGrid_(
-        ctx,
-        "client",
-        t,
-        grids[t].values,
-        grids[t].formulas,
-        recordsByTab[t]?.notes_grid || {},
-        { valuesOnly: !changedSet.has(t) || wasPersistedToDbImmediate.has(t) }
-      )
+  const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
+  await recalculateClientPureRelational({
+    clientId: ctx.clientId,
+    clientName: ctx.clientName,
+    persist: true,
+  });
+  invalidateMasterEngineCache(ctx.clientName, "client");
+  await import("./cacheService.js")
+    .then(({ invalidatePmaClientCache }) =>
+      invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
     )
-  );
-
-  const phaseSyncTabs = [...new Set([...allUpdatedTabs, ...dirtyTabs])];
-  const localConcurrentSet = new Set(concurrentUpdatedTabs);
-  const unreconciledVirtualJobTabsLegacy =
-    options?.unreconciledVirtualJobTabs instanceof Set ? options.unreconciledVirtualJobTabs : new Set();
-  const { fullPhase2Tabs, calcsOnlyPhase2Tabs } = resolvePhase2SyncTabsForRecomputePass_({
-    phaseSyncTabs,
-    changedSet,
-    wasPersistedToDbImmediate,
-    unreconciledVirtualJobTabs: unreconciledVirtualJobTabsLegacy,
-    isConcurrentFn: (t) => localConcurrentSet.has(t),
-  });
-  if (fullPhase2Tabs.length > 0) {
-    if (hasDeferredBridgeStructOps_(ctx)) {
-      const { withClientSheetBridgeLock } = await import("./clientSheetBridgeService.js");
-      await withClientSheetBridgeLock(ctx.clientName, async () => {
-        await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs, grids);
-        await drainAndRecordDeferredBridgeStructOps_(ctx);
-      });
-    } else {
-      await syncPhase2RelationalJobsIfEnabled_(ctx, fullPhase2Tabs, grids);
-    }
-  }
-  if (calcsOnlyPhase2Tabs.length > 0) {
-    await syncPhase2RelationalJobCalcsOnlyIfEnabled_(ctx, calcsOnlyPhase2Tabs, grids);
-  }
-  await syncPhase3OperatingInputsIfEnabled_(
-    ctx,
-    phaseSyncTabs.filter((t) => !localConcurrentSet.has(t)),
-    grids,
-    { allowClearAllNotes: Boolean(ctx._suppressBridgeOutbound) }
-  );
-  await syncPhase5FinancialsIfEnabled_(ctx, phaseSyncTabs, grids);
-  if (ctx.clientComputeMode === "shadow") {
-    import("./nativeClientCalcService.js")
-      .then(({ runShadowClientCalcCheck }) => runShadowClientCalcCheck(ctx, phaseSyncTabs, grids))
-      .catch((e) => console.warn("[masterEngineService] Phase 6A shadow check warning:", e?.message));
-  }
-  if (ctx.calcExecMode === "shadow" && ctx.clientComputeMode === "native") {
-    import("./relationalCalcService.js")
-      .then(({ runShadowCalcCheck }) => runShadowCalcCheck(ctx, allUpdatedTabs, grids))
-      .catch((e) => console.warn("[masterEngineService] Phase 7D shadow check warning:", e?.message));
-  }
-  if (ctx.phase9CalcMode === "shadow") {
-    triggerPhase9ShadowCheck_(ctx);
-  }
+    .catch(() => { });
   if (ctx.masterComputeMode === "native") {
     import("./nativeMasterComparisonService.js")
       .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(ctx.clientName))
       .catch(() => { });
   }
-
-  if (dirtyTabs.length > 0) {
-    await import("./cacheService.js")
-      .then(({ invalidatePmaClientCache }) =>
-        invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId)
-      )
-      .catch(() => { });
-    if (ctx.clientSheetId) {
-      const resolveCachedOrMemVals = async (tab) => {
-        if (Array.isArray(grids[tab]?.values) && grids[tab].values.length > 0) return grids[tab].values;
-        const memRec = _gridMemoryCache.get(`${clientKey}::client::${tab}`)?.record;
-        if (Array.isArray(memRec?.values_grid) && memRec.values_grid.length > 0) return memRec.values_grid;
-        const loaded = await getOrLoadVirtualTabGrid_(ctx, "client", tab, rawSheetsApi, { valuesOnly: true });
-        return Array.isArray(loaded?.values_grid) ? loaded.values_grid : [];
-      };
-      Promise.all([
-        resolveCachedOrMemVals("KeyInfo"),
-        resolveCachedOrMemVals("Dashboard"),
-        resolveCachedOrMemVals("Year0Data"),
-      ])
-        .then(async ([keyInfoValues, dashboardValues, year0Values]) => {
-          if (!dashboardValues.length) return;
-          const { warmPortalHomeFromVirtualGrids } = await import("./portalDataService.js");
-          await warmPortalHomeFromVirtualGrids({
-            clientSheetId: ctx.clientSheetId,
-            clientName: ctx.clientName,
-            keyInfoValues,
-            dashboardValues,
-            year0Values,
-          });
-        })
-        .catch(() => { });
-    }
-  }
-
-  // Refresh memory cache TTL for all loaded tabs of this client so consecutive operations stay warm
-  const refreshedExpiry = Date.now() + GRID_CACHE_TTL_MS;
-  for (const tabName of CORE_CLIENT_TABS) {
-    const cacheKey = `${clientKey}::client::${tabName}`;
-    const entry = _gridMemoryCache.get(cacheKey);
-    if (entry) {
-      entry.expiresAt = refreshedExpiry;
-    }
-  }
-
-  // Sync Stage 4 normalized mirror tables only when explicitly enabled (paused by default)
-  if (shouldSyncNormalizedMirrorTables()) {
-    const changedTabList = [...new Set([...allUpdatedTabs, ...dirtyTabs])];
-    syncStructuredClientTablesFromGrids_(ctx, grids, changedTabList).catch((e) =>
-      console.warn("[masterEngineService] Stage 4 relational sync warning:", e.message)
-    );
-  }
-
   if (
     !ctx._suppressBridgeOutbound &&
     ctx.clientMode === "supabase" &&
     ctx.sheetBridgeMode &&
     ctx.sheetBridgeMode !== "off"
   ) {
-    const bridgeTabs = [...new Set([...allUpdatedTabs, ...dirtyTabs])];
-    await drainAndRecordDeferredBridgeStructOps_(ctx);
-    if (bridgeTabs.length > 0) {
-      import("./clientSheetBridgeService.js")
-        .then(({ scheduleOutboundSheetBridgeSync }) =>
-          scheduleOutboundSheetBridgeSync(ctx.clientName, bridgeTabs)
-        )
-        .catch(() => { });
-    }
+    import("./clientSheetBridgeService.js")
+      .then(({ scheduleOutboundSheetBridgeSync }) =>
+        scheduleOutboundSheetBridgeSync(ctx.clientName, allUpdatedTabs)
+      )
+      .catch(() => { });
   }
-  const masterCompTabs = phaseSyncTabs.filter((t) => MASTER_COMP_AFFECTING_CLIENT_TABS.has(t));
+  const masterCompTabsP9 = allUpdatedTabs.filter((t) => MASTER_COMP_AFFECTING_CLIENT_TABS.has(t));
   return {
-    affectsMasterComparisons: masterCompTabs.length > 0,
-    masterCompDomains: masterCompTabs.length > 0 ? mapClientTabsToMasterCompDomains_(masterCompTabs) : [],
+    affectsMasterComparisons: masterCompTabsP9.length > 0,
+    masterCompDomains: masterCompTabsP9.length > 0 ? mapClientTabsToMasterCompDomains_(masterCompTabsP9) : [],
+    phase9CalcMode: "pure_relational",
   };
 }

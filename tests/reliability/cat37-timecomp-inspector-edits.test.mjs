@@ -15,8 +15,10 @@ const {
 } = await import("../../services/masterEngineService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
-const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
+const {
+  invalidateClientNativeMasterCompCache,
+  loadPersistedOrEvaluateMasterComparisonTab,
+} = await import("../../services/nativeMasterComparisonService.js");
 const {
   reconcileClientMasterIngestionFromGrids,
   invalidateClientRelationalMasterCache,
@@ -162,48 +164,6 @@ function makeTimeCompFixture() {
     },
   ];
 
-  fixture.tables.pulse_master_comparisons = [
-    {
-      id: makeSyntheticUuid(9721),
-      client_id: fixture.clientId,
-      client_name: fixture.clientName,
-      comparison_type: "pl_comp",
-      mode_label: "native",
-      discrepancy_count: 0,
-      secondary_discrepancy_count: 0,
-      scanned_count: 0,
-      rows_grid: [["PLComp"]],
-      summary_meta: {},
-      computed_at: "2026-12-01T00:00:00.000Z",
-    },
-    {
-      id: makeSyntheticUuid(9722),
-      client_id: fixture.clientId,
-      client_name: fixture.clientName,
-      comparison_type: "time_comp",
-      mode_label: "native",
-      discrepancy_count: 0,
-      secondary_discrepancy_count: 0,
-      scanned_count: 2,
-      rows_grid: [["TimeComp stale"]],
-      summary_meta: {},
-      computed_at: "2026-11-30T00:00:00.000Z",
-    },
-    {
-      id: makeSyntheticUuid(9723),
-      client_id: fixture.clientId,
-      client_name: fixture.clientName,
-      comparison_type: "master_outgoings",
-      mode_label: "native",
-      discrepancy_count: 0,
-      secondary_discrepancy_count: 0,
-      scanned_count: 0,
-      rows_grid: [["Outgoings"]],
-      summary_meta: {},
-      computed_at: "2026-12-01T00:00:00.000Z",
-    },
-  ];
-
   fixture.tables.accounting_invoices = [];
   fixture.tables.accounting_direct_costs = [];
   fixture.tables.accounting_pl_lines = [];
@@ -226,7 +186,6 @@ function makeStrictTimeCompHarness(fixture) {
   invalidateMasterEngineCache();
   invalidateClientRelationalFinancialsCache();
   invalidateTenantKeyInfoCache();
-  invalidateClientNativeCalcCache();
   invalidateClientNativeMasterCompCache();
   invalidateClientRelationalMasterCache();
 
@@ -325,14 +284,9 @@ test("Cat37.1: TimeComp staff row edit persists to time_entries_raw, recomputes 
   assert.equal(projMonthRows.length, 1, "project_month row preserved");
   assert.equal(staffCfg12?.raw_row?.[12], 140, "time_entries_raw staff_config row 12 persisted 140");
 
-  const { data: compRow } = await supabase
-    .from("pulse_master_comparisons")
-    .select("rows_grid")
-    .eq("client_id", fixture.clientId)
-    .eq("comparison_type", "time_comp")
-    .maybeSingle();
-  assert.equal(compRow?.rows_grid?.[11]?.[12], 140, "pulse_master_comparisons time_comp persisted 140");
-  assert.equal(compRow?.rows_grid?.[9]?.[12], 220, "pulse_master_comparisons time_comp persisted new total 220");
+  const tcAfter = await loadPersistedOrEvaluateMasterComparisonTab(fixture.clientName, "TimeComp");
+  assert.equal(tcAfter?.[11]?.[12], 140, "TimeComp direct evaluation reflects new M12 billable hours 140");
+  assert.equal(tcAfter?.[9]?.[12], 220, "TimeComp direct evaluation reflects new total 220");
 
   // Verify unrelated pulse_master_sync_configs columns remained 100% untouched
   const { data: cfgRow } = await supabase

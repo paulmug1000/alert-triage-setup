@@ -2834,9 +2834,6 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
       persist: true,
     });
     await Promise.allSettled([
-      import("./nativeClientCalcService.js").then(({ invalidateClientNativeCalcCache }) =>
-        invalidateClientNativeCalcCache(targetClientName)
-      ),
       import("./relationalMasterService.js").then(({ invalidateClientRelationalMasterCache }) =>
         invalidateClientRelationalMasterCache(targetClientName)
       ),
@@ -3824,6 +3821,7 @@ export async function provisionNewClientSystem({
   if (isSupabaseConfigured()) {
     try {
       const sb = getSupabaseAdmin();
+      const isPureSupabaseOnboarding = clientMode === "supabase" && masterMode === "supabase";
       const { data: insertedClient, error: clientUpsertErr } = await sb
         .from("clients")
         .upsert({
@@ -3833,6 +3831,36 @@ export async function provisionNewClientSystem({
           client_mode: clientMode,
           master_mode: masterMode,
           automator_exec_mode: "native",
+          ...(isPureSupabaseOnboarding
+            ? {
+                jobs_mode: "relational",
+                jobs_read_mode: "relational",
+                jobs_write_mode: "relational_direct",
+                inputs_mode: "relational",
+                inputs_read_mode: "relational",
+                financials_mode: "relational",
+                financials_read_mode: "relational",
+                master_ingestion_mode: "relational",
+                master_read_mode: "relational",
+                recon_mode: "relational",
+                recon_read_mode: "relational",
+                client_compute_mode: "native",
+                master_compute_mode: "native",
+                connector_pull_mode: "native",
+                sync_orchestrator_mode: "native",
+                comparison_exec_mode: "relational",
+                proactive_exec_mode: "relational",
+                calc_exec_mode: "relational",
+                phase8_mode: "pure_relational",
+                phase9_calc_mode: "pure_relational",
+                bridge_codec_mode: "direct_sql",
+                grid_storage_retired: true,
+                grid_retired_at: now,
+              }
+            : {
+                grid_storage_retired: false,
+                grid_retired_at: null,
+              }),
           client_sheet_id: clientSheetId,
           client_sheet_url: clientUrl,
           master_sheet_id: masterSheetId,
@@ -3841,8 +3869,6 @@ export async function provisionNewClientSystem({
           recon_sheet_url: reconUrl,
           backup_sheet_url: backupUrl,
           drive_folder_id: folderId,
-          grid_storage_retired: false,
-          grid_retired_at: null,
           metadata: {
             setupMode: true,
             requestConnections: hasSelectedTools,
@@ -3851,6 +3877,14 @@ export async function provisionNewClientSystem({
             accountingTool: accountingTool || "None",
             crmTool: crmTool || "None",
             crmDrives: crmDrives || "NA",
+            ...(isPureSupabaseOnboarding
+              ? {
+                  bridge_codec_mode: "direct_sql",
+                  stage1_read_mode: "pure_entity",
+                  stage2_write_mode: "pure_entity",
+                  stage3_automator_mode: "pure_entity",
+                }
+              : {}),
           },
         }, { onConflict: "normalized_key" })
         .select("id")

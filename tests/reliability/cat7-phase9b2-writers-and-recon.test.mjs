@@ -524,9 +524,9 @@ test("Recon Regression #4: autoReconcileClientBankTransactions skips uncompleted
   assert.deepEqual(resB.reconciledMonths, []);
 });
 
-test("Recon Regression #5: nativeOutgoingsSyncService no longer passes skipSheetWrite: ctx.reconMode === 'relational'", () => {
+test("Recon Regression #5: pureOutgoingsAutomatorService no longer passes skipSheetWrite: ctx.reconMode === 'relational'", () => {
   const outSrc = fs.readFileSync(
-    path.join(process.cwd(), "services/nativeOutgoingsSyncService.js"),
+    path.join(process.cwd(), "services/automators/pureOutgoingsAutomatorService.js"),
     "utf8"
   );
   assert.equal(/skipSheetWrite:\s*ctx\.reconMode\s*===\s*"relational"/.test(outSrc), false);

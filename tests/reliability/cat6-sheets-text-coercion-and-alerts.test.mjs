@@ -16,7 +16,7 @@ const {
 } = await import("../../services/clientSheetBridgeService.js");
 const {
   normalizeCellForStorage,
-} = await import("../../services/gasRuntime/sheetValueUtils.js");
+} = await import("../../services/utils/sheetValueUtils.js");
 const {
   NativeGridTab,
 } = await import("../../services/nativeGridWorkspace.js");

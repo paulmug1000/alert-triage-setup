@@ -153,7 +153,7 @@ export async function buildPortalCashPayload({
       loadRelationalFinancialGrids(sbCtx, ["Cash"], {
         includeCashAdjustments: true,
       }),
-      forceMode !== "grid" ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
+      (sbCtx?.gridStorageRetired === true || forceMode !== "grid") ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
     ]);
     if (tabs.Cash || rolling || isPureRel) {
       usedRel = true;

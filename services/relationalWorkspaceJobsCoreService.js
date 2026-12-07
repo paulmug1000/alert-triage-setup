@@ -1,7 +1,7 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetsClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
-import { normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
+import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import {
   isJobCostingStyle,
   isJobCostingColJLikelihoodFormula,
@@ -2181,48 +2181,6 @@ export async function reconcileAndPersistJobSlotsDirect_({
   });
   if (mutRes?.abortHandledFalse) return { handled: false };
   if (mutRes?.shortCircuitResult) return mutRes.shortCircuitResult;
-
-  // Evaluate any active "=" formulas (e.g. JobCosting =if(I2=0,"",I2)) in memory before slot normalization
-  let hasActiveIsoFormula = false;
-  for (let r0 = 1; r0 < formulasGrid.length && !hasActiveIsoFormula; r0++) {
-    const fRow = formulasGrid[r0];
-    if (!Array.isArray(fRow)) continue;
-    for (let c0 = 0; c0 < fRow.length; c0++) {
-      if (typeof fRow[c0] === "string" && fRow[c0].trim().startsWith("=")) {
-        hasActiveIsoFormula = true;
-        break;
-      }
-    }
-  }
-  if (hasActiveIsoFormula) {
-    const beforeEvalValues = valuesGrid.map((r) => (Array.isArray(r) ? [...r] : []));
-    const { evaluateJobCostingTabFormulasInMemory } = await import("./nativeGridWorkspace.js");
-    const evalTabObj = {
-      name: tabName,
-      valuesGrid: valuesGrid.map((r) => (Array.isArray(r) ? [...r] : [])),
-      formulasGrid,
-      notesGrid,
-    };
-    await evaluateJobCostingTabFormulasInMemory(sbCtx, {}, evalTabObj, { maxRow1: valuesGrid.length + 2 }).catch(() => false);
-    const evaluatedGrid = evalTabObj.valuesGrid || [];
-    for (let r0 = 1; r0 < evaluatedGrid.length; r0++) {
-      ensureRowLen(r0);
-      const eRow = evaluatedGrid[r0] || [];
-      const fRow = formulasGrid[r0] || [];
-      const prevRow = beforeEvalValues[r0] || [];
-      for (let c0 = 0; c0 < eRow.length; c0++) {
-        let nextV = eRow[c0];
-        if (typeof fRow[c0] === "string" && fRow[c0].trim().startsWith("=")) {
-          const prevV = prevRow[c0];
-          if (isSheetErrorCellVal_(nextV) && prevV !== undefined && prevV !== null && prevV !== "" && !isSheetErrorCellVal_(prevV)) {
-            nextV = prevV;
-          }
-        }
-        valuesGrid[r0][c0] = nextV;
-      }
-    }
-    group.parentRow = valuesGrid[1];
-  }
 
   const kindsToNorm =
     normalizeKind === "both"

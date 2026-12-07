@@ -16,23 +16,9 @@ import path from "path";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
   resolveSupabaseSheetContext,
-  getOrLoadVirtualTabGrid_,
   invalidateMasterEngineCache,
 } from "./masterEngineService.js";
-import {
-  evaluateOutgoingsMasterTab,
-  evaluateInvAppList,
-  evaluateInvDashList,
-  evaluateInvComp,
-  evaluateJnlAppList,
-  evaluateDirDashList,
-  evaluateDirComp,
-  evaluateCRMList,
-  evaluateCRMComp,
-  evaluateKeyInfoAndPLComp,
-  evaluateTimeComp,
-  compactGrid2D,
-} from "./gasRuntime/masterFormulaEngine.js";
+import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 
 export const PHASE4_RAW_INGESTION_TABS = [
@@ -1687,23 +1673,9 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
 
   const gridsMap = {};
   const gridsOverride = options?.gridsOverride && typeof options.gridsOverride === "object" ? options.gridsOverride : null;
-  await Promise.all(
-    [...tabsToLoad].map(async (t) => {
-      if (gridsOverride && Array.isArray(gridsOverride[t])) {
-        gridsMap[t] = gridsOverride[t];
-        return;
-      }
-      const strictNative = Boolean(ctx.gridStorageRetired || ctx.connectorPullMode === "native");
-      let rec = null;
-      try {
-        rec = await getOrLoadVirtualTabGrid_(ctx, "master", t, null);
-      } catch (err) {
-        if (strictNative) throw err;
-        rec = null;
-      }
-      gridsMap[t] = Array.isArray(rec?.values_grid) ? rec.values_grid : [];
-    })
-  );
+  for (const t of tabsToLoad) {
+    gridsMap[t] = gridsOverride && Array.isArray(gridsOverride[t]) ? gridsOverride[t] : [];
+  }
 
   const summary = {
     clientName: ctx.clientName,
@@ -2064,14 +2036,9 @@ async function loadInMemoryBundleForClient_(ctx, gridsOverride = null) {
       gridsMap[t] = clone2D_(gridsOverride[t] || []);
     }
   } else {
-    await Promise.all(
-      tabsToLoad.map(async (t) => {
-        const rec = await getOrLoadVirtualTabGrid_(ctx, "master", t, null, {
-          skipNativeMasterCompRecompute: true,
-        }).catch(() => null);
-        gridsMap[t] = clone2D_(rec?.values_grid || []);
-      })
-    );
+    for (const t of tabsToLoad) {
+      gridsMap[t] = [];
+    }
   }
   const config = extractMasterSyncConfigFromGrids(ctx.clientId, ctx.clientName, gridsMap);
   const invParsed = parseInvFromAppGrid({
@@ -2454,89 +2421,28 @@ export async function reconstructRelationalMasterTabFromBundle(bundle, tabName, 
     }
   }
 
-  const loadMasterContextGrid_ = async (t) => {
-    if (bundle.rawGridsOverride && bundle.rawGridsOverride[t]) {
-      return clone2D_(bundle.rawGridsOverride[t]);
+  const phase7aTabs = new Set(["InvAppList", "InvDashList", "InvComp", "JnlAppList", "DirDashList", "DirComp", "CRMList", "CRMComp"]);
+  if (phase7aTabs.has(tabName)) {
+    const { serializeRelationalComparisonToGrid } = await import("./relationalComparisonEngine.js");
+    const grid = await serializeRelationalComparisonToGrid(ctx, tabName, {
+      source: bundle?.source === "in_memory" ? "in_memory" : "db",
+    });
+    if (Array.isArray(grid)) {
+      bundle.evaluatedTabsCache?.set(tabName, grid);
+      return clone2D_(grid);
     }
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", t, null).catch(() => null);
-    return clone2D_(rec?.values_grid || []);
-  };
-
-  const grids = {
-    ...rawTabs,
-    ...buildMasterComparisonSeedGridsFromBundle(bundle),
-  };
-
-  const needsCrm = tabName === "CRMList" || tabName === "CRMComp";
-  const needsInv = tabName === "InvAppList" || tabName === "InvDashList" || tabName === "InvComp";
-  const needsDir = tabName === "JnlAppList" || tabName === "DirDashList" || tabName === "DirComp";
-  const needsPl = tabName === "PLComp";
-  const needsTime = tabName === "TimeComp";
-
-  grids.KeyInfo = await loadMasterContextGrid_("KeyInfo");
-
-  if (needsCrm) {
-    const [da, cc, pc] = await Promise.all([
-      loadMasterContextGrid_("DataChgAlert"),
-      loadMasterContextGrid_("ConfCalcs"),
-      loadMasterContextGrid_("PipeCalcs"),
-    ]);
-    grids.DataChgAlert = da;
-    grids.ConfCalcs = cc;
-    grids.PipeCalcs = pc;
-    evaluateCRMList(grids);
-    evaluateCRMComp(grids);
-    bundle.evaluatedTabsCache?.set("CRMList", grids.CRMList);
-    bundle.evaluatedTabsCache?.set("CRMComp", grids.CRMComp);
   }
-  if (needsInv) {
-    grids.ConfCalcs = await loadMasterContextGrid_("ConfCalcs");
-    evaluateInvAppList(grids);
-    evaluateInvDashList(grids);
-    evaluateInvComp(grids);
-    bundle.evaluatedTabsCache?.set("InvAppList", grids.InvAppList);
-    bundle.evaluatedTabsCache?.set("InvDashList", grids.InvDashList);
-    bundle.evaluatedTabsCache?.set("InvComp", grids.InvComp);
-  }
-  if (needsDir) {
-    const [cc, outG, outNg] = await Promise.all([
-      loadMasterContextGrid_("ConfCalcs"),
-      loadMasterContextGrid_("Outgoings"),
-      loadMasterContextGrid_("OutgNotes"),
-    ]);
-    grids.ConfCalcs = cc;
-    grids.Outgoings = outG;
-    grids.OutgNotes = outNg;
-    evaluateJnlAppList(grids);
-    evaluateDirDashList(grids);
-    evaluateDirComp(grids);
-    bundle.evaluatedTabsCache?.set("JnlAppList", grids.JnlAppList);
-    bundle.evaluatedTabsCache?.set("DirDashList", grids.DirDashList);
-    bundle.evaluatedTabsCache?.set("DirComp", grids.DirComp);
-  }
-  if (needsPl) {
-    const [outG, plAddsG, reconPlAddsRec] = await Promise.all([
-      loadMasterContextGrid_("Outgoings"),
-      loadMasterContextGrid_("PLAdds"),
-      ctx?.reconSheetId
-        ? getOrLoadVirtualTabGrid_(ctx, "recon", "PLAdds", null).catch(() => null)
-        : Promise.resolve(null),
-    ]);
-    grids.Outgoings = outG;
-    grids.PLAdds = plAddsG;
-    if (Array.isArray(reconPlAddsRec?.values_grid) && reconPlAddsRec.values_grid.length > 0) {
-      grids.ReconPLAdds = clone2D_(reconPlAddsRec.values_grid);
+  if (tabName === "PLComp" || tabName === "TimeComp" || tabName === "Outgoings") {
+    const { evaluateStage1MasterComparisonTabDirect } = await import("./relationalMasterPlTimeService.js");
+    const grid = await evaluateStage1MasterComparisonTabDirect(ctx, tabName, {
+      masterBundle: bundle,
+    });
+    if (Array.isArray(grid)) {
+      bundle.evaluatedTabsCache?.set(tabName, grid);
+      return clone2D_(grid);
     }
-    evaluateOutgoingsMasterTab(grids);
-    evaluateKeyInfoAndPLComp(grids, { clientSheetId: ctx?.clientSheetId || "" });
-    bundle.evaluatedTabsCache?.set("PLComp", grids.PLComp);
   }
-  if (needsTime) {
-    evaluateTimeComp(grids);
-    bundle.evaluatedTabsCache?.set("TimeComp", grids.TimeComp);
-  }
-
-  return clone2D_(grids[tabName] || []);
+  return clone2D_(rawTabs[tabName] || []);
 }
 
 // ============================================================================
@@ -2724,39 +2630,25 @@ export async function verifyRelationalMasterParity({
   const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = { clientId: cl.id, clientName: cl.client_name };
-      const connMode = String(cl.connector_pull_mode || cl.metadata?.connector_pull_mode || "grid_gas").toLowerCase();
       const canUseDb =
         schema.schemaReady &&
         (source === "db" ||
           (source === "auto" && Boolean(cl.metadata?.relational_master_state?.lastBackfilledAt)));
-
       const bundle = await preloadClientRelationalMasterBundle(ctx, {
         source: canUseDb ? "db" : "in_memory",
       });
       const relRawTabs = buildBaseRawMasterTabsFromBundle(bundle);
-      let referenceTabs = null;
-      if (connMode === "native") {
-        // Phase 6E zero-grid: round-trip SQL bundle -> raw tabs -> in-memory model -> raw tabs (zero master_sheet_grids reads)
-        const roundTripBundle = await preloadClientRelationalMasterBundle(
-          { ...ctx, connectorPullMode: "native" },
-          {
-            source: "in_memory",
-            gridsOverride: {
-              ...relRawTabs,
-              KeyInfo: bundle.config?.master_key_info_grid || [],
-            },
-          }
-        ).catch(() => null);
-        referenceTabs = roundTripBundle ? buildBaseRawMasterTabsFromBundle(roundTripBundle) : relRawTabs;
-      } else {
-        referenceTabs = {};
-        await Promise.all(
-          PHASE4_RAW_INGESTION_TABS.map(async (t) => {
-            const rec = await getOrLoadVirtualTabGrid_(ctx, "master", t, null).catch(() => null);
-            referenceTabs[t] = rec?.values_grid || [];
-          })
-        );
-      }
+      const roundTripBundle = await preloadClientRelationalMasterBundle(
+        { ...ctx, connectorPullMode: "native" },
+        {
+          source: "in_memory",
+          gridsOverride: {
+            ...relRawTabs,
+            KeyInfo: bundle.config?.master_key_info_grid || [],
+          },
+        }
+      ).catch(() => null);
+      const referenceTabs = roundTripBundle ? buildBaseRawMasterTabsFromBundle(roundTripBundle) : relRawTabs;
 
       let totalMismatchCount = 0;
       const sampleMismatches = [];
@@ -2861,53 +2753,15 @@ export async function verifyRelationalMasterReadParity({
         source: canUseDb ? "db" : "in_memory",
       });
 
-      let baseGridsA = {};
-      if (masterComputeMode === "native") {
-        const { evaluateNativeMasterComparisonsInMemory } = await import("./nativeMasterComparisonService.js");
-        const nat = await evaluateNativeMasterComparisonsInMemory(ctx, { source: "db" });
-        baseGridsA = nat?.grids || {};
-      } else {
-        const baseContextTabs = [
-          "KeyInfo",
-          "DataChgAlert",
-          "ConfCalcs",
-          "PipeCalcs",
-          "Outgoings",
-          "OutgNotes",
-          "PLAdds",
-          ...ALL_PHASE4_MASTER_TABS,
-        ];
-        await Promise.all(
-          baseContextTabs.map(async (t) => {
-            const rec = await getOrLoadVirtualTabGrid_(ctx, "master", t, null).catch(() => null);
-            baseGridsA[t] = clone2D_(rec?.values_grid || []);
-          })
-        );
-        if (ctx.reconSheetId) {
-          const rPa = await getOrLoadVirtualTabGrid_(ctx, "recon", "PLAdds", null).catch(() => null);
-          if (Array.isArray(rPa?.values_grid) && rPa.values_grid.length > 0) {
-            baseGridsA.ReconPLAdds = clone2D_(rPa.values_grid);
-          }
-        }
-
-        evaluateOutgoingsMasterTab(baseGridsA);
-        evaluateInvAppList(baseGridsA);
-        evaluateInvDashList(baseGridsA);
-        evaluateInvComp(baseGridsA);
-        evaluateJnlAppList(baseGridsA);
-        evaluateDirDashList(baseGridsA);
-        evaluateDirComp(baseGridsA);
-        evaluateCRMList(baseGridsA);
-        evaluateCRMComp(baseGridsA);
-        evaluateKeyInfoAndPLComp(baseGridsA);
-        evaluateTimeComp(baseGridsA);
-      }
+      const { evaluateNativeMasterComparisonsInMemory } = await import("./nativeMasterComparisonService.js");
+      const nat = await evaluateNativeMasterComparisonsInMemory(ctx, { source: canUseDb ? "db" : "in_memory" });
+      const baseGridsA = nat?.grids || {};
 
       let mismatchCount = 0;
       const sampleMismatches = [];
       for (const t of READ_PARITY_TABS) {
         const relGrid = await reconstructRelationalMasterTabFromBundle(bundle, t, ctx);
-        const { mismatchCount: mCnt, diffs } = diff2DGrids_(t, baseGridsA[t], relGrid, 4);
+        const { mismatchCount: mCnt, diffs } = diff2DGrids_(t, baseGridsA[t] || [], relGrid, 4);
         mismatchCount += mCnt;
         if (sampleMismatches.length < 10) sampleMismatches.push(...diffs);
       }

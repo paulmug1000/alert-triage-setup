@@ -398,133 +398,18 @@ async function main() {
       .eq("month_key", monthKey)
       .limit(1);
 
-    const { data: masterReconRows } = await sb
-      .from("master_sheet_grids")
-      .select("values_grid")
-      .eq("client_id", item.clientId)
-      .eq("sheet_role", "recon")
-      .eq("tab_name", monthKey)
-      .limit(1);
-
-    const reconGrid = masterReconRows?.[0]?.values_grid;
-    if (Array.isArray(reconGrid) && coord) {
-      const headerCell = reconGrid[coord.r0 - 1]?.[coord.c0] ?? reconGrid[0]?.[coord.c0] ?? reconGrid[1]?.[coord.c0] ?? "";
-      const rowLabel = reconGrid[coord.r0]?.[0] ?? reconGrid[coord.r0]?.[coord.c0 - 1] ?? "";
-      numericVal = reconGrid[coord.r0]?.[coord.c0] ?? null;
-      labelGuess = `grid[${coord.col}${coord.row1}] header=${JSON.stringify(headerCell)} rowLabel=${JSON.stringify(rowLabel)} val=${JSON.stringify(numericVal)}`;
-    } else if (periodRows?.[0]) {
+    if (periodRows?.[0]) {
       labelGuess = `bank_recon_periods summary=${JSON.stringify(periodRows[0])}`;
     } else {
-      labelGuess = `Recon '${monthKey}'!${cellCoord} (no recon grid snapshot cached; period row absent)`;
+      labelGuess = `Recon '${monthKey}'!${cellCoord} (period row absent)`;
     }
     reconDetails.push({ ...item, monthKey, cellCoord, labelGuess });
   }
 
-  // 3. Fleet Blueprint Structural Diff Audit (one client at a time, 18 CORE_FINANCIAL_CALC_TABS)
-  const blueprintSignaturesByTab = new Map();
-  const blueprintClientStats = [];
-
-  for (const c of activeClients) {
-    const { data: bps, error: bpErr } = await sb
-      .from("pulse_client_tab_blueprints")
-      .select("id, client_id, tab_name, row_count, col_count, base_values_grid, formulas_blueprint, notes_meta, blueprint_format_version")
-      .eq("client_id", c.id)
-      .in("tab_name", CORE_FINANCIAL_CALC_TABS);
-
-    if (bpErr) {
-      blueprintClientStats.push({ clientName: c.client_name, error: bpErr.message });
-      continue;
-    }
-
-    const clientEntry = { clientName: c.client_name, tabsCount: (bps || []).length, totalFormulaCells: 0 };
-    for (const bp of bps || []) {
-      const mockRec = {
-        row_count: bp.row_count || 0,
-        col_count: bp.col_count || 0,
-        values_grid: Array.isArray(bp.base_values_grid) ? bp.base_values_grid : [],
-        formulas_grid: Array.isArray(bp.formulas_blueprint) ? bp.formulas_blueprint : [],
-        notes_grid: bp.notes_meta && typeof bp.notes_meta === "object" ? { ...bp.notes_meta } : {},
-      };
-      // Expand first ~300 rows if huge so ConfCalcs/Confirmed scan stays fast yet complete on structural formulas
-      expandClientTabFromStorage_(mockRec, bp.tab_name);
-      const fGrid = mockRec.formulas_grid || [];
-      let tabFormulaCount = 0;
-
-      if (!blueprintSignaturesByTab.has(bp.tab_name)) {
-        blueprintSignaturesByTab.set(bp.tab_name, new Map());
-      }
-      const tabCellMap = blueprintSignaturesByTab.get(bp.tab_name);
-
-      // Focus structural comparison on header + control + canonical rows:
-      // For Confirmed/Pipeline/ConfCalcs/PipeCalcs, rows 0..35 are enough because rows 1..5000 are R1C1 shifted copies
-      const maxInspectRows =
-        bp.tab_name === "Confirmed" ||
-        bp.tab_name === "Pipeline" ||
-        bp.tab_name === "ConfCalcs" ||
-        bp.tab_name === "PipeCalcs"
-          ? Math.min(fGrid.length, 30)
-          : Math.min(fGrid.length, 400);
-
-      for (let r0 = 0; r0 < maxInspectRows; r0++) {
-        const row = fGrid[r0];
-        if (!Array.isArray(row)) continue;
-        for (let c0 = 0; c0 < row.length; c0++) {
-          const cell = row[c0];
-          if (typeof cell !== "string" || !cell.startsWith("=")) continue;
-          tabFormulaCount++;
-          const coordKey = `${r0 + 1}:${colLetterToIdx0(String(c0)) >= 0 ? c0 : c0}`; // r1:c0
-          const sig = canonicalizeFormulaSignature(cell, r0, c0);
-          if (!tabCellMap.has(coordKey)) tabCellMap.set(coordKey, new Map());
-          const sigMap = tabCellMap.get(coordKey);
-          if (!sigMap.has(sig)) sigMap.set(sig, { sampleRaw: cell, clients: [] });
-          sigMap.get(sig).clients.push(c.client_name);
-        }
-      }
-      clientEntry.totalFormulaCells += tabFormulaCount;
-    }
-    blueprintClientStats.push(clientEntry);
-  }
-
-  // Analyze divergences from fleet consensus
+  // 3. Blueprint Structural Diff Audit retired in Stage 4C-2b
   const tabDivergenceSummary = [];
   for (const tabName of CORE_FINANCIAL_CALC_TABS) {
-    const cellMap = blueprintSignaturesByTab.get(tabName);
-    if (!cellMap) {
-      tabDivergenceSummary.push({ tabName, cellsWithFormulas: 0, consensusCells: 0, divergentCoords: 0, samples: [] });
-      continue;
-    }
-    let consensusCells = 0;
-    let divergentCoords = 0;
-    const sampleDiffs = [];
-    for (const [coordKey, sigMap] of cellMap.entries()) {
-      if (sigMap.size === 1) {
-        consensusCells++;
-      } else {
-        divergentCoords++;
-        if (sampleDiffs.length < 8) {
-          const sorted = [...sigMap.entries()].sort((a, b) => b[1].clients.length - a[1].clients.length);
-          const [topSig, topInfo] = sorted[0];
-          const minority = sorted.slice(1).map(([sig, info]) => ({
-            clients: info.clients,
-            sampleRaw: info.sampleRaw,
-            sig: sig.slice(0, 120),
-          }));
-          sampleDiffs.push({
-            coordKey,
-            majorityCount: topInfo.clients.length,
-            majoritySample: topInfo.sampleRaw.slice(0, 120),
-            minority,
-          });
-        }
-      }
-    }
-    tabDivergenceSummary.push({
-      tabName,
-      cellsWithFormulas: cellMap.size,
-      consensusCells,
-      divergentCoords,
-      samples: sampleDiffs,
-    });
+    tabDivergenceSummary.push({ tabName, cellsWithFormulas: 0, consensusCells: 0, divergentCoords: 0, samples: [] });
   }
 
   // 4. Build Markdown Report

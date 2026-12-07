@@ -15,7 +15,6 @@ import {
 const { invalidateMasterEngineCache, resolveSupabaseSheetContext } = await import(
   "../../services/masterEngineService.js"
 );
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { pushSupabaseClientToSheet, checkAndSyncClientSheetBridge } = await import("../../services/clientSheetBridgeService.js");
 const {
   allocateSheetRowsAtomic,
@@ -132,7 +131,6 @@ test("F2.1 (Guarded): checkAndSyncClientSheetBridge preserves _externalLinks pro
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   await checkAndSyncClientSheetBridge(clientName, { direction: "both", force: true });
 
@@ -179,7 +177,6 @@ test("F2.2 (Guarded): allocateSheetRowsAtomic JS fallback paginates past row 1,0
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   const ctx = await resolveSupabaseSheetContext({
     clientName: fixture.clientName,
@@ -329,6 +326,40 @@ test("F2.3 (Guarded): loadDomainContextData_, handleGetInvoicesInbox, and getExt
         }),
       ],
       pulse_jobs: pulseJobs,
+      pulse_job_invoices: [
+        {
+          id: makeSyntheticUuid(25001),
+          client_id: clientId,
+          client_name: clientName,
+          job_id: makeSyntheticUuid(23001),
+          row_offset: 0,
+          slot_index: 0,
+          slot_order: 0,
+          amount: 500,
+          of_which_recharged: 0,
+          invoice_ref: "MISSING-ROW3",
+          send_date: "01-Jan-26",
+          days_to_pay: 30,
+          status: "Sent",
+          is_placeholder: false,
+        },
+        {
+          id: makeSyntheticUuid(25002),
+          client_id: clientId,
+          client_name: clientName,
+          job_id: makeSyntheticUuid(23000 + 1004),
+          row_offset: 0,
+          slot_index: 0,
+          slot_order: 0,
+          amount: 500,
+          of_which_recharged: 0,
+          invoice_ref: "INV-1005",
+          send_date: "01-Jan-26",
+          days_to_pay: 30,
+          status: "Sent",
+          is_placeholder: false,
+        },
+      ],
       accounting_invoices: accountingInvoices,
       pulse_master_sync_configs: [
         {
@@ -376,7 +407,6 @@ test("F2.3 (Guarded): loadDomainContextData_, handleGetInvoicesInbox, and getExt
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // 1. getExternalSheetLinksMapForClient paginates all 1,005 linked rows
   const linksMap = await getExternalSheetLinksMapForClient(clientId);
@@ -500,7 +530,6 @@ test("F2.4 (Guarded): reconcileClientRelationalJobsFromGrids aborts before delet
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // Inject failure on pulse_notes.update during promoRemap
   supabase.__failNext({
@@ -606,7 +635,6 @@ test("F2.5 (Guarded): backfillPhase8Foundation paginates pulse_retainer_periods 
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // 1. preloadClientRelationalProactiveBundle paginates pulse_employees & pulse_outgoing_items past 1,000 rows
   const proactiveBundle = await preloadClientRelationalProactiveBundle(clientName, {

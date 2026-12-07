@@ -65,7 +65,7 @@ import {
   evaluateCrmPreCommitDuplicateAndSpikeGuard,
   snapshotEntityJobsForCrmBreaker,
 } from "../crmWriteCircuitBreaker.js";
-import { formatGasDate } from "../gasRuntime/sheetValueUtils.js";
+import { formatGasDate } from "../utils/sheetValueUtils.js";
 import { DEFAULT_STALE_PUSH_DAYS, parseStalePushDays, toSheetDateFormat } from "../../utils/helpers.js";
 import {
   computeInclusiveRetainerMonths_,

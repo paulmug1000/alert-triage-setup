@@ -4,7 +4,7 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { extractSheetIdFromUrl } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
-import { normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
+import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import { toSheetDateFormat, parseAccountingFloat } from "../utils/helpers.js";
 import { projectPhase8ModelToTabGrid } from "./relationalJobsService.js";
 import { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle } from "./relationalInputsService.js";

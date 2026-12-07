@@ -906,11 +906,33 @@ export function rebalanceJobExpensePlaceholders({
       }
     }
 
+    const coveredOffsets = new Set(sortedPeriods.map((p) => (Number(p.period_index) || 0) + 1));
+    const extraOffsets = new Set();
+    for (const e of curExps) {
+      const off = Number(e.row_offset);
+      if (!e.retainer_period_id && Number.isInteger(off) && off >= 1 && !coveredOffsets.has(off)) {
+        extraOffsets.add(off);
+      }
+    }
+    for (const inv of invoices || []) {
+      const off = Number(inv.row_offset);
+      if (!inv.retainer_period_id && Number.isInteger(off) && off >= 1 && !coveredOffsets.has(off)) {
+        extraOffsets.add(off);
+      }
+    }
+    const childBuckets = [
+      ...sortedPeriods.map((p) => ({ period: p, pOff: (Number(p.period_index) || 0) + 1 })),
+      ...[...extraOffsets].sort((a, b) => a - b).map((off) => ({ period: null, pOff: off })),
+    ];
+
     let changed = false;
-    for (const p of sortedPeriods) {
-      const pOff = (Number(p.period_index) || 0) + 1;
-      const pInvs = (invoices || []).filter((i) => i.retainer_period_id === p.id || (!i.retainer_period_id && Number(i.row_offset) === pOff));
-      const pExps = curExps.filter((e) => e.retainer_period_id === p.id || (!e.retainer_period_id && Number(e.row_offset) === pOff));
+    for (const { period: p, pOff } of childBuckets) {
+      const pInvs = p
+        ? (invoices || []).filter((i) => i.retainer_period_id === p.id || (!i.retainer_period_id && Number(i.row_offset) === pOff))
+        : (invoices || []).filter((i) => !i.retainer_period_id && Number(i.row_offset) === pOff);
+      const pExps = p
+        ? curExps.filter((e) => e.retainer_period_id === p.id || (!e.retainer_period_id && Number(e.row_offset) === pOff))
+        : curExps.filter((e) => !e.retainer_period_id && Number(e.row_offset) === pOff);
 
       let rowRealAndManual = 0;
       const rowAutos = [];
@@ -948,7 +970,7 @@ export function rebalanceJobExpensePlaceholders({
       if (invDateSource < currentMonthStart) {
         invDateSource = new Date(now.getFullYear(), now.getMonth(), 5);
       }
-      const periodVat = normalizeStr_(p.metadata?.childCols?.["34"] ?? p.vat_applicable) || parentVat;
+      const periodVat = normalizeStr_(p?.metadata?.childCols?.["34"] ?? p?.vat_applicable) || parentVat;
 
       outExps.push(...rowNonAutos);
 
@@ -961,7 +983,7 @@ export function rebalanceJobExpensePlaceholders({
             client_id: clientId || job.client_id || null,
             client_name: clientName || job.client_name || "",
             job_id: job.id || null,
-            retainer_period_id: p.id,
+            retainer_period_id: p?.id || null,
             accounting_direct_cost_id: null,
             slot_order: outExps.length,
             row_offset: pOff,

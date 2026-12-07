@@ -726,32 +726,6 @@ export async function computeNativeMgmtRepForClient({
         console.warn("[mgmtRepEngine] Native master tab load warning:", err?.message || err);
       }
     }
-    const missingMasterTabs = ["MgmtRep", "KeyInfo", "Year0Data", "TimeComp"].filter(
-      (t) => !Array.isArray(mg[t]) || mg[t].length === 0
-    );
-    if (
-      missingMasterTabs.length > 0 &&
-      sb &&
-      (resolvedClientName || resolvedClientId) &&
-      !isNativeSyncOrch &&
-      !ctx?.gridStorageRetired &&
-      !useRelational
-    ) {
-      let q = sb
-        .from("master_sheet_grids")
-        .select("tab_name, values_grid")
-        .eq("sheet_role", "master")
-        .in("tab_name", missingMasterTabs);
-      if (resolvedClientName) q = q.eq("client_name", resolvedClientName);
-      else q = q.eq("client_id", resolvedClientId);
-
-      const { data: rows } = await q;
-      for (const r of rows || []) {
-        if (Array.isArray(r.values_grid)) {
-          mg[r.tab_name] = r.values_grid;
-        }
-      }
-    }
 
     // Fallback to immutable template snapshot in system_config (never query across other tenants' grids)
     if (!mg.MgmtRep && sb) {
@@ -2706,26 +2680,9 @@ export async function computeNativeMgmtRepForClient({
   }
 
   // Persist updated MgmtRep virtual grid back to Supabase
-  if (persistToSupabase && sb && resolvedClientName) {
-    if (isNativeSyncOrch) {
-      const { saveMasterAuxTabsToConfig } = await import("./nativeSyncOrchestratorService.js");
-      await saveMasterAuxTabsToConfig(ctx, { MgmtRep: mgmtGrid });
-    } else {
-      await sb.from("master_sheet_grids").upsert(
-        {
-          client_id: resolvedClientId,
-          client_name: resolvedClientName,
-          sheet_role: "master",
-          tab_name: "MgmtRep",
-          values_grid: mgmtGrid,
-          formulas_grid: [],
-          row_count: mgmtGrid.length,
-          col_count: mgmtGrid.reduce((max, r) => Math.max(max, Array.isArray(r) ? r.length : 0), 35),
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "client_name,sheet_role,tab_name" }
-      );
-    }
+  if (persistToSupabase && sb && ctx?.clientId) {
+    const { saveMasterAuxTabsToConfig } = await import("./nativeSyncOrchestratorService.js");
+    await saveMasterAuxTabsToConfig(ctx, { MgmtRep: mgmtGrid });
     invalidateMasterEngineCache(resolvedClientName, "master", ["MgmtRep"]);
   }
 

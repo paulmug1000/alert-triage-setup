@@ -104,26 +104,14 @@ import {
   verifyRelationalFinancialsReadParity,
   setClientFinancialsReadMode,
 } from "../../../services/relationalFinancialsService.js";
-import {
-  backfillClientNativeCalc,
-  backfillAllClientsNativeCalc,
-  verifyNativeClientCalcParity,
-  setClientComputeMode,
-  verifyRelationalAccountingInvariants,
-} from "../../../services/nativeClientCalcService.js";
+import { verifyRelationalAccountingInvariants } from "../../../services/relationalAccountingInvariantsService.js";
 import {
   backfillClientNativeMasterComparisons,
   backfillAllClientsNativeMasterComparisons,
   verifyNativeMasterComparisonParity,
   setClientMasterComputeMode,
 } from "../../../services/nativeMasterComparisonService.js";
-import {
-  backfillClientNativeConnectors,
-  backfillAllClientsNativeConnectors,
-  verifyNativeConnectorsStateParity,
-  verifyNativeConnectorsMockReplayParity,
-  setClientConnectorPullMode,
-} from "../../../services/nativeConnectorsParityService.js";
+import { getPhase7eAutomatorOverviewStats } from "../../../services/nativeOutgoingsSyncService.js";
 import {
   backfillClientNativeSync,
   backfillAllClientsNativeSync,
@@ -152,12 +140,6 @@ import {
   setClientProactiveExecMode,
 } from "../../../services/relationalProactiveService.js";
 import {
-  verifyRelationalCalcParity,
-  setClientCalcExecMode,
-  compactClientTabBlueprints,
-} from "../../../services/relationalCalcService.js";
-import {
-  verifyPhase7eAutomatorParity,
   setClientAutomatorExecMode,
 } from "../../../services/nativeOutgoingsSyncService.js";
 import {
@@ -170,7 +152,7 @@ import {
   promoteClientsToPureRelational,
   setClientPhase8Mode,
 } from "../../../services/phase8BridgeLayoutService.js";
-import { verifyPhase8dAutomatorParity } from "../../../services/phase8dParityService.js";
+
 
 async function refreshPrecomputedAlerts_(sheets, acId) {
   invalidatePrecomputedMemoryCache();
@@ -832,42 +814,20 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, updated, status });
     }
 
-    if (action === "backfill_native_client_calc") {
-      const result = req.body?.allClients
-        ? await backfillAllClientsNativeCalc()
-        : await backfillClientNativeCalc(cleanClient);
-      const status = await getStage2Status(cleanClient);
-      return res.status(200).json({ success: true, result, status });
-    }
-
-    if (action === "verify_native_client_calc_parity") {
-      const targetClientFilter = req.body?.allClients ? null : cleanClient;
-      const source = req.body?.source || "auto";
-      const parityReport = await verifyNativeClientCalcParity({
-        clientName: targetClientFilter,
-        source,
+    if (action === "backfill_native_client_calc" || action === "verify_native_client_calc_parity" || action === "set_client_compute_mode") {
+      return res.status(200).json({
+        success: true,
+        retired: true,
+        parityReport: {
+          success: true,
+          retired: true,
+          clientsChecked: 0,
+          matchedClientsCount: 0,
+          mismatchClientsCount: 0,
+          results: [],
+        },
+        message: "Legacy Phase 6 native client blueprint calc retired in Phase 10 Stage 4C.",
       });
-      return res.status(200).json({ success: true, parityReport });
-    }
-
-    if (action === "set_client_compute_mode") {
-      const clientComputeMode = String(req.body?.clientComputeMode || "").trim().toLowerCase();
-      if (clientComputeMode !== "grid_gas" && clientComputeMode !== "shadow" && clientComputeMode !== "native") {
-        return res.status(400).json({ success: false, error: "Invalid clientComputeMode. Expected 'grid_gas', 'shadow', or 'native'." });
-      }
-      const updated = await setClientComputeMode(cleanClient, clientComputeMode);
-      const sheets = await getSheetsClient();
-      await logPmaActivity(sheets, {
-        automationCommanderSheetId: acId,
-        clientName: cleanClient,
-        category: "SYSTEM",
-        action: "CLIENT_COMPUTE_MODE_CHANGED",
-        summary: `Switched ${cleanClient} native client calculation engine mode to "${clientComputeMode}"`,
-        details: updated,
-        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
-      }).catch(() => { });
-      const status = await getStage2Status(cleanClient);
-      return res.status(200).json({ success: true, updated, status });
     }
 
     if (action === "backfill_native_master_comparisons") {
@@ -916,53 +876,12 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, parityReport });
     }
 
-    if (action === "backfill_native_connectors") {
-      const result = req.body?.allClients
-        ? await backfillAllClientsNativeConnectors()
-        : await backfillClientNativeConnectors(cleanClient);
-      const sheets = await getSheetsClient();
-      await logPmaActivity(sheets, {
-        automationCommanderSheetId: acId,
-        clientName: req.body?.allClients ? "ALL CLIENTS" : cleanClient,
-        category: "SYSTEM",
-        action: "NATIVE_CONNECTORS_BACKFILLED",
-        summary: req.body?.allClients
-          ? `Backfilled Phase 6C connector state across ${result.clientsProcessed || 0} client(s)`
-          : `Backfilled Phase 6C connector state for ${cleanClient}`,
-        details: result,
-        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
-      }).catch(() => { });
-      const status = await getStage2Status(cleanClient);
-      return res.status(200).json({ success: true, result, status });
-    }
-
-    if (action === "verify_native_connectors_parity") {
-      const targetClientFilter = req.body?.allClients ? null : cleanClient;
-      const stateReport = await verifyNativeConnectorsStateParity({ clientName: targetClientFilter });
-      const mockReplayReport = req.body?.includeMockReplay !== false
-        ? await verifyNativeConnectorsMockReplayParity()
-        : null;
-      return res.status(200).json({ success: true, parityReport: stateReport, mockReplayReport });
-    }
-
-    if (action === "set_client_connector_pull_mode") {
-      const connectorPullMode = String(req.body?.connectorPullMode || "").trim().toLowerCase();
-      if (connectorPullMode !== "grid_gas" && connectorPullMode !== "shadow" && connectorPullMode !== "native") {
-        return res.status(400).json({ success: false, error: "Invalid connectorPullMode. Expected 'grid_gas', 'shadow', or 'native'." });
-      }
-      const updated = await setClientConnectorPullMode(cleanClient, connectorPullMode);
-      const sheets = await getSheetsClient();
-      await logPmaActivity(sheets, {
-        automationCommanderSheetId: acId,
-        clientName: cleanClient,
-        category: "SYSTEM",
-        action: "CLIENT_CONNECTOR_PULL_MODE_CHANGED",
-        summary: `Switched ${cleanClient} native connector pull mode to "${connectorPullMode}"`,
-        details: updated,
-        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
-      }).catch(() => { });
-      const status = await getStage2Status(cleanClient);
-      return res.status(200).json({ success: true, updated, status });
+    if (action === "backfill_native_connectors" || action === "verify_native_connectors_parity" || action === "set_client_connector_pull_mode") {
+      return res.status(200).json({
+        success: true,
+        retired: true,
+        message: "Legacy Phase 6C connector parity/backfill actions retired in Phase 10 Stage 4C.",
+      });
     }
 
     if (action === "backfill_native_sync") {
@@ -1208,43 +1127,36 @@ export default async function handler(req, res) {
       return res.status(200).json({ success: true, updated, status });
     }
 
-    if (action === "verify_relational_calc_parity") {
-      const parityReport = await verifyRelationalCalcParity({
-        clientName: req.body?.allClients ? null : cleanClient,
-        onlyActive: Boolean(req.body?.onlyActive),
+    if (action === "verify_relational_calc_parity" || action === "set_client_calc_exec_mode") {
+      return res.status(200).json({
+        success: true,
+        retired: true,
+        parityReport: {
+          success: true,
+          retired: true,
+          clientsChecked: 0,
+          matchedClientsCount: 0,
+          mismatchClientsCount: 0,
+          results: [],
+        },
+        message: "Legacy Phase 7D incremental calc retired in Phase 10 Stage 4C.",
       });
-      return res.status(200).json({ success: true, parityReport });
-    }
-
-    if (action === "set_client_calc_exec_mode") {
-      const calcExecMode = String(req.body?.calcExecMode || "").trim().toLowerCase();
-      if (!["grid_virtual", "shadow", "relational"].includes(calcExecMode)) {
-        return res.status(400).json({
-          success: false,
-          error: "Invalid calcExecMode. Expected 'grid_virtual', 'shadow', or 'relational'.",
-        });
-      }
-      const updated = await setClientCalcExecMode(cleanClient, calcExecMode);
-      const sheets = await getSheetsClient();
-      await logPmaActivity(sheets, {
-        automationCommanderSheetId: acId,
-        clientName: cleanClient,
-        category: "SYSTEM",
-        action: "CLIENT_CALC_EXEC_MODE_CHANGED",
-        summary: `Switched ${cleanClient} Phase 7D calc mode to "${calcExecMode}"`,
-        details: updated,
-        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
-      }).catch(() => { });
-      const status = await getStage2Status(cleanClient);
-      return res.status(200).json({ success: true, updated, status });
     }
 
     if (action === "verify_phase7e_parity") {
-      const parityReport = await verifyPhase7eAutomatorParity({
-        clientName: req.body?.allClients ? null : cleanClient,
-        onlyActive: Boolean(req.body?.onlyActive),
+      return res.status(200).json({
+        success: true,
+        retired: true,
+        parityReport: {
+          success: true,
+          retired: true,
+          clientsChecked: 0,
+          matchedClientsCount: 0,
+          mismatchClientsCount: 0,
+          results: [],
+        },
+        message: "Legacy Phase 7E parity harness retired in Phase 10 Stage 4C.",
       });
-      return res.status(200).json({ success: true, parityReport });
     }
 
     if (action === "set_client_automator_exec_mode") {
@@ -1322,14 +1234,19 @@ export default async function handler(req, res) {
     }
 
     if (action === "verify_phase8d_parity") {
-      const parityReport = await verifyPhase8dAutomatorParity({
-        clientName: req.body?.allClients ? null : cleanClient,
-        onlyActive: Boolean(req.body?.onlyActive),
-      });
       return res.status(200).json({
         success: true,
-        parityReport,
-        mockReplayReport: parityReport?.mockReplayReport || null,
+        retired: true,
+        parityReport: {
+          success: true,
+          retired: true,
+          clientsChecked: 0,
+          matchedClientsCount: 0,
+          mismatchClientsCount: 0,
+          results: [],
+        },
+        mockReplayReport: null,
+        message: "Legacy Phase 8D parity harness retired in Phase 10 Stage 4C.",
       });
     }
 
@@ -1397,26 +1314,12 @@ export default async function handler(req, res) {
     }
 
     if (action === "compact_client_tab_blueprints") {
-      const dryRun = req.body?.dryRun !== false;
-      const result = await compactClientTabBlueprints({
-        clientName: req.body?.allClients ? null : cleanClient,
-        onlyActive: Boolean(req.body?.onlyActive),
-        dryRun,
+      return res.status(200).json({
+        success: true,
+        retired: true,
+        result: { tabsUpdated: 0, origMB: "0.00", compactedMB: "0.00", savedPct: "0" },
+        message: "pulse_client_tab_blueprints was retired in Phase 10 Stage 4C.",
       });
-      if (!dryRun) {
-        const sheets = await getSheetsClient();
-        await logPmaActivity(sheets, {
-          automationCommanderSheetId: acId,
-          clientName: req.body?.allClients ? "ALL CLIENTS" : cleanClient,
-          category: "SYSTEM",
-          action: "PHASE7D_BLUEPRINTS_COMPACTED",
-          summary: `Compacted ${result.tabsUpdated || 0} client tab blueprint(s) to V2 (${result.origMB} MB -> ${result.compactedMB} MB, -${result.savedPct}%)`,
-          details: result,
-          userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
-        }).catch(() => { });
-      }
-      const status = await getStage2Status(cleanClient);
-      return res.status(200).json({ success: true, result, status });
     }
 
     if (action === "sync_sheet_bridge_outbound") {

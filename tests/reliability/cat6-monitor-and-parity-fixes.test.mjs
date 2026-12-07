@@ -22,12 +22,7 @@ const {
   projectCashAdjustmentsToGrid,
   reconcileClientOperatingInputsFromGrids,
 } = await import("../../services/relationalInputsService.js");
-const {
-  diffNativeCalcGridsForTest,
-  invalidateClientNativeCalcCache,
-  loadNativeClientTabRecordsBatch,
-} = await import("../../services/nativeClientCalcService.js");
-const { recalculateClientGrids } = await import("../../services/gasRuntime/clientFormulaEngine.js");
+const { projectRelationalTabsForBridge } = await import("../../services/sheetBridge/sheetBridgeProjector.js");
 const { synthesizeMonthlyGrid } = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 const {
@@ -57,10 +52,6 @@ const {
   resolveSupabaseSheetContext,
 } = await import("../../services/masterEngineService.js");
 const {
-  loadRelationalAutomatorWorkspace,
-  commitRelationalAutomatorWorkspace,
-} = await import("../../services/relationalAutomatorCore.js");
-const {
   BRIDGE_BIDIRECTIONAL_TABS,
   checkAndSyncClientSheetBridge,
   computeSheetBridgePendingSync_,
@@ -82,7 +73,7 @@ const { syncJobBridgeLayoutAfterDirectWrite } = await import("../../services/pha
 const { sanitizeCashAdjustmentInput } = await import("../../services/cashflowReconService.js");
 const { sanitizeFormulaInput: sanitizeHelpersFormulaInput } = await import("../../utils/helpers.js");
 const { sanitizeFormulaInput: sanitizePermsFormulaInput } = await import("../../services/userPermissions.js");
-const { normalizeCellForStorage } = await import("../../services/gasRuntime/sheetValueUtils.js");
+const { normalizeCellForStorage } = await import("../../services/utils/sheetValueUtils.js");
 const { parseYear0Number } = await import("../../services/year0SetupService.js");
 const { toNumOrZero } = await import("../../services/calcEngine/outgoingsCalc.js");
 const {
@@ -424,55 +415,6 @@ test("3. computeDashboard R172/R210 and computeYear0 R13 match verbatim sheet bl
   assert.equal(y0WithR73.rows.R13[0], 0);
 });
 
-test("4. diffNativeCalcGridsForTest applies 0.005 currency tolerance, keeps tight <1 ratio tolerance, and treats legacy #DIV/0! as blank", () => {
-  const persisted = [
-    [26461.503333333334, 0.25, ""],
-  ];
-  const recomputedPass = [
-    [26461.503322466666, 0.25, "#DIV/0! (Evaluation caused divide by zero error.)"],
-  ];
-  const resPass = diffNativeCalcGridsForTest("Dashboard", persisted, recomputedPass, 8, 0.005, {
-    adaptiveCurrencyTol: true,
-    allowLegacyDivZeroAsBlank: true,
-  });
-  assert.equal(resPass.mismatchCount, 0);
-
-  const recomputedFail = [
-    [26461.52, 0.251, "#REF!"],
-  ];
-  const resFail = diffNativeCalcGridsForTest("Dashboard", persisted, recomputedFail, 8, 0.005, {
-    adaptiveCurrencyTol: true,
-    allowLegacyDivZeroAsBlank: true,
-  });
-  assert.equal(resFail.mismatchCount, 3, "0.017 currency diff, 0.001 ratio diff, and #REF! must all still fail");
-
-  // maxDashboardRow: 213 ignores obsolete rows > 213 (e.g. Beyond the Blueprint R217)
-  const dashPersisted = Array.from({ length: 220 }, () => [""]);
-  const dashRecomputed = Array.from({ length: 220 }, () => [""]);
-  dashPersisted[216] = ["Adjusted income", 3307.54]; // Row 217 (0-indexed 216)
-  dashRecomputed[216] = ["Adjusted income", 1653.77];
-  const resMaxRow = diffNativeCalcGridsForTest("Dashboard", dashPersisted, dashRecomputed, 8, 0.005, {
-    maxDashboardRow: 213,
-  });
-  assert.equal(resMaxRow.mismatchCount, 0, "Legacy Dashboard rows > 213 are ignored when maxDashboardRow=213");
-
-  // allowZeroBlankOnCashAdjMirrors ignores 0 vs "" on Cash row 51 (0-indexed 50), rejects non-zero
-  const cashPersisted = Array.from({ length: 76 }, () => [""]);
-  const cashRecomputed = Array.from({ length: 76 }, () => [""]);
-  cashPersisted[50] = ["Salaries adjustment", 0, 0];
-  cashRecomputed[50] = ["Salaries adjustment", "", ""];
-  const resCashMirrorPass = diffNativeCalcGridsForTest("Cash", cashPersisted, cashRecomputed, 8, 0.005, {
-    allowZeroBlankOnCashAdjMirrors: true,
-  });
-  assert.equal(resCashMirrorPass.mismatchCount, 0, "0 vs '' on Cash R51 mirror is accepted");
-
-  cashRecomputed[50][1] = 250;
-  const resCashMirrorFail = diffNativeCalcGridsForTest("Cash", cashPersisted, cashRecomputed, 8, 0.005, {
-    allowZeroBlankOnCashAdjMirrors: true,
-  });
-  assert.equal(resCashMirrorFail.mismatchCount, 1, "Non-zero Cash R51 diff still fails");
-});
-
 test("5. Watchdog isSafetyAbortExecLogSummary and parity isTestParityClient filter timeout false-positives and APPTEST", () => {
   assert.equal(
     isSafetyAbortExecLogSummary("CRM: Error: CRM Download - The operation was aborted due to timeout"),
@@ -612,6 +554,24 @@ test("7. pulse_discrepancies persists meta LAST with persistedFlaggedCount and s
           job_type: "Project",
         },
       ],
+      pulse_job_invoices: [
+        {
+          id: makeSyntheticUuid(6703),
+          client_id: clientId,
+          client_name: clientName,
+          job_id: makeSyntheticUuid(6702),
+          row_offset: 0,
+          slot_index: 0,
+          slot_order: 0,
+          amount: 500,
+          of_which_recharged: 0,
+          invoice_ref: "INV-MISSING-1",
+          send_date: "01-Jan-26",
+          days_to_pay: 30,
+          status: "Sent",
+          is_placeholder: false,
+        },
+      ],
       accounting_invoices: [],
       pulse_master_sync_configs: [
         {
@@ -649,7 +609,6 @@ test("7. pulse_discrepancies persists meta LAST with persistedFlaggedCount and s
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
   invalidateClientRelationalDiscrepanciesCache();
 
   // 1. computeAndPersistRelationalDiscrepancies writes meta LAST and records persistedFlaggedCount
@@ -769,72 +728,6 @@ test("8. reconcileClientOperatingInputsFromGrids syncs Outgoings Row 13..111 not
   assert.equal(supabase.__getRows("pulse_contractor_entries").length, 1, "Empty Outgoings notes without allowClearAllNotes must preserve pulse_contractor_entries");
 });
 
-test("9. loadNativeClientTabRecordsBatch overrides stale Outgoings Row 300/304/305 blueprint actuals with authoritative relational outgoings_rollups", async () => {
-  const clientId = makeSyntheticUuid(6802);
-  const clientName = "Client Cat6 Auth OutgActuals";
-
-  const outgVals = Array.from({ length: 306 }, () => new Array(52).fill(""));
-  outgVals[0][28] = 46327; // Nov-26
-  outgVals[0][29] = 46357; // Dec-26
-  outgVals[304][0] = "Actual VAT accrual";
-  outgVals[304][28] = 1397.52; // Stale blueprint value
-  outgVals[304][29] = 888.88; // Stale extra month value that was cleared in relational
-
-  const outgForms = outgVals.map((r) => [...r]);
-
-  resetOfflineHarness({
-    supabaseSeed: {
-      clients: [
-        makeClientRowRecord({
-          clientId,
-          clientName,
-          clientSheetId: "sheet-cat6-9-client",
-          masterSheetId: "sheet-cat6-9-master",
-          modes: { client_compute_mode: "native", inputs_read_mode: "relational" },
-        }),
-      ],
-      pulse_outgoing_items: [],
-      pulse_nb_to_find: [
-        {
-          id: makeSyntheticUuid(6803),
-          client_id: clientId,
-          client_name: clientName,
-          outgoings_rollups: {
-            rowCount: 306,
-            rows: {
-              "0": { "28": 46327, "29": 46357 },
-              "304": { "0": "Actual VAT accrual", "28": 997.52 },
-            },
-          },
-        },
-      ],
-      pulse_client_tab_blueprints: [
-        {
-          client_id: clientId,
-          client_name: clientName,
-          tab_name: "Outgoings",
-          row_count: outgVals.length,
-          col_count: 52,
-          base_values_grid: outgVals,
-          formulas_blueprint: outgForms,
-          notes_meta: {},
-        },
-      ],
-    },
-  });
-  invalidateClientNativeCalcCache();
-
-  const ctx = { clientId, clientName, clientComputeMode: "native" };
-  const recs = await loadNativeClientTabRecordsBatch(ctx, ["Outgoings"], {
-    source: "db",
-    valuesOnly: false,
-    includeNotes: false,
-    skipDerivedHydration: true,
-  });
-  assert.equal(recs.Outgoings.values_grid[304][28], 997.52, "Row 305 static value must reflect fresh outgoings_rollups (997.52) instead of stale blueprint (1397.52)");
-  assert.equal(recs.Outgoings.values_grid[304][29], "", "Cleared cell on Row 305 in outgoings_rollups must clear stale blueprint value");
-});
-
 test("10. computeDashboard populates fyTotals.R98 and W77..W81 H1 summary rows when enabled in dashboardMeta and leaves them absent otherwise", () => {
   const tki = makeTki({ profit_share_accrual: "None", profit_share_pct: 0 });
   const fyCalendar = computeFyCalendar(tki.fy_start_date);
@@ -884,154 +777,7 @@ test("10. computeDashboard populates fyTotals.R98 and W77..W81 H1 summary rows w
   assert.equal(dashEnabled.rows.R81[13], 1, "R81 col W equals W80/W77");
 });
 
-test("11. recalculateClientGrids preserves OutgNotes spills past compact stored blueprint row count (prevents 126/158 row clipping)", () => {
-  const outgNotesVals = Array.from({ length: 20 }, () => []);
-  const outgNotesForms = Array.from({ length: 20 }, () => []);
-  outgNotesVals[0][0] = "Src";
-  // Populate 40 source rows in OutgNotes col 0 (A3:A42), exceeding the 20-row initial grid length
-  for (let r = 2; r < 42; r++) {
-    if (!outgNotesVals[r]) outgNotesVals[r] = [];
-    if (!outgNotesForms[r]) outgNotesForms[r] = [];
-    outgNotesVals[r][0] = r - 1;
-    outgNotesForms[r][0] = r - 1;
-  }
-  // Formula in OutgNotes!C3 spills 40 rows past row 20
-  outgNotesForms[2][2] = "=SORT(A3:A42, 1, TRUE)";
-
-  const summaryVals = [[""]];
-  const summaryForms = [["=SUM(OutgNotes!$C$3:$C$50)"]];
-
-  const grids = {
-    OutgNotes: { values: outgNotesVals, formulas: outgNotesForms, notes: {} },
-    Cash: { values: summaryVals, formulas: summaryForms, notes: {} },
-  };
-  recalculateClientGrids(grids, { changedTabs: ["OutgNotes"] });
-  // Sum of 1..40 = 820; previously truncated at row 20 (1..18 = 171)
-  assert.equal(grids.Cash.values[0][0], 820, "OutgNotes spill past stored blueprint rowCount must not clip in recalculateClientGrids");
-});
-
-test("12. loadRelationalAutomatorWorkspace + commitRelationalAutomatorWorkspace enqueue structural ops even without sheet_bridge_tab_gids in metadata", async () => {
-  const clientId = makeSyntheticUuid(6901);
-  const clientName = "Client Cat6 Struct Ops";
-  const clientSheetId = "sheet-cat6-struct-ops-client";
-  const masterSheetId = "sheet-cat6-struct-ops-master";
-
-  const { supabase } = resetOfflineHarness({
-    supabaseSeed: {
-      clients: [
-        {
-          ...makeClientRowRecord({
-            clientId,
-            clientName,
-            clientSheetId,
-            masterSheetId,
-            modes: {
-              client_mode: "supabase",
-              master_mode: "supabase",
-              inputs_mode: "relational",
-              inputs_read_mode: "relational",
-              client_compute_mode: "native",
-              master_compute_mode: "native",
-              comparison_exec_mode: "relational",
-              phase8_mode: "pure_relational",
-              sheet_bridge_mode: "live",
-            },
-          }),
-          phase9_calc_mode: "pure_relational",
-        },
-      ],
-      tenant_key_info: [
-        {
-          client_id: clientId,
-          client_name: clientName,
-          normalized_key: "client_cat6_struct_ops",
-          fy_start_date: 45748,
-          revenue_or_income_mode: "Revenue",
-          direct_costs_mode: "Contractors",
-          accounting_tool: "Xero",
-        },
-      ],
-      pulse_jobs: [
-        {
-          id: makeSyntheticUuid(6902),
-          client_id: clientId,
-          client_name: clientName,
-          tab_type: "confirmed",
-          sort_order: 0,
-          sheet_row_num: 2,
-          customer_name: "Alpha",
-          job_name: "Job 1",
-          project_code: "A-1",
-          revenue: 1000,
-          direct_costs: 0,
-          vat_applicable: "Yes",
-          job_type: "Project",
-          start_date: "1-May-26",
-          end_date: "31-May-26",
-          likelihood_pct: 1,
-          raw_scalars: { "0": "Alpha", "1": "Job 1", "2": "A-1", "32": 1000, "34": "Yes", "35": "Project", "37": "1-May-26", "38": "31-May-26", "39": 1 },
-        },
-        {
-          id: makeSyntheticUuid(6903),
-          client_id: clientId,
-          client_name: clientName,
-          tab_type: "confirmed",
-          sort_order: 1,
-          sheet_row_num: 3,
-          customer_name: "Beta",
-          job_name: "Job 2",
-          project_code: "B-1",
-          revenue: 2000,
-          direct_costs: 0,
-          vat_applicable: "Yes",
-          job_type: "Project",
-          start_date: "1-May-26",
-          end_date: "31-May-26",
-          likelihood_pct: 1,
-          raw_scalars: { "0": "Beta", "1": "Job 2", "2": "B-1", "32": 2000, "34": "Yes", "35": "Project", "37": "1-May-26", "38": "31-May-26", "39": 1 },
-        },
-      ],
-      pulse_sheet_bridge_baselines: [
-        {
-          client_id: clientId,
-          client_name: clientName,
-          drive_version: "1",
-          note_bounds_version: 3,
-          tabs: {},
-        },
-      ],
-    },
-  });
-
-  invalidateMasterEngineCache();
-  invalidateSheetContextCache();
-  invalidateClientNativeCalcCache();
-  invalidateClientRelationalFinancialsCache();
-  invalidateTenantKeyInfoCache();
-
-  const ctx = await resolveSupabaseSheetContext({ clientName });
-  const ws = await loadRelationalAutomatorWorkspace(ctx, ["Confirmed"]);
-  ws.Confirmed.insertRowsAfter(ws.Confirmed.getMaxRows(), 3);
-  ws.Confirmed.moveRows(4, 1, 3);
-  ws.Confirmed.setCell(3, 1, "Alpha");
-  ws.Confirmed.setCell(3, 2, "Job 1");
-
-  await commitRelationalAutomatorWorkspace(ctx, ws, { skipRecompute: true });
-
-  const baselines = supabase.__getRows("pulse_sheet_bridge_baselines");
-  const pendingOps = baselines[0]?.tabs?.__pending_structural_ops || [];
-  assert.ok(pendingOps.length >= 2, `Expected >=2 pending structural ops, got ${pendingOps.length}`);
-  assert.ok(
-    pendingOps.some((op) => op.tabName === "Confirmed" && op.req?.insertDimension?.range?.dimension === "ROWS"),
-    "Expected insertDimension structural op for Confirmed"
-  );
-  assert.ok(
-    pendingOps.some((op) => op.tabName === "Confirmed" && op.req?.moveDimension?.source?.dimension === "ROWS"),
-    "Expected moveDimension structural op for Confirmed"
-  );
-});
-
-test("13. synthesizeMonthlyGrid with includeContractorFormulas feeds Monthly!$FW to Outgoings!R243 across all 36 months including Month 36", () => {
+test("13. synthesizeMonthlyGrid with includeContractorFormulas emits Monthly!$FW formulas and 37th sentinel month header across all 36 months including Month 36", () => {
   const fyCalendar = computeFyCalendar(utcYmdToSerial(2025, 4, 1));
   const monthlyBreakdown = fyCalendar.months.map(() => ({ confirmedItems: [], pipelineItems: [] }));
   const synth = synthesizeMonthlyGrid({
@@ -1041,41 +787,12 @@ test("13. synthesizeMonthlyGrid with includeContractorFormulas feeds Monthly!$FW
   });
 
   assert.equal(synth.colCount, 180);
-  // Seed OutgNotes!GW3:HG3 with a contractor payment matching Month 0 (Apr-25) and Month 35 (Mar-28)
-  const outgNotesVals = Array.from({ length: 10 }, () => []);
-  const outgNotesForms = Array.from({ length: 10 }, () => []);
-  const putOutgRow = (r0, clientName, amtGross, payDateSerial, tag) => {
-    outgNotesVals[r0][204] = clientName; // GW
-    outgNotesVals[r0][205] = "Contractor job"; // GX
-    outgNotesVals[r0][206] = "Work"; // GY
-    outgNotesVals[r0][207] = amtGross; // GZ (col 207)
-    outgNotesVals[r0][208] = amtGross; // HA
-    outgNotesVals[r0][211] = payDateSerial; // HD
-    outgNotesVals[r0][214] = tag; // HG
-  };
-  putOutgRow(2, "Contractor A", 1200, fyCalendar.months[0].startSerial + 14, "OG-15-Apr-25");
-  putOutgRow(3, "Contractor B", 3450, fyCalendar.months[35].startSerial + 10, "OG-11-Mar-28");
-
-  const outgVals = Array.from({ length: 248 }, () => []);
-  const outgForms = Array.from({ length: 248 }, () => []);
-  const m0HdrSerial = fyCalendar.months[0].startSerial + 15;
-  const m35HdrSerial = fyCalendar.months[35].startSerial + 15;
-  outgVals[0][6] = m0HdrSerial;
-  outgVals[0][47] = m35HdrSerial;
-  const r243Template = (colLet) =>
-    `=IFERROR(LET(_Date,EOMONTH(${colLet}$1,-1)+1,_NextDate,EDATE(_Date,1),_CheckStart,XMATCH(_Date,Monthly!$E:$E),_CheckEnd,XMATCH(_NextDate,Monthly!$E:$E),_StartRow,_CheckStart+4,_EndRow,_CheckEnd-3,_RowSeq,SEQUENCE(_EndRow-_StartRow+1,1,_StartRow),SUM(CHOOSEROWS(Monthly!$FW:$FW,_RowSeq))),0)`;
-  outgForms[242][6] = r243Template("G");
-  outgForms[242][47] = r243Template("AV");
-
-  const grids = {
-    OutgNotes: { values: outgNotesVals, formulas: outgNotesForms, notes: {} },
-    Monthly: { values: structuredClone(synth.valuesGrid), formulas: structuredClone(synth.formulasGrid), notes: {} },
-    Outgoings: { values: outgVals, formulas: outgForms, notes: {} },
-  };
-  recalculateClientGrids(grids, { changedTabs: ["OutgNotes", "Monthly", "Outgoings"] });
-
-  assert.equal(grids.Outgoings.values[242][6], 1200, "Month 1 Outgoings!G243 should sum Monthly!$FW contractor cashflow");
-  assert.equal(grids.Outgoings.values[242][47], 3450, "Month 36 Outgoings!AV243 should resolve using 37th sentinel month header");
+  const nonEmptyColE = synth.valuesGrid.filter((r) => Array.isArray(r) && r[4] !== "" && r[4] !== undefined);
+  assert.ok(nonEmptyColE.some((r) => Number(r[4]) > fyCalendar.months[35].startSerial), "Includes 37th sentinel month header in Col E");
+  assert.ok(
+    synth.formulasGrid.some((r) => typeof r?.[178] === "string" && r[178].includes("FILTER(OutgNotes!")),
+    "Emits Monthly!$FW contractor FILTER formulas"
+  );
 });
 
 test("14. checkAndSyncClientSheetBridge repairs blank/drifted OutgNotes!G13:AV111 cells from Outgoings notes even when Outgoings notes match baseline", async () => {
@@ -1103,14 +820,12 @@ test("14. checkAndSyncClientSheetBridge repairs blank/drifted OutgNotes!G13:AV11
   });
   invalidateMasterEngineCache();
   invalidateSheetContextCache();
-  invalidateClientNativeCalcCache();
   invalidateClientRelationalFinancialsCache();
   invalidateTenantKeyInfoCache();
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
   const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
-  const initialRecs = await loadNativeClientTabRecordsBatch(ctx, initialTabs, {
-    source: "db",
+  const initialRecs = await projectRelationalTabsForBridge(ctx, initialTabs, {
     includeNotes: true,
   });
 
@@ -1136,10 +851,8 @@ test("14. checkAndSyncClientSheetBridge repairs blank/drifted OutgNotes!G13:AV11
     field_notes: { "ym:2027-06": testNote },
   });
   assert.equal(itemErr, null);
-  invalidateClientNativeCalcCache();
 
-  const reloadedOutg = await loadNativeClientTabRecordsBatch(ctx, ["Outgoings"], {
-    source: "db",
+  const reloadedOutg = await projectRelationalTabsForBridge(ctx, ["Outgoings"], {
     includeNotes: true,
   });
   initialRecs.Outgoings = reloadedOutg.Outgoings;
@@ -2839,20 +2552,6 @@ test("Test 28 (Audit Remediation): Currency/accounting normalization, complete M
     assert.equal(fn("-foo"), "'-foo", `${fnName} escapes -foo`);
   }
   assert.equal(normalizeCellForStorage("client", "Cash", 19, 24, "0012", "USER_ENTERED"), "0012", "Leading-zero code preserved as text");
-
-  // clientFormulaEngine evaluates numeric currency/parens while rejecting forced text "'..."
-  const emptyCash = Array.from({ length: 40 }, () => Array(38).fill(""));
-  emptyCash[19][24] = "-£974";
-  emptyCash[21][24] = "(£500)";
-  emptyCash[24][24] = "'-£974"; // forced text must still throw #VALUE! on binary '+'
-  emptyCash[31][24] = "=Y20+Y22";
-  emptyCash[32][24] = "=Y25+1";
-  const calcRes = recalculateClientGrids(
-    { Cash: { values: structuredClone(emptyCash), formulas: structuredClone(emptyCash) } },
-    { changedTabs: ["Cash"] }
-  );
-  assert.equal(calcRes.Cash.values[31][24], -1474, "clientFormulaEngine arithmetic handles -£974 and (£500)");
-  assert.ok(String(calcRes.Cash.values[32][24]).startsWith("#VALUE!"), "clientFormulaEngine still rejects apostrophe-escaped '-£974");
 
   const cashEditSrc = fs.readFileSync(path.join(process.cwd(), "components/CashEditView.jsx"), "utf8");
   assert.match(cashEditSrc, /queuedValues\.push\(\{[\s\S]*?value:\s*rawNum,/, "CashEditView must queue numeric rawNum, not formatted string updatedVal");

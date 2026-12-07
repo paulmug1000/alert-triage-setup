@@ -156,7 +156,7 @@ export async function getSharedClientConfirmedAndKeyInfo(
     const sbCtxForKi = keyInfoOnly
       ? await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null)
       : null;
-    if (keyInfoOnly && canUseRelationalFinancialViewReads(sbCtxForKi, forceFinMode)) {
+    if (keyInfoOnly && (sbCtxForKi?.gridStorageRetired === true || canUseRelationalFinancialViewReads(sbCtxForKi, forceFinMode))) {
       const kiCtx = await loadRelationalKeyInfoContext(sbCtxForKi).catch(() => null);
       if (kiCtx) {
         let accountingTool = kiCtx.accountingTool || "None";

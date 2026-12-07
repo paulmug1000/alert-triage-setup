@@ -35,7 +35,7 @@ import {
   isFixedScheduleRetainerEntity,
   normalizeJobItemsOrder,
 } from "../domain/jobItemsDomainService.js";
-import { formatGasDate, serialToDate } from "../gasRuntime/sheetValueUtils.js";
+import { formatGasDate, serialToDate } from "../utils/sheetValueUtils.js";
 import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
 import { pullNativeAccountingDirectCosts } from "../nativeAccountingPullService.js";
 import { syncExpenseTransactionBreakdownDirect } from "../nativeOutgoingsSyncService.js";
@@ -1912,7 +1912,7 @@ function evaluateDirCompAndAutoTick_(repo, { alertGrid, keyInfoGrid, lookbackVal
     });
   }
 
-  return { domainRes, rows, dashCount, appCount: 0 };
+  return { domainRes, dirCompSeed, rows, dashCount, appCount: 0 };
 }
 
 function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDate, appData, { updateValue = true, skipAmtDesc = false, forceDescUpdate = false, nowDate = new Date() } = {}) {
@@ -2675,6 +2675,7 @@ export async function runPureExpenseSequenceDirect(
   let processedExpenseIds = [];
   let hadPreReloadEntityMutations = false;
   let hadPreReloadOutgoingsMutation = false;
+  let b102DirCompSeed = null;
 
   try {
     await progress("Starting expense sequence...");
@@ -2720,16 +2721,18 @@ export async function runPureExpenseSequenceDirect(
             updatedExpenses: pullRes.updatedExpenses || [],
           };
           if (Array.isArray(pullRes.allExpenseData)) {
-            await syncExpenseTransactionBreakdownDirect(ctx, {
+            const bdRes = await syncExpenseTransactionBreakdownDirect(ctx, {
               sheets,
               injectedExpenseRows: pullRes.allExpenseData,
               dryRun,
               skipComparisonRecompute: true,
-            }).catch((bdErr) => {
-              logs.push(`Error: Expense Breakdown - ${bdErr?.message || bdErr}`);
+            }).catch((bdErr) => ({ success: false, error: bdErr?.message || String(bdErr) }));
+            if (bdRes && bdRes.success === false) {
+              const bdErrMsg = `Error: Expense Breakdown - ${bdRes.error || "Failed or aborted"}`;
+              logs.push(bdErrMsg);
               hasExpErrors = true;
-              if (!firstError) firstError = `Error: Expense Breakdown - ${bdErr?.message || bdErr}`;
-            });
+              if (!firstError) firstError = bdErrMsg;
+            }
           }
           if (!dryRun) {
             repo = await loadPureAutomatorRepo(ctx, {
@@ -2738,6 +2741,15 @@ export async function runPureExpenseSequenceDirect(
               includeOutgoings: true,
               includeMasterTables: ["directCosts"],
             });
+            const refreshedAlertGrid = repo.masterBundle?.config?.data_chg_alert_grid;
+            if (Array.isArray(refreshedAlertGrid) && refreshedAlertGrid.length > 0) {
+              alertGrid.length = 0;
+              for (let r = 0; r < refreshedAlertGrid.length; r++) {
+                alertGrid.push(Array.isArray(refreshedAlertGrid[r]) ? [...refreshedAlertGrid[r]] : []);
+              }
+              dca.setCell("F4", "YES");
+              dca.setCell("G4", nowDate);
+            }
           }
         }
       } catch (pullErr) {
@@ -2824,6 +2836,7 @@ export async function runPureExpenseSequenceDirect(
       lookbackVal: dca.getCell("B102"),
       autoTick: false,
     });
+    b102DirCompSeed = finalEval.dirCompSeed;
     dca.setCell("BA2", finalEval.dashCount);
     dca.setCell("BB2", finalEval.appCount);
 
@@ -2866,7 +2879,12 @@ export async function runPureExpenseSequenceDirect(
       forceRecompute: hadPreReloadEntityMutations,
       dirtyBridgeTabs: hadPreReloadOutgoingsMutation ? ["Outgoings"] : [],
       comparisonDomains: ["dir"],
-      masterConfigGridPatches: dryRun ? null : { DataChgAlert: alertGrid },
+      masterConfigGridPatches: dryRun
+        ? null
+        : {
+            DataChgAlert: alertGrid,
+            ...(b102DirCompSeed ? { DirComp: b102DirCompSeed } : {}),
+          },
       automationLogs: dryRun
         ? []
         : [

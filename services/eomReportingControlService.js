@@ -2191,9 +2191,8 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
     unfmtRows = slicedBlock;
 
     if (supaCtx?.clientId || clientSheetId) {
-      const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
-      const clientRecs = await loadNativeClientTabRecordsBatch(supaCtx, ["Outgoings", "Budget"], {
-        source: "db",
+      const { projectRelationalTabsForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+      const clientRecs = await projectRelationalTabsForBridge(supaCtx, ["Outgoings", "Budget"], {
         valuesOnly: true,
         includeNotes: false,
       }).catch((e) => {

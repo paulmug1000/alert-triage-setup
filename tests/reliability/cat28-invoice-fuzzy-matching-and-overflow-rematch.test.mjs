@@ -19,10 +19,9 @@ const {
   buildMasterComparisonSeedGridsFromBundle,
 } = await import("../../services/relationalMasterService.js");
 const {
-  evaluateInvAppList,
-  evaluateInvDashList,
-  evaluateInvComp,
-} = await import("../../services/gasRuntime/masterFormulaEngine.js");
+  evaluateRelationalInvDomain,
+  serializeInvTab_,
+} = await import("../../services/relationalComparisonEngine.js");
 
 const EPOCH_MS = Date.UTC(1899, 11, 30);
 function toSerial(y, m1, d) {
@@ -560,22 +559,26 @@ test("Cat28.3: Two Flints 4-invoice project places 3 in Pass 1, creates overflow
     ConfCalcs: syncConfCalcsFromConfirmed(confirmedTab),
   };
 
-  const rawTabs = buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["InvFromApp"]));
+  const rawTabs = buildBaseRawMasterTabsFromBundle(masterBundle);
   const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
   const invCompGrid = seedTabs.InvComp.map((r) => [...r]);
   invCompGrid[1][0] = 12;
   invCompGrid[1][4] = true;
+  const invRes = evaluateRelationalInvDomain({
+    clientId: masterBundle.config.client_id,
+    clientName: masterBundle.config.client_name,
+    masterBundle,
+    confCalcsGrid: clientTabs.ConfCalcs.valuesGrid,
+    keyInfoGrid,
+    invAppListSeed: seedTabs.InvAppList || [],
+    invDashListSeed: seedTabs.InvDashList || [],
+    invCompSeed: invCompGrid,
+  });
   const grids = {
-    InvFromApp: rawTabs.InvFromApp || [],
-    InvAppList: seedTabs.InvAppList || [],
-    InvDashList: seedTabs.InvDashList || [],
-    InvComp: invCompGrid,
-    KeyInfo: keyInfoGrid,
-    ConfCalcs: clientTabs.ConfCalcs.valuesGrid,
+    InvAppList: serializeInvTab_(invRes, "InvAppList", seedTabs),
+    InvDashList: serializeInvTab_(invRes, "InvDashList", seedTabs),
+    InvComp: serializeInvTab_(invRes, "InvComp", { ...seedTabs, InvComp: invCompGrid }),
   };
-  evaluateInvAppList(grids);
-  evaluateInvDashList(grids);
-  evaluateInvComp(grids);
 
   // Tick all 4 missing invoices as Step 4 does
   const invCompTab = new NativeGridTab({ sheetRole: "master", name: "InvComp", valuesGrid: grids.InvComp, isRemote: false });

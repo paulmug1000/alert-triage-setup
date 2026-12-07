@@ -23,6 +23,8 @@ import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiat
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
+import { persistMasterAccountingOrgIdDirect } from "../../../../services/tenantKeyInfoService.js";
+import { insertAutomationLogEntries } from "../../../../services/nativeSyncOrchestratorService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../../services/supabaseClient.js";
 
 function parseCookies(cookieHeader) {
@@ -217,32 +219,44 @@ export default async function handler(req, res) {
     }
 
     // 5. Update KeyInfo!X2 and AutoLog for initiating client if needed
-    if (masterSheetId) {
+    if (masterSheetId || clientName) {
       try {
-        const sheets = await getSheetsClient();
-        await withRetry(() =>
-          sheets.spreadsheets.values.update({
-            spreadsheetId: masterSheetId,
-            range: "KeyInfo!X2",
-            valueInputOption: "RAW",
-            requestBody: { values: [[tenantId]] }
-          })
-        );
-
-        try {
-          const nowStr = new Date().toISOString().replace("T", " ").substring(0, 19);
+        const sbCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
+        const nowStr = new Date().toISOString().replace("T", " ").substring(0, 19);
+        if (sbCtx && sbCtx.masterMode === "supabase") {
+          await persistMasterAccountingOrgIdDirect(sbCtx, { xeroTenantId: tenantId });
+          try {
+            await insertAutomationLogEntries(
+              sbCtx,
+              [[nowStr, "CLIENT_AUTH", "Xero Connected", `Xero authorized via Pulse App (Central Shared Grant). Org: ${tenantName}`]],
+              { source: "oauth_callback" }
+            );
+          } catch (_) { }
+        } else if (masterSheetId) {
+          const sheets = await getSheetsClient();
           await withRetry(() =>
-            sheets.spreadsheets.values.append({
+            sheets.spreadsheets.values.update({
               spreadsheetId: masterSheetId,
-              range: "AutoLog!A:D",
+              range: "KeyInfo!X2",
               valueInputOption: "RAW",
-              insertDataOption: "INSERT_ROWS",
-              requestBody: {
-                values: [[nowStr, "CLIENT_AUTH", "Xero Connected", `Xero authorized via Pulse App (Central Shared Grant). Org: ${tenantName}`]]
-              }
+              requestBody: { values: [[tenantId]] }
             })
           );
-        } catch (_) { }
+
+          try {
+            await withRetry(() =>
+              sheets.spreadsheets.values.append({
+                spreadsheetId: masterSheetId,
+                range: "AutoLog!A:D",
+                valueInputOption: "RAW",
+                insertDataOption: "INSERT_ROWS",
+                requestBody: {
+                  values: [[nowStr, "CLIENT_AUTH", "Xero Connected", `Xero authorized via Pulse App (Central Shared Grant). Org: ${tenantName}`]]
+                }
+              })
+            );
+          } catch (_) { }
+        }
       } catch (sheetErr) {
         console.warn("⚠️ Failed to update initiating Master Sheet:", sheetErr.message);
       }

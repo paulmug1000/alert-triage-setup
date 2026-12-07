@@ -2,27 +2,13 @@
  * ============================================================================
  * PULSE PHASE 7E-2: NATIVE INVOICES & RETAINERS ENGINE
  * ============================================================================
- * 100% verbatim Node.js ports (using NativeGridTab + Direct Supabase/Sheets API,
- * with zero gasEnvironment/compiledMasterGas runtime dependency in production) of:
- *   - `PushInvDetailsToConfirmed`           (`2_Internal_Sheet_Logic.gs:798-2123, 2463-2603, 3230-3295`)
- *   - `updateOverdueInvoicesInConfirmed`    (`2_Internal_Sheet_Logic.gs:2870-3053`)
- *   - `updateStaleUnsentInvoices`           (`2_Internal_Sheet_Logic.gs:3060-3225`)
- *   - `processPartPaidInvoices`             (`2_Internal_Sheet_Logic.gs:3846-4838`)
- *   - `processRetainerAudit`                (`5_Agent_Receiver.gs:1393-2180`)
- *   - `auditInvoiceGaps`                    (`5_Agent_Receiver.gs:2487-3805`)
- *   - `processInvoices`                     (`5_Agent_Receiver.gs:2298-2470`)
- *   - `runAgencyAutomator` Part 1           (`5_Agent_Receiver.gs:286-539`)
- *
- * Also exposes `verifyPhase7eInvoicesParity` (6-suite, 16-client pure-native
- * determinism and idempotency verification gate).
+ * Stage 4C-1: Runtime orchestration dispatches unconditionally to
+ * `./automators/pureInvoiceAutomatorService.js` (zero legacy grid/VM branches).
+ * Retains shared stateless invoice matching, retainer & audit helpers.
  * ============================================================================
  */
 
-import { getSupabaseAdmin } from "./supabaseClient.js";
-import { getSheetsClient } from "./sheetsClient.js";
 import {
-  isActiveClientRow,
-  mapWithConcurrency,
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
   DEFAULT_AUTO_MATCH_DRAFTS,
@@ -37,54 +23,18 @@ import {
   shouldBlockConsolidatedClientAutoMatch_,
   evaluateDraftMatchPolicy_,
 } from "./invoiceMatchingHelpers.js";
-import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { colIdx0ToLetter } from "./masterEngineService.js";
+import { NativeGridTab, parseA1RangeLocal_ } from "./nativeGridWorkspace.js";
 import {
-  resolveSupabaseSheetContext,
-  invalidateMasterEngineCache,
-  colIdx0ToLetter,
-  resolveStage3AutomatorMode_,
-} from "./masterEngineService.js";
-import {
-  NativeGridTab,
-  parseA1RangeLocal_,
-} from "./nativeGridWorkspace.js";
-import {
-  loadRelationalAutomatorWorkspace,
-  refreshRelationalAutomatorCalcsInMemory,
-  commitRelationalAutomatorWorkspace,
-} from "./relationalAutomatorCore.js";
-import {
-  preloadClientRelationalMasterBundle,
   buildBaseRawMasterTabsFromBundle,
   buildMasterComparisonSeedGridsFromBundle,
-  invalidateClientRelationalMasterCache,
 } from "./relationalMasterService.js";
-import {
-  loadNativeClientTabRecordsBatch,
-  invalidateClientNativeCalcCache,
-} from "./nativeClientCalcService.js";
-import {
-  loadPersistedOrEvaluateMasterComparisonTab,
-  computeAndPersistNativeMasterComparisons,
-  syncMasterContextGridsToConfig,
-  invalidateClientNativeMasterCompCache,
-} from "./nativeMasterComparisonService.js";
-import { pullNativeAccountingInvoices } from "./nativeAccountingPullService.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
-import { insertAutomationLogEntries } from "./nativeSyncOrchestratorService.js";
-import { invalidateClientActivityCache } from "./activityService.js";
-import { invalidatePmaClientCache } from "./cacheService.js";
+import { formatGasDate } from "./utils/sheetValueUtils.js";
 import {
-  resolveAssignedAlertsInMemoryAndCache,
-  reconcileResolvedDiscrepancyAlertsInMemoryAndCache,
-} from "./alertState.js";
-import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
-import { formatGasDate } from "./gasRuntime/sheetValueUtils.js";
-import {
-  evaluateInvAppList,
-  evaluateInvDashList,
-  evaluateInvComp,
-} from "./gasRuntime/masterFormulaEngine.js";
+  evaluateRelationalInvDomain,
+  serializeInvTab_,
+} from "./relationalComparisonEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeInvoiceAutomatorService.js must never run in browser code.");
@@ -5714,6 +5664,15 @@ export function computeUpdatedRollingLog_(rawHistory, count, isSuccess, runMsg, 
   return { historyJson: JSON.stringify(history), summary };
 }
 
+function makeMasterNativeTab_(name, valuesGrid) {
+  return new NativeGridTab({
+    sheetRole: "master",
+    name,
+    valuesGrid,
+    isRemote: false,
+  });
+}
+
 function buildInvCompGridWithControls_(masterBundle, confCalcsValues, lookbackA2, e2Value) {
   const rawTabs = buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["InvFromApp"]));
   const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
@@ -5723,19 +5682,27 @@ function buildInvCompGridWithControls_(masterBundle, confCalcsValues, lookbackA2
   invCompGrid[1][0] = lookbackA2;
   invCompGrid[1][4] = e2Value;
 
-  const grids = {
-    InvFromApp: rawTabs.InvFromApp || [],
-    InvAppList: seedTabs.InvAppList || [],
-    InvDashList: seedTabs.InvDashList || [],
-    InvComp: invCompGrid,
-    KeyInfo: masterBundle?.config?.master_key_info_grid || [],
-    ConfCalcs: (confCalcsValues || []).slice(0, 5001).map((r) => (Array.isArray(r) ? r.slice(0, 267) : [])),
-  };
+  const keyInfoGrid = masterBundle?.config?.master_key_info_grid || [];
+  const confCalcsGrid = (confCalcsValues || []).slice(0, 5001).map((r) => (Array.isArray(r) ? r.slice(0, 267) : []));
+  const invRes = evaluateRelationalInvDomain({
+    clientId: masterBundle?.config?.client_id || "",
+    clientName: masterBundle?.config?.client_name || "",
+    masterBundle,
+    confCalcsGrid,
+    keyInfoGrid,
+    invAppListSeed: seedTabs.InvAppList || [],
+    invDashListSeed: seedTabs.InvDashList || [],
+    invCompSeed: invCompGrid,
+  });
 
-  evaluateInvAppList(grids);
-  evaluateInvDashList(grids);
-  evaluateInvComp(grids);
-  return grids;
+  return {
+    InvFromApp: rawTabs.InvFromApp || [],
+    InvAppList: serializeInvTab_(invRes, "InvAppList", seedTabs),
+    InvDashList: serializeInvTab_(invRes, "InvDashList", seedTabs),
+    InvComp: serializeInvTab_(invRes, "InvComp", { ...seedTabs, InvComp: invCompGrid }),
+    KeyInfo: keyInfoGrid,
+    ConfCalcs: confCalcsGrid,
+  };
 }
 
 function resolveInvCompRightHeaderMap_(invCompData) {
@@ -5857,19 +5824,6 @@ function runInvCompMatchPass_({
   };
 }
 
-function evaluateInvCompB33Summary_({ masterBundle, confCalcsValues, alertTab, headerIndices = null } = {}) {
-  const valB33 = getTabCellValue_(alertTab, "B33");
-  const evalB33 = buildInvCompGridWithControls_(masterBundle, confCalcsValues, valB33, true);
-  const finalData = makeMasterNativeTab_("InvComp", evalB33.InvComp).getValues();
-  const h = headerIndices || resolveInvCompRightHeaderMap_(finalData);
-  const getIndices = (headerList) => headerList.map((name) => h[name]).filter((idx) => idx !== undefined);
-  const allDashIdx = getIndices(["Missing invoice?", "Client mismatch", "Inv amt mismatch?", "Duplicate inv no ?"]);
-  const allAppIdx = getIndices(["Sent date mismatch?", "Fully paid on mismatch?", "Status mismatch?"]);
-  const dashDisc = countRowsWithFlags_(finalData, 5, allDashIdx);
-  const appDisc = countRowsWithFlags_(finalData, 5, allAppIdx);
-  return { evalB33, dashDisc, appDisc };
-}
-
 /**
  * Re-runs missing-invoice matching in-memory when Step 7b creates Confirmed overflow child rows,
  * placing remaining invoices (e.g., 4th+ project instalments) in the same automation run.
@@ -5909,7 +5863,16 @@ export async function runOverflowInvoiceRematchLoop_({
   const refreshCalcsFn =
     typeof refreshConfCalcs === "function"
       ? refreshConfCalcs
-      : () => refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
+      : async () => {
+          if (clientTabs?.Confirmed && clientTabs?.ConfCalcs) {
+            const { synthesizeJobCalcsGrid } = await import("./calcEngine/jobCalcsGridSynthesizer.js");
+            clientTabs.ConfCalcs.valuesGrid = synthesizeJobCalcsGrid({
+              tabName: "ConfCalcs",
+              sourceValuesGrid: clientTabs.Confirmed.valuesGrid || [],
+              tenantKeyInfo: {},
+            });
+          }
+        };
 
   let pendingOverflow = initialOverflowRows;
   let matchedCount = 0;
@@ -6037,258 +6000,57 @@ export async function runOverflowInvoiceRematchLoop_({
 }
 
 // ============================================================================
-// 8. LIVE DIRECT EXECUTION WRAPPERS (PHASE 7E-2)
+// 8. PURE-ENTITY INVOICE ORCHESTRATOR DISPATCHERS (STAGE 4C-1)
 // ============================================================================
 
-async function loadInvoiceContextBundle_(ctx, { needConfCalcs = false } = {}) {
-  const [masterBundle, confCalcRec, tki] = await Promise.all([
-    preloadClientRelationalMasterBundle(ctx, { source: "db", tables: ["invoices"] }),
-    needConfCalcs
-      ? loadNativeClientTabRecordsBatch(ctx, ["ConfCalcs"], { source: "db", valuesOnly: true, includeNotes: false })
-      : Promise.resolve({}),
-    ctx?.clientId ? loadTenantKeyInfo(ctx.clientId).catch(() => null) : Promise.resolve(null),
-  ]);
-  const cfg = masterBundle?.config || {};
-  const keyInfoGrid = (cfg.master_key_info_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
-  const alertGrid = (cfg.data_chg_alert_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
-  const rawTabs = buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["InvFromApp"]));
-  const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
-  const staleInvoicePushDays = parseStalePushDays(tki?.automation_config?.invoices?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
-  const invoiceMethod = String(tki?.invoice_method || keyInfoGrid?.[7]?.[5] || "Whole").trim() || "Whole";
-  const autoMatchDrafts = parseAutoMatchDrafts(
-    tki?.automation_config?.invoices?.autoMatchDrafts,
-    DEFAULT_AUTO_MATCH_DRAFTS
-  );
-  const formatRule = String(
-    cfg.inv_app_list_meta?.headerRows?.[0]?.[5] ||
-      tki?.automation_config?.invoiceNumberFormatting ||
-      seedTabs.InvAppList?.[0]?.[5] ||
-      "Full"
-  ).trim();
-  const invoiceMetaLookup = buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule, invoiceMethod);
-
-  return {
-    masterBundle,
-    keyInfoGrid,
-    alertGrid,
-    invFromAppGrid: rawTabs.InvFromApp || [],
-    invAppListGrid: seedTabs.InvAppList || [],
-    confCalcsValues: confCalcRec?.ConfCalcs?.values_grid || [],
-    staleInvoicePushDays,
-    invoiceMethod,
-    autoMatchDrafts,
-    invoiceMetaLookup,
-  };
+export async function pushMatchedInvoicesToConfirmedDirect(
+  ctx,
+  { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}
+) {
+  const { runPurePushInvDetailsDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+  return runPurePushInvDetailsDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
 }
 
-function makeMasterNativeTab_(name, valuesGrid) {
-  return new NativeGridTab({
-    sheetRole: "master",
-    name,
-    valuesGrid,
-    isRemote: false,
-  });
+export async function processPartPaidInvoicesDirect(
+  ctx,
+  { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}
+) {
+  const { runPureUpdatePartPaidInvoicesDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+  return runPureUpdatePartPaidInvoicesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
 }
 
-async function persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, workspace, tabsToFlush, { dryRun = false, invDomains = ["inv"] } = {}) {
-  if (dryRun) return;
-  await commitRelationalAutomatorWorkspace(ctx, workspace, tabsToFlush, { sheetsApi, dryRun: false });
-  invalidateClientNativeMasterCompCache(ctx.clientName);
-  invalidateClientRelationalMasterCache(ctx.clientName);
-  await computeAndPersistNativeMasterComparisons(ctx, { domains: invDomains, source: "db" }).catch(() => { });
-  await invalidateClientActivityCache(ctx.clientName).catch(() => { });
+export async function updateStaleUnsentInvoicesDirect(
+  ctx,
+  { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}
+) {
+  const { runPureRollForwardUnsentStaleInvoicesDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+  return runPureRollForwardUnsentStaleInvoicesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
 }
 
-export async function pushMatchedInvoicesToConfirmedDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
-  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
-    const { runPurePushInvDetailsDirect } = await import("./automators/pureInvoiceAutomatorService.js");
-    return runPurePushInvDetailsDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
-  }
-  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, alertGrid, invoiceMethod, autoMatchDrafts, invoiceMetaLookup }, clientTabs, invCompGrid] = await Promise.all([
-    loadInvoiceContextBundle_(ctx),
-    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
-    loadPersistedOrEvaluateMasterComparisonTab(ctx, "InvComp"),
-  ]);
-
-  const res = evaluatePushInvDetailsToConfirmed_({
-    invCompTab: makeMasterNativeTab_("InvComp", invCompGrid),
-    alertTab: makeMasterNativeTab_("DataChgAlert", alertGrid),
-    keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
-    confirmedTab: clientTabs.Confirmed,
-    nowDate,
-    invoiceMetaLookup,
-    invoiceMethod,
-    autoMatchDrafts,
-  });
-
-  if (clientTabs.Confirmed) {
-    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, [clientTabs.Confirmed], { dryRun });
-  }
-  return res;
+export async function updateOverdueInvoicesInConfirmedDirect(
+  ctx,
+  { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}
+) {
+  const { runPureRollForwardOverdueInvoicesDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+  return runPureRollForwardOverdueInvoicesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
 }
 
-export async function processPartPaidInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
-  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
-    const { runPureUpdatePartPaidInvoicesDirect } = await import("./automators/pureInvoiceAutomatorService.js");
-    return runPureUpdatePartPaidInvoicesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
-  }
-  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, invFromAppGrid, invAppListGrid }, clientTabs] = await Promise.all([
-    loadInvoiceContextBundle_(ctx),
-    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
-  ]);
-
-  const res = evaluateProcessPartPaidInvoices_({
-    keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
-    invFromAppTab: makeMasterNativeTab_("InvFromApp", invFromAppGrid),
-    invAppListTab: makeMasterNativeTab_("InvAppList", invAppListGrid),
-    confirmedTab: clientTabs.Confirmed,
-    nowDate,
-  });
-
-  if (clientTabs.Confirmed) {
-    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, [clientTabs.Confirmed], { dryRun });
-  }
-  return res;
+export async function runRetainerInvoiceFixDirect(
+  ctx,
+  { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}
+) {
+  const { runPureRetainerAuditDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+  return runPureRetainerAuditDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
 }
 
-export async function updateStaleUnsentInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
-  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
-    const { runPureRollForwardUnsentStaleInvoicesDirect } = await import("./automators/pureInvoiceAutomatorService.js");
-    return runPureRollForwardUnsentStaleInvoicesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
-  }
-  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, staleInvoicePushDays }, clientTabs] = await Promise.all([
-    loadInvoiceContextBundle_(ctx),
-    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
-  ]);
-
-  const res = evaluateUpdateStaleUnsentInvoices_({
-    keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
-    confirmedTab: clientTabs.Confirmed,
-    nowDate,
-    pushDays: staleInvoicePushDays,
-  });
-
-  if (clientTabs.Confirmed) {
-    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, [clientTabs.Confirmed], { dryRun });
-  }
-  return res;
+export async function runManualInvoiceGapScanDirect(
+  ctx,
+  { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}
+) {
+  const { runPureAuditInvoiceGapsDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+  return runPureAuditInvoiceGapsDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
 }
 
-export async function updateOverdueInvoicesInConfirmedDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
-  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
-    const { runPureRollForwardOverdueInvoicesDirect } = await import("./automators/pureInvoiceAutomatorService.js");
-    return runPureRollForwardOverdueInvoicesDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
-  }
-  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, alertGrid, staleInvoicePushDays }, clientTabs] = await Promise.all([
-    loadInvoiceContextBundle_(ctx),
-    loadRelationalAutomatorWorkspace(ctx, ["Confirmed"], { sheetsApi }),
-  ]);
-
-  const res = evaluateUpdateOverdueInvoicesInConfirmed_({
-    alertTab: makeMasterNativeTab_("DataChgAlert", alertGrid),
-    keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
-    confirmedTab: clientTabs.Confirmed,
-    nowDate,
-    pushDays: staleInvoicePushDays,
-  });
-
-  if (clientTabs.Confirmed) {
-    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, [clientTabs.Confirmed], { dryRun });
-  }
-  return res;
-}
-
-export async function runRetainerInvoiceFixDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
-  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
-    const { runPureRetainerAuditDirect } = await import("./automators/pureInvoiceAutomatorService.js");
-    return runPureRetainerAuditDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
-  }
-  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, alertGrid }, clientTabs] = await Promise.all([
-    loadInvoiceContextBundle_(ctx),
-    loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "ConfCalcs"], { sheetsApi }),
-  ]);
-
-  const preRetainerGuard = detectCollapsedInvoiceInputs_({
-    confirmedTab: clientTabs.Confirmed,
-    confCalcsTab: clientTabs.ConfCalcs,
-    clientName: ctx?.clientName || "",
-  });
-  if (preRetainerGuard.collapsed) {
-    return {
-      logs: [preRetainerGuard.reason],
-      flagAlertSheet: false,
-      hasError: true,
-      error: preRetainerGuard.reason,
-    };
-  }
-
-  const alertTab = makeMasterNativeTab_("DataChgAlert", alertGrid);
-  const res = evaluateProcessRetainerAudit_({
-    keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
-    alertTab,
-    confirmedTab: clientTabs.Confirmed,
-    nowDate,
-  });
-
-  if (!dryRun) {
-    if (res.flagAlertSheet) {
-      await syncMasterContextGridsToConfig(ctx, { DataChgAlert: alertTab.valuesGrid }).catch(() => { });
-    }
-    if (clientTabs.Confirmed) {
-      await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, [clientTabs.Confirmed], { dryRun });
-    }
-  }
-  return res;
-}
-
-export async function runManualInvoiceGapScanDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
-  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
-    const { runPureAuditInvoiceGapsDirect } = await import("./automators/pureInvoiceAutomatorService.js");
-    return runPureAuditInvoiceGapsDirect(ctx, { sheets, dryRun, nowDate, repoOverride });
-  }
-  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const [{ keyInfoGrid, alertGrid, staleInvoicePushDays }, clientTabs] = await Promise.all([
-    loadInvoiceContextBundle_(ctx),
-    loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"], { sheetsApi }),
-  ]);
-
-  const preManualGuard = detectCollapsedInvoiceInputs_({
-    confirmedTab: clientTabs.Confirmed,
-    pipelineTab: clientTabs.Pipeline,
-    confCalcsTab: clientTabs.ConfCalcs,
-    pipeCalcsTab: clientTabs.PipeCalcs,
-    clientName: ctx?.clientName || "",
-  });
-  if (preManualGuard.collapsed) {
-    return { count: 0, logs: [preManualGuard.reason], hasError: true, error: preManualGuard.reason };
-  }
-
-  const res = evaluateAuditInvoiceGaps_({
-    keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoGrid),
-    alertTab: makeMasterNativeTab_("DataChgAlert", alertGrid),
-    confirmedTab: clientTabs.Confirmed,
-    pipelineTab: clientTabs.Pipeline,
-    confCalcsTab: clientTabs.ConfCalcs,
-    pipeCalcsTab: clientTabs.PipeCalcs,
-    nowDate,
-    pushDays: staleInvoicePushDays,
-  });
-
-  const dirtyClientTabs = [clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
-  if (dirtyClientTabs.length > 0) {
-    await persistConfirmedMutationsAndComparisons_(sheetsApi, ctx, clientTabs, dirtyClientTabs, { dryRun });
-  }
-  return res;
-}
-
-/**
- * 100% Verbatim Node/SQL port of `runAgencyAutomator(true, false, false)` Part 1: INVOICES.
- */
 export async function runNativeInvoiceSequenceDirect(
   ctx,
   {
@@ -6302,1021 +6064,15 @@ export async function runNativeInvoiceSequenceDirect(
     evalOnly = false,
   } = {}
 ) {
-  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
-    const { runPureInvoiceSequenceDirect } = await import("./automators/pureInvoiceAutomatorService.js");
-    return runPureInvoiceSequenceDirect(ctx, {
-      sheets,
-      dryRun,
-      userEmail,
-      onProgress,
-      nowDate,
-      repoOverride,
-      skipPull,
-      evalOnly,
-    });
-  }
-  const sheetsApi = sheets || (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
-  const progress = async (msg) => {
-    if (typeof onProgress === "function") {
-      await Promise.resolve(onProgress({ phase: "invoice", message: msg })).catch(() => { });
-    }
-  };
-
-  let {
-    masterBundle,
-    keyInfoGrid,
-    alertGrid,
-    invFromAppGrid,
-    invAppListGrid,
-    staleInvoicePushDays,
-    invoiceMethod,
-    autoMatchDrafts,
-    invoiceMetaLookup,
-  } = await loadInvoiceContextBundle_(ctx);
-  const keyInfoTab = makeMasterNativeTab_("KeyInfo", keyInfoGrid);
-  const alertTab = makeMasterNativeTab_("DataChgAlert", alertGrid);
-
-  let updateCount = 0;
-  let isSuccess = true;
-  let msg = "";
-  const logs = [];
-  let summaryText = "";
-  let hasInvErrors = false;
-  let firstError = "";
-
-  // Lock DataChgAlert!B4 = "YES", C4 = nowDate
-  alertTab.setCell(4, 2, "YES", { recordRemote: false });
-  alertTab.setCell(4, 3, nowDate, { recordRemote: false });
-  if (!dryRun) {
-    await syncMasterContextGridsToConfig(ctx, { DataChgAlert: alertTab.valuesGrid }).catch(() => { });
-  }
-
-  let invPullResult = null;
-  let pullConnErr = null;
-  let invPreflightCapture = null;
-  let postMatchGrids = null;
-  let invStats = { updated: 0, dashDisc: 0, appDisc: 0, logs: [], processedInvoices: [] };
-
-  try {
-    await progress("Starting invoice sequence...");
-
-    // Step 1: Pull fresh invoices via PullInvoicesBasedOn(true)
-    if (!skipPull) {
-      try {
-        const pullRes = await pullNativeAccountingInvoices(ctx, {
-          persistToDb: !dryRun,
-          skipComparisonRecompute: true,
-        });
-        if (pullRes?.success) {
-          invPullResult = {
-            newInvoices: pullRes.newInvoices || [],
-            updatedInvoices: pullRes.updatedInvoices || [],
-          };
-        } else {
-          pullConnErr = pullRes?.lastError || "Invoice pull returned failure.";
-        }
-      } catch (pullErr) {
-        pullConnErr = pullErr.message;
-      }
-
-      const newInvCount = invPullResult?.newInvoices?.length || 0;
-      const updInvCount = invPullResult?.updatedInvoices?.length || 0;
-      await progress(`Invoices pulled: ${newInvCount} new, ${updInvCount} updated`);
-    }
-
-    if (!dryRun && invPullResult) {
-      invalidateClientRelationalMasterCache(ctx.clientName);
-      ({
-        masterBundle,
-        keyInfoGrid,
-        alertGrid,
-        invFromAppGrid,
-        invAppListGrid,
-        staleInvoicePushDays,
-        invoiceMethod,
-        autoMatchDrafts,
-        invoiceMetaLookup,
-      } = await loadInvoiceContextBundle_(ctx));
-      alertTab.valuesGrid = alertGrid.map((r) => [...r]);
-      alertTab.formulasGrid = alertGrid.map((r) => [...r]);
-    }
-
-    // Load client workspace once and reuse across steps
-    const loadFreshClientTabs = () =>
-      loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"], { sheetsApi });
-    let clientTabs = await loadFreshClientTabs();
-
-    // Step 2: Retainer Audit (guarded against collapsed Confirmed invoice formulas & ConfCalcs)
-    const runRetainerFix = String(getTabCellValue_(alertTab, "B48")) === "Yes";
-    if (runRetainerFix) {
-      const preRetGuard = detectCollapsedInvoiceInputs_({
-        confirmedTab: clientTabs.Confirmed,
-        confCalcsTab: clientTabs.ConfCalcs,
-        clientName: ctx?.clientName || "",
-      });
-      if (preRetGuard.collapsed) {
-        logs.push(preRetGuard.reason);
-        hasInvErrors = true;
-        if (!firstError) firstError = preRetGuard.reason;
-      } else {
-        await progress("Auditing retainer schedules...");
-        const retRes = evaluateProcessRetainerAudit_({
-          keyInfoTab,
-          alertTab,
-          confirmedTab: clientTabs.Confirmed,
-          nowDate,
-        });
-      if (retRes.hasError || retRes.error) {
-        logs.push(`Error: Retainer Audit - ${retRes.error}`);
-        hasInvErrors = true;
-        if (!firstError) firstError = `Error: Retainer Audit - ${retRes.error}`;
-      } else {
-        const rCount = retRes.count || 0;
-        updateCount += rCount;
-        alertTab.setCell(2, 43, rCount > 0 ? "Yes" : "No", { recordRemote: false }); // AQ2
-        if (rCount > 0) {
-          msg += ` | Ret: ${rCount}`;
-          if (retRes.logs?.length > 0) {
-            logs.push(`[Retainers] Action taken on ${rCount} retainer job(s):\n` + retRes.logs.join("\n"));
-          }
-        }
-        if (clientTabs.Confirmed?.dirty) {
-          await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
-        }
-        }
-      }
-    } else {
-      alertTab.setCell(2, 43, "No", { recordRemote: false }); // AQ2
-    }
-
-    // Step 3: Invoice Gap Audit
-    await progress("Auditing invoice gaps across pipeline and confirmed jobs...");
-    const preGapFormulaCheck = detectCollapsedInvoiceInputs_({
-      confirmedTab: clientTabs.Confirmed,
-      pipelineTab: clientTabs.Pipeline,
-      confCalcsTab: clientTabs.ConfCalcs,
-      pipeCalcsTab: clientTabs.PipeCalcs,
-      clientName: ctx?.clientName || "",
-    });
-    if (preGapFormulaCheck.collapsed) {
-      const collapseMsg = preGapFormulaCheck.reason;
-      logs.push(collapseMsg);
-      hasInvErrors = true;
-      if (!firstError) firstError = collapseMsg;
-    } else {
-      const gapRes = evaluateAuditInvoiceGaps_({
-        keyInfoTab,
-        alertTab,
-        confirmedTab: clientTabs.Confirmed,
-        pipelineTab: clientTabs.Pipeline,
-        confCalcsTab: clientTabs.ConfCalcs,
-        pipeCalcsTab: clientTabs.PipeCalcs,
-        nowDate,
-        pushDays: staleInvoicePushDays,
-      });
-      if (gapRes.hasError || gapRes.error) {
-        logs.push(`Error: Audit Invoice Gaps - ${gapRes.error}`);
-        hasInvErrors = true;
-        if (!firstError) firstError = `Error: Audit Invoice Gaps - ${gapRes.error}`;
-      } else {
-        updateCount += gapRes.count;
-        if (gapRes.count > 0) {
-          msg += ` | Gaps: ${gapRes.count}`;
-          logs.push(`Created/Adjusted ${gapRes.count} Invoice Gaps:\n` + gapRes.logs.join("\n"));
-        }
-      }
-    }
-
-    // Step 3b: Pre-match Part-Paid Invoices
-    let prePartPaidRes = null;
-    try {
-      prePartPaidRes = evaluateProcessPartPaidInvoices_({
-        keyInfoTab,
-        invFromAppTab: makeMasterNativeTab_("InvFromApp", invFromAppGrid),
-        invAppListTab: makeMasterNativeTab_("InvAppList", invAppListGrid),
-        confirmedTab: clientTabs.Confirmed,
-        nowDate,
-      });
-      if (prePartPaidRes && !prePartPaidRes.hasError && !prePartPaidRes.error && (prePartPaidRes.count || 0) > 0) {
-        updateCount += prePartPaidRes.count;
-        msg += ` | Part-paid: ${prePartPaidRes.count}`;
-        logs.push(`Updated ${prePartPaidRes.count} Part-Paid Invoices:\n` + (prePartPaidRes.logs || []).join("\n"));
-      }
-    } catch (prePpErr) {
-      console.warn("Pre-match Part-Paid Invoices warning: " + prePpErr.message);
-    }
-
-    // Refresh ConfCalcs/PipeCalcs in memory before evaluating InvComp so ConfCalcs reflects Steps 2, 3, 3b
-    if (clientTabs.Confirmed?.dirty || clientTabs.Pipeline?.dirty) {
-      await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, {
-        includeConf: Boolean(clientTabs.Confirmed?.dirty),
-        includePipe: Boolean(clientTabs.Pipeline?.dirty),
-      });
-    }
-
-    // Step 4: Invoice Matching (`processInvoices`)
-    await progress("Matching and reconciling invoices against Confirmed jobs...");
-    invStats = { updated: 0, dashDisc: 0, appDisc: 0, logs: [], processedInvoices: [] };
-    let step4HeaderIndices = null;
-    try {
-      const confCalcsValues = clientTabs.ConfCalcs?.valuesGrid || [];
-      const matchRes = runInvCompMatchPass_({
-        masterBundle,
-        confCalcsValues,
-        alertTab,
-        keyInfoTab,
-        confirmedTab: clientTabs.Confirmed,
-        nowDate,
-        missingOnly: false,
-        invoiceMethod,
-        autoMatchDrafts,
-        invoiceMetaLookup,
-      });
-      step4HeaderIndices = matchRes.headerIndices;
-      invStats.updated = matchRes.count || 0;
-      invStats.processedInvoices = matchRes.processedInvoices || [];
-      invStats.logs = matchRes.logs || [];
-
-      // Refresh ConfCalcs in memory after PushInv so B33 discrepancy count reflects updates
-      if (clientTabs.Confirmed?.dirty) {
-        await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
-      }
-
-      const b33Summary = evaluateInvCompB33Summary_({
-        masterBundle,
-        confCalcsValues: clientTabs.ConfCalcs?.valuesGrid || confCalcsValues,
-        alertTab,
-        headerIndices: step4HeaderIndices,
-      });
-      invStats.dashDisc = b33Summary.dashDisc;
-      invStats.appDisc = b33Summary.appDisc;
-      // Persist B33 ("Months for others") to inv_comp_controls / pulse_discrepancies for PMA reporting,
-      // matching DirComp persisting B102 while auto-matching continues using B32 ("Months to compare").
-      postMatchGrids = b33Summary.evalB33;
-
-      updateCount += invStats.updated || 0;
-      alertTab.setCell(2, 32, invStats.dashDisc, { recordRemote: false }); // AF2
-      alertTab.setCell(2, 33, invStats.appDisc, { recordRemote: false });  // AG2
-      if (invStats.updated > 0) {
-        logs.push(`Matched/Updated ${invStats.updated} Invoices from Xero:\n` + (invStats.logs || []).join("\n"));
-      }
-    } catch (matchErr) {
-      logs.push(`Error: Invoice Matching - ${matchErr.message}`);
-      hasInvErrors = true;
-      if (!firstError) firstError = `Error: Invoice Matching - ${matchErr.message}`;
-    }
-
-    // Step 5: Stale Unsent
-    await progress("Sweeping stale unsent and overdue invoices...");
-    const staleRes = evaluateUpdateStaleUnsentInvoices_({
-      keyInfoTab,
-      confirmedTab: clientTabs.Confirmed,
-      nowDate,
-      pushDays: staleInvoicePushDays,
-    });
-    if (staleRes.hasError || staleRes.error) {
-      logs.push(`Error: Stale Invoices - ${staleRes.error}`);
-      hasInvErrors = true;
-      if (!firstError) firstError = `Error: Stale Invoices - ${staleRes.error}`;
-    } else {
-      alertTab.setCell(2, 59, staleRes.count, { recordRemote: false }); // BG2
-      updateCount += staleRes.count;
-      if (staleRes.count > 0) {
-        msg += ` | Stale: ${staleRes.count}`;
-        logs.push(`Updated ${staleRes.count} Stale Invoices:\n` + staleRes.logs.join("\n"));
-      }
-    }
-
-    // Step 6: Overdue
-    const overdueRes = evaluateUpdateOverdueInvoicesInConfirmed_({
-      alertTab,
-      keyInfoTab,
-      confirmedTab: clientTabs.Confirmed,
-      nowDate,
-      pushDays: staleInvoicePushDays,
-    });
-    if (overdueRes.hasError || overdueRes.error) {
-      logs.push(`Error: Overdue Invoices - ${overdueRes.error}`);
-      hasInvErrors = true;
-      if (!firstError) firstError = `Error: Overdue Invoices - ${overdueRes.error}`;
-    } else {
-      updateCount += overdueRes.count;
-      if (overdueRes.count > 0) {
-        logs.push(`Updated ${overdueRes.count} Overdue Invoices:\n` + overdueRes.logs.join("\n"));
-      }
-    }
-
-    // Step 7: Post-match Part-Paid Invoices
-    await progress("Processing part-paid invoices in Confirmed...");
-    const partPaidRes = evaluateProcessPartPaidInvoices_({
-      keyInfoTab,
-      invFromAppTab: makeMasterNativeTab_("InvFromApp", invFromAppGrid),
-      invAppListTab: makeMasterNativeTab_("InvAppList", invAppListGrid),
-      confirmedTab: clientTabs.Confirmed,
-      nowDate,
-    });
-    if (partPaidRes.hasError || partPaidRes.error) {
-      logs.push(`Error: Part-Paid Invoices - ${partPaidRes.error}`);
-      hasInvErrors = true;
-      if (!firstError) firstError = `Error: Part-Paid Invoices - ${partPaidRes.error}`;
-    } else {
-      updateCount += partPaidRes.count;
-      if (partPaidRes.count > 0) {
-        msg += ` | Part-paid: ${partPaidRes.count}`;
-        logs.push(`Updated ${partPaidRes.count} Part-Paid Invoices:\n` + partPaidRes.logs.join("\n"));
-      }
-    }
-
-    // Step 7b: Post-Match Invoice Gap Re-Audit
-    let postGapConfirmedOverflow = 0;
-    const shouldReAuditInvGaps =
-      (invStats.updated || 0) > 0 || (prePartPaidRes?.count || 0) > 0 || (partPaidRes?.count || 0) > 0;
-    if (shouldReAuditInvGaps) {
-      await progress("Re-auditing invoice gaps to balance placeholders...");
-      if (clientTabs.Confirmed?.dirty) {
-        await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
-      }
-      const postGapFormulaCheck = detectCollapsedInvoiceInputs_({
-        confirmedTab: clientTabs.Confirmed,
-        pipelineTab: clientTabs.Pipeline,
-        confCalcsTab: clientTabs.ConfCalcs,
-        pipeCalcsTab: clientTabs.PipeCalcs,
-        clientName: ctx?.clientName || "",
-      });
-      if (postGapFormulaCheck.collapsed) {
-        const collapseMsg = postGapFormulaCheck.reason;
-        logs.push(collapseMsg);
-        hasInvErrors = true;
-        if (!firstError) firstError = collapseMsg;
-      } else {
-        const postGapRes = evaluateAuditInvoiceGaps_({
-          keyInfoTab,
-          alertTab,
-          confirmedTab: clientTabs.Confirmed,
-          pipelineTab: clientTabs.Pipeline,
-          confCalcsTab: clientTabs.ConfCalcs,
-          pipeCalcsTab: clientTabs.PipeCalcs,
-          nowDate,
-          pushDays: staleInvoicePushDays,
-        });
-        if (postGapRes.hasError || postGapRes.error) {
-          logs.push(`Error: Post-Match Invoice Gaps - ${postGapRes.error}`);
-          hasInvErrors = true;
-          if (!firstError) firstError = `Error: Post-Match Invoice Gaps - ${postGapRes.error}`;
-        } else {
-          postGapConfirmedOverflow = postGapRes.confirmedOverflowRowsCreated || 0;
-          if (postGapRes.count > 0) {
-            updateCount += postGapRes.count;
-            msg += ` | Re-gap: ${postGapRes.count}`;
-            logs.push(`Post-Match Re-Audited ${postGapRes.count} Invoice Gaps:\n` + postGapRes.logs.join("\n"));
-          }
-        }
-      }
-    }
-
-    // Step 7c: Same-Run Overflow Re-Match (if Step 7b created Confirmed overflow child rows)
-    if (!hasInvErrors && postGapConfirmedOverflow > 0) {
-      await progress("Re-matching remaining invoices into new overflow slots...");
-      try {
-        const overflowRes = await runOverflowInvoiceRematchLoop_({
-          ctx,
-          masterBundle,
-          clientTabs,
-          alertTab,
-          keyInfoTab,
-          invFromAppGrid,
-          invAppListGrid,
-          nowDate,
-          staleInvoicePushDays,
-          invoiceMethod,
-          autoMatchDrafts,
-          invoiceMetaLookup,
-          initialOverflowRows: postGapConfirmedOverflow,
-          maxPasses: 3,
-        });
-        if (overflowRes.logs.length > 0) logs.push(...overflowRes.logs);
-        updateCount += overflowRes.extraUpdateCount || 0;
-        if (overflowRes.hasError) {
-          hasInvErrors = true;
-          if (!firstError) firstError = overflowRes.error;
-        }
-        if (overflowRes.matchedCount > 0) {
-          invStats.updated += overflowRes.matchedCount;
-          const seenInv = new Set(invStats.processedInvoices || []);
-          for (const invNo of overflowRes.processedInvoices || []) {
-            if (invNo && !seenInv.has(invNo)) {
-              seenInv.add(invNo);
-              invStats.processedInvoices.push(invNo);
-            }
-          }
-          msg += ` | Overflow-matched: ${overflowRes.matchedCount}`;
-          if (clientTabs.Confirmed?.dirty) {
-            await refreshRelationalAutomatorCalcsInMemory(ctx, clientTabs, { includeConf: true, includePipe: false });
-          }
-          const refreshedB33 = evaluateInvCompB33Summary_({
-            masterBundle,
-            confCalcsValues: clientTabs.ConfCalcs?.valuesGrid || [],
-            alertTab,
-            headerIndices: step4HeaderIndices,
-          });
-          invStats.dashDisc = refreshedB33.dashDisc;
-          invStats.appDisc = refreshedB33.appDisc;
-          postMatchGrids = refreshedB33.evalB33;
-          alertTab.setCell(2, 32, invStats.dashDisc, { recordRemote: false }); // AF2
-          alertTab.setCell(2, 33, invStats.appDisc, { recordRemote: false });  // AG2
-        }
-      } catch (overflowErr) {
-        const errMsg = `Error: Overflow Invoice Re-Match - ${overflowErr.message}`;
-        logs.push(errMsg);
-        hasInvErrors = true;
-        if (!firstError) firstError = errMsg;
-      }
-    }
-
-    // Final flush of any remaining client edits via Phase 8D direct SQL
-    const finalDirtyTabs = [clientTabs.Confirmed, clientTabs.Pipeline].filter((t) => t && t.dirty);
-    if (finalDirtyTabs.length > 0 && !dryRun) {
-      await commitRelationalAutomatorWorkspace(ctx, clientTabs, finalDirtyTabs, { sheetsApi, dryRun: false });
-    }
-
-    // Step 8: Accounting Download Log prepend
-    if (pullConnErr) {
-      logs.unshift(`Error: Accounting Download - ${pullConnErr}`);
-      hasInvErrors = true;
-      if (!firstError) firstError = `Error: Accounting Download - ${pullConnErr}`;
-    } else if (invPullResult) {
-      const pullSection = [];
-      const newInvs = invPullResult.newInvoices || [];
-      const updatedInvs = invPullResult.updatedInvoices || [];
-      if (newInvs.length > 0) {
-        let text = `• New Invoices (${newInvs.length}):\n` + newInvs.slice(0, 20).map((s) => `  - ${s}`).join("\n");
-        if (newInvs.length > 20) text += `\n  ...and ${newInvs.length - 20} more`;
-        pullSection.push(text);
-      }
-      if (updatedInvs.length > 0) {
-        let text =
-          `• Updated Invoices (${updatedInvs.length}):\n` + updatedInvs.slice(0, 20).map((s) => `  - ${s}`).join("\n");
-        if (updatedInvs.length > 20) text += `\n  ...and ${updatedInvs.length - 20} more`;
-        pullSection.push(text);
-      }
-      logs.unshift(
-        pullSection.length > 0
-          ? `[Accounting Download]\n` + pullSection.join("\n\n")
-          : `[Accounting Download]\n• No new or updated invoices.`
-      );
-    } else if (!skipPull) {
-      logs.unshift(`Error: Accounting Download - Invoice pull returned no data (verify KeyInfo Q4 configuration).`);
-      hasInvErrors = true;
-      if (!firstError) firstError = `Error: Accounting Download - Invoice pull returned no data`;
-    }
-
-    const hasRealAdjustments =
-      updateCount > 0 ||
-      Boolean(invPullResult && ((invPullResult.newInvoices?.length || 0) > 0 || (invPullResult.updatedInvoices?.length || 0) > 0));
-    if (hasInvErrors) {
-      isSuccess = false;
-      msg = firstError || "Error during run";
-      summaryText = hasRealAdjustments ? "Adjustments made with errors." : firstError || "Error during run";
-    } else if (!hasRealAdjustments) {
-      summaryText = "No changes required.";
-      logs.push("No invoices matched, no gaps found, no dates updated.");
-      if (msg === "") msg = "Run OK";
-    } else {
-      summaryText = "Adjustments made to Invoices.";
-      if (msg === "") msg = "Run OK";
-    }
-  } catch (e) {
-    isSuccess = false;
-    msg = "Error: Invoice Sequence - " + e.message;
-    summaryText = "Error: Invoice Sequence";
-    logs.push("Error: Invoice Sequence - " + e.message);
-    hasInvErrors = true;
-  }
-
-  // Rolling log AC2 / BM2 + timestamp AB2 + unlock B4 = "NO"
-  const rawHistory = getTabCellValue_(alertTab, "BM2");
-  const rolling = computeUpdatedRollingLog_(rawHistory, updateCount, isSuccess, msg, nowDate.getTime());
-  alertTab.setCell(2, 65, rolling.historyJson, { recordRemote: false }); // BM2
-  alertTab.setCell(2, 29, rolling.summary, { recordRemote: false });     // AC2
-  alertTab.setCell(2, 28, nowDate, { recordRemote: false });             // AB2
-  alertTab.setCell(4, 2, "NO", { recordRemote: false });                 // B4
-
-  if (!dryRun) {
-    await insertAutomationLogEntries(
-      ctx,
-      [
-        {
-          timestamp: nowDate.toISOString(),
-          category: "INVOICES",
-          summary: summaryText,
-          details: logs.join("\n\n"),
-        },
-      ],
-      { source: "automator" }
-    ).catch(() => { });
-
-    const partialMaster = { DataChgAlert: alertTab.valuesGrid };
-    if (postMatchGrids?.InvAppList) partialMaster.InvAppList = postMatchGrids.InvAppList;
-    if (postMatchGrids?.InvDashList) partialMaster.InvDashList = postMatchGrids.InvDashList;
-    if (postMatchGrids?.InvComp) partialMaster.InvComp = postMatchGrids.InvComp;
-    await syncMasterContextGridsToConfig(ctx, partialMaster).catch(() => { });
-
-    invalidateMasterEngineCache(ctx.clientName, "master", null, { invalidateSheetContext: false });
-    invalidateClientNativeMasterCompCache(ctx.clientName);
-    const compRes = await computeAndPersistNativeMasterComparisons(ctx, { domains: ["inv"], source: "db" }).catch(() => null);
-    await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => { });
-    if (Array.isArray(invStats.processedInvoices) && invStats.processedInvoices.length > 0) {
-      await resolveAssignedAlertsInMemoryAndCache(null, {
-        clientName: ctx.clientName,
-        invoiceNos: invStats.processedInvoices,
-        resolvedStatus: "auto_resolved",
-      }).catch(() => { });
-    }
-    try {
-      let activeInvoiceDiscrNos = null;
-      if (String(ctx.comparisonExecMode || "").toLowerCase() === "relational") {
-        const relDisc = await loadRelationalDiscrepancies(ctx, {
-          domain: "inv",
-          side: "app_vs_pulse",
-          onlyFlagged: true,
-        }).catch(() => null);
-        if (Array.isArray(relDisc?.rows)) {
-          activeInvoiceDiscrNos = new Set();
-          for (const dRow of relDisc.rows) {
-            const flags = dRow.discrepancy_flags || {};
-            if (!Object.values(flags).some(Boolean)) continue;
-            const invNo = String(dRow.app_snapshot?.invoiceNo || "").trim().replace(/^#/, "").toLowerCase();
-            if (invNo) activeInvoiceDiscrNos.add(invNo);
-          }
-        }
-      } else if (Array.isArray(compRes?.grids?.InvComp)) {
-        activeInvoiceDiscrNos = new Set();
-        const invCompGrid = compRes.grids.InvComp;
-        for (let r = 5; r < invCompGrid.length; r++) {
-          const row = invCompGrid[r] || [];
-          const hasFlag = [18, 19, 20, 21, 22, 23, 24].some((c) => row[c] === 1 || String(row[c] || "").trim() === "1");
-          if (!hasFlag) continue;
-          const invNo = String(row[5] || "").trim().replace(/^#/, "").toLowerCase();
-          if (invNo) activeInvoiceDiscrNos.add(invNo);
-        }
-      }
-      if (activeInvoiceDiscrNos instanceof Set) {
-        await reconcileResolvedDiscrepancyAlertsInMemoryAndCache(null, {
-          clientName: ctx.clientName,
-          activeInvoiceDiscrNos,
-        }).catch(() => { });
-      }
-    } catch (_) { }
-    await invalidateClientActivityCache(ctx.clientName).catch(() => { });
-  }
-
-  invPreflightCapture = {
-    hadError: hasInvErrors,
-    dcaGrid: alertTab.valuesGrid,
-    keyInfoGrid: keyInfoTab.valuesGrid,
-  };
-
-  return {
-    success: isSuccess,
-    clientName: ctx.clientName,
+  const { runPureInvoiceSequenceDirect } = await import("./automators/pureInvoiceAutomatorService.js");
+  return runPureInvoiceSequenceDirect(ctx, {
+    sheets,
+    dryRun,
     userEmail,
-    updateCount,
-    invoicesPulled: Math.max(0, (invFromAppGrid?.length || 1) - 1),
-    summary: summaryText,
-    logs,
-    ...invPreflightCapture,
-  };
-}
-
-// ============================================================================
-// 9. PURE-NATIVE 16-CLIENT 6-SUITE VERIFICATION GATE (PHASE 7E-5)
-// ============================================================================
-
-function cloneGridLocal_(grid) {
-  if (!Array.isArray(grid)) return [];
-  return grid.map((r) => (Array.isArray(r) ? [...r] : []));
-}
-
-function normalizeParityVal_(val, { maskPlaceholderRand = false, maskNoteTimestamp = false } = {}) {
-  if (val === null || val === undefined || val === "") return "";
-  if (val instanceof Date) {
-    if (Number.isNaN(val.getTime())) return "InvalidDate";
-    return `DATE:${val.getFullYear()}-${String(val.getMonth() + 1).padStart(2, "0")}-${String(val.getDate()).padStart(2, "0")}`;
-  }
-  if (typeof val === "number") {
-    if (Math.abs(val) < 1e-9) return 0;
-    return Math.round(val * 10000) / 10000;
-  }
-  if (typeof val === "boolean") return val;
-  let s = String(val);
-  if (maskPlaceholderRand) {
-    s = s.replace(/PLACE-INV-([A-Za-z]{3}-\d{2})-\d{3,4}/g, "PLACE-INV-$1-XXXX");
-  }
-  if (maskNoteTimestamp) {
-    s = s.replace(/(\d{2}-[A-Za-z]{3}) \d{2}:\d{2}:/g, "$1 HH:MM:");
-  }
-  return s;
-}
-
-function diffParityGrids_(suite, gridA = [], gridB = [], opts = {}) {
-  const maxRows = Math.min(Math.max(gridA.length, gridB.length), opts.maxRows || 600);
-  let mismatchCount = 0;
-  const diffs = [];
-  for (let r = 0; r < maxRows; r++) {
-    const rowA = Array.isArray(gridA[r]) ? gridA[r] : [];
-    const rowB = Array.isArray(gridB[r]) ? gridB[r] : [];
-    const maxCols = Math.min(Math.max(rowA.length, rowB.length), opts.maxCols || 100);
-    for (let c = 0; c < maxCols; c++) {
-      const a = normalizeParityVal_(rowA[c], opts);
-      const b = normalizeParityVal_(rowB[c], opts);
-      if (a !== b) {
-        if (typeof a === "number" && typeof b === "number" && Math.abs(a - b) <= 0.005) continue;
-        mismatchCount++;
-        if (diffs.length < 10) {
-          diffs.push({
-            suite,
-            row: r + 1,
-            col: c + 1,
-            cellKey: `R${r + 1}C${c + 1}`,
-            expected: a,
-            actual: b,
-          });
-        }
-      }
-    }
-  }
-  return { mismatchCount, diffs };
-}
-
-function diffNotesMaps_(suite, notesA = {}, notesB = {}) {
-  const keys = new Set([...Object.keys(notesA || {}), ...Object.keys(notesB || {})]);
-  let mismatchCount = 0;
-  const diffs = [];
-  for (const k of keys) {
-    if (!/^\d+:\d+$/.test(k)) continue;
-    const a = normalizeParityVal_(notesA[k] || "", { maskNoteTimestamp: true });
-    const b = normalizeParityVal_(notesB[k] || "", { maskNoteTimestamp: true });
-    if (a !== b) {
-      mismatchCount++;
-      if (diffs.length < 10) {
-        diffs.push({ suite, cellKey: `NOTE:${k}`, expected: a, actual: b });
-      }
-    }
-  }
-  return { mismatchCount, diffs };
-}
-
-function diffRowGroups_(suite, groupsA = [], groupsB = []) {
-  const norm = (arr) =>
-    (arr || [])
-      .filter((g) => g?.range)
-      .map((g) => `${g.range.startIndex}:${g.range.endIndex}:${Number(g.depth) || 1}`)
-      .sort();
-  const sA = norm(groupsA);
-  const sB = norm(groupsB);
-  if (JSON.stringify(sA) !== JSON.stringify(sB)) {
-    return {
-      mismatchCount: 1,
-      diffs: [{ suite, cellKey: "rowGroups", expected: sA, actual: sB }],
-    };
-  }
-  return { mismatchCount: 0, diffs: [] };
-}
-
-function tickSamplePushCheckboxesInInvComp_(invCompGrid, maxTicks = 3) {
-  const cloned = cloneGridLocal_(invCompGrid);
-  if (cloned.length <= 5) return cloned;
-  const headers = cloned[4] || [];
-  const curIdx = headers.map((h) => String(h ?? "").trim().replace(/\s+/g, " ")).indexOf("Currency");
-  if (curIdx === -1) return cloned;
-  let pushIdx = -1;
-  const flagIdxs = [];
-  for (let c = curIdx + 1; c < headers.length; c++) {
-    const h = String(headers[c] ?? "").trim().replace(/\s+/g, " ");
-    if (h === "Push?" || h === "Push inv?") pushIdx = c;
-    if (
-      [
-        "Missing invoice?",
-        "Client mismatch",
-        "Inv amt mismatch?",
-        "Sent date mismatch?",
-        "Duplicate inv no ?",
-        "Fully paid on mismatch?",
-        "Status mismatch?",
-      ].includes(h)
-    ) {
-      flagIdxs.push(c);
-    }
-  }
-  if (pushIdx === -1) return cloned;
-
-  let alreadyTicked = 0;
-  for (let r = 5; r < cloned.length; r++) {
-    if (cloned[r]?.[pushIdx] === true) alreadyTicked++;
-  }
-  if (alreadyTicked > 0) return cloned;
-
-  let ticked = 0;
-  for (let r = 5; r < cloned.length && ticked < maxTicks; r++) {
-    if (flagIdxs.some((ci) => cloned[r]?.[ci] === 1)) {
-      while (cloned[r].length <= pushIdx) cloned[r].push("");
-      cloned[r][pushIdx] = true;
-      ticked++;
-    }
-  }
-  return cloned;
-}
-
-export async function verifyPhase7eInvoicesParity({ clientName = null, onlyActive = false } = {}) {
-  const supabase = getSupabaseAdmin();
-  if (!supabase) throw new Error("Supabase is not configured.");
-
-  const { data: clients, error } = await supabase
-    .from("clients")
-    .select("id, client_name, status, metadata")
-    .order("client_name");
-  if (error) throw new Error(`Failed loading clients: ${error.message}`);
-
-  const targetClients = (clients || []).filter((cl) => {
-    if (clientName && cl.client_name !== clientName) return false;
-    if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
-    return true;
+    onProgress,
+    nowDate,
+    repoOverride,
+    skipPull,
+    evalOnly,
   });
-
-  const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
-    try {
-      const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
-      if (!ctx?.clientId) throw new Error("Missing client context");
-
-      const [masterBundle, invCompGrid, clientRecs] = await Promise.all([
-        preloadClientRelationalMasterBundle(ctx, { source: "db", tables: ["invoices"] }),
-        loadPersistedOrEvaluateMasterComparisonTab(ctx, "InvComp"),
-        loadNativeClientTabRecordsBatch(ctx, ["Confirmed", "Pipeline", "ConfCalcs", "PipeCalcs"], {
-          source: "db",
-          valuesOnly: false,
-          includeNotes: true,
-        }),
-      ]);
-
-      const keyInfoBase = cloneGridLocal_(masterBundle?.config?.master_key_info_grid || []);
-      while (keyInfoBase.length <= 27) keyInfoBase.push([]);
-      while (keyInfoBase[27].length <= 23) keyInfoBase[27].push("");
-      keyInfoBase[27][23] = "mock_c_7e2"; // X28
-
-      const alertBase = cloneGridLocal_(masterBundle?.config?.data_chg_alert_grid || []);
-      const rawTabs = buildBaseRawMasterTabsFromBundle(masterBundle, new Set(["InvFromApp"]));
-      const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
-
-      const confRec = clientRecs?.Confirmed || { values_grid: [], formulas_grid: [], notes_grid: {}, row_groups: [] };
-      const pipeRec = clientRecs?.Pipeline || { values_grid: [], formulas_grid: [], notes_grid: {}, row_groups: [] };
-      const confCalcsRec = clientRecs?.ConfCalcs || { values_grid: [] };
-      const pipeCalcsRec = clientRecs?.PipeCalcs || { values_grid: [] };
-
-      const makeClientNativeTab = (name, rec) =>
-        new NativeGridTab({
-          sheetRole: "client",
-          name,
-          valuesGrid: rec.values_grid || [],
-          formulasGrid: rec.formulas_grid || [],
-          notesGrid: rec.notes_grid || {},
-          rowGroups: rec.row_groups || [],
-          maxRows: Math.max((rec.values_grid || []).length, 600),
-          maxCols: 110,
-          isRemote: true,
-        });
-
-      const nowDate = new Date();
-      const allDiffs = [];
-      let totalMismatchCount = 0;
-
-      const recordDiffs = (dv) => {
-        totalMismatchCount += dv.mismatchCount;
-        if (allDiffs.length < 10 && dv.diffs?.length) {
-          allDiffs.push(...dv.diffs.slice(0, 10 - allDiffs.length));
-        }
-      };
-
-      // Suite 1: processRetainerAudit (determinism)
-      {
-        const natConfA = makeClientNativeTab("Confirmed", confRec);
-        const natConfB = makeClientNativeTab("Confirmed", confRec);
-        const natResA = evaluateProcessRetainerAudit_({
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
-          confirmedTab: natConfA,
-          nowDate,
-        });
-        const natResB = evaluateProcessRetainerAudit_({
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
-          confirmedTab: natConfB,
-          nowDate,
-        });
-
-        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
-          totalMismatchCount++;
-          allDiffs.push({ suite: "retainerAudit:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
-        }
-        recordDiffs(diffParityGrids_("retainerAudit:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
-        recordDiffs(diffParityGrids_("retainerAudit:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
-        recordDiffs(diffRowGroups_("retainerAudit:rowGroups", natConfA.rowGroups, natConfB.rowGroups));
-      }
-
-      // Suite 2: auditInvoiceGaps (determinism)
-      {
-        const natConfA = makeClientNativeTab("Confirmed", confRec);
-        const natPipeA = makeClientNativeTab("Pipeline", pipeRec);
-        const natResA = evaluateAuditInvoiceGaps_({
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
-          confirmedTab: natConfA,
-          pipelineTab: natPipeA,
-          confCalcsTab: makeClientNativeTab("ConfCalcs", confCalcsRec),
-          pipeCalcsTab: makeClientNativeTab("PipeCalcs", pipeCalcsRec),
-          nowDate,
-        });
-        const natConfB = makeClientNativeTab("Confirmed", confRec);
-        const natPipeB = makeClientNativeTab("Pipeline", pipeRec);
-        const natResB = evaluateAuditInvoiceGaps_({
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
-          confirmedTab: natConfB,
-          pipelineTab: natPipeB,
-          confCalcsTab: makeClientNativeTab("ConfCalcs", confCalcsRec),
-          pipeCalcsTab: makeClientNativeTab("PipeCalcs", pipeCalcsRec),
-          nowDate,
-        });
-
-        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
-          totalMismatchCount++;
-          allDiffs.push({ suite: "auditInvoiceGaps:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
-        }
-        for (const [tabName, tabA, tabB] of [["Confirmed", natConfA, natConfB], ["Pipeline", natPipeA, natPipeB]]) {
-          recordDiffs(diffParityGrids_(`auditInvoiceGaps:${tabName}:values`, tabA.valuesGrid, tabB.valuesGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
-          recordDiffs(diffParityGrids_(`auditInvoiceGaps:${tabName}:formulas`, tabA.formulasGrid, tabB.formulasGrid, { maxRows: 700, maxCols: 100, maskPlaceholderRand: true }));
-          recordDiffs(diffNotesMaps_(`auditInvoiceGaps:${tabName}:notes`, tabA.notesGrid, tabB.notesGrid));
-          recordDiffs(diffRowGroups_(`auditInvoiceGaps:${tabName}:rowGroups`, tabA.rowGroups, tabB.rowGroups));
-        }
-      }
-
-      // Suite 3: PushInvDetailsToConfirmed (determinism)
-      {
-        const invCompTicked = tickSamplePushCheckboxesInInvComp_(invCompGrid, 3);
-        const natConfA = makeClientNativeTab("Confirmed", confRec);
-        const natResA = evaluatePushInvDetailsToConfirmed_({
-          invCompTab: makeMasterNativeTab_("InvComp", invCompTicked),
-          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConfA,
-          nowDate,
-        });
-        const natConfB = makeClientNativeTab("Confirmed", confRec);
-        const natResB = evaluatePushInvDetailsToConfirmed_({
-          invCompTab: makeMasterNativeTab_("InvComp", invCompTicked),
-          alertTab: makeMasterNativeTab_("DataChgAlert", alertBase),
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConfB,
-          nowDate,
-        });
-
-        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
-          totalMismatchCount++;
-          allDiffs.push({ suite: "pushInvDetails:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
-        }
-        recordDiffs(diffParityGrids_("pushInvDetails:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffParityGrids_("pushInvDetails:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffNotesMaps_("pushInvDetails:notes", natConfA.notesGrid, natConfB.notesGrid));
-      }
-
-      // Suite 4: processPartPaidInvoices (determinism)
-      {
-        const natConfA = makeClientNativeTab("Confirmed", confRec);
-        const natResA = evaluateProcessPartPaidInvoices_({
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          invFromAppTab: makeMasterNativeTab_("InvFromApp", rawTabs.InvFromApp || []),
-          invAppListTab: makeMasterNativeTab_("InvAppList", seedTabs.InvAppList || []),
-          confirmedTab: natConfA,
-          nowDate,
-        });
-        const natConfB = makeClientNativeTab("Confirmed", confRec);
-        const natResB = evaluateProcessPartPaidInvoices_({
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          invFromAppTab: makeMasterNativeTab_("InvFromApp", rawTabs.InvFromApp || []),
-          invAppListTab: makeMasterNativeTab_("InvAppList", seedTabs.InvAppList || []),
-          confirmedTab: natConfB,
-          nowDate,
-        });
-
-        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
-          totalMismatchCount++;
-          allDiffs.push({ suite: "partPaidInvoices:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
-        }
-        recordDiffs(diffParityGrids_("partPaidInvoices:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffParityGrids_("partPaidInvoices:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffNotesMaps_("partPaidInvoices:notes", natConfA.notesGrid, natConfB.notesGrid));
-      }
-
-      // Suite 5: updateStaleUnsentInvoices (determinism + 2nd-pass idempotency)
-      {
-        const natConfA = makeClientNativeTab("Confirmed", confRec);
-        const natResA = evaluateUpdateStaleUnsentInvoices_({
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConfA,
-          nowDate,
-        });
-        const natConfB = makeClientNativeTab("Confirmed", confRec);
-        const natResB = evaluateUpdateStaleUnsentInvoices_({
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConfB,
-          nowDate,
-        });
-
-        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
-          totalMismatchCount++;
-          allDiffs.push({ suite: "staleUnsent:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
-        }
-        recordDiffs(diffParityGrids_("staleUnsent:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffParityGrids_("staleUnsent:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffNotesMaps_("staleUnsent:notes", natConfA.notesGrid, natConfB.notesGrid));
-
-        const pass2 = evaluateUpdateStaleUnsentInvoices_({
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConfA,
-          nowDate,
-        });
-        if (Number(pass2?.count || 0) !== 0) {
-          totalMismatchCount++;
-          allDiffs.push({ suite: "staleUnsent:idempotent", cellKey: "pass2Count", expected: 0, actual: pass2?.count });
-        }
-      }
-
-      // Suite 6: updateOverdueInvoicesInConfirmed (force B47="Yes", determinism + 2nd-pass idempotency)
-      {
-        const alertOverdue = cloneGridLocal_(alertBase);
-        while (alertOverdue.length <= 46) alertOverdue.push([]);
-        while (alertOverdue[46].length <= 1) alertOverdue[46].push("");
-        alertOverdue[46][1] = "Yes";
-
-        const natConfA = makeClientNativeTab("Confirmed", confRec);
-        const natResA = evaluateUpdateOverdueInvoicesInConfirmed_({
-          alertTab: makeMasterNativeTab_("DataChgAlert", alertOverdue),
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConfA,
-          nowDate,
-        });
-        const natConfB = makeClientNativeTab("Confirmed", confRec);
-        const natResB = evaluateUpdateOverdueInvoicesInConfirmed_({
-          alertTab: makeMasterNativeTab_("DataChgAlert", alertOverdue),
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConfB,
-          nowDate,
-        });
-
-        if (Number(natResA?.count || 0) !== Number(natResB?.count || 0)) {
-          totalMismatchCount++;
-          allDiffs.push({ suite: "overdueInvoices:count", cellKey: "count", expected: natResA?.count, actual: natResB?.count });
-        }
-        recordDiffs(diffParityGrids_("overdueInvoices:values", natConfA.valuesGrid, natConfB.valuesGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffParityGrids_("overdueInvoices:formulas", natConfA.formulasGrid, natConfB.formulasGrid, { maxRows: 700, maxCols: 100 }));
-        recordDiffs(diffNotesMaps_("overdueInvoices:notes", natConfA.notesGrid, natConfB.notesGrid));
-
-        const pass2 = evaluateUpdateOverdueInvoicesInConfirmed_({
-          alertTab: makeMasterNativeTab_("DataChgAlert", alertOverdue),
-          keyInfoTab: makeMasterNativeTab_("KeyInfo", keyInfoBase),
-          confirmedTab: natConfA,
-          nowDate,
-        });
-        if (Number(pass2?.count || 0) !== 0) {
-          totalMismatchCount++;
-          allDiffs.push({ suite: "overdueInvoices:idempotent", cellKey: "pass2Count", expected: 0, actual: pass2?.count });
-        }
-      }
-
-      return {
-        clientName: cl.client_name,
-        matched: totalMismatchCount === 0,
-        mismatchCount: totalMismatchCount,
-        sampleMismatches: allDiffs.slice(0, 10),
-        error: null,
-      };
-    } catch (err) {
-      return {
-        clientName: cl.client_name,
-        matched: false,
-        mismatchCount: 0,
-        sampleMismatches: [],
-        error: err.message || String(err),
-      };
-    }
-  });
-
-  return {
-    success: true,
-    checkedAt: new Date().toISOString(),
-    clientsChecked: results.length,
-    matchedClientsCount: results.filter((r) => r.matched && !r.error).length,
-    mismatchClientsCount: results.filter((r) => !r.matched && !r.error).length,
-    errorClientsCount: results.filter((r) => Boolean(r.error)).length,
-    results,
-  };
 }

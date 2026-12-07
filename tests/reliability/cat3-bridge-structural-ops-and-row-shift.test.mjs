@@ -24,7 +24,6 @@ const {
   invalidateMasterEngineCache,
   resolveSupabaseSheetContext,
 } = await import("../../services/masterEngineService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { ungroupClearedProjectRowsIfNeeded_ } = await import("../../services/workspaces.js");
 const {
   packTabJobsToVirtualLayout,
@@ -458,7 +457,6 @@ test("F3.1 (Guarded): detectOutboundRowShiftHazard_ catches all 7 tabs, >5 row s
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // Trigger outbound diffs by mutating supaConf (rows 2..7) relative to baseline/sheetConf (shifted at 3..8)
   const bps = supabase.__getRows("pulse_client_tab_blueprints");
@@ -558,6 +556,13 @@ test("F3.3 (Guarded): commitDirectRelationalProjectionToEngine_ and recordBridge
           modes: { client_mode: "supabase", sheet_bridge_mode: "live" },
         }),
       ],
+      tenant_key_info: [
+        {
+          client_id: clientId,
+          client_name: clientName,
+          fy_start_date: "2025-04-01",
+        },
+      ],
       pulse_client_tab_blueprints: [
         {
           client_id: clientId,
@@ -582,7 +587,6 @@ test("F3.3 (Guarded): commitDirectRelationalProjectionToEngine_ and recordBridge
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // 1. Direct call with plain { Confirmed: 1 } object succeeds without TypeError
   await recordBridgeStructuralRequests(
@@ -656,7 +660,6 @@ test("F3.4 (Guarded): checkAndSyncClientSheetBridge fails closed when redisClien
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // Without force=true, live outbound sync fails closed when Redis lock is unavailable
   const res = await checkAndSyncClientSheetBridge(clientName, { direction: "both" });
@@ -1138,7 +1141,6 @@ test("F3.6 (Guarded): repackIdleBridgedClientSheetsIfDue completes quiet-window 
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   const res = await repackIdleBridgedClientSheetsIfDue({ quietWindowMs: 10 * 60 * 1000 });
   assert.equal(res.repacked, 1, "F3.6: Quiet-window repack should succeed for 1 client");

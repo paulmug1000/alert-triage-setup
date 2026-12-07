@@ -659,11 +659,13 @@ export async function projectRelationalTabsForBridge(
 
     if (isPhase5Tab_(tabName) && finBundle) {
       const finRec = reconstructRelationalFinancialTabFromBundle(finBundle, tabName, {
-        includeFormulas: false,
+        includeFormulas: Boolean(!valuesOnly && tabName === "Cash"),
       });
       if (finRec) {
-        let finalVals = finRec.values_grid || [];
-        let finalForms = !valuesOnly ? finRec.values_grid || [] : [];
+        let finalVals = (finRec.values_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
+        let finalForms = !valuesOnly
+          ? (finRec.formulas_grid || finRec.values_grid || []).map((r) => (Array.isArray(r) ? [...r] : []))
+          : [];
         let finalNotes = { ...(finRec.notes_grid || {}) };
         if (bridgeOffsetYears > 0) {
           stampBridgeHeaders_(finalVals, tabName);

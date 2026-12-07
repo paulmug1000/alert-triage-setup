@@ -11,7 +11,6 @@ import {
 const { assignExpenseToJobDirect } = await import("../../services/relationalWorkspaceService.js");
 const { handleAnalyzeAlert } = await import("../../services/triageAnalyzerService.js");
 const { invalidateMasterEngineCache } = await import("../../services/masterEngineService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms } = await import("../../utils/helpers.js");
 
 const AC_SHEET_ID = "offline-ac-sheet";
@@ -70,6 +69,7 @@ test("assignExpenseToJobDirect derives vat_applicable from vatAmount (0 -> No, >
           },
         },
       ],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2025-04-01" }],
       pulse_jobs: [
         {
           id: jobId,
@@ -128,7 +128,6 @@ test("assignExpenseToJobDirect derives vat_applicable from vatAmount (0 -> No, >
     controlPlaneSource: "supabase",
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // 1) Zero VAT from Outgoings Inbox (vatAmount: 0, vatYesNo omitted) -> must write "No"
   const zeroVatRes = await assignExpenseToJobDirect({

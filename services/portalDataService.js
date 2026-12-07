@@ -5,7 +5,7 @@ import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { formatCurrencyString, parseMoney, isNBToFindLabel } from "./deepDiveHelper.js";
 import { getAllClients } from "./workspaces.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { formatGridForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatGridForDisplay } from "./utils/sheetValueUtils.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import {
   getPortalRollingHorizon,
@@ -914,7 +914,8 @@ export async function fetchAndBuildPortalHomeAndPerformance(
 
   const buildPromise = (async () => {
     const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: cleanClientId, clientName }).catch(() => null);
-    const useRelReads = canUseRelationalFinancialViewReads(sbCtx, forceMode);
+    const isGridRetired = Boolean(sbCtx?.gridStorageRetired === true);
+    const useRelReads = isGridRetired || canUseRelationalFinancialViewReads(sbCtx, forceMode);
 
     let keyInfoData = [];
     let keyInfoRulesAndFlags = [];
@@ -927,7 +928,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     if (useRelReads && sbCtx?.clientId) {
       const [{ bundle, tabs }, rolling] = await Promise.all([
         loadRelationalFinancialGrids(sbCtx, ["Dashboard", "Year0Data", "KeyInfo"]),
-        forceMode !== "grid" ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
+        (isGridRetired || forceMode !== "grid") ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
       ]);
       if (tabs.Dashboard && tabs.Year0Data) {
         const dashTab = rolling ? buildHorizonStatementTab(rolling, "dashboard", tabs.Dashboard) : tabs.Dashboard;

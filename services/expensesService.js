@@ -164,52 +164,6 @@ export async function fetchOutgoingsReconciledColLetters(clientName, clientSheet
             return reconciledColLetters;
           }
         }
-        // Fallback for unrolled blueprints: inspect numeric Excel serials or text labels on Row 0
-        const outBpRes = await sb
-          .from("pulse_client_tab_blueprints")
-          .select("headerRow:base_values_grid->0")
-          .eq("client_id", sbCtx.clientId)
-          .eq("tab_name", "Outgoings")
-          .maybeSingle();
-        const headerRow = Array.isArray(outBpRes?.data?.headerRow) ? outBpRes.data.headerRow : [];
-        if (!outBpRes?.error && headerRow.length > 0) {
-          let resolvedAnyHeader = false;
-          for (const startCol of [6, 21, 36]) {
-            for (let j = 0; j < 12; j++) {
-              const colIdx = startCol + j;
-              const rawCell = headerRow[colIdx];
-              let tabName = "";
-              let isoMonth = "";
-              const numSerial =
-                typeof rawCell === "number"
-                  ? rawCell
-                  : typeof rawCell === "string" && /^\d{5}(\.\d+)?$/.test(rawCell.trim())
-                    ? Number(rawCell.trim())
-                    : NaN;
-              if (Number.isFinite(numSerial) && numSerial > 30000 && numSerial < 90000) {
-                const dt = new Date(Date.UTC(1899, 11, 30) + Math.round(numSerial) * 86400000);
-                if (!Number.isNaN(dt.getTime())) {
-                  const yStr = String(dt.getUTCFullYear());
-                  const mStr = String(dt.getUTCMonth() + 1).padStart(2, "0");
-                  isoMonth = `${yStr}-${mStr}`;
-                  tabName = `${yStr.slice(-2)}${mStr}`;
-                }
-              } else {
-                const parsed = parseMonthYearHeader(String(rawCell || "").trim());
-                if (parsed) {
-                  tabName = `${String(parsed.year).slice(-2)}${String(parsed.monthIdx + 1).padStart(2, "0")}`;
-                  isoMonth = `${parsed.year}-${String(parsed.monthIdx + 1).padStart(2, "0")}`;
-                }
-              }
-              if (!isoMonth) continue;
-              resolvedAnyHeader = true;
-              if (reconMap[tabName] || reconMap[isoMonth]) {
-                reconciledColLetters.add(colIdxToLetter(colIdx).toUpperCase().trim());
-              }
-            }
-          }
-          if (resolvedAnyHeader) return reconciledColLetters;
-        }
       }
     }
   } catch (err) {

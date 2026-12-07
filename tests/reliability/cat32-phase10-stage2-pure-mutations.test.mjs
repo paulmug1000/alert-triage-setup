@@ -34,7 +34,6 @@ const {
 } = await import("../../services/masterEngineService.js");
 const { invalidateTenantKeyInfoCache, loadTenantKeyInfo, computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { invalidateClientYmLookupsCache } = await import("../../services/relationalWorkspaceInputsService.js");
 
 const {
@@ -87,7 +86,6 @@ function makeStrictHarness(fixture, { withPureEntity = false, clearBlueprints = 
   invalidateSheetContextCache();
   invalidateTenantKeyInfoCache();
   invalidateClientRelationalFinancialsCache();
-  invalidateClientNativeCalcCache();
   invalidateClientYmLookupsCache();
 
   const clonedTables = JSON.parse(JSON.stringify(fixture.tables));
@@ -400,13 +398,12 @@ test("S2.2 Semantic formulas: JC =I44 non-cycle, KeyInfo D12/D13, EOMONTH/EDATE/
 });
 
 // ============================================================================
-// S2.3: PURE_ENTITY VS LEGACY_GRID JOB MUTATIONS + ZERO BLUEPRINT READS
+// S2.3: PURE_ENTITY JOB MUTATIONS + ZERO BLUEPRINT READS
 // ============================================================================
 
-test("S2.3 pure_entity vs legacy_grid job writes match across Jobs Core, Catalog, Portal, Retainers & Triage with 0 blueprint reads", async () => {
+test("S2.3 pure_entity job writes work across Jobs Core, Catalog, Portal, Retainers & Triage with 0 blueprint reads", async () => {
   const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
 
-  // Run the same sequence of Core + Portal + Catalog + Triage mutations under BOTH modes
   async function runScenario(mode) {
     const isPure = mode === "pure_entity";
     const h = makeStrictHarness(fixture, { withPureEntity: isPure, clearBlueprints: isPure });
@@ -458,26 +455,34 @@ test("S2.3 pure_entity vs legacy_grid job writes match across Jobs Core, Catalog
     assert.equal(added.handled, true);
 
     // 4. Edit via savePortalJobDirect + confirm Pipeline job
-    await savePortalJobDirect({
+    const portalSaveRes = await savePortalJobDirect({
       clientSheetId: fixture.clientSheetId,
+      masterSheetId: fixture.masterSheetId,
       clientName: fixture.clientName,
-      tabName: "Confirmed",
-      jobUuid: fixture.jobConfId,
-      parentRowNum: 3,
-      client: "Alpha Ltd",
-      jobName: "Phase 9 Core Build V2",
-      revenue: "4800",
-      directCosts: "1200",
-      startDate: "01-Oct-2026",
-      endDate: "31-Dec-2026",
-      vat: "Yes",
-      projectRetainer: "Project",
-      invoiceSlots: [
-        { slotNum: 1, amount: "2400", ref: "INV-201", sentDate: "15-Oct-2026", daysToPay: "30", status: "Sent" },
-        { slotNum: 2, amount: "2400", ref: "", sentDate: "28-Nov-2026", daysToPay: "30", status: "" },
-      ],
-      expenseSlots: [],
+      job: {
+        id: "confirmed-3",
+        type: "Confirmed",
+        jobUuid: fixture.jobConfId,
+        rowNumber: 3,
+        client: "Alpha Ltd",
+        jobName: "Phase 9 Core Build V2",
+        revenue: "4800",
+        directCosts: "1200",
+        startDate: "01-Oct-2026",
+        endDate: "31-Dec-2026",
+        vat: "Yes",
+        projectRetainer: "Project",
+        invoices: [
+          { amount: "2400", ref: "INV-201", sendDate: "15-Oct-2026", days: "30", status: "Sent" },
+          { amount: "2400", ref: "", sendDate: "28-Nov-2026", days: "30", status: "" },
+        ],
+        directExpenses: [],
+      },
+      isAdmin: true,
+      canEnterFormulas: true,
     });
+    assert.equal(portalSaveRes.handled, true);
+    assert.equal(portalSaveRes.success, true);
 
     await markPipelineCopiedDirect({
       clientSheetId: fixture.clientSheetId,
@@ -558,24 +563,21 @@ test("S2.3 pure_entity vs legacy_grid job writes match across Jobs Core, Catalog
     };
   }
 
-  const legRes = await runScenario("legacy_grid");
   const pureRes = await runScenario("pure_entity");
 
   assert.equal(pureRes.bpSelects.length, 0, `pure_entity must execute 0 pulse_sheet_blueprints reads, got ${pureRes.bpSelects.length}`);
 
-  // Confirm key semantic fields parity on Alpha Ltd job
-  const legAlpha = legRes.rawJobs.find((j) => j.id === fixture.jobConfId);
   const pureAlpha = pureRes.rawJobs.find((j) => j.id === fixture.jobConfId);
-  assert.equal(pureAlpha.job_name, legAlpha.job_name);
-  assert.equal(pureAlpha.revenue, legAlpha.revenue);
-  assert.equal(pureAlpha.direct_costs, legAlpha.direct_costs);
+  assert.equal(pureAlpha.job_name, "Phase 9 Core Build V2");
+  assert.equal(pureAlpha.revenue, 4800);
+  assert.equal(pureAlpha.direct_costs, 1200);
 
   // Confirm copied_to_confirmed formula cleared from semantic_formulas
   const purePipe = pureRes.rawJobs.find((j) => j.id === fixture.jobPipeId);
   assert.equal(purePipe.copied_to_confirmed, "Yes");
   assert.equal(purePipe.semantic_formulas?.copied_to_confirmed, undefined);
 
-  assert.equal(pureRes.jobs.length, legRes.jobs.length);
+  assert.equal(pureRes.jobs.length, 7);
 });
 
 // ============================================================================

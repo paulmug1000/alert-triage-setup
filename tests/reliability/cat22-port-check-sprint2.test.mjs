@@ -36,7 +36,6 @@ const {
   recalculateClientPureRelational,
 } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 const { evaluateRelationalDirDomain } = await import("../../services/relationalComparisonEngine.js");
-const { loadNativeClientTabRecordsBatch, invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const {
   pullNativeAccountingInvoices,
   updateNativeSingleMonthPL,
@@ -51,7 +50,6 @@ function makeStrictHarness(fixture, extraOpts = {}) {
   invalidateSheetContextCache();
   invalidateClientRelationalFinancialsCache();
   invalidateTenantKeyInfoCache();
-  invalidateClientNativeCalcCache();
   return resetOfflineHarness({
     supabaseSeed: fixture.tables,
     supabaseOptions: {
@@ -332,13 +330,7 @@ test("Cat22.7 (A1-H7): loadDomainContextData_ selects sheet_child_row_count & ma
   assert.ok(body.includes("const childSpan = Math.max(0, Number(jr.sheet_child_row_count) || 0)"));
 });
 
-test("Cat22.8 (A1-H8): outAuthStaticRows0 protects editable Row 112 & includes calculated R111/R120..123/R227, and fresh outgoings_rollups persists calculated rows", async () => {
-  const srcCalc = fs.readFileSync(path.join(SERVICES_DIR, "nativeClientCalcService.js"), "utf8");
-  assert.ok(
-    srcCalc.includes("r0 < 12 || r0 === 110 || (r0 >= 112 && r0 <= 116) || (r0 >= 119 && r0 <= 122) || r0 >= 226"),
-    "outAuthStaticRows0 must target Row 111 (r0=110), omit Row 112 (r0=111), and include R120..123 + R227+"
-  );
-
+test("Cat22.8 (A1-H8): fresh outgoings_rollups persists calculated Outgoings rows", async () => {
   // Fresh tenant with empty outgoings_rollups.rows still persists calculated Outgoings rows on recalc
   const f = buildPureRelationalPhase9TenantFixture();
   f.tables.pulse_nb_to_find[0].outgoings_rollups = { rows: {} };
@@ -608,12 +600,13 @@ test("Cat22.14 (B2-H1): isCrmTextColumnHeader_ protects ID/title/code/stage colu
   assert.equal(isCrmTextColumnHeader_("Probability %", 7, [0]), false);
 });
 
-test("Cat22.15 (B2-H2): Confirmed mass-DELETE circuit breaker halts evaluateProcessCrmWorkflow_ & skips commits", () => {
-  const src = fs.readFileSync(path.join(SERVICES_DIR, "nativeCrmAutomatorService.js"), "utf8");
+test("Cat22.15 (B2-H2): Confirmed mass-DELETE circuit breaker halts pure CRM workflow & skips commits", () => {
+  const src = fs.readFileSync(path.join(SERVICES_DIR, "automators/pureCrmAutomatorService.js"), "utf8");
   assert.ok(src.includes("massDeleteBlocked: true"), "Mass-DELETE breaker must emit massDeleteBlocked: true");
-  assert.ok(src.includes("const massDeleteAborted = Boolean(pipeStats.massDeleteBlocked || confStats.massDeleteBlocked);"));
-  assert.ok(src.includes("const finalDirtyTabs = massDeleteAborted"));
-  assert.ok(/if\s*\(\s*!massDeleteAborted\s*\)\s*\{\s*alertTab\.setCell\(2,\s*34/.test(src));
+  assert.ok(src.includes("massDeleteAborted = Boolean(pipeStats.massDeleteBlocked || confStats.massDeleteBlocked);"));
+  assert.ok(src.includes("const circuitBreakerAborted = massDeleteAborted || writeBreakerAborted;"));
+  assert.ok(src.includes("if (!dryRun && !circuitBreakerAborted)"));
+  assert.ok(/if\s*\(\s*!circuitBreakerAborted\s*\)\s*\{\s*alertAcc\.setCell\(2,\s*34/.test(src));
 });
 
 test("Cat22.16 (B2-H3): Stale lock self-healing in masterSyncEngine logs timeouts, updates rolling logs, & resets CRMComp!U4", () => {

@@ -68,7 +68,6 @@ import {
 } from "../nativeMasterComparisonService.js";
 import { insertAutomationLogEntries } from "../nativeSyncOrchestratorService.js";
 import { invalidateMasterEngineCache } from "../masterEngineCore.js";
-import { invalidateClientNativeCalcCache } from "../nativeClientCalcService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("services/automators/relationalAutomatorRepo.js is server-only.");
@@ -1620,7 +1619,6 @@ export async function loadPureAutomatorRepo(
             persist: true,
           });
           invalidateMasterEngineCache(clientName, "client", null, { invalidateSheetContext: false });
-          invalidateClientNativeCalcCache(clientName);
           invalidateClientNativeMasterCompCache(clientName);
         }
 

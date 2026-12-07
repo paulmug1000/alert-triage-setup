@@ -1,7 +1,7 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetsClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
-import { normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
+import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import { sanitizeCashAdjustmentInput } from "./cashflowReconService.js";
 import {
   saveClientCashBankBreakdownMonth,

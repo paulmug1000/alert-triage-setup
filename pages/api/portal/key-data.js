@@ -370,13 +370,18 @@ export async function buildPortalKeyDataPayload({
     _forceReconReadMode === "grid" || _forceReconReadMode === "relational"
       ? _forceReconReadMode
       : null;
-  const useRelationalInputReads = forceInputMode
-    ? Boolean(forceInputMode === "relational" && sbCtx?.clientId)
-    : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
-  const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
-  const useRelationalReconReads = forceReconMode
-    ? Boolean(forceReconMode === "relational" && sbCtx?.clientId)
-    : Boolean(sbCtx?.reconMode === "relational" && sbCtx?.reconReadMode === "relational" && sbCtx?.clientId);
+  const isGridRetired = Boolean(sbCtx?.gridStorageRetired === true);
+  const useRelationalInputReads = isGridRetired
+    ? Boolean(sbCtx?.clientId)
+    : forceInputMode
+      ? Boolean(forceInputMode === "relational" && sbCtx?.clientId)
+      : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+  const useRelFinReads = isGridRetired || canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
+  const useRelationalReconReads = isGridRetired
+    ? Boolean(sbCtx?.clientId)
+    : forceReconMode
+      ? Boolean(forceReconMode === "relational" && sbCtx?.clientId)
+      : Boolean(sbCtx?.reconMode === "relational" && sbCtx?.reconReadMode === "relational" && sbCtx?.clientId);
 
   let existingSheetTitles = null;
   let preloadedReconTitles = null;
@@ -1765,7 +1770,7 @@ export async function buildPortalKeyDataPayload({
     },
   };
 
-  if ((useRelationalInputReads || useRelFinReads) && sbCtx?.clientId && forceInputMode !== "grid" && forceFinMode !== "grid") {
+  if ((useRelationalInputReads || useRelFinReads) && sbCtx?.clientId && (isGridRetired || (forceInputMode !== "grid" && forceFinMode !== "grid"))) {
     const rolling = await getPortalRollingHorizon(sbCtx).catch(() => null);
     if (rolling) {
       return buildHorizonKeyDataOverlay(rolling, keyDataPayload, {

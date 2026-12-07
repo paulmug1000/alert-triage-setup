@@ -11,6 +11,8 @@ import { deleteIntegrationTokens, invalidateIntegrationsCache } from "../../../.
 import { updateClientChecklistTask } from "../../../../services/setupService.js";
 import { redisClient } from "../../../../services/redisClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
+import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
+import { clearSpreadsheetCrmIntegrationDirect } from "../../../../services/tenantKeyInfoService.js";
 
 export default async function handler(req, res) {
   if (req.method !== "POST") {
@@ -55,30 +57,40 @@ export default async function handler(req, res) {
   try {
     const sheets = await getSheetsClient();
     const resolvedMasterSheetId = masterSheetId || (await resolveMasterSheetIdByClientName(sheets, targetClient));
+    let verifiedClientName = targetClient;
     if (resolvedMasterSheetId) {
       const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedMasterSheetId, targetClient, sheets);
       if (!auth.authorized) {
         return res.status(auth.status || 403).json({ success: false, error: auth.error });
       }
+      if (auth.clientName) verifiedClientName = auth.clientName;
     }
 
-    // 1. Clear KeyInfo!X11:X15 in master sheet if available (preserve Q8 CRM tool selection)
-    if (resolvedMasterSheetId) {
-      await withRetry(() =>
-        sheets.spreadsheets.values.batchUpdate({
-          spreadsheetId: resolvedMasterSheetId,
-          requestBody: {
-            valueInputOption: "USER_ENTERED",
-            data: [
-              { range: "KeyInfo!X11", values: [[""]] },
-              { range: "KeyInfo!X12", values: [[""]] },
-              { range: "KeyInfo!X13", values: [[""]] },
-              { range: "KeyInfo!X14", values: [[""]] },
-              { range: "KeyInfo!X15", values: [[""]] }
-            ]
-          }
-        })
-      );
+    // 1. Clear Google Sheet config (X11:X15) in Supabase / Master Sheet if available (preserve Q8 CRM tool selection)
+    if (resolvedMasterSheetId || targetClient) {
+      const sbCtx = await resolveSupabaseSheetContext({
+        clientName: verifiedClientName,
+        spreadsheetId: resolvedMasterSheetId,
+      }).catch(() => null);
+      if (sbCtx && sbCtx.masterMode === "supabase") {
+        await clearSpreadsheetCrmIntegrationDirect(sbCtx, { type: "google_sheet" });
+      } else if (resolvedMasterSheetId) {
+        await withRetry(() =>
+          sheets.spreadsheets.values.batchUpdate({
+            spreadsheetId: resolvedMasterSheetId,
+            requestBody: {
+              valueInputOption: "USER_ENTERED",
+              data: [
+                { range: "KeyInfo!X11", values: [[""]] },
+                { range: "KeyInfo!X12", values: [[""]] },
+                { range: "KeyInfo!X13", values: [[""]] },
+                { range: "KeyInfo!X14", values: [[""]] },
+                { range: "KeyInfo!X15", values: [[""]] }
+              ]
+            }
+          })
+        );
+      }
     }
 
     // 2. Remove vault record

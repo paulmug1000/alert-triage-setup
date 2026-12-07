@@ -400,27 +400,11 @@ async function loadClientsArrayFromSupabaseFallback_() {
       sb.from("pulse_financial_configs").select("client_name, client_key_info_grid"),
     ]);
     if (!Array.isArray(sbClients) || sbClients.length === 0) return null;
-    const finCfgSet = new Set((finCfgRows || []).map((r) => String(r.client_name || "").trim().toLowerCase()).filter(Boolean));
-    const missingKiClients = sbClients
-      .filter((c) => c.client_mode === "supabase" && !finCfgSet.has(String(c.client_name || "").trim().toLowerCase()))
-      .map((c) => c.client_name);
-    const kiGridRows = missingKiClients.length > 0
-      ? (await sb.from("master_sheet_grids").select("client_name, values_grid").eq("tab_name", "KeyInfo").eq("sheet_role", "client").in("client_name", missingKiClients))?.data || []
-      : [];
     const kiByNorm = new Map();
     const kiByName = new Map();
     for (const k of kiRows || []) {
       if (k.normalized_key) kiByNorm.set(String(k.normalized_key).trim().toLowerCase(), k);
       if (k.client_name) kiByName.set(String(k.client_name).trim().toLowerCase(), k);
-    }
-    const kiGridD16ByName = new Map();
-    for (const g of kiGridRows || []) {
-      if (g.client_name && Array.isArray(g.values_grid)) {
-        const rawD16 = g.values_grid?.[15]?.[3];
-        if (rawD16 !== undefined && rawD16 !== null && String(rawD16).trim() !== "") {
-          kiGridD16ByName.set(String(g.client_name).trim().toLowerCase(), String(rawD16).trim());
-        }
-      }
     }
     const finCfgD16ByName = new Map();
     for (const g of finCfgRows || []) {
@@ -464,9 +448,9 @@ async function loadClientsArrayFromSupabaseFallback_() {
         hasWebAppUrl: Boolean(c.master_deployment_url || c.web_app_url || c.metadata?.webAppUrl) || c.master_mode === "supabase",
         splitEnabled: (() => {
           const d16Val =
-            (c.financials_read_mode === "relational" || c.client_compute_mode === "native"
+            c.financials_read_mode === "relational" || c.client_compute_mode === "native"
               ? finCfgD16ByName.get(clientName.toLowerCase())
-              : undefined) ?? kiGridD16ByName.get(clientName.toLowerCase());
+              : undefined;
           return d16Val !== undefined
             ? d16Val.toLowerCase() === "yes"
             : Boolean(c.metadata?.splitEnabled || String(ki?.invoice_method || "").toLowerCase().includes("split"));

@@ -13,7 +13,7 @@
  * ============================================================================
  */
 
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { loadTenantKeyInfo, kpiColourRulesTo18SlotArray, PROTOTYPE_KEYS } from "./tenantKeyInfoService.js";
 import {

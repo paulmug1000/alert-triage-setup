@@ -52,7 +52,6 @@ import {
   NON_JOB_FORMULA_OVERRIDE_TABS,
 } from "./formulaOverrideHelper.js";
 import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
-import { invalidateClientNativeCalcCache } from "./nativeClientCalcService.js";
 import { markMasterComparisonsFresh } from "./masterSyncEngine.js";
 import {
   projectRelationalTabsForBridge,
@@ -169,43 +168,19 @@ export const BRIDGE_NOTE_TABS = new Set([
  */
 export async function getLatestBridgeSourceUpdatedAtMs_(supabase, ctx) {
   if (!supabase || !ctx?.clientId) return NaN;
-  const isPureRelational = ctx.phase9CalcMode === "pure_relational";
-  const watchRelational = Boolean(
-    isPureRelational ||
-    ctx.gridStorageRetired ||
-    ctx.jobsWriteMode === "relational_direct" ||
-    ctx.inputsMode === "relational" ||
-    ctx.financialsMode === "relational" ||
-    ctx.clientComputeMode === "native"
-  );
 
-  const queries = isPureRelational
-    ? []
-    : [
+  const queries = [];
+  for (const tableName of BRIDGE_RELATIONAL_SYNC_TABLES) {
+    queries.push(
       Promise.resolve(
         supabase
-          .from("pulse_client_tab_blueprints")
+          .from(tableName)
           .select("updated_at")
           .eq("client_id", ctx.clientId)
-          .in("tab_name", BRIDGE_ALL_SYNCED_TABS)
           .order("updated_at", { ascending: false })
           .limit(1)
-      ),
-    ];
-
-  if (watchRelational) {
-    for (const tableName of BRIDGE_RELATIONAL_SYNC_TABLES) {
-      queries.push(
-        Promise.resolve(
-          supabase
-            .from(tableName)
-            .select("updated_at")
-            .eq("client_id", ctx.clientId)
-            .order("updated_at", { ascending: false })
-            .limit(1)
-        )
-      );
-    }
+      )
+    );
   }
 
   let results;
@@ -1611,7 +1586,10 @@ export function computeThreeWayTabMerge({
             didSupaOverrideEditableFormula || isExternallyLinkedCell || isAuthorizedFormulaOverride,
         });
         if (!allowed) {
-          if (isSheetFormula) formulaCellsProtectedCount++;
+          if (isSheetFormula) {
+            formulaCellsProtectedCount++;
+            mergedFormulas[r][c] = sheetForm;
+          }
           // Keep Google Sheet formula cell intact in baseline
           nextBaseRow[c] = baseVal;
         } else {
@@ -1653,10 +1631,16 @@ export function computeThreeWayTabMerge({
           nextBaseRow[c] = applyOutboundToBaseline ? supaVal : baseVal;
         }
       } else {
-        nextBaseRow[c] =
-          (isCanonicalCashTemplateFormula || isPureFormulaRecalcDrift) && !isSheetErrorVal
-            ? sheetVal
-            : baseVal;
+        if (isCanonicalCashTemplateFormula || isPureFormulaRecalcDrift) {
+          if (isSheetFormula) mergedFormulas[r][c] = sheetForm;
+          if (!isSheetErrorVal) {
+            nextBaseRow[c] = sheetVal;
+          } else {
+            nextBaseRow[c] = baseVal;
+          }
+        } else {
+          nextBaseRow[c] = baseVal;
+        }
       }
     }
 
@@ -2126,27 +2110,6 @@ export async function loadBaselineRecord_(supabase, ctx, retryOpts = {}) {
     }
   }
 
-  if (!baselinePayload && !ctx.gridStorageRetired) {
-    const { data, error: gridErr } = await withSupabaseBaselineRetry_(
-      () =>
-        supabase
-          .from("master_sheet_grids")
-          .select("notes_grid, updated_at")
-          .eq("client_name", ctx.clientName)
-          .eq("sheet_role", "master")
-          .eq("tab_name", BASELINE_TAB_NAME)
-          .maybeSingle(),
-      `master_sheet_grids baseline read (${ctx.clientName})`,
-      retryOpts
-    );
-    if (!gridErr && data?.notes_grid && typeof data.notes_grid === "object") {
-      baselinePayload = data.notes_grid;
-      updatedAt = data.updated_at || null;
-    } else if (gridErr && !isMissingRelationErr_(gridErr)) {
-      throw new Error(`master_sheet_grids baseline read failed (${ctx.clientName}): ${gridErr.message}`);
-    }
-  }
-
   const ng = baselinePayload && typeof baselinePayload === "object" ? baselinePayload : {};
   const topNoteBoundsVer = Number(ng.noteBoundsVersion || 1);
   const tabsOut = createSafeMap_();
@@ -2295,48 +2258,27 @@ export async function saveBaselineRecord_(
     tabs: compactedTabs,
   };
 
-  if (ctx.clientId) {
-    const { error: cfgErr } = await withSupabaseBaselineRetry_(
-      () =>
-        supabase
-          .from("pulse_master_sync_configs")
-          .upsert(
-            {
-              client_id: ctx.clientId,
-              client_name: ctx.clientName,
-              sheet_bridge_baseline: payload,
-            },
-            { onConflict: "client_id" }
-          ),
-      `pulse_master_sync_configs baseline upsert (${ctx.clientName})`,
-      retryOpts
-    );
-    if (!cfgErr) return;
-    if (ctx.gridStorageRetired) {
-      throw new Error(`pulse_master_sync_configs baseline upsert failed: ${cfgErr.message}`);
-    }
+  if (!ctx.clientId) {
+    throw new Error(`Cannot save bridge baseline for "${ctx.clientName}": missing clientId.`);
   }
-
-  await withSupabaseBaselineRetry_(
+  const { error: cfgErr } = await withSupabaseBaselineRetry_(
     () =>
-      supabase.from("master_sheet_grids").upsert(
-        {
-          client_id: ctx.clientId,
-          client_name: ctx.clientName,
-          sheet_role: "master",
-          tab_name: BASELINE_TAB_NAME,
-          values_grid: [],
-          formulas_grid: [],
-          notes_grid: payload,
-          row_count: 0,
-          col_count: 0,
-          updated_at: payload.updatedAt,
-        },
-        { onConflict: "client_name,sheet_role,tab_name" }
-      ),
-    `master_sheet_grids baseline upsert (${ctx.clientName})`,
+      supabase
+        .from("pulse_master_sync_configs")
+        .upsert(
+          {
+            client_id: ctx.clientId,
+            client_name: ctx.clientName,
+            sheet_bridge_baseline: payload,
+          },
+          { onConflict: "client_id" }
+        ),
+    `pulse_master_sync_configs baseline upsert (${ctx.clientName})`,
     retryOpts
   );
+  if (cfgErr) {
+    throw new Error(`pulse_master_sync_configs baseline upsert failed: ${cfgErr.message}`);
+  }
 }
 
 async function updateClientBridgeState_(supabase, clientName, patchState = {}, newLogEntry = null, overrideMode = undefined) {
@@ -4510,7 +4452,6 @@ export async function checkAndSyncClientSheetBridge(
               markMasterComparisonsFresh(ctx.clientName);
             }
             invalidateMasterEngineCache(ctx.clientName, "client");
-            invalidateClientNativeCalcCache(ctx.clientName);
           } else {
             const allowClearAllNotesTabs = [];
             for (const item of mergeResults) {
@@ -4534,7 +4475,6 @@ export async function checkAndSyncClientSheetBridge(
               allowClearAllNotesTabs,
             });
             invalidateMasterEngineCache(ctx.clientName, "client");
-            invalidateClientNativeCalcCache(ctx.clientName);
 
             // Hard read-after-write guard: reload from persistent Supabase storage and confirm
             // every inbound cell & note survived before saveBaselineRecord_ can advance the baseline.
@@ -5134,34 +5074,11 @@ export async function setClientSheetBridgeMode(sheets, clientName, targetMode) {
     if (!clientRow.client_sheet_id || isVirtualSupabaseSheetId(clientRow.client_sheet_id)) {
       throw new Error(`"${clientName}" has no Google Client Sheet linked for bidirectional syncing.`);
     }
-    let effectiveClientTabCount = 0;
-    if (phase9Mode === "pure_relational") {
-      const { count: tkiCount } = await supabase
-        .from("tenant_key_info")
-        .select("client_id", { count: "exact", head: true })
-        .eq("client_id", clientRow.id);
-      effectiveClientTabCount = tkiCount || 0;
-    } else {
-      let blueprintTabCount = 0;
-      try {
-        const bpRes = await supabase
-          .from("pulse_client_tab_blueprints")
-          .select("id", { count: "exact", head: true })
-          .eq("client_id", clientRow.id);
-        blueprintTabCount = bpRes?.count || 0;
-      } catch {
-        blueprintTabCount = 0;
-      }
-      effectiveClientTabCount = blueprintTabCount || 0;
-      if (!effectiveClientTabCount && !clientRow.grid_storage_retired) {
-        const { count: clientTabCount } = await supabase
-          .from("master_sheet_grids")
-          .select("id", { count: "exact", head: true })
-          .eq("client_name", clientRow.client_name)
-          .or("sheet_role.eq.client,and(sheet_role.eq.master,tab_name.like.Client::%)");
-        effectiveClientTabCount = clientTabCount || 0;
-      }
-    }
+    const { count: tkiCount } = await supabase
+      .from("tenant_key_info")
+      .select("client_id", { count: "exact", head: true })
+      .eq("client_id", clientRow.id);
+    const effectiveClientTabCount = tkiCount || 0;
     if (!effectiveClientTabCount) {
       throw new Error(`Run "Push sheet data to Supabase" (Step 4) for "${clientName}" before enabling the Google Sheet bridge.`);
     }
@@ -5294,7 +5211,6 @@ export async function setClientBridgeCodecMode(clientName, targetCodecMode) {
 
   invalidateSheetContextCache();
   invalidateMasterEngineCache(clientRow.client_name, "client");
-  invalidateClientNativeCalcCache(clientRow.client_name);
 
   return { clientName: clientRow.client_name, bridgeCodecMode: cleanMode };
 }

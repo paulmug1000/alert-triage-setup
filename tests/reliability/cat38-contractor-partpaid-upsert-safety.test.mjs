@@ -32,7 +32,6 @@ const {
 } = await import("../../services/masterEngineService.js");
 const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { invalidateClientRelationalMasterCache, buildMasterComparisonSeedGridsFromBundle } = await import("../../services/relationalMasterService.js");
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
 const { invalidateClientYmLookupsCache } = await import("../../services/relationalWorkspaceInputsService.js");
@@ -139,7 +138,6 @@ function setupStrictHarness(fixture, { sheetBridgeMode = "off", stage3Mode = "pu
   invalidateSheetContextCache();
   invalidateTenantKeyInfoCache();
   invalidateClientRelationalFinancialsCache();
-  invalidateClientNativeCalcCache();
   invalidateClientRelationalMasterCache();
   invalidateClientNativeMasterCompCache();
   invalidateClientYmLookupsCache();
@@ -844,7 +842,6 @@ test("Cat38.6 recalculateClientPureRelational avoids 21000 month_index collision
     .eq("client_id", fixture.clientId);
   invalidateTenantKeyInfoCache(fixture.clientId);
   invalidateClientRelationalFinancialsCache(fixture.clientName);
-  invalidateClientNativeCalcCache(fixture.clientName);
 
   const advRes = await recalculateClientPureRelational({
     clientId: fixture.clientId,
@@ -879,7 +876,6 @@ test("Cat38.6 recalculateClientPureRelational avoids 21000 month_index collision
     .eq("client_id", fixture.clientId);
   invalidateTenantKeyInfoCache(fixture.clientId);
   invalidateClientRelationalFinancialsCache(fixture.clientName);
-  invalidateClientNativeCalcCache(fixture.clientName);
 
   const rewRes = await recalculateClientPureRelational({
     clientId: fixture.clientId,

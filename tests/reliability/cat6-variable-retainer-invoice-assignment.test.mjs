@@ -27,7 +27,6 @@ const {
   handleGetInvoiceJobs,
 } = await import("../../services/workspaces.js");
 const { invalidateMasterEngineCache } = await import("../../services/masterEngineService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 
 test("getRetainerRowMonthLabel prefers period startDate over shifted sentDate for variable retainers and single-month rows", () => {
   // Reproduces Incredibble Yondr Editorial Nov 2026 where AR53 was 28-Dec-26 while AJ53 was 01-Nov-26
@@ -260,6 +259,7 @@ test("assignInvoiceToJobDirect, updateInvoiceSlotDirect & handleGetInvoiceJobs: 
           },
         },
       ],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2026-01-01" }],
       pulse_jobs: [
         {
           id: novJobId,
@@ -380,7 +380,6 @@ test("assignInvoiceToJobDirect, updateInvoiceSlotDirect & handleGetInvoiceJobs: 
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // 1. handleGetInvoiceJobs returns schemaV=2, variable retainer metadata, externalSheetLinks, and Nov 2026 before Nov 2027
   const { req: getReq, res: getRes } = createMockReqRes({

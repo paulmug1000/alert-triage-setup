@@ -355,16 +355,23 @@ export async function getCashflowReconData({
     : (sbCtx?.masterSheetId || "");
 
   const forceMode = _forceMode === "grid" || _forceMode === "relational" ? _forceMode : null;
-  const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceMode);
-  const useRelInputReads = forceMode
-    ? Boolean(forceMode === "relational" && sbCtx?.clientId)
-    : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
-  const useRelReconReads = forceMode
-    ? Boolean(forceMode === "relational" && sbCtx?.clientId)
-    : Boolean(sbCtx?.reconMode === "relational" && sbCtx?.reconReadMode === "relational" && sbCtx?.clientId);
-  const useRelCompReads = forceMode
-    ? Boolean(forceMode === "relational" && sbCtx?.clientId)
-    : Boolean((sbCtx?.masterComputeMode === "native" || sbCtx?.comparisonExecMode === "relational") && sbCtx?.clientId);
+  const isGridRetired = Boolean(sbCtx?.gridStorageRetired === true);
+  const useRelFinReads = isGridRetired || canUseRelationalFinancialViewReads(sbCtx, forceMode);
+  const useRelInputReads = isGridRetired
+    ? Boolean(sbCtx?.clientId)
+    : forceMode
+      ? Boolean(forceMode === "relational" && sbCtx?.clientId)
+      : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+  const useRelReconReads = isGridRetired
+    ? Boolean(sbCtx?.clientId)
+    : forceMode
+      ? Boolean(forceMode === "relational" && sbCtx?.clientId)
+      : Boolean(sbCtx?.reconMode === "relational" && sbCtx?.reconReadMode === "relational" && sbCtx?.clientId);
+  const useRelCompReads = isGridRetired
+    ? Boolean(sbCtx?.clientId)
+    : forceMode
+      ? Boolean(forceMode === "relational" && sbCtx?.clientId)
+      : Boolean((sbCtx?.masterComputeMode === "native" || sbCtx?.comparisonExecMode === "relational") && sbCtx?.clientId);
   const hasRealReconSheetId = Boolean(cleanReconSheetId && !String(cleanReconSheetId).startsWith("sb-"));
   const needsSheets = !(useRelFinReads && useRelInputReads && useRelReconReads && (useRelCompReads || !cleanMasterSheetId));
   const sheets = needsSheets ? await getSheetsClient() : null;
@@ -1403,7 +1410,7 @@ export async function getCashflowReconData({
         plAdds = rawPlRows.map(r => ({
           accountName: String(r[0] || "").trim(),
           amount: String(r[1] || "").trim()
-        })).filter(p => p.accountName && p.amount && p.amount !== "£0.00" && p.amount !== "0.00" && p.amount !== "0");
+        })).filter(p => p.accountName && !p.accountName.startsWith("#") && p.amount && p.amount !== "£0.00" && p.amount !== "0.00" && p.amount !== "0");
 
         const existingPlAddNorms = new Set(
           plAdds.map(p => p.accountName.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim())
@@ -1433,7 +1440,7 @@ export async function getCashflowReconData({
 
         plAccountOptions = activePlCompCategories.length > 0
           ? activePlCompCategories
-          : rawPlRows.map(r => String(r[0] || "").trim()).filter(Boolean);
+          : extractActivePlCompCategories(rawPlRows, []);
 
         if (!trackedBankAccounts || trackedBankAccounts.length === 0) {
           trackedBankAccounts = (vRanges[8]?.values || [])

@@ -22,9 +22,11 @@ import {
   getCanonicalAcSheetId,
   canViewSalariesAndDividends,
 } from "./userPermissions.js";
-import { toSerialOrNull } from "./gasRuntime/masterFormulaEngine.js";
+import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { loadClientAutomationLogGrid } from "./nativeSyncOrchestratorService.js";
 
 export function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
@@ -872,28 +874,10 @@ export async function readAutoUpdatesClientRows_(sheets, automationCommanderShee
         sb.from("pulse_master_sync_configs").select("client_name, data_chg_alert_grid"),
         sb.from("client_setup_state").select("client_name, setup_status"),
       ]);
-      const nativeDcaClients = new Set(
-        (nativeSyncCfgRows || [])
-          .filter((n) => n.client_name && Array.isArray(n.data_chg_alert_grid) && n.data_chg_alert_grid.length > 0)
-          .map((n) => String(n.client_name).trim().toLowerCase())
-      );
-      const nonNativeDcaClients = (dbClients || [])
-        .filter((c) => c.master_mode === "supabase" && !nativeDcaClients.has(String(c.client_name || "").trim().toLowerCase()))
-        .map((c) => c.client_name);
-      const dcaRows = nonNativeDcaClients.length > 0
-        ? (await sb.from("master_sheet_grids").select("client_name, values_grid").eq("sheet_role", "master").eq("tab_name", "DataChgAlert").in("client_name", nonNativeDcaClients))?.data || []
-        : [];
-
       if (!cErr && Array.isArray(dbClients) && dbClients.length > 0) {
         const schedByClient = new Map();
         for (const s of (schedRows || [])) {
           if (s.client_name) schedByClient.set(String(s.client_name).trim().toLowerCase(), s);
-        }
-        const dcaByClient = new Map();
-        for (const d of (dcaRows || [])) {
-          if (d.client_name && Array.isArray(d.values_grid)) {
-            dcaByClient.set(String(d.client_name).trim().toLowerCase(), d.values_grid);
-          }
         }
         const nativeDcaByClient = new Map();
         for (const n of (nativeSyncCfgRows || [])) {
@@ -932,10 +916,7 @@ export async function readAutoUpdatesClientRows_(sheets, automationCommanderShee
 
           const cKey = clientName.toLowerCase();
           const sched = schedByClient.get(cKey) || {};
-          const dcaGrid =
-            (c.master_compute_mode === "native" ? nativeDcaByClient.get(cKey) : null) ||
-            dcaByClient.get(cKey) ||
-            null;
+          const dcaGrid = nativeDcaByClient.get(cKey) || null;
 
           const invFreq = (dcaGrid ? String(dcaGrid[1]?.[24] ?? "").trim() : "") || String(sched.inv_freq || "").trim();
           const crmFreq = (dcaGrid ? String(dcaGrid[2]?.[24] ?? "").trim() : "") || String(sched.crm_freq || "").trim();
@@ -1117,11 +1098,24 @@ export async function readRecentAutoLogEntries_(sheets, masterSheetId, limit = 3
     if (cachedData) {
       rows = cachedData.slice(0, limit);
     } else {
-      const resp = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: masterSheetId,
-        range: `AutoLog!A2:D${limit + 1}`,
-      }));
-      rows = resp.data.values || [];
+      const sbCtx = masterSheetId
+        ? await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId }).catch(() => null)
+        : null;
+      if (
+        sbCtx &&
+        (sbCtx.masterMode === "supabase" ||
+          sbCtx.syncOrchestratorMode === "native" ||
+          sbCtx.syncOrchestratorMode === "relational")
+      ) {
+        const grid = await loadClientAutomationLogGrid(sbCtx, { limit: limit + 1 });
+        rows = Array.isArray(grid) ? grid.slice(1, limit + 1) : [];
+      } else {
+        const resp = await withRetry(() => sheets.spreadsheets.values.get({
+          spreadsheetId: masterSheetId,
+          range: `AutoLog!A2:D${limit + 1}`,
+        }));
+        rows = resp.data.values || [];
+      }
     }
     return rows.map(row => ({
       timestamp: row[0] || "",

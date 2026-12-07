@@ -38,7 +38,7 @@ import {
 import { computeAndPersistNativeMasterComparisons, invalidateClientNativeMasterCompCache } from "../nativeMasterComparisonService.js";
 import { invalidateClientActivityCache } from "../activityService.js";
 import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
-import { dateToSerial, formatGasDate } from "../gasRuntime/sheetValueUtils.js";
+import { dateToSerial, formatGasDate } from "../utils/sheetValueUtils.js";
 import {
   computeExpenseTransactionBreakdownEdits_,
   computePullOutgoingsNotesGrid_,
@@ -379,13 +379,21 @@ function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
       while (grid[r].length <= c) grid[r].push("");
       grid[r][c] = v;
     }
+    while (grid.length <= 1) grid.push([]);
+    while (grid[1].length <= 95) grid[1].push("");
+    if (grid[1][95] === undefined || grid[1][95] === "") {
+      grid[1][95] =
+        period.raw_cr2 && Object.prototype.hasOwnProperty.call(period.raw_cr2, "value")
+          ? period.raw_cr2.value
+          : Boolean(period.is_complete);
+    }
     for (const it of items) {
       if (it?.item_type !== "unreconciled") continue;
       const r0 = Number(it.row_index) - 1;
       if (!Number.isInteger(r0) || r0 < 3 || r0 >= 60) continue;
       const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
       while (grid.length <= r0) grid.push([]);
-      for (let c = 0; c < raw.length && c <= 10; c++) {
+      for (let c = 0; c < raw.length && c <= 16; c++) {
         const destC = 81 + c;
         while (grid[r0].length <= destC) grid[r0].push("");
         grid[r0][destC] = raw[c];
@@ -654,6 +662,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       if (typeof fetchSingleMonthPlFnOverride === "function") {
         return fetchSingleMonthPlFnOverride(fromDateStr, toDateStr, targetYear, targetMonth, monthKey);
       }
+      if (dryRun) return null;
       const freshPl = await fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr, {
         keyInfoOverride: keyInfoGrid,
       });

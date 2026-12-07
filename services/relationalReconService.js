@@ -24,8 +24,8 @@ import {
   commitDirectRelationalProjectionToEngine_,
   hashTabNameToSheetId_,
 } from "./masterEngineService.js";
-import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { compactGrid2D } from "./utils/sheetPrimitives.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { tokenizeText, VALID_RECON_CATEGORIES } from "./bankTransactionsService.js";
 import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransactionsMerge.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered } from "./userPermissions.js";
@@ -647,14 +647,6 @@ export async function loadRelationalLearningMap(ctxOrClientName, { source = "db"
   const map = new Map();
   if (!ctx?.clientId) return map;
 
-  if (source === "in_memory") {
-    const bundle = await preloadClientRelationalReconBundle(ctx, { source: "in_memory" });
-    for (const r of bundle?.learningRows || []) {
-      map.set(r.match_pattern, { category: r.category, probability: Number(r.probability) || 1 });
-    }
-    return map;
-  }
-
   const supabase = getSupabaseAdmin();
   if (!supabase) return map;
   const rows = await fetchAllSelectByClientId_(
@@ -887,56 +879,36 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
   let reconRows = [];
   let loadedBundle = null;
 
-  if (recordsOverride || ctx.syncOrchestratorMode === "native") {
-    const bundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
-    loadedBundle = bundle;
-    if (bundle) {
-      for (const mKey of bundle.periodByMonth?.keys?.() || []) {
-        const rec = reconstructRelationalReconTabFromBundle(bundle, mKey);
-        if (rec) byTab.set(mKey, rec);
-      }
-      for (const cfgTab of RECON_CONFIG_TABS) {
-        const rec = reconstructRelationalReconTabFromBundle(bundle, cfgTab);
-        if (rec) byTab.set(cfgTab, rec);
-      }
+  const bundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
+  loadedBundle = bundle;
+  if (bundle) {
+    for (const mKey of bundle.periodByMonth?.keys?.() || []) {
+      const rec = reconstructRelationalReconTabFromBundle(bundle, mKey);
+      if (rec) byTab.set(mKey, rec);
     }
-    if (recordsOverride) {
-      for (const [tName, ov] of Object.entries(recordsOverride)) {
-        if (!tName || tName === "__proto__" || tName === "constructor" || tName === "prototype") continue;
-        if (!ov || !Array.isArray(ov.values_grid)) continue;
-        byTab.set(tName, {
-          tab_name: tName,
-          row_count: ov.row_count ?? ov.values_grid.length,
-          col_count:
-            ov.col_count ??
-            ov.values_grid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
-          values_grid: ov.values_grid,
-          formulas_grid: ov.formulas_grid || ov.values_grid,
-          notes_grid: ov.notes_grid || {},
-          updated_at: ov.updated_at || new Date().toISOString(),
-        });
-      }
-    }
-    reconRows = [...byTab.values()];
-  } else {
-    for (let from = 0; ; from += 500) {
-      const { data, error } = await supabase
-        .from("master_sheet_grids")
-        .select("tab_name, row_count, col_count, values_grid, formulas_grid, notes_grid, updated_at")
-        .eq("client_name", ctx.clientName)
-        .eq("sheet_role", "recon")
-        .order("tab_name", { ascending: true })
-        .range(from, from + 499);
-      if (error) throw new Error(`Failed loading recon grids for ${ctx.clientName}: ${error.message}`);
-      if (!Array.isArray(data) || data.length === 0) break;
-      reconRows.push(...data);
-      if (data.length < 500) break;
-    }
-
-    for (const r of reconRows) {
-      byTab.set(r.tab_name, r);
+    for (const cfgTab of RECON_CONFIG_TABS) {
+      const rec = reconstructRelationalReconTabFromBundle(bundle, cfgTab);
+      if (rec) byTab.set(cfgTab, rec);
     }
   }
+  if (recordsOverride) {
+    for (const [tName, ov] of Object.entries(recordsOverride)) {
+      if (!tName || tName === "__proto__" || tName === "constructor" || tName === "prototype") continue;
+      if (!ov || !Array.isArray(ov.values_grid)) continue;
+      byTab.set(tName, {
+        tab_name: tName,
+        row_count: ov.row_count ?? ov.values_grid.length,
+        col_count:
+          ov.col_count ??
+          ov.values_grid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+        values_grid: ov.values_grid,
+        formulas_grid: ov.formulas_grid || ov.values_grid,
+        notes_grid: ov.notes_grid || {},
+        updated_at: ov.updated_at || new Date().toISOString(),
+      });
+    }
+  }
+  reconRows = [...byTab.values()];
 
   const targetAllMonths =
     tabNames === null || tabNames === undefined || Boolean(options.forceFullUpsert);
@@ -1406,106 +1378,12 @@ export async function backfillAllClientsRecon() {
 // 5. RELATIONAL RECON BUNDLE LOADER & RECONSTRUCTOR
 // ============================================================================
 
-async function loadInMemoryReconBundleForClient_(ctx) {
-  const supabase = getSupabaseAdmin();
-  const reconRows = [];
-  for (let from = 0; ; from += 500) {
-    const { data, error } = await supabase
-      .from("master_sheet_grids")
-      .select("tab_name, row_count, col_count, values_grid, formulas_grid, notes_grid, updated_at")
-      .eq("client_name", ctx.clientName)
-      .eq("sheet_role", "recon")
-      .order("tab_name", { ascending: true })
-      .range(from, from + 499);
-    if (error) throw new Error(`Failed loading recon grids for ${ctx.clientName}: ${error.message}`);
-    if (!Array.isArray(data) || data.length === 0) break;
-    reconRows.push(...data);
-    if (data.length < 500) break;
-  }
-
-  const byTab = new Map();
-  for (const r of reconRows) byTab.set(r.tab_name, r);
-
-  const plAddsRec = byTab.get("PLAdds");
-  const dataRec = byTab.get("Data");
-  const kiRec = byTab.get("KeyInfo");
-  const tplRec = byTab.get("Template");
-
-  const config = {
-    client_id: ctx.clientId,
-    client_name: ctx.clientName,
-    pl_adds_grid: Array.isArray(plAddsRec?.values_grid) ? compactGrid2D(plAddsRec.values_grid) : [],
-    data_grid: Array.isArray(dataRec?.values_grid) ? compactGrid2D(dataRec.values_grid) : [],
-    key_info_grid: Array.isArray(kiRec?.values_grid) ? compactGrid2D(kiRec.values_grid) : [],
-    template_meta: tplRec
-      ? {
-        row_count: tplRec.row_count || 0,
-        col_count: tplRec.col_count || 0,
-        values_grid: Array.isArray(tplRec.values_grid) ? compactGrid2D(tplRec.values_grid) : [],
-        formulas_grid: Array.isArray(tplRec.formulas_grid) ? compactGrid2D(tplRec.formulas_grid) : [],
-        notes_grid: tplRec.notes_grid || {},
-      }
-      : {},
-    tab_list: reconRows.map((r) => ({
-      tab_name: r.tab_name,
-      row_count: r.row_count || 0,
-      col_count: r.col_count || 0,
-    })),
-    updated_at: new Date().toISOString(),
-  };
-
-  const periods = [];
-  const allItems = [];
-  const periodByMonth = new Map();
-  const itemsByMonth = new Map();
-
-  for (const r of reconRows) {
-    if (!isReconMonthTab(r.tab_name)) continue;
-    const parsed = parseReconPeriodTab({
-      clientId: ctx.clientId,
-      clientName: ctx.clientName,
-      monthKey: r.tab_name,
-      grid: Array.isArray(r.values_grid) ? compactGrid2D(r.values_grid) : [],
-      notesGrid: r.notes_grid || {},
-    });
-    parsed.periodRow.updated_at = r.updated_at || parsed.periodRow.updated_at;
-    periods.push(parsed.periodRow);
-    periodByMonth.set(r.tab_name, parsed.periodRow);
-    itemsByMonth.set(r.tab_name, parsed.items);
-    allItems.push(...parsed.items);
-  }
-
-  const learningRows = computeReconLearningMapFromItems({
-    clientId: ctx.clientId,
-    clientName: ctx.clientName,
-    periodMonthKeys: [...periodByMonth.keys()],
-    completedMonthKeys: periods.filter(isReconPeriodComplete).map((p) => p.month_key),
-    reconciledItems: allItems,
-  });
-
-  return {
-    clientId: ctx.clientId,
-    clientName: ctx.clientName,
-    source: "in_memory",
-    config,
-    periods,
-    periodByMonth,
-    itemsByMonth,
-    learningRows,
-    reconstructedTabCache: new Map(),
-  };
-}
-
-export async function preloadClientRelationalReconBundle(ctxOrClientName, { source = "db", targetMonthKeys = null } = {}) {
+export async function preloadClientRelationalReconBundle(ctxOrClientName, { targetMonthKeys = null } = {}) {
   const ctx =
     ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
       ? ctxOrClientName
       : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
   if (!ctx?.clientId) return null;
-
-  if (source === "in_memory") {
-    return loadInMemoryReconBundleForClient_(ctx);
-  }
 
   const cleanTargets = Array.isArray(targetMonthKeys)
     ? [...new Set(targetMonthKeys.map((t) => String(t || "").trim()).filter((t) => /^\d{4}$/.test(t)))]
@@ -1964,134 +1842,43 @@ export async function verifyRelationalReconParity({
   const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = { clientId: cl.id, clientName: cl.client_name };
-      const syncMode = String(cl.sync_orchestrator_mode || cl.metadata?.sync_orchestrator_mode || "grid_gas").toLowerCase();
-      const canUseDb =
-        schema.schemaReady &&
-        (source === "db" ||
-          (source === "auto" && Boolean(cl.metadata?.relational_recon_state?.lastBackfilledAt)));
-
-      const [bundle, gridRows] = await Promise.all([
-        preloadClientRelationalReconBundle(ctx, { source: canUseDb ? "db" : "in_memory" }),
-        syncMode === "native"
-          ? Promise.resolve([])
-          : (async () => {
-            const all = [];
-            for (let from = 0; ; from += 500) {
-              const { data, error: gErr } = await supabase
-                .from("master_sheet_grids")
-                .select("tab_name, values_grid, notes_grid")
-                .eq("client_name", cl.client_name)
-                .eq("sheet_role", "recon")
-                .order("tab_name", { ascending: true })
-                .range(from, from + 499);
-              if (gErr) throw new Error(`Recon grids load error: ${gErr.message}`);
-              if (!Array.isArray(data) || data.length === 0) break;
-              all.push(...data);
-              if (data.length < 500) break;
-            }
-            return all;
-          })(),
-      ]);
-
-      const managedGridRows = gridRows.filter((g) => isManagedReconTab(g.tab_name));
+      const bundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
       let totalMismatchCount = 0;
       const sampleMismatches = [];
 
-      if (managedGridRows.length > 0) {
-        for (const row of managedGridRows) {
-          const reconRec = reconstructRelationalReconTabFromBundle(bundle, row.tab_name);
-          const expectedVals = compactGrid2D(row.values_grid || []);
-          const actualVals = reconRec?.values_grid || [];
-          const { mismatchCount, diffs } = diff2DGrids_(row.tab_name, expectedVals, actualVals, 4);
-          totalMismatchCount += mismatchCount;
-          if (sampleMismatches.length < 10) sampleMismatches.push(...diffs);
-
-          if (isReconMonthTab(row.tab_name)) {
-            const expBg = Object.keys(row.notes_grid?.__bg_colors || {}).length;
-            const actBg = Object.keys(reconRec?.notes_grid?.__bg_colors || {}).length;
-            if (expBg !== actBg) {
-              totalMismatchCount++;
-              if (sampleMismatches.length < 10) {
-                sampleMismatches.push({
-                  tab: row.tab_name,
-                  tabName: row.tab_name,
-                  cellKey: "notes_grid.__bg_colors",
-                  grid: expBg,
-                  relational: actBg,
-                  expected: expBg,
-                  actual: actBg,
-                });
-              }
-            }
+      // Zero-grid Phase 6E: self-consistency check across relational recon periods + learning map
+      const periodKeys = (bundle?.periods || []).map((p) => p.month_key).filter(Boolean);
+      for (const mKey of periodKeys) {
+        const reconRec = reconstructRelationalReconTabFromBundle(bundle, mKey);
+        if (!reconRec || !Array.isArray(reconRec.values_grid)) {
+          totalMismatchCount++;
+          if (sampleMismatches.length < 10) {
+            sampleMismatches.push({ tab: mKey, tabName: mKey, cellKey: "grid", expected: "Array", actual: "null" });
           }
         }
-
-        // Verify Learning Map parity against grids
-        const parsedMonths = managedGridRows
-          .filter((g) => isReconMonthTab(g.tab_name))
-          .map((g) =>
-            parseReconPeriodTab({
-              clientId: cl.id,
-              clientName: cl.client_name,
-              monthKey: g.tab_name,
-              grid: compactGrid2D(g.values_grid || []),
-              notesGrid: g.notes_grid || {},
-            })
-          );
-        const expectedLearningRows = computeReconLearningMapFromItems({
-          clientId: cl.id,
-          clientName: cl.client_name,
-          periodMonthKeys: parsedMonths.map((m) => m.periodRow.month_key),
-          completedMonthKeys: parsedMonths.filter((m) => isReconPeriodComplete(m.periodRow)).map((m) => m.periodRow.month_key),
-          reconciledItems: parsedMonths.flatMap((m) => m.items.filter((i) => i.item_type === "reconciled")),
-        });
-        const expectedMap = new Map(
-          expectedLearningRows.map((r) => [r.match_pattern, { category: r.category, probability: r.probability }])
-        );
-        const actualMap = new Map(
-          (bundle?.learningRows || []).map((r) => [
-            r.match_pattern,
-            { category: r.category, probability: Number(r.probability) || 1 },
-          ])
-        );
-        const learnCmp = compareLearningMaps_(expectedMap, actualMap, 4);
-        totalMismatchCount += learnCmp.mismatchCount;
-        if (sampleMismatches.length < 10) sampleMismatches.push(...learnCmp.diffs);
-      } else {
-        // Zero-grid Phase 6E: self-consistency check across relational recon periods + learning map
-        const periodKeys = (bundle?.periods || []).map((p) => p.month_key).filter(Boolean);
-        for (const mKey of periodKeys) {
-          const reconRec = reconstructRelationalReconTabFromBundle(bundle, mKey);
-          if (!reconRec || !Array.isArray(reconRec.values_grid)) {
-            totalMismatchCount++;
-            if (sampleMismatches.length < 10) {
-              sampleMismatches.push({ tab: mKey, tabName: mKey, cellKey: "grid", expected: "Array", actual: "null" });
-            }
-          }
-        }
-        const reconciledFromBundle = [...(bundle?.itemsByMonth?.values() || [])]
-          .flat()
-          .filter((i) => i.item_type === "reconciled");
-        const expectedLearningRows = computeReconLearningMapFromItems({
-          clientId: cl.id,
-          clientName: cl.client_name,
-          periodMonthKeys: periodKeys,
-          completedMonthKeys: (bundle?.periods || []).filter(isReconPeriodComplete).map((p) => p.month_key),
-          reconciledItems: reconciledFromBundle,
-        });
-        const expectedMap = new Map(
-          expectedLearningRows.map((r) => [r.match_pattern, { category: r.category, probability: r.probability }])
-        );
-        const actualMap = new Map(
-          (bundle?.learningRows || []).map((r) => [
-            r.match_pattern,
-            { category: r.category, probability: Number(r.probability) || 1 },
-          ])
-        );
-        const learnCmp = compareLearningMaps_(expectedMap, actualMap, 4);
-        totalMismatchCount += learnCmp.mismatchCount;
-        if (sampleMismatches.length < 10) sampleMismatches.push(...learnCmp.diffs);
       }
+      const reconciledFromBundle = [...(bundle?.itemsByMonth?.values() || [])]
+        .flat()
+        .filter((i) => i.item_type === "reconciled");
+      const expectedLearningRows = computeReconLearningMapFromItems({
+        clientId: cl.id,
+        clientName: cl.client_name,
+        periodMonthKeys: periodKeys,
+        completedMonthKeys: (bundle?.periods || []).filter(isReconPeriodComplete).map((p) => p.month_key),
+        reconciledItems: reconciledFromBundle,
+      });
+      const expectedMap = new Map(
+        expectedLearningRows.map((r) => [r.match_pattern, { category: r.category, probability: r.probability }])
+      );
+      const actualMap = new Map(
+        (bundle?.learningRows || []).map((r) => [
+          r.match_pattern,
+          { category: r.category, probability: Number(r.probability) || 1 },
+        ])
+      );
+      const learnCmp = compareLearningMaps_(expectedMap, actualMap, 4);
+      totalMismatchCount += learnCmp.mismatchCount;
+      if (sampleMismatches.length < 10) sampleMismatches.push(...learnCmp.diffs);
 
       const allItems = [...(bundle?.itemsByMonth?.values() || [])].flat();
       return {
@@ -2166,149 +1953,48 @@ export async function verifyRelationalReconReadParity({
   const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
       const ctx = { clientId: cl.id, clientName: cl.client_name };
-      const syncMode = String(cl.sync_orchestrator_mode || cl.metadata?.sync_orchestrator_mode || "grid_gas").toLowerCase();
-      const canUseDb =
-        schema.schemaReady &&
-        (source === "db" ||
-          (source === "auto" && Boolean(cl.metadata?.relational_recon_state?.lastBackfilledAt)));
-
-      const [relBundle, rawRows] = await Promise.all([
-        preloadClientRelationalReconBundle(ctx, { source: canUseDb ? "db" : "in_memory" }),
-        syncMode === "native"
-          ? Promise.resolve([])
-          : (async () => {
-            const all = [];
-            for (let from = 0; ; from += 500) {
-              const { data, error: gErr } = await supabase
-                .from("master_sheet_grids")
-                .select("tab_name, values_grid, notes_grid")
-                .eq("client_name", cl.client_name)
-                .eq("sheet_role", "recon")
-                .order("tab_name", { ascending: true })
-                .range(from, from + 499);
-              if (gErr) throw new Error(`Recon grids load error: ${gErr.message}`);
-              if (!Array.isArray(data) || data.length === 0) break;
-              all.push(...data);
-              if (data.length < 500) break;
-            }
-            return all;
-          })(),
-      ]);
-
-      const managedTabs = rawRows.filter((r) => isManagedReconTab(r.tab_name));
+      const relBundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
       let mismatchCount = 0;
       const sampleMismatches = [];
 
       const relMonthTabs = (relBundle?.periods || []).map((p) => p.month_key).sort();
-      let expectedMonthTabs = relMonthTabs;
       const actualLearning = await loadRelationalLearningMap(ctx, {
-        source: canUseDb ? "db" : "in_memory",
+        source: "db",
       });
 
-      if (managedTabs.length > 0) {
-        for (const row of managedTabs) {
-          const expectedVals = compactGrid2D(row.values_grid || []);
-          const reconRec = reconstructRelationalReconTabFromBundle(relBundle, row.tab_name);
-          if (!reconRec) {
-            mismatchCount++;
-            if (sampleMismatches.length < 10) {
-              sampleMismatches.push({
-                tab: row.tab_name,
-                tabName: row.tab_name,
-                cellKey: "tab_missing",
-                grid: `${expectedVals.length} rows`,
-                relational: "missing",
-                expected: `${expectedVals.length} rows`,
-                actual: "missing",
-              });
-            }
-            continue;
-          }
-          const { mismatchCount: mCnt, diffs } = diff2DGrids_(row.tab_name, expectedVals, reconRec.values_grid, 4);
-          mismatchCount += mCnt;
-          if (sampleMismatches.length < 10) sampleMismatches.push(...diffs);
-        }
-
-        // Check tab_list coverage for YYMM tabs + config tabs
-        expectedMonthTabs = managedTabs
-          .map((r) => r.tab_name)
-          .filter((t) => isReconMonthTab(t))
-          .sort();
-        if (JSON.stringify(expectedMonthTabs) !== JSON.stringify(relMonthTabs)) {
+      for (const mKey of relMonthTabs) {
+        const reconRec = reconstructRelationalReconTabFromBundle(relBundle, mKey);
+        if (!reconRec || !Array.isArray(reconRec.values_grid)) {
           mismatchCount++;
           if (sampleMismatches.length < 10) {
-            sampleMismatches.push({
-              tab: "YYMM_LIST",
-              tabName: "YYMM_LIST",
-              cellKey: "tab_list",
-              grid: expectedMonthTabs.join(","),
-              relational: relMonthTabs.join(","),
-              expected: expectedMonthTabs.join(","),
-              actual: relMonthTabs.join(","),
-            });
+            sampleMismatches.push({ tab: mKey, tabName: mKey, cellKey: "grid", expected: "Array", actual: "null" });
           }
         }
-
-        // Check learning map read payload when YYMM tabs exist
-        const parsedReadMonths = managedTabs
-          .filter((g) => isReconMonthTab(g.tab_name))
-          .map((g) =>
-            parseReconPeriodTab({
-              clientId: cl.id,
-              clientName: cl.client_name,
-              monthKey: g.tab_name,
-              grid: compactGrid2D(g.values_grid || []),
-              notesGrid: g.notes_grid || {},
-            })
-          );
-        const expectedLearningRows = computeReconLearningMapFromItems({
-          clientId: cl.id,
-          clientName: cl.client_name,
-          periodMonthKeys: expectedMonthTabs,
-          completedMonthKeys: parsedReadMonths.filter((m) => isReconPeriodComplete(m.periodRow)).map((m) => m.periodRow.month_key),
-          reconciledItems: parsedReadMonths.flatMap((m) => m.items.filter((i) => i.item_type === "reconciled")),
-        });
-        const expectedMap = new Map(
-          expectedLearningRows.map((r) => [r.match_pattern, { category: r.category, probability: r.probability }])
-        );
-        const learnCmp = compareLearningMaps_(expectedMap, actualLearning, 4);
-        mismatchCount += learnCmp.mismatchCount;
-        if (sampleMismatches.length < 10) sampleMismatches.push(...learnCmp.diffs);
-      } else {
-        for (const mKey of relMonthTabs) {
-          const reconRec = reconstructRelationalReconTabFromBundle(relBundle, mKey);
-          if (!reconRec || !Array.isArray(reconRec.values_grid)) {
-            mismatchCount++;
-            if (sampleMismatches.length < 10) {
-              sampleMismatches.push({ tab: mKey, tabName: mKey, cellKey: "grid", expected: "Array", actual: "null" });
-            }
-          }
-        }
-        const reconciledFromBundle = [...(relBundle?.itemsByMonth?.values() || [])]
-          .flat()
-          .filter((i) => i.item_type === "reconciled");
-        const expectedLearningRows = computeReconLearningMapFromItems({
-          clientId: cl.id,
-          clientName: cl.client_name,
-          periodMonthKeys: relMonthTabs,
-          completedMonthKeys: (relBundle?.periods || []).filter(isReconPeriodComplete).map((p) => p.month_key),
-          reconciledItems: reconciledFromBundle,
-        });
-        const expectedMap = new Map(
-          expectedLearningRows.map((r) => [r.match_pattern, { category: r.category, probability: r.probability }])
-        );
-        const learnCmp = compareLearningMaps_(expectedMap, actualLearning, 4);
-        mismatchCount += learnCmp.mismatchCount;
-        if (sampleMismatches.length < 10) sampleMismatches.push(...learnCmp.diffs);
       }
+      const reconciledFromBundle = [...(relBundle?.itemsByMonth?.values() || [])]
+        .flat()
+        .filter((i) => i.item_type === "reconciled");
+      const expectedLearningRows = computeReconLearningMapFromItems({
+        clientId: cl.id,
+        clientName: cl.client_name,
+        periodMonthKeys: relMonthTabs,
+        completedMonthKeys: (relBundle?.periods || []).filter(isReconPeriodComplete).map((p) => p.month_key),
+        reconciledItems: reconciledFromBundle,
+      });
+      const expectedMap = new Map(
+        expectedLearningRows.map((r) => [r.match_pattern, { category: r.category, probability: r.probability }])
+      );
+      const learnCmp = compareLearningMaps_(expectedMap, actualLearning, 4);
+      mismatchCount += learnCmp.mismatchCount;
+      if (sampleMismatches.length < 10) sampleMismatches.push(...learnCmp.diffs);
 
       return {
         clientName: cl.client_name,
         source: relBundle?.source || "unknown",
         reconMode: cl.recon_mode || "grid",
         reconReadMode: cl.recon_read_mode || "grid",
-        tabsChecked: managedTabs.length,
-        periodsCount: expectedMonthTabs.length,
+        tabsChecked: relMonthTabs.length,
+        periodsCount: relMonthTabs.length,
         learningRulesCount: actualLearning.size,
         matched: mismatchCount === 0,
         mismatchCount,

@@ -14,7 +14,7 @@
  * ============================================================================
  */
 
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import {
   preloadClientRelationalJobsBundle,
   buildPhase8PlacedJobsList_,
@@ -652,6 +652,9 @@ export function buildCompatRowArrayFromTypedRecords(typed) {
       row[Number(ck)] = val;
     }
     out[rec.r0] = row;
+  }
+  for (let i = 0; i < out.length; i++) {
+    if (!Array.isArray(out[i])) out[i] = [];
   }
   return out;
 }

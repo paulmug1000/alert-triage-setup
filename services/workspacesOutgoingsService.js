@@ -355,10 +355,13 @@ export async function handleGetOutgoings(req, res, sheets) {
 
     const fetchFreshFn = async () => {
       const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: sheetIdClean }).catch(() => null);
-      const useRelReads = forceMode
-        ? forceMode === "relational"
-        : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
-      const useRelFinReads = canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
+      const isGridRetired = Boolean(sbCtx?.gridStorageRetired === true);
+      const useRelReads = isGridRetired
+        ? Boolean(sbCtx?.clientId)
+        : forceMode
+          ? forceMode === "relational"
+          : Boolean(sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational" && sbCtx?.clientId);
+      const useRelFinReads = isGridRetired || canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
       let headerCells = [];
       let contractorRows = [];

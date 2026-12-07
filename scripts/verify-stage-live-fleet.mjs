@@ -467,7 +467,6 @@ async function run() {
       runChildStep("Phase 9A Parity", ["scripts/verify-phase9a-parity.mjs", "--stage", "all"]),
       runChildStep("Phase 9B-1 Views Parity", ["scripts/verify-phase9b1-views-parity.mjs", "--clients", activeNamesCsv]),
       runChildStep("Phase 9B-2 Parity (All Active)", ["scripts/verify-phase9b2-parity.mjs", "--all-active"]),
-      runChildStep("AST Shadow Parity", ["scripts/verify-ast-shadow-parity.mjs"]),
       runChildStep("Live Google Sheets Parity", ["scripts/verify-live-sheets-parity.mjs"]),
     ];
     console.table(childSteps);

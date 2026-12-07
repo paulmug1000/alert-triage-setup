@@ -721,9 +721,6 @@ export async function executeRollClientSheetWindow({
     import("../masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
       invalidateMasterEngineCache(ctx.clientName, "client", null, { invalidateSheetContext: false })
     ),
-    import("../nativeClientCalcService.js").then(({ invalidateClientNativeCalcCache }) =>
-      invalidateClientNativeCalcCache(ctx.clientName)
-    ),
     import("../nativeMasterComparisonService.js").then(
       async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
         invalidateClientNativeMasterCompCache(ctx.clientName);

@@ -28,7 +28,6 @@ const { buildPureRelationalPhase9TenantFixture, makeConfirmedHeaders, makeSynthe
 const { invalidateSheetContextCache, getOrLoadVirtualTabGrid_ } = await import("../../services/masterEngineService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const { invalidateTenantKeyInfoCache, computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons } = await import(
   "../../services/nativeMasterComparisonService.js"
@@ -38,7 +37,7 @@ const { buildCanonicalJobTabHeaderRow } = await import("../../services/relationa
 
 const { synthesizeJobCalcsGrid, computeOutgoingsRow111InMemory } = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
 const { computeJobVectors, roundHalfAway_ } = await import("../../services/calcEngine/jobVectors.js");
-const { recalculateClientGrids } = await import("../../services/gasRuntime/clientFormulaEngine.js");
+const { parseDateValueString, datedifSerial, utcDateToSerial } = await import("../../services/utils/sheetPrimitives.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 const { computeOutgoingsRollups } = await import("../../services/calcEngine/outgoingsCalc.js");
 const { splitEntityFormulasAndNotes } = await import("../../services/phase8BridgeLayoutService.js");
@@ -63,8 +62,9 @@ const { hydrateLiveReconPeriodGrid } = await import("../../services/relationalRe
 const { pullAndBuildStarterPlData } = await import("../../services/starterPlService.js");
 const { pullNativeProfitAndLoss, fetchNativeSingleMonthPLReport } = await import("../../services/nativeAccountingPullService.js");
 const { NativeGridTab } = await import("../../services/nativeGridWorkspace.js");
-const { runRetainerInvoiceFixDirect } = await import("../../services/nativeInvoiceAutomatorService.js");
-const { computeRelationalJobsTabDelta_ } = await import("../../services/relationalAutomatorCore.js");
+const { runRetainerInvoiceFixDirect, detectCollapsedInvoiceInputs_ } = await import(
+  "../../services/nativeInvoiceAutomatorService.js"
+);
 const { guardNativeCrmRowCountSwing, pullNativeCrmDeals } = await import("../../services/nativeCrmPullService.js");
 const {
   evaluateUpdateCheckedRows_,
@@ -82,7 +82,6 @@ function makeStrictHarness(fixture, extraOpts = {}) {
   invalidateSheetContextCache();
   invalidateClientRelationalFinancialsCache();
   invalidateTenantKeyInfoCache();
-  invalidateClientNativeCalcCache();
   invalidateClientRelationalMasterCache();
   invalidateClientNativeMasterCompCache();
   invalidateClientRelationalDiscrepanciesCache();
@@ -232,20 +231,14 @@ test("Cat23B.3 (A1-M3): roundHalfAway_ matches Excel ROUND symmetric half-away-f
   assert.equal(Object.is(roundHalfAway_(-0.004, 2), 0), true);
 });
 
-test("Cat23B.4 (A1-M4): recalculateClientGrids DATEVALUE uses >=70 -> 19xx century pivot and DATEDIF md handles Jan 31 -> Mar 15", () => {
-  const grids = {
-    KeyInfo: {
-      values: [["", ""], ["", ""]],
-      formulas: [
-        ['=DATEVALUE("31-Dec-50")', '=DATEVALUE("31-Dec-75")'],
-        ['=DATEDIF(DATE(2026,1,31), DATE(2026,3,15), "md")', ""],
-      ],
-    },
-  };
-  recalculateClientGrids(grids, { todaySerial: JAN_01_2026 });
-  assert.equal(grids.KeyInfo.values[0][0], 55153, "50 pivots to 2050");
-  assert.equal(grids.KeyInfo.values[0][1], 27759, "75 pivots to 1975");
-  assert.equal(grids.KeyInfo.values[1][0], 15, "DATEDIF md clamps d1 to Feb 28, giving 15 days");
+test("Cat23B.4 (A1-M4): sheetPrimitives parseDateValueString uses >=70 -> 19xx century pivot and datedifSerial md handles Jan 31 -> Mar 15", () => {
+  assert.equal(parseDateValueString("31-Dec-50"), 55153, "50 pivots to 2050");
+  assert.equal(parseDateValueString("31-Dec-75"), 27759, "75 pivots to 1975");
+  assert.equal(
+    datedifSerial(utcDateToSerial(2026, 1, 31), utcDateToSerial(2026, 3, 15), "md"),
+    15,
+    "DATEDIF md clamps d1 to Feb 28, giving 15 days"
+  );
 });
 
 test("Cat23B.5 (A1-M5): synthesizeJobCalcsGrid Pipeline Project sets sentEnd col 188, and computeOutgoingsRow111InMemory respects child retainerPeriods vacant override", async () => {
@@ -534,6 +527,11 @@ test("Cat23B.11 (A2-M5): clearing the final/only note on Salaries, Outgoings, Co
   const f = buildPureRelationalPhase9TenantFixture({ clientId: makeSyntheticUuid(23213) });
   f.tables.clients[0].grid_storage_retired = false;
   f.tables.clients[0].phase9_calc_mode = "hybrid";
+  f.tables.tenant_key_info[0].fy_start_date = "2025-03-01";
+  f.tables.pulse_nb_to_find[0].outgoings_rollups = {
+    rowCount: 305,
+    rows: { "0": { "0": "Category", "7": "Apr 25", "8": "May 25" } },
+  };
   const emp = f.tables.pulse_employees[0];
   emp.field_notes = { name: "Only note" };
   const expItem = f.tables.pulse_outgoing_items.find((o) => Number(o.sheet_row_num) >= 126);
@@ -1022,9 +1020,10 @@ test("Cat23B.21 (B1-M1): pullNativeProfitAndLoss tolerates partial month HTTP 50
   assert.equal(qbRes.categories.get("consultancy")?.amount, 2500);
 });
 
-test("Cat23B.22 (B1-M2): runRetainerInvoiceFixDirect aborts safely when ConfCalcs inputs appear collapsed while Confirmed has invoice text", async () => {
+test("Cat23B.22 (B1-M2): runRetainerInvoiceFixDirect & detectCollapsedInvoiceInputs_ abort safely on collapsed invoice formulas", async () => {
   const f = buildPureRelationalPhase9TenantFixture({ clientId: makeSyntheticUuid(23232) });
   f.tables.pulse_jobs[0].job_type = "Retainer";
+  f.tables.pulse_jobs[0].total_value = 5000;
   f.tables.pulse_job_invoices = [
     {
       ...f.tables.pulse_job_invoices[0],
@@ -1033,18 +1032,8 @@ test("Cat23B.22 (B1-M2): runRetainerInvoiceFixDirect aborts safely when ConfCalc
       row_offset: 0,
       inv_ref: "INV-COLLAPSE-TEST",
       status: "Sent",
-    },
-  ];
-  const emptyConfCalcs = Array.from({ length: 10 }, () => new Array(220).fill(""));
-  emptyConfCalcs[0][0] = "Client";
-  f.tables.pulse_financial_snapshots = [
-    {
-      id: makeSyntheticUuid(23233),
-      client_id: f.clientId,
-      tab_name: "ConfCalcs",
-      values_grid: emptyConfCalcs,
-      formulas_grid: emptyConfCalcs,
-      updated_at: new Date().toISOString(),
+      amount: 0,
+      field_formulas: { amount: "=$AG$17*0.5" },
     },
   ];
   makeStrictHarness(f);
@@ -1061,6 +1050,23 @@ test("Cat23B.22 (B1-M2): runRetainerInvoiceFixDirect aborts safely when ConfCalc
   );
   assert.equal(res.hasError, true);
   assert.ok(String(res.error || "").length > 0);
+
+  const emptyConfCalcs = Array.from({ length: 10 }, () => new Array(220).fill(""));
+  emptyConfCalcs[0][0] = "Client";
+  const confTab = new NativeGridTab({
+    sheetRole: "client",
+    name: "Confirmed",
+    valuesGrid: [["Client"], ["Acme", "Job A", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "INV-COLLAPSE-TEST"]],
+    formulasGrid: [[]],
+  });
+  const confCalcsTab = new NativeGridTab({
+    sheetRole: "client",
+    name: "ConfCalcs",
+    valuesGrid: emptyConfCalcs,
+    formulasGrid: emptyConfCalcs,
+  });
+  const directGuard = detectCollapsedInvoiceInputs_({ confirmedTab: confTab, confCalcsTab });
+  assert.equal(directGuard.collapsed, true);
 });
 
 test("Cat23B.23 (B1-M3): NativeGridTab for JnlsFromApp converts date strings in col 1 (index 0) into Excel serials", () => {
@@ -1069,70 +1075,6 @@ test("Cat23B.23 (B1-M3): NativeGridTab for JnlsFromApp converts date strings in 
   const stored = tab.valuesGrid[1][0];
   assert.equal(typeof stored, "number", `Expected JnlsFromApp col 1 storage to hold numeric Excel serial, got ${typeof stored}`);
   assert.equal(stored, 46157);
-});
-
-test("Cat23B.24 (B1-M4): computeRelationalJobsTabDelta_ preserves retainer_series_id when fixed-Schedule retainer shifts from row 2 to row 5", () => {
-  const existingSeriesId = makeSyntheticUuid(23234);
-  const existingJobId = makeSyntheticUuid(23235);
-  const clientId = makeSyntheticUuid(23236);
-  const hdr = buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: false });
-
-  const makeFixedRow = (clientNm, jobNm) => {
-    const r = new Array(108).fill("");
-    r[0] = clientNm;
-    r[1] = jobNm;
-    r[35] = "Retainer";
-    r[36] = "PL1";
-    r[37] = 1000;
-    r[57] = JAN_01_2026;
-    r[58] = MAR_31_2026;
-    return r;
-  };
-  const valuesGrid = [
-    hdr,
-    makeFixedRow("Other Client 1", "Proj 1"),
-    makeFixedRow("Other Client 2", "Proj 2"),
-    makeFixedRow("Other Client 3", "Proj 3"),
-    makeFixedRow("Fixed Client", "Monthly Fixed"),
-  ];
-
-  const delta = computeRelationalJobsTabDelta_(
-    { clientId, clientName: "Test Client" },
-    "Confirmed",
-    { valuesGrid, formulasGrid: valuesGrid, notesGrid: {} },
-    {
-      originalJobs: [
-        {
-          id: existingJobId,
-          client_id: clientId,
-          tab_type: "confirmed",
-          sheet_row_num: 2,
-          customer_name: "Fixed Client",
-          job_name: "Monthly Fixed",
-          job_type: "Retainer",
-          retainer_series_id: existingSeriesId,
-        },
-      ],
-      originalSeries: [
-        {
-          id: existingSeriesId,
-          client_id: clientId,
-          tab_type: "confirmed",
-          series_type: "fixed",
-          series_key: "fr::fixed client|monthly fixed::2",
-          series_name: "Monthly Fixed",
-          customer_name: "Fixed Client",
-          job_name: "Monthly Fixed",
-        },
-      ],
-      rowToJobId: new Map([[5, existingJobId]]),
-    }
-  );
-
-  assert.equal(delta.seriesDeleteIds.length, 0, "Shifted fixed retainer series must NOT be deleted");
-  const matchedSeries = delta.seriesUpserts.find((s) => s.id === existingSeriesId);
-  assert.ok(matchedSeries, "Preserved existing retainer_series_id UUID across row shift");
-  assert.ok(matchedSeries.series_key.includes("::5") || matchedSeries.series_key.includes("fixed client"), `Updated series_key in place (${matchedSeries.series_key})`);
 });
 
 test("Cat23B.25 (B2-M1): nativeCrmPullService.js converts UTC midnight/23:30Z timestamps in BST (Europe/London) consistently", () => {

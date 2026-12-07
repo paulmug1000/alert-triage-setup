@@ -54,15 +54,18 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     _forceFinancialsReadMode === "grid" || _forceFinancialsReadMode === "relational"
       ? _forceFinancialsReadMode
       : forceMode;
+  const isGridRetired = Boolean(sbCtx?.gridStorageRetired === true);
   const isPureRel = Boolean(
     sbCtx?.phase9CalcMode === "pure_relational" ||
-    sbCtx?.gridStorageRetired === true ||
+    isGridRetired ||
     forceMode === "relational" ||
     forceFinMode === "relational"
   );
-  const useRelReads = forceMode
-    ? forceMode === "relational"
-    : Boolean((isPureRel || (sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational")) && sbCtx?.clientId);
+  const useRelReads = isGridRetired
+    ? Boolean(sbCtx?.clientId)
+    : forceMode
+      ? forceMode === "relational"
+      : Boolean((isPureRel || (sbCtx?.inputsMode === "relational" && sbCtx?.inputsReadMode === "relational")) && sbCtx?.clientId);
   const useRelFinReads = isPureRel || canUseRelationalFinancialViewReads(sbCtx, forceFinMode);
 
   let budgetDisp = [];
@@ -80,7 +83,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       useRelFinReads
         ? loadRelationalFinancialGrids(sbCtx, ["Performance"]).catch(() => null)
         : Promise.resolve(null),
-      forceMode !== "grid" && forceFinMode !== "grid" ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
+      (isGridRetired || (forceMode !== "grid" && forceFinMode !== "grid")) ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
     ]);
 
     for (const b of relBundle?.budgetItems || []) {

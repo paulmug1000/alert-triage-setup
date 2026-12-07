@@ -12,8 +12,7 @@
     "verify:stage:offline": "npm run check:static && npm run test && npm run lint",
     "verify:stage:live": "node scripts/verify-stage-live-fleet.mjs",
     "verify:stage:live:full": "node scripts/verify-stage-live-fleet.mjs --full",
-    "verify:stage:live:sheets": "node --env-file=.env.local scripts/verify-live-sheets-parity.mjs",
-    "verify:stage:live:ast": "node --env-file=.env.local scripts/verify-ast-shadow-parity.mjs"
+    "verify:stage:live:sheets": "node --env-file=.env.local scripts/verify-live-sheets-parity.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

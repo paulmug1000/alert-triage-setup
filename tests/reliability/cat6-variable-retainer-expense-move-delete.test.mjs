@@ -18,7 +18,6 @@ const {
 } = await import("../../services/relationalWorkspaceService.js");
 const { handleMoveExpenseToJob } = await import("../../services/workspaces.js");
 const { invalidateMasterEngineCache } = await import("../../services/masterEngineService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 
 test("matchJobRecord_ disambiguates variable-rate retainer months sharing the same projectCode", () => {
   const months = [
@@ -193,6 +192,7 @@ test("moveExpenseToJobDirect and updateExpenseSlotDirect: move synced part-paid 
           },
         },
       ],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2026-01-01" }],
       pulse_jobs: [
         {
           id: m1JobId,
@@ -336,7 +336,6 @@ test("moveExpenseToJobDirect and updateExpenseSlotDirect: move synced part-paid 
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   // 1. Move synced 2-tranche expense from Variable Retainer Month 1 -> Month 2 (with formula in AH on M2)
   const moveM1ToM2 = await moveExpenseToJobDirect({
@@ -573,6 +572,7 @@ test("handleMoveExpenseToJob legacy Sheets fallback moves expense from Variable 
           modes: { client_mode: "sheet", master_mode: "sheet", jobs_mode: "grid", sheet_bridge_mode: "off" },
         }),
       ],
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2026-01-01" }],
     },
     sheetsBooks: {
       [clientSheetId]: {
@@ -589,7 +589,6 @@ test("handleMoveExpenseToJob legacy Sheets fallback moves expense from Variable 
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   const { req, res } = createMockReqRes({
     body: {

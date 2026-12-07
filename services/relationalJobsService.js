@@ -25,7 +25,7 @@ import {
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { buildJobNoteKey } from "../utils/pulseNotesKeys.js";
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import {
   splitEntityFormulasAndNotes,
   extractFixedRetainerPeriodsForJob,
@@ -4170,66 +4170,35 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
         pipeProj.notesGrid
       );
 
-      // Verify raw blueprint row alignment for grid-backed jobs, or authoritative Phase 8 layout-map alignment for direct relational writes
+      // Authoritative Phase 8 layout-map alignment check
       if (canUseDb && ctx.clientComputeMode === "native") {
-        if (ctx.jobsWriteMode === "relational_direct") {
-          const layoutJobRows = await fetchAllRowsForClient_(supabase, "pulse_sheet_bridge_layout_map", ctx.clientId, {
-            selectCols: "tab_name, entity_id, sheet_row_num, child_row_count",
-            extraFilter: (q) => q.eq("entity_type", "job").in("tab_name", ["Confirmed", "Pipeline"]),
-          });
-          const layoutByTabAndId = new Map(
-            (layoutJobRows || []).map((lm) => [`${lm.tab_name}:${lm.entity_id}`, lm])
-          );
-          const checkLayoutAlignment = (tabLabel, jobsList, targetDiffs) => {
-            for (const j of jobsList) {
-              const lm = layoutByTabAndId.get(`${tabLabel}:${j.id}`);
-              if (!lm) continue;
-              const jRow = Number(j.sheet_row_num || 0);
-              const lRow = Number(lm.sheet_row_num || 0);
-              const jChild = Math.max(0, Number(j.sheet_child_row_count || 0));
-              const lChild = Math.max(0, Number(lm.child_row_count || 0));
-              if (jRow !== lRow || jChild !== lChild) {
-                targetDiffs.push({
-                  cell: `${tabLabel}!A${j.sheet_row_num}`,
-                  kind: "bridge_layout_row_alignment",
-                  expected: `row=${jRow}, child=${jChild}`,
-                  actual: `row=${lRow}, child=${lChild}`,
-                });
-              }
+        const layoutJobRows = await fetchAllRowsForClient_(supabase, "pulse_sheet_bridge_layout_map", ctx.clientId, {
+          selectCols: "tab_name, entity_id, sheet_row_num, child_row_count",
+          extraFilter: (q) => q.eq("entity_type", "job").in("tab_name", ["Confirmed", "Pipeline"]),
+        });
+        const layoutByTabAndId = new Map(
+          (layoutJobRows || []).map((lm) => [`${lm.tab_name}:${lm.entity_id}`, lm])
+        );
+        const checkLayoutAlignment = (tabLabel, jobsList, targetDiffs) => {
+          for (const j of jobsList) {
+            const lm = layoutByTabAndId.get(`${tabLabel}:${j.id}`);
+            if (!lm) continue;
+            const jRow = Number(j.sheet_row_num || 0);
+            const lRow = Number(lm.sheet_row_num || 0);
+            const jChild = Math.max(0, Number(j.sheet_child_row_count || 0));
+            const lChild = Math.max(0, Number(lm.child_row_count || 0));
+            if (jRow !== lRow || jChild !== lChild) {
+              targetDiffs.push({
+                cell: `${tabLabel}!A${j.sheet_row_num}`,
+                kind: "bridge_layout_row_alignment",
+                expected: `row=${jRow}, child=${jChild}`,
+                actual: `row=${lRow}, child=${lChild}`,
+              });
             }
-          };
-          checkLayoutAlignment("Confirmed", confJobs, confDiffs);
-          checkLayoutAlignment("Pipeline", pipeJobs, pipeDiffs);
-        } else {
-          const { data: rawBps } = await supabase
-            .from("pulse_client_tab_blueprints")
-            .select("tab_name, base_values_grid")
-            .eq("client_id", cl.id)
-            .in("tab_name", ["Confirmed", "Pipeline"]);
-          const rawBpMap = new Map((rawBps || []).map((b) => [b.tab_name, b.base_values_grid || []]));
-          const checkRawAlignment = (tabLabel, jobsList, targetDiffs) => {
-            const bGrid = rawBpMap.get(tabLabel) || [];
-            if (!bGrid.length) return;
-            for (const j of jobsList) {
-              const r0 = (Number(j.sheet_row_num) || 1) - 1;
-              const gRow = bGrid[r0] || [];
-              const gA = String(gRow[0] ?? "").trim();
-              const gB = String(gRow[1] ?? "").trim();
-              const jA = String(j.customer_name ?? "").trim();
-              const jB = String(j.job_name ?? "").trim();
-              if ((gA || gB) && (gA !== jA || gB !== jB)) {
-                targetDiffs.push({
-                  cell: `${tabLabel}!A${j.sheet_row_num}`,
-                  kind: "blueprint_row_alignment",
-                  expected: `${jA} | ${jB}`,
-                  actual: `${gA} | ${gB}`,
-                });
-              }
-            }
-          };
-          checkRawAlignment("Confirmed", confJobs, confDiffs);
-          checkRawAlignment("Pipeline", pipeJobs, pipeDiffs);
-        }
+          }
+        };
+        checkLayoutAlignment("Confirmed", confJobs, confDiffs);
+        checkLayoutAlignment("Pipeline", pipeJobs, confDiffs);
       }
 
       const totalMismatchCount = confDiffs.length + pipeDiffs.length;

@@ -1356,10 +1356,13 @@ export async function saveDividendsData({
   }
   if (directRes?.handled) {
     let dividends = null;
-    if (directRes.outgoingsGrid?.values?.length) {
+    const rawOutValues = Array.isArray(directRes.outgoingsGrid)
+      ? directRes.outgoingsGrid
+      : directRes.outgoingsGrid?.values;
+    if (Array.isArray(rawOutValues) && rawOutValues.length > 0) {
       const outState = {
-        valuesGrid: directRes.outgoingsGrid.values,
-        notesGrid: directRes.outgoingsGrid.notes || {},
+        valuesGrid: rawOutValues,
+        notesGrid: directRes.outgoingsNotes || directRes.outgoingsGrid?.notes || {},
       };
       const outgoingsHeaders =
         sliceRelationalTabValues(outState, "Outgoings", { startRow0: 0, endRow0: 0, startCol0: 0, endCol0: 52, formatted: true })[0] || [];

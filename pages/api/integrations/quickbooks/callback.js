@@ -17,6 +17,8 @@ import { verifySignedOAuthState, safeCompareSecret, verifyCallbackSessionInitiat
 import { notifyStaffOnClientConnection } from "../../../../services/connectionNotifier.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
+import { persistMasterAccountingOrgIdDirect } from "../../../../services/tenantKeyInfoService.js";
+import { insertAutomationLogEntries } from "../../../../services/nativeSyncOrchestratorService.js";
 import { isSupabaseControlPlaneActive } from "../../../../services/supabaseClient.js";
 
 function parseCookies(cookieHeader) {
@@ -168,39 +170,54 @@ export default async function handler(req, res) {
       }
     });
 
-    // 4. Update KeyInfo!X3 in Master Sheet if masterSheetId is known and activeRealmId is present
-    if (masterSheetId && activeRealmId) {
+    // 4. Update KeyInfo!X3 in Master Sheet / Supabase if masterSheetId is known and activeRealmId is present
+    if ((masterSheetId || clientName) && activeRealmId) {
       try {
-        const sheets = await getSheetsClient();
-        await withRetry(() =>
-          sheets.spreadsheets.values.update({
-            spreadsheetId: masterSheetId,
-            range: "KeyInfo!X3",
-            valueInputOption: "RAW",
-            requestBody: { values: [[activeRealmId]] }
-          })
-        );
-        console.log(`✅ Updated KeyInfo!X3 with Realm ID (${activeRealmId}) in Master Sheet (${masterSheetId}).`);
-
-        // Log to AutoLog if present
-        try {
-          const nowStr = new Date().toISOString().replace("T", " ").substring(0, 19);
+        const sbCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
+        const nowStr = new Date().toISOString().replace("T", " ").substring(0, 19);
+        if (sbCtx && sbCtx.masterMode === "supabase") {
+          await persistMasterAccountingOrgIdDirect(sbCtx, { qbRealmId: activeRealmId });
+          console.log(`✅ Updated QuickBooks Realm ID (${activeRealmId}) in Supabase for "${sbCtx.clientName}".`);
+          try {
+            await insertAutomationLogEntries(
+              sbCtx,
+              [[nowStr, "CLIENT_AUTH", "QuickBooks Connected", `QuickBooks authorized via Pulse App. Company: ${effectiveCompanyName} (${activeRealmId})`]],
+              { source: "oauth_callback" }
+            );
+          } catch (logErr) {
+            console.log("AutoLog append note:", logErr.message);
+          }
+        } else if (masterSheetId) {
+          const sheets = await getSheetsClient();
           await withRetry(() =>
-            sheets.spreadsheets.values.append({
+            sheets.spreadsheets.values.update({
               spreadsheetId: masterSheetId,
-              range: "AutoLog!A:D",
-              valueInputOption: "USER_ENTERED",
-              insertDataOption: "INSERT_ROWS",
-              requestBody: {
-                values: [[nowStr, "CLIENT_AUTH", "QuickBooks Connected", `QuickBooks authorized via Pulse App. Company: ${effectiveCompanyName} (${activeRealmId})`]]
-              }
+              range: "KeyInfo!X3",
+              valueInputOption: "RAW",
+              requestBody: { values: [[activeRealmId]] }
             })
           );
-        } catch (logErr) {
-          console.log("AutoLog append note:", logErr.message);
+          console.log(`✅ Updated KeyInfo!X3 with Realm ID (${activeRealmId}) in Master Sheet (${masterSheetId}).`);
+
+          // Log to AutoLog if present
+          try {
+            await withRetry(() =>
+              sheets.spreadsheets.values.append({
+                spreadsheetId: masterSheetId,
+                range: "AutoLog!A:D",
+                valueInputOption: "USER_ENTERED",
+                insertDataOption: "INSERT_ROWS",
+                requestBody: {
+                  values: [[nowStr, "CLIENT_AUTH", "QuickBooks Connected", `QuickBooks authorized via Pulse App. Company: ${effectiveCompanyName} (${activeRealmId})`]]
+                }
+              })
+            );
+          } catch (logErr) {
+            console.log("AutoLog append note:", logErr.message);
+          }
         }
       } catch (sheetErr) {
-        console.warn("⚠️ Failed to update KeyInfo!X3 via Sheets API:", sheetErr.message);
+        console.warn("⚠️ Failed to update KeyInfo!X3:", sheetErr.message);
       }
     }
 

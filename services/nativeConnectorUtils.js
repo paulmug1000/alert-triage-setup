@@ -9,7 +9,7 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { formatGasDate } from "./gasRuntime/sheetValueUtils.js";
+import { formatGasDate } from "./utils/sheetValueUtils.js";
 import {
   normalizeCellForStorage,
   dateToSerial,
@@ -17,8 +17,8 @@ import {
   isDateCellCoord,
   isFormattedDateString,
   toSerialOrNull,
-} from "./gasRuntime/sheetValueUtils.js";
-import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
+} from "./utils/sheetValueUtils.js";
+import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import {
   getOrLoadVirtualTabGrid_,
   saveVirtualTabGrid_,

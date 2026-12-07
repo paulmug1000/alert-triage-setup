@@ -15,6 +15,8 @@ import { notifyStaffOnClientConnection } from "../../../services/connectionNotif
 import { isReadOnlySession, resolveClientNameBySheetId, isUserAuthorizedForClient, assertSetupClientSheetBinding } from "../../../services/userPermissions.js";
 import { unwrapSheetId } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
+import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
+import { persistMasterAccountingOrgIdDirect } from "../../../services/tenantKeyInfoService.js";
 
 const XERO_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -113,19 +115,28 @@ export default async function handler(req, res) {
           availableTenants: sharedGrant.availableTenants || []
         });
 
-        // Update KeyInfo!X2 in Master Sheet
-        if (masterSheetId) {
+        // Update KeyInfo!X2 in Supabase / Master Sheet
+        if (masterSheetId || resolvedClientKey) {
           try {
-            const sheets = await getSheetsClient();
-            await withRetry(() =>
-              sheets.spreadsheets.values.update({
-                spreadsheetId: masterSheetId,
-                range: "KeyInfo!X2",
-                valueInputOption: "RAW",
-                requestBody: { values: [[cleanTenantId]] }
-              })
-            );
-            console.log(`✅ set-tenant: Updated KeyInfo!X2 in Master Sheet [${masterSheetId}] to "${cleanTenantId}" (${tenantName || ''})`);
+            const sbCtx = await resolveSupabaseSheetContext({
+              clientName: resolvedClientKey,
+              spreadsheetId: masterSheetId,
+            }).catch(() => null);
+            if (sbCtx && sbCtx.masterMode === "supabase") {
+              await persistMasterAccountingOrgIdDirect(sbCtx, { xeroTenantId: cleanTenantId });
+              console.log(`✅ set-tenant: Updated Xero Tenant ID in Supabase for "${sbCtx.clientName}" to "${cleanTenantId}" (${tenantName || ''})`);
+            } else if (masterSheetId) {
+              const sheets = await getSheetsClient();
+              await withRetry(() =>
+                sheets.spreadsheets.values.update({
+                  spreadsheetId: masterSheetId,
+                  range: "KeyInfo!X2",
+                  valueInputOption: "RAW",
+                  requestBody: { values: [[cleanTenantId]] }
+                })
+              );
+              console.log(`✅ set-tenant: Updated KeyInfo!X2 in Master Sheet [${masterSheetId}] to "${cleanTenantId}" (${tenantName || ''})`);
+            }
           } catch (sheetErr) {
             console.warn("⚠️ set-tenant: Note updating KeyInfo!X2:", sheetErr.message);
           }
@@ -192,19 +203,28 @@ export default async function handler(req, res) {
       });
     }
 
-    // 4. Update KeyInfo!X2 in Master Sheet
-    if (effectiveMasterSheetId && cleanTool === "xero") {
+    // 4. Update KeyInfo!X2 in Supabase / Master Sheet
+    if ((effectiveMasterSheetId || effectiveClientName) && cleanTool === "xero") {
       try {
-        const sheets = await getSheetsClient();
-        await withRetry(() =>
-          sheets.spreadsheets.values.update({
-            spreadsheetId: effectiveMasterSheetId,
-            range: "KeyInfo!X2",
-            valueInputOption: "RAW",
-            requestBody: { values: [[cleanTenantId]] }
-          })
-        );
-        console.log(`✅ set-tenant: Updated KeyInfo!X2 in Master Sheet [${effectiveMasterSheetId}] to "${cleanTenantId}" (${tenantName || ''})`);
+        const sbCtx = await resolveSupabaseSheetContext({
+          clientName: effectiveClientName,
+          spreadsheetId: effectiveMasterSheetId,
+        }).catch(() => null);
+        if (sbCtx && sbCtx.masterMode === "supabase") {
+          await persistMasterAccountingOrgIdDirect(sbCtx, { xeroTenantId: cleanTenantId });
+          console.log(`✅ set-tenant: Updated Xero Tenant ID in Supabase for "${sbCtx.clientName}" to "${cleanTenantId}" (${tenantName || ''})`);
+        } else if (effectiveMasterSheetId) {
+          const sheets = await getSheetsClient();
+          await withRetry(() =>
+            sheets.spreadsheets.values.update({
+              spreadsheetId: effectiveMasterSheetId,
+              range: "KeyInfo!X2",
+              valueInputOption: "RAW",
+              requestBody: { values: [[cleanTenantId]] }
+            })
+          );
+          console.log(`✅ set-tenant: Updated KeyInfo!X2 in Master Sheet [${effectiveMasterSheetId}] to "${cleanTenantId}" (${tenantName || ''})`);
+        }
       } catch (sheetErr) {
         console.warn("⚠️ set-tenant: Note updating KeyInfo!X2:", sheetErr.message);
       }

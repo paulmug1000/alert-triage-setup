@@ -8,12 +8,13 @@ const { checkAllGASLocks } = await import("../../services/sharedHelpers.js");
 const { readCRMCompAlerts, isExpensePlaceholderStillActive_ } = await import("../../services/triageSweepService.js");
 const { isExpensePlaceholderActiveFromBundle, buildInvCompCandidatesAndActiveRefs_ } = await import("../../services/relationalProactiveService.js");
 const { computeAndPersistNativeMasterComparisons } = await import("../../services/nativeMasterComparisonService.js");
-const { formatCellForDisplay } = await import("../../services/gasRuntime/sheetValueUtils.js");
+const { formatCellForDisplay } = await import("../../services/utils/sheetValueUtils.js");
 const { evaluateAutomationStatus_ } = await import("../../services/triageShared.js");
 const { checkRetainerInvoices_, checkDeletedInvoices_, checkDeletedExpenses_, checkPartPaidBalances_ } = await import("../../services/proactiveChecks.js");
 const { handleAnalyzeAlert } = await import("../../services/triageAnalyzerService.js");
 const { createTriageJobDirect } = await import("../../services/relationalTriageService.js");
 const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
+const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
 
 const AC_SHEET_ID = "offline-ac-sheet";
 const CLIENT_ID = "client-uuid-batch2";
@@ -96,6 +97,7 @@ function makeBaseSupabaseSeed(extra = {}, clientOverrides = {}) {
         assigned_clients: [],
       },
     ],
+    tenant_key_info: [{ client_id: CLIENT_ID, normalized_key: CLIENT_ID, client_name: CLIENT_NAME, fy_start_date: "2025-04-01" }],
     ...extra,
   };
 }
@@ -266,6 +268,16 @@ test("Batch 2 Fix 2.3: checkAllGASLocks accepts 1D/2D and readCRMCompAlerts Phas
           data_chg_alert_grid: dcaGrid,
         },
       ],
+      tenant_key_info: [
+        {
+          client_id: CLIENT_ID,
+          normalized_key: CLIENT_ID,
+          client_name: CLIENT_NAME,
+          fy_start_date: "2025-04-01",
+          crm_tool: "HubSpot",
+          crm_drives: "PipeAndConf",
+        },
+      ],
     }),
     sheetsBooks: makeEmptyAcBook({
       [MASTER_SHEET_ID]: {
@@ -276,6 +288,8 @@ test("Batch 2 Fix 2.3: checkAllGASLocks accepts 1D/2D and readCRMCompAlerts Phas
     redisOpen: true,
     controlPlaneSource: "supabase",
   });
+  invalidateSheetContextCache();
+  invalidateTenantKeyInfoCache();
 
   const lockSlice = ["", "", "", "", "", "", "YES", freshTs];
   const lock1D = await checkAllGASLocks(rawSheets, MASTER_SHEET_ID, lockSlice);
@@ -730,6 +744,7 @@ test("Batch 2 Fix 2.8: non-VAT Outgoings emits info review option (never dead ex
         pulse_retainer_periods: [],
         pulse_retainer_series: [],
         pulse_sheet_bridge_layout_map: [],
+        tenant_key_info: [{ client_id: CLIENT_ID, normalized_key: CLIENT_ID, client_name: CLIENT_NAME, fy_start_date: "2025-04-01" }],
         pulse_client_tab_blueprints: [{ client_id: CLIENT_ID, tab_name: "Pipeline", base_values_grid: [pipeHeader] }],
       },
       {
@@ -745,6 +760,7 @@ test("Batch 2 Fix 2.8: non-VAT Outgoings emits info review option (never dead ex
     controlPlaneSource: "supabase",
   });
   invalidateSheetContextCache();
+  invalidateTenantKeyInfoCache();
 
   const createRes = await createTriageJobDirect({
     clientSheetId: CLIENT_SHEET_ID,

@@ -163,6 +163,12 @@ export async function getCRMMatchingMode(sheets, masterSheetId, { clientName = "
 }
 
 export async function setMasterSwitch(sheets, spreadsheetId, sheetName, value) {
+  const supaCtx = spreadsheetId
+    ? await resolveSupabaseSheetContext({ spreadsheetId }).catch(() => null)
+    : null;
+  if (supaCtx && supaCtx.masterMode === "supabase") {
+    return;
+  }
   if (value === true) {
     try {
       const currentResp = await sheets.spreadsheets.values.get({

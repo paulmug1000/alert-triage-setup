@@ -36,7 +36,6 @@ const {
 } = await import("../../services/masterEngineService.js");
 const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
 const { invalidateClientYmLookupsCache } = await import("../../services/relationalWorkspaceInputsService.js");
@@ -308,7 +307,6 @@ function makeStage3StrictHarness(fixture, { sheetBridgeMode = "off", stage3Mode 
   invalidateSheetContextCache();
   invalidateTenantKeyInfoCache();
   invalidateClientRelationalFinancialsCache();
-  invalidateClientNativeCalcCache();
   invalidateClientRelationalMasterCache();
   invalidateClientNativeMasterCompCache();
   invalidateClientYmLookupsCache();

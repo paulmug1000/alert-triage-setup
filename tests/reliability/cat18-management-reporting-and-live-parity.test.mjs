@@ -16,14 +16,14 @@ const { invalidateSheetContextCache, resolveSupabaseSheetContext } = await impor
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const { invalidateTenantKeyInfoCache, computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateMasterEngineCache } = await import("../../services/masterEngineCore.js");
-const { invalidateClientNativeCalcCache, loadNativeClientTabRecordsBatch } = await import("../../services/nativeClientCalcService.js");
+const { projectRelationalTabsForBridge } = await import("../../services/sheetBridge/sheetBridgeProjector.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 const { synthesizeMonthlyGrid } = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
 const {
   BRIDGE_BIDIRECTIONAL_TABS,
   checkAndSyncClientSheetBridge,
 } = await import("../../services/clientSheetBridgeService.js");
-const { formatCellForDisplay } = await import("../../services/gasRuntime/sheetValueUtils.js");
+const { formatCellForDisplay } = await import("../../services/utils/sheetValueUtils.js");
 const {
   parseNumber,
   parseRatioValue,
@@ -61,7 +61,6 @@ function clearAllCaches() {
   invalidateClientRelationalFinancialsCache();
   invalidateTenantKeyInfoCache();
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 }
 
 function makeStrictHarness(fixture, extra = {}) {
@@ -163,7 +162,7 @@ test("Cat18.2: clientSheetBridgeService outbound pass self-heals drifted OutgNot
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
   const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
-  const recs = await loadNativeClientTabRecordsBatch(ctx, initialTabs, { source: "db", includeNotes: true });
+  const recs = await projectRelationalTabsForBridge(ctx, initialTabs, { includeNotes: true });
 
   const baselineTabs = {};
   const sheetTabs = {};

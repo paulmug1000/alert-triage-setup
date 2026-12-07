@@ -2307,9 +2307,6 @@ export async function pushStarterPlSetup({
       import("./masterEngineService.js").then(({ invalidateMasterEngineCache }) =>
         invalidateMasterEngineCache(resolvedName, "client", null, { invalidateSheetContext: false })
       ),
-      import("./nativeClientCalcService.js").then(({ invalidateClientNativeCalcCache }) =>
-        invalidateClientNativeCalcCache(resolvedName)
-      ),
       import("./nativeMasterComparisonService.js").then(
         async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
           invalidateClientNativeMasterCompCache(resolvedName);

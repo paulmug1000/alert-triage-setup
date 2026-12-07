@@ -109,7 +109,6 @@ async function fetchLiveTenantSnapshot(sb, clientRow) {
     accountingInvoices,
     accountingDirectCosts,
     crmDealsRaw,
-    blueprints,
   ] = await Promise.all([
     sb.from("tenant_key_info").select("*").eq("client_id", cid).limit(5).then((r) => {
       if (r.error) throw new Error(`Failed reading tenant_key_info: ${r.error.message}`);
@@ -139,16 +138,6 @@ async function fetchLiveTenantSnapshot(sb, clientRow) {
     fetchPaginatedTable(sb, "accounting_invoices", "*", cid),
     fetchPaginatedTable(sb, "accounting_direct_costs", "*", cid),
     fetchPaginatedTable(sb, "crm_deals_raw", "*", cid),
-    sb
-      .from("pulse_client_tab_blueprints")
-      .select("id, client_id, client_name, tab_name, row_count, col_count, base_values_grid, formulas_blueprint, notes_meta, created_at, updated_at, blueprint_format_version, compacted_at")
-      .eq("client_id", cid)
-      .in("tab_name", ["Confirmed", "Pipeline", "KeyInfo"])
-      .limit(10)
-      .then((r) => {
-        if (r.error) throw new Error(`Failed reading pulse_client_tab_blueprints: ${r.error.message}`);
-        return r.data || [];
-      }),
   ]);
 
   return {
@@ -177,7 +166,6 @@ async function fetchLiveTenantSnapshot(sb, clientRow) {
       accounting_invoices: accountingInvoices,
       accounting_direct_costs: accountingDirectCosts,
       crm_deals_raw: crmDealsRaw,
-      pulse_client_tab_blueprints: blueprints,
     },
   };
 }
@@ -316,7 +304,6 @@ async function main() {
   );
   const { invalidateTenantKeyInfoCache } = await import("../services/tenantKeyInfoService.js");
   const { invalidateClientRelationalFinancialsCache } = await import("../services/relationalFinancialsService.js");
-  const { invalidateClientNativeCalcCache } = await import("../services/nativeClientCalcService.js");
   const { invalidateClientYmLookupsCache } = await import("../services/relationalWorkspaceInputsService.js");
   const { recalculateClientPureRelational, comparePureRelationalWithStored } = await import(
     "../services/calcEngine/pureRelationalCalcEngine.js"
@@ -328,10 +315,8 @@ async function main() {
     invalidateSheetContextCache();
     invalidateTenantKeyInfoCache();
     invalidateClientRelationalFinancialsCache();
-    invalidateClientNativeCalcCache();
     invalidateClientYmLookupsCache();
 
-    const isPure = mode === "pure_entity";
     const cloned = JSON.parse(JSON.stringify(snap.tables));
     cloned.clients = (cloned.clients || []).map((c) => ({
       ...c,
@@ -342,9 +327,6 @@ async function main() {
         stage2_write_mode: mode,
       },
     }));
-    if (isPure) {
-      cloned.pulse_client_tab_blueprints = [];
-    }
     const h = resetOfflineHarness({
       supabaseSeed: cloned,
       supabaseOptions: { strictSchema: false },
@@ -379,40 +361,37 @@ async function main() {
       }
     }
 
-    // 2. Formula Sync Parity (pure_entity with 0 blueprints vs legacy_grid)
+    // 2. Formula Sync in pure_entity mode (0 retired blueprint queries, non-empty stable state)
     {
-      const leg = await seedHarnessForMode(snap, "legacy_grid");
-      await syncRelationalJobCustomFormulasDirect_(leg.h.supabase, leg.ctx, ["Confirmed", "Pipeline"]);
-      const legState = {
-        jobs: leg.h.supabase.__getRows("pulse_jobs"),
-        invoices: leg.h.supabase.__getRows("pulse_job_invoices"),
-        expenses: leg.h.supabase.__getRows("pulse_job_expenses"),
-      };
-
       const pur = await seedHarnessForMode(snap, "pure_entity");
+      const purPreState = {
+        jobs: JSON.parse(JSON.stringify(pur.h.supabase.__getRows("pulse_jobs"))),
+        invoices: JSON.parse(JSON.stringify(pur.h.supabase.__getRows("pulse_job_invoices"))),
+        expenses: JSON.parse(JSON.stringify(pur.h.supabase.__getRows("pulse_job_expenses"))),
+      };
       const logStart = pur.h.supabase.__opLog.length;
       await syncRelationalJobCustomFormulasDirect_(pur.h.supabase, pur.ctx, ["Confirmed", "Pipeline"]);
-      const bpSelects = pur.h.supabase.__opLog
+      const retiredReads = pur.h.supabase.__opLog
         .slice(logStart)
-        .filter((e) => e.table === "pulse_client_tab_blueprints" && e.op === "select");
+        .filter((e) => e.table === "clients" ? false : e.op === "select" && !e.table.startsWith("pulse_j") && !e.table.startsWith("pulse_r") && !e.table.startsWith("pulse_s") && e.table !== "tenant_key_info" && e.table !== "accounting_invoices" && e.table !== "accounting_direct_costs" && e.table !== "crm_deals_raw" && e.table !== "pulse_master_sync_configs");
       const purState = {
         jobs: pur.h.supabase.__getRows("pulse_jobs"),
         invoices: pur.h.supabase.__getRows("pulse_job_invoices"),
         expenses: pur.h.supabase.__getRows("pulse_job_expenses"),
       };
 
-      if (bpSelects.length > 0) {
-        failures.push(`${cname} [formulaSync]: pure_entity executed ${bpSelects.length} blueprint selects`);
+      if (retiredReads.length > 0) {
+        failures.push(`${cname} [formulaSync]: pure_entity executed unexpected selects: ${retiredReads.map((r) => r.table).join(",")}`);
         continue;
       }
-      const fDiffs = compareJobStates(`${cname} [formulaSync]`, legState, purState);
+      const fDiffs = compareJobStates(`${cname} [formulaSync]`, purPreState, purState);
       if (fDiffs.length > 0) {
         failures.push(...fDiffs.slice(0, 3));
         continue;
       }
     }
 
-    // 3. Cloned Mutation Replay Parity (non-CRM Project job scalar + slot 1 update)
+    // 3. Cloned Mutation Replay Parity (non-CRM Project job scalar + slot 1 update in pure_entity mode)
     const sampleJob = (snap.tables.pulse_jobs || []).find((j) => {
       const jt = String(j.job_type || "").trim().toLowerCase();
       const hasLinks = Boolean(j.extra_fields?._externalLinks?.revenue || j.extra_fields?._externalLinks?.crmDealId);
@@ -426,65 +405,52 @@ async function main() {
         (i) => i.job_id === sampleJob.id && Number(i.row_offset) === 0 && Number(i.slot_index) === 0
       );
 
-      const replayIn = async (mode) => {
-        const { h } = await seedHarnessForMode(snap, mode);
-        await setClientStage2WriteMode(cname, mode);
-        const logStart = h.supabase.__opLog.length;
+      const { h } = await seedHarnessForMode(snap, "pure_entity");
+      await setClientStage2WriteMode(cname, "pure_entity");
 
-        await updateJobFieldDirect({
+      await updateJobFieldDirect({
+        clientSheetId: cSheetId,
+        clientName: cname,
+        tabName,
+        jobUuid: sampleJob.id,
+        rowNum: sampleJob.sheet_row_num,
+        fieldName: "job_name",
+        value: `${sampleJob.job_name || "Stage2Job"} [Parity]`,
+      });
+
+      if (sampleInv1) {
+        await updateInvoiceSlotDirect({
           clientSheetId: cSheetId,
           clientName: cname,
           tabName,
           jobUuid: sampleJob.id,
           rowNum: sampleJob.sheet_row_num,
-          fieldName: "job_name",
-          value: `${sampleJob.job_name || "Stage2Job"} [Parity]`,
+          slotNum: 1,
+          invoice: {
+            amount: sampleInv1.amount ?? 0,
+            ref: sampleInv1.invoice_ref || "",
+            sendDate: sampleInv1.send_date || "",
+            daysToPay: 28,
+            status: sampleInv1.status || "",
+          },
         });
+      }
 
-        if (sampleInv1) {
-          await updateInvoiceSlotDirect({
-            clientSheetId: cSheetId,
-            clientName: cname,
-            tabName,
-            jobUuid: sampleJob.id,
-            rowNum: sampleJob.sheet_row_num,
-            slotNum: 1,
-            invoice: {
-              amount: sampleInv1.amount ?? 0,
-              ref: sampleInv1.invoice_ref || "",
-              sendDate: sampleInv1.send_date || "",
-              daysToPay: 28,
-              status: sampleInv1.status || "",
-            },
-          });
-        }
-
-        const bpSelects = h.supabase.__opLog
-          .slice(logStart)
-          .filter((e) => e.table === "pulse_client_tab_blueprints" && e.op === "select");
-        return {
-          bpSelects,
-          jobs: h.supabase.__getRows("pulse_jobs"),
-          invoices: h.supabase.__getRows("pulse_job_invoices"),
-          expenses: h.supabase.__getRows("pulse_job_expenses"),
-        };
-      };
-
-      const legMut = await replayIn("legacy_grid");
-      const purMut = await replayIn("pure_entity");
-
-      if (purMut.bpSelects.length > 0) {
-        failures.push(`${cname} [mutation]: pure_entity executed ${purMut.bpSelects.length} blueprint selects`);
+      const updatedJob = h.supabase.__getRows("pulse_jobs").find((j) => j.id === sampleJob.id);
+      if (!updatedJob || updatedJob.job_name !== `${sampleJob.job_name || "Stage2Job"} [Parity]`) {
+        failures.push(`${cname} [mutation]: failed updating job_name in pure_entity mode`);
         continue;
       }
-      const mDiffs = compareJobStates(`${cname} [mutation]`, legMut, purMut);
-      if (mDiffs.length > 0) {
-        failures.push(...mDiffs.slice(0, 3));
-        continue;
+      if (sampleInv1) {
+        const updatedInv1 = h.supabase.__getRows("pulse_job_invoices").find((i) => i.id === sampleInv1.id);
+        if (!updatedInv1 || Number(updatedInv1.days_to_pay) !== 28) {
+          failures.push(`${cname} [mutation]: failed updating invoice slot 1 days_to_pay in pure_entity mode`);
+          continue;
+        }
       }
     }
 
-    console.log(`  ✅ ${cname} — 0 calc diffs, 0 formula-sync diffs, 0 mutation diffs, 0 blueprint reads`);
+    console.log(`  ✅ ${cname} — 0 calc diffs, 0 formula-sync diffs, pure_entity mutation OK`);
   }
 
   console.log("");

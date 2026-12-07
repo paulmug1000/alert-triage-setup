@@ -58,6 +58,71 @@ function parseArgs(argv) {
 }
 
 const SKIP_KEYS = new Set(["_cachedAt", "cachedAt", "fetchedAt", "lastUpdated", "updatedAt"]);
+const FORMULA_ERROR_TOKENS = ["#REF!", "#ERROR!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A"];
+
+function findFormulaErrorInPayload(val, pathStr = "$") {
+  if (typeof val === "number") {
+    return Number.isNaN(val) ? `${pathStr}: NaN` : null;
+  }
+  if (typeof val === "string") {
+    const upper = val.trim().toUpperCase();
+    if (upper === "NAN") return `${pathStr}: NaN`;
+    for (const tok of FORMULA_ERROR_TOKENS) {
+      if (upper.includes(tok)) return `${pathStr}: ${tok}`;
+    }
+    return null;
+  }
+  if (Array.isArray(val)) {
+    for (let i = 0; i < val.length; i++) {
+      const hit = findFormulaErrorInPayload(val[i], `${pathStr}[${i}]`);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (val && typeof val === "object") {
+    for (const [k, v] of Object.entries(val)) {
+      if (SKIP_KEYS.has(k)) continue;
+      const hit = findFormulaErrorInPayload(v, `${pathStr}.${k}`);
+      if (hit) return hit;
+    }
+  }
+  return null;
+}
+
+function validateViewPayloadStructure(label, r) {
+  if (!r || typeof r !== "object") return `${label}: payload missing`;
+  switch (label) {
+    case "portalHomeAndPerf":
+      return r.payload && r.performanceData ? null : `${label}: missing payload or performanceData`;
+    case "portalCash+Senior":
+      return Array.isArray(r.allMonths) && r.allMonths.length >= 36 ? null : `${label}: allMonths.length=${r?.allMonths?.length}`;
+    case "vatService":
+      return Array.isArray(r.sections) ? null : `${label}: sections missing`;
+    case "views:dashboard":
+    case "views:cash":
+    case "views:budget":
+    case "nbToFindService":
+      return !r.error ? null : `${label}: error=${r.error}`;
+    case "cashEditService":
+      return r.success && Array.isArray(r.table1Rows) && Array.isArray(r.monthCols) && r.monthCols.length >= 36
+        ? null
+        : `${label}: invalid cashEdit shape (table1Rows=${r?.table1Rows?.length}, monthCols=${r?.monthCols?.length})`;
+    case "portalBudget":
+      return Number(r.fyCount) >= 3 ? null : `${label}: fyCount=${r?.fyCount}`;
+    case "outgoingsKeyInfo":
+      return r.success !== false ? null : `${label}: success===false`;
+    case "jobsKeyInfoOnly":
+      return typeof r.revFocus === "string" && r.revFocus.length > 0 && typeof r.accountingTool === "string"
+        ? null
+        : `${label}: revFocus/accountingTool missing`;
+    case "portalKeyData":
+      return Array.isArray(r.jobs?.confirmed) && Array.isArray(r.jobs?.pipeline) && r.outgoings && typeof r.outgoings === "object"
+        ? null
+        : `${label}: jobs/outgoings missing`;
+    default:
+      return null;
+  }
+}
 
 function diffPayloads(expected, actual, pStr = "$", diffs = [], maxDiffs = 10) {
   if (diffs.length >= maxDiffs) return diffs;
@@ -138,7 +203,7 @@ async function run() {
   const sheets = await getSheetsClient();
   const { data: allClients, error } = await sb
     .from("clients")
-    .select("id, client_name, client_sheet_id, master_sheet_id, normalized_key")
+    .select("id, client_name, client_sheet_id, master_sheet_id, normalized_key, grid_storage_retired")
     .order("client_name", { ascending: true });
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
@@ -298,14 +363,19 @@ async function run() {
       try {
         const { g, r } = await fn();
         const diffs = diffPayloads(g, r, "$", [], 5);
-        const pass = diffs.length === 0;
+        const structErr = validateViewPayloadStructure(label, r);
+        const formulaErr = findFormulaErrorInPayload(r);
+        const pass = diffs.length === 0 && !structErr && !formulaErr;
         if (!pass) totalFail++;
+        const firstReason = diffs[0]
+          ? `${diffs[0].path}: exp=${JSON.stringify(diffs[0].expected)} got=${JSON.stringify(diffs[0].actual)}`
+          : structErr || formulaErr || "";
         rows.push({
           client: c.client_name,
           view: label,
           diffs: diffs.length,
-          status: pass ? "PASS" : "FAIL",
-          firstDiff: diffs[0] ? `${diffs[0].path}: exp=${JSON.stringify(diffs[0].expected)} got=${JSON.stringify(diffs[0].actual)}` : "",
+          status: pass ? (c.grid_storage_retired ? "PASS (pure-rel)" : "PASS") : "FAIL",
+          firstDiff: firstReason,
         });
       } catch (err) {
         totalFail++;

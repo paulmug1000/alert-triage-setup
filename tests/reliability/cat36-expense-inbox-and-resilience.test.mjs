@@ -42,14 +42,12 @@ const { reconcileJobPureEntityAdapter_ } = await import("../../services/relation
 const { resolveSupabaseSheetContext, invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
 const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { invalidateClientYmLookupsCache } = await import("../../services/relationalWorkspaceInputsService.js");
 
 function makeHarness({ controlPlaneSource = "supabase", supabaseSeed = {} } = {}) {
   invalidateSheetContextCache();
   invalidateTenantKeyInfoCache();
   invalidateClientRelationalFinancialsCache();
-  invalidateClientNativeCalcCache();
   invalidateClientYmLookupsCache();
   const h = resetOfflineHarness({ controlPlaneSource, supabaseSeed });
   return h;

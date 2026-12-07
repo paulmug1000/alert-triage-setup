@@ -32,7 +32,6 @@ import {
   captureAccountingPreflightBaseline,
 } from "./accountingPreflightService.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
-import { saveClientBlueprintCellRangeDirect_ } from "./relationalAutomatorCore.js";
 import {
   CLIENT_PROBE_TABLES_BY_KIND,
   getFreshnessTablesForDomains,
@@ -211,27 +210,18 @@ export async function ensureFreshMasterComparisons(
     try {
       const supabase = getSupabaseAdmin();
       if (supabase) {
-        const isRelationalComp =
-          String(ctx.comparisonExecMode || "grid_virtual").toLowerCase() === "relational";
-        const isPureRel = ctx.phase9CalcMode === "pure_relational";
         const latestRelUpdatedMs_ = () =>
           fetchLatestRelationalUpdatedAtMs(
             supabase,
             ctx.clientId,
             getFreshnessTablesForDomains(["inv", "dir", "crm", "pl", "time"])
           );
-        const [compMetaRes, discMetaRes, mSyncRes, rCfgRes, bpOrRelRes] = await Promise.all([
+        const [discMetaRes, mSyncRes, rCfgRes, relMaxRes] = await Promise.all([
           supabase
-            .from("pulse_master_comparisons")
-            .select("comparison_type, computed_at")
-            .eq("client_id", ctx.clientId),
-          isRelationalComp
-            ? supabase
-              .from("pulse_discrepancies")
-              .select("domain, computed_at")
-              .eq("client_id", ctx.clientId)
-              .eq("side", "meta")
-            : Promise.resolve({ data: [] }),
+            .from("pulse_discrepancies")
+            .select("domain, computed_at")
+            .eq("client_id", ctx.clientId)
+            .eq("side", "meta"),
           supabase
             .from("pulse_master_sync_configs")
             .select("updated_at, baseline_at:sheet_bridge_baseline->>updatedAt, prev_master_at:sheet_bridge_baseline->>prevMasterUpdatedAt")
@@ -242,24 +232,7 @@ export async function ensureFreshMasterComparisons(
             .select("updated_at")
             .eq("client_id", ctx.clientId)
             .maybeSingle(),
-          isPureRel
-            ? latestRelUpdatedMs_()
-            : supabase
-              .from("pulse_client_tab_blueprints")
-              .select("updated_at")
-              .eq("client_id", ctx.clientId)
-              .in("tab_name", [
-                "Confirmed",
-                "Pipeline",
-                "Outgoings",
-                "OutgNotes",
-                "KeyInfo",
-                "Performance",
-                "Salaries",
-                "Budget",
-                "NBtoFind",
-                "Dashboard",
-              ]),
+          latestRelUpdatedMs_(),
         ]);
 
         let effectiveMasterSyncUpdatedMs = 0;
@@ -280,47 +253,20 @@ export async function ensureFreshMasterComparisons(
           const t = Date.parse(rCfgRes.data.updated_at) || 0;
           if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
         }
-        if (isPureRel) {
-          const relMaxMs = Number(bpOrRelRes) || 0;
-          if (relMaxMs > dbMaxUpdatedMs) dbMaxUpdatedMs = relMaxMs;
-        } else {
-          for (const row of bpOrRelRes?.data || []) {
-            const t = row?.updated_at ? Date.parse(row.updated_at) : 0;
-            if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
-          }
-        }
+        const relMaxMs = Number(relMaxRes) || 0;
+        if (relMaxMs > dbMaxUpdatedMs) dbMaxUpdatedMs = relMaxMs;
         const effectiveLastEditMs = Math.max(lastClientEditAt, dbMaxUpdatedMs);
 
-        const compRows = compMetaRes?.data || [];
-        const compTypeSet = new Set(compRows.map((r) => r.comparison_type).filter(Boolean));
-        let hasAllRequired = false;
+        const discRows = discMetaRes?.data || [];
+        const discDomainSet = new Set(discRows.map((r) => r.domain).filter(Boolean));
         const timestamps = [];
-
-        if (isRelationalComp) {
-          const discRows = discMetaRes?.data || [];
-          const discDomainSet = new Set(discRows.map((r) => r.domain).filter(Boolean));
-          hasAllRequired =
-            ["pl_comp", "time_comp", "master_outgoings"].every((t) => compTypeSet.has(t)) &&
-            ["inv", "dir", "crm"].every((d) => discDomainSet.has(d));
-          if (hasAllRequired) {
-            for (const r of compRows) {
-              if (r.comparison_type === "pl_comp" || r.comparison_type === "time_comp" || r.comparison_type === "master_outgoings") {
-                const ms = r.computed_at ? Date.parse(r.computed_at) : 0;
-                if (ms > 0) timestamps.push(ms); else hasAllRequired = false;
-              }
-            }
-            for (const r of discRows) {
-              const ms = r.computed_at ? Date.parse(r.computed_at) : 0;
-              if (ms > 0) timestamps.push(ms); else hasAllRequired = false;
-            }
-          }
-        } else {
-          hasAllRequired = !compMetaRes?.error && compRows.length >= 11;
-          if (hasAllRequired) {
-            for (const r of compRows) {
-              const ms = r.computed_at ? Date.parse(r.computed_at) : 0;
-              if (ms > 0) timestamps.push(ms); else hasAllRequired = false;
-            }
+        let hasAllRequired =
+          !discMetaRes?.error &&
+          ["inv", "dir", "crm"].every((d) => discDomainSet.has(d));
+        if (hasAllRequired) {
+          for (const r of discRows) {
+            const ms = r.computed_at ? Date.parse(r.computed_at) : 0;
+            if (ms > 0) timestamps.push(ms); else hasAllRequired = false;
           }
         }
 
@@ -523,20 +469,7 @@ export async function refreshNativeChartOfAccounts(sheets, clientName) {
 
   if (categories.length > 0) {
     if (ctx.clientMode === "supabase") {
-      if (ctx.phase9CalcMode !== "pure_relational") {
-        try {
-          const colValues = Array.from({ length: Math.max(categories.length, 200) }, (_, idx) => [
-            categories[idx] || "",
-          ]);
-          await saveClientBlueprintCellRangeDirect_(ctx, {
-            tabName: "KeyInfo",
-            startRow0: 1,
-            startCol0: 48,
-            values2D: colValues,
-            triggerRecompute: false,
-          });
-        } catch (_) { }
-      }
+      // Pure-relational Chart of Accounts already persisted to relational tables via refreshNativeChartOfAccountsDirect.
     } else if (sheets && ctx.clientSheetId) {
       try {
         const colValues = Array.from({ length: Math.max(categories.length, 200) }, (_, idx) => [
@@ -702,7 +635,7 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
     const supabase = getSupabaseAdmin();
 
     if (!Array.isArray(grid) || grid.length === 0) {
-      if (supabase && ctx?.connectorPullMode === "native") {
+      if (supabase) {
         const { data: cfg } = await supabase
           .from("pulse_master_sync_configs")
           .select("crm_excel_copy_grid")
@@ -711,15 +644,6 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
         if (Array.isArray(cfg?.crm_excel_copy_grid) && cfg.crm_excel_copy_grid.length > 0) {
           grid = cfg.crm_excel_copy_grid;
         }
-      }
-      if ((!Array.isArray(grid) || grid.length === 0) && supabase && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native") {
-        const { data: tab } = await supabase
-          .from("master_sheet_grids")
-          .select("values_grid")
-          .eq("client_name", targetClient)
-          .eq("tab_name", "CRMExcelCopy")
-          .maybeSingle();
-        grid = tab?.values_grid;
       }
     }
 
@@ -792,19 +716,9 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
     }
 
     if (ctx?.clientMode === "supabase") {
-      if (ctx.bridgeCodecMode === "direct_sql") {
-        if (ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
-          const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
-          scheduleOutboundSheetBridgeSync(targetClient, ["Delivered"]);
-        }
-      } else {
-        await saveClientBlueprintCellRangeDirect_(ctx, {
-          tabName: "Delivered",
-          startRow0: 80,
-          startCol0: 3,
-          values2D: [[count]],
-          triggerRecompute: false,
-        });
+      if (ctx.sheetBridgeMode && ctx.sheetBridgeMode !== "off") {
+        const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
+        scheduleOutboundSheetBridgeSync(targetClient, ["Delivered"]);
       }
     } else {
       const clientSheetId = ctx?.clientSheetId;
@@ -1495,19 +1409,9 @@ export async function dispatchDueNativeMasterSyncs({
         .select("id, client_name, status, metadata, client_mode, master_mode, client_compute_mode, master_compute_mode, master_sheet_id, client_sheet_id, recon_sheet_id");
     }
     const clientRows = clientsResp?.data || [];
-    const hasNonNativeMasterCompute = clientRows.some(
-      (c) => c.master_mode === "supabase" && c.master_compute_mode !== "native"
-    );
 
-    const [{ data: schedRows }, { data: dcaRows }, { data: nativeSyncCfgRows }, { data: setupStateRows }] = await Promise.all([
+    const [{ data: schedRows }, { data: nativeSyncCfgRows }, { data: setupStateRows }] = await Promise.all([
       supabase.from("sync_schedules").select("*"),
-      hasNonNativeMasterCompute
-        ? supabase
-          .from("master_sheet_grids")
-          .select("client_name, values_grid")
-          .eq("sheet_role", "master")
-          .eq("tab_name", "DataChgAlert")
-        : Promise.resolve({ data: [] }),
       supabase
         .from("pulse_master_sync_configs")
         .select("client_name, data_chg_alert_grid, crm_comp_controls"),
@@ -1538,17 +1442,9 @@ export async function dispatchDueNativeMasterSyncs({
 
     const dcaMap = new Map();
     const crmCompMap = new Map();
-    if (Array.isArray(dcaRows)) {
-      for (const r of dcaRows) {
-        if (r.client_name) dcaMap.set(r.client_name, r.values_grid);
-      }
-    }
     if (Array.isArray(nativeSyncCfgRows)) {
       for (const cfg of nativeSyncCfgRows) {
-        if (
-          cfg.client_name &&
-          supabaseClientRowByName.get(cfg.client_name)?.master_compute_mode === "native"
-        ) {
+        if (cfg.client_name) {
           if (Array.isArray(cfg.data_chg_alert_grid) && cfg.data_chg_alert_grid.length > 0) {
             dcaMap.set(cfg.client_name, cfg.data_chg_alert_grid);
           }
@@ -1834,14 +1730,6 @@ export async function dispatchDueNativeMasterSyncs({
     const candidateNames = dueCandidates.map((item) => item.clientName);
 
     if (candidateNames.length > 0) {
-      const nonNativeMasterCandidates = candidateNames.filter(
-        (n) => supabaseClientRowByName.get(n)?.master_compute_mode !== "native"
-      );
-      const nonNativeSyncCandidates = candidateNames.filter((n) => {
-        const c = supabaseClientRowByName.get(n);
-        const sMode = String(c?.sync_orchestrator_mode || c?.metadata?.sync_orchestrator_mode || "grid_gas").toLowerCase();
-        return c?.client_compute_mode !== "native" || sMode !== "native";
-      });
       const fetchEstatePaged_ = async (buildQ, orderCol) => {
         const out = [];
         for (let from = 0; ; from += 1000) {
@@ -1865,13 +1753,6 @@ export async function dispatchDueNativeMasterSyncs({
         }
         return { data: combined };
       };
-
-      const pureRelCandidates = candidateNames.filter(
-        (n) => String(supabaseClientRowByName.get(n)?.phase9_calc_mode || "").toLowerCase() === "pure_relational"
-      );
-      const legacyBpCandidates = candidateNames.filter(
-        (n) => String(supabaseClientRowByName.get(n)?.phase9_calc_mode || "").toLowerCase() !== "pure_relational"
-      );
 
       const probePureRelUpdates_ = async (namesList) => {
         if (!Array.isArray(namesList) || namesList.length === 0) return [];
@@ -1910,28 +1791,7 @@ export async function dispatchDueNativeMasterSyncs({
         );
       };
 
-      const [{ data: masterMetaRows }, { data: localGridRows }, { data: nativeSyncCfgMeta }, { data: bpUpdatedRows }, { data: reconCfgRows }, { data: reconPeriodRows }, pureRelStamps] = await Promise.all([
-        fetchEstateChunkedByClients_(
-          nonNativeMasterCandidates,
-          (chunk) =>
-            supabase
-              .from("master_sheet_grids")
-              .select("client_name, tab_name, values_grid")
-              .eq("sheet_role", "master")
-              .in("tab_name", ["KeyInfo", "CRMList"])
-              .in("client_name", chunk),
-          "id"
-        ),
-        fetchEstateChunkedByClients_(
-          nonNativeSyncCandidates,
-          (chunk) =>
-            supabase
-              .from("master_sheet_grids")
-              .select("client_name, sheet_role, tab_name, updated_at")
-              .in("sheet_role", ["client", "recon"])
-              .in("client_name", chunk),
-          "id"
-        ),
+      const [{ data: nativeSyncCfgMeta }, { data: reconCfgRows }, { data: reconPeriodRows }, pureRelStamps] = await Promise.all([
         fetchEstateChunkedByClients_(
           candidateNames,
           (chunk) =>
@@ -1940,16 +1800,6 @@ export async function dispatchDueNativeMasterSyncs({
               .select("client_name, master_key_info_grid, crm_list_config")
               .in("client_name", chunk),
           "client_id"
-        ),
-        fetchEstateChunkedByClients_(
-          legacyBpCandidates,
-          (chunk) =>
-            supabase
-              .from("pulse_client_tab_blueprints")
-              .select("client_name, tab_name, updated_at")
-              .in("tab_name", ["Pipeline", "Confirmed", "Outgoings", "OutgNotes"])
-              .in("client_name", chunk),
-          "id"
         ),
         fetchEstateChunkedByClients_(
           candidateNames,
@@ -1969,28 +1819,22 @@ export async function dispatchDueNativeMasterSyncs({
               .in("client_name", chunk),
           "id"
         ),
-        probePureRelUpdates_(pureRelCandidates),
+        probePureRelUpdates_(candidateNames),
       ]);
 
       const kiByClient = new Map();
       const crmListByClient = new Map();
-      for (const r of masterMetaRows || []) {
-        if (r.tab_name === "KeyInfo") kiByClient.set(r.client_name, r.values_grid || []);
-        else if (r.tab_name === "CRMList") crmListByClient.set(r.client_name, r.values_grid || []);
-      }
       for (const cfg of nativeSyncCfgMeta || []) {
         if (!cfg.client_name) continue;
-        if (supabaseClientRowByName.get(cfg.client_name)?.master_compute_mode === "native") {
-          if (Array.isArray(cfg.master_key_info_grid) && cfg.master_key_info_grid.length > 0) {
-            kiByClient.set(cfg.client_name, cfg.master_key_info_grid);
-          }
-          if (Array.isArray(cfg.crm_list_config?.headerRows) && cfg.crm_list_config.headerRows.length > 0) {
-            crmListByClient.set(cfg.client_name, cfg.crm_list_config.headerRows);
-          }
+        if (Array.isArray(cfg.master_key_info_grid) && cfg.master_key_info_grid.length > 0) {
+          kiByClient.set(cfg.client_name, cfg.master_key_info_grid);
+        }
+        if (Array.isArray(cfg.crm_list_config?.headerRows) && cfg.crm_list_config.headerRows.length > 0) {
+          crmListByClient.set(cfg.client_name, cfg.crm_list_config.headerRows);
         }
       }
 
-      const missingKiPureRel = pureRelCandidates.filter((n) => !kiByClient.has(n) || kiByClient.get(n).length === 0);
+      const missingKiPureRel = candidateNames.filter((n) => !kiByClient.has(n) || kiByClient.get(n).length === 0);
       if (missingKiPureRel.length > 0) {
         try {
           const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
@@ -2022,41 +1866,6 @@ export async function dispatchDueNativeMasterSyncs({
         }
         if (stamp.expenseMs > (maxExpenseSheetsUpdatedByClient.get(stamp.clientName) || 0)) {
           maxExpenseSheetsUpdatedByClient.set(stamp.clientName, stamp.expenseMs);
-        }
-      }
-      const JOB_TABS = new Set(["Pipeline", "Confirmed"]);
-      const EXPENSE_TABS = new Set(["Pipeline", "Confirmed", "Outgoings", "OutgNotes"]);
-      for (const r of localGridRows || []) {
-        const ms = r.updated_at ? new Date(r.updated_at).getTime() : 0;
-        if (Number.isNaN(ms) || ms <= 0) continue;
-        if (r.sheet_role === "client" && JOB_TABS.has(r.tab_name)) {
-          if (ms > (maxClientJobsUpdatedByClient.get(r.client_name) || 0)) {
-            maxClientJobsUpdatedByClient.set(r.client_name, ms);
-          }
-          if (ms > (maxInvoiceSheetsUpdatedByClient.get(r.client_name) || 0)) {
-            maxInvoiceSheetsUpdatedByClient.set(r.client_name, ms);
-          }
-        }
-        if (r.sheet_role === "recon" || (r.sheet_role === "client" && EXPENSE_TABS.has(r.tab_name))) {
-          if (ms > (maxExpenseSheetsUpdatedByClient.get(r.client_name) || 0)) {
-            maxExpenseSheetsUpdatedByClient.set(r.client_name, ms);
-          }
-        }
-      }
-      for (const r of bpUpdatedRows || []) {
-        if (!r.client_name || supabaseClientRowByName.get(r.client_name)?.client_compute_mode !== "native") continue;
-        const ms = r.updated_at ? new Date(r.updated_at).getTime() : 0;
-        if (Number.isNaN(ms) || ms <= 0) continue;
-        if (JOB_TABS.has(r.tab_name)) {
-          if (ms > (maxClientJobsUpdatedByClient.get(r.client_name) || 0)) {
-            maxClientJobsUpdatedByClient.set(r.client_name, ms);
-          }
-          if (ms > (maxInvoiceSheetsUpdatedByClient.get(r.client_name) || 0)) {
-            maxInvoiceSheetsUpdatedByClient.set(r.client_name, ms);
-          }
-        }
-        if (EXPENSE_TABS.has(r.tab_name) && ms > (maxExpenseSheetsUpdatedByClient.get(r.client_name) || 0)) {
-          maxExpenseSheetsUpdatedByClient.set(r.client_name, ms);
         }
       }
       for (const r of [...(reconCfgRows || []), ...(reconPeriodRows || [])]) {

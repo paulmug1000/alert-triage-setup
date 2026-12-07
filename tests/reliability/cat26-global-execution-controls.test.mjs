@@ -55,7 +55,6 @@ const {
 const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
 const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
 const { invalidateClientRelationalDiscrepanciesCache } = await import("../../services/relationalComparisonEngine.js");
@@ -73,7 +72,6 @@ function makeStrictFixtureHarness(extraTables = {}) {
   invalidateSheetContextCache();
   invalidateTenantKeyInfoCache();
   invalidateClientRelationalFinancialsCache();
-  invalidateClientNativeCalcCache();
   invalidateClientRelationalMasterCache();
   invalidateClientNativeMasterCompCache();
   invalidateClientRelationalDiscrepanciesCache();

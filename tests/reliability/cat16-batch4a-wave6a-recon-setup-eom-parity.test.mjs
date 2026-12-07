@@ -52,8 +52,9 @@ const {
 const { memoryCache } = await import("../../services/cacheService.js");
 const { wrapSheetId } = await import("../../services/sheetTokenService.js");
 
-const { isDateCellCoord, formatCellForDisplay } = await import("../../services/gasRuntime/sheetValueUtils.js");
-const { handleVirtualSheetsCall } = await import("../../services/masterEngineVirtualSheetsService.js");
+const { isDateCellCoord, formatCellForDisplay } = await import("../../services/utils/sheetValueUtils.js");
+const { insertAutomationLogEntries } = await import("../../services/nativeSyncOrchestratorService.js");
+const { readRecentAutoLogEntries_ } = await import("../../services/triageShared.js");
 const { hydrateLiveReconPeriodGrid } = await import("../../services/relationalReconLiveService.js");
 const {
   fetchClientReconciledBankTransactions,
@@ -247,25 +248,23 @@ test("Cat16.1: VirtualSheets AutoLog relational routing, escaped '=SUM' preserva
   assert.equal(isDateCellCoord("recon", "2604", 4, 45, apr26Serial), true);
   assert.equal(isDateCellCoord("recon", "2604", 48, 59, apr26Serial), true);
 
-  // 3. masterEngineVirtualSheetsService: AutoLog!A:D routes to pulse_automation_logs in relational mode with zero Sheets calls
+  // 3. Direct-SQL AutoLog: insertAutomationLogEntries & readRecentAutoLogEntries_ route to pulse_automation_logs in relational mode with zero Sheets calls
   const ctxMaster = await resolveSupabaseSheetContext({ clientName: f.clientName, spreadsheetId: f.masterSheetId });
-  const appendRes = await handleVirtualSheetsCall({
-    namespace: "values",
-    method: "append",
-    params: {
-      spreadsheetId: f.masterSheetId,
-      range: "AutoLog!A:D",
-      requestBody: {
-        values: [["2026-11-15 10:00", "Bank Auto-Reconcile", "Reconciled 3 items", "OK"]],
-      },
-    },
-    ctx: ctxMaster,
-  });
-  assert.ok(appendRes?.data?.updates || appendRes?.updates || appendRes?.spreadsheetId, "Virtual AutoLog append should succeed");
+  const insertedCount = await insertAutomationLogEntries(
+    ctxMaster,
+    [["2026-11-15 10:00", "Bank Auto-Reconcile", "Reconciled 3 items", "OK"]],
+    { source: "oauth_callback" }
+  );
+  assert.equal(insertedCount, 1, "Direct insertAutomationLogEntries should persist 1 entry");
   const autoLogs = h.supabase.__getRows("pulse_automation_logs");
   assert.ok(
     autoLogs.some((l) => String(l.action || "").includes("Bank Auto-Reconcile") || String(l.summary || "").includes("Reconciled 3 items")),
-    "AutoLog!A:D write must persist to pulse_automation_logs"
+    "AutoLog entry must persist to pulse_automation_logs"
+  );
+  const recentEntries = await readRecentAutoLogEntries_(h.rawSheets, f.masterSheetId, 10);
+  assert.ok(
+    recentEntries.some((e) => String(e.category || "").includes("Bank Auto-Reconcile") && String(e.summary || "").includes("Reconciled 3 items")),
+    "readRecentAutoLogEntries_ must read from pulse_automation_logs without hitting Sheets API"
   );
   assert.equal(h.rawSheets.__calls.length, 0);
 });

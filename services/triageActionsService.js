@@ -38,7 +38,7 @@ import {
 import { provisionRetainerScheduleInBackground } from "./retainers.js";
 import { applyAlertRemovalToTriageData, prunePrecomputedInBackground_, scheduleWaitUntil_, reopenUnassignedAlertsInMemory } from "./alertState.js";
 import { getToleranceValues } from "./sharedHelpers.js";
-import { toSerialOrNull } from "./gasRuntime/masterFormulaEngine.js";
+import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { redisClient } from "./redisClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import {

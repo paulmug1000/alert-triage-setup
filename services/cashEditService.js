@@ -22,7 +22,7 @@ import { getCashRowMeta, resolveCashRowKeyToNum } from "../utils/cashRowKeys.js"
 export { isCashCellEditable };
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { formatMoney as universalFormatMoney } from "./deepDiveHelper.js";
 import {
   getClientCashBankBreakdowns,

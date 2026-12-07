@@ -1,7 +1,7 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetsClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import {
   toSheetDateFormat,
   canonicalizeInvoiceStatus,
@@ -1566,10 +1566,22 @@ export async function saveDividendsDataDirect({
   }
 
   const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { skipPrimaryRelationalInputsSync: true });
-  let outgoingsGrid = projRes?.grids?.Outgoings || null;
-  if (!outgoingsGrid && !(resolveStage2WriteMode_(sbCtx) === "pure_entity" && returnGrid === false)) {
-    const fallbackOut = await getLiveClientTabGrid_(sbCtx, "Outgoings").catch(() => null);
-    outgoingsGrid = fallbackOut?.data?.values_grid || null;
+  let outgoingsGrid = Array.isArray(projRes?.grids?.Outgoings)
+    ? projRes.grids.Outgoings
+    : Array.isArray(projRes?.grids?.Outgoings?.values)
+      ? projRes.grids.Outgoings.values
+      : Array.isArray(projRes?.grids?.Outgoings?.values_grid)
+        ? projRes.grids.Outgoings.values_grid
+        : null;
+  let outgoingsNotes =
+    projRes?.grids?.Outgoings?.notes || projRes?.grids?.Outgoings?.notes_grid || {};
+  if (!outgoingsGrid && returnGrid !== false) {
+    const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+    const projOut = await projectRelationalTabForBridge(sbCtx, "Outgoings", { valuesOnly: true, includeNotes: true }).catch(() => null);
+    if (Array.isArray(projOut?.values_grid)) {
+      outgoingsGrid = projOut.values_grid;
+      outgoingsNotes = projOut.notes_grid || {};
+    }
   }
   const outgoingItemUuidsByRow = { [rowNum]: savedUuid };
   for (const item of projRes?.inputsBundle?.outgoingItems || []) {
@@ -1584,6 +1596,7 @@ export async function saveDividendsDataDirect({
     outgoingItemUuid: savedUuid,
     outgoingItemUuidsByRow,
     outgoingsGrid,
+    outgoingsNotes,
     message: "Dividends updated successfully.",
   };
 }
@@ -2810,7 +2823,7 @@ export async function setMakingUpCosTargetDirect({
   if (resolveStage2WriteMode_(sbCtx) === "pure_entity" && vGrid.length <= 111) {
     const { data: cosRows } = await supabase
       .from("pulse_outgoing_items")
-      .select("sheet_row_num, monthly_amounts, monthly_ym_amounts, cell_notes, field_notes")
+      .select("sheet_row_num, name, monthly_amounts, monthly_ym_amounts, cell_notes, field_notes")
       .eq("client_id", sbCtx.clientId)
       .in("sheet_row_num", [111, 112]);
     const synthGrid = [];
@@ -2822,6 +2835,7 @@ export async function setMakingUpCosTargetDirect({
       const mMap = resolveSemanticMonthlyColMap_(r, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
       const { cellNotes } = hydrateEntityFormulasAndNotes_(r, { entityType: "outgoing_item", ymLookup: ymLookups.Outgoings });
       synthGrid[r0] = [];
+      synthGrid[r0][0] = r.name ?? "";
       for (const [ck, cv] of Object.entries(mMap)) synthGrid[r0][Number(ck)] = cv;
       for (const [nk, nv] of Object.entries(cellNotes)) synthNotes[`${r0}:${nk}`] = nv;
     }

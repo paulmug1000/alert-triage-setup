@@ -39,7 +39,6 @@ const { invalidateClientRelationalReconCache } = await import("../../services/re
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientYmLookupsCache } = await import("../../services/relationalWorkspaceService.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
 const { invalidateClientRelationalDiscrepanciesCache } = await import("../../services/relationalComparisonEngine.js");
 const { invalidatePrecomputedMemoryCache } = await import("../../services/triageShared.js");
@@ -75,7 +74,6 @@ function clearAllCaches() {
   invalidateClientRelationalMasterCache();
   invalidateTenantKeyInfoCache();
   invalidateClientYmLookupsCache();
-  invalidateClientNativeCalcCache();
   invalidateClientNativeMasterCompCache();
   invalidateClientRelationalDiscrepanciesCache();
   invalidatePrecomputedMemoryCache();

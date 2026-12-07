@@ -34,19 +34,11 @@ import {
   verifyRelationalFinancialsParity,
   verifyRelationalFinancialsReadParity,
 } from "./relationalFinancialsService.js";
-import {
-  checkPhase6NativeComputeSchemaStatus,
-  verifyNativeClientCalcParity,
-  verifyRelationalAccountingInvariants,
-} from "./nativeClientCalcService.js";
+import { verifyRelationalAccountingInvariants } from "./relationalAccountingInvariantsService.js";
 import {
   computeAndPersistNativeMasterComparisons,
   verifyNativeMasterComparisonParity,
 } from "./nativeMasterComparisonService.js";
-import {
-  checkPhase6NativeConnectorsSchemaStatus,
-  verifyNativeConnectorsStateParity,
-} from "./nativeConnectorsParityService.js";
 import {
   checkPhase6NativeSyncSchemaStatus,
   verifyNativeSyncStateParity,
@@ -718,22 +710,6 @@ export async function checkAndNotifyTabErrors({ sheets: providedSheets, automati
           supabaseErrorGrids.set(String(cfg.client_name).trim().toLowerCase(), cfg.error_check_grid);
         }
       }
-      const missingEcClients = supaClientNames.filter(
-        (n) => !supabaseErrorGrids.has(String(n || "").trim().toLowerCase())
-      );
-      if (missingEcClients.length > 0) {
-        const { data: ecRows } = await sb
-          .from("master_sheet_grids")
-          .select("client_name, values_grid")
-          .eq("tab_name", "ErrorCheck")
-          .eq("sheet_role", "client")
-          .in("client_name", missingEcClients);
-        for (const row of ecRows || []) {
-          if (row.client_name && Array.isArray(row.values_grid)) {
-            supabaseErrorGrids.set(String(row.client_name).trim().toLowerCase(), row.values_grid);
-          }
-        }
-      }
     } catch (err) {
       console.warn("[checkAndNotifyTabErrors] Failed loading Supabase ErrorCheck grids:", err.message);
     }
@@ -1067,64 +1043,37 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
     perClientIssues.get(clientName).push(issue);
   };
 
-  const allClientsRelComp =
-    phase7aReady &&
-    (activeClients || []).length > 0 &&
-    (activeClients || []).every(
-      (c) => String(c?.comparison_exec_mode || c?.metadata?.comparison_exec_mode || "").toLowerCase() === "relational"
-    );
-
-  const pureRelClientIds = (activeClients || [])
-    .filter((c) => String(c?.phase9_calc_mode || "").toLowerCase() === "pure_relational" && c?.id)
-    .map((c) => c.id);
-  const pureRelIdSet = new Set(pureRelClientIds);
-  const legacyBpClientIds = (activeClients || [])
-    .filter((c) => !pureRelIdSet.has(c?.id) && c?.id)
+  const allClientIds = (activeClients || [])
+    .filter((c) => c?.id)
     .map((c) => c.id);
 
   try {
     const [
       outgRows,
-      bpConfRes,
       contrRows,
       jobRows,
-      pureRelInvRows,
-      pureRelExpRows,
-      mcRowsRes,
+      confInvRows,
+      confExpRows,
       discMetaRes,
       schedRes,
       execLogsRes,
       intRes,
-      gridDriftRes,
       cronCfgRes,
       snapshotsRes,
     ] = await Promise.all([
       fetchAllRowsForHealth_(sb, "pulse_outgoing_items", "client_id, cell_notes, field_notes"),
-      legacyBpClientIds.length > 0
-        ? sb
-          .from("pulse_client_tab_blueprints")
-          .select("client_id, notes_meta")
-          .eq("tab_name", "Confirmed")
-          .in("client_id", legacyBpClientIds)
-        : Promise.resolve({ data: [], error: null }),
       fetchAllRowsForHealth_(sb, "pulse_contractor_entries", "client_id"),
       fetchAllRowsForHealth_(sb, "pulse_jobs", "id, client_id, cell_notes, field_notes", (q) => q.eq("tab_type", "confirmed")),
-      pureRelClientIds.length > 0
+      allClientIds.length > 0
         ? fetchAllRowsForHealth_(sb, "pulse_job_invoices", "client_id, job_id, cell_notes, field_notes", (q) =>
-          q.in("client_id", pureRelClientIds)
+          q.in("client_id", allClientIds)
         )
         : Promise.resolve([]),
-      pureRelClientIds.length > 0
+      allClientIds.length > 0
         ? fetchAllRowsForHealth_(sb, "pulse_job_expenses", "client_id, job_id, cell_notes, field_notes", (q) =>
-          q.in("client_id", pureRelClientIds)
+          q.in("client_id", allClientIds)
         )
         : Promise.resolve([]),
-      allClientsRelComp
-        ? Promise.resolve({ data: [], error: null })
-        : sb
-          .from("pulse_master_comparisons")
-          .select("client_id, comparison_type, discrepancy_count")
-          .in("comparison_type", ["dir_comp", "inv_comp"]),
       sb
         .from("pulse_discrepancies")
         .select("client_id, domain, app_snapshot")
@@ -1138,7 +1087,6 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
         .order("id", { ascending: false })
         .limit(400),
       sb.from("tenant_integrations").select("client_id, tool, status"),
-      fetchAllRowsForHealth_(sb, "master_sheet_grids", "client_name"),
       sb
         .from("system_config")
         .select("value")
@@ -1161,28 +1109,17 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       perClientMetrics.get(cl.client_name).outgoingsNotesCount += countNotes_(r);
     }
 
-    if (bpConfRes.error) throw new Error(`Confirmed blueprints query failed: ${bpConfRes.error.message}`);
-    for (const r of bpConfRes.data || []) {
-      const cl = activeById.get(r.client_id);
-      if (!cl) continue;
-      const nm = r.notes_meta && typeof r.notes_meta === "object" ? r.notes_meta : {};
-      const cnt = Object.keys(nm).filter((k) => !k.startsWith("__") && String(nm[k] ?? "").trim() !== "").length;
-      perClientMetrics.get(cl.client_name).confirmedNotesCount += cnt;
-    }
-
-    const pureRelConfirmedJobIds = new Set();
+    const confirmedJobIds = new Set();
     for (const r of jobRows || []) {
       const cl = activeById.get(r.client_id);
       if (!cl) continue;
       perClientMetrics.get(cl.client_name).confirmedJobsCount += 1;
-      if (pureRelIdSet.has(r.client_id)) {
-        if (r.id) pureRelConfirmedJobIds.add(r.id);
-        perClientMetrics.get(cl.client_name).confirmedNotesCount += countNotes_(r);
-      }
+      if (r.id) confirmedJobIds.add(r.id);
+      perClientMetrics.get(cl.client_name).confirmedNotesCount += countNotes_(r);
     }
-    for (const r of [...(pureRelInvRows || []), ...(pureRelExpRows || [])]) {
+    for (const r of [...(confInvRows || []), ...(confExpRows || [])]) {
       const cl = activeById.get(r.client_id);
-      if (!cl || !r.job_id || !pureRelConfirmedJobIds.has(r.job_id)) continue;
+      if (!cl || !r.job_id || !confirmedJobIds.has(r.job_id)) continue;
       perClientMetrics.get(cl.client_name).confirmedNotesCount += countNotes_(r);
     }
 
@@ -1192,7 +1129,6 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
       perClientMetrics.get(cl.client_name).contractorEntriesCount += 1;
     }
 
-    const seenDiscMetric = new Set();
     if (!discMetaRes?.error) {
       for (const r of discMetaRes?.data || []) {
         const cl = activeById.get(r.client_id);
@@ -1201,23 +1137,9 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
         const snap = r.app_snapshot && typeof r.app_snapshot === "object" ? r.app_snapshot : {};
         if (r.domain === "dir" && snap.dirDiscrepancyCount !== undefined) {
           m.dirDiscrepancies = Number(snap.dirDiscrepancyCount) || 0;
-          seenDiscMetric.add(`${r.client_id}:dir`);
         } else if (r.domain === "inv" && snap.invDiscrepancyCount !== undefined) {
           m.invDiscrepancies = Number(snap.invDiscrepancyCount) || 0;
-          seenDiscMetric.add(`${r.client_id}:inv`);
         }
-      }
-    }
-
-    if (mcRowsRes.error) throw new Error(`Master comparisons health query failed: ${mcRowsRes.error.message}`);
-    for (const r of mcRowsRes.data || []) {
-      const cl = activeById.get(r.client_id);
-      if (!cl) continue;
-      const m = perClientMetrics.get(cl.client_name);
-      if (r.comparison_type === "dir_comp" && !seenDiscMetric.has(`${r.client_id}:dir`)) {
-        m.dirDiscrepancies = Number(r.discrepancy_count) || 0;
-      } else if (r.comparison_type === "inv_comp" && !seenDiscMetric.has(`${r.client_id}:inv`)) {
-        m.invDiscrepancies = Number(r.discrepancy_count) || 0;
       }
     }
 
@@ -1270,25 +1192,6 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
           supabaseValue: st,
         });
       }
-    }
-
-    // Zero-grid drift check on retired tenants
-    const driftCounts = new Map();
-    for (const g of gridDriftRes || []) {
-      const cl = activeByName.get(String(g.client_name || "").trim().toLowerCase());
-      if (cl && cl.grid_storage_retired) {
-        driftCounts.set(cl.client_name, (driftCounts.get(cl.client_name) || 0) + 1);
-      }
-    }
-    for (const [cName, cnt] of driftCounts.entries()) {
-      pushClientIssue(cName, {
-        tab: "Zero-grid drift",
-        cell: "master_sheet_grids",
-        rowLabel: "Retired tenant grid rows detected",
-        colLabel: "Storage hygiene",
-        sheetValue: "0",
-        supabaseValue: String(cnt),
-      });
     }
 
     // Platform cron clock freshness (> 75 min)
@@ -1453,17 +1356,7 @@ export async function runParityMonitorWorkerSuite({
   } = phaseFlags || {};
 
   if (suiteGroup === "client_calc_part") {
-    const report = phase6Ready
-      ? await runSuiteSafe_("Native client calc", suiteFailures, () =>
-        verifyNativeClientCalcParity({
-          source: "db",
-          onlyActiveOrShadow: true,
-          onlyActive: true,
-          clientNames: Array.isArray(clientNames) && clientNames.length > 0 ? clientNames : null,
-        })
-      )
-      : { results: [] };
-    return { suiteGroup, suiteFailures, report };
+    return { suiteGroup, suiteFailures, report: { results: [] } };
   }
 
   if (suiteGroup === "bridged_and_health") {
@@ -1554,11 +1447,7 @@ export async function runParityMonitorWorkerSuite({
     finDbRep,
     finReadRep,
   ] = await Promise.all([
-    phase6cReady
-      ? runSuiteSafe_("Native connectors", suiteFailures, () =>
-        verifyNativeConnectorsStateParity({ onlyActiveOrShadow: true, onlyActive: true })
-      )
-      : noopSuite,
+    Promise.resolve(noopSuite),
     phase6dReady
       ? runSuiteSafe_("Native sync & logs", suiteFailures, () =>
         verifyNativeSyncStateParity({ onlyActiveOrShadow: true, onlyActive: true })
@@ -1637,7 +1526,6 @@ async function runFullActiveClientsParityCheck_({
     phase4ReconSchema,
     phase5FinSchema,
     phase6Schema,
-    phase6cSchema,
     phase6dSchema,
     phase7aSchema,
   ] = await Promise.all([
@@ -1659,8 +1547,7 @@ async function runFullActiveClientsParityCheck_({
     checkPhase4MasterSchemaStatus().catch(() => ({ schemaReady: false })),
     checkPhase4ReconSchemaStatus().catch(() => ({ schemaReady: false })),
     checkPhase5FinancialsSchemaStatus().catch(() => ({ schemaReady: false })),
-    checkPhase6NativeComputeSchemaStatus().catch(() => ({ schemaReady: false })),
-    checkPhase6NativeConnectorsSchemaStatus().catch(() => ({ schemaReady: false })),
+    Promise.resolve({ schemaReady: true }),
     checkPhase6NativeSyncSchemaStatus().catch(() => ({ schemaReady: false })),
     checkPhase7aDiscrepanciesSchemaStatus().catch(() => ({ schemaReady: false })),
   ]);
@@ -1672,7 +1559,7 @@ async function runFullActiveClientsParityCheck_({
   const phase4ReconReady = Boolean(phase4ReconSchema?.schemaReady);
   const phase5FinReady = Boolean(phase5FinSchema?.schemaReady);
   const phase6Ready = Boolean(phase6Schema?.schemaReady);
-  const phase6cReady = Boolean(phase6cSchema?.schemaReady);
+  const phase6cReady = false;
   const phase6dReady = Boolean(phase6dSchema?.schemaReady);
   const phase7aReady = Boolean(phase7aSchema?.schemaReady);
 
@@ -1728,24 +1615,17 @@ async function runFullActiveClientsParityCheck_({
         .filter((c) => c.master_compute_mode === "native" || c.master_compute_mode === "shadow")
         .map((c) => c.id);
       if (targetIds.length > 0) {
-        const [compRes, discRes] = await Promise.all([
-          sb
-            .from("pulse_master_comparisons")
-            .select("client_id, comparison_type, updated_at")
+        const discRes = phase7aReady
+          ? await sb
+            .from("pulse_discrepancies")
+            .select("client_id, computed_at")
             .in("client_id", targetIds)
-            .in("comparison_type", ["inv_comp", "dir_comp", "crm_comp"]),
-          phase7aReady
-            ? sb
-              .from("pulse_discrepancies")
-              .select("client_id, computed_at")
-              .in("client_id", targetIds)
-              .eq("side", "meta")
-            : Promise.resolve({ data: [] }),
-        ]);
+            .eq("side", "meta")
+          : { data: [] };
         const todayUtcPrefix = new Date().toISOString().slice(0, 10);
         const dateRolledClients = selectDateRolledMasterComparisonClients({
           activeClients,
-          compRows: compRes?.data || [],
+          compRows: [],
           discMetaRows: discRes?.data || [],
           todayUtcPrefix,
           phase7aReady,
@@ -2098,13 +1978,6 @@ async function runFullActiveClientsParityCheck_({
               .catch(() => { })
           );
         }
-        if (nClient && (nClient.error || !nClient.matched)) {
-          retries.push(
-            verifyNativeClientCalcParity({ clientName: name, source: "db", onlyActiveOrShadow: true })
-              .then((r) => { if (r?.results?.[0]) natClientMap.set(name, r.results[0]); })
-              .catch(() => { })
-          );
-        }
         if (nMaster && (nMaster.error || !nMaster.matched)) {
           retries.push(
             verifyNativeMasterComparisonParity({
@@ -2114,13 +1987,6 @@ async function runFullActiveClientsParityCheck_({
               skipPhase7aTabs: phase7aReady,
             })
               .then((r) => { if (r?.results?.[0]) natMasterMap.set(name, r.results[0]); })
-              .catch(() => { })
-          );
-        }
-        if (nConn && (nConn.error || !nConn.matched)) {
-          retries.push(
-            verifyNativeConnectorsStateParity({ clientName: name, onlyActiveOrShadow: true })
-              .then((r) => { if (r?.results?.[0]) natConnMap.set(name, r.results[0]); })
               .catch(() => { })
           );
         }

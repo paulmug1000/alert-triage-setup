@@ -50,7 +50,7 @@ import {
   preloadClientRelationalInputsBundle,
   reconstructRelationalTabFromBundle,
 } from "./relationalInputsService.js";
-import { loadNativeClientTabRecordsBatch } from "./nativeClientCalcService.js";
+import { projectRelationalTabsForBridge } from "./sheetBridge/sheetBridgeProjector.js";
 import {
   todaySerial,
   serialToYMD,
@@ -83,7 +83,7 @@ import {
   isUnpaidPulseInvoiceStatus_,
   isUnpaidPulseBillStatus_,
   isRealNonPlaceholderRef_,
-} from "./gasRuntime/masterFormulaEngine.js";
+} from "./utils/sheetPrimitives.js";
 import {
   sanitizeCrmListRow_,
   buildExistingPulseJobsByCode,
@@ -2416,7 +2416,9 @@ export function evaluateRelationalCrmDomain({
     (Boolean(entityInputs.preferEntityInputs) ||
       (isConfMode ? (!Array.isArray(confCalcsGrid) || confCalcsGrid.length === 0) : (!Array.isArray(pipeCalcsGrid) || pipeCalcsGrid.length === 0)));
 
-  const today = todaySerial();
+  const today = Number.isFinite(crmSanitizerContext?.todaySerial)
+    ? crmSanitizerContext.todaySerial
+    : todaySerial();
   const a2Months = getCell(crmCompSeed, 1, 0);
   const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
   const c2Start = edateSerial(today, monthsOffset);
@@ -3328,7 +3330,7 @@ export function evaluateRelationalCrmDomain({
 // 2. ON-DEMAND 2D GRID SERIALIZER (ADMIN INSPECTION & PARITY VERIFICATION)
 // ============================================================================
 
-function serializeInvTab_(domainRes, tabName, seedTabs) {
+export function serializeInvTab_(domainRes, tabName, seedTabs) {
   if (tabName === "InvAppList") {
     const g = clone2D_(seedTabs.InvAppList || []);
     setCell(g, 1, 75, domainRes.controls.sortHeader);
@@ -3388,7 +3390,7 @@ function serializeInvTab_(domainRes, tabName, seedTabs) {
   return g;
 }
 
-function serializeDirTab_(domainRes, tabName, seedTabs) {
+export function serializeDirTab_(domainRes, tabName, seedTabs) {
   if (tabName === "JnlAppList") {
     const g = clone2D_(seedTabs.JnlAppList || []);
     const maxR = Math.max(g.length - 1, 3);
@@ -3650,11 +3652,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
 
   const [masterBundle, clientCalcsMap, inputsBundle, jobRowsRes, layoutJobRowsRes] = await Promise.all([
     preloadClientRelationalMasterBundle(ctx, { source, tables: masterTables }),
-    loadNativeClientTabRecordsBatch(ctx, clientCalcTabs, {
-      source,
-      valuesOnly: true,
-      includeNotes: false,
-    }),
+    projectRelationalTabsForBridge(ctx, clientCalcTabs),
     needDir
       ? preloadClientRelationalInputsBundle(ctx, {
         includeSalaries: false,
@@ -4682,74 +4680,20 @@ export async function setClientComparisonExecMode(clientName, mode) {
 }
 
 /**
- * Deletes the 8 legacy Inv/Dir/CRM 2D JSONB rows from `pulse_master_comparisons`
- * ONLY for clients already switched to `comparison_exec_mode = 'relational'`,
- * leaving `pl_comp`, `time_comp`, and `master_outgoings` untouched.
+ * Retired in Stage 4E (`pulse_master_comparisons` table dropped in 0037).
  */
 export async function pruneLegacyComparisonGridBlobs(clientNameOrOpts = null) {
   const isOpts = clientNameOrOpts && typeof clientNameOrOpts === "object";
-  const clientName = isOpts
-    ? (clientNameOrOpts.allClients ? null : clientNameOrOpts.clientName || null)
-    : clientNameOrOpts;
   const dryRun = isOpts ? Boolean(clientNameOrOpts.dryRun) : false;
-
-  const schema = await checkPhase7aDiscrepanciesSchemaStatus();
-  if (!schema.schemaReady) {
-    throw new Error("Migration 0023 must be applied before pruning legacy comparison blobs.");
-  }
-
-  const supabase = getSupabaseAdmin();
-  let query = supabase
-    .from("clients")
-    .select("id, client_name, comparison_exec_mode")
-    .order("client_name");
-  if (clientName) query = query.eq("client_name", clientName);
-  const { data: clients, error } = await query;
-  if (error) throw new Error(`Failed listing clients: ${error.message}`);
-
-  const eligible = (clients || []).filter(
-    (c) => String(c.comparison_exec_mode || "").toLowerCase() === "relational"
-  );
-  if (clientName && eligible.length === 0) {
-    throw new Error(`Client "${clientName}" must be in comparison_exec_mode = 'relational' before pruning legacy comparison blobs.`);
-  }
-
-  let eligibleCount = 0;
-  let deletedRowsTotal = 0;
-  const prunedClients = [];
-  for (const cl of eligible) {
-    if (dryRun) {
-      const { count, error: cntErr } = await supabase
-        .from("pulse_master_comparisons")
-        .select("id", { count: "exact", head: true })
-        .eq("client_id", cl.id)
-        .in("comparison_type", PHASE7A_REPLACED_COMP_TYPES);
-      if (cntErr) throw new Error(`Failed counting legacy blobs for ${cl.client_name}: ${cntErr.message}`);
-      const c = count || 0;
-      eligibleCount += c;
-      prunedClients.push({ clientName: cl.client_name, eligibleRows: c, deletedRows: 0 });
-    } else {
-      const { data: deleted, error: delErr } = await supabase
-        .from("pulse_master_comparisons")
-        .delete()
-        .eq("client_id", cl.id)
-        .in("comparison_type", PHASE7A_REPLACED_COMP_TYPES)
-        .select("comparison_type");
-      if (delErr) throw new Error(`Failed pruning ${cl.client_name}: ${delErr.message}`);
-      const count = (deleted || []).length;
-      deletedRowsTotal += count;
-      eligibleCount += count;
-      prunedClients.push({ clientName: cl.client_name, deletedRows: count });
-    }
-  }
 
   return {
     success: true,
+    retired: true,
     dryRun,
-    clientsPruned: dryRun ? 0 : prunedClients.length,
-    eligibleCount,
-    prunedCount: deletedRowsTotal,
-    deletedRowsTotal,
-    prunedClients,
+    clientsPruned: 0,
+    eligibleCount: 0,
+    prunedCount: 0,
+    deletedRowsTotal: 0,
+    prunedClients: [],
   };
 }

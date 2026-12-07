@@ -77,7 +77,6 @@ test("Cat35.1: loadConnectorContextState loads crm_excel_bridge_grid in pure_ent
       crm_excel_bridge_grid: initialExcelBridge,
     },
   ];
-  f.tables.master_sheet_grids = [];
 
   const harness = makeStrictHarness(f);
   const ctx = {
@@ -175,7 +174,6 @@ test("Cat35.2: loadConnectorContextState loads crm_google_bridge_grid in pure_en
       crm_excel_bridge_grid: [],
     },
   ];
-  f.tables.master_sheet_grids = [];
 
   const harness = makeStrictHarness(f);
   const ctx = {
@@ -452,7 +450,6 @@ test("Cat35.4: spreadsheet CRM bridge circuit breaker recovers UUIDs from crm_de
       raw_row: ["Beta Ltd", "Advisory Launch", 12000, "15-Jan-27", "30-Apr-27", "50%", existingUuid2],
     },
   ];
-  f.tables.master_sheet_grids = [];
 
   const harness = makeStrictHarness(f);
   const ctx = {
@@ -551,7 +548,6 @@ test("Cat35.5: spreadsheet CRM bridge circuit breaker fails closed when bridge g
       raw_row: ["Acme Corp", "Retainer Alpha", 5000, "1-Dec-26", "31-Mar-27", "80%"],
     },
   ];
-  f.tables.master_sheet_grids = [];
 
   const harness = makeStrictHarness(f);
   const ctx = {

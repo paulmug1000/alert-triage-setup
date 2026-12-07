@@ -15,7 +15,7 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetsClient.js";
 import { getToleranceValues } from "./sharedHelpers.js";
-import { toSerialOrNull } from "./gasRuntime/masterFormulaEngine.js";
+import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { canViewSalariesAndDividends, isReadOnlySession, stripSheetTextEscape } from "./userPermissions.js";
 import {
   applyNormalizedCellWrite_,

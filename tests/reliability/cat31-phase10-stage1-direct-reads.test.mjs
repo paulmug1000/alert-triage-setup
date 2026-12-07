@@ -36,10 +36,8 @@ const {
 } = await import("../../services/relationalMasterPlTimeService.js");
 const {
   evaluateOutgoingsMasterTab,
-  evaluateKeyInfoAndPLComp,
-  evaluateTimeComp,
   compactGrid2D,
-} = await import("../../services/gasRuntime/masterFormulaEngine.js");
+} = await import("../../services/utils/sheetPrimitives.js");
 const { updateCellNoteDirect } = await import("../../services/relationalViewsService.js");
 const { fetchInvoiceDetailsForClient } = await import("../../services/workspacesShared.js");
 const { fetchExpenseDetailsForClient } = await import("../../services/expenseDetailsService.js");
@@ -430,10 +428,6 @@ test("S1.3 Pure relational PLComp, TimeComp & Master Outgoings match masterFormu
   // Verify loadAccountingCatalogDirect executes with zero blueprints
   const catRes = await loadAccountingCatalogDirect({ sbCtx: ctx, itemType: "invoice", lookbackMonths: 3 });
   assert.equal(catRes.success, true);
-
-  // Verify evaluateKeyInfoAndPLComp / evaluateTimeComp imports match directly
-  assert.equal(typeof evaluateKeyInfoAndPLComp, "function");
-  assert.equal(typeof evaluateTimeComp, "function");
 });
 
 test("S1.4 & S1.5 & S1.6 Connector guards, Stage 1 flag mutation, and Admin Inspector security/clamping", async () => {

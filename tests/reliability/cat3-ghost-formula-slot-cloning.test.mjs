@@ -40,9 +40,6 @@ const {
 const {
   invalidateMasterEngineCache,
 } = await import("../../services/masterEngineService.js");
-const {
-  invalidateClientNativeCalcCache,
-} = await import("../../services/nativeClientCalcService.js");
 
 function makeBlankRow(cols = 110) {
   return new Array(cols).fill("");
@@ -385,7 +382,6 @@ test("Step 3: Ghost slots are pruned during layout packing/sync and child->paren
     },
   });
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
 
   const ctx = { clientId, clientName, sheetBridgeMode: "live" };
   const syncRes = await syncJobBridgeLayoutAfterDirectWrite(supabase, ctx, {

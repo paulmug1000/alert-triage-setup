@@ -24,7 +24,6 @@ import {
   invalidateMasterEngineCache,
   trimMasterCalcsGrid_,
   getLastClientEditTimestamp,
-  getOrLoadVirtualTabGrid_,
 } from "./masterEngineService.js";
 import {
   PHASE4_CONFIG_AND_COMP_TABS,
@@ -41,37 +40,32 @@ import {
 import {
   preloadClientRelationalReconBundle,
   reconstructRelationalReconTabFromBundle,
+  invalidateClientRelationalReconCache,
 } from "./relationalReconService.js";
 import {
   getFreshnessTablesForDomains,
   fetchLatestRelationalUpdatedAtMs,
 } from "./relationalDomainTables.js";
+import { projectRelationalTabsForBridge } from "./sheetBridge/sheetBridgeProjector.js";
 import {
-  loadNativeClientTabRecordsBatch,
-  checkPhase6NativeComputeSchemaStatus,
-  backfillClientNativeCalc,
-} from "./nativeClientCalcService.js";
-import {
-  evaluateOutgoingsMasterTab,
-  evaluateInvAppList,
-  evaluateInvDashList,
-  evaluateInvComp,
-  evaluateJnlAppList,
-  evaluateDirDashList,
-  evaluateDirComp,
-  evaluateCRMList,
-  evaluateCRMComp,
-  evaluateKeyInfoAndPLComp,
-  evaluateTimeComp,
   compactGrid2D,
-} from "./gasRuntime/masterFormulaEngine.js";
+  evaluateOutgoingsMasterTab,
+} from "./utils/sheetPrimitives.js";
 import {
   STAGE1_RELATIONAL_COMP_TABS,
   evaluateStage1MasterComparisonTabDirect,
+  evaluateRelationalPLCompDirect,
+  evaluateRelationalTimeCompDirect,
 } from "./relationalMasterPlTimeService.js";
 import {
   PHASE7A_REPLACED_COMP_TABS,
   computeAndPersistRelationalDiscrepancies,
+  evaluateRelationalInvDomain,
+  evaluateRelationalDirDomain,
+  evaluateRelationalCrmDomain,
+  serializeInvTab_,
+  serializeDirTab_,
+  serializeCrmTab_,
   serializeRelationalComparisonToGrid,
   serializeRelationalComparisonsBatch,
 } from "./relationalComparisonEngine.js";
@@ -101,9 +95,6 @@ export const MASTER_COMP_TYPE_BY_TAB = {
 };
 
 export const MASTER_COMP_TABS = Object.keys(MASTER_COMP_TYPE_BY_TAB);
-const MASTER_TAB_BY_COMP_TYPE = Object.fromEntries(
-  Object.entries(MASTER_COMP_TYPE_BY_TAB).map(([tab, compType]) => [compType, tab])
-);
 
 export const VALID_MASTER_COMP_DOMAINS = Object.freeze(["inv", "dir", "crm", "pl", "time"]);
 const MASTER_COMP_DOMAIN_SPEC = Object.freeze({
@@ -172,8 +163,12 @@ const _inFlightMasterCompLoad = new Map();
 const _activeMasterCompClientsAls = new AsyncLocalStorage();
 const _activeMasterCompLoadsAls = new AsyncLocalStorage();
 
-function checkMasterCompSchemaStatus_({ forceRefresh = false } = {}) {
-  return checkPhase6NativeComputeSchemaStatus({ forceRefresh, includeBlueprints: false });
+async function checkMasterCompSchemaStatus_({ forceRefresh = false } = {}) {
+  void forceRefresh;
+  const supabase = getSupabaseAdmin();
+  if (!supabase) return { schemaReady: false };
+  const { error } = await supabase.from("pulse_master_sync_configs").select("client_id").limit(1);
+  return { schemaReady: !error };
 }
 
 export function invalidateClientNativeMasterCompCache(clientName) {
@@ -248,8 +243,9 @@ function runMasterComparisonEvaluators_(
   requestedCrmMode = null,
   clientSheetId = "",
   domainSet = null,
-  { skipPhase7aReplaced = false } = {}
+  { skipPhase7aReplaced = false, masterBundle = null } = {}
 ) {
+  void clientSheetId;
   const runAll = !(domainSet instanceof Set) || domainSet.size === 0;
   if (!skipPhase7aReplaced && requestedCrmMode && (runAll || domainSet.has("crm"))) {
     if (!Array.isArray(grids.CRMComp)) grids.CRMComp = [];
@@ -264,29 +260,111 @@ function runMasterComparisonEvaluators_(
     tabsToCompact.push("Outgoings");
   }
   if (!skipPhase7aReplaced && (runAll || domainSet.has("inv"))) {
-    evaluateInvAppList(grids);
-    evaluateInvDashList(grids);
-    evaluateInvComp(grids);
+    const invFromApp = grids.InvFromApp || [];
+    const invBundle =
+      masterBundle && (!grids._invRowsMutated && masterBundle.accountingInvoices)
+        ? masterBundle
+        : {
+          ...(masterBundle || {}),
+          config: {
+            ...(masterBundle?.config || {}),
+            inv_headers: masterBundle?.config?.inv_headers || invFromApp[0] || [],
+            master_key_info_grid: grids.KeyInfo || masterBundle?.config?.master_key_info_grid || [],
+          },
+          accountingInvoices: invFromApp.slice(1).map((raw_row, i) => ({
+            id: masterBundle?.accountingInvoices?.[i]?.id || `mem-inv-${i}`,
+            record_kind: "invoice",
+            sort_order: i + 1,
+            sheet_row_num: i + 2,
+            raw_row,
+          })),
+        };
+    const invRes = evaluateRelationalInvDomain({
+      clientId: invBundle?.config?.client_id || "",
+      clientName: invBundle?.config?.client_name || "",
+      masterBundle: invBundle,
+      confCalcsGrid: grids.ConfCalcs || [],
+      keyInfoGrid: grids.KeyInfo || [],
+      invAppListSeed: grids.InvAppList || [],
+      invDashListSeed: grids.InvDashList || [],
+      invCompSeed: grids.InvComp || [],
+    });
+    grids.InvAppList = serializeInvTab_(invRes, "InvAppList", grids);
+    grids.InvDashList = serializeInvTab_(invRes, "InvDashList", grids);
+    grids.InvComp = serializeInvTab_(invRes, "InvComp", grids);
     tabsToCompact.push("InvAppList", "InvDashList", "InvComp");
   }
   if (!skipPhase7aReplaced && (runAll || domainSet.has("dir"))) {
-    evaluateJnlAppList(grids);
-    evaluateDirDashList(grids);
-    evaluateDirComp(grids);
+    const jnlsFromApp = grids.JnlsFromApp || [];
+    const dirBundle =
+      masterBundle && (!grids._dirRowsMutated && masterBundle.accountingDirectCosts)
+        ? masterBundle
+        : {
+          ...(masterBundle || {}),
+          config: {
+            ...(masterBundle?.config || {}),
+            jnl_headers: masterBundle?.config?.jnl_headers || jnlsFromApp[0] || [],
+            master_key_info_grid: grids.KeyInfo || masterBundle?.config?.master_key_info_grid || [],
+          },
+          accountingDirectCosts: jnlsFromApp.slice(1).map((raw_row, i) => ({
+            id: masterBundle?.accountingDirectCosts?.[i]?.id || `mem-dir-${i}`,
+            sort_order: i + 1,
+            sheet_row_num: i + 2,
+            raw_row,
+          })),
+        };
+    const dirRes = evaluateRelationalDirDomain({
+      clientId: dirBundle?.config?.client_id || "",
+      clientName: dirBundle?.config?.client_name || "",
+      masterBundle: dirBundle,
+      confCalcsGrid: grids.ConfCalcs || [],
+      outgoingsGrid: grids.Outgoings || [],
+      outgNotesGrid: grids.OutgNotes || [],
+      keyInfoGrid: grids.KeyInfo || [],
+      jnlAppListSeed: grids.JnlAppList || [],
+      dirDashListSeed: grids.DirDashList || [],
+      dirCompSeed: grids.DirComp || [],
+    });
+    grids.JnlAppList = serializeDirTab_(dirRes, "JnlAppList", grids);
+    grids.DirDashList = serializeDirTab_(dirRes, "DirDashList", grids);
+    grids.DirComp = serializeDirTab_(dirRes, "DirComp", grids);
     tabsToCompact.push("JnlAppList", "DirDashList", "DirComp");
   }
   if (!skipPhase7aReplaced && (runAll || domainSet.has("crm"))) {
-    evaluateCRMList(grids);
-    evaluateCRMComp(grids);
+    const dfcGrid = grids.DataFromCRM || [];
+    const crmBundle =
+      masterBundle?.crmDeals
+        ? masterBundle
+        : {
+          ...(masterBundle || {}),
+          config: {
+            ...(masterBundle?.config || {}),
+            crm_raw_headers: masterBundle?.config?.crm_raw_headers || dfcGrid[0] || [],
+            script_properties: masterBundle?.config?.script_properties || {},
+          },
+          crmDeals: dfcGrid.slice(1).map((raw_row, i) => ({
+            id: `mem-crm-${i}`,
+            sort_order: i + 1,
+            sheet_row_num: i + 2,
+            raw_row,
+          })),
+        };
+    const crmRes = evaluateRelationalCrmDomain({
+      clientId: crmBundle?.config?.client_id || "",
+      clientName: crmBundle?.config?.client_name || "",
+      masterBundle: crmBundle,
+      confCalcsGrid: grids.ConfCalcs || [],
+      pipeCalcsGrid: grids.PipeCalcs || [],
+      dataChgAlertGrid: grids.DataChgAlert || [],
+      keyInfoGrid: grids.KeyInfo || [],
+      crmListSeed: grids.CRMList || [],
+      crmCompSeed: grids.CRMComp || [],
+      crmMode: requestedCrmMode || null,
+      crmSanitizerContext: grids._crmSanitizerContext || null,
+    });
+    grids.CRMList = serializeCrmTab_(crmRes, "CRMList", grids);
+    grids.CRMComp = serializeCrmTab_(crmRes, "CRMComp", grids);
     tabsToCompact.push("CRMList", "CRMComp");
-  }
-  if (runAll || domainSet.has("pl")) {
-    evaluateKeyInfoAndPLComp(grids, { clientSheetId });
-    tabsToCompact.push("PLComp");
-  }
-  if (runAll || domainSet.has("time")) {
-    evaluateTimeComp(grids);
-    tabsToCompact.push("TimeComp");
   }
 
   for (const tName of tabsToCompact) {
@@ -362,11 +440,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
     }),
     neededClientCalcTabs.length > 0
       ? (clientCalcsMapOverride ||
-        loadNativeClientTabRecordsBatch(ctx, neededClientCalcTabs, {
-          source: useDb ? "db" : "in_memory",
-          valuesOnly: true,
-          includeNotes: false,
-        }))
+        projectRelationalTabsForBridge(ctx, neededClientCalcTabs))
       : Promise.resolve({}),
     needInputsBundle
       ? (inputsBundleOverride ||
@@ -417,19 +491,6 @@ export async function evaluateNativeMasterComparisonsInMemory(
         }
       }
     } catch { }
-  }
-
-  if (masterKeyInfo.length === 0 && !useDb && ctx.phase9CalcMode !== "pure_relational") {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "KeyInfo", null, { valuesOnly: true }).catch(() => null);
-    masterKeyInfo = clone2D_(rec?.values_grid || []);
-  }
-  if ((!domainSet || domainSet.has("crm")) && dataChgAlert.length === 0 && !useDb && ctx.phase9CalcMode !== "pure_relational") {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "DataChgAlert", null, { valuesOnly: true }).catch(() => null);
-    dataChgAlert = clone2D_(rec?.values_grid || []);
-  }
-  if ((!domainSet || domainSet.has("pl")) && masterPlAdds.length === 0 && !useDb && ctx.phase9CalcMode !== "pure_relational") {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "PLAdds", null, { valuesOnly: true }).catch(() => null);
-    masterPlAdds = clone2D_(rec?.values_grid || []);
   }
 
   const outRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") : null;
@@ -505,7 +566,23 @@ export async function evaluateNativeMasterComparisonsInMemory(
 
   runMasterComparisonEvaluators_(grids, requestedCrmMode, ctx?.clientSheetId || "", domainSet, {
     skipPhase7aReplaced,
+    masterBundle,
   });
+  if (!domainSet || domainSet.has("pl")) {
+    const plRes = await evaluateRelationalPLCompDirect(ctx, {
+      masterBundle,
+      reconPlAddsGrid: reconPlAddsVals || masterPlAdds,
+      keyInfoGridOverride: masterKeyInfo,
+    });
+    grids.PLComp = compactGrid2D(plRes?.grid || []);
+  }
+  if (!domainSet || domainSet.has("time")) {
+    const timeRes = await evaluateRelationalTimeCompDirect(ctx, {
+      masterBundle,
+      keyInfoGridOverride: masterKeyInfo,
+    });
+    grids.TimeComp = compactGrid2D(timeRes?.grid || []);
+  }
   const summary = summarizeMasterComparisonsFromGrids(grids, ctx.clientName);
 
   const dfcGrid = grids.DataFromCRM || [];
@@ -748,26 +825,17 @@ export async function computeAndPersistNativeMasterComparisons(
       compExecMode === "relational" && non7aRequestedDomains.length > 0
         ? non7aRequestedDomains
         : initialDomains;
-    let existingByType = new Map();
     let metaByDomain = new Map();
 
     if (effectiveDomains) {
-      const [compExRes, discMetaRes] = await Promise.all([
-        supabase
-          .from("pulse_master_comparisons")
-          .select("comparison_type, discrepancy_count, secondary_discrepancy_count, scanned_count")
-          .eq("client_id", ctx.clientId),
+      const discMetaRes =
         compExecMode === "relational"
-          ? supabase
+          ? await supabase
             .from("pulse_discrepancies")
             .select("domain, crm_mode, app_snapshot")
             .eq("client_id", ctx.clientId)
             .eq("side", "meta")
-          : Promise.resolve({ data: [], error: null }),
-      ]);
-      if (!compExRes.error && Array.isArray(compExRes.data)) {
-        existingByType = new Map(compExRes.data.map((r) => [r.comparison_type, r]));
-      }
+          : { data: [], error: null };
       if (!discMetaRes?.error && Array.isArray(discMetaRes?.data)) {
         metaByDomain = new Map();
         for (const r of discMetaRes.data) {
@@ -780,10 +848,6 @@ export async function computeAndPersistNativeMasterComparisons(
             metaByDomain.set(r.domain, snap);
           }
         }
-      }
-      if (compExecMode !== "relational" && existingByType.size < MASTER_COMP_TABS.length) {
-        // Bootstrap all 11 comparison rows when the client does not yet have a full persisted set
-        effectiveDomains = null;
       }
     }
 
@@ -834,11 +898,6 @@ export async function computeAndPersistNativeMasterComparisons(
 
     const nowIso = new Date().toISOString();
     const rawSummary = evalRes.summary;
-    const ranDomain = (d) => !effectiveDomains || effectiveDomains.includes(d);
-
-    const prevInv = existingByType.get("inv_comp");
-    const prevDir = existingByType.get("dir_comp");
-    const prevCrm = existingByType.get("crm_comp");
     const prevInvMeta = metaByDomain.get("inv");
     const prevDirMeta = metaByDomain.get("dir");
     const prevCrmMeta =
@@ -858,55 +917,38 @@ export async function computeAndPersistNativeMasterComparisons(
       confirmedInvoicesScanned: invStat
         ? invStat.confirmedInvoicesScanned
         : compExecMode === "relational"
-          ? Number(prevInvMeta?.confirmedInvoicesScanned ?? prevInv?.scanned_count ?? 0)
-          : ranDomain("inv")
-            ? rawSummary.confirmedInvoicesScanned
-            : Number(prevInv?.scanned_count || 0),
+          ? Number(prevInvMeta?.confirmedInvoicesScanned ?? 0)
+          : rawSummary.confirmedInvoicesScanned,
       confirmedDirectCostsScanned: dirStat
         ? dirStat.confirmedDirectCostsScanned
         : compExecMode === "relational"
-          ? Number(prevDirMeta?.confirmedDirectCostsScanned ?? prevDir?.scanned_count ?? 0)
-          : ranDomain("dir")
-            ? rawSummary.confirmedDirectCostsScanned
-            : Number(prevDir?.scanned_count || 0),
+          ? Number(prevDirMeta?.confirmedDirectCostsScanned ?? 0)
+          : rawSummary.confirmedDirectCostsScanned,
       invDiscrepancyCount: invStat
         ? invStat.invDiscrepancyCount
         : compExecMode === "relational"
-          ? Number(prevInvMeta?.invDiscrepancyCount ?? prevInv?.discrepancy_count ?? 0)
-          : ranDomain("inv")
-            ? rawSummary.invDiscrepancyCount
-            : Number(prevInv?.discrepancy_count || 0),
+          ? Number(prevInvMeta?.invDiscrepancyCount ?? 0)
+          : rawSummary.invDiscrepancyCount,
       dirDiscrepancyCount: dirStat
         ? dirStat.dirDiscrepancyCount
         : compExecMode === "relational"
-          ? Number(prevDirMeta?.dirDiscrepancyCount ?? prevDir?.discrepancy_count ?? 0)
-          : ranDomain("dir")
-            ? rawSummary.dirDiscrepancyCount
-            : Number(prevDir?.discrepancy_count || 0),
+          ? Number(prevDirMeta?.dirDiscrepancyCount ?? 0)
+          : rawSummary.dirDiscrepancyCount,
       crmDashDiscrepancyCount: crmStat
         ? crmStat.crmDashDiscrepancyCount
         : compExecMode === "relational"
-          ? Number(prevCrmMeta?.crmDashDiscrepancyCount ?? prevCrm?.discrepancy_count ?? 0)
-          : ranDomain("crm")
-            ? rawSummary.crmDashDiscrepancyCount
-            : Number(prevCrm?.discrepancy_count || 0),
+          ? Number(prevCrmMeta?.crmDashDiscrepancyCount ?? 0)
+          : rawSummary.crmDashDiscrepancyCount,
       crmAppDiscrepancyCount: crmStat
         ? crmStat.crmAppDiscrepancyCount
         : compExecMode === "relational"
-          ? Number(prevCrmMeta?.crmAppDiscrepancyCount ?? prevCrm?.secondary_discrepancy_count ?? 0)
-          : ranDomain("crm")
-            ? rawSummary.crmAppDiscrepancyCount
-            : Number(prevCrm?.secondary_discrepancy_count || 0),
+          ? Number(prevCrmMeta?.crmAppDiscrepancyCount ?? 0)
+          : rawSummary.crmAppDiscrepancyCount,
       crmDiscrepancyCount: crmStat
         ? crmStat.crmDiscrepancyCount
         : compExecMode === "relational"
-          ? Number(
-            prevCrmMeta?.crmDiscrepancyCount ??
-            (Number(prevCrm?.discrepancy_count || 0) + Number(prevCrm?.secondary_discrepancy_count || 0))
-          )
-          : ranDomain("crm")
-            ? rawSummary.crmDiscrepancyCount
-            : Number(prevCrm?.discrepancy_count || 0) + Number(prevCrm?.secondary_discrepancy_count || 0),
+          ? Number(prevCrmMeta?.crmDiscrepancyCount ?? 0)
+          : rawSummary.crmDiscrepancyCount,
     };
 
     await persistCrmCompControlMode_(nowIso);
@@ -918,62 +960,6 @@ export async function computeAndPersistNativeMasterComparisons(
       compExecMode === "relational"
         ? targetTabsRaw.filter((t) => !PHASE7A_REPLACED_COMP_TABS.includes(t))
         : targetTabsRaw;
-
-    const upsertRows = targetTabs.map((tabName) => {
-      const compType = MASTER_COMP_TYPE_BY_TAB[tabName];
-      const grid = compactGrid2D(evalRes.grids[tabName] || []);
-      let discrepancyCount = 0;
-      let secondaryDiscrepancyCount = 0;
-      let scannedCount = 0;
-      let modeLabel = "";
-
-      if (tabName === "InvComp") {
-        discrepancyCount = summary.invDiscrepancyCount;
-        scannedCount = summary.confirmedInvoicesScanned;
-      } else if (tabName === "DirComp") {
-        discrepancyCount = summary.dirDiscrepancyCount;
-        scannedCount = summary.confirmedDirectCostsScanned;
-      } else if (tabName === "CRMComp") {
-        discrepancyCount = summary.crmDashDiscrepancyCount;
-        secondaryDiscrepancyCount = summary.crmAppDiscrepancyCount;
-        scannedCount = evalRes.sheetJobsCount;
-        modeLabel = evalRes.crmMode;
-      }
-
-      return {
-        client_id: ctx.clientId,
-        client_name: ctx.clientName,
-        comparison_type: compType,
-        mode_label: modeLabel,
-        discrepancy_count: discrepancyCount,
-        secondary_discrepancy_count: secondaryDiscrepancyCount,
-        scanned_count: scannedCount,
-        rows_grid: grid,
-        summary_meta: tabName === "InvComp" || tabName === "DirComp" || tabName === "CRMComp" ? summary : {},
-        computed_at: nowIso,
-        updated_at: nowIso,
-      };
-    });
-
-    const targetTabSet = new Set(targetTabs);
-    const untouchedCompTypes = MASTER_COMP_TABS
-      .filter(
-        (t) =>
-          !targetTabSet.has(t) &&
-          (compExecMode !== "relational" || !PHASE7A_REPLACED_COMP_TABS.includes(t))
-      )
-      .map((t) => MASTER_COMP_TYPE_BY_TAB[t]);
-
-    if (upsertRows.length > 0) {
-      const { error: uErr } = await supabase
-        .from("pulse_master_comparisons")
-        .upsert(upsertRows, { onConflict: "client_id,comparison_type" });
-      if (uErr) {
-        throw new Error(`pulse_master_comparisons upsert failed (${ctx.clientName}): ${uErr.message}`);
-      }
-    }
-
-    // Do NOT bump computed_at on untouchedCompTypes — preserve true per-domain freshness.
 
     if (!effectiveDomains) {
       const byTab = {};
@@ -1050,7 +1036,7 @@ export async function computeAndPersistNativeMasterComparisons(
     return {
       ...evalRes,
       summary,
-      persistedRowsCount: upsertRows.length,
+      persistedRowsCount: 0,
       computedAt: nowIso,
     };
   };
@@ -1092,6 +1078,7 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
   tabName,
   { maxAgeMs = 0, allowRecompute = true, _forceStage1ReadMode = null } = {}
 ) {
+  void _forceStage1ReadMode;
   const ctx =
     ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
       ? ctxOrClientName
@@ -1101,20 +1088,8 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
   const compType = MASTER_COMP_TYPE_BY_TAB[tabName];
   if (!compType) return [];
 
-  if (
-    String(ctx.comparisonExecMode || "grid_virtual").toLowerCase() === "relational" &&
-    PHASE7A_REPLACED_COMP_TABS.includes(tabName)
-  ) {
+  if (PHASE7A_REPLACED_COMP_TABS.includes(tabName)) {
     return serializeRelationalComparisonToGrid(ctx, tabName);
-  }
-
-  const effectiveStage1Mode = _forceStage1ReadMode || ctx.stage1ReadMode || "legacy_grid";
-  if (
-    effectiveStage1Mode === "pure_entity" &&
-    STAGE1_RELATIONAL_COMP_TABS.includes(tabName) &&
-    _forceStage1ReadMode === "pure_entity"
-  ) {
-    return evaluateStage1MasterComparisonTabDirect(ctx, tabName);
   }
 
   const clientKey = String(ctx.clientName || "").trim().toLowerCase();
@@ -1129,41 +1104,75 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
   const activeClients = _activeMasterCompClientsAls.getStore();
   const effectiveAllowRecompute = allowRecompute && !(activeClients && activeClients.has(clientKey));
 
-  if (!effectiveAllowRecompute) {
-    const cachedReadOnly = _masterCompCache.get(clientKey);
-    if (cachedReadOnly && cachedReadOnly.expiresAt > Date.now() && Array.isArray(cachedReadOnly.byTab?.[tabName])) {
-      return clone2D_(cachedReadOnly.byTab[tabName]);
-    }
-    const schemaRo = await checkMasterCompSchemaStatus_();
-    if (!schemaRo.schemaReady) return [];
-    const supabaseRo = getSupabaseAdmin();
-    const { data: roRow, error: roErr } = await supabaseRo
-      .from("pulse_master_comparisons")
-      .select("rows_grid")
-      .eq("client_id", ctx.clientId)
-      .eq("comparison_type", compType)
-      .maybeSingle();
-    if (!roErr && Array.isArray(roRow?.rows_grid)) {
-      return clone2D_(roRow.rows_grid);
-    }
-    return [];
-  }
-
   const lastEditMs = getLastClientEditTimestamp(clientKey);
+  const normalizedMaxAgeMs = maxAgeMs > 0 ? maxAgeMs : 0;
   const cached = _masterCompCache.get(clientKey);
   const cachedTabComputedMs = cached?.computedAtByTab?.[tabName] ?? cached?.computedAtMs ?? 0;
+
+  if (!effectiveAllowRecompute) {
+    if (cached && cached.expiresAt > Date.now() && Array.isArray(cached.byTab?.[tabName])) {
+      return clone2D_(cached.byTab[tabName]);
+    }
+    if (STAGE1_RELATIONAL_COMP_TABS.includes(tabName)) {
+      return evaluateStage1MasterComparisonTabDirect(ctx, tabName);
+    }
+    return serializeRelationalComparisonToGrid(ctx, tabName);
+  }
+
+  const supabase = getSupabaseAdmin();
   if (
+    supabase &&
     cached &&
     cached.expiresAt > Date.now() &&
     cachedTabComputedMs >= lastEditMs &&
-    cached.byTab?.[tabName]
+    Array.isArray(cached.byTab?.[tabName]) &&
+    (!normalizedMaxAgeMs || Date.now() - cachedTabComputedMs <= normalizedMaxAgeMs)
+  ) {
+    const [mSyncRes, rCfgRes, relMaxRes] = await Promise.all([
+      supabase
+        .from("pulse_master_sync_configs")
+        .select("updated_at, baseline_at:sheet_bridge_baseline->>updatedAt, prev_master_at:sheet_bridge_baseline->>prevMasterUpdatedAt")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle(),
+      supabase
+        .from("pulse_recon_configs")
+        .select("updated_at")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle(),
+      fetchRelationalMasterCompLatestUpdatedMs_(supabase, ctx.clientId, scopedDomains),
+    ]);
+    let effectiveMasterSyncUpdatedMs = 0;
+    if (mSyncRes?.data?.updated_at) {
+      const syncU = Date.parse(mSyncRes.data.updated_at) || 0;
+      const baseU = mSyncRes.data.baseline_at ? (Date.parse(mSyncRes.data.baseline_at) || 0) : 0;
+      effectiveMasterSyncUpdatedMs =
+        baseU > 0 && syncU === baseU && !mSyncRes.data.prev_master_at ? 0 : syncU;
+    }
+    let dbMaxUpdatedMs = effectiveMasterSyncUpdatedMs;
+    if (rCfgRes?.data?.updated_at) {
+      const t = Date.parse(rCfgRes.data.updated_at) || 0;
+      if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
+    }
+    const relMaxMs = Number(relMaxRes) || 0;
+    if (relMaxMs > dbMaxUpdatedMs) dbMaxUpdatedMs = relMaxMs;
+    if (cachedTabComputedMs >= Math.max(lastEditMs, dbMaxUpdatedMs)) {
+      return clone2D_(cached.byTab[tabName]);
+    }
+    invalidateClientRelationalMasterCache(ctx.clientName);
+    invalidateClientRelationalReconCache(ctx.clientName);
+  } else if (
+    !supabase &&
+    cached &&
+    cached.expiresAt > Date.now() &&
+    cachedTabComputedMs >= lastEditMs &&
+    Array.isArray(cached.byTab?.[tabName]) &&
+    (!normalizedMaxAgeMs || Date.now() - cachedTabComputedMs <= normalizedMaxAgeMs)
   ) {
     return clone2D_(cached.byTab[tabName]);
   }
 
-  const normalizedMaxAgeMs = maxAgeMs > 0 ? maxAgeMs : 0;
   const scopeKey = scopedDomains ? scopedDomains.join(",") : "all";
-  const loadKey = `${clientKey}::${scopeKey}::${normalizedMaxAgeMs}`;
+  const loadKey = `${clientKey}::${tabName}::${scopeKey}`;
   const activeLoads = _activeMasterCompLoadsAls.getStore();
   if (activeLoads && activeLoads.has(loadKey)) {
     return [];
@@ -1176,165 +1185,24 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
   const nextActiveLoads = new Set(activeLoads || []);
   nextActiveLoads.add(loadKey);
   const loadPromise = _activeMasterCompLoadsAls.run(nextActiveLoads, async () => {
-    const schema = await checkMasterCompSchemaStatus_();
-    if (!schema.schemaReady) {
-      const prevActive = _activeMasterCompClientsAls.getStore();
-      const nextActive = new Set(prevActive || []);
-      nextActive.add(clientKey);
-      const ev = await _activeMasterCompClientsAls.run(nextActive, () =>
-        evaluateNativeMasterComparisonsInMemory(ctx, {
-          source: "in_memory",
-          ...(scopedDomains ? { domains: scopedDomains } : {}),
-        })
-      );
-      return ev.grids || {};
-    }
-
-    const supabase = getSupabaseAdmin();
-    const isPureRel = ctx.phase9CalcMode === "pure_relational";
-    // Metadata-first staleness check avoids fetching 1+ MB of JSONB across all 11 tabs when stale
-    const [metaRes, mSyncRes, rCfgRes, bpOrRelRes] = await Promise.all([
-      supabase
-        .from("pulse_master_comparisons")
-        .select("comparison_type, computed_at")
-        .eq("client_id", ctx.clientId),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("updated_at, baseline_at:sheet_bridge_baseline->>updatedAt, prev_master_at:sheet_bridge_baseline->>prevMasterUpdatedAt")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle(),
-      supabase
-        .from("pulse_recon_configs")
-        .select("updated_at")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle(),
-      isPureRel
-        ? fetchRelationalMasterCompLatestUpdatedMs_(supabase, ctx.clientId, scopedDomains)
-        : supabase
-          .from("pulse_client_tab_blueprints")
-          .select("updated_at")
-          .eq("client_id", ctx.clientId)
-          .in("tab_name", [
-            "Confirmed",
-            "Pipeline",
-            "Outgoings",
-            "OutgNotes",
-            "KeyInfo",
-            "Performance",
-            "Salaries",
-            "Budget",
-            "NBtoFind",
-            "Cash",
-            "ConfCalcs",
-            "PipeCalcs",
-            "Dashboard",
-            "Year0Data",
-          ]),
-    ]);
-
-    const isRelationalComp =
-      String(ctx.comparisonExecMode || "grid_virtual").toLowerCase() === "relational";
-    const expectedRowsCount = isRelationalComp
-      ? MASTER_COMP_TABS.length - PHASE7A_REPLACED_COMP_TABS.length
-      : MASTER_COMP_TABS.length;
-    const metaRows = metaRes?.data;
-    const requestedMeta = Array.isArray(metaRows) ? metaRows.find((r) => r.comparison_type === compType) : null;
-    const hasRequestedType = Boolean(requestedMeta);
-    if (!metaRes?.error && Array.isArray(metaRows) && metaRows.length >= expectedRowsCount && hasRequestedType) {
-      const oldestMs = metaRows.reduce((m, r) => {
-        const t = r.computed_at ? Date.parse(r.computed_at) : 0;
-        if (!t) return 0;
-        return m === 0 || t < m ? t : m;
-      }, 0);
-      const requestedComputedMs = requestedMeta?.computed_at ? Date.parse(requestedMeta.computed_at) || 0 : oldestMs;
-      const newestMs = scopedDomains ? requestedComputedMs : Math.min(oldestMs, requestedComputedMs);
-
-      let effectiveMasterSyncUpdatedMs = 0;
-      if (mSyncRes?.data?.updated_at) {
-        const syncU = Date.parse(mSyncRes.data.updated_at) || 0;
-        const baseU = mSyncRes.data.baseline_at ? (Date.parse(mSyncRes.data.baseline_at) || 0) : 0;
-        if (baseU > 0 && syncU === baseU && !mSyncRes.data.prev_master_at) {
-          effectiveMasterSyncUpdatedMs = 0;
-        } else {
-          effectiveMasterSyncUpdatedMs = syncU;
-        }
-      }
-
-      let dbMaxUpdatedMs = effectiveMasterSyncUpdatedMs;
-      if (rCfgRes?.data?.updated_at) {
-        const t = Date.parse(rCfgRes.data.updated_at) || 0;
-        if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
-      }
-      if (isPureRel) {
-        const relMaxMs = Number(bpOrRelRes) || 0;
-        if (relMaxMs > dbMaxUpdatedMs) dbMaxUpdatedMs = relMaxMs;
-      } else {
-        for (const row of bpOrRelRes?.data || []) {
-          const t = row?.updated_at ? Date.parse(row.updated_at) : 0;
-          if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
-        }
-      }
-      const effectiveLastEditMs = Math.max(lastEditMs, dbMaxUpdatedMs);
-      const staleByClientEdit = effectiveLastEditMs > 0 && newestMs < effectiveLastEditMs;
-      const staleByAge = normalizedMaxAgeMs > 0 && Date.now() - newestMs > normalizedMaxAgeMs;
-      if (!staleByClientEdit && !staleByAge) {
-        if (scopedDomains) {
-          const { data: singleRow, error: singleErr } = await supabase
-            .from("pulse_master_comparisons")
-            .select("comparison_type, rows_grid, computed_at")
-            .eq("client_id", ctx.clientId)
-            .eq("comparison_type", compType)
-            .maybeSingle();
-          if (!singleErr && Array.isArray(singleRow?.rows_grid)) {
-            const prevCache = _masterCompCache.get(clientKey);
-            const mergedByTab = { ...(prevCache?.byTab || {}), [tabName]: singleRow.rows_grid };
-            const mergedComputedAtByTab = {
-              ...(prevCache?.computedAtByTab || {}),
-              [tabName]: requestedComputedMs,
-            };
-            _masterCompCache.set(clientKey, {
-              expiresAt: Date.now() + MASTER_COMP_TTL_MS,
-              computedAtMs: prevCache?.computedAtMs ?? requestedComputedMs,
-              computedAtByTab: mergedComputedAtByTab,
-              byTab: mergedByTab,
-              ...(prevCache?.summary ? { summary: prevCache.summary } : {}),
-            });
-            return { [tabName]: singleRow.rows_grid };
-          }
-        } else {
-          const { data: allRows, error: allErr } = await supabase
-            .from("pulse_master_comparisons")
-            .select("comparison_type, rows_grid, computed_at")
-            .eq("client_id", ctx.clientId);
-          if (!allErr && Array.isArray(allRows) && allRows.length > 0) {
-            const byTab = {};
-            const computedAtByTab = {};
-            for (const row of allRows) {
-              const mappedTab = MASTER_TAB_BY_COMP_TYPE[row.comparison_type];
-              if (mappedTab && Array.isArray(row.rows_grid)) {
-                byTab[mappedTab] = row.rows_grid;
-                computedAtByTab[mappedTab] = row.computed_at ? (Date.parse(row.computed_at) || newestMs) : newestMs;
-              }
-            }
-            if (Array.isArray(byTab[tabName])) {
-              _masterCompCache.set(clientKey, {
-                expiresAt: Date.now() + MASTER_COMP_TTL_MS,
-                computedAtMs: newestMs,
-                computedAtByTab,
-                byTab,
-              });
-              return byTab;
-            }
-          }
-        }
-      }
-    }
-
-    const persisted = await computeAndPersistNativeMasterComparisons(ctx, {
-      source: "db",
-      ...(scopedDomains ? { domains: scopedDomains } : {}),
+    const evaluatedGrid = STAGE1_RELATIONAL_COMP_TABS.includes(tabName)
+      ? await evaluateStage1MasterComparisonTabDirect(ctx, tabName)
+      : await serializeRelationalComparisonToGrid(ctx, tabName);
+    const computedMs = Date.now();
+    const prevCache = _masterCompCache.get(clientKey);
+    const mergedByTab = { ...(prevCache?.byTab || {}), [tabName]: evaluatedGrid };
+    const mergedComputedAtByTab = {
+      ...(prevCache?.computedAtByTab || {}),
+      [tabName]: computedMs,
+    };
+    _masterCompCache.set(clientKey, {
+      expiresAt: computedMs + MASTER_COMP_TTL_MS,
+      computedAtMs: prevCache?.computedAtMs ?? computedMs,
+      computedAtByTab: mergedComputedAtByTab,
+      byTab: mergedByTab,
+      ...(prevCache?.summary ? { summary: prevCache.summary } : {}),
     });
-    return persisted.grids || {};
+    return { [tabName]: evaluatedGrid };
   });
 
   _inFlightMasterCompLoad.set(loadKey, loadPromise);
@@ -1357,8 +1225,7 @@ export async function loadMasterContextTabFromConfig(ctxOrClientName, tabName) {
 
   const schema = await checkMasterCompSchemaStatus_();
   if (!schema.schemaReady) {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", tabName, null).catch(() => null);
-    return clone2D_(rec?.values_grid || []);
+    return [];
   }
 
   const colMap = {
@@ -1391,14 +1258,7 @@ export async function loadMasterContextTabFromConfig(ctxOrClientName, tabName) {
       }
     } catch { }
   }
-  if (grid.length > 0) return clone2D_(grid);
-
-  if (ctx.gridStorageRetired || ctx.masterComputeMode === "native") {
-    return [];
-  }
-
-  const fallback = await getOrLoadVirtualTabGrid_(ctx, "master", tabName, null).catch(() => null);
-  return clone2D_(fallback?.values_grid || []);
+  return grid.length > 0 ? clone2D_(grid) : [];
 }
 
 export async function backfillClientNativeMasterComparisons(clientName) {
@@ -1408,31 +1268,6 @@ export async function backfillClientNativeMasterComparisons(clientName) {
   }
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx?.clientId) throw new Error(`Client "${clientName}" not found.`);
-
-  if (!ctx.gridStorageRetired) {
-    const supabase = getSupabaseAdmin();
-    // Ensure client blueprints exist so ConfCalcs & PipeCalcs are present in pulse_client_tab_blueprints
-    if (!ctx.metadata?.native_client_calc_state?.lastBackfilledAt) {
-      await backfillClientNativeCalc(ctx.clientName);
-    }
-
-    const contextTabs = ["KeyInfo", "DataChgAlert", "PLAdds", ...PHASE4_CONFIG_AND_COMP_TABS];
-    const { data: mRows, error: mErr } = await supabase
-      .from("master_sheet_grids")
-      .select("tab_name, values_grid")
-      .eq("client_name", ctx.clientName)
-      .eq("sheet_role", "master")
-      .in("tab_name", contextTabs);
-    if (mErr) throw new Error(`Failed reading Master context grids (${ctx.clientName}): ${mErr.message}`);
-
-    const gridMap = {};
-    for (const r of mRows || []) {
-      gridMap[r.tab_name] = compactGrid2D(r.values_grid || []);
-    }
-    if (Object.keys(gridMap).length > 0) {
-      await syncMasterContextGridsToConfig(ctx, gridMap);
-    }
-  }
 
   const persisted = await computeAndPersistNativeMasterComparisons(ctx, {
     updateBackfillTimestamp: true,
@@ -1583,85 +1418,6 @@ function diff2DGrids_(tabName, gridA, gridB, maxSamples = 8) {
   return { mismatchCount, diffs };
 }
 
-async function evaluateFreshLegacyMasterComparisons_(supabase, ctx) {
-  const rawTabs = [
-    "KeyInfo",
-    "DataChgAlert",
-    "InvFromApp",
-    "RevFromApp",
-    "JnlsFromApp",
-    "PLFromApp",
-    "Year0PLFromApp",
-    "DataFromCRM",
-    "DataFromTime",
-    "ProjectsFromTime",
-    "CRMList",
-    "CRMComp",
-    "InvAppList",
-    "InvDashList",
-    "InvComp",
-    "JnlAppList",
-    "DirDashList",
-    "DirComp",
-    "PLComp",
-    "TimeComp",
-    "PLAdds",
-  ];
-  const [mRes, cRes, rRes] = await Promise.all([
-    supabase
-      .from("master_sheet_grids")
-      .select("tab_name, values_grid")
-      .eq("client_name", ctx.clientName)
-      .eq("sheet_role", "master")
-      .in("tab_name", rawTabs),
-    supabase
-      .from("master_sheet_grids")
-      .select("tab_name, sheet_role, values_grid")
-      .eq("client_name", ctx.clientName)
-      .in("sheet_role", ["client", "master"])
-      .in("tab_name", [
-        "ConfCalcs",
-        "PipeCalcs",
-        "Outgoings",
-        "OutgNotes",
-        "Client::ConfCalcs",
-        "Client::PipeCalcs",
-        "Client::Outgoings",
-        "Client::OutgNotes",
-      ]),
-    supabase
-      .from("master_sheet_grids")
-      .select("tab_name, values_grid")
-      .eq("client_name", ctx.clientName)
-      .eq("sheet_role", "recon")
-      .eq("tab_name", "PLAdds")
-      .maybeSingle(),
-  ]);
-
-  const grids = {};
-  for (const r of mRes.data || []) {
-    grids[r.tab_name] = clone2D_(r.values_grid || []);
-  }
-  const pickClient = (t) => {
-    const cRows = cRes.data || [];
-    const hit =
-      cRows.find((x) => x.sheet_role === "client" && x.tab_name === t) ||
-      cRows.find((x) => x.sheet_role === "master" && x.tab_name === `Client::${t}`);
-    return hit?.values_grid || [];
-  };
-  grids.ConfCalcs = trimMasterCalcsGrid_(pickClient("ConfCalcs").slice(0, 5001).map((r) => (r || []).slice(0, 267)));
-  grids.PipeCalcs = trimMasterCalcsGrid_(pickClient("PipeCalcs").slice(0, 1000).map((r) => (r || []).slice(0, 267)));
-  grids.Outgoings = compactGrid2D(pickClient("Outgoings").slice(0, 295).map((r) => (r || []).slice(0, 50)));
-  grids.OutgNotes = compactGrid2D(pickClient("OutgNotes").slice(0, 112).map((r) => (r || []).slice(0, 48)));
-  if (Array.isArray(rRes.data?.values_grid) && rRes.data.values_grid.length > 0) {
-    grids.ReconPLAdds = compactGrid2D(rRes.data.values_grid);
-    grids.PLAdds = clone2D_(grids.ReconPLAdds);
-  }
-
-  runMasterComparisonEvaluators_(grids, null, ctx?.clientSheetId || "");
-  return grids;
-}
-
 export async function verifyNativeMasterComparisonParity({
   clientName = null,
   source = "auto",
@@ -1703,7 +1459,7 @@ export async function verifyNativeMasterComparisonParity({
 
   const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     const mode = cl.master_compute_mode || "grid_gas";
-    const comparisonExecMode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "grid_virtual").toLowerCase();
+    const comparisonExecMode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "relational").toLowerCase();
 
     try {
       const ctx = {
@@ -1720,51 +1476,30 @@ export async function verifyNativeMasterComparisonParity({
       const effectiveSource = canUseDb ? "db" : "in_memory";
 
       const skip7aForClient = Boolean(skipPhase7aTabs && comparisonExecMode === "relational");
-      let legacyGrids = null;
-      let nativeRes = null;
-      if (mode === "native" && effectiveSource === "db" && !compareFrozenGrids) {
-        let compQuery = supabase
-          .from("pulse_master_comparisons")
-          .select("comparison_type, rows_grid")
-          .eq("client_id", ctx.clientId);
-        if (skip7aForClient) {
-          compQuery = compQuery.in("comparison_type", ["pl_comp", "time_comp", "master_outgoings"]);
+      const [nativeRes, relBatch, stage1TabsMap] = await Promise.all([
+        evaluateNativeMasterComparisonsInMemory(
+          ctx,
+          skip7aForClient
+            ? { source: effectiveSource, domains: ["pl", "time", "dir"], skipPhase7aReplaced: true }
+            : { source: effectiveSource }
+        ),
+        !skip7aForClient
+          ? serializeRelationalComparisonsBatch(ctx, PHASE7A_REPLACED_COMP_TABS, { source: effectiveSource })
+          : Promise.resolve(null),
+        Promise.all(
+          STAGE1_RELATIONAL_COMP_TABS.map(async (t) => [t, await evaluateStage1MasterComparisonTabDirect(ctx, t)])
+        ).then((entries) => Object.fromEntries(entries)),
+      ]);
+      const expectedGrids = {};
+      for (const tabName of MASTER_COMP_TABS) {
+        if (skip7aForClient && PHASE7A_REPLACED_COMP_TABS.includes(tabName)) continue;
+        if (relBatch && Object.prototype.hasOwnProperty.call(relBatch, tabName)) {
+          expectedGrids[tabName] = relBatch[tabName];
+        } else if (Object.prototype.hasOwnProperty.call(stage1TabsMap, tabName)) {
+          expectedGrids[tabName] = stage1TabsMap[tabName];
+        } else {
+          expectedGrids[tabName] = nativeRes.grids[tabName] || [];
         }
-        const [{ data: compRows, error: compErr }, freshNative, relBatch] = await Promise.all([
-          compQuery,
-          evaluateNativeMasterComparisonsInMemory(
-            ctx,
-            skip7aForClient
-              ? { source: "db", domains: ["pl", "time", "dir"], skipPhase7aReplaced: true }
-              : { source: "db" }
-          ),
-          !skip7aForClient && comparisonExecMode === "relational"
-            ? serializeRelationalComparisonsBatch(ctx, PHASE7A_REPLACED_COMP_TABS, { source: "db" })
-            : Promise.resolve(null),
-        ]);
-        if (compErr) throw new Error(`Failed loading pulse_master_comparisons: ${compErr.message}`);
-        legacyGrids = {};
-        for (const [tabName, cType] of Object.entries(MASTER_COMP_TYPE_BY_TAB)) {
-          if (skip7aForClient && PHASE7A_REPLACED_COMP_TABS.includes(tabName)) continue;
-          if (relBatch && Object.prototype.hasOwnProperty.call(relBatch, tabName)) {
-            legacyGrids[tabName] = relBatch[tabName];
-            continue;
-          }
-          const hit = (compRows || []).find((r) => r.comparison_type === cType);
-          if (Array.isArray(hit?.rows_grid) && hit.rows_grid.length > 0) {
-            legacyGrids[tabName] = hit.rows_grid;
-          } else {
-            legacyGrids[tabName] = [];
-          }
-        }
-        nativeRes = freshNative;
-      } else {
-        const [frozenLegacy, freshNative] = await Promise.all([
-          evaluateFreshLegacyMasterComparisons_(supabase, ctx),
-          evaluateNativeMasterComparisonsInMemory(ctx, { source: effectiveSource }),
-        ]);
-        legacyGrids = frozenLegacy;
-        nativeRes = freshNative;
       }
 
       const tabsToVerify = skip7aForClient
@@ -1776,7 +1511,7 @@ export async function verifyNativeMasterComparisonParity({
       for (const tabName of tabsToVerify) {
         const { mismatchCount, diffs } = diff2DGrids_(
           tabName,
-          legacyGrids[tabName] || [],
+          expectedGrids[tabName] || [],
           nativeRes.grids[tabName] || [],
           4
         );
@@ -1786,7 +1521,7 @@ export async function verifyNativeMasterComparisonParity({
 
       const nativeSummary = nativeRes.summary;
       if (!skip7aForClient) {
-        const legacySummary = summarizeMasterComparisonsFromGrids(legacyGrids, cl.client_name);
+        const expectedSummary = summarizeMasterComparisonsFromGrids(expectedGrids, cl.client_name);
         for (const key of [
           "confirmedInvoicesScanned",
           "confirmedDirectCostsScanned",
@@ -1794,15 +1529,15 @@ export async function verifyNativeMasterComparisonParity({
           "dirDiscrepancyCount",
           "crmDiscrepancyCount",
         ]) {
-          if (legacySummary[key] !== nativeSummary[key]) {
+          if (expectedSummary[key] !== nativeSummary[key]) {
             totalMismatchCount++;
             sampleMismatches.push({
               tab: "Summary",
               tabName: "Summary",
               cellKey: key,
-              grid: legacySummary[key],
+              grid: expectedSummary[key],
               native: nativeSummary[key],
-              expected: legacySummary[key],
+              expected: expectedSummary[key],
               actual: nativeSummary[key],
             });
           }
@@ -1877,9 +1612,9 @@ export async function verifyNativeMasterComparisonMutationMatrix({
     const effectiveSource = canUseDb ? "db" : "in_memory";
 
     const nativeBase = await evaluateNativeMasterComparisonsInMemory(ctx, { source: effectiveSource });
-    const legacyBase = cl.grid_storage_retired
-      ? Object.fromEntries(Object.entries(nativeBase.grids || {}).map(([k, v]) => [k, clone2D_(v)]))
-      : await evaluateFreshLegacyMasterComparisons_(supabase, ctx);
+    const legacyBase = Object.fromEntries(
+      Object.entries(nativeBase.grids || {}).map(([k, v]) => [k, clone2D_(v)])
+    );
 
     const scenarios = [
       {

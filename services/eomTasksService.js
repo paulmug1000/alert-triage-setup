@@ -1297,20 +1297,6 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
               supaKiByClient.set(cfg.client_name, cfg.client_key_info_grid);
             }
           }
-          const missingSupaNames = missingTkiNames.filter((n) => !supaKiByClient.has(n));
-          if (missingSupaNames.length > 0) {
-            const { data: kiGrids } = await sb
-              .from("master_sheet_grids")
-              .select("client_name, values_grid")
-              .eq("sheet_role", "client")
-              .eq("tab_name", "KeyInfo")
-              .in("client_name", missingSupaNames);
-            for (const row of (kiGrids || [])) {
-              if (row.client_name && Array.isArray(row.values_grid)) {
-                supaKiByClient.set(row.client_name, row.values_grid);
-              }
-            }
-          }
         }
       } catch (kiErr) {
         console.warn("handleEomLoadBankAccounts batch Supabase read warning:", kiErr.message);
@@ -1626,11 +1612,13 @@ export async function handleEomSaveCashBalance(req, res, sheets) {
     let headers = [];
     let colAValues = [];
     if (useDirectCash) {
-      const cashBp = await getLiveClientTabGrid_(cashCtx, "Cash").catch(() => null);
-      const grid = cashBp?.data?.values_grid;
-      if (Array.isArray(grid) && grid.length > 0) {
-        headers = grid[0] || [];
-        colAValues = grid.map((r) => [r?.[0]]);
+      if (!isPureRelCash) {
+        const cashBp = await getLiveClientTabGrid_(cashCtx, "Cash").catch(() => null);
+        const grid = cashBp?.data?.values_grid;
+        if (Array.isArray(grid) && grid.length > 0) {
+          headers = grid[0] || [];
+          colAValues = grid.map((r) => [r?.[0]]);
+        }
       }
       const hasAllHeaderMonths =
         headers.length >= 37 &&
@@ -2024,9 +2012,11 @@ export async function handleEomMarkMonthActual(req, res, sheets) {
 
     let headers = [];
     if (useDirectPerf) {
-      const perfBp = await getLiveClientTabGrid_(perfCtx, "Performance").catch(() => null);
-      if (Array.isArray(perfBp?.data?.values_grid?.[0]) && perfBp.data.values_grid[0].length > 0) {
-        headers = perfBp.data.values_grid[0];
+      if (!isPureRelPerf) {
+        const perfBp = await getLiveClientTabGrid_(perfCtx, "Performance").catch(() => null);
+        if (Array.isArray(perfBp?.data?.values_grid?.[0]) && perfBp.data.values_grid[0].length > 0) {
+          headers = perfBp.data.values_grid[0];
+        }
       }
       if (!hasAllFyHeaderMonths_(headers) && isPureRelPerf) {
         const tki = await loadTenantKeyInfo(perfCtx.clientId).catch(() => null);
@@ -2157,9 +2147,11 @@ export async function handleEomMarkNbExclude(req, res, sheets) {
 
     let headers = [];
     if (useDirectNb) {
-      const nbBp = await getLiveClientTabGrid_(nbCtx, "NBtoFind").catch(() => null);
-      if (Array.isArray(nbBp?.data?.values_grid?.[0]) && nbBp.data.values_grid[0].length > 0) {
-        headers = nbBp.data.values_grid[0];
+      if (!isPureRelNb) {
+        const nbBp = await getLiveClientTabGrid_(nbCtx, "NBtoFind").catch(() => null);
+        if (Array.isArray(nbBp?.data?.values_grid?.[0]) && nbBp.data.values_grid[0].length > 0) {
+          headers = nbBp.data.values_grid[0];
+        }
       }
       if (!hasAllFyHeaderMonths_(headers) && isPureRelNb) {
         const tki = await loadTenantKeyInfo(nbCtx.clientId).catch(() => null);
@@ -2885,15 +2877,14 @@ export async function handleEomGetPlCompData(req, res, sheets) {
     let outgoingsHdrResp = null;
 
     if (supaCtx?.masterMode === "supabase" && supaCtx?.phase9CalcMode === "pure_relational") {
-      const [{ loadPersistedOrEvaluateMasterComparisonTab }, { loadNativeClientTabRecordsBatch }] = await Promise.all([
+      const [{ loadPersistedOrEvaluateMasterComparisonTab }, { projectRelationalTabForBridge }] = await Promise.all([
         import("./nativeMasterComparisonService.js"),
-        import("./nativeClientCalcService.js"),
+        import("./sheetBridge/sheetBridgeProjector.js"),
       ]);
-      const [plCompGrid, clientRecs] = await Promise.all([
+      const [plCompGrid, clientOutRec] = await Promise.all([
         loadPersistedOrEvaluateMasterComparisonTab(supaCtx, "PLComp"),
         clientSheetId
-          ? loadNativeClientTabRecordsBatch(supaCtx, ["Outgoings"], {
-            source: "db",
+          ? projectRelationalTabForBridge(supaCtx, "Outgoings", {
             valuesOnly: true,
             includeNotes: false,
           }).catch((e) => {
@@ -2923,7 +2914,7 @@ export async function handleEomGetPlCompData(req, res, sheets) {
       f87Resp = { data: { values: [f87Row] } };
       t87Resp = { data: { values: [t87Row] } };
 
-      const outGrid = clientRecs?.Outgoings?.values_grid;
+      const outGrid = clientOutRec?.values_grid;
       if (Array.isArray(outGrid) && outGrid.length > 0) {
         const slicedOut = outGrid.slice(0, 310).map((row) => (Array.isArray(row) ? row.slice(0, 52) : []));
         const hdrRow = (outGrid[0] || []).slice(0, 52).map((h) => (typeof h === "number" ? formatSerialDateIfNumeric(h) : h));

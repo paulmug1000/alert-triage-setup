@@ -20,7 +20,7 @@
 
 import { colLetterToNum } from "./sheetsClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
-import { normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
+import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import {
   isNoEndDateSentinel,
   isPlaceholderExpense,
@@ -1127,7 +1127,7 @@ export async function persistPureJobStateDiffDirect_({
       tabName,
       jobId: targetJobId,
       repackSlots,
-      forceForOffBridge: true,
+      forceForOffBridge: parseValidSheetRow_(savedJobRow?.sheet_row_num) !== null,
     });
   }
   const { data: refreshedJob } = await supabase
@@ -1745,28 +1745,31 @@ function evalOutJobWithFallback_(job) {
   return job;
 }
 
+const DANGEROUS_MIXED_ROW_FORMULA_RE =
+  /=\s*[\s\S]*\b(IMPORT(?:XML|DATA|HTML|FEED|RANGE)|IMAGE|HYPERLINK|QUERY|WEBSERVICE|GOOGLEFINANCE|FILTERXML)\s*\(/i;
+
 function splitMixedRowToVGridAndFGrid_(mixedRow = []) {
-  const values = [];
-  const formulas = [];
-  for (let i = 0; i < mixedRow.length; i++) {
+  const len = mixedRow.length;
+  const values = new Array(len).fill("");
+  const formulas = new Array(len).fill("");
+  for (let i = 0; i < len; i++) {
     const rawVal = mixedRow[i];
     if (typeof rawVal === "string") {
       const trimmed = rawVal.trim();
       if (trimmed.startsWith("=")) {
-        const cleanFormula = sanitizeFormulaInput(trimmed);
-        if (cleanFormula.startsWith("=")) {
-          formulas[i] = cleanFormula;
-          values[i] = "";
+        if (DANGEROUS_MIXED_ROW_FORMULA_RE.test(trimmed)) {
+          values[i] = trimmed;
+          formulas[i] = `'${trimmed}`;
         } else {
-          formulas[i] = "";
-          values[i] = cleanFormula;
+          formulas[i] = trimmed;
+          values[i] = "";
         }
         continue;
       }
-      if (/^'[=+\-@]/.test(trimmed)) {
-        const lit = trimmed.slice(1);
+      if (/^'[=+\-@]/.test(rawVal)) {
+        const lit = rawVal.slice(1);
         values[i] = lit;
-        formulas[i] = lit.startsWith("=") ? trimmed : "";
+        formulas[i] = lit.startsWith("=") ? rawVal : lit;
         continue;
       }
     }
@@ -1972,6 +1975,7 @@ export async function persistIsolatedJobPureEntityAdapter_({
     savedJobRow = data;
   }
 
+  const persistedInvs = [];
   const jobId = savedJobRow.id;
   const invUpserts = [];
   const invInserts = [];
@@ -2020,16 +2024,21 @@ export async function persistIsolatedJobPureEntityAdapter_({
   }
   if (invUpserts.length > 0) {
     const results = await Promise.all(
-      invUpserts.map((u) => supabase.from("pulse_job_invoices").update(u.payload).eq("id", u.id).eq("client_id", sbCtx.clientId))
+      invUpserts.map((u) => supabase.from("pulse_job_invoices").update(u.payload).eq("id", u.id).eq("client_id", sbCtx.clientId).select("*").single())
     );
     const fail = results.find((r) => r.error);
     if (fail?.error) throw new Error(`Failed updating job invoice: ${fail.error.message}`);
+    for (const r of results) {
+      if (r.data) persistedInvs.push(r.data);
+    }
   }
   if (invInserts.length > 0) {
-    const { error } = await supabase.from("pulse_job_invoices").insert(invInserts);
+    const { data, error } = await supabase.from("pulse_job_invoices").insert(invInserts).select("*");
     if (error) throw new Error(`Failed inserting job invoices: ${error.message}`);
+    if (Array.isArray(data)) persistedInvs.push(...data);
   }
 
+  const persistedExps = [];
   const expUpserts = [];
   const expInserts = [];
   const keptExpIds = new Set();
@@ -2076,15 +2085,24 @@ export async function persistIsolatedJobPureEntityAdapter_({
   }
   if (expUpserts.length > 0) {
     const results = await Promise.all(
-      expUpserts.map((u) => supabase.from("pulse_job_expenses").update(u.payload).eq("id", u.id).eq("client_id", sbCtx.clientId))
+      expUpserts.map((u) => supabase.from("pulse_job_expenses").update(u.payload).eq("id", u.id).eq("client_id", sbCtx.clientId).select("*").single())
     );
     const fail = results.find((r) => r.error);
     if (fail?.error) throw new Error(`Failed updating job expense: ${fail.error.message}`);
+    for (const r of results) {
+      if (r.data) persistedExps.push(r.data);
+    }
   }
   if (expInserts.length > 0) {
-    const { error } = await supabase.from("pulse_job_expenses").insert(expInserts);
+    const { data, error } = await supabase.from("pulse_job_expenses").insert(expInserts).select("*");
     if (error) throw new Error(`Failed inserting job expenses: ${error.message}`);
+    if (Array.isArray(data)) persistedExps.push(...data);
   }
 
-  return savedJobRow;
+  return {
+    savedJob: savedJobRow,
+    parsedJob: evalRes.job,
+    persistedInvs,
+    persistedExps,
+  };
 }

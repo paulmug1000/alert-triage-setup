@@ -31,7 +31,6 @@
 import { getSupabaseAdmin } from "../services/supabaseClient.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "../services/masterEngineService.js";
 import { loadTenantKeyInfo, projectTenantKeyInfoToClientKeyInfoGrid } from "../services/tenantKeyInfoService.js";
-import { parseTabGridToRelationalModel } from "../services/relationalJobsService.js";
 import {
   parseCrmDealsFromGrids,
   invalidateClientRelationalMasterCache,
@@ -203,50 +202,6 @@ function resolveBridgeColIndices(headers = [], keyInfoGrid = [], tool = "excel")
   return { client: c, job: j, rev: r, start: s, end: e, like: l, uuid: uuidIdx };
 }
 
-function buildBlueprintCustomerResolvers(blueprints = [], clientId, clientName) {
-  const byProjectCode = new Map();
-  const byTabInvoiceRef = new Map();
-  const byTabJobRev = new Map();
-  const byTabJob = new Map();
-
-  for (const bp of blueprints) {
-    if (!Array.isArray(bp?.base_values_grid) || bp.base_values_grid.length === 0) continue;
-    const tabName = bp.tab_name === "Pipeline" ? "Pipeline" : "Confirmed";
-    const tabType = tabName === "Pipeline" ? "pipeline" : "confirmed";
-    const parsed = parseTabGridToRelationalModel({
-      clientId,
-      clientName,
-      tabName,
-      valuesGrid: bp.base_values_grid,
-      formulasGrid: bp.base_values_grid,
-      notesGrid: bp.notes_meta || {},
-    });
-    for (const pj of parsed.jobs || []) {
-      const cust = String(pj.customer_name || "").trim();
-      if (!cust || isCorruptedCustomerName(cust)) continue;
-      for (const inv of pj.invoices || []) {
-        const ref = normText(inv.invoice_ref);
-        if (!ref || isPlaceholderInvoice(inv.invoice_ref, inv.status)) continue;
-        const irKey = `${tabType}|${ref}`;
-        if (!byTabInvoiceRef.has(irKey)) byTabInvoiceRef.set(irKey, new Set());
-        byTabInvoiceRef.get(irKey).add(cust);
-      }
-      const jobNm = normText(pj.job_name);
-      if (!jobNm) continue;
-      const pc = String(pj.project_code || "").trim().toLowerCase();
-      if (pc && !byProjectCode.has(pc)) byProjectCode.set(pc, cust);
-      const rev = round2(pj.revenue || pj.jc_job_revenue || 0);
-      const jrKey = `${tabType}|${jobNm}|${rev}`;
-      if (!byTabJobRev.has(jrKey)) byTabJobRev.set(jrKey, new Set());
-      byTabJobRev.get(jrKey).add(cust);
-      const jKey = `${tabType}|${jobNm}`;
-      if (!byTabJob.has(jKey)) byTabJob.set(jKey, new Set());
-      byTabJob.get(jKey).add(cust);
-    }
-  }
-  return { byProjectCode, byTabInvoiceRef, byTabJobRev, byTabJob };
-}
-
 function stripCorruptedCustomerFormulaFields(job) {
   let changed = false;
   const nextCustom = job.custom_formulas && typeof job.custom_formulas === "object" ? { ...job.custom_formulas } : {};
@@ -298,7 +253,6 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     accInvoices,
     tki,
     cfgRes,
-    bpRes,
   ] = await Promise.all([
     fetchAllPagedRows(() =>
       supabase
@@ -360,11 +314,6 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
       .select("master_key_info_grid, crm_google_bridge_grid, crm_excel_bridge_grid, crm_raw_headers")
       .eq("client_id", clientId)
       .maybeSingle(),
-    supabase
-      .from("pulse_client_tab_blueprints")
-      .select("tab_name, base_values_grid, notes_meta")
-      .eq("client_id", clientId)
-      .in("tab_name", ["Confirmed", "Pipeline"]),
   ]);
 
   const invsByJob = new Map();
@@ -422,7 +371,6 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
       : null;
 
   // Build lookup tables for customer_name recovery (Beyond the Blueprint JC bug)
-  const bpResolvers = buildBlueprintCustomerResolvers(bpRes?.data || [], clientId, ctx.clientName);
   const bridgeCustByJobRev = new Map();
   const bridgeCustByJob = new Map();
   if (bridgeCols && bridgeCols.job >= 0 && bridgeCols.client >= 0) {
@@ -469,35 +417,15 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     if (!isJcFormulaCorruptedJob(job) || !isCorruptedCustomerName(raw)) {
       return { customerName: raw, source: "clean" };
     }
-    const pc = String(job.project_code || "").trim().toLowerCase();
-    if (pc && bpResolvers.byProjectCode.has(pc)) {
-      return { customerName: bpResolvers.byProjectCode.get(pc), source: "blueprint_uuid" };
-    }
-    for (const inv of invsByJob.get(job.id) || []) {
-      const ref = normText(inv.invoice_ref);
-      if (ref && !isPlaceholderInvoice(inv.invoice_ref, inv.status)) {
-        const sInv = bpResolvers.byTabInvoiceRef.get(`${job.tab_type}|${ref}`);
-        if (sInv && sInv.size === 1) {
-          return { customerName: [...sInv][0], source: "blueprint_invoice_ref" };
-        }
-      }
-    }
     const jb = normText(job.job_name);
     const rv = round2(job.revenue || job.jc_job_revenue || 0);
     if (jb) {
-      const s1 = bpResolvers.byTabJobRev.get(`${job.tab_type}|${jb}|${rv}`);
-      if (s1 && s1.size === 1) return { customerName: [...s1][0], source: "blueprint_job_rev" };
-      const s2 = bpResolvers.byTabJob.get(`${job.tab_type}|${jb}`);
-      if (s2 && s2.size === 1) return { customerName: [...s2][0], source: "blueprint_job" };
       const s3 = bridgeCustByJobRev.get(`${jb}|${rv}`);
       if (s3 && s3.size === 1) return { customerName: [...s3][0], source: "crm_bridge_rev" };
       const s4 = bridgeCustByJob.get(jb);
       if (s4 && s4.size === 1) return { customerName: [...s4][0], source: "crm_bridge_job" };
       const s5 = siblingCustByTabJob.get(`${job.tab_type}|${jb}`);
       if (s5 && s5.size === 1) return { customerName: [...s5][0], source: "sibling_row" };
-      const otherTab = job.tab_type === "confirmed" ? "pipeline" : "confirmed";
-      const s6 = bpResolvers.byTabJob.get(`${otherTab}|${jb}`);
-      if (s6 && s6.size === 1) return { customerName: [...s6][0], source: "blueprint_other_tab" };
     }
     for (const inv of invsByJob.get(job.id) || []) {
       const c1 = accInvContactById.get(inv.accounting_invoice_id);

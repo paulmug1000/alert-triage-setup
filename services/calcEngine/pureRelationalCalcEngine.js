@@ -1305,51 +1305,113 @@ export async function recalculateClientPureRelational({
     });
   }
 
-  // 6. Employees `monthly_ym_effective` & `monthly_ym_forecasts` updates (changed employees only)
+  // 6. Employees `monthly_ym_effective`, `monthly_ym_forecasts`, `monthly_effective`, & `monthly_forecasts` updates (changed employees only)
   const sortedEmps = [...(inputs.employees || [])].sort(
     (a, b) => (Number(a.sheet_row_num) || Number(a.sort_order) || 0) - (Number(b.sheet_row_num) || Number(b.sort_order) || 0)
   );
   const empUpdates = [];
   const SAL_EFF_FIELDS = ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"];
+  const ymToBridgeColBase = new Map();
+  for (let bm = 0; bm < bridgeMonths.length && bm < 36; bm++) {
+    const bYm = bridgeMonths[bm]?.ym;
+    if (bYm) ymToBridgeColBase.set(bYm, 11 + bm * 7);
+  }
+  const hasFieldOverride_ = (emp, ym, colIdx, fKey) => {
+    const ymK = `${ym}:${fKey}`;
+    const fStr = emp?.field_formulas?.[`ym:${ymK}`] ?? (Number.isInteger(colIdx) ? emp?.custom_formulas?.[String(colIdx)] : undefined);
+    if (typeof fStr === "string" && fStr.trim().startsWith("=")) return true;
+    const ovMap = emp?.monthly_ym_overrides;
+    if (ovMap && typeof ovMap === "object" && Object.prototype.hasOwnProperty.call(ovMap, ymK)) {
+      const rv = ovMap[ymK];
+      return rv !== undefined && rv !== null && String(rv).trim() !== "";
+    }
+    const cOv = emp?.monthly_overrides;
+    if (Number.isInteger(colIdx) && cOv && typeof cOv === "object" && Object.prototype.hasOwnProperty.call(cOv, String(colIdx))) {
+      const rv = cOv[String(colIdx)];
+      return rv !== undefined && rv !== null && String(rv).trim() !== "";
+    }
+    return false;
+  };
   for (let eIdx = 0; eIdx < sortedEmps.length; eIdx++) {
     const emp = sortedEmps[eIdx];
     const bd = result.salariesResult?.employeeBreakdowns?.[eIdx];
     if (!emp?.id || !bd) continue;
     const prevEff = emp.monthly_ym_effective && typeof emp.monthly_ym_effective === "object" ? emp.monthly_ym_effective : {};
     const prevFc = emp.monthly_ym_forecasts && typeof emp.monthly_ym_forecasts === "object" ? emp.monthly_ym_forecasts : {};
+    const prevColEff = emp.monthly_effective && typeof emp.monthly_effective === "object" ? emp.monthly_effective : {};
+    const prevColFc = emp.monthly_forecasts && typeof emp.monthly_forecasts === "object" ? emp.monthly_forecasts : {};
     const nextEff = { ...prevEff };
     const nextFc = { ...prevFc };
+    const nextColEff = { ...prevColEff };
+    const nextColFc = { ...prevColFc };
     let effChanged = false;
     let fcChanged = false;
+    let colEffChanged = false;
+    let colFcChanged = false;
     for (let m = 0; m < bd.months.length; m++) {
       const mInfo = bd.months[m];
       if (!mInfo?.ym) continue;
-      for (const fKey of SAL_EFF_FIELDS) {
+      const isFcActive = mInfo.forecast?.active !== false;
+      const baseCol = ymToBridgeColBase.get(mInfo.ym);
+      for (let fIdx = 0; fIdx < SAL_EFF_FIELDS.length; fIdx++) {
+        const fKey = SAL_EFF_FIELDS[fIdx];
+        const k = `${mInfo.ym}:${fKey}`;
+        const colIdx = Number.isInteger(baseCol) ? baseCol + fIdx : null;
+        const colKey = colIdx !== null ? String(colIdx) : null;
+        const hasOv = hasFieldOverride_(emp, mInfo.ym, colIdx, fKey);
+
         const val = mInfo.effective?.[fKey];
-        if (val !== undefined && val !== null && Number.isFinite(Number(val))) {
+        if ((isFcActive || hasOv) && val !== undefined && val !== null && Number.isFinite(Number(val))) {
           const nextVal = Math.round(Number(val) * 10000) / 10000;
-          const k = `${mInfo.ym}:${fKey}`;
           if (Math.abs(toNumOrZero(prevEff[k]) - nextVal) > 1e-6 || !Object.prototype.hasOwnProperty.call(prevEff, k)) {
             nextEff[k] = nextVal;
             effChanged = true;
           }
+          if (colKey !== null && (Math.abs(toNumOrZero(prevColEff[colKey]) - nextVal) > 1e-6 || !Object.prototype.hasOwnProperty.call(prevColEff, colKey))) {
+            nextColEff[colKey] = nextVal;
+            colEffChanged = true;
+          }
+        } else {
+          if (Object.prototype.hasOwnProperty.call(prevEff, k)) {
+            delete nextEff[k];
+            effChanged = true;
+          }
+          if (colKey !== null && Object.prototype.hasOwnProperty.call(prevColEff, colKey)) {
+            delete nextColEff[colKey];
+            colEffChanged = true;
+          }
         }
+
         const fcVal = mInfo.forecast?.[fKey];
-        if (fcVal !== undefined && fcVal !== null && Number.isFinite(Number(fcVal))) {
+        if (isFcActive && fcVal !== undefined && fcVal !== null && Number.isFinite(Number(fcVal))) {
           const nextFcVal = Math.round(Number(fcVal) * 10000) / 10000;
-          const k = `${mInfo.ym}:${fKey}`;
           if (Math.abs(toNumOrZero(prevFc[k]) - nextFcVal) > 1e-6 || !Object.prototype.hasOwnProperty.call(prevFc, k)) {
             nextFc[k] = nextFcVal;
             fcChanged = true;
           }
+          if (colKey !== null && (Math.abs(toNumOrZero(prevColFc[colKey]) - nextFcVal) > 1e-6 || !Object.prototype.hasOwnProperty.call(prevColFc, colKey))) {
+            nextColFc[colKey] = nextFcVal;
+            colFcChanged = true;
+          }
+        } else {
+          if (Object.prototype.hasOwnProperty.call(prevFc, k)) {
+            delete nextFc[k];
+            fcChanged = true;
+          }
+          if (colKey !== null && Object.prototype.hasOwnProperty.call(prevColFc, colKey)) {
+            delete nextColFc[colKey];
+            colFcChanged = true;
+          }
         }
       }
     }
-    if (effChanged || fcChanged) {
+    if (effChanged || fcChanged || colEffChanged || colFcChanged) {
       empUpdates.push({
         id: emp.id,
         ...(effChanged ? { monthly_ym_effective: nextEff } : {}),
         ...(fcChanged ? { monthly_ym_forecasts: nextFc } : {}),
+        ...(colEffChanged ? { monthly_effective: nextColEff } : {}),
+        ...(colFcChanged ? { monthly_forecasts: nextColFc } : {}),
       });
     }
   }

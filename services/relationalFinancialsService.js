@@ -24,8 +24,8 @@ import {
   expandClientTabFromStorage_,
   parseA1Range,
 } from "./masterEngineService.js";
-import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
-import { formatGridForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { compactGrid2D } from "./utils/sheetPrimitives.js";
+import { formatGridForDisplay } from "./utils/sheetValueUtils.js";
 import {
   buildPortalPayloadFromGrids,
   buildPortalPerformanceFromGrids,
@@ -688,7 +688,7 @@ async function loadExpandedPhase5TabRecords_(
 
   if (missingTabs.length === 0) return byTab;
 
-  if (ctx && (ctx.financialsReadMode === "relational" || ctx.clientComputeMode === "native")) {
+  if (ctx) {
     try {
       const bundle = await preloadClientRelationalFinancialsBundle(ctx, {
         source: "db",
@@ -709,14 +709,10 @@ async function loadExpandedPhase5TabRecords_(
     }
 
     const stillMissingForNative = missingTabs.filter((t) => !byTab[t]);
-    if (stillMissingForNative.length > 0 && ctx.clientComputeMode === "native") {
+    if (stillMissingForNative.length > 0 && ctx) {
       try {
-        const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
-        const nativeMap = await loadNativeClientTabRecordsBatch(ctx, stillMissingForNative, {
-          source: "db",
-          valuesOnly,
-          includeNotes: true,
-        });
+        const { projectRelationalTabsForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+        const nativeMap = await projectRelationalTabsForBridge(ctx, stillMissingForNative);
         for (const t of stillMissingForNative) {
           const rec = nativeMap?.[t];
           if (rec && Array.isArray(rec.values_grid) && rec.values_grid.length > 0) {
@@ -729,31 +725,6 @@ async function loadExpandedPhase5TabRecords_(
     }
   }
 
-  const remainingMissing = missingTabs.filter((t) => !byTab[t]);
-  if (remainingMissing.length === 0) return byTab;
-
-  const targetNames = [...remainingMissing, ...remainingMissing.map((t) => `Client::${t}`)];
-  const selectCols = valuesOnly
-    ? "tab_name, sheet_role, row_count, col_count, values_grid, notes_grid, updated_at"
-    : "tab_name, sheet_role, row_count, col_count, values_grid, formulas_grid, notes_grid, updated_at";
-  const { data: rows, error } = await supabase
-    .from("master_sheet_grids")
-    .select(selectCols)
-    .eq("client_name", clientName)
-    .in("sheet_role", ["client", "master"])
-    .in("tab_name", targetNames);
-  if (error) throw new Error(`Failed loading client grids for ${clientName}: ${error.message}`);
-
-  for (const t of remainingMissing) {
-    const rec =
-      (rows || []).find((r) => r.sheet_role === "client" && r.tab_name === t) ||
-      (rows || []).find((r) => r.sheet_role === "master" && r.tab_name === `Client::${t}`) ||
-      null;
-    if (!rec) continue;
-    const clone = { ...rec };
-    expandClientTabFromStorage_(clone, t, { valuesOnly });
-    byTab[t] = clone;
-  }
   return byTab;
 }
 
@@ -778,7 +749,7 @@ async function runSingleFinancialsReconcilePass_(ctx, tabNames = null, options =
   const tabRecordsByTab = await loadExpandedPhase5TabRecords_(supabase, ctx.clientName, {
     valuesOnly: false,
     preloadedGrids: options?.preloadedGrids || null,
-    ctx: options?.forceFullUpsert && !ctx?.gridStorageRetired && ctx?.clientComputeMode !== "native" ? null : ctx,
+    ctx,
     requestedTabs: targetAll ? null : [...reqSet],
   });
 
@@ -1455,12 +1426,8 @@ export async function verifyRelationalFinancialsParity({
           includeFormulas: false,
         }),
         useNativeRef
-          ? import("./nativeClientCalcService.js").then(({ loadNativeClientTabRecordsBatch }) =>
-            loadNativeClientTabRecordsBatch(ctx, PHASE5_FINANCIAL_TABS, {
-              source: "db",
-              valuesOnly: true,
-              includeNotes: true,
-            })
+          ? import("./sheetBridge/sheetBridgeProjector.js").then(({ projectRelationalTabsForBridge }) =>
+            projectRelationalTabsForBridge(ctx, PHASE5_FINANCIAL_TABS)
           )
           : loadExpandedPhase5TabRecords_(supabase, cl.client_name, { valuesOnly: true }),
       ]);
@@ -1616,12 +1583,8 @@ export async function verifyRelationalFinancialsReadParity({
           includeFormulas: false,
         }),
         useNativeRef
-          ? import("./nativeClientCalcService.js").then(({ loadNativeClientTabRecordsBatch }) =>
-            loadNativeClientTabRecordsBatch(ctx, PHASE5_FINANCIAL_TABS, {
-              source: "db",
-              valuesOnly: true,
-              includeNotes: true,
-            })
+          ? import("./sheetBridge/sheetBridgeProjector.js").then(({ projectRelationalTabsForBridge }) =>
+            projectRelationalTabsForBridge(ctx, PHASE5_FINANCIAL_TABS)
           )
           : loadExpandedPhase5TabRecords_(supabase, cl.client_name, { valuesOnly: true }),
       ]);

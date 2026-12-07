@@ -13,7 +13,7 @@
 
 import { computeClientRollingHorizonModel } from "./calcEngine/pureRelationalCalcEngine.js";
 import { toNumOrZero } from "./calcEngine/outgoingsCalc.js";
-import { ymdToSerial } from "./gasRuntime/masterFormulaEngine.js";
+import { ymdToSerial } from "./utils/sheetPrimitives.js";
 import { formatCurrencyString, parseMoney } from "./deepDiveHelper.js";
 
 if (typeof window !== "undefined") {

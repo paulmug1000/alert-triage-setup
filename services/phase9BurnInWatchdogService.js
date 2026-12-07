@@ -7,7 +7,7 @@
  *     tabs (`Performance`, `Dashboard`, `GPbyPL`, `VAT`, `Cash`) directly against
  *     active bridged Google Client Sheets (`UNFORMATTED_VALUE`), distinguishing
  *     normal 10-minute outbound bridge lag (`bridgePendingSync`) from real drift.
- *   Option 2 — In-Memory AST Shadow Parity: runs pure-relational calculations
+ *   Option 2 — Retired in Stage 4C-2 (legacy AST shadow removed): runs pure-relational calculations
  *     from typed SQL tables side-by-side against `evaluateClientAstShadowInMemory`
  *     across `Salaries`, `Outgoings`, `Performance`, `Dashboard`, `GPbyPL`,
  *     `VAT`, and `Cash` without writing anything to Supabase or Google Sheets.
@@ -24,11 +24,6 @@ import {
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
 import { getLatestBridgeSourceUpdatedAtMs_ } from "./clientSheetBridgeService.js";
 import { loadRelationalFinancialGrids } from "./relationalFinancialViewHelper.js";
-import { evaluateClientAstShadowInMemory } from "./nativeClientCalcService.js";
-import {
-  loadPureRelationalInputs,
-  runPureRelationalCalculation,
-} from "./calcEngine/pureRelationalCalcEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/phase9BurnInWatchdogService.js must never run in browser code.");
@@ -389,289 +384,26 @@ export async function runLiveGoogleSheetsParityCheck({
 }
 
 /**
- * Option 2: 100% Read-Only In-Memory AST Shadow Verification.
+ * Option 2 (Retired in Stage 4C-2a): In-memory AST shadow parity removed alongside
+ * legacy `nativeClientCalcService.js` and `clientFormulaEngine.js`.
  */
-export async function runInMemoryAstShadowParityCheck({
-  clientName = null,
-  tolerance = 0.05,
-  ratioTolerance = 0.002,
-} = {}) {
-  const supabase = getSupabaseAdmin();
-  if (!supabase) throw new Error("Supabase is not configured.");
-
-  const targets = await listActiveBurnInClients_(supabase, { clientName, bridgedOnly: false });
-  const asOfDate = getLondonDateStr_();
-  const results = [];
-
-  for (const c of targets) {
-    const isTestClient = /^apptest$/i.test(String(c.client_name || "").trim());
-    try {
-      const ctx = await resolveSupabaseSheetContext({ clientName: c.client_name });
-      const inputs = await loadPureRelationalInputs(supabase, ctx.clientId);
-      const [p9Res, astRes] = await Promise.all([
-        Promise.resolve(runPureRelationalCalculation(inputs, { asOfDate })),
-        evaluateClientAstShadowInMemory(ctx, { source: "db", includeNotes: true }),
-      ]);
-
-      const shadowGrids = astRes?.shadowGrids || {};
-      const calcsFormulas = astRes?.relRecords?.Calcs?.formulas || [];
-      let deletedCalcsFormulasCount = 0;
-      if (Array.isArray(calcsFormulas) && calcsFormulas.length > 0) {
-        for (let m = 0; m < 36; m++) {
-          const rowF = calcsFormulas[m + 1];
-          if (!Array.isArray(rowF)) continue;
-          if (rowF[27] === "" || rowF[29] === "") deletedCalcsFormulasCount++;
-        }
-      }
-
-      const diffs = [];
-      const diffsByTab = {};
-      const recordTabDiff = (tabName, beforeLen) => {
-        const added = diffs.length - beforeLen;
-        if (added > 0) diffsByTab[tabName] = (diffsByTab[tabName] || 0) + added;
-      };
-
-      // 1. Salaries summary rows
-      const salVals = shadowGrids.Salaries?.values || [];
-      if (salVals.length > 0) {
-        const bLen = diffs.length;
-        const salRowMap = [
-          [60, (r) => r.grossStaffCost],
-          [62, (r) => r.netDeliveryStaffCost],
-          [63, (r) => r.netNonDeliveryStaffCost],
-          [67, (r) => r.eaClaimed],
-          [68, (r) => r.erNicPayable],
-          [69, (r) => r.eaRemaining],
-          [71, (r) => r.hmrcPayable],
-          [73, (r) => r.netPayCash],
-          [74, (r) => r.hmrcCash],
-          [75, (r) => r.pensionCash],
-          [77, (r) => r.totalSalariesCash],
-        ];
-        for (let m = 0; m < 36; m++) {
-          const col0 = 11 + m * 7;
-          const got = p9Res.salariesResult?.monthlyRollups?.[m];
-          if (!got) continue;
-          for (const [row1, getter] of salRowMap) {
-            pushCellDiff_({
-              diffs,
-              tabName: "Salaries",
-              row1,
-              col0,
-              expectedVal: salVals[row1 - 1]?.[col0],
-              actualVal: getter(got),
-              tolerance,
-              ratioTolerance,
-            });
-          }
-        }
-        recordTabDiff("Salaries", bLen);
-      }
-
-      // 2. Outgoings rollup rows
-      const outgVals = shadowGrids.Outgoings?.values || [];
-      if (outgVals.length > 0) {
-        const bLen = diffs.length;
-        const outgRowMap = [
-          [6, p9Res.outgoingsResult?.R6],
-          [7, p9Res.outgoingsResult?.R7],
-          [118, p9Res.outgoingsResult?.R118],
-          [120, p9Res.outgoingsResult?.R120],
-          [122, p9Res.outgoingsResult?.R122],
-          [123, p9Res.outgoingsResult?.R123],
-          [227, p9Res.outgoingsResult?.R227],
-          [228, p9Res.outgoingsResult?.R228],
-          [273, p9Res.outgoingsResult?.R273],
-          [293, p9Res.outgoingsResult?.R293],
-        ];
-        for (let m = 0; m < 36; m++) {
-          const col0 = STMT_MONTH_COLS_36[m];
-          for (const [row1, vec] of outgRowMap) {
-            if (!Array.isArray(vec)) continue;
-            pushCellDiff_({
-              diffs,
-              tabName: "Outgoings",
-              row1,
-              col0,
-              expectedVal: outgVals[row1 - 1]?.[col0],
-              actualVal: vec[m],
-              tolerance,
-              ratioTolerance,
-            });
-          }
-        }
-        recordTabDiff("Outgoings", bLen);
-      }
-
-      // 3. Statement tabs (monthly + FY1/FY2/FY3 totals)
-      const stmtChecks = [
-        {
-          tabName: "Performance",
-          stmtRows: PERF_CHECK_ROWS,
-          ratios: PERF_RATIO_ROWS,
-          calc: p9Res.performanceResult,
-        },
-        {
-          tabName: "Dashboard",
-          stmtRows: DASH_CHECK_ROWS,
-          ratios: DASH_RATIO_ROWS,
-          calc: p9Res.dashboardResult,
-        },
-        {
-          tabName: "GPbyPL",
-          stmtRows: GP_CHECK_ROWS,
-          ratios: GP_RATIO_ROWS,
-          calc: p9Res.gpByPlResult,
-        },
-      ];
-      for (const sc of stmtChecks) {
-        const astGrid = shadowGrids[sc.tabName]?.values || [];
-        if (astGrid.length === 0) continue;
-        const bLen = diffs.length;
-        for (const row1 of sc.stmtRows) {
-          const rKey = `R${row1}`;
-          const isRatio = sc.ratios.has(row1);
-          const arr36 = sc.calc?.rows?.[rKey];
-          if (Array.isArray(arr36)) {
-            for (let m = 0; m < 36; m++) {
-              const col0 = STMT_MONTH_COLS_36[m];
-              pushCellDiff_({
-                diffs,
-                tabName: sc.tabName,
-                row1,
-                col0,
-                expectedVal: astGrid[row1 - 1]?.[col0],
-                actualVal: arr36[m],
-                tolerance,
-                ratioTolerance,
-                isRatio,
-              });
-            }
-          }
-          if (Array.isArray(sc.calc?.fyTotals)) {
-            for (let fy = 0; fy < 3; fy++) {
-              const col0 = STMT_FY_TOTAL_COLS[fy];
-              if (!Object.prototype.hasOwnProperty.call(sc.calc.fyTotals[fy] || {}, rKey)) continue;
-              pushCellDiff_({
-                diffs,
-                tabName: sc.tabName,
-                row1,
-                col0,
-                expectedVal: astGrid[row1 - 1]?.[col0],
-                actualVal: sc.calc.fyTotals[fy][rKey],
-                tolerance,
-                ratioTolerance,
-                isRatio,
-              });
-            }
-          }
-        }
-        recordTabDiff(sc.tabName, bLen);
-      }
-
-      // 4. VAT tab (monthly + FY1/FY2/FY3 sums)
-      const vatAst = shadowGrids.VAT?.values || [];
-      if (vatAst.length > 0) {
-        const bLen = diffs.length;
-        for (const row1 of VAT_CHECK_ROWS) {
-          const arr36 = p9Res.vatResult?.rows?.[`R${row1}`];
-          if (!Array.isArray(arr36)) continue;
-          for (let m = 0; m < 36; m++) {
-            const col0 = STMT_MONTH_COLS_36[m];
-            pushCellDiff_({
-              diffs,
-              tabName: "VAT",
-              row1,
-              col0,
-              expectedVal: vatAst[row1 - 1]?.[col0],
-              actualVal: arr36[m],
-              tolerance,
-              ratioTolerance,
-            });
-          }
-          for (let fy = 0; fy < 3; fy++) {
-            const sum12 = arr36.slice(fy * 12, fy * 12 + 12).reduce((acc, v) => acc + (toNumOrNull_(v) || 0), 0);
-            pushCellDiff_({
-              diffs,
-              tabName: "VAT",
-              row1,
-              col0: STMT_FY_TOTAL_COLS[fy],
-              expectedVal: vatAst[row1 - 1]?.[STMT_FY_TOTAL_COLS[fy]],
-              actualVal: sum12,
-              tolerance,
-              ratioTolerance,
-            });
-          }
-        }
-        recordTabDiff("VAT", bLen);
-      }
-
-      // 5. Cash tab (months 0..35 -> cols 1..36)
-      const cashAst = shadowGrids.Cash?.values || [];
-      if (cashAst.length > 0) {
-        const bLen = diffs.length;
-        for (const row1 of CASH_CHECK_ROWS) {
-          const arr36 = p9Res.cashResult?.rows?.[`R${row1}`];
-          if (!Array.isArray(arr36)) continue;
-          for (let m = 0; m < 36; m++) {
-            const col0 = m + 1;
-            pushCellDiff_({
-              diffs,
-              tabName: "Cash",
-              row1,
-              col0,
-              expectedVal: cashAst[row1 - 1]?.[col0],
-              actualVal: arr36[m],
-              tolerance,
-              ratioTolerance,
-            });
-          }
-        }
-        recordTabDiff("Cash", bLen);
-      }
-
-      const maxDiff = diffs.reduce((mx, d) => (typeof d.diff === "number" && d.diff > mx ? d.diff : mx), 0);
-      results.push({
-        clientName: c.client_name,
-        isTestClient,
-        phase9CalcMode: ctx.phase9CalcMode,
-        matched: diffs.length === 0,
-        deletedCalcsFormulasCount,
-        totalMismatchCount: diffs.length,
-        diffsByTab,
-        maxDiff: Number(maxDiff.toFixed(6)),
-        sampleDiffs: diffs.slice(0, 12),
-        error: null,
-      });
-    } catch (err) {
-      results.push({
-        clientName: c.client_name,
-        isTestClient,
-        phase9CalcMode: "unknown",
-        matched: false,
-        deletedCalcsFormulasCount: 0,
-        totalMismatchCount: 0,
-        diffsByTab: {},
-        maxDiff: 0,
-        sampleDiffs: [],
-        error: err?.message || "AST shadow parity check failed",
-      });
-    }
-  }
-
-  const productionResults = results.filter((r) => !r.isTestClient);
-  const productionDriftResults = productionResults.filter((r) => Boolean(r.error) || !r.matched);
-
+export async function runInMemoryAstShadowParityCheck() {
   return {
+    success: true,
+    retired: true,
     checkedAt: new Date().toISOString(),
-    asOfDate,
-    clientsChecked: results.length,
-    matchedClientsCount: results.filter((r) => !r.error && r.matched).length,
-    productionMismatchClientsCount: productionResults.filter((r) => !r.error && !r.matched).length,
-    testMismatchClientsCount: results.filter((r) => r.isTestClient && (!r.matched || Boolean(r.error))).length,
-    errorClientsCount: results.filter((r) => Boolean(r.error)).length,
-    productionDriftCount: productionDriftResults.length,
-    results,
+    asOfDate: getLondonDateStr_(),
+    clientsChecked: 0,
+    matchedClientsCount: 0,
+    passedCount: 0,
+    driftCount: 0,
+    productionMismatchClientsCount: 0,
+    testMismatchClientsCount: 0,
+    errorClientsCount: 0,
+    errorCount: 0,
+    skippedCount: 0,
+    productionDriftCount: 0,
+    results: [],
   };
 }
 
@@ -682,7 +414,7 @@ export async function runInMemoryAstShadowParityCheck({
 export async function collectAndPersistPhase9BurnInTelemetry({
   sb = null,
   includeLiveSheets = true,
-  includeAstShadow = true,
+  includeAstShadow = false,
 } = {}) {
   const supabase = sb || getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");

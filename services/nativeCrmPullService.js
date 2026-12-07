@@ -44,7 +44,7 @@ import {
   normalizeVirtualMasterGrid,
   defaultSleepMs,
 } from "./nativeConnectorUtils.js";
-import { dateToSerial } from "./gasRuntime/sheetValueUtils.js";
+import { dateToSerial } from "./utils/sheetValueUtils.js";
 
 // ============================================================================
 // CONSTANTS & GUARD THRESHOLDS (100% VERBATIM 6_Routing_Logic.gs:72-208)

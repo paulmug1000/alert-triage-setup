@@ -15,17 +15,17 @@
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSheetsClient } from "./sheetsClient.js";
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
-import { dateToSerial, serialToDate, formatGasDate } from "./gasRuntime/sheetValueUtils.js";
-import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
+import { dateToSerial, serialToDate, formatGasDate } from "./utils/sheetValueUtils.js";
 import {
+  compactGrid2D,
   utcDateToSerial,
-  serialToYMD,
-  eomonthSerial,
-  edateSerial,
+  serialToYmdTuple as serialToYMD,
+  strictEomonthSerial as eomonthSerial,
+  strictEdateSerial as edateSerial,
   datedifSerial,
   roundHalfAwayFromZero,
   parseDateValueString,
-} from "./gasRuntime/clientFormulaEngine.js";
+} from "./utils/sheetPrimitives.js";
 import {
   parseInvFromAppGrid,
   parseJnlsFromAppGrid,
@@ -4124,20 +4124,13 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
       ? Promise.resolve(clientKeyInfoGrid)
       : (async () => {
         try {
-          const { loadNativeClientTabRecordsBatch } = await import("./nativeClientCalcService.js");
-          const kiMap = await loadNativeClientTabRecordsBatch(ctx, ["KeyInfo"], {
-            source: "db",
-            valuesOnly: true,
-            skipDerivedHydration: true,
-          });
-          if (Array.isArray(kiMap?.KeyInfo?.values_grid)) {
-            return kiMap.KeyInfo.values_grid;
+          const { loadTenantKeyInfo, projectTenantKeyInfoToClientKeyInfoGrid } = await import("./tenantKeyInfoService.js");
+          const tki = await loadTenantKeyInfo(ctx.clientId || ctx.clientName);
+          if (tki) {
+            const kiGrid = projectTenantKeyInfoToClientKeyInfoGrid(tki);
+            if (Array.isArray(kiGrid) && kiGrid.length > 0) return kiGrid;
           }
         } catch (_) { }
-        if (!ctx?.gridStorageRetired && ctx?.stage1ReadMode !== "pure_entity") {
-          const kiRec = await getOrLoadVirtualTabGrid_(ctx, "client", "KeyInfo", null, { valuesOnly: true }).catch(() => null);
-          return Array.isArray(kiRec?.values_grid) ? kiRec.values_grid : [];
-        }
         return [];
       })(),
   ]);

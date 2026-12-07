@@ -363,7 +363,7 @@ async function renameKeyedTenantTables_({
     summary.tablesUpdated.push(table);
   }
 
-  for (const table of ["sync_schedules", "master_sheet_grids"]) {
+  for (const table of ["sync_schedules"]) {
     const { error: byIdErr } = await sb
       .from(table)
       .update({ client_name: newClientName })
@@ -610,35 +610,7 @@ async function updateKeyInfoGridsAndSheets_({
   newClientName,
   summary,
 }) {
-  const { data: keyInfoRows, error } = await sb
-    .from("master_sheet_grids")
-    .select("id, sheet_role, values_grid, formulas_grid")
-    .eq("client_id", clientRow.id)
-    .eq("tab_name", "KeyInfo");
-
-  if (error) {
-    summary.warnings.push(`KeyInfo grid lookup warning: ${error.message}`);
-  } else {
-    for (const row of keyInfoRows || []) {
-      const nextVals = patchGridB1Cell_(row.values_grid, newClientName);
-      const nextFormulas = clearGridB1FormulaCell_(row.formulas_grid);
-      if (!nextVals.changed && !nextFormulas.changed) continue;
-      const patch = {};
-      if (nextVals.changed) patch.values_grid = nextVals.grid;
-      if (nextFormulas.changed) patch.formulas_grid = nextFormulas.grid;
-      const { error: updErr } = await sb
-        .from("master_sheet_grids")
-        .update(patch)
-        .eq("id", row.id);
-      if (updErr) {
-        summary.warnings.push(`KeyInfo (${row.sheet_role}) grid update warning: ${updErr.message}`);
-      } else {
-        summary.keyInfoTabsUpdated.push(row.sheet_role);
-      }
-    }
-  }
-
-  // Also update embedded KeyInfo grids inside native Phase 4/5/6 relational configs
+  // Update embedded KeyInfo grids inside native Phase 4/5/6 relational configs
   try {
     const [{ data: masterSyncCfg }, { data: finCfg }, { data: reconCfg }] = await Promise.all([
       sb
@@ -753,13 +725,13 @@ async function rewriteTriageRedisAndBustCaches_({
       m.invalidateClientRelationalFinancialsCache?.(oldClientName);
       m.invalidateClientRelationalFinancialsCache?.(newClientName);
     }).catch(() => {}),
-    import("./nativeClientCalcService.js").then((m) => {
-      m.invalidateClientNativeCalcCache?.(oldClientName);
-      m.invalidateClientNativeCalcCache?.(newClientName);
+    import("./relationalMasterService.js").then((m) => {
+      m.invalidateClientRelationalMasterCache?.(oldClientName);
+      m.invalidateClientRelationalMasterCache?.(newClientName);
     }).catch(() => {}),
     import("./nativeMasterComparisonService.js").then((m) => {
-      m.invalidateClientMasterCompCache?.(oldClientName);
-      m.invalidateClientMasterCompCache?.(newClientName);
+      m.invalidateClientNativeMasterCompCache?.(oldClientName);
+      m.invalidateClientNativeMasterCompCache?.(newClientName);
     }).catch(() => {}),
   ]);
 

@@ -23,7 +23,7 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { colLetterToNum, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
-import { normalizeCellForStorage } from "./gasRuntime/sheetValueUtils.js";
+import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import {

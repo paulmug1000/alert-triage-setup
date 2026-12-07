@@ -16,7 +16,6 @@ const { invalidateSheetContextCache } = await import("../../services/masterEngin
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const { invalidateTenantKeyInfoCache, computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateMasterEngineCache } = await import("../../services/masterEngineCore.js");
-const { invalidateClientNativeCalcCache } = await import("../../services/nativeClientCalcService.js");
 const { memoryCache } = await import("../../services/cacheService.js");
 const { invalidateTemplateStylesCache } = await import("../../services/mgmtRepEngine.js");
 const { saveIntegrationTokens } = await import("../../services/vaultService.js");
@@ -57,7 +56,6 @@ function clearAllCaches() {
   invalidateClientRelationalFinancialsCache();
   invalidateTenantKeyInfoCache();
   invalidateMasterEngineCache();
-  invalidateClientNativeCalcCache();
   invalidateTemplateStylesCache();
   if (typeof memoryCache?.clear === "function") memoryCache.clear();
 }
@@ -585,7 +583,6 @@ test("Cat19.1B: Overhead checkboxes stay anchored to category names when new acc
     mkOutgoing(19132, 127, "605 - Mid Inserted Marketing", 0, 0, 120),
     mkOutgoing(19133, 132, "615 - Mid Inserted Legal", 0, 0, 90),
   ]);
-  invalidateClientNativeCalcCache(f.clientName);
 
   const { req: m2GetReq, res: m2GetRes } = createMockReqRes({
     sessionUser: ADMIN_USER,
@@ -632,7 +629,6 @@ test("Cat19.1B: Overhead checkboxes stay anchored to category names when new acc
   await h.supabase.from("pulse_outgoing_items").insert([
     mkOutgoing(19134, 129, "0000 - Concurrent Top Shift", 0, 0, 10),
   ]);
-  invalidateClientNativeCalcCache(f.clientName);
 
   const { req: addBudReq, res: addBudRes } = createMockReqRes({
     sessionUser: ADMIN_USER,

@@ -31,7 +31,7 @@ import {
 } from "../utils/helpers.js";
 import { matchesClientName } from "./userPermissions.js";
 import { logClaudeUsage_ } from "./systemConfig.js";
-import { toSerialOrNull } from "./gasRuntime/masterFormulaEngine.js";
+import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import {
   resolveInvoiceJobRowsForVat_,
   hasNonZeroMoney_,

@@ -847,10 +847,20 @@ export async function fetchOverheadTransactionContext_(sheets, {
         loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
       ]);
       let targetColIdx = -1;
-      if (sbCtx?.stage1ReadMode === "pure_entity" && Array.isArray(tki?.fyCalendar?.months)) {
-        const mIdx = tki.fyCalendar.months.findIndex((m) => m?.ym === reportMonthKey);
-        if (mIdx >= 0 && mIdx < 36) {
-          targetColIdx = mIdx < 12 ? 6 + mIdx : mIdx < 24 ? 21 + (mIdx - 12) : 36 + (mIdx - 24);
+      const row0Map =
+        inpBundle?.nbToFindRecord?.outgoings_rollups?.rows?.["0"] ||
+        inpBundle?.rollups?._outgoingsRollups?.rows?.["0"] ||
+        inpBundle?.nbRecord?.outgoings_rollups?.rows?.["0"] ||
+        null;
+      if (row0Map && typeof row0Map === "object") {
+        for (const [ck, hv] of Object.entries(row0Map)) {
+          if (parseHeaderToMonthKeyLocal_(hv) === reportMonthKey) {
+            const parsedC = Number(ck);
+            if (Number.isInteger(parsedC) && parsedC >= 1) {
+              targetColIdx = parsedC;
+              break;
+            }
+          }
         }
       }
       let outgGrid = null;
@@ -863,18 +873,23 @@ export async function fetchOverheadTransactionContext_(sheets, {
             break;
           }
         }
-        if (targetColIdx === -1 && Array.isArray(tki?.fyCalendar?.months)) {
-          const mIdx = tki.fyCalendar.months.findIndex((m) => m?.ym === reportMonthKey);
-          if (mIdx >= 0 && mIdx < 36) {
-            targetColIdx = mIdx < 12 ? 6 + mIdx : mIdx < 24 ? 21 + (mIdx - 12) : 36 + (mIdx - 24);
-          }
+      }
+      if (targetColIdx === -1 && Array.isArray(tki?.fyCalendar?.months)) {
+        const mIdx = tki.fyCalendar.months.findIndex((m) => m?.ym === reportMonthKey);
+        if (mIdx >= 0 && mIdx < 36) {
+          targetColIdx = mIdx < 12 ? 6 + mIdx : mIdx < 24 ? 21 + (mIdx - 12) : 36 + (mIdx - 24);
         }
       }
 
+      const row299Map =
+        inpBundle?.nbToFindRecord?.outgoings_rollups?.rows?.["299"] ||
+        inpBundle?.rollups?._outgoingsRollups?.rows?.["299"] ||
+        inpBundle?.nbRecord?.outgoings_rollups?.rows?.["299"] ||
+        null;
       const rawCell =
         targetColIdx !== -1
           ? (
-              inpBundle?.nbRecord?.outgoings_rollups?.rows?.["299"]?.[String(targetColIdx)] ||
+              row299Map?.[String(targetColIdx)] ||
               (outgGrid?.[299]?.[targetColIdx]) ||
               ""
             )

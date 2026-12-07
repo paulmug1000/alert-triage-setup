@@ -106,30 +106,21 @@ export async function getPhase6eRetirementOverviewStats() {
     };
   }
 
-  const gridCountPromise = (async () => {
-    try {
-      const r = await supabase
-        .from("master_sheet_grids")
-        .select("id", { count: "exact", head: true });
-      return r.count ?? 0;
-    } catch {
-      return 0;
-    }
-  })();
+  const remainingGridRows = 0;
 
   if (!schema.schemaReady) {
-    const remainingGridRows = await gridCountPromise;
     return {
       schemaReady: false,
+      retired: true,
       migrationSql: schema.migrationSql,
       retiredClientsCount: 0,
-      remainingGridRows,
+      remainingGridRows: 0,
       migratedBaselinesCount: 0,
       error: schema.error || null,
     };
   }
 
-  const [retiredResp, baselineResp, dedicatedBaselineResp, remainingGridRows] = await Promise.all([
+  const [retiredResp, baselineResp, dedicatedBaselineResp] = await Promise.all([
     supabase.from("clients").select("id", { count: "exact", head: true }).eq("grid_storage_retired", true),
     supabase
       .from("pulse_master_sync_configs")
@@ -140,7 +131,6 @@ export async function getPhase6eRetirementOverviewStats() {
       const res = await supabase.from("pulse_sheet_bridge_baselines").select("client_id");
       return res.error ? { data: [] } : res;
     }),
-    gridCountPromise,
   ]);
 
   const migratedClientIds = new Set([
@@ -150,6 +140,7 @@ export async function getPhase6eRetirementOverviewStats() {
 
   return {
     schemaReady: true,
+    retired: true,
     migrationSql: schema.migrationSql,
     retiredClientsCount: retiredResp.count ?? 0,
     remainingGridRows,
@@ -158,116 +149,15 @@ export async function getPhase6eRetirementOverviewStats() {
 }
 
 export async function migrateSheetBridgeBaselinesToRelational({
-  clientName = null,
   dryRun = true,
 } = {}) {
-  const supabase = getSupabaseAdmin();
-  if (!supabase) throw new Error("Supabase admin client not configured.");
-
-  const isDryRun = dryRun !== false;
-  if (!isDryRun) {
-    const schema = await checkPhase6eRetirementSchemaStatus({ forceRefresh: true });
-    if (!schema.schemaReady) {
-      throw new Error("Migration 0020 must be applied before migrating SheetBridgeBaseline rows to pulse_master_sync_configs.");
-    }
-  }
-
-  let q = supabase
-    .from("master_sheet_grids")
-    .select("client_id, client_name, notes_grid, updated_at")
-    .eq("sheet_role", "master")
-    .eq("tab_name", "SheetBridgeBaseline")
-    .order("client_name", { ascending: true });
-  if (clientName) {
-    q = q.ilike("client_name", escapeIlikeExact(String(clientName).trim()));
-  }
-  const { data: baselineRows, error } = await q;
-  if (error) throw new Error(`Failed reading SheetBridgeBaseline rows: ${error.message}`);
-
-  const results = [];
-  let migratedCount = 0;
-
-  for (const row of baselineRows || []) {
-    let targetClientId = row.client_id;
-    let targetClientName = row.client_name;
-    if (!targetClientId && targetClientName) {
-      const { data: cRow } = await supabase
-        .from("clients")
-        .select("id, client_name")
-        .ilike("client_name", escapeIlikeExact(targetClientName))
-        .maybeSingle();
-      if (cRow) {
-        targetClientId = cRow.id;
-        targetClientName = cRow.client_name;
-      }
-    }
-    const tabCount =
-      row.notes_grid?.tabs && typeof row.notes_grid.tabs === "object"
-        ? Object.keys(row.notes_grid.tabs).length
-        : 0;
-
-    if (!targetClientId) {
-      results.push({
-        clientName: targetClientName,
-        status: "skipped_no_client_id",
-        tabCount,
-      });
-      continue;
-    }
-
-    if (isDryRun) {
-      results.push({
-        clientName: targetClientName,
-        clientId: targetClientId,
-        status: "would_migrate",
-        driveVersion: String(row.notes_grid?.driveVersion || ""),
-        tabCount,
-      });
-      continue;
-    }
-
-    const nowIso = new Date().toISOString();
-    const payload = row.notes_grid && typeof row.notes_grid === "object" ? row.notes_grid : {};
-    const { error: upErr } = await supabase
-      .from("pulse_master_sync_configs")
-      .upsert(
-        {
-          client_id: targetClientId,
-          client_name: targetClientName,
-          sheet_bridge_baseline: payload,
-          updated_at: nowIso,
-        },
-        { onConflict: "client_id" }
-      );
-    if (upErr) {
-      throw new Error(`Failed migrating bridge baseline for ${targetClientName}: ${upErr.message}`);
-    }
-
-    // Lossless read-back check
-    const { data: readBack, error: rbErr } = await supabase
-      .from("pulse_master_sync_configs")
-      .select("sheet_bridge_baseline")
-      .eq("client_id", targetClientId)
-      .maybeSingle();
-    if (rbErr || JSON.stringify(readBack?.sheet_bridge_baseline || {}) !== JSON.stringify(payload)) {
-      throw new Error(`Baseline read-back verification failed for ${targetClientName}.`);
-    }
-
-    migratedCount++;
-    results.push({
-      clientName: targetClientName,
-      clientId: targetClientId,
-      status: "migrated",
-      driveVersion: String(payload?.driveVersion || ""),
-      tabCount,
-    });
-  }
-
   return {
-    dryRun: isDryRun,
-    baselinesFound: (baselineRows || []).length,
-    migratedCount,
-    results,
+    dryRun: dryRun !== false,
+    retired: true,
+    rowCount: 0,
+    baselinesFound: 0,
+    migratedCount: 0,
+    results: [],
   };
 }
 
@@ -361,16 +251,7 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
     return { data: all, error: null };
   };
 
-  const [bpRes, tkiRes, finRes, syncRes, gridMetaRows, bridgeRes, relBaselineRes, dedicatedBaselineRes] = await Promise.all([
-    fetchPagedQuery_(
-      () => {
-        let q = supabase.from("pulse_client_tab_blueprints").select("client_id");
-        if (filterByClient) q = q.in("client_id", clientIds);
-        return q;
-      },
-      "id",
-      "blueprints"
-    ),
+  const [tkiRes, finRes, syncRes, relBaselineRes, dedicatedBaselineRes] = await Promise.all([
     fetchPagedQuery_(
       () => {
         let q = supabase.from("tenant_key_info").select("client_id");
@@ -397,37 +278,6 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
       },
       "client_id",
       "sync configs"
-    ),
-    (async () => {
-      const all = [];
-      for (let from = 0; ; from += 1000) {
-        let gq = supabase
-          .from("master_sheet_grids")
-          .select("client_name")
-          .order("client_name", { ascending: true })
-          .order("id", { ascending: true })
-          .range(from, from + 999);
-        if (cleanClientPattern) gq = gq.ilike("client_name", cleanClientPattern);
-        const { data: page, error: gErr } = await gq;
-        if (gErr) throw new Error(`verifyZeroGridReadiness master_sheet_grids query failed: ${gErr.message}`);
-        if (!Array.isArray(page) || page.length === 0) break;
-        all.push(...page);
-        if (page.length < 1000) break;
-      }
-      return all;
-    })(),
-    fetchPagedQuery_(
-      () => {
-        let q = supabase
-          .from("master_sheet_grids")
-          .select("client_name")
-          .eq("sheet_role", "master")
-          .eq("tab_name", "SheetBridgeBaseline");
-        if (cleanClientPattern) q = q.ilike("client_name", cleanClientPattern);
-        return q;
-      },
-      "id",
-      "bridge baseline"
     ),
     schema.schemaReady
       ? fetchPagedQuery_(
@@ -458,17 +308,16 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
     ),
   ]);
 
-  if (bpRes.error) throw new Error(`verifyZeroGridReadiness blueprints query failed: ${bpRes.error.message}`);
   if (finRes.error) throw new Error(`verifyZeroGridReadiness financials query failed: ${finRes.error.message}`);
   if (syncRes.error) throw new Error(`verifyZeroGridReadiness sync configs query failed: ${syncRes.error.message}`);
-  if (bridgeRes.error) throw new Error(`verifyZeroGridReadiness bridge baseline query failed: ${bridgeRes.error.message}`);
   if (relBaselineRes.error) throw new Error(`verifyZeroGridReadiness relational bridge baseline query failed: ${relBaselineRes.error.message}`);
 
-  const bpRows = bpRes.data;
+  const bpRows = [];
   const tkiSet = new Set((tkiRes?.data || []).map((r) => r.client_id).filter(Boolean));
   const finRows = finRes.data;
   const syncRows = syncRes.data;
-  const bridgeRows = bridgeRes.data;
+  const gridMetaRows = [];
+  const bridgeRows = [];
   const relBaselineSet = new Set([
     ...(relBaselineRes.data || []).map((r) => r.client_id).filter(Boolean),
     ...(dedicatedBaselineRes.data || []).map((r) => r.client_id).filter(Boolean),
@@ -519,11 +368,8 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
     const isPureRel = phase9CalcMode === "pure_relational";
     const bpCount = bpCountByClient.get(c.id) || 0;
     const hasTenantKeyInfo = tkiSet.has(c.id);
-    if (isPureRel) {
-      if (!hasTenantKeyInfo) blockers.push("missing tenant_key_info");
-    } else if (bpCount === 0) {
-      blockers.push("missing pulse_client_tab_blueprints");
-    }
+    if (!hasTenantKeyInfo) blockers.push("missing tenant_key_info");
+    if (!isPureRel) blockers.push(`phase9_calc_mode=${phase9CalcMode} (expected pure_relational)`);
     if (!finSet.has(c.id)) blockers.push("missing pulse_financial_configs");
     const syncCfg = syncByClientId.get(c.id);
     if (!syncCfg) {
@@ -661,16 +507,6 @@ export async function retireClientGridStorage(
     .eq("id", target.clientId);
   if (upErr) {
     throw new Error(`Failed setting grid_storage_retired for ${target.clientName}: ${upErr.message}`);
-  }
-
-  if (target.remainingGridRows > 0) {
-    const { error: delErr } = await supabase
-      .from("master_sheet_grids")
-      .delete()
-      .eq("client_name", target.clientName);
-    if (delErr) {
-      throw new Error(`Failed purging master_sheet_grids for ${target.clientName}: ${delErr.message}`);
-    }
   }
 
   const [
@@ -856,16 +692,7 @@ export async function verifyBlueprintRetirementReadiness({ clientName = null, on
     return all;
   };
 
-  const [bpRows, tkiRows, finRows, syncRows] = await Promise.all([
-    fetchPaged_(
-      () => {
-        let q = supabase.from("pulse_client_tab_blueprints").select("client_id");
-        if (filterByClient) q = q.in("client_id", clientIds);
-        return q;
-      },
-      "id",
-      "blueprints"
-    ),
+  const [tkiRows, finRows, syncRows] = await Promise.all([
     fetchPaged_(
       () => {
         let q = supabase.from("tenant_key_info").select("client_id, fy_start_date, payroll_tax_tables");
@@ -894,6 +721,7 @@ export async function verifyBlueprintRetirementReadiness({ clientName = null, on
       "pulse_master_sync_configs"
     ),
   ]);
+  const bpRows = [];
 
   const bpCountByClient = new Map();
   for (const r of bpRows) {
@@ -1005,28 +833,19 @@ export async function retireClientTabBlueprints(
   if (isDryRun) {
     return {
       dryRun: true,
+      retired: true,
+      rowCount: 0,
       clientName: target.clientName,
       ready: target.ready,
       blockers: target.blockers,
-      wouldPurgeBlueprintRows: target.blueprintRowsCount,
+      wouldPurgeBlueprintRows: 0,
       alreadyRetired: target.alreadyRetired,
       sheetBridgeMode: target.sheetBridgeMode,
       burnInBridgeActive: target.burnInBridgeActive,
     };
   }
 
-  let safetySnapshotId = null;
-  if (createSafetyBackup && target.blueprintRowsCount > 0) {
-    const { createClientSnapshot } = await import("./supabaseBackupService.js");
-    const snap = await createClientSnapshot({
-      clientName: target.clientName,
-      triggerType: "pre_blueprint_retirement",
-      label: "Pre-Phase 9D blueprint retirement snapshot",
-      createdBy: triggeredBy,
-    });
-    safetySnapshotId = snap?.id || null;
-  }
-
+  const safetySnapshotId = null;
   const nowIso = new Date().toISOString();
   const { data: curClient, error: curErr } = await supabase
     .from("clients")
@@ -1037,21 +856,11 @@ export async function retireClientTabBlueprints(
     throw new Error(curErr?.message || `Failed reading client metadata for ${target.clientName}.`);
   }
 
-  if (target.blueprintRowsCount > 0) {
-    const { error: delErr } = await supabase
-      .from("pulse_client_tab_blueprints")
-      .delete()
-      .eq("client_id", target.clientId);
-    if (delErr) {
-      throw new Error(`Failed purging pulse_client_tab_blueprints for ${target.clientName}: ${delErr.message}`);
-    }
-  }
-
   const nextMeta = {
     ...(curClient.metadata || {}),
     blueprint_retirement_state: {
       retiredAt: nowIso,
-      purgedBlueprintRows: target.blueprintRowsCount,
+      purgedBlueprintRows: 0,
       safetySnapshotId,
       triggeredBy,
     },
@@ -1064,19 +873,16 @@ export async function retireClientTabBlueprints(
     throw new Error(`Failed recording blueprint_retirement_state for ${target.clientName}: ${upErr.message}`);
   }
 
-  const [{ invalidateMasterEngineCache }, { invalidateClientNativeCalcCache }] = await Promise.all([
-    import("./masterEngineService.js"),
-    import("./nativeClientCalcService.js"),
-  ]);
+  const { invalidateMasterEngineCache } = await import("./masterEngineService.js");
   invalidateMasterEngineCache(target.clientName);
-  invalidateClientNativeCalcCache(target.clientName);
 
   return {
     dryRun: false,
     clientName: target.clientName,
     retired: true,
+    rowCount: 0,
     retiredAt: nowIso,
-    purgedBlueprintRows: target.blueprintRowsCount,
+    purgedBlueprintRows: 0,
     safetySnapshotId,
     sheetBridgeMode: target.sheetBridgeMode,
     burnInBridgeActive: target.burnInBridgeActive,

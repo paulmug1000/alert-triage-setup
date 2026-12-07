@@ -14,7 +14,12 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export const RETIRED_TABLES = new Set(["client_tab_records"]);
+export const RETIRED_TABLES = new Set([
+  "client_tab_records",
+  "pulse_client_tab_blueprints",
+  "master_sheet_grids",
+  "pulse_master_comparisons",
+]);
 
 export const HIGH_VOLUME_TABLES = new Set([
   "pulse_jobs",
@@ -30,8 +35,6 @@ export const HIGH_VOLUME_TABLES = new Set([
 
 export const WIDE_JSONB_TABLES = new Set([
   "pulse_master_sync_configs",
-  "pulse_client_tab_blueprints",
-  "master_sheet_grids",
 ]);
 
 function stripSqlComments(sql) {

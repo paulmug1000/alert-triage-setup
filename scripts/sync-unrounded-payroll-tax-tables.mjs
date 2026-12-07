@@ -178,7 +178,6 @@ async function main() {
   const { buildKeyInfoPayrollCurrencyFormatRequests } = await import("../services/masterEngineAdminService.js");
   const { recalculateClientPureRelational } = await import("../services/calcEngine/pureRelationalCalcEngine.js");
   const { invalidatePmaClientCache } = await import("../services/cacheService.js");
-  const { invalidateClientNativeCalcCache } = await import("../services/nativeClientCalcService.js");
 
   const { rawSheets } = getPrimaryRawGoogleClients();
   const supabase = getSupabaseAdmin();
@@ -368,7 +367,6 @@ async function main() {
       if (client.status === "live" && client.phase9_calc_mode === "pure_relational") {
         if (opts.apply) {
           invalidateTenantKeyInfoCache(client.client_name, cid);
-          invalidateClientNativeCalcCache();
           await recalculateClientPureRelational({
             clientId: cid,
             clientName: client.client_name,

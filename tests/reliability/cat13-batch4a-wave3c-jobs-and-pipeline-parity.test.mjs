@@ -276,6 +276,7 @@ test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFie
     sheet_child_row_count: 0,
     customer_name: "JC Pipe Co",
     job_name: "JC Pipe Deal",
+    project_code: "",
     is_job_costing: true,
     likelihood_pct: 0.5,
     jc_likelihood_input: 0.5,
@@ -428,6 +429,7 @@ test("Cat13.2 (Jobs H1, H2, H4, H10, M7, M10): empty pure_relational header synt
     (c) => c.tab_name !== "Confirmed" && c.tab_name !== "Pipeline"
   );
   // Ensure KeyInfo!D16 = "No" so [split] guard is tested
+  f.tables.tenant_key_info[0].uneven_split = "No";
   const kiTab = (f.tables.pulse_tab_configs || []).find((c) => c.tab_name === "KeyInfo");
   if (kiTab?.values_grid?.[15]) {
     kiTab.values_grid[15][3] = "No";
@@ -624,6 +626,7 @@ test("Cat13.2 (Jobs H1, H2, H4, H10, M7, M10): empty pure_relational header synt
 
 test("Cat13.3 (Jobs C6, H9, H12, M4): Pipeline copied/already-confirmed rowDelta & text cols, and slotless job/VarRet delete", async () => {
   const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.tenant_key_info[0].crm_tool = "None";
   // Set Pipeline job sheet_row_num = 9 (shifted from stale UI row 4), give fg:0:107 formula
   const pipeJob = f.tables.pulse_jobs.find((j) => j.id === f.jobPipeId);
   pipeJob.sheet_row_num = 9;

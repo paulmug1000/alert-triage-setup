@@ -39,7 +39,7 @@ const {
   saveClientCashBankBreakdownMonth,
   deleteClientCashBankBreakdownMonth,
 } = await import("../../services/cashBankBreakdownService.js");
-const { formatCellForDisplay } = await import("../../services/gasRuntime/sheetValueUtils.js");
+const { formatCellForDisplay } = await import("../../services/utils/sheetValueUtils.js");
 const {
   getSetupProcessTemplate,
 } = await import("../../services/setupService.js");

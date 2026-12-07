@@ -35,8 +35,8 @@ import {
   invalidateClientRelationalReconCache,
 } from "./relationalReconService.js";
 import { NativeGridTab } from "./nativeGridWorkspace.js";
-import { compactGrid2D } from "./gasRuntime/masterFormulaEngine.js";
-import { normalizeCellForStorage, dateToSerial, formatGasDate } from "./gasRuntime/sheetValueUtils.js";
+import { compactGrid2D } from "./utils/sheetPrimitives.js";
+import { normalizeCellForStorage, dateToSerial, formatGasDate } from "./utils/sheetValueUtils.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
 import { runNativeRevenueComparisonDirect } from "./nativeAccountingPullService.js";
 import { computePushOutgoingsGridEdits_ } from "./nativeOutgoingsSyncService.js";
@@ -55,7 +55,6 @@ export const MASTER_AUX_COL_BY_TAB = Object.freeze({
   Year0Data: "master_year0_data_grid",
   RevComp: "master_rev_comp_grid",
   StarterPL: "master_starter_pl_grid",
-  StarterInv: "master_starter_inv_grid",
   MgmtRep: "master_mgmt_rep_grid",
 });
 
@@ -129,7 +128,7 @@ export async function checkPhase6NativeSyncSchemaStatus({ forceRefresh = false }
     supabase
       .from("pulse_master_sync_configs")
       .select(
-        "master_year0_data_grid, master_year0_formulas_grid, master_rev_comp_grid, master_starter_pl_grid, master_starter_inv_grid, master_mgmt_rep_grid, sync_orchestrator_backfilled_at"
+        "master_year0_data_grid, master_year0_formulas_grid, master_rev_comp_grid, master_starter_pl_grid, master_mgmt_rep_grid, sync_orchestrator_backfilled_at"
       )
       .limit(1),
   ]);
@@ -561,109 +560,18 @@ export async function backfillClientNativeSync(clientName) {
 
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx?.clientId) throw new Error(`Client "${clientName}" not found.`);
-  if (ctx.gridStorageRetired) {
-    const supa = getSupabaseAdmin();
-    const [aCnt, eCnt, cfgRes] = await Promise.all([
-      supa.from("pulse_automation_logs").select("id", { count: "exact", head: true }).eq("client_id", ctx.clientId),
-      supa.from("pulse_execution_logs").select("id", { count: "exact", head: true }).eq("client_id", ctx.clientId),
-      supa.from("pulse_master_sync_configs").select("master_year0_data_grid, master_rev_comp_grid, master_mgmt_rep_grid").eq("client_id", ctx.clientId).maybeSingle(),
-    ]);
-    return {
-      clientName: ctx.clientName,
-      skippedRetired: true,
-      autoLogsCount: aCnt.count ?? 0,
-      execLogsCount: eCnt.count ?? 0,
-      auxTabsSynced: cfgRes?.data ? Object.values(cfgRes.data).filter((g) => Array.isArray(g) && g.length > 0).length : 0,
-    };
-  }
-
-  const supabase = getSupabaseAdmin();
-  const targetTabs = ["AutoLog", "GasExecLogs", ...MASTER_AUX_TABS];
-  const { data: gridRows, error: gridErr } = await supabase
-    .from("master_sheet_grids")
-    .select("tab_name, values_grid, formulas_grid")
-    .eq("client_name", ctx.clientName)
-    .eq("sheet_role", "master")
-    .in("tab_name", targetTabs);
-
-  if (gridErr) throw new Error(`Failed loading master_sheet_grids for ${ctx.clientName}: ${gridErr.message}`);
-
-  const byTab = new Map();
-  for (const r of gridRows || []) {
-    byTab.set(r.tab_name, {
-      values_grid: compactGrid2D(r.values_grid || []),
-      formulas_grid: compactGrid2D(r.formulas_grid || []),
-    });
-  }
-
-  const isAlreadyNative = ctx.syncOrchestratorMode === "native";
-  let autoLogsCount = 0;
-  let execLogsCount = 0;
-
-  if (!isAlreadyNative) {
-    autoLogsCount = await replaceClientAutomationLogFromGrid(ctx, byTab.get("AutoLog")?.values_grid || []);
-    execLogsCount = await replaceClientExecutionLogsFromGrid(ctx, byTab.get("GasExecLogs")?.values_grid || []);
-  } else {
-    const [aCnt, eCnt] = await Promise.all([
-      supabase.from("pulse_automation_logs").select("id", { count: "exact", head: true }).eq("client_id", ctx.clientId),
-      supabase.from("pulse_execution_logs").select("id", { count: "exact", head: true }).eq("client_id", ctx.clientId),
-    ]);
-    autoLogsCount = aCnt.count ?? 0;
-    execLogsCount = eCnt.count ?? 0;
-  }
-
-  const nowIso = new Date().toISOString();
-  const y0Rec = byTab.get("Year0Data");
-  const cfgPatch = {
-    client_id: ctx.clientId,
-    client_name: ctx.clientName,
-    sync_orchestrator_backfilled_at: nowIso,
-    updated_at: nowIso,
-  };
-
-  if (!isAlreadyNative) {
-    cfgPatch.master_year0_data_grid = y0Rec?.values_grid || [];
-    cfgPatch.master_year0_formulas_grid = y0Rec?.formulas_grid?.length ? y0Rec.formulas_grid : (y0Rec?.values_grid || []);
-    cfgPatch.master_rev_comp_grid = byTab.get("RevComp")?.values_grid || [];
-    cfgPatch.master_starter_pl_grid = byTab.get("StarterPL")?.values_grid || [];
-    cfgPatch.master_starter_inv_grid = byTab.get("StarterInv")?.values_grid || [];
-    cfgPatch.master_mgmt_rep_grid = byTab.get("MgmtRep")?.values_grid || [];
-  }
-
-  const { error: cfgErr } = await supabase
-    .from("pulse_master_sync_configs")
-    .upsert(cfgPatch, { onConflict: "client_id" });
-  if (cfgErr) throw new Error(`Failed backfilling Phase 6D aux grids for ${ctx.clientName}: ${cfgErr.message}`);
-
-  const { data: curClient, error: curClientErr } = await supabase
-    .from("clients")
-    .select("metadata")
-    .eq("id", ctx.clientId)
-    .maybeSingle();
-
-  const nextMeta = {
-    ...(curClient?.metadata || {}),
-    native_sync_state: {
-      lastBackfilledAt: nowIso,
-      autoLogsCount,
-      execLogsCount,
-      hasYear0Data: Boolean((y0Rec?.values_grid || []).length > 0),
-      hasRevComp: Boolean((byTab.get("RevComp")?.values_grid || []).length > 0),
-      hasMgmtRep: Boolean((byTab.get("MgmtRep")?.values_grid || []).length > 0),
-    },
-  };
-  if (!curClientErr && curClient) {
-    await supabase.from("clients").update({ metadata: nextMeta }).eq("id", ctx.clientId);
-  }
-
-  invalidateMasterEngineCache(ctx.clientName);
-  invalidateClientRelationalMasterCache(ctx.clientName);
-
+  const supa = getSupabaseAdmin();
+  const [aCnt, eCnt, cfgRes] = await Promise.all([
+    supa.from("pulse_automation_logs").select("id", { count: "exact", head: true }).eq("client_id", ctx.clientId),
+    supa.from("pulse_execution_logs").select("id", { count: "exact", head: true }).eq("client_id", ctx.clientId),
+    supa.from("pulse_master_sync_configs").select("master_year0_data_grid, master_rev_comp_grid, master_mgmt_rep_grid").eq("client_id", ctx.clientId).maybeSingle(),
+  ]);
   return {
     clientName: ctx.clientName,
-    autoLogsCount,
-    execLogsCount,
-    auxTabsSynced: MASTER_AUX_TABS.filter((t) => (byTab.get(t)?.values_grid || []).length > 0).length,
+    skippedRetired: true,
+    autoLogsCount: aCnt.count ?? 0,
+    execLogsCount: eCnt.count ?? 0,
+    auxTabsSynced: cfgRes?.data ? Object.values(cfgRes.data).filter((g) => Array.isArray(g) && g.length > 0).length : 0,
   };
 }
 
@@ -873,7 +781,7 @@ export async function verifyNativeSyncStateParity({
       const syncCols =
         mode === "native"
           ? "client_id, sync_orchestrator_backfilled_at"
-          : "client_id, sync_orchestrator_backfilled_at, master_year0_data_grid, master_rev_comp_grid, master_starter_pl_grid, master_starter_inv_grid, master_mgmt_rep_grid";
+          : "client_id, sync_orchestrator_backfilled_at, master_year0_data_grid, master_rev_comp_grid, master_starter_pl_grid, master_mgmt_rep_grid";
       const { data: cfg } = await supabase
         .from("pulse_master_sync_configs")
         .select(syncCols)
@@ -894,86 +802,41 @@ export async function verifyNativeSyncStateParity({
 
       const mismatches = [];
 
-      if (mode !== "native") {
-        const tabsToCheck = ["AutoLog", "GasExecLogs", ...MASTER_AUX_TABS];
-        const { data: gridRows } = await supabase
-          .from("master_sheet_grids")
-          .select("tab_name, values_grid")
-          .eq("client_name", c.client_name)
-          .eq("sheet_role", "master")
-          .in("tab_name", tabsToCheck);
-
-        const gridMap = new Map();
-        for (const r of gridRows || []) {
-          gridMap.set(r.tab_name, compactGrid2D(r.values_grid || []));
-        }
-
-        const hasLogContent = (r) =>
-          Array.isArray(r) && r.some((cell) => cell !== "" && cell !== null && cell !== undefined);
-
-        if (gridMap.has("AutoLog")) {
-          const alDbGrid = await loadClientAutomationLogGrid(ctx, { limit: 2500 });
-          const alSheet = compactGrid2D(gridMap.get("AutoLog"));
-          const hasHeader = Array.isArray(alSheet[0]) && String(alSheet[0][0] || "").trim().toLowerCase() === "timestamp";
-          const alDataRows = (hasHeader ? alSheet.slice(1) : alSheet).filter(hasLogContent).slice(0, 2500);
-          const alExpected = [AUTOLOG_HEADERS, ...alDataRows];
-          const normalizedExpected = alExpected.map((r) => [r[0] ?? "", r[1] ?? "", r[2] ?? "", r[3] ?? ""]);
-          const normalizedActual = alDbGrid.map((r) => [r[0] ?? "", r[1] ?? "", r[2] ?? "", r[3] ?? ""]);
-          mismatches.push(...compareGridsSampled_("AutoLog", normalizedExpected, normalizedActual, 4));
-        }
-
-        if (gridMap.has("GasExecLogs")) {
-          const exDbGrid = await loadClientExecutionLogGrid(ctx, { limit: 50 });
-          const exSheet = compactGrid2D(gridMap.get("GasExecLogs"));
-          const hasHeader = Array.isArray(exSheet[0]) && String(exSheet[0][0] || "").trim().toLowerCase() === "timestamp";
-          const exDataRows = (hasHeader ? exSheet.slice(1) : exSheet).filter(hasLogContent).slice(0, 50);
-          const exExpected = [GASEXECLOGS_HEADERS, ...exDataRows];
-          const normExp = exExpected.map((r) => [r[0] ?? "", r[1] ?? "", r[2] ?? "", r[3] ?? "", r[4] ?? "", r[5] ?? "", r[6] ?? ""]);
-          const normAct = exDbGrid.map((r) => [r[0] ?? "", r[1] ?? "", r[2] ?? "", r[3] ?? "", r[4] ?? "", r[5] ?? "", r[6] ?? ""]);
-          mismatches.push(...compareGridsSampled_("GasExecLogs", normExp, normAct, 4));
-        }
-
-        for (const [tabName, colName] of Object.entries(MASTER_AUX_COL_BY_TAB)) {
-          if (!gridMap.has(tabName)) continue;
-          mismatches.push(...compareGridsSampled_(tabName, gridMap.get(tabName), cfg[colName] || [], 4));
-        }
-      } else {
-        if (!cfg.sync_orchestrator_backfilled_at) {
-          mismatches.push({
-            tab: "pulse_master_sync_configs",
-            cell: "sync_orchestrator_backfilled_at",
-            rowLabel: "Backfill stamp",
-            colLabel: "6D native",
-            sheetValue: "timestamp",
-            supabaseValue: "null",
-          });
-        }
-        const [alGrid, exGrid, reconSampleRes, masterCfgProbe] = await Promise.all([
-          loadClientAutomationLogGrid(ctx, { limit: 1 }),
-          loadClientExecutionLogGrid(ctx, { limit: 1 }),
-          supabase
-            .from("bank_recon_periods")
-            .select("id, month_key")
-            .eq("client_id", ctx.clientId)
-            .limit(1),
-          supabase
-            .from("pulse_master_sync_configs")
-            .select("client_id")
-            .eq("client_id", ctx.clientId)
-            .maybeSingle(),
-        ]);
-        if (!Array.isArray(alGrid) || alGrid.length === 0) {
-          mismatches.push({ tab: "pulse_automation_logs", cell: "rows", rowLabel: "AutoLog", colLabel: "6D native", sheetValue: "Array", supabaseValue: "invalid" });
-        }
-        if (!Array.isArray(exGrid) || exGrid.length === 0) {
-          mismatches.push({ tab: "pulse_execution_logs", cell: "rows", rowLabel: "GasExecLogs", colLabel: "6D native", sheetValue: "Array", supabaseValue: "invalid" });
-        }
-        if (reconSampleRes?.error) {
-          mismatches.push({ tab: "bank_recon_periods", cell: "bundle", rowLabel: "Recon probe", colLabel: "6D native", sheetValue: "OK", supabaseValue: reconSampleRes.error.message });
-        }
-        if (masterCfgProbe?.error || !masterCfgProbe?.data?.client_id) {
-          mismatches.push({ tab: "relationalMaster", cell: "bundle", rowLabel: "Master config", colLabel: "6D native", sheetValue: "Loaded", supabaseValue: "missing" });
-        }
+      if (!cfg.sync_orchestrator_backfilled_at) {
+        mismatches.push({
+          tab: "pulse_master_sync_configs",
+          cell: "sync_orchestrator_backfilled_at",
+          rowLabel: "Backfill stamp",
+          colLabel: "6D native",
+          sheetValue: "timestamp",
+          supabaseValue: "null",
+        });
+      }
+      const [alGrid, exGrid, reconSampleRes, masterCfgProbe] = await Promise.all([
+        loadClientAutomationLogGrid(ctx, { limit: 1 }),
+        loadClientExecutionLogGrid(ctx, { limit: 1 }),
+        supabase
+          .from("bank_recon_periods")
+          .select("id, month_key")
+          .eq("client_id", ctx.clientId)
+          .limit(1),
+        supabase
+          .from("pulse_master_sync_configs")
+          .select("client_id")
+          .eq("client_id", ctx.clientId)
+          .maybeSingle(),
+      ]);
+      if (!Array.isArray(alGrid) || alGrid.length === 0) {
+        mismatches.push({ tab: "pulse_automation_logs", cell: "rows", rowLabel: "AutoLog", colLabel: "6D native", sheetValue: "Array", supabaseValue: "invalid" });
+      }
+      if (!Array.isArray(exGrid) || exGrid.length === 0) {
+        mismatches.push({ tab: "pulse_execution_logs", cell: "rows", rowLabel: "GasExecLogs", colLabel: "6D native", sheetValue: "Array", supabaseValue: "invalid" });
+      }
+      if (reconSampleRes?.error) {
+        mismatches.push({ tab: "bank_recon_periods", cell: "bundle", rowLabel: "Recon probe", colLabel: "6D native", sheetValue: "OK", supabaseValue: reconSampleRes.error.message });
+      }
+      if (masterCfgProbe?.error || !masterCfgProbe?.data?.client_id) {
+        mismatches.push({ tab: "relationalMaster", cell: "bundle", rowLabel: "Master config", colLabel: "6D native", sheetValue: "Loaded", supabaseValue: "missing" });
       }
 
       return {

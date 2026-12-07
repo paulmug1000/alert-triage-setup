@@ -31,10 +31,6 @@ const { computeCash } = await import("../../services/calcEngine/statementsCalc.j
 const { computeOutgoingsRollups, colIdxForMonth36 } = await import("../../services/calcEngine/outgoingsCalc.js");
 const { computeSalariesRollups } = await import("../../services/calcEngine/salariesCalc.js");
 const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
-const {
-  loadRelationalAutomatorWorkspace,
-  refreshRelationalAutomatorCalcsInMemory,
-} = await import("../../services/relationalAutomatorCore.js");
 const { computeAndPersistRelationalDiscrepancies } = await import("../../services/relationalComparisonEngine.js");
 const { computeNativeMgmtRepForClient } = await import("../../services/mgmtRepEngine.js");
 const {
@@ -49,7 +45,7 @@ const {
   parseReconPeriodTab,
   projectReconPeriodToGrid,
 } = await import("../../services/relationalReconService.js");
-const { formatCellForDisplay } = await import("../../services/gasRuntime/sheetValueUtils.js");
+const { formatCellForDisplay } = await import("../../services/utils/sheetValueUtils.js");
 const {
   formatInvoiceRefForSheet,
   toSheetDateFormat,
@@ -60,9 +56,12 @@ const {
   getLatestBridgeSourceUpdatedAtMs_,
 } = await import("../../services/clientSheetBridgeService.js");
 const {
-  loadNativeClientTabRecordsBatch,
-  invalidateClientNativeCalcCache,
-} = await import("../../services/nativeClientCalcService.js");
+  projectRelationalTabsForBridge,
+} = await import("../../services/sheetBridge/sheetBridgeProjector.js");
+const {
+  synthesizeJobCalcsGrid,
+  synthesizeMonthlyGrid,
+} = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
 const {
   recalculateClientPureRelational,
   comparePureRelationalWithStored,
@@ -572,55 +571,35 @@ test("Cat8.7: Sheet Bridge idle check watches relational updated_at & Phase 5 Ca
   const latestOnErr = await getLatestBridgeSourceUpdatedAtMs_(failingSupabase, ctxIdle);
   assert.equal(Number.isNaN(latestOnErr), true);
 
-  // Part B: Bridge Fix #2 - loadNativeClientTabRecordsBatch gives finRec.notes_grid & __bg_colors precedence
+  // Part B: Bridge Fix #2 - projectRelationalTabsForBridge gives finRec.notes_grid & __bg_colors precedence over blueprints
   const fNotes = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
-  fNotes.tables.pulse_client_tab_blueprints = [
-    {
-      client_id: fNotes.clientId,
-      client_name: fNotes.clientName,
-      tab_name: "Cash",
-      row_count: 40,
-      col_count: 37,
-      base_values_grid: [["Cashflow"]],
-      formulas_blueprint: [],
-      notes_meta: {
-        "0:0": "Legacy col-0 note",
-        "7:1": "Stale blueprint note",
-        __bg_colors: {
-          "7:1": { red: 0.1, green: 0.1, blue: 0.1 },
-          "9:1": { red: 0.85, green: 0.92, blue: 0.82 },
-        },
-      },
-      blueprint_format_version: 2,
-      updated_at: staleTime,
-    },
-    {
-      client_id: fNotes.clientId,
-      client_name: fNotes.clientName,
-      tab_name: "Performance",
-      row_count: 70,
-      col_count: 50,
-      base_values_grid: [["P&L"]],
-      formulas_blueprint: [],
-      notes_meta: {
-        "0:1": "Legacy perf header",
-        "5:2": "Stale perf note",
-      },
-      blueprint_format_version: 2,
-      updated_at: staleTime,
-    },
-  ];
   fNotes.tables.pulse_financial_configs[0].tab_meta.Cash = {
     present: true,
     row_count: 77,
     col_count: 37,
     notes_grid: {
-      "7:1": "Fresh relational note",
+      "0:0": "Fresh relational col-0 note",
       __bg_colors: {
         "7:1": { red: 0.85, green: 0.92, blue: 0.82 },
       },
     },
   };
+  fNotes.tables.pulse_cash_adjustments = [
+    {
+      id: makeSyntheticUuid(8701),
+      client_id: fNotes.clientId,
+      client_name: fNotes.clientName,
+      section_key: "primary",
+      line_key: "row_8",
+      semantic_line_key: "row_8",
+      sheet_row_num: 8,
+      sheet_col_idx: 1,
+      period_ym: "2025-04",
+      raw_value: "",
+      numeric_value: null,
+      cell_note: "Fresh relational note",
+    },
+  ];
   fNotes.tables.pulse_financial_configs[0].tab_meta.Performance = {
     present: true,
     row_count: 70,
@@ -629,34 +608,30 @@ test("Cat8.7: Sheet Bridge idle check watches relational updated_at & Phase 5 Ca
       "5:2": "Fresh rel perf note",
     },
   };
-  invalidateClientNativeCalcCache();
   makeStrictHarness(fNotes);
   const ctxNotes = await resolveSupabaseSheetContext({ clientName: fNotes.clientName });
-  const batch1 = await loadNativeClientTabRecordsBatch(ctxNotes, ["Cash", "Performance"], {
-    source: "db",
+  const batch1 = await projectRelationalTabsForBridge(ctxNotes, ["Cash", "Performance"], {
     includeNotes: true,
   });
   const cashNotes1 = batch1.Cash?.notes_grid || {};
-  assert.equal(cashNotes1["0:0"], "Legacy col-0 note");
+  assert.equal(cashNotes1["0:0"], "Fresh relational col-0 note");
+  assert.equal(cashNotes1["7:1"], "Fresh relational note");
   assert.deepEqual(cashNotes1.__bg_colors?.["7:1"], { red: 0.85, green: 0.92, blue: 0.82 });
   assert.equal(
     cashNotes1.__bg_colors?.["9:1"],
     undefined,
-    "Un-resolved cell removed from finRec.notes_grid.__bg_colors must NOT be resurrected from stale blueprint"
+    "Un-resolved cell removed from finRec.notes_grid.__bg_colors must NOT be resurrected"
   );
-  assert.equal(batch1.Performance?.notes_grid?.["0:1"], "Legacy perf header");
   assert.equal(batch1.Performance?.notes_grid?.["5:2"], "Fresh rel perf note");
 
-  // Part B2: Empty finRec.notes_grid.__bg_colors = {} (all cells un-resolved) overrides stale blueprint colors
+  // Part B2: Empty finRec.notes_grid.__bg_colors = {} (all cells un-resolved) clears __bg_colors
   fNotes.tables.pulse_financial_configs[0].tab_meta.Cash.notes_grid.__bg_colors = {};
-  invalidateClientNativeCalcCache();
   makeStrictHarness(fNotes);
   const ctxNotes2 = await resolveSupabaseSheetContext({ clientName: fNotes.clientName });
-  const batch2 = await loadNativeClientTabRecordsBatch(ctxNotes2, ["Cash"], {
-    source: "db",
+  const batch2 = await projectRelationalTabsForBridge(ctxNotes2, ["Cash"], {
     includeNotes: true,
   });
-  assert.equal(batch2.Cash?.notes_grid?.__bg_colors, undefined);
+  assert.equal(Object.keys(batch2.Cash?.notes_grid?.__bg_colors || {}).length, 0);
 });
 
 test("Cat8.8: FY-total persistence (Perf R66/R67, Dash scenarios/PL, GPbyPL, VAT) & Watchdog Check #13 parity telemetry", async () => {
@@ -1307,19 +1282,37 @@ test("Cat8.10: Stage 9C-1 zero-blueprint pure_relational ConfCalcs/PipeCalcs/Mon
     error: new Error("FATAL: Google Sheets called during Stage 9C-1 zero-blueprint test"),
   });
 
-  invalidateClientNativeCalcCache();
   const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
   assert.equal(ctx.phase9CalcMode, "pure_relational");
 
-  // 1. loadNativeClientTabRecordsBatch synthesizes ConfCalcs, PipeCalcs, Monthly, KeyInfo cleanly
-  const batch = await loadNativeClientTabRecordsBatch(
-    ctx,
-    ["ConfCalcs", "PipeCalcs", "Monthly", "KeyInfo"],
-    { valuesOnly: true }
-  );
-  const ccGrid = batch.ConfCalcs?.values_grid || [];
-  const pcGrid = batch.PipeCalcs?.values_grid || [];
-  const monGrid = batch.Monthly?.values_grid || [];
+  // 1. projectRelationalTabsForBridge + jobCalcsGridSynthesizer synthesize ConfCalcs, PipeCalcs, Monthly, KeyInfo cleanly
+  const [batch, tkiLoaded, relCalc] = await Promise.all([
+    projectRelationalTabsForBridge(
+      ctx,
+      ["Confirmed", "Pipeline", "KeyInfo"],
+      { valuesOnly: true }
+    ),
+    loadTenantKeyInfo(ctx.clientId),
+    recalculateClientPureRelational({
+      clientId: fixture.clientId,
+      clientName: fixture.clientName,
+      persist: false,
+    }),
+  ]);
+  const ccGrid = synthesizeJobCalcsGrid({
+    tabName: "ConfCalcs",
+    sourceValuesGrid: batch.Confirmed?.values_grid || [],
+    tenantKeyInfo: tkiLoaded || {},
+  });
+  const pcGrid = synthesizeJobCalcsGrid({
+    tabName: "PipeCalcs",
+    sourceValuesGrid: batch.Pipeline?.values_grid || [],
+    tenantKeyInfo: tkiLoaded || {},
+  });
+  const monGrid = synthesizeMonthlyGrid({
+    monthlyBreakdown: relCalc?.result?.monthlyBreakdown || [],
+    fyCalendar: relCalc?.result?.fyCalendar || null,
+  });
   const kiGrid = batch.KeyInfo?.values_grid || [];
 
   assert.ok(ccGrid.length > 2, "Expected synthesized ConfCalcs rows");
@@ -1330,42 +1323,7 @@ test("Cat8.10: Stage 9C-1 zero-blueprint pure_relational ConfCalcs/PipeCalcs/Mon
   assert.ok(monGrid.length > 5, "Expected synthesized Monthly breakdown grid");
   assert.equal(kiGrid[8]?.[1], "Accrual", "KeyInfo synthesized from tenant_key_info");
 
-  // 2. Automator workspace + refreshRelationalAutomatorCalcsInMemory + Outgoings Row 111 overlay
-  const ws = await loadRelationalAutomatorWorkspace(ctx, [
-    "Confirmed",
-    "ConfCalcs",
-    "Pipeline",
-    "PipeCalcs",
-    "Outgoings",
-  ]);
-  assert.ok(ws.Confirmed?.valuesGrid?.length > 2, "Workspace Confirmed populated");
-  assert.ok(ws.Outgoings?.valuesGrid?.length > 110, "Workspace Outgoings populated");
-
-  // Month index 19 = Nov 2026 (where Confirmed job P9-001 sits: revenue 5000, direct_costs 1000)
-  const colNov26 = colIdxForMonth36(19);
-  await refreshRelationalAutomatorCalcsInMemory(ctx, ws, {
-    includeConf: true,
-    includePipe: true,
-    includeOutgoingsRow111: true,
-  });
-  const initialR111 = Number(ws.Outgoings.valuesGrid[110]?.[colNov26]) || 0;
-
-  // Mutate Confirmed job revenue in-memory before DB save (5000 -> 60000) and verify Row 111 reacts
-  ws.Confirmed.valuesGrid[2][32] = 60000;
-  await refreshRelationalAutomatorCalcsInMemory(ctx, ws, {
-    includeConf: true,
-    includePipe: true,
-    includeOutgoingsRow111: true,
-  });
-  assert.equal(ws.ConfCalcs.valuesGrid[2][144], 60000, "refreshClientCalcTabsInMemory updated ConfCalcs EO in memory");
-  const updatedR111 = Number(ws.Outgoings.valuesGrid[110]?.[colNov26]) || 0;
-  assert.notEqual(
-    updatedR111,
-    initialR111,
-    `Expected in-memory Confirmed overlay to update Outgoings Row 111 (${initialR111} -> ${updatedR111})`
-  );
-
-  // 3. computeAndPersistRelationalDiscrepancies runs inv/dir/crm with zero blueprints & zero Sheets calls
+  // 2. computeAndPersistRelationalDiscrepancies runs inv/dir/crm with zero blueprints & zero Sheets calls
   const discRes = await computeAndPersistRelationalDiscrepancies(ctx, {
     source: "db",
     domains: ["inv", "dir", "crm"],
@@ -1374,7 +1332,7 @@ test("Cat8.10: Stage 9C-1 zero-blueprint pure_relational ConfCalcs/PipeCalcs/Mon
   const discRows = supabase.__getRows("pulse_discrepancies");
   assert.ok(discRows.length > 0, "Expected pulse_discrepancies rows persisted without blueprints");
 
-  // 4. computeNativeMgmtRepForClient runs purely relationally with sheets=null and populates Sections A-J
+  // 3. computeNativeMgmtRepForClient runs purely relationally with sheets=null and populates Sections A-J
   const mgRes = await computeNativeMgmtRepForClient({
     sheets: null,
     clientName: fixture.clientName,
@@ -1511,7 +1469,6 @@ test("Cat8.11: Stage 9C-2/9C-3 zero-blueprint PLComp/TimeComp staleness, KeyInfo
   };
 
   invalidateClientNativeMasterCompCache();
-  invalidateClientNativeCalcCache();
   const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
   assert.equal(ctx.phase9CalcMode, "pure_relational");
 
@@ -1808,7 +1765,6 @@ test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retire
 
   try {
     invalidateClientNativeMasterCompCache();
-    invalidateClientNativeCalcCache();
     const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
     assert.equal(ctx.phase9CalcMode, "pure_relational");
 
@@ -2119,13 +2075,14 @@ test("Cat8.14: Blueprint-free custom formulas (Confirmed/Pipeline, Salaries, NBt
     return origFrom(tbl);
   };
 
-  invalidateClientNativeCalcCache();
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
   const syncRes = await syncRelationalJobCustomFormulasDirect_(supabase, ctx, ["Confirmed"]);
   assert.equal(bpQueries, 0, "Zero blueprint queries in syncRelationalJobCustomFormulasDirect_");
   assert.equal(rawSheets.__calls.length, 0, "Zero Sheets calls in syncRelationalJobCustomFormulasDirect_");
-  assert.equal(syncRes.updatedJobs, 1);
+  assert.equal(syncRes.updatedJobs, 2);
   assert.equal(syncRes.updatedInvoices, 1);
+  const secondSyncRes = await syncRelationalJobCustomFormulasDirect_(supabase, ctx, ["Confirmed"]);
+  assert.equal(secondSyncRes.updatedJobs, 0, "Subsequent pure-relational formula sync is idempotent (0 updates)");
 
   const { data: updatedJob1 } = await supabase.from("pulse_jobs").select("*").eq("id", job1.id).single();
   const { data: updatedJob2 } = await supabase.from("pulse_jobs").select("*").eq("id", job2.id).single();

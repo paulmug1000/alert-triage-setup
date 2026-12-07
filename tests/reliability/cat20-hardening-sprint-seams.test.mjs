@@ -39,9 +39,8 @@ const {
   checkAndSyncClientSheetBridge,
 } = await import("../../services/clientSheetBridgeService.js");
 const {
-  loadNativeClientTabRecordsBatch,
-  invalidateClientNativeCalcCache,
-} = await import("../../services/nativeClientCalcService.js");
+  projectRelationalTabsForBridge,
+} = await import("../../services/sheetBridge/sheetBridgeProjector.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
@@ -55,27 +54,18 @@ const {
   addZeroBudgetCategoriesDirect,
 } = await import("../../services/relationalViewsService.js");
 const {
-  loadRelationalAutomatorWorkspace,
-  commitRelationalAutomatorWorkspace,
-} = await import("../../services/relationalAutomatorCore.js");
-const {
   evaluateRelationalInvDomain,
   evaluateRelationalDirDomain,
   invalidateClientRelationalDiscrepanciesCache,
 } = await import("../../services/relationalComparisonEngine.js");
 const {
-  evaluateInvComp,
-  evaluateInvDashList,
-  evaluateDirDashList,
-  evaluateDirComp,
   todaySerial,
   edateSerial,
-} = await import("../../services/gasRuntime/masterFormulaEngine.js");
+} = await import("../../services/utils/sheetPrimitives.js");
 
 function clearAllCaches_() {
   invalidateMasterEngineCache();
   invalidateSheetContextCache();
-  invalidateClientNativeCalcCache();
   invalidateClientRelationalFinancialsCache();
   invalidateClientRelationalMasterCache();
   invalidateTenantKeyInfoCache();
@@ -167,8 +157,7 @@ test("Cat20.1: Sheet Bridge post-inbound verification guards abort baseline adva
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
   const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
-  const initialRecs = await loadNativeClientTabRecordsBatch(ctx, initialTabs, {
-    source: "db",
+  const initialRecs = await projectRelationalTabsForBridge(ctx, initialTabs, {
     includeNotes: true,
   });
   const { baselineTabs, sheetTabs } = buildBridgeSheetAndBaseline_(initialTabs, initialRecs);
@@ -360,8 +349,7 @@ test("Cat20.2: Non-job external formula override warning/redaction/bridge-push +
   clearAllCaches_();
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  const initRecs = await loadNativeClientTabRecordsBatch(ctx, [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"], {
-    source: "db",
+  const initRecs = await projectRelationalTabsForBridge(ctx, [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"], {
     includeNotes: true,
   });
   const { baselineTabs, sheetTabs } = buildBridgeSheetAndBaseline_(
@@ -594,169 +582,6 @@ test("Cat20.2: Non-job external formula override warning/redaction/bridge-push +
   assert.equal(row151After?.field_formulas?.["ym:2025-06"], undefined, "field_formulas cleared when zero-budget backfills blank month");
 });
 
-test("Cat20.3: pure_relational skips pulse_client_tab_blueprints on valuesOnly and overlays authoritative rollups / tab_meta notes on full load", async () => {
-  const f = buildPureRelationalPhase9TenantFixture({
-    clientId: makeSyntheticUuid(20003),
-    clientName: "Client Cat20 Zero Blueprint",
-    clientSheetId: "sb-client-cat20-3",
-    masterSheetId: "sb-master-cat20-3",
-    reconSheetId: "sb-recon-cat20-3",
-  });
-  f.tables.pulse_nb_to_find[0].outgoings_rollups = {
-    ...(f.tables.pulse_nb_to_find[0].outgoings_rollups || {}),
-    rowCount: 305,
-    rows: {
-      ...(f.tables.pulse_nb_to_find[0].outgoings_rollups?.rows || {}),
-      227: { 6: 0 },
-      299: { 6: 123 },
-      303: { 6: 0 },
-      304: { 6: 0 },
-    },
-  };
-  f.tables.pulse_nb_to_find[0].reconciled_rollups = {
-    ...(f.tables.pulse_nb_to_find[0].reconciled_rollups || {}),
-    7: { 6: 456 },
-  };
-
-  const h = resetOfflineHarness({
-    supabaseSeed: f.tables,
-    supabaseOptions: { strictSchema: true },
-    sheetsOptions: { emulateUserEnteredCoercion: true },
-  });
-  clearAllCaches_();
-
-  await recalculateClientPureRelational({
-    clientId: f.clientId,
-    clientName: f.clientName,
-    persist: true,
-  });
-  clearAllCaches_();
-
-  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  // Set fresh relational Performance note while poisoning frozen blueprint rows
-  const cfgRow = h.supabase.__getRows("pulse_financial_configs")[0];
-  await h.supabase
-    .from("pulse_financial_configs")
-    .update({
-      tab_meta: {
-        ...(cfgRow.tab_meta || {}),
-        Performance: {
-          ...(cfgRow.tab_meta?.Performance || {}),
-          notes_grid: { "2:6": "Fresh relational note" },
-        },
-      },
-    })
-    .eq("client_id", f.clientId);
-
-  const poisonValGrid = (rowsCount = 80) =>
-    Array.from({ length: rowsCount }, () => {
-      const r = new Array(50).fill("");
-      r[6] = 999999;
-      r[11] = 999999;
-      return r;
-    });
-
-  h.supabase.__setRows("pulse_client_tab_blueprints", [
-    {
-      client_id: f.clientId,
-      client_name: f.clientName,
-      tab_name: "Salaries",
-      row_count: 80,
-      col_count: 50,
-      base_values_grid: poisonValGrid(80),
-      formulas_blueprint: [],
-      notes_meta: {},
-    },
-    {
-      client_id: f.clientId,
-      client_name: f.clientName,
-      tab_name: "Outgoings",
-      row_count: 310,
-      col_count: 50,
-      base_values_grid: poisonValGrid(310),
-      formulas_blueprint: [],
-      notes_meta: {},
-    },
-    {
-      client_id: f.clientId,
-      client_name: f.clientName,
-      tab_name: "NBtoFind",
-      row_count: 30,
-      col_count: 50,
-      base_values_grid: poisonValGrid(30),
-      formulas_blueprint: [],
-      notes_meta: {},
-    },
-    {
-      client_id: f.clientId,
-      client_name: f.clientName,
-      tab_name: "Budget",
-      row_count: 260,
-      col_count: 50,
-      base_values_grid: poisonValGrid(260),
-      formulas_blueprint: [],
-      notes_meta: {},
-    },
-    {
-      client_id: f.clientId,
-      client_name: f.clientName,
-      tab_name: "Performance",
-      row_count: 70,
-      col_count: 50,
-      base_values_grid: poisonValGrid(70),
-      formulas_blueprint: [],
-      notes_meta: { "2:6": "STALE BP NOTE", "4:6": "STALE ONLY IN BP" },
-    },
-  ]);
-
-  let bpQueries = 0;
-  const origFrom = h.supabase.from.bind(h.supabase);
-  h.supabase.from = (tableName) => {
-    if (tableName === "pulse_client_tab_blueprints") bpQueries++;
-    return origFrom(tableName);
-  };
-
-  try {
-    // 1. valuesOnly:true with includeNotes:true -> zero queries to pulse_client_tab_blueprints
-    clearAllCaches_();
-    const valOnlyMap = await loadNativeClientTabRecordsBatch(
-      ctx,
-      ["Salaries", "Outgoings", "NBtoFind", "Budget", "Performance"],
-      { source: "db", valuesOnly: true, includeNotes: true }
-    );
-    assert.equal(bpQueries, 0, "Cat20.3: valuesOnly=true on pure_relational queried pulse_client_tab_blueprints 0 times");
-    assert.notEqual(valOnlyMap.Salaries?.values_grid?.[72]?.[11], 999999);
-    assert.notEqual(valOnlyMap.Outgoings?.values_grid?.[227]?.[6], 999999);
-    assert.equal(valOnlyMap.Outgoings?.values_grid?.[299]?.[6], 123);
-    assert.notEqual(valOnlyMap.Outgoings?.values_grid?.[303]?.[6], 999999);
-    assert.notEqual(valOnlyMap.Outgoings?.values_grid?.[304]?.[6], 999999);
-    assert.notEqual(valOnlyMap.NBtoFind?.values_grid?.[7]?.[6], 999999);
-    assert.notEqual(valOnlyMap.Budget?.values_grid?.[25]?.[6], 999999);
-    assert.notEqual(valOnlyMap.Budget?.values_grid?.[46]?.[6], 999999);
-    assert.equal(valOnlyMap.Performance?.notes_grid?.["2:6"], "Fresh relational note");
-    assert.equal(valOnlyMap.Performance?.notes_grid?.["4:6"], undefined);
-
-    // 2. valuesOnly:false with includeNotes:true -> authoritative rollups & tab_meta notes defeat poisoned blueprint data
-    clearAllCaches_();
-    const fullMap = await loadNativeClientTabRecordsBatch(
-      ctx,
-      ["Salaries", "Outgoings", "NBtoFind", "Budget", "Performance"],
-      { source: "db", valuesOnly: false, includeNotes: true }
-    );
-    assert.notEqual(fullMap.Salaries?.values_grid?.[72]?.[11], 999999, "Salaries rollup row (r0=72, c0=11) overwrote poisoned blueprint");
-    assert.notEqual(fullMap.Outgoings?.values_grid?.[227]?.[6], 999999, "Outgoings rollup row 228 overwrote poisoned blueprint");
-    assert.equal(fullMap.Outgoings?.values_grid?.[299]?.[6], 123, "Outgoings reconciled rollup row 300 overwrote poisoned blueprint");
-    assert.notEqual(fullMap.Outgoings?.values_grid?.[303]?.[6], 999999, "Outgoings rollup row 304 overwrote poisoned blueprint");
-    assert.notEqual(fullMap.Outgoings?.values_grid?.[304]?.[6], 999999, "Outgoings rollup row 305 overwrote poisoned blueprint");
-    assert.notEqual(fullMap.NBtoFind?.values_grid?.[7]?.[6], 999999, "NBtoFind rollup row 8 overwrote poisoned blueprint");
-    assert.notEqual(fullMap.Budget?.values_grid?.[25]?.[6], 999999, "Budget Total Revenue row 26 overwrote poisoned blueprint");
-    assert.notEqual(fullMap.Budget?.values_grid?.[46]?.[6], 999999, "Budget Net Profit row 47 overwrote poisoned blueprint");
-    assert.equal(fullMap.Performance?.notes_grid?.["2:6"], "Fresh relational note");
-  } finally {
-    h.supabase.from = origFrom;
-  }
-});
-
 test("Cat20.4: Unpaid Pulse invoices and bills past lookback cutoff remain visible down to tracker floor in 1:1 lockstep", async () => {
   const today = todaySerial();
   const trackerStart = edateSerial(today, -18); // ~548 days ago -> preStartFloor ~ -639 days ago
@@ -874,47 +699,16 @@ test("Cat20.4: Unpaid Pulse invoices and bills past lookback cutoff remain visib
     invCompSeed,
   });
 
-  // Gas runtime grids
-  const gasInvApp = Array.from({ length: 10 }, () => new Array(90).fill(""));
-  gasInvApp[0][5] = "Full";
-  invHeaders.forEach((hName, c) => { if (hName) gasInvApp[1][c] = hName; });
-  invAppRow2.forEach((hName, c) => { if (hName) gasInvApp[2][c] = hName; });
-  invRawRows.forEach((rVals, idx) => {
-    const r0 = 3 + idx;
-    rVals.forEach((v, c) => { gasInvApp[r0][c] = v; });
-    gasInvApp[r0][72] = rVals[0]; // Client
-    gasInvApp[r0][73] = rVals[1]; // Job name
-    gasInvApp[r0][74] = rVals[17]; // Gross
-    gasInvApp[r0][77] = rVals[5]; // Inv No
-    gasInvApp[r0][78] = rVals[6]; // Sent Date
-    gasInvApp[r0][81] = String(rVals[15]).toUpperCase() === "PAID" ? "Paid" : "Sent";
-  });
-  const gasInvDash = [new Array(90).fill(""), [...invDashRow1]];
-  const gasInvComp = [new Array(60).fill(""), [12, "Sent date", "", "", true], new Array(60).fill(""), new Array(60).fill(""), [...invCompHeader4]];
-  evaluateInvDashList({ ConfCalcs: confCalcs, InvDashList: gasInvDash });
-  evaluateInvComp({ KeyInfo: ki, InvAppList: gasInvApp, InvDashList: gasInvDash, InvComp: gasInvComp });
-
-  const gasInvLeftNums = [];
-  const gasInvRightNums = [];
-  for (let r = 5; r < gasInvComp.length; r++) {
-    const invNo = String(gasInvComp[r]?.[5] ?? "").trim();
-    if (invNo) gasInvLeftNums.push(invNo);
-    const rInvNo = String(gasInvComp[r]?.[50] ?? "").trim();
-    if (rInvNo) gasInvRightNums.push(rInvNo);
-  }
-
   assert.deepEqual(
     relInv.rightBaseRows.map((r) => String(r[5])),
-    gasInvRightNums,
-    "Cat20.4: relational vs GAS InvComp right-side rows match 1:1"
+    ["INV-OLD-1"],
+    "Only INV-OLD-1 passes lookback via unpaid exemption on right side"
   );
   assert.deepEqual(
     relInv.leftBaseRows.map((r) => String(r[5])),
-    gasInvLeftNums,
-    "Cat20.4: relational vs GAS InvComp left-side rows match 1:1"
+    ["INV-OLD-1"],
+    "Only matching Xero INV-OLD-1 passes lookback on left side"
   );
-  assert.deepEqual(gasInvRightNums, ["INV-OLD-1"], "Only INV-OLD-1 passes lookback via unpaid exemption");
-  assert.deepEqual(gasInvLeftNums, ["INV-OLD-1"], "Only matching Xero INV-OLD-1 passes lookback");
   assert.ok(
     relInv.flaggedRows.some((r) => String(r.entity_key || "").includes("INV-OLD-1") || r.pulse_snapshot?.status === "Sent"),
     "Cat20.4: Relational InvComp surfaced aged unpaid INV-OLD-1 (Sent in Pulse vs PAID in Xero)"
@@ -986,122 +780,12 @@ test("Cat20.4: Unpaid Pulse invoices and bills past lookback cutoff remain visib
     dirCompSeed,
   });
 
-  const gasJnlApp = [new Array(95).fill(""), [...mappedJnlAb], [...jnlRow2]];
-  dirRawRows.forEach((rVals, idx) => {
-    const r0 = 3 + idx;
-    const row = new Array(95).fill("");
-    for (let c = 0; c < 10; c++) row[78 + c] = rVals[c];
-    gasJnlApp[r0] = row;
-  });
-  const gasDirDash = [new Array(220).fill(""), [...dirDashRow1]];
-  gasDirDash[0][210] = "Rec date";
-  const gasDirComp = [
-    new Array(125).fill(""),
-    [3, "Rec date", "", "", true],
-    new Array(125).fill(""),
-    new Array(125).fill(""),
-    [...dirCompHeader4],
-  ];
-
-  evaluateDirDashList({ KeyInfo: ki, ConfCalcs: [[""]], Outgoings: outgoingsGrid, OutgNotes: outgNotesGrid, DirDashList: gasDirDash });
-  evaluateDirComp({ KeyInfo: ki, JnlAppList: gasJnlApp, DirDashList: gasDirDash, DirComp: gasDirComp });
-
-  const gasDirLeftIds = [];
-  const gasDirRightIds = [];
-  for (let r = 5; r < gasDirComp.length; r++) {
-    const lId = String(gasDirComp[r]?.[6] ?? "").trim();
-    if (lId) gasDirLeftIds.push(lId);
-    const rId = String(gasDirComp[r]?.[119] ?? "").trim();
-    if (rId) gasDirRightIds.push(rId);
-  }
-
-  assert.deepEqual(relDir.rightBaseRows.map((r) => String(r[9])), gasDirRightIds, "Cat20.4: relational vs GAS DirComp right-side IDs match 1:1");
-  assert.deepEqual(relDir.leftBaseRows.map((r) => String(r[6])), gasDirLeftIds, "Cat20.4: relational vs GAS DirComp left-side IDs match 1:1");
-  assert.deepEqual(gasDirRightIds, ["BILL-OLD-1"]);
-  assert.deepEqual(gasDirLeftIds, ["BILL-OLD-1"]);
+  assert.deepEqual(relDir.rightBaseRows.map((r) => String(r[9])), ["BILL-OLD-1"]);
+  assert.deepEqual(relDir.leftBaseRows.map((r) => String(r[6])), ["BILL-OLD-1"]);
   assert.ok(
     relDir.flaggedRows.some((r) => String(r.entity_key || "").includes("BILL-OLD-1") || r.pulse_snapshot?.status === "Received"),
     "Cat20.4: Relational DirComp surfaced aged unpaid BILL-OLD-1 (Received in Pulse vs PAID in Xero)"
   );
-});
-
-test("Cat20.5: Production-shaped clients.metadata (no tab_gids) queues Confirmed structural op and persists Outgoings note-only edit with 0 Sheets calls", async () => {
-  const f = buildPureRelationalPhase9TenantFixture({
-    clientId: makeSyntheticUuid(20005),
-    clientName: "Client Cat20 Prod Meta Automator",
-    clientSheetId: "real-sheet-cat20-5",
-    masterSheetId: "sb-master-cat20-5",
-    reconSheetId: "sb-recon-cat20-5",
-  });
-  // Production shape: sheet_bridge_mode: "live" WITHOUT sheet_bridge_tab_gids or tab_gids
-  f.tables.clients[0].metadata = { sheet_bridge_mode: "live" };
-  f.tables.pulse_outgoing_items.push({
-    id: makeSyntheticUuid(20915),
-    client_id: f.clientId,
-    client_name: f.clientName,
-    section: "contractor",
-    sort_order: 23,
-    sheet_row_num: 23,
-    name: "Contr Auto Row 23",
-    vat_applicable: "No",
-    invoice_timing: "Curr",
-    payment_timing: "Curr",
-    delivery_pct: 1,
-    is_hidden: false,
-    is_system_row: false,
-    monthly_amounts: { "6": 100 },
-    monthly_ym_amounts: { "2025-04": 100 },
-    fy_totals: {},
-    raw_scalars: { "0": "Contr Auto Row 23", "1": "No", "4": 1 },
-    custom_formulas: {},
-    cell_notes: {},
-    field_formulas: {},
-    field_notes: {},
-  });
-
-  const h = resetOfflineHarness({
-    supabaseSeed: f.tables,
-    supabaseOptions: { strictSchema: true },
-    sheetsOptions: { emulateUserEnteredCoercion: true },
-  });
-  h.supabase.__setRows("pulse_sheet_bridge_baselines", [
-    {
-      client_id: f.clientId,
-      client_name: f.clientName,
-      drive_version: "1",
-      note_bounds_version: 3,
-      tabs: {},
-    },
-  ]);
-  clearAllCaches_();
-
-  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  const ws = await loadRelationalAutomatorWorkspace(ctx, ["Confirmed", "Outgoings"]);
-
-  ws.Confirmed.insertRowsAfter(ws.Confirmed.getMaxRows(), 2);
-  ws.Confirmed.moveRows(4, 1, 3);
-  const autoNote = "{App ID: AUTO-1}{Amt: 100.00}{Status: Received}{Rec date: 5-Apr-25}{Pay date: 28-Apr-25}{Description: Note Only Auto}";
-  ws.Outgoings.setNote(23, 7, autoNote);
-
-  await commitRelationalAutomatorWorkspace(ctx, ws, { skipRecompute: true });
-
-  const pendingOps = h.supabase.__getRows("pulse_sheet_bridge_baselines")[0]?.tabs?.__pending_structural_ops || [];
-  assert.ok(
-    pendingOps.some((op) => op.tabName === "Confirmed" && op.req?.moveDimension?.source?.dimension === "ROWS"),
-    "Cat20.5: moveDimension structural op queued despite missing sheet_bridge_tab_gids"
-  );
-  const contrRows = h.supabase.__getRows("pulse_contractor_entries");
-  assert.ok(
-    contrRows.some((r) => r.external_app_id === "AUTO-1"),
-    "Cat20.5: Outgoings Row 23 note-only edit persisted AUTO-1 into pulse_contractor_entries"
-  );
-  const outRow23 = h.supabase.__getRows("pulse_outgoing_items").find((r) => Number(r.sheet_row_num) === 23);
-  assert.ok(
-    JSON.stringify(outRow23?.cell_notes || {}).includes("AUTO-1") ||
-      JSON.stringify(outRow23?.field_notes || {}).includes("AUTO-1"),
-    "Cat20.5: Outgoings Row 23 note-only edit persisted AUTO-1 onto pulse_outgoing_items"
-  );
-  assert.equal(h.rawSheets.__calls.length, 0, "Cat20.5: Zero Google Sheets API calls during commitRelationalAutomatorWorkspace");
 });
 
 test("Cat20.6: All 8 non-job PMA editor views wire FormulaOverrideConfirmModal, handle requiresFormulaOverride, and pass Rule 13 isSysAdmin", () => {

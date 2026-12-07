@@ -18,7 +18,7 @@
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { colLetterToNum } from "./sheetsClient.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
-import { formatCellForDisplay } from "./gasRuntime/sheetValueUtils.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import {
   applyNormalizedCellWrite_,
   colIdxToLetter_,
@@ -1967,16 +1967,16 @@ export async function importPayrollMonthDirect({
   const monthStrToEomKey_ = helpers.monthStrToEomKey_ || eomMonthToKey;
 
   const supabase = getSupabaseAdmin();
-  const [ymLookups, { data: empRows, error: empErr }, { data: salBp }, { data: outBp }] = await Promise.all([
+  const { projectRelationalTabsForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+  const [ymLookups, { data: empRows, error: empErr }, projectedTabs] = await Promise.all([
     loadClientYmLookups_(sbCtx, supabase),
     supabase.from("pulse_employees").select("*").eq("client_id", sbCtx.clientId).order("sheet_row_num", { ascending: true }),
-    getLiveClientTabGrid_(sbCtx, "Salaries", { includeNotes: true }),
-    getLiveClientTabGrid_(sbCtx, "Outgoings", { includeNotes: true }),
+    projectRelationalTabsForBridge(sbCtx, ["Salaries", "Outgoings"], { valuesOnly: true, includeNotes: true }).catch(() => ({})),
   ]);
   if (empErr) throw new Error(`Failed loading employees: ${empErr.message}`);
 
-  const salTop = Array.isArray(salBp?.values_grid) ? salBp.values_grid : [];
-  const outgoingsGrid = Array.isArray(outBp?.values_grid) ? outBp.values_grid : [];
+  const salTop = Array.isArray(projectedTabs?.Salaries?.values_grid) ? projectedTabs.Salaries.values_grid : [];
+  const outgoingsGrid = Array.isArray(projectedTabs?.Outgoings?.values_grid) ? projectedTabs.Outgoings.values_grid : [];
   const headers = salTop[0] || [];
   const targetMeta = parseHeaderMonthMeta_(targetMonthStr);
 
@@ -2281,11 +2281,12 @@ export async function importPayrollMonthDirect({
   }
 
   const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
-  const updatedSalGrid =
-    projRes?.grids?.Salaries?.values ||
-    projRes?.grids?.Salaries?.values_grid ||
-    (await getLiveClientTabGrid_(sbCtx, "Salaries", { includeNotes: true }).catch(() => null))?.data?.values_grid ||
-    salTop;
+  let updatedSalGrid = projRes?.grids?.Salaries?.values || projRes?.grids?.Salaries?.values_grid || null;
+  if (!updatedSalGrid) {
+    const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+    const bridgeSal = await projectRelationalTabForBridge(sbCtx, "Salaries", { valuesOnly: true, includeNotes: true }).catch(() => null);
+    updatedSalGrid = bridgeSal?.values_grid || salTop;
+  }
 
   let salCurrencySymbol = "£";
   try {

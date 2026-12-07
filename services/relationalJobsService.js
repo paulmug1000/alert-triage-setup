@@ -460,13 +460,23 @@ function isOverflowChildRow_(vRow, fRow, rowNotes, parentJob, { tabName, isJobCo
   const pClient = normalizeTextKey_(parentJob.customer_name);
   const pJob = normalizeTextKey_(parentJob.job_name);
 
+  const hasParentMeta =
+    isNonEmptyCell_(vRow[2]) ||
+    isNonEmptyCell_(vRow[37]) ||
+    isNonEmptyCell_(vRow[38]);
   const isExplicitSameJobChild = pClient !== "" && rClient === pClient && rJob === pJob;
-  const identityMatchesParent = (rClient === "" && rJob === "") || isExplicitSameJobChild;
+  const isBlankClientSameJobChild =
+    !isExplicitSameJobChild &&
+    pJob !== "" &&
+    rJob === pJob &&
+    (rClient === "" || rClient === pClient) &&
+    !hasParentMeta;
+  const identityMatchesParent = (rClient === "" && rJob === "") || isExplicitSameJobChild || isBlankClientSameJobChild;
   if (!identityMatchesParent) return false;
 
   const revEmpty = !isNonEmptyCell_(vRow[32]) && !isFormulaStr_(fRow[32]);
   const dcEmpty = !isNonEmptyCell_(vRow[33]) && !isFormulaStr_(fRow[33]);
-  const isEmptyRow = !isExplicitSameJobChild && revEmpty && dcEmpty;
+  const isEmptyRow = !isExplicitSameJobChild && !isBlankClientSameJobChild && revEmpty && dcEmpty;
 
   const slotListPopulated = (defs, isExpSlot) =>
     defs.some((def) => {

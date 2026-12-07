@@ -569,10 +569,12 @@ export function auditAllOutgoingsGapsOnRepo(
             if (
               (Number(nx.sheet_child_row_count) || 0) === 0 &&
               !nx.retainer_series_id &&
-              String(nx.customer_name || "") === String(job.customer_name || "") &&
+              (String(nx.customer_name || "") === String(job.customer_name || "") ||
+                (isCellEmptyStr_(nx.customer_name) && isCellEmptyStr_(nx.project_code))) &&
               String(nx.job_name || "") === String(job.job_name || "") &&
               parseMoneyLocal_(nx.direct_costs) === 0 &&
-              isCellEmptyStr_(nx.start_date)
+              isCellEmptyStr_(nx.start_date) &&
+              isCellEmptyStr_(nx.project_code)
             ) {
               siblings.push(nx);
             } else {

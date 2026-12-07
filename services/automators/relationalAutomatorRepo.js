@@ -1643,13 +1643,27 @@ export async function loadPureAutomatorRepo(
   return repo;
 }
 
-export function syncProjectChildRowExtraFields(job, nextChildCount) {
+export function syncProjectChildRowExtraFields(
+  job,
+  nextChildCount,
+  { syncClientFromPrev = undefined } = {}
+) {
   if (!job || typeof job !== "object") return;
   const cleanNext = Math.max(0, Number(nextChildCount) || 0);
   const prevCount = Math.max(0, Number(job.sheet_child_row_count) || 0);
   if (!job.extra_fields || typeof job.extra_fields !== "object") job.extra_fields = {};
+  const hasSyncPrev = syncClientFromPrev !== undefined;
+  const prevNorm = hasSyncPrev ? String(syncClientFromPrev ?? "").trim().toLowerCase() : "";
   for (let off = 1; off <= cleanNext; off++) {
-    if ((job.extra_fields[`${off}:0`] === undefined || job.extra_fields[`${off}:0`] === "") && job.customer_name) {
+    const curChildClient = String(job.extra_fields[`${off}:0`] ?? "").trim();
+    const shouldSyncClient =
+      hasSyncPrev &&
+      (job.extra_fields[`${off}:0`] === undefined ||
+        curChildClient === "" ||
+        curChildClient.toLowerCase() === prevNorm);
+    if (shouldSyncClient) {
+      job.extra_fields[`${off}:0`] = job.customer_name || "";
+    } else if ((job.extra_fields[`${off}:0`] === undefined || job.extra_fields[`${off}:0`] === "") && job.customer_name) {
       job.extra_fields[`${off}:0`] = job.customer_name;
     }
     if ((job.extra_fields[`${off}:1`] === undefined || job.extra_fields[`${off}:1`] === "") && job.job_name) {

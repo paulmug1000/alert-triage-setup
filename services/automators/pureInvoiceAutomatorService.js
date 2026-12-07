@@ -146,6 +146,27 @@ function round2_(v) {
   return Math.round((Number(v) || 0) * 100) / 100;
 }
 
+function fuzzyMatchName_(str) {
+  return String(str || "").toLowerCase().replace(/&/g, "and").replace(/\s+/g, "");
+}
+
+function isLegacyUnmergedSiblingJob_(parentJob, candJob, { isConfTab = true, prevClientOverride = undefined } = {}) {
+  if (!parentJob || !candJob || candJob.id === parentJob.id) return false;
+  if ((Number(candJob.sheet_child_row_count) || 0) !== 0 || candJob.retainer_series_id) return false;
+  if (fuzzyMatchName_(candJob.job_name) !== fuzzyMatchName_(parentJob.job_name)) return false;
+  const parentClientRef = prevClientOverride !== undefined ? prevClientOverride : parentJob.customer_name;
+  const custMatches =
+    fuzzyMatchName_(candJob.customer_name) === fuzzyMatchName_(parentClientRef) ||
+    (isCellEmpty_(candJob.customer_name) && isCellEmpty_(candJob.project_code));
+  if (!custMatches) return false;
+  return (
+    parseMoneyLocal_(candJob.revenue) === 0 &&
+    (isConfTab ? parseMoneyLocal_(candJob.recharged_expenses) : 0) === 0 &&
+    isCellEmpty_(candJob.start_date) &&
+    isCellEmpty_(candJob.project_code)
+  );
+}
+
 function parseMoneyLocal_(v) {
   if (typeof v === "number") return Number.isFinite(v) ? v : 0;
   const n = parseFloat(String(v ?? "").replace(/[£$€,\s]/g, ""));
@@ -946,7 +967,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
   const targetSeedDate = new Date(today);
   if (effectivePushDays > 0) targetSeedDate.setDate(today.getDate() + effectivePushDays);
 
-  const fuzzy_ = (str) => String(str || "").toLowerCase().replace(/&/g, "and").replace(/\s+/g, "");
+  const fuzzy_ = fuzzyMatchName_;
 
   for (const tabName of ["Confirmed", "Pipeline"]) {
     const isConfTab = tabName === "Confirmed";
@@ -962,15 +983,7 @@ export function auditInvoiceGapsOnRepo(repo, { alertGrid = [], keyInfoGrid = [],
       ) {
         while (jIdx + 1 + siblings.length < jobs.length) {
           const nx = jobs[jIdx + 1 + siblings.length];
-          if (
-            (Number(nx.sheet_child_row_count) || 0) === 0 &&
-            !nx.retainer_series_id &&
-            fuzzy_(nx.customer_name) === fuzzy_(job.customer_name) &&
-            fuzzy_(nx.job_name) === fuzzy_(job.job_name) &&
-            parseMoneyLocal_(nx.revenue) === 0 &&
-            (isConfTab ? parseMoneyLocal_(nx.recharged_expenses) : 0) === 0 &&
-            isCellEmpty_(nx.start_date)
-          ) {
+          if (isLegacyUnmergedSiblingJob_(job, nx, { isConfTab })) {
             siblings.push(nx);
           } else {
             break;
@@ -2372,7 +2385,26 @@ function pushMatchedInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = ne
       const oldClient = primaryLoc.job.customer_name;
       primaryLoc.job.customer_name = srcClient;
       repo.syncJobRawScalars(primaryLoc.job, { customer_name: srcClient });
+      const childCount = Number(primaryLoc.job.sheet_child_row_count) || 0;
+      if (childCount > 0) {
+        syncProjectChildRowExtraFields(primaryLoc.job, childCount, { syncClientFromPrev: oldClient });
+      }
       repo.upsertJob("Confirmed", primaryLoc.job);
+
+      const confJobs = repo.getJobs("Confirmed");
+      const pIdx = confJobs.findIndex((j) => j.id === primaryLoc.job.id);
+      if (pIdx >= 0) {
+        for (let sIdx = pIdx + 1; sIdx < confJobs.length; sIdx++) {
+          const sib = confJobs[sIdx];
+          if (!isLegacyUnmergedSiblingJob_(primaryLoc.job, sib, { isConfTab: true, prevClientOverride: oldClient })) {
+            break;
+          }
+          sib.customer_name = srcClient;
+          repo.syncJobRawScalars(sib, { customer_name: srcClient });
+          repo.upsertJob("Confirmed", sib);
+        }
+      }
+
       repo.markJobTabDirty("Confirmed");
       anyChanged = true;
       changeDetails.push(`Client: '${oldClient}' -> '${srcClient}'`);

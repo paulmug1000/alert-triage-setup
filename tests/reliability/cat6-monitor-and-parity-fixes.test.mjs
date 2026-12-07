@@ -67,7 +67,11 @@ const {
   computeThreeWayTabMerge,
 } = await import("../../services/clientSheetBridgeService.js");
 const { buildMasterComparisonSeedGridsFromBundle } = await import("../../services/relationalMasterService.js");
-const { loadPureAutomatorRepo } = await import("../../services/automators/relationalAutomatorRepo.js");
+const { loadPureAutomatorRepo, syncProjectChildRowExtraFields } = await import(
+  "../../services/automators/relationalAutomatorRepo.js"
+);
+const { parseTabGridToRelationalModel } = await import("../../services/relationalJobsService.js");
+const { auditInvoiceGapsOnRepo } = await import("../../services/automators/pureInvoiceAutomatorService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const {
   updateJobFieldDirect,
@@ -2520,4 +2524,263 @@ test("26. DirDashList preserves verbatim string dates, contractor reconciliation
     ),
     "Part C: insertDimension structural op recorded at 0-based startIndex 10 (1-indexed Row 11)"
   );
+});
+
+test("27. Blank-client multi-row jobs parse into one child-bearing parent and stay grouped across Invoice Automator client fill and gap audits", async () => {
+  // Part A: parseTabGridToRelationalModel handles blank-client multi-row jobs & named-parent + blank-client overflow rows without false merges
+  const headerRow = [];
+  headerRow[0] = "Client";
+  headerRow[1] = "Job name";
+  headerRow[2] = "Project code";
+  headerRow[32] = "Revenue (Proj total / Ongoing pm) - excl VAT";
+  headerRow[33] = "Direct costs (Proj total / Ongoing pm) - excl VAT";
+  headerRow[34] = "VAT?";
+  headerRow[35] = "Project / retainer";
+  headerRow[37] = "Start date";
+  headerRow[38] = "End date";
+  headerRow[41] = "Project invoice 1 / monthly retainer (excl VAT)";
+  headerRow[42] = "Inv 1 ref";
+  headerRow[43] = "Inv 1 SEND date";
+  headerRow[44] = "Inv 1 days to pay";
+  headerRow[48] = "Project invoice 2 (excl VAT)";
+  headerRow[49] = "Inv 2 ref";
+  headerRow[50] = "Inv 2 SEND date";
+  headerRow[51] = "Inv 2 days to pay";
+  headerRow[55] = "Project invoice 3 (excl VAT)";
+  headerRow[56] = "Inv 3 ref";
+  headerRow[57] = "Inv 3 SEND date";
+  headerRow[58] = "Inv 3 days to pay";
+
+  const makeBlankRow = () => new Array(65).fill("");
+  // Group 1 (Rows 2-3): Blank Client, 2-row retainer/project ("GC: General account management - 2027")
+  const r2 = makeBlankRow();
+  r2[0] = "";
+  r2[1] = "GC: General account management - 2027";
+  r2[2] = "RSC-4584";
+  r2[32] = 34800;
+  r2[34] = "Yes";
+  r2[35] = "Project";
+  r2[37] = "1-Jan-27";
+  r2[38] = "31-Dec-27";
+  r2[41] = 2900; r2[42] = "PLACE-INV-1"; r2[43] = "28-Jan-27"; r2[44] = 30;
+  r2[48] = 2900; r2[49] = "PLACE-INV-2"; r2[50] = "28-Feb-27"; r2[51] = 30;
+  r2[55] = 2900; r2[56] = "PLACE-INV-3"; r2[57] = "28-Mar-27"; r2[58] = 30;
+
+  const r3 = makeBlankRow();
+  r3[0] = "";
+  r3[1] = "GC: General account management - 2027";
+  r3[34] = "Yes";
+  r3[41] = 2900; r3[42] = "PLACE-INV-4"; r3[43] = "28-Apr-27"; r3[44] = 30;
+
+  // Group 2 (Rows 4-5): Named parent + blank-client overflow row with same job name
+  const r4 = makeBlankRow();
+  r4[0] = "GC Holdings";
+  r4[1] = "Named Parent Overflow";
+  r4[2] = "RSC-5000";
+  r4[32] = 10000;
+  r4[34] = "Yes";
+  r4[35] = "Project";
+  r4[37] = "1-Jan-27";
+  r4[38] = "30-Jun-27";
+  r4[41] = 2500; r4[42] = "INV-100"; r4[43] = "28-Jan-27"; r4[44] = 30;
+
+  const r5 = makeBlankRow();
+  r5[0] = "";
+  r5[1] = "Named Parent Overflow";
+  r5[34] = "Yes";
+  r5[41] = 2500; r5[42] = "PLACE-INV-101"; r5[43] = "28-Feb-27"; r5[44] = 30;
+
+  // Group 3 (Rows 6-7): Two genuinely separate blank-client jobs with identical job name (row 7 has revenue & project code)
+  const r6 = makeBlankRow();
+  r6[0] = "";
+  r6[1] = "Separate Standalone Job";
+  r6[2] = "RSC-6001";
+  r6[32] = 5000;
+  r6[34] = "Yes";
+  r6[35] = "Project";
+  r6[37] = "1-Jan-27";
+  r6[38] = "31-Jan-27";
+  r6[41] = 5000; r6[42] = "PLACE-INV-6001"; r6[43] = "28-Jan-27"; r6[44] = 30;
+
+  const r7 = makeBlankRow();
+  r7[0] = "";
+  r7[1] = "Separate Standalone Job";
+  r7[2] = "RSC-6002";
+  r7[32] = 7500;
+  r7[34] = "Yes";
+  r7[35] = "Project";
+  r7[37] = "1-Feb-27";
+  r7[38] = "28-Feb-27";
+  r7[41] = 7500; r7[42] = "PLACE-INV-6002"; r7[43] = "28-Feb-27"; r7[44] = 30;
+
+  const grid = [headerRow, r2, r3, r4, r5, r6, r7];
+  const parsed = parseTabGridToRelationalModel({
+    clientId: makeSyntheticUuid(7100),
+    clientName: "BlankClient Parse Co",
+    tabName: "Confirmed",
+    valuesGrid: grid,
+    formulasGrid: grid,
+    notesGrid: {},
+  });
+  assert.equal(parsed.jobs.length, 4, "Part A: 2 merged multi-row jobs + 2 separate standalone jobs = 4 pulse_jobs");
+  assert.equal(parsed.jobs[0].customer_name, "", "Part A1: blank-client job preserves blank customer_name");
+  assert.equal(parsed.jobs[0].sheet_child_row_count, 1, "Part A1: blank-client 2-row job merged (child_row_count=1)");
+  assert.equal(parsed.jobs[0].invoices.length, 4, "Part A1: all 4 invoices captured under blank-client parent");
+  assert.equal(parsed.jobs[0].invoices[3].row_offset, 1, "Part A1: Row 3 invoice assigned row_offset=1");
+  assert.equal(parsed.jobs[1].sheet_child_row_count, 1, "Part A2: named parent absorbs blank-client overflow row");
+  assert.equal(parsed.jobs[1].invoices.length, 2, "Part A2: both invoices under named parent");
+  assert.equal(parsed.jobs[2].project_code, "RSC-6001", "Part A3: first standalone job kept separate");
+  assert.equal(parsed.jobs[3].project_code, "RSC-6002", "Part A3: second standalone job with code/revenue not falsely merged");
+
+  // Part B: syncProjectChildRowExtraFields client propagation + auditInvoiceGapsOnRepo keeps blank-client unmerged sibling grouped
+  const childSyncJob = {
+    customer_name: "Omnis Intelligence Limited",
+    job_name: "Omnis : Advisory retainer",
+    vat_applicable: "Yes",
+    sheet_child_row_count: 2,
+    extra_fields: { "1:0": "", "1:1": "Omnis : Advisory retainer", "2:0": "", "2:1": "Omnis : Advisory retainer" },
+  };
+  syncProjectChildRowExtraFields(childSyncJob, 2, { syncClientFromPrev: "" });
+  assert.equal(childSyncJob.extra_fields["1:0"], "Omnis Intelligence Limited", "Part B1: child 1 client filled");
+  assert.equal(childSyncJob.extra_fields["2:0"], "Omnis Intelligence Limited", "Part B1: child 2 client filled");
+  childSyncJob.customer_name = "Omnis Renamed Ltd";
+  syncProjectChildRowExtraFields(childSyncJob, 2, { syncClientFromPrev: "Omnis Intelligence Limited" });
+  assert.equal(childSyncJob.extra_fields["1:0"], "Omnis Renamed Ltd", "Part B1: child 1 client renamed from previous");
+
+  // Part B2: Parent with populated customer_name ("GC Holdings") + unmerged blank-client sibling below with placeholders
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(7101),
+    clientName: "Blank Sibling Automator Co",
+    clientSheetId: "real-sheet-cat6-27",
+    masterSheetId: "sb-master-cat6-27",
+    reconSheetId: "sb-recon-cat6-27",
+  });
+  const parentJob = f.tables.pulse_jobs[0];
+  parentJob.sheet_row_num = 10;
+  parentJob.sheet_child_row_count = 0;
+  parentJob.customer_name = "GC Holdings";
+  parentJob.job_name = "GC Advisory";
+  parentJob.project_code = "RSC-4581";
+  parentJob.job_type = "Project";
+  parentJob.revenue = 4000;
+  parentJob.start_date = "1-Jan-2027";
+  parentJob.end_date = "30-Apr-2027";
+  parentJob.raw_scalars = {
+    "0": "GC Holdings",
+    "1": "GC Advisory",
+    "2": "RSC-4581",
+    "32": 4000,
+    "34": "Yes",
+    "35": "Project",
+    "37": "1-Jan-2027",
+    "38": "30-Apr-2027",
+  };
+
+  // Unmerged legacy sibling at row 11 with BLANK client, matching job_name, revenue 0, blank dates & project code
+  const sibJob = {
+    ...structuredClone(parentJob),
+    id: makeSyntheticUuid(7102),
+    sort_order: 1,
+    sheet_row_num: 11,
+    sheet_child_row_count: 0,
+    customer_name: "",
+    project_code: "",
+    revenue: 0,
+    direct_costs: 0,
+    start_date: "",
+    end_date: "",
+    raw_scalars: { "0": "", "1": "GC Advisory", "34": "Yes" },
+  };
+  f.tables.pulse_jobs.push(sibJob);
+
+  const baseInv = f.tables.pulse_job_invoices[0];
+  f.tables.pulse_job_invoices = [
+    {
+      ...structuredClone(baseInv),
+      id: makeSyntheticUuid(7110),
+      job_id: parentJob.id,
+      row_offset: 0,
+      slot_index: 0,
+      slot_order: 0,
+      amount: 1000,
+      invoice_ref: "1228",
+      send_date: "2-Jan-27",
+      status: "Sent",
+      is_placeholder: false,
+      raw_cells: [1000, "1228", "2-Jan-27", 30, "Sent", "", ""],
+    },
+    {
+      ...structuredClone(baseInv),
+      id: makeSyntheticUuid(7111),
+      job_id: parentJob.id,
+      row_offset: 0,
+      slot_index: 1,
+      slot_order: 1,
+      amount: 1000,
+      invoice_ref: "PLACE-INV-Feb-27-1111",
+      send_date: "28-Feb-27",
+      status: "",
+      is_placeholder: true,
+      raw_cells: [1000, "PLACE-INV-Feb-27-1111", "28-Feb-27", 30, "", "", ""],
+    },
+    {
+      ...structuredClone(baseInv),
+      id: makeSyntheticUuid(7112),
+      job_id: parentJob.id,
+      row_offset: 0,
+      slot_index: 2,
+      slot_order: 2,
+      amount: 1000,
+      invoice_ref: "PLACE-INV-Mar-27-1112",
+      send_date: "28-Mar-27",
+      status: "",
+      is_placeholder: true,
+      raw_cells: [1000, "PLACE-INV-Mar-27-1112", "28-Mar-27", 30, "", "", ""],
+    },
+    {
+      ...structuredClone(baseInv),
+      id: makeSyntheticUuid(7113),
+      job_id: sibJob.id,
+      row_offset: 0,
+      slot_index: 0,
+      slot_order: 0,
+      amount: 1000,
+      invoice_ref: "PLACE-INV-Apr-27-1113",
+      send_date: "28-Apr-27",
+      status: "",
+      is_placeholder: true,
+      raw_cells: [1000, "PLACE-INV-Apr-27-1113", "28-Apr-27", 30, "", "", ""],
+    },
+  ];
+
+  invalidateSheetContextCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateTenantKeyInfoCache();
+  invalidateMasterEngineCache();
+  resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
+  const repo = await loadPureAutomatorRepo(ctx, {
+    includeConfirmed: true,
+    includePipeline: true,
+    includeOutgoings: false,
+    includeMasterTables: ["invoices"],
+  });
+  const alertGrid = (repo.masterBundle.config.data_chg_alert_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
+  while (alertGrid.length <= 49) alertGrid.push([]);
+  while (alertGrid[49].length <= 1) alertGrid[49].push("");
+  alertGrid[49][1] = "Even-split"; // B50: Monthly even-split across 4 months (1 sent + 3 placeholders)
+  const gapRes = auditInvoiceGapsOnRepo(repo, {
+    alertGrid,
+    keyInfoGrid: repo.masterBundle.config.master_key_info_grid,
+    nowDate: new Date(Date.UTC(2026, 11, 7)),
+  });
+  assert.ok(gapRes.confirmedOverflowRowsCreated === 0, "Part B2: sibling row absorbed placeholder allocation without adding overflow child rows on parent");
+  assert.equal(repo.getJobs("Confirmed").length, 2, "Part B2: sibling job still retained with its April placeholder (not cleared as empty orphan)");
+  assert.equal(repo.getInvoicesForJob(parentJob.id).length, 3, "Part B2: parent keeps 3 slots on Row 10");
+  assert.equal(repo.getInvoicesForJob(sibJob.id).length, 1, "Part B2: blank-client sibling keeps 4th slot on Row 11");
 });

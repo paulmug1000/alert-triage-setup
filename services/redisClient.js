@@ -106,6 +106,7 @@ export async function withRedisTimeout(promiseOrFn, timeoutMs = 2500, label = "r
   const workPromise = Promise.resolve().then(() =>
     typeof promiseOrFn === "function" ? promiseOrFn() : promiseOrFn
   );
+  workPromise.catch(() => {});
   const ms = Math.max(50, Number(timeoutMs) || 2500);
   let timer;
   const timeoutPromise = new Promise((_, reject) => {

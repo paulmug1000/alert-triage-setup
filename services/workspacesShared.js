@@ -807,8 +807,11 @@ export async function handleRemoveAssignedExpense(req, res, sheets) {
     });
     return res.status(200).json({ success: true, removed });
   } catch (err) {
-    console.error("❌ remove_assigned_expense error:", err);
-    return res.status(500).json({ success: false, error: err.message });
+    console.error("remove_assigned_expense error:", err);
+    return res.status(500).json({
+      success: false,
+      error: sessionUser?.isAdmin ? err.message : "Failed to remove assigned expense.",
+    });
   }
 }
 

@@ -261,7 +261,7 @@ test("Cat33: parseQuickBooksBalanceSheetBankAccounts handles flat accounts and p
   );
 });
 
-test("Cat33: ToolsView EoM cash wiring fetches live bank accounts, auto-fetches balances on entry, and renders clickable accounting buttons", () => {
+test("Cat33: ToolsView EoM cash wiring fetches live bank accounts, auto-fetches balances on entry, and distinguishes verified vs unverified accounting pills", () => {
   const toolsSrc = fs.readFileSync(path.join(ROOT, "components/ToolsView.jsx"), "utf8");
   assert.equal(
     toolsSrc.includes("if (eomBankAccountsByClient !== null) return;"),
@@ -270,7 +270,11 @@ test("Cat33: ToolsView EoM cash wiring fetches live bank accounts, auto-fetches 
   );
   assert.match(toolsSrc, /fetchLiveBankAccounts/);
   assert.match(toolsSrc, /fetchSingleClientCashBalance/);
-  assert.match(toolsSrc, /from \{toolLabel\}/);
+  assert.match(toolsSrc, /isVerifiedReconciled\s*=\s*Boolean\(match\.hasStatementBalance\s*&&\s*match\.isReconciled\)/);
+  assert.match(toolsSrc, /from \$\{toolLabel\} \(reconciled\)/);
+  assert.match(toolsSrc, /ledger \(check unreconciled items\)/);
+  assert.match(toolsSrc, /verifiedMatchedCount >= 2[\s\S]*Use all reconciled from \{toolLabel\}/);
+  assert.match(toolsSrc, /if \(info\.isVerifiedReconciled\)/);
   assert.match(toolsSrc, /Bank accounts are loaded automatically from Client settings\./);
   assert.equal(
     toolsSrc.includes("Load bank account information"),

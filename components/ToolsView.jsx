@@ -3479,15 +3479,26 @@ export default function ToolsView({
             Number.isFinite(Number(match.closingXeroBalance))
           );
           const ledgerVal = hasDiffLedger ? Math.round(Number(match.closingXeroBalance) * 100) / 100 : null;
-          matchedByAccount[accountName] = { match, primaryVal, hasDiffLedger, ledgerVal };
+          const isVerifiedReconciled = Boolean(match.hasStatementBalance && match.isReconciled);
+          matchedByAccount[accountName] = {
+            match,
+            primaryVal,
+            hasDiffLedger,
+            ledgerVal,
+            isVerifiedReconciled,
+          };
         });
 
         const matchedCount = Object.keys(matchedByAccount).length;
+        const verifiedMatchedCount = Object.values(matchedByAccount).filter((info) => info.isVerifiedReconciled).length;
+        const unverifiedMatchedCount = matchedCount - verifiedMatchedCount;
         const handleApplyAllFromAccounting = () => {
           setEomCashEntryAmounts((prev) => {
             const next = { ...prev };
             Object.entries(matchedByAccount).forEach(([accName, info]) => {
-              next[accName] = String(info.primaryVal);
+              if (info.isVerifiedReconciled) {
+                next[accName] = String(info.primaryVal);
+              }
             });
             return next;
           });
@@ -3529,15 +3540,21 @@ export default function ToolsView({
                       <span style={{ color: "#b45309" }}>{clientFetched.note || "Could not fetch accounting balances."}</span>
                     )}
                     {!isClientFetching && toolLabel && clientFetched?.status !== "error" && (
-                      <span>
-                        {matchedCount > 0
+                      <span style={{ color: verifiedMatchedCount === 0 && unverifiedMatchedCount > 0 ? "#92400e" : "#64748b" }}>
+                        {verifiedMatchedCount > 0 && unverifiedMatchedCount === 0
                           ? `Click a ${toolLabel} balance to apply it`
-                          : `Connected to ${toolLabel}`}
+                          : verifiedMatchedCount > 0 && unverifiedMatchedCount > 0
+                            ? `Blue balances are reconciled in ${toolLabel}; amber figures are ledger-only or unreconciled`
+                            : unverifiedMatchedCount > 0
+                              ? (toolLabel === "QuickBooks"
+                                ? "QuickBooks figures are ledger balances only — check bank statements for unreconciled items"
+                                : `${toolLabel} figures cannot be confirmed as reconciled — check bank statements before saving`)
+                              : `Connected to ${toolLabel}`}
                       </span>
                     )}
                   </div>
                   <div style={{ display: "inline-flex", alignItems: "center", gap: "8px" }}>
-                    {!isClientFetching && toolLabel && matchedCount >= 2 && (
+                    {!isClientFetching && toolLabel && verifiedMatchedCount >= 2 && (
                       <button
                         type="button"
                         onClick={handleApplyAllFromAccounting}
@@ -3552,7 +3569,7 @@ export default function ToolsView({
                           cursor: "pointer",
                         }}
                       >
-                        Use all from {toolLabel}
+                        Use all reconciled from {toolLabel}
                       </button>
                     )}
                     {!isClientFetching && (
@@ -3608,13 +3625,22 @@ export default function ToolsView({
                               fontSize: "11px",
                               fontWeight: 600,
                               cursor: "pointer",
-                              background: isPrimaryApplied ? "#dcfce7" : "#eff6ff",
-                              border: `1px solid ${isPrimaryApplied ? "#86efac" : "#bfdbfe"}`,
-                              color: isPrimaryApplied ? "#166534" : "#1d4ed8",
+                              background: isPrimaryApplied
+                                ? "#dcfce7"
+                                : (matchedInfo.isVerifiedReconciled ? "#eff6ff" : "#fffbeb"),
+                              border: `1px solid ${isPrimaryApplied
+                                ? "#86efac"
+                                : (matchedInfo.isVerifiedReconciled ? "#bfdbfe" : "#fcd34d")}`,
+                              color: isPrimaryApplied
+                                ? "#166534"
+                                : (matchedInfo.isVerifiedReconciled ? "#1d4ed8" : "#92400e"),
                             }}
                           >
-                            {formatBalanceBtnAmount(matchedInfo.primaryVal, currencySymbol)} from {toolLabel}
-                            {matchedInfo.hasDiffLedger ? " (statement)" : ""}
+                            {matchedInfo.isVerifiedReconciled
+                              ? `${formatBalanceBtnAmount(matchedInfo.primaryVal, currencySymbol)} from ${toolLabel} (reconciled)`
+                              : matchedInfo.match.hasStatementBalance
+                                ? `${formatBalanceBtnAmount(matchedInfo.primaryVal, currencySymbol)} ${toolLabel} statement (unreconciled)`
+                                : `${formatBalanceBtnAmount(matchedInfo.primaryVal, currencySymbol)} ${toolLabel} ledger (check unreconciled items)`}
                           </button>
                           {matchedInfo.hasDiffLedger && (
                             <button

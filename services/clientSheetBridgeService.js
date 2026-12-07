@@ -1198,6 +1198,7 @@ export function computeThreeWayTabMerge({
   externallyLinkedCells = null,
   formulaOverrideCells = null,
   directRelationalProjection = false,
+  sheetUnchanged = false,
 }) {
   const isOutboundOnly = !allowInbound || BRIDGE_OUTBOUND_ONLY_SET.has(tabName);
   const effectiveForceHeal =
@@ -1377,12 +1378,17 @@ export function computeThreeWayTabMerge({
           (!isExternalSheetFormula &&
             (areBridgeCellsEquivalent(sheetVal, supaVal, eqOpts) || (isSheetErrorVal && isSupaErrorVal))));
 
+      const sheetFormulaUnmodified =
+        areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts) ||
+        Boolean(sheetUnchanged && isSheetFormula && !isExternalSheetFormula);
+
       const didSupaEditFormula =
         isEditablePos &&
         isSupaFormula &&
-        String(supaForm) !== String(sheetForm || "") &&
-        !areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) &&
-        areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts);
+        String(supaForm).trim() !== String(sheetForm || "").trim() &&
+        (!areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) ||
+          !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts)) &&
+        sheetFormulaUnmodified;
 
       const didSupaOverrideDefaultFormula =
         isEditablePos &&
@@ -1497,23 +1503,25 @@ export function computeThreeWayTabMerge({
         !isExternallyLinkedCell &&
         !isAuthorizedFormulaOverride &&
         !isBrokenJcContractorDependency &&
+        !didSupaEditFormula &&
         !isOutboundOnly &&
         isEditablePos &&
         (editableSheetFormulaNeedsPull ||
           editableSheetClearedFormula ||
           (!isPureFormulaRecalcDrift &&
             !isCanonicalCashTemplateFormula &&
-            !areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts)));
+            !sheetFormulaUnmodified));
 
       const unpulledHumanSheetEdit =
         !isCoercedSheetArtifact &&
         !isExternallyLinkedCell &&
         !isAuthorizedFormulaOverride &&
+        !didSupaEditFormula &&
         !allowInbound &&
         !BRIDGE_OUTBOUND_ONLY_SET.has(tabName) &&
         isEditablePos &&
         !isCanonicalCashTemplateFormula &&
-        !areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts) &&
+        !sheetFormulaUnmodified &&
         areBridgeCellsEquivalent(supaVal, baseVal, eqOpts);
 
       const extNeedsSheetUpdate = Boolean(
@@ -1632,7 +1640,10 @@ export function computeThreeWayTabMerge({
           nextBaseRow[c] = applyOutboundToBaseline ? supaVal : baseVal;
         }
       } else {
-        nextBaseRow[c] = isCanonicalCashTemplateFormula && !isSheetErrorVal ? sheetVal : baseVal;
+        nextBaseRow[c] =
+          (isCanonicalCashTemplateFormula || isPureFormulaRecalcDrift) && !isSheetErrorVal
+            ? sheetVal
+            : baseVal;
       }
     }
 
@@ -3891,6 +3902,12 @@ export async function checkAndSyncClientSheetBridge(
         driveMeta.version !== lastPulseWrittenVersion &&
         !isRecentSaWrite
       );
+      const initialSheetUnchanged = Boolean(
+        !driveVersionChanged &&
+        driveMeta.version &&
+        (String(driveMeta.version) === lastSyncedVersion ||
+          (lastPulseWrittenVersion && String(driveMeta.version) === lastPulseWrittenVersion))
+      );
 
       const hasUnmigratedNoteTabs = BRIDGE_BIDIRECTIONAL_TABS.some(
         (t) =>
@@ -4322,6 +4339,7 @@ export async function checkAndSyncClientSheetBridge(
           externallyLinkedCells: extLinksByTab[tabName]?.size ? extLinksByTab[tabName] : null,
           formulaOverrideCells: formulaOverridesByTab[tabName]?.size ? formulaOverridesByTab[tabName] : null,
           directRelationalProjection: isDirectSqlCodec,
+          sheetUnchanged: Boolean(hasExistingBaselineTab && initialSheetUnchanged),
         });
         mergeResults.push({ tabName, merge, supaRec, sheetTab });
         if (Array.isArray(merge.consumedFormulaOverrides) && merge.consumedFormulaOverrides.length > 0) {

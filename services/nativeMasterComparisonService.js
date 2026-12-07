@@ -170,6 +170,11 @@ const _inFlightMasterCompCompute = new Map();
 const _clientCompQueueMap = new Map();
 const _inFlightMasterCompLoad = new Map();
 const _activeMasterCompClientsAls = new AsyncLocalStorage();
+const _activeMasterCompLoadsAls = new AsyncLocalStorage();
+
+function checkMasterCompSchemaStatus_({ forceRefresh = false } = {}) {
+  return checkPhase6NativeComputeSchemaStatus({ forceRefresh, includeBlueprints: false });
+}
 
 export function invalidateClientNativeMasterCompCache(clientName) {
   const key = String(clientName || "").trim().toLowerCase();
@@ -344,7 +349,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
     neededClientCalcTabs = [...cTabs];
   }
 
-  const schema = await checkPhase6NativeComputeSchemaStatus();
+  const schema = await checkMasterCompSchemaStatus_();
   const useDb =
     source === "db" ||
     (source === "auto" && schema.schemaReady);
@@ -527,7 +532,7 @@ export async function syncMasterContextGridsToConfig(ctxOrClientName, partialGri
       : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
   if (!ctx?.clientId) return null;
 
-  const schema = await checkPhase6NativeComputeSchemaStatus();
+  const schema = await checkMasterCompSchemaStatus_();
   if (!schema.schemaReady) return null;
 
   const supabase = getSupabaseAdmin();
@@ -633,7 +638,7 @@ export async function computeAndPersistNativeMasterComparisons(
   }
 
   const runCompute = async () => {
-    const schema = await checkPhase6NativeComputeSchemaStatus();
+    const schema = await checkMasterCompSchemaStatus_();
     if (!schema.schemaReady) {
       throw new Error("Migration 0017 must be applied in Supabase SQL Editor first.");
     }
@@ -1129,7 +1134,7 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
     if (cachedReadOnly && cachedReadOnly.expiresAt > Date.now() && Array.isArray(cachedReadOnly.byTab?.[tabName])) {
       return clone2D_(cachedReadOnly.byTab[tabName]);
     }
-    const schemaRo = await checkPhase6NativeComputeSchemaStatus();
+    const schemaRo = await checkMasterCompSchemaStatus_();
     if (!schemaRo.schemaReady) return [];
     const supabaseRo = getSupabaseAdmin();
     const { data: roRow, error: roErr } = await supabaseRo
@@ -1159,15 +1164,29 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
   const normalizedMaxAgeMs = maxAgeMs > 0 ? maxAgeMs : 0;
   const scopeKey = scopedDomains ? scopedDomains.join(",") : "all";
   const loadKey = `${clientKey}::${scopeKey}::${normalizedMaxAgeMs}`;
+  const activeLoads = _activeMasterCompLoadsAls.getStore();
+  if (activeLoads && activeLoads.has(loadKey)) {
+    return [];
+  }
   if (_inFlightMasterCompLoad.has(loadKey)) {
     const sharedByTab = await _inFlightMasterCompLoad.get(loadKey);
     return clone2D_(sharedByTab?.[tabName] || []);
   }
 
-  const loadPromise = (async () => {
-    const schema = await checkPhase6NativeComputeSchemaStatus();
+  const nextActiveLoads = new Set(activeLoads || []);
+  nextActiveLoads.add(loadKey);
+  const loadPromise = _activeMasterCompLoadsAls.run(nextActiveLoads, async () => {
+    const schema = await checkMasterCompSchemaStatus_();
     if (!schema.schemaReady) {
-      const ev = await evaluateNativeMasterComparisonsInMemory(ctx, { source: "in_memory" });
+      const prevActive = _activeMasterCompClientsAls.getStore();
+      const nextActive = new Set(prevActive || []);
+      nextActive.add(clientKey);
+      const ev = await _activeMasterCompClientsAls.run(nextActive, () =>
+        evaluateNativeMasterComparisonsInMemory(ctx, {
+          source: "in_memory",
+          ...(scopedDomains ? { domains: scopedDomains } : {}),
+        })
+      );
       return ev.grids || {};
     }
 
@@ -1315,7 +1334,7 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
       ...(scopedDomains ? { domains: scopedDomains } : {}),
     });
     return persisted.grids || {};
-  })();
+  });
 
   _inFlightMasterCompLoad.set(loadKey, loadPromise);
   try {
@@ -1335,7 +1354,7 @@ export async function loadMasterContextTabFromConfig(ctxOrClientName, tabName) {
       : await resolveSupabaseSheetContext({ clientName: String(ctxOrClientName || "") });
   if (!ctx?.clientId) return [];
 
-  const schema = await checkPhase6NativeComputeSchemaStatus();
+  const schema = await checkMasterCompSchemaStatus_();
   if (!schema.schemaReady) {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", tabName, null).catch(() => null);
     return clone2D_(rec?.values_grid || []);
@@ -1382,7 +1401,7 @@ export async function loadMasterContextTabFromConfig(ctxOrClientName, tabName) {
 }
 
 export async function backfillClientNativeMasterComparisons(clientName) {
-  const schema = await checkPhase6NativeComputeSchemaStatus({ forceRefresh: true });
+  const schema = await checkMasterCompSchemaStatus_({ forceRefresh: true });
   if (!schema.schemaReady) {
     throw new Error("Migration 0017 must be applied in Supabase SQL Editor first.");
   }
@@ -1426,7 +1445,7 @@ export async function backfillClientNativeMasterComparisons(clientName) {
 }
 
 export async function backfillAllClientsNativeMasterComparisons() {
-  const schema = await checkPhase6NativeComputeSchemaStatus({ forceRefresh: true });
+  const schema = await checkMasterCompSchemaStatus_({ forceRefresh: true });
   if (!schema.schemaReady) {
     throw new Error("Migration 0017 must be applied in Supabase SQL Editor first.");
   }
@@ -1462,7 +1481,7 @@ export async function setClientMasterComputeMode(clientName, mode) {
   if (cleanMode !== "grid_gas" && cleanMode !== "shadow" && cleanMode !== "native") {
     throw new Error("Invalid masterComputeMode. Expected 'grid_gas', 'shadow', or 'native'.");
   }
-  const schema = await checkPhase6NativeComputeSchemaStatus({ forceRefresh: true });
+  const schema = await checkMasterCompSchemaStatus_({ forceRefresh: true });
   if (!schema.schemaReady) {
     throw new Error("Migration 0017 must be applied in Supabase SQL Editor first.");
   }
@@ -1653,7 +1672,7 @@ export async function verifyNativeMasterComparisonParity({
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  const schema = await checkPhase6NativeComputeSchemaStatus();
+  const schema = await checkMasterCompSchemaStatus_();
   const cols = schema.schemaReady
     ? "id, client_name, status, master_compute_mode, comparison_exec_mode, recon_sheet_id, metadata"
     : "id, client_name, status, recon_sheet_id, metadata";
@@ -1833,7 +1852,7 @@ export async function verifyNativeMasterComparisonMutationMatrix({
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  const schema = await checkPhase6NativeComputeSchemaStatus();
+  const schema = await checkMasterCompSchemaStatus_();
   const { data: clients, error } = await supabase
     .from("clients")
     .select("id, client_name, recon_sheet_id, grid_storage_retired, metadata")

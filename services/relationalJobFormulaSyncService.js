@@ -150,7 +150,14 @@ export function hasActiveEqualsFormula_(customFormulas = null, fieldFormulas = n
   for (const map of [customFormulas, fieldFormulas, semanticFormulas]) {
     if (!map || typeof map !== "object") continue;
     for (const [k, v] of Object.entries(map)) {
-      if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || k.startsWith("_")) continue;
+      if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:")) continue;
+      if (k === "_child" && map === semanticFormulas && v && typeof v === "object") {
+        for (const [ck, cv] of Object.entries(v)) {
+          if (!PROTOTYPE_KEYS.has(ck) && isFormulaStr_(cv)) return true;
+        }
+        continue;
+      }
+      if (k.startsWith("_")) continue;
       if (isFormulaStr_(v)) return true;
     }
   }
@@ -659,39 +666,92 @@ export async function syncRelationalJobCustomFormulasDirect_(
         const fieldToCol = getCompilerJobFieldToColMap(st.isJc);
         const nextScalars = { ...evJob.raw_scalars };
         let scalarsChanged = JSON.stringify(st.origJob.raw_scalars || {}) !== JSON.stringify(nextScalars);
+        const origExtraObj =
+          st.origJob.extra_fields && typeof st.origJob.extra_fields === "object" ? st.origJob.extra_fields : {};
         const nextExtra = { ...evJob.extra_fields };
         let extraChanged = false;
         const childSem = evJob.semantic_formulas?._child;
         if (childSem && typeof childSem === "object") {
           const singleEval = await import("./semanticFormulaService.js");
           const colToFieldJc = getCompilerJobColToFieldMap(st.isJc);
+          const CHILD_COL_ORDER = [5, 6, 7, 8, 9, 16, 17, 19, 12, 13, 10, 14, 20, 32, 33, 37, 38];
+          const colRank = (c) => {
+            const idx = CHILD_COL_ORDER.indexOf(c);
+            return idx === -1 ? 100 + c : idx;
+          };
+          const childEntries = [];
           for (const [k, semExpr] of Object.entries(childSem)) {
             if (PROTOTYPE_KEYS.has(k) || typeof semExpr !== "string" || !semExpr.trim().startsWith("=")) continue;
             const colon = k.indexOf(":");
             if (colon <= 0) continue;
+            const off = parseInt(k.slice(0, colon), 10);
             const col = parseInt(k.slice(colon + 1), 10);
-            const cRes = singleEval.evaluateSemanticFormula(semExpr, (refKey) => {
-              const parts = String(refKey || "").split(".");
-              if (parts.some((p) => PROTOTYPE_KEYS.has(p))) return 0;
-              if (parts[0] === "keyinfo" && parts.length === 2) return tki?.[parts[1]] ?? "";
-              if (parts[0] === "job" && parts.length === 2) return evJob?.[parts[1]] ?? nextScalars[String(fieldToCol[parts[1]])] ?? "";
-              if (parts[0] === "job_ref" && parts.length === 3) return peerData.jobsById.get(parts[1])?.[parts[2]] ?? "";
-              if (parts[0] === "period_ref" && parts.length === 3) return peerData.periodsById.get(parts[1])?.[parts[2]] ?? "";
-              if (parts[0] === "inv_ref" && parts.length === 3) return peerData.invsById.get(parts[1])?.[parts[2]] ?? "";
-              if (parts[0] === "exp_ref" && parts.length === 3) {
-                const f = parts[2] === "date" ? "received_date" : parts[2];
-                return peerData.expsById.get(parts[1])?.[f] ?? "";
+            if (!Number.isInteger(off) || off < 1 || !Number.isInteger(col)) continue;
+            childEntries.push({ k, off, col, semExpr });
+          }
+          childEntries.sort((a, b) => a.off - b.off || colRank(a.col) - colRank(b.col) || a.col - b.col);
+
+          // Seed formula-driven child keys before multi-pass evaluation so stale prior values
+          // (e.g. from parent-leak pollution) cannot feed circular/reverse column references on Pass 1.
+          for (const { k } of childEntries) {
+            delete nextExtra[k];
+          }
+
+          for (let pass = 0; pass < 4 && childEntries.length > 0; pass++) {
+            let passChanged = false;
+            for (const { k, off, col, semExpr } of childEntries) {
+              const cRes = singleEval.evaluateSemanticFormula(semExpr, (refKey) => {
+                const parts = String(refKey || "").split(".");
+                if (parts.some((p) => PROTOTYPE_KEYS.has(p))) return 0;
+                if (parts[0] === "keyinfo" && parts.length === 2) return tki?.[parts[1]] ?? "";
+                if (parts[0] === "job" && parts.length === 2) {
+                  const refCol = fieldToCol[parts[1]];
+                  return Number.isInteger(refCol) ? (nextExtra[`${off}:${refCol}`] ?? "") : "";
+                }
+                if (parts[0] === "job_ref" && parts.length === 3) return peerData.jobsById.get(parts[1])?.[parts[2]] ?? "";
+                if (parts[0] === "period_ref" && parts.length === 3) return peerData.periodsById.get(parts[1])?.[parts[2]] ?? "";
+                if (parts[0] === "inv_ref" && parts.length === 3) return peerData.invsById.get(parts[1])?.[parts[2]] ?? "";
+                if (parts[0] === "exp_ref" && parts.length === 3) {
+                  const f = parts[2] === "date" ? "received_date" : parts[2];
+                  return peerData.expsById.get(parts[1])?.[f] ?? "";
+                }
+                return "";
+              });
+              if (!cRes.ok || isSheetErrorVal_(cRes.value)) continue;
+              const fName = colToFieldJc[col] || "";
+              const isDateCol = /date/i.test(fName);
+              const normVal = isDateCol && typeof cRes.value === "number" ? parseCellDateText_(cRes.value) : cRes.value;
+              const hadKey = Object.prototype.hasOwnProperty.call(nextExtra, k);
+              const prevVal = hadKey ? nextExtra[k] : "";
+              const shouldDelete = normVal === "" || normVal === null || normVal === undefined;
+              if (shouldDelete) {
+                if (hadKey) {
+                  delete nextExtra[k];
+                  passChanged = true;
+                }
+              } else if (!hadKey || !valuesEqualLoose_(prevVal, normVal, { isDateCol })) {
+                nextExtra[k] = normVal;
+                passChanged = true;
               }
-              return "";
-            });
-            if (!cRes.ok || isSheetErrorVal_(cRes.value)) continue;
-            const fName = colToFieldJc[col] || "";
-            const isDateCol = /date/i.test(fName);
-            const normVal = isDateCol && typeof cRes.value === "number" ? parseCellDateText_(cRes.value) : cRes.value;
-            if (!valuesEqualLoose_(nextExtra[k], normVal, { isDateCol })) {
-              if (normVal === "" || normVal === null || normVal === undefined) delete nextExtra[k];
-              else nextExtra[k] = normVal;
+            }
+            if (!passChanged) break;
+          }
+
+          const extraKeys = new Set([...Object.keys(origExtraObj), ...Object.keys(nextExtra)]);
+          for (const ek of extraKeys) {
+            if (PROTOTYPE_KEYS.has(ek)) continue;
+            const hasOrig = Object.prototype.hasOwnProperty.call(origExtraObj, ek);
+            const hasNext = Object.prototype.hasOwnProperty.call(nextExtra, ek);
+            if (hasOrig !== hasNext) {
               extraChanged = true;
+              break;
+            }
+            const colon = ek.indexOf(":");
+            const col = colon > 0 ? parseInt(ek.slice(colon + 1), 10) : -1;
+            const isDateCol = /date/i.test(colToFieldJc[col] || "");
+            if (!valuesEqualLoose_(origExtraObj[ek], nextExtra[ek], { isDateCol })) {
+              extraChanged = true;
+              break;
             }
           }
         }

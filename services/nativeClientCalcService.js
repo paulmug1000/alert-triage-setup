@@ -127,6 +127,7 @@ for (const band of [
 
 let _cachedMigration0017Sql = null;
 let _schemaReadyCache = { ready: null, checkedAt: 0 };
+let _masterCompSchemaReadyCache = { ready: null, checkedAt: 0 };
 const _blueprintCache = new Map();
 const BLUEPRINT_CACHE_TTL_MS = 30000;
 
@@ -150,6 +151,8 @@ export function invalidateClientNativeCalcCache(clientName, tabNames = null) {
   const key = String(clientName || "").trim().toLowerCase();
   if (!key) {
     _blueprintCache.clear();
+    _schemaReadyCache = { ready: null, checkedAt: 0 };
+    _masterCompSchemaReadyCache = { ready: null, checkedAt: 0 };
     return;
   }
   if (!Array.isArray(tabNames) || tabNames.length === 0) {
@@ -329,19 +332,22 @@ async function extractReferencedReconGrids_(ctx, formulaGrids, { source = "db" }
 // 1. SCHEMA STATUS & OVERVIEW STATS
 // ============================================================================
 
-export async function checkPhase6NativeComputeSchemaStatus({ forceRefresh = false } = {}) {
+export async function checkPhase6NativeComputeSchemaStatus({ forceRefresh = false, includeBlueprints = true } = {}) {
   const now = Date.now();
-  if (!forceRefresh && _schemaReadyCache.ready !== null && now - _schemaReadyCache.checkedAt < 60000) {
-    return { schemaReady: _schemaReadyCache.ready };
+  const cacheRef = includeBlueprints ? _schemaReadyCache : _masterCompSchemaReadyCache;
+  if (!forceRefresh && cacheRef.ready !== null && now - cacheRef.checkedAt < 60000) {
+    return { schemaReady: cacheRef.ready };
   }
   const supabase = getSupabaseAdmin();
   if (!isSupabaseConfigured() || !supabase) {
     return { schemaReady: false, reason: "Supabase is not configured." };
   }
   try {
-    const checks = await Promise.all([
+    const checkPromises = [
       supabase.from("clients").select("client_compute_mode, master_compute_mode").limit(1),
-      supabase.from("pulse_client_tab_blueprints").select("id, tab_name, row_count").limit(1),
+      ...(includeBlueprints
+        ? [supabase.from("pulse_client_tab_blueprints").select("id, tab_name, row_count").limit(1)]
+        : []),
       supabase
         .from("pulse_master_sync_configs")
         .select("client_id, master_key_info_grid, data_chg_alert_grid, master_pl_adds_grid")
@@ -350,15 +356,24 @@ export async function checkPhase6NativeComputeSchemaStatus({ forceRefresh = fals
         .from("pulse_master_comparisons")
         .select("id, comparison_type, discrepancy_count")
         .limit(1),
-    ]);
+    ];
+    const checks = await Promise.all(checkPromises);
     const ready = checks.every((c) => !c.error);
-    _schemaReadyCache = { ready, checkedAt: now };
+    if (includeBlueprints) {
+      _schemaReadyCache = { ready, checkedAt: now };
+    } else {
+      _masterCompSchemaReadyCache = { ready, checkedAt: now };
+    }
     return {
       schemaReady: ready,
       ...(ready ? {} : { reason: checks.find((c) => c.error)?.error?.message || "Migration 0017 required" }),
     };
   } catch (err) {
-    _schemaReadyCache = { ready: false, checkedAt: now };
+    if (includeBlueprints) {
+      _schemaReadyCache = { ready: false, checkedAt: now };
+    } else {
+      _masterCompSchemaReadyCache = { ready: false, checkedAt: now };
+    }
     return { schemaReady: false, reason: err.message };
   }
 }

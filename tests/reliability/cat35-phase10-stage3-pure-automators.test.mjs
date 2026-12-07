@@ -71,6 +71,7 @@ const {
   runPureExpenseSequenceDirect,
 } = await import("../../services/automators/pureExpenseAutomatorService.js");
 const { runPureCrmSequenceDirect } = await import("../../services/automators/pureCrmAutomatorService.js");
+const { syncRelationalJobCustomFormulasDirect_ } = await import("../../services/relationalJobFormulaSyncService.js");
 
 function makeMasterSeedGrids() {
   const keyInfo = Array.from({ length: 30 }, () => new Array(26).fill(""));
@@ -890,4 +891,141 @@ test("S3.6 3D pure CRM automator: Pipeline update + copy to Confirmed + linked-i
   const jobsAfterInst = harness.supabase.__getRows("pulse_jobs");
   assert.ok(jobsAfterInst.some((j) => j.project_code === "P9-INST-1" && j.tab_type === "pipeline"), "InstantConfirmed creates Pipeline job");
   assert.ok(jobsAfterInst.some((j) => j.project_code === "P9-INST-1" && j.tab_type === "confirmed"), "InstantConfirmed copies Pipeline job to Confirmed");
+});
+
+// ============================================================================
+// S3.7: MULTI-ROW JOB COSTING _child FORMULA ISOLATION
+// ============================================================================
+
+test("S3.7 syncRelationalJobCustomFormulasDirect_ resolves _child formulas from child offset extra_fields without parent leak", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  fixture.tables.tenant_key_info[0].job_costing_style = "JobCosting";
+  fixture.tables.tenant_key_info[0].standard_charge_out_rate = 2750;
+  fixture.tables.tenant_key_info[0].contractor_day_rate = 2000;
+
+  const baseRow = 43;
+  const jcJobId = makeSyntheticUuid(9960);
+  const jcJob = {
+    id: jcJobId,
+    client_id: fixture.clientId,
+    client_name: fixture.clientName,
+    tab_type: "confirmed",
+    source_tab: "Confirmed",
+    sheet_row_num: baseRow,
+    sort_order: baseRow,
+    sheet_child_row_count: 2,
+    customer_name: "UK Agri-tech Centre Limited",
+    job_name: "Initial Phase",
+    project_code: "UATC-01",
+    is_job_costing: true,
+    jc_job_revenue: 27500,
+    jc_contractor_costs: 11776,
+    jc_external_costs: 0,
+    jc_prop_succ_fee_pct: 0.1,
+    jc_start_date: "1-Sep-25",
+    jc_end_date: "30-Sep-25",
+    revenue: 27500,
+    direct_costs: 14526,
+    recharged_expenses: 0,
+    start_date: "1-Sep-25",
+    end_date: "30-Sep-25",
+    vat_applicable: "Yes",
+    raw_scalars: {
+      5: "1-Sep-25",
+      6: "30-Sep-25",
+      8: 27500,
+      10: 11776,
+      16: 0,
+      19: 0.1,
+      32: 27500,
+      33: 14526,
+      37: "1-Sep-25",
+      38: "30-Sep-25",
+    },
+    field_formulas: {},
+    custom_formulas: {
+      "0:12": `=I${baseRow}/KeyInfo!$D$12`,
+      "0:13": `=M${baseRow}*KeyInfo!$D$13`,
+      "0:20": `=(I${baseRow}-Q${baseRow})*T${baseRow}`,
+      "0:32": `=if(I${baseRow}=0,"",I${baseRow})`,
+      "0:33": `=if(K${baseRow}+Q${baseRow}+U${baseRow}=0,"",K${baseRow}+Q${baseRow}+U${baseRow})`,
+      "0:37": `=F${baseRow}`,
+      "0:38": `=G${baseRow}`,
+      "1:12": `=I${baseRow + 1}/KeyInfo!$D$12`,
+      "1:13": `=M${baseRow + 1}*KeyInfo!$D$13`,
+      "1:20": `=(I${baseRow + 1}-Q${baseRow + 1})*T${baseRow + 1}`,
+      "1:32": `=if(I${baseRow + 1}=0,"",I${baseRow + 1})`,
+      "1:33": `=if(K${baseRow + 1}+Q${baseRow + 1}+U${baseRow + 1}=0,"",K${baseRow + 1}+Q${baseRow + 1}+U${baseRow + 1})`,
+      "1:37": `=F${baseRow + 1}`,
+      "1:38": `=G${baseRow + 1}`,
+      "2:10": `=M${baseRow + 2}*KeyInfo!$D$13`,
+      "2:12": `=I${baseRow + 2}/KeyInfo!$D$12`,
+      "2:13": `=M${baseRow + 2}*KeyInfo!$D$13`,
+      "2:20": `=(I${baseRow + 2}-Q${baseRow + 2})*T${baseRow + 2}`,
+      "2:32": `=if(I${baseRow + 2}=0,"",I${baseRow + 2})`,
+      "2:33": `=if(K${baseRow + 2}+Q${baseRow + 2}+U${baseRow + 2}=0,"",K${baseRow + 2}+Q${baseRow + 2}+U${baseRow + 2})`,
+      "2:37": `=F${baseRow + 2}`,
+      "2:38": `=G${baseRow + 2}`,
+    },
+    extra_fields: {
+      "1:0": "UK Agri-tech Centre Limited",
+      "1:1": "Initial Phase",
+      "1:12": 10,
+      "1:13": 20000,
+      "1:20": 2750,
+      "1:32": 27500,
+      "1:33": 14526,
+      "1:37": "1-Sep-25",
+      "1:38": "30-Sep-25",
+      "2:0": "UK Agri-tech Centre Limited",
+      "2:1": "Initial Phase",
+      "2:10": 20000,
+      "2:12": 10,
+      "2:13": 20000,
+      "2:20": 2750,
+      "2:32": 27500,
+      "2:33": 14526,
+      "2:37": "1-Sep-25",
+      "2:38": "30-Sep-25",
+    },
+  };
+  fixture.tables.pulse_jobs = [jcJob];
+  fixture.tables.pulse_job_invoices = [];
+  fixture.tables.pulse_job_expenses = [];
+  fixture.tables.pulse_retainer_periods = [];
+
+  const harness = makeStage3StrictHarness(fixture, { sheetBridgeMode: "off", stage3Mode: "pure_entity" });
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+
+  await syncRelationalJobCustomFormulasDirect_(harness.supabase, ctx, ["Confirmed"]);
+
+  const afterClean = harness.supabase.__getRows("pulse_jobs").find((j) => j.id === jcJobId);
+  assert.equal(afterClean.revenue, 27500, "Parent revenue preserved");
+  assert.equal(afterClean.direct_costs, 14526, "Parent direct_costs preserved");
+  assert.equal(afterClean.extra_fields["1:32"], undefined, "Polluted child offset 1 col 32 cleared");
+  assert.equal(afterClean.extra_fields["1:33"], undefined, "Polluted child offset 1 col 33 cleared");
+  assert.equal(afterClean.extra_fields["1:37"], undefined, "Polluted child offset 1 col 37 cleared");
+  assert.equal(afterClean.extra_fields["1:38"], undefined, "Polluted child offset 1 col 38 cleared");
+  assert.equal(afterClean.extra_fields["2:10"], 0, "Child offset 2 col 10 evaluated from offset 2 col 12 (0)");
+  assert.equal(afterClean.extra_fields["2:12"], 0, "Child offset 2 col 12 evaluated from offset 2 col 8 (0)");
+  assert.equal(afterClean.extra_fields["2:32"], undefined, "Polluted child offset 2 col 32 cleared");
+  assert.equal(afterClean.extra_fields["2:33"], undefined, "Polluted child offset 2 col 33 cleared");
+  assert.equal(afterClean.extra_fields["1:0"], "UK Agri-tech Centre Limited", "Child non-formula label preserved");
+
+  // Explicit value in child offset 1 col 8 (jc_job_revenue = 5500) must flow through offset 1 chain only
+  await harness.supabase
+    .from("pulse_jobs")
+    .update({ extra_fields: { ...afterClean.extra_fields, "1:8": 5500, "1:19": 0.1 } })
+    .eq("id", jcJobId);
+  invalidateSheetContextCache(fixture.clientName);
+
+  await syncRelationalJobCustomFormulasDirect_(harness.supabase, ctx, ["Confirmed"]);
+
+  const afterChildVal = harness.supabase.__getRows("pulse_jobs").find((j) => j.id === jcJobId);
+  assert.equal(afterChildVal.revenue, 27500, "Parent revenue unaffected by child offset 1 value");
+  assert.equal(afterChildVal.extra_fields["1:12"], 2, "Child offset 1 equiv days = 5500 / 2750");
+  assert.equal(afterChildVal.extra_fields["1:20"], 550, "Child offset 1 prop succ fee = 5500 * 0.1");
+  assert.equal(afterChildVal.extra_fields["1:32"], 5500, "Child offset 1 revenue propagated to col 32");
+  assert.equal(afterChildVal.extra_fields["1:33"], 550, "Child offset 1 direct_costs propagated to col 33");
+  assert.equal(afterChildVal.extra_fields["2:32"], undefined, "Child offset 2 remains blank");
 });

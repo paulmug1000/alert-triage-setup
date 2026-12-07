@@ -47,6 +47,8 @@ const {
   computeAndPersistRelationalDiscrepancies,
   loadRelationalDiscrepancies,
   invalidateClientRelationalDiscrepanciesCache,
+  evaluateRelationalInvDomain,
+  evaluateRelationalCrmDomain,
 } = await import("../../services/relationalComparisonEngine.js");
 const {
   invalidateMasterEngineCache,
@@ -61,7 +63,10 @@ const {
   BRIDGE_BIDIRECTIONAL_TABS,
   checkAndSyncClientSheetBridge,
   computeSheetBridgePendingSync_,
+  computeThreeWayTabMerge,
 } = await import("../../services/clientSheetBridgeService.js");
+const { buildMasterComparisonSeedGridsFromBundle } = await import("../../services/relationalMasterService.js");
+const { loadPureAutomatorRepo } = await import("../../services/automators/relationalAutomatorRepo.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const {
   updateJobFieldDirect,
@@ -1973,4 +1978,250 @@ test("24. Execution-log auto-recovery covers parity monitor consecutive failures
     [],
     "Standalone CRM safety abort recovers cleanly after runAgencyAutomator (CRM)"
   );
+});
+
+test("25. Cash formula-to-formula bridge push succeeds when Drive is unchanged despite stale formula baseline, and Phase 7A entity comparison matches child cols, verbatim raw dates/currency, and rowOffset slot ordering", async () => {
+  // Part A: Sheet Bridge Cash!X22 formula-to-formula push & pure formula baseline refresh
+  const makeCashGrid = (val, form) => {
+    const g = Array.from({ length: 24 }, () => []);
+    g[0] = ["Month", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", 46327];
+    g[21][0] = "VAT adjustment";
+    g[21][23] = val;
+    if (form !== undefined) return g;
+    return g;
+  };
+  const baseVals = makeCashGrid(0);
+  const sheetVals = makeCashGrid(929.7);
+  const sheetForms = Array.from({ length: 24 }, () => []);
+  sheetForms[0] = [...baseVals[0]];
+  sheetForms[21][0] = "VAT adjustment";
+  sheetForms[21][23] = "=-(sum(X19:X21))";
+
+  const supaValsEdited = makeCashGrid(2452.54);
+  const supaFormsEdited = Array.from({ length: 24 }, () => []);
+  supaFormsEdited[0] = [...baseVals[0]];
+  supaFormsEdited[21][0] = "VAT adjustment";
+  supaFormsEdited[21][23] = "=1522.84-SUM(X19:X21)";
+
+  const outMerge = computeThreeWayTabMerge({
+    tabName: "Cash",
+    baselineValues: baseVals,
+    sheetValues: sheetVals,
+    sheetFormulas: sheetForms,
+    supaValues: supaValsEdited,
+    supaFormulas: supaFormsEdited,
+    allowInbound: false,
+    sheetUnchanged: true,
+    directRelationalProjection: true,
+  });
+  const x22Out = outMerge.outboundCellChanges.find((c) => c.cellA1 === "X22");
+  assert.ok(x22Out, "Part A1: X22 formula change must emit outbound push when Drive is unchanged");
+  assert.equal(x22Out.isFormula, true);
+  assert.equal(x22Out.to, "=1522.84-SUM(X19:X21)");
+  assert.equal(outMerge.nextBaselineValues[21][23], 2452.54);
+
+  // If Google Sheet WAS modified (sheetUnchanged: false, allowInbound: true) to a different value -> conflict/human wins
+  const conflictMerge = computeThreeWayTabMerge({
+    tabName: "Cash",
+    baselineValues: baseVals,
+    sheetValues: sheetVals,
+    sheetFormulas: sheetForms,
+    supaValues: supaValsEdited,
+    supaFormulas: supaFormsEdited,
+    allowInbound: true,
+    sheetUnchanged: false,
+    directRelationalProjection: true,
+  });
+  assert.equal(
+    conflictMerge.outboundCellChanges.find((c) => c.cellA1 === "X22"),
+    undefined,
+    "Part A2: when Sheet changed vs baseline, Supabase must not silently overwrite Sheet"
+  );
+  assert.ok(
+    conflictMerge.inboundCellChanges.some((c) => c.cellA1 === "X22") ||
+      conflictMerge.conflicts.some((c) => c.cellA1 === "X22"),
+    "Part A2: human Sheet wins when sheetUnchanged is false"
+  );
+
+  // Pure formula recalculation advances baseline without emitting inbound/outbound churn
+  const supaValsRecalc = makeCashGrid(929.7);
+  const recalcMerge = computeThreeWayTabMerge({
+    tabName: "Cash",
+    baselineValues: baseVals,
+    sheetValues: sheetVals,
+    sheetFormulas: sheetForms,
+    supaValues: supaValsRecalc,
+    supaFormulas: sheetForms,
+    allowInbound: true,
+    sheetUnchanged: true,
+    directRelationalProjection: true,
+  });
+  assert.equal(recalcMerge.outboundCellChanges.length, 0, "Part A3: pure recalc has 0 outbound");
+  assert.equal(recalcMerge.inboundCellChanges.length, 0, "Part A3: pure recalc has 0 inbound");
+  assert.equal(recalcMerge.nextBaselineValues[21][23], 929.7, "Part A3: stale baseline advances to sheetVal");
+
+  // Part A4: allowInbound: true (direction: "both", force: true) with sheetUnchanged: true must still push Supabase formula without flagging conflict/inbound
+  const forceBothPushMerge = computeThreeWayTabMerge({
+    tabName: "Cash",
+    baselineValues: baseVals,
+    sheetValues: sheetVals,
+    sheetFormulas: sheetForms,
+    supaValues: supaValsEdited,
+    supaFormulas: supaFormsEdited,
+    allowInbound: true,
+    sheetUnchanged: true,
+    directRelationalProjection: true,
+  });
+  const x22BothOut = forceBothPushMerge.outboundCellChanges.find((c) => c.cellA1 === "X22");
+  assert.equal(forceBothPushMerge.outboundCellChanges.length, 1, "Part A4: direction both + force pushes 1 outbound change");
+  assert.ok(x22BothOut, "Part A4: Cash!X22 formula pushed outbound when Drive unchanged & allowInbound: true");
+  assert.equal(x22BothOut.isFormula, true);
+  assert.equal(x22BothOut.to, "=1522.84-SUM(X19:X21)");
+  assert.equal(forceBothPushMerge.inboundCellChanges.length, 0, "Part A4: no bogus inbound pull on unmodified Sheet formula");
+  assert.equal(forceBothPushMerge.conflicts.length, 0, "Part A4: no false conflict on unmodified Sheet formula");
+
+  // Part B: Phase 7A entity comparison parity (row_offset order, verbatim raw dates/£ strings, child extra_fields)
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(6995),
+    clientName: "Phase7A Regress Client",
+    clientSheetId: "real-sheet-cat6-p7a",
+    masterSheetId: "sb-master-cat6-p7a",
+    reconSheetId: "sb-recon-cat6-p7a",
+  });
+  const parentJob = f.tables.pulse_jobs[0];
+  parentJob.sheet_row_num = 10;
+  parentJob.sheet_child_row_count = 3;
+  parentJob.project_code = "CODE-PARENT";
+  parentJob.raw_scalars = {
+    ...(parentJob.raw_scalars || {}),
+    "2": "CODE-PARENT",
+    "3": "28-Jan-25",
+    "33": "£0.00",
+    "37": "1-Jan-2027",
+    "38": "31-Jan-2027",
+  };
+  parentJob.extra_fields = {
+    ...(parentJob.extra_fields || {}),
+    "1:0": parentJob.customer_name,
+    "1:1": parentJob.job_name,
+    "1:2": "CRM-417",
+    "1:34": "Yes",
+    "1:35": "Project",
+    "1:37": "1-Feb-2027",
+    "1:38": "28-Feb-2027",
+  };
+  f.tables.pulse_job_invoices[0].row_offset = 1;
+  f.tables.pulse_job_invoices[0].slot_index = 0;
+  f.tables.pulse_job_invoices[0].invoice_ref = "EARLY-1";
+  f.tables.pulse_job_invoices[0].send_date = "28-Jan-2027";
+  f.tables.pulse_job_invoices[0].days_to_pay = 30;
+  f.tables.pulse_job_invoices[0].raw_cells = [1000, "EARLY-1", "28-Jan-2027", 30, "Paid", "", ""];
+
+  // Push a higher rowOffset invoice BEFORE rowOffset 1 in the input table to test deterministic sorting
+  f.tables.pulse_job_invoices.unshift({
+    ...f.tables.pulse_job_invoices[0],
+    id: makeSyntheticUuid(6996),
+    row_offset: 3,
+    slot_index: 0,
+    slot_order: 0,
+    invoice_ref: "9999",
+    send_date: "1-Jul-25",
+    days_to_pay: 30,
+    raw_cells: [500, "9999", 45839, 30, "Paid", "", ""],
+  });
+
+  invalidateSheetContextCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateTenantKeyInfoCache();
+  invalidateMasterEngineCache();
+  invalidateClientRelationalDiscrepanciesCache(f.clientName);
+
+  resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
+  const repo = await loadPureAutomatorRepo(ctx, {
+    includeConfirmed: true,
+    includePipeline: true,
+    includeOutgoings: false,
+    includeMasterTables: ["invoices", "directCosts", "crmDeals"],
+  });
+  const seeds = buildMasterComparisonSeedGridsFromBundle(repo.masterBundle);
+  const keyInfoGrid = repo.masterBundle.config.master_key_info_grid;
+  const alertGrid = repo.masterBundle.config.data_chg_alert_grid || [];
+  while (alertGrid.length <= 1) alertGrid.push([]);
+  while (alertGrid[1].length <= 2) alertGrid[1].push("");
+  alertGrid[1][2] = 45000;
+  seeds.CRMComp = seeds.CRMComp || [];
+  while (seeds.CRMComp.length <= 5) seeds.CRMComp.push([]);
+  while (seeds.CRMComp[1].length <= 2) seeds.CRMComp[1].push("");
+  seeds.CRMComp[1][2] = 45000;
+  const dmTestHdrs = [
+    "Client",
+    "Job name",
+    "Project code",
+    "Revenue",
+    "Direct costs",
+    "Start date",
+    "End date",
+    "% likel.",
+    "Copied to confirmed tab?",
+    "Lead src",
+    "Date conf",
+    "Project / retainer",
+    "VAT?",
+  ];
+  while (seeds.CRMComp[4].length <= 148) seeds.CRMComp[4].push("");
+  dmTestHdrs.forEach((h, i) => {
+    seeds.CRMComp[4][116 + i] = h;
+    seeds.CRMComp[4][135 + i] = h;
+  });
+  const entityInputs = repo.buildComparisonEntityInputs();
+
+  const invRes = evaluateRelationalInvDomain({
+    clientId: repo.clientId,
+    clientName: repo.clientName,
+    masterBundle: repo.masterBundle,
+    confCalcsGrid: [],
+    keyInfoGrid,
+    invAppListSeed: seeds.InvAppList,
+    invDashListSeed: seeds.InvDashList,
+    invCompSeed: seeds.InvComp,
+    entityInputs,
+  });
+  const slot1 = invRes.invDashSlot1;
+  const earlyIdx = slot1.findIndex((cells) => cells[5] === "EARLY-1");
+  const laterIdx = slot1.findIndex((cells) => cells[5] === "9999");
+  assert.ok(earlyIdx >= 0 && laterIdx > earlyIdx, "Part B1: InvDashList slot1 orders row_offset 1 before row_offset 3");
+  assert.equal(slot1[earlyIdx][6], "28-Jan-2027", "Part B2: verbatim string date preserved in InvDashList");
+  assert.equal(slot1[earlyIdx][7], 46445, "Part B2: numeric paySerial still computed from string send_date");
+
+  const crmRes = evaluateRelationalCrmDomain({
+    clientId: repo.clientId,
+    clientName: repo.clientName,
+    masterBundle: repo.masterBundle,
+    confCalcsGrid: [],
+    pipeCalcsGrid: [],
+    dataChgAlertGrid: alertGrid,
+    keyInfoGrid,
+    crmListSeed: seeds.CRMList,
+    crmCompSeed: seeds.CRMComp,
+    crmMode: "Confirmed",
+    entityInputs,
+  });
+  const parentDm = crmRes.dmRows.find((r) => r[2] === "CODE-PARENT");
+  assert.ok(parentDm, "Part B3: parent row present in dmRows");
+  assert.equal(parentDm[10], "28-Jan-25", "Part B3: verbatim raw_scalars date_confirmed preserved");
+  assert.equal(parentDm[4], "£0.00", "Part B3: verbatim raw_scalars direct_costs currency string preserved");
+  assert.equal(parentDm[5], "1-Jan-2027", "Part B3: verbatim raw_scalars start_date preserved");
+  assert.equal(parentDm[6], "31-Jan-2027", "Part B3: verbatim raw_scalars end_date preserved");
+
+  const childDm = crmRes.dmRows.find((r) => r[2] === "CRM-417");
+  assert.ok(childDm, "Part B4: child row Col C project code (extra_fields 1:2) preserved in dmRows");
+  assert.equal(childDm[11], "Project", "Part B4: child row Col AJ job_type (extra_fields 1:35) preserved");
+  const childEf = crmRes.efRows.find((r) => r[2] === "CRM-417");
+  assert.ok(childEf, "Part B4: child row with >= c2Start included in right-side efRows");
 });

@@ -492,9 +492,14 @@ function getJobScalarForComp_(job = {}, fieldName, col0, fallback = "") {
     const rawVal = rs[String(col0)];
     if (isBlankCell(rawVal)) return "";
     if (typeof rawVal === "number" && Number.isFinite(rawVal)) return rawVal;
+    const formulaStr = job?.field_formulas?.[fieldName];
+    const hasFormula = typeof formulaStr === "string" && formulaStr.trim().startsWith("=");
+    if (typeof rawVal === "string" && !hasFormula && !job?.semantic_formulas?._exact?.[fieldName]) {
+      return rawVal;
+    }
     return resolveFullPrecisionAmount_(
       rawVal,
-      job?.field_formulas?.[fieldName],
+      formulaStr,
       rs,
       col0,
       0,
@@ -579,7 +584,12 @@ function buildInvSlotsFromEntityInputs_(entityInputs, vatRate) {
       if (Number.isInteger(off) && off > 0 && !periodByOff.has(off)) periodByOff.set(off, p);
     }
 
-    for (const m of pj.mappedInvMeta || []) {
+    const sortedInvMeta = [...(pj.mappedInvMeta || [])].sort(
+      (a, b) =>
+        (Number(a.rowOffset) || 0) - (Number(b.rowOffset) || 0) ||
+        (Number(a.slotIndex) || 0) - (Number(b.slotIndex) || 0)
+    );
+    for (const m of sortedInvMeta) {
       const inv = m.item;
       const amt = resolveEntityInvRawAmount_(inv);
       if (amt === null) continue;
@@ -616,10 +626,10 @@ function buildInvSlotsFromEntityInputs_(entityInputs, vatRate) {
       const vatAmt = amt * (vatYes ? vatRate : 0);
       const rawCells = Array.isArray(inv.raw_cells) ? inv.raw_cells : [];
       const rawSd = rawCells.length > 2 ? rawCells[2] : undefined;
-      const sendSerial =
+      const sendCell =
         rawSd !== undefined
-          ? (typeof rawSd === "number" ? rawSd : (toSerialOrNull(rawSd) ?? ""))
-          : parseDateToExcelSerial(inv.send_date);
+          ? (rawSd ?? "")
+          : (parseDateToExcelSerial(inv.send_date) ?? "");
       const rawDays = rawCells.length > 3 ? rawCells[3] : undefined;
       const daysVal =
         rawDays !== undefined && rawDays !== ""
@@ -627,7 +637,7 @@ function buildInvSlotsFromEntityInputs_(entityInputs, vatRate) {
           : inv.days_to_pay !== null && inv.days_to_pay !== undefined && inv.days_to_pay !== ""
             ? Number(inv.days_to_pay)
             : 0;
-      const numSend = typeof sendSerial === "number" && Number.isFinite(sendSerial) ? sendSerial : toSerialOrNull(sendSerial);
+      const numSend = typeof sendCell === "number" && Number.isFinite(sendCell) ? sendCell : toSerialOrNull(sendCell);
       const paySerial = numSend !== null ? numSend + (Number.isFinite(daysVal) ? daysVal : 0) : "";
       const slotIdx = Number(m.slotIndex) || 0;
       const target = slotIdx === 0 ? slot1 : slotIdx === 1 ? slot2 : slot3;
@@ -639,7 +649,7 @@ function buildInvSlotsFromEntityInputs_(entityInputs, vatRate) {
           amt,
           vatAmt,
           String(rawCells.length > 1 ? (rawCells[1] ?? "") : (inv.invoice_ref ?? "")),
-          sendSerial === null || sendSerial === undefined ? "" : sendSerial,
+          sendCell,
           paySerial,
           String(rawCells.length > 4 ? (rawCells[4] ?? "") : (inv.status ?? "")),
           !isBlankCell(A) ? slotIdx + 1 : "",
@@ -674,7 +684,12 @@ function buildDirSlotsFromEntityInputs_(entityInputs, vatRate) {
     const C =
       Object.prototype.hasOwnProperty.call(rawScalars, "2") ? (rawScalars["2"] ?? "") : (job.project_code ?? "");
     const extraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
-    for (const m of pj.mappedExpMeta || []) {
+    const sortedExpMeta = [...(pj.mappedExpMeta || [])].sort(
+      (a, b) =>
+        (Number(a.rowOffset) || 0) - (Number(b.rowOffset) || 0) ||
+        (Number(a.slotIndex) || 0) - (Number(b.slotIndex) || 0)
+    );
+    for (const m of sortedExpMeta) {
       const exp = m.item;
       const amt = resolveEntityExpRawAmount_(exp);
       if (amt === null) continue;
@@ -861,6 +876,14 @@ function parseDateCellForComp_(val) {
   return parseDateToExcelSerial(val) ?? val;
 }
 
+function getJobDateCellForComp_(job = {}, fieldName, col0) {
+  const rs = job?.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : null;
+  if (rs && Object.prototype.hasOwnProperty.call(rs, String(col0))) {
+    return rs[String(col0)] ?? "";
+  }
+  return parseDateCellForComp_(job?.[fieldName]);
+}
+
 function getJobFieldByHeaderForCrm_(
   job,
   rawHeader,
@@ -869,17 +892,42 @@ function getJobFieldByHeaderForCrm_(
   const h = String(rawHeader || "").trim().toLowerCase().replace(/\s+/g, " ");
   if (!h) return "";
   if (isChild) {
-    if (h === "client") return childRowCols?.["0"] ?? "";
-    if (h === "job name") return childRowCols?.["1"] ?? "";
-    if (h === "vat?") return childRowCols?.["34"] ?? "";
-    return "";
+    let col0 = null;
+    if (h === "client") col0 = 0;
+    else if (h === "job name") col0 = 1;
+    else if (h === "project code") col0 = 2;
+    else if (h === "date conf" || h === "date confirmed" || h === "date originally added to pipeline" || h === "date added") col0 = 3;
+    else if (h === "lead src" || h === "lead source") col0 = 4;
+    else if (h === "date job will start") col0 = 5;
+    else if (h === "date job will end") col0 = 6;
+    else if (h === "job revenue") col0 = 8;
+    else if (h === "contractor costs") col0 = 10;
+    else if (h === "external costs") col0 = 16;
+    else if (h === "recharged expenses") col0 = 17;
+    else if (h === "revenue" || h.startsWith("revenue (proj total")) col0 = 32;
+    else if (h === "direct costs" || h.startsWith("direct costs (proj total")) col0 = 33;
+    else if (h === "vat?") col0 = 34;
+    else if (h === "project / retainer") col0 = 35;
+    else if (h === "prod. line" || h === "product line") col0 = 36;
+    else if (h === "start date") col0 = 37;
+    else if (h === "end date") col0 = 38;
+    else if (h === "% likel." || h === "% likelihood" || h === "likelihood") {
+      if (isConfMode) return "";
+      const lv = childRowCols?.["39"];
+      return lv === null || lv === undefined || lv === "" ? "" : Number(lv);
+    } else if (h === "copied to confirmed tab?" || h === "copied to confirmed") {
+      if (isConfMode) return "";
+      col0 = 107;
+    }
+    if (col0 === null) return "";
+    return childRowCols?.[String(col0)] ?? "";
   }
   if (h === "client") return getJobParentCellForComp_(job, "customer_name", 0, "");
   if (h === "job name") return getJobParentCellForComp_(job, "job_name", 1, "");
   if (h === "project code") return getJobParentCellForComp_(job, "project_code", 2, "");
   if (h === "lead src" || h === "lead source") return getJobParentCellForComp_(job, "lead_source", 4, "");
   if (h === "date conf" || h === "date confirmed" || h === "date originally added to pipeline" || h === "date added") {
-    return parseDateCellForComp_(getJobParentCellForComp_(job, "date_confirmed", 3, ""));
+    return getJobDateCellForComp_(job, "date_confirmed", 3);
   }
   if (h === "revenue" || h.startsWith("revenue (proj total")) {
     return getJobScalarForComp_(job, "revenue", 32, "");
@@ -890,10 +938,17 @@ function getJobFieldByHeaderForCrm_(
   if (h === "vat?") return getJobParentCellForComp_(job, "vat_applicable", 34, "");
   if (h === "project / retainer") return getJobParentCellForComp_(job, "job_type", 35, "");
   if (h === "prod. line" || h === "product line") return getJobParentCellForComp_(job, "product_line", 36, "");
-  if (h === "start date") return parseDateCellForComp_(getJobParentCellForComp_(job, "start_date", 37, ""));
+  if (h === "start date") return getJobDateCellForComp_(job, "start_date", 37);
   if (h === "end date") {
-    const raw38 = getJobParentCellForComp_(job, "end_date", 38, "");
-    if (raw38 !== "") return parseDateCellForComp_(raw38);
+    const rs = job?.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : null;
+    if (rs && Object.prototype.hasOwnProperty.call(rs, "38")) {
+      const raw38 = rs["38"] ?? "";
+      if (raw38 !== "") return raw38;
+      if (job.no_end_date && isBlankCell(job.end_date)) return NO_END_DATE_SERIAL;
+      return "";
+    }
+    const rawEnd = parseDateCellForComp_(job?.end_date);
+    if (rawEnd !== "") return rawEnd;
     if (job.no_end_date && isBlankCell(job.end_date)) return NO_END_DATE_SERIAL;
     return "";
   }
@@ -905,8 +960,8 @@ function getJobFieldByHeaderForCrm_(
   if (h === "copied to confirmed tab?" || h === "copied to confirmed") {
     return isConfMode ? "" : getJobParentCellForComp_(job, "copied_to_confirmed", 107, "");
   }
-  if (h === "date job will start") return parseDateCellForComp_(getJobParentCellForComp_(job, "jc_start_date", 5, ""));
-  if (h === "date job will end") return parseDateCellForComp_(getJobParentCellForComp_(job, "jc_end_date", 6, ""));
+  if (h === "date job will start") return getJobDateCellForComp_(job, "jc_start_date", 5);
+  if (h === "date job will end") return getJobDateCellForComp_(job, "jc_end_date", 6);
   if (h === "job revenue") return getJobScalarForComp_(job, "jc_job_revenue", 8, "");
   if (h === "contractor costs") return getJobScalarForComp_(job, "jc_contractor_costs", 10, "");
   if (h === "external costs") return getJobScalarForComp_(job, "jc_external_costs", 16, "");
@@ -942,11 +997,28 @@ function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders,
       let childRowCols = null;
       if (isChild) {
         const p = isFixedRet ? periodByOff.get(off) : null;
-        childRowCols = {
-          "0": p?.metadata?.childCols?.["0"] ?? p?.customer_name ?? extraFields[`${off}:0`] ?? (p ? (rawScalars["0"] ?? job.customer_name ?? "") : ""),
-          "1": p?.metadata?.childCols?.["1"] ?? p?.job_name ?? extraFields[`${off}:1`] ?? (p ? (rawScalars["1"] ?? job.job_name ?? "") : ""),
-          "34": p?.metadata?.childCols?.["34"] ?? p?.vat_applicable ?? extraFields[`${off}:34`] ?? (p ? (job.vat_applicable ?? "") : ""),
-        };
+        const prefix = `${off}:`;
+        childRowCols = {};
+        for (const [k, v] of Object.entries(extraFields)) {
+          if (k.startsWith(prefix)) {
+            childRowCols[k.slice(prefix.length)] = v;
+          }
+        }
+        childRowCols["0"] =
+          p?.metadata?.childCols?.["0"] ??
+          p?.customer_name ??
+          childRowCols["0"] ??
+          (p ? (rawScalars["0"] ?? job.customer_name ?? "") : "");
+        childRowCols["1"] =
+          p?.metadata?.childCols?.["1"] ??
+          p?.job_name ??
+          childRowCols["1"] ??
+          (p ? (rawScalars["1"] ?? job.job_name ?? "") : "");
+        childRowCols["34"] =
+          p?.metadata?.childCols?.["34"] ??
+          p?.vat_applicable ??
+          childRowCols["34"] ??
+          (p ? (job.vat_applicable ?? "") : "");
       }
       const rowA = isChild ? childRowCols["0"] : (Object.prototype.hasOwnProperty.call(rawScalars, "0") ? rawScalars["0"] : job.customer_name);
       const rowB = isChild ? childRowCols["1"] : (Object.prototype.hasOwnProperty.call(rawScalars, "1") ? rawScalars["1"] : job.job_name);
@@ -958,15 +1030,17 @@ function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders,
         });
         dmObjs.push({ mapped: mappedDm, jobId: job.id || null, sheetRowNum });
       }
-      if (!isChild && r0 < efLimitR) {
-        const rawAl = getJobParentCellForComp_(job, "start_date", 37, "");
+      if (r0 < efLimitR) {
+        const rawAl = isChild
+          ? (childRowCols?.["37"] ?? "")
+          : getJobParentCellForComp_(job, "start_date", 37, "");
         const alStart = toSerialOrNull(parseDateCellForComp_(rawAl));
         if (alStart !== null && alStart >= c2Start) {
           const mappedEf = efHeaders.map((h, cIdx) => {
             if (isConfMode && cIdx >= 7 && cIdx <= 11) return "";
-            return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild: false, childRowCols: null });
+            return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild, childRowCols });
           });
-          efObjs.push({ mapped: mappedEf, jobId: job.id || null, sheetRowNum: pj.baseRow });
+          efObjs.push({ mapped: mappedEf, jobId: job.id || null, sheetRowNum });
         }
       }
     }

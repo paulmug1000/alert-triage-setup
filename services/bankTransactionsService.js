@@ -792,13 +792,32 @@ export function parseBankDate(dateStr) {
   }
 
   // 4. Textual month format: "15 Oct 2026", "5 October 2026", "15-Oct-26", "Oct 15, 2026"
+  const monthNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
   const textMonthMatch = s.match(/^(\d{1,2})[\s\-/.]([a-zA-Z]{3,})[\s\-/.](?:'?)(\d{2,4})$/);
   if (textMonthMatch) {
     const d = parseInt(textMonthMatch[1], 10);
     const monthStr = textMonthMatch[2].toLowerCase();
     let y = parseInt(textMonthMatch[3], 10);
     if (y < 100) y += 2000;
-    const monthNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+    const mIdx = monthNames.findIndex(mn => monthStr.startsWith(mn));
+    if (mIdx !== -1 && d >= 1 && d <= 31) {
+      const m = mIdx + 1;
+      return {
+        year: y,
+        month: m,
+        day: d,
+        iso: `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`
+      };
+    }
+  }
+
+  // 5. Month-first textual format: "Nov 14, 2026", "November 14 2026"
+  const monthFirstMatch = s.match(/^([a-zA-Z]{3,})\s+(\d{1,2}),?\s+(\d{2,4})$/);
+  if (monthFirstMatch) {
+    const monthStr = monthFirstMatch[1].toLowerCase();
+    const d = parseInt(monthFirstMatch[2], 10);
+    let y = parseInt(monthFirstMatch[3], 10);
+    if (y < 100) y += 2000;
     const mIdx = monthNames.findIndex(mn => monthStr.startsWith(mn));
     if (mIdx !== -1 && d >= 1 && d <= 31) {
       const m = mIdx + 1;
@@ -875,13 +894,305 @@ function parseCellNumber(rawCell) {
 function parseVatAppliesCell(rawVat) {
   if (!rawVat) return "No";
   const v = String(rawVat).trim().toLowerCase();
-  if (!v || v.includes("no vat") || v.includes("exempt") || v.includes("zero") || /^0(?:\.0+)?%/.test(v) || v === "no" || v === "none") {
+  if (!v || v.includes("no vat") || v.includes("exempt") || v.includes("zero") || v.includes("out of scope") || /^0(?:\.0+)?%/.test(v) || v === "no" || v === "none") {
     return "No";
   }
   if (v === "yes" || v.includes("20%") || v.includes("20.0%") || v.includes("standard") || /[1-9]\d*(?:\.\d+)?%/.test(v)) {
     return "Yes";
   }
   return "No";
+}
+
+/**
+ * Splits raw pasted text into logical lines, preserving embedded newlines inside
+ * quoted CSV/TSV cells and preserving leading/trailing tab delimiters.
+ */
+function splitRawTextLines_(rawText) {
+  const s = String(rawText || "");
+  const lines = [];
+  let current = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (ch === '"') {
+      if (inQuotes && s[i + 1] === '"') {
+        current += '""';
+        i++;
+      } else if (inQuotes) {
+        const nextCh = s[i + 1];
+        if (nextCh === undefined || nextCh === "\t" || nextCh === "," || nextCh === "\n" || nextCh === "\r") {
+          inQuotes = false;
+        }
+        current += '"';
+      } else {
+        const prevCh = i === 0 ? "\n" : s[i - 1];
+        if (prevCh === "\t" || prevCh === "," || prevCh === "\n" || prevCh === "\r") {
+          inQuotes = true;
+        }
+        current += '"';
+      }
+    } else if (ch === "\r") {
+      if (s[i + 1] === "\n") i++;
+      if (inQuotes) {
+        current += " ";
+      } else {
+        lines.push(current);
+        current = "";
+      }
+    } else if (ch === "\n") {
+      if (inQuotes) {
+        current += " ";
+      } else {
+        lines.push(current);
+        current = "";
+      }
+    } else {
+      current += ch;
+    }
+  }
+  if (current !== "") {
+    lines.push(current);
+  }
+  return lines;
+}
+
+function normalizeHeaderCell_(rawHeader) {
+  return String(rawHeader || "")
+    .replace(/[▲▼↑↓↕ⓘℹ*]/g, " ")
+    .replace(/\s*\((?:gbp|usd|eur|aud|nzd|cad|£|\$|€)\)\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function isVatToken_(val) {
+  const v = String(val || "").trim();
+  if (!v) return false;
+  return /^(?:\d{1,2}(?:\.\d+)?%\s*[a-z]{0,4}|no\s*vat|zero[- ]rated|exempt|out\s*of\s*scope)$/i.test(v);
+}
+
+function isUiNoiseOrPlaceholder_(val) {
+  const v = String(val || "").replace(/\s+/g, " ").trim().toLowerCase();
+  if (!v) return true;
+  return (
+    v === "-" ||
+    v === "--" ||
+    v === "—" ||
+    v === "n/a" ||
+    v === "none" ||
+    v === "select payee" ||
+    v === "add payee" ||
+    v === "select a payee" ||
+    v === "optional" ||
+    v === "select..." ||
+    v === "select category" ||
+    v === "categorise" ||
+    v === "categorize" ||
+    v === "uncategorised" ||
+    v === "uncategorized" ||
+    v === "uncategorised expense" ||
+    v === "uncategorized expense" ||
+    v === "uncategorised income" ||
+    v === "uncategorized income" ||
+    v === "add" ||
+    v === "confirm" ||
+    v === "match" ||
+    v === "review" ||
+    v === "exclude" ||
+    v === "view" ||
+    v === "split" ||
+    v === "undo" ||
+    v === "unreconciled" ||
+    v === "pending" ||
+    v === "for review" ||
+    v === "posted" ||
+    v === "excluded"
+  );
+}
+
+function cleanDescriptiveCell_(val) {
+  const s = String(val ?? "").replace(/\s+/g, " ").trim();
+  if (!s || isUiNoiseOrPlaceholder_(s)) return "";
+  return s;
+}
+
+const DATE_HEADER_EXACT = new Set([
+  "date", "txn date", "trans date", "transaction date", "statement date",
+  "posting date", "posted date", "value date", "completed date", "started date", "payment date"
+]);
+
+const PAYEE_HEADER_EXACT = new Set([
+  "payee", "payee name", "contact", "contact name", "name",
+  "vendor", "vendor name", "supplier", "supplier name", "customer", "customer name",
+  "from/to", "from / to", "to/from", "to / from", "who",
+  "merchant", "merchant name", "counterparty", "counter party",
+  "payee/payer", "payer/payee", "paid to", "received from",
+  "vendor/customer", "customer/vendor", "supplier/customer", "customer/supplier",
+  "supplier / customer", "customer / supplier", "payee / vendor", "vendor / payee"
+]);
+
+const DESC_HEADER_PRIMARY = new Set([
+  "description", "bank detail", "bank details", "bank description", "bank text",
+  "particulars", "details", "detail", "memo", "memo/description", "memo / description",
+  "description/memo", "description / memo", "transaction description", "line description",
+  "statement description", "original description", "payment description", "statement line",
+  "transaction details", "transaction detail", "narrative", "narration",
+  "payee / particulars", "payee/particulars", "payee / description", "payee/description",
+  "payee & description", "item details"
+]);
+
+const DESC_HEADER_SECONDARY = new Set(["notes", "your comments"]);
+
+const REF_HEADER_EXACT = new Set([
+  "reference", "ref", "ref.", "ref no", "ref no.", "reference no", "reference number",
+  "payment ref", "payment reference", "bank reference", "code", "analysis code"
+]);
+
+const VAT_HEADER_EXACT = new Set([
+  "vat", "vat rate", "vat code", "vat?", "tax", "tax rate", "tax code", "gst", "vat / tax", "tax / vat"
+]);
+
+const SPENT_HEADER_BASE = new Set([
+  "spent", "out", "money out", "debit", "debits", "debit amount",
+  "paid out", "withdrawal", "withdrawals", "outflow", "charge", "charges"
+]);
+
+const RECEIVED_HEADER_BASE = new Set([
+  "received", "in", "money in", "credit", "credits", "credit amount",
+  "deposit", "deposits", "receipt", "receipts", "paid in", "inflow", "refund", "refunds"
+]);
+
+const AMOUNT_HEADER_EXACT = new Set([
+  "amount", "total", "value", "net amount", "gross amount", "transaction amount", "statement amount"
+]);
+
+const IGNORE_CATEGORY_OR_META_EXACT = new Set([
+  "balance", "running balance", "statement balance",
+  "category", "categorise", "categorize", "match", "category or match",
+  "match/categorise", "match / categorise", "match/categorize", "categorise or match",
+  "account", "gl account", "nominal code",
+  "action", "actions", "status", "state", "reconciled", "reviewed",
+  "type", "transaction type", "txn type", "payment type", "select", "select all"
+]);
+
+function buildColumnMapFromHeaderRow_(cols, lowerJoined = "") {
+  const normalizedCols = cols.map(normalizeHeaderCell_);
+  const hasChargeCol = normalizedCols.some(hl => hl === "charge" || hl === "charges");
+  const hasAnyDateOrNum = cols.some(c => parseBankDate(c) || parseCellNumber(c) !== null);
+
+  const colMap = {
+    dateCol: -1,
+    descCol: -1,
+    extraDescCols: [],
+    payeeCol: -1,
+    refCol: -1,
+    vatCol: -1,
+    spentCol: -1,
+    receivedCol: -1,
+    amountCol: -1,
+    balanceCol: -1,
+    ignoreCols: new Set(),
+    headerLength: cols.length
+  };
+
+  let matchedCount = 0;
+  let secondaryDescCol = -1;
+  let codeRefCol = -1;
+
+  normalizedCols.forEach((hl, cIdx) => {
+    if (!hl) return;
+
+    if (colMap.dateCol === -1 && (DATE_HEADER_EXACT.has(hl) || hl.includes("transaction date") || hl.includes("statement date"))) {
+      colMap.dateCol = cIdx;
+      matchedCount++;
+    } else if (colMap.payeeCol === -1 && PAYEE_HEADER_EXACT.has(hl)) {
+      colMap.payeeCol = cIdx;
+      matchedCount++;
+    } else if (DESC_HEADER_PRIMARY.has(hl)) {
+      if (colMap.descCol === -1) {
+        colMap.descCol = cIdx;
+      } else {
+        colMap.extraDescCols.push(cIdx);
+      }
+      matchedCount++;
+    } else if (DESC_HEADER_SECONDARY.has(hl)) {
+      if (secondaryDescCol === -1) {
+        secondaryDescCol = cIdx;
+      } else {
+        colMap.extraDescCols.push(cIdx);
+      }
+      matchedCount++;
+    } else if (hl === "code" || hl === "analysis code") {
+      if (codeRefCol === -1) codeRefCol = cIdx;
+      matchedCount++;
+    } else if (colMap.refCol === -1 && (REF_HEADER_EXACT.has(hl) || hl.includes("cheque") || hl.includes("check no") || hl.includes("check number"))) {
+      colMap.refCol = cIdx;
+      matchedCount++;
+    } else if (colMap.vatCol === -1 && VAT_HEADER_EXACT.has(hl)) {
+      colMap.vatCol = cIdx;
+      matchedCount++;
+    } else if (
+      colMap.spentCol === -1 &&
+      (SPENT_HEADER_BASE.has(hl) ||
+        (!hasChargeCol && (hl === "payment" || hl === "payments")) ||
+        hl.startsWith("spent ") ||
+        hl.startsWith("money out ") ||
+        hl.startsWith("debit "))
+    ) {
+      colMap.spentCol = cIdx;
+      matchedCount++;
+    } else if (
+      colMap.receivedCol === -1 &&
+      (RECEIVED_HEADER_BASE.has(hl) ||
+        (hasChargeCol && (hl === "payment" || hl === "payments")) ||
+        hl.startsWith("received ") ||
+        hl.startsWith("money in ") ||
+        hl.startsWith("credit "))
+    ) {
+      colMap.receivedCol = cIdx;
+      matchedCount++;
+    } else if (colMap.amountCol === -1 && (AMOUNT_HEADER_EXACT.has(hl) || hl.startsWith("amount "))) {
+      colMap.amountCol = cIdx;
+      matchedCount++;
+    } else if (IGNORE_CATEGORY_OR_META_EXACT.has(hl) || hl.includes("balance")) {
+      if (hl.includes("balance") && colMap.balanceCol === -1) {
+        colMap.balanceCol = cIdx;
+      }
+      colMap.ignoreCols.add(cIdx);
+      matchedCount++;
+    }
+  });
+
+  if (secondaryDescCol !== -1) {
+    if (colMap.descCol === -1) {
+      colMap.descCol = secondaryDescCol;
+    } else {
+      colMap.extraDescCols.push(secondaryDescCol);
+    }
+  }
+  if (colMap.refCol === -1 && codeRefCol !== -1) {
+    colMap.refCol = codeRefCol;
+  }
+
+  const lower = lowerJoined || cols.join(" ").trim().toLowerCase();
+  const hasCoreCol =
+    colMap.dateCol !== -1 ||
+    colMap.spentCol !== -1 ||
+    colMap.receivedCol !== -1 ||
+    colMap.amountCol !== -1 ||
+    colMap.descCol !== -1 ||
+    colMap.payeeCol !== -1;
+  const legacyPrefix =
+    lower.startsWith("date") ||
+    lower.startsWith("cheque no") ||
+    lower.startsWith("description") ||
+    lower.startsWith("reference") ||
+    lower.startsWith("status");
+
+  const isHeaderRow = !hasAnyDateOrNum && ((matchedCount >= 2 && hasCoreCol) || legacyPrefix);
+
+  return { isHeaderRow, colMap, matchedCount };
 }
 
 /**
@@ -917,23 +1228,33 @@ export function parseUnreconciledItems({
     : (monthKey || "Target Month");
 
   let inputRows = [];
+  const spaceSplitRows = new Set();
   if (Array.isArray(rows) && rows.length > 0) {
     inputRows = rows.map(r => Array.isArray(r) ? r.map(c => String(c ?? "").trim()) : [String(r)]);
   } else if (rawText && typeof rawText === "string") {
-    const rawLines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-    inputRows = rawLines.map(line => {
+    const rawLines = splitRawTextLines_(rawText).filter(l => l.trim() !== "");
+    inputRows = rawLines.map((line, rIdx) => {
       if (line.includes("\t")) {
-        return line.split(/\t/).map(c => c.trim());
-      } else if (line.includes(",")) {
-        return splitCsvLine(line);
-      } else if (/\s{2,}/.test(line)) {
-        return line.split(/\s{2,}/).map(c => c.trim());
+        return line.replace(/\r$/, "").split("\t").map(c => {
+          const t = c.trim();
+          if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) {
+            return t.slice(1, -1).replace(/""/g, '"').trim();
+          }
+          return t;
+        });
+      }
+      const trimmed = line.trim();
+      if (trimmed.includes(",")) {
+        return splitCsvLine(trimmed);
+      } else if (/\s{2,}/.test(trimmed)) {
+        spaceSplitRows.add(rIdx);
+        return trimmed.split(/\s{2,}/).map(c => c.trim());
       } else {
-        const m = line.match(/^(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}\s+[A-Za-z]{3}\s+\d{2,4})\s+(.+?)\s+([£$€]?\(?-?\d[\d,.]*\)?)$/);
+        const m = trimmed.match(/^(\d{1,2}[/-]\d{1,2}[/-]\d{2,4}|\d{1,2}\s+[A-Za-z]{3}\s+\d{2,4})\s+(.+?)\s+([£$€]?\(?-?\d[\d,.]*\)?)$/);
         if (m) {
           return [m[1], m[2], m[3]];
         }
-        return [line];
+        return [trimmed];
       }
     });
   }
@@ -977,27 +1298,73 @@ export function parseUnreconciledItems({
   const items = [];
   const skippedLines = [];
 
-  // Detect if headerless 7-column QuickBooks format (Date, DESCRIPTION, Payee, Categorise, VAT, SPENT, RECEIVED)
-  const firstRowLower = (inputRows[0] || []).join(" ").toLowerCase();
-  if (!firstRowLower.startsWith("date") && inputRows.some(r => r.length === 7 && parseBankDate(r[0]))) {
-    const looksLikeQb7Col = inputRows.every(r => {
-      if (!r.join("").trim()) return true;
-      if (r.length !== 7 || !parseBankDate(r[0])) return false;
-      const col5Num = parseCellNumber(r[5]);
-      const col6Num = parseCellNumber(r[6]);
-      return (col5Num !== null && col6Num === null) || (col5Num === null && col6Num !== null);
-    });
+  // Detect headerless QuickBooks formats when first non-empty row is not a header row
+  const firstNonEmptyRow = inputRows.find(r => r.some(c => String(c || "").trim() !== "")) || [];
+  const firstRowHeaderCheck = buildColumnMapFromHeaderRow_(firstNonEmptyRow);
+  if (!firstRowHeaderCheck.isHeaderRow && firstNonEmptyRow.length >= 6) {
+    const nonEmptyRows = inputRows.filter(r => r.some(c => String(c || "").trim() !== ""));
+    const dIdx = nonEmptyRows.length > 0 && nonEmptyRows.every(r => String(r[0] || "").trim() === "") ? 1 : 0;
+
+    // Variant 1: 7-column QuickBooks (Date, Bank detail/Desc, Payee, Categorise, VAT, Spent, Received)
+    // including trailing empty Received omitted (dIdx + 6) or trailing Action column (dIdx + 8)
+    const looksLikeQb7Col =
+      nonEmptyRows.length > 0 &&
+      nonEmptyRows.every(r => {
+        if (r.length < dIdx + 6 || r.length > dIdx + 8) return false;
+        if (!parseBankDate(r[dIdx])) return false;
+        const vatCell = String(r[dIdx + 4] || "").trim();
+        if (vatCell && !isVatToken_(vatCell)) return false;
+        const col5Num = parseCellNumber(r[dIdx + 5]);
+        const col6Num = r.length >= dIdx + 7 ? parseCellNumber(r[dIdx + 6]) : null;
+        return (col5Num !== null && col6Num === null) || (col5Num === null && col6Num !== null);
+      });
+
     if (looksLikeQb7Col) {
       activeColumnMap = {
-        dateCol: 0,
-        descCol: 1,
-        payeeCol: 2,
+        dateCol: dIdx,
+        descCol: dIdx + 1,
+        extraDescCols: [],
+        payeeCol: dIdx + 2,
         refCol: -1,
-        vatCol: 4,
-        spentCol: 5,
-        receivedCol: 6,
-        amountCol: -1
+        vatCol: dIdx + 4,
+        spentCol: dIdx + 5,
+        receivedCol: dIdx + 6,
+        amountCol: -1,
+        balanceCol: -1,
+        ignoreCols: new Set([dIdx + 3, dIdx + 7]),
+        headerLength: dIdx + 7
       };
+    } else {
+      // Variant 2: 6-column QuickBooks without Payee (Date, Bank detail, Categorise, VAT, Spent, Received [| Action])
+      const hasVatInCol3 = nonEmptyRows.some(r => r.length >= dIdx + 6 && isVatToken_(r[dIdx + 3]));
+      const looksLikeQb6ColNoPayee =
+        hasVatInCol3 &&
+        nonEmptyRows.every(r => {
+          if (r.length < dIdx + 5 || r.length > dIdx + 7) return false;
+          if (!parseBankDate(r[dIdx])) return false;
+          const vatCell = String(r[dIdx + 3] || "").trim();
+          if (vatCell && !isVatToken_(vatCell)) return false;
+          const col4Num = parseCellNumber(r[dIdx + 4]);
+          const col5Num = r.length >= dIdx + 6 ? parseCellNumber(r[dIdx + 5]) : null;
+          return (col4Num !== null && col5Num === null) || (col4Num === null && col5Num !== null);
+        });
+
+      if (looksLikeQb6ColNoPayee) {
+        activeColumnMap = {
+          dateCol: dIdx,
+          descCol: dIdx + 1,
+          extraDescCols: [],
+          payeeCol: -1,
+          refCol: -1,
+          vatCol: dIdx + 3,
+          spentCol: dIdx + 4,
+          receivedCol: dIdx + 5,
+          amountCol: -1,
+          balanceCol: -1,
+          ignoreCols: new Set([dIdx + 2, dIdx + 6]),
+          headerLength: dIdx + 6
+        };
+      }
     }
   }
 
@@ -1058,30 +1425,10 @@ export function parseUnreconciledItems({
     }
 
     // Detect and record table column headers before skipping header row
-    if (lower.startsWith("date") || lower.startsWith("cheque no") || lower.startsWith("description") || lower.startsWith("reference") || lower.startsWith("status")) {
-      const colMap = {
-        dateCol: -1,
-        descCol: -1,
-        payeeCol: -1,
-        refCol: -1,
-        vatCol: -1,
-        spentCol: -1,
-        receivedCol: -1,
-        amountCol: -1
-      };
-      cols.forEach((h, cIdx) => {
-        const hl = String(h || "").trim().toLowerCase();
-        if (!hl) return;
-        if (colMap.dateCol === -1 && (hl === "date" || hl.includes("transaction date") || hl.includes("statement date"))) colMap.dateCol = cIdx;
-        else if (colMap.descCol === -1 && (hl === "description" || hl === "particulars" || hl === "details" || hl === "memo")) colMap.descCol = cIdx;
-        else if (colMap.payeeCol === -1 && (hl === "payee" || hl === "contact" || hl === "name")) colMap.payeeCol = cIdx;
-        else if (colMap.refCol === -1 && (hl === "reference" || hl === "ref" || hl.includes("cheque") || hl.includes("check no"))) colMap.refCol = cIdx;
-        else if (colMap.vatCol === -1 && (hl === "vat" || hl === "tax" || hl === "tax rate")) colMap.vatCol = cIdx;
-        else if (colMap.spentCol === -1 && (hl === "spent" || hl === "out" || hl === "money out" || hl === "debit" || hl === "payment" || hl === "payments" || hl.startsWith("spent "))) colMap.spentCol = cIdx;
-        else if (colMap.receivedCol === -1 && (hl === "received" || hl === "in" || hl === "money in" || hl === "credit" || hl === "deposit" || hl === "deposits" || hl === "receipt" || hl === "receipts" || hl.startsWith("received "))) colMap.receivedCol = cIdx;
-        else if (colMap.amountCol === -1 && (hl === "amount" || hl === "total" || hl === "value")) colMap.amountCol = cIdx;
-      });
-      if (colMap.spentCol !== -1 || colMap.receivedCol !== -1) {
+    const headerCheck = buildColumnMapFromHeaderRow_(cols, lower);
+    if (headerCheck.isHeaderRow) {
+      const { colMap } = headerCheck;
+      if (colMap.spentCol !== -1 || colMap.receivedCol !== -1 || colMap.amountCol !== -1) {
         activeColumnMap = colMap;
       }
       skippedLines.push({ line: joinedLine, reason: "Column headers" });
@@ -1098,17 +1445,23 @@ export function parseUnreconciledItems({
     let vatApplies = "No";
     let hasExplicitVat = false;
 
-    // Path A: Header-mapped dual-column format (e.g. QuickBooks CSV with SPENT and RECEIVED columns)
-    if (activeColumnMap && (activeColumnMap.spentCol !== -1 || activeColumnMap.receivedCol !== -1)) {
+    // Path A: Header-mapped format (QuickBooks/Xero Spent/Received or single Amount export)
+    if (activeColumnMap && (activeColumnMap.spentCol !== -1 || activeColumnMap.receivedCol !== -1 || activeColumnMap.amountCol !== -1)) {
+      let foundDateCol = -1;
       if (activeColumnMap.dateCol !== -1 && cols[activeColumnMap.dateCol]) {
-        dateObj = parseBankDate(cols[activeColumnMap.dateCol]);
-        displayDateFallback = cols[activeColumnMap.dateCol];
+        const d = parseBankDate(cols[activeColumnMap.dateCol]);
+        if (d) {
+          dateObj = d;
+          foundDateCol = activeColumnMap.dateCol;
+          displayDateFallback = cols[activeColumnMap.dateCol];
+        }
       }
       if (!dateObj) {
-        for (let c = 0; c < Math.min(cols.length, 5); c++) {
+        for (let c = 0; c < Math.min(cols.length, 6); c++) {
           const d = parseBankDate(cols[c]);
           if (d) {
             dateObj = d;
+            foundDateCol = c;
             displayDateFallback = cols[c];
             break;
           }
@@ -1119,9 +1472,47 @@ export function parseUnreconciledItems({
         return;
       }
 
-      const spentVal = activeColumnMap.spentCol !== -1 ? parseCellNumber(cols[activeColumnMap.spentCol]) : null;
-      const receivedVal = activeColumnMap.receivedCol !== -1 ? parseCellNumber(cols[activeColumnMap.receivedCol]) : null;
-      const singleAmtVal = activeColumnMap.amountCol !== -1 ? parseCellNumber(cols[activeColumnMap.amountCol]) : null;
+      let colOffset = 0;
+      if (activeColumnMap.dateCol !== -1 && foundDateCol !== -1 && foundDateCol !== activeColumnMap.dateCol) {
+        const candidateOffset = foundDateCol - activeColumnMap.dateCol;
+        const prefixEmptyOrCheck = cols.slice(0, foundDateCol).every(c => {
+          const t = String(c || "").trim();
+          return !t || t === "☐" || t === "☑" || t === "✓";
+        });
+        const shiftedSpentOk = activeColumnMap.spentCol !== -1 && parseCellNumber(cols[activeColumnMap.spentCol + candidateOffset]) !== null;
+        const shiftedRecOk = activeColumnMap.receivedCol !== -1 && parseCellNumber(cols[activeColumnMap.receivedCol + candidateOffset]) !== null;
+        const shiftedAmtOk = activeColumnMap.amountCol !== -1 && parseCellNumber(cols[activeColumnMap.amountCol + candidateOffset]) !== null;
+        if (prefixEmptyOrCheck && (shiftedSpentOk || shiftedRecOk || shiftedAmtOk)) {
+          colOffset = candidateOffset;
+        }
+      }
+
+      const cellAt = (cIdx) => (cIdx != null && cIdx >= 0 ? cols[cIdx + colOffset] : undefined);
+
+      const spentVal = activeColumnMap.spentCol !== -1 ? parseCellNumber(cellAt(activeColumnMap.spentCol)) : null;
+      const receivedVal = activeColumnMap.receivedCol !== -1 ? parseCellNumber(cellAt(activeColumnMap.receivedCol)) : null;
+      let singleAmtVal = activeColumnMap.amountCol !== -1 ? parseCellNumber(cellAt(activeColumnMap.amountCol)) : null;
+
+      // Fallback for multi-space pasted single-amount rows where blank middle columns collapsed
+      const isShortSpaceSplit =
+        activeColumnMap.spentCol === -1 &&
+        activeColumnMap.receivedCol === -1 &&
+        activeColumnMap.amountCol !== -1 &&
+        singleAmtVal === null &&
+        cols.length < (activeColumnMap.headerLength || 0) &&
+        (spaceSplitRows.has(idx) || cols.length >= 2);
+      if (isShortSpaceSplit) {
+        for (let c = cols.length - 1; c > foundDateCol; c--) {
+          if (activeColumnMap.balanceCol !== -1 && c === activeColumnMap.balanceCol + colOffset && c > foundDateCol + 1) {
+            continue;
+          }
+          const n = parseCellNumber(cols[c]);
+          if (n !== null && Math.abs(n) > 0) {
+            singleAmtVal = n;
+            break;
+          }
+        }
+      }
 
       if (spentVal !== null && Math.abs(spentVal) > 0) {
         amount = Math.abs(spentVal);
@@ -1132,20 +1523,87 @@ export function parseUnreconciledItems({
       } else if (singleAmtVal !== null && Math.abs(singleAmtVal) > 0) {
         amount = Math.abs(singleAmtVal);
         isNegative = singleAmtVal < 0;
+        if (currentSection === "payments") isNegative = true;
+        else if (currentSection === "receipts") isNegative = false;
       } else {
         skippedLines.push({ line: joinedLine, reason: "No amount found" });
         return;
       }
 
-      const rawDesc = activeColumnMap.descCol !== -1 ? String(cols[activeColumnMap.descCol] || "").trim() : "";
-      const rawPayee = activeColumnMap.payeeCol !== -1 ? String(cols[activeColumnMap.payeeCol] || "").trim() : "";
-      payee = rawPayee || rawDesc || "Unreconciled item";
-      particulars = rawDesc || rawPayee || payee;
-      reference = activeColumnMap.refCol !== -1 ? String(cols[activeColumnMap.refCol] || "").trim() : "";
+      let rawDesc = cleanDescriptiveCell_(cellAt(activeColumnMap.descCol));
+      let rawPayee = cleanDescriptiveCell_(cellAt(activeColumnMap.payeeCol));
+      let extraDesc = "";
+      for (const extraIdx of activeColumnMap.extraDescCols || []) {
+        const candidate = cleanDescriptiveCell_(cellAt(extraIdx));
+        if (candidate && candidate !== rawDesc && candidate !== rawPayee) {
+          extraDesc = candidate;
+          break;
+        }
+      }
+      if (!rawDesc && extraDesc) {
+        rawDesc = extraDesc;
+        extraDesc = "";
+      }
+      reference = cleanDescriptiveCell_(cellAt(activeColumnMap.refCol));
 
-      if (activeColumnMap.vatCol !== -1 && String(cols[activeColumnMap.vatCol] || "").trim() !== "") {
-        vatApplies = parseVatAppliesCell(cols[activeColumnMap.vatCol]);
+      // Defensive fallback if header-mapped payee & description were both unmapped/blank
+      if (!rawPayee && !rawDesc) {
+        const usedOrIgnoredCols = new Set();
+        [
+          foundDateCol,
+          activeColumnMap.dateCol + colOffset,
+          activeColumnMap.spentCol + colOffset,
+          activeColumnMap.receivedCol + colOffset,
+          activeColumnMap.amountCol + colOffset,
+          activeColumnMap.vatCol + colOffset,
+          activeColumnMap.refCol + colOffset,
+          activeColumnMap.balanceCol + colOffset,
+        ].forEach(c => {
+          if (Number.isInteger(c) && c >= 0) usedOrIgnoredCols.add(c);
+        });
+        for (const ig of activeColumnMap.ignoreCols || []) {
+          if (Number.isInteger(ig) && ig >= 0) usedOrIgnoredCols.add(ig + colOffset);
+        }
+
+        const fallbackCandidates = [];
+        cols.forEach((rawCell, cIdx) => {
+          if (usedOrIgnoredCols.has(cIdx)) return;
+          const cleaned = cleanDescriptiveCell_(rawCell);
+          if (!cleaned) return;
+          if (parseCellNumber(cleaned) !== null) return;
+          if (parseBankDate(cleaned)) return;
+          if (isVatToken_(cleaned)) return;
+          fallbackCandidates.push(cleaned);
+        });
+        if (fallbackCandidates.length > 0) {
+          rawDesc = fallbackCandidates[0];
+          if (fallbackCandidates.length >= 2 && fallbackCandidates[1] !== rawDesc) {
+            extraDesc = fallbackCandidates[1];
+          }
+        }
+      }
+
+      payee = rawPayee || rawDesc || reference || "Unreconciled item";
+      if (rawPayee && rawDesc) {
+        particulars = rawDesc;
+      } else if (rawPayee && !rawDesc) {
+        particulars = extraDesc || reference || rawPayee;
+      } else if (!rawPayee && rawDesc) {
+        particulars = extraDesc || reference || rawDesc;
+      } else {
+        particulars = reference || payee;
+      }
+
+      const mappedVatCell = cellAt(activeColumnMap.vatCol);
+      if (activeColumnMap.vatCol !== -1 && String(mappedVatCell || "").trim() !== "") {
+        vatApplies = parseVatAppliesCell(mappedVatCell);
         hasExplicitVat = true;
+      } else if (activeColumnMap.vatCol === -1) {
+        const vatMatchCell = cols.find((c, cIdx) => cIdx !== foundDateCol && isVatToken_(c));
+        if (vatMatchCell) {
+          vatApplies = parseVatAppliesCell(vatMatchCell);
+          hasExplicitVat = true;
+        }
       }
     } else {
       // Path B: Standard single-amount format (e.g. Xero Reconciliation Summary or generic CSV/paste)
@@ -1191,15 +1649,18 @@ export function parseUnreconciledItems({
       }
 
       const rawTextCols = cleanCols.filter((_, cIdx) => cIdx !== dateColIdx && cIdx !== amountColIdx);
-      const textCols = [];
+      const nonVatCols = [];
       rawTextCols.forEach(tc => {
-        if (/^(20(?:\.0)?%\s*[a-z]*|no\s*vat|0(?:\.0)?%\s*[a-z]*|exempt)$/i.test(tc.trim())) {
+        if (isVatToken_(tc)) {
           vatApplies = parseVatAppliesCell(tc);
           hasExplicitVat = true;
         } else {
-          textCols.push(tc);
+          nonVatCols.push(tc);
         }
       });
+
+      const filteredTextCols = nonVatCols.map(cleanDescriptiveCell_).filter(Boolean);
+      const textCols = filteredTextCols.length > 0 ? filteredTextCols : nonVatCols;
 
       payee = textCols[0] || "Unreconciled item";
       particulars = textCols.length >= 2 ? textCols[1] : payee;

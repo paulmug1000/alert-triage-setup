@@ -3016,12 +3016,26 @@ export default function CashflowWorkbenchView({
                                 )}
                               </td>
                               <td style={{ padding: "6px 6px", color: "#1e293b", minWidth: 0, overflow: "hidden" }}>
-                                <div style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                <div
+                                  title={tx.payee || tx.particulars || ""}
+                                  style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                                >
                                   {tx.payee || tx.particulars || "—"}
                                 </div>
                                 {tx.particulars && tx.particulars !== tx.payee && (
-                                  <div style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  <div
+                                    title={tx.particulars}
+                                    style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                                  >
                                     {tx.particulars}
+                                  </div>
+                                )}
+                                {tx.reference && tx.reference !== tx.payee && tx.reference !== tx.particulars && (
+                                  <div
+                                    title={tx.reference}
+                                    style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                                  >
+                                    {tx.reference}
                                   </div>
                                 )}
                                 <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap", marginTop: "2px" }}>
@@ -3205,12 +3219,26 @@ export default function CashflowWorkbenchView({
                                 </button>
                               </td>
                               <td style={{ padding: "5px 6px", color: "#1e293b", minWidth: 0, overflow: "hidden" }}>
-                                <div style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                <div
+                                  title={u.payee || u.particulars || ""}
+                                  style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                                >
                                   {u.payee || u.particulars || "—"}
                                 </div>
                                 {u.particulars && u.particulars !== u.payee && (
-                                  <div style={{ fontSize: "9.5px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  <div
+                                    title={u.particulars}
+                                    style={{ fontSize: "9.5px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                                  >
                                     {u.particulars}
+                                  </div>
+                                )}
+                                {u.reference && u.reference !== u.payee && u.reference !== u.particulars && (
+                                  <div
+                                    title={u.reference}
+                                    style={{ fontSize: "9.5px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                                  >
+                                    {u.reference}
                                   </div>
                                 )}
                                 <div style={{ display: "flex", alignItems: "center", gap: "4px", flexWrap: "wrap", marginTop: "2px" }}>
@@ -4991,7 +5019,14 @@ export default function CashflowWorkbenchView({
                               </span>
                             </td>
                             <td style={{ padding: "7px 10px", color: "#1e293b", fontWeight: "500" }}>
-                              {item.payee || item.particulars || "Transaction"}
+                              <div title={item.payee || item.particulars || ""}>
+                                {item.payee || item.particulars || "Transaction"}
+                              </div>
+                              {item.particulars && item.particulars !== item.payee && item.particulars !== item.reference && (
+                                <div title={item.particulars} style={{ fontSize: "10.5px", color: "#64748b", fontWeight: "400", marginTop: "2px" }}>
+                                  {item.particulars}
+                                </div>
+                              )}
                             </td>
                             <td style={{ padding: "7px 10px", color: "#64748b", fontSize: "11px" }}>
                               {item.reference || "—"}
@@ -5617,7 +5652,7 @@ export default function CashflowWorkbenchView({
                                   <thead>
                                     <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                                       <th style={{ padding: "6px 10px", textAlign: "left" }}>Date</th>
-                                      <th style={{ padding: "6px 10px", textAlign: "left" }}>Payee / Particulars</th>
+                                      <th style={{ padding: "6px 10px", textAlign: "left" }}>Payee / particulars</th>
                                       <th style={{ padding: "6px 10px", textAlign: "right" }}>Amount</th>
                                       <th style={{ padding: "6px 10px", textAlign: "left" }}>{currentIsNonCash ? "P&L category" : "Category"}</th>
                                     </tr>
@@ -5625,8 +5660,20 @@ export default function CashflowWorkbenchView({
                                   <tbody>
                                     {itemsForThisAcc.map((it, idx) => (
                                       <tr key={idx} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                                        <td style={{ padding: "6px 10px", color: "#64748b" }}>{formatDateDMmmYy(it.date)}</td>
-                                        <td style={{ padding: "6px 10px", fontWeight: "600", color: "#1e293b" }}>{it.payee || it.particulars || "—"}</td>
+                                        <td style={{ padding: "6px 10px", color: "#64748b", whiteSpace: "nowrap" }}>{formatDateDMmmYy(it.date)}</td>
+                                        <td style={{ padding: "6px 10px", color: "#1e293b", minWidth: 0 }}>
+                                          <div style={{ fontWeight: "600" }}>{it.payee || it.particulars || "—"}</div>
+                                          {it.particulars && it.particulars !== it.payee && (
+                                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
+                                              {it.particulars}
+                                            </div>
+                                          )}
+                                          {it.reference && it.reference !== it.payee && it.reference !== it.particulars && (
+                                            <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
+                                              {it.reference}
+                                            </div>
+                                          )}
+                                        </td>
                                         <td style={{ padding: "6px 10px", textAlign: "right", fontWeight: "600", color: it.outAmount > 0 ? "#b91c1c" : "#15803d" }}>
                                           {formatAmount2DP(it.outAmount || it.inAmount || it.amount)}
                                         </td>
@@ -5783,7 +5830,7 @@ export default function CashflowWorkbenchView({
                             <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                               <th style={{ padding: "6px 12px", textAlign: "left" }}>Date</th>
                               <th style={{ padding: "6px 12px", textAlign: "left" }}>Account</th>
-                              <th style={{ padding: "6px 12px", textAlign: "left" }}>Payee / Description</th>
+                              <th style={{ padding: "6px 12px", textAlign: "left" }}>Payee / description</th>
                               <th style={{ padding: "6px 12px", textAlign: "right" }}>Amount</th>
                               <th style={{ padding: "6px 12px", textAlign: "left" }}>Predicted category</th>
                               <th style={{ padding: "6px 12px", textAlign: "center" }}>VAT</th>
@@ -5819,15 +5866,16 @@ export default function CashflowWorkbenchView({
                                   </td>
                                   <td style={{ padding: "6px 12px", color: "#1e293b", minWidth: 0 }}>
                                     <div style={{ fontWeight: "600" }}>{u.payee || u.particulars || "—"}</div>
-                                    {(u.particulars && u.particulars !== u.payee) ? (
+                                    {u.particulars && u.particulars !== u.payee && (
                                       <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
                                         {u.particulars}
                                       </div>
-                                    ) : (u.reference && u.reference !== u.payee) ? (
+                                    )}
+                                    {u.reference && u.reference !== u.payee && u.reference !== u.particulars && (
                                       <div style={{ fontSize: "10.5px", color: "#64748b", marginTop: "2px" }}>
                                         {u.reference}
                                       </div>
-                                    ) : null}
+                                    )}
                                   </td>
                                   <td style={{ padding: "6px 12px", textAlign: "right", fontWeight: "600", color: u.outAmount > 0 ? "#b91c1c" : "#15803d" }}>
                                     {formatAmount2DP(u.outAmount || u.inAmount || u.amount)}
@@ -5955,7 +6003,7 @@ export default function CashflowWorkbenchView({
                             <tr style={{ background: "#faf5ff", borderBottom: "1px solid #ede9fe", color: "#5b21b6" }}>
                               <th style={{ padding: "6px 8px", textAlign: "left" }}>Date</th>
                               <th style={{ padding: "6px 8px", textAlign: "left" }}>Account</th>
-                              <th style={{ padding: "6px 8px", textAlign: "left" }}>Payee / Particulars</th>
+                              <th style={{ padding: "6px 8px", textAlign: "left" }}>Payee / particulars</th>
                               <th style={{ padding: "6px 8px", textAlign: "right" }}>Amount</th>
                               <th style={{ padding: "6px 8px", textAlign: "left", width: "220px" }}>P&amp;L category &amp; VAT</th>
                             </tr>
@@ -5981,18 +6029,28 @@ export default function CashflowWorkbenchView({
                                     </span>
                                   </td>
                                   <td style={{ padding: "6px 8px", color: "#1e293b", minWidth: 0 }}>
-                                    <div style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                    <div
+                                      title={u.payee || u.particulars || ""}
+                                      style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                                    >
                                       {u.payee || u.particulars || "—"}
                                     </div>
-                                    {(u.particulars && u.particulars !== u.payee) ? (
-                                      <div style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}>
+                                    {u.particulars && u.particulars !== u.payee && (
+                                      <div
+                                        title={u.particulars}
+                                        style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}
+                                      >
                                         {u.particulars}
                                       </div>
-                                    ) : (u.reference && u.reference !== u.payee) ? (
-                                      <div style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}>
+                                    )}
+                                    {u.reference && u.reference !== u.payee && u.reference !== u.particulars && (
+                                      <div
+                                        title={u.reference}
+                                        style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}
+                                      >
                                         {u.reference}
                                       </div>
-                                    ) : null}
+                                    )}
                                   </td>
                                   <td style={{
                                     padding: "6px 8px",
@@ -6090,7 +6148,7 @@ export default function CashflowWorkbenchView({
                           <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569" }}>
                             <th style={{ padding: "6px 8px", textAlign: "left" }}>Date</th>
                             <th style={{ padding: "6px 8px", textAlign: "left" }}>Account</th>
-                            <th style={{ padding: "6px 8px", textAlign: "left" }}>Payee / Particulars</th>
+                            <th style={{ padding: "6px 8px", textAlign: "left" }}>Payee / particulars</th>
                             <th style={{ padding: "6px 8px", textAlign: "center" }}>Status</th>
                             <th style={{ padding: "6px 8px", textAlign: "right" }}>Amount</th>
                             <th style={{ padding: "6px 8px", textAlign: "left", width: "150px" }}>Category</th>
@@ -6109,18 +6167,28 @@ export default function CashflowWorkbenchView({
                                   {t.accountName || defaultAccount}
                                 </td>
                                 <td style={{ padding: "6px 8px", color: "#1e293b", minWidth: 0 }}>
-                                  <div style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                                  <div
+                                    title={t.payee || t.particulars || ""}
+                                    style={{ fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
+                                  >
                                     {t.payee || t.particulars || "—"}
                                   </div>
-                                  {(t.particulars && t.particulars !== t.payee) ? (
-                                    <div style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}>
+                                  {t.particulars && t.particulars !== t.payee && (
+                                    <div
+                                      title={t.particulars}
+                                      style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}
+                                    >
                                       {t.particulars}
                                     </div>
-                                  ) : (t.reference && t.reference !== t.payee) ? (
-                                    <div style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}>
+                                  )}
+                                  {t.reference && t.reference !== t.payee && t.reference !== t.particulars && (
+                                    <div
+                                      title={t.reference}
+                                      style={{ fontSize: "10px", color: "#64748b", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", marginTop: "2px" }}
+                                    >
                                       {t.reference}
                                     </div>
-                                  ) : null}
+                                  )}
                                 </td>
                                 <td style={{ padding: "6px 8px", textAlign: "center" }}>
                                   <span style={{

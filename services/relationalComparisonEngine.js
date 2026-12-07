@@ -28,7 +28,12 @@ import {
   resolveStage3AutomatorMode_,
 } from "./masterEngineService.js";
 import { preloadClientRelationalJobsBundle, buildPhase8PlacedJobsList_ } from "./relationalJobsService.js";
-import { computeFyCalendar, loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
+import {
+  computeDualFyCalendars,
+  computeFyCalendar,
+  loadTenantKeyInfo,
+  patchMasterGridsFromTenantKeyInfo,
+} from "./tenantKeyInfoService.js";
 import { colIdxForMonth36 } from "./calcEngine/outgoingsCalc.js";
 import {
   NO_END_DATE_SERIAL,
@@ -482,18 +487,67 @@ function getExpSlotAmountFromEntity_(exp = {}) {
 }
 
 function getJobScalarForComp_(job = {}, fieldName, col0, fallback = "") {
+  const rs = job?.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : null;
+  if (rs && Object.prototype.hasOwnProperty.call(rs, String(col0))) {
+    const rawVal = rs[String(col0)];
+    if (isBlankCell(rawVal)) return "";
+    if (typeof rawVal === "number" && Number.isFinite(rawVal)) return rawVal;
+    return resolveFullPrecisionAmount_(
+      rawVal,
+      job?.field_formulas?.[fieldName],
+      rs,
+      col0,
+      0,
+      job?.semantic_formulas?._exact?.[fieldName]
+    );
+  }
   const val = job?.[fieldName];
   const formulaStr = job?.field_formulas?.[fieldName];
   const hasFormula = typeof formulaStr === "string" && formulaStr.trim().startsWith("=");
   if ((val === null || val === undefined || val === "") && !hasFormula) return fallback;
+  if ((col0 === 17 || col0 === 32 || col0 === 33) && Number(val) === 0 && !hasFormula) return "";
   return resolveFullPrecisionAmount_(
     val,
     formulaStr,
-    job?.raw_scalars,
+    rs,
     col0,
     0,
     job?.semantic_formulas?._exact?.[fieldName]
   );
+}
+
+function getJobParentCellForComp_(job = {}, fieldName, col0, fallback = "") {
+  const rs = job?.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : null;
+  if (rs && Object.prototype.hasOwnProperty.call(rs, String(col0))) {
+    return rs[String(col0)] ?? "";
+  }
+  const val = job?.[fieldName];
+  if (val === null || val === undefined || val === "") return fallback;
+  return val;
+}
+
+function resolveEntityInvRawAmount_(inv = {}) {
+  if (
+    Array.isArray(inv.raw_cells) &&
+    inv.raw_cells.length > 0 &&
+    isBlankCell(inv.raw_cells[0]) &&
+    !inv.field_formulas?.amount
+  ) {
+    return null;
+  }
+  return getInvSlotAmountFromEntity_(inv);
+}
+
+function resolveEntityExpRawAmount_(exp = {}) {
+  if (
+    Array.isArray(exp.raw_cells) &&
+    exp.raw_cells.length > 1 &&
+    isBlankCell(exp.raw_cells[1]) &&
+    !exp.field_formulas?.amount
+  ) {
+    return null;
+  }
+  return getExpSlotAmountFromEntity_(exp);
 }
 
 function buildInvSlotsFromEntityInputs_(entityInputs, vatRate) {
@@ -503,8 +557,12 @@ function buildInvSlotsFromEntityInputs_(entityInputs, vatRate) {
   const placed = buildEntityPlacedJobsForComp_(entityInputs, "Confirmed");
   for (const pj of placed) {
     const job = pj.job;
-    const A = String(job.customer_name ?? "");
-    const B = String(job.job_name ?? "");
+    const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
+    const parentA =
+      Object.prototype.hasOwnProperty.call(rawScalars, "0") ? (rawScalars["0"] ?? "") : (job.customer_name ?? "");
+    const parentB =
+      Object.prototype.hasOwnProperty.call(rawScalars, "1") ? (rawScalars["1"] ?? "") : (job.job_name ?? "");
+    const extraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
     const parentVatYes = isYesEntity_(job.vat_applicable);
     const isFixedRet =
       String(job.job_type || "").trim().toLowerCase() === "retainer" &&
@@ -523,26 +581,54 @@ function buildInvSlotsFromEntityInputs_(entityInputs, vatRate) {
 
     for (const m of pj.mappedInvMeta || []) {
       const inv = m.item;
-      const amt = getInvSlotAmountFromEntity_(inv);
+      const amt = resolveEntityInvRawAmount_(inv);
       if (amt === null) continue;
       const ro = Number(m.rowOffset) || 0;
       let vatYes = parentVatYes;
       let matchedPeriod = null;
-      if (isFixedRet && ro > 0) {
-        matchedPeriod =
-          (inv.retainer_period_id && periodById.get(inv.retainer_period_id)) ||
-          periodByOff.get(ro) ||
-          null;
-        if (matchedPeriod) vatYes = isYesEntity_(matchedPeriod.vat_applicable);
+      let A = parentA;
+      let B = parentB;
+      if (ro > 0) {
+        if (isFixedRet) {
+          matchedPeriod =
+            (inv.retainer_period_id && periodById.get(inv.retainer_period_id)) ||
+            periodByOff.get(ro) ||
+            null;
+          if (matchedPeriod) vatYes = isYesEntity_(matchedPeriod.vat_applicable);
+        }
+        const childA =
+          matchedPeriod?.metadata?.childCols?.["0"] ??
+          matchedPeriod?.customer_name ??
+          extraFields[`${ro}:0`];
+        const childB =
+          matchedPeriod?.metadata?.childCols?.["1"] ??
+          matchedPeriod?.job_name ??
+          extraFields[`${ro}:1`];
+        if (childA !== undefined || childB !== undefined) {
+          A = childA ?? (matchedPeriod ? parentA : "");
+          B = childB ?? (matchedPeriod ? parentB : "");
+        } else if (!isFixedRet) {
+          A = extraFields[`${ro}:0`] ?? "";
+          B = extraFields[`${ro}:1`] ?? "";
+        }
       }
       const gross = amt * (vatYes ? 1 + vatRate : 1);
       const vatAmt = amt * (vatYes ? vatRate : 0);
-      const sendSerial = parseDateToExcelSerial(inv.send_date);
+      const rawCells = Array.isArray(inv.raw_cells) ? inv.raw_cells : [];
+      const rawSd = rawCells.length > 2 ? rawCells[2] : undefined;
+      const sendSerial =
+        rawSd !== undefined
+          ? (typeof rawSd === "number" ? rawSd : (toSerialOrNull(rawSd) ?? ""))
+          : parseDateToExcelSerial(inv.send_date);
+      const rawDays = rawCells.length > 3 ? rawCells[3] : undefined;
       const daysVal =
-        inv.days_to_pay !== null && inv.days_to_pay !== undefined && inv.days_to_pay !== ""
-          ? Number(inv.days_to_pay)
-          : 0;
-      const paySerial = sendSerial !== null ? sendSerial + (Number.isFinite(daysVal) ? daysVal : 0) : "";
+        rawDays !== undefined && rawDays !== ""
+          ? Number(rawDays)
+          : inv.days_to_pay !== null && inv.days_to_pay !== undefined && inv.days_to_pay !== ""
+            ? Number(inv.days_to_pay)
+            : 0;
+      const numSend = typeof sendSerial === "number" && Number.isFinite(sendSerial) ? sendSerial : toSerialOrNull(sendSerial);
+      const paySerial = numSend !== null ? numSend + (Number.isFinite(daysVal) ? daysVal : 0) : "";
       const slotIdx = Number(m.slotIndex) || 0;
       const target = slotIdx === 0 ? slot1 : slotIdx === 1 ? slot2 : slot3;
       target.push({
@@ -552,10 +638,10 @@ function buildInvSlotsFromEntityInputs_(entityInputs, vatRate) {
           gross,
           amt,
           vatAmt,
-          String(inv.invoice_ref ?? ""),
-          sendSerial ?? "",
+          String(rawCells.length > 1 ? (rawCells[1] ?? "") : (inv.invoice_ref ?? "")),
+          sendSerial === null || sendSerial === undefined ? "" : sendSerial,
           paySerial,
-          String(inv.status ?? ""),
+          String(rawCells.length > 4 ? (rawCells[4] ?? "") : (inv.status ?? "")),
           !isBlankCell(A) ? slotIdx + 1 : "",
           "",
           "",
@@ -580,23 +666,42 @@ function buildDirSlotsFromEntityInputs_(entityInputs, vatRate) {
   const placed = buildEntityPlacedJobsForComp_(entityInputs, "Confirmed");
   for (const pj of placed) {
     const job = pj.job;
-    const A = String(job.customer_name ?? "");
-    const B = String(job.job_name ?? "");
-    const C = String(job.project_code ?? "");
+    const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
+    const parentA =
+      Object.prototype.hasOwnProperty.call(rawScalars, "0") ? (rawScalars["0"] ?? "") : (job.customer_name ?? "");
+    const parentB =
+      Object.prototype.hasOwnProperty.call(rawScalars, "1") ? (rawScalars["1"] ?? "") : (job.job_name ?? "");
+    const C =
+      Object.prototype.hasOwnProperty.call(rawScalars, "2") ? (rawScalars["2"] ?? "") : (job.project_code ?? "");
+    const extraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
     for (const m of pj.mappedExpMeta || []) {
       const exp = m.item;
-      const amt = getExpSlotAmountFromEntity_(exp);
+      const amt = resolveEntityExpRawAmount_(exp);
       if (amt === null) continue;
-      const expVatYes = gsEq(exp.vat_applicable, "Yes");
+      const ro = Number(m.rowOffset) || 0;
+      const A = ro > 0 ? (extraFields[`${ro}:0`] ?? "") : parentA;
+      const B = ro > 0 ? (extraFields[`${ro}:1`] ?? "") : parentB;
+      const rowC = ro > 0 ? (extraFields[`${ro}:2`] ?? "") : C;
+      const rawCells = Array.isArray(exp.raw_cells) ? exp.raw_cells : [];
+      const vatStr = rawCells.length > 2 ? (rawCells[2] ?? "") : (exp.vat_applicable ?? "");
+      const expVatYes = gsEq(vatStr, "Yes");
       const gross = amt * (expVatYes ? 1 + vatRate : 1);
       const vatAmt = gross - amt;
-      const recSerial = parseDateToExcelSerial(exp.received_date);
+      const rawRec = rawCells.length > 3 ? rawCells[3] : undefined;
+      const recSerial =
+        rawRec !== undefined
+          ? (typeof rawRec === "number" ? rawRec : (toSerialOrNull(rawRec) ?? ""))
+          : parseDateToExcelSerial(exp.received_date);
+      const rawDays = rawCells.length > 4 ? rawCells[4] : undefined;
       const daysVal =
-        exp.days_to_pay !== null && exp.days_to_pay !== undefined && exp.days_to_pay !== ""
-          ? Number(exp.days_to_pay)
-          : 0;
-      const paySerial = recSerial !== null ? recSerial + (Number.isFinite(daysVal) ? daysVal : 0) : "";
-      const desc = String(exp.description ?? "");
+        rawDays !== undefined && rawDays !== ""
+          ? Number(rawDays)
+          : exp.days_to_pay !== null && exp.days_to_pay !== undefined && exp.days_to_pay !== ""
+            ? Number(exp.days_to_pay)
+            : 0;
+      const numRec = typeof recSerial === "number" && Number.isFinite(recSerial) ? recSerial : toSerialOrNull(recSerial);
+      const paySerial = numRec !== null ? numRec + (Number.isFinite(daysVal) ? daysVal : 0) : "";
+      const desc = String(rawCells.length > 0 ? (rawCells[0] ?? "") : (exp.description ?? ""));
       const slotIdx = Number(m.slotIndex) || 0;
       const tag = isBlankCell(A) && isBlankCell(B) && isBlankCell(desc) ? "" : `Slot${slotIdx + 1}`;
       const target = slotIdx === 0 ? slot1 : slotIdx === 1 ? slot2 : slot3;
@@ -608,18 +713,18 @@ function buildDirSlotsFromEntityInputs_(entityInputs, vatRate) {
           gross,
           amt,
           vatAmt,
-          recSerial ?? "",
+          recSerial === null || recSerial === undefined ? "" : recSerial,
           paySerial,
-          String(exp.status ?? ""),
-          String(exp.external_app_id ?? ""),
+          String(rawCells.length > 5 ? (rawCells[5] ?? "") : (exp.status ?? "")),
+          String(rawCells.length > 6 ? (rawCells[6] ?? "") : (exp.external_app_id ?? "")),
           tag,
-          C,
+          rowC,
           "",
           "",
         ],
         jobId: job.id || null,
         jobExpenseId: exp.id || null,
-        sheetRowNum: pj.baseRow + (Number(m.rowOffset) || 0),
+        sheetRowNum: pj.baseRow + ro,
         slotIndex: slotIdx,
       });
     }
@@ -629,14 +734,61 @@ function buildDirSlotsFromEntityInputs_(entityInputs, vatRate) {
 
 function buildDirOgRowsFromEntityInputs_(entityInputs) {
   const ogRows = [];
-  const items = [...(entityInputs?.outgoingItems || [])]
+  const rawItems = [...(entityInputs?.outgoingItems || [])]
     .filter((it) => {
       const rNum = Number(it?.sheet_row_num);
       return Number.isInteger(rNum) && rNum >= 13 && rNum <= 111;
     })
     .sort((a, b) => Number(a.sheet_row_num) - Number(b.sheet_row_num));
+  const outR = entityInputs?.outgoingsRollups && typeof entityInputs.outgoingsRollups === "object"
+    ? entityInputs.outgoingsRollups
+    : null;
+  const items = [...rawItems];
+  if (!items.some((it) => Number(it?.sheet_row_num) === 111) && outR?.rows?.["110"]) {
+    const r110 = outR.rows["110"];
+    const monthlyAmounts = {};
+    for (let blk = 0; blk < 3; blk++) {
+      for (let i = 0; i < 12; i++) {
+        const c = colIdxForMonth36(blk * 12 + i);
+        if (r110[String(c)] !== undefined && r110[String(c)] !== "") monthlyAmounts[String(c)] = r110[String(c)];
+      }
+    }
+    if (Object.keys(monthlyAmounts).length > 0 || !isBlankCell(r110["0"])) {
+      items.push({
+        id: null,
+        sheet_row_num: 111,
+        name: r110["0"] ?? "",
+        vat_applicable: r110["1"] ?? "",
+        invoice_timing: r110["2"] ?? "",
+        payment_timing: r110["3"] ?? "",
+        delivery_pct: r110["4"] ?? "",
+        raw_scalars: { "0": r110["0"] ?? "", "1": r110["1"] ?? "", "2": r110["2"] ?? "", "3": r110["3"] ?? "", "4": r110["4"] ?? "" },
+        monthly_amounts: monthlyAmounts,
+        monthly_ym_amounts: {},
+      });
+    }
+  }
   const months = entityInputs?.fyCalendar?.months || [];
   if (months.length === 0 || items.length === 0) return ogRows;
+
+  const hasContractorList = Array.isArray(entityInputs?.contractorEntries);
+  const byItemYm = new Map();
+  const byRowCol = new Map();
+  if (hasContractorList) {
+    for (const e of entityInputs.contractorEntries) {
+      if (!e) continue;
+      if (e.outgoing_item_id && e.period_ym) {
+        const k1 = `${e.outgoing_item_id}:${String(e.period_ym).trim()}`;
+        if (!byItemYm.has(k1)) byItemYm.set(k1, []);
+        byItemYm.get(k1).push(e);
+      }
+      if (e.sheet_row_num != null && e.sheet_col_idx != null) {
+        const k2 = `${Number(e.sheet_row_num)}:${Number(e.sheet_col_idx)}`;
+        if (!byRowCol.has(k2)) byRowCol.set(k2, []);
+        byRowCol.get(k2).push(e);
+      }
+    }
+  }
 
   for (let blkIdx = 0; blkIdx < 3; blkIdx++) {
     const startM = blkIdx * 12;
@@ -659,15 +811,32 @@ function buildDirOgRowsFromEntityInputs_(entityInputs) {
           val = item.monthly_amounts[colStr];
         }
         if (isBlankCell(val)) continue;
-        const ymNoteKey = `ym:${mInfo.ym}`;
-        const noteStr =
-          (item.field_notes && Object.prototype.hasOwnProperty.call(item.field_notes, ymNoteKey)
-            ? item.field_notes[ymNoteKey]
-            : undefined) ??
-          (item.cell_notes && Object.prototype.hasOwnProperty.call(item.cell_notes, colStr)
-            ? item.cell_notes[colStr]
-            : "") ??
-          "";
+        let noteStr = "";
+        if (hasContractorList) {
+          const list =
+            (item.id ? byItemYm.get(`${item.id}:${mInfo.ym}`) : null) ||
+            byRowCol.get(`${Number(item.sheet_row_num)}:${colIdx}`) ||
+            null;
+          if (list && list.length > 0) {
+            const sorted = [...list].sort((a, b) => (Number(a.block_order) || 0) - (Number(b.block_order) || 0));
+            const combined = sorted.map((b) => String(b.raw_block ?? "")).join("");
+            if (String(sorted[0]?.custom_formula || "") === "__number__" && combined !== "" && !Number.isNaN(Number(combined))) {
+              noteStr = Number(combined);
+            } else {
+              noteStr = combined;
+            }
+          }
+        } else {
+          const ymNoteKey = `ym:${mInfo.ym}`;
+          noteStr =
+            (item.field_notes && Object.prototype.hasOwnProperty.call(item.field_notes, ymNoteKey)
+              ? item.field_notes[ymNoteKey]
+              : undefined) ??
+            (item.cell_notes && Object.prototype.hasOwnProperty.call(item.cell_notes, colStr)
+              ? item.cell_notes[colStr]
+              : "") ??
+            "";
+        }
         ogRows.push([
           mInfo.startSerial,
           colA ?? "",
@@ -686,60 +855,76 @@ function buildDirOgRowsFromEntityInputs_(entityInputs) {
   return ogRows;
 }
 
-function getJobFieldByHeaderForCrm_(job, rawHeader, { isConfMode = false, isChild = false, periodVat = "" } = {}) {
+function parseDateCellForComp_(val) {
+  if (val === null || val === undefined || val === "") return "";
+  if (typeof val === "number" && Number.isFinite(val)) return val;
+  return parseDateToExcelSerial(val) ?? val;
+}
+
+function getJobFieldByHeaderForCrm_(
+  job,
+  rawHeader,
+  { isConfMode = false, isChild = false, childRowCols = null } = {}
+) {
   const h = String(rawHeader || "").trim().toLowerCase().replace(/\s+/g, " ");
   if (!h) return "";
-  if (h === "client") return job.customer_name ?? "";
-  if (h === "job name") return job.job_name ?? "";
-  if (h === "project code") return isChild ? "" : (job.project_code ?? "");
-  if (h === "lead src" || h === "lead source") return isChild ? "" : (job.lead_source ?? "");
+  if (isChild) {
+    if (h === "client") return childRowCols?.["0"] ?? "";
+    if (h === "job name") return childRowCols?.["1"] ?? "";
+    if (h === "vat?") return childRowCols?.["34"] ?? "";
+    return "";
+  }
+  if (h === "client") return getJobParentCellForComp_(job, "customer_name", 0, "");
+  if (h === "job name") return getJobParentCellForComp_(job, "job_name", 1, "");
+  if (h === "project code") return getJobParentCellForComp_(job, "project_code", 2, "");
+  if (h === "lead src" || h === "lead source") return getJobParentCellForComp_(job, "lead_source", 4, "");
   if (h === "date conf" || h === "date confirmed" || h === "date originally added to pipeline" || h === "date added") {
-    return isChild ? "" : (parseDateToExcelSerial(job.date_confirmed) ?? "");
+    return parseDateCellForComp_(getJobParentCellForComp_(job, "date_confirmed", 3, ""));
   }
   if (h === "revenue" || h.startsWith("revenue (proj total")) {
-    return isChild ? "" : getJobScalarForComp_(job, "revenue", 32, "");
+    return getJobScalarForComp_(job, "revenue", 32, "");
   }
   if (h === "direct costs" || h.startsWith("direct costs (proj total")) {
-    return isChild ? "" : getJobScalarForComp_(job, "direct_costs", 33, "");
+    return getJobScalarForComp_(job, "direct_costs", 33, "");
   }
-  if (h === "vat?") {
-    return isChild ? periodVat : (job.vat_applicable ?? "");
-  }
-  if (h === "project / retainer") return isChild ? "" : (job.job_type ?? "");
-  if (h === "prod. line" || h === "product line") return isChild ? "" : (job.product_line ?? "");
-  if (h === "start date") return isChild ? "" : (parseDateToExcelSerial(job.start_date) ?? "");
+  if (h === "vat?") return getJobParentCellForComp_(job, "vat_applicable", 34, "");
+  if (h === "project / retainer") return getJobParentCellForComp_(job, "job_type", 35, "");
+  if (h === "prod. line" || h === "product line") return getJobParentCellForComp_(job, "product_line", 36, "");
+  if (h === "start date") return parseDateCellForComp_(getJobParentCellForComp_(job, "start_date", 37, ""));
   if (h === "end date") {
-    if (isChild) return "";
+    const raw38 = getJobParentCellForComp_(job, "end_date", 38, "");
+    if (raw38 !== "") return parseDateCellForComp_(raw38);
     if (job.no_end_date && isBlankCell(job.end_date)) return NO_END_DATE_SERIAL;
-    return parseDateToExcelSerial(job.end_date) ?? "";
+    return "";
   }
   if (h === "% likel." || h === "% likelihood" || h === "likelihood") {
-    if (isConfMode || isChild) return "";
-    const lVal = job.likelihood_pct;
+    if (isConfMode) return "";
+    const lVal = getJobParentCellForComp_(job, "likelihood_pct", 39, "");
     return lVal === null || lVal === undefined || lVal === "" ? "" : Number(lVal);
   }
   if (h === "copied to confirmed tab?" || h === "copied to confirmed") {
-    return isConfMode || isChild ? "" : (job.copied_to_confirmed ?? "");
+    return isConfMode ? "" : getJobParentCellForComp_(job, "copied_to_confirmed", 107, "");
   }
-  if (h === "date job will start") return isChild ? "" : (parseDateToExcelSerial(job.jc_start_date) ?? "");
-  if (h === "date job will end") return isChild ? "" : (parseDateToExcelSerial(job.jc_end_date) ?? "");
-  if (h === "job revenue") return isChild ? "" : getJobScalarForComp_(job, "jc_job_revenue", 8, "");
-  if (h === "contractor costs") return isChild ? "" : getJobScalarForComp_(job, "jc_contractor_costs", 10, "");
-  if (h === "external costs") return isChild ? "" : getJobScalarForComp_(job, "jc_external_costs", 16, "");
-  if (h === "recharged expenses") return isChild ? "" : getJobScalarForComp_(job, "recharged_expenses", 17, "");
+  if (h === "date job will start") return parseDateCellForComp_(getJobParentCellForComp_(job, "jc_start_date", 5, ""));
+  if (h === "date job will end") return parseDateCellForComp_(getJobParentCellForComp_(job, "jc_end_date", 6, ""));
+  if (h === "job revenue") return getJobScalarForComp_(job, "jc_job_revenue", 8, "");
+  if (h === "contractor costs") return getJobScalarForComp_(job, "jc_contractor_costs", 10, "");
+  if (h === "external costs") return getJobScalarForComp_(job, "jc_external_costs", 16, "");
+  if (h === "recharged expenses") return getJobScalarForComp_(job, "recharged_expenses", 17, "");
   return "";
 }
 
 function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders, efHeaders, c2Start) {
   const placed = buildEntityPlacedJobsForComp_(entityInputs, isConfMode ? "Confirmed" : "Pipeline");
-  const dmLimit = isConfMode ? 5000 : 1001;
-  const efLimit = isConfMode ? 1000 : 1001;
+  const dmLimitR = isConfMode ? 5001 : 1002;
+  const efLimitR = isConfMode ? 1001 : 1002;
   const dmObjs = [];
   const efObjs = [];
 
-  let rowCounter = 0;
   for (const pj of placed) {
     const job = pj.job;
+    const rawScalars = job.raw_scalars && typeof job.raw_scalars === "object" ? job.raw_scalars : {};
+    const extraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
     const isFixedRet =
       !isConfMode ? false : (String(job.job_type || "").trim().toLowerCase() === "retainer" && !/^\[varret/i.test(String(job.uneven_split || "").trim()));
     const periodByOff = new Map();
@@ -751,23 +936,35 @@ function buildCrmPulseRowsFromEntityInputs_(entityInputs, isConfMode, dmHeaders,
 
     const totalRows = 1 + Math.max(0, Number(pj.maxChild) || 0);
     for (let off = 0; off < totalRows; off++) {
-      rowCounter++;
+      const sheetRowNum = pj.baseRow + off;
+      const r0 = sheetRowNum - 1;
       const isChild = off > 0;
-      const periodVat = isChild && isFixedRet && periodByOff.has(off) ? String(periodByOff.get(off).vat_applicable ?? "") : String(job.vat_applicable ?? "");
-      const hasClientOrJob = !isBlankCell(job.customer_name) || !isBlankCell(job.job_name);
-      if (hasClientOrJob && rowCounter <= dmLimit) {
+      let childRowCols = null;
+      if (isChild) {
+        const p = isFixedRet ? periodByOff.get(off) : null;
+        childRowCols = {
+          "0": p?.metadata?.childCols?.["0"] ?? p?.customer_name ?? extraFields[`${off}:0`] ?? (p ? (rawScalars["0"] ?? job.customer_name ?? "") : ""),
+          "1": p?.metadata?.childCols?.["1"] ?? p?.job_name ?? extraFields[`${off}:1`] ?? (p ? (rawScalars["1"] ?? job.job_name ?? "") : ""),
+          "34": p?.metadata?.childCols?.["34"] ?? p?.vat_applicable ?? extraFields[`${off}:34`] ?? (p ? (job.vat_applicable ?? "") : ""),
+        };
+      }
+      const rowA = isChild ? childRowCols["0"] : (Object.prototype.hasOwnProperty.call(rawScalars, "0") ? rawScalars["0"] : job.customer_name);
+      const rowB = isChild ? childRowCols["1"] : (Object.prototype.hasOwnProperty.call(rawScalars, "1") ? rawScalars["1"] : job.job_name);
+      const hasClientOrJob = !isBlankCell(rowA) || !isBlankCell(rowB);
+      if (hasClientOrJob && r0 < dmLimitR) {
         const mappedDm = dmHeaders.map((h, cIdx) => {
           if (isConfMode && (cIdx === 7 || cIdx === 8)) return "";
-          return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild, periodVat });
+          return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild, childRowCols });
         });
-        dmObjs.push({ mapped: mappedDm, jobId: job.id || null, sheetRowNum: pj.baseRow + off });
+        dmObjs.push({ mapped: mappedDm, jobId: job.id || null, sheetRowNum });
       }
-      if (!isChild && rowCounter <= efLimit) {
-        const alStart = parseDateToExcelSerial(job.start_date);
+      if (!isChild && r0 < efLimitR) {
+        const rawAl = getJobParentCellForComp_(job, "start_date", 37, "");
+        const alStart = toSerialOrNull(parseDateCellForComp_(rawAl));
         if (alStart !== null && alStart >= c2Start) {
           const mappedEf = efHeaders.map((h, cIdx) => {
             if (isConfMode && cIdx >= 7 && cIdx <= 11) return "";
-            return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild: false, periodVat: "" });
+            return getJobFieldByHeaderForCrm_(job, h, { isConfMode, isChild: false, childRowCols: null });
           });
           efObjs.push({ mapped: mappedEf, jobId: job.id || null, sheetRowNum: pj.baseRow });
         }
@@ -3310,7 +3507,7 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
           includeSalaries: false,
           includeOutgoings: true,
           includeOutgNotes: true,
-          includeNbToFind: false,
+          includeNbToFind: true,
           includeBudget: false,
           includeCash: false,
         })
@@ -3331,7 +3528,10 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
       if (needCrm && Array.isArray(patched.dataChgAlertGrid)) dataChgAlertGrid = patched.dataChgAlertGrid;
     }
 
-    const fyCalendar = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date) : null;
+    const dualCal = tki ? computeDualFyCalendars(tki) : null;
+    const fyCalendar =
+      dualCal?.bridgeFyCalendar ||
+      (tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date) : null);
     const entityInputs = {
       preferEntityInputs: true,
       confirmedJobs: jobsBundle?.jobsByTab?.Confirmed || [],
@@ -3343,8 +3543,10 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
       bridgeLayoutByTab: jobsBundle?.bridgeLayoutByTab || {},
       outgoingItems: inputsBundle?.outgoingItems || [],
       contractorEntries: inputsBundle?.contractorEntries || [],
+      outgoingsRollups: inputsBundle?.rollups?._outgoingsRollups || null,
       tenantKeyInfo: tki || {},
       fyCalendar,
+      pulseFyCalendar: dualCal?.pulseFyCalendar || null,
     };
     const closedMonthsMeta = needCrm
       ? await loadClientClosedMonthsMeta(ctx, { keyInfoGrid }).catch(() => null)

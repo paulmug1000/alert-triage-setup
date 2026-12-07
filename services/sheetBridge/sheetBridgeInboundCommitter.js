@@ -36,6 +36,7 @@ import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js
 import {
   compileJobEntityA1FormulaToSemantic,
   evaluateJobSemanticFormulasInMemory,
+  getCompilerJobColToFieldMap,
 } from "./sheetBridgeFormulaCompiler.js";
 import { projectRelationalTabsForBridge, projectRelationalTabForBridge } from "./sheetBridgeProjector.js";
 import {
@@ -166,11 +167,19 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
       });
 
       const isJobCosting = Boolean(job.is_job_costing);
+      const jobColToField = getCompilerJobColToFieldMap(isJobCosting);
+      const lookupColField = (m, idx) =>
+        m instanceof Map
+          ? m.get(idx)
+          : m && Object.prototype.hasOwnProperty.call(m, idx)
+            ? m[idx]
+            : undefined;
       const compileEntityMap = (entityType, itemRow1, slotIndex, fieldFormulas = {}, customFormulas = {}, colToField) => {
         const nextSem = {};
         const seen = new Map();
+        const childSeen = new Map();
         for (const [k, v] of Object.entries(fieldFormulas || {})) {
-          if (!PROTOTYPE_KEYS.has(k) && !k.startsWith("fg:") && typeof v === "string" && v.trim().startsWith("=")) {
+          if (!PROTOTYPE_KEYS.has(k) && !k.startsWith("_") && !k.startsWith("fg:") && typeof v === "string" && v.trim().startsWith("=")) {
             seen.set(k, v.trim());
           }
         }
@@ -178,10 +187,32 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
           if (PROTOTYPE_KEYS.has(k) || k.startsWith("fg:") || typeof v !== "string" || !v.trim().startsWith("=")) {
             continue;
           }
-          const cIdx = Number.parseInt(k, 10);
-          const fName = Number.isInteger(cIdx) ? colToField.get(cIdx) : k;
-          if (fName && !seen.has(fName)) {
-            seen.set(fName, v.trim());
+          if (entityType === "job") {
+            const colon = k.indexOf(":");
+            if (colon >= 0) {
+              const offStr = k.slice(0, colon);
+              const colStr = k.slice(colon + 1);
+              if (!/^\d+$/.test(offStr) || !/^\d+$/.test(colStr)) continue;
+              const off = Number.parseInt(offStr, 10);
+              const cIdx = Number.parseInt(colStr, 10);
+              const fName = lookupColField(colToField, cIdx);
+              if (!fName || PROTOTYPE_KEYS.has(fName)) continue;
+              if (off === 0) {
+                if (!seen.has(fName)) seen.set(fName, v.trim());
+              } else {
+                childSeen.set(k, { off, rawF: v.trim() });
+              }
+              continue;
+            }
+          }
+          if (/^\d+$/.test(k)) {
+            const cIdx = Number.parseInt(k, 10);
+            const fName = lookupColField(colToField, cIdx);
+            if (fName && !PROTOTYPE_KEYS.has(fName) && !seen.has(fName)) {
+              seen.set(fName, v.trim());
+            }
+          } else if (!k.startsWith("_") && !seen.has(k)) {
+            seen.set(k, v.trim());
           }
         }
         for (const [fieldName, rawF] of seen.entries()) {
@@ -200,6 +231,22 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
             nextSem[fieldName] = compiled.semanticFormula;
           }
         }
+        for (const [childKey, { off, rawF }] of childSeen.entries()) {
+          const compiled = compileJobEntityA1FormulaToSemantic(rawF, {
+            tabName,
+            isJobCosting,
+            entityType: "job",
+            parentRow1: parentRow1 + off,
+            itemRow1,
+            slotIndex,
+            invPlacements,
+            expPlacements,
+          });
+          if (compiled.ok && compiled.kind === "semantic" && compiled.semanticFormula) {
+            if (!nextSem._child || typeof nextSem._child !== "object") nextSem._child = {};
+            nextSem._child[childKey] = compiled.semanticFormula;
+          }
+        }
         return nextSem;
       };
 
@@ -209,7 +256,7 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
         null,
         job.field_formulas,
         job.custom_formulas,
-        JOB_COL_TO_FIELD
+        jobColToField
       );
       const nextJobCopy = { ...job, semantic_formulas: nextJobSem };
       const nextInvsCopy = invs.map((inv, idx) => {
@@ -254,10 +301,11 @@ async function compileAndPersistJobSemanticFormulas_(supabase, ctx, jobTabs, ten
         tenantKeyInfo: tenantKeyInfo || {},
       });
 
-      if (JSON.stringify(job.semantic_formulas || {}) !== JSON.stringify(nextJobSem)) {
+      const updatedJobSem = evalRes.job?.semantic_formulas || nextJobSem;
+      if (JSON.stringify(job.semantic_formulas || {}) !== JSON.stringify(updatedJobSem)) {
         jobUpdates.push({
           id: job.id,
-          semantic_formulas: nextJobSem,
+          semantic_formulas: updatedJobSem,
         });
       }
       invs.forEach((orig, idx) => {

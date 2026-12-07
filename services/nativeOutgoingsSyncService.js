@@ -26,6 +26,7 @@ import {
   invalidateMasterEngineCache,
   flushPendingClientRecomputes,
   colIdx0ToLetter,
+  resolveStage3AutomatorMode_,
 } from "./masterEngineService.js";
 import {
   loadNativeClientTabRecordsBatch,
@@ -2546,6 +2547,10 @@ export async function pushOutgoingsToClientSheetDirect(
   ctx,
   { sheets = null, includeUnreconciled = false, selectedCheckboxes = null, dryRun = false } = {}
 ) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { pushOutgoingsPureEntity } = await import("./automators/pureOutgoingsAutomatorService.js");
+    return pushOutgoingsPureEntity(ctx, { includeUnreconciled, selectedCheckboxes, dryRun });
+  }
   const sheetsApi =
     sheets ||
     (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
@@ -2621,6 +2626,10 @@ export async function pushOutgoingsToClientSheetDirect(
 }
 
 export async function pullOutgoingsNotesDirect(ctx, { sheets = null, dryRun = false, skipComparisonRecompute = false } = {}) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { pullOutgoingsNotesPureEntity } = await import("./automators/pureOutgoingsAutomatorService.js");
+    return pullOutgoingsNotesPureEntity(ctx, { dryRun, skipComparisonRecompute });
+  }
   let sheetsApi =
     sheets ||
     (dryRun || ctx.clientMode === "supabase" ? null : await getSheetsClient());
@@ -2690,6 +2699,15 @@ export async function syncExpenseTransactionBreakdownDirect(
   ctx,
   { sheets = null, injectedExpenseRows = null, skipBankAutoRecon = false, dryRun = false, skipComparisonRecompute = false } = {}
 ) {
+  if (ctx?.clientMode === "supabase" && resolveStage3AutomatorMode_(ctx) === "pure_entity") {
+    const { syncExpenseTransactionBreakdownPureEntity } = await import("./automators/pureOutgoingsAutomatorService.js");
+    return syncExpenseTransactionBreakdownPureEntity(ctx, {
+      injectedExpenseRows,
+      skipBankAutoRecon,
+      dryRun,
+      skipComparisonRecompute,
+    });
+  }
   let sheetsApi =
     sheets ||
     (dryRun || ctx.clientMode === "supabase"

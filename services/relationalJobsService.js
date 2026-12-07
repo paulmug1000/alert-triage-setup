@@ -35,7 +35,10 @@ import {
   INVOICE_REL_TO_FIELD,
   EXPENSE_REL_TO_FIELD,
 } from "./phase8BridgeLayoutService.js";
-import { renderJobSemanticFormulaToSheetA1 } from "./sheetBridge/sheetBridgeFormulaCompiler.js";
+import {
+  renderJobSemanticFormulaToSheetA1,
+  getCompilerJobFieldToColMap,
+} from "./sheetBridge/sheetBridgeFormulaCompiler.js";
 import {
   canonicalizeInvoiceStatus,
   canonicalizeExpenseStatus,
@@ -1482,10 +1485,13 @@ export function projectPhase8ModelToTabGrid({
       if (cIdx !== undefined) mergedJobFormulas[`0:${cIdx}`] = expr;
     }
     const isJobCostingFlag = Boolean(job.is_job_costing);
+    const jcFieldToCol = getCompilerJobFieldToColMap(isJobCostingFlag);
     if (job.semantic_formulas && typeof job.semantic_formulas === "object") {
       for (const [fName, semExpr] of Object.entries(job.semantic_formulas)) {
         if (fName.startsWith("_") || typeof semExpr !== "string") continue;
-        const cIdx = JOB_FIELD_TO_COL.get(fName);
+        const cIdx =
+          JOB_FIELD_TO_COL.get(fName) ??
+          (Object.prototype.hasOwnProperty.call(jcFieldToCol, fName) ? jcFieldToCol[fName] : undefined);
         if (cIdx === undefined || mergedJobFormulas[`0:${cIdx}`] || mergedJobFormulas[String(cIdx)]) continue;
         const renderedA1 = renderJobSemanticFormulaToSheetA1(semExpr, {
           tabName,

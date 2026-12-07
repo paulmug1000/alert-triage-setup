@@ -1,0 +1,798 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 10 STAGE 3A: PURE ENTITY OUTGOINGS AUTOMATOR
+ * ============================================================================
+ * Pure-relational replacements for:
+ *   - `pushOutgoingsToClientSheetDirect` (`pushOutgoingsPureEntity`)
+ *   - `pullOutgoingsNotesDirect` (`pullOutgoingsNotesPureEntity`)
+ *   - `syncExpenseTransactionBreakdownDirect` (`syncExpenseTransactionBreakdownPureEntity`)
+ *
+ * Operates strictly on `repo.outgoingItems`, `repo.contractorEntries`,
+ * `repo.nbToFindRow.outgoings_rollups`, `bank_recon_periods`,
+ * `bank_recon_items`, `accounting_pl_lines`, `accounting_direct_costs`,
+ * and `evaluateRelationalPLCompDirect` — zero 2D `Outgoings` / `Recon`
+ * grid loading, zero `reconstructRelationalTabFromBundle`, zero
+ * `reconstructRelationalReconTabFromBundle`, zero blueprint reads.
+ * ============================================================================
+ */
+
+import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
+import { evaluateRelationalPLCompDirect } from "../relationalMasterPlTimeService.js";
+import { buildBaseRawMasterTabsFromBundle } from "../relationalMasterService.js";
+import {
+  preloadClientRelationalReconBundle,
+  invalidateClientRelationalReconCache,
+} from "../relationalReconService.js";
+import { autoReconcileClientBankTransactions } from "../bankTransactionsService.js";
+import {
+  loadConnectorContextState,
+  persistConnectorScriptProperties,
+  saveConnectorConfigPatch,
+} from "../nativeConnectorUtils.js";
+import {
+  fetchNativeAllCostTransactions,
+  fetchNativeSingleMonthPLReport,
+  refreshNativeChartOfAccountsDirect,
+  updateNativeSingleMonthPL,
+} from "../nativeAccountingPullService.js";
+import { computeAndPersistNativeMasterComparisons, invalidateClientNativeMasterCompCache } from "../nativeMasterComparisonService.js";
+import { invalidateClientActivityCache } from "../activityService.js";
+import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
+import { dateToSerial, formatGasDate } from "../gasRuntime/sheetValueUtils.js";
+import {
+  computeExpenseTransactionBreakdownEdits_,
+  computePullOutgoingsNotesGrid_,
+  computePushOutgoingsGridEdits_,
+} from "../nativeOutgoingsSyncService.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("services/automators/pureOutgoingsAutomatorService.js is server-only.");
+}
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MONTHLY_COLS = new Set(Array.from({ length: 36 }, (_, m) => colIdxForMonth36(m)));
+const MANAGED_MONTHLY_AND_META_COLS = new Set([0, 1, 2, 3, 4, 5, ...MONTHLY_COLS]);
+
+function buildOutgoingsMatricesFromRepo_(repo) {
+  const outR =
+    repo.nbToFindRow?.outgoings_rollups && typeof repo.nbToFindRow.outgoings_rollups === "object"
+      ? repo.nbToFindRow.outgoings_rollups
+      : repo.nbToFindRow?.reconciled_rollups?._outgoingsRollups &&
+          typeof repo.nbToFindRow.reconciled_rollups._outgoingsRollups === "object"
+        ? repo.nbToFindRow.reconciled_rollups._outgoingsRollups
+        : {};
+
+  const rowCount = Math.max(310, Number(outR.rowCount) || 310);
+  const values = Array.from({ length: rowCount }, () => []);
+  const formulas = Array.from({ length: rowCount }, () => []);
+
+  // 1. Apply sparse section anchors & rollup rows (headers, totals, Non-Op, Row 300/304/305)
+  const sparseRows = outR.rows && typeof outR.rows === "object" ? outR.rows : {};
+  for (const [rk, rowObj] of Object.entries(sparseRows)) {
+    const r0 = parseInt(rk, 10);
+    if (!Number.isInteger(r0) || r0 < 0 || !rowObj || typeof rowObj !== "object") continue;
+    while (values.length <= r0) {
+      values.push([]);
+      formulas.push([]);
+    }
+    for (const [ck, cv] of Object.entries(rowObj)) {
+      if (PROTOTYPE_KEYS.has(ck) || ck.startsWith("__")) continue;
+      const c0 = parseInt(ck, 10);
+      if (!Number.isInteger(c0) || c0 < 0) continue;
+      values[r0][c0] = cv;
+      formulas[r0][c0] = cv;
+    }
+  }
+
+  // Ensure standard anchor labels exist if nb_to_find lacked them
+  const findAnchor = (txt) =>
+    values.some((r) => String(r?.[0] ?? "").trim().toLowerCase() === txt.toLowerCase());
+  if (!findAnchor("Other expenses")) values[123][0] = "Other expenses";
+  if (!findAnchor("Total other expenses") && !findAnchor("Total other expenses - delivery")) {
+    values[226][0] = "Total other expenses";
+  }
+  if (!findAnchor("Non-operating income")) values[259][0] = "Non-operating income";
+  if (!findAnchor("Total non-operating income")) values[272][0] = "Total non-operating income";
+  if (!findAnchor("Non-operating expenses")) values[279][0] = "Non-operating expenses";
+  if (!findAnchor("Total non-operating expenses")) values[292][0] = "Total non-operating expenses";
+
+  // Ensure Row 0 monthly headers align with bridgeFyCalendar
+  const months = repo.bridgeFyCalendar?.months || [];
+  for (let m = 0; m < 36 && m < months.length; m++) {
+    const c = colIdxForMonth36(m);
+    if (values[0][c] === undefined || values[0][c] === "") {
+      values[0][c] = months[m].startSerial;
+      formulas[0][c] = months[m].startSerial;
+    }
+  }
+
+  // 2. Overlay repo.outgoingItems onto rows 13..299
+  const itemsByRowNum = new Map();
+  for (const it of repo.outgoingItems || []) {
+    const rowNum = Number(it?.sheet_row_num);
+    if (!Number.isInteger(rowNum) || rowNum < 13 || rowNum > 305) continue;
+    itemsByRowNum.set(rowNum, it);
+    const r0 = rowNum - 1;
+    while (values.length <= r0) {
+      values.push([]);
+      formulas.push([]);
+    }
+    const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
+    const fallbacks = {
+      0: it.name || "",
+      1: it.vat_applicable || "",
+      2: it.invoice_timing || "",
+      3: it.payment_timing || "",
+      4: it.delivery_pct ?? "",
+    };
+    for (let c = 0; c <= 5; c++) {
+      const k = String(c);
+      const val = Object.prototype.hasOwnProperty.call(rs, k) ? rs[k] : (c <= 4 ? fallbacks[c] : "");
+      if (val !== "" && val !== undefined && val !== null) {
+        values[r0][c] = val;
+        formulas[r0][c] = val;
+      }
+    }
+    const monthlyCols = it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {};
+    const monthlyYm = it.monthly_ym_amounts && typeof it.monthly_ym_amounts === "object" ? it.monthly_ym_amounts : {};
+    for (const c of MONTHLY_COLS) {
+      const ym = repo.getYmForColIdx(c);
+      const hasYm = ym && Object.prototype.hasOwnProperty.call(monthlyYm, ym);
+      const hasCol = Object.prototype.hasOwnProperty.call(monthlyCols, String(c));
+      const v = hasYm ? monthlyYm[ym] : hasCol ? monthlyCols[String(c)] : undefined;
+      if (v !== "" && v !== undefined && v !== null) {
+        values[r0][c] = v;
+        formulas[r0][c] = v;
+      }
+    }
+    const customF = it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {};
+    for (const [ck, fv] of Object.entries(customF)) {
+      if (PROTOTYPE_KEYS.has(ck) || typeof fv !== "string" || !fv.startsWith("=")) continue;
+      const cIdx = parseInt(ck, 10);
+      if (Number.isInteger(cIdx) && cIdx >= 0) formulas[r0][cIdx] = fv;
+    }
+  }
+
+  return { values, formulas, itemsByRowNum, outR };
+}
+
+function buildNotesObjFromRepo_(repo) {
+  const notesObj = {};
+  const outR =
+    repo.nbToFindRow?.outgoings_rollups && typeof repo.nbToFindRow.outgoings_rollups === "object"
+      ? repo.nbToFindRow.outgoings_rollups
+      : repo.nbToFindRow?.reconciled_rollups?._outgoingsRollups || {};
+  if (outR.notes && typeof outR.notes === "object") {
+    for (const [k, v] of Object.entries(outR.notes)) {
+      if (!PROTOTYPE_KEYS.has(k) && v) notesObj[k] = v;
+    }
+  }
+  for (const it of repo.outgoingItems || []) {
+    const r0 = Number(it?.sheet_row_num) - 1;
+    if (!Number.isInteger(r0) || r0 < 0 || r0 >= 111) continue;
+    const fNotes = it.field_notes && typeof it.field_notes === "object" ? it.field_notes : {};
+    for (const [fk, nv] of Object.entries(fNotes)) {
+      if (!fk.startsWith("ym:") || !nv) continue;
+      const c = repo.getColIdxForYm(fk.slice(3));
+      if (c != null) notesObj[`${r0}:${c}`] = nv;
+    }
+    const cNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
+    for (const [ck, nv] of Object.entries(cNotes)) {
+      const c = parseInt(ck, 10);
+      if (Number.isInteger(c) && c >= 0 && nv && !notesObj[`${r0}:${c}`]) {
+        notesObj[`${r0}:${c}`] = nv;
+      }
+    }
+  }
+  return notesObj;
+}
+
+function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, itemsByRowNum, touchedRows1 = null, clearedRows1 = [], upsertNonOpRollupRows = [] }) {
+  // 1. Delete cleared invalid rows from repo.outgoingItems (e.g., row 125 or error categories)
+  for (const rNum of clearedRows1 || []) {
+    const existing = itemsByRowNum.get(rNum);
+    if (existing?.id) {
+      repo.removeOutgoingItem(existing.id);
+      itemsByRowNum.delete(rNum);
+    }
+    const r0 = rNum - 1;
+    const patchObj = (holder) => {
+      if (!holder?.rows) return;
+      if (holder.rows[String(r0)]) {
+        delete holder.rows[String(r0)];
+        repo.markNbOutgoingsRollupsDirty();
+      }
+    };
+    patchObj(repo.nbToFindRow?.outgoings_rollups);
+    patchObj(repo.nbToFindRow?.reconciled_rollups?._outgoingsRollups);
+  }
+
+  // 2. Apply updated / new expense items in rows 126..224 (plus any touched dividend rows 118..119)
+  const targetRows = new Set(touchedRows1 || []);
+  if (!touchedRows1) {
+    for (let rNum = 126; rNum <= 224; rNum++) targetRows.add(rNum);
+    for (const rNum of itemsByRowNum.keys()) {
+      if (rNum >= 118 && rNum <= 224) targetRows.add(rNum);
+    }
+  }
+
+  for (const rowNum of targetRows) {
+    if (rowNum === 225 || rowNum === 226) continue;
+    const r0 = rowNum - 1;
+    const vRow = nextValues[r0] || [];
+    const fRow = nextFormulas[r0] || [];
+    const existing = itemsByRowNum.get(rowNum) || null;
+    const nameStr = String(vRow[0] ?? "").trim();
+
+    let hasMonthly = false;
+    for (const c of MONTHLY_COLS) {
+      const v = vRow[c];
+      const f = fRow[c];
+      if ((v !== "" && v !== undefined && v !== null) || (typeof f === "string" && f.startsWith("="))) {
+        hasMonthly = true;
+        break;
+      }
+    }
+    const hasMeta = [0, 1, 2, 3, 5].some((c) => {
+      const v = vRow[c];
+      return v !== "" && v !== undefined && v !== null;
+    });
+    if (!existing && !hasMeta && !hasMonthly) continue;
+    if (!existing && !nameStr && !hasMonthly) continue;
+
+    const item = existing || {
+      id: repo.newUuid(),
+      client_id: repo.clientId,
+      client_name: repo.clientName,
+      section: rowNum === 118 || rowNum === 119 ? "dividend" : "expense",
+      sort_order: rowNum,
+      sheet_row_num: rowNum,
+      name: nameStr,
+      vat_applicable: "Yes",
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: 0,
+      is_hidden: false,
+      is_system_row: false,
+      monthly_amounts: {},
+      monthly_ym_amounts: {},
+      fy_totals: {},
+      raw_scalars: {},
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+      semantic_formulas: {},
+    };
+
+    item.name = String(vRow[0] ?? "");
+    item.vat_applicable = String(vRow[1] ?? item.vat_applicable ?? "Yes");
+    item.invoice_timing = String(vRow[2] ?? item.invoice_timing ?? "Curr");
+    item.payment_timing = String(vRow[3] ?? item.payment_timing ?? "Curr");
+    const rawDel = vRow[4];
+    if (typeof rawDel === "string" && rawDel.includes("%")) {
+      item.delivery_pct = (parseFloat(rawDel) || 0) / 100;
+    } else if (rawDel !== "" && rawDel !== undefined && rawDel !== null) {
+      item.delivery_pct = Number(rawDel) || 0;
+    }
+
+    const nextScalars = { ...(item.raw_scalars || {}) };
+    for (let c = 0; c <= 5; c++) {
+      const v = vRow[c];
+      if (v !== "" && v !== undefined && v !== null) nextScalars[String(c)] = v;
+      else delete nextScalars[String(c)];
+    }
+    item.raw_scalars = nextScalars;
+
+    const nextMonthlyCols = { ...(item.monthly_amounts || {}) };
+    const nextMonthlyYm = { ...(item.monthly_ym_amounts || {}) };
+    const nextCustomF = { ...(item.custom_formulas || {}) };
+    const nextFieldF = { ...(item.field_formulas || {}) };
+
+    for (const c of MONTHLY_COLS) {
+      const ck = String(c);
+      const ym = repo.getYmForColIdx(c);
+      const val = vRow[c];
+      const f = fRow[c];
+      const isF = typeof f === "string" && f.startsWith("=");
+      if (isF) {
+        nextCustomF[ck] = f;
+        if (ym) nextFieldF[`ym:${ym}`] = f;
+      } else {
+        delete nextCustomF[ck];
+        if (ym) delete nextFieldF[`ym:${ym}`];
+      }
+      if (val !== "" && val !== undefined && val !== null) {
+        nextMonthlyCols[ck] = val;
+        if (ym) nextMonthlyYm[ym] = val;
+      } else {
+        delete nextMonthlyCols[ck];
+        if (ym) delete nextMonthlyYm[ym];
+      }
+    }
+    item.monthly_amounts = nextMonthlyCols;
+    item.monthly_ym_amounts = nextMonthlyYm;
+    item.custom_formulas = nextCustomF;
+    item.field_formulas = nextFieldF;
+    repo.upsertOutgoingItem(item);
+    itemsByRowNum.set(rowNum, item);
+  }
+
+  // 3. Persist Non-Op rows & Row 300/304/305 into nbToFind.outgoings_rollups & reconciled_rollups
+  if (upsertNonOpRollupRows.length > 0) {
+    if (!repo.nbToFindRow) {
+      repo.nbToFindRow = {
+        id: repo.newUuid(),
+        client_id: repo.clientId,
+        client_name: repo.clientName,
+        outgoings_rollups: { rows: {} },
+        reconciled_rollups: { _outgoingsRollups: { rows: {} } },
+      };
+    }
+    const ensureRowsObj = (holder) => {
+      if (!holder.rows || typeof holder.rows !== "object") holder.rows = {};
+      return holder.rows;
+    };
+    if (!repo.nbToFindRow.outgoings_rollups) repo.nbToFindRow.outgoings_rollups = { rows: {} };
+    if (!repo.nbToFindRow.reconciled_rollups) repo.nbToFindRow.reconciled_rollups = {};
+    if (!repo.nbToFindRow.reconciled_rollups._outgoingsRollups) repo.nbToFindRow.reconciled_rollups._outgoingsRollups = { rows: {} };
+    const rA = ensureRowsObj(repo.nbToFindRow.outgoings_rollups);
+    const rB = ensureRowsObj(repo.nbToFindRow.reconciled_rollups._outgoingsRollups);
+    for (const r0 of upsertNonOpRollupRows) {
+      const vRow = nextValues[r0] || [];
+      const fRow = nextFormulas[r0] || [];
+      const rowMap = {};
+      const limitC = Math.max(vRow.length, fRow.length);
+      for (let c = 0; c < limitC; c++) {
+        const val = typeof fRow[c] === "string" && fRow[c].startsWith("=") ? fRow[c] : vRow[c];
+        if (val !== "" && val !== undefined && val !== null) rowMap[String(c)] = val;
+      }
+      if (Object.keys(rowMap).length > 0) {
+        rA[String(r0)] = { ...rowMap };
+        rB[String(r0)] = { ...rowMap };
+      } else {
+        delete rA[String(r0)];
+        delete rB[String(r0)];
+      }
+    }
+    repo.markNbOutgoingsRollupsDirty();
+  }
+}
+
+function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
+  const reconTabsMap = {};
+  if (!(reconBundle?.periodByMonth instanceof Map)) return reconTabsMap;
+  for (const [mTab, period] of reconBundle.periodByMonth.entries()) {
+    if (!/^\d{4}$/.test(String(mTab || "").trim()) || !period) continue;
+    const frame = period.period_frame && typeof period.period_frame === "object" ? period.period_frame : {};
+    const headerRows = Array.isArray(frame.headerRows) ? frame.headerRows : [];
+    const sparseCells = Array.isArray(frame.sparseCells) ? frame.sparseCells : [];
+    const items = reconBundle.itemsByMonth?.get(mTab) || [];
+    const grid = [];
+    for (let r = 0; r < headerRows.length; r++) {
+      grid[r] = Array.isArray(headerRows[r]) ? [...headerRows[r]] : [];
+    }
+    for (const entry of sparseCells) {
+      if (!Array.isArray(entry) || entry.length < 3) continue;
+      const [r, c, v] = entry;
+      while (grid.length <= r) grid.push([]);
+      while (grid[r].length <= c) grid[r].push("");
+      grid[r][c] = v;
+    }
+    for (const it of items) {
+      if (it?.item_type !== "unreconciled") continue;
+      const r0 = Number(it.row_index) - 1;
+      if (!Number.isInteger(r0) || r0 < 3 || r0 >= 60) continue;
+      const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
+      while (grid.length <= r0) grid.push([]);
+      for (let c = 0; c < raw.length && c <= 10; c++) {
+        const destC = 81 + c;
+        while (grid[r0].length <= destC) grid[r0].push("");
+        grid[r0][destC] = raw[c];
+      }
+    }
+    reconTabsMap[mTab] = grid;
+  }
+  return reconTabsMap;
+}
+
+/**
+ * Stage 3A-1: Push Outgoings (or PL Adds) from PLComp directly to `pulse_outgoing_items` + `pulse_nb_to_find`.
+ */
+export async function pushOutgoingsPureEntity(
+  ctx,
+  {
+    includeUnreconciled = false,
+    selectedCheckboxes = null,
+    dryRun = false,
+    repoOverride = null,
+    plCompGridOverride = null,
+  } = {}
+) {
+  const repo =
+    repoOverride ||
+    (await loadPureAutomatorRepo(ctx, {
+      includeConfirmed: false,
+      includePipeline: false,
+      includeOutgoings: true,
+      includeMasterTables: ["plLines"],
+    }));
+
+  let plCompGrid = plCompGridOverride;
+  if (!plCompGrid) {
+    const plRes = await evaluateRelationalPLCompDirect(ctx, {
+      masterBundle: repo.masterBundle,
+      tki: repo.tenantKeyInfo,
+    });
+    plCompGrid = plRes?.grid || [];
+  }
+
+  const { values, formulas, itemsByRowNum } = buildOutgoingsMatricesFromRepo_(repo);
+  const evalRes = computePushOutgoingsGridEdits_({
+    plCompGrid,
+    outgoingsValues: values,
+    outgoingsFormulas: formulas,
+    includeUnreconciled,
+    selectedCheckboxes,
+  });
+
+  if (!evalRes.success) {
+    if (!dryRun) {
+      import("../systemHealthWatchdog.js")
+        .then(({ recordCircuitBreakerTripTelemetry }) =>
+          recordCircuitBreakerTripTelemetry({
+            clientName: ctx?.clientName || "",
+            subsystem: "outgoings_push",
+            tabName: "Outgoings",
+            reason: evalRes.error || "Push Outgoings evaluation aborted.",
+          })
+        )
+        .catch(() => {});
+    }
+    return evalRes;
+  }
+
+  const touchedRows = new Set();
+  const nonOpRollupRows = new Set();
+  for (const sec of evalRes.updatedSectionRanges || []) {
+    for (let r1 = sec.startRow1; r1 <= sec.endRow1; r1++) {
+      if (r1 >= 126 && r1 <= 224) touchedRows.add(r1);
+      else if (r1 >= 250 && r1 <= 295) nonOpRollupRows.add(r1 - 1);
+    }
+  }
+  for (const nr of evalRes.newRows || []) {
+    if (nr.row >= 126 && nr.row <= 224) touchedRows.add(nr.row);
+    else if (nr.row >= 250 && nr.row <= 295) nonOpRollupRows.add(nr.row - 1);
+  }
+  if (evalRes.depreciationInitedRow) touchedRows.add(evalRes.depreciationInitedRow);
+  for (const tc of evalRes.touchedDepCells || []) touchedRows.add(tc.row1);
+
+  const hasEdits =
+    Boolean(evalRes.depreciationInitedRow) ||
+    (evalRes.updatedSectionRanges?.length || 0) > 0 ||
+    (evalRes.newRows?.length || 0) > 0 ||
+    (evalRes.touchedDepCells?.length || 0) > 0;
+
+  if (hasEdits) {
+    applyOutgoingsMatrixDiffsToRepo_(repo, {
+      nextValues: evalRes.nextValues,
+      nextFormulas: evalRes.nextFormulas,
+      itemsByRowNum,
+      touchedRows1: [...touchedRows],
+      upsertNonOpRollupRows: [...nonOpRollupRows],
+    });
+  }
+
+  if (!dryRun && !repoOverride) {
+    await repo.commit({
+      comparisonDomains: ["dir"],
+      dirtyBridgeTabs: hasEdits ? ["Outgoings"] : [],
+      skipRecompute: !hasEdits,
+      dryRun: false,
+    });
+    await invalidateClientActivityCache(ctx.clientName).catch(() => {});
+  }
+
+  return {
+    success: true,
+    message: evalRes.message,
+    warnings: evalRes.warnings,
+    changedSectionsCount: evalRes.updatedSectionRanges.length,
+    newRowsCount: evalRes.newRows.length,
+  };
+}
+
+/**
+ * Stage 3A-2: Pull Outgoings contractor notes directly from `pulse_outgoing_items`
+ * into `pulse_contractor_entries` (zero `Outgoings` 2D grid load).
+ */
+export async function pullOutgoingsNotesPureEntity(
+  ctx,
+  { dryRun = false, skipComparisonRecompute = false, repoOverride = null } = {}
+) {
+  const repo =
+    repoOverride ||
+    (await loadPureAutomatorRepo(ctx, {
+      includeConfirmed: false,
+      includePipeline: false,
+      includeOutgoings: true,
+    }));
+
+  const notesObj = buildNotesObjFromRepo_(repo);
+  const { nonEmptyCount } = computePullOutgoingsNotesGrid_({ outgoingsNotesGrid: notesObj });
+
+  repo.reconcileContractorEntriesFromItemNotes();
+
+  if (!dryRun && !repoOverride) {
+    await repo.commit({
+      skipRecompute: false,
+      skipComparisonRecompute,
+      comparisonDomains: skipComparisonRecompute ? [] : ["dir"],
+      dirtyBridgeTabs: ["OutgNotes"],
+      dryRun: false,
+    });
+  }
+
+  return { success: true, notesCount: nonEmptyCount };
+}
+
+/**
+ * Stage 3A-3: Sync monthly P&L + Recon unreconciled breakdown directly into
+ * `pulse_outgoing_items` + `pulse_nb_to_find` (`outgoings_rollups` Rows 300/304/305).
+ */
+export async function syncExpenseTransactionBreakdownPureEntity(
+  ctx,
+  {
+    injectedExpenseRows = null,
+    skipBankAutoRecon = false,
+    dryRun = false,
+    skipComparisonRecompute = false,
+    repoOverride = null,
+    plCompGridOverride = null,
+    reconBundleOverride = null,
+    connStateOverride = null,
+  } = {}
+) {
+  const repo =
+    repoOverride ||
+    (await loadPureAutomatorRepo(ctx, {
+      includeConfirmed: false,
+      includePipeline: false,
+      includeOutgoings: true,
+      includeMasterTables: ["plLines", "directCosts"],
+    }));
+
+  const [plRes, connState] = await Promise.all([
+    plCompGridOverride
+      ? Promise.resolve({ plCompGrid: plCompGridOverride })
+      : evaluateRelationalPLCompDirect(ctx, {
+          masterBundle: repo.masterBundle,
+          tki: repo.tenantKeyInfo,
+        }),
+    connStateOverride ? Promise.resolve(connStateOverride) : loadConnectorContextState(ctx),
+  ]);
+
+  const plCompGrid = plRes?.grid || [];
+  const keyInfoGrid = repo.masterBundle?.config?.master_key_info_grid || connState?.keyInfoGrid || [];
+  const rawBaseTabs = buildBaseRawMasterTabsFromBundle(repo.masterBundle);
+  const plFromAppGrid = rawBaseTabs?.PLFromApp || [];
+
+  let expenseRows =
+    Array.isArray(injectedExpenseRows) && injectedExpenseRows.length > 0 ? injectedExpenseRows : null;
+  if (!expenseRows && !dryRun) {
+    const fetchAllRes = await fetchNativeAllCostTransactions(ctx, { keyInfoOverride: keyInfoGrid });
+    if (fetchAllRes.success && fetchAllRes.rows.length > 0) {
+      expenseRows = fetchAllRes.rows;
+    }
+  }
+  if (!expenseRows) {
+    expenseRows = (rawBaseTabs?.JnlsFromApp || []).slice(1);
+  }
+
+  const rawReconUrl = String(keyInfoGrid?.[0]?.[6] || ctx.reconSheetId || "").trim();
+  if (rawReconUrl && !skipBankAutoRecon && !dryRun) {
+    try {
+      await autoReconcileClientBankTransactions({
+        clientName: ctx.clientName,
+        masterSheetId: ctx.masterSheetId,
+        reconSheetId: rawReconUrl,
+      });
+      invalidateClientRelationalReconCache(ctx.clientName);
+    } catch (recErr) {
+      console.warn(`[Stage3A Breakdown] Auto-reconcile warning (${ctx.clientName}):`, recErr?.message);
+    }
+  }
+
+  let reconTabsMap = {};
+  if (rawReconUrl || reconBundleOverride) {
+    try {
+      const reconBundle =
+        reconBundleOverride ||
+        (await preloadClientRelationalReconBundle(ctx, { source: "db" }));
+      reconTabsMap = buildReconTabsMapDirectlyFromBundle_(reconBundle);
+    } catch (recErr) {
+      const errMsg = `Recon bundle load failed (${recErr?.message || recErr}); aborting to preserve Outgoings Row 300/304/305.`;
+      if (!dryRun) {
+        import("../systemHealthWatchdog.js")
+          .then(({ recordCircuitBreakerTripTelemetry }) =>
+            recordCircuitBreakerTripTelemetry({
+              clientName: ctx?.clientName || "",
+              subsystem: "outgoings_breakdown",
+              tabName: "Outgoings",
+              reason: errMsg,
+            })
+          )
+          .catch(() => {});
+      }
+      return { success: false, error: errMsg, updated: 0 };
+    }
+  }
+
+  let storedFingerprints = {};
+  try {
+    const rawFp = connState?.scriptProps?.PL_TXN_FINGERPRINTS;
+    if (rawFp) storedFingerprints = JSON.parse(rawFp);
+  } catch {}
+
+  const { values, formulas, itemsByRowNum } = buildOutgoingsMatricesFromRepo_(repo);
+  const plCacheMem = {};
+  const evalRes = await computeExpenseTransactionBreakdownEdits_({
+    outgoingsValues: values,
+    outgoingsFormulas: formulas,
+    plCompGrid,
+    plFromAppGrid,
+    keyInfoGrid,
+    reconTabsMap,
+    expenseRows,
+    storedFingerprints,
+    activeMonthCache: plCacheMem,
+    nowDate: new Date(),
+    allowQuarantine: true,
+    fetchSingleMonthPlFn: async (fromDateStr, toDateStr, targetYear, targetMonth) => {
+      const freshPl = await fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr, {
+        keyInfoOverride: keyInfoGrid,
+      });
+      if (freshPl && !dryRun) {
+        await updateNativeSingleMonthPL(ctx, targetYear, targetMonth, freshPl, { persistToDb: true });
+      }
+      return freshPl;
+    },
+  });
+
+  if (!evalRes.success) {
+    if (!dryRun) {
+      import("../systemHealthWatchdog.js")
+        .then(({ recordCircuitBreakerTripTelemetry }) =>
+          recordCircuitBreakerTripTelemetry({
+            clientName: ctx?.clientName || "",
+            subsystem: "outgoings_breakdown",
+            tabName: "Outgoings",
+            reason: evalRes.error || "Expense breakdown evaluation aborted.",
+          })
+        )
+        .catch(() => {});
+    }
+    return evalRes;
+  }
+
+  const nextFormulas = formulas.map((r) => (Array.isArray(r) ? [...r] : []));
+  for (const rNum of evalRes.clearedInvalidRows || []) {
+    const r0 = rNum - 1;
+    while (nextFormulas.length <= r0) nextFormulas.push([]);
+    for (let c0 = 0; c0 < evalRes.lastCol; c0++) nextFormulas[r0][c0] = "";
+  }
+  for (const col1 of evalRes.clearedUnfinalizedCols || []) {
+    const c0 = col1 - 1;
+    for (const r0 of [299, 303, 304]) {
+      if (Array.isArray(nextFormulas[r0]) && c0 < nextFormulas[r0].length) {
+        nextFormulas[r0][c0] = "";
+      }
+    }
+  }
+  for (const le of evalRes.labelEdits || []) {
+    const r0 = le.row1 - 1;
+    while (nextFormulas.length <= r0) nextFormulas.push([]);
+    nextFormulas[r0][0] = le.value;
+  }
+  for (const cm of evalRes.changedMonthColumns || []) {
+    const c0 = cm.col1 - 1;
+    if (cm.categoriesDirty && Array.isArray(cm.categorySlice)) {
+      for (let idx = 0; idx < cm.categorySlice.length; idx++) {
+        const r0 = cm.categoryRangeStartRow - 1 + idx;
+        while (nextFormulas.length <= r0) nextFormulas.push([]);
+        while (nextFormulas[r0].length <= c0) nextFormulas[r0].push("");
+        nextFormulas[r0][c0] = cm.categorySlice[idx][0];
+      }
+    }
+    if (cm.row300Changed) {
+      for (const [r0, val] of [
+        [299, cm.newJson],
+        [303, cm.newCashVat],
+        [304, cm.newAccrualVat],
+      ]) {
+        while (nextFormulas.length <= r0) nextFormulas.push([]);
+        while (nextFormulas[r0].length <= c0) nextFormulas[r0].push("");
+        nextFormulas[r0][c0] = val;
+      }
+    }
+  }
+
+  const hasOutgMut =
+    (evalRes.clearedInvalidRows?.length || 0) > 0 ||
+    (evalRes.clearedUnfinalizedCols?.length || 0) > 0 ||
+    (evalRes.labelEdits?.length || 0) > 0 ||
+    (evalRes.changedMonthColumns?.length || 0) > 0;
+
+  if (hasOutgMut) {
+    const rollupRowsToSync = new Set();
+    if ((evalRes.labelEdits?.length || 0) > 0 || (evalRes.clearedUnfinalizedCols?.length || 0) > 0) {
+      rollupRowsToSync.add(299);
+      rollupRowsToSync.add(303);
+      rollupRowsToSync.add(304);
+    }
+    for (const cm of evalRes.changedMonthColumns || []) {
+      if (cm.row300Changed) {
+        rollupRowsToSync.add(299);
+        rollupRowsToSync.add(303);
+        rollupRowsToSync.add(304);
+      }
+    }
+    applyOutgoingsMatrixDiffsToRepo_(repo, {
+      nextValues: evalRes.nextOutgoingsValues,
+      nextFormulas,
+      itemsByRowNum,
+      clearedRows1: evalRes.clearedInvalidRows || [],
+      upsertNonOpRollupRows: [...rollupRowsToSync],
+    });
+  }
+
+  if (!dryRun && !repoOverride) {
+    if (evalRes.quarantined.length > 0) {
+      await refreshNativeChartOfAccountsDirect(ctx, { persistToDb: true, keyInfoOverride: keyInfoGrid }).catch(() => {});
+      const prevMeta = repo.masterBundle?.config?.pl_comp_meta || {};
+      const nextSeed = Array.isArray(prevMeta.seedColsAtoE)
+        ? prevMeta.seedColsAtoE.map((r) => [...(r || [])])
+        : [];
+      for (const qItem of evalRes.quarantined) {
+        const r0 = qItem.targetRow1 - 1;
+        while (nextSeed.length <= r0) nextSeed.push([]);
+        while (nextSeed[r0].length <= 1) nextSeed[r0].push("");
+        nextSeed[r0][1] = qItem.safeTitle;
+      }
+      await saveConnectorConfigPatch(ctx, {
+        pl_comp_meta: { ...prevMeta, seedColsAtoE: nextSeed },
+      }).catch(() => {});
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+      await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"], source: "db" }).catch(() => {});
+    }
+
+    await persistConnectorScriptProperties(ctx, {
+      PL_TXN_FINGERPRINTS: JSON.stringify(evalRes.nextFingerprints),
+    }).catch(() => {});
+
+    const tsStr = formatGasDate(new Date(), "Europe/London", "dd-MMM-yy HH:mm");
+    const nowSerial = dateToSerial(new Date());
+    const automationLogs = (evalRes.autoLogEntries || []).map((entry) => ({
+      rawTimestampCell: nowSerial,
+      timestampDisplay: tsStr,
+      category: entry.category || "EXPENSES",
+      summary: entry.summary,
+      details: entry.details,
+    }));
+
+    await repo.commit({
+      skipRecompute: !hasOutgMut,
+      skipComparisonRecompute,
+      comparisonDomains: skipComparisonRecompute ? [] : ["dir"],
+      dirtyBridgeTabs: hasOutgMut ? ["Outgoings"] : [],
+      automationLogs,
+      dryRun: false,
+    });
+  }
+
+  return {
+    success: true,
+    updated: evalRes.updatedMonthsCount,
+    skipped: evalRes.skippedMonthsCount,
+  };
+}

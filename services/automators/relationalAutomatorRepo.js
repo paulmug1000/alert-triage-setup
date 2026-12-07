@@ -1,0 +1,1467 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 10 STAGE 3: PURE RELATIONAL AUTOMATOR REPOSITORY (UNIT OF WORK)
+ * ============================================================================
+ * In-memory Unit-of-Work & repository layer for Stage 3 Pure Relational
+ * background automators (`3A` Outgoings, `3B` Invoices, `3C` Expenses, `3D` CRM).
+ *
+ * Architectural boundaries:
+ *   - Strictly zero `NativeGridTab`, `relationalAutomatorCore`,
+ *     `jobCalcsGridSynthesizer`, or `clientFormulaEngine` imports.
+ *   - Loads ONLY normalized relational tables (`pulse_jobs`, `pulse_job_invoices`,
+ *     `pulse_job_expenses`, `pulse_retainer_series`, `pulse_retainer_periods`,
+ *     `pulse_outgoing_items`, `pulse_contractor_entries`, `pulse_nb_to_find`,
+ *     `tenant_key_info`, and `pulse_master_*` via preloaded bundles).
+ *   - Evaluates job-level `semantic_formulas`, `computeJobVectors`, Outgoings
+ *     Row 111 (`Making up CoS`) + `a112` via `runPureRelationalCalculation`,
+ *     and comparison domains (`InvComp`, `DirComp`, `CRMComp`) via live
+ *     in-memory `entityInputs` without any DB round-trips or 2D grid synthesis.
+ *   - Commits atomically in FK-safe order (`pulse_retainer_series` -> `pulse_jobs`
+ *     -> `pulse_retainer_periods` -> `pulse_job_invoices`/`expenses` ->
+ *     `pulse_outgoing_items` -> `pulse_contractor_entries` -> `pulse_nb_to_find`),
+ *     resolves & validates live accounting FKs (`Cat24.6`), syncs the live
+ *     Google Sheet Bridge ONLY when `sheetBridgeMode !== "off"` (`S3.1`), and
+ *     triggers `recalculateClientPureRelational` + comparison persistence.
+ * ============================================================================
+ */
+
+import crypto from "node:crypto";
+import { getSupabaseAdmin } from "../supabaseClient.js";
+import {
+  computeDualFyCalendars,
+  computeFyCalendar,
+  loadTenantKeyInfo,
+} from "../tenantKeyInfoService.js";
+import {
+  preloadClientRelationalJobsBundle,
+  syncPulseNotesJobIdsForClient_,
+} from "../relationalJobsService.js";
+import { preloadClientRelationalInputsBundle } from "../relationalInputsService.js";
+import {
+  formatOutgoingsNoteBlocksLocal_,
+  parseOutgoingsNotePartsLocal_,
+} from "../relationalWorkspaceInputsService.js";
+import { preloadClientRelationalMasterBundle } from "../relationalMasterService.js";
+import {
+  computeJobVectors,
+  parseDateToExcelSerial,
+} from "../calcEngine/jobVectors.js";
+import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
+import {
+  loadPureRelationalInputs,
+  recalculateClientPureRelational,
+  runPureRelationalCalculation,
+} from "../calcEngine/pureRelationalCalcEngine.js";
+import { evaluateJobSemanticFormulasInMemory } from "../sheetBridge/sheetBridgeFormulaCompiler.js";
+import {
+  buildCompatRawCellsForExpense,
+  buildCompatRawCellsForInvoice,
+  isAutoExpensePlaceholderId,
+  isAutoInvoicePlaceholderRef,
+} from "../domain/jobItemsDomainService.js";
+import { repackClientBridgeLayoutMap } from "../phase8BridgeLayoutService.js";
+import {
+  recordBridgeStructuralRequests,
+  scheduleOutboundSheetBridgeSync,
+} from "../clientSheetBridgeService.js";
+import {
+  computeAndPersistNativeMasterComparisons,
+  invalidateClientNativeMasterCompCache,
+  syncMasterContextGridsToConfig,
+} from "../nativeMasterComparisonService.js";
+import { insertAutomationLogEntries } from "../nativeSyncOrchestratorService.js";
+import { invalidateMasterEngineCache } from "../masterEngineCore.js";
+import { invalidateClientNativeCalcCache } from "../nativeClientCalcService.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("services/automators/relationalAutomatorRepo.js is server-only.");
+}
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const COMMIT_CHUNK_SIZE = 200;
+
+function cloneObj_(v) {
+  if (v === null || v === undefined) return v;
+  return JSON.parse(JSON.stringify(v));
+}
+
+function isValidUuid_(v) {
+  return typeof v === "string" && UUID_RE.test(v.trim());
+}
+
+function stableJson_(v) {
+  if (v === null || v === undefined) return "null";
+  if (typeof v !== "object") return JSON.stringify(v);
+  if (Array.isArray(v)) return `[${v.map(stableJson_).join(",")}]`;
+  const keys = Object.keys(v).sort();
+  return `{${keys.map((k) => `${JSON.stringify(k)}:${stableJson_(v[k])}`).join(",")}}`;
+}
+
+function computeColToYmMap_(bridgeFyCalendar) {
+  const colToYm = new Map();
+  const ymToCol = new Map();
+  const months = bridgeFyCalendar?.months || [];
+  for (let m = 0; m < 36 && m < months.length; m++) {
+    const colIdx = colIdxForMonth36(m);
+    const ym = String(months[m]?.ym || "").trim();
+    if (ym) {
+      colToYm.set(colIdx, ym);
+      ymToCol.set(ym, colIdx);
+    }
+  }
+  return { colToYm, ymToCol };
+}
+
+function normalizeInvRefKey_(ref, invFormatRule = "") {
+  const clean = String(ref ?? "").replace(/^'/, "").trim();
+  if (!clean) return "";
+  const lower = clean.toLowerCase();
+  if (!invFormatRule) return lower;
+  if (invFormatRule === "strippre") return clean.replace(/^[^-]+-/, "").toLowerCase();
+  if (invFormatRule === "right3" || invFormatRule === "right4" || invFormatRule === "right5") {
+    const n = parseInt(invFormatRule.replace("right", ""), 10);
+    if (n > 0 && clean.length >= n) return clean.slice(-n).toLowerCase();
+  }
+  return lower;
+}
+
+function parseMonthColFyInfo_(colIdx) {
+  if (colIdx >= 6 && colIdx <= 17) return { fyIndex: 1, monthIndex: colIdx - 6 };
+  if (colIdx >= 21 && colIdx <= 32) return { fyIndex: 2, monthIndex: colIdx - 21 };
+  if (colIdx >= 36 && colIdx <= 47) return { fyIndex: 3, monthIndex: colIdx - 36 };
+  return { fyIndex: 1, monthIndex: 0 };
+}
+
+function cleanJobRowPayload_(j, clientId, clientName) {
+  const out = {
+    id: j.id,
+    client_id: clientId,
+    client_name: clientName,
+    tab_type: j.tab_type === "pipeline" ? "pipeline" : "confirmed",
+    series_id: j.series_id || null,
+    parent_job_id: j.parent_job_id || null,
+    sort_order: Number.isFinite(Number(j.sort_order)) ? Number(j.sort_order) : 0,
+    sheet_row_num: j.sheet_row_num != null ? Number(j.sheet_row_num) : null,
+    sheet_child_row_count: Math.max(0, Number(j.sheet_child_row_count) || 0),
+    customer_name: String(j.customer_name ?? ""),
+    job_name: String(j.job_name ?? ""),
+    project_code: String(j.project_code ?? ""),
+    date_confirmed: String(j.date_confirmed ?? ""),
+    lead_source: String(j.lead_source ?? ""),
+    job_type: String(j.job_type ?? "Project"),
+    product_line: String(j.product_line ?? ""),
+    vat_applicable: String(j.vat_applicable ?? "Yes"),
+    revenue: Number(j.revenue) || 0,
+    direct_costs: Number(j.direct_costs) || 0,
+    recharged_expenses: Number(j.recharged_expenses) || 0,
+    start_date: String(j.start_date ?? ""),
+    end_date: String(j.end_date ?? ""),
+    no_end_date: Boolean(j.no_end_date),
+    likelihood_pct: j.likelihood_pct === "" || j.likelihood_pct == null ? null : Number(j.likelihood_pct),
+    copied_to_confirmed: String(j.copied_to_confirmed ?? ""),
+    is_job_costing: Boolean(j.is_job_costing),
+    jc_start_date: String(j.jc_start_date ?? ""),
+    jc_end_date: String(j.jc_end_date ?? ""),
+    jc_fixed_variable: String(j.jc_fixed_variable ?? ""),
+    jc_job_revenue: j.jc_job_revenue === "" || j.jc_job_revenue == null ? 0 : Number(j.jc_job_revenue),
+    jc_likelihood_input: j.jc_likelihood_input === "" || j.jc_likelihood_input == null ? null : Number(j.jc_likelihood_input),
+    jc_contractor_costs: j.jc_contractor_costs === "" || j.jc_contractor_costs == null ? 0 : Number(j.jc_contractor_costs),
+    jc_external_costs: j.jc_external_costs === "" || j.jc_external_costs == null ? 0 : Number(j.jc_external_costs),
+    jc_prop_succ_fee_pct: j.jc_prop_succ_fee_pct === "" || j.jc_prop_succ_fee_pct == null ? 0 : Number(j.jc_prop_succ_fee_pct),
+    jc_prop_succ_fee_rec: String(j.jc_prop_succ_fee_rec ?? ""),
+    jc_inv_no: String(j.jc_inv_no ?? ""),
+    uneven_split: String(j.uneven_split ?? ""),
+    raw_scalars: j.raw_scalars && typeof j.raw_scalars === "object" ? j.raw_scalars : {},
+    extra_fields: j.extra_fields && typeof j.extra_fields === "object" ? j.extra_fields : {},
+    custom_formulas: j.custom_formulas && typeof j.custom_formulas === "object" ? j.custom_formulas : {},
+    cell_notes: j.cell_notes && typeof j.cell_notes === "object" ? j.cell_notes : {},
+    field_formulas: j.field_formulas && typeof j.field_formulas === "object" ? j.field_formulas : {},
+    field_notes: j.field_notes && typeof j.field_notes === "object" ? j.field_notes : {},
+    semantic_formulas: j.semantic_formulas && typeof j.semantic_formulas === "object" ? j.semantic_formulas : {},
+    metadata: j.metadata && typeof j.metadata === "object" ? j.metadata : {},
+  };
+  return out;
+}
+
+function cleanInvRowPayload_(inv, clientId, clientName) {
+  return {
+    id: inv.id,
+    client_id: clientId,
+    client_name: clientName,
+    job_id: inv.job_id,
+    retainer_period_id: inv.retainer_period_id || null,
+    accounting_invoice_id: inv.accounting_invoice_id || null,
+    row_offset: Math.max(0, Number(inv.row_offset) || 0),
+    slot_index: Math.max(0, Math.min(2, Number(inv.slot_index) || 0)),
+    slot_order: Math.max(0, Number(inv.slot_order) || 0),
+    amount: Number(inv.amount) || 0,
+    invoice_ref: String(inv.invoice_ref ?? ""),
+    send_date: String(inv.send_date ?? ""),
+    days_to_pay: inv.days_to_pay === "" || inv.days_to_pay == null ? 0 : Number(inv.days_to_pay),
+    status: String(inv.status ?? ""),
+    of_which_recharged: Number(inv.of_which_recharged) || 0,
+    cost_month: String(inv.cost_month ?? ""),
+    is_placeholder: Boolean(inv.is_placeholder),
+    raw_cells: Array.isArray(inv.raw_cells) ? inv.raw_cells : buildCompatRawCellsForInvoice(inv, true),
+    custom_formulas: inv.custom_formulas && typeof inv.custom_formulas === "object" ? inv.custom_formulas : {},
+    cell_notes: inv.cell_notes && typeof inv.cell_notes === "object" ? inv.cell_notes : {},
+    field_formulas: inv.field_formulas && typeof inv.field_formulas === "object" ? inv.field_formulas : {},
+    field_notes: inv.field_notes && typeof inv.field_notes === "object" ? inv.field_notes : {},
+    semantic_formulas: inv.semantic_formulas && typeof inv.semantic_formulas === "object" ? inv.semantic_formulas : {},
+  };
+}
+
+function cleanExpRowPayload_(exp, clientId, clientName) {
+  return {
+    id: exp.id,
+    client_id: clientId,
+    client_name: clientName,
+    job_id: exp.job_id,
+    retainer_period_id: exp.retainer_period_id || null,
+    accounting_direct_cost_id: exp.accounting_direct_cost_id || null,
+    row_offset: Math.max(0, Number(exp.row_offset) || 0),
+    slot_index: Math.max(0, Math.min(2, Number(exp.slot_index) || 0)),
+    slot_order: Math.max(0, Number(exp.slot_order) || 0),
+    description: String(exp.description ?? ""),
+    amount: Number(exp.amount) || 0,
+    vat_applicable: String(exp.vat_applicable ?? "Yes"),
+    received_date: String(exp.received_date ?? ""),
+    days_to_pay: exp.days_to_pay === "" || exp.days_to_pay == null ? 0 : Number(exp.days_to_pay),
+    status: String(exp.status ?? ""),
+    external_app_id: String(exp.external_app_id ?? ""),
+    is_placeholder: Boolean(exp.is_placeholder),
+    raw_cells: Array.isArray(exp.raw_cells) ? exp.raw_cells : buildCompatRawCellsForExpense(exp),
+    custom_formulas: exp.custom_formulas && typeof exp.custom_formulas === "object" ? exp.custom_formulas : {},
+    cell_notes: exp.cell_notes && typeof exp.cell_notes === "object" ? exp.cell_notes : {},
+    field_formulas: exp.field_formulas && typeof exp.field_formulas === "object" ? exp.field_formulas : {},
+    field_notes: exp.field_notes && typeof exp.field_notes === "object" ? exp.field_notes : {},
+    semantic_formulas: exp.semantic_formulas && typeof exp.semantic_formulas === "object" ? exp.semantic_formulas : {},
+  };
+}
+
+function cleanSeriesRowPayload_(s, clientId, clientName) {
+  return {
+    id: s.id,
+    client_id: clientId,
+    client_name: clientName,
+    tab_type: s.tab_type === "pipeline" ? "pipeline" : "confirmed",
+    series_type: String(s.series_type || "fixed_schedule"),
+    customer_name: String(s.customer_name ?? ""),
+    job_name: String(s.job_name ?? ""),
+    project_code: String(s.project_code ?? ""),
+    product_line: String(s.product_line ?? ""),
+    lead_source: String(s.lead_source ?? ""),
+    vat_applicable: String(s.vat_applicable ?? "Yes"),
+    start_date: String(s.start_date ?? ""),
+    end_date: String(s.end_date ?? ""),
+    no_end_date: Boolean(s.no_end_date),
+    base_revenue: Number(s.base_revenue) || 0,
+    base_direct_costs: Number(s.base_direct_costs) || 0,
+    billing_interval_months: Number(s.billing_interval_months) || 1,
+    invoice_send_day: Number(s.invoice_send_day) || 1,
+    metadata: s.metadata && typeof s.metadata === "object" ? s.metadata : {},
+  };
+}
+
+function cleanPeriodRowPayload_(p, clientId, clientName) {
+  return {
+    id: p.id,
+    client_id: clientId,
+    client_name: clientName,
+    job_id: p.job_id,
+    series_id: p.series_id || null,
+    tab_type: p.tab_type === "pipeline" ? "pipeline" : "confirmed",
+    period_index: Number(p.period_index) || 0,
+    customer_name: String(p.customer_name ?? ""),
+    job_name: String(p.job_name ?? ""),
+    period_start_date: String(p.period_start_date ?? ""),
+    period_end_date: String(p.period_end_date ?? ""),
+    amount: Number(p.amount) || 0,
+    vat_applicable: String(p.vat_applicable ?? "Yes"),
+    custom_formulas: p.custom_formulas && typeof p.custom_formulas === "object" ? p.custom_formulas : {},
+    cell_notes: p.cell_notes && typeof p.cell_notes === "object" ? p.cell_notes : {},
+    metadata: p.metadata && typeof p.metadata === "object" ? p.metadata : {},
+  };
+}
+
+function cleanOutgoingItemPayload_(it, clientId, clientName) {
+  return {
+    id: it.id,
+    client_id: clientId,
+    client_name: clientName,
+    section: String(it.section || "expense"),
+    sort_order: Number(it.sort_order) || 0,
+    sheet_row_num: it.sheet_row_num != null ? Number(it.sheet_row_num) : null,
+    name: String(it.name ?? ""),
+    vat_applicable: String(it.vat_applicable ?? "No"),
+    invoice_timing: String(it.invoice_timing ?? "Curr"),
+    payment_timing: String(it.payment_timing ?? "Curr"),
+    delivery_pct: Number(it.delivery_pct) || 0,
+    is_hidden: Boolean(it.is_hidden),
+    is_system_row: Boolean(it.is_system_row),
+    monthly_amounts: it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {},
+    monthly_ym_amounts: it.monthly_ym_amounts && typeof it.monthly_ym_amounts === "object" ? it.monthly_ym_amounts : {},
+    fy_totals: it.fy_totals && typeof it.fy_totals === "object" ? it.fy_totals : {},
+    raw_scalars: it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {},
+    custom_formulas: it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {},
+    cell_notes: it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {},
+    field_formulas: it.field_formulas && typeof it.field_formulas === "object" ? it.field_formulas : {},
+    field_notes: it.field_notes && typeof it.field_notes === "object" ? it.field_notes : {},
+    semantic_formulas: it.semantic_formulas && typeof it.semantic_formulas === "object" ? it.semantic_formulas : {},
+  };
+}
+
+function cleanContractorEntryPayload_(e, clientId, clientName) {
+  return {
+    id: e.id,
+    client_id: clientId,
+    client_name: clientName,
+    outgoing_item_id: e.outgoing_item_id || null,
+    accounting_direct_cost_id: e.accounting_direct_cost_id || null,
+    entry_type: ["bill", "placeholder", "note"].includes(String(e.entry_type)) ? String(e.entry_type) : "bill",
+    sheet_row_num: Number(e.sheet_row_num) || 13,
+    sheet_col_idx: Number(e.sheet_col_idx) || 6,
+    fy_index: Number(e.fy_index) || 1,
+    month_index: Number(e.month_index) || 0,
+    period_ym: String(e.period_ym ?? ""),
+    block_order: Number(e.block_order) || 0,
+    external_app_id: String(e.external_app_id ?? ""),
+    amount: Number(e.amount) || 0,
+    status: String(e.status ?? ""),
+    received_date: String(e.received_date ?? ""),
+    payment_date: String(e.payment_date ?? ""),
+    description: String(e.description ?? ""),
+    is_placeholder: Boolean(e.is_placeholder),
+    raw_block: String(e.raw_block ?? ""),
+    custom_formula: String(e.custom_formula ?? ""),
+  };
+}
+
+async function resolveAndValidateAccountingFks_(
+  supabase,
+  clientId,
+  invoicesToSave = [],
+  expensesToSave = [],
+  contractorEntriesToSave = [],
+  invFormatRule = ""
+) {
+  const needInvLookup = invoicesToSave.some((inv) => {
+    const ref = String(inv?.invoice_ref ?? "").trim();
+    return Boolean((ref && !isAutoInvoicePlaceholderRef(ref)) || inv?.accounting_invoice_id);
+  });
+  const needExpLookup =
+    expensesToSave.some((exp) => {
+      const appId = String(exp?.external_app_id ?? "").trim();
+      return Boolean((appId && !isAutoExpensePlaceholderId(appId)) || exp?.accounting_direct_cost_id);
+    }) ||
+    contractorEntriesToSave.some((ce) => {
+      const appId = String(ce?.external_app_id ?? "").trim();
+      return Boolean((appId && !isAutoExpensePlaceholderId(appId)) || ce?.accounting_direct_cost_id);
+    });
+
+  const liveInvIds = new Set();
+  const invIdByRef = new Map();
+  const liveCostIds = new Set();
+  const costIdByExt = new Map();
+
+  await Promise.all([
+    needInvLookup
+      ? (async () => {
+          for (let from = 0; ; from += 1000) {
+            const { data, error } = await supabase
+              .from("accounting_invoices")
+              .select("id, invoice_number")
+              .eq("client_id", clientId)
+              .eq("record_kind", "invoice")
+              .order("id", { ascending: true })
+              .range(from, from + 999);
+            if (error || !Array.isArray(data) || data.length === 0) break;
+            for (const r of data) {
+              if (!r?.id) continue;
+              liveInvIds.add(r.id);
+              const rawKey = String(r.invoice_number || "").replace(/^'/, "").trim().toLowerCase();
+              if (rawKey && !invIdByRef.has(rawKey)) invIdByRef.set(rawKey, r.id);
+              const fmtKey = normalizeInvRefKey_(r.invoice_number, invFormatRule);
+              if (fmtKey && !invIdByRef.has(fmtKey)) invIdByRef.set(fmtKey, r.id);
+            }
+            if (data.length < 1000) break;
+          }
+        })().catch(() => {})
+      : Promise.resolve(),
+    needExpLookup
+      ? (async () => {
+          for (let from = 0; ; from += 1000) {
+            const { data, error } = await supabase
+              .from("accounting_direct_costs")
+              .select("id, external_id")
+              .eq("client_id", clientId)
+              .order("id", { ascending: true })
+              .range(from, from + 999);
+            if (error || !Array.isArray(data) || data.length === 0) break;
+            for (const r of data) {
+              if (!r?.id) continue;
+              liveCostIds.add(r.id);
+              const ext = String(r.external_id || "").trim().toLowerCase();
+              if (ext && !costIdByExt.has(ext)) costIdByExt.set(ext, r.id);
+            }
+            if (data.length < 1000) break;
+          }
+        })().catch(() => {})
+      : Promise.resolve(),
+  ]);
+
+  for (const inv of invoicesToSave) {
+    const ref = String(inv?.invoice_ref ?? "").trim();
+    if (!ref || isAutoInvoicePlaceholderRef(ref)) {
+      inv.accounting_invoice_id = null;
+      continue;
+    }
+    const existingValid = inv.accounting_invoice_id && liveInvIds.has(inv.accounting_invoice_id);
+    if (!existingValid) {
+      const key = normalizeInvRefKey_(ref, invFormatRule);
+      const rawLower = ref.toLowerCase();
+      inv.accounting_invoice_id = invIdByRef.get(rawLower) || invIdByRef.get(key) || null;
+    }
+  }
+
+  for (const exp of expensesToSave) {
+    const appId = String(exp?.external_app_id ?? "").trim();
+    if (!appId || isAutoExpensePlaceholderId(appId)) {
+      exp.accounting_direct_cost_id = null;
+      continue;
+    }
+    const existingValid = exp.accounting_direct_cost_id && liveCostIds.has(exp.accounting_direct_cost_id);
+    if (!existingValid) {
+      exp.accounting_direct_cost_id = costIdByExt.get(appId.toLowerCase()) || null;
+    }
+  }
+
+  for (const ce of contractorEntriesToSave) {
+    const appId = String(ce?.external_app_id ?? "").trim();
+    if (!appId || isAutoExpensePlaceholderId(appId)) {
+      ce.accounting_direct_cost_id = null;
+      continue;
+    }
+    const existingValid = ce.accounting_direct_cost_id && liveCostIds.has(ce.accounting_direct_cost_id);
+    if (!existingValid) {
+      ce.accounting_direct_cost_id = costIdByExt.get(appId.toLowerCase()) || null;
+    }
+  }
+}
+
+/**
+ * Loads a pure relational Unit-of-Work repository for a single client.
+ */
+export async function loadPureAutomatorRepo(
+  ctx,
+  {
+    includeConfirmed = true,
+    includePipeline = false,
+    includeOutgoings = false,
+    includeMasterTables = [],
+    source = "db",
+    supabaseOverride = null,
+    jobsBundleOverride = null,
+    inputsBundleOverride = null,
+    masterBundleOverride = null,
+    tenantKeyInfoOverride = null,
+    pureCalcInputsOverride = null,
+  } = {}
+) {
+  const supabase = supabaseOverride || getSupabaseAdmin();
+  if (!supabase && !jobsBundleOverride && !inputsBundleOverride) {
+    throw new Error("Supabase admin client unavailable in relationalAutomatorRepo.");
+  }
+  const clientId = ctx?.clientId;
+  const clientName = String(ctx?.clientName || "").trim();
+  if (!clientId) throw new Error(`Missing clientId for automator repo ("${clientName}").`);
+
+  const needJobs = Boolean(includeConfirmed || includePipeline);
+  const [tenantKeyInfoRes, jobsBundle, inputsBundle, masterBundle, initialCalcInputs] = await Promise.all([
+    tenantKeyInfoOverride
+      ? Promise.resolve(tenantKeyInfoOverride)
+      : loadTenantKeyInfo(clientId, { supabase }).catch(() => null),
+    jobsBundleOverride
+      ? Promise.resolve(jobsBundleOverride)
+      : needJobs
+        ? preloadClientRelationalJobsBundle(ctx, { includeConfirmed, includePipeline, source })
+        : Promise.resolve(null),
+    inputsBundleOverride
+      ? Promise.resolve(inputsBundleOverride)
+      : includeOutgoings
+        ? preloadClientRelationalInputsBundle(ctx, {
+            source,
+            includeSalaries: false,
+            includeOutgoings: true,
+            includeOutgNotes: true,
+            includeNbToFind: true,
+            includeBudget: false,
+            includeCash: false,
+          })
+        : Promise.resolve(null),
+    masterBundleOverride
+      ? Promise.resolve(masterBundleOverride)
+      : Array.isArray(includeMasterTables) && includeMasterTables.length > 0
+        ? preloadClientRelationalMasterBundle(ctx, { source, tables: includeMasterTables })
+        : Promise.resolve(null),
+    pureCalcInputsOverride
+      ? Promise.resolve(pureCalcInputsOverride)
+      : includeOutgoings
+        ? loadPureRelationalInputs(supabase, clientId).catch(() => null)
+        : Promise.resolve(null),
+  ]);
+
+  const tenantKeyInfo = tenantKeyInfoRes || {};
+  const dualCal = tenantKeyInfo?.fy_start_date
+    ? computeDualFyCalendars(tenantKeyInfo)
+    : null;
+  const fyCalendar =
+    dualCal?.pulseFyCalendar ||
+    (tenantKeyInfo?.fy_start_date ? computeFyCalendar(tenantKeyInfo.fy_start_date) : null);
+  const bridgeFyCalendar =
+    dualCal?.bridgeFyCalendar ||
+    (tenantKeyInfo?.fy_start_date ? computeFyCalendar(tenantKeyInfo.fy_start_date, { fyCount: 3 }) : null);
+  const bridgeOffsetYears = Math.max(0, Number(dualCal?.bridgeOffsetYears) || 0);
+  const { colToYm, ymToCol } = computeColToYmMap_(bridgeFyCalendar);
+
+  const rawConfirmedJobs = cloneObj_(jobsBundle?.jobsByTab?.Confirmed || []);
+  const rawPipelineJobs = cloneObj_(jobsBundle?.jobsByTab?.Pipeline || []);
+  const seriesById = new Map();
+  for (const [id, s] of jobsBundle?.relLookup?.seriesById || []) {
+    seriesById.set(id, cloneObj_(s));
+  }
+  const retainerPeriodsByJobId = new Map();
+  for (const [jid, list] of jobsBundle?.retainerPeriodsByJobId || []) {
+    retainerPeriodsByJobId.set(jid, cloneObj_(list));
+  }
+  const invoicesByJobId = new Map();
+  for (const [jid, list] of jobsBundle?.invoicesByJobId || []) {
+    invoicesByJobId.set(jid, cloneObj_(list));
+  }
+  const expensesByJobId = new Map();
+  for (const [jid, list] of jobsBundle?.expensesByJobId || []) {
+    expensesByJobId.set(jid, cloneObj_(list));
+  }
+
+  // Evaluate job semantic formulas in memory if present
+  const evalJobList = [...rawConfirmedJobs, ...rawPipelineJobs];
+  for (const j of evalJobList) {
+    if (j?.semantic_formulas && Object.keys(j.semantic_formulas).length > 0) {
+      evaluateJobSemanticFormulasInMemory({
+        job: j,
+        invoices: invoicesByJobId.get(j.id) || [],
+        expenses: expensesByJobId.get(j.id) || [],
+        tenantKeyInfo,
+      });
+    }
+  }
+
+  const confirmedJobs = rawConfirmedJobs;
+  const pipelineJobs = rawPipelineJobs;
+  const jobsById = new Map();
+  for (const j of confirmedJobs) jobsById.set(j.id, j);
+  for (const j of pipelineJobs) jobsById.set(j.id, j);
+
+  const outgoingItems = cloneObj_(inputsBundle?.outgoingItems || []);
+  const contractorEntries = cloneObj_(inputsBundle?.contractorEntries || []);
+  let nbToFindRow = inputsBundle?.nbRecord
+    ? cloneObj_(inputsBundle.nbRecord)
+    : initialCalcInputs?.nbToFindRow
+      ? cloneObj_(initialCalcInputs.nbToFindRow)
+      : null;
+
+  // Baseline snapshots for minimal UUID-preserving diff commits
+  const baselineSeries = new Map();
+  for (const [id, s] of seriesById) baselineSeries.set(id, stableJson_(cleanSeriesRowPayload_(s, clientId, clientName)));
+  const baselineJobs = new Map();
+  for (const [id, j] of jobsById) baselineJobs.set(id, stableJson_(cleanJobRowPayload_(j, clientId, clientName)));
+  const baselinePeriods = new Map();
+  for (const list of retainerPeriodsByJobId.values()) {
+    for (const p of list) baselinePeriods.set(p.id, stableJson_(cleanPeriodRowPayload_(p, clientId, clientName)));
+  }
+  const baselineInvoices = new Map();
+  for (const list of invoicesByJobId.values()) {
+    for (const inv of list) baselineInvoices.set(inv.id, stableJson_(cleanInvRowPayload_(inv, clientId, clientName)));
+  }
+  const baselineExpenses = new Map();
+  for (const list of expensesByJobId.values()) {
+    for (const exp of list) baselineExpenses.set(exp.id, stableJson_(cleanExpRowPayload_(exp, clientId, clientName)));
+  }
+  const baselineOutgoingItems = new Map();
+  for (const it of outgoingItems) {
+    baselineOutgoingItems.set(it.id, stableJson_(cleanOutgoingItemPayload_(it, clientId, clientName)));
+  }
+  const baselineContractorEntries = new Map();
+  for (const ce of contractorEntries) {
+    baselineContractorEntries.set(ce.id, stableJson_(cleanContractorEntryPayload_(ce, clientId, clientName)));
+  }
+
+  let cachedCalcInputs = initialCalcInputs;
+  let lastA112Value = Number(nbToFindRow?.outgoings_rollups?.a112 ?? nbToFindRow?.reconciled_rollups?._outgoingsRollups?.a112) || 0;
+  let nbOutgoingsRollupsDirty = false;
+  const dirtyJobTabs = new Set();
+  let outgoingItemsDirty = false;
+  const stagedStructuralRequests = [];
+
+  const ensureCalcInputs_ = async () => {
+    if (cachedCalcInputs) return cachedCalcInputs;
+    cachedCalcInputs = await loadPureRelationalInputs(supabase, clientId);
+    return cachedCalcInputs;
+  };
+
+  const repo = {
+    ctx,
+    supabase,
+    clientId,
+    clientName,
+    tenantKeyInfo,
+    fyCalendar,
+    bridgeFyCalendar,
+    bridgeOffsetYears,
+    colToYm,
+    ymToCol,
+    confirmedJobs,
+    pipelineJobs,
+    jobsById,
+    seriesById,
+    retainerPeriodsByJobId,
+    invoicesByJobId,
+    expensesByJobId,
+    bridgeLayoutByTab: jobsBundle?.bridgeLayoutByTab || { Confirmed: new Map(), Pipeline: new Map() },
+    outgoingItems,
+    contractorEntries,
+    nbToFindRow,
+    masterBundle,
+    inputsBundle,
+
+    newUuid() {
+      return crypto.randomUUID();
+    },
+
+    markJobTabDirty(tabName) {
+      dirtyJobTabs.add(tabName === "Pipeline" ? "Pipeline" : "Confirmed");
+    },
+
+    markOutgoingItemsDirty() {
+      outgoingItemsDirty = true;
+    },
+
+    markNbOutgoingsRollupsDirty() {
+      nbOutgoingsRollupsDirty = true;
+    },
+
+    getColIdxForYm(ym) {
+      const k = String(ym || "").trim();
+      return ymToCol.has(k) ? ymToCol.get(k) : null;
+    },
+
+    getYmForColIdx(colIdx) {
+      const c = Number(colIdx);
+      return colToYm.has(c) ? colToYm.get(c) : null;
+    },
+
+    getJobs(tabName) {
+      return String(tabName || "").toLowerCase() === "pipeline" ? pipelineJobs : confirmedJobs;
+    },
+
+    getJobById(id) {
+      return jobsById.get(id) || null;
+    },
+
+    getInvoicesForJob(jobId) {
+      return invoicesByJobId.get(jobId) || [];
+    },
+
+    getExpensesForJob(jobId) {
+      return expensesByJobId.get(jobId) || [];
+    },
+
+    getPeriodsForJob(jobId) {
+      return retainerPeriodsByJobId.get(jobId) || [];
+    },
+
+    getAllInvoices(tabName = null) {
+      const jobs = tabName ? repo.getJobs(tabName) : [...confirmedJobs, ...pipelineJobs];
+      const out = [];
+      for (const j of jobs) {
+        const list = invoicesByJobId.get(j.id);
+        if (list?.length) out.push(...list);
+      }
+      return out;
+    },
+
+    getAllExpenses(tabName = null) {
+      const jobs = tabName ? repo.getJobs(tabName) : [...confirmedJobs, ...pipelineJobs];
+      const out = [];
+      for (const j of jobs) {
+        const list = expensesByJobId.get(j.id);
+        if (list?.length) out.push(...list);
+      }
+      return out;
+    },
+
+    upsertSeries(seriesObj) {
+      if (!seriesObj) return null;
+      if (!isValidUuid_(seriesObj.id)) seriesObj.id = crypto.randomUUID();
+      seriesById.set(seriesObj.id, seriesObj);
+      return seriesObj;
+    },
+
+    upsertJob(tabName, jobObj) {
+      if (!jobObj) return null;
+      const isPipe = String(tabName || jobObj.tab_type || "").toLowerCase() === "pipeline";
+      jobObj.tab_type = isPipe ? "pipeline" : "confirmed";
+      if (!isValidUuid_(jobObj.id)) jobObj.id = crypto.randomUUID();
+      jobsById.set(jobObj.id, jobObj);
+      const list = isPipe ? pipelineJobs : confirmedJobs;
+      if (!list.some((x) => x.id === jobObj.id)) list.push(jobObj);
+      if (!invoicesByJobId.has(jobObj.id)) invoicesByJobId.set(jobObj.id, []);
+      if (!expensesByJobId.has(jobObj.id)) expensesByJobId.set(jobObj.id, []);
+      if (!retainerPeriodsByJobId.has(jobObj.id)) retainerPeriodsByJobId.set(jobObj.id, []);
+      dirtyJobTabs.add(isPipe ? "Pipeline" : "Confirmed");
+      return jobObj;
+    },
+
+    removeJob(jobId) {
+      const existing = jobsById.get(jobId);
+      if (!existing) return;
+      jobsById.delete(jobId);
+      const list = existing.tab_type === "pipeline" ? pipelineJobs : confirmedJobs;
+      const idx = list.findIndex((x) => x.id === jobId);
+      if (idx !== -1) list.splice(idx, 1);
+      invoicesByJobId.delete(jobId);
+      expensesByJobId.delete(jobId);
+      retainerPeriodsByJobId.delete(jobId);
+      dirtyJobTabs.add(existing.tab_type === "pipeline" ? "Pipeline" : "Confirmed");
+    },
+
+    upsertPeriod(periodObj) {
+      if (!periodObj || !periodObj.job_id) return null;
+      if (!isValidUuid_(periodObj.id)) periodObj.id = crypto.randomUUID();
+      const list = retainerPeriodsByJobId.get(periodObj.job_id) || [];
+      const idx = list.findIndex((p) => p.id === periodObj.id);
+      if (idx === -1) list.push(periodObj);
+      else list[idx] = periodObj;
+      retainerPeriodsByJobId.set(periodObj.job_id, list);
+      const job = jobsById.get(periodObj.job_id);
+      if (job) dirtyJobTabs.add(job.tab_type === "pipeline" ? "Pipeline" : "Confirmed");
+      return periodObj;
+    },
+
+    upsertInvoice(invObj) {
+      if (!invObj || !invObj.job_id) return null;
+      if (!isValidUuid_(invObj.id)) invObj.id = crypto.randomUUID();
+      repo.syncInvoiceRawCells(invObj);
+      const list = invoicesByJobId.get(invObj.job_id) || [];
+      const idx = list.findIndex((x) => x.id === invObj.id);
+      if (idx === -1) list.push(invObj);
+      else list[idx] = invObj;
+      invoicesByJobId.set(invObj.job_id, list);
+      const job = jobsById.get(invObj.job_id);
+      if (job) dirtyJobTabs.add(job.tab_type === "pipeline" ? "Pipeline" : "Confirmed");
+      return invObj;
+    },
+
+    removeInvoice(jobId, invId) {
+      const list = invoicesByJobId.get(jobId);
+      if (!list) return;
+      const idx = list.findIndex((x) => x.id === invId);
+      if (idx !== -1) list.splice(idx, 1);
+      const job = jobsById.get(jobId);
+      if (job) dirtyJobTabs.add(job.tab_type === "pipeline" ? "Pipeline" : "Confirmed");
+    },
+
+    upsertExpense(expObj) {
+      if (!expObj || !expObj.job_id) return null;
+      if (!isValidUuid_(expObj.id)) expObj.id = crypto.randomUUID();
+      repo.syncExpenseRawCells(expObj);
+      const list = expensesByJobId.get(expObj.job_id) || [];
+      const idx = list.findIndex((x) => x.id === expObj.id);
+      if (idx === -1) list.push(expObj);
+      else list[idx] = expObj;
+      expensesByJobId.set(expObj.job_id, list);
+      const job = jobsById.get(expObj.job_id);
+      if (job) dirtyJobTabs.add(job.tab_type === "pipeline" ? "Pipeline" : "Confirmed");
+      return expObj;
+    },
+
+    removeExpense(jobId, expId) {
+      const list = expensesByJobId.get(jobId);
+      if (!list) return;
+      const idx = list.findIndex((x) => x.id === expId);
+      if (idx !== -1) list.splice(idx, 1);
+      const job = jobsById.get(jobId);
+      if (job) dirtyJobTabs.add(job.tab_type === "pipeline" ? "Pipeline" : "Confirmed");
+    },
+
+    upsertOutgoingItem(itemObj) {
+      if (!itemObj) return null;
+      if (!isValidUuid_(itemObj.id)) itemObj.id = crypto.randomUUID();
+      const idx = outgoingItems.findIndex((x) => x.id === itemObj.id);
+      if (idx === -1) outgoingItems.push(itemObj);
+      else outgoingItems[idx] = itemObj;
+      outgoingItemsDirty = true;
+      return itemObj;
+    },
+
+    removeOutgoingItem(itemId) {
+      const idx = outgoingItems.findIndex((x) => x.id === itemId);
+      if (idx !== -1) {
+        outgoingItems.splice(idx, 1);
+        outgoingItemsDirty = true;
+      }
+    },
+
+    syncJobRawScalars(job, patch = {}) {
+      if (!job || typeof job !== "object") return job;
+      if (!job.raw_scalars || typeof job.raw_scalars !== "object") job.raw_scalars = {};
+      const fieldToCol = {
+        customer_name: "0",
+        job_name: "1",
+        project_code: "2",
+        date_confirmed: "3",
+        lead_source: "4",
+        jc_start_date: "5",
+        jc_end_date: "6",
+        jc_fixed_variable: "7",
+        jc_job_revenue: "8",
+        jc_likelihood_input: "9",
+        jc_contractor_costs: "10",
+        jc_external_costs: "16",
+        recharged_expenses: "17",
+        jc_prop_succ_fee_pct: "19",
+        jc_prop_succ_fee_rec: "21",
+        jc_inv_no: "27",
+        uneven_split: "30",
+        revenue: "32",
+        direct_costs: "33",
+        vat_applicable: "34",
+        job_type: "35",
+        product_line: "36",
+        start_date: "37",
+        end_date: "38",
+        likelihood_pct: "39",
+        copied_to_confirmed: "107",
+      };
+      for (const [k, v] of Object.entries(patch || {})) {
+        if (PROTOTYPE_KEYS.has(k)) continue;
+        job[k] = v;
+        const colKey = fieldToCol[k];
+        if (colKey) {
+          if (k === "date_confirmed" || k === "start_date" || k === "end_date" || k === "jc_start_date" || k === "jc_end_date") {
+            const ser = parseDateToExcelSerial(v);
+            job.raw_scalars[colKey] = ser !== null ? ser : (v ?? "");
+          } else {
+            job.raw_scalars[colKey] = v ?? "";
+          }
+        }
+      }
+      return job;
+    },
+
+    syncInvoiceRawCells(inv) {
+      if (!inv) return inv;
+      const job = jobsById.get(inv.job_id);
+      const isConf = job ? job.tab_type !== "pipeline" : true;
+      inv.raw_cells = buildCompatRawCellsForInvoice(inv, isConf);
+      return inv;
+    },
+
+    syncExpenseRawCells(exp) {
+      if (!exp) return exp;
+      exp.raw_cells = buildCompatRawCellsForExpense(exp);
+      return exp;
+    },
+
+    buildComparisonEntityInputs() {
+      const outR =
+        nbToFindRow?.outgoings_rollups && typeof nbToFindRow.outgoings_rollups === "object"
+          ? nbToFindRow.outgoings_rollups
+          : nbToFindRow?.reconciled_rollups?._outgoingsRollups || null;
+      return {
+        preferEntityInputs: true,
+        confirmedJobs,
+        pipelineJobs,
+        invoicesByJobId,
+        expensesByJobId,
+        retainerPeriodsByJobId,
+        seriesById,
+        bridgeLayoutByTab: repo.bridgeLayoutByTab,
+        outgoingItems,
+        contractorEntries,
+        outgoingsRollups: outR,
+        tenantKeyInfo,
+        fyCalendar: bridgeFyCalendar,
+        pulseFyCalendar: fyCalendar,
+      };
+    },
+
+    computeJobCalcMeta(tabType = "confirmed", asOfDate = null) {
+      const isPipe = String(tabType || "").toLowerCase() === "pipeline";
+      const jobs = isPipe ? pipelineJobs : confirmedJobs;
+      const invoices = repo.getAllInvoices(isPipe ? "Pipeline" : "Confirmed");
+      const expenses = repo.getAllExpenses(isPipe ? "Pipeline" : "Confirmed");
+      const retainerPeriods = [];
+      for (const j of jobs) {
+        const list = retainerPeriodsByJobId.get(j.id);
+        if (list?.length) retainerPeriods.push(...list);
+      }
+      const vecs = computeJobVectors({
+        jobs,
+        invoices,
+        expenses,
+        retainerPeriods,
+        tenantKeyInfo,
+        tabType: isPipe ? "pipeline" : "confirmed",
+        asOfDate,
+      });
+      const byJobId = new Map();
+      for (const v of vecs || []) {
+        if (!v?.isChildRow && v?.jobId && !byJobId.has(v.jobId)) {
+          byJobId.set(v.jobId, v);
+        }
+      }
+      return byJobId;
+    },
+
+    getA112Value() {
+      return Number(lastA112Value) || 0;
+    },
+
+    async refreshOutgoingsRow111InMemory() {
+      const baseInputs = await ensureCalcInputs_();
+      const mergedCalcInputs = {
+        ...(baseInputs || {}),
+        clientId,
+        clientName,
+        tenantKeyInfo,
+        jobs: [...confirmedJobs, ...pipelineJobs],
+        invoices: [...repo.getAllInvoices("Confirmed"), ...repo.getAllInvoices("Pipeline")],
+        expenses: [...repo.getAllExpenses("Confirmed"), ...repo.getAllExpenses("Pipeline")],
+        retainerPeriods: [...retainerPeriodsByJobId.values()].flat(),
+        outgoingItems,
+        contractorEntries,
+        nbToFindRow: nbToFindRow || baseInputs?.nbToFindRow || null,
+      };
+      const calcRes = runPureRelationalCalculation(mergedCalcInputs);
+      const a112Num = Number(calcRes?.outgoingsResult?.a112) || 0;
+      lastA112Value = a112Num;
+      const wStart = Math.max(0, Number(calcRes?.bridgeOffsetYears) || 0) * 12;
+      const fyMonths = calcRes?.fyCalendar?.months || fyCalendar?.months || [];
+
+      for (const sysRowNum of [111, 225, 226]) {
+        const item = outgoingItems.find((it) => Number(it?.sheet_row_num) === sysRowNum);
+        const arrN = calcRes?.outgoingsResult?.[`R${sysRowNum}`];
+        if (!item || !Array.isArray(arrN)) continue;
+        const nextColMap = { ...(item.monthly_amounts || {}) };
+        const nextYmMap = { ...(item.monthly_ym_amounts || {}) };
+        for (let m = 0; m < fyMonths.length && m < arrN.length; m++) {
+          const ymStr = fyMonths[m]?.ym || "";
+          if (!ymStr) continue;
+          const v = arrN[m];
+          const nextVal = v === "" || v === null || v === undefined ? "" : Number(v);
+          if (nextVal === "") delete nextYmMap[ymStr];
+          else nextYmMap[ymStr] = nextVal;
+        }
+        for (let bm = 0; bm < 36; bm++) {
+          const colStr = String(colIdxForMonth36(bm));
+          const v = arrN[wStart + bm];
+          const nextVal = v === "" || v === null || v === undefined ? "" : Number(v);
+          if (nextVal === "") delete nextColMap[colStr];
+          else nextColMap[colStr] = nextVal;
+        }
+        item.monthly_amounts = nextColMap;
+        item.monthly_ym_amounts = nextYmMap;
+
+        if (sysRowNum === 111) {
+          const prevRaw = item.raw_scalars && typeof item.raw_scalars === "object" ? item.raw_scalars : {};
+          const nextRaw = { ...prevRaw };
+          const prevFormulas = item.custom_formulas && typeof item.custom_formulas === "object" ? item.custom_formulas : {};
+          const hasCustomScalar = (k) =>
+            Object.prototype.hasOwnProperty.call(prevRaw, k) &&
+            String(prevRaw[k] ?? "").trim() !== "" &&
+            !String(prevFormulas[k] || "").trim().startsWith("=");
+          if (a112Num === 0) {
+            item.name = "";
+            item.vat_applicable = "No";
+            item.invoice_timing = "Curr";
+            item.payment_timing = "Curr";
+            item.delivery_pct = 0;
+            nextRaw["0"] = "";
+            nextRaw["1"] = "";
+            nextRaw["2"] = "";
+            nextRaw["3"] = "";
+            nextRaw["4"] = "";
+          } else {
+            const pctDisplay = Math.round(a112Num * 100 * 1000) / 1000;
+            const targetName = `Making up CoS to ${pctDisplay}%`;
+            const effVatRaw = hasCustomScalar("1") ? String(prevRaw["1"]).trim() : "Yes";
+            const effInvRaw = hasCustomScalar("2") ? String(prevRaw["2"]).trim() : "Curr";
+            const effPayRaw = hasCustomScalar("3") ? String(prevRaw["3"]).trim() : "Next";
+            const effDelRaw = hasCustomScalar("4") ? prevRaw["4"] : 1;
+            const effDelNum = Number(effDelRaw);
+            item.name = targetName;
+            item.vat_applicable = effVatRaw;
+            item.invoice_timing = effInvRaw;
+            item.payment_timing = effPayRaw;
+            item.delivery_pct = Number.isFinite(effDelNum) ? effDelNum : 1;
+            nextRaw["0"] = targetName;
+            nextRaw["1"] = effVatRaw;
+            nextRaw["2"] = effInvRaw;
+            nextRaw["3"] = effPayRaw;
+            nextRaw["4"] = effDelRaw;
+          }
+          item.raw_scalars = nextRaw;
+        }
+        outgoingItemsDirty = true;
+      }
+
+      return {
+        a112: a112Num,
+        row111: outgoingItems.find((it) => Number(it?.sheet_row_num) === 111) || null,
+        calcRes,
+      };
+    },
+
+    reconcileContractorEntriesFromItemNotes(touchedItemsOrIds = null) {
+      const targetItemIds = touchedItemsOrIds
+        ? new Set(
+            (Array.isArray(touchedItemsOrIds) ? touchedItemsOrIds : [touchedItemsOrIds])
+              .map((x) => (typeof x === "string" ? x : x?.id))
+              .filter(Boolean)
+          )
+        : null;
+
+      const targets = outgoingItems.filter((it) => {
+        const rNum = Number(it?.sheet_row_num);
+        if (!Number.isInteger(rNum) || rNum < 13 || rNum > 111) return false;
+        return targetItemIds ? targetItemIds.has(it.id) : true;
+      });
+
+      for (const item of targets) {
+        const rowNum = Number(item.sheet_row_num);
+        const fNotes = item.field_notes && typeof item.field_notes === "object" ? item.field_notes : {};
+        const cNotes = item.cell_notes && typeof item.cell_notes === "object" ? item.cell_notes : {};
+        item.field_notes = fNotes;
+        item.cell_notes = cNotes;
+
+        // Collect all YM keys referenced by either field_notes (`ym:YYYY-MM`) or cell_notes (`colStr`)
+        const allYms = new Set();
+        for (const k of Object.keys(fNotes)) {
+          if (k.startsWith("ym:") && !PROTOTYPE_KEYS.has(k)) allYms.add(k.slice(3));
+        }
+        for (const colKey of Object.keys(cNotes)) {
+          if (PROTOTYPE_KEYS.has(colKey)) continue;
+          const cIdx = parseInt(colKey, 10);
+          const ym = colToYm.get(cIdx);
+          if (ym) {
+            allYms.add(ym);
+            if (!Object.prototype.hasOwnProperty.call(fNotes, `ym:${ym}`) && cNotes[colKey]) {
+              fNotes[`ym:${ym}`] = cNotes[colKey];
+            }
+          }
+        }
+        // Also ensure existing contractorEntries for this item have their YM evaluated
+        for (const ce of contractorEntries) {
+          if (ce.outgoing_item_id === item.id && ce.period_ym) allYms.add(ce.period_ym);
+        }
+
+        for (const ym of allYms) {
+          const ymKey = `ym:${ym}`;
+          const colIdx = ymToCol.get(ym);
+          const noteStr = String(
+            Object.prototype.hasOwnProperty.call(fNotes, ymKey)
+              ? (fNotes[ymKey] ?? "")
+              : colIdx != null
+                ? (cNotes[String(colIdx)] ?? "")
+                : ""
+          );
+
+          // Sync cell_notes[colStr] within active bridge window
+          if (colIdx != null) {
+            if (noteStr.trim()) cNotes[String(colIdx)] = noteStr;
+            else delete cNotes[String(colIdx)];
+          }
+
+          // Existing entries for this (item.id, ym) in order for UUID preservation (Cat5 F5.6)
+          const existingCellEntries = contractorEntries.filter(
+            (e) =>
+              e.outgoing_item_id === item.id &&
+              String(e.period_ym || "").trim() === ym
+          );
+          const existingByAppId = new Map();
+          for (const e of existingCellEntries) {
+            const aid = String(e.external_app_id || "").trim().toLowerCase();
+            if (aid && !existingByAppId.has(aid)) existingByAppId.set(aid, e);
+          }
+
+          // Remove old cell entries from contractorEntries before re-inserting preserved/updated ones
+          for (let i = contractorEntries.length - 1; i >= 0; i--) {
+            if (
+              contractorEntries[i].outgoing_item_id === item.id &&
+              String(contractorEntries[i].period_ym || "").trim() === ym
+            ) {
+              contractorEntries.splice(i, 1);
+            }
+          }
+
+          if (!noteStr.trim()) continue;
+          const { blocks } = parseOutgoingsNotePartsLocal_(noteStr);
+          if (!blocks || blocks.length === 0) continue;
+
+          const effectiveColIdx = colIdx != null ? colIdx : (existingCellEntries[0]?.sheet_col_idx ?? 6);
+          const { fyIndex, monthIndex } = parseMonthColFyInfo_(effectiveColIdx);
+
+          blocks.forEach((b, blockIdx) => {
+            const appId = String(b.appId || "").trim();
+            const isPl = isAutoExpensePlaceholderId(appId) || /placeholder entry/i.test(String(b.description || ""));
+            const matchedExisting =
+              (appId ? existingByAppId.get(appId.toLowerCase()) : null) ||
+              existingCellEntries[blockIdx] ||
+              null;
+            const rawBlock = formatOutgoingsNoteBlocksLocal_("", [b], { normalizeDates: false });
+            contractorEntries.push({
+              id: matchedExisting?.id || crypto.randomUUID(),
+              client_id: clientId,
+              client_name: clientName,
+              outgoing_item_id: item.id,
+              accounting_direct_cost_id: isPl ? null : (matchedExisting?.accounting_direct_cost_id || null),
+              entry_type: isPl ? "placeholder" : "bill",
+              sheet_row_num: rowNum,
+              sheet_col_idx: effectiveColIdx,
+              fy_index: fyIndex,
+              month_index: monthIndex,
+              period_ym: ym,
+              block_order: blockIdx,
+              external_app_id: appId,
+              amount: Number(b.amount) || 0,
+              status: String(b.status ?? ""),
+              received_date: String(b.recDate ?? ""),
+              payment_date: String(b.payDate ?? ""),
+              description: String(b.description ?? ""),
+              is_placeholder: isPl,
+              raw_block: rawBlock,
+              custom_formula: matchedExisting?.custom_formula || "",
+            });
+          });
+        }
+      }
+      outgoingItemsDirty = true;
+    },
+
+    stageNewContractorHighlight(item, sheetRowNum = null) {
+      const rNum = Number(sheetRowNum ?? item?.sheet_row_num);
+      if (!Number.isInteger(rNum) || rNum < 13 || rNum > 110) return;
+      const r0 = rNum - 1;
+      if (!nbToFindRow) {
+        nbToFindRow = {
+          client_id: clientId,
+          client_name: clientName,
+          outgoings_rollups: {},
+          reconciled_rollups: {},
+        };
+      }
+      const ensureBg = (holder) => {
+        if (!holder.bgColors || typeof holder.bgColors !== "object") holder.bgColors = {};
+        for (let c0 = 0; c0 <= 4; c0++) {
+          holder.bgColors[`${r0}:${c0}`] = "#ff9900";
+        }
+      };
+      if (!nbToFindRow.outgoings_rollups || typeof nbToFindRow.outgoings_rollups !== "object") {
+        nbToFindRow.outgoings_rollups = {};
+      }
+      ensureBg(nbToFindRow.outgoings_rollups);
+      if (!nbToFindRow.reconciled_rollups || typeof nbToFindRow.reconciled_rollups !== "object") {
+        nbToFindRow.reconciled_rollups = {};
+      }
+      if (!nbToFindRow.reconciled_rollups._outgoingsRollups || typeof nbToFindRow.reconciled_rollups._outgoingsRollups !== "object") {
+        nbToFindRow.reconciled_rollups._outgoingsRollups = {};
+      }
+      ensureBg(nbToFindRow.reconciled_rollups._outgoingsRollups);
+      nbOutgoingsRollupsDirty = true;
+
+      stagedStructuralRequests.push({
+        tabName: "Outgoings",
+        request: {
+          repeatCell: {
+            range: {
+              startRowIndex: r0,
+              endRowIndex: r0 + 1,
+              startColumnIndex: 0,
+              endColumnIndex: 5,
+            },
+            cell: {
+              userEnteredFormat: {
+                backgroundColor: { red: 1, green: 0.6, blue: 0 },
+              },
+            },
+            fields: "userEnteredFormat.backgroundColor",
+          },
+        },
+      });
+    },
+
+    stageStructuralRequests(reqs = []) {
+      if (!Array.isArray(reqs) || reqs.length === 0) return;
+      stagedStructuralRequests.push(...reqs);
+    },
+
+    async commit({
+      skipRecompute = false,
+      skipComparisonRecompute = false,
+      comparisonDomains = [],
+      dirtyBridgeTabs = [],
+      automationLogs = [],
+      masterConfigGridPatches = null,
+      dryRun = false,
+    } = {}) {
+      // Diff series, jobs, periods, invoices, expenses, outgoingItems, contractorEntries
+      const seriesUpserts = [];
+      const currentSeriesIds = new Set();
+      for (const s of seriesById.values()) {
+        currentSeriesIds.add(s.id);
+        const cleaned = cleanSeriesRowPayload_(s, clientId, clientName);
+        if (baselineSeries.get(s.id) !== stableJson_(cleaned)) seriesUpserts.push(cleaned);
+      }
+      const seriesDeletes = [...baselineSeries.keys()].filter((id) => !currentSeriesIds.has(id));
+
+      const jobUpserts = [];
+      const currentJobIds = new Set();
+      for (const j of jobsById.values()) {
+        currentJobIds.add(j.id);
+        const cleaned = cleanJobRowPayload_(j, clientId, clientName);
+        if (baselineJobs.get(j.id) !== stableJson_(cleaned)) jobUpserts.push(cleaned);
+      }
+      const jobDeletes = [...baselineJobs.keys()].filter((id) => !currentJobIds.has(id));
+
+      const periodUpserts = [];
+      const currentPeriodIds = new Set();
+      for (const list of retainerPeriodsByJobId.values()) {
+        for (const p of list) {
+          currentPeriodIds.add(p.id);
+          const cleaned = cleanPeriodRowPayload_(p, clientId, clientName);
+          if (baselinePeriods.get(p.id) !== stableJson_(cleaned)) periodUpserts.push(cleaned);
+        }
+      }
+      const periodDeletes = [...baselinePeriods.keys()].filter((id) => !currentPeriodIds.has(id));
+
+      const invUpserts = [];
+      const currentInvIds = new Set();
+      for (const list of invoicesByJobId.values()) {
+        for (const inv of list) {
+          currentInvIds.add(inv.id);
+          const cleaned = cleanInvRowPayload_(inv, clientId, clientName);
+          if (baselineInvoices.get(inv.id) !== stableJson_(cleaned)) invUpserts.push(cleaned);
+        }
+      }
+      const invDeletes = [...baselineInvoices.keys()].filter((id) => !currentInvIds.has(id));
+
+      const expUpserts = [];
+      const currentExpIds = new Set();
+      for (const list of expensesByJobId.values()) {
+        for (const exp of list) {
+          currentExpIds.add(exp.id);
+          const cleaned = cleanExpRowPayload_(exp, clientId, clientName);
+          if (baselineExpenses.get(exp.id) !== stableJson_(cleaned)) expUpserts.push(cleaned);
+        }
+      }
+      const expDeletes = [...baselineExpenses.keys()].filter((id) => !currentExpIds.has(id));
+
+      const outUpserts = [];
+      const currentOutIds = new Set();
+      for (const it of outgoingItems) {
+        currentOutIds.add(it.id);
+        const cleaned = cleanOutgoingItemPayload_(it, clientId, clientName);
+        if (baselineOutgoingItems.get(it.id) !== stableJson_(cleaned)) outUpserts.push(cleaned);
+      }
+      const outDeletes = [...baselineOutgoingItems.keys()].filter((id) => !currentOutIds.has(id));
+
+      const ceUpserts = [];
+      const currentCeIds = new Set();
+      for (const ce of contractorEntries) {
+        currentCeIds.add(ce.id);
+        const cleaned = cleanContractorEntryPayload_(ce, clientId, clientName);
+        if (baselineContractorEntries.get(ce.id) !== stableJson_(cleaned)) ceUpserts.push(cleaned);
+      }
+      const ceDeletes = [...baselineContractorEntries.keys()].filter((id) => !currentCeIds.has(id));
+
+      const hasEntityMutations =
+        seriesUpserts.length + seriesDeletes.length +
+        jobUpserts.length + jobDeletes.length +
+        periodUpserts.length + periodDeletes.length +
+        invUpserts.length + invDeletes.length +
+        expUpserts.length + expDeletes.length +
+        outUpserts.length + outDeletes.length +
+        ceUpserts.length + ceDeletes.length > 0 || nbOutgoingsRollupsDirty;
+
+      const summary = {
+        dryRun: Boolean(dryRun),
+        seriesUpserts: seriesUpserts.length,
+        seriesDeletes: seriesDeletes.length,
+        jobUpserts: jobUpserts.length,
+        jobDeletes: jobDeletes.length,
+        periodUpserts: periodUpserts.length,
+        periodDeletes: periodDeletes.length,
+        invUpserts: invUpserts.length,
+        invDeletes: invDeletes.length,
+        expUpserts: expUpserts.length,
+        expDeletes: expDeletes.length,
+        outUpserts: outUpserts.length,
+        outDeletes: outDeletes.length,
+        ceUpserts: ceUpserts.length,
+        ceDeletes: ceDeletes.length,
+        nbBgColorsDirty: nbOutgoingsRollupsDirty,
+        nbOutgoingsRollupsDirty,
+      };
+
+      if (dryRun) return summary;
+
+      const invFormatRule = String(
+        masterBundle?.config?.inv_app_list_meta?.headerRows?.[0]?.[5] ?? ""
+      ).trim().toLowerCase();
+
+      if (invUpserts.length > 0 || expUpserts.length > 0 || ceUpserts.length > 0) {
+        await resolveAndValidateAccountingFks_(
+          supabase,
+          clientId,
+          invUpserts,
+          expUpserts,
+          ceUpserts,
+          invFormatRule
+        );
+      }
+
+      const chunkedDelete = async (table, ids) => {
+        for (let i = 0; i < ids.length; i += COMMIT_CHUNK_SIZE) {
+          const slice = ids.slice(i, i + COMMIT_CHUNK_SIZE);
+          const { error } = await supabase.from(table).delete().in("id", slice).eq("client_id", clientId);
+          if (error) throw new Error(`${table} delete failed: ${error.message}`);
+        }
+      };
+      const chunkedUpsert = async (table, rows) => {
+        for (let i = 0; i < rows.length; i += COMMIT_CHUNK_SIZE) {
+          const slice = rows.slice(i, i + COMMIT_CHUNK_SIZE);
+          const { error } = await supabase.from(table).upsert(slice, { onConflict: "id" });
+          if (error) throw new Error(`${table} upsert failed: ${error.message}`);
+        }
+      };
+
+      // Child deletes before parent deletes
+      await chunkedDelete("pulse_contractor_entries", ceDeletes);
+      await chunkedDelete("pulse_job_invoices", invDeletes);
+      await chunkedDelete("pulse_job_expenses", expDeletes);
+      await chunkedDelete("pulse_retainer_periods", periodDeletes);
+      await chunkedDelete("pulse_jobs", jobDeletes);
+      await chunkedDelete("pulse_retainer_series", seriesDeletes);
+      await chunkedDelete("pulse_outgoing_items", outDeletes);
+
+      // Parent upserts before child upserts
+      await chunkedUpsert("pulse_retainer_series", seriesUpserts);
+      await chunkedUpsert("pulse_jobs", jobUpserts);
+      await chunkedUpsert("pulse_retainer_periods", periodUpserts);
+      await chunkedUpsert("pulse_job_invoices", invUpserts);
+      await chunkedUpsert("pulse_job_expenses", expUpserts);
+      await chunkedUpsert("pulse_outgoing_items", outUpserts);
+      await chunkedUpsert("pulse_contractor_entries", ceUpserts);
+
+      if (nbOutgoingsRollupsDirty && nbToFindRow?.id) {
+        const { error: nbErr } = await supabase
+          .from("pulse_nb_to_find")
+          .update({
+            outgoings_rollups: nbToFindRow.outgoings_rollups || {},
+            reconciled_rollups: nbToFindRow.reconciled_rollups || {},
+          })
+          .eq("id", nbToFindRow.id)
+          .eq("client_id", clientId);
+        if (nbErr) throw new Error(`pulse_nb_to_find outgoings_rollups update failed: ${nbErr.message}`);
+      }
+
+      if (jobUpserts.length > 0 || jobDeletes.length > 0) {
+        await syncPulseNotesJobIdsForClient_(supabase, clientId).catch(() => {});
+      }
+
+      if (masterConfigGridPatches && typeof masterConfigGridPatches === "object") {
+        await syncMasterContextGridsToConfig(ctx, masterConfigGridPatches).catch(() => {});
+      }
+
+      if (Array.isArray(automationLogs) && automationLogs.length > 0) {
+        await insertAutomationLogEntries(ctx, automationLogs, { source: "automator" }).catch(() => {});
+      }
+
+      const effectiveBridgeOff =
+        String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off" ||
+        Boolean(ctx?._suppressBridgeOutbound);
+
+      if (!effectiveBridgeOff) {
+        if (dirtyJobTabs.size > 0) {
+          await repackClientBridgeLayoutMap(ctx, {
+            tabNames: [...dirtyJobTabs],
+            recompute: false,
+          }).catch(() => {});
+        }
+        if (stagedStructuralRequests.length > 0) {
+          await recordBridgeStructuralRequests(clientName, stagedStructuralRequests).catch(() => {});
+        }
+        const bridgeTabsSet = new Set([
+          ...dirtyBridgeTabs,
+          ...(dirtyJobTabs.size > 0 ? [...dirtyJobTabs] : []),
+          ...(outgoingItemsDirty ? ["Outgoings", "OutgNotes"] : []),
+        ]);
+        if (bridgeTabsSet.size > 0) {
+          scheduleOutboundSheetBridgeSync(clientName, [...bridgeTabsSet]);
+        }
+      }
+
+      if (hasEntityMutations && !skipRecompute) {
+        await recalculateClientPureRelational({
+          clientId,
+          clientName,
+          persist: true,
+        });
+        invalidateMasterEngineCache(clientName, "client", null, { invalidateSheetContext: false });
+        invalidateClientNativeCalcCache(clientName);
+        invalidateClientNativeMasterCompCache(clientName);
+      }
+
+      if (!skipComparisonRecompute && Array.isArray(comparisonDomains) && comparisonDomains.length > 0) {
+        await computeAndPersistNativeMasterComparisons(ctx, {
+          domains: comparisonDomains,
+          source: "db",
+        }).catch(() => {});
+      }
+
+      // Refresh baseline snapshots so repo remains reusable if caller continues mutating
+      baselineSeries.clear();
+      for (const s of seriesById.values()) baselineSeries.set(s.id, stableJson_(cleanSeriesRowPayload_(s, clientId, clientName)));
+      baselineJobs.clear();
+      for (const j of jobsById.values()) baselineJobs.set(j.id, stableJson_(cleanJobRowPayload_(j, clientId, clientName)));
+      baselinePeriods.clear();
+      for (const list of retainerPeriodsByJobId.values()) {
+        for (const p of list) baselinePeriods.set(p.id, stableJson_(cleanPeriodRowPayload_(p, clientId, clientName)));
+      }
+      baselineInvoices.clear();
+      for (const list of invoicesByJobId.values()) {
+        for (const inv of list) baselineInvoices.set(inv.id, stableJson_(cleanInvRowPayload_(inv, clientId, clientName)));
+      }
+      baselineExpenses.clear();
+      for (const list of expensesByJobId.values()) {
+        for (const exp of list) baselineExpenses.set(exp.id, stableJson_(cleanExpRowPayload_(exp, clientId, clientName)));
+      }
+      baselineOutgoingItems.clear();
+      for (const it of outgoingItems) {
+        baselineOutgoingItems.set(it.id, stableJson_(cleanOutgoingItemPayload_(it, clientId, clientName)));
+      }
+      baselineContractorEntries.clear();
+      for (const ce of contractorEntries) {
+        baselineContractorEntries.set(ce.id, stableJson_(cleanContractorEntryPayload_(ce, clientId, clientName)));
+      }
+      nbOutgoingsRollupsDirty = false;
+      stagedStructuralRequests.length = 0;
+
+      return summary;
+    },
+  };
+
+  return repo;
+}

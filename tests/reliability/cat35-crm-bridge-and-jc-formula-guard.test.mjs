@@ -1,0 +1,386 @@
+import "./helpers/offline-harness.mjs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildPureRelationalPhase9TenantFixture,
+  makeSyntheticUuid,
+} from "./fixtures/format-v2-snapshots.mjs";
+
+const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
+const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
+const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
+const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
+const { pullNativeCrmDeals } = await import("../../services/nativeCrmPullService.js");
+const { buildCanonicalJobTabHeaderRow } = await import("../../services/relationalJobsService.js");
+const {
+  computeThreeWayTabMerge,
+  areBridgeCellsEquivalent,
+  isBridgeTextOnlyCell_,
+  isCellInEditableBridgePosition,
+} = await import("../../services/clientSheetBridgeService.js");
+const { commitInboundBridgeMergesDirect } = await import(
+  "../../services/sheetBridge/sheetBridgeInboundCommitter.js"
+);
+
+function makeStrictHarness(fixture) {
+  invalidateSheetContextCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateTenantKeyInfoCache();
+  invalidateClientRelationalMasterCache();
+  return resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsBooks: {},
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+}
+
+test("Cat35.1: loadConnectorContextState loads crm_excel_bridge_grid in pure_entity/native mode and preserves UUIDs", async () => {
+  const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.tenant_key_info[0].crm_tool = "Excel";
+  f.tables.tenant_key_info[0].crm_connection_config = {
+    excel: {
+      driveId: "drive_excel_1",
+      fileId: "file_excel_1",
+      worksheetName: "Pipeline",
+      columnRow: "1",
+      keyHeaders: "Client,Job,Value,Start,End,Status",
+    },
+  };
+
+  const existingUuid1 = makeSyntheticUuid(9501);
+  const existingUuid2 = makeSyntheticUuid(9502);
+
+  const kiGrid = Array.from({ length: 45 }, () => Array(25).fill(""));
+  kiGrid[7][16] = "Excel"; // Q8
+  kiGrid[35][23] = "drive_excel_1"; // X36
+  kiGrid[36][23] = "file_excel_1"; // X37
+  kiGrid[37][23] = "Pipeline"; // X38
+  kiGrid[39][23] = "1"; // X40
+  kiGrid[40][23] = "Client,Job,Value,Start,End,Status"; // X41
+
+  const initialExcelBridge = [
+    ["Client", "Job", "Value", "Start", "End", "Status", "System ID (Do Not Edit)"],
+    ["Acme Corp", "Retainer Alpha", 5000, "1-Dec-26", "31-Mar-27", "80%", existingUuid1],
+    ["Beta Ltd", "Advisory Launch", 12000, "15-Jan-27", "30-Apr-27", "50%", existingUuid2],
+  ];
+
+  f.tables.pulse_master_sync_configs = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      master_key_info_grid: kiGrid,
+      data_chg_alert_grid: [],
+      crm_google_bridge_grid: [],
+      crm_excel_bridge_grid: initialExcelBridge,
+    },
+  ];
+  f.tables.master_sheet_grids = [];
+
+  const harness = makeStrictHarness(f);
+  const ctx = {
+    clientId: f.clientId,
+    clientName: f.clientName,
+    masterSheetId: f.masterSheetId,
+    clientSheetId: f.clientSheetId,
+    clientMode: "supabase",
+    phase9CalcMode: "pure_relational",
+    connectorPullMode: "native",
+    stage1ReadMode: "pure_entity",
+    gridStorageRetired: true,
+  };
+
+  // Excel source intentionally lacks System ID (Do Not Edit), just like real Excel CRMs
+  const excelUsedRangePayload = {
+    text: [
+      ["Client", "Job", "Value", "Start", "End", "Status"],
+      ["Acme Corp", "Retainer Alpha", "5000", "1-Dec-26", "31-Mar-27", "80%"],
+      ["Beta Ltd", "Advisory Launch", "12000", "15-Jan-27", "30-Apr-27", "50%"],
+    ],
+  };
+  const mockFetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => "application/json" },
+    text: async () => JSON.stringify(excelUsedRangePayload),
+    json: async () => excelUsedRangePayload,
+  });
+
+  // Pass 1 (without bridgeGridOverride — must read crm_excel_bridge_grid via loadConnectorContextState)
+  const res1 = await pullNativeCrmDeals(ctx, {
+    tokenOverride: { accessToken: "fake-ms-token" },
+    fetchImpl: mockFetch,
+    persistToDb: true,
+    skipComparisonRecompute: true,
+  });
+  assert.equal(res1.success, true);
+
+  // Pass 2
+  const res2 = await pullNativeCrmDeals(ctx, {
+    tokenOverride: { accessToken: "fake-ms-token" },
+    fetchImpl: mockFetch,
+    persistToDb: true,
+    skipComparisonRecompute: true,
+  });
+  assert.equal(res2.success, true);
+
+  const { data: savedCfg } = await harness.supabase
+    .from("pulse_master_sync_configs")
+    .select("crm_excel_bridge_grid")
+    .eq("client_id", f.clientId)
+    .maybeSingle();
+  const savedBridge = savedCfg?.crm_excel_bridge_grid || [];
+  assert.equal(savedBridge.length, 3);
+  const uuidCol = savedBridge[0].indexOf("System ID (Do Not Edit)");
+  assert.ok(uuidCol >= 0);
+  assert.equal(savedBridge[1][uuidCol], existingUuid1, "Row 1 Excel bridge UUID must not churn across pulls");
+  assert.equal(savedBridge[2][uuidCol], existingUuid2, "Row 2 Excel bridge UUID must not churn across pulls");
+});
+
+test("Cat35.2: loadConnectorContextState loads crm_google_bridge_grid in pure_entity/native mode and preserves UUIDs", async () => {
+  const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.tenant_key_info[0].crm_tool = "Google Sheet";
+  f.tables.tenant_key_info[0].crm_connection_config = {
+    googleSheetUrl: "https://docs.google.com/spreadsheets/d/1ExternalCrmSheetIdForTest123456/edit",
+    googleSheetTab: "Deals",
+    googleSheetKeyHeaders: "Client,Job,Revenue,Start date,End date,Likelihood",
+    googleSheetHeaderRow: "1",
+  };
+
+  const existingUuid1 = makeSyntheticUuid(9511);
+  const existingUuid2 = makeSyntheticUuid(9512);
+
+  const kiGrid = Array.from({ length: 45 }, () => Array(25).fill(""));
+  kiGrid[7][16] = "Google Sheet"; // Q8
+  kiGrid[10][23] = "https://docs.google.com/spreadsheets/d/1ExternalCrmSheetIdForTest123456/edit"; // X11
+  kiGrid[11][23] = "Deals"; // X12
+  kiGrid[12][23] = "Client,Job,Revenue,Start date,End date,Likelihood"; // X13
+  kiGrid[13][23] = "1"; // X14
+
+  const initialGoogleBridge = [
+    ["Client", "Job", "Revenue", "Start date", "End date", "Likelihood", "System ID (Do Not Edit)"],
+    ["Gamma Partners", "Discovery Sprint", 8000, "1-Feb-27", "28-Feb-27", "75%", existingUuid1],
+    ["Delta Studio", "Theme Rebuild", 15000, "1-Mar-27", "30-Apr-27", "50%", existingUuid2],
+  ];
+
+  f.tables.pulse_master_sync_configs = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      master_key_info_grid: kiGrid,
+      data_chg_alert_grid: [],
+      crm_google_bridge_grid: initialGoogleBridge,
+      crm_excel_bridge_grid: [],
+    },
+  ];
+  f.tables.master_sheet_grids = [];
+
+  const harness = makeStrictHarness(f);
+  const ctx = {
+    clientId: f.clientId,
+    clientName: f.clientName,
+    masterSheetId: f.masterSheetId,
+    clientSheetId: f.clientSheetId,
+    clientMode: "supabase",
+    phase9CalcMode: "pure_relational",
+    connectorPullMode: "native",
+    stage1ReadMode: "pure_entity",
+    gridStorageRetired: true,
+  };
+
+  const mockFetch = async (url) => {
+    const u = String(url || "");
+    if (u.includes("fields=sheets.properties.title")) {
+      const meta = { sheets: [{ properties: { title: "Deals" } }] };
+      return { ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify(meta), json: async () => meta };
+    }
+    const vals = {
+      values: [
+        ["Client", "Job", "Revenue", "Start date", "End date", "Likelihood"],
+        ["Gamma Partners", "Discovery Sprint", "8000", "1-Feb-27", "28-Feb-27", "75%"],
+        ["Delta Studio", "Theme Rebuild", "15000", "1-Mar-27", "30-Apr-27", "50%"],
+      ],
+    };
+    return { ok: true, status: 200, headers: { get: () => "application/json" }, text: async () => JSON.stringify(vals), json: async () => vals };
+  };
+
+  const res = await pullNativeCrmDeals(ctx, {
+    tokenOverride: { accessToken: "fake-google-token" },
+    fetchImpl: mockFetch,
+    persistToDb: true,
+    skipComparisonRecompute: true,
+  });
+  assert.equal(res.success, true);
+
+  const { data: savedCfg } = await harness.supabase
+    .from("pulse_master_sync_configs")
+    .select("crm_google_bridge_grid")
+    .eq("client_id", f.clientId)
+    .maybeSingle();
+  const savedBridge = savedCfg?.crm_google_bridge_grid || [];
+  assert.equal(savedBridge.length, 3);
+  const uuidCol = savedBridge[0].indexOf("System ID (Do Not Edit)");
+  assert.ok(uuidCol >= 0);
+  assert.equal(savedBridge[1][uuidCol], existingUuid1, "Row 1 Google CRM bridge UUID must persist");
+  assert.equal(savedBridge[2][uuidCol], existingUuid2, "Row 2 Google CRM bridge UUID must persist");
+});
+
+test("Cat35.3: commitInboundBridgeMergesDirect does not map Job Costing '0:10'/'0:12'/'0:32' custom_formulas onto col 0 customer_name", async () => {
+  const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.tenant_key_info[0].direct_costs_mode = "Job Costing";
+  f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
+  f.tables.tenant_key_info[0].standard_charge_out_rate = 2200;
+  f.tables.tenant_key_info[0].contractor_day_rate = 1600;
+
+  const jcJobId = makeSyntheticUuid(9521);
+  f.tables.pulse_jobs = [
+    {
+      id: jcJobId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      tab_type: "confirmed",
+      sort_order: 1,
+      sheet_row_num: 2,
+      sheet_child_row_count: 0,
+      customer_name: "Transform UK",
+      job_name: "Jane Barrett Coaching (Q3 2026)",
+      project_code: makeSyntheticUuid(9522),
+      revenue: 3500,
+      direct_costs: 2895.45,
+      vat_applicable: "Yes",
+      job_type: "Project",
+      product_line: "PL6 - 121 Coaching",
+      start_date: "1-Sep-26",
+      end_date: "31-Dec-26",
+      is_job_costing: true,
+      jc_start_date: "1-Sep-26",
+      jc_end_date: "31-Dec-26",
+      jc_job_revenue: 3500,
+      jc_contractor_costs: 2545.45,
+      jc_external_costs: 0,
+      jc_prop_succ_fee_pct: 0.1,
+      raw_scalars: {
+        0: "Transform UK",
+        1: "Jane Barrett Coaching (Q3 2026)",
+        5: "1-Sep-26",
+        6: "31-Dec-26",
+        8: 3500,
+        10: 2545.4545454545455,
+        19: 0.1,
+        32: 3500,
+        33: 2895.45,
+        34: "Yes",
+        35: "Project",
+        36: "PL6 - 121 Coaching",
+        37: "1-Sep-26",
+        38: "31-Dec-26",
+      },
+      custom_formulas: {
+        "0:10": "=M2*KeyInfo!$D$13",
+        "0:12": "=I2/KeyInfo!$D$12",
+        "0:13": "=M2*KeyInfo!$D$13",
+        "0:14": "=N2-K2",
+        "0:20": "=(I2-Q2)*T2",
+        "0:32": '=if(I2=0,"",I2)',
+        "0:33": '=if(K2+Q2+U2=0,"",K2+Q2+U2)',
+        "0:37": "=F2",
+        "0:38": "=G2",
+      },
+      field_formulas: {},
+      semantic_formulas: {},
+      extra_fields: {},
+      cell_notes: {},
+    },
+  ];
+  f.tables.pulse_job_invoices = [];
+  f.tables.pulse_job_expenses = [];
+  f.tables.pulse_retainer_series = [];
+  f.tables.pulse_retainer_periods = [];
+  f.tables.pulse_sheet_bridge_layout_map = [];
+
+  const harness = makeStrictHarness(f);
+  const ctx = {
+    clientId: f.clientId,
+    clientName: f.clientName,
+    masterSheetId: f.masterSheetId,
+    clientSheetId: f.clientSheetId,
+    clientMode: "supabase",
+    phase9CalcMode: "pure_relational",
+    masterComputeMode: "grid",
+  };
+
+  const hdr = buildCanonicalJobTabHeaderRow("Confirmed", true);
+  hdr[5] = "Date job will start";
+  hdr[8] = "Job revenue";
+  const rowVals = Array(108).fill("");
+  rowVals[0] = "Transform UK";
+  rowVals[1] = "Jane Barrett Coaching (Q3 2026)";
+  rowVals[2] = f.tables.pulse_jobs[0].project_code;
+  rowVals[5] = "1-Sep-26";
+  rowVals[6] = "31-Dec-26";
+  rowVals[8] = 4400; // inbound human edit to jc_job_revenue triggers Confirmed commit
+  rowVals[10] = 3200;
+  rowVals[12] = 2;
+  rowVals[13] = 3200;
+  rowVals[14] = 0;
+  rowVals[16] = 0;
+  rowVals[19] = 0.1;
+  rowVals[20] = 440;
+  rowVals[32] = 4400;
+  rowVals[33] = 3640;
+  rowVals[34] = "Yes";
+  rowVals[35] = "Project";
+  rowVals[36] = "PL6 - 121 Coaching";
+  rowVals[37] = "1-Sep-26";
+  rowVals[38] = "31-Dec-26";
+
+  const rowForms = [...rowVals];
+  rowForms[10] = "=M2*KeyInfo!$D$13";
+  rowForms[12] = "=I2/KeyInfo!$D$12";
+  rowForms[13] = "=M2*KeyInfo!$D$13";
+  rowForms[14] = "=N2-K2";
+  rowForms[20] = "=(I2-Q2)*T2";
+  rowForms[32] = '=if(I2=0,"",I2)';
+  rowForms[33] = '=if(K2+Q2+U2=0,"",K2+Q2+U2)';
+  rowForms[37] = "=F2";
+  rowForms[38] = "=G2";
+
+  const baseVals = [hdr, [...rowVals]];
+  baseVals[1][8] = 3500;
+
+  const merge = computeThreeWayTabMerge({
+    tabName: "Confirmed",
+    baselineValues: baseVals,
+    baselineNotes: {},
+    sheetValues: [hdr, rowVals],
+    sheetFormulas: [hdr, rowForms],
+    sheetNotes: {},
+    supaValues: baseVals,
+    supaFormulas: [hdr, rowForms],
+    supaNotes: {},
+    directRelationalProjection: true,
+  });
+
+  await commitInboundBridgeMergesDirect({
+    ctx,
+    mergeResults: [{ tabName: "Confirmed", merge }],
+    inboundAppliedTabs: ["Confirmed"],
+    areBridgeCellsEquivalent,
+    isBridgeTextOnlyCell: isBridgeTextOnlyCell_,
+    isCellInEditableBridgePosition,
+  });
+
+  const { data: jobRows } = await harness.supabase
+    .from("pulse_jobs")
+    .select("id, tab_type, customer_name, custom_formulas, semantic_formulas")
+    .eq("client_id", f.clientId)
+    .eq("tab_type", "confirmed");
+  const storedJob = (jobRows || [])[0];
+  assert.ok(storedJob, "Confirmed Job Costing job must exist after inbound commit");
+  assert.equal(storedJob.customer_name, "Transform UK", "customer_name must remain 'Transform UK', never numeric formula output");
+  assert.equal(storedJob.custom_formulas?.["0:0"], undefined, "custom_formulas['0:0'] must not be corrupted");
+  assert.equal(storedJob.semantic_formulas?.customer_name, undefined, "semantic_formulas.customer_name must not be compiled from '0:10'");
+  assert.ok(storedJob.semantic_formulas?.jc_contractor_costs, "jc_contractor_costs ('0:10') should compile properly");
+  assert.ok(storedJob.semantic_formulas?.jc_equiv_days, "jc_equiv_days ('0:12') should compile properly");
+});

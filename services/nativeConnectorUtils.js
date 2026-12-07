@@ -656,19 +656,35 @@ export async function loadConnectorContextState(ctx, keyInfoOverride = null) {
   const supabase = getSupabaseAdmin();
   let cfgRow = null;
   if (supabase && ctx?.clientId) {
+    const optionalCols = [
+      "master_rev_comp_grid",
+      "crm_google_bridge_grid",
+      "crm_excel_bridge_grid",
+    ];
+    let selectCols = [
+      "master_key_info_grid",
+      "data_chg_alert_grid",
+      "script_properties",
+      ...optionalCols,
+    ];
     let { data, error } = await supabase
       .from("pulse_master_sync_configs")
-      .select("master_key_info_grid, data_chg_alert_grid, script_properties, master_rev_comp_grid")
+      .select(selectCols.join(", "))
       .eq("client_id", ctx.clientId)
       .maybeSingle();
-    if (error && String(error.message || "").includes("master_rev_comp_grid")) {
-      const retry = await supabase
-        .from("pulse_master_sync_configs")
-        .select("master_key_info_grid, data_chg_alert_grid, script_properties")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle();
-      data = retry.data;
-      error = retry.error;
+    if (error) {
+      const errMsg = String(error.message || "");
+      const missingCols = optionalCols.filter((c) => errMsg.includes(c));
+      if (missingCols.length > 0) {
+        selectCols = selectCols.filter((c) => !missingCols.includes(c));
+        const retry = await supabase
+          .from("pulse_master_sync_configs")
+          .select(selectCols.join(", "))
+          .eq("client_id", ctx.clientId)
+          .maybeSingle();
+        data = retry.data;
+        error = retry.error;
+      }
     }
     if (error && !/42P01|does not exist/i.test(String(error.message || ""))) {
       throw new Error(`Failed loading pulse_master_sync_configs for ${ctx.clientName}: ${error.message}`);

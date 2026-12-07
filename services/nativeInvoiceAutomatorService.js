@@ -42,6 +42,7 @@ import {
   resolveSupabaseSheetContext,
   invalidateMasterEngineCache,
   colIdx0ToLetter,
+  resolveStage3AutomatorMode_,
 } from "./masterEngineService.js";
 import {
   NativeGridTab,
@@ -123,7 +124,7 @@ export function isNonZeroRecharged_(val) {
   return !Number.isNaN(num) && Math.abs(num) > 0.0001;
 }
 
-function isCellEmpty_(cellValue) {
+export function isCellEmpty_(cellValue) {
   if (cellValue === null || cellValue === undefined) return true;
   return cellValue.toString().replace(/[\s\u00A0]/g, "") === "";
 }
@@ -291,7 +292,7 @@ function getTabCellValue_(tab, a1Notation) {
   return tab.getValue(p.startRow1, p.startCol1);
 }
 
-function parsePaymentDate_(raw) {
+export function parsePaymentDate_(raw) {
   if (!raw) return null;
   if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
   if (typeof raw === "number" && raw > 20000 && raw < 100000) {
@@ -558,7 +559,7 @@ function buildSectionedHeaderMap_(headers, currencyColIndex) {
   return map;
 }
 
-function getHeaderMap_(headers) {
+export function getHeaderMap_(headers) {
   const map = Object.create(null);
   (headers || []).forEach((header, index) => {
     if (header) {
@@ -785,14 +786,14 @@ function checkClientMatch_(row, clientIdx, sourceClient) {
   return scoreClientMatch_(sourceClient, row[clientIdx]).score > 0;
 }
 
-function computeJobHintBonus_(invoiceData, row, headerMap, opts = {}) {
+export function computeJobHintBonus_(invoiceData, row, headerMap, opts = {}) {
   return computeTieredJobHintBonus_(invoiceData, row, headerMap, {
     allowLineDescriptions: opts.allowLineDescriptions !== false,
     normalizeTextFn: normalizeClientMatchText_,
   }).bonus;
 }
 
-function computeSlotDateDiffDays_(sourceDate, slotDateRaw, jobStart, jobEnd) {
+export function computeSlotDateDiffDays_(sourceDate, slotDateRaw, jobStart, jobEnd) {
   if (!(sourceDate instanceof Date) || Number.isNaN(sourceDate.getTime())) return 9999;
   const slotDate = !isCellEmpty_(slotDateRaw) ? new Date(slotDateRaw) : null;
   if (slotDate && !Number.isNaN(slotDate.getTime())) {
@@ -858,14 +859,14 @@ export function selectBestSlotCandidate_(candidates) {
   return { row: best.row, invSection: best.invSection, matchType: best.matchType };
 }
 
-function checkDateWindow_(sourceDate, targetDate, toleranceMonths) {
+export function checkDateWindow_(sourceDate, targetDate, toleranceMonths) {
   if (Number.isNaN(targetDate.getTime())) return false;
   const monthsDiff =
     (sourceDate.getFullYear() - targetDate.getFullYear()) * 12 + (sourceDate.getMonth() - targetDate.getMonth());
   return Math.abs(monthsDiff) <= toleranceMonths;
 }
 
-function parseShortDdMmmYy_(raw) {
+export function parseShortDdMmmYy_(raw) {
   const m = String(raw || "").trim().match(/^(\d{1,2})-([A-Za-z]{3})-(\d{2,4})$/);
   if (!m) return null;
   const mon = MONTHS_SHORT_3.findIndex((x) => x.toLowerCase() === m[2].toLowerCase());
@@ -877,7 +878,7 @@ function parseShortDdMmmYy_(raw) {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
-function checkStaleNoteDateGrace_(sourceDate, slotDateObj, noteText, toleranceMonths) {
+export function checkStaleNoteDateGrace_(sourceDate, slotDateObj, noteText, toleranceMonths) {
   if (!noteText || !(sourceDate instanceof Date) || Number.isNaN(sourceDate.getTime())) return false;
   if (!(slotDateObj instanceof Date) || Number.isNaN(slotDateObj.getTime())) return false;
   const re = /Send date of stale unsent invoice changed from\s+(\d{1,2}-[A-Za-z]{3}-\d{2,4})/gi;
@@ -898,7 +899,7 @@ function checkStaleNoteDateGrace_(sourceDate, slotDateObj, noteText, toleranceMo
   return sourceYm >= minYm && sourceYm <= maxYm;
 }
 
-function checkJobDateWindow_(sourceDate, jobStart, jobEnd, toleranceMonths) {
+export function checkJobDateWindow_(sourceDate, jobStart, jobEnd, toleranceMonths) {
   if (Number.isNaN(jobStart.getTime()) || Number.isNaN(jobEnd.getTime())) return false;
   const minDate = new Date(jobStart);
   minDate.setMonth(minDate.getMonth() - toleranceMonths);

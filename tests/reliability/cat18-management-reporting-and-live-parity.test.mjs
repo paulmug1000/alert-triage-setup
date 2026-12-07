@@ -1499,3 +1499,287 @@ test("Cat18.6: Overheads trailing border cleanup/restoration, PerfYTD Row 1 5pt 
   assert.equal(customTables[0].rows[0][18].bg, "#123456", "Explicit v2 custom override bg is preserved");
   assert.equal(customTables[0].rows[0][18].fg, "#abcdef", "Explicit v2 custom override fg is preserved");
 });
+
+test("Cat18.7: Performance tables hide & collapse New business to find row (1pt font & 1pt minRowHeight) when unused, and restore cleanly when populated", async () => {
+  // 1. computeNativeMgmtRepForClient parity with Pulse hasNBToFind across Year0 + FY1-FY3
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(18070),
+    clientName: "NB Collapse Test Co",
+    clientSheetId: "sb-client-mgmt-18070",
+    masterSheetId: "sb-master-mgmt-18070",
+    reconSheetId: "sb-recon-mgmt-18070",
+    includeTabHeaders: false,
+  });
+  f.tables.clients[0].grid_storage_retired = true;
+  f.tables.tenant_key_info[0].fy_start_date = "2026-01-01";
+  f.tables.pulse_client_tab_blueprints = [];
+
+  const baseDash = f.tables.pulse_financial_statements.find((s) => s.statement_type === "dashboard" && s.row_index === 15);
+  const mkDashZeroNb = (rowIdx, label, val) => ({
+    ...baseDash,
+    id: makeSyntheticUuid(18100 + rowIdx),
+    row_index: rowIdx,
+    line_label: label,
+    fy1_months: new Array(12).fill(val),
+    fy1_total: val * 12,
+    fy2_months: new Array(12).fill(val),
+    fy2_total: val * 12,
+    fy3_months: new Array(12).fill(val),
+    fy3_total: val * 12,
+    raw_row: [
+      label, "", "", "", "", "",
+      ...new Array(12).fill(val), val * 12, "", "",
+      ...new Array(12).fill(val), val * 12, "", "",
+      ...new Array(12).fill(val), val * 12,
+    ],
+  });
+  f.tables.pulse_financial_statements.push(
+    mkDashZeroNb(5, "Pipeline revenue", 0),
+    mkDashZeroNb(6, "New business to find revenue", 0),
+    mkDashZeroNb(9, "Total revenue", 10000),
+    mkDashZeroNb(18, "Gross profit", 6000),
+    mkDashZeroNb(20, "Gross profit margin %", 0.6),
+    mkDashZeroNb(26, "Total overheads", 3000),
+    mkDashZeroNb(28, "Overheads as % of revenue", 0.3),
+    mkDashZeroNb(30, "Operating profit", 3000),
+    mkDashZeroNb(32, "Operating profit %", 0.3)
+  );
+
+  f.tables.pulse_master_sync_configs = [
+    {
+      client_id: f.clientId,
+      client_name: f.clientName,
+      master_key_info_grid: [["", ""], ["", "1-Jan-2026"]],
+      master_year0_data_grid: [["", ""], ["", ""], ["", ""], ["", ""], ["", ""], ["New business to find revenue", "", "", "", "", "", ...new Array(12).fill(0)]],
+      data_chg_alert_grid: [],
+      crm_comp_controls: {},
+    },
+  ];
+  f.tables.system_config = [
+    { key: "template_snapshot::master::MgmtRep", value: { values_grid: Array.from({ length: 1800 }, () => []) } },
+  ];
+
+  makeStrictHarness(f);
+  const resHidden = await computeNativeMgmtRepForClient({
+    sheets: null,
+    clientName: f.clientName,
+    clientId: f.clientId,
+    clientSheetId: f.clientSheetId,
+    masterSheetId: f.masterSheetId,
+    reportMonthKey: "2026-11",
+    persistToSupabase: false,
+    forceMode: "relational",
+  });
+  assert.equal(resHidden.hasNBToFind, false, "All-zero NB across Year0 + FY1-FY3 sets hasNBToFind = false");
+  // Cleared in all 5 performance tables (row 6 in Dashboard -> r0 110 BP, r0 506 CurrMonth, r0 548 PerfYTD, r0 647 FYForecast + NextFYForecast)
+  assert.equal(resHidden.mgmtGrid[110][20], "", "BusinessPerformance clears New business to find label");
+  assert.equal(resHidden.mgmtGrid[110][21], "", "BusinessPerformance clears New business to find value");
+  assert.equal(resHidden.mgmtGrid[506][20], "", "CurrMonth clears New business to find label");
+  assert.equal(resHidden.mgmtGrid[506][21], "", "CurrMonth clears New business to find value");
+  assert.equal(resHidden.mgmtGrid[548][0], "", "PerfYTD clears New business to find label");
+  assert.equal(resHidden.mgmtGrid[548][1], "", "PerfYTD clears New business to find month value");
+  assert.equal(resHidden.mgmtGrid[548][14], "", "PerfYTD clears New business to find total");
+  assert.equal(resHidden.mgmtGrid[647][0], "", "FYForecast clears New business to find label");
+  assert.equal(resHidden.mgmtGrid[647][14], "", "FYForecast clears New business to find FY total");
+  assert.equal(resHidden.mgmtGrid[647][33], "", "NextFYForecast clears New business to find label");
+  assert.equal(resHidden.mgmtGrid[647][47], "", "NextFYForecast clears New business to find FY total");
+
+  // Also test Income mode label ("New business to find income") when all zero -> cleared identically
+  const nbRowObj = f.tables.pulse_financial_statements.find((s) => s.statement_type === "dashboard" && s.row_index === 6);
+  nbRowObj.line_label = "New business to find income";
+  nbRowObj.raw_row = ["New business to find income", "", "", "", "", "", ...new Array(12).fill(0), 0];
+  makeStrictHarness(f);
+  const resIncomeHidden = await computeNativeMgmtRepForClient({
+    sheets: null,
+    clientName: f.clientName,
+    clientId: f.clientId,
+    clientSheetId: f.clientSheetId,
+    masterSheetId: f.masterSheetId,
+    reportMonthKey: "2026-11",
+    persistToSupabase: false,
+    forceMode: "relational",
+  });
+  assert.equal(resIncomeHidden.hasNBToFind, false);
+  assert.equal(resIncomeHidden.mgmtGrid[110][20], "", "Income mode all-zero NB row is cleared");
+  assert.equal(resIncomeHidden.mgmtGrid[647][0], "", "Income mode all-zero FYForecast NB row is cleared");
+
+  // Restore label to Revenue and put non-zero value ONLY in FY2 (FY1 remains zero) -> hasNBToFind === true
+  nbRowObj.line_label = "New business to find revenue";
+  nbRowObj.fy2_months = [2500, ...new Array(11).fill(0)];
+  nbRowObj.fy2_total = 2500;
+  nbRowObj.raw_row = [
+    "New business to find revenue", "", "", "", "", "",
+    ...new Array(12).fill(0), 0, "", "",
+    2500, ...new Array(11).fill(0), 2500, "", "",
+    ...new Array(12).fill(0), 0,
+  ];
+  makeStrictHarness(f);
+  const resShown = await computeNativeMgmtRepForClient({
+    sheets: null,
+    clientName: f.clientName,
+    clientId: f.clientId,
+    clientSheetId: f.clientSheetId,
+    masterSheetId: f.masterSheetId,
+    reportMonthKey: "2026-11",
+    persistToSupabase: false,
+    forceMode: "relational",
+  });
+  assert.equal(resShown.hasNBToFind, true, "Non-zero FY2 NB value keeps hasNBToFind = true even when FY1 is £0");
+  assert.equal(resShown.mgmtGrid[110][20], "New business to find revenue", "BusinessPerformance preserves NB row when FY2 > 0");
+  assert.equal(resShown.mgmtGrid[548][0], "New business to find revenue", "PerfYTD preserves NB row when FY2 > 0");
+  assert.equal(resShown.mgmtGrid[647][0], "New business to find revenue", "FYForecast preserves NB row when FY2 > 0");
+  assert.equal(resShown.mgmtGrid[647][33], "New business to find revenue", "NextFYForecast preserves NB row when FY2 > 0");
+
+  // 2. buildNativeStyledTables marks collapsed r5 with fontSize = 1
+  const hiddenStyled = buildNativeStyledTables(
+    resHidden.mgmtGrid,
+    [
+      { code: "[BusinessPerformance]", range: "U106:AA113", label: "BP" },
+      { code: "[PerfYTD]", range: "A544:T551", label: "YTD" },
+    ],
+    f.tables.system_config?.[1]?.value || null
+  );
+  for (const tbl of hiddenStyled) {
+    assert.ok(
+      tbl.rows[5].every((cell) => cell.fontSize === 1 && cell.text === ""),
+      `${tbl.code} marks collapsed r5 cells with fontSize=1 and empty text`
+    );
+  }
+
+  // 3. Google Slides Option 2 collapse (minRowHeight=12700 + insert/updateTextStyle(1pt)/delete across ALL cols) & reversibility
+  const h2 = makeStrictHarness(f);
+  h2.supabase.storage = {
+    listBuckets: async () => ({ data: [{ name: "eom-report-charts" }] }),
+    from: () => ({
+      upload: async () => ({ error: null }),
+      createSignedUrl: async (p) => ({ data: { signedUrl: `https://example.test/${p}` } }),
+      remove: async () => ({ error: null }),
+    }),
+  };
+
+  const slidesReqsCollapse = [];
+  const mkPerfTableSlide = (slideId, objId, noteCode, colCount, r5HeightEmu, r5CellFs) => ({
+    objectId: slideId,
+    pageElements: [
+      {
+        objectId: objId,
+        table: {
+          rows: 7,
+          columns: colCount,
+          tableColumns: Array.from({ length: colCount }, () => ({ columnWidth: { magnitude: 500000, unit: "EMU" } })),
+          tableRows: Array.from({ length: 7 }, (_, r) => ({
+            rowHeight: { magnitude: r === 5 ? r5HeightEmu : 117475, unit: "EMU" },
+            tableRowProperties: { minRowHeight: { magnitude: r === 5 ? r5HeightEmu : 117475, unit: "EMU" } },
+            tableCells: Array.from({ length: colCount }, (__, c) => {
+              const txt = r === 4 ? (c === 0 ? "Pipeline revenue" : c === 1 ? "£0" : "") : r === 5 ? (c === 0 ? "Old NB" : "") : "x";
+              const fs = r === 4 ? (colCount >= 15 ? 6 : 7) : r === 5 ? r5CellFs : (colCount >= 15 ? 6 : 7);
+              return {
+                location: { rowIndex: r, columnIndex: c },
+                text: {
+                  textElements: txt
+                    ? [{ textRun: { content: txt, style: { fontSize: { magnitude: fs, unit: "PT" } } } }]
+                    : [],
+                },
+              };
+            }),
+          })),
+        },
+      },
+    ],
+    slideProperties: {
+      notesPage: { pageElements: [{ shape: { text: { textElements: [{ textRun: { content: noteCode } }] } } }] },
+    },
+  });
+
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({
+        data: {
+          title: "NB Row Option 2 Deck",
+          slides: [
+            mkPerfTableSlide("s_bp", "tbl_bp", "[BusinessPerformance]", 7, 119825, 7),
+            mkPerfTableSlide("s_ytd", "tbl_ytd", "[PerfYTD]", 20, 103500, 6),
+          ],
+        },
+      }),
+      batchUpdate: async ({ requestBody }) => {
+        slidesReqsCollapse.push(...(requestBody.requests || []));
+        return { data: {} };
+      },
+    },
+  };
+
+  await updateGoogleSlidesPresentationNative({
+    presentationId: "1AbCdEfGhIjKlMnOpQrStUvWxYz789033",
+    mgmtGrid: resHidden.mgmtGrid,
+    chartRefsList: [
+      { code: "[BusinessPerformance]", range: "U106:AA112", label: "BP" },
+      { code: "[PerfYTD]", range: "A544:T550", label: "YTD" },
+    ],
+    targetMonthKey: "2026-11",
+    mode: "UPDATE",
+    skipChartRefresh: true,
+  });
+
+  for (const [objId, colCount] of [["tbl_bp", 7], ["tbl_ytd", 20]]) {
+    const rowHeightReq = slidesReqsCollapse.find((r) => r.updateTableRowProperties?.objectId === objId)?.updateTableRowProperties;
+    assert.ok(rowHeightReq, `${objId} emits updateTableRowProperties for collapsed row 5`);
+    assert.deepEqual(rowHeightReq.rowIndices, [5]);
+    assert.equal(rowHeightReq.tableRowProperties.minRowHeight.magnitude, 12700, `${objId} shrinks minRowHeight to 1pt (12700 EMU)`);
+    assert.equal(rowHeightReq.fields, "minRowHeight");
+
+    for (let c = 0; c < colCount; c++) {
+      const r5Ops = slidesReqsCollapse.filter((r) => {
+        const op = r.insertText || r.updateTextStyle || r.deleteText;
+        return op?.objectId === objId && op?.cellLocation?.rowIndex === 5 && op?.cellLocation?.columnIndex === c;
+      });
+      const seq = r5Ops.map((r) => Object.keys(r)[0]);
+      // Expect (if pre-existing text -> deleteText), then insertText(" ") -> updateTextStyle(1pt) -> deleteText(ALL)
+      assert.deepEqual(
+        seq.slice(-3),
+        ["insertText", "updateTextStyle", "deleteText"],
+        `${objId} r5c${c} executes safe insert(' ')->1pt->delete sequence`
+      );
+      assert.equal(r5Ops[r5Ops.length - 3].insertText.text, " ");
+      assert.equal(r5Ops[r5Ops.length - 2].updateTextStyle.style.fontSize.magnitude, 1);
+    }
+  }
+
+  // Test reversibility: deck where r5 was previously collapsed (12700 EMU & 1pt) gets non-zero NB data back
+  const slidesReqsRestore = [];
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({
+        data: {
+          title: "NB Row Restore Deck",
+          slides: [mkPerfTableSlide("s_bp", "tbl_bp", "[BusinessPerformance]", 7, 12700, 1)],
+        },
+      }),
+      batchUpdate: async ({ requestBody }) => {
+        slidesReqsRestore.push(...(requestBody.requests || []));
+        return { data: {} };
+      },
+    },
+  };
+
+  await updateGoogleSlidesPresentationNative({
+    presentationId: "1AbCdEfGhIjKlMnOpQrStUvWxYz789034",
+    mgmtGrid: resShown.mgmtGrid,
+    chartRefsList: [{ code: "[BusinessPerformance]", range: "U106:AA112", label: "BP" }],
+    targetMonthKey: "2026-11",
+    mode: "UPDATE",
+    skipChartRefresh: true,
+  });
+
+  const restoreHeightReq = slidesReqsRestore.find((r) => r.updateTableRowProperties?.objectId === "tbl_bp")?.updateTableRowProperties;
+  assert.ok(restoreHeightReq, "Restores row 5 minRowHeight when hasNBToFind flips back to true");
+  assert.equal(restoreHeightReq.tableRowProperties.minRowHeight.magnitude, 117475);
+
+  const restoreC0Style = slidesReqsRestore.find(
+    (r) =>
+      r.updateTextStyle?.objectId === "tbl_bp" &&
+      r.updateTextStyle?.cellLocation?.rowIndex === 5 &&
+      r.updateTextStyle?.cellLocation?.columnIndex === 0
+  )?.updateTextStyle;
+  assert.equal(restoreC0Style?.style?.fontSize?.magnitude, 7, "Restores r5c0 fontSize from 1pt back to sibling r4 size (7pt)");
+});

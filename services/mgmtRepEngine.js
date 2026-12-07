@@ -26,6 +26,7 @@ import {
   buildMgmtRepChartIdMapFromGrid,
   normalizeReportLabel,
 } from "./mgmtRepChartRenderer.js";
+import { isNBToFindLabel } from "./deepDiveHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/mgmtRepEngine.js must never run in browser code.");
@@ -51,6 +52,13 @@ const SUBHEAD_WHITE_BG_COORDS = new Set([
   "1080:0",
   "1111:0",
   "1142:0",
+]);
+const PERF_TABLES_WITH_NB_ROW = new Set([
+  "[businessperformance]",
+  "[currmonth]",
+  "[perfytd]",
+  "[fyforecast]",
+  "[nextfyforecast]",
 ]);
 
 let _cachedTemplateStyles = null;
@@ -325,6 +333,50 @@ function hasNonZeroYear0Summary_(grid) {
       }
     }
   }
+  return false;
+}
+
+function detectHasNBToFindForMgmtRep_(dashGrid = [], dashUnfmt = [], year0Grid = []) {
+  let nbRow0 = 5;
+  if (!isNBToFindLabel(dashGrid?.[5]?.[0])) {
+    const foundIdx = Array.isArray(dashGrid)
+      ? dashGrid.findIndex((r) => isNBToFindLabel(r?.[0]))
+      : -1;
+    nbRow0 = foundIdx >= 0 ? foundIdx : 5;
+  }
+
+  const rowHasNonZeroFromCol1_ = (rowArr) => {
+    if (!Array.isArray(rowArr)) return false;
+    for (let c0 = 1; c0 < rowArr.length; c0++) {
+      const raw = rowArr[c0];
+      if (typeof raw === "number") {
+        if (Number.isFinite(raw) && Math.abs(raw) >= 0.005) return true;
+      } else if (raw !== null && raw !== undefined && String(raw).trim() !== "") {
+        if (hasNumericValue(raw) && Math.abs(parseNumber(raw)) >= 0.005) return true;
+      }
+    }
+    return false;
+  };
+
+  let y0NbRow = null;
+  if (Array.isArray(year0Grid) && year0Grid.length > 0) {
+    if (isNBToFindLabel(year0Grid[5]?.[0])) {
+      y0NbRow = year0Grid[5];
+    } else {
+      for (let r0 = 0; r0 < Math.min(year0Grid.length, 41); r0++) {
+        if (isNBToFindLabel(year0Grid[r0]?.[0])) {
+          y0NbRow = year0Grid[r0];
+          break;
+        }
+      }
+    }
+  }
+  if (y0NbRow && rowHasNonZeroFromCol1_(y0NbRow)) return true;
+
+  if (rowHasNonZeroFromCol1_(dashUnfmt?.[nbRow0]) || rowHasNonZeroFromCol1_(dashGrid?.[nbRow0])) {
+    return true;
+  }
+
   return false;
 }
 
@@ -933,6 +985,7 @@ export async function computeNativeMgmtRepForClient({
   const keyInfoGrid = masterGrids.KeyInfo || [];
   const year0Grid = masterGrids.Year0Data || [];
   const timeCompGrid = masterGrids.TimeComp || [];
+  const hasNBToFind = detectHasNBToFindForMgmtRep_(dashGrid, dashUnfmt, year0Grid);
 
   // Clone MgmtRep base grid (preserving static labels, headings, and layout)
   const baseMgmt = masterGrids.MgmtRep || [];
@@ -1449,6 +1502,14 @@ export async function computeNativeMgmtRepForClient({
       const mRow = startRow1 + (dRow - 1);
       const bRow = getBudgetRowForDashRow(dRow);
       const label = getCell(dashGrid, dRow, 1);
+      if (dRow === 6 && !hasNBToFind && isNBToFindLabel(label)) {
+        setCell(mRow, 21, "");
+        setCell(mRow, 22, "");
+        setCell(mRow, 24, "");
+        setCell(mRow, 26, "");
+        setCell(mRow, 27, "");
+        continue;
+      }
       const isSpacerOrHeader =
         !label ||
         dRow === 7 || dRow === 8 || dRow === 10 || dRow === 11 || dRow === 17 || dRow === 19 ||
@@ -1763,6 +1824,14 @@ export async function computeNativeMgmtRepForClient({
       const bRow = getBudgetRowForDashRow(dRow);
       const mRow = 547 + idx; // 547 .. 574
       const label = getCell(dashGrid, dRow, 1);
+      if (dRow === 6 && !hasNBToFind && isNBToFindLabel(label)) {
+        setCell(mRow, 1, "");
+        for (let c1 = 2; c1 <= 15; c1++) setCell(mRow, c1, "");
+        setCell(mRow, 17, "");
+        setCell(mRow, 19, "");
+        setCell(mRow, 20, "");
+        continue;
+      }
       setCell(mRow, 1, label);
 
       const isSpacerOrHeader =
@@ -1868,6 +1937,14 @@ export async function computeNativeMgmtRepForClient({
       const mRow = 642 + dRow; // dRow 4 -> 646 .. dRow 32 -> 674
       const bRow = getBudgetRowForDashRow(dRow);
       const label = getCell(dashGrid, dRow, 1);
+      if (dRow === 6 && !hasNBToFind && isNBToFindLabel(label)) {
+        setCell(mRow, 1, "");
+        for (let c1 = 2; c1 <= 15; c1++) setCell(mRow, c1, "");
+        setCell(mRow, 17, "");
+        setCell(mRow, 19, "");
+        setCell(mRow, 20, "");
+        continue;
+      }
       setCell(mRow, 1, label);
 
       for (let m = 0; m < 12; m++) {
@@ -1940,7 +2017,12 @@ export async function computeNativeMgmtRepForClient({
       setCell(643, 48, "FY total");
       for (let dRow = 4; dRow <= 32; dRow++) {
         const mRow = 642 + dRow;
-        setCell(mRow, 34, getCell(dashGrid, dRow, 1));
+        const nextFyLabel = getCell(dashGrid, dRow, 1);
+        if (dRow === 6 && !hasNBToFind && isNBToFindLabel(nextFyLabel)) {
+          for (let c1 = 34; c1 <= 48; c1++) setCell(mRow, c1, "");
+          continue;
+        }
+        setCell(mRow, 34, nextFyLabel);
         for (let m = 0; m < 12; m++) {
           setCell(mRow, 35 + m, getCell(dashGrid, dRow, nextFyDashCol1 + m));
         }
@@ -2656,6 +2738,7 @@ export async function computeNativeMgmtRepForClient({
     chartIdMap,
     targetYm,
     reportMonthLabel: formatLongMonth(targetYm),
+    hasNBToFind,
   };
 }
 
@@ -2939,6 +3022,16 @@ export function buildNativeStyledTables(mgmtGrid = [], chartRefsList = [], templ
           });
         }
         rows.push(rowCells);
+      }
+
+      const codeLower = String(ref.code || "").trim().toLowerCase();
+      if (PERF_TABLES_WITH_NB_ROW.has(codeLower) && Array.isArray(rows[5])) {
+        const isCollapsedNbRow = !rows[5].some((cell) => String(cell?.text ?? "").trim().length > 0);
+        if (isCollapsedNbRow) {
+          for (const cell of rows[5]) {
+            cell.fontSize = 1;
+          }
+        }
       }
 
       return {
@@ -3497,6 +3590,60 @@ export async function updateGoogleSlidesPresentationNative({
             matchedCodeLower === "[perfytd]" ||
             matchedCodeLower === "[fyforecast]" ||
             matchedCodeLower === "[nextfyforecast]";
+          const isPerfTableWithNbRow = PERF_TABLES_WITH_NB_ROW.has(matchedCodeLower);
+          const isNbRowCollapsed = Boolean(
+            isPerfTableWithNbRow &&
+            slideRows > 5 &&
+            matchedTableDef.rowCount > 5 &&
+            !(matchedTableDef.rows[5] || []).some((cell) => String(cell?.text ?? "").trim().length > 0)
+          );
+          const isNbRowPopulated = Boolean(
+            isPerfTableWithNbRow &&
+            slideRows > 5 &&
+            matchedTableDef.rowCount > 5 &&
+            !isNbRowCollapsed
+          );
+
+          if (isNbRowCollapsed) {
+            opGroups.push([
+              {
+                updateTableRowProperties: {
+                  objectId: tblObjId,
+                  rowIndices: [5],
+                  tableRowProperties: {
+                    minRowHeight: { magnitude: 12700, unit: "EMU" },
+                  },
+                  fields: "minRowHeight",
+                },
+              },
+            ]);
+          } else if (isNbRowPopulated) {
+            const row5MinH = Number(
+              tblEl.table?.tableRows?.[5]?.tableRowProperties?.minRowHeight?.magnitude ||
+              tblEl.table?.tableRows?.[5]?.rowHeight?.magnitude ||
+              0
+            );
+            if (row5MinH > 0 && row5MinH < 50000) {
+              const row4H = Number(
+                tblEl.table?.tableRows?.[4]?.tableRowProperties?.minRowHeight?.magnitude ||
+                tblEl.table?.tableRows?.[4]?.rowHeight?.magnitude ||
+                0
+              );
+              const restoreHeightEmu = row4H >= 50000 ? row4H : (slideCols >= 15 ? 103500 : 119825);
+              opGroups.push([
+                {
+                  updateTableRowProperties: {
+                    objectId: tblObjId,
+                    rowIndices: [5],
+                    tableRowProperties: {
+                      minRowHeight: { magnitude: Math.round(restoreHeightEmu), unit: "EMU" },
+                    },
+                    fields: "minRowHeight",
+                  },
+                },
+              ]);
+            }
+          }
           const rowRefFontSizeByRow = new Map();
           if (inheritRowSiblingFontSize) {
             for (let r = 0; r < slideRows; r++) {
@@ -3578,7 +3725,46 @@ export async function updateGoogleSlidesPresentationNative({
                 },
               });
 
-              if (cellDef) {
+              if (isNbRowCollapsed && r === 5) {
+                // Shrink the entire collapsed row's font size down to 1pt cleanly
+                // using a temporary space so empty cells also accept updateTextStyle.
+                cellOps.push(
+                  {
+                    insertText: {
+                      objectId: tblObjId,
+                      cellLocation: { rowIndex: r, columnIndex: c },
+                      insertionIndex: 0,
+                      text: " ",
+                    },
+                  },
+                  {
+                    updateTextStyle: {
+                      objectId: tblObjId,
+                      cellLocation: { rowIndex: r, columnIndex: c },
+                      style: {
+                        fontSize: { magnitude: 1, unit: "PT" },
+                        bold: false,
+                        italic: false,
+                        underline: false,
+                        foregroundColor: {
+                          opaqueColor: {
+                            rgbColor: useSolidColor ? hexToRgbColor_(rawBg) : { red: 1, green: 1, blue: 1 },
+                          },
+                        },
+                      },
+                      textRange: { type: "ALL" },
+                      fields: "fontSize,bold,italic,underline,foregroundColor",
+                    },
+                  },
+                  {
+                    deleteText: {
+                      objectId: tblObjId,
+                      cellLocation: { rowIndex: r, columnIndex: c },
+                      textRange: { type: "ALL" },
+                    },
+                  }
+                );
+              } else if (cellDef) {
                 const newText = String(cellDef.text ?? "");
                 if (newText.length > 0) {
                   const slideAlign = alignMap[String(cellDef.align || "").toUpperCase()] || "START";
@@ -3592,7 +3778,10 @@ export async function updateGoogleSlidesPresentationNative({
                     (existingText.length === 0 || !existingFontSize || existingFontSize > rowRefFontSize + 0.5)
                   );
                   let targetFontSizePt = null;
-                  if (isMultiMonthFinancialTable && r === 1 && c >= 1 && c <= 12) {
+                  if (isNbRowPopulated && r === 5 && (!existingFontSize || existingFontSize < 4)) {
+                    const r4CellFs = getSlidesCellFontSizePt_(headCellMap.get(`4:${c}`));
+                    targetFontSizePt = r4CellFs || rowRefFontSizeByRow.get(4) || (slideCols >= 15 ? 6 : 7);
+                  } else if (isMultiMonthFinancialTable && r === 1 && c >= 1 && c <= 12) {
                     if (!existingFontSize || existingFontSize < 4 || existingFontSize > 7) {
                       targetFontSizePt = 5;
                     }

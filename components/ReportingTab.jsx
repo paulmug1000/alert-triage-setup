@@ -5504,27 +5504,36 @@ export default function ReportingTab({
                       <div style={{ overflowX: "auto", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
                         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                           <tbody>
-                            {(tbl.rows || []).map((row, rIdx) => (
-                              <tr key={rIdx}>
-                                {(row || []).map((cell, cIdx) => (
-                                  <td
-                                    key={cIdx}
-                                    style={{
-                                      background: cell.bg || "#ffffff",
-                                      color: cell.fg || "#000000",
-                                      fontWeight: cell.b ? 700 : 400,
-                                      fontStyle: cell.i ? "italic" : "normal",
-                                      textAlign: cell.a === "right" ? "right" : (cell.a === "center" ? "center" : "left"),
-                                      padding: "5px 8px",
-                                      border: "1px solid #e2e8f0",
-                                      whiteSpace: "nowrap"
-                                    }}
-                                  >
-                                    {cell.v || "\u00A0"}
-                                  </td>
-                                ))}
-                              </tr>
-                            ))}
+                            {(tbl.rows || []).map((row, rIdx) => {
+                              const isCollapsedRow =
+                                Array.isArray(row) &&
+                                row.length > 0 &&
+                                row.every((c) => !String(c?.v || "").trim() && Number(c?.fontSize) === 1);
+                              return (
+                                <tr key={rIdx} style={isCollapsedRow ? { height: "2px", lineHeight: "2px" } : undefined}>
+                                  {(row || []).map((cell, cIdx) => (
+                                    <td
+                                      key={cIdx}
+                                      style={{
+                                        background: cell.bg || "#ffffff",
+                                        color: cell.fg || "#000000",
+                                        fontWeight: cell.b ? 700 : 400,
+                                        fontStyle: cell.i ? "italic" : "normal",
+                                        textAlign: cell.a === "right" ? "right" : (cell.a === "center" ? "center" : "left"),
+                                        padding: isCollapsedRow ? "1px 8px" : "5px 8px",
+                                        fontSize: isCollapsedRow ? "1px" : undefined,
+                                        lineHeight: isCollapsedRow ? "2px" : undefined,
+                                        height: isCollapsedRow ? "2px" : undefined,
+                                        border: "1px solid #e2e8f0",
+                                        whiteSpace: "nowrap"
+                                      }}
+                                    >
+                                      {isCollapsedRow ? "" : (cell.v || "\u00A0")}
+                                    </td>
+                                  ))}
+                                </tr>
+                              );
+                            })}
                           </tbody>
                         </table>
                       </div>

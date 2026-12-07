@@ -12,6 +12,8 @@ const { saveCashBatchDirect } = await import("../../services/relationalWorkspace
 const { saveCashflowReconCellsDirect } = await import("../../services/relationalViewsService.js");
 const { computeCash } = await import("../../services/calcEngine/statementsCalc.js");
 const { setControlPlaneSource } = await import("../../services/supabaseClient.js");
+const { getCashflowReconData } = await import("../../services/cashflowReconService.js");
+const { invalidateClientRelationalReconCache } = await import("../../services/relationalReconService.js");
 
 function makeStrictHarness(fixture) {
   invalidateSheetContextCache();
@@ -225,4 +227,61 @@ test("Frontend guards: CashflowWorkbenchView narrows reconData deps and both vie
   assert.match(tabSrc, /await workbenchActionsRef\.current\?\.flushPendingWrites\?\.\(\)/);
   assert.match(tabSrc, /if \(syncData\?\.success\)[\s\S]*?await loadData\(selectedClient,\s*\{\s*silent:\s*true\s*\}\)/);
   assert.match(tabSrc, /if \(!prevActuals \|\| !liveActualsFromUserEditRef\.current\) return;/);
+  assert.match(tabSrc, /let combinedTransferEmitted = false;/);
+});
+
+test("getCashflowReconData excludes Row 23 VAT quarter indicator row in Transfers mode so only Row 21 maps to vat", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture({
+    includeTabHeaders: true,
+    taxPaymentMethod: "Transfers",
+  });
+  const r23Monthly = new Array(36).fill("");
+  r23Monthly[19] = "VAT"; // 2026-11 (m=19) VAT quarter indicator
+  fixture.tables.pulse_cashflow_lines.push(
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      row_index: 20,
+      section: "cash",
+      line_label: "Corporation tax adjustment",
+      monthly_values: new Array(36).fill(0),
+      raw_row: ["Corporation tax adjustment", ...new Array(36).fill(0)],
+    },
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      row_index: 22,
+      section: "cash",
+      line_label: "VAT adjustment",
+      monthly_values: new Array(36).fill(0),
+      raw_row: ["VAT adjustment", ...new Array(36).fill(0)],
+    },
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      row_index: 23,
+      section: "cash",
+      line_label: "VAT",
+      monthly_values: r23Monthly,
+      raw_row: ["VAT", ...r23Monthly],
+    }
+  );
+  invalidateClientRelationalReconCache();
+  const { rawSheets } = makeStrictHarness(fixture);
+  rawSheets.__failNext({ method: "*", error: new Error("Sheets must not be called in pure_relational mode") });
+
+  const recon = await getCashflowReconData({
+    clientSheetId: fixture.clientSheetId,
+    masterSheetId: fixture.masterSheetId,
+    reconSheetId: fixture.reconSheetId,
+    targetMonthKey: "2026-11",
+    clientName: fixture.clientName,
+  });
+
+  assert.equal(recon.success, true);
+  assert.equal(recon.isTransfersMode, true);
+  const vatRows = (recon.rows || []).filter((r) => r.mappedItemType === "vat");
+  assert.equal(vatRows.length, 1, "Expected exactly 1 mapped vat row (Row 21), excluding Row 23 VAT indicator");
+  assert.equal(vatRows[0].sheetRow, 21);
+  assert.equal((recon.rows || []).some((r) => r.sheetRow === 23), false, "Row 23 VAT indicator must be excluded");
 });

@@ -648,6 +648,17 @@ export async function getCashflowReconData({
       continue;
     }
 
+    // Exclude non-numeric Row 23 VAT quarter indicator row (displays "VAT" text in VAT-quarter months)
+    const isVatIndicatorRow =
+      lowerLabel === "vat" &&
+      (
+        (rIdx === 22 && !selectedCols.some(col => typeof rowValues[col.colIdx]?.effectiveValue?.numberValue === "number")) ||
+        selectedCols.some(col => String(rowValues[col.colIdx]?.formattedValue || "").trim().toLowerCase() === "vat")
+      );
+    if (isVatIndicatorRow) {
+      continue;
+    }
+
     const isAdjustmentRow = lowerLabel.includes("adjustment");
 
     // Check if non-adjustment mapped row

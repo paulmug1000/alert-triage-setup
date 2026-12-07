@@ -2212,6 +2212,7 @@ export default function CashflowReconTab({
 
     const elements = [];
     const visitedRowKeys = new Set();
+    let combinedTransferEmitted = false;
 
     const corpBaseRow = rows.find(r => r.mappedItemType === "corporation_tax");
     const corpAdjKey = getReconTargetAdjRowKey(corpBaseRow);
@@ -2233,6 +2234,9 @@ export default function CashflowReconTab({
         (row.mappedItemType === "corporation_tax" || row.mappedItemType === "vat") &&
         corpBaseRow && corpAdjRow && vatBaseRow && vatAdjRow
       ) {
+        visitedRowKeys.add(rKey);
+        if (combinedTransferEmitted) return;
+        combinedTransferEmitted = true;
         const cbKey = getReconRowKey(corpBaseRow);
         const caKey = getReconRowKey(corpAdjRow);
         const vbKey = getReconRowKey(vatBaseRow);

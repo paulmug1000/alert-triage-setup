@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
 import Spinner from "../Spinner";
 import Skeleton, { PerformanceSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
@@ -9,19 +9,34 @@ import { isNoEndDateSentinel } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey, buildScenarioSnapshot } from "../../utils/pulseNotesKeys";
+import {
+  compileScenarioEffectiveAdjsByYear,
+  computeScenarioCashRunway,
+  isHistoricalYearObj,
+} from "../../services/scenarioCashRunwayHelper";
+import {
+  ScenariosSavedToolbar,
+  ScenariosMultiYearPlanners,
+  ScenariosMultiYearSummaryPanel,
+  ScenariosCashRunwayPanel,
+} from "./ScenariosHorizonPanels";
 
 export default function ScenariosView({
   clientName,
+  clientSheetId = "",
   performanceData,
   keyData,
+  cashData = null,
+  loadingCash = false,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,
   isLoading,
   error,
   onRefresh,
   isSenior = false,
+  canManagePrivacy = false,
 }) {
-  const years = performanceData?.years || [];
+  const years = useMemo(() => performanceData?.years || [], [performanceData?.years]);
   const defaultYearIdx =
     performanceData?.currentYearIdx !== undefined
       ? performanceData.currentYearIdx
@@ -79,14 +94,65 @@ export default function ScenariosView({
   // Adjustments state stored per financial year (matching WebApp.html getScenarioAdjs)
   const [adjsByYear, setAdjsByYear] = useState({});
   const [rawAdjInputsByYear, setRawAdjInputsByYear] = useState({});
+  const [viewMode, setViewMode] = useState("pnl"); // "pnl" | "summary" | "runway"
+  const [roleHires, setRoleHires] = useState([]);
+  const [recurringAdjustments, setRecurringAdjustments] = useState([]);
+  const [revCashLagMonths, setRevCashLagMonths] = useState(1);
+  const [includePipelineInCash, setIncludePipelineInCash] = useState(true);
+  const [precompiledStaffDeltaByYm, setPrecompiledStaffDeltaByYm] = useState(null);
+
+  const [savedScenarios, setSavedScenarios] = useState([]);
+  const [loadingScenarios, setLoadingScenarios] = useState(false);
+  const [activeScenarioId, setActiveScenarioId] = useState("");
+  const [scenarioName, setScenarioName] = useState("");
+  const [scenarioDesc, setScenarioDesc] = useState("");
+  const [isPrivateScenario, setIsPrivateScenario] = useState(false);
+  const [isPinnedScenario, setIsPinnedScenario] = useState(false);
+  const [savingScenario, setSavingScenario] = useState(false);
+  const [scenarioError, setScenarioError] = useState("");
+  const [scenarioSuccess, setScenarioSuccess] = useState("");
+
+  const effectiveAdjsByYear = useMemo(
+    () =>
+      compileScenarioEffectiveAdjsByYear({
+        years,
+        baseAdjsByYear: adjsByYear,
+        roleHires,
+        recurringAdjustments,
+        isSenior: Boolean(isSenior),
+        precompiledStaffDeltaByYm,
+      }),
+    [years, adjsByYear, roleHires, recurringAdjustments, isSenior, precompiledStaffDeltaByYm]
+  );
+
   const adjs = useMemo(
-    () => adjsByYear[activeYearIdx] || createEmptyAdjs(),
-    [adjsByYear, activeYearIdx]
+    () => effectiveAdjsByYear[activeYearIdx] || createEmptyAdjs(),
+    [effectiveAdjsByYear, activeYearIdx]
   );
   const rawAdjInputs = useMemo(
     () => rawAdjInputsByYear[activeYearIdx] || createEmptyRawInputs(),
     [rawAdjInputsByYear, activeYearIdx]
   );
+
+  const loadSavedScenarios = useCallback(async () => {
+    if (!clientSheetId) return;
+    setLoadingScenarios(true);
+    try {
+      const qs = new URLSearchParams({ clientSheetId, clientName: clientName || "" });
+      const res = await fetch(`/api/portal/scenarios?${qs.toString()}`);
+      const json = await res.json();
+      if (res.ok && json?.success && Array.isArray(json.scenarios)) {
+        setSavedScenarios(json.scenarios);
+      }
+    } catch (_) {
+    } finally {
+      setLoadingScenarios(false);
+    }
+  }, [clientSheetId, clientName]);
+
+  useEffect(() => {
+    loadSavedScenarios();
+  }, [loadSavedScenarios]);
 
   // Pipeline job toggles:
   // disabledJobs: Set of job IDs excluded from pipeline
@@ -233,6 +299,122 @@ export default function ScenariosView({
     setRawAdjInputsByYear({});
     setDisabledJobIds(new Set());
     setConfirmedJobIds(new Set());
+    setRoleHires([]);
+    setRecurringAdjustments([]);
+    setRevCashLagMonths(1);
+    setIncludePipelineInCash(true);
+    setPrecompiledStaffDeltaByYm(null);
+    setActiveScenarioId("");
+    setScenarioName("");
+    setScenarioDesc("");
+    setIsPrivateScenario(false);
+    setIsPinnedScenario(false);
+    setScenarioError("");
+    setScenarioSuccess("");
+  };
+
+  const handleSelectSavedScenario = (scId) => {
+    setScenarioError("");
+    setScenarioSuccess("");
+    if (!scId) {
+      handleResetScenarios();
+      return;
+    }
+    const found = savedScenarios.find((s) => s.id === scId);
+    if (!found) return;
+    const cfg = found.config || {};
+    setActiveScenarioId(found.id);
+    setScenarioName(found.name || "");
+    setScenarioDesc(found.description || "");
+    setIsPrivateScenario(Boolean(found.is_private));
+    setIsPinnedScenario(Boolean(found.is_pinned));
+    setConfirmedJobIds(new Set(Array.isArray(cfg.confirmedJobIds) ? cfg.confirmedJobIds : []));
+    setDisabledJobIds(new Set(Array.isArray(cfg.disabledJobIds) ? cfg.disabledJobIds : []));
+    setAdjsByYear(cfg.adjsByYear && typeof cfg.adjsByYear === "object" ? cfg.adjsByYear : {});
+    setRawAdjInputsByYear({});
+    setRoleHires(Array.isArray(cfg.roleHires) ? cfg.roleHires : []);
+    setRecurringAdjustments(Array.isArray(cfg.recurringAdjustments) ? cfg.recurringAdjustments : []);
+    setRevCashLagMonths(Number.isFinite(Number(cfg.revCashLagMonths)) ? Number(cfg.revCashLagMonths) : 1);
+    setIncludePipelineInCash(cfg.includePipelineInCash !== false);
+    setPrecompiledStaffDeltaByYm(cfg.precompiledStaffDeltaByYm || null);
+  };
+
+  const handleSaveScenario = async ({ asNew = false } = {}) => {
+    if (!clientSheetId || savingScenario) return false;
+    const cleanName = String(scenarioName || "").trim();
+    if (!cleanName) {
+      setScenarioError("Please enter a scenario name before saving.");
+      return false;
+    }
+    setSavingScenario(true);
+    setScenarioError("");
+    setScenarioSuccess("");
+    try {
+      const payload = {
+        ...(!asNew && activeScenarioId ? { id: activeScenarioId } : {}),
+        clientSheetId,
+        clientName,
+        name: cleanName,
+        description: scenarioDesc || "",
+        isPrivate: Boolean(canManagePrivacy && isPrivateScenario),
+        isPinned: Boolean(isPinnedScenario),
+        config: {
+          confirmedJobIds: Array.from(confirmedJobIds),
+          disabledJobIds: Array.from(disabledJobIds),
+          adjsByYear,
+          roleHires,
+          recurringAdjustments,
+          revCashLagMonths,
+          includePipelineInCash,
+        },
+      };
+      const res = await fetch("/api/portal/scenarios", {
+        method: !asNew && activeScenarioId ? "PUT" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        setScenarioError(json?.error || "Unable to save scenario.");
+        return false;
+      }
+      if (json.scenario?.id) {
+        setActiveScenarioId(json.scenario.id);
+      }
+      setScenarioSuccess(`Saved scenario "${json.scenario?.name || cleanName}".`);
+      await loadSavedScenarios();
+      return true;
+    } catch (err) {
+      setScenarioError(err?.message || "Unable to save scenario.");
+      return false;
+    } finally {
+      setSavingScenario(false);
+    }
+  };
+
+  const handleDeleteScenario = async (scId) => {
+    if (!clientSheetId || !scId || savingScenario) return;
+    setSavingScenario(true);
+    setScenarioError("");
+    setScenarioSuccess("");
+    try {
+      const qs = new URLSearchParams({ clientSheetId, clientName: clientName || "", id: scId });
+      const res = await fetch(`/api/portal/scenarios?${qs.toString()}`, { method: "DELETE" });
+      const json = await res.json();
+      if (!res.ok || !json?.success) {
+        setScenarioError(json?.error || "Unable to delete scenario.");
+        return;
+      }
+      if (activeScenarioId === scId) {
+        handleResetScenarios();
+      }
+      setScenarioSuccess("Scenario deleted.");
+      await loadSavedScenarios();
+    } catch (err) {
+      setScenarioError(err?.message || "Unable to delete scenario.");
+    } finally {
+      setSavingScenario(false);
+    }
   };
 
   const [activePopover, setActivePopover] = useState(null);
@@ -386,6 +568,55 @@ export default function ScenariosView({
       isSenior: Boolean(isSenior),
     });
   }, [activeYear, isYear0, isScenarioDataReady, confirmedJobIds, disabledJobIds, adjs, pipelineJobs, performanceData?.mode, directCostsMode, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, activeYearIdx, currencySymbol, thousandsSeparator, isSenior]);
+
+  // Calculate Scenario Deltas across all forecast years for Multi-Year Summary & Cash Runway
+  const mutatedYearsByIdx = useMemo(() => {
+    const out = {};
+    years.forEach((yr, yIdx) => {
+      if (!yr?.rows) return;
+      if (isHistoricalYearObj(yr, yIdx) || !isScenarioDataReady) {
+        out[yIdx] = yr;
+        return;
+      }
+      if (yIdx === activeYearIdx && mutatedYearData) {
+        out[yIdx] = mutatedYearData;
+        return;
+      }
+      out[yIdx] = mutateFYDataForScenarios(yr, {
+        confirmedJobs: confirmedJobIds,
+        disabledJobs: disabledJobIds,
+        adjs: effectiveAdjsByYear[yIdx] || createEmptyAdjs(),
+        jobs: pipelineJobs,
+        outgoingsMeta: keyData?.outgoingsMeta,
+        nbtofind: keyData?.nbtofind,
+        mode: performanceData?.mode || keyData?.outgoingsMeta?.mode,
+        directCostsMode,
+        profitShareSwitch: keyData?.outgoingsMeta?.profitShareSwitch,
+        profitSharePct: keyData?.outgoingsMeta?.profitSharePct,
+        splitEnabled: keyData?.splitEnabled,
+        yearIndex: yIdx,
+        currencySymbol,
+        thousandsSeparator,
+        isSenior: Boolean(isSenior),
+      });
+    });
+    return out;
+  }, [years, activeYearIdx, mutatedYearData, isScenarioDataReady, confirmedJobIds, disabledJobIds, effectiveAdjsByYear, pipelineJobs, keyData?.outgoingsMeta, keyData?.nbtofind, keyData?.splitEnabled, performanceData?.mode, directCostsMode, currencySymbol, thousandsSeparator, isSenior]);
+
+  const cashRunway = useMemo(
+    () =>
+      computeScenarioCashRunway({
+        years,
+        mutatedYearsByIdx,
+        cashData,
+        keyData,
+        recurringAdjustments,
+        revCashLagMonths,
+        includePipeline: includePipelineInCash,
+        thousandsSeparator,
+      }),
+    [years, mutatedYearsByIdx, cashData, keyData, recurringAdjustments, revCashLagMonths, includePipelineInCash, thousandsSeparator]
+  );
 
   const mutatedRows = mutatedYearData?.rows || activeYear?.rows || [];
   const showNBToFind = hasNBToFindInPerformance(performanceData) !== false;
@@ -701,7 +932,72 @@ export default function ScenariosView({
         </div>
       </div>
 
+      {/* Saved Scenarios Bar & View Mode Switcher */}
+      <ScenariosSavedToolbar
+        savedScenarios={savedScenarios}
+        loadingScenarios={loadingScenarios}
+        activeScenarioId={activeScenarioId}
+        scenarioName={scenarioName}
+        setScenarioName={setScenarioName}
+        scenarioDesc={scenarioDesc}
+        setScenarioDesc={setScenarioDesc}
+        isPrivateScenario={isPrivateScenario}
+        setIsPrivateScenario={setIsPrivateScenario}
+        isPinnedScenario={isPinnedScenario}
+        setIsPinnedScenario={setIsPinnedScenario}
+        canManagePrivacy={Boolean(canManagePrivacy)}
+        savingScenario={savingScenario}
+        scenarioError={scenarioError}
+        scenarioSuccess={scenarioSuccess}
+        viewMode={viewMode}
+        setViewMode={setViewMode}
+        isScenarioDataReady={isScenarioDataReady}
+        onSelectScenario={handleSelectSavedScenario}
+        onSaveScenario={handleSaveScenario}
+        onDeleteScenario={handleDeleteScenario}
+      />
+
+      {viewMode === "summary" && (
+        <ScenariosMultiYearSummaryPanel
+          years={years}
+          mutatedYearsByIdx={mutatedYearsByIdx}
+          cashRunway={cashRunway}
+          isSenior={Boolean(isSenior)}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+        />
+      )}
+
+      {viewMode === "runway" && (
+        <ScenariosCashRunwayPanel
+          cashRunway={cashRunway}
+          loadingCash={loadingCash}
+          revCashLagMonths={revCashLagMonths}
+          setRevCashLagMonths={setRevCashLagMonths}
+          includePipelineInCash={includePipelineInCash}
+          setIncludePipelineInCash={setIncludePipelineInCash}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+        />
+      )}
+
+      {viewMode !== "summary" && (
+        <ScenariosMultiYearPlanners
+          years={years}
+          roleHires={roleHires}
+          setRoleHires={setRoleHires}
+          recurringAdjustments={recurringAdjustments}
+          setRecurringAdjustments={setRecurringAdjustments}
+          isSenior={Boolean(isSenior)}
+          isYear0={isYear0}
+          isScenarioDataReady={isScenarioDataReady}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+        />
+      )}
+
       {/* 1. TOP SECTION: Full Financial Year Performance Table */}
+      {viewMode === "pnl" && (
       <div style={{ position: "relative", width: "100%", display: "flex", alignItems: "center" }}>
 
         <div
@@ -1368,8 +1664,10 @@ export default function ScenariosView({
           </div>
         </div>
       </div>
+      )}
 
       {/* 3. BOTTOM SECTION: Pipeline Table (Exact 10 Columns Matching Original WebApp) */}
+      {viewMode === "pnl" && (
       <div
         style={{
           background: "#ffffff",
@@ -1725,6 +2023,7 @@ export default function ScenariosView({
           </table>
         </div>
       </div>
+      )}
 
       <style jsx>{`
         @media (max-width: 1024px) {

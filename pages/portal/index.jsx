@@ -542,9 +542,9 @@ export default function PortalPage({
     }
   }, []);
 
-  // Fetch cashflow data when switching to a cash view
+  // Fetch cashflow data when switching to a cash or scenarios view
   useEffect(() => {
-    if (["cash", "cashBreakdown"].includes(activeView) && selectedClient?.clientSheetId) {
+    if (["cash", "cashBreakdown", "scenarios"].includes(activeView) && selectedClient?.clientSheetId) {
       if (!cashflowData && !loadingCashflow && !cashError) {
         fetchCashflow(selectedClient, false);
       }
@@ -1784,8 +1784,11 @@ export default function PortalPage({
                 <ScenariosView
                   key={selectedClient?.clientSheetId || "scenarios"}
                   clientName={selectedClient?.clientName || "Client"}
+                  clientSheetId={selectedClient?.clientSheetId || ""}
                   performanceData={performanceData}
                   keyData={keyData}
+                  cashData={cashflowData}
+                  loadingCash={loadingCashflow}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
                   isLoading={loadingPerformance || loadingKeyData}
@@ -1794,9 +1797,12 @@ export default function PortalPage({
                     if (selectedClient) {
                       fetchPerformance(selectedClient, true);
                       fetchKeyData(selectedClient, true);
+                      fetchCashflow(selectedClient, true);
                     }
                   }}
                   isSenior={isSeniorRestricted}
+                  canManagePrivacy={isAdminOrManager}
+                  currentUserEmail={user?.email || ""}
                 />
               )}
 

@@ -69,7 +69,7 @@ export default function BudgetView({
     if (fyFromPerf) return fyFromPerf;
     const fyFromKeyData = keyData?.outgoings?.fyLabels?.[selectedYearIdx + 1];
     if (fyFromKeyData) return fyFromKeyData;
-    return selectedYearIdx === 0 ? "FY26" : selectedYearIdx === 1 ? "FY27" : "FY28";
+    return `FY${26 + selectedYearIdx}`;
   }, [data, selectedYearIdx, allFYData, keyData]);
 
   const currencySymbol = propCurrencySymbol || keyData?.currencySymbol || "£";
@@ -77,8 +77,9 @@ export default function BudgetView({
 
   const cleanStr = (s) => String(s || "").toLowerCase().replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
 
-  // Year blocks: Year 1 = cols 6..17, Year 2 = 21..32, Year 3 = 36..47
-  const blkStart = selectedYearIdx === 0 ? 6 : (selectedYearIdx === 1 ? 21 : 36);
+  // Year blocks: Year 1 = cols 6..17, Year 2 = 21..32, Year 3 = 36..47, Year 4+ = 6 + idx*15
+  const blkStart = 6 + selectedYearIdx * 15;
+  const maxYearIdx = Math.max(0, (data?.years?.length || 3) - 1);
 
   const resolveRowIndex = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
     let effectiveRowIdx = rawRowIdx;
@@ -396,11 +397,11 @@ export default function BudgetView({
             </span>
             <button
               type="button"
-              onClick={() => setUserYearIdx(Math.min(2, selectedYearIdx + 1))}
-              disabled={selectedYearIdx >= 2}
+              onClick={() => setUserYearIdx(Math.min(maxYearIdx, selectedYearIdx + 1))}
+              disabled={selectedYearIdx >= maxYearIdx}
               aria-label="Next year"
               title="Next year"
-              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYearIdx < 2 ? "#0047AB" : "#94a3b8", cursor: selectedYearIdx < 2 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYearIdx < maxYearIdx ? "#0047AB" : "#94a3b8", cursor: selectedYearIdx < maxYearIdx ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
             </button>

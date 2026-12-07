@@ -981,6 +981,14 @@ function buildStatementUpsertRows_(
             fyTotalsByIndex[String(fy)] = Number(tot);
           }
         }
+        rowPayload.fy_months_by_index =
+          prev.fy_months_by_index && typeof prev.fy_months_by_index === "object" && !Array.isArray(prev.fy_months_by_index)
+            ? prev.fy_months_by_index
+            : {
+                "0": rowPayload.fy1_months,
+                "1": rowPayload.fy2_months,
+                "2": rowPayload.fy3_months,
+              };
         rowPayload.fy_totals_by_index = fyTotalsByIndex;
       }
 

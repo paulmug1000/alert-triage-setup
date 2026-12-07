@@ -8,6 +8,10 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { formatGridForDisplay } from "./gasRuntime/sheetValueUtils.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import {
+  getPortalRollingHorizon,
+  buildHorizonStatementTab,
+} from "./portalHorizonAdapter.js";
+import {
   canUseRelationalFinancialViewReads,
   loadRelationalFinancialGrids,
   loadRelationalKeyInfoContext,
@@ -19,11 +23,21 @@ export const PORTAL_REDIS_TTL_SECS = 86400; // 24h Redis SWR retention
 
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const PERCENT_ROW_INDICES = new Set([19, 27, 31, 33]);
-const DASHBOARD_MONTH_COL_RANGES = [
-  [6, 17],
-  [21, 32],
-  [36, 47],
-];
+
+function getDashboardFyCount_(dashDisp = []) {
+  const maxRowLen = Array.isArray(dashDisp?.[0]) ? dashDisp[0].length : 50;
+  return Math.max(3, Math.floor((Math.max(50, maxRowLen) - 5) / 15));
+}
+
+function getDashboardMonthColRanges_(dashDisp = []) {
+  const fyCount = getDashboardFyCount_(dashDisp);
+  const ranges = [];
+  for (let fy = 0; fy < fyCount; fy++) {
+    const start = 6 + fy * 15;
+    ranges.push([start, start + 11]);
+  }
+  return ranges;
+}
 
 function parseMonthYear(str) {
   if (!str) return null;
@@ -106,8 +120,8 @@ function buildMonthColumnLookup({ dashDisp = [], dashMath = [], year0Disp = [], 
       });
     }
   }
-  // Dashboard!A1:AX34 (Year 1: 6..17, Year 2: 21..32, Year 3: 36..47)
-  for (const [startC, endC] of DASHBOARD_MONTH_COL_RANGES) {
+  // Dashboard!A1:... across all available FY blocks (Year 1: 6..17, Year 2: 21..32, Year 3: 36..47, Year 4+: +15 cols each)
+  for (const [startC, endC] of getDashboardMonthColRanges_(dashDisp)) {
     for (let c = startC; c <= endC; c++) {
       const parsed = parseSheetMonthHeader(dashDisp[0]?.[c], dashMath[0]?.[c]);
       if (parsed) {
@@ -293,7 +307,7 @@ function detectHasNBToFindFromGrids({
   }
   if (cellHasNonZero(year0Math, year0Disp, nbRowIdx, 13)) return true;
 
-  for (const [startC, endC] of DASHBOARD_MONTH_COL_RANGES) {
+  for (const [startC, endC] of getDashboardMonthColRanges_(dashDisp)) {
     for (let c = startC; c <= endC; c++) {
       if (cellHasNonZero(dashMath, dashDisp, nbRowIdx, c)) return true;
     }
@@ -515,14 +529,15 @@ export function buildPortalPayloadFromGrids({
     };
   }
 
-  // --- 4. 48-Month Timeline for "At a glance" deltas & multi-year sparklines ---
+  // --- 4. Continuous Multi-Year Timeline for "At a glance" deltas & multi-year sparklines ---
   const glanceTimeline = [];
+  const dashFyCount = getDashboardFyCount_(dashDisp);
   const glanceBlockConfigs = [
     { yIdx: 0, start: 0, disp: year0Disp, math: year0Math },
-    { yIdx: 1, start: 6, disp: dashDisp, math: dashMath },
-    { yIdx: 2, start: 21, disp: dashDisp, math: dashMath },
-    { yIdx: 3, start: 36, disp: dashDisp, math: dashMath },
   ];
+  for (let fy = 0; fy < dashFyCount; fy++) {
+    glanceBlockConfigs.push({ yIdx: fy + 1, start: 6 + fy * 15, disp: dashDisp, math: dashMath });
+  }
 
   const readGlanceCellNum = (blk, rowIdx, colIdx) => {
     const rawM = blk.math?.[rowIdx]?.[colIdx];
@@ -562,7 +577,9 @@ export function buildPortalPayloadFromGrids({
   }
 
   return {
+    _horizonV: 2,
     _cachedAt: new Date().toISOString(),
+    fyCount: dashFyCount,
     hasBudget,
     hasCash,
     hasNBToFind,
@@ -682,12 +699,20 @@ export function buildPortalPerformanceFromGrids({
     return String(v).includes("%") || n > 1 ? n / 100 : n;
   });
 
+  const dashFyCount = getDashboardFyCount_(dashDisp);
   const yearBlockConfigs = [
     { id: "hist", name: "Historical Year", start: 0, count: 14, disp: year0Disp, math: year0Math },
-    { id: "year1", name: "Year 1", start: 6, count: 14, disp: dashDisp, math: dashMath },
-    { id: "year2", name: "Year 2", start: 21, count: 14, disp: dashDisp, math: dashMath },
-    { id: "year3", name: "Year 3", start: 36, count: 14, disp: dashDisp, math: dashMath },
   ];
+  for (let fy = 0; fy < dashFyCount; fy++) {
+    yearBlockConfigs.push({
+      id: `year${fy + 1}`,
+      name: `Year ${fy + 1}`,
+      start: 6 + fy * 15,
+      count: 14,
+      disp: dashDisp,
+      math: dashMath,
+    });
+  }
 
   const today = new Date();
   let currentYearIdx = 1;
@@ -826,7 +851,9 @@ export function buildPortalPerformanceFromGrids({
   });
 
   return {
+    _horizonV: 2,
     _cachedAt: new Date().toISOString(),
+    fyCount: dashFyCount,
     currencySymbol,
     thousandsSeparator,
     mode,
@@ -898,12 +925,17 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     let usedRel = false;
 
     if (useRelReads && sbCtx?.clientId) {
-      const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["Dashboard", "Year0Data", "KeyInfo"]);
+      const [{ bundle, tabs }, rolling] = await Promise.all([
+        loadRelationalFinancialGrids(sbCtx, ["Dashboard", "Year0Data", "KeyInfo"]),
+        forceMode !== "grid" ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
+      ]);
       if (tabs.Dashboard && tabs.Year0Data) {
+        const dashTab = rolling ? buildHorizonStatementTab(rolling, "dashboard", tabs.Dashboard) : tabs.Dashboard;
+        const dashEndCol0 = rolling ? 6 + rolling.fyCount * 15 - 1 : 49;
         const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
         usedRel = true;
-        dashDisp = sliceFinancialTabValues(tabs.Dashboard, "Dashboard", { startRow0: 0, endRow0: 33, startCol0: 0, endCol0: 49, formatted: true });
-        dashMath = sliceFinancialTabValues(tabs.Dashboard, "Dashboard", { startRow0: 0, endRow0: 33, startCol0: 0, endCol0: 49, formatted: false });
+        dashDisp = sliceFinancialTabValues(dashTab, "Dashboard", { startRow0: 0, endRow0: 33, startCol0: 0, endCol0: dashEndCol0, formatted: true });
+        dashMath = sliceFinancialTabValues(dashTab, "Dashboard", { startRow0: 0, endRow0: 33, startCol0: 0, endCol0: dashEndCol0, formatted: false });
         year0Disp = sliceFinancialTabValues(tabs.Year0Data, "Year0Data", { startRow0: 0, endRow0: 33, startCol0: 6, endCol0: 19, formatted: true });
         year0Math = sliceFinancialTabValues(tabs.Year0Data, "Year0Data", { startRow0: 0, endRow0: 33, startCol0: 6, endCol0: 19, formatted: false });
         if (tabs.KeyInfo) {
@@ -1191,7 +1223,10 @@ export async function getCachedPortalHomeAndPerformance(rawOrWrappedClientSheetI
         } catch (_) { }
       }
     }
-    return { payload: null, performanceData: performanceData || null };
+    return {
+      payload: null,
+      performanceData: performanceData?._horizonV === 2 ? performanceData : null,
+    };
   }
 
   let payload = memoryCache.get(payloadKey);
@@ -1219,7 +1254,10 @@ export async function getCachedPortalHomeAndPerformance(rawOrWrappedClientSheetI
     }
   }
 
-  return { payload: payload || null, performanceData: performanceData || null };
+  return {
+    payload: payload?._horizonV === 2 ? payload : null,
+    performanceData: performanceData?._horizonV === 2 ? performanceData : null,
+  };
 }
 
 /**

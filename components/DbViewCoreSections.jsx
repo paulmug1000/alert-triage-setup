@@ -1,5 +1,6 @@
 import React from "react";
 import Spinner from "./Spinner";
+import AdminSheetWindowCard from "./AdminSheetWindowCard";
 import {
   prefetchComparisonTab,
   prefetchClientSheetTab,
@@ -18,6 +19,7 @@ import {
 
 export default function DbViewCoreSections({ ctx }) {
   const {
+    user,
     activeClientMode,
     activeClientName,
     activeClientObj,
@@ -1851,6 +1853,12 @@ export default function DbViewCoreSections({ ctx }) {
                   })}
                 </div>
               </div>
+
+              <AdminSheetWindowCard
+                user={user}
+                clientName={activeClientName}
+                clientSheetId={activeClientObj?.clientSheetId || ""}
+              />
             </div>
           </div>
 

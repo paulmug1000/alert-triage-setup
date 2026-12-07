@@ -8,6 +8,11 @@ import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/he
 import { hasNBToFindInBudget } from "../../../services/deepDiveHelper.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import {
+  getPortalRollingHorizon,
+  buildHorizonBudgetTab,
+  buildHorizonStatementTab,
+} from "../../../services/portalHorizonAdapter.js";
+import {
   preloadClientRelationalInputsBundle,
   reconstructRelationalTabFromBundle,
   sliceRelationalTabValues,
@@ -70,18 +75,19 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
   const budgetUuidByRow = new Map();
 
   if (useRelReads && sbCtx?.clientId) {
-    const [relBundle, finRes] = await Promise.all([
+    const [relBundle, finRes, rolling] = await Promise.all([
       preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }).catch(() => null),
       useRelFinReads
         ? loadRelationalFinancialGrids(sbCtx, ["Performance"]).catch(() => null)
         : Promise.resolve(null),
+      forceMode !== "grid" && forceFinMode !== "grid" ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
     ]);
 
     for (const b of relBundle?.budgetItems || []) {
       if (b?.sheet_row_num && b?.id) budgetUuidByRow.set(Number(b.sheet_row_num), b.id);
     }
 
-    if (finRes?.tabs?.Performance || isPureRel) {
+    if (finRes?.tabs?.Performance || rolling || isPureRel) {
       const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: finRes?.bundle });
       const hasBudgetMeta = kiCtx?.tabMeta?.Budget?.present;
       if (!isPureRel && hasBudgetMeta === false && !relBundle?.rollups?._budgetRollups) {
@@ -92,12 +98,14 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         };
       }
       usedRelActuals = true;
-      actualsDisp = finRes?.tabs?.Performance
-        ? sliceFinancialTabValues(finRes.tabs.Performance, "Performance", {
+      const perfTab = rolling ? buildHorizonStatementTab(rolling, "performance", finRes?.tabs?.Performance) : finRes?.tabs?.Performance;
+      const perfEndCol0 = rolling ? 6 + rolling.fyCount * 15 - 1 : 49;
+      actualsDisp = perfTab
+        ? sliceFinancialTabValues(perfTab, "Performance", {
             startRow0: 0,
             endRow0: 46,
             startCol0: 0,
-            endCol0: 49,
+            endCol0: perfEndCol0,
             formatted: true,
           })
         : [];
@@ -127,11 +135,16 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       rawDirectCostsMode = String(formattedBatchResp.data?.valueRanges?.[2]?.values?.[0]?.[0] || "Contractors").trim();
     }
 
-    if (relBundle?.rollups?._budgetRollups || (isPureRel && relBundle)) {
+    if (relBundle?.rollups?._budgetRollups || rolling || (isPureRel && relBundle)) {
       usedRelReads = true;
-      const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
-      budgetDisp = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: 49, formatted: true });
-      budgetMath = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: 49, formatted: false });
+      const rawBudState =
+        relBundle?.rollups?._budgetRollups || (isPureRel && relBundle)
+          ? reconstructRelationalTabFromBundle(relBundle, "Budget")
+          : null;
+      const budState = rolling ? buildHorizonBudgetTab(rolling, rawBudState) : rawBudState;
+      const budEndCol0 = rolling ? 6 + rolling.fyCount * 15 - 1 : 49;
+      budgetDisp = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: budEndCol0, formatted: true });
+      budgetMath = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: budEndCol0, formatted: false });
     }
   } else {
     const activeSheets = sheets || (await getSheetsClient());
@@ -197,12 +210,17 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     };
   }
 
-  // 3 Year blocks (Year 1: G:T = start 6, Year 2: V:AI = start 21, Year 3: AK:AX = start 36)
-  const yearBlocks = [
-    { id: "year1", label: "Year 1", start: 6, count: 14 },
-    { id: "year2", label: "Year 2", start: 21, count: 14 },
-    { id: "year3", label: "Year 3", start: 36, count: 14 },
-  ];
+  // Dynamic N-FY blocks (Year 1: G:T = start 6, Year 2: V:AI = start 21, Year 3: AK:AX = start 36, Year 4+: +15 cols each)
+  const budgetFyCount = Math.max(
+    3,
+    Math.floor((Math.max(50, Array.isArray(budgetDisp[0]) ? budgetDisp[0].length : 50) - 5) / 15)
+  );
+  const yearBlocks = Array.from({ length: budgetFyCount }, (_, fy) => ({
+    id: `year${fy + 1}`,
+    label: `Year ${fy + 1}`,
+    start: 6 + fy * 15,
+    count: 14,
+  }));
 
   const today = new Date();
   let currentYearIdx = 0;
@@ -294,7 +312,9 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
   const hasNBToFind = Boolean(hasNBToFindInBudget({ rawVals: budgetDisp, mathVals: budgetMath, mode }));
 
   return {
+    _horizonV: 2,
     _cachedAt: new Date().toISOString(),
+    fyCount: yearBlocks.length,
     hasBudget: true,
     hasNBToFind,
     mode,
@@ -365,6 +385,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: BUDGET_CACHE_TTL_SECS,
       redisTtlSecs: BUDGET_REDIS_TTL_SECS,
+      isValidPayload: (p) => Boolean(p && p._horizonV === 2 && (p.hasBudget !== undefined || p._noBudgetTab)),
       fetchFreshFn: () =>
         buildPortalBudgetPayload({
           sheets,

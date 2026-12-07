@@ -1,0 +1,521 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 2 (HORIZON EXTENSION): SCENARIO CASH RUNWAY & COMPILER HELPER
+ * ============================================================================
+ * Isomorphic helper (browser + server safe) for multi-year scenario modeling:
+ *   - Role & Hire planner compiler (Annual salary + Employer NIC% + Pension%)
+ *   - Recurring monthly adjustments compiler across YYYY-MM horizons
+ *   - Multi-year monthly Cash Runway engine with:
+ *       * +1 month default cash collection lag on Revenue & NB deltas (+ VAT)
+ *       * Same-month payroll (0% VAT) & overhead (+ VAT) cash outflows
+ *       * Quarterly HMRC VAT settlement delta (quarter-end + 1 month)
+ *       * Month-9 Corporation Tax delta on incremental FY Operating Profit
+ *       * Reconciled Actual month lock (actual bank history never altered)
+ *
+ * Strictly zero server-only imports (`supabaseClient`, `sheetsClient`, `fs`).
+ * ============================================================================
+ */
+
+import { parseMoney } from "./deepDiveHelper.js";
+
+const MONTHS_SHORT_MAP = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6,
+  jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12,
+};
+
+const ADJUSTMENT_CATEGORIES = new Set(["rev", "delStaff", "delExp", "nonDelStaff", "nonDelExp"]);
+
+export function isHistoricalYearObj(yearObj, fallbackIdx = -1) {
+  if (!yearObj) return false;
+  if (
+    yearObj.id === "hist" ||
+    yearObj.id === "year0" ||
+    yearObj.yearIndex === 0 ||
+    String(yearObj.name || "").toLowerCase().includes("historical") ||
+    String(yearObj.name || "").toLowerCase().includes("year 0") ||
+    String(yearObj.fyLabel || "").toLowerCase().includes("year 0")
+  ) {
+    return true;
+  }
+  return fallbackIdx === 0 && yearObj.id !== "year1" && !yearObj.yearIndex;
+}
+
+/**
+ * Normalizes a header month label (`"Apr 25"`, `"Apr-2026"`, `"2026-04"`) to `"YYYY-MM"`.
+ */
+export function normalizeHeaderMonthToYm(label) {
+  const s = String(label || "").trim();
+  if (!s) return "";
+  const iso = s.match(/^(\d{4})-(\d{2})$/);
+  if (iso) return `${iso[1]}-${iso[2]}`;
+  const m = s.match(/^([a-zA-Z]{3})[a-zA-Z]*[\s\-']+?(\d{2,4})$/);
+  if (m) {
+    const mon = MONTHS_SHORT_MAP[m[1].toLowerCase()];
+    let yr = parseInt(m[2], 10);
+    if (yr < 100) yr += 2000;
+    if (mon && Number.isInteger(yr)) {
+      return `${yr}-${String(mon).padStart(2, "0")}`;
+    }
+  }
+  return "";
+}
+
+function isYmInRange_(ym, startYm, endYm) {
+  if (!ym) return false;
+  const s = String(startYm || "").trim();
+  const e = String(endYm || "").trim();
+  if (s && ym < s) return false;
+  if (e && ym > e) return false;
+  return true;
+}
+
+/**
+ * Computes loaded monthly employer cost for a Role / Hire entry.
+ */
+export function computeRoleHireMonthlyCost(hire) {
+  if (!hire || typeof hire !== "object") return 0;
+  if (typeof hire.monthlyLoadedCost === "number" && Number.isFinite(hire.monthlyLoadedCost)) {
+    return hire.monthlyLoadedCost;
+  }
+  const annual = Number(hire.annualSalary) || 0;
+  const headcount = Number(hire.headcount ?? 1);
+  const hc = Number.isFinite(headcount) ? headcount : 1;
+  const nicPct = Number(hire.employerNicPct ?? 13.8);
+  const penPct = Number(hire.employerPensionPct ?? 3);
+  const onCost = 1 + ((Number.isFinite(nicPct) ? nicPct : 13.8) + (Number.isFinite(penPct) ? penPct : 3)) / 100;
+  return Math.round(((annual * hc) / 12) * onCost * 100) / 100;
+}
+
+/**
+ * Pre-compiles `roleHires` into `{ [ym]: { delStaff, nonDelStaff } }` so server routes
+ * can strip individual `annualSalary` values for `Senior (Restricted)` sessions without
+ * breaking scenario P&L / Cash Runway math.
+ */
+export function precompileRoleHiresByYm(roleHires = [], allYms = []) {
+  const out = {};
+  if (!Array.isArray(roleHires) || roleHires.length === 0 || !Array.isArray(allYms)) return out;
+  for (const ym of allYms) {
+    if (!ym) continue;
+    let del = 0;
+    let nonDel = 0;
+    for (const hire of roleHires) {
+      if (!hire || hire.enabled === false) continue;
+      if (!isYmInRange_(ym, hire.startYm, hire.endYm)) continue;
+      const mc = computeRoleHireMonthlyCost(hire);
+      if (hire.category === "overhead") nonDel += mc;
+      else del += mc;
+    }
+    if (Math.abs(del) > 0.001 || Math.abs(nonDel) > 0.001) {
+      out[ym] = {
+        delStaff: Math.round(del * 100) / 100,
+        nonDelStaff: Math.round(nonDel * 100) / 100,
+      };
+    }
+  }
+  return out;
+}
+
+/**
+ * Combines manual per-FY adjustments (`baseAdjsByYear`) with multi-year `roleHires` and
+ * `recurringAdjustments` into effective `{ [yIdx]: adjs }` objects ready for
+ * `mutateFYDataForScenarios`.
+ */
+export function compileScenarioEffectiveAdjsByYear({
+  years = [],
+  baseAdjsByYear = {},
+  roleHires = [],
+  recurringAdjustments = [],
+  isSenior = false,
+  precompiledStaffDeltaByYm = null,
+} = {}) {
+  const out = {};
+
+  years.forEach((yr, yIdx) => {
+    if (isHistoricalYearObj(yr, yIdx)) return;
+
+    const base = baseAdjsByYear?.[yIdx] || {};
+    const nbChecked = Array.isArray(base.nbChecked) && base.nbChecked.length === 12
+      ? [...base.nbChecked]
+      : new Array(12).fill(true);
+
+    const makeVec = (key) => {
+      if (isSenior && (key === "delStaff" || key === "nonDelStaff")) {
+        return new Array(12).fill(0);
+      }
+      const src = Array.isArray(base[key]) ? base[key] : [];
+      return Array.from({ length: 12 }, (_, m) => {
+        const n = Number(src[m]);
+        return Number.isFinite(n) ? n : 0;
+      });
+    };
+
+    const eff = {
+      nbChecked,
+      rev: makeVec("rev"),
+      delStaff: makeVec("delStaff"),
+      delExp: makeVec("delExp"),
+      nonDelStaff: makeVec("nonDelStaff"),
+      nonDelExp: makeVec("nonDelExp"),
+    };
+
+    const yms = Array.from({ length: 12 }, (_, m) => normalizeHeaderMonthToYm(yr?.headerMonths?.[m]));
+
+    for (let m = 0; m < 12; m++) {
+      const ym = yms[m];
+      if (!ym) continue;
+
+      if (isSenior && precompiledStaffDeltaByYm && typeof precompiledStaffDeltaByYm === "object") {
+        const pre = precompiledStaffDeltaByYm[ym];
+        if (pre) {
+          eff.delStaff[m] += Number(pre.delStaff) || 0;
+          eff.nonDelStaff[m] += Number(pre.nonDelStaff) || 0;
+        }
+      } else if (!isSenior && Array.isArray(roleHires)) {
+        for (const hire of roleHires) {
+          if (!hire || hire.enabled === false) continue;
+          if (!isYmInRange_(ym, hire.startYm, hire.endYm)) continue;
+          const mc = computeRoleHireMonthlyCost(hire);
+          if (hire.category === "overhead") eff.nonDelStaff[m] += mc;
+          else eff.delStaff[m] += mc;
+        }
+      }
+
+      if (Array.isArray(recurringAdjustments)) {
+        for (const rec of recurringAdjustments) {
+          if (!rec || rec.enabled === false) continue;
+          const cat = String(rec.category || "rev");
+          if (!ADJUSTMENT_CATEGORIES.has(cat)) continue;
+          if (isSenior && (cat === "delStaff" || cat === "nonDelStaff")) continue;
+          if (!isYmInRange_(ym, rec.startYm, rec.endYm)) continue;
+          const amt = Number(rec.monthlyAmount) || 0;
+          if (amt !== 0) eff[cat][m] += amt;
+        }
+      }
+    }
+
+    out[yIdx] = eff;
+  });
+
+  return out;
+}
+
+function getRowMonthNum_(yearObj, rowIdx, mIdx, thousandsSep = ",") {
+  const row = yearObj?.rows?.[rowIdx];
+  if (!row) return 0;
+  const rawM = row.monthlyMath?.[mIdx];
+  if (typeof rawM === "number" && Number.isFinite(rawM)) return rawM;
+  return parseMoney(row.monthlyValues?.[mIdx], thousandsSep);
+}
+
+function parseVatQuarterEndMonths_(vatQuartersStr = "") {
+  const s = String(vatQuartersStr || "").toLowerCase();
+  if (s.includes("feb-apr") || s.includes("may-jul")) return new Set([4, 7, 10, 1]);
+  if (s.includes("mar-may") || s.includes("jun-aug")) return new Set([5, 8, 11, 2]);
+  return new Set([3, 6, 9, 12]);
+}
+
+function readCashRowVal_(row, mIdx) {
+  if (!row) return 0;
+  const raw = row.allRawValues?.[mIdx];
+  if (typeof raw === "number" && Number.isFinite(raw)) return raw;
+  return parseMoney(row.allValues?.[mIdx]);
+}
+
+function findCashRowByPrefix_(rows = [], labels = []) {
+  const prefixes = labels.map((s) => s.toLowerCase());
+  return (rows || []).find((r) => {
+    const lbl = String(r?.label || "").trim().toLowerCase();
+    return prefixes.some((p) => lbl.startsWith(p));
+  });
+}
+
+/**
+ * Computes the continuous multi-year monthly Cash Runway comparing Baseline Cash vs
+ * Scenario Cash across all forecast financial years.
+ */
+export function computeScenarioCashRunway({
+  years = [],
+  mutatedYearsByIdx = {},
+  cashData = null,
+  keyData = null,
+  recurringAdjustments = [],
+  revCashLagMonths = 1,
+  includePipeline = true,
+  thousandsSeparator = ",",
+} = {}) {
+  const forecastYears = [];
+  years.forEach((yr, yIdx) => {
+    if (!isHistoricalYearObj(yr, yIdx) && Array.isArray(yr?.rows) && yr.rows.length > 0) {
+      forecastYears.push({ yr, yIdx });
+    }
+  });
+
+  if (forecastYears.length === 0) {
+    return {
+      months: [],
+      summary: {
+        startingCash: 0,
+        endScenarioCash: 0,
+        endBaselineCash: 0,
+        minScenarioCash: 0,
+        minCashMonth: null,
+        zeroCashMonth: null,
+        runwayMonths: 0,
+        deltaEndCash: 0,
+      },
+    };
+  }
+
+  // Index baseline Cash sheet section by normalized YYYY-MM
+  const cashSectionRows = includePipeline
+    ? (cashData?.includingPipeline || cashData?.excludingPipeline || [])
+    : (cashData?.excludingPipeline || cashData?.includingPipeline || []);
+  const cashMonthLabels = Array.isArray(cashData?.allMonths) ? cashData.allMonths : [];
+  const openRow = findCashRowByPrefix_(cashSectionRows, ["opening bank balance", "opening balance"]);
+  const netRow = findCashRowByPrefix_(cashSectionRows, ["net cash movement"]);
+  const closeRow = findCashRowByPrefix_(cashSectionRows, ["closing bank balance", "closing balance"]);
+
+  const cashByYm = new Map();
+  let lastKnownClosing = 0;
+  for (let i = 0; i < cashMonthLabels.length; i++) {
+    const ym = normalizeHeaderMonthToYm(cashMonthLabels[i]);
+    const closing = readCashRowVal_(closeRow, i);
+    const opening = readCashRowVal_(openRow, i);
+    const net = readCashRowVal_(netRow, i);
+    if (ym) {
+      cashByYm.set(ym, { opening, net, closing });
+    }
+    lastKnownClosing = closing;
+  }
+
+  const taxMeta = keyData?.taxMeta || {};
+  const vatRate = Number.isFinite(Number(taxMeta.vatRate)) ? Number(taxMeta.vatRate) : 0.2;
+  const vatLagMonths = Math.max(0, Math.min(3, Math.round(Number(taxMeta.vatLagMonths ?? 1))));
+  const vatQuarterEnds = parseVatQuarterEndMonths_(taxMeta.vatQuarters);
+  const corpTaxRate = Number.isFinite(Number(taxMeta.corpTaxRate)) ? Number(taxMeta.corpTaxRate) : 0.25;
+  const corpTaxPayOffset = Math.max(1, Math.min(12, Math.round(Number(taxMeta.corpTaxPaymentMonthOffset ?? 9))));
+  const defaultRevLag = Math.max(0, Math.min(6, Math.round(Number(revCashLagMonths ?? 1))));
+
+  // Build continuous T-month timeline
+  const entries = [];
+  for (let fySeq = 0; fySeq < forecastYears.length; fySeq++) {
+    const { yr, yIdx } = forecastYears[fySeq];
+    for (let m = 0; m < 12; m++) {
+      const label = String(yr?.headerMonths?.[m] || `M${m + 1}`).trim();
+      const ym = normalizeHeaderMonthToYm(label);
+      const status = String(yr?.monthStatuses?.[m] || yr?.statusValues?.[m] || "Forecast").trim();
+      const isActual = status.toLowerCase() === "actual";
+      const mutYr = mutatedYearsByIdx?.[yIdx] || yr;
+
+      const baseRev = getRowMonthNum_(yr, 8, m, thousandsSeparator);
+      const mutRev = getRowMonthNum_(mutYr, 8, m, thousandsSeparator);
+      const deltaRevTotal = isActual ? 0 : mutRev - baseRev;
+
+      const baseDelStaff = getRowMonthNum_(yr, 11, m, thousandsSeparator);
+      const mutDelStaff = getRowMonthNum_(mutYr, 11, m, thousandsSeparator);
+      const baseNonDelStaff = getRowMonthNum_(yr, 22, m, thousandsSeparator);
+      const mutNonDelStaff = getRowMonthNum_(mutYr, 22, m, thousandsSeparator);
+      const deltaStaff = isActual ? 0 : (mutDelStaff - baseDelStaff) + (mutNonDelStaff - baseNonDelStaff);
+
+      const baseCosTotal = getRowMonthNum_(yr, 15, m, thousandsSeparator);
+      const mutCosTotal = getRowMonthNum_(mutMutSafe_(mutYr, yr), 15, m, thousandsSeparator);
+      const baseCosNonStaff = baseCosTotal - baseDelStaff;
+      const mutCosNonStaff = mutCosTotal - mutDelStaff;
+      const baseNonDelExp = getRowMonthNum_(yr, 23, m, thousandsSeparator);
+      const mutNonDelExp = getRowMonthNum_(mutYr, 23, m, thousandsSeparator);
+      const deltaExpExStaff = isActual ? 0 : (mutCosNonStaff - baseCosNonStaff) + (mutNonDelExp - baseNonDelExp);
+
+      const baseOp = getRowMonthNum_(yr, 29, m, thousandsSeparator);
+      const mutOp = getRowMonthNum_(mutYr, 29, m, thousandsSeparator);
+      const deltaOp = isActual ? 0 : mutOp - baseOp;
+
+      entries.push({
+        globalIdx: entries.length,
+        fySeq,
+        yIdx,
+        mIdx: m,
+        fyLabel: yr?.fyLabel || `Year ${fySeq + 1}`,
+        label,
+        ym,
+        isActual,
+        baseRev,
+        mutRev,
+        deltaRevTotal,
+        deltaStaff,
+        deltaExpExStaff,
+        deltaOp,
+      });
+    }
+  }
+
+  const T = entries.length;
+  const revCashInDelta = new Array(T).fill(0);
+  const expCashOutDelta = new Array(T).fill(0);
+  const staffCashOutDelta = new Array(T).fill(0);
+  const vatCashDelta = new Array(T).fill(0);
+  const corpTaxCashDelta = new Array(T).fill(0);
+
+  const outputVatDelta = new Array(T).fill(0);
+  const inputVatDelta = new Array(T).fill(0);
+
+  // Schedule operating cash deltas with rev cash lag & optional item-level custom lag
+  for (let t = 0; t < T; t++) {
+    const e = entries[t];
+    if (e.isActual) continue;
+
+    // Split custom-lagged recurring revenue if any item specifies custom cashLagMonths
+    let customLagRevSum = 0;
+    if (e.ym && Array.isArray(recurringAdjustments)) {
+      for (const rec of recurringAdjustments) {
+        if (!rec || rec.enabled === false || rec.category !== "rev") continue;
+        if (!isYmInRange_(e.ym, rec.startYm, rec.endYm)) continue;
+        const customLag = Number(rec.cashLagMonths);
+        if (Number.isInteger(customLag) && customLag >= 0 && customLag <= 6 && customLag !== defaultRevLag) {
+          const amt = Number(rec.monthlyAmount) || 0;
+          customLagRevSum += amt;
+          const targetIdx = t + customLag;
+          if (targetIdx < T && !entries[targetIdx].isActual) {
+            revCashInDelta[targetIdx] += amt * (1 + vatRate);
+          }
+          outputVatDelta[t] += amt * vatRate;
+        }
+      }
+    }
+
+    const stdRevDelta = e.deltaRevTotal - customLagRevSum;
+    if (Math.abs(stdRevDelta) > 0.0001) {
+      const targetIdx = t + defaultRevLag;
+      if (targetIdx < T && !entries[targetIdx].isActual) {
+        revCashInDelta[targetIdx] += stdRevDelta * (1 + vatRate);
+      }
+      outputVatDelta[t] += stdRevDelta * vatRate;
+    }
+
+    // Staff & Expenses hit cash in accrual month t (Staff 0% VAT, Expenses +VAT)
+    staffCashOutDelta[t] = e.deltaStaff;
+    expCashOutDelta[t] = e.deltaExpExStaff * (1 + vatRate);
+    inputVatDelta[t] = e.deltaExpExStaff * vatRate;
+  }
+
+  // Quarterly VAT settlement delta (remit accrued output VAT minus input VAT on quarterEnd + vatLagMonths)
+  let qNetVatAccrued = 0;
+  for (let t = 0; t < T; t++) {
+    qNetVatAccrued += outputVatDelta[t] - inputVatDelta[t];
+    const ymMonth = Number(String(entries[t].ym || "").slice(5, 7)) || ((entries[t].mIdx % 12) + 1);
+    if (vatQuarterEnds.has(ymMonth)) {
+      const settleIdx = t + vatLagMonths;
+      if (settleIdx < T && !entries[settleIdx].isActual && Math.abs(qNetVatAccrued) > 0.001) {
+        vatCashDelta[settleIdx] -= qNetVatAccrued;
+      }
+      qNetVatAccrued = 0;
+    }
+  }
+
+  // Month-9 Corporation Tax delta per forecast FY (if within horizon)
+  for (let fy = 0; fy < forecastYears.length; fy++) {
+    const fyStart = fy * 12;
+    const fyEnd = Math.min(T - 1, fyStart + 11);
+    let fyOpDelta = 0;
+    for (let t = fyStart; t <= fyEnd; t++) {
+      fyOpDelta += entries[t].deltaOp;
+    }
+    const ctDelta = fyOpDelta > 0 ? fyOpDelta * corpTaxRate : fyOpDelta * corpTaxRate;
+    const ctPayIdx = fyEnd + corpTaxPayOffset;
+    if (ctPayIdx < T && !entries[ctPayIdx].isActual && Math.abs(ctDelta) > 0.001) {
+      corpTaxCashDelta[ctPayIdx] -= ctDelta;
+    }
+  }
+
+  // Walk baseline & scenario balances forward cleanly
+  let rollingBaseClose = lastKnownClosing;
+  let rollingScenClose = 0;
+  let hasInitializedBalance = false;
+  let minScenarioCash = Infinity;
+  let minCashMonth = null;
+  let zeroCashMonth = null;
+  let firstNegativeIdx = -1;
+
+  const months = entries.map((e, t) => {
+    const baseHit = e.ym ? cashByYm.get(e.ym) : null;
+    const baseOpening = baseHit
+      ? baseHit.opening
+      : !hasInitializedBalance
+        ? lastKnownClosing
+        : rollingBaseClose;
+    const baseNet = baseHit ? baseHit.net : 0;
+    const baseClosing = baseHit ? baseHit.closing : baseOpening + baseNet;
+    rollingBaseClose = baseClosing;
+
+    const scenOpening = !hasInitializedBalance ? baseOpening : rollingScenClose;
+    hasInitializedBalance = true;
+
+    const netCashDelta = e.isActual
+      ? 0
+      : revCashInDelta[t] - staffCashOutDelta[t] - expCashOutDelta[t] + vatCashDelta[t] + corpTaxCashDelta[t];
+
+    const scenNet = e.isActual ? baseNet : baseNet + netCashDelta;
+    const scenClosing = e.isActual ? baseClosing : scenOpening + scenNet;
+    rollingScenClose = scenClosing;
+
+    if (!e.isActual) {
+      if (scenClosing < minScenarioCash) {
+        minScenarioCash = scenClosing;
+        minCashMonth = e.label;
+      }
+      if (scenClosing < 0 && firstNegativeIdx === -1) {
+        firstNegativeIdx = t;
+        zeroCashMonth = e.label;
+      }
+    }
+
+    return {
+      ...e,
+      baselineOpening: Math.round(baseOpening),
+      baselineNet: Math.round(baseNet),
+      baselineClosing: Math.round(baseClosing),
+      scenarioOpening: Math.round(scenOpening),
+      scenarioNet: Math.round(scenNet),
+      scenarioClosing: Math.round(scenClosing),
+      cashDelta: Math.round(netCashDelta),
+      cumCashDelta: Math.round(scenClosing - baseClosing),
+      revCashInDelta: Math.round(revCashInDelta[t]),
+      staffCashOutDelta: Math.round(staffCashOutDelta[t]),
+      expCashOutDelta: Math.round(expCashOutDelta[t]),
+      vatCashDelta: Math.round(vatCashDelta[t]),
+      corpTaxCashDelta: Math.round(corpTaxCashDelta[t]),
+    };
+  });
+
+  if (!Number.isFinite(minScenarioCash)) {
+    minScenarioCash = months[0]?.scenarioClosing ?? 0;
+    minCashMonth = months[0]?.label ?? null;
+  }
+
+  const firstForecastIdx = months.findIndex((m) => !m.isActual);
+  const runwayMonths =
+    firstNegativeIdx !== -1
+      ? Math.max(0, firstNegativeIdx - (firstForecastIdx >= 0 ? firstForecastIdx : 0))
+      : months.filter((m) => !m.isActual).length;
+
+  const first = months[0];
+  const last = months[months.length - 1];
+
+  return {
+    months,
+    summary: {
+      startingCash: first?.scenarioOpening ?? 0,
+      endBaselineCash: last?.baselineClosing ?? 0,
+      endScenarioCash: last?.scenarioClosing ?? 0,
+      deltaEndCash: (last?.scenarioClosing ?? 0) - (last?.baselineClosing ?? 0),
+      minScenarioCash: Math.round(minScenarioCash),
+      minCashMonth,
+      zeroCashMonth,
+      runwayMonths,
+      horizonMonths: months.length,
+    },
+  };
+}
+
+function mutMutSafe_(mutYr, yr) {
+  return mutYr && Array.isArray(mutYr.rows) ? mutYr : yr;
+}

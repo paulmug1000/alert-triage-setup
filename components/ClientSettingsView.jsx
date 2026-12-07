@@ -8,6 +8,7 @@ import { MASTER_SHEET_SETTING_NOTES } from "../config/masterSheetSettingNotes";
 import { AUTOMATION_FREQUENCY_OPTIONS } from "../utils/helpers";
 import InvoiceNumberFormattingControl from "./setup/InvoiceNumberFormattingControl";
 import AutomationSettingsPanel from "./AutomationSettingsPanel";
+import AdminSheetWindowCard from "./AdminSheetWindowCard";
 import { searchClientSettings } from "../config/clientSettingsSearchIndex";
 
 const SECTIONS = [
@@ -4103,6 +4104,18 @@ export default function ClientSettingsView({
                       ))}
                     </div>
                   </div>
+
+                  {isSysAdmin && (
+                    <AdminSheetWindowCard
+                      user={user}
+                      clientName={selectedClientName}
+                      clientSheetId={
+                        (managedClient?.clientName === selectedClientName
+                          ? managedClient
+                          : allClients.find((c) => c.clientName === selectedClientName))?.clientSheetId || ""
+                      }
+                    />
+                  )}
 
                 </div>
               )}

@@ -7,6 +7,7 @@ import { formatMoney as formatPortalMoney } from "../../../services/deepDiveHelp
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
+import { getPortalRollingHorizon, buildHorizonCashTab } from "../../../services/portalHorizonAdapter.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -145,19 +146,26 @@ export async function buildPortalCashPayload({
   let b146Val = "";
   let b10Val = "";
   let usedRel = false;
+  let horizonFyCount = 3;
 
   if (useRel && sbCtx?.clientId) {
-    const { bundle, tabs } = await loadRelationalFinancialGrids(sbCtx, ["Cash"], {
-      includeCashAdjustments: true,
-    });
-    if (tabs.Cash || isPureRel) {
+    const [{ bundle, tabs }, rolling] = await Promise.all([
+      loadRelationalFinancialGrids(sbCtx, ["Cash"], {
+        includeCashAdjustments: true,
+      }),
+      forceMode !== "grid" ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
+    ]);
+    if (tabs.Cash || rolling || isPureRel) {
       usedRel = true;
-      rawRows = tabs.Cash
-        ? buildFinancialSheetRowData(tabs.Cash, "Cash", {
+      const cashTab = rolling ? buildHorizonCashTab(rolling, tabs.Cash) : tabs.Cash;
+      if (rolling?.fyCount) horizonFyCount = rolling.fyCount;
+      const cashEndCol0 = rolling ? Math.max(51, rolling.fyCount * 12) : 51;
+      rawRows = cashTab
+        ? buildFinancialSheetRowData(cashTab, "Cash", {
             startRow0: 0,
             endRow0: 79,
             startCol0: 0,
-            endCol0: 51,
+            endCol0: cashEndCol0,
           })
         : [];
       const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
@@ -311,7 +319,9 @@ export async function buildPortalCashPayload({
   const includingPipelineRows = parseTableSection(43, 75);
 
   return {
+    _horizonV: 2,
     _cachedAt: new Date().toISOString(),
+    fyCount: Math.max(horizonFyCount, Math.ceil(monthCols.length / 12) || 3),
     currentMonth: monthCols[currentMonthIdx]?.monthStr || "Current Month",
     currentMonthIdx,
     rollingMonths: rollingMonthCols.map((m) => m.monthStr),
@@ -387,6 +397,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: CASH_CACHE_TTL_SECS,
       redisTtlSecs: CASH_REDIS_TTL_SECS,
+      isValidPayload: (p) => Boolean(p && p._horizonV === 2 && (Array.isArray(p.allMonths) || p._notFound)),
       fetchFreshFn: async () =>
         buildPortalCashPayload({
           sheets,

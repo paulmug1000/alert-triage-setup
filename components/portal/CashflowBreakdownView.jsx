@@ -308,10 +308,14 @@ export default function CashflowBreakdownView({
       const targetYear = targetDate.getFullYear();
       const targetMonth = targetDate.getMonth();
 
-      // Find which year (1, 2, or 3) and column (0..11) corresponds to targetDate matching WebApp.html:16868-16878
+      // Find which year and column (0..11) corresponds to targetDate
       let foundY = -1;
       let foundC = -1;
-      for (const y of [1, 2, 3]) {
+      const sortedHeaderYears = Object.keys(headers)
+        .map(Number)
+        .filter((n) => Number.isInteger(n) && n >= 1)
+        .sort((a, b) => a - b);
+      for (const y of sortedHeaderYears.length > 0 ? sortedHeaderYears : [1, 2, 3]) {
         const yHeaders = headers[y] || [];
         for (let c = 0; c < yHeaders.length; c++) {
           const hd = DeepDiveEngine.parseHeaderDate(yHeaders[c]);
@@ -341,7 +345,7 @@ export default function CashflowBreakdownView({
             }
           }
 
-          if (yearToRead >= 1 && yearToRead <= 3) {
+          if (yearToRead >= 1 && (item.allocations?.[yearToRead] || item.rawAllocations?.[yearToRead])) {
             const allocs = item.allocations?.[yearToRead] || [];
             const rawVal = allocs[colToRead];
             let amt = parseMoney(rawVal);

@@ -41,14 +41,26 @@ export default function PortalNBToFindView({
 
   const fyLabels = useMemo(() => {
     if (data?.outgoings?.fyLabels) return data.outgoings.fyLabels;
-    const getFy = (yr) => {
+    const hdrKeys = Object.keys(nbData?.headers || {})
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n >= 1)
+      .sort((a, b) => a - b);
+    const years = hdrKeys.length > 0 ? hdrKeys : [1, 2, 3];
+    const out = {};
+    years.forEach((yr) => {
       const hdrs = nbData?.headers?.[yr] || [];
       const last = hdrs[hdrs.length - 1] || hdrs[0];
       const m = String(last).match(/(\d{2,4})/);
-      return m ? `FY${m[1].slice(-2)}` : `FY${25 + yr}`;
-    };
-    return { 1: getFy(1), 2: getFy(2), 3: getFy(3) };
+      out[yr] = m ? `FY${m[1].slice(-2)}` : `FY${25 + yr}`;
+    });
+    return out;
   }, [data, nbData]);
+
+  const maxNbYear = useMemo(() => {
+    const k1 = Object.keys(nbData?.headers || {}).length;
+    const k2 = Object.keys(fyLabels || {}).length;
+    return Math.max(3, k1, k2);
+  }, [nbData?.headers, fyLabels]);
 
   const monthHeaders = useMemo(() => {
     return nbData?.headers?.[selectedYear] || nbData?.headers?.[1] || [];
@@ -164,11 +176,11 @@ export default function PortalNBToFindView({
             </span>
             <button
               type="button"
-              onClick={() => setSelectedYear((prev) => Math.min(3, prev + 1))}
-              disabled={selectedYear >= 3}
+              onClick={() => setSelectedYear((prev) => Math.min(maxNbYear, prev + 1))}
+              disabled={selectedYear >= maxNbYear}
               aria-label="Next year"
               title="Next year"
-              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < 3 ? "#0047AB" : "#94a3b8", cursor: selectedYear < 3 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxNbYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxNbYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
             </button>

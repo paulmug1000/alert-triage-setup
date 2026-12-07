@@ -25,15 +25,17 @@ export default function BudgetVarianceView({
   const [userYearIdx, setUserYearIdx] = useState(null);
   const { openNotes, getEntitySummary } = usePulseNotes();
 
+  const maxBudgetYearIdx = Math.max(0, (data?.years?.length || (years.length > 1 ? years.length - 1 : 3)) - 1);
+
   const defaultYearIdx = useMemo(() => {
     if (allFYData?.currentYearIdx !== undefined && allFYData.currentYearIdx > 0) {
-      return Math.min(2, Math.max(0, allFYData.currentYearIdx - 1));
+      return Math.min(maxBudgetYearIdx, Math.max(0, allFYData.currentYearIdx - 1));
     }
     if (data?.currentYearIdx !== undefined) {
-      return Math.min(2, Math.max(0, data.currentYearIdx));
+      return Math.min(maxBudgetYearIdx, Math.max(0, data.currentYearIdx));
     }
-    return 1; // Default to Year 2 (FY27)
-  }, [allFYData?.currentYearIdx, data?.currentYearIdx]);
+    return 1; // Default to Year 2
+  }, [allFYData?.currentYearIdx, data?.currentYearIdx, maxBudgetYearIdx]);
 
   const selectedYearIdx = userYearIdx !== null ? userYearIdx : defaultYearIdx;
 
@@ -63,7 +65,7 @@ export default function BudgetVarianceView({
     if (fyFromPerf) return fyFromPerf;
     const fyFromKeyData = keyData?.outgoings?.fyLabels?.[selectedYearIdx + 1];
     if (fyFromKeyData) return fyFromKeyData;
-    return selectedYearIdx === 0 ? "FY26" : selectedYearIdx === 1 ? "FY27" : "FY28";
+    return `FY${26 + selectedYearIdx}`;
   }, [data, selectedYearIdx, allFYData, keyData]);
 
   // Default to previous calendar month
@@ -102,7 +104,7 @@ export default function BudgetVarianceView({
     return s;
   };
 
-  const maxYearIdx = years.length > 1 ? Math.min(2, years.length - 2) : 2;
+  const maxYearIdx = maxBudgetYearIdx;
   const canGoLeft = viewMode === "month" ? (selectedMonthIdx > 0 || selectedYearIdx > 0) : selectedYearIdx > 0;
   const canGoRight = viewMode === "month" ? (selectedMonthIdx < months.length - 1 || selectedYearIdx < maxYearIdx) : selectedYearIdx < maxYearIdx;
 
@@ -181,7 +183,7 @@ export default function BudgetVarianceView({
   const cleanStr = (s) => String(s || "").toLowerCase().replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
 
   // Budget metric getter
-  const blkStart = selectedYearIdx === 0 ? 6 : (selectedYearIdx === 1 ? 21 : 36);
+  const blkStart = 6 + selectedYearIdx * 15;
   const resolveBudRowIdx = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
     let effectiveRowIdx = rawRowIdx;
     const matchesRow = (r) => {

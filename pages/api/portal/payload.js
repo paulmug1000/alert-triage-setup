@@ -76,7 +76,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: PORTAL_L1_TTL_SECS,
       redisTtlSecs: PORTAL_REDIS_TTL_SECS,
-      isValidPayload: (p) => p && (p.hasBudget !== undefined || p.clientInfo?.hasBudget !== undefined),
+      isValidPayload: (p) => p && p._horizonV === 2 && (p.hasBudget !== undefined || p.clientInfo?.hasBudget !== undefined),
       fetchFreshFn: async () => {
         const freshSheets = sheets || (await getSheetsClient());
         const built = await fetchAndBuildPortalHomeAndPerformance(

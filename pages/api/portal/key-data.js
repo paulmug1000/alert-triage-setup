@@ -7,6 +7,7 @@ import { parseMoney, formatMoney } from "../../../services/deepDiveHelper.js";
 import { isPlaceholderExpense, isJobCostingStyle, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { getClients } from "../../../services/workspaces.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
+import { getPortalRollingHorizon, buildHorizonKeyDataOverlay } from "../../../services/portalHorizonAdapter.js";
 import {
   getClientRelationalJobsLookup,
   preloadClientRelationalJobsBundle,
@@ -278,6 +279,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: KEYDATA_CACHE_TTL_SECS,
       redisTtlSecs: KEYDATA_REDIS_TTL_SECS,
+      isValidPayload: (p) => Boolean(p && p._horizonV === 2 && p.outgoingsMeta),
       fetchFreshFn: () =>
         buildPortalKeyDataPayload({
           sheets,
@@ -1605,6 +1607,7 @@ export async function buildPortalKeyDataPayload({
   }
 
   const keyDataPayload = {
+    _horizonV: 2,
     _cachedAt: new Date().toISOString(),
     outgoingsMeta,
     jobs: {
@@ -1722,6 +1725,17 @@ export async function buildPortalKeyDataPayload({
       contractorDayRate,
     },
   };
+
+  if ((useRelationalInputReads || useRelFinReads) && sbCtx?.clientId && forceInputMode !== "grid" && forceFinMode !== "grid") {
+    const rolling = await getPortalRollingHorizon(sbCtx).catch(() => null);
+    if (rolling) {
+      return buildHorizonKeyDataOverlay(rolling, keyDataPayload, {
+        currencySymbol,
+        thousandsSeparator,
+        isSenior: false,
+      });
+    }
+  }
 
   return keyDataPayload;
 }

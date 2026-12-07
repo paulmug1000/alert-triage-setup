@@ -3,6 +3,15 @@
  * Universal Math Engine & Deep Dive Aggregation matching client-GAS-scripts/WebApp.html
  */
 
+export function getSortedYearNums_(obj) {
+  if (!obj || typeof obj !== "object") return [1, 2, 3];
+  const nums = Object.keys(obj)
+    .map((k) => Number(k))
+    .filter((n) => Number.isInteger(n) && n >= 1)
+    .sort((a, b) => a - b);
+  return nums.length > 0 ? nums : [1, 2, 3];
+}
+
 export function getCurrencySymbol(customSymbol) {
   if (customSymbol && typeof customSymbol === "string" && customSymbol.trim()) return customSymbol.trim();
   if (typeof window !== "undefined") {
@@ -573,7 +582,7 @@ export const DeepDiveEngine = {
       let foundC = -1;
 
       if (headersObj) {
-        for (const y of [1, 2, 3]) {
+        for (const y of getSortedYearNums_(headersObj)) {
           const hList = headersObj[y] || [];
           for (let c = 0; c < hList.length; c++) {
             const hd = DeepDiveEngine.parseHeaderDate(hList[c]);
@@ -1108,7 +1117,7 @@ export const CashDeepDiveEngine = {
     const cached = this._headerYmCache.get(headersObj);
     if (cached) return cached;
     const map = new Map();
-    for (const y of [1, 2, 3]) {
+    for (const y of getSortedYearNums_(headersObj)) {
       const hdrs = headersObj[y] || [];
       for (let c = 0; c < hdrs.length; c++) {
         const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
@@ -1226,7 +1235,7 @@ export const CashDeepDiveEngine = {
         // Gather all overhead bills from Row 300 across all months (used for authentic accounting category matching)
         const allOverheadTxns = [];
         const txnsByMonth = keyData.outgoings?.transactionsByMonth || {};
-        for (const y of [1, 2, 3]) {
+        for (const y of getSortedYearNums_(txnsByMonth)) {
           const yList = txnsByMonth[y] || [];
           for (let c = 0; c < yList.length; c++) {
             const mList = yList[c] || [];
@@ -1611,7 +1620,7 @@ export const CashDeepDiveEngine = {
         }
       }
 
-      if (yearToRead >= 1 && yearToRead <= 3) {
+      if (yearToRead >= 1 && (row.rawAllocations?.[yearToRead] || row.allocations?.[yearToRead])) {
         const allocs = row.rawAllocations?.[yearToRead] || row.allocations?.[yearToRead] || [];
         const rawVal = allocs[colToRead] || 0;
         let amount = parseMoney(rawVal);
@@ -1807,7 +1816,7 @@ export function buildDeepDiveData({
       let foundC = (mIdx + i) % 12;
       const hdrSource = keyData.nbtofind?.headers || keyData.outgoings?.headers;
       if (hdrSource) {
-        for (const y of [1, 2, 3]) {
+        for (const y of getSortedYearNums_(hdrSource)) {
           const hdrs = hdrSource[y] || [];
           for (let c = 0; c < hdrs.length; c++) {
             const hd = DeepDiveEngine.parseHeaderDate(hdrs[c]);
@@ -1958,7 +1967,7 @@ export function buildDeepDiveData({
         } else if (!isDel && keyData.outgoingsMeta.salariesNonDel?.[foundYIdx]) {
           actualSalaries += parseMoney(keyData.outgoingsMeta.salariesNonDel[foundYIdx][foundMIdx]);
         }
-      } else if (!keyData.outgoings?.headers && yearIndex >= 1 && yearIndex <= 3) {
+      } else if (!keyData.outgoings?.headers && yearIndex >= 1) {
         // Fallback to yearIndex - 1 and (mIdx + i) when headers are absent
         const fallbackY = yearIndex - 1;
         const fallbackM = (mIdx + i) % 12;
@@ -2109,7 +2118,7 @@ export function buildDeepDiveData({
       if (keyData.outgoings?.headers) {
         const mHit = outgHeaderYmMap.get(`${currDate.getFullYear()}-${currDate.getMonth()}`);
         if (mHit) { foundYIdx = mHit.y - 1; foundMIdx = mHit.c; }
-      } else if (yearIndex >= 1 && yearIndex <= 3) {
+      } else if (yearIndex >= 1) {
         foundYIdx = yearIndex - 1;
         foundMIdx = (mIdx + i) % 12;
       }
@@ -2912,9 +2921,10 @@ export function buildPmaExpensesOutgoingsAdapter(expensesData, thousandsSeparato
   if (!expensesData) return null;
 
   const fyConfigs = Array.isArray(expensesData.fyConfigs) ? expensesData.fyConfigs : [];
+  const fyCount = Math.max(3, fyConfigs.length);
   const headers = {};
   const reconciledMonths = {};
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < fyCount; i++) {
     const yearNum = i + 1;
     const cols = fyConfigs[i]?.monthCols || [];
     headers[yearNum] = cols.map((m) => m.label || "");
@@ -2924,24 +2934,21 @@ export function buildPmaExpensesOutgoingsAdapter(expensesData, thousandsSeparato
   const expenses = (expensesData.expenses || [])
     .filter((e) => e && e.isPopulated)
     .map((e) => {
-      const m1 = e.fyData?.fy1?.months || [];
-      const m2 = e.fyData?.fy2?.months || [];
-      const m3 = e.fyData?.fy3?.months || [];
+      const allocations = {};
+      const rawAllocations = {};
+      for (let i = 0; i < fyCount; i++) {
+        const yearNum = i + 1;
+        const mArr = e.fyData?.[`fy${yearNum}`]?.months || [];
+        allocations[yearNum] = mArr.map((m) => m.value);
+        rawAllocations[yearNum] = mArr.map((m) => parseMoney(m.value, thousandsSeparator));
+      }
       return {
         rowNumber: e.sheetRow,
         name: e.category,
         isDelivery: Boolean(e.isDelivery),
         isSystemRow: Boolean(e.isSystemRow),
-        allocations: {
-          1: m1.map((m) => m.value),
-          2: m2.map((m) => m.value),
-          3: m3.map((m) => m.value),
-        },
-        rawAllocations: {
-          1: m1.map((m) => parseMoney(m.value, thousandsSeparator)),
-          2: m2.map((m) => parseMoney(m.value, thousandsSeparator)),
-          3: m3.map((m) => parseMoney(m.value, thousandsSeparator)),
-        },
+        allocations,
+        rawAllocations,
       };
     });
 

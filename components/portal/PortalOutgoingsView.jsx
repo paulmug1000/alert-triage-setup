@@ -111,9 +111,7 @@ function buildInlineContractorBlocks(existingBlocks = [], newAmount, contractor,
 }
 
 function getContractorColLetter(year, mIdx) {
-  let colIndex = 6 + mIdx; // Year 1: cols G-R (6 to 17)
-  if (year === 2) colIndex = 21 + mIdx; // Year 2: cols V-AG (21 to 32)
-  else if (year === 3) colIndex = 36 + mIdx; // Year 3: cols AK-AV (36 to 47)
+  const colIndex = 6 + (Math.max(1, Number(year) || 1) - 1) * 15 + mIdx; // Year 1: 6..17, Year 2: 21..32, Year 3: 36..47, Year 4+: +15 cols each
 
   let temp, letter = "";
   let c = colIndex + 1;
@@ -260,14 +258,26 @@ export default function PortalOutgoingsView({
 
   const fyLabels = useMemo(() => {
     if (outgoingsData?.fyLabels) return outgoingsData.fyLabels;
-    const getFy = (yr) => {
+    const hdrKeys = Object.keys(outgoingsData?.headers || {})
+      .map(Number)
+      .filter((n) => Number.isInteger(n) && n >= 1)
+      .sort((a, b) => a - b);
+    const years = hdrKeys.length > 0 ? hdrKeys : [1, 2, 3];
+    const out = {};
+    years.forEach((yr) => {
       const hdrs = outgoingsData?.headers?.[yr] || [];
       const last = hdrs[hdrs.length - 1] || hdrs[0];
       const m = String(last).match(/(\d{2,4})/);
-      return m ? `FY${m[1].slice(-2)}` : `FY${24 + yr}`;
-    };
-    return { 1: getFy(1), 2: getFy(2), 3: getFy(3) };
+      out[yr] = m ? `FY${m[1].slice(-2)}` : `FY${24 + yr}`;
+    });
+    return out;
   }, [outgoingsData]);
+
+  const maxOutgoingsYear = useMemo(() => {
+    const k1 = Object.keys(outgoingsData?.headers || {}).length;
+    const k2 = Object.keys(fyLabels || {}).length;
+    return Math.max(3, k1, k2);
+  }, [outgoingsData?.headers, fyLabels]);
 
   const itemsList = useMemo(() => {
     if (!outgoingsData) return [];
@@ -1745,16 +1755,16 @@ export default function PortalOutgoingsView({
             <button
               type="button"
               onClick={() => {
-                setSelectedYear((prev) => Math.min(3, prev + 1));
+                setSelectedYear((prev) => Math.min(maxOutgoingsYear, prev + 1));
                 setIsEditing(false);
                 setActiveContractorCell(null);
                 inlineContractorEditRef.current = null;
                 setInlineContractorEdit(null);
               }}
-              disabled={selectedYear >= 3}
+              disabled={selectedYear >= maxOutgoingsYear}
               aria-label="Next year"
               title="Next year"
-              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < 3 ? "#0047AB" : "#94a3b8", cursor: selectedYear < 3 ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+              style={{ width: "26px", height: "26px", border: "none", borderRadius: "4px", background: "transparent", color: selectedYear < maxOutgoingsYear ? "#0047AB" : "#94a3b8", cursor: selectedYear < maxOutgoingsYear ? "pointer" : "default", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
             >
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><polyline points="9 18 15 12 9 6" /></svg>
             </button>

@@ -327,3 +327,116 @@ test("Direct costs matching resolves supplier name from type when bank payee is 
   assert.equal(varSummary.items[0].clientOrPayee, "J1 Technology Ltd");
   assert.equal(varSummary.items[0].ref, "00069");
 });
+
+test("Direct costs card display shows vendor name, bill description, job context, and date + job type footer", () => {
+  const retainerDc = {
+    client: "Yondr | Editorial",
+    job: "Editorial work - Oct 2026",
+    type: "Time For Copywriters (Bill)",
+    ref: "Retainer",
+    expDate: "30-Nov-26",
+    amount: "935",
+    status: "Paid",
+  };
+  assert.deepEqual(getPulseCardDisplay(retainerDc, "direct_costs"), {
+    header: "Time For Copywriters",
+    subtext: "Bill",
+    context: "Yondr | Editorial — Editorial work - Oct 2026",
+  });
+  assert.equal(formatPulseRefLabel(retainerDc, "direct_costs", "Direct cost"), "30-Nov-26 • Retainer");
+
+  const projectDc = {
+    client: "Placefirst",
+    job: "Oxfordshire | Nuneaton | Edinburgh",
+    type: "Lucidity (Copywriting - Placefirst - PF2610-02 - Oxford Listings)",
+    ref: "Project",
+    expDate: "30-Nov-26",
+    amount: "644",
+    status: "Paid",
+  };
+  assert.deepEqual(getPulseCardDisplay(projectDc, "direct_costs"), {
+    header: "Lucidity",
+    subtext: "Copywriting - Placefirst - PF2610-02 - Oxford Listings",
+    context: "Placefirst — Oxfordshire | Nuneaton | Edinburgh",
+  });
+  assert.equal(formatPulseRefLabel(projectDc, "direct_costs", "Direct cost"), "30-Nov-26 • Project");
+
+  const genericPlaceholder = {
+    client: "Haines",
+    job: "Campaign retainer (Sep 2026-)",
+    type: "Placeholder Entry - Retainer Direct Cost",
+    ref: "",
+    expDate: "19-Nov-26",
+    amount: "910",
+    status: "",
+  };
+  assert.deepEqual(getPulseCardDisplay(genericPlaceholder, "direct_costs"), {
+    header: "Haines — Campaign retainer (Sep 2026-)",
+    subtext: "Placeholder Entry - Retainer Direct Cost",
+    context: "",
+  });
+  assert.equal(formatPulseRefLabel(genericPlaceholder, "direct_costs", "Direct cost"), "19-Nov-26");
+});
+
+test("Contractors card display and matching handle explicit vendor, aliases, multi-space QB format, No Desc, and placeholders", () => {
+  // Explicit vendor with unstructured custom description
+  const explicitVendorItem = {
+    client: "",
+    job: "",
+    vendor: "Contractor A",
+    description: "Later Rec Entry",
+    ref: "APP-LATE-REC",
+    payDate: "25-Nov-26",
+    amount: "£600.00",
+    status: "Paid",
+  };
+  assert.deepEqual(getPulseCardDisplay(explicitVendorItem, "contractors"), {
+    header: "Contractor A",
+    subtext: "Later Rec Entry",
+    context: "",
+  });
+  const bankMatch = buildAlignedComparison(
+    [{ date: "25-Nov-26", payee: "Contractor A", particulars: "Nov bill", ref: "", outAmt: "£600.00" }],
+    [explicitVendorItem],
+    { type: "contractors" }
+  );
+  assert.equal(bankMatch.matchedPairs.length, 1);
+  assert.equal(bankMatch.matchedPairs[0].matchType, "amt_name_date");
+
+  // Structured description takes precedence over noisy alias vendor name
+  assert.deepEqual(
+    getPulseCardDisplay(
+      { client: "", job: "", vendor: "Scott Coello - Cribble", description: "Cribble (Production: Animatic)" },
+      "contractors"
+    ),
+    { header: "Cribble", subtext: "Production: Animatic", context: "" }
+  );
+
+  // QuickBooks multi-space padded description
+  assert.deepEqual(
+    parseContractorDescription("Flavia FC         ANRPR 135"),
+    { vendorName: "Flavia FC", detail: "ANRPR 135" }
+  );
+
+  // "No Desc" formats
+  assert.deepEqual(parseContractorDescription("Noughts & Ones (No Desc)"), { vendorName: "Noughts & Ones", detail: "" });
+  assert.deepEqual(parseContractorDescription("No Desc (J1 Technology Ltd)"), { vendorName: "J1 Technology Ltd", detail: "" });
+
+  // Contractor placeholder entry + synthetic ref suppressed in footer
+  const contractorPlaceholder = {
+    client: "",
+    job: "",
+    vendor: "Maria Boggi",
+    description: "Placeholder Entry - Maria Boggi",
+    ref: "PLACE-EXP-Apr-25-Maria-3305",
+    payDate: "28-Nov-26",
+    amount: "560",
+    status: "",
+  };
+  assert.deepEqual(getPulseCardDisplay(contractorPlaceholder, "contractors"), {
+    header: "Maria Boggi",
+    subtext: "Placeholder entry",
+    context: "",
+  });
+  assert.equal(formatPulseRefLabel(contractorPlaceholder, "contractors", "Contractor bill"), "28-Nov-26");
+});

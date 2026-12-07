@@ -39,6 +39,7 @@ import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
 import { hydrateLiveReconPeriodGrid } from "./relationalReconLiveService.js";
 import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterComparisonService.js";
 import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransactionsMerge.js";
+import { parseContractorDescription } from "../utils/cashflowComparisonHelpers.js";
 
 
 // Google Sheets light green 3 (used on Incredibble Cash tab)
@@ -854,11 +855,13 @@ export async function getCashflowReconData({
         reconError = `Reconciliation period '${reconTabName}' not found (available periods: ${availableReconTabs.filter(t => /^\d{4}$/.test(t)).join(", ") || "none"}). Click 'Create period' to auto-provision.`;
       } else {
         let reconTabRec = null;
+        let reconHydrationMeta = null;
         let vRanges = [];
         if (useSqlReconData) {
           reconTabRec = reconstructRelationalReconTabFromBundle(reconBundle, reconTabName);
           if (reconTabRec?.values_grid && useRelFinReads) {
             try {
+              reconHydrationMeta = {};
               hydrateLiveReconPeriodGrid({
                 monthKey: reconTabName,
                 valuesGrid: reconTabRec.values_grid,
@@ -870,6 +873,7 @@ export async function getCashflowReconData({
                 jobsBundle: prefetchedJobsBundle,
                 inputsBundle: prefetchedInputsBundle,
                 tenantKeyInfo: finPrefetch?.kiCtx?.tki || null,
+                outMeta: reconHydrationMeta,
               });
             } catch (hydrateErr) {
               console.warn(`[cashflowReconService] Live relational recon hydration warning (${clientName}/${reconTabName}):`, hydrateErr?.message);
@@ -1268,13 +1272,18 @@ export async function getCashflowReconData({
               manual: r[7] || ""
             });
           }
-          const hasPulseData = (r[9] || r[10] || r[13]) && !isFormulaError(r[9]) && !isFormulaError(r[10]) && !isFormulaError(r[13]);
+          const hasPulseData = (r[9] || r[10] || r[11] || r[13]) && !isFormulaError(r[9]) && !isFormulaError(r[10]) && !isFormulaError(r[13]);
           if (hasPulseData) {
+            const meta = reconHydrationMeta?.contractorRows?.[i] || null;
+            const rawDesc = r[11] || meta?.description || "";
+            const parsedContr = parseContractorDescription(rawDesc);
+            const vendor = meta?.vendor || parsedContr.vendorName || "";
             contrPulse.push({
               rowNum: i + 5,
               client: r[9] || "",
               job: r[10] || "",
-              description: r[11] || "",
+              vendor,
+              description: rawDesc,
               ref: r[12] || "",
               amount: r[13] || "",
               payDate: r[14] || "",
@@ -1307,13 +1316,21 @@ export async function getCashflowReconData({
               manual: r[7] || ""
             });
           }
-          const hasPulseData = (r[9] || r[10] || r[13]) && !isFormulaError(r[9]) && !isFormulaError(r[10]) && !isFormulaError(r[13]);
+          const hasPulseData = (r[9] || r[10] || r[11] || r[13]) && !isFormulaError(r[9]) && !isFormulaError(r[10]) && !isFormulaError(r[13]);
           if (hasPulseData) {
+            const meta = reconHydrationMeta?.directCostRows?.[i] || null;
+            const rawDesc = r[11] || meta?.description || "";
+            const parsedDc = parseContractorDescription(rawDesc);
+            const rawRef = String(r[12] || "").trim();
+            const jobType = meta?.jobType || (["project", "retainer"].includes(rawRef.toLowerCase()) ? rawRef : "");
             dcPulse.push({
               rowNum: i + 49,
               client: r[9] || "",
               job: r[10] || "",
+              vendor: parsedDc.vendorName || "",
+              description: rawDesc,
               type: r[11] || "",
+              jobType,
               ref: r[12] || "",
               amount: r[13] || "",
               expDate: r[14] || "",

@@ -426,6 +426,7 @@ export function hydrateLiveReconPeriodGrid({
   jobsBundle = null,
   inputsBundle = null,
   tenantKeyInfo = null,
+  outMeta = null,
 } = {}) {
   const rangeInfo = parseReconMonthKeyToDateRange(monthKey);
   if (!rangeInfo || !Array.isArray(valuesGrid)) return valuesGrid;
@@ -653,6 +654,7 @@ export function hydrateLiveReconPeriodGrid({
 
     const invBuckets = new Map();
     const dcBuckets = new Map();
+    const dcMetaBuckets = new Map();
     const pushBucketRow_ = (bucketMap, slotIdx, row) => {
       const k = Number.isInteger(slotIdx) && slotIdx >= 0 ? slotIdx : 0;
       if (!bucketMap.has(k)) bucketMap.set(k, []);
@@ -705,6 +707,11 @@ export function hydrateLiveReconPeriodGrid({
             paySer,
             rawExp?.status ?? "",
           ]);
+          pushBucketRow_(dcMetaBuckets, slotIdx, {
+            description: desc.trim(),
+            externalAppId: str_(rawExp?.external_app_id),
+            jobType: vec.isChildRow ? "" : str_(vec.jobType),
+          });
         }
       }
     }
@@ -726,6 +733,9 @@ export function hydrateLiveReconPeriodGrid({
       startCol0: 54,
       hasManualCol: false,
     });
+    if (outMeta && typeof outMeta === "object") {
+      outMeta.directCostRows = flattenBuckets_(dcMetaBuckets).slice(0, MAX_DIRECT_COST_BREAKDOWN_ROWS);
+    }
   }
 
   // Pulse side: Contractors from OutgNotes contractor entries + outgoing items
@@ -737,7 +747,7 @@ export function hydrateLiveReconPeriodGrid({
       fyCalendar,
     });
 
-    const monthContractors = scheduleEntries
+    const sortedMonthContractors = scheduleEntries
       .map((se, origIdx) => ({ se, origIdx }))
       .filter(({ se }) => se.paySerial >= startSerial && se.paySerial <= endSerial)
       .sort((a, b) => {
@@ -745,16 +755,17 @@ export function hydrateLiveReconPeriodGrid({
         const rb = b.se.recSerial ?? Number.MAX_SAFE_INTEGER;
         if (ra !== rb) return ra - rb;
         return a.origIdx - b.origIdx;
-      })
-      .map(({ se }) => [
-        "",
-        "",
-        se.description || se.contractorName || "",
-        se.externalAppId || "",
-        round2_(se.grossAmount || 0),
-        se.paySerial,
-        se.status || "",
-      ]);
+      });
+
+    const monthContractors = sortedMonthContractors.map(({ se }) => [
+      "",
+      "",
+      se.description || se.contractorName || "",
+      se.externalAppId || "",
+      round2_(se.grossAmount || 0),
+      se.paySerial,
+      se.status || "",
+    ]);
 
     writePulseBreakdownSide_(valuesGrid, monthContractors, {
       startRow0: 4,
@@ -762,6 +773,15 @@ export function hydrateLiveReconPeriodGrid({
       startCol0: 54,
       hasManualCol: true,
     });
+    if (outMeta && typeof outMeta === "object") {
+      outMeta.contractorRows = sortedMonthContractors
+        .slice(0, MAX_CONTRACTOR_BREAKDOWN_ROWS)
+        .map(({ se }) => ({
+          vendor: str_(se.contractorName),
+          description: str_(se.description),
+          externalAppId: str_(se.externalAppId),
+        }));
+    }
   }
 
   return valuesGrid;

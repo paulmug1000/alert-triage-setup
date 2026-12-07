@@ -41,9 +41,25 @@ export function formatDateDMmmYy(val) {
 }
 
 const UUID_REF_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:-\d+)?$/i;
+const PLACEHOLDER_REF_RE = /^(?:PLACE|MANUAL|UNRECON)[-_]/i;
+const GENERIC_DC_PLACEHOLDER_RE = /^Placeholder Entry\s*[-–—]\s*(?:Project|Retainer)\s+Direct\s+Cost$/i;
+const PLACEHOLDER_VENDOR_RE = /^Placeholder Entry\s*[-–—]\s*(.+)$/i;
 
 export function isUuidLikeRef(val) {
   return Boolean(val && UUID_REF_RE.test(String(val).trim()));
+}
+
+export function isPlaceholderRef(val) {
+  return Boolean(val && PLACEHOLDER_REF_RE.test(String(val).trim()));
+}
+
+function isNoDescToken_(s) {
+  return String(s || "").trim().toLowerCase() === "no desc";
+}
+
+function isJobTypeToken_(s) {
+  const low = String(s || "").trim().toLowerCase();
+  return low === "project" || low === "retainer";
 }
 
 export function getPulseBaseBillUuid(val) {
@@ -52,13 +68,34 @@ export function getPulseBaseBillUuid(val) {
   return m ? m[1].toLowerCase() : null;
 }
 
-/**
- * Splits `"<Vendor Name> (<Bill description>)"` in linear time, handling nested
- * parentheses in the detail as well as vendor names containing parentheses.
- */
-export function parseContractorDescription(rawDesc) {
+function parseStructuredVendorDesc_(rawDesc) {
   const str = String(rawDesc || "").trim();
-  if (!str) return { vendorName: "", detail: "" };
+  if (!str) return { vendorName: "", detail: "", structured: false };
+
+  if (GENERIC_DC_PLACEHOLDER_RE.test(str)) {
+    return { vendorName: "", detail: str, structured: true };
+  }
+
+  const placeholderVendorMatch = PLACEHOLDER_VENDOR_RE.exec(str);
+  if (placeholderVendorMatch) {
+    return {
+      vendorName: placeholderVendorMatch[1].trim(),
+      detail: "Placeholder entry",
+      structured: true,
+    };
+  }
+
+  const splitParensResult = (rawV, rawD) => {
+    const v = String(rawV || "").trim();
+    const d = String(rawD || "").trim();
+    if (isNoDescToken_(v) && d) {
+      return { vendorName: d, detail: "", structured: true };
+    }
+    if (isNoDescToken_(d)) {
+      return { vendorName: v, detail: "", structured: true };
+    }
+    return { vendorName: v, detail: d, structured: true };
+  };
 
   if (str.endsWith(")")) {
     let depth = 0;
@@ -78,7 +115,7 @@ export function parseContractorDescription(rawDesc) {
     if (matchIdx > 0 && /\s/.test(str[matchIdx - 1])) {
       const vendorName = str.slice(0, matchIdx).trim();
       const detail = str.slice(matchIdx + 1, str.length - 1).trim();
-      if (vendorName) return { vendorName, detail };
+      if (vendorName) return splitParensResult(vendorName, detail);
     }
   }
 
@@ -87,18 +124,63 @@ export function parseContractorDescription(rawDesc) {
     const vendorName = str.slice(0, openIdx).trim();
     const rawDetail = str.slice(openIdx + 2).trim();
     const detail = rawDetail.endsWith(")") ? rawDetail.slice(0, -1).trim() : rawDetail;
-    if (vendorName) return { vendorName, detail };
+    if (vendorName) return splitParensResult(vendorName, detail);
   }
 
-  return { vendorName: str, detail: "" };
+  // QuickBooks multi-space padded format: e.g. "Flavia FC         ANRPR 135"
+  const multiSpaceMatch = /^(\S[^\r\n]*?)\s{3,}(\S[^\r\n]*)$/.exec(str);
+  if (multiSpaceMatch) {
+    const v = multiSpaceMatch[1].trim();
+    const d = multiSpaceMatch[2].trim();
+    if (v) {
+      return {
+        vendorName: v,
+        detail: isNoDescToken_(d) ? "" : d,
+        structured: true,
+      };
+    }
+  }
+
+  if (isNoDescToken_(str)) {
+    return { vendorName: "", detail: "", structured: true };
+  }
+
+  return { vendorName: str, detail: "", structured: false };
+}
+
+/**
+ * Splits `"<Vendor Name> (<Bill description>)"` in linear time, handling nested
+ * parentheses in the detail as well as vendor names containing parentheses.
+ */
+export function parseContractorDescription(rawDesc) {
+  const { vendorName, detail } = parseStructuredVendorDesc_(rawDesc);
+  return { vendorName, detail };
 }
 
 export function formatPulseRefLabel(p, type = "revenue", fallback = "Pulse item") {
   const ref = String(p?.ref || "").trim();
-  if (ref && !isUuidLikeRef(ref)) {
-    return type === "contractors" ? `Bill ${ref}` : `Inv ${ref}`;
-  }
   const dateStr = formatDateDMmmYy(p?.payDate || p?.expDate || p?.date);
+
+  if (type === "direct_costs") {
+    if (ref && isJobTypeToken_(ref)) {
+      return [dateStr, ref].filter(Boolean).join(" • ") || fallback;
+    }
+    if (ref && !isUuidLikeRef(ref) && !PLACEHOLDER_REF_RE.test(ref)) {
+      return `Bill ${ref}`;
+    }
+    return dateStr || fallback;
+  }
+
+  if (type === "contractors") {
+    if (ref && !isUuidLikeRef(ref) && !PLACEHOLDER_REF_RE.test(ref)) {
+      return `Bill ${ref}`;
+    }
+    return dateStr || fallback;
+  }
+
+  if (ref && !isUuidLikeRef(ref)) {
+    return `Inv ${ref}`;
+  }
   if (dateStr) return dateStr;
   return fallback;
 }
@@ -106,25 +188,75 @@ export function formatPulseRefLabel(p, type = "revenue", fallback = "Pulse item"
 export function getPulseCardDisplay(p, type = "revenue") {
   const rawClient = String(p?.client || "").trim();
   const rawJob = String(p?.job || "").trim();
-  const rawDesc = String(p?.description || "").trim();
+  const rawVendor = String(p?.vendor || "").trim();
+  const jobContext = [rawClient, rawJob].filter(Boolean).join(" — ");
 
   if (type === "contractors") {
-    if (rawClient) {
-      return { header: rawClient, subtext: rawDesc || rawJob || "" };
+    const rawDesc = String(p?.description || "").trim();
+    const parsed = parseStructuredVendorDesc_(rawDesc);
+    let vendor = "";
+    let detail = "";
+    if (parsed.structured) {
+      vendor = parsed.vendorName || rawVendor;
+      detail = parsed.detail;
+    } else if (rawVendor) {
+      vendor = rawVendor;
+      detail = rawDesc && rawDesc.toLowerCase() !== rawVendor.toLowerCase() ? rawDesc : "";
+    } else {
+      vendor = parsed.vendorName;
+      detail = parsed.detail;
     }
-    const { vendorName, detail } = parseContractorDescription(rawDesc);
+
+    if (rawClient) {
+      if ((parsed.structured && vendor) || rawVendor) {
+        return { header: vendor || rawVendor, subtext: detail, context: jobContext };
+      }
+      return { header: rawClient, subtext: rawDesc || rawJob || "", context: "" };
+    }
     return {
-      header: vendorName || rawJob || "Contractor payment",
-      subtext: detail || (vendorName ? rawJob : ""),
+      header: vendor || rawJob || "Contractor payment",
+      subtext: detail || (vendor ? rawJob : ""),
+      context: "",
+    };
+  }
+
+  if (type === "direct_costs") {
+    const rawDesc = String(p?.description || p?.type || "").trim();
+    const parsed = parseStructuredVendorDesc_(rawDesc);
+    let vendor = "";
+    let detail = "";
+    if (parsed.structured) {
+      vendor = parsed.vendorName;
+      if (!vendor && rawVendor && !GENERIC_DC_PLACEHOLDER_RE.test(rawVendor)) {
+        vendor = rawVendor;
+      }
+      detail = parsed.detail;
+    } else if (rawVendor && !GENERIC_DC_PLACEHOLDER_RE.test(rawVendor)) {
+      vendor = rawVendor;
+      detail = rawDesc && rawDesc.toLowerCase() !== rawVendor.toLowerCase() ? rawDesc : "";
+    } else {
+      vendor = parsed.vendorName;
+      detail = parsed.detail;
+    }
+
+    if (vendor) {
+      const context = jobContext && jobContext.toLowerCase() !== vendor.toLowerCase() ? jobContext : "";
+      return { header: vendor, subtext: detail, context };
+    }
+    return {
+      header: jobContext || "Direct cost",
+      subtext: detail || "",
+      context: "",
     };
   }
 
   if (rawClient && rawJob) {
-    return { header: `${rawClient} — ${rawJob}`, subtext: "" };
+    return { header: `${rawClient} — ${rawJob}`, subtext: "", context: "" };
   }
   return {
-    header: rawClient || rawJob || (type === "direct_costs" ? "Direct cost" : "Pulse item"),
+    header: rawClient || rawJob || "Pulse item",
     subtext: "",
+    context: "",
   };
 }
 
@@ -207,9 +339,11 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
   };
 
   const getPulseRef = (p) => {
-    if (!p.ref || isUuidLikeRef(p.ref)) return null;
-    const refs = extractCandidateRefs(p.ref);
-    return refs.length > 0 ? refs[0] : String(p.ref).trim().replace(/\D/g, "") || String(p.ref).trim();
+    const rawRef = String(p?.ref || "").trim();
+    if (!rawRef || isUuidLikeRef(rawRef) || PLACEHOLDER_REF_RE.test(rawRef)) return null;
+    if (type === "direct_costs" && isJobTypeToken_(rawRef)) return null;
+    const refs = extractCandidateRefs(rawRef);
+    return refs.length > 0 ? refs[0] : rawRef.replace(/\D/g, "") || rawRef;
   };
 
   const hasExplicitRefToken = (b, refStr) => {
@@ -247,18 +381,24 @@ export function buildAlignedComparison(bankItems = [], pulseItems = [], options 
 
   const getPulseMatchNames = (p) => {
     const names = [];
-    const client = String(p?.client || "").trim();
-    if (client) names.push(client);
+    const addUniqueName = (val) => {
+      const s = String(val || "").trim();
+      if (s && !names.includes(s)) names.push(s);
+    };
 
-    if (type === "contractors") {
-      const { vendorName } = parseContractorDescription(p?.description);
-      if (vendorName && !names.includes(vendorName)) {
-        names.push(vendorName);
-      }
-    } else if (type === "direct_costs") {
-      const { vendorName } = parseContractorDescription(p?.type || p?.description);
-      if (vendorName && !names.includes(vendorName)) {
-        names.push(vendorName);
+    const client = String(p?.client || "").trim();
+    if (client) addUniqueName(client);
+
+    if (type === "contractors" || type === "direct_costs") {
+      const descSource = type === "contractors" ? p?.description : (p?.description || p?.type);
+      const { vendorName } = parseContractorDescription(descSource);
+      addUniqueName(vendorName);
+
+      const explicitVendor = String(p?.vendor || "").trim();
+      if (explicitVendor && !GENERIC_DC_PLACEHOLDER_RE.test(explicitVendor)) {
+        addUniqueName(explicitVendor);
+        const strippedVendor = parseContractorDescription(explicitVendor).vendorName;
+        addUniqueName(strippedVendor);
       }
     }
     return names;
@@ -776,8 +916,9 @@ export function summarizeSettlementVariances(comparison, type = "revenue") {
     const hasPulseParty = Boolean(
       firstPulse &&
       (String(firstPulse.client || "").trim() ||
+        String(firstPulse.vendor || "").trim() ||
         (type === "contractors" && parseContractorDescription(firstPulse.description).vendorName) ||
-        (type === "direct_costs" && parseContractorDescription(firstPulse.type || firstPulse.description).vendorName))
+        (type === "direct_costs" && parseContractorDescription(firstPulse.description || firstPulse.type).vendorName))
     );
     const pulseHeader = hasPulseParty ? getPulseCardDisplay(firstPulse, type).header : "";
     const clientOrPayee = String(

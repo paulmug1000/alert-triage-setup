@@ -1290,6 +1290,7 @@ test("Live relational recon hydration builds Revenue (>56 rows), Contractors (Ou
     },
   ];
 
+  const hydrationMeta = {};
   hydrateLiveReconPeriodGrid({
     monthKey: "2611",
     valuesGrid: grid,
@@ -1297,6 +1298,26 @@ test("Live relational recon hydration builds Revenue (>56 rows), Contractors (Ou
     jobsBundle: { confirmedJobs, invoices, expenses, retainerPeriods: [] },
     inputsBundle: { outgoingItems, contractorEntries },
     tenantKeyInfo: { fy_start_date: apr25Serial, vat_rate: 0.2 },
+    outMeta: hydrationMeta,
+  });
+
+  // Out-of-band hydration metadata exposes explicit vendor + description + jobType without altering grid cells
+  assert.equal(hydrationMeta.contractorRows?.length, 2);
+  assert.deepEqual(hydrationMeta.contractorRows[0], {
+    vendor: "Contractor A",
+    description: "",
+    externalAppId: "APP-EARLY-REC",
+  });
+  assert.deepEqual(hydrationMeta.contractorRows[1], {
+    vendor: "Contractor A",
+    description: "Later Rec Entry",
+    externalAppId: "APP-LATE-REC",
+  });
+  assert.equal(hydrationMeta.directCostRows?.length, 1);
+  assert.deepEqual(hydrationMeta.directCostRows[0], {
+    description: "Subcontractor Print",
+    externalAppId: "",
+    jobType: "",
   });
 
   // Bank sides hydrated & stale Matched? IDs cleared

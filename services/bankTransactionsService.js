@@ -1629,7 +1629,7 @@ export async function enrichUnreconciledItemPredictions({
   });
 
   (knownContractors || []).forEach(c => {
-    const name = typeof c === "string" ? c : (c?.client || c?.job || c?.description || "");
+    const name = typeof c === "string" ? c : (c?.vendor || c?.client || c?.job || c?.description || "");
     if (name) recordPrimaryObservation(name, "", "", "Contractors", 3);
   });
 

@@ -6,6 +6,7 @@ import { sanitizeFormulaInput, getCanonicalAcSheetId, verifyUserAuthorizedForShe
 import { getAllClients, DEFAULT_AC_SHEET_ID } from "./workspaces.js";
 import { postGasWebAppLocked } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext, resolveClientSheetIdFromMaster } from "./masterEngineService.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
 import { addZeroBudgetCategoriesDirect } from "./relationalViewsService.js";
 import { syncVirtualMgmtRepGridNative } from "./masterSyncEngine.js";
 import {
@@ -15,6 +16,9 @@ import {
   loadMgmtRepTemplateStyles,
   formatSerialDateIfNumeric,
   parseA1RangeCoords,
+  normalizeOverheadCategoryKey,
+  buildOverheadCategoryAnchorKey,
+  parseAndNormalizeOverheadAnchorKey,
 } from "./mgmtRepEngine.js";
 import {
   buildJoinedTemplatesMap_,
@@ -1681,6 +1685,53 @@ export async function autoCompleteTaskByKeyword_(sheets, automationCommanderShee
 
 const ALIGNED_MGMTREP_B372_FORMULA = "=FILTER(INDEX(Outgoings!A125:BC228,0,G2),LEN(Outgoings!A125:A228)>0)";
 
+async function loadSavedOverheadCheckedSet_(clientName) {
+  const cleanName = String(clientName || "").trim();
+  if (!cleanName || FORBIDDEN_ALLOWLIST_KEYS.has(cleanName.toLowerCase())) return null;
+  const sb = getSupabaseAdmin();
+  if (!sb) return null;
+  try {
+    const { data: cfgRow, error } = await sb
+      .from("system_config")
+      .select("value")
+      .eq("key", EOM_REPORTING_STATE_KEY)
+      .maybeSingle();
+    if (error || !cfgRow?.value?.configsByClient) return null;
+    const confKey = findClientKeyCaseInsensitive_(cfgRow.value.configsByClient, cleanName);
+    if (!confKey || FORBIDDEN_ALLOWLIST_KEYS.has(confKey.toLowerCase())) return null;
+    const conf = cfgRow.value.configsByClient[confKey];
+    if (!conf || !Array.isArray(conf.overheadCheckedCategories)) return null;
+    return new Set(
+      conf.overheadCheckedCategories
+        .map(parseAndNormalizeOverheadAnchorKey)
+        .filter(Boolean)
+    );
+  } catch (err) {
+    console.warn("[loadSavedOverheadCheckedSet_] Supabase read warning:", err?.message || err);
+    return null;
+  }
+}
+
+function extractCategoryOverrideMap_(checkedCategoriesByName, checkboxOverrides) {
+  const map = new Map();
+  if (checkboxOverrides && typeof checkboxOverrides === "object" && !Array.isArray(checkboxOverrides)) {
+    for (const [k, v] of Object.entries(checkboxOverrides)) {
+      if (FORBIDDEN_ALLOWLIST_KEYS.has(k) || FORBIDDEN_ALLOWLIST_KEYS.has(String(k).toLowerCase())) continue;
+      if (/^\d+$/.test(String(k).trim())) continue;
+      const anchor = parseAndNormalizeOverheadAnchorKey(k);
+      if (anchor) map.set(anchor, Boolean(v));
+    }
+  }
+  if (checkedCategoriesByName && typeof checkedCategoriesByName === "object" && !Array.isArray(checkedCategoriesByName)) {
+    for (const [k, v] of Object.entries(checkedCategoriesByName)) {
+      if (FORBIDDEN_ALLOWLIST_KEYS.has(k) || FORBIDDEN_ALLOWLIST_KEYS.has(String(k).toLowerCase())) continue;
+      const anchor = parseAndNormalizeOverheadAnchorKey(k);
+      if (anchor) map.set(anchor, Boolean(v));
+    }
+  }
+  return map;
+}
+
 function roundCommercial_(n) {
   return n < 0 ? -Math.round(Math.abs(n)) : Math.round(n);
 }
@@ -1754,8 +1805,9 @@ function parseNumericValue_(val) {
  * Ensures MgmtRep!B1 is set to targetDateFormatted, MgmtRep!B372 uses the 1-to-1 aligned
  * FILTER(INDEX(...)) formula, and Outgoings!A227 IMPORTRANGE is not blocked by stray cells.
  */
-async function ensureOverheadAlignmentAndMonth_(sheets, masterSheetId, reportMonthKey, isoDateOverride = null) {
-  if (!masterSheetId) return;
+async function ensureOverheadAlignmentAndMonth_(sheets, masterSheetId, reportMonthKey, isoDateOverride = null, clientName = "") {
+  const cleanMasterId = unwrapSheetId(masterSheetId || "");
+  if (!cleanMasterId && !clientName) return;
   try {
     let expectedLabel = null;
     let isoDateToWrite = isoDateOverride;
@@ -1769,24 +1821,27 @@ async function ensureOverheadAlignmentAndMonth_(sheets, masterSheetId, reportMon
       }
     }
 
-    const supaCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId });
+    const supaCtx = await resolveSupabaseSheetContext({
+      clientName: clientName || undefined,
+      spreadsheetId: cleanMasterId || undefined,
+    });
     if (supaCtx && supaCtx.masterMode === "supabase") {
       await syncVirtualMgmtRepGridNative(sheets, supaCtx.clientName, reportMonthKey, isoDateToWrite);
       return;
     }
-    if (/^sb-/i.test(String(masterSheetId || "")) || supaCtx?.gridStorageRetired) {
+    if (/^sb-/i.test(String(cleanMasterId || "")) || supaCtx?.gridStorageRetired) {
       return;
     }
 
     const activeSheets = sheets || (await getSheetsClient());
     const [checkRes, currentB1Resp] = await Promise.all([
       withRetry(() => activeSheets.spreadsheets.values.batchGet({
-        spreadsheetId: masterSheetId,
+        spreadsheetId: cleanMasterId,
         ranges: ["MgmtRep!B372", "Outgoings!A227:AZ250"],
         valueRenderOption: "FORMULA"
       })),
       withRetry(() => activeSheets.spreadsheets.values.get({
-        spreadsheetId: masterSheetId,
+        spreadsheetId: cleanMasterId,
         range: "MgmtRep!B1",
         valueRenderOption: "FORMATTED_VALUE"
       }))
@@ -1812,7 +1867,7 @@ async function ensureOverheadAlignmentAndMonth_(sheets, masterSheetId, reportMon
     }
     if (updates.length > 0) {
       await withRetry(() => activeSheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: masterSheetId,
+        spreadsheetId: cleanMasterId,
         requestBody: {
           valueInputOption: "USER_ENTERED",
           data: updates
@@ -1826,14 +1881,14 @@ async function ensureOverheadAlignmentAndMonth_(sheets, masterSheetId, reportMon
     );
     if (hasBlockingOutgoingsCells) {
       await withRetry(() => activeSheets.spreadsheets.values.batchClear({
-        spreadsheetId: masterSheetId,
+        spreadsheetId: cleanMasterId,
         requestBody: {
           ranges: ["Outgoings!B227:AZ227", "Outgoings!A228:AZ250"]
         }
       }));
     }
   } catch (err) {
-    console.warn(`ensureOverheadAlignmentAndMonth_ warning for ${masterSheetId}:`, err.message);
+    console.warn(`ensureOverheadAlignmentAndMonth_ warning for ${cleanMasterId || clientName}:`, err.message);
   }
 }
 
@@ -1945,6 +2000,7 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
 
     return {
       sheetRow: r.sheetRow,
+      categoryAnchorKey: r.categoryAnchorKey || parseAndNormalizeOverheadAnchorKey(r.category),
       category: r.category,
       isDelivery: Boolean(r.isDelivery),
       deliveryPct: r.deliveryPct || (r.isDelivery ? "100%" : "0%"),
@@ -2010,6 +2066,7 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
       );
       suggestedItems = findSubsetMatchingSum_(uncheckedCandidates, differenceNum).map(r => ({
         sheetRow: r.sheetRow,
+        categoryAnchorKey: r.categoryAnchorKey || parseAndNormalizeOverheadAnchorKey(r.category),
         category: r.category,
         actualNum: r.actualNum,
         actualFormatted: r.actualFormatted || formatCurrencyGBP_(r.actualNum)
@@ -2019,6 +2076,7 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
           .filter(r => Math.abs(Number(r.actualNum) || 0) >= 0.5)
           .map(r => ({
             sheetRow: r.sheetRow,
+            categoryAnchorKey: r.categoryAnchorKey || parseAndNormalizeOverheadAnchorKey(r.category),
             category: r.category,
             actualNum: r.actualNum,
             actualFormatted: r.actualFormatted || formatCurrencyGBP_(r.actualNum)
@@ -2031,6 +2089,7 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
       );
       suggestedItems = findSubsetMatchingSum_(checkedCandidates, Math.abs(differenceNum)).map(r => ({
         sheetRow: r.sheetRow,
+        categoryAnchorKey: r.categoryAnchorKey || parseAndNormalizeOverheadAnchorKey(r.category),
         category: r.category,
         actualNum: r.actualNum,
         actualFormatted: r.actualFormatted || formatCurrencyGBP_(r.actualNum)
@@ -2061,6 +2120,7 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
       checkedDeliveryCount: checkedDeliveryRows.length,
       checkedDeliveryItems: checkedDeliveryRows.map(r => ({
         sheetRow: r.sheetRow,
+        categoryAnchorKey: r.categoryAnchorKey || parseAndNormalizeOverheadAnchorKey(r.category),
         category: r.category,
         actualNum: r.actualNum,
         actualFormatted: r.actualFormatted || formatCurrencyGBP_(r.actualNum),
@@ -2074,8 +2134,10 @@ export function computeOverheadRightTableAndAnalysis_(leftRows = []) {
  * Reads MgmtRep!A371:F493 from the Master Sheet (and unrounded Actual/Budget/Delivery%
  * from Client Sheet Outgoings & Budget) and builds leftRows + rightRows + analysis.
  */
-async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOverrides = null, clientName = "", explicitClientSheetId = "", reportMonthKey = null) {
-  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: masterSheetId }).catch(() => null);
+async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOverrides = null, clientName = "", explicitClientSheetId = "", reportMonthKey = null, checkedCategoriesByName = null) {
+  const cleanMasterId = unwrapSheetId(masterSheetId || "");
+  const cleanExplicitClientId = unwrapSheetId(explicitClientSheetId || "");
+  const supaCtx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: cleanMasterId }).catch(() => null);
   const isPureRelMaster = Boolean(
     supaCtx?.masterMode === "supabase" &&
     (supaCtx?.phase9CalcMode === "pure_relational" || supaCtx?.gridStorageRetired)
@@ -2087,12 +2149,12 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
   let unfmtRows = [];
 
   // Resolve Client Sheet ID to fetch unrounded Outgoings actuals, delivery % (Col E), and unrounded Budget
-  let clientSheetId = extractSheetIdFromUrl(explicitClientSheetId) || explicitClientSheetId || "";
+  let clientSheetId = extractSheetIdFromUrl(cleanExplicitClientId) || cleanExplicitClientId || "";
   if (!clientSheetId && supaCtx?.clientSheetId) {
-    clientSheetId = supaCtx.clientSheetId;
+    clientSheetId = unwrapSheetId(supaCtx.clientSheetId);
   }
-  if (!clientSheetId && masterSheetId && !isPureRelMaster) {
-    clientSheetId = await resolveClientSheetIdFromMaster({ clientName, masterSheetId }).catch(() => "");
+  if (!clientSheetId && cleanMasterId && !isPureRelMaster) {
+    clientSheetId = await resolveClientSheetIdFromMaster({ clientName, masterSheetId: cleanMasterId }).catch(() => "");
   }
 
   let outgoingsEntries = [];
@@ -2209,12 +2271,12 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
   } else {
     const [fmtResp, unfmtResp] = await Promise.all([
       withRetry(() => sheets.spreadsheets.values.batchGet({
-        spreadsheetId: masterSheetId,
+        spreadsheetId: cleanMasterId,
         ranges: ["MgmtRep!B1", "MgmtRep!A371:F493"],
         valueRenderOption: "FORMATTED_VALUE"
       })),
       withRetry(() => sheets.spreadsheets.values.batchGet({
-        spreadsheetId: masterSheetId,
+        spreadsheetId: cleanMasterId,
         ranges: ["MgmtRep!G2", "MgmtRep!A371:F493"],
         valueRenderOption: "UNFORMATTED_VALUE"
       }))
@@ -2319,6 +2381,12 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
     }
   }
 
+  const savedCheckedSet = !isPureRelMaster
+    ? await loadSavedOverheadCheckedSet_(supaCtx?.clientName || clientName)
+    : null;
+  const overrideByAnchor = extractCategoryOverrideMap_(checkedCategoriesByName, checkboxOverrides);
+  const curOccByNorm = new Map();
+
   const leftHeaders = fmtRows[0] || ["", "Actual", "Budget", "Variance", "%"];
   const leftRows = [];
 
@@ -2336,6 +2404,10 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
     const isDeliveryTotalRow = /total other expenses\s*-\s*delivery/i.test(category);
 
     const catLower = category.toLowerCase();
+    const catNorm = normalizeOverheadCategoryKey(category);
+    const occ = (!isTotalRow && catNorm) ? (curOccByNorm.get(catNorm) || 0) + 1 : 1;
+    if (!isTotalRow && catNorm) curOccByNorm.set(catNorm, occ);
+    const categoryAnchorKey = isTotalRow ? "" : buildOverheadCategoryAnchorKey(category, occ);
     const posEntry = outgoingsEntries[leftRows.length];
     let matchedOutEntry = null;
     if (posEntry && posEntry.categoryLower === catLower) {
@@ -2372,15 +2444,26 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
       ? matchedOutEntry.deliveryPct
       : (isDelivery ? "100%" : "0%");
 
-    const sheetChecked = Boolean(uRow[5] === true || String(fRow[5] || "").toUpperCase() === "TRUE");
-    const checked = isTotalRow
+    const gridChecked = Boolean(uRow[5] === true || String(fRow[5] || "").toUpperCase() === "TRUE");
+    const sheetChecked = isTotalRow
       ? false
-      : (checkboxOverrides && Object.prototype.hasOwnProperty.call(checkboxOverrides, sheetRow)
-        ? Boolean(checkboxOverrides[sheetRow])
-        : sheetChecked);
+      : (!isPureRelMaster && savedCheckedSet !== null
+        ? savedCheckedSet.has(categoryAnchorKey)
+        : gridChecked);
+    let checked = false;
+    if (isTotalRow) {
+      checked = false;
+    } else if (overrideByAnchor.has(categoryAnchorKey)) {
+      checked = Boolean(overrideByAnchor.get(categoryAnchorKey));
+    } else if (checkboxOverrides && Object.prototype.hasOwnProperty.call(checkboxOverrides, sheetRow)) {
+      checked = Boolean(checkboxOverrides[sheetRow]);
+    } else {
+      checked = sheetChecked;
+    }
 
     leftRows.push({
       sheetRow,
+      categoryAnchorKey,
       category,
       deliveryPct,
       isDelivery,
@@ -2424,16 +2507,16 @@ export async function handleEomGetOverheadExpenses(req, res, sheets) {
   }
   try {
     const { masterSheetId, clientName, reportMonthKey } = req.body || {};
-    let mId = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
+    let mId = unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId || "");
     if (!mId && clientName) {
       const routing = await resolveClientRoutingRow_(sheets, getCanonicalAcSheetId(), clientName);
-      mId = routing?.masterSheetId || "";
+      mId = unwrapSheetId(routing?.masterSheetId || "");
     }
     if (!mId) {
       return res.status(400).json({ success: false, error: "Master Sheet ID is required." });
     }
 
-    await ensureOverheadAlignmentAndMonth_(sheets, mId, reportMonthKey);
+    await ensureOverheadAlignmentAndMonth_(sheets, mId, reportMonthKey, null, clientName);
     const data = await readAndParseOverheadExpenses_(sheets, mId, null, clientName, "", reportMonthKey || null);
 
     return res.status(200).json({
@@ -2487,15 +2570,23 @@ export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
     return res.status(403).json({ success: false, error: "Admin access required." });
   }
   try {
-    const { masterSheetId, clientSheetId, clientName, reportMonthKey = null, category, categories, checkboxOverrides, automationCommanderSheetId } = req.body || {};
-    const mId = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
+    const { masterSheetId, clientSheetId, clientName, reportMonthKey = null, category, categories, checkboxOverrides, checkedCategoriesByName, automationCommanderSheetId } = req.body || {};
+    if (checkedCategoriesByName !== undefined && checkedCategoriesByName !== null) {
+      if (typeof checkedCategoriesByName !== "object" || Array.isArray(checkedCategoriesByName)) {
+        return res.status(400).json({ success: false, error: "checkedCategoriesByName must be an object map." });
+      }
+      if (Object.keys(checkedCategoriesByName).length > 250) {
+        return res.status(400).json({ success: false, error: "Too many checkedCategoriesByName entries (max 250)." });
+      }
+    }
+    const mId = unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId || "");
     if (!mId) {
       return res.status(400).json({ success: false, error: "Master Sheet ID is required." });
     }
 
-    let targetBudgetSheetId = extractSheetIdFromUrl(clientSheetId) || clientSheetId || "";
+    let targetBudgetSheetId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId || "");
     if (!targetBudgetSheetId) {
-      targetBudgetSheetId = await resolveClientSheetIdFromMaster({ clientName, masterSheetId: mId }).catch(() => "");
+      targetBudgetSheetId = unwrapSheetId(await resolveClientSheetIdFromMaster({ clientName, masterSheetId: mId }).catch(() => ""));
     }
     if (!targetBudgetSheetId) {
       return res.status(400).json({ success: false, error: "Client workspace sheet ID could not be resolved." });
@@ -2634,7 +2725,15 @@ export async function handleEomAddZeroBudgetCategory(req, res, sheets) {
     if (supaCtx && supaCtx.masterMode === "supabase") {
       await syncVirtualMgmtRepGridNative(sheets, supaCtx.clientName, reportMonthKey || null, null);
     }
-    const refreshed = await readAndParseOverheadExpenses_(sheets, mId, checkboxOverrides || null, clientName, targetBudgetSheetId, reportMonthKey || null);
+    const refreshed = await readAndParseOverheadExpenses_(
+      sheets,
+      mId,
+      checkboxOverrides || null,
+      clientName,
+      targetBudgetSheetId,
+      reportMonthKey || null,
+      checkedCategoriesByName || null
+    );
 
     logPmaActivity(sheets, {
       automationCommanderSheetId: automationCommanderSheetId || DEFAULT_AC_SHEET_ID,
@@ -2673,19 +2772,24 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
     return res.status(403).json({ success: false, error: "Admin access required." });
   }
   try {
-    const { masterSheetId, clientName, reportMonthKey, checkboxOverrides, automationCommanderSheetId } = req.body || {};
-    let mId = extractSheetIdFromUrl(masterSheetId) || masterSheetId;
+    const { masterSheetId, clientName, reportMonthKey, checkboxOverrides, checkedCategoriesByName, automationCommanderSheetId } = req.body || {};
+    let mId = unwrapSheetId(extractSheetIdFromUrl(masterSheetId) || masterSheetId || "");
     if (!mId && clientName) {
       const routing = await resolveClientRoutingRow_(sheets, automationCommanderSheetId || getCanonicalAcSheetId(), clientName);
-      mId = routing?.masterSheetId || "";
+      mId = unwrapSheetId(routing?.masterSheetId || "");
     }
     if (!mId) {
       return res.status(400).json({ success: false, error: "Master Sheet ID is required." });
     }
-    if (!checkboxOverrides || typeof checkboxOverrides !== "object") {
-      return res.status(400).json({ success: false, error: "checkboxOverrides map is required." });
+    const hasCatMap = Boolean(checkedCategoriesByName && typeof checkedCategoriesByName === "object" && !Array.isArray(checkedCategoriesByName));
+    const hasRowMap = Boolean(checkboxOverrides && typeof checkboxOverrides === "object" && !Array.isArray(checkboxOverrides));
+    if (!hasCatMap && !hasRowMap) {
+      return res.status(400).json({ success: false, error: "checkedCategoriesByName or checkboxOverrides map is required." });
     }
-    if (Object.keys(checkboxOverrides).length > 250) {
+    if (hasCatMap && Object.keys(checkedCategoriesByName).length > 250) {
+      return res.status(400).json({ success: false, error: "Too many checkedCategoriesByName entries (max 250)." });
+    }
+    if (hasRowMap && Object.keys(checkboxOverrides).length > 250) {
       return res.status(400).json({ success: false, error: "Too many checkboxOverrides entries (max 250)." });
     }
 
@@ -2735,9 +2839,13 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
       rawRows = currentResp.data.values || [];
     }
 
+    const overrideByAnchor = extractCategoryOverrideMap_(checkedCategoriesByName, checkboxOverrides);
+    const curOccByNorm = new Map();
+    const presentAnchorKeys = new Set();
     const colFValues = [];
     const checkedCategoriesMap = Object.create(null);
-    let checkedCount = 0;
+    const checkedDisplayByAnchor = new Map();
+
     for (let i = 0; i < 122; i++) {
       const sheetRow = 372 + i;
       const r = rawRows[i] || [];
@@ -2746,16 +2854,48 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
 
       if (!cat || isTotal) {
         colFValues.push([false]);
-      } else if (Object.prototype.hasOwnProperty.call(checkboxOverrides, sheetRow)) {
-        const val = Boolean(checkboxOverrides[sheetRow]);
-        if (val) checkedCount++;
-        colFValues.push([val]);
-        checkedCategoriesMap[cat] = val;
+        continue;
+      }
+
+      const catNorm = normalizeOverheadCategoryKey(cat);
+      const occ = catNorm ? (curOccByNorm.get(catNorm) || 0) + 1 : 1;
+      if (catNorm) curOccByNorm.set(catNorm, occ);
+      const anchorKey = buildOverheadCategoryAnchorKey(cat, occ);
+      const displayEntry = occ > 1 ? `${cat}::${occ}` : cat;
+      presentAnchorKeys.add(anchorKey);
+
+      let val = false;
+      if (overrideByAnchor.has(anchorKey)) {
+        val = Boolean(overrideByAnchor.get(anchorKey));
+      } else if (hasRowMap && Object.prototype.hasOwnProperty.call(checkboxOverrides, sheetRow)) {
+        val = Boolean(checkboxOverrides[sheetRow]);
       } else {
-        const existingVal = Boolean(r[5] === true || String(r[5] || "").toUpperCase() === "TRUE");
-        if (existingVal) checkedCount++;
-        colFValues.push([existingVal]);
-        checkedCategoriesMap[cat] = existingVal;
+        val = Boolean(r[5] === true || String(r[5] || "").toUpperCase() === "TRUE");
+      }
+
+      colFValues.push([val]);
+      if (!FORBIDDEN_ALLOWLIST_KEYS.has(anchorKey)) {
+        checkedCategoriesMap[anchorKey] = val;
+      }
+      if (val && anchorKey) {
+        checkedDisplayByAnchor.set(anchorKey, displayEntry);
+      }
+    }
+
+    // Also include any categories passed via checkedCategoriesByName that were not in cached rawRows
+    // (e.g., concurrently added to Outgoings while the modal was open)
+    if (hasCatMap) {
+      for (const [rawKey, v] of Object.entries(checkedCategoriesByName)) {
+        if (FORBIDDEN_ALLOWLIST_KEYS.has(rawKey) || FORBIDDEN_ALLOWLIST_KEYS.has(String(rawKey).toLowerCase())) continue;
+        const anchorKey = parseAndNormalizeOverheadAnchorKey(rawKey);
+        if (!anchorKey || /^total other expenses/i.test(anchorKey) || presentAnchorKeys.has(anchorKey)) continue;
+        const boolVal = Boolean(v);
+        if (!FORBIDDEN_ALLOWLIST_KEYS.has(anchorKey)) {
+          checkedCategoriesMap[anchorKey] = boolVal;
+        }
+        if (boolVal) {
+          checkedDisplayByAnchor.set(anchorKey, String(rawKey).trim());
+        }
       }
     }
 
@@ -2771,34 +2911,55 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
       } catch (_) { }
     }
 
-    await computeNativeMgmtRepForClient({
+    const resolvedClientName = supaCtx?.clientName || clientName || "";
+    const finalisedAt = new Date().toISOString();
+    let overheadFinalisedByMonth = Object.create(null);
+
+    const computedRes = await computeNativeMgmtRepForClient({
       sheets: sheetsApi,
-      clientName: supaCtx?.clientName || clientName,
+      clientName: resolvedClientName,
       masterSheetId: mId,
       reportMonthKey,
       checkedCategoriesOverride: checkedCategoriesMap,
       persistToSupabase: true,
     });
 
-    const refreshed = await readAndParseOverheadExpenses_(sheetsApi, mId, null, supaCtx?.clientName || clientName, supaCtx?.clientSheetId || "", reportMonthKey || null);
-    const effectiveMonthKey = reportMonthKey || monthStrToEomKey_(refreshed.currentMonthFormatted) || "";
-    const finalisedAt = new Date().toISOString();
-    let overheadFinalisedByMonth = Object.create(null);
+    const effectiveMonthKey = reportMonthKey || monthStrToEomKey_(computedRes?.reportMonthLabel) || "";
 
-    // Persist finalised status per client + report month in Supabase eom_reporting_control_state
-    if (clientName && effectiveMonthKey && !FORBIDDEN_ALLOWLIST_KEYS.has(effectiveMonthKey.toLowerCase())) {
+    // Persist durable category-anchored checked selections & finalised status BEFORE re-reading
+    if (resolvedClientName) {
       try {
         const state = await getEomReportingControlState(sheets);
-        const confKey = findClientKeyCaseInsensitive_(state.configsByClient, clientName);
-        if (confKey && !FORBIDDEN_ALLOWLIST_KEYS.has(confKey.toLowerCase())) {
-          const prevConf = Object.prototype.hasOwnProperty.call(state.configsByClient || {}, confKey)
-            ? state.configsByClient[confKey] || {}
+        if (!state.configsByClient || typeof state.configsByClient !== "object" || Array.isArray(state.configsByClient)) {
+          state.configsByClient = {};
+        }
+        const existingConfKey = findClientKeyCaseInsensitive_(state.configsByClient, resolvedClientName);
+        const targetConfKey = existingConfKey || resolvedClientName.trim();
+        if (targetConfKey && !FORBIDDEN_ALLOWLIST_KEYS.has(targetConfKey.toLowerCase())) {
+          const prevConf = Object.prototype.hasOwnProperty.call(state.configsByClient, targetConfKey)
+            ? state.configsByClient[targetConfKey] || {}
             : {};
           overheadFinalisedByMonth = Object.assign(Object.create(null), prevConf.overheadFinalisedByMonth || {});
-          overheadFinalisedByMonth[effectiveMonthKey] = finalisedAt;
-          state.configsByClient[confKey] = {
+          if (effectiveMonthKey && !FORBIDDEN_ALLOWLIST_KEYS.has(effectiveMonthKey.toLowerCase())) {
+            overheadFinalisedByMonth[effectiveMonthKey] = finalisedAt;
+          }
+
+          const nextPersistedCheckedList = [...checkedDisplayByAnchor.values()];
+          if (Array.isArray(prevConf.overheadCheckedCategories)) {
+            for (const prevEntry of prevConf.overheadCheckedCategories) {
+              const prevAnchor = parseAndNormalizeOverheadAnchorKey(prevEntry);
+              if (!prevAnchor) continue;
+              if (!presentAnchorKeys.has(prevAnchor) && !checkedDisplayByAnchor.has(prevAnchor) && !overrideByAnchor.has(prevAnchor)) {
+                nextPersistedCheckedList.push(String(prevEntry).trim());
+              }
+            }
+          }
+
+          state.configsByClient[targetConfKey] = {
             ...prevConf,
             overheadFinalisedByMonth: { ...overheadFinalisedByMonth },
+            overheadCheckedCategories: nextPersistedCheckedList.slice(0, 500),
+            overheadSelectionsUpdatedAt: finalisedAt,
             updatedAt: finalisedAt,
           };
           await saveEomReportingControlState(state);
@@ -2808,23 +2969,27 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
       }
     }
 
+    const refreshed = await readAndParseOverheadExpenses_(sheetsApi, mId, null, resolvedClientName, supaCtx?.clientSheetId || "", reportMonthKey || null);
+    const confirmedMonthKey = effectiveMonthKey || monthStrToEomKey_(refreshed.currentMonthFormatted) || "";
+    const checkedCount = (refreshed.rightRows || []).length;
+
     logPmaActivity(sheets, {
       automationCommanderSheetId: automationCommanderSheetId || DEFAULT_AC_SHEET_ID,
       category: "REPORTING",
       action: "Confirmed overhead expenses",
-      summary: `Confirmed ${checkedCount} overhead expense rows in MgmtRep!F372:F493 for ${clientName || mId} (${effectiveMonthKey})`,
-      details: { clientName, masterSheetId: mId, checkedCount, reportMonthKey: effectiveMonthKey, finalisedAt }
+      summary: `Confirmed ${checkedCount} overhead expense rows in MgmtRep!F372:F493 for ${resolvedClientName || mId} (${confirmedMonthKey})`,
+      details: { clientName: resolvedClientName, masterSheetId: mId, checkedCount, reportMonthKey: confirmedMonthKey, finalisedAt }
     }).catch(() => { });
 
     const isAdmin = Boolean(getSessionUser(req)?.isAdmin);
     return res.status(200).json({
       success: true,
       finalisedAt,
-      reportMonthKey: effectiveMonthKey,
+      reportMonthKey: confirmedMonthKey,
       overheadFinalisedByMonth,
       message: isAdmin
-        ? `Saved ${checkedCount} checked overhead expense categories to MgmtRep!F372:F493 for ${clientName || "client"}.`
-        : `Saved ${checkedCount} checked overhead expense categories for ${clientName || "client"}.`,
+        ? `Saved ${checkedCount} checked overhead expense categories to MgmtRep!F372:F493 for ${resolvedClientName || "client"}.`
+        : `Saved ${checkedCount} checked overhead expense categories for ${resolvedClientName || "client"}.`,
       ...refreshed
     });
   } catch (err) {

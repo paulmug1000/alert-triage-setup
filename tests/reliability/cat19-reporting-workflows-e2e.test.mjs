@@ -4,6 +4,8 @@ import {
 } from "./helpers/offline-harness.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import zlib from "node:zlib";
 import {
   buildPureRelationalPhase9TenantFixture,
@@ -446,6 +448,255 @@ test("Cat19.1: Overheads sorting, toggling preview, zero-budget category creatio
   assert.equal(reloadRes.body.leftRows.find((r) => r.category === "510 - Freelance Delivery")?.checked, false);
 
   assert.equal(h.rawSheets.__calls.length, 0, "Overheads E2E made strictly 0 Google Sheets calls");
+});
+
+test("Cat19.1B: Overhead checkboxes stay anchored to category names when new accounting categories shift row positions, survive MgmtRep cache reset, handle duplicates & empty selection (0 Sheets calls)", async () => {
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(19110),
+    clientName: "Overheads Anchor Co",
+    clientSheetId: "sb-client-ovh-19110",
+    masterSheetId: "sb-master-ovh-19110",
+    reconSheetId: "sb-recon-ovh-19110",
+  });
+  f.tables.clients[0].grid_storage_retired = true;
+  f.tables.pulse_client_tab_blueprints = [];
+  f.tables.users = [
+    { email: ADMIN_USER.email, full_name: "Admin", role: "Admin", assigned_clients: ["*"], status: "Active", sheet_row_index: 2 },
+  ];
+  f.tables.system_config = [
+    { key: "template_snapshot::master::MgmtRep", value: { values_grid: Array.from({ length: 1800 }, () => []) } },
+    {
+      key: "eom_reporting_control_state",
+      value: {
+        seededAt: "2026-10-01T00:00:00.000Z",
+        configsByClient: {},
+        reportsLogByClient: {},
+        narrativeDrafts: {},
+      },
+    },
+  ];
+  const fyCal = computeFyCalendar(f.tables.tenant_key_info[0].fy_start_date);
+  const month1Key = fyCal.months[4].ym; // col0 = 10
+  const month2Key = fyCal.months[5].ym; // col0 = 11
+
+  const mkOutgoing = (uuidSuffix, rowNum, name, delPct, amt1, amt2 = amt1, isSystem = false) => ({
+    id: makeSyntheticUuid(uuidSuffix),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    section: "expense",
+    sort_order: rowNum,
+    sheet_row_num: rowNum,
+    name,
+    vat_applicable: "Yes",
+    invoice_timing: "Curr",
+    payment_timing: "Curr",
+    delivery_pct: delPct,
+    is_hidden: false,
+    is_system_row: isSystem,
+    monthly_amounts: { 10: amt1, 11: amt2 },
+    monthly_ym_amounts: { [month1Key]: amt1, [month2Key]: amt2 },
+    fy_totals: {},
+    raw_scalars: { 0: name, 1: "Yes", 4: delPct },
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+  });
+
+  f.tables.pulse_outgoing_items = [
+    mkOutgoing(19111, 126, "600 - Office", 0, 500),
+    mkOutgoing(19112, 128, "Depreciation expense", 0, 100), // 1st duplicate (unchecked)
+    mkOutgoing(19113, 132, "620 - Unbudgeted Travel", 0, 250),
+    mkOutgoing(19114, 134, "510 - Freelance Delivery", 1, 800),
+    mkOutgoing(19115, 224, "Depreciation expense", 0, 480), // 2nd duplicate (checked)
+    mkOutgoing(19116, 227, "Total other expenses - non-del", 0, 1330, 1330, true),
+  ];
+  f.tables.pulse_budget_items = [
+    {
+      id: makeSyntheticUuid(19120),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      section: "expense",
+      sort_order: 150,
+      sheet_row_num: 150,
+      name: "600 - Office",
+      equiv_salary: 0,
+      delivery_pct: 0,
+      making_up_cos_pct: 0,
+      monthly_values: { 10: 600, 11: 600 },
+      monthly_ym_values: { [month1Key]: 600, [month2Key]: 600 },
+      fy_totals: {},
+      raw_scalars: { 0: "600 - Office" },
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+    },
+  ];
+
+  const h = makeStrictHarness(f);
+  h.rawSheets.__failNext({ method: "*", error: new Error("FATAL: Sheets called during Overheads Anchor E2E") });
+
+  // 1. Month 1: load modal and verify distinct categoryAnchorKey values including duplicate occurrence suffix
+  const { req: m1GetReq, res: m1GetRes } = createMockReqRes({
+    sessionUser: ADMIN_USER,
+    body: { clientName: f.clientName, masterSheetId: f.masterSheetId, reportMonthKey: month1Key },
+  });
+  await handleEomGetOverheadExpenses(m1GetReq, m1GetRes, null);
+  assert.equal(m1GetRes.statusCode, 200);
+  const depRowsM1 = m1GetRes.body.leftRows.filter((r) => r.category === "Depreciation expense");
+  assert.equal(depRowsM1.length, 2, "Both duplicate Depreciation expense rows returned");
+  assert.equal(depRowsM1[0].categoryAnchorKey, "depreciation expense");
+  assert.equal(depRowsM1[1].categoryAnchorKey, "depreciation expense::2");
+
+  // Confirm selections using checkedCategoriesByName
+  const checkedByNameM1 = {};
+  for (const r of m1GetRes.body.leftRows) {
+    if (r.isTotalRow) continue;
+    checkedByNameM1[r.categoryAnchorKey] =
+      r.categoryAnchorKey === "600 - office" ||
+      r.categoryAnchorKey === "620 - unbudgeted travel" ||
+      r.categoryAnchorKey === "depreciation expense::2";
+  }
+  const { req: m1ConfReq, res: m1ConfRes } = createMockReqRes({
+    sessionUser: ADMIN_USER,
+    body: {
+      clientName: f.clientName,
+      masterSheetId: f.masterSheetId,
+      reportMonthKey: month1Key,
+      checkedCategoriesByName: checkedByNameM1,
+    },
+  });
+  await handleEomConfirmOverheadExpenses(m1ConfReq, m1ConfRes, null);
+  assert.equal(m1ConfRes.statusCode, 200);
+  assert.equal(m1ConfRes.body.rightRows.length, 3);
+
+  const eomStateRow = h.supabase.__getRows("system_config").find((r) => r.key === "eom_reporting_control_state");
+  const savedCats = eomStateRow?.value?.configsByClient?.[f.clientName]?.overheadCheckedCategories;
+  assert.ok(Array.isArray(savedCats), "Persisted overheadCheckedCategories array in eom_reporting_control_state");
+  assert.deepEqual(
+    savedCats.map((s) => s.toLowerCase()),
+    ["600 - office", "620 - unbudgeted travel", "depreciation expense::2"]
+  );
+
+  // 2. Month 2: insert 3 new categories at top & middle of Outgoings, shifting every row's sheetRow!
+  const outRowsTable = h.supabase.__getRows("pulse_outgoing_items");
+  outRowsTable.push(
+    mkOutgoing(19131, 125, "000 - Brand New Top Category", 0, 0, 75),
+    mkOutgoing(19132, 127, "605 - Mid Inserted Marketing", 0, 0, 120),
+    mkOutgoing(19133, 130, "615 - Mid Inserted Legal", 0, 0, 90)
+  );
+  invalidateClientNativeCalcCache(f.clientName);
+
+  const { req: m2GetReq, res: m2GetRes } = createMockReqRes({
+    sessionUser: ADMIN_USER,
+    body: { clientName: f.clientName, masterSheetId: f.masterSheetId, reportMonthKey: month2Key },
+  });
+  await handleEomGetOverheadExpenses(m2GetReq, m2GetRes, null);
+  assert.equal(m2GetRes.statusCode, 200);
+
+  const byAnchorM2 = new Map(m2GetRes.body.leftRows.map((r) => [r.categoryAnchorKey, r]));
+  // Verify sheetRow actually shifted compared to Month 1
+  const officeM1Row = m1GetRes.body.leftRows.find((r) => r.categoryAnchorKey === "600 - office").sheetRow;
+  assert.notEqual(byAnchorM2.get("600 - office").sheetRow, officeM1Row, "Row index shifted after top insertion");
+  assert.equal(byAnchorM2.get("600 - office").checked, true, "600 - Office stayed checked despite row shift");
+  assert.equal(byAnchorM2.get("620 - unbudgeted travel").checked, true, "620 - Unbudgeted Travel stayed checked despite row shift");
+  assert.equal(byAnchorM2.get("depreciation expense").checked, false, "1st Depreciation expense stayed unchecked");
+  assert.equal(byAnchorM2.get("depreciation expense::2").checked, true, "2nd Depreciation expense stayed checked despite row shift");
+  assert.equal(byAnchorM2.get("510 - freelance delivery").checked, false, "Delivery item stayed unchecked");
+  assert.equal(byAnchorM2.get("000 - brand new top category").checked, false, "New top category defaults unchecked");
+  assert.equal(byAnchorM2.get("605 - mid inserted marketing").checked, false, "New mid category defaults unchecked");
+  assert.equal(byAnchorM2.get("615 - mid inserted legal").checked, false, "New mid category 2 defaults unchecked");
+
+  // 3. Wipe cached master_mgmt_rep_grid (forcing template fallback) and reload -> selections still survive!
+  const syncCfgRows = h.supabase.__getRows("pulse_master_sync_configs");
+  if (syncCfgRows[0]) {
+    syncCfgRows[0].master_mgmt_rep_grid = [];
+  }
+  const { req: wipeGetReq, res: wipeGetRes } = createMockReqRes({
+    sessionUser: ADMIN_USER,
+    body: { clientName: f.clientName, masterSheetId: f.masterSheetId, reportMonthKey: month2Key },
+  });
+  await handleEomGetOverheadExpenses(wipeGetReq, wipeGetRes, null);
+  assert.equal(wipeGetRes.statusCode, 200);
+  const byAnchorWipe = new Map(wipeGetRes.body.leftRows.map((r) => [r.categoryAnchorKey, r]));
+  assert.equal(byAnchorWipe.get("600 - office").checked, true, "Restored from durable state after grid wipe");
+  assert.equal(byAnchorWipe.get("620 - unbudgeted travel").checked, true, "Restored from durable state after grid wipe");
+  assert.equal(byAnchorWipe.get("depreciation expense::2").checked, true, "Restored duplicate::2 after grid wipe");
+  assert.equal(byAnchorWipe.get("000 - brand new top category").checked, false);
+
+  // 4. Add £0 budget category while another new category concurrently shifts rows -> checkedCategoriesByName preserves state
+  const preShiftByName = {};
+  for (const r of wipeGetRes.body.leftRows) {
+    if (!r.isTotalRow) preShiftByName[r.categoryAnchorKey] = Boolean(r.checked);
+  }
+  outRowsTable.push(mkOutgoing(19134, 124, "0000 - Concurrent Top Shift", 0, 0, 10));
+  invalidateClientNativeCalcCache(f.clientName);
+
+  const { req: addBudReq, res: addBudRes } = createMockReqRes({
+    sessionUser: ADMIN_USER,
+    body: {
+      clientName: f.clientName,
+      masterSheetId: f.masterSheetId,
+      clientSheetId: f.clientSheetId,
+      reportMonthKey: month2Key,
+      categories: ["620 - Unbudgeted Travel"],
+      checkedCategoriesByName: preShiftByName,
+    },
+  });
+  await handleEomAddZeroBudgetCategory(addBudReq, addBudRes, null);
+  assert.equal(addBudRes.statusCode, 200);
+  const byAnchorPostBud = new Map(addBudRes.body.leftRows.map((r) => [r.categoryAnchorKey, r]));
+  assert.equal(byAnchorPostBud.get("600 - office").checked, true);
+  assert.equal(byAnchorPostBud.get("620 - unbudgeted travel").checked, true);
+  assert.equal(byAnchorPostBud.get("depreciation expense::2").checked, true);
+  assert.equal(byAnchorPostBud.get("0000 - concurrent top shift").checked, false);
+
+  // 5. Confirm ALL unchecked -> persists explicit [] and reload shows 0 checked
+  const allUnchecked = {};
+  for (const r of addBudRes.body.leftRows) {
+    if (!r.isTotalRow) allUnchecked[r.categoryAnchorKey] = false;
+  }
+  const { req: unchkConfReq, res: unchkConfRes } = createMockReqRes({
+    sessionUser: ADMIN_USER,
+    body: {
+      clientName: f.clientName,
+      masterSheetId: f.masterSheetId,
+      reportMonthKey: month2Key,
+      checkedCategoriesByName: allUnchecked,
+    },
+  });
+  await handleEomConfirmOverheadExpenses(unchkConfReq, unchkConfRes, null);
+  assert.equal(unchkConfRes.statusCode, 200);
+  assert.equal(unchkConfRes.body.rightRows.length, 0);
+  assert.deepEqual(
+    eomStateRow?.value?.configsByClient?.[f.clientName]?.overheadCheckedCategories,
+    [],
+    "Explicit empty array persisted when all categories unchecked"
+  );
+
+  const { req: finalGetReq, res: finalGetRes } = createMockReqRes({
+    sessionUser: ADMIN_USER,
+    body: { clientName: f.clientName, masterSheetId: f.masterSheetId, reportMonthKey: month2Key },
+  });
+  await handleEomGetOverheadExpenses(finalGetReq, finalGetRes, null);
+  assert.equal(finalGetRes.statusCode, 200);
+  assert.equal(finalGetRes.body.leftRows.filter((r) => r.checked).length, 0, "All checkboxes stay unchecked after reload");
+
+  // 6. Verify ReportingTab.jsx Overhead Expenses modal has single vertical scroller, tall height, and tall Non-delivery section
+  const reportingTabPath = path.join(process.cwd(), "components", "ReportingTab.jsx");
+  const reportingTabSrc = fs.readFileSync(reportingTabPath, "utf8");
+  const ovhModalStart = reportingTabSrc.indexOf("OVERHEAD EXPENSES MODAL");
+  const ovhModalEnd = reportingTabSrc.indexOf("NARRATIVE WORKBENCH MODAL");
+  assert.ok(ovhModalStart > 0 && ovhModalEnd > ovhModalStart, "Located Overhead Expenses modal block");
+  const ovhModalSrc = reportingTabSrc.slice(ovhModalStart, ovhModalEnd);
+  assert.ok(ovhModalSrc.includes('height: "96vh"'), "Modal height is 96vh");
+  assert.ok(ovhModalSrc.includes('minHeight: "calc(96vh - 140px)"'), "Non-delivery section minHeight forces scrolling to reach Delivery expenses");
+  assert.equal(ovhModalSrc.includes('maxHeight: "34vh"'), false, "Removed inner 34vh scroller on Non-delivery table");
+  assert.equal(ovhModalSrc.includes('maxHeight: "22vh"'), false, "Removed inner 22vh scroller on Delivery table");
+  assert.equal(ovhModalSrc.includes('maxHeight: "62vh"'), false, "Removed inner 62vh scroller on Report overhead table");
+
+  assert.equal(h.rawSheets.__calls.length, 0, "Overheads Anchor E2E made strictly 0 Google Sheets calls");
 });
 
 test("Cat19.2: Full GENERATE -> SLIDES_BATCH (cached + stale month recompute) -> FINALIZE -> UPDATE -> EMAIL reporting pipeline (0 Sheets calls)", async () => {

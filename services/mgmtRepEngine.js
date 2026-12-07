@@ -278,6 +278,31 @@ export function parseRatioValue(val) {
   return s.includes("%") ? n / 100 : n;
 }
 
+const OVERHEAD_PROTO_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function normalizeOverheadCategoryKey(name) {
+  return String(name ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+export function buildOverheadCategoryAnchorKey(name, occurrenceIndex = 1) {
+  const norm = normalizeOverheadCategoryKey(name);
+  if (!norm) return "";
+  const occ = Number(occurrenceIndex);
+  return Number.isFinite(occ) && occ > 1 ? `${norm}::${Math.floor(occ)}` : norm;
+}
+
+export function parseAndNormalizeOverheadAnchorKey(raw) {
+  const s = String(raw ?? "").trim();
+  if (!s) return "";
+  const m = s.match(/^(.*?)::(\d+)$/);
+  if (m) {
+    const baseNorm = normalizeOverheadCategoryKey(m[1]);
+    const occ = parseInt(m[2], 10);
+    return baseNorm ? buildOverheadCategoryAnchorKey(baseNorm, occ) : "";
+  }
+  return normalizeOverheadCategoryKey(s);
+}
+
 export function formatSnapshotDeltaArrow(pctVal) {
   if (pctVal === null || pctVal === undefined || pctVal === "") return "";
   const n = typeof pctVal === "number" ? pctVal : parseNumber(pctVal);
@@ -498,6 +523,32 @@ export async function computeNativeMgmtRepForClient({
 
   const loadMasterPromise = (async () => {
     const mg = {};
+    const savedOverheadPromise = (async () => {
+      if (!sb || !resolvedClientName) return;
+      try {
+        const { data: eomCfg } = await sb
+          .from("system_config")
+          .select("value")
+          .eq("key", "eom_reporting_control_state")
+          .maybeSingle();
+        const cfgMap = eomCfg?.value?.configsByClient;
+        if (cfgMap && typeof cfgMap === "object" && !Array.isArray(cfgMap)) {
+          const targetLower = String(resolvedClientName).trim().toLowerCase();
+          for (const [k, conf] of Object.entries(cfgMap)) {
+            if (OVERHEAD_PROTO_KEYS.has(k) || OVERHEAD_PROTO_KEYS.has(k.toLowerCase())) continue;
+            if (String(k).trim().toLowerCase() === targetLower && conf && typeof conf === "object") {
+              if (Array.isArray(conf.overheadCheckedCategories)) {
+                mg._savedOverheadCheckedCategories = conf.overheadCheckedCategories;
+              }
+              break;
+            }
+          }
+        }
+      } catch (err) {
+        console.warn("[mgmtRepEngine] Saved overhead selections load warning:", err?.message || err);
+      }
+    })();
+
     if (ctx && (isNativeSyncOrch || isNativeMasterCompute)) {
       try {
         const subTasks = [];
@@ -574,6 +625,7 @@ export async function computeNativeMgmtRepForClient({
         mg._isTemplateMgmtRepFallback = true;
       }
     }
+    await savedOverheadPromise;
     return mg;
   })();
 
@@ -1396,28 +1448,43 @@ export async function computeNativeMgmtRepForClient({
     }
 
     const isTemplateFallback = Boolean(masterGrids._isTemplateMgmtRepFallback);
-    const prevCheckedByCatLower = new Map();
+    const prevCheckedByAnchor = new Map();
     if (!isTemplateFallback) {
+      const prevOccByNorm = new Map();
       for (let r1 = 372; r1 <= 493; r1++) {
-        const prevCat = String(getCell(baseMgmt, r1, 1) || "").trim().toLowerCase();
-        if (!prevCat) continue;
-        const rawChk = String(getCell(baseMgmt, r1, 6) || "").trim().toUpperCase();
-        const wasChecked = rawChk === "TRUE" || rawChk === "1" || rawChk === "YES";
-        if (!prevCheckedByCatLower.has(prevCat)) {
-          prevCheckedByCatLower.set(prevCat, wasChecked);
+        const prevNorm = normalizeOverheadCategoryKey(getCell(baseMgmt, r1, 1));
+        if (!prevNorm) continue;
+        const occ = (prevOccByNorm.get(prevNorm) || 0) + 1;
+        prevOccByNorm.set(prevNorm, occ);
+        const anchorKey = buildOverheadCategoryAnchorKey(prevNorm, occ);
+        const rawCell = getCell(baseMgmt, r1, 6);
+        const rawChk = String(rawCell || "").trim().toUpperCase();
+        const wasChecked = rawCell === true || rawChk === "TRUE" || rawChk === "1" || rawChk === "YES";
+        if (anchorKey && !prevCheckedByAnchor.has(anchorKey)) {
+          prevCheckedByAnchor.set(anchorKey, wasChecked);
         }
       }
     }
 
+    const hasSavedCheckedList = Array.isArray(masterGrids._savedOverheadCheckedCategories);
+    const savedCheckedSet = hasSavedCheckedList
+      ? new Set(
+          masterGrids._savedOverheadCheckedCategories
+            .map(parseAndNormalizeOverheadAnchorKey)
+            .filter(Boolean)
+        )
+      : null;
+
     const overrideIsArray = Array.isArray(checkedCategoriesOverride);
     const overrideIsMap = !overrideIsArray && checkedCategoriesOverride && typeof checkedCategoriesOverride === "object";
     const overrideArraySet = overrideIsArray
-      ? new Set(checkedCategoriesOverride.map((c) => String(c || "").trim().toLowerCase()).filter(Boolean))
+      ? new Set(checkedCategoriesOverride.map(parseAndNormalizeOverheadAnchorKey).filter(Boolean))
       : null;
     const overrideMapLower = overrideIsMap ? new Map() : null;
     if (overrideMapLower) {
       for (const [k, v] of Object.entries(checkedCategoriesOverride)) {
-        const cleanK = String(k || "").trim().toLowerCase();
+        if (OVERHEAD_PROTO_KEYS.has(k) || OVERHEAD_PROTO_KEYS.has(String(k).toLowerCase())) continue;
+        const cleanK = parseAndNormalizeOverheadAnchorKey(k);
         if (cleanK) overrideMapLower.set(cleanK, Boolean(v));
       }
     }
@@ -1425,6 +1492,7 @@ export async function computeNativeMgmtRepForClient({
     const checkedRows = [];
     let checkedActSum = 0;
     let checkedBudSum = 0;
+    const curOccByNorm = new Map();
 
     const maxOvhRows = 122; // MgmtRep rows 372..493
     for (let i = 0; i < maxOvhRows; i++) {
@@ -1443,6 +1511,10 @@ export async function computeNativeMgmtRepForClient({
 
       const { catName, actRaw } = entry;
       const catLower = catName.toLowerCase();
+      const catNorm = normalizeOverheadCategoryKey(catName);
+      const occ = catNorm ? (curOccByNorm.get(catNorm) || 0) + 1 : 1;
+      if (catNorm) curOccByNorm.set(catNorm, occ);
+      const anchorKey = buildOverheadCategoryAnchorKey(catName, occ);
       const isTotalRow = /^total other expenses/i.test(catName);
 
       const actVal = parseNumber(actRaw);
@@ -1480,17 +1552,22 @@ export async function computeNativeMgmtRepForClient({
         isChecked = false;
         setCell(mgmtR, 6, "FALSE");
       } else if (overrideIsArray) {
-        isChecked = overrideArraySet.has(catLower);
+        isChecked = overrideArraySet.has(anchorKey);
         setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       } else if (overrideIsMap) {
-        if (overrideMapLower.has(catLower)) {
-          isChecked = overrideMapLower.get(catLower);
+        if (overrideMapLower.has(anchorKey)) {
+          isChecked = overrideMapLower.get(anchorKey);
+        } else if (hasSavedCheckedList) {
+          isChecked = savedCheckedSet.has(anchorKey);
         } else {
-          isChecked = isTemplateFallback ? false : Boolean(prevCheckedByCatLower.get(catLower));
+          isChecked = isTemplateFallback ? false : Boolean(prevCheckedByAnchor.get(anchorKey));
         }
         setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
+      } else if (hasSavedCheckedList) {
+        isChecked = savedCheckedSet.has(anchorKey);
+        setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       } else {
-        isChecked = isTemplateFallback ? false : Boolean(prevCheckedByCatLower.get(catLower));
+        isChecked = isTemplateFallback ? false : Boolean(prevCheckedByAnchor.get(anchorKey));
         setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       }
 

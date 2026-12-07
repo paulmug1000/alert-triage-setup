@@ -1119,6 +1119,23 @@ export default function ReportingTab({
     applyLeftRowsAndServerPreview(nextLeftRows);
   };
 
+  const buildOverheadCheckboxPayloads = (rows = []) => {
+    const checkboxOverrides = {};
+    const checkedCategoriesByName = {};
+    (rows || []).forEach(r => {
+      if (r.isTotalRow) return;
+      const val = Boolean(r.checked);
+      if (r.sheetRow !== undefined && r.sheetRow !== null) {
+        checkboxOverrides[r.sheetRow] = val;
+      }
+      const anchorKey = String(r.categoryAnchorKey || r.category || "").trim();
+      if (anchorKey) {
+        checkedCategoriesByName[anchorKey] = val;
+      }
+    });
+    return { checkboxOverrides, checkedCategoriesByName };
+  };
+
   const handleAddZeroBudgetCategories = async (categoriesToAdd) => {
     if (!overheadModalClient) return;
     const list = Array.isArray(categoriesToAdd) ? categoriesToAdd.filter(Boolean) : [categoriesToAdd].filter(Boolean);
@@ -1130,12 +1147,7 @@ export default function ReportingTab({
     setOverheadNotice(null);
 
     try {
-      const checkboxOverrides = {};
-      (overheadData.leftRows || []).forEach(r => {
-        if (!r.isTotalRow) {
-          checkboxOverrides[r.sheetRow] = Boolean(r.checked);
-        }
-      });
+      const { checkboxOverrides, checkedCategoriesByName } = buildOverheadCheckboxPayloads(overheadData.leftRows);
 
       const resp = await fetch("/api/triage", {
         method: "POST",
@@ -1148,6 +1160,7 @@ export default function ReportingTab({
           reportMonthKey: selectedReportMonthKey,
           categories: list,
           checkboxOverrides,
+          checkedCategoriesByName,
           automationCommanderSheetId
         })
       });
@@ -1181,12 +1194,7 @@ export default function ReportingTab({
     setOverheadNotice(null);
 
     try {
-      const checkboxOverrides = {};
-      (overheadData.leftRows || []).forEach(r => {
-        if (!r.isTotalRow) {
-          checkboxOverrides[r.sheetRow] = Boolean(r.checked);
-        }
-      });
+      const { checkboxOverrides, checkedCategoriesByName } = buildOverheadCheckboxPayloads(overheadData.leftRows);
 
       const resp = await fetch("/api/triage", {
         method: "POST",
@@ -1198,6 +1206,7 @@ export default function ReportingTab({
           clientName: overheadModalClient.clientName,
           reportMonthKey: selectedReportMonthKey,
           checkboxOverrides,
+          checkedCategoriesByName,
           automationCommanderSheetId
         })
       });
@@ -3139,14 +3148,15 @@ export default function ReportingTab({
             alignItems: "center",
             justifyContent: "center",
             zIndex: 10000,
-            padding: "20px"
+            padding: "10px 16px"
           }}>
             <div style={{
               background: "#ffffff",
               borderRadius: "12px",
               width: "100%",
-              maxWidth: "1260px",
-              maxHeight: "90vh",
+              maxWidth: "1360px",
+              height: "96vh",
+              maxHeight: "96vh",
               display: "flex",
               flexDirection: "column",
               boxShadow: "0 20px 40px rgba(15, 23, 42, 0.25)",
@@ -3208,7 +3218,7 @@ export default function ReportingTab({
               </div>
 
               {/* Modal Body */}
-              <div style={{ padding: "18px 24px", overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "14px" }}>
+              <div style={{ padding: "16px 24px", overflowY: "auto", flex: 1, minHeight: 0, display: "flex", flexDirection: "column", gap: "14px" }}>
                 {overheadError && (
                   <div style={{
                     padding: "10px 14px",
@@ -3485,7 +3495,7 @@ export default function ReportingTab({
                               subtitleTag: "Compared to report table",
                               items: nonDelItems,
                               totalRow: nonDelTotalRow,
-                              maxHeight: "34vh",
+                              minHeight: "calc(96vh - 140px)",
                               borderColor: "#bae6fd",
                               headerBg: "#f0f9ff",
                               emptyText: "No non-delivery expense categories found.",
@@ -3498,7 +3508,6 @@ export default function ReportingTab({
                               subtitleTag: "Excluded from overhead comparison",
                               items: delItems,
                               totalRow: delTotalRow,
-                              maxHeight: "22vh",
                               borderColor: "#e2e8f0",
                               headerBg: "#f8fafc",
                               emptyText: "No delivery expense categories found.",
@@ -3517,14 +3526,17 @@ export default function ReportingTab({
                                 style={{
                                   border: `1px solid ${sec.borderColor}`,
                                   borderRadius: "8px",
-                                  overflow: "hidden",
-                                  background: "#ffffff"
+                                  background: "#ffffff",
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  ...(sec.minHeight ? { minHeight: sec.minHeight } : {})
                                 }}
                               >
                                 <div style={{
                                   padding: "9px 14px",
                                   background: sec.headerBg,
                                   borderBottom: `1px solid ${sec.borderColor}`,
+                                  borderRadius: "7px 7px 0 0",
                                   display: "flex",
                                   justifyContent: "space-between",
                                   alignItems: "center",
@@ -3551,7 +3563,7 @@ export default function ReportingTab({
                                   </span>
                                 </div>
 
-                                <div style={{ maxHeight: sec.maxHeight, overflowY: "auto" }}>
+                                <div style={{ flex: 1 }}>
                                   <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                                     <thead>
                                       <tr style={{ position: "sticky", top: 0, background: "#f1f5f9", borderBottom: "1px solid #cbd5e1", color: "#475569", zIndex: 1 }}>
@@ -3662,13 +3674,13 @@ export default function ReportingTab({
                       <div style={{
                         border: "1px solid #e2e8f0",
                         borderRadius: "8px",
-                        overflow: "hidden",
                         background: "#ffffff"
                       }}>
                         <div style={{
                           padding: "10px 14px",
                           background: "#f8fafc",
                           borderBottom: "1px solid #e2e8f0",
+                          borderRadius: "7px 7px 0 0",
                           display: "flex",
                           justifyContent: "space-between",
                           alignItems: "center"
@@ -3681,7 +3693,7 @@ export default function ReportingTab({
                           </span>
                         </div>
 
-                        <div style={{ maxHeight: "62vh", overflowY: "auto" }}>
+                        <div>
                           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                             <thead>
                               <tr style={{ position: "sticky", top: 0, background: "#f1f5f9", borderBottom: "1px solid #cbd5e1", color: "#475569", zIndex: 1 }}>
@@ -3836,10 +3848,10 @@ export default function ReportingTab({
                 <div style={{ fontSize: "12px", color: "#64748b" }}>
                   {unsavedChangesCount > 0 ? (
                     <span style={{ color: "#0369a1", fontWeight: 600 }}>
-                      {unsavedChangesCount} checkbox change(s) ready to save to MgmtRep!F372:F493.
+                      {unsavedChangesCount} checkbox change(s) ready to save.
                     </span>
                   ) : (
-                    <span>Checkboxes currently match column F of the MgmtRep tab.</span>
+                    <span>Checkboxes are anchored to each category and match your saved selections.</span>
                   )}
                 </div>
 

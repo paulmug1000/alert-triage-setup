@@ -128,6 +128,12 @@ test("Cat32 (1A+1D+1B): UI/API wiring contracts for Portal lazy views, PMA pushS
   assert.ok(!triageHookSrc.includes("siblingAlertsToRegenerate"), "O(N^2) sibling analyze_alert HTTP storm must stay removed");
   assert.match(triageHookSrc, /_staleForceFresh:\s*true/);
   assert.match(triageHookSrc, /navigateAlertByDelta/);
+  assert.ok(!triageHookSrc.includes("autoAdvance"), "autoAdvance must stay removed from useTriageEngine");
+  assert.ok(!triageHookSrc.includes("pma_triage_auto_advance"), "pma_triage_auto_advance must stay removed from useTriageEngine");
+
+  const triageAnalysisSrc = fs.readFileSync(path.join(ROOT, "components/TriageAnalysisView.jsx"), "utf8");
+  assert.ok(!triageAnalysisSrc.includes("autoAdvance"), "autoAdvance must stay removed from TriageAnalysisView");
+  assert.ok(!triageAnalysisSrc.includes("Auto-advance"), "Auto-advance toggle must stay removed from TriageAnalysisView");
 
   const apiTriageSrc = fs.readFileSync(path.join(ROOT, "pages/api/triage.js"), "utf8");
   assert.match(apiTriageSrc, /action === "eom_explain_revenue_variances"[\s\S]{0,400}checkRateLimit\("eom-explain-revenue-variances"/);

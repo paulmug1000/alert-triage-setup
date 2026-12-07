@@ -40,7 +40,7 @@ export default function TriageAnalysisView({
     showIgnoreModal, setShowIgnoreModal, ignoreReason, setIgnoreReason,
     isIgnoring, ignoreAlert, sessionId, processedAlerts, setProcessedAlerts,
     allNoActionResolved, resolvedNoActionFlags, handlePostClear,
-    autoAdvance, setAutoAdvance, navigateAlertByDelta
+    navigateAlertByDelta
   } = useTriage();
 
   const { allClientsMap, automationCommanderSheetId, addAssignedAppId, invalidateCachedClientData } = useAppGlobals();
@@ -742,15 +742,6 @@ export default function TriageAnalysisView({
               </div>
             )}
           </div>
-          <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12.5px", fontWeight: "600", color: "#475569", cursor: "pointer", userSelect: "none" }}>
-            <input
-              type="checkbox"
-              checked={Boolean(autoAdvance)}
-              onChange={(e) => setAutoAdvance && setAutoAdvance(e.target.checked)}
-              style={{ width: "14px", height: "14px", accentColor: "#0047AB", cursor: "pointer" }}
-            />
-            <span>Auto-advance</span>
-          </label>
         </div>
         <div style={styles.alertHeader}>
           <h2 className="pma-alert-detail-title" style={styles.alertTitle}>

@@ -1755,7 +1755,11 @@ export function autoCategorizeTransaction(tx, learningMap = new Map()) {
     (
       tx.suggestedCategory === "Revenue" ||
       tx.suggestedCategory === "Transfer" ||
-      (tx.suggestedCategory === "Outgoings" && (tx.sourceType === "xero_supplier_refund" || tx.sourceType === "qb_purchase_credit"))
+      (tx.suggestedCategory === "Outgoings" && (
+        tx.sourceType === "xero_supplier_refund" ||
+        tx.sourceType === "qb_purchase_credit" ||
+        tx.sourceType === "qb_credit_card_payment"
+      ))
     )
   ) {
     if (!(isOutflow && tx.suggestedCategory === "Revenue")) {

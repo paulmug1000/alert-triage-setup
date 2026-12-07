@@ -133,26 +133,6 @@ export function useTriageEngine({
   const [selectedClient, setSelectedClient] = useState(null);
   const [clientAlerts, setClientAlerts] = useState([]);
   const [currentClientAlertIndex, setCurrentClientAlertIndex] = useState(0);
-  const [autoAdvance, setAutoAdvanceState] = useState(() => {
-    if (typeof window === "undefined") return true;
-    try {
-      const stored = localStorage.getItem("pma_triage_auto_advance");
-      return stored === null ? true : stored === "1";
-    } catch {
-      return true;
-    }
-  });
-  const setAutoAdvance = useCallback((val) => {
-    const next = Boolean(val);
-    setAutoAdvanceState(next);
-    try {
-      if (typeof window !== "undefined") {
-        localStorage.setItem("pma_triage_auto_advance", next ? "1" : "0");
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }, []);
   const [isAccepting, setIsAccepting] = useState(false);
   const [acceptError, setAcceptError] = useState("");
   const [processedAlerts, setProcessedAlerts] = useState(new Set());
@@ -1041,13 +1021,6 @@ export function useTriageEngine({
           setScreen("alertSelection");
           setCurrentClientAlertIndex(0);
         }
-      } else if (autoAdvance) {
-        const nextIdx = Math.min(currentClientAlertIndex, updatedAlerts.length - 1);
-        const nextAlert = updatedAlerts[nextIdx];
-        selectAlert(nextAlert, nextIdx, {
-          forceFresh: Boolean(nextAlert?._staleForceFresh),
-          alertsSnapshot: updatedAlerts,
-        });
       } else {
         setScreen("alertSelection");
         setCurrentClientAlertIndex(0);
@@ -1389,13 +1362,6 @@ export function useTriageEngine({
         } else {
           setScreen("alertSelection");
         }
-      } else if (autoAdvance) {
-        const nextIdx = Math.min(currentClientAlertIndex, updatedAlerts.length - 1);
-        const nextAlert = updatedAlerts[nextIdx];
-        selectAlert(nextAlert, nextIdx, {
-          forceFresh: Boolean(nextAlert?._staleForceFresh),
-          alertsSnapshot: updatedAlerts,
-        });
       } else {
         setScreen("alertSelection");
       }
@@ -1507,7 +1473,7 @@ export function useTriageEngine({
     proactiveAlerts, setProactiveAlerts, proactiveCountsByClient, setProactiveCountsByClient,
     proactiveLoading, setProactiveLoading, proactiveLoadedAt, setProactiveLoadedAt, fromCache, setFromCache,
     clientNoActionAlerts, setClientNoActionAlerts, resolvedNoActionFlags, setResolvedNoActionFlags,
-    autoAdvance, setAutoAdvance, navigateAlertByDelta,
+    navigateAlertByDelta,
     noActionAnalysis, setNoActionAnalysis, noActionAnalysisLoading, setNoActionAnalysisLoading,
     precomputedNoActionResults, setPrecomputedNoActionResults,
     refreshTriage, startTriage, reloadFromCache, selectClient, selectAlert, acceptOption,

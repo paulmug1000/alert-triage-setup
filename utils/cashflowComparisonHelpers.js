@@ -943,3 +943,210 @@ export function summarizeSettlementVariances(comparison, type = "revenue") {
     totalCashImpact: comparison?.totalCashVariance || 0,
   };
 }
+
+function parseTaxAmount_(val) {
+  if (val == null || val === "") return 0;
+  if (typeof val === "number") return Number.isFinite(val) ? val : 0;
+  const str = String(val).trim();
+  if (!str) return 0;
+  const isParen = /^\(.*\)$/.test(str);
+  const clean = str.replace(/[£$€,\s()]/g, "");
+  const num = parseFloat(clean);
+  if (!Number.isFinite(num)) return 0;
+  return isParen ? -num : num;
+}
+
+function roundTax2_(n) {
+  const r = Math.round((Number(n) || 0) * 100) / 100;
+  return Object.is(r, -0) || r === 0 ? 0 : r;
+}
+
+function formatTaxGBP_(num) {
+  if (num == null || Number.isNaN(Number(num))) return "£0.00";
+  const n = Number(num);
+  const sign = n < 0 ? "-" : "";
+  return `${sign}£${Math.abs(n).toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+function classifyTaxCategory_(rawCat) {
+  const cat = String(rawCat || "").trim().toLowerCase();
+  if (!cat) return null;
+  if (cat.includes("non-operating income")) return null;
+  if (cat.includes("non-operating expense")) return null;
+  if (cat === "revenue") return null;
+  if (cat === "salaries" || cat === "salary" || cat === "paye" || cat === "pension" || cat === "payroll" || cat === "wages") return null;
+  if (cat === "dividends" || cat === "dividend") return null;
+  if (cat === "contractors" || cat === "contractor") return null;
+  if (cat === "direct costs" || cat === "direct cost") return null;
+  if (cat === "outgoings" || cat === "outgoing") return null;
+  if (cat === "vat" || cat.includes("vat")) return "vat";
+  if (cat === "corp tax" || cat === "corporation tax" || cat.includes("corp")) return "corpTax";
+  if (cat === "transfer" || cat.includes("transfer")) return "transfer";
+  return null;
+}
+
+const TAX_ROW_META_ = {
+  transfer: {
+    key: "transfer",
+    label: "Transfer",
+    subLabel: "Transfers to and from tax account",
+    categoryLabel: "Transfer",
+  },
+  corpTax: {
+    key: "corpTax",
+    label: "Corporation tax",
+    subLabel: "Direct corporation tax payments or refunds",
+    categoryLabel: "Corp tax",
+  },
+  vat: {
+    key: "vat",
+    label: "VAT",
+    subLabel: "Direct VAT payments or refunds",
+    categoryLabel: "VAT",
+  },
+};
+
+/**
+ * Builds a structured breakdown of the combined Tax total (Transfer + Corporation tax + VAT)
+ * from live bank transactions, falling back to reconActuals summary totals when unavailable.
+ */
+export function buildCombinedTaxBreakdown({ bankTxns = [], reconActuals = null, resolveCategory = null } = {}) {
+  if (Array.isArray(bankTxns) && bankTxns.length > 0) {
+    const buckets = {
+      transfer: { count: 0, inTotal: 0, outTotal: 0, net: 0 },
+      corpTax: { count: 0, inTotal: 0, outTotal: 0, net: 0 },
+      vat: { count: 0, inTotal: 0, outTotal: 0, net: 0 },
+    };
+    const transactions = [];
+
+    bankTxns.forEach((tx, idx) => {
+      if (!tx || typeof tx !== "object") return;
+      const rawCat = typeof resolveCategory === "function"
+        ? resolveCategory(tx)
+        : (tx.category || tx.suggestedCategory || "");
+      const categoryKey = classifyTaxCategory_(rawCat);
+      if (!categoryKey) return;
+
+      let inVal = parseTaxAmount_(tx.inAmount ?? tx.inAmt);
+      let outVal = parseTaxAmount_(tx.outAmount ?? tx.outAmt);
+      if (inVal === 0 && outVal === 0 && tx.amount !== undefined && tx.amount !== "") {
+        const rawAmt = parseTaxAmount_(tx.amount);
+        const isNeg = tx.isNegative !== undefined ? Boolean(tx.isNegative) : rawAmt < 0;
+        if (isNeg) outVal = Math.abs(rawAmt);
+        else inVal = Math.abs(rawAmt);
+      }
+      const netVal = inVal - outVal;
+
+      const bucket = buckets[categoryKey];
+      bucket.count += 1;
+      bucket.inTotal = roundTax2_(bucket.inTotal + inVal);
+      bucket.outTotal = roundTax2_(bucket.outTotal + outVal);
+      bucket.net = roundTax2_(bucket.net + netVal);
+
+      transactions.push({
+        id: tx.id || `tax_tx_${tx.rowNum || idx}`,
+        date: formatDateDMmmYy(tx.date) || String(tx.date || ""),
+        payee: String(tx.payee || "").trim(),
+        particulars: String(tx.particulars || "").trim(),
+        reference: String(tx.reference || tx.ref || "").trim(),
+        accountName: String(tx.accountName || "").trim(),
+        categoryKey,
+        categoryLabel: TAX_ROW_META_[categoryKey].categoryLabel,
+        inAmount: roundTax2_(inVal),
+        outAmount: roundTax2_(outVal),
+        netAmount: roundTax2_(netVal),
+        isReconciled: tx.isReconciled !== false,
+      });
+    });
+
+    const rows = ["transfer", "corpTax", "vat"].map((key) => ({
+      key: TAX_ROW_META_[key].key,
+      label: TAX_ROW_META_[key].label,
+      subLabel: TAX_ROW_META_[key].subLabel,
+      count: buckets[key].count,
+      inTotal: buckets[key].inTotal,
+      outTotal: buckets[key].outTotal,
+      net: buckets[key].net,
+    }));
+
+    const activeRowCount = rows.filter((r) => (r.count || 0) > 0 || Math.abs(r.net) >= 0.005).length;
+
+    return {
+      hasDetailedInOut: true,
+      rows,
+      total: {
+        key: "total",
+        label: "Tax total",
+        count: rows.reduce((sum, r) => sum + r.count, 0),
+        inTotal: roundTax2_(rows.reduce((sum, r) => sum + r.inTotal, 0)),
+        outTotal: roundTax2_(rows.reduce((sum, r) => sum + r.outTotal, 0)),
+        net: roundTax2_(rows.reduce((sum, r) => sum + r.net, 0)),
+      },
+      transactions,
+      hasMixedCategories: activeRowCount >= 2,
+    };
+  }
+
+  if (reconActuals && typeof reconActuals === "object") {
+    const transferNet = roundTax2_(reconActuals.transfer || 0);
+    const corpTaxNet = roundTax2_(reconActuals.corpTax || 0);
+    const vatNet = roundTax2_(reconActuals.vat || 0);
+    const totalNet = roundTax2_(transferNet + corpTaxNet + vatNet);
+    const netByKey = {
+      transfer: transferNet,
+      corpTax: corpTaxNet,
+      vat: vatNet,
+    };
+    const rows = ["transfer", "corpTax", "vat"].map((key) => ({
+      key: TAX_ROW_META_[key].key,
+      label: TAX_ROW_META_[key].label,
+      subLabel: TAX_ROW_META_[key].subLabel,
+      count: null,
+      inTotal: null,
+      outTotal: null,
+      net: netByKey[key],
+    }));
+    const activeRowCount = rows.filter((r) => Math.abs(r.net) >= 0.005).length;
+
+    return {
+      hasDetailedInOut: false,
+      rows,
+      total: {
+        key: "total",
+        label: "Tax total",
+        count: null,
+        inTotal: null,
+        outTotal: null,
+        net: totalNet,
+      },
+      transactions: [],
+      hasMixedCategories: activeRowCount >= 2,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Formats a multi-line hover tooltip for the Tax total pill showing the category breakdown.
+ */
+export function formatTaxTotalTooltip({ taxBreakdown = null, txVal = 0, combinedTotalVal = 0, isMatch = false } = {}) {
+  const lines = [
+    isMatch
+      ? `Matches combined Corporation tax + VAT total: ${formatTaxGBP_(txVal)}`
+      : `Variance: Tax total ${formatTaxGBP_(txVal)} vs Pulse total ${formatTaxGBP_(combinedTotalVal)} (Diff: ${formatTaxGBP_(txVal - combinedTotalVal)})`,
+  ];
+
+  if (taxBreakdown?.rows) {
+    taxBreakdown.rows.forEach((row) => {
+      if (taxBreakdown.hasDetailedInOut && row.inTotal > 0 && row.outTotal > 0) {
+        lines.push(`${row.label}: ${formatTaxGBP_(row.net)} (In ${formatTaxGBP_(row.inTotal)}, Out ${formatTaxGBP_(row.outTotal)})`);
+      } else {
+        lines.push(`${row.label}: ${formatTaxGBP_(row.net)}`);
+      }
+    });
+    lines.push("Click Breakdown to inspect full tax details.");
+  }
+
+  return lines.join("\n");
+}

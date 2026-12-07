@@ -427,3 +427,154 @@ test("fetchQuickBooksAccountTransactions gracefully handles HTTP 400 on TaxPayme
     global.fetch = originalFetch;
   }
 });
+
+test("fetchQuickBooksAccountTransactions imports CreditCardPayment for bank outflow and CC inflow", async () => {
+  const originalFetch = global.fetch;
+  global.fetch = createMockFetch([
+    [
+      "from CreditCardPayment",
+      {
+        body: {
+          QueryResponse: {
+            CreditCardPaymentTxn: [
+              {
+                Id: "4086",
+                TxnDate: "2026-11-21",
+                BankAccountRef: { value: "1150040005", name: "HSBC Small Business Current Account" },
+                CreditCardAccountRef: { value: "73", name: "Business credit card" },
+                Amount: 1024.29,
+                Memo: "AMERICAN EXP 3773",
+                PrivateNote: "AMERICAN EXP 3773",
+              },
+              {
+                Id: "4087",
+                TxnDate: "2026-11-22",
+                BankAccountRef: { value: "1150040005", name: "HSBC Small Business Current Account" },
+                CreditCardAccountRef: { value: "73", name: "Business credit card" },
+                Amount: 100.0,
+                ExchangeRate: 0.8,
+                Memo: "USD card settlement",
+              },
+              {
+                Id: "4088",
+                TxnDate: "2026-11-23",
+                BankAccountRef: { value: "99", name: "Other Bank" },
+                CreditCardAccountRef: { value: "88", name: "Other Card" },
+                Amount: 500.0,
+                Memo: "Unrelated card payment",
+              },
+            ],
+          },
+        },
+      },
+    ],
+  ]);
+
+  try {
+    const bankTxns = await fetchQuickBooksAccountTransactions({
+      accessToken: "tok",
+      realmId: "193514629168024",
+      accountId: "1150040005",
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+    });
+
+    assert.equal(bankTxns.length, 2);
+
+    const gbpCcp = bankTxns.find(t => t.sourceId === "4086");
+    assert.ok(gbpCcp);
+    assert.equal(gbpCcp.sourceType, "qb_credit_card_payment");
+    assert.equal(gbpCcp.date, "2026-11-21");
+    assert.equal(gbpCcp.payee, "Business credit card");
+    assert.equal(gbpCcp.particulars, "AMERICAN EXP 3773");
+    assert.equal(gbpCcp.outAmount, 1024.29);
+    assert.equal(gbpCcp.inAmount, 0);
+    assert.equal(gbpCcp.rawType, "CreditCardPayment");
+    assert.equal(gbpCcp.suggestedCategory, "Outgoings");
+
+    const fxCcp = bankTxns.find(t => t.sourceId === "4087");
+    assert.ok(fxCcp);
+    assert.equal(fxCcp.outAmount, 80);
+    assert.equal(fxCcp.inAmount, 0);
+
+    // Conflicting learned token must NOT override qb_credit_card_payment GL mapping
+    const conflictingLearningMap = new Map([
+      ["business", { category: "Salaries", probability: 0.95 }],
+    ]);
+    const catBank = autoCategorizeTransaction(gbpCcp, conflictingLearningMap);
+    assert.equal(catBank.category, "Outgoings");
+    assert.equal(catBank.reason, "GL Mapped");
+
+    // Non-cash credit card account sees incoming Transfer
+    const ccTxns = await fetchQuickBooksAccountTransactions({
+      accessToken: "tok",
+      realmId: "193514629168024",
+      accountId: "73",
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+    });
+
+    assert.equal(ccTxns.length, 2);
+    const ccIn = ccTxns.find(t => t.sourceId === "4086");
+    assert.ok(ccIn);
+    assert.equal(ccIn.sourceType, "qb_credit_card_payment_in");
+    assert.equal(ccIn.payee, "HSBC Small Business Current Account");
+    assert.equal(ccIn.inAmount, 1024.29);
+    assert.equal(ccIn.outAmount, 0);
+    assert.equal(ccIn.suggestedCategory, "Transfer");
+
+    const catCc = autoCategorizeTransaction(ccIn, new Map());
+    assert.equal(catCc.category, "Transfer");
+    assert.equal(catCc.reason, "GL Mapped");
+  } finally {
+    global.fetch = originalFetch;
+  }
+});
+
+test("fetchQuickBooksAccountTransactions gracefully handles HTTP 400 on CreditCardPayment", async () => {
+  const originalFetch = global.fetch;
+  global.fetch = createMockFetch([
+    [
+      "from CreditCardPayment",
+      {
+        status: 400,
+        body: { Fault: { Error: [{ Message: "Invalid query entity CreditCardPayment" }] } },
+      },
+    ],
+    [
+      "from Purchase",
+      {
+        body: {
+          QueryResponse: {
+            Purchase: [
+              {
+                Id: "9002",
+                TxnDate: "2026-11-06",
+                AccountRef: { value: "1150040005", name: "HSBC Small Business Current Account" },
+                EntityRef: { name: "Adobe" },
+                TotalAmt: 29.99,
+                PrivateNote: "Monthly sub",
+              },
+            ],
+          },
+        },
+      },
+    ],
+  ]);
+
+  try {
+    const txns = await fetchQuickBooksAccountTransactions({
+      accessToken: "tok",
+      realmId: "193514629168024",
+      accountId: "1150040005",
+      startDate: "2026-11-01",
+      endDate: "2026-11-30",
+    });
+
+    assert.equal(txns.length, 1);
+    assert.equal(txns[0].sourceId, "9002");
+    assert.equal(txns[0].outAmount, 29.99);
+  } finally {
+    global.fetch = originalFetch;
+  }
+});

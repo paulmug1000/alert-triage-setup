@@ -721,6 +721,64 @@ export async function fetchQuickBooksAccountTransactions({ accessToken, realmId,
     console.warn("⚠️ Error fetching QB JournalEntries:", err.message);
   }
 
+  // 10. Credit Card Payments ("Pay down credit card": BankAccountRef -> CreditCardAccountRef)
+  try {
+    const ccpQuery = `select * from CreditCardPayment where TxnDate >= '${startDate}' and TxnDate <= '${endDate}' maxresults 1000`;
+    const ccpUrl = `https://quickbooks.api.intuit.com/v3/company/${safeRealmId}/query?query=${encodeURIComponent(ccpQuery)}&minorversion=73`;
+    const ccpRes = await fetch(ccpUrl, { method: "GET", headers, redirect: "manual" });
+    if (ccpRes.ok) {
+      const ccpData = await ccpRes.json();
+      const ccpList = ccpData?.QueryResponse?.CreditCardPaymentTxn || ccpData?.QueryResponse?.CreditCardPayment || [];
+      ccpList.forEach(ccp => {
+        const bankAccId = String(ccp.BankAccountRef?.value || "").trim();
+        const ccAccId = String(ccp.CreditCardAccountRef?.value || "").trim();
+        const bankAccName = String(ccp.BankAccountRef?.name || "").trim();
+        const ccAccName = String(ccp.CreditCardAccountRef?.name || "").trim();
+        if (bankAccId !== cleanAccountId && ccAccId !== cleanAccountId) return;
+        if (isInternalPotHierarchy_([bankAccName, ccAccName])) return;
+
+        const amountField = ccp.Amount != null && ccp.Amount !== "" ? "Amount" : "TotalAmt";
+        const total = resolveQbHomeAmount_(ccp, amountField);
+        if (!(total > 0)) return;
+
+        const memo = String(ccp.PrivateNote || ccp.Memo || "").trim();
+        if (bankAccId === cleanAccountId) {
+          results.push({
+            sourceId: ccp.Id,
+            sourceType: "qb_credit_card_payment",
+            date: ccp.TxnDate,
+            payee: ccAccName || "Credit card payment",
+            particulars: memo || `Credit card payment to ${ccAccName || "credit card"}`,
+            reference: String(ccp.DocNumber || "").trim(),
+            outAmount: total,
+            inAmount: 0,
+            rawType: "CreditCardPayment",
+            isReconciled: true,
+            suggestedCategory: "Outgoings",
+            category: "Outgoings"
+          });
+        } else if (ccAccId === cleanAccountId) {
+          results.push({
+            sourceId: ccp.Id,
+            sourceType: "qb_credit_card_payment_in",
+            date: ccp.TxnDate,
+            payee: bankAccName || "Credit card payment",
+            particulars: memo || `Credit card payment from ${bankAccName || "bank account"}`,
+            reference: String(ccp.DocNumber || "").trim(),
+            outAmount: 0,
+            inAmount: total,
+            rawType: "CreditCardPayment",
+            isReconciled: true,
+            suggestedCategory: "Transfer",
+            category: "Transfer"
+          });
+        }
+      });
+    }
+  } catch (err) {
+    console.warn("⚠️ Error fetching QB CreditCardPayments:", err.message);
+  }
+
   return results;
 }
 

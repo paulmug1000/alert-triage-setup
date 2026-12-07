@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import dynamic from "next/dynamic";
 import Spinner from "./Spinner";
+import TaxTransferBreakdownDrawer from "./TaxTransferBreakdownDrawer";
 import { useAuth } from "../hooks/useAuth";
-import { buildAlignedComparison, summarizeSettlementVariances } from "../utils/cashflowComparisonHelpers";
+import { buildAlignedComparison, summarizeSettlementVariances, buildCombinedTaxBreakdown, formatTaxTotalTooltip } from "../utils/cashflowComparisonHelpers";
 import EditClientSelector from "./EditClientSelector";
 import { cashRowNumToKey } from "../utils/cashRowKeys";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
@@ -130,6 +131,7 @@ export default function CashflowReconTab({
   const [liveSignedActuals, setLiveSignedActuals] = useState(null);
   const [liveUnreconItems, setLiveUnreconItems] = useState(null);
   const [liveSettlementVariances, setLiveSettlementVariances] = useState(null);
+  const [liveTaxBreakdown, setLiveTaxBreakdown] = useState(null);
 
   // Edit adjustment modal note drafts
   const [editGeneralNote, setEditGeneralNote] = useState("");
@@ -155,6 +157,8 @@ export default function CashflowReconTab({
   });
   const [salariesDrawerOpen, setSalariesDrawerOpen] = useState(false);
   const [staffBreakdownOpen, setStaffBreakdownOpen] = useState(false);
+  const [taxDrawerOpen, setTaxDrawerOpen] = useState(false);
+  const [taxTxnsListOpen, setTaxTxnsListOpen] = useState(false);
   const [copiedNote, setCopiedNote] = useState(false);
   const [applyingSalariesNote, setApplyingSalariesNote] = useState(false);
 
@@ -487,6 +491,9 @@ export default function CashflowReconTab({
   useEffect(() => {
     setLiveSignedActuals(null);
     setLiveSettlementVariances(null);
+    setLiveTaxBreakdown(null);
+    setTaxDrawerOpen(false);
+    setTaxTxnsListOpen(false);
     if (selectedClient) {
       sessionStorage.setItem("pma_cashflow_recon_client", selectedClient);
       loadData(selectedClient);
@@ -549,6 +556,14 @@ export default function CashflowReconTab({
     if (!effectiveReconActuals) return null;
     return (effectiveReconActuals.transfer || 0) + (effectiveReconActuals.corpTax || 0) + (effectiveReconActuals.vat || 0);
   }, [effectiveReconActuals]);
+
+  const effectiveTaxBreakdown = useMemo(() => {
+    if (liveTaxBreakdown) return liveTaxBreakdown;
+    return buildCombinedTaxBreakdown({
+      bankTxns: reconData?.bankTransactions || [],
+      reconActuals: effectiveReconActuals,
+    });
+  }, [liveTaxBreakdown, reconData?.bankTransactions, effectiveReconActuals]);
 
   // Helper: retrieves transaction amount for a given category from effective recon actuals
   const getCategoryTxAmount = useCallback((itemType, rowLabel = "") => {
@@ -2936,6 +2951,7 @@ export default function CashflowReconTab({
             onLiveSignedActualsChange={handleLiveSignedActualsChange}
             onLiveUnreconItemsChange={setLiveUnreconItems}
             onLiveSettlementVariancesChange={setLiveSettlementVariances}
+            onLiveTaxBreakdownChange={setLiveTaxBreakdown}
             onApplyVarianceNote={handleApplyVarianceNote}
             applyingRecon={applyingRecon}
             applyingReconRow={applyingReconRow}
@@ -3199,7 +3215,7 @@ export default function CashflowReconTab({
                                     style={{
                                       display: "grid",
                                       gridTemplateColumns: gridTemplateColumns,
-                                      gridTemplateRows: "auto auto auto auto",
+                                      gridTemplateRows: taxDrawerOpen ? "auto auto auto auto auto" : "auto auto auto auto",
                                       background: "#ffffff",
                                       border: "1px solid #bae6fd",
                                       borderLeft: "4px solid #0284c7",
@@ -3246,21 +3262,45 @@ export default function CashflowReconTab({
                                         display: "flex",
                                         flexDirection: "column",
                                         justifyContent: "center",
-                                        gap: "2px"
+                                        gap: "4px"
                                       }}
                                     >
                                       <span>{elem.corpTitle || "Corporation tax"}</span>
-                                      <span style={{
-                                        fontSize: "9px",
-                                        fontWeight: "700",
-                                        color: "#0369a1",
-                                        background: "#e0f2fe",
-                                        padding: "1px 5px",
-                                        borderRadius: "4px",
-                                        width: "fit-content"
-                                      }}>
-                                        Transfers mode
-                                      </span>
+                                      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px", flexWrap: "wrap" }}>
+                                        <span style={{
+                                          fontSize: "9px",
+                                          fontWeight: "700",
+                                          color: "#0369a1",
+                                          background: "#e0f2fe",
+                                          padding: "1px 5px",
+                                          borderRadius: "4px",
+                                          width: "fit-content"
+                                        }}>
+                                          Transfers mode
+                                        </span>
+                                        <button
+                                          type="button"
+                                          onClick={() => setTaxDrawerOpen(prev => !prev)}
+                                          style={{
+                                            padding: "2px 7px",
+                                            background: taxDrawerOpen ? "#e0f2fe" : "#f1f5f9",
+                                            color: taxDrawerOpen ? "#0369a1" : "#475569",
+                                            border: `1px solid ${taxDrawerOpen ? "#7dd3fc" : "#cbd5e1"}`,
+                                            borderRadius: "4px",
+                                            fontSize: "10.5px",
+                                            fontWeight: "600",
+                                            cursor: "pointer",
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            gap: "4px",
+                                            transition: "all 0.15s ease"
+                                          }}
+                                          title={taxDrawerOpen ? "Hide tax transactions breakdown" : "Show tax transactions breakdown (Transfer, Corporation tax, VAT)"}
+                                        >
+                                          <span>Breakdown</span>
+                                          <span style={{ fontSize: "9px" }}>{taxDrawerOpen ? "▲" : "▼"}</span>
+                                        </button>
+                                      </div>
                                     </div>
 
                                     {/* Row 2 Title: Corp tax adjustment */}
@@ -3716,7 +3756,9 @@ export default function CashflowReconTab({
                                                   Tax total
                                                 </span>
                                                 {isAvailable ? (
-                                                  <span
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setTaxDrawerOpen(prev => !prev)}
                                                     style={{
                                                       padding: "4px 10px",
                                                       borderRadius: "14px",
@@ -3727,15 +3769,13 @@ export default function CashflowReconTab({
                                                       color: isMatch ? "#166534" : "#991b1b",
                                                       border: isMatch ? "1px solid #86efac" : "1px solid #fca5a5",
                                                       display: "inline-block",
-                                                      boxShadow: "0 1px 2px rgba(0,0,0,0.02)"
+                                                      boxShadow: "0 1px 2px rgba(0,0,0,0.02)",
+                                                      cursor: "pointer"
                                                     }}
-                                                    title={isMatch
-                                                      ? `Matches combined Corp tax + VAT total: ${formatGBP(txVal)}`
-                                                      : `Mismatch: Transfer amount ${formatGBP(txVal)} vs Combined total ${combinedTotalFmt} (Diff: ${formatGBP(txVal - combinedTotalVal)})`
-                                                    }
+                                                    title={formatTaxTotalTooltip({ taxBreakdown: effectiveTaxBreakdown, txVal, combinedTotalVal, isMatch })}
                                                   >
                                                     {formatGBP(txVal)}
-                                                  </span>
+                                                  </button>
                                                 ) : (
                                                   <span style={{ color: "#94a3b8", fontSize: "12px" }}>—</span>
                                                 )}
@@ -3745,6 +3785,17 @@ export default function CashflowReconTab({
                                         </React.Fragment>
                                       );
                                     })}
+
+                                    {taxDrawerOpen && effectiveTaxBreakdown && (
+                                      <TaxTransferBreakdownDrawer
+                                        taxBreakdown={effectiveTaxBreakdown}
+                                        onClose={() => setTaxDrawerOpen(false)}
+                                        txnsListOpen={taxTxnsListOpen}
+                                        onToggleTxnsList={() => setTaxTxnsListOpen(prev => !prev)}
+                                        gridRow="5"
+                                        compact={false}
+                                      />
+                                    )}
                                   </div>
                                 );
                               }

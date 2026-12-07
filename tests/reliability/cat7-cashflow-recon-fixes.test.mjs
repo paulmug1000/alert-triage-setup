@@ -14,6 +14,7 @@ const { computeCash } = await import("../../services/calcEngine/statementsCalc.j
 const { setControlPlaneSource } = await import("../../services/supabaseClient.js");
 const { getCashflowReconData } = await import("../../services/cashflowReconService.js");
 const { invalidateClientRelationalReconCache } = await import("../../services/relationalReconService.js");
+const { buildCombinedTaxBreakdown, formatTaxTotalTooltip } = await import("../../utils/cashflowComparisonHelpers.js");
 
 function makeStrictHarness(fixture) {
   invalidateSheetContextCache();
@@ -284,4 +285,91 @@ test("getCashflowReconData excludes Row 23 VAT quarter indicator row in Transfer
   assert.equal(vatRows.length, 1, "Expected exactly 1 mapped vat row (Row 21), excluding Row 23 VAT indicator");
   assert.equal(vatRows[0].sheetRow, 21);
   assert.equal((recon.rows || []).some((r) => r.sheetRow === 23), false, "Row 23 VAT indicator must be excluded");
+});
+
+test("buildCombinedTaxBreakdown & formatTaxTotalTooltip compute signed Transfer + Corp tax + VAT breakdown and ANRPR-style net totals", () => {
+  const bankTxns = [
+    { id: "t1", date: "2026-11-02", payee: "ANRPR LTD (6308)", inAmount: "10000", outAmount: "", category: "Transfer", isReconciled: true },
+    { id: "t2", date: "2026-11-02", payee: "HMRC", particulars: "HMRC VAT", inAmount: "", outAmount: "17446.97", category: "VAT", isReconciled: true },
+    { id: "t3", date: "2026-11-17", payee: "ANRPR LTD (6308)", inAmount: "2500", outAmount: "", category: "Transfer", isReconciled: true },
+    { id: "t4", date: "2026-11-20", payee: "ANRPR LTD (6308)", inAmount: "", outAmount: "6000", category: "Transfer", isReconciled: true },
+    { id: "t5", date: "2026-11-20", payee: "ANRPR LTD (6308)", inAmount: "", outAmount: "16000", category: "Transfer", isReconciled: true },
+    { id: "t6", date: "2026-11-27", payee: "ANRPR LTD (6308)", inAmount: "5000", outAmount: "", category: "Transfer", isReconciled: true },
+    // Non-tax categories must be excluded
+    { id: "n1", date: "2026-11-10", payee: "Customer A", inAmount: "66353.92", outAmount: "", category: "Revenue", isReconciled: true },
+    { id: "n2", date: "2026-11-13", payee: "HMRC", inAmount: "", outAmount: "5150.18", category: "PAYE", isReconciled: true },
+    { id: "n3", date: "2026-11-15", payee: "Staff", inAmount: "", outAmount: "16766.59", category: "Salaries", isReconciled: true },
+    { id: "n4", date: "2026-11-18", payee: "Supplier", inAmount: "", outAmount: "8515.70", category: "Outgoings", isReconciled: true },
+    { id: "n5", date: "2026-11-21", payee: "Grant", inAmount: "500", outAmount: "", category: "Non-operating income", isReconciled: true },
+  ];
+
+  const bd = buildCombinedTaxBreakdown({ bankTxns });
+  assert.ok(bd);
+  assert.equal(bd.hasDetailedInOut, true);
+  assert.equal(bd.hasMixedCategories, true);
+  assert.equal(bd.transactions.length, 6);
+
+  const byKey = Object.fromEntries(bd.rows.map((r) => [r.key, r]));
+  assert.equal(byKey.transfer.count, 5);
+  assert.equal(byKey.transfer.inTotal, 17500);
+  assert.equal(byKey.transfer.outTotal, 22000);
+  assert.equal(byKey.transfer.net, -4500);
+
+  assert.equal(byKey.corpTax.count, 0);
+  assert.equal(byKey.corpTax.net, 0);
+
+  assert.equal(byKey.vat.count, 1);
+  assert.equal(byKey.vat.inTotal, 0);
+  assert.equal(byKey.vat.outTotal, 17446.97);
+  assert.equal(byKey.vat.net, -17446.97);
+
+  assert.equal(bd.total.count, 6);
+  assert.equal(bd.total.inTotal, 17500);
+  assert.equal(bd.total.outTotal, 39446.97);
+  assert.equal(bd.total.net, -21946.97);
+
+  const tooltip = formatTaxTotalTooltip({
+    taxBreakdown: bd,
+    txVal: -21946.97,
+    combinedTotalVal: -13797.17,
+    isMatch: false,
+  });
+  assert.match(tooltip, /Variance: Tax total -£21,946\.97 vs Pulse total -£13,797\.17/);
+  assert.match(tooltip, /Transfer: -£4,500\.00 \(In £17,500\.00, Out £22,000\.00\)/);
+  assert.match(tooltip, /Corporation tax: £0\.00/);
+  assert.match(tooltip, /VAT: -£17,446\.97/);
+  assert.match(tooltip, /Click Breakdown to inspect full tax details\./);
+  assert.equal(/\b(sheet|spreadsheet|tab|cell|row)\b/i.test(tooltip), false, "Tooltip must not contain spreadsheet terms (Rule 13)");
+
+  // Fallback when bankTxns is empty and only reconActuals is provided
+  const fallback = buildCombinedTaxBreakdown({
+    bankTxns: [],
+    reconActuals: { transfer: -4500, corpTax: -1000, vat: -17446.97 },
+  });
+  assert.ok(fallback);
+  assert.equal(fallback.hasDetailedInOut, false);
+  assert.equal(fallback.transactions.length, 0);
+  assert.equal(fallback.total.net, -22946.97);
+});
+
+test("Frontend guards: TaxTransferBreakdownDrawer is wired into both CashflowWorkbenchView and CashflowReconTab", () => {
+  const wbSrc = fs.readFileSync(path.join(process.cwd(), "components/CashflowWorkbenchView.jsx"), "utf8");
+  const tabSrc = fs.readFileSync(path.join(process.cwd(), "components/CashflowReconTab.jsx"), "utf8");
+  const drawerSrc = fs.readFileSync(path.join(process.cwd(), "components/TaxTransferBreakdownDrawer.jsx"), "utf8");
+
+  assert.match(wbSrc, /import TaxTransferBreakdownDrawer from "\.\/TaxTransferBreakdownDrawer";/);
+  assert.match(wbSrc, /<TaxTransferBreakdownDrawer[\s\S]*?gridRow="5"/);
+  assert.match(wbSrc, /formatTaxTotalTooltip\(/);
+  assert.match(wbSrc, /gridTemplateRows:\s*taxDrawerOpen\s*\?\s*"auto auto auto auto auto"\s*:\s*"auto auto auto auto"/);
+
+  assert.match(tabSrc, /import TaxTransferBreakdownDrawer from "\.\/TaxTransferBreakdownDrawer";/);
+  assert.match(tabSrc, /<TaxTransferBreakdownDrawer[\s\S]*?gridRow="5"/);
+  assert.match(tabSrc, /formatTaxTotalTooltip\(/);
+  assert.match(tabSrc, /gridTemplateRows:\s*taxDrawerOpen\s*\?\s*"auto auto auto auto auto"\s*:\s*"auto auto auto auto"/);
+
+  assert.equal(/\b(sheet|spreadsheet|tab|cell|google sheets?|keyinfo|importrange)\b/i.test(drawerSrc), false, "Drawer must not expose spreadsheet terms to users (Rule 13)");
+  const drawerTextLiterals = drawerSrc.match(/(?:>[^<{}]+<|"[^"]*"|'[^']*'|`[^`]*`)/g) || [];
+  for (const lit of drawerTextLiterals) {
+    assert.equal(/\brow\b/i.test(lit), false, `Drawer visible text must not expose 'row' (Rule 13): ${lit}`);
+  }
 });

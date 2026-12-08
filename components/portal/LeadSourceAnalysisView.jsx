@@ -14,8 +14,10 @@ import {
   PERIOD_OPTIONS,
   buildAvailableEndMonths,
   buildLeadSourceWindowView,
+  computePie3DLayout,
   formatLongMonthYm,
   getLondonLastCompletedYm,
+  isLightHexColor,
   normalizeLeadSourceLabel,
 } from "../../utils/leadSourceAnalysisMath";
 
@@ -41,38 +43,6 @@ function computeNiceAxisScale(minVal, maxVal) {
     ticks.push(Math.round(v));
   }
   return { min: niceMin, max: niceMax, step, ticks };
-}
-
-function wrapLines(text, maxChars = 24, maxLines = 2) {
-  const clean = String(text || "").trim();
-  if (!clean) return [""];
-  if (clean.length <= maxChars) return [clean];
-  const words = clean.split(/\s+/);
-  const lines = [];
-  let current = "";
-  for (const w of words) {
-    const cand = current ? `${current} ${w}` : w;
-    if (cand.length > maxChars && current) {
-      lines.push(current);
-      current = w;
-    } else {
-      current = cand;
-    }
-  }
-  if (current) lines.push(current);
-  if (lines.length > maxLines) {
-    const kept = lines.slice(0, maxLines - 1);
-    const tail = lines.slice(maxLines - 1).join(" ");
-    kept.push(tail.length > maxChars ? `${tail.slice(0, Math.max(4, maxChars - 1)).trimEnd()}…` : tail);
-    return kept;
-  }
-  return lines;
-}
-
-function truncateText(text, maxChars = 22) {
-  const s = String(text || "").trim();
-  if (!s || s.length <= maxChars) return s;
-  return `${s.slice(0, Math.max(4, maxChars - 1)).trimEnd()}…`;
 }
 
 function getTargetRectFromEvent(e) {
@@ -1026,12 +996,6 @@ function StackedMonthlyChart({
   );
 }
 
-const PIE_WIDTH = 740;
-const PIE_HEIGHT = 330;
-const PIE_CX = PIE_WIDTH / 2;
-const PIE_CY = PIE_HEIGHT / 2;
-const PIE_RADIUS = 122;
-
 function SourcePieChart({
   viewData,
   metricLabel,
@@ -1048,120 +1012,40 @@ function SourcePieChart({
   const grandTotal = viewData?.grandTotal || 0;
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
 
-  const width = PIE_WIDTH;
-  const cx = PIE_CX;
-  const cy = PIE_CY;
-  const radius = PIE_RADIUS;
-
-  const slices = useMemo(() => {
-    let angle = -Math.PI / 2;
-    return pieItems.map((it) => {
-      const frac = grandTotal > 0 ? it.value / grandTotal : 0;
-      const sweep = frac * Math.PI * 2;
-      const startAngle = angle;
-      const endAngle = angle + sweep;
-      const midAngle = (startAngle + endAngle) / 2;
-      angle = endAngle;
-      return { ...it, frac, startAngle, endAngle, midAngle };
-    });
-  }, [pieItems, grandTotal]);
-
-  const callouts = useMemo(() => {
-    const left = [];
-    const right = [];
-    const step = 34;
-    const minY = 24;
-    const maxY = PIE_HEIGHT - 24;
-    const maxPerSide = Math.max(1, Math.floor((maxY - minY) / step) + 1);
-
-    for (const s of slices) {
-      const cosM = Math.cos(s.midAngle);
-      const sinM = Math.sin(s.midAngle);
-      const anchorX = PIE_CX + PIE_RADIUS * 0.86 * cosM;
-      const anchorY = PIE_CY + PIE_RADIUS * 0.86 * sinM;
-      const item = { ...s, anchorX, anchorY, targetY: Math.max(minY, Math.min(maxY, anchorY)) };
-      if (cosM >= 0) right.push(item);
-      else left.push(item);
-    }
-
-    const layoutSide = (raw) => {
-      if (raw.length === 0) return [];
-      const kept = raw.length > maxPerSide
-        ? [...raw].sort((a, b) => b.value - a.value).slice(0, maxPerSide)
-        : raw;
-      const sorted = [...kept].sort((a, b) => a.anchorY - b.anchorY);
-      for (let iter = 0; iter < 50; iter++) {
-        let moved = false;
-        for (let i = 1; i < sorted.length; i++) {
-          const diff = sorted[i].targetY - sorted[i - 1].targetY;
-          if (diff < step - 0.1) {
-            const push = (step - diff) / 2;
-            sorted[i - 1].targetY -= push;
-            sorted[i].targetY += push;
-            moved = true;
-          }
-        }
-        if (sorted[0].targetY < minY) sorted[0].targetY = minY;
-        if (sorted[sorted.length - 1].targetY > maxY) sorted[sorted.length - 1].targetY = maxY;
-        if (!moved) break;
-      }
-      for (let i = 1; i < sorted.length; i++) {
-        if (sorted[i].targetY < sorted[i - 1].targetY + step) {
-          sorted[i].targetY = sorted[i - 1].targetY + step;
-        }
-      }
-      const last = sorted.length - 1;
-      if (sorted[last].targetY > maxY) sorted[last].targetY = maxY;
-      for (let i = last - 1; i >= 0; i--) {
-        if (sorted[i].targetY > sorted[i + 1].targetY - step) {
-          sorted[i].targetY = sorted[i + 1].targetY - step;
-        }
-      }
-      return sorted;
-    };
-
-    return {
-      left: layoutSide(left),
-      right: layoutSide(right),
-    };
-  }, [slices]);
-
-  // Dynamically crop top/bottom viewBox padding around the pie circle + rendered callout bounds
-  const tightViewBox = useMemo(() => {
-    const hoverPopPad = 7;
-    let contentMinY = PIE_CY - PIE_RADIUS - hoverPopPad;
-    let contentMaxY = PIE_CY + PIE_RADIUS + hoverPopPad;
-    for (const c of [...callouts.left, ...callouts.right]) {
-      const lineCount = wrapLines(c.label, 22, 2).length;
-      const calloutTop = c.targetY - 4 - (lineCount - 1) * 13 - 12;
-      const calloutBottom = c.targetY + 16;
-      if (calloutTop < contentMinY) contentMinY = calloutTop;
-      if (calloutBottom > contentMaxY) contentMaxY = calloutBottom;
-    }
-    const padY = 10;
-    const vbY = Math.floor(contentMinY - padY);
-    const vbHeight = Math.ceil(contentMaxY - contentMinY + padY * 2);
-    return `0 ${vbY} ${PIE_WIDTH} ${vbHeight}`;
-  }, [callouts]);
+  const layout = useMemo(
+    () =>
+      computePie3DLayout({
+        pieItems,
+        grandTotal,
+        width: 860,
+        height: 440,
+        rx: 225,
+        ry: 142,
+        depth: 28,
+      }),
+    [pieItems, grandTotal]
+  );
 
   const sortedByValue = useMemo(
     () => [...pieItems].sort((a, b) => b.value - a.value),
     [pieItems]
   );
 
-  const renderCallout = (c, isRight) => {
-    const edgeX = isRight ? width - 16 : 16;
-    const align = isRight ? "end" : "start";
-    const elbowX = isRight
-      ? Math.min(edgeX - 120, Math.max(c.anchorX + 18, cx + radius + 18))
-      : Math.max(edgeX + 120, Math.min(c.anchorX - 18, cx - radius - 18));
-    const polyPts =
-      Math.abs(c.targetY - c.anchorY) < 4
-        ? `${c.anchorX.toFixed(1)},${c.targetY.toFixed(1)} ${edgeX},${c.targetY.toFixed(1)}`
-        : `${c.anchorX.toFixed(1)},${c.anchorY.toFixed(1)} ${elbowX.toFixed(1)},${c.targetY.toFixed(1)} ${edgeX},${c.targetY.toFixed(1)}`;
-    const lines = wrapLines(c.label, 22, 2);
-    const isDimmed = hoveredSourceKey && hoveredSourceKey !== c.key;
+  const buildTooltipPayload = (e, item) => ({
+    x: e.clientX,
+    y: e.clientY,
+    title: item.label,
+    color: item.color,
+    rows: [
+      { label: "Period total", value: fmtMoney(item.value) },
+      { label: "Share of total", value: `${item.sharePct.toFixed(1)}%` },
+      { label: "Jobs", value: String(item.jobCount) },
+    ],
+    hint: "Click to view breakdown",
+  });
 
+  const renderCallout = (c) => {
+    const isDimmed = hoveredSourceKey && hoveredSourceKey !== c.key;
     return (
       <g
         key={`callout-${c.key}`}
@@ -1169,19 +1053,9 @@ function SourcePieChart({
         style={{ cursor: "pointer", transition: "opacity 0.12s ease" }}
         onMouseEnter={(e) => {
           onHoverSource(c.key);
-          onHoverTooltip({
-            x: e.clientX,
-            y: e.clientY,
-            title: c.label,
-            color: c.color,
-            rows: [
-              { label: "Period total", value: fmtMoney(c.value) },
-              { label: "Share of total", value: `${c.sharePct.toFixed(1)}%` },
-              { label: "Jobs", value: String(c.jobCount) },
-            ],
-            hint: "Click to view breakdown",
-          });
+          onHoverTooltip(buildTooltipPayload(e, c));
         }}
+        onMouseMove={(e) => onHoverTooltip(buildTooltipPayload(e, c))}
         onMouseLeave={() => {
           onHoverSource(null);
           onLeaveHover();
@@ -1191,27 +1065,27 @@ function SourcePieChart({
           onClickSource(c.key, getTargetRectFromEvent(e));
         }}
       >
-        <polyline points={polyPts} fill="none" stroke="#94a3b8" strokeWidth="1.2" />
-        <circle cx={c.anchorX} cy={c.anchorY} r="2.5" fill="#64748b" />
-        {lines.map((ln, idx) => (
+        <polyline points={c.polyPoints} fill="none" stroke="#94a3b8" strokeWidth="1.2" />
+        <circle cx={c.anchorX} cy={c.anchorY} r="2.4" fill="#64748b" />
+        {c.lines.map((ln, idx) => (
           <text
             key={idx}
-            x={edgeX}
-            y={c.targetY - 4 - (lines.length - 1 - idx) * 13}
-            textAnchor={align}
+            x={c.edgeX}
+            y={c.targetY - 5 - (c.lines.length - 1 - idx) * layout.lineHeight}
+            textAnchor={c.align}
             fontSize="11.5"
             fontWeight="700"
-            fill="#0f172a"
+            fill="#0b5394"
             style={{ fontFamily: "var(--font-pulse-sans)" }}
           >
-            {truncateText(ln, 24)}
+            {ln}
           </text>
         ))}
         <text
-          x={edgeX}
+          x={c.edgeX}
           y={c.targetY + 13}
-          textAnchor={align}
-          fontSize="11"
+          textAnchor={c.align}
+          fontSize="10.5"
           fontWeight="600"
           fill="#64748b"
           style={{ fontFamily: "var(--font-pulse-sans)" }}
@@ -1238,8 +1112,8 @@ function SourcePieChart({
           overflow-x: auto;
         }
         .ls-pie-solo-list {
-          flex: 0 0 320px;
-          max-height: clamp(230px, calc(100vh - 340px), 390px);
+          flex: 0 0 300px;
+          max-height: clamp(270px, calc(100vh - 305px), 460px);
           overflow-y: auto;
           border-left: 1px solid #f1f5f9;
           padding-left: 16px;
@@ -1269,68 +1143,38 @@ function SourcePieChart({
       `}</style>
       <div className={isSolo ? "ls-pie-solo-chart" : undefined} style={isSolo ? undefined : { width: "100%", overflowX: "auto" }}>
         <svg
-          viewBox={tightViewBox}
+          viewBox={layout.viewBox}
           preserveAspectRatio="xMidYMid meet"
           style={{
             width: "100%",
-            maxWidth: isSolo ? "740px" : undefined,
-            minWidth: "420px",
-            maxHeight: isSolo ? "clamp(230px, calc(100vh - 340px), 390px)" : "300px",
+            maxWidth: isSolo ? "920px" : undefined,
+            minWidth: isSolo ? "460px" : "420px",
+            maxHeight: isSolo ? "clamp(270px, calc(100vh - 305px), 460px)" : "380px",
             height: "auto",
             display: "block",
           }}
           role="img"
-          aria-label={`${metricLabel} by source pie chart`}
+          aria-label={`${metricLabel} by source 3D pie chart`}
         >
-          {slices.map((s) => {
+          {/* Layer 1: 3D side extrusion walls (front-facing slices) */}
+          {layout.slices.map((s) => {
+            if (!s.sidePaths || s.sidePaths.length === 0) return null;
             const isHovered = hoveredSourceKey === s.key;
             const isDimmed = hoveredSourceKey && !isHovered;
             const popDist = isHovered ? 6 : 0;
             const dx = Math.cos(s.midAngle) * popDist;
             const dy = Math.sin(s.midAngle) * popDist;
-            const x1 = cx + radius * Math.cos(s.startAngle);
-            const y1 = cy + radius * Math.sin(s.startAngle);
-            const x2 = cx + radius * Math.cos(s.endAngle);
-            const y2 = cy + radius * Math.sin(s.endAngle);
-            const largeArc = s.endAngle - s.startAngle > Math.PI ? 1 : 0;
-            const vx = cx + radius * 0.62 * Math.cos(s.midAngle);
-            const vy = cy + radius * 0.62 * Math.sin(s.midAngle) + 4;
-
             return (
               <g
-                key={s.key}
+                key={`side-${s.key}`}
                 transform={`translate(${dx.toFixed(2)}, ${dy.toFixed(2)})`}
                 opacity={isDimmed ? 0.28 : 1}
                 style={{ cursor: "pointer", transition: "opacity 0.12s ease, transform 0.15s ease" }}
                 onMouseEnter={(e) => {
                   onHoverSource(s.key);
-                  onHoverTooltip({
-                    x: e.clientX,
-                    y: e.clientY,
-                    title: s.label,
-                    color: s.color,
-                    rows: [
-                      { label: "Period total", value: fmtMoney(s.value) },
-                      { label: "Share of total", value: `${s.sharePct.toFixed(1)}%` },
-                      { label: "Jobs", value: String(s.jobCount) },
-                    ],
-                    hint: "Click to view breakdown",
-                  });
+                  onHoverTooltip(buildTooltipPayload(e, s));
                 }}
-                onMouseMove={(e) =>
-                  onHoverTooltip({
-                    x: e.clientX,
-                    y: e.clientY,
-                    title: s.label,
-                    color: s.color,
-                    rows: [
-                      { label: "Period total", value: fmtMoney(s.value) },
-                      { label: "Share of total", value: `${s.sharePct.toFixed(1)}%` },
-                      { label: "Jobs", value: String(s.jobCount) },
-                    ],
-                    hint: "Click to view breakdown",
-                  })
-                }
+                onMouseMove={(e) => onHoverTooltip(buildTooltipPayload(e, s))}
                 onMouseLeave={() => {
                   onHoverSource(null);
                   onLeaveHover();
@@ -1340,24 +1184,64 @@ function SourcePieChart({
                   onClickSource(s.key, getTargetRectFromEvent(e));
                 }}
               >
-                {s.frac >= 0.9999 ? (
-                  <circle cx={cx} cy={cy} r={radius} fill={s.color} stroke="#ffffff" strokeWidth="1.5" />
-                ) : (
-                  <path
-                    d={`M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${radius} ${radius} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`}
+                {s.sidePaths.map((d, wallIdx) => (
+                  <path key={wallIdx} d={d} fill={s.sideColor} stroke="none" />
+                ))}
+              </g>
+            );
+          })}
+
+          {/* Layer 2: Top angled elliptical wedges & interior value labels */}
+          {layout.slices.map((s) => {
+            const isHovered = hoveredSourceKey === s.key;
+            const isDimmed = hoveredSourceKey && !isHovered;
+            const popDist = isHovered ? 6 : 0;
+            const dx = Math.cos(s.midAngle) * popDist;
+            const dy = Math.sin(s.midAngle) * popDist;
+            const textColor = isLightHexColor(s.color) ? "#1e293b" : "#ffffff";
+
+            return (
+              <g
+                key={s.key}
+                transform={`translate(${dx.toFixed(2)}, ${dy.toFixed(2)})`}
+                opacity={isDimmed ? 0.28 : 1}
+                style={{ cursor: "pointer", transition: "opacity 0.12s ease, transform 0.15s ease" }}
+                onMouseEnter={(e) => {
+                  onHoverSource(s.key);
+                  onHoverTooltip(buildTooltipPayload(e, s));
+                }}
+                onMouseMove={(e) => onHoverTooltip(buildTooltipPayload(e, s))}
+                onMouseLeave={() => {
+                  onHoverSource(null);
+                  onLeaveHover();
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onClickSource(s.key, getTargetRectFromEvent(e));
+                }}
+              >
+                {s.isFullCircle ? (
+                  <ellipse
+                    cx={layout.cx}
+                    cy={layout.cy}
+                    rx={layout.rx}
+                    ry={layout.ry}
                     fill={s.color}
                     stroke="#ffffff"
-                    strokeWidth="1.5"
+                    strokeWidth="1.2"
                   />
+                ) : (
+                  <path d={s.topPath} fill={s.color} stroke="#ffffff" strokeWidth="1.2" />
                 )}
-                {s.frac >= 0.055 && (
+                {s.showInteriorLabel && (
                   <text
-                    x={vx}
-                    y={vy}
+                    x={s.labelX}
+                    y={s.labelY}
                     textAnchor="middle"
                     fontSize="11.5"
                     fontWeight="700"
-                    fill="#ffffff"
+                    fontStyle="italic"
+                    fill={textColor}
                     style={{ fontFamily: "var(--font-pulse-sans)", pointerEvents: "none" }}
                   >
                     {fmtMoney(s.value)}
@@ -1367,8 +1251,9 @@ function SourcePieChart({
             );
           })}
 
-          {callouts.left.map((c) => renderCallout(c, false))}
-          {callouts.right.map((c) => renderCallout(c, true))}
+          {/* Layer 3: Collision-free exterior callout leader lines & labels */}
+          {layout.leftCallouts.map((c) => renderCallout(c))}
+          {layout.rightCallouts.map((c) => renderCallout(c))}
         </svg>
       </div>
 

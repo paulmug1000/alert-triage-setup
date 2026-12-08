@@ -16,6 +16,7 @@ import {
   formatBudgetDateDMmmYy,
   solveMakingUpCosMonth,
   computeBudgetDefaultFyIndex,
+  formatCleanFyLabel,
 } from "../utils/budgetCalcHelper";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
@@ -597,7 +598,7 @@ export default function BudgetView({
     return currentFy?.monthCols || [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
   }, [currentFy?.monthCols]);
   const totalCol = currentFy?.totalCol || 19;
-  const activeFyLabel = currentFy?.label || `FY${selectedFyIdx + 1}`;
+  const activeFyLabel = formatCleanFyLabel(currentFy?.label, `FY${selectedFyIdx + 1}`);
 
   const row0 = useMemo(() => matrix[0] || [], [matrix]);
   const monthHeaders = useMemo(() => {
@@ -3241,6 +3242,71 @@ export default function BudgetView({
                         </tr>
                       )}
                     </tbody>
+                    <tfoot>
+                      {(() => {
+                        const totEquiv = filteredSalaryRows.reduce((s, { row }) => s + parseNum(row[1]?.v), 0);
+                        const totCostPm = filteredSalaryRows.reduce(
+                          (s, { sheetRow, row }) => s + (computedModel?.salaryByRow?.[sheetRow]?.costPm ?? parseNum(row[5]?.v)),
+                          0
+                        );
+                        const totMonths = fyCols.map((cIdx, mIdx) =>
+                          filteredSalaryRows.reduce(
+                            (s, { sheetRow, row }) =>
+                              s + (computedModel?.salaryByRow?.[sheetRow]?.months?.[mIdx]?.value ?? parseNum(row[cIdx]?.v)),
+                            0
+                          ) + (matrix[118] ? parseNum(matrix[118][cIdx]?.v) : 0)
+                        );
+                        const grandTotal = totMonths.reduce((s, v) => s + v, 0);
+                        return (
+                          <tr
+                            style={{
+                              background: "#eef2ff",
+                              borderTop: "2px solid #312e81",
+                              color: "#1e1b4b",
+                              fontWeight: 700,
+                            }}
+                          >
+                            <td style={{ padding: "8px 10px" }}>Total salaries &amp; staff costs</td>
+                            <td style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                              {formatMoney2(totEquiv)}
+                            </td>
+                            <td style={{ padding: "8px 6px" }} />
+                            <td style={{ padding: "8px 6px" }} />
+                            <td style={{ padding: "8px 6px" }} />
+                            <td style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                              {formatMoney2(totCostPm)}
+                            </td>
+                            {totMonths.map((mv, mIdx) => (
+                              <td
+                                key={fyCols[mIdx]}
+                                style={{
+                                  padding: "8px 6px",
+                                  textAlign: "right",
+                                  borderLeft: "1px solid #c7d2fe",
+                                  fontVariantNumeric: "tabular-nums",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {formatMoney2(mv)}
+                              </td>
+                            ))}
+                            <td
+                              style={{
+                                padding: "8px 8px",
+                                textAlign: "right",
+                                background: "#e0e7ff",
+                                borderLeft: "1px solid #a5b4fc",
+                                fontVariantNumeric: "tabular-nums",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {formatMoney2(grandTotal)}
+                            </td>
+                            {isAdmin && <td style={{ background: "#eef2ff" }} />}
+                          </tr>
+                        );
+                      })()}
+                    </tfoot>
                   </table>
                 </div>
 
@@ -3647,7 +3713,7 @@ export default function BudgetView({
                             );
                           })}
 
-                          {/* FY Total */}
+                          {/* FY Total (live) */}
                           <td
                             style={{
                               padding: "5px 8px",
@@ -3655,9 +3721,14 @@ export default function BudgetView({
                               fontWeight: 700,
                               background: "#f8fafc",
                               borderLeft: "1px solid #e2e8f0",
+                              fontVariantNumeric: "tabular-nums",
+                              whiteSpace: "nowrap",
                             }}
                           >
-                            {row[totalCol]?.v || ""}
+                            {(() => {
+                              const liveContTotal = fyCols.reduce((s, cIdx) => s + parseNum(row[cIdx]?.v), 0);
+                              return hasContent || liveContTotal !== 0 ? formatMoney(liveContTotal) : "";
+                            })()}
                           </td>
                         </tr>
                       );
@@ -3717,6 +3788,54 @@ export default function BudgetView({
                       </tr>
                     )}
                   </tbody>
+                  <tfoot>
+                    {(() => {
+                      const totMonths = fyCols.map((cIdx, mIdx) =>
+                        filteredContractorRows.reduce((s, { row }) => s + parseNum(row[cIdx]?.v), 0) +
+                        (matrix[141] ? (computedModel?.makingUpCosVals?.[mIdx] ?? 0) : 0)
+                      );
+                      const grandTotal = totMonths.reduce((s, v) => s + v, 0);
+                      return (
+                        <tr
+                          style={{
+                            background: "#ecfeff",
+                            borderTop: "2px solid #0e7490",
+                            color: "#164e63",
+                            fontWeight: 700,
+                          }}
+                        >
+                          <td style={{ padding: "8px 10px" }}>Total contractors</td>
+                          <td style={{ padding: "8px 6px" }} />
+                          {totMonths.map((mv, mIdx) => (
+                            <td
+                              key={fyCols[mIdx]}
+                              style={{
+                                padding: "8px 6px",
+                                textAlign: "right",
+                                borderLeft: "1px solid #a5f3fc",
+                                fontVariantNumeric: "tabular-nums",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {formatMoney(mv)}
+                            </td>
+                          ))}
+                          <td
+                            style={{
+                              padding: "8px 8px",
+                              textAlign: "right",
+                              background: "#cffafe",
+                              borderLeft: "1px solid #67e8f9",
+                              fontVariantNumeric: "tabular-nums",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {formatMoney(grandTotal)}
+                          </td>
+                        </tr>
+                      );
+                    })()}
+                  </tfoot>
                 </table>
               </div>
 
@@ -4221,6 +4340,59 @@ export default function BudgetView({
                         );
                       })}
                     </tbody>
+                    <tfoot>
+                      {(() => {
+                        const totMonths = fyCols.map((cIdx) =>
+                          filteredExpenseRows.reduce((s, { row }) => s + parseNum(row[cIdx]?.v), 0)
+                        );
+                        const grandTotal = totMonths.reduce((s, v) => s + v, 0);
+                        const totLabel =
+                          expensesFilter === "delivery"
+                            ? "Total delivery expenses"
+                            : expensesFilter === "non-delivery"
+                              ? "Total non-delivery expenses"
+                              : "Total other expenses";
+                        return (
+                          <tr
+                            style={{
+                              background: "#f1f5f9",
+                              borderTop: "2px solid #334155",
+                              color: "#0f172a",
+                              fontWeight: 700,
+                            }}
+                          >
+                            <td style={{ padding: "8px 10px" }}>{totLabel}</td>
+                            <td style={{ padding: "8px 6px" }} />
+                            {totMonths.map((mv, mIdx) => (
+                              <td
+                                key={fyCols[mIdx]}
+                                style={{
+                                  padding: "8px 6px",
+                                  textAlign: "right",
+                                  borderLeft: "1px solid #cbd5e1",
+                                  fontVariantNumeric: "tabular-nums",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {formatMoney(mv)}
+                              </td>
+                            ))}
+                            <td
+                              style={{
+                                padding: "8px 8px",
+                                textAlign: "right",
+                                background: "#e2e8f0",
+                                borderLeft: "1px solid #94a3b8",
+                                fontVariantNumeric: "tabular-nums",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {formatMoney(grandTotal)}
+                            </td>
+                          </tr>
+                        );
+                      })()}
+                    </tfoot>
                   </table>
                 </div>
 
@@ -4862,12 +5034,15 @@ export default function BudgetView({
         activeFyLabel={activeFyLabel}
         currencySymbol={currencySymbol}
         formatMoney={formatMoney}
-        onApplied={(data) =>
-          handleServerPayloadApplied(
-            data,
-            `Applied monthly budget averages to ${(data?.updatedCount || 0) + (data?.addedCount || 0)} expense categories in ${activeFyLabel}`
-          )
-        }
+        onApplied={(data) => {
+          const appliedCount = (data?.updatedCount || 0) + (data?.addedCount || 0);
+          const zeroedCount = data?.zeroedCount || 0;
+          const msg =
+            zeroedCount > 0
+              ? `Applied monthly budget averages to ${appliedCount} categories and zeroed ${zeroedCount} categories without prior-year spend in ${activeFyLabel}`
+              : `Applied monthly budget averages to ${appliedCount} expense categories in ${activeFyLabel}`;
+          handleServerPayloadApplied(data, msg);
+        }}
       />
     </div>
   );

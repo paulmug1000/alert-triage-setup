@@ -64,6 +64,7 @@ import { sanitizeFormulaInput, stripSheetTextEscape, toSheetDateFormat } from ".
 import {
   extractPayrollTaxTable,
   formatBudgetDateDMmmYy,
+  formatCleanFyLabel,
   isBudgetSalaryTemplateFormula,
   normalizeBudgetCategoryName,
   parseBudgetDateToSerial,
@@ -1147,7 +1148,7 @@ export async function previewPullCurrentExpenses({
 
   return {
     success: true,
-    fyLabel: fyCfg.label || `FY${fyIdx + 1}`,
+    fyLabel: formatCleanFyLabel(fyCfg.label, `FY${fyIdx + 1}`),
     monthLabels: (fyCfg.monthCols || []).map((m) => m.label),
     items,
   };
@@ -1202,10 +1203,11 @@ export async function previewPullPrevFyActualExpenses({
   const supabase = getSupabaseAdmin();
 
   const fyIdx = Math.max(0, Math.min(2, parseInt(selectedFyIdx, 10) || 0));
-  const [tki, connCfg, budItems] = await Promise.all([
+  const [tki, connCfg, budItems, ymLookups] = await Promise.all([
     loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
     loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
   ]);
 
   const { excluded, cosOtherSet } = buildExcludedPlCategorySet(tki);
@@ -1219,7 +1221,10 @@ export async function previewPullPrevFyActualExpenses({
     }
   }
 
-  let prevFyLabel = fyIdx === 0 ? "Year 0" : `FY${fyIdx}`;
+  const cal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null;
+  const targetEndYear = cal?.months?.[fyIdx * 12 + 11]?.year ?? null;
+  const targetFyLabel = targetEndYear ? `FY${String(targetEndYear).slice(-2)}` : `FY${fyIdx + 1}`;
+  let prevFyLabel = "";
   let sourceDescription = "";
   let monthLabels = [];
   let completedMonthCount = 12;
@@ -1239,7 +1244,6 @@ export async function previewPullPrevFyActualExpenses({
     const rawHdrs = Array.isArray(connCfg?.year0_pl_headers) ? connCfg.year0_pl_headers.slice(1, 13) : [];
     monthLabels = rawHdrs.map((h, i) => String(h || `M${i + 1}`));
     if (monthLabels.length === 0 && tki?.fy_start_date) {
-      const cal = computeFyCalendar(tki.fy_start_date, { fyCount: 1 });
       const fy1Start = cal?.months?.[0];
       if (fy1Start) {
         const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -1264,7 +1268,9 @@ export async function previewPullPrevFyActualExpenses({
     const effectiveActiveCols =
       activeColIndices.length > 0 ? activeColIndices : Array.from({ length: 12 }, (_, m) => m);
     completedMonthCount = effectiveActiveCols.length;
-    sourceDescription = "Year 0 P&L actuals";
+    const y0EndYear = cal?.months?.[11]?.year ? cal.months[11].year - 1 : null;
+    prevFyLabel = y0EndYear ? `FY${String(y0EndYear).slice(-2)}` : "Previous FY";
+    sourceDescription = `${prevFyLabel} P&L actuals (${completedMonthCount} of 12 months)`;
 
     for (const r of allRows) {
       if (r.row_kind !== "account") continue;
@@ -1305,14 +1311,13 @@ export async function previewPullPrevFyActualExpenses({
       });
     }
   } else {
-    // FY1 or FY2 prior FY
-    const cal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null;
+    // FY2 or FY3 prior FY
     const prevFyIdx = fyIdx - 1;
     const prevFyMonths = cal?.months?.slice(prevFyIdx * 12, (prevFyIdx + 1) * 12) || [];
     monthLabels = prevFyMonths.map((m) => m.label);
     while (monthLabels.length < 12) monthLabels.push(`M${monthLabels.length + 1}`);
 
-    const [reconRes, vatRes, outgRes, plLinesRes, ymLookups] = await Promise.all([
+    const [reconRes, vatRes, outgRes, plLinesRes] = await Promise.all([
       supabase
         .from("bank_recon_periods")
         .select("month_key, is_complete, completion_value, raw_cr2")
@@ -1372,7 +1377,8 @@ export async function previewPullPrevFyActualExpenses({
     }
     completedMonthCount = completedIndices.length > 0 ? completedIndices.length : 12;
     const completedIdxSet = new Set(completedIndices.length > 0 ? completedIndices : Array.from({ length: 12 }, (_, i) => i));
-    prevFyLabel = `FY${prevFyIdx + 1}`;
+    const prevFyEndYear = prevFyMonths?.[11]?.year ?? null;
+    prevFyLabel = prevFyEndYear ? `FY${String(prevFyEndYear).slice(-2)}` : `FY${prevFyIdx + 1}`;
     sourceDescription = `${prevFyLabel} actuals (${completedMonthCount} of 12 months completed)`;
 
     const plHdrs = Array.isArray(connCfg?.pl_headers) ? connCfg.pl_headers.slice(1) : [];
@@ -1471,15 +1477,37 @@ export async function previewPullPrevFyActualExpenses({
     }
   }
 
+  const pulledNormSet = new Set(rawCategories.map((c) => normalizeBudgetCategoryName(c.name)).filter(Boolean));
+  const targetStartCol = fyIdx === 0 ? 6 : fyIdx === 1 ? 21 : 36;
+  const unlistedWithBudget = [];
+  for (const b of budItems) {
+    const rn = Number(b.sheet_row_num);
+    if (!(b.section === "expense" || (rn >= 149 && rn <= 251))) continue;
+    const bName = String(b.name || "").trim();
+    if (!bName) continue;
+    const norm = normalizeBudgetCategoryName(bName);
+    if (!norm || pulledNormSet.has(norm)) continue;
+    const mv = resolveSemanticMonthlyColMap_(b, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
+    let curAnnualTotal = 0;
+    for (let m = 0; m < 12; m++) {
+      curAnnualTotal += parseNumericOrDefault_(mv[String(targetStartCol + m)], 0);
+    }
+    if (Math.abs(curAnnualTotal) > 0.005) {
+      unlistedWithBudget.push({ name: bName, currentAnnualTotal: round2(curAnnualTotal) });
+    }
+  }
+
   return {
     success: true,
     prevFyLabel,
+    targetFyLabel,
     sourceDescription,
     completedMonthCount,
     totalMonths: 12,
     hasIncompleteYear: completedMonthCount < 12,
     monthLabels,
     categories: rawCategories,
+    unlistedWithBudget,
   };
 }
 
@@ -1495,6 +1523,8 @@ export async function applyPullExpensesToBudget({
   items = [],
   overwriteMode = "overwrite",
   updateDeliveryPct = true,
+  zeroUnlistedCategories = false,
+  preserveUncheckedNames = [],
   userEmail = "",
 }) {
   if (!Array.isArray(items) || items.length > 150) {
@@ -1541,14 +1571,22 @@ export async function applyPullExpensesToBudget({
 
   const toInsert = [];
   const toUpdate = [];
+  const appliedNorms = new Set();
+  const preservedNorms = new Set(
+    (Array.isArray(preserveUncheckedNames) ? preserveUncheckedNames : [])
+      .map(normalizeBudgetCategoryName)
+      .filter(Boolean)
+  );
   let freeIdx = 0;
   let updatedCount = 0;
   let addedCount = 0;
+  let zeroedCount = 0;
 
   for (const item of items) {
     const cleanName = stripSheetTextEscape(String(item?.name || "").trim());
     if (!cleanName) continue;
     const norm = normalizeBudgetCategoryName(cleanName);
+    appliedNorms.add(norm);
     const existing = byNorm.get(norm) || null;
     const vals12 = Array.isArray(item.monthlyValues)
       ? Array.from({ length: 12 }, (_, m) => round2(parseNumericOrDefault_(item.monthlyValues[m], 0)))
@@ -1644,6 +1682,71 @@ export async function applyPullExpensesToBudget({
     }
   }
 
+  if (zeroUnlistedCategories && overwriteMode === "overwrite") {
+    for (const r of existingRows) {
+      const rn = Number(r.sheet_row_num);
+      if (!(r.section === "expense" || (rn >= 149 && rn <= 251))) continue;
+      const rName = String(r.name || "").trim();
+      if (!rName || !r.id) continue;
+      const norm = normalizeBudgetCategoryName(rName);
+      if (!norm || appliedNorms.has(norm) || preservedNorms.has(norm)) continue;
+
+      const monthlyValues = resolveSemanticMonthlyColMap_(
+        r,
+        "monthly_ym_values",
+        "monthly_values",
+        ymLookups.Budget.ymToCol
+      );
+      let hasNonZero = false;
+      for (let m = 0; m < 12; m++) {
+        if (Math.abs(parseNumericOrDefault_(monthlyValues[String(startCol + m)], 0)) > 0.005) {
+          hasNonZero = true;
+          break;
+        }
+      }
+      if (!hasNonZero) continue;
+
+      const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(r, {
+        entityType: "budget_item",
+        ymLookup: ymLookups.Budget,
+      });
+      const r0 = Number.isInteger(rn) ? rn - 1 : 148;
+      for (let m = 0; m < 12; m++) {
+        const cIdx = startCol + m;
+        applyNormalizedCellWrite_(monthlyValues, customFormulas, String(cIdx), "Budget", r0, cIdx, 0);
+      }
+
+      const split = splitEntityFormulasAndNotes({
+        entityType: "budget_item",
+        record: {
+          custom_formulas: customFormulas,
+          cell_notes: cellNotes,
+          field_formulas: r.field_formulas || {},
+          field_notes: r.field_notes || {},
+        },
+        tabName: "Budget",
+        colToYm: ymLookups.Budget.colToYm,
+      });
+
+      toUpdate.push({
+        id: r.id,
+        patch: {
+          monthly_values: monthlyValues,
+          monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+            r.monthly_ym_values,
+            convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+            ymLookups.Budget.ymToCol
+          ),
+          custom_formulas: customFormulas,
+          cell_notes: cellNotes,
+          field_formulas: split.fieldFormulas,
+          field_notes: split.fieldNotes,
+        },
+      });
+      zeroedCount++;
+    }
+  }
+
   await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert, toUpdate });
 
   await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
@@ -1656,14 +1759,15 @@ export async function applyPullExpensesToBudget({
     clientName: sbCtx.clientName,
     category: "BUDGET",
     action: "Budget Expenses Imported",
-    summary: `Applied ${updatedCount + addedCount} expense category line(s) into FY${fyIdx + 1}`,
-    details: { updatedCount, addedCount, overwriteMode, userEmail },
+    summary: `Applied ${updatedCount + addedCount} expense category line(s)${zeroedCount > 0 ? ` and zeroed ${zeroedCount} inactive line(s)` : ""} into FY${fyIdx + 1}`,
+    details: { updatedCount, addedCount, zeroedCount, overwriteMode, userEmail },
   }).catch(() => {});
 
   return {
     success: true,
     updatedCount,
     addedCount,
+    zeroedCount,
     ...rebuilt,
   };
 }

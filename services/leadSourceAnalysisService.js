@@ -276,6 +276,7 @@ export async function buildLeadSourceAnalysisPayload({
 
   return {
     enabled: true,
+    schemaVersion: 2,
     clientName: sbCtx.clientName || clientName || "",
     mode: computed.isIncomeMode ? "Income" : "Revenue",
     currencySymbol: String(tki?.currency_symbol || "£").trim() || "£",

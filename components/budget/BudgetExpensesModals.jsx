@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from "react";
 import Spinner from "../Spinner";
-import { roundToIncrement } from "../../utils/budgetCalcHelper";
+import { roundToIncrement, formatCleanFyLabel } from "../../utils/budgetCalcHelper";
 
 function parseLocalNum(val) {
   if (val === null || val === undefined || val === "") return 0;
@@ -624,10 +624,14 @@ export function PullPrevFyActualsModal({
 
   if (!isOpen) return null;
 
+  const targetFyDisplay = preview?.targetFyLabel || formatCleanFyLabel(activeFyLabel, `FY${selectedFyIdx + 1}`);
+  const unlistedToZero = overwriteMode === "overwrite" ? (preview?.unlistedWithBudget || []) : [];
+  const canApply = selectedNames.size > 0 || unlistedToZero.length > 0;
+
   const handleApply = async () => {
     if (!preview || applying) return;
     const chosen = computedCategories.filter((c) => selectedNames.has(c.name));
-    if (chosen.length === 0) return;
+    if (chosen.length === 0 && unlistedToZero.length === 0) return;
     setApplying(true);
     setError("");
     try {
@@ -642,6 +646,10 @@ export function PullPrevFyActualsModal({
           selectedFyIdx,
           overwriteMode,
           updateDeliveryPct: false,
+          zeroUnlistedCategories: overwriteMode === "overwrite",
+          preserveUncheckedNames: computedCategories
+            .filter((c) => !selectedNames.has(c.name))
+            .map((c) => c.name),
           items: chosen.map((c) => ({
             name: c.name,
             deliveryPct: c.deliveryPct,
@@ -699,7 +707,7 @@ export function PullPrevFyActualsModal({
               Pull previous FY actuals &amp; monthly averages
             </h3>
             <div style={{ fontSize: "12px", color: "#cbd5e1", marginTop: "2px" }}>
-              Set monthly budget figures for {activeFyLabel} from {preview?.prevFyLabel || "prior year"} actual spend
+              Set monthly budget figures for {targetFyDisplay} from {preview?.prevFyLabel || "prior year"} actual spend
             </div>
           </div>
           <button
@@ -765,7 +773,7 @@ export function PullPrevFyActualsModal({
                 </div>
 
                 <div>
-                  <div style={{ fontWeight: 700, color: "#334155", marginBottom: "6px" }}>Existing values in {activeFyLabel}</div>
+                  <div style={{ fontWeight: 700, color: "#334155", marginBottom: "6px" }}>Existing values in {targetFyDisplay}</div>
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                     <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer" }}>
                       <input type="radio" name="prevFyOv" checked={overwriteMode === "overwrite"} onChange={() => setOverwriteMode("overwrite")} />
@@ -778,6 +786,16 @@ export function PullPrevFyActualsModal({
                   </div>
                 </div>
               </div>
+
+              {unlistedToZero.length > 0 && (
+                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
+                  <strong>{unlistedToZero.length}</strong> categor{unlistedToZero.length === 1 ? "y has" : "ies have"} existing amounts in {targetFyDisplay} with no spend in {preview.prevFyLabel} and will be set to <strong>{currencySymbol}0</strong>:{" "}
+                  <span>
+                    {unlistedToZero.slice(0, 6).map((u) => u.name).join(", ")}
+                    {unlistedToZero.length > 6 ? `, and ${unlistedToZero.length - 6} more` : ""}
+                  </span>
+                </div>
+              )}
 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12px" }}>
                 <span style={{ color: "#475569", fontWeight: 600 }}>
@@ -902,24 +920,24 @@ export function PullPrevFyActualsModal({
           </button>
           <button
             type="button"
-            disabled={applying || loading || selectedNames.size === 0}
+            disabled={applying || loading || !canApply}
             onClick={handleApply}
             style={{
               padding: "7px 16px",
               borderRadius: "6px",
               border: "none",
-              background: selectedNames.size > 0 ? "#0047AB" : "#94a3b8",
+              background: canApply ? "#0047AB" : "#94a3b8",
               color: "#ffffff",
               fontSize: "13px",
               fontWeight: 600,
-              cursor: selectedNames.size > 0 && !applying ? "pointer" : "not-allowed",
+              cursor: canApply && !applying ? "pointer" : "not-allowed",
               display: "inline-flex",
               alignItems: "center",
               gap: "6px",
             }}
           >
             {applying && <Spinner size={13} color="#ffffff" />}
-            <span>Set monthly amounts for {activeFyLabel}</span>
+            <span>Set monthly amounts for {targetFyDisplay}</span>
           </button>
         </div>
       </div>

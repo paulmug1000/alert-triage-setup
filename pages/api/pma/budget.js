@@ -315,6 +315,10 @@ export default async function handler(req, res) {
         items,
         overwriteMode: body.overwriteMode === "zero-only" ? "zero-only" : "overwrite",
         updateDeliveryPct: body.updateDeliveryPct !== false,
+        zeroUnlistedCategories: Boolean(body.zeroUnlistedCategories),
+        preserveUncheckedNames: Array.isArray(body.preserveUncheckedNames)
+          ? body.preserveUncheckedNames.slice(0, 150)
+          : [],
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));

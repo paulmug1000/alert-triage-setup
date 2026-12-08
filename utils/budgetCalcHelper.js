@@ -437,3 +437,14 @@ export function computeBudgetDefaultFyIndex(fyConfigs = [], nowDate = new Date()
   }
   return 0;
 }
+
+/**
+ * Strips any trailing " total" suffix from sheet column headers like "FY27 total"
+ * so UI badges, modals, and activity logs display clean FY labels ("FY27").
+ */
+export function formatCleanFyLabel(rawLabel, fallback = "") {
+  const cleaned = String(rawLabel || "")
+    .replace(/\s+total\b/gi, "")
+    .trim();
+  return cleaned || fallback;
+}

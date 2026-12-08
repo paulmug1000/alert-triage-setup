@@ -26,6 +26,7 @@ const {
   roundToIncrement,
   normalizeBudgetCategoryName,
   computeBudgetDefaultFyIndex,
+  formatCleanFyLabel,
 } = await import("../../utils/budgetCalcHelper.js");
 
 const { computeBudgetModel } = await import("../../services/calcEngine/outgoingsCalc.js");
@@ -360,6 +361,18 @@ test("Cat45-5: Security, test anchors, and UI invariants on pages/api/pma/budget
   assert.equal(viewSrc.includes("expensesOpen"), false, "Sections must not be collapsible");
   assert.ok(viewSrc.includes("mutationSeqRef") && viewSrc.includes("queueBatchSave"), "BudgetView must use race-free batched saves");
   assert.equal(viewSrc.includes('"50%"'), false, "Making up CoS must not default to 50%");
+  assert.equal(formatCleanFyLabel("FY27 total"), "FY27", "formatCleanFyLabel strips lowercase total");
+  assert.equal(formatCleanFyLabel("FY26 Total"), "FY26", "formatCleanFyLabel strips Titlecase Total");
+  const svcSrc = readRel("services/budgetPmaService.js");
+  assert.ok(svcSrc.includes("unlistedWithBudget") && svcSrc.includes("zeroedCount"), "budgetPmaService must compute unlistedWithBudget and zeroedCount");
+  assert.ok(apiSrc.includes("zeroUnlistedCategories") && apiSrc.includes("preserveUncheckedNames"), "budget API must forward zeroUnlistedCategories and preserveUncheckedNames");
+  assert.ok(
+    viewSrc.includes("formatCleanFyLabel") &&
+      viewSrc.includes("Total salaries &amp; staff costs") &&
+      viewSrc.includes("Total contractors") &&
+      viewSrc.includes("Total other expenses"),
+    "BudgetView must use formatCleanFyLabel and render total rows for salaries, contractors, and expenses"
+  );
 });
 
 test("Cat45-6: computeBudgetDefaultFyIndex defaults to NEXT FY from month 6 onwards", () => {

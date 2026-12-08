@@ -22,7 +22,7 @@ import {
 } from "./relationalViewsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
-import { extractPayrollTaxTable, formatBudgetDateDMmmYy, computeBudgetDefaultFyIndex } from "../utils/budgetCalcHelper.js";
+import { extractPayrollTaxTable, formatBudgetDateDMmmYy, computeBudgetDefaultFyIndex, formatCleanFyLabel } from "../utils/budgetCalcHelper.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -609,9 +609,9 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       const row0 = (rowData[0]?.values || []).map(c => c?.formattedValue || "");
 
       const fyConfigs = [
-        { label: row0[19] || "FY1", totalCol: 19, monthCols: Array.from({ length: 12 }, (_, i) => 6 + i) },
-        { label: row0[34] || "FY2", totalCol: 34, monthCols: Array.from({ length: 12 }, (_, i) => 21 + i) },
-        { label: row0[49] || "FY3", totalCol: 49, monthCols: Array.from({ length: 12 }, (_, i) => 36 + i) },
+        { label: formatCleanFyLabel(row0[19], "FY1"), totalCol: 19, monthCols: Array.from({ length: 12 }, (_, i) => 6 + i) },
+        { label: formatCleanFyLabel(row0[34], "FY2"), totalCol: 34, monthCols: Array.from({ length: 12 }, (_, i) => 21 + i) },
+        { label: formatCleanFyLabel(row0[49], "FY3"), totalCol: 49, monthCols: Array.from({ length: 12 }, (_, i) => 36 + i) },
       ];
 
       fyConfigs.forEach((fy) => {

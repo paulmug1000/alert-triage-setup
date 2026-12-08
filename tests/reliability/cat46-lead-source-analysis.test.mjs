@@ -12,6 +12,7 @@ import {
   NO_LEAD_SOURCE_LABEL,
   buildAvailableEndMonths,
   buildLeadSourceWindowView,
+  computePie3DLayout,
   getShortLeadSourceLabel,
   normalizeLeadSourceLabel,
 } from "../../utils/leadSourceAnalysisMath.js";
@@ -530,6 +531,55 @@ test("Cat46: admin-only setting persistence & security boundaries", async () => 
   assert.match(portalEndpointSrc, /verifyUserAuthorizedForSheet/);
   assert.match(portalEndpointSrc, /assertClientPortalLive/);
   assert.match(portalEndpointSrc, /res\.status\(403\)/);
+  assert.match(portalEndpointSrc, /schemaVersion === 2/);
+});
+
+test("Cat46: 3D pie layout computes angled extrusion and guarantees zero overlapping callouts on dense 15-source dataset", () => {
+  const denseItems = [
+    { key: "k1", label: "Stretch (non-proactive)", value: 80888, color: LEAD_SOURCE_CHART_PALETTE[0] },
+    { key: "k2", label: "Stretch (proactive)", value: 1393, color: LEAD_SOURCE_CHART_PALETTE[1] },
+    { key: "k3", label: "Referral (client)", value: 65000, color: LEAD_SOURCE_CHART_PALETTE[2] },
+    { key: "k4", label: "Referral (other)", value: 73125, color: LEAD_SOURCE_CHART_PALETTE[3] },
+    { key: "k5", label: "Partnership", value: 20500, color: LEAD_SOURCE_CHART_PALETTE[4] },
+    { key: "k6", label: "Event (IRL)", value: 43236, color: LEAD_SOURCE_CHART_PALETTE[5] },
+    { key: "k7", label: "Direct to website", value: 25400, color: LEAD_SOURCE_CHART_PALETTE[6] },
+    { key: "k8", label: "Word of mouth / reputation", value: 3610, color: LEAD_SOURCE_CHART_PALETTE[7] },
+    { key: "k9", label: "GEO / AI", value: 63850, color: LEAD_SOURCE_CHART_PALETTE[8] },
+    { key: "k10", label: "Referral (tech partner)", value: 51750, color: LEAD_SOURCE_CHART_PALETTE[9] },
+    { key: "k11", label: "Referral (consultant)", value: 1875, color: LEAD_SOURCE_CHART_PALETTE[10] },
+    { key: "k12", label: "Website form", value: 40419, color: LEAD_SOURCE_CHART_PALETTE[11] },
+    { key: "k13", label: "Back-link", value: 103152, color: LEAD_SOURCE_CHART_PALETTE[12] },
+    { key: "k14", label: "Merger", value: 59634, color: LEAD_SOURCE_CHART_PALETTE[13] },
+    { key: NO_LEAD_SOURCE_KEY, label: NO_LEAD_SOURCE_LABEL, value: 62850, color: LEAD_SOURCE_CHART_PALETTE[14] },
+  ];
+  const total = denseItems.reduce((sum, it) => sum + it.value, 0);
+  const layout = computePie3DLayout({ pieItems: denseItems, grandTotal: total });
+
+  assert.ok(layout.rx > layout.ry, "3D pie must be tilted/elliptical (rx > ry)");
+  assert.ok(layout.depth > 0, "3D pie must have positive extrusion depth");
+  assert.ok(
+    layout.slices.some((s) => Array.isArray(s.sidePaths) && s.sidePaths.length > 0),
+    "Front-facing slices must emit 3D side extrusion wall paths"
+  );
+
+  // Full 3D pie geometry must fit vertically within viewBox
+  assert.ok(layout.cy - layout.ry >= layout.vbY);
+  assert.ok(layout.cy + layout.ry + layout.depth <= layout.vbY + layout.vbHeight);
+
+  // Zero overlapping or clipped callout labels on both sides
+  for (const side of [layout.leftCallouts, layout.rightCallouts]) {
+    assert.ok(side.length > 0);
+    for (let i = 0; i < side.length; i++) {
+      const cur = side[i];
+      assert.ok(cur.targetY - cur.topExtent >= layout.vbY, `Callout "${cur.label}" top must fit within viewBox`);
+      assert.ok(cur.targetY + cur.bottomExtent <= layout.vbY + layout.vbHeight, `Callout "${cur.label}" bottom must fit within viewBox`);
+      if (i > 0) {
+        const prev = side[i - 1];
+        const gap = (cur.targetY - cur.topExtent) - (prev.targetY + prev.bottomExtent);
+        assert.ok(gap >= 4, `Callout "${cur.label}" overlaps "${prev.label}" (gap=${gap.toFixed(2)})`);
+      }
+    }
+  }
 });
 
 test("Cat46: LeadSourceAnalysisView obeys Rule 13 (zero spreadsheet awareness), Rule 11, and matches portal header standards", () => {

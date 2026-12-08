@@ -398,3 +398,430 @@ export function buildLeadSourceWindowView({
     excludedTotalInWindow,
   };
 }
+
+/**
+ * Darkens a 6-digit hex colour for 3D pie side extrusion walls, matching `darkenHex`
+ * in `services/mgmtRepChartRenderer.js`.
+ */
+export function darkenHexColor(hex, factor = 0.72) {
+  const clean = String(hex || "").trim().replace("#", "");
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return "#30528c";
+  const r = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(0, 2), 16) * factor)));
+  const g = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(2, 4), 16) * factor)));
+  const b = Math.max(0, Math.min(255, Math.round(parseInt(clean.slice(4, 6), 16) * factor)));
+  return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`;
+}
+
+/**
+ * Determines whether a hex colour is light enough that dark text reads better inside slices.
+ */
+export function isLightHexColor(hex) {
+  const clean = String(hex || "").trim().replace("#", "");
+  if (!/^[0-9a-f]{6}$/i.test(clean)) return false;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  const luminance = 0.299 * r + 0.587 * g + 0.114 * b;
+  return luminance > 175;
+}
+
+function truncateCalloutLine_(text, maxChars = 24) {
+  const clean = String(text || "").trim();
+  if (!clean || clean.length <= maxChars) return clean;
+  const budget = Math.max(4, maxChars - 1);
+  const words = clean.split(/\s+/);
+  let prefix = "";
+  for (const w of words) {
+    const candidate = prefix ? `${prefix} ${w}` : w;
+    if (candidate.length <= budget) {
+      prefix = candidate;
+    } else {
+      break;
+    }
+  }
+  if (!prefix) {
+    prefix = clean.slice(0, budget).trimEnd();
+  }
+  prefix = prefix.replace(/[,;:\-–—]+$/g, "").trimEnd() || clean.slice(0, budget);
+  return `${prefix}…`;
+}
+
+function wrapCalloutLines_(text, maxCharsPerLine = 26, maxLines = 3) {
+  const clean = String(text || "").trim();
+  if (!clean) return [""];
+  if (clean.length <= maxCharsPerLine) return [clean];
+
+  const words = clean.split(/\s+/);
+  const lines = [];
+  let current = "";
+
+  for (const word of words) {
+    const candidate = current ? `${current} ${word}` : word;
+    if (candidate.length > maxCharsPerLine && current) {
+      lines.push(current);
+      current = word;
+    } else {
+      current = candidate;
+    }
+  }
+  if (current) lines.push(current);
+
+  if (lines.length > maxLines) {
+    const kept = lines.slice(0, maxLines - 1);
+    const tail = lines.slice(maxLines - 1).join(" ");
+    kept.push(tail.length > maxCharsPerLine ? truncateCalloutLine_(tail, maxCharsPerLine) : tail);
+    return kept;
+  }
+  return lines.map((ln) => (ln.length > maxCharsPerLine ? truncateCalloutLine_(ln, maxCharsPerLine) : ln));
+}
+
+/**
+ * Computes 3D angled elliptical pie geometry, slice extrusion walls, and collision-free
+ * left/right exterior callouts matching `renderPie3DSvg` (`mgmtRepChartRenderer.js`).
+ */
+export function computePie3DLayout({
+  pieItems = [],
+  grandTotal = 0,
+  width = 860,
+  height = 440,
+  rx = 225,
+  ry = 142,
+  depth = 28,
+} = {}) {
+  const safeTotal =
+    Number(grandTotal) > 0
+      ? Number(grandTotal)
+      : (pieItems || []).reduce((acc, it) => acc + Math.max(0, Number(it?.value) || 0), 0);
+
+  const cx = width / 2;
+  const cy = Math.round(height / 2 - depth * 0.35);
+
+  const getPieHalfWidthAtY = (y) => {
+    let maxW = 0;
+    const dyTop = (y - cy) / ry;
+    if (Math.abs(dyTop) <= 1) {
+      maxW = Math.max(maxW, rx * Math.sqrt(Math.max(0, 1 - dyTop * dyTop)));
+    }
+    const dyBot = (y - (cy + depth)) / ry;
+    if (Math.abs(dyBot) <= 1 && y >= cy) {
+      maxW = Math.max(maxW, rx * Math.sqrt(Math.max(0, 1 - dyBot * dyBot)));
+    }
+    if (y >= cy && y <= cy + depth) {
+      maxW = Math.max(maxW, rx);
+    }
+    return maxW;
+  };
+
+  const getPieHalfWidthInBand = (yMin, yMax) => {
+    let maxW = 0;
+    for (let y = yMin; y <= yMax; y += 4) {
+      maxW = Math.max(maxW, getPieHalfWidthAtY(y));
+    }
+    maxW = Math.max(maxW, getPieHalfWidthAtY(yMin), getPieHalfWidthAtY(yMax));
+    return maxW;
+  };
+
+  let angle = -Math.PI / 2;
+  const slices = (pieItems || []).map((it) => {
+    const val = Math.max(0, Number(it?.value) || 0);
+    const frac = safeTotal > 0 ? val / safeTotal : 0;
+    const sweep = frac * Math.PI * 2;
+    const startAngle = angle;
+    const endAngle = angle + sweep;
+    const midAngle = startAngle + sweep / 2;
+    angle = endAngle;
+
+    const cosM = Math.cos(midAngle);
+    const sinM = Math.sin(midAngle);
+    const anchorX = cx + rx * 0.85 * cosM;
+    const anchorY = cy + ry * 0.85 * sinM;
+    const labelX = cx + rx * 0.62 * cosM;
+    const labelY = cy + ry * 0.62 * sinM + 4;
+
+    const isFullCircle = frac >= 0.9999;
+    let topPath = "";
+    if (!isFullCircle && sweep > 0) {
+      const x1 = cx + rx * Math.cos(startAngle);
+      const y1 = cy + ry * Math.sin(startAngle);
+      const x2 = cx + rx * Math.cos(endAngle);
+      const y2 = cy + ry * Math.sin(endAngle);
+      const largeArc = sweep > Math.PI ? 1 : 0;
+      topPath = `M ${cx} ${cy} L ${x1.toFixed(2)} ${y1.toFixed(2)} A ${rx} ${ry} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)} Z`;
+    }
+
+    const sidePaths = [];
+    const intervals = [
+      [startAngle, endAngle],
+      [startAngle + Math.PI * 2, endAngle + Math.PI * 2],
+    ];
+    for (const [a0, a1] of intervals) {
+      const visStart = Math.max(0, a0);
+      const visEnd = Math.min(Math.PI, a1);
+      if (visEnd > visStart + 0.001) {
+        const x1 = cx + rx * Math.cos(visStart);
+        const y1 = cy + ry * Math.sin(visStart);
+        const x2 = cx + rx * Math.cos(visEnd);
+        const y2 = cy + ry * Math.sin(visEnd);
+        const largeArc = visEnd - visStart > Math.PI ? 1 : 0;
+        sidePaths.push(
+          [
+            `M ${x1.toFixed(2)} ${y1.toFixed(2)}`,
+            `A ${rx} ${ry} 0 ${largeArc} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`,
+            `L ${x2.toFixed(2)} ${(y2 + depth).toFixed(2)}`,
+            `A ${rx} ${ry} 0 ${largeArc} 0 ${x1.toFixed(2)} ${(y1 + depth).toFixed(2)}`,
+            "Z",
+          ].join(" ")
+        );
+      }
+    }
+
+    return {
+      ...it,
+      frac,
+      startAngle,
+      endAngle,
+      midAngle,
+      isFullCircle,
+      topPath,
+      sidePaths,
+      sideColor: darkenHexColor(it?.color, 0.72),
+      anchorX,
+      anchorY,
+      labelX,
+      labelY,
+      showInteriorLabel: frac >= 0.045,
+    };
+  });
+
+  const marginX = 14;
+  const leftMarginX = marginX;
+  const rightMarginX = width - marginX;
+  const topCanvasPad = 10;
+  const bottomCanvasPad = 8;
+  const calloutGap = 5;
+  const lineHeight = 13.5;
+  const singleTopExtent = 16;
+  const singleBottomExtent = 15;
+  const singleSlotStep = singleTopExtent + singleBottomExtent + calloutGap;
+  const singleMinTopY = topCanvasPad + singleTopExtent;
+  const singleMaxBotY = height - bottomCanvasPad - singleBottomExtent;
+  const maxSingleSlots = Math.max(1, Math.floor((singleMaxBotY - singleMinTopY) / singleSlotStep) + 1);
+
+  const computeElbowX = (c, lineY, isRight) => {
+    const pieHalfWAtLine = getPieHalfWidthAtY(lineY);
+    const rawElbow = isRight
+      ? Math.max(c.anchorX + 14, cx + pieHalfWAtLine + 14)
+      : Math.min(c.anchorX - 14, cx - pieHalfWAtLine - 14);
+    return isRight
+      ? Math.min(rightMarginX - 108, rawElbow)
+      : Math.max(leftMarginX + 108, rawElbow);
+  };
+
+  const computeAvailCharsAtY = (c, y, isRight, isSingleLine) => {
+    const bandTop = isSingleLine ? y - 16 : y - 30;
+    const pieHalfW = getPieHalfWidthInBand(bandTop, y + 4);
+    const pieEdgeAvail = cx - marginX - pieHalfW - 14;
+    const elbowX = computeElbowX(c, y, isRight);
+    const edgeX = isRight ? rightMarginX : leftMarginX;
+    const elbowAvail = Math.abs(edgeX - elbowX) - 4;
+    const availPx = Math.max(105, Math.min(pieEdgeAvail, elbowAvail));
+    return Math.max(14, Math.min(34, Math.floor(availPx / 6.5)));
+  };
+
+  const computeCalloutWrapAtY = (c, y, isRight) => {
+    const maxChars = computeAvailCharsAtY(c, y, isRight, false);
+    const lines = wrapCalloutLines_(c.label, maxChars, 3);
+    const topExtent = 4 + (lines.length - 1) * lineHeight + 12;
+    const bottomExtent = 15;
+    return { lines, topExtent, bottomExtent };
+  };
+
+  const leftRaw = [];
+  const rightRaw = [];
+  for (const s of slices) {
+    const item = {
+      ...s,
+      targetY: s.anchorY,
+      lines: [s.label],
+      topExtent: singleTopExtent,
+      bottomExtent: singleBottomExtent,
+    };
+    if (Math.cos(s.midAngle) >= 0) rightRaw.push(item);
+    else leftRaw.push(item);
+  }
+
+  const layoutCalloutSide = (rawList, isRight) => {
+    if (rawList.length === 0) return [];
+
+    // Path A: Multi-line wrapped layout with exact post-wrap collision verification
+    if (rawList.length <= maxSingleSlots) {
+      const wrapped = rawList.map((it) => ({ ...it })).sort((a, b) => a.anchorY - b.anchorY);
+      for (let iter = 0; iter < 50; iter++) {
+        for (const item of wrapped) {
+          const w = computeCalloutWrapAtY(item, item.targetY, isRight);
+          item.lines = w.lines;
+          item.topExtent = w.topExtent;
+          item.bottomExtent = w.bottomExtent;
+        }
+        let moved = false;
+        for (let i = 1; i < wrapped.length; i++) {
+          const minGap = wrapped[i - 1].bottomExtent + wrapped[i].topExtent + calloutGap;
+          const diff = wrapped[i].targetY - wrapped[i - 1].targetY;
+          if (diff < minGap - 0.1) {
+            const push = (minGap - diff) / 2;
+            wrapped[i - 1].targetY -= push;
+            wrapped[i].targetY += push;
+            moved = true;
+          }
+        }
+        const minTopY = topCanvasPad + wrapped[0].topExtent;
+        if (wrapped[0].targetY < minTopY) wrapped[0].targetY = minTopY;
+        const maxBotY = height - bottomCanvasPad - wrapped[wrapped.length - 1].bottomExtent;
+        if (wrapped[wrapped.length - 1].targetY > maxBotY) wrapped[wrapped.length - 1].targetY = maxBotY;
+        if (!moved) break;
+      }
+
+      // Final forward push + backward clamp using settled extents
+      for (let i = 1; i < wrapped.length; i++) {
+        const minGap = wrapped[i - 1].bottomExtent + wrapped[i].topExtent + calloutGap;
+        if (wrapped[i].targetY - wrapped[i - 1].targetY < minGap) {
+          wrapped[i].targetY = wrapped[i - 1].targetY + minGap;
+        }
+      }
+      const lastIdx = wrapped.length - 1;
+      const maxLastY = height - bottomCanvasPad - wrapped[lastIdx].bottomExtent;
+      if (wrapped[lastIdx].targetY > maxLastY) {
+        wrapped[lastIdx].targetY = maxLastY;
+      }
+      for (let i = lastIdx - 1; i >= 0; i--) {
+        const minGap = wrapped[i].bottomExtent + wrapped[i + 1].topExtent + calloutGap;
+        if (wrapped[i].targetY > wrapped[i + 1].targetY - minGap) {
+          wrapped[i].targetY = wrapped[i + 1].targetY - minGap;
+        }
+      }
+
+      // Recompute final wrap lines at settled targetY & verify zero overlap / zero clip
+      for (const item of wrapped) {
+        const w = computeCalloutWrapAtY(item, item.targetY, isRight);
+        item.lines = w.lines;
+        item.topExtent = w.topExtent;
+        item.bottomExtent = w.bottomExtent;
+      }
+      let fitsWrapped =
+        wrapped[0].targetY - wrapped[0].topExtent >= topCanvasPad - 0.5 &&
+        wrapped[lastIdx].targetY + wrapped[lastIdx].bottomExtent <= height - bottomCanvasPad + 0.5;
+      if (fitsWrapped) {
+        for (let i = 1; i < wrapped.length; i++) {
+          const minGap = wrapped[i - 1].bottomExtent + wrapped[i].topExtent + calloutGap;
+          if (wrapped[i].targetY - wrapped[i - 1].targetY < minGap - 0.5) {
+            fitsWrapped = false;
+            break;
+          }
+        }
+      }
+      if (fitsWrapped) return wrapped;
+    }
+
+    // Path B: Guaranteed-fit single-line fallback prioritizing largest slices
+    const prioritized = rawList.length > maxSingleSlots
+      ? [...rawList].sort((a, b) => b.value - a.value).slice(0, maxSingleSlots)
+      : rawList;
+    const single = prioritized
+      .map((it) => ({
+        ...it,
+        topExtent: singleTopExtent,
+        bottomExtent: singleBottomExtent,
+        targetY: Math.max(singleMinTopY, Math.min(singleMaxBotY, it.anchorY)),
+      }))
+      .sort((a, b) => a.anchorY - b.anchorY);
+
+    for (let iter = 0; iter < 60; iter++) {
+      let moved = false;
+      for (let i = 1; i < single.length; i++) {
+        const diff = single[i].targetY - single[i - 1].targetY;
+        if (diff < singleSlotStep - 0.1) {
+          const push = (singleSlotStep - diff) / 2;
+          single[i - 1].targetY -= push;
+          single[i].targetY += push;
+          moved = true;
+        }
+      }
+      if (single[0].targetY < singleMinTopY) single[0].targetY = singleMinTopY;
+      if (single[single.length - 1].targetY > singleMaxBotY) single[single.length - 1].targetY = singleMaxBotY;
+      if (!moved) break;
+    }
+
+    for (let i = 1; i < single.length; i++) {
+      if (single[i].targetY < single[i - 1].targetY + singleSlotStep) {
+        single[i].targetY = single[i - 1].targetY + singleSlotStep;
+      }
+    }
+    const lastS = single.length - 1;
+    if (single[lastS].targetY > singleMaxBotY) {
+      single[lastS].targetY = singleMaxBotY;
+    }
+    for (let i = lastS - 1; i >= 0; i--) {
+      if (single[i].targetY > single[i + 1].targetY - singleSlotStep) {
+        single[i].targetY = single[i + 1].targetY - singleSlotStep;
+      }
+    }
+
+    for (const item of single) {
+      const maxChars = computeAvailCharsAtY(item, item.targetY, isRight, true);
+      item.lines = [truncateCalloutLine_(item.label, maxChars)];
+    }
+    return single;
+  };
+
+  const enrichCallouts = (list, isRight) =>
+    list.map((c) => {
+      const edgeX = isRight ? rightMarginX : leftMarginX;
+      const align = isRight ? "end" : "start";
+      const lineY = c.targetY;
+      let polyPoints;
+      if (Math.abs(lineY - c.anchorY) < 4) {
+        polyPoints = `${c.anchorX.toFixed(1)},${lineY.toFixed(1)} ${edgeX},${lineY.toFixed(1)}`;
+      } else {
+        const elbowX = computeElbowX(c, lineY, isRight);
+        polyPoints = `${c.anchorX.toFixed(1)},${c.anchorY.toFixed(1)} ${elbowX.toFixed(1)},${lineY.toFixed(1)} ${edgeX},${lineY.toFixed(1)}`;
+      }
+      return {
+        ...c,
+        edgeX,
+        align,
+        polyPoints,
+      };
+    });
+
+  const leftCallouts = enrichCallouts(layoutCalloutSide(leftRaw, false), false);
+  const rightCallouts = enrichCallouts(layoutCalloutSide(rightRaw, true), true);
+
+  let contentMinY = cy - ry - 8;
+  let contentMaxY = cy + ry + depth + 8;
+  for (const c of [...leftCallouts, ...rightCallouts]) {
+    const top = c.targetY - c.topExtent;
+    const bot = c.targetY + c.bottomExtent;
+    if (top < contentMinY) contentMinY = top;
+    if (bot > contentMaxY) contentMaxY = bot;
+  }
+  const padY = 8;
+  const vbY = Math.floor(contentMinY - padY);
+  const vbHeight = Math.ceil(contentMaxY - contentMinY + padY * 2);
+
+  return {
+    width,
+    height,
+    cx,
+    cy,
+    rx,
+    ry,
+    depth,
+    lineHeight,
+    vbY,
+    vbHeight,
+    viewBox: `0 ${vbY} ${width} ${vbHeight}`,
+    slices,
+    leftCallouts,
+    rightCallouts,
+  };
+}

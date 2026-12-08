@@ -26,7 +26,7 @@ export default function CompanyChooser({
         alignItems: "center",
         justifyContent: "center",
         background: "#ffffff",
-        fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
         padding: "2rem 1.5rem",
         boxSizing: "border-box"
       }}

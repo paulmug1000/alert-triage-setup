@@ -247,7 +247,7 @@ export default function HomeView({
   }
 
   return (
-    <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box", fontFamily: "'Kumbh Sans', system-ui, -apple-system, sans-serif" }}>
+    <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Admin System Health Fail-Safe Banner */}
       {isSysAdmin && adminSystemIssues.length > 0 && (
         <div

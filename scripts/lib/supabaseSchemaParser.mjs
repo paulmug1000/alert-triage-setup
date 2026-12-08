@@ -33,6 +33,8 @@ export const HIGH_VOLUME_TABLES = new Set([
   "pulse_retainer_periods",
   "pulse_sheet_bridge_layout_map",
   "pulse_outgoing_period_transactions",
+  "pulse_external_crm_rows",
+  "pulse_bank_recon_breakdowns",
   "accounting_invoices",
   "accounting_direct_costs",
   "bank_recon_items",

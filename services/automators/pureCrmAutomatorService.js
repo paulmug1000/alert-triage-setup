@@ -1653,7 +1653,7 @@ function updateCheckedRowsOnRepo_({
           retainer_series_id: null,
           retainer_period_ym: "",
           sort_order: nextSort,
-          sheet_row_num: createdRowNum,
+          sheet_row_num: repo.sheetBridgeMode === "off" ? null : createdRowNum,
           sheet_child_row_count: 0,
           customer_name: "",
           job_name: "",
@@ -1847,9 +1847,10 @@ function processInstantConfirmedJobsPure_({
   const crmCompAcc = makeGridAdapter_(crmCompGrid);
   const crmListAcc = makeGridAdapter_(crmListGrid);
 
-  const monthsBack = parseInt(alertAcc.getA1("B55"), 10) || 0;
-  const retainerDay = parseInt(alertAcc.getA1("B51"), 10) || 0;
-  const defaultDays = parseInt(alertAcc.getA1("B52"), 10) || 30;
+  const tkiCrmCfg = repo.tenantKeyInfo?.automation_config?.crm || null;
+  const monthsBack = Number(tkiCrmCfg?.monthsBack) || parseInt(alertAcc.getA1("B55"), 10) || 0;
+  const retainerDay = Number(tkiCrmCfg?.retainerDay) || parseInt(alertAcc.getA1("B51"), 10) || 0;
+  const defaultDays = Number(tkiCrmCfg?.defaultDays) || parseInt(alertAcc.getA1("B52"), 10) || 30;
   let cutoffDate = null;
   if (monthsBack > 0) {
     cutoffDate = new Date(nowDate);
@@ -1881,12 +1882,15 @@ function processInstantConfirmedJobsPure_({
   const rawData = crmCompAcc.getValues(6, 1, lastRow - 5, 13);
 
   const kiAcc = makeGridAdapter_(keyInfoGrid);
+  const tkiDirectCostsMode = String(repo.tenantKeyInfo?.direct_costs_mode || "").trim().toLowerCase();
   const isPipeJobCosting = Boolean(
     repo.pipelineJobs.some((j) => j.is_job_costing) ||
+      tkiDirectCostsMode === "jobcosting" ||
       String(kiAcc.getA1("D11") || "").trim().toLowerCase() === "jobcosting"
   );
   const isConfJobCosting = Boolean(
     repo.confirmedJobs.some((j) => j.is_job_costing) ||
+      tkiDirectCostsMode === "jobcosting" ||
       String(kiAcc.getA1("D11") || "").trim().toLowerCase() === "jobcosting"
   );
   const pipeHeadersRow = buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: isPipeJobCosting });
@@ -1987,7 +1991,7 @@ function processInstantConfirmedJobsPure_({
         retainer_series_id: null,
         retainer_period_ym: "",
         sort_order: nextSort,
-        sheet_row_num: nextAvailableRow++,
+        sheet_row_num: repo.sheetBridgeMode === "off" ? null : nextAvailableRow++,
         sheet_child_row_count: 0,
         customer_name: "",
         job_name: "",
@@ -2210,7 +2214,8 @@ async function processCrmWorkflowPure_({
 }) {
   const kiAcc = makeGridAdapter_(keyInfoGrid);
   const alertAcc = makeGridAdapter_(alertGrid);
-  const configuredCrmMode = String(kiAcc.getA1("Q9") || "").trim().toLowerCase();
+  const tkiCrmCfg = repo.tenantKeyInfo?.automation_config?.crm || null;
+  const configuredCrmMode = String(repo.tenantKeyInfo?.crm_drives || kiAcc.getA1("Q9") || "").trim().toLowerCase();
   if (stageName === "Confirmed" && configuredCrmMode !== "pipeandconf" && configuredCrmMode !== "confirmed") {
     return {
       updated: 0,
@@ -2227,8 +2232,8 @@ async function processCrmWorkflowPure_({
     };
   }
 
-  const valB55 = alertAcc.getA1("B55");
-  const valB56 = alertAcc.getA1("B56");
+  const valB55 = Number(tkiCrmCfg?.monthsBack) || alertAcc.getA1("B55");
+  const valB56 = Number(tkiCrmCfg?.lookbackB56) || alertAcc.getA1("B56");
   const CONFIG_RANGES = {
     Pipeline: { Dashboard: "A59:B66", App: "A72:B79" },
     Confirmed: { Dashboard: "D59:E66", App: "D72:E79" },

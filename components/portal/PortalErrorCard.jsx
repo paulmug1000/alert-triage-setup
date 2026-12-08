@@ -21,7 +21,7 @@ export default function PortalErrorCard({
         maxWidth: "600px",
         margin: "2rem auto",
         textAlign: "center",
-        fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
       }}
     >
       <div

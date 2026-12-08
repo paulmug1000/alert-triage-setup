@@ -1043,7 +1043,7 @@ export default function Year0EditView({
         margin: "0 auto",
         padding: "20px 32px 60px",
         boxSizing: "border-box",
-        fontFamily: "'Kumbh Sans', sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
       }}
     >
       {/* ───────────────────────────────────────────────────────────────────── */}
@@ -1475,7 +1475,7 @@ export default function Year0EditView({
                   borderCollapse: "separate",
                   borderSpacing: 0,
                   fontSize: "11.5px",
-                  fontFamily: "'Kumbh Sans', sans-serif",
+                  fontFamily: "var(--font-pulse-sans)",
                 }}
               >
                 <thead>

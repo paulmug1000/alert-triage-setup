@@ -45,11 +45,12 @@ import {
   preloadClientRelationalMasterBundle,
   buildBaseRawMasterTabsFromBundle,
   buildMasterComparisonSeedGridsFromBundle,
+  synthesizeAccountingInvoiceRow,
+  synthesizeDirectCostRow,
+  synthesizeCrmDealRow,
 } from "./relationalMasterService.js";
-import {
-  preloadClientRelationalInputsBundle,
-  reconstructRelationalTabFromBundle,
-} from "./relationalInputsService.js";
+import { preloadClientRelationalInputsBundle } from "./relationalInputsService.js";
+import { checkStage4SchemaStatus, isMissingStage4SchemaError } from "./stage4SchemaStatus.js";
 import { projectRelationalTabsForBridge } from "./sheetBridge/sheetBridgeProjector.js";
 import {
   todaySerial,
@@ -386,7 +387,10 @@ export function buildInvCompLeftRows({
     if (rNum > 25000) continue;
     invAppRowLimitCount++;
     if (invAppRowLimitCount > 25000) break;
-    const srcRow = Array.isArray(rec.raw_row) ? rec.raw_row : [];
+    const srcRow =
+      Array.isArray(rec.raw_row) && rec.raw_row.length > 0
+        ? rec.raw_row
+        : synthesizeAccountingInvoiceRow(rec, rawInvHeaders);
     if (srcRow.length === 0 || srcRow.every(isBlankCell)) continue;
     const getVal = (idx) => (idx >= 0 ? (srcRow[idx] ?? "") : "");
 
@@ -791,10 +795,12 @@ function buildDirOgRowsFromEntityInputs_(entityInputs) {
   const ogRows = [];
   const rawItems = [...(entityInputs?.outgoingItems || [])]
     .filter((it) => {
+      const sec = String(it?.section || "").trim().toLowerCase();
+      if (sec === "contractor" || sec === "making_up_cos") return true;
       const rNum = Number(it?.sheet_row_num);
       return Number.isInteger(rNum) && rNum >= 13 && rNum <= 111;
     })
-    .sort((a, b) => Number(a.sheet_row_num) - Number(b.sheet_row_num));
+    .sort((a, b) => (Number(a.sheet_row_num) || 999999) - (Number(b.sheet_row_num) || 999999));
   const outR = entityInputs?.outgoingsRollups && typeof entityInputs.outgoingsRollups === "object"
     ? entityInputs.outgoingsRollups
     : null;
@@ -2013,7 +2019,10 @@ export function evaluateRelationalDirDomain({
     if (rNum > 5002) continue;
     jnlCount++;
     if (jnlCount > 5001) break;
-    const srcRow = Array.isArray(rec.raw_row) ? rec.raw_row : [];
+    const srcRow =
+      Array.isArray(rec.raw_row) && rec.raw_row.length > 0
+        ? rec.raw_row
+        : synthesizeDirectCostRow(rec, rawJnlHeaders);
     if (srcRow.length === 0 || srcRow.every(isBlankCell)) continue;
     const abRow = abColMap.map((idx) => (idx >= 0 ? (srcRow[idx] ?? "") : ""));
     jnlAbRows.push(abRow);
@@ -2699,7 +2708,11 @@ export function evaluateRelationalCrmDomain({
     if (rNum > 5002) continue;
     crmLimitCount++;
     if (crmLimitCount > 5001) break;
-    const srcRow = Array.isArray(rec.raw_row) ? rec.raw_row : [];
+    const rawCrmHeaders = masterBundle?.config?.crm_raw_headers || [];
+    const srcRow =
+      Array.isArray(rec.raw_row) && rec.raw_row.length > 0
+        ? rec.raw_row
+        : synthesizeCrmDealRow(rec, rawCrmHeaders);
     if (srcRow.length === 0 || srcRow.every(isBlankCell)) continue;
     const abRow = abColMap.map((idx) => (idx >= 0 ? (srcRow[idx] ?? "") : ""));
     abRows.push(abRow);
@@ -3886,10 +3899,8 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
     throw new Error(`Collapsed/unhydrated ${confCollapseErr || pipeCollapseErr} — aborting discrepancy evaluation to prevent false missing flags.`);
   }
 
-  const outRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") : null;
-  const outNotesRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "OutgNotes") : null;
-  const outgoingsGrid = outRecon ? compactGrid2D((outRecon.valuesGrid || []).slice(0, 295).map((r) => (r || []).slice(0, 50))) : [];
-  const outgNotesGrid = outNotesRecon ? compactGrid2D((outNotesRecon.valuesGrid || []).slice(0, 112).map((r) => (r || []).slice(0, 48))) : [];
+  const outgoingsGrid = [];
+  const outgNotesGrid = [];
   const closedMonthsMeta = needCrm
     ? await loadClientClosedMonthsMeta(ctx, { keyInfoGrid }).catch(() => null)
     : null;
@@ -4097,8 +4108,58 @@ export async function serializeRelationalComparisonToGrid(
 // 3. PERSISTENCE, FAST QUERIES, PARITY VERIFIER & CUTOVER CONTROLS
 // ============================================================================
 
-function normalizeDiscrepancyRowForInsert_(r = {}, defaultComputedAt = new Date().toISOString()) {
-  return {
+function deriveDiscrepancyEntityType_(r = {}) {
+  if (r.entity_type) return String(r.entity_type);
+  if (r.side === "meta") return "meta";
+  if (r.job_invoice_id) return "job_invoice";
+  if (r.job_expense_id) return "job_expense";
+  if (r.outgoing_item_id) return "outgoing_item";
+  if (r.contractor_entry_id) return "contractor_entry";
+  if (r.retainer_period_id) return "retainer_period";
+  if (r.job_id) return "job";
+  if (r.crm_deal_id) return "crm_deal";
+  if (r.accounting_id) {
+    if (r.domain === "inv") return "accounting_invoice";
+    if (r.domain === "dir") return "accounting_direct_cost";
+    return "accounting_record";
+  }
+  return null;
+}
+
+function deriveDiscrepancyPeriodYm_(r = {}) {
+  if (r.period_ym) return String(r.period_ym);
+  if (r.side === "meta") return null;
+  const pSnap = r.pulse_snapshot && typeof r.pulse_snapshot === "object" ? r.pulse_snapshot : {};
+  const aSnap = r.app_snapshot && typeof r.app_snapshot === "object" ? r.app_snapshot : {};
+  const candidates = [
+    pSnap.periodYm,
+    pSnap.sentDate,
+    pSnap.recDate,
+    pSnap.startDate,
+    pSnap.paidDate,
+    aSnap.sentDate,
+    aSnap.recDate,
+    aSnap.startDate,
+    aSnap.paidDate,
+  ];
+  for (const cand of candidates) {
+    if (cand === null || cand === undefined || cand === "") continue;
+    const str = String(cand).trim();
+    const isoM = str.match(/^(\d{4}-\d{2})(?:-\d{2})?/);
+    if (isoM) return isoM[1];
+    const ser = parseDateToExcelSerial(cand);
+    if (Number.isFinite(ser) && ser > 20000) {
+      const dt = new Date(Math.round((ser - 25569) * 86400000));
+      if (!Number.isNaN(dt.getTime())) {
+        return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeDiscrepancyRowForInsert_(r = {}, defaultComputedAt = new Date().toISOString(), { includeEntityCols = true } = {}) {
+  const row = {
     client_id: r.client_id ?? null,
     client_name: String(r.client_name ?? ""),
     domain: String(r.domain ?? ""),
@@ -4122,6 +4183,11 @@ function normalizeDiscrepancyRowForInsert_(r = {}, defaultComputedAt = new Date(
     ignored: Boolean(r.ignored),
     computed_at: r.computed_at || defaultComputedAt,
   };
+  if (includeEntityCols) {
+    row.entity_type = deriveDiscrepancyEntityType_(r);
+    row.period_ym = deriveDiscrepancyPeriodYm_(r);
+  }
+  return row;
 }
 
 function buildDiscrepancyDomainWriteRows_(domainResult, computedAt) {
@@ -4151,12 +4217,22 @@ async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain, crmMo
   if (delErr) throw new Error(`Failed clearing pulse_discrepancies (${domain}/${crmMode}): ${delErr.message}`);
 
   if (!Array.isArray(rows) || rows.length === 0) return;
+  const s4 = await checkStage4SchemaStatus({ supabase });
+  let includeEntityCols = Boolean(s4?.discrepancyEntityReady);
   const fallbackComputedAt = new Date().toISOString();
   const CHUNK_SIZE = 500;
   for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
-    const chunk = rows.slice(i, i + CHUNK_SIZE).map((r) => normalizeDiscrepancyRowForInsert_(r, fallbackComputedAt));
+    let chunk = rows.slice(i, i + CHUNK_SIZE).map((r) =>
+      normalizeDiscrepancyRowForInsert_(r, fallbackComputedAt, { includeEntityCols })
+    );
     let { error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk);
-    if (insErr) {
+    if (insErr && includeEntityCols && isMissingStage4SchemaError(insErr)) {
+      includeEntityCols = false;
+      chunk = rows.slice(i, i + CHUNK_SIZE).map((r) =>
+        normalizeDiscrepancyRowForInsert_(r, fallbackComputedAt, { includeEntityCols: false })
+      );
+      ({ error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk));
+    } else if (insErr) {
       await new Promise((r) => setTimeout(r, 300));
       ({ error: insErr } = await supabase.from("pulse_discrepancies").insert(chunk));
     }

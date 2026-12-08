@@ -11,7 +11,7 @@ import { useModalScrollLock } from "../hooks/useModalScrollLock";
 
 // Global styles injected once - handles :hover/:active which React inline styles can't do
 const GLOBAL_STYLES = `
-  html, body { margin: 0; padding: 0; scroll-behavior: auto; font-family: 'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  html, body { margin: 0; padding: 0; scroll-behavior: auto; font-family: var(--font-pulse-sans); -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   *, *::before, *::after, button, input, select, textarea { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   button, input, select, textarea { font-family: inherit; }
   @keyframes triage-spin { to { transform: rotate(360deg); } }
@@ -57,7 +57,7 @@ const GLOBAL_STYLES = `
     margin: 0 auto !important;
     padding: 24px 32px 60px;
     box-sizing: border-box;
-    font-family: 'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+    font-family: var(--font-pulse-sans);
   }
   @media (max-width: 768px) {
     .pma-page-container {
@@ -610,7 +610,7 @@ export default function NavShell({
   }
 
   return (
-    <div style={{ fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif", minHeight: "100vh", background: "#f8fafc" }}>
+    <div style={{ fontFamily: "var(--font-pulse-sans)", minHeight: "100vh", background: "#f8fafc" }}>
       <style dangerouslySetInnerHTML={{ __html: GLOBAL_STYLES }} />
       <div className="pma-topbar">
         <a

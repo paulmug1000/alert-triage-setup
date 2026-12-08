@@ -6,7 +6,6 @@ import { AppGlobalsProvider } from "../hooks/useAppGlobals";
 
 const kumbhSans = Kumbh_Sans({
   subsets: ["latin"],
-  weight: ["400", "500", "600", "700"],
   display: "swap",
   variable: "--font-kumbh-sans",
 });
@@ -39,6 +38,10 @@ export default function App({ Component, pageProps }) {
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
       </Head>
       <style jsx global>{`
+        :root {
+          --font-kumbh-sans: ${kumbhSans.style.fontFamily};
+          --font-pulse-sans: ${kumbhSans.style.fontFamily}, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+        }
         *, *::before, *::after {
           box-sizing: border-box;
         }
@@ -53,7 +56,7 @@ export default function App({ Component, pageProps }) {
           }
         }
         html, body, button, input, select, textarea {
-          font-family: ${kumbhSans.style.fontFamily}, 'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+          font-family: var(--font-pulse-sans);
         }
         html, body {
           margin: 0;
@@ -143,7 +146,7 @@ export default function App({ Component, pageProps }) {
           background-color: rgba(255, 255, 255, 0.35) !important;
         }
       `}</style>
-      <div className={kumbhSans.className} style={{ fontFamily: `${kumbhSans.style.fontFamily}, 'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif` }}>
+      <div className={`${kumbhSans.className} ${kumbhSans.variable}`} style={{ fontFamily: "var(--font-pulse-sans)" }}>
         <AppGlobalsProvider>
           <ErrorBoundary fallbackTitle="Something went wrong">
             <Component {...pageProps} />

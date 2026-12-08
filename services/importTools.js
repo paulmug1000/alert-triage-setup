@@ -721,9 +721,14 @@ export async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData
 
   if (isNativeTime && nativeUpdates.length > 0) {
     const sb = getSupabaseAdmin();
+    const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
+    const s4Status = await checkStage4SchemaStatus({ supabase: sb });
+    const selCols = s4Status?.timeOverridesReady
+      ? "id, sheet_row_num, staff_name, raw_row, monthly_overrides"
+      : "id, sheet_row_num, staff_name, raw_row";
     const { data: cfgRows, error: cfgErr } = await sb
       .from("time_entries_raw")
-      .select("id, sheet_row_num, staff_name, raw_row")
+      .select(selCols)
       .eq("client_id", supaCtx.clientId)
       .eq("entry_kind", "staff_config");
     if (cfgErr) throw new Error(`Failed loading native TimeComp rows: ${cfgErr.message}`);
@@ -740,13 +745,26 @@ export async function writeTimeDataToSheet_(sheets, masterSheetId, extractedData
       nativeUpdates.map(async (u) => {
         const rec = byRow.get(u.sheetRow) || byName.get(String(u.staffName || "").trim().toLowerCase());
         if (!rec?.id) return;
+        const patch = { synced_at: nowIso };
         const nextRaw = Array.isArray(rec.raw_row) ? [...rec.raw_row] : [];
-        while (nextRaw.length <= startColIdx0 + 1) nextRaw.push("");
-        nextRaw[startColIdx0] = u.vals[0];
-        nextRaw[startColIdx0 + 1] = u.vals[1];
+        if (nextRaw.length > 0 || !s4Status?.timeOverridesReady) {
+          while (nextRaw.length <= startColIdx0 + 1) nextRaw.push("");
+          nextRaw[startColIdx0] = u.vals[0];
+          nextRaw[startColIdx0 + 1] = u.vals[1];
+          patch.raw_row = nextRaw;
+        }
+        if (s4Status?.timeOverridesReady) {
+          const nextOv =
+            rec.monthly_overrides && typeof rec.monthly_overrides === "object"
+              ? { ...rec.monthly_overrides }
+              : {};
+          nextOv[String(startColIdx0)] = u.vals[0];
+          nextOv[String(startColIdx0 + 1)] = u.vals[1];
+          patch.monthly_overrides = nextOv;
+        }
         const { error: uErr } = await sb
           .from("time_entries_raw")
-          .update({ raw_row: nextRaw, synced_at: nowIso })
+          .update(patch)
           .eq("id", rec.id)
           .eq("client_id", supaCtx.clientId);
         if (uErr) throw new Error(`Failed updating native TimeComp row ${u.sheetRow}: ${uErr.message}`);

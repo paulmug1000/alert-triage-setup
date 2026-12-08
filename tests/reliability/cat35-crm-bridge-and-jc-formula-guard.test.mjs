@@ -23,6 +23,11 @@ const { commitInboundBridgeMergesDirect } = await import(
   "../../services/sheetBridge/sheetBridgeInboundCommitter.js"
 );
 const { repackClientBridgeLayoutMap } = await import("../../services/phase8BridgeLayoutService.js");
+const {
+  rewriteRow2TemplateFormula_,
+  extractCanonicalJobTabFormulaTemplates_,
+  buildCanonicalInsertedRowFormulaRequests_,
+} = await import("../../services/sheetBridge/sheetBridgeFormattingSync.js");
 
 function makeStrictHarness(fixture) {
   invalidateSheetContextCache();
@@ -914,4 +919,123 @@ test("Cat35.8: repackClientBridgeLayoutMap preserves Pipeline jobs starting at R
     .select("sheet_row_num")
     .eq("id", pipeJobId);
   assert.equal(pipeRows?.[0]?.sheet_row_num, 3, "Pipeline job starting at Row 3 must stay at Row 3");
+});
+
+test("Cat35.9: rewriteRow2TemplateFormula_ rewrites relative/col-absolute A1 refs while preserving fixed, cross-sheet, quoted, and numeric tokens", () => {
+  const confDcRow2 =
+    '=IF(OR(A2="", B2=""), "-",\n' +
+    '  IF(AND(LEN(AL2)=0, N(AH2)=0), "-",\n' +
+    '    IF(AJ2<>"Project", "NA",\n' +
+    '      AH2 - (N(BY2) + N(CF2) + N(CM2)) - (SUMIFS(BY:BY, A:A, A2, B:B, B2, AL:AL, "") + SUMIFS(CF:CF, A:A, A2, B:B, B2, AL:AL, "") + SUMIFS(CM:CM, A:A, A2, B:B, B2, AL:AL, ""))\n' +
+    "    )\n" +
+    "  )\n" +
+    ")";
+  const confBwRow2 =
+    '=IF(OR(A2="", B2=""), "-",\n' +
+    '  IF(AND(LEN(AL2)=0, N(AG2)=0, N(R2)=0), "-",\n' +
+    '    IF(AJ2<>"Project", "NA",\n' +
+    '      (N(AG2) + N(R2)) - (N(AP2) + N(AW2) + N(BD2)) - (SUMIFS(AP:AP, A:A, A2, B:B, B2, AL:AL, "") + SUMIFS(AW:AW, A:A, A2, B:B, B2, AL:AL, "") + SUMIFS(BD:BD, A:A, A2, B:B, B2, AL:AL, ""))\n' +
+    "    )\n" +
+    "  )\n" +
+    ")";
+  const pipeDcRow50 = confDcRow2.replaceAll("2", "50");
+  const pipeBwRow50 =
+    '=IF(OR(A50="", B50=""), "-",\n' +
+    '  IF(AND(LEN(AL50)=0, N(AG50)=0), "-",\n' +
+    '    IF(AJ50<>"Project", "NA",\n' +
+    '      AG50 - (N(AP50) + N(AW50) + N(BD50)) - (SUMIFS(AP:AP, A:A, A50, B:B, B50, AL:AL, "") + SUMIFS(AW:AW, A:A, A50, B:B, B50, AL:AL, "") + SUMIFS(BD:BD, A:A, A50, B:B, B50, AL:AL, ""))\n' +
+    "    )\n" +
+    "  )\n" +
+    ")";
+
+  for (const target of [3, 51, 800]) {
+    const dcOut = rewriteRow2TemplateFormula_(confDcRow2, target, 2);
+    assert.ok(dcOut.includes(`OR(A${target}="", B${target}="")`));
+    assert.ok(dcOut.includes(`AND(LEN(AL${target})=0, N(AH${target})=0)`));
+    assert.ok(dcOut.includes(`AJ${target}<>"Project"`));
+    assert.ok(dcOut.includes(`AH${target} - (N(BY${target}) + N(CF${target}) + N(CM${target}))`));
+    assert.ok(dcOut.includes(`SUMIFS(CM:CM, A:A, A${target}, B:B, B${target}, AL:AL, "")`));
+    assert.equal(/\b[A-Z]+2\b/.test(dcOut), false, `Confirmed DC row ${target} must not retain Row 2 refs`);
+
+    const bwOut = rewriteRow2TemplateFormula_(confBwRow2, target, 2);
+    assert.ok(bwOut.includes(`AND(LEN(AL${target})=0, N(AG${target})=0, N(R${target})=0)`));
+    assert.ok(bwOut.includes(`(N(AG${target}) + N(R${target})) - (N(AP${target}) + N(AW${target}) + N(BD${target}))`));
+    assert.equal(/\b[A-Z]+2\b/.test(bwOut), false, `Confirmed BW row ${target} must not retain Row 2 refs`);
+
+    const pDcOut = rewriteRow2TemplateFormula_(pipeDcRow50, target, 50);
+    assert.ok(pDcOut.includes(`OR(A${target}="", B${target}="")`));
+    assert.equal(/\b[A-Z]+50\b/.test(pDcOut), false, `Pipeline DC row ${target} must not retain Row 50 refs`);
+
+    const pBwOut = rewriteRow2TemplateFormula_(pipeBwRow50, target, 50);
+    assert.ok(pBwOut.includes(`AG${target} - (N(AP${target}) + N(AW${target}) + N(BD${target}))`));
+    assert.equal(/\b[A-Z]+50\b/.test(pBwOut), false, `Pipeline BW row ${target} must not retain Row 50 refs`);
+  }
+
+  const edgeFormula =
+    '=ROUND($A2 + A$2 + $A$2 + A20 + KeyInfo!$D$2 + \'Other Sheet\'!A2 + IF(A2="A2", 2, 0), 2)';
+  const edgeOut = rewriteRow2TemplateFormula_(edgeFormula, 15, 2);
+  assert.equal(
+    edgeOut,
+    '=ROUND($A15 + A$2 + $A$2 + A20 + KeyInfo!$D$2 + \'Other Sheet\'!A2 + IF(A15="A2", 2, 0), 2)'
+  );
+
+  const logFormula = "=LOG10(A10)+B10";
+  assert.equal(rewriteRow2TemplateFormula_(logFormula, 42, 10), "=LOG10(A42)+B42");
+});
+
+test("Cat35.10: extractCanonicalJobTabFormulaTemplates_ skips stuck-row formulas and selects self-consistent row", () => {
+  const stuckFormula = '=IF(OR(A50="", B50=""), "-", AH50)';
+  const goodBwRow4 = '=IF(OR(A4="", B4=""), "-", AG4)';
+  const goodDcRow4 = '=IF(OR(A4="", B4=""), "-", AH4)';
+
+  const grid = Array.from({ length: 6 }, () => []);
+  grid[1] = []; // Row 2
+  grid[1][74] = stuckFormula;
+  grid[1][106] = stuckFormula;
+  grid[2] = []; // Row 3
+  grid[2][74] = stuckFormula;
+  grid[2][106] = stuckFormula;
+  grid[3] = []; // Row 4
+  grid[3][74] = goodBwRow4;
+  grid[3][106] = goodDcRow4;
+
+  const picked = extractCanonicalJobTabFormulaTemplates_(grid);
+  assert.deepEqual(picked.canonicalBwTemplate, { row1: 4, formula: goodBwRow4 });
+  assert.deepEqual(picked.canonicalDcTemplate, { row1: 4, formula: goodDcRow4 });
+
+  const allStuck = Array.from({ length: 5 }, () => []);
+  allStuck[1][74] = stuckFormula;
+  allStuck[1][106] = stuckFormula;
+  const none = extractCanonicalJobTabFormulaTemplates_(allStuck);
+  assert.equal(none.canonicalBwTemplate, null);
+  assert.equal(none.canonicalDcTemplate, null);
+});
+
+test("Cat35.11: buildCanonicalInsertedRowFormulaRequests_ rewrites BW/DC template refs to each inserted row", () => {
+  const bwRow2 = '=IF(OR(A2="", B2=""), "-", (N(AG2)+N(R2))-(N(AP2)+N(AW2)+N(BD2)))';
+  const dcRow2 = '=IF(OR(A2="", B2=""), "-", AH2-(N(BY2)+N(CF2)+N(CM2)))';
+  const reqs = buildCanonicalInsertedRowFormulaRequests_({
+    tabName: "Confirmed",
+    sheetId: 123,
+    startIndex: 155, // Row 156 (0-indexed 155)
+    endIndex: 160,   // Rows 156..160
+    isJobCosting: true,
+    canonicalBwTemplate: { row1: 2, formula: bwRow2 },
+    canonicalDcTemplate: { row1: 2, formula: dcRow2 },
+  });
+
+  const bwReqs = reqs.filter((r) => r.updateCells?.range?.startColumnIndex === 74);
+  const dcReqs = reqs.filter((r) => r.updateCells?.range?.startColumnIndex === 106);
+  assert.equal(bwReqs.length, 5);
+  assert.equal(dcReqs.length, 5);
+
+  for (let i = 0; i < 5; i++) {
+    const r1 = 156 + i;
+    const bwF = bwReqs[i].updateCells.rows[0].values[0].userEnteredValue.formulaValue;
+    const dcF = dcReqs[i].updateCells.rows[0].values[0].userEnteredValue.formulaValue;
+    assert.ok(bwF.includes(`OR(A${r1}="", B${r1}="")`), `BW row ${r1} mismatch: ${bwF}`);
+    assert.ok(bwF.includes(`(N(AG${r1})+N(R${r1}))`), `BW row ${r1} AG/R mismatch: ${bwF}`);
+    assert.ok(dcF.includes(`OR(A${r1}="", B${r1}="")`), `DC row ${r1} mismatch: ${dcF}`);
+    assert.ok(dcF.includes(`AH${r1}-(N(BY${r1})+N(CF${r1})+N(CM${r1}))`), `DC row ${r1} AH/BY mismatch: ${dcF}`);
+  }
 });

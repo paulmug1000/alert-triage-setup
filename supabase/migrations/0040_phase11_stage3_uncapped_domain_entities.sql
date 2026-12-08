@@ -272,6 +272,10 @@ BEGIN
         v_start_date := DATE '1899-12-30' + v_raw_fy::INTEGER;
       ELSIF v_raw_fy ~ '^\d{4}-\d{2}-\d{2}' THEN
         v_start_date := substring(v_raw_fy FROM 1 FOR 10)::DATE;
+      ELSIF v_raw_fy ~ '^\d{1,2}-[A-Za-z]{3}-\d{4}$' THEN
+        v_start_date := to_date(v_raw_fy, 'FMDD-Mon-YYYY');
+      ELSIF v_raw_fy ~ '^\d{1,2}-[A-Za-z]{3}-\d{2}$' THEN
+        v_start_date := to_date(v_raw_fy, 'FMDD-Mon-YY');
       ELSIF v_raw_fy <> '' THEN
         v_start_date := to_date(v_raw_fy, 'DD-Mon-YYYY');
       END IF;
@@ -300,7 +304,7 @@ BEGIN
         '4', COALESCE(v_row->'4', '""'::jsonb),
         '5', COALESCE(v_row->'5', '""'::jsonb)
       );
-      v_has_data := (v_label <> '');
+      v_has_data := (v_label <> '' OR BTRIM(COALESCE(v_row->>'5', '')) <> '');
 
       FOR v_m IN 0..35 LOOP
         v_col_idx := CASE
@@ -326,39 +330,50 @@ BEGIN
       END LOOP;
 
       IF v_has_data THEN
-        INSERT INTO public.pulse_outgoing_items (
-          client_id, client_name, section, sort_order, sheet_row_num, name,
-          vat_applicable, invoice_timing, payment_timing, delivery_pct,
-          is_hidden, is_system_row, monthly_amounts, monthly_ym_amounts, raw_scalars, updated_at
-        )
-        VALUES (
-          nb_rec.client_id,
-          nb_rec.client_name,
-          CASE WHEN v_r0 <= 270 THEN 'non_op_income' ELSE 'non_op_expense' END,
-          v_r0 + 1,
-          v_r0 + 1,
-          v_label,
-          COALESCE(NULLIF(BTRIM(v_row->>'1'), ''), 'No'),
-          COALESCE(NULLIF(BTRIM(v_row->>'2'), ''), 'Curr'),
-          COALESCE(NULLIF(BTRIM(v_row->>'3'), ''), 'Curr'),
-          0,
-          FALSE,
-          FALSE,
-          v_monthly_cols,
-          v_monthly_ym,
-          v_raw_scalars,
-          NOW()
-        )
-        ON CONFLICT (client_id, sheet_row_num) DO UPDATE SET
-          section = EXCLUDED.section,
-          name = EXCLUDED.name,
-          monthly_amounts = EXCLUDED.monthly_amounts,
+        UPDATE public.pulse_outgoing_items
+        SET
+          client_name = nb_rec.client_name,
+          section = CASE WHEN v_r0 <= 270 THEN 'non_op_income' ELSE 'non_op_expense' END,
+          sort_order = v_r0 + 1,
+          name = v_label,
+          vat_applicable = COALESCE(NULLIF(BTRIM(v_row->>'1'), ''), 'No'),
+          invoice_timing = COALESCE(NULLIF(BTRIM(v_row->>'2'), ''), 'Curr'),
+          payment_timing = COALESCE(NULLIF(BTRIM(v_row->>'3'), ''), 'Curr'),
+          monthly_amounts = v_monthly_cols,
           monthly_ym_amounts = CASE
-            WHEN EXCLUDED.monthly_ym_amounts <> '{}'::jsonb THEN EXCLUDED.monthly_ym_amounts
+            WHEN v_monthly_ym <> '{}'::jsonb THEN COALESCE(public.pulse_outgoing_items.monthly_ym_amounts, '{}'::jsonb) || v_monthly_ym
             ELSE public.pulse_outgoing_items.monthly_ym_amounts
           END,
-          raw_scalars = EXCLUDED.raw_scalars,
-          updated_at = NOW();
+          raw_scalars = v_raw_scalars,
+          updated_at = NOW()
+        WHERE client_id = nb_rec.client_id
+          AND sheet_row_num = v_r0 + 1;
+
+        IF NOT FOUND THEN
+          INSERT INTO public.pulse_outgoing_items (
+            client_id, client_name, section, sort_order, sheet_row_num, name,
+            vat_applicable, invoice_timing, payment_timing, delivery_pct,
+            is_hidden, is_system_row, monthly_amounts, monthly_ym_amounts, raw_scalars, updated_at
+          )
+          VALUES (
+            nb_rec.client_id,
+            nb_rec.client_name,
+            CASE WHEN v_r0 <= 270 THEN 'non_op_income' ELSE 'non_op_expense' END,
+            v_r0 + 1,
+            v_r0 + 1,
+            v_label,
+            COALESCE(NULLIF(BTRIM(v_row->>'1'), ''), 'No'),
+            COALESCE(NULLIF(BTRIM(v_row->>'2'), ''), 'Curr'),
+            COALESCE(NULLIF(BTRIM(v_row->>'3'), ''), 'Curr'),
+            0,
+            LOWER(v_label) = 'hide',
+            FALSE,
+            v_monthly_cols,
+            v_monthly_ym,
+            v_raw_scalars,
+            NOW()
+          );
+        END IF;
       END IF;
     END LOOP;
 
@@ -429,11 +444,11 @@ BEGIN
                   COALESCE(v_txn->>'c', ''),
                   COALESCE(v_txn->>'s', ''),
                   COALESCE(v_txn->>'r', ''),
-                  ROUND(COALESCE(NULLIF(v_txn->>'n', '')::NUMERIC, 0), 2),
-                  ROUND(COALESCE(NULLIF(v_txn->>'v', '')::NUMERIC, 0), 2),
-                  ROUND(COALESCE(NULLIF(v_txn->>'g', '')::NUMERIC, 0), 2),
+                  ROUND(COALESCE(NULLIF(BTRIM(replace(COALESCE(v_txn->>'n', ''), ',', '')), '')::NUMERIC, 0), 2),
+                  ROUND(COALESCE(NULLIF(BTRIM(replace(COALESCE(v_txn->>'v', ''), ',', '')), '')::NUMERIC, 0), 2),
+                  ROUND(COALESCE(NULLIF(BTRIM(replace(COALESCE(v_txn->>'g', ''), ',', '')), '')::NUMERIC, 0), 2),
                   COALESCE(v_txn->>'p', ''),
-                  COALESCE((v_txn->>'u')::BOOLEAN, FALSE),
+                  CASE WHEN LOWER(BTRIM(COALESCE(v_txn->>'u', ''))) IN ('true', 't', '1', 'yes') THEN TRUE ELSE FALSE END,
                   NOW()
                 );
                 v_idx := v_idx + 1;

@@ -292,7 +292,7 @@ export default function SetupHoldingGate({
           display: "flex",
           flexDirection: "column",
           background: "#F8FAFC",
-          fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+          fontFamily: "var(--font-pulse-sans)",
           color: "#1E293B"
         }}
       >

@@ -319,7 +319,214 @@ function sortMasterRecordsSemanticFirst_(records = []) {
   });
 }
 
-function projectRawRowsToGrid_({ headers = [], records = [], minRows = 0 }) {
+export function synthesizeAccountingInvoiceRow(rec, headers = []) {
+  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) return [...rec.raw_row];
+  if (!rec || typeof rec !== "object") return [];
+
+  const normHdr = (h) => String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const hdrs = Array.isArray(headers) ? headers.map(normHdr) : [];
+  const findCol = (aliases, fallback) => {
+    for (const a of aliases) {
+      const idx = hdrs.indexOf(a);
+      if (idx >= 0) return idx;
+    }
+    return hdrs.length === 0 ? fallback : -1;
+  };
+
+  const cells = new Map();
+  const put = (col, val) => {
+    if (col >= 0 && !cells.has(col)) cells.set(col, val ?? "");
+  };
+
+  if ((rec.record_kind || "invoice") === "revenue_line") {
+    put(findCol(["lineid", "id"], 0), rec.external_id ?? "");
+    put(findCol(["clientname", "contactname", "customer"], 1), rec.contact_name ?? "");
+    put(findCol(["invoicenumber", "invoiceno", "docnumber"], 2), rec.invoice_number ?? "");
+    put(findCol(["description"], 3), rec.description ?? "");
+    put(findCol(["effectiverevenue", "revenue"], 4), rec.sub_total ?? rec.total ?? 0);
+    put(findCol(["date", "txndate"], 5), rec.issue_date ?? "");
+    put(findCol(["status"], 6), rec.status ?? "");
+    put(findCol(["draftamount"], 7), rec.draft_amount ?? 0);
+  } else {
+    put(findCol(["invoiceid", "id"], 0), rec.external_id ?? "");
+    put(findCol(["contactname", "client", "customer"], 1), rec.contact_name ?? "");
+    put(findCol(["invoicenumber", "invoiceno", "docnumber"], 2), rec.invoice_number ?? "");
+    put(findCol(["reference", "ref"], 3), rec.reference || rec.description || "");
+    put(findCol(["type", "invoicetype"], 4), rec.invoice_type || "ACCREC");
+    put(findCol(["date", "issuedate", "txndate"], 5), rec.issue_date ?? "");
+    put(findCol(["duedate"], 6), rec.due_date ?? "");
+    put(findCol(["status"], 7), rec.status ?? "");
+    put(findCol(["amountdue", "balance"], 8), rec.amount_due ?? 0);
+    put(findCol(["amountpaid"], 9), rec.amount_paid ?? 0);
+    put(findCol(["total", "gross", "totalamt", "totalincltax"], 10), rec.total ?? 0);
+    put(findCol(["fullypaidondate", "paiddate", "fullypaidon", "datepaid"], 11), rec.fully_paid_date ?? "");
+    put(findCol(["senttocontact"], 12), rec.sent_to_contact ?? "");
+    put(findCol(["subtotal", "net", "totalexcltax"], 13), rec.sub_total ?? 0);
+    put(findCol(["totaltax", "taxtotal", "vat"], 14), rec.tax_total ?? 0);
+    put(findCol(["currencycode", "currency"], 15), rec.currency_code || "GBP");
+    put(findCol(["currencyrate", "rate", "exchangerate"], 16), rec.currency_rate ?? 1);
+    put(findCol(["rechargedamount"], 17), rec.recharged_amount ?? 0);
+    put(
+      findCol(["linebreakdown"], 18),
+      Array.isArray(rec.line_items) && rec.line_items.length > 0 ? JSON.stringify(rec.line_items) : ""
+    );
+  }
+
+  let maxCol = hdrs.length;
+  for (const col of cells.keys()) if (col + 1 > maxCol) maxCol = col + 1;
+  const out = new Array(maxCol).fill("");
+  for (const [col, val] of cells.entries()) out[col] = val;
+  return out;
+}
+
+export function synthesizeDirectCostRow(rec, headers = []) {
+  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) return [...rec.raw_row];
+  if (!rec || typeof rec !== "object") return [];
+
+  const normHdr = (h) => String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const hdrs = Array.isArray(headers) ? headers.map(normHdr) : [];
+  const findCol = (aliases, fallback) => {
+    for (const a of aliases) {
+      const idx = hdrs.indexOf(a);
+      if (idx >= 0) return idx;
+    }
+    return hdrs.length === 0 ? fallback : -1;
+  };
+
+  const cells = new Map();
+  const put = (col, val) => {
+    if (col >= 0 && !cells.has(col)) cells.set(col, val ?? "");
+  };
+
+  put(findCol(["date", "txndate", "recdate"], 0), rec.txn_date ?? "");
+  put(findCol(["description", "supplier", "suppliername"], 1), rec.supplier_name || rec.description || "");
+  put(findCol(["netexclvat", "netamount", "net"], 2), rec.net_amount ?? 0);
+  put(findCol(["vat", "vatamount"], 3), rec.vat_amount ?? 0);
+  put(findCol(["grossinclvat", "grossamount", "gross"], 4), rec.gross_amount ?? 0);
+  put(findCol(["reference", "ref"], 5), rec.reference ?? "");
+  put(findCol(["accountname"], 6), rec.account_name ?? "");
+  put(findCol(["status"], 7), rec.status ?? "");
+  put(findCol(["transactionid", "externalid", "id"], 8), rec.external_id ?? "");
+  put(findCol(["datepaid", "paiddate"], 9), rec.paid_date ?? "");
+  put(findCol(["currencycode", "currency"], 10), rec.currency_code || "GBP");
+  put(findCol(["currencyrate", "rate"], 11), rec.currency_rate ?? 1);
+  put(findCol(["amountdue"], 12), rec.amount_due ?? 0);
+  put(findCol(["amountpaid"], 13), rec.amount_paid ?? 0);
+  put(findCol(["duedate"], 14), rec.due_date ?? "");
+  put(findCol(["sourcetype"], -1), rec.source_type ?? "");
+  put(findCol(["sourceid"], -1), rec.source_id ?? "");
+
+  let maxCol = hdrs.length;
+  for (const col of cells.keys()) if (col + 1 > maxCol) maxCol = col + 1;
+  const out = new Array(maxCol).fill("");
+  for (const [col, val] of cells.entries()) out[col] = val;
+  return out;
+}
+
+export function synthesizePlLineRow(rec) {
+  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) return [...rec.raw_row];
+  if (!rec || typeof rec !== "object") return [];
+  return [rec?.account_name ?? "", ...(Array.isArray(rec?.monthly_amounts) ? rec.monthly_amounts : [])];
+}
+
+export function synthesizeCrmDealRow(rec, headers = []) {
+  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) return [...rec.raw_row];
+  if (!rec || typeof rec !== "object") return [];
+
+  const payload =
+    rec.raw_payload && typeof rec.raw_payload === "object" && !Array.isArray(rec.raw_payload)
+      ? rec.raw_payload
+      : null;
+  if (Array.isArray(headers) && headers.length > 0 && payload) {
+    return headers.map((h, idx) => {
+      const key = String(h ?? "").trim();
+      if (key && key !== "__proto__" && key !== "constructor" && key !== "prototype" && Object.hasOwn(payload, key)) {
+        return payload[key];
+      }
+      const colKey = `Col_${idx + 1}`;
+      if (Object.hasOwn(payload, colKey)) return payload[colKey];
+      return "";
+    });
+  }
+
+  return [
+    rec.external_id || rec.project_code || "",
+    rec.deal_name || "",
+    "",
+    rec.company_name || "",
+    rec.status || "",
+    rec.revenue ?? 0,
+  ];
+}
+
+export function synthesizeTimeEntryRow(rec, headers = []) {
+  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) return [...rec.raw_row];
+  if (!rec || typeof rec !== "object") return [];
+
+  if (rec.entry_kind === "staff_config") {
+    const out = [
+      rec.staff_name ?? "",
+      rec.fte ?? 1,
+      rec.util_target_pct ?? 0,
+      rec.days_pattern ?? "",
+      rec.is_included !== false,
+    ];
+    const ov = rec.monthly_overrides && typeof rec.monthly_overrides === "object" ? rec.monthly_overrides : null;
+    if (ov) {
+      for (const [k, v] of Object.entries(ov)) {
+        const colIdx = Number(k);
+        if (Number.isInteger(colIdx) && colIdx >= 5 && colIdx < 2000) {
+          while (out.length <= colIdx) out.push("");
+          out[colIdx] = v ?? "";
+        }
+      }
+    }
+    return out;
+  }
+
+  const normHdr = (h) => String(h ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const hdrs = Array.isArray(headers) ? headers.map(normHdr) : [];
+  const findCol = (aliases, fallback) => {
+    for (const a of aliases) {
+      const idx = hdrs.indexOf(a);
+      if (idx >= 0) return idx;
+    }
+    return hdrs.length === 0 ? fallback : -1;
+  };
+  const cells = new Map();
+  const put = (col, val) => {
+    if (col >= 0 && !cells.has(col)) cells.set(col, val ?? "");
+  };
+
+  if (rec.entry_kind === "project_month") {
+    put(findCol(["month"], 0), rec.month_date ?? "");
+    put(findCol(["projectname", "job"], 1), rec.job_label ?? "");
+    put(findCol(["client"], 2), rec.client_label ?? "");
+    put(findCol(["status"], 3), rec.status ?? "");
+    put(findCol(["hourslogged"], 4), rec.hours_logged ?? 0);
+    put(findCol(["budgethours"], 5), rec.budget_hours ?? 0);
+    put(findCol(["valuelogged"], 6), rec.billable_amount ?? 0);
+    put(findCol(["budget"], 7), rec.budget_amount ?? 0);
+    put(findCol(["visibility"], 8), rec.visibility ?? "");
+    put(findCol(["costbillable"], 9), rec.billable_cost ?? 0);
+    put(findCol(["costnonbillable"], 10), rec.non_billable_cost ?? 0);
+  } else {
+    put(findCol(["month", "monthdate"], 0), rec.month_date ?? "");
+    put(findCol(["employeename", "staffname", "name"], 1), rec.staff_name ?? "");
+    put(findCol(["totalhours"], 2), rec.total_hours ?? 0);
+    put(findCol(["billablehours"], 3), rec.hours_logged ?? 0);
+    put(findCol(["costbillable"], 4), rec.billable_cost ?? 0);
+    put(findCol(["costnonbillable"], 5), rec.non_billable_cost ?? 0);
+  }
+
+  let maxCol = hdrs.length;
+  for (const col of cells.keys()) if (col + 1 > maxCol) maxCol = col + 1;
+  const out = new Array(maxCol).fill("");
+  for (const [col, val] of cells.entries()) out[col] = val;
+  return out;
+}
+
+function projectRawRowsToGrid_({ headers = [], records = [], minRows = 0, synthesizeRow = null }) {
   const sorted = sortMasterRecordsSemanticFirst_(records);
   let maxRow = Math.max(minRows, headers.length > 0 ? 1 : 0);
   for (const r of sorted) {
@@ -332,7 +539,12 @@ function projectRawRowsToGrid_({ headers = [], records = [], minRows = 0 }) {
   let nextAppendR0 = 1;
   for (const rec of sorted) {
     const rn = Number(rec?.sheet_row_num);
-    const rawRow = Array.isArray(rec?.raw_row) ? [...rec.raw_row] : [];
+    const rawRow =
+      Array.isArray(rec?.raw_row) && rec.raw_row.length > 0
+        ? [...rec.raw_row]
+        : typeof synthesizeRow === "function"
+          ? synthesizeRow(rec, headers)
+          : [];
     if (Number.isInteger(rn) && rn >= 2) {
       const r0 = rn - 1;
       grid[r0] = rawRow;
@@ -413,6 +625,12 @@ export async function syncMasterIngestionRowsAdaptive_(
   if (!supabase || !clientId) return;
   const { checkPhase8efSchemaStatus } = await import("./phase8BridgeLayoutService.js");
   const status = await checkPhase8efSchemaStatus();
+  let stripMonthlyOverrides = false;
+  if (table === "time_entries_raw") {
+    const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
+    const s4 = await checkStage4SchemaStatus({ supabase });
+    stripMonthlyOverrides = !s4?.timeOverridesReady;
+  }
 
   let stripBillDetails = false;
   const runWithMode = async (useSemantic) => {
@@ -425,6 +643,10 @@ export async function syncMasterIngestionRowsAdaptive_(
       if (stripBillDetails) {
         const { bill_details: _bd, ...withoutBd } = next;
         next = withoutBd;
+      }
+      if (stripMonthlyOverrides) {
+        const { monthly_overrides: _mo, ...withoutMo } = next;
+        next = withoutMo;
       }
       return next;
     });
@@ -453,6 +675,11 @@ export async function syncMasterIngestionRowsAdaptive_(
     const code = String(err?.code || "");
     if (/bill_details/i.test(msg) && (code === "42703" || code === "PGRST204" || /column/i.test(msg))) {
       stripBillDetails = true;
+      await runWithMode(Boolean(status?.masterReady));
+      return;
+    }
+    if (/monthly_overrides/i.test(msg) && (code === "42703" || code === "PGRST204" || /column/i.test(msg))) {
+      stripMonthlyOverrides = true;
       await runWithMode(Boolean(status?.masterReady));
       return;
     }
@@ -616,7 +843,12 @@ export function projectAccountingInvoicesToGrid({
   minRows = 0,
 }) {
   const filtered = (records || []).filter((r) => (r.record_kind || "invoice") === recordKind);
-  return projectRawRowsToGrid_({ headers, records: filtered, minRows });
+  return projectRawRowsToGrid_({
+    headers,
+    records: filtered,
+    minRows,
+    synthesizeRow: synthesizeAccountingInvoiceRow,
+  });
 }
 
 export function parseJnlsFromAppGrid({
@@ -707,7 +939,12 @@ export function parseJnlsFromAppGrid({
 }
 
 export function projectDirectCostsToGrid({ headers = [], records = [], minRows = 0 }) {
-  return projectRawRowsToGrid_({ headers, records, minRows });
+  return projectRawRowsToGrid_({
+    headers,
+    records,
+    minRows,
+    synthesizeRow: synthesizeDirectCostRow,
+  });
 }
 
 export function parsePLTabGrid({
@@ -861,7 +1098,12 @@ export function parseCrmDealsFromGrids({
 }
 
 export function projectCrmDealsToDataFromCrmGrid({ headers = [], records = [], minRows = 0 }) {
-  return projectRawRowsToGrid_({ headers, records, minRows });
+  return projectRawRowsToGrid_({
+    headers,
+    records,
+    minRows,
+    synthesizeRow: synthesizeCrmDealRow,
+  });
 }
 
 export function parseTimeTablesFromGrids({
@@ -969,6 +1211,13 @@ export function parseTimeTablesFromGrids({
     const row = Array.isArray(timeCompGrid[r]) ? trimTrailingEmptyCells_(timeCompGrid[r]) : [];
     if (isRowEmpty_(row)) continue;
     const isInc = row[4] !== false && normKey_(row[4]) !== "false";
+    const monthlyOverrides = {};
+    for (let c = 5; c < row.length; c++) {
+      const v = row[c];
+      if (v !== "" && v !== null && v !== undefined) {
+        monthlyOverrides[String(c)] = v;
+      }
+    }
     rows.push({
       client_id: clientId,
       client_name: clientName,
@@ -992,6 +1241,7 @@ export function parseTimeTablesFromGrids({
       util_target_pct: num_(row[2], 0),
       days_pattern: str_(row[3]),
       is_included: isInc,
+      monthly_overrides: monthlyOverrides,
       raw_row: row,
       synced_at: nowIso,
     });
@@ -1014,7 +1264,12 @@ export function projectTimeDataToGrid({
   minRows = 0,
 }) {
   const filtered = (records || []).filter((r) => r.entry_kind === entryKind);
-  return projectRawRowsToGrid_({ headers, records: filtered, minRows });
+  return projectRawRowsToGrid_({
+    headers,
+    records: filtered,
+    minRows,
+    synthesizeRow: synthesizeTimeEntryRow,
+  });
 }
 
 // ============================================================================
@@ -1204,7 +1459,7 @@ function seedTimeCompFromMeta_(meta = {}, timeEntries = []) {
   for (const sr of staffRows) {
     const r0 = Number(sr.sheet_row_num) - 1;
     if (r0 >= 11 && r0 <= 61) {
-      grid[r0] = Array.isArray(sr.raw_row) ? [...sr.raw_row] : [];
+      grid[r0] = synthesizeTimeEntryRow(sr);
     }
   }
   for (let i = 0; i < extraTail.length; i++) {

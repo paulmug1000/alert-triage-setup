@@ -547,8 +547,10 @@ export async function evaluateNativeMasterComparisonsInMemory(
     };
   }
 
-  const outRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") : null;
-  const outNotesRecon = inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "OutgNotes") : null;
+  const outRecon =
+    !skipPhase7aReplaced && inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") : null;
+  const outNotesRecon =
+    !skipPhase7aReplaced && inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "OutgNotes") : null;
   const reconPlAddsRec = reconBundle ? reconstructRelationalReconTabFromBundle(reconBundle, "PLAdds") : null;
 
   const clientConfCalcs = clientCalcsMap.ConfCalcs

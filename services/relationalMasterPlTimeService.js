@@ -34,6 +34,11 @@ import {
   toSerialOrNull,
   ymdToSerial,
 } from "./utils/sheetPrimitives.js";
+import {
+  CASHFLOW_ONLY_RECON_CATEGORIES,
+  isInvalidPlExpenseLabel,
+  normalizePlCategoryKey,
+} from "./utils/plCategoryHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -130,9 +135,10 @@ function orderSourceTabRows_(headers = [], records = [], sourceTab = "PLFromApp"
   let nextAppendR0 = 1;
   for (const rec of filtered) {
     const rn = Number(rec?.sheet_row_num);
-    const rawRow = Array.isArray(rec?.raw_row)
-      ? [...rec.raw_row]
-      : [rec?.account_name ?? "", ...(Array.isArray(rec?.monthly_amounts) ? rec.monthly_amounts : [])];
+    const rawRow =
+      Array.isArray(rec?.raw_row) && rec.raw_row.length > 0
+        ? [...rec.raw_row]
+        : [rec?.account_name ?? "", ...(Array.isArray(rec?.monthly_amounts) ? rec.monthly_amounts : [])];
     if (Number.isInteger(rn) && rn >= 2) {
       const r0 = rn - 1;
       rows[r0] = rawRow;
@@ -295,13 +301,55 @@ export async function evaluateRelationalPLCompDirect(
 
   let plAdds = Array.isArray(reconPlAddsGrid) && reconPlAddsGrid.length > 0 ? clone2D_(reconPlAddsGrid) : null;
   if (!plAdds && supabase) {
-    const { data: rCfg } = await supabase
-      .from("pulse_recon_configs")
-      .select("pl_adds_grid")
-      .eq("client_id", ctx.clientId)
-      .maybeSingle();
-    if (Array.isArray(rCfg?.pl_adds_grid) && rCfg.pl_adds_grid.length > 0) {
-      plAdds = compactGrid2D(rCfg.pl_adds_grid);
+    const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
+    const s4 = await checkStage4SchemaStatus({ supabase });
+    const [rCfgRes, adjRes] = await Promise.all([
+      supabase
+        .from("pulse_recon_configs")
+        .select("pl_adds_grid, data_grid")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle(),
+      s4?.reconNormalizedReady
+        ? supabase
+            .from("pulse_pl_adjustments")
+            .select("month_key, period_ym, line_order, account_name, amount, raw_amount")
+            .eq("client_id", ctx.clientId)
+            .order("line_order", { ascending: true })
+        : Promise.resolve({ data: [] }),
+    ]);
+    const rCfg = rCfgRes?.data || null;
+    const adjRows = Array.isArray(adjRes?.data) ? adjRes.data : [];
+    if (adjRows.length > 0) {
+      const { buildPlAddsGridFromAdjustments } = await import("./relationalReconService.js");
+      const built = buildPlAddsGridFromAdjustments({
+        plAdjustments: adjRows,
+        plAddsGridFallback: Array.isArray(rCfg?.pl_adds_grid) ? rCfg.pl_adds_grid : [],
+        dataGrid: Array.isArray(rCfg?.data_grid) ? rCfg.data_grid : [],
+      });
+      if (built.length > 0) plAdds = built;
+    }
+    if (!plAdds) {
+      const { hasValidPlAddsHeaderRow, rebuildReconPlAddsGridFromPeriods } = await import("./relationalReconService.js");
+      if (Array.isArray(rCfg?.pl_adds_grid) && hasValidPlAddsHeaderRow(rCfg.pl_adds_grid)) {
+        plAdds = compactGrid2D(rCfg.pl_adds_grid);
+      } else {
+        const { data: periodRows } = await supabase
+          .from("bank_recon_periods")
+          .select("month_key, col_count, pl_adds_json")
+          .eq("client_id", ctx.clientId)
+          .order("month_key", { ascending: true })
+          .limit(200);
+        const rebuilt = rebuildReconPlAddsGridFromPeriods({
+          plAddsGrid: Array.isArray(rCfg?.pl_adds_grid) ? rCfg.pl_adds_grid : [],
+          dataGrid: Array.isArray(rCfg?.data_grid) ? rCfg.data_grid : [],
+          periods: Array.isArray(periodRows) ? periodRows : [],
+        });
+        if (rebuilt.length > 0) {
+          plAdds = rebuilt;
+        } else if (Array.isArray(rCfg?.pl_adds_grid) && rCfg.pl_adds_grid.length > 0) {
+          plAdds = compactGrid2D(rCfg.pl_adds_grid);
+        }
+      }
     }
   }
   if (!plAdds) {
@@ -414,11 +462,48 @@ export async function evaluateRelationalPLCompDirect(
     }
   }
   const unmappedCats = [];
+  const unmappedCatSet = new Set();
   for (let r0 = 0; r0 < plFromApp.length; r0++) {
     const aVal = getCell(plFromApp, r0, 0);
     if (isBlankCell(aVal)) continue;
-    if (!usedBSet.has(String(aVal).trim().toLowerCase())) {
+    const aLower = String(aVal).trim().toLowerCase();
+    if (!usedBSet.has(aLower)) {
       unmappedCats.push(aVal);
+      unmappedCatSet.add(aLower);
+    }
+  }
+  if (Array.isArray(plAdds) && plAdds.length > 1) {
+    const usedBNormSet = new Set();
+    for (const bKey of usedBSet) {
+      const bNorm = normalizePlCategoryKey(bKey);
+      if (bNorm) usedBNormSet.add(bNorm);
+    }
+    for (let r0 = 1; r0 < plAdds.length; r0++) {
+      const pCat = String(getCell(plAdds, r0, 0) ?? "").trim();
+      if (!pCat || isInvalidPlExpenseLabel(pCat)) continue;
+      const pLower = pCat.toLowerCase();
+      const pNorm = normalizePlCategoryKey(pCat);
+      if (
+        CASHFLOW_ONLY_RECON_CATEGORIES.has(pLower) ||
+        usedBSet.has(pLower) ||
+        (pNorm && usedBNormSet.has(pNorm)) ||
+        unmappedCatSet.has(pLower)
+      ) {
+        continue;
+      }
+      let hasNonZeroInDisplayedMonths = false;
+      for (let m = 0; m < 6; m++) {
+        const hdr = getCell(plComp, 0, 5 + m);
+        const v = toNumOrZero(lookupMatrix(plAdds, pCat, hdr));
+        if (Math.abs(v) > 1e-9) {
+          hasNonZeroInDisplayedMonths = true;
+          break;
+        }
+      }
+      if (hasNonZeroInDisplayedMonths) {
+        unmappedCats.push(pCat);
+        unmappedCatSet.add(pLower);
+      }
     }
   }
   for (let r0 = 88; r0 < Math.max(plComp.length, 88 + unmappedCats.length); r0++) {

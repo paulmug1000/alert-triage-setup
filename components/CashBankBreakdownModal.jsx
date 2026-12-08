@@ -227,7 +227,7 @@ export default function CashBankBreakdownModal({
           boxShadow: "0 20px 25px -5px rgba(0, 0, 0, 0.18), 0 10px 10px -5px rgba(0, 0, 0, 0.08)",
           border: "1px solid #cbd5e1",
           overflow: "hidden",
-          fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+          fontFamily: "var(--font-pulse-sans)",
         }}
       >
         {/* Header */}

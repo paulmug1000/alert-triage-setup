@@ -4973,6 +4973,13 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
     }
   }
 
+  if (!targetDate && !Array.isArray(revCompGridOverride)) {
+    const propMonth = cfgRow?.script_properties?.rev_comp_target_month;
+    if (propMonth) {
+      targetDate = parseRevCompDateCell_(propMonth) || null;
+    }
+  }
+
   if (!targetDate) {
     targetDate =
       parseRevCompDateCell_(revCompGrid[1]?.[2]) || // C2
@@ -5097,7 +5104,9 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
       await saveVirtualTabGrid_(ctx, "master", "RevFromApp", revFromAppGrid, revFromAppGrid, {}).catch(() => { });
     }
     if (["native", "relational"].includes(ctx.syncOrchestratorMode) || ctx.gridStorageRetired) {
-      await saveConnectorConfigPatch(ctx, { master_rev_comp_grid: nextRevCompGrid });
+      const targetMonthIso = formatGasDate(targetDate, timeZone, "yyyy-MM-01");
+      await persistConnectorScriptProperties(ctx, { rev_comp_target_month: targetMonthIso });
+      await saveConnectorConfigPatch(ctx, { master_rev_comp_grid: [] });
     } else {
       await saveVirtualTabGrid_(ctx, "master", "RevComp", nextRevCompGrid, nextRevCompGrid, {}).catch(() => { });
     }

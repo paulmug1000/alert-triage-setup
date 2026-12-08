@@ -1189,7 +1189,7 @@ export default function FormattedVirtualSheetModal({
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
-          fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+          fontFamily: "var(--font-pulse-sans)",
         }}
       >
         {/* Top Header */}

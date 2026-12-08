@@ -301,7 +301,7 @@ export default function ClientSelectionView({
 
         {isLoading ? (
           <div>
-            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "14px", color: "#64748b", fontSize: "13px", fontFamily: "'Kumbh Sans', sans-serif" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "8px", marginBottom: "14px", color: "#64748b", fontSize: "13px", fontFamily: "var(--font-pulse-sans)" }}>
               <span
                 style={{
                   display: "inline-block",

@@ -357,8 +357,44 @@ function buildOutgoingsRowData_(headerRow = [], outgoingItems = [], outLookup = 
     if (isNonEmptyCell_(fVal)) setOutgCell(0, c, fVal, "");
   }
 
+  const pinnedRows = [];
+  const unpinnedItems = [];
+  const occupiedRows = new Set();
   for (const it of outgoingItems || []) {
-    const r0 = Number(it.sheet_row_num) - 1;
+    const r0 = it.sheet_row_num !== null && it.sheet_row_num !== undefined ? Number(it.sheet_row_num) - 1 : NaN;
+    if (Number.isInteger(r0) && r0 >= 1 && r0 < 350) {
+      occupiedRows.add(r0);
+      pinnedRows.push({ it, r0 });
+    } else if (it.sheet_row_num == null) {
+      unpinnedItems.push(it);
+    }
+  }
+  const sectionRanges = {
+    contractor: [12, 109],
+    making_up_cos: [110, 110],
+    dividend: [117, 118],
+    expense: [125, 223],
+    non_op_income: [261, 271],
+    non_op_expense: [281, 291],
+  };
+  const placedItems = [...pinnedRows];
+  for (const it of unpinnedItems) {
+    const sec = String(it.section || "expense").trim().toLowerCase();
+    const [rMin, rMax] = sectionRanges[sec] || [125, 223];
+    let slot = -1;
+    for (let cand = rMin; cand <= rMax; cand++) {
+      if (!occupiedRows.has(cand)) {
+        slot = cand;
+        break;
+      }
+    }
+    if (slot !== -1) {
+      occupiedRows.add(slot);
+      placedItems.push({ it, r0: slot });
+    }
+  }
+
+  for (const { it, r0 } of placedItems) {
     if (!Number.isInteger(r0) || r0 < 1 || r0 >= 350) continue;
     const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
     const semMonthly =

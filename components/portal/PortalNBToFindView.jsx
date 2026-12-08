@@ -144,7 +144,7 @@ export default function PortalNBToFindView({
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "'Kumbh Sans', sans-serif" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Action Bar */}
       <div
         style={{

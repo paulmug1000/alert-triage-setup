@@ -739,6 +739,7 @@ export async function loadPureAutomatorRepo(
     fyCalendar,
     bridgeFyCalendar,
     bridgeOffsetYears,
+    sheetBridgeMode: String(ctx?.sheetBridgeMode || "off").trim().toLowerCase(),
     colToYm,
     ymToCol,
     confirmedJobs,
@@ -1206,6 +1207,10 @@ export async function loadPureAutomatorRepo(
         : null;
 
       const targets = outgoingItems.filter((it) => {
+        const sec = String(it?.section || "").trim().toLowerCase();
+        if (sec === "contractor" || sec === "making_up_cos") {
+          return targetItemIds ? targetItemIds.has(it.id) : true;
+        }
         const rNum = Number(it?.sheet_row_num);
         if (!Number.isInteger(rNum) || rNum < 13 || rNum > 111) return false;
         return targetItemIds ? targetItemIds.has(it.id) : true;
@@ -1213,7 +1218,8 @@ export async function loadPureAutomatorRepo(
 
       const usedIds = new Set();
       for (const item of targets) {
-        const rowNum = Number(item.sheet_row_num);
+        const rawRowNum = Number(item.sheet_row_num);
+        const rowNum = Number.isInteger(rawRowNum) && rawRowNum >= 1 ? rawRowNum : null;
         const fNotes = item.field_notes && typeof item.field_notes === "object" ? item.field_notes : {};
         const cNotes = item.cell_notes && typeof item.cell_notes === "object" ? item.cell_notes : {};
         item.field_notes = fNotes;
@@ -1259,7 +1265,8 @@ export async function loadPureAutomatorRepo(
 
           const matchesCell = (e) =>
             (e.outgoing_item_id === item.id && String(e.period_ym || "").trim() === ym) ||
-            (colIdx != null &&
+            (rowNum !== null &&
+              colIdx != null &&
               Number(e.sheet_row_num) === rowNum &&
               Number(e.sheet_col_idx) === colIdx &&
               (!e.period_ym || String(e.period_ym).trim() === ym));
@@ -1341,7 +1348,7 @@ export async function loadPureAutomatorRepo(
               outgoing_item_id: item.id,
               accounting_direct_cost_id: preservedCostFk,
               entry_type: ce.entry_type,
-              sheet_row_num: rowNum,
+              sheet_row_num: rowNum ?? 13,
               sheet_col_idx: effectiveColIdx,
               fy_index: fyIndex,
               month_index: monthIndex,

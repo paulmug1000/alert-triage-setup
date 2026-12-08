@@ -470,7 +470,7 @@ export default function ViewsScreen({
           : ((loadingKeyData && !keyData) || (loadingPayload && !payload));
 
   return (
-    <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box", fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" }}>
+    <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Top Header & Client Chooser Bar */}
       <div
         style={{

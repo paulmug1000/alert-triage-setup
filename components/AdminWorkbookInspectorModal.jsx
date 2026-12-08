@@ -899,7 +899,7 @@ export default function AdminWorkbookInspectorModal({
                 style={{
                   borderCollapse: "collapse",
                   fontSize: "12px",
-                  fontFamily: "Inter, system-ui, sans-serif",
+                  fontFamily: "var(--font-pulse-sans)",
                   minWidth: "100%",
                 }}
               >

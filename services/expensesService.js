@@ -116,10 +116,15 @@ export async function fetchOutgoingsReconciledColLetters(clientName, clientSheet
 
     if (sbCtx?.clientId && sbCtx?.inputsMode === "relational" && sbCtx?.reconReadMode === "relational" && isSupabaseConfigured()) {
       const sb = getSupabaseAdmin();
+      const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
+      const s4 = await checkStage4SchemaStatus({ supabase: sb });
+      const selCols = s4?.reconNormalizedReady
+        ? "month_key, is_complete, raw_cr2, completion_value"
+        : "month_key, is_complete, raw_cr2";
       const [reconRes, ymLookups] = await Promise.all([
         sb
           .from("bank_recon_periods")
-          .select("month_key, is_complete, raw_cr2")
+          .select(selCols)
           .eq("client_id", sbCtx.clientId),
         loadClientYmLookups_(sbCtx, sb).catch(() => null),
       ]);
@@ -131,6 +136,7 @@ export async function fetchOutgoingsReconciledColLetters(clientName, clientSheet
           const rawCr2Val = r.raw_cr2 && typeof r.raw_cr2 === "object" ? r.raw_cr2.value : r.raw_cr2;
           const isRecon = Boolean(
             r.is_complete === true ||
+            String(r.completion_value || "").trim().toUpperCase() === "TRUE" ||
             rawCr2Val === true ||
             String(rawCr2Val || "").trim().toUpperCase() === "TRUE"
           );
@@ -230,9 +236,14 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       if (useRelRecon && sbCtx?.clientId) {
         try {
           const sb = getSupabaseAdmin();
+          const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
+          const s4 = await checkStage4SchemaStatus({ supabase: sb });
+          const selCols = s4?.reconNormalizedReady
+            ? "month_key, is_complete, raw_cr2, completion_value"
+            : "month_key, is_complete, raw_cr2";
           const { data: reconRows, error: reconErr } = await sb
             .from("bank_recon_periods")
-            .select("month_key, is_complete, raw_cr2")
+            .select(selCols)
             .eq("client_id", sbCtx.clientId);
           if (!reconErr && Array.isArray(reconRows)) {
             for (const row of reconRows) {
@@ -241,6 +252,7 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
               const rawCr2Val = row.raw_cr2 && typeof row.raw_cr2 === "object" ? row.raw_cr2.value : row.raw_cr2;
               const isRecon = Boolean(
                 row.is_complete === true ||
+                String(row.completion_value || "").trim().toUpperCase() === "TRUE" ||
                 rawCr2Val === true ||
                 String(rawCr2Val || "").trim().toUpperCase() === "TRUE"
               );

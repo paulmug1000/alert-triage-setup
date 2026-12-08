@@ -26,7 +26,7 @@
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
 import { acquireSequenceLock, releaseSequenceLock } from "./sequenceLockService.js";
-import { buildMasterComparisonSeedGridsFromBundle } from "../relationalMasterService.js";
+import { buildMasterComparisonSeedGridsFromBundle, synthesizeAccountingInvoiceRow } from "../relationalMasterService.js";
 import {
   evaluateRelationalInvDomain,
   loadRelationalDiscrepancies,
@@ -1759,19 +1759,27 @@ function buildAccountingInvoicePaymentSummary_(repo) {
   const grouped = Object.create(null);
   for (const rec of repo.masterBundle?.accountingInvoices || []) {
     if ((rec.record_kind || "invoice") !== "invoice") continue;
-    const row = Array.isArray(rec.raw_row) ? rec.raw_row : [];
+    const row =
+      Array.isArray(rec.raw_row) && rec.raw_row.length > 0
+        ? rec.raw_row
+        : synthesizeAccountingInvoiceRow(rec, headers);
     const rawRef = rec.invoice_number ?? row[idxInvNo] ?? "";
     const formattedRef = formatInvoiceNoByRule_(rawRef, f1Rule) || String(rawRef || "").trim();
     const normKey = normalizeInvoiceRef(formattedRef);
     if (!normKey) continue;
 
-    const rate = idxRate >= 0 && parseMoneyLocal_(row[idxRate]) > 0 ? parseMoneyLocal_(row[idxRate]) : 1;
-    const netAmt = idxNet >= 0 ? round2_(parseMoneyLocal_(row[idxNet]) / rate) : Number(rec.subtotal) || 0;
-    const grossAmt = idxGross >= 0 ? round2_(parseMoneyLocal_(row[idxGross]) / rate) : Number(rec.total) || 0;
-    const amtPaid = idxAmtPaid >= 0 ? round2_(parseMoneyLocal_(row[idxAmtPaid]) / rate) : 0;
-    const amtDue = idxAmtDue >= 0 ? round2_(parseMoneyLocal_(row[idxAmtDue]) / rate) : round2_(grossAmt - amtPaid);
-    const status = String(idxStatus >= 0 ? row[idxStatus] : rec.status || "").trim();
-    const paymentsRaw = idxPayments >= 0 ? row[idxPayments] : rec.payments || [];
+    const hasCell = (idx) => idx >= 0 && row[idx] !== "" && row[idx] !== undefined && row[idx] !== null;
+    const rateVal = hasCell(idxRate) ? parseMoneyLocal_(row[idxRate]) : Number(rec.currency_rate);
+    const rate = rateVal > 0 ? rateVal : 1;
+    const netAmt = round2_(parseMoneyLocal_(hasCell(idxNet) ? row[idxNet] : (rec.sub_total ?? rec.subtotal ?? 0)) / rate);
+    const grossAmt = round2_(parseMoneyLocal_(hasCell(idxGross) ? row[idxGross] : (rec.total ?? 0)) / rate);
+    const amtPaid = round2_(parseMoneyLocal_(hasCell(idxAmtPaid) ? row[idxAmtPaid] : (rec.amount_paid ?? 0)) / rate);
+    const amtDue =
+      hasCell(idxAmtDue) || rec.amount_due !== undefined
+        ? round2_(parseMoneyLocal_(hasCell(idxAmtDue) ? row[idxAmtDue] : (rec.amount_due ?? 0)) / rate)
+        : round2_(grossAmt - amtPaid);
+    const status = String((hasCell(idxStatus) ? row[idxStatus] : rec.status) || "").trim();
+    const paymentsRaw = hasCell(idxPayments) ? row[idxPayments] : rec.payments || [];
     const payments = parsePaymentArrayLocal_(paymentsRaw).map((p) => ({
       date: parsePaymentDate_(p.Date || p.date || p.PaymentDate),
       amount: round2_(parseMoneyLocal_(p.Amount || p.amount) / rate),
@@ -1779,7 +1787,7 @@ function buildAccountingInvoicePaymentSummary_(repo) {
 
     const isPartPaid = payments.length > 0 && amtDue > 0.01 && amtPaid > 0.01 && status.toUpperCase() !== "PAID";
     const isPaid = status.toUpperCase() === "PAID" || (amtDue <= 0.01 && amtPaid > 0.01);
-    const paidDate = parsePaymentDate_(idxPaidDate >= 0 ? row[idxPaidDate] : rec.paid_date);
+    const paidDate = parsePaymentDate_(hasCell(idxPaidDate) ? row[idxPaidDate] : (rec.fully_paid_date ?? rec.paid_date));
 
     if (!grouped[normKey]) {
       grouped[normKey] = {

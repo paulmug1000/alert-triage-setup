@@ -2284,7 +2284,7 @@ export default function PortalJobsView({
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "'Kumbh Sans', sans-serif" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "1rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Action Bar */}
       <div
         className="portal-action-bar"
@@ -3092,7 +3092,7 @@ export default function PortalJobsView({
               display: "flex",
               flexDirection: "column",
               overflow: "hidden",
-              fontFamily: "'Kumbh Sans', sans-serif",
+              fontFamily: "var(--font-pulse-sans)",
             }}
             onClick={(e) => e.stopPropagation()}
           >

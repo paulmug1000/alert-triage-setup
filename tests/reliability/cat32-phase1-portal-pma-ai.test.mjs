@@ -186,3 +186,49 @@ test("Cat32 (1B): invokeClaude omits removed 2026-10-21 sampling params (tempera
     anthropic.messages.create = prevCreate;
   }
 });
+
+test("Cat32 (Font regression guard): Kumbh Sans variable font wired on :root with zero literal Kumbh Sans overrides in UI", () => {
+  const appSrc = fs.readFileSync(path.join(ROOT, "pages/_app.jsx"), "utf8");
+  const kumbhCallMatch = appSrc.match(/Kumbh_Sans\(\{[\s\S]*?\}\)/);
+  assert.ok(kumbhCallMatch, "pages/_app.jsx must configure Kumbh_Sans via next/font/google");
+  assert.ok(!/\bweight\s*:/.test(kumbhCallMatch[0]), "Kumbh_Sans must load as a variable font without restricted weight array");
+  assert.match(appSrc, /:root\s*\{[\s\S]*--font-kumbh-sans:\s*\$\{kumbhSans\.style\.fontFamily\};/);
+  assert.match(appSrc, /:root\s*\{[\s\S]*--font-pulse-sans:\s*\$\{kumbhSans\.style\.fontFamily\},/);
+  assert.match(appSrc, /html,\s*body,\s*button,\s*input,\s*select,\s*textarea\s*\{\s*font-family:\s*var\(--font-pulse-sans\);/);
+  assert.match(appSrc, /kumbhSans\.variable/);
+
+  const walkUiFiles = (dir) => {
+    const out = [];
+    if (!fs.existsSync(dir)) return out;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (full === path.join(ROOT, "pages", "api")) continue;
+        out.push(...walkUiFiles(full));
+      } else if (/\.(js|jsx)$/.test(entry.name)) {
+        out.push(full);
+      }
+    }
+    return out;
+  };
+
+  const uiFiles = ["components", "utils", "hooks", "contexts", "pages"].flatMap((d) => walkUiFiles(path.join(ROOT, d)));
+  const literalKumbhHits = [];
+  for (const file of uiFiles) {
+    const src = fs.readFileSync(file, "utf8");
+    if (/['"]Kumbh Sans['"]/.test(src)) {
+      literalKumbhHits.push(path.relative(ROOT, file));
+    }
+  }
+  assert.deepEqual(literalKumbhHits, [], `UI files must use var(--font-pulse-sans) instead of literal 'Kumbh Sans': ${literalKumbhHits.join(", ")}`);
+
+  const portalFiles = walkUiFiles(path.join(ROOT, "components/portal"));
+  const badSvgAttrHits = [];
+  for (const file of portalFiles) {
+    const src = fs.readFileSync(file, "utf8");
+    if (/fontFamily\s*=\s*["'](?:'Kumbh Sans'|var\()/.test(src)) {
+      badSvgAttrHits.push(path.relative(ROOT, file));
+    }
+  }
+  assert.deepEqual(badSvgAttrHits, [], `Portal SVG <text> nodes must use style={{ fontFamily: "var(--font-pulse-sans)" }}: ${badSvgAttrHits.join(", ")}`);
+});

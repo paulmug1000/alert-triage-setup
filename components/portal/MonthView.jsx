@@ -427,7 +427,7 @@ export default function MonthView({
                   fontWeight: 700,
                   letterSpacing: "0.6px",
                   color: "#0047AB",
-                  fontFamily: "'Kumbh Sans', sans-serif",
+                  fontFamily: "var(--font-pulse-sans)",
                   marginBottom: "4px",
                 }}
               >
@@ -442,7 +442,7 @@ export default function MonthView({
                   lineHeight: 1.5,
                   whiteSpace: "pre-wrap",
                   textWrap: "pretty",
-                  fontFamily: "'Kumbh Sans', sans-serif",
+                  fontFamily: "var(--font-pulse-sans)",
                 }}
                 dangerouslySetInnerHTML={{
                   __html: escapeHtml(headerSummaryText)
@@ -484,7 +484,7 @@ export default function MonthView({
                   overflow: "hidden",
                   border: "1px solid #e2e8f0",
                   boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
-                  fontFamily: "'Kumbh Sans', sans-serif"
+                  fontFamily: "var(--font-pulse-sans)"
                 }}
               >
                 <colgroup>
@@ -901,7 +901,7 @@ export default function MonthView({
                 textTransform: "uppercase",
                 color: "#64748b",
                 marginBottom: "18px",
-                fontFamily: "'Kumbh Sans', sans-serif",
+                fontFamily: "var(--font-pulse-sans)",
               }}
             >
               {glanceMonthHeading}
@@ -911,10 +911,10 @@ export default function MonthView({
               {/* Column 1: Income / Revenue */}
               <div className="glance-col-revenue" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 <div>
-                  <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "'Kumbh Sans', sans-serif" }}>
+                  <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "var(--font-pulse-sans)" }}>
                     {primaryLabel}
                   </h4>
-                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", fontFamily: "'Kumbh Sans', sans-serif" }}>
+                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", fontFamily: "var(--font-pulse-sans)" }}>
                     {glanceMetrics.revDisplay}
                   </div>
                 </div>
@@ -942,10 +942,10 @@ export default function MonthView({
               {/* Column 2: Gross profit */}
               <div className="glance-col-gp" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 <div>
-                  <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "'Kumbh Sans', sans-serif" }}>
+                  <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "var(--font-pulse-sans)" }}>
                     Gross profit
                   </h4>
-                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", fontFamily: "'Kumbh Sans', sans-serif" }}>
+                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", fontFamily: "var(--font-pulse-sans)" }}>
                     {glanceMetrics.gpDisplay}
                   </div>
                 </div>
@@ -971,7 +971,7 @@ export default function MonthView({
 
                 {/* Margin Section */}
                 <div style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "10px" }}>
-                  <div style={{ fontSize: "17px", fontWeight: 700, color: "#0f172a", fontFamily: "'Kumbh Sans', sans-serif" }}>
+                  <div style={{ fontSize: "17px", fontWeight: 700, color: "#0f172a", fontFamily: "var(--font-pulse-sans)" }}>
                     {glanceMetrics.gpMarginDisplay}
                   </div>
 
@@ -999,10 +999,10 @@ export default function MonthView({
               {/* Column 3: Operating profit */}
               <div className="glance-col-op" style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 <div>
-                  <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "'Kumbh Sans', sans-serif" }}>
+                  <h4 style={{ margin: "0 0 4px 0", color: "#0047AB", fontSize: "16px", fontWeight: 700, fontFamily: "var(--font-pulse-sans)" }}>
                     Operating profit
                   </h4>
-                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", fontFamily: "'Kumbh Sans', sans-serif" }}>
+                  <div style={{ fontSize: "19px", fontWeight: 700, color: "#0f172a", letterSpacing: "-0.5px", fontFamily: "var(--font-pulse-sans)" }}>
                     {glanceMetrics.opDisplay}
                   </div>
                 </div>
@@ -1028,7 +1028,7 @@ export default function MonthView({
 
                 {/* Margin Section */}
                 <div style={{ marginTop: "14px", paddingTop: "12px", borderTop: "1px solid #f1f5f9", display: "flex", flexDirection: "column", gap: "10px" }}>
-                  <div style={{ fontSize: "17px", fontWeight: 700, color: "#0f172a", fontFamily: "'Kumbh Sans', sans-serif" }}>
+                  <div style={{ fontSize: "17px", fontWeight: 700, color: "#0f172a", fontFamily: "var(--font-pulse-sans)" }}>
                     {glanceMetrics.opMarginDisplay}
                   </div>
 
@@ -1081,7 +1081,7 @@ export default function MonthView({
                   color: "#64748b",
                   marginBottom: "18px",
                   textAlign: "left",
-                  fontFamily: "'Kumbh Sans', sans-serif",
+                  fontFamily: "var(--font-pulse-sans)",
                 }}
               >
                 Last 12 months
@@ -1145,7 +1145,7 @@ export default function MonthView({
     }
     .home-chart-axis-label {
       font-size: 11.5px;
-      font-family: 'Kumbh Sans', sans-serif;
+      font-family: var(--font-pulse-sans);
       fill: #64748b;
       user-select: none;
     }
@@ -1395,7 +1395,7 @@ function DeltaRow({ isPositive, valueText, periodText }) {
         alignItems: "center",
         gap: "6px",
         fontSize: "12px",
-        fontFamily: "'Kumbh Sans', sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
         lineHeight: 1.35,
       }}
     >
@@ -1663,7 +1663,7 @@ function HomeLineChart({
                   dominantBaseline="central"
                   fontSize={isCompact ? "10" : "11.5"}
                   fill="#64748b"
-                  fontFamily="'Kumbh Sans', sans-serif"
+                  style={{ fontFamily: "var(--font-pulse-sans)" }}
                 >
                   {formatShortMoney(tick)}
                 </text>
@@ -1693,7 +1693,7 @@ function HomeLineChart({
                 dominantBaseline="auto"
                 fontSize={isCompact ? "9.5" : "11.5"}
                 fill="#64748b"
-                fontFamily="'Kumbh Sans', sans-serif"
+                style={{ fontFamily: "var(--font-pulse-sans)" }}
               >
                 {shortMonth}
               </text>
@@ -1902,7 +1902,7 @@ function HomeLineChart({
               display: "flex",
               flexDirection: "column",
               gap: "4px",
-              fontFamily: "'Kumbh Sans', sans-serif",
+              fontFamily: "var(--font-pulse-sans)",
             }}
           >
             <div
@@ -1947,7 +1947,7 @@ function HomeLineChart({
           alignItems: "center",
           gap: "16px",
           marginTop: "6px",
-          fontFamily: "'Kumbh Sans', sans-serif",
+          fontFamily: "var(--font-pulse-sans)",
           flexWrap: "wrap"
         }}
       >
@@ -1974,7 +1974,7 @@ function HomeLineChart({
       <style jsx>{`
         :global(.home-chart-axis-label) {
           font-size: 11.5px;
-          font-family: 'Kumbh Sans', sans-serif;
+          font-family: var(--font-pulse-sans);
           fill: #64748b;
           user-select: none;
         }

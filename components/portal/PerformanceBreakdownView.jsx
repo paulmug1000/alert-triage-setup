@@ -301,7 +301,7 @@ export default function PerformanceBreakdownView({
   };
 
   const dropdownStyle = {
-    fontFamily: "'Kumbh Sans', sans-serif",
+    fontFamily: "var(--font-pulse-sans)",
     border: "1.5px solid #0047AB",
     borderRadius: "8px",
     padding: "0.5rem 0.75rem",
@@ -315,7 +315,7 @@ export default function PerformanceBreakdownView({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", width: "100%", fontFamily: "'Kumbh Sans', sans-serif" }}>
+    <div style={{ display: "flex", flexDirection: "column", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Top Header Bar matching original app */}
       <div
         className="breakdown-header-bar"

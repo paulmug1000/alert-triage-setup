@@ -23,6 +23,8 @@ import { buildBaseRawMasterTabsFromBundle } from "../relationalMasterService.js"
 import {
   preloadClientRelationalReconBundle,
   invalidateClientRelationalReconCache,
+  rebuildReconPlAddsGridFromPeriods,
+  buildPlAddsGridFromAdjustments,
 } from "../relationalReconService.js";
 import { autoReconcileClientBankTransactions } from "../bankTransactionsService.js";
 import {
@@ -171,12 +173,13 @@ function buildOutgoingsMatricesFromRepo_(repo) {
     }
   }
 
-  // 2. Overlay repo.outgoingItems onto rows 13..299
+  // 2. Overlay repo.outgoingItems onto rows 13..299 (assigning virtual slots to unpinned sheet_row_num=null items)
   const itemsByRowNum = new Map();
-  for (const it of repo.outgoingItems || []) {
-    const rowNum = Number(it?.sheet_row_num);
-    if (!Number.isInteger(rowNum) || rowNum < 13 || rowNum > 305) continue;
+  const slotByItemId = new Map();
+  const unpinnedItemIds = new Set();
+  const placeItemAtRow_ = (it, rowNum) => {
     itemsByRowNum.set(rowNum, it);
+    if (it?.id) slotByItemId.set(it.id, rowNum);
     const r0 = rowNum - 1;
     while (values.length <= r0) {
       values.push([]);
@@ -216,12 +219,45 @@ function buildOutgoingsMatricesFromRepo_(repo) {
       const cIdx = parseInt(ck, 10);
       if (Number.isInteger(cIdx) && cIdx >= 0) formulas[r0][cIdx] = fv;
     }
+  };
+
+  const unpinnedItems = [];
+  for (const it of repo.outgoingItems || []) {
+    const rowNum = Number(it?.sheet_row_num);
+    if (Number.isInteger(rowNum) && rowNum >= 13 && rowNum <= 305) {
+      placeItemAtRow_(it, rowNum);
+    } else if (it?.sheet_row_num == null) {
+      unpinnedItems.push(it);
+    }
+  }
+  const sectionRanges = {
+    contractor: [13, 110],
+    making_up_cos: [111, 111],
+    dividend: [118, 119],
+    expense: [126, 224],
+    non_op_income: [262, 272],
+    non_op_expense: [282, 292],
+  };
+  for (const it of unpinnedItems) {
+    const sec = String(it?.section || "expense").trim().toLowerCase();
+    const [rMin, rMax] = sectionRanges[sec] || [126, 224];
+    let freeRow = -1;
+    for (let cand = rMin; cand <= rMax; cand++) {
+      if (!itemsByRowNum.has(cand)) {
+        freeRow = cand;
+        break;
+      }
+    }
+    if (freeRow !== -1) {
+      if (it?.id) unpinnedItemIds.add(it.id);
+      placeItemAtRow_(it, freeRow);
+    }
   }
 
-  return { values, formulas, itemsByRowNum, outR };
+  return { values, formulas, itemsByRowNum, unpinnedItemIds, outR };
 }
 
-function buildNotesObjFromRepo_(repo) {
+function buildNotesObjFromRepo_(repo, { slotByItemId = null } = {}) {
   const notesObj = {};
   const outR =
     repo.nbToFindRow?.outgoings_rollups && typeof repo.nbToFindRow.outgoings_rollups === "object"
@@ -233,7 +269,11 @@ function buildNotesObjFromRepo_(repo) {
     }
   }
   for (const it of repo.outgoingItems || []) {
-    const r0 = Number(it?.sheet_row_num) - 1;
+    const slotRow =
+      slotByItemId && it?.id && slotByItemId.has(it.id)
+        ? slotByItemId.get(it.id)
+        : Number(it?.sheet_row_num);
+    const r0 = Number(slotRow) - 1;
     if (!Number.isInteger(r0) || r0 < 0 || r0 >= 111) continue;
     const fNotes = it.field_notes && typeof it.field_notes === "object" ? it.field_notes : {};
     for (const [fk, nv] of Object.entries(fNotes)) {
@@ -252,7 +292,7 @@ function buildNotesObjFromRepo_(repo) {
   return notesObj;
 }
 
-function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, itemsByRowNum, touchedRows1 = null, clearedRows1 = [], upsertNonOpRollupRows = [] }) {
+function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, itemsByRowNum, unpinnedItemIds = null, touchedRows1 = null, clearedRows1 = [], upsertNonOpRollupRows = [] }) {
   // 1. Delete cleared invalid rows from repo.outgoingItems (e.g., row 125 or error categories)
   for (const rNum of clearedRows1 || []) {
     const existing = itemsByRowNum.get(rNum);
@@ -326,13 +366,25 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
     if (!existing && !hasMeta && !hasMonthly) continue;
     if (!existing && !nameStr && !hasMonthly) continue;
 
+    const derivedSection =
+      rowNum === 118 || rowNum === 119
+        ? "dividend"
+        : rowNum >= 262 && rowNum <= 272
+          ? "non_op_income"
+          : rowNum >= 282 && rowNum <= 292
+            ? "non_op_expense"
+            : "expense";
+    const isUnpinned = Boolean(
+      (existing?.id && unpinnedItemIds?.has(existing.id)) ||
+      (!existing && repo.sheetBridgeMode === "off")
+    );
     const item = existing || {
       id: repo.newUuid(),
       client_id: repo.clientId,
       client_name: repo.clientName,
-      section: rowNum === 118 || rowNum === 119 ? "dividend" : "expense",
+      section: derivedSection,
       sort_order: rowNum,
-      sheet_row_num: rowNum,
+      sheet_row_num: isUnpinned ? null : rowNum,
       name: nameStr,
       vat_applicable: "Yes",
       invoice_timing: "Curr",
@@ -452,7 +504,12 @@ function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
   for (const [mTab, period] of reconBundle.periodByMonth.entries()) {
     if (!/^\d{4}$/.test(String(mTab || "").trim()) || !period) continue;
     const frame = period.period_frame && typeof period.period_frame === "object" ? period.period_frame : {};
-    const headerRows = Array.isArray(frame.headerRows) ? frame.headerRows : [];
+    const headerRows =
+      Array.isArray(frame.headerRows) && frame.headerRows.length > 0
+        ? frame.headerRows
+        : Array.isArray(period.header_meta?.headerRows)
+          ? period.header_meta.headerRows
+          : [];
     const sparseCells = Array.isArray(frame.sparseCells) ? frame.sparseCells : [];
     const items = reconBundle.itemsByMonth?.get(mTab) || [];
     const grid = [];
@@ -470,20 +527,41 @@ function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
     while (grid[1].length <= 95) grid[1].push("");
     if (grid[1][95] === undefined || grid[1][95] === "") {
       grid[1][95] =
-        period.raw_cr2 && Object.prototype.hasOwnProperty.call(period.raw_cr2, "value")
+        period.completion_value ??
+        (period.raw_cr2 && Object.prototype.hasOwnProperty.call(period.raw_cr2, "value")
           ? period.raw_cr2.value
-          : Boolean(period.is_complete);
+          : Boolean(period.is_complete));
     }
     for (const it of items) {
       if (it?.item_type !== "unreconciled") continue;
       const r0 = Number(it.row_index) - 1;
-      if (!Number.isInteger(r0) || r0 < 3 || r0 >= 60) continue;
-      const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
+      if (!Number.isInteger(r0) || r0 < 3) continue;
+      const raw =
+        Array.isArray(it.raw_row) && it.raw_row.length > 0
+          ? it.raw_row
+          : [
+              it.account_name || "",
+              it.is_non_cash || it.metadata?.isNonCash ? "Non-cash" : "",
+              it.txn_date || "",
+              it.payee || "",
+              it.particulars || "",
+              (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
+              "",
+              "",
+              "",
+              it.category || "",
+              it.vat_applies || "No",
+            ];
       while (grid.length <= r0) grid.push([]);
       for (let c = 0; c < raw.length && c <= 16; c++) {
         const destC = 81 + c;
         while (grid[r0].length <= destC) grid[r0].push("");
         grid[r0][destC] = raw[c];
+      }
+      const cpFlag = it.cp_flag_value ?? it.raw_cp?.value;
+      if (cpFlag !== undefined && cpFlag !== null && cpFlag !== "" && (!Array.isArray(it.raw_row) || it.raw_row.length <= 12)) {
+        while (grid[r0].length <= 93) grid[r0].push("");
+        grid[r0][93] = cpFlag;
       }
     }
     reconTabsMap[mTab] = grid;
@@ -522,7 +600,7 @@ export async function pushOutgoingsPureEntity(
     plCompGrid = plRes?.grid || [];
   }
 
-  const { values, formulas, itemsByRowNum } = buildOutgoingsMatricesFromRepo_(repo);
+  const { values, formulas, itemsByRowNum, unpinnedItemIds } = buildOutgoingsMatricesFromRepo_(repo);
   const evalRes = computePushOutgoingsGridEdits_({
     plCompGrid,
     outgoingsValues: values,
@@ -573,6 +651,7 @@ export async function pushOutgoingsPureEntity(
       nextValues: evalRes.nextValues,
       nextFormulas: evalRes.nextFormulas,
       itemsByRowNum,
+      unpinnedItemIds,
       touchedRows1: [...touchedRows],
       upsertNonOpRollupRows: [...nonOpRollupRows],
     });
@@ -660,17 +739,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       includeMasterTables: ["plLines", "directCosts"],
     }));
 
-  const [plRes, connState] = await Promise.all([
-    plCompGridOverride
-      ? Promise.resolve({ grid: plCompGridOverride })
-      : evaluateRelationalPLCompDirect(ctx, {
-          masterBundle: repo.masterBundle,
-          tki: repo.tenantKeyInfo,
-        }),
-    connStateOverride ? Promise.resolve(connStateOverride) : loadConnectorContextState(ctx),
-  ]);
-
-  const plCompGrid = plRes?.grid || [];
+  const connState = connStateOverride ? connStateOverride : await loadConnectorContextState(ctx);
   const { keyInfoGrid } = resolvePureAutomatorConfig(repo, {
     keyInfoGrid: connState?.keyInfoGrid || null,
     domain: "expenses",
@@ -704,10 +773,11 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     }
   }
 
+  let reconBundle = null;
   let reconTabsMap = {};
   if (rawReconUrl || reconBundleOverride) {
     try {
-      const reconBundle =
+      reconBundle =
         reconBundleOverride ||
         (await preloadClientRelationalReconBundle(ctx, { source: "db" }));
       reconTabsMap = buildReconTabsMapDirectlyFromBundle_(reconBundle);
@@ -729,13 +799,43 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     }
   }
 
+  let reconPlAddsGrid = null;
+  if (reconBundle) {
+    const rawPlAdds = Array.isArray(reconBundle?.config?.pl_adds_grid) ? reconBundle.config.pl_adds_grid : [];
+    const dataGrid = Array.isArray(reconBundle?.config?.data_grid) ? reconBundle.config.data_grid : [];
+    const periods = Array.isArray(reconBundle?.periods) ? reconBundle.periods : [];
+    if (Array.isArray(reconBundle?.plAdjustments) && reconBundle.plAdjustments.length > 0) {
+      reconPlAddsGrid = buildPlAddsGridFromAdjustments({
+        plAdjustments: reconBundle.plAdjustments,
+        plAddsGridFallback: rawPlAdds,
+        dataGrid,
+        periods,
+      });
+    } else {
+      reconPlAddsGrid = rebuildReconPlAddsGridFromPeriods({
+        plAddsGrid: rawPlAdds,
+        dataGrid,
+        periods,
+      });
+    }
+  }
+
+  const plRes = plCompGridOverride
+    ? { grid: plCompGridOverride }
+    : await evaluateRelationalPLCompDirect(ctx, {
+        masterBundle: repo.masterBundle,
+        tki: repo.tenantKeyInfo,
+        ...(Array.isArray(reconPlAddsGrid) && reconPlAddsGrid.length > 0 ? { reconPlAddsGrid } : {}),
+      });
+  const plCompGrid = plRes?.grid || [];
+
   let storedFingerprints = {};
   try {
     const rawFp = connState?.scriptProps?.PL_TXN_FINGERPRINTS;
     if (rawFp) storedFingerprints = JSON.parse(rawFp);
   } catch {}
 
-  const { values, formulas, itemsByRowNum } = buildOutgoingsMatricesFromRepo_(repo);
+  const { values, formulas, itemsByRowNum, unpinnedItemIds } = buildOutgoingsMatricesFromRepo_(repo);
   const plCacheMem = {};
   const evalRes = await computeExpenseTransactionBreakdownEdits_({
     outgoingsValues: values,
@@ -801,6 +901,14 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     while (nextFormulas.length <= r0) nextFormulas.push([]);
     nextFormulas[r0][0] = le.value;
   }
+  for (const added of evalRes.addedCategoryRows || []) {
+    const r0 = added.rowNum - 1;
+    while (nextFormulas.length <= r0) nextFormulas.push([]);
+    nextFormulas[r0][0] = added.name;
+    for (let dIdx = 0; dIdx < (added.defaults || []).length; dIdx++) {
+      nextFormulas[r0][1 + dIdx] = added.defaults[dIdx];
+    }
+  }
   for (const cm of evalRes.changedMonthColumns || []) {
     const c0 = cm.col1 - 1;
     if (cm.categoriesDirty && Array.isArray(cm.categorySlice)) {
@@ -828,6 +936,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     (evalRes.clearedInvalidRows?.length || 0) > 0 ||
     (evalRes.clearedUnfinalizedCols?.length || 0) > 0 ||
     (evalRes.labelEdits?.length || 0) > 0 ||
+    (evalRes.addedCategoryRows?.length || 0) > 0 ||
     (evalRes.changedMonthColumns?.length || 0) > 0;
 
   if (hasOutgMut) {

@@ -160,7 +160,7 @@ export default function OutgoingsEditVendorModal({
           flexDirection: "column",
           overflow: "hidden",
           boxShadow: "0 20px 50px rgba(0, 0, 0, 0.25)",
-          fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+          fontFamily: "var(--font-pulse-sans)",
         }}
       >
         {/* Header */}

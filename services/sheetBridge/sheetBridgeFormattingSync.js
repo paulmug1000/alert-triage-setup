@@ -407,6 +407,23 @@ export function buildJobRowGroupSyncRequests({
   return requests;
 }
 
+const SAME_SHEET_TEMPLATE_REF_RE_ =
+  /"(?:""|[^"])*"|((?:'(?:''|[^'])*'|[A-Za-z0-9_]+)!\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?)|(?<![A-Za-z0-9_$'!])(\$?[A-Za-z]{1,3})(\$?)(\d+)(?![0-9A-Za-z_(!])/g;
+
+function formulaReferencesRow_(formula, row1) {
+  const f = String(formula || "").trim();
+  const target = Number(row1);
+  if (!f.startsWith("=") || !Number.isInteger(target) || target < 1) return false;
+  let found = false;
+  f.replace(SAME_SHEET_TEMPLATE_REF_RE_, (match, crossSheetRef, colPart, dollarRow, rowStr) => {
+    if (!crossSheetRef && colPart && dollarRow !== "$" && Number(rowStr) === target) {
+      found = true;
+    }
+    return match;
+  });
+  return found;
+}
+
 export function extractCanonicalJobTabFormulaTemplates_(formulasGrid = []) {
   let canonicalBwTemplate = null;
   let canonicalDcTemplate = null;
@@ -416,21 +433,37 @@ export function extractCanonicalJobTabFormulaTemplates_(formulasGrid = []) {
     if (!Array.isArray(row)) continue;
     const r1 = r0 + 1;
     if (!canonicalBwTemplate && typeof row[74] === "string" && row[74].trim().startsWith("=")) {
-      canonicalBwTemplate = { row1: r1, formula: row[74].trim() };
+      const candidate = row[74].trim();
+      if (formulaReferencesRow_(candidate, r1)) {
+        canonicalBwTemplate = { row1: r1, formula: candidate };
+      }
     }
     if (!canonicalDcTemplate && typeof row[106] === "string" && row[106].trim().startsWith("=")) {
-      canonicalDcTemplate = { row1: r1, formula: row[106].trim() };
+      const candidate = row[106].trim();
+      if (formulaReferencesRow_(candidate, r1)) {
+        canonicalDcTemplate = { row1: r1, formula: candidate };
+      }
     }
     if (canonicalBwTemplate && canonicalDcTemplate) break;
   }
   return { canonicalBwTemplate, canonicalDcTemplate };
 }
 
-function rewriteRow2TemplateFormula_(templateFormula, targetRow1, fromRow1 = 2) {
+export function rewriteRow2TemplateFormula_(templateFormula, targetRow1, fromRow1 = 2) {
   const f = String(templateFormula || "").trim();
   if (!f.startsWith("=")) return "";
-  const re = new RegExp(`(?<![A-Za-z0-9_$])${fromRow1}(?![0-9])`, "g");
-  return f.replace(re, String(targetRow1));
+  const srcRow = Number(fromRow1);
+  const dstRow = Number(targetRow1);
+  if (!Number.isInteger(srcRow) || srcRow < 1 || !Number.isInteger(dstRow) || dstRow < 1) return f;
+  if (srcRow === dstRow) return f;
+  return f.replace(
+    SAME_SHEET_TEMPLATE_REF_RE_,
+    (match, crossSheetRef, colPart, dollarRow, rowStr) => {
+      if (crossSheetRef || !colPart || dollarRow === "$") return match;
+      if (Number(rowStr) !== srcRow) return match;
+      return `${colPart}${dstRow}`;
+    }
+  );
 }
 
 function defaultBwFormulaForRow_(tabName, row1) {

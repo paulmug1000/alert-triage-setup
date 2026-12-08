@@ -605,7 +605,7 @@ export default function PerformanceYTDView({
             borderCollapse: "separate",
             borderSpacing: 0,
             fontSize: "12px",
-            fontFamily: "'Kumbh Sans', sans-serif",
+            fontFamily: "var(--font-pulse-sans)",
           }}
         >
           <colgroup>

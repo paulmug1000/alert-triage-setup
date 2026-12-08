@@ -1665,19 +1665,42 @@ export async function getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, rawSheet
           tabName === "CRMExcelCopy" ||
           tabName === "GasScriptProps"
         ) {
-          const { data: cfg6c } = await supabase
-            .from("pulse_master_sync_configs")
-            .select("crm_google_bridge_grid, crm_excel_bridge_grid, crm_excel_copy_grid, script_properties")
-            .eq("client_id", ctx.clientId)
-            .maybeSingle();
-          if (cfg6c) {
-            let vGrid = [];
-            if (tabName === "CRMGoogleBridge") vGrid = Array.isArray(cfg6c.crm_google_bridge_grid) ? cfg6c.crm_google_bridge_grid : [];
-            else if (tabName === "CRMExcelBridge") vGrid = Array.isArray(cfg6c.crm_excel_bridge_grid) ? cfg6c.crm_excel_bridge_grid : [];
-            else if (tabName === "CRMExcelCopy") vGrid = Array.isArray(cfg6c.crm_excel_copy_grid) ? cfg6c.crm_excel_copy_grid : [];
-            else if (tabName === "GasScriptProps") {
-              const sp = cfg6c.script_properties && typeof cfg6c.script_properties === "object" ? cfg6c.script_properties : {};
-              vGrid = [["Key", "Value"], ...Object.entries(sp).map(([k, v]) => [k, String(v ?? "")])];
+          const srcKind =
+            tabName === "CRMGoogleBridge"
+              ? "google_bridge"
+              : tabName === "CRMExcelBridge"
+                ? "excel_bridge"
+                : tabName === "CRMExcelCopy"
+                  ? "excel_copy"
+                  : null;
+          let vGrid = null;
+          if (srcKind) {
+            const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
+            const s4 = await checkStage4SchemaStatus({ supabase });
+            if (s4?.externalCrmRowsReady) {
+              const { loadExternalCrmGrid } = await import("./nativeCrmPullService.js");
+              const typedGrid = await loadExternalCrmGrid(supabase, ctx.clientId, srcKind).catch(() => []);
+              if (Array.isArray(typedGrid) && typedGrid.length > 0) vGrid = typedGrid;
+            }
+          }
+          const { data: cfg6c } =
+            vGrid === null
+              ? await supabase
+                  .from("pulse_master_sync_configs")
+                  .select("crm_google_bridge_grid, crm_excel_bridge_grid, crm_excel_copy_grid, script_properties")
+                  .eq("client_id", ctx.clientId)
+                  .maybeSingle()
+              : { data: {} };
+          if (vGrid !== null || cfg6c) {
+            if (vGrid === null) vGrid = [];
+            if (vGrid.length === 0 && cfg6c) {
+              if (tabName === "CRMGoogleBridge") vGrid = Array.isArray(cfg6c.crm_google_bridge_grid) ? cfg6c.crm_google_bridge_grid : [];
+              else if (tabName === "CRMExcelBridge") vGrid = Array.isArray(cfg6c.crm_excel_bridge_grid) ? cfg6c.crm_excel_bridge_grid : [];
+              else if (tabName === "CRMExcelCopy") vGrid = Array.isArray(cfg6c.crm_excel_copy_grid) ? cfg6c.crm_excel_copy_grid : [];
+              else if (tabName === "GasScriptProps") {
+                const sp = cfg6c.script_properties && typeof cfg6c.script_properties === "object" ? cfg6c.script_properties : {};
+                vGrid = [["Key", "Value"], ...Object.entries(sp).map(([k, v]) => [k, String(v ?? "")])];
+              }
             }
             const compacted = compactGrid2D(vGrid);
             const recOut = {
@@ -2331,10 +2354,29 @@ export async function saveVirtualTabGrid_(
       tabName === "GasScriptProps"
     ) {
       const colPatch = {};
-      if (tabName === "CRMGoogleBridge") colPatch.crm_google_bridge_grid = compactedValues;
-      else if (tabName === "CRMExcelBridge") colPatch.crm_excel_bridge_grid = compactedValues;
-      else if (tabName === "CRMExcelCopy") colPatch.crm_excel_copy_grid = compactedValues;
-      else if (tabName === "GasScriptProps") {
+      const srcKind =
+        tabName === "CRMGoogleBridge"
+          ? "google_bridge"
+          : tabName === "CRMExcelBridge"
+            ? "excel_bridge"
+            : tabName === "CRMExcelCopy"
+              ? "excel_copy"
+              : null;
+      if (srcKind) {
+        const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
+        const s4 = await checkStage4SchemaStatus({ supabase });
+        if (s4?.externalCrmRowsReady) {
+          const { saveExternalCrmGrid } = await import("./nativeCrmPullService.js");
+          await saveExternalCrmGrid(supabase, ctx, srcKind, compactedValues);
+          if (tabName === "CRMGoogleBridge") colPatch.crm_google_bridge_grid = [];
+          else if (tabName === "CRMExcelBridge") colPatch.crm_excel_bridge_grid = [];
+          else if (tabName === "CRMExcelCopy") colPatch.crm_excel_copy_grid = [];
+        } else {
+          if (tabName === "CRMGoogleBridge") colPatch.crm_google_bridge_grid = compactedValues;
+          else if (tabName === "CRMExcelBridge") colPatch.crm_excel_bridge_grid = compactedValues;
+          else if (tabName === "CRMExcelCopy") colPatch.crm_excel_copy_grid = compactedValues;
+        }
+      } else if (tabName === "GasScriptProps") {
         const spMap = {};
         for (let r = 1; r < compactedValues.length; r++) {
           const k = String(compactedValues[r]?.[0] ?? "").trim();

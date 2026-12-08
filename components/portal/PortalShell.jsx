@@ -223,7 +223,7 @@ export default function PortalShell({
       style={{
         minHeight: "100vh",
         background: "#ffffff",
-        fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
         color: "#1e293b",
         display: "flex",
         flexDirection: "column"

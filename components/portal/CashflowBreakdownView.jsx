@@ -642,7 +642,7 @@ export default function CashflowBreakdownView({
   }
 
   const dropdownStyle = {
-    fontFamily: "'Kumbh Sans', sans-serif",
+    fontFamily: "var(--font-pulse-sans)",
     border: "1.5px solid #0047AB",
     borderRadius: "8px",
     padding: "0.6rem 0.85rem",
@@ -656,7 +656,7 @@ export default function CashflowBreakdownView({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", width: "100%", fontFamily: "'Kumbh Sans', sans-serif" }}>
+    <div style={{ display: "flex", flexDirection: "column", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Top Header Bar matching original app */}
       <div
         className="breakdown-header-bar"

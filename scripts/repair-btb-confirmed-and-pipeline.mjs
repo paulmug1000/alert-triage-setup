@@ -56,6 +56,7 @@ import {
 import {
   buildOutboundSlotFormattingRequests,
   buildJobRowGroupSyncRequests,
+  rewriteRow2TemplateFormula_,
 } from "../services/sheetBridge/sheetBridgeFormattingSync.js";
 import { getPrimaryRawGoogleClients, withRetry } from "../services/sheetsClient.js";
 import { invalidatePmaClientCache } from "../services/cacheService.js";
@@ -191,10 +192,7 @@ function buildLayoutMapForTab(layoutRows = [], tabName) {
 }
 
 function rewriteFormulaRowNumber(templateFormula, fromRow1, targetRow1) {
-  const f = String(templateFormula || "").trim();
-  if (!f.startsWith("=")) return "";
-  const re = new RegExp(`(?<![A-Za-z0-9_$])${fromRow1}(?![0-9])`, "g");
-  return f.replace(re, String(targetRow1));
+  return rewriteRow2TemplateFormula_(templateFormula, targetRow1, fromRow1);
 }
 
 function canonicalConfirmedFormula(col0, row1, { bwTmpl, dcTmpl }) {

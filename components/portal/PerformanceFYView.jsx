@@ -811,7 +811,7 @@ export default function PerformanceFYView({
                   borderSpacing: 0,
                   tableLayout: "fixed",
                   fontSize: "12px",
-                  fontFamily: "'Kumbh Sans', sans-serif",
+                  fontFamily: "var(--font-pulse-sans)",
                   background: "#ffffff",
                 }}
               >
@@ -1091,7 +1091,7 @@ export default function PerformanceFYView({
         flexDirection: "column",
         gap: "1.25rem",
         width: "100%",
-        fontFamily: "'Kumbh Sans', sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
       }}
     >
       {/* Deep Dive Popover */}
@@ -1280,7 +1280,7 @@ export default function PerformanceFYView({
               borderSpacing: 0,
               tableLayout: "fixed",
               fontSize: "12px",
-              fontFamily: "'Kumbh Sans', sans-serif",
+              fontFamily: "var(--font-pulse-sans)",
               background: "#ffffff",
             }}
           >

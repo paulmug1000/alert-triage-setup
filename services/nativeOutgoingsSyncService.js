@@ -15,6 +15,14 @@ import {
   serialToDate,
   normalizeCellForStorage,
 } from "./utils/sheetValueUtils.js";
+import {
+  CASHFLOW_ONLY_RECON_CATEGORIES,
+  extractChartOfAccountDisplayName,
+  isInvalidPlExpenseLabel,
+  normalizePlCategoryKey,
+  buildExcludedPlCategoryKeys,
+  isExcludedPlCategory,
+} from "./utils/plCategoryHelpers.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeOutgoingsSyncService.js must never run in browser code.");
@@ -1714,6 +1722,48 @@ export async function computeExpenseTransactionBreakdownEdits_({
     }
   }
 
+  const excludedUnreconKeys = buildExcludedPlCategoryKeys({
+    tenantKeyInfo,
+    plCompGrid: plCompData,
+    extraQuarantinedNames: [...quarantinedNormSet],
+    keyInfoGrid,
+  });
+  const extraUnreconCategoriesMap = new Map();
+  const addExtraUnreconCategory = (displayName, rawForCheck, { type = "Overhead", defaults = DEFAULTS_OVERHEAD, fromCoa = false } = {}) => {
+    const cleanDisplay = String(displayName ?? "").trim();
+    if (!cleanDisplay || isInvalidPlExpenseLabel(cleanDisplay)) return;
+    const norm = normalizePlCategoryKey(cleanDisplay);
+    if (
+      !norm ||
+      CASHFLOW_ONLY_RECON_CATEGORIES.has(norm) ||
+      CASHFLOW_ONLY_RECON_CATEGORIES.has(cleanDisplay.toLowerCase()) ||
+      quarantinedNormSet.has(norm) ||
+      excludedUnreconKeys?.quarantinedNormSet?.has(norm) ||
+      validCategoriesMap.has(norm)
+    ) {
+      return;
+    }
+    if (type !== "CoS" && isExcludedPlCategory(rawForCheck, excludedUnreconKeys, { fromCoa })) {
+      return;
+    }
+    if (!extraUnreconCategoriesMap.has(norm)) {
+      extraUnreconCategoriesMap.set(norm, { displayName: cleanDisplay, type, defaults });
+    }
+  };
+
+  for (const cosCat of tenantKeyInfo?.accounting_category_mappings?.otherCostOfSale || []) {
+    addExtraUnreconCategory(cosCat, cosCat, { type: "CoS", defaults: DEFAULTS_COS, fromCoa: false });
+  }
+  for (const outCat of outgoingsCategoryRows) {
+    if (outCat.isDepreciation || outCat.rowNum === 225 || outCat.rowNum === 226) continue;
+    addExtraUnreconCategory(outCat.name, outCat.name, { type: "Overhead", defaults: DEFAULTS_OVERHEAD, fromCoa: false });
+  }
+  for (const rawCoa of tenantKeyInfo?.chart_of_accounts || []) {
+    const cleaned = extractChartOfAccountDisplayName(rawCoa);
+    if (!cleaned) continue;
+    addExtraUnreconCategory(cleaned, rawCoa, { type: "Overhead", defaults: DEFAULTS_OVERHEAD, fromCoa: true });
+  }
+
   // Ingest P&L data from PLFromApp + overlay from PLComp
   const plDataByMonth = new Map();
   const getPlEntry = (mKey) => {
@@ -1820,7 +1870,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         if (absAmt > 0 && cat) {
           const cleanCat = cat.replace(/^\d+\s*[-–]\s*/, "").trim();
           const normCat = cleanCat.toLowerCase();
-          if (validCategoriesMap.has(normCat)) {
+          if (validCategoriesMap.has(normCat) || extraUnreconCategoriesMap.has(normCat)) {
             const isExpenseOutflow = isQbDa1 ? rawAmt > 0 : rawAmt < 0;
             const expSign = isExpenseOutflow ? 1 : -1;
             const absVat = vatApplies ? Math.round(absAmt * (20 / 120) * 100) / 100 : 0;
@@ -1923,10 +1973,11 @@ export async function computeExpenseTransactionBreakdownEdits_({
   const changedMonthColumns = [];
   const clearedUnfinalizedCols = [];
   const plUpdates = [];
+  const addedCategoryRows = [];
 
-  const categoryRangeStartRow = outgoingsCategoryRows.length > 0 ? outgoingsCategoryRows[0].rowNum : -1;
-  const categoryRangeEndRow = outgoingsCategoryRows.length > 0 ? outgoingsCategoryRows[outgoingsCategoryRows.length - 1].rowNum : -1;
-  const categoryRangeHeight =
+  let categoryRangeStartRow = outgoingsCategoryRows.length > 0 ? outgoingsCategoryRows[0].rowNum : -1;
+  let categoryRangeEndRow = outgoingsCategoryRows.length > 0 ? outgoingsCategoryRows[outgoingsCategoryRows.length - 1].rowNum : -1;
+  let categoryRangeHeight =
     categoryRangeStartRow !== -1 && categoryRangeEndRow !== -1
       ? categoryRangeEndRow - categoryRangeStartRow + 1
       : 0;
@@ -2209,6 +2260,47 @@ export async function computeExpenseTransactionBreakdownEdits_({
     let categoriesDirty = false;
     const overwrittenFormulaRows = new Set();
 
+    if (hasPlForMonth) {
+      for (const [norm, unrecNet] of unrecSumByCatNorm.entries()) {
+        if (Math.abs(unrecNet) < 0.01 || knownNormCats.has(norm)) continue;
+        const meta = validCategoriesMap.get(norm) || extraUnreconCategoriesMap.get(norm);
+        if (!meta) continue;
+        let freeRowNum = -1;
+        if (otherExpStartRow !== -1 && depreciationTargetRow !== -1) {
+          for (let r = dataStartRow; r < depreciationTargetRow; r++) {
+            if (r === 225 || r === 226) continue;
+            if (String(nextOutgoingsValues[r - 1]?.[0] || "").trim() === "") {
+              freeRowNum = r;
+              break;
+            }
+          }
+        }
+        if (freeRowNum === -1) continue;
+        const safeName = sanitizeSheetCell_(meta.displayName);
+        const r0 = freeRowNum - 1;
+        setGridCell_(nextOutgoingsValues, r0, 0, safeName);
+        for (let dIdx = 0; dIdx < meta.defaults.length; dIdx++) {
+          setGridCell_(nextOutgoingsValues, r0, 1 + dIdx, meta.defaults[dIdx]);
+        }
+        addedCategoryRows.push({ rowNum: freeRowNum, name: safeName, defaults: meta.defaults });
+        outgoingsCategoryRows.push({
+          rowIdx: r0,
+          rowNum: freeRowNum,
+          name: safeName,
+          normName: norm,
+          isDepreciation: false,
+        });
+        outgoingsCategoryRows.sort((a, b) => a.rowNum - b.rowNum);
+        knownNormCats.add(norm);
+        categoryRangeStartRow = outgoingsCategoryRows.length > 0 ? outgoingsCategoryRows[0].rowNum : -1;
+        categoryRangeEndRow = outgoingsCategoryRows.length > 0 ? outgoingsCategoryRows[outgoingsCategoryRows.length - 1].rowNum : -1;
+        categoryRangeHeight =
+          categoryRangeStartRow !== -1 && categoryRangeEndRow !== -1
+            ? categoryRangeEndRow - categoryRangeStartRow + 1
+            : 0;
+      }
+    }
+
     for (const cat of outgoingsCategoryRows) {
       let targetVal = 0;
       const curCatVal = parseFloat(nextOutgoingsValues[cat.rowIdx][c]) || 0;
@@ -2427,6 +2519,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
     categoryRangeEndRow,
     changedMonthColumns,
     clearedUnfinalizedCols,
+    addedCategoryRows,
     reconCr1Updates,
     plUpdates,
     quarantined,

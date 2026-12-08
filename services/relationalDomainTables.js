@@ -79,6 +79,7 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
     "pulse_sheet_bridge_layout_map",
     "pulse_financial_statements",
     "crm_deals_raw",
+    "pulse_external_crm_rows",
   ]),
   pl: Object.freeze([
     "tenant_key_info",
@@ -89,6 +90,8 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
     "pulse_recon_configs",
     "bank_recon_periods",
     "bank_recon_items",
+    "pulse_bank_recon_breakdowns",
+    "pulse_pl_adjustments",
     "accounting_pl_lines",
   ]),
   time: Object.freeze([
@@ -165,6 +168,7 @@ export const CLIENT_PROBE_TABLES_BY_KIND = Object.freeze({
     "pulse_contractor_entries",
     "bank_recon_periods",
     "bank_recon_items",
+    "pulse_bank_recon_breakdowns",
     "tenant_key_info",
   ]),
 });
@@ -174,7 +178,11 @@ const DEFAULT_COMPARISON_DOMAINS = ["inv", "dir", "crm", "pl", "time"];
 function isMissingRelationErr_(err) {
   const code = String(err?.code || "").trim();
   const msg = String(err?.message || "").toLowerCase();
-  return code === "42P01" || (msg.includes("relation") && msg.includes("does not exist"));
+  return (
+    code === "42P01" ||
+    code === "PGRST205" ||
+    /does not exist|schema cache|could not find the table/i.test(msg)
+  );
 }
 
 /**

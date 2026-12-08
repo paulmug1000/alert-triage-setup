@@ -32,6 +32,146 @@ import {
 import { matchesClientName } from "./userPermissions.js";
 import { logClaudeUsage_ } from "./systemConfig.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
+
+const TRIAGE_PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMonth36 } = {}) {
+  const colFn = typeof colIdxForMonth36 === "function"
+    ? colIdxForMonth36
+    : (mIdx) => {
+        const blk = Math.floor(mIdx / 12);
+        const mo = mIdx % 12;
+        return (blk === 0 ? 6 : blk === 1 ? 21 : 36) + mo;
+      };
+  const fyMonths = Array.isArray(inputsBundle?.fyCalendar?.months) ? inputsBundle.fyCalendar.months : [];
+  const ymToCol = new Map();
+  const valuesGrid = [[]];
+  for (let m = 0; m < 36 && m < fyMonths.length; m++) {
+    const c = colFn(m);
+    const ym = String(fyMonths[m]?.ym || "").trim();
+    if (ym) ymToCol.set(ym, c);
+    while (valuesGrid[0].length <= c) valuesGrid[0].push("");
+    valuesGrid[0][c] = fyMonths[m]?.startSerial ?? "";
+  }
+  const metaHdrs = inputsBundle?.metaByTab?.get?.("Outgoings")?.headerRows?.[0];
+  if (Array.isArray(metaHdrs)) {
+    for (let c = 0; c < metaHdrs.length; c++) {
+      if (valuesGrid[0][c] === undefined || valuesGrid[0][c] === "") valuesGrid[0][c] = metaHdrs[c];
+    }
+  }
+
+  const notesGrid = Object.create(null);
+  const pinnedSlots = new Set();
+  const pinned = [];
+  const unpinned = [];
+  for (const it of inputsBundle?.outgoingItems || []) {
+    const r0 = it?.sheet_row_num !== null && it?.sheet_row_num !== undefined ? Number(it.sheet_row_num) - 1 : NaN;
+    if (Number.isInteger(r0) && r0 >= 1 && r0 < 305) {
+      pinnedSlots.add(r0);
+      pinned.push({ it, r0 });
+    } else if (it?.sheet_row_num == null) {
+      unpinned.push(it);
+    }
+  }
+  const sectionRanges = {
+    contractor: [12, 109],
+    making_up_cos: [110, 110],
+    dividend: [117, 118],
+    expense: [125, 223],
+    non_op_income: [261, 271],
+    non_op_expense: [281, 291],
+  };
+  const placed = [...pinned];
+  for (const it of unpinned) {
+    const sec = String(it?.section || "expense").trim().toLowerCase();
+    const [rMin, rMax] = sectionRanges[sec] || [125, 223];
+    let slot = -1;
+    for (let cand = rMin; cand <= rMax; cand++) {
+      if (!pinnedSlots.has(cand)) {
+        slot = cand;
+        break;
+      }
+    }
+    if (slot !== -1) {
+      pinnedSlots.add(slot);
+      placed.push({ it, r0: slot });
+    }
+  }
+
+  const slotByItemId = new Map();
+  for (const { it, r0 } of placed) {
+    if (it?.id) slotByItemId.set(it.id, r0);
+    while (valuesGrid.length <= r0) valuesGrid.push([]);
+    const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
+    valuesGrid[r0][0] = Object.prototype.hasOwnProperty.call(rs, "0") ? rs["0"] : (it.name ?? "");
+    valuesGrid[r0][1] = Object.prototype.hasOwnProperty.call(rs, "1") ? rs["1"] : (it.vat_applicable ?? "");
+    valuesGrid[r0][2] = Object.prototype.hasOwnProperty.call(rs, "2") ? rs["2"] : (it.invoice_timing ?? "");
+    valuesGrid[r0][3] = Object.prototype.hasOwnProperty.call(rs, "3") ? rs["3"] : (it.payment_timing ?? "");
+    valuesGrid[r0][4] = Object.prototype.hasOwnProperty.call(rs, "4") ? rs["4"] : (it.delivery_pct ?? "");
+    if (Object.prototype.hasOwnProperty.call(rs, "5")) valuesGrid[r0][5] = rs["5"];
+
+    const monthlyCols = it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {};
+    for (const [ck, cv] of Object.entries(monthlyCols)) {
+      if (TRIAGE_PROTOTYPE_KEYS.has(ck)) continue;
+      const cIdx = Number(ck);
+      if (Number.isInteger(cIdx) && cIdx >= 6 && cIdx < 52) {
+        while (valuesGrid[r0].length <= cIdx) valuesGrid[r0].push("");
+        valuesGrid[r0][cIdx] = cv ?? "";
+      }
+    }
+    const monthlyYm = it.monthly_ym_amounts && typeof it.monthly_ym_amounts === "object" ? it.monthly_ym_amounts : {};
+    for (const [ym, cv] of Object.entries(monthlyYm)) {
+      if (TRIAGE_PROTOTYPE_KEYS.has(ym)) continue;
+      const cIdx = ymToCol.get(ym);
+      if (Number.isInteger(cIdx) && cIdx >= 6 && cIdx < 52) {
+        while (valuesGrid[r0].length <= cIdx) valuesGrid[r0].push("");
+        valuesGrid[r0][cIdx] = cv ?? "";
+      }
+    }
+    const cNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
+    for (const [ck, nv] of Object.entries(cNotes)) {
+      if (TRIAGE_PROTOTYPE_KEYS.has(ck) || !nv) continue;
+      const cIdx = Number(ck);
+      if (Number.isInteger(cIdx) && cIdx >= 0 && cIdx < 52) notesGrid[`${r0}:${cIdx}`] = String(nv);
+    }
+    const fNotes = it.field_notes && typeof it.field_notes === "object" ? it.field_notes : {};
+    for (const [fk, nv] of Object.entries(fNotes)) {
+      if (TRIAGE_PROTOTYPE_KEYS.has(fk) || !nv) continue;
+      if (fk.startsWith("ym:")) {
+        const cIdx = ymToCol.get(fk.slice(3));
+        if (Number.isInteger(cIdx) && cIdx >= 0 && cIdx < 52) notesGrid[`${r0}:${cIdx}`] = String(nv);
+      }
+    }
+  }
+
+  // Fallback synthesize notes from contractorEntries if field_notes/cell_notes were empty
+  const groupedCe = new Map();
+  for (const ce of inputsBundle?.contractorEntries || []) {
+    if (!ce) continue;
+    const r0 =
+      ce.outgoing_item_id && slotByItemId.has(ce.outgoing_item_id)
+        ? slotByItemId.get(ce.outgoing_item_id)
+        : ce.sheet_row_num != null
+          ? Number(ce.sheet_row_num) - 1
+          : -1;
+    const cIdx =
+      ce.period_ym && ymToCol.has(String(ce.period_ym).trim())
+        ? ymToCol.get(String(ce.period_ym).trim())
+        : Number(ce.sheet_col_idx);
+    if (!Number.isInteger(r0) || r0 < 12 || !Number.isInteger(cIdx) || cIdx < 6 || cIdx >= 52) continue;
+    const key = `${r0}:${cIdx}`;
+    if (notesGrid[key]) continue;
+    if (!groupedCe.has(key)) groupedCe.set(key, []);
+    groupedCe.get(key).push(ce);
+  }
+  for (const [key, list] of groupedCe.entries()) {
+    list.sort((a, b) => (Number(a.block_order) || 0) - (Number(b.block_order) || 0));
+    const txt = list.map((b) => String(b.raw_block ?? "")).join("");
+    if (txt) notesGrid[key] = txt;
+  }
+
+  return { valuesGrid, notesGrid };
+}
 import {
   resolveInvoiceJobRowsForVat_,
   hasNonZeroMoney_,
@@ -288,22 +428,21 @@ export async function scanLiveExpenseMatchesForAppId_(sheets, clientSheetId, tra
   let confirmedResp = null;
 
   const loadRelOutgoings = async () => {
-    const { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle } = await import("./relationalInputsService.js");
+    const { preloadClientRelationalInputsBundle } = await import("./relationalInputsService.js");
+    const { colIdxForMonth36 } = await import("./calcEngine/outgoingsCalc.js");
     const inputsBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeOutgoings: true, includeOutgNotes: true }).catch(() => null);
     if (!inputsBundle) return null;
-    const outTab = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
-    const vals = outTab?.valuesGrid || outTab?.values_grid || [];
-    const notes = outTab?.notesGrid || outTab?.notes_grid || {};
-    const hdrCells = (vals[0] || []).slice(0, 52).map((v) => ({ formattedValue: v ?? "" }));
+    const { valuesGrid, notesGrid } = buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMonth36 });
+    const hdrCells = (valuesGrid[0] || []).slice(0, 52).map((v) => ({ formattedValue: v ?? "" }));
     const rowData13to110 = [];
     for (let r0 = 12; r0 <= 109; r0++) {
-      const rVals = vals[r0] || [];
+      const rVals = valuesGrid[r0] || [];
       const maxC = Math.max(52, rVals.length);
       const cells = [];
       for (let c = 0; c < maxC; c++) {
         cells.push({
           formattedValue: rVals[c] ?? "",
-          note: notes[`${r0}:${c}`] || "",
+          note: notesGrid[`${r0}:${c}`] || "",
         });
       }
       rowData13to110.push({ values: cells });

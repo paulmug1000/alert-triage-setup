@@ -3772,7 +3772,7 @@ export default function ReportingTab({
                                               borderRadius: "4px",
                                               fontSize: "11px",
                                               fontWeight: 600,
-                                              fontFamily: "sans-serif",
+                                              fontFamily: "inherit",
                                               cursor: addingBudgetCategory !== null ? "not-allowed" : "pointer",
                                               display: "inline-flex",
                                               alignItems: "center",

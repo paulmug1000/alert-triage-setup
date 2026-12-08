@@ -76,7 +76,7 @@ export default function AddContractorModal({ clientSheetId, clientName, onClose,
         justifyContent: "center",
         padding: mobileViewport ? "8px" : "1rem",
         boxSizing: "border-box",
-        fontFamily: "'Kumbh Sans', sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
       }}
     >
       <div

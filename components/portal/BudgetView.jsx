@@ -152,7 +152,7 @@ export default function BudgetView({
           boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
           border: "1px solid #e2e8f0",
           textAlign: "center",
-          fontFamily: "'Kumbh Sans', sans-serif",
+          fontFamily: "var(--font-pulse-sans)",
         }}
       >
         <h3 style={{ color: "#0047AB", fontWeight: 700, margin: "0 0 8px 0" }}>
@@ -319,7 +319,7 @@ export default function BudgetView({
     cursor: "pointer",
     outline: "none",
     fontWeight: 600,
-    fontFamily: "'Kumbh Sans', sans-serif",
+    fontFamily: "var(--font-pulse-sans)",
   };
 
   const handleDownloadCSV = () => {
@@ -376,7 +376,7 @@ export default function BudgetView({
               fontWeight: 700,
               color: "#0047AB",
               margin: 0,
-              fontFamily: "'Kumbh Sans', sans-serif",
+              fontFamily: "var(--font-pulse-sans)",
             }}
           >
             Budget overview
@@ -519,7 +519,7 @@ export default function BudgetView({
                 borderCollapse: "separate",
                 borderSpacing: 0,
                 fontSize: "11.5px",
-                fontFamily: "'Kumbh Sans', sans-serif",
+                fontFamily: "var(--font-pulse-sans)",
               }}
             >
               <thead>

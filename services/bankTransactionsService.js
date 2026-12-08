@@ -2814,16 +2814,21 @@ export async function autoReconcileClientBankTransactions({
         })();
         if (ctxForReady?.reconReadMode === "relational" && ctxForReady?.clientId) {
           const sb = getSupabaseAdmin();
+          const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
+          const s4 = await checkStage4SchemaStatus({ supabase: sb });
+          const selCols = s4?.reconNormalizedReady
+            ? "month_key, is_complete, raw_cr2, completion_value"
+            : "month_key, is_complete, raw_cr2";
           const { data: perRows, error: perErr } = await sb
             .from("bank_recon_periods")
-            .select("month_key, is_complete, raw_cr2")
+            .select(selCols)
             .eq("client_id", ctxForReady.clientId);
           if (!perErr && Array.isArray(perRows)) {
             for (const p of perRows) {
               const mk = String(p?.month_key || "").trim();
               if (!mk) continue;
               const rawCr2Val = p?.raw_cr2 && typeof p.raw_cr2 === "object" ? p.raw_cr2.value : p?.raw_cr2;
-              if (p?.is_complete === true || isCr2ReadyValue_(rawCr2Val)) {
+              if (p?.is_complete === true || isCr2ReadyValue_(p?.completion_value) || isCr2ReadyValue_(rawCr2Val)) {
                 readyTabs.add(mk);
               }
             }

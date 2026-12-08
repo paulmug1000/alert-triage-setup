@@ -633,13 +633,24 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
 
     if (!Array.isArray(grid) || grid.length === 0) {
       if (supabase) {
-        const { data: cfg } = await supabase
-          .from("pulse_master_sync_configs")
-          .select("crm_excel_copy_grid")
-          .eq("client_name", targetClient)
-          .maybeSingle();
-        if (Array.isArray(cfg?.crm_excel_copy_grid) && cfg.crm_excel_copy_grid.length > 0) {
-          grid = cfg.crm_excel_copy_grid;
+        const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
+        const s4 = await checkStage4SchemaStatus({ supabase });
+        if (s4?.externalCrmRowsReady && ctx?.clientId) {
+          const { loadExternalCrmGrid } = await import("./nativeCrmPullService.js");
+          const extGrid = await loadExternalCrmGrid(supabase, ctx.clientId, "excel_copy").catch(() => []);
+          if (Array.isArray(extGrid) && extGrid.length > 0) {
+            grid = extGrid;
+          }
+        }
+        if (!Array.isArray(grid) || grid.length === 0) {
+          const { data: cfg } = await supabase
+            .from("pulse_master_sync_configs")
+            .select("crm_excel_copy_grid")
+            .eq("client_name", targetClient)
+            .maybeSingle();
+          if (Array.isArray(cfg?.crm_excel_copy_grid) && cfg.crm_excel_copy_grid.length > 0) {
+            grid = cfg.crm_excel_copy_grid;
+          }
         }
       }
     }

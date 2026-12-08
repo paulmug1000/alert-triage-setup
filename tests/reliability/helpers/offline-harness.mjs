@@ -348,6 +348,9 @@ export function resetOfflineHarness({
   if (typeof globalThis.__pulseInvalidateStage3SchemaStatus === "function") {
     globalThis.__pulseInvalidateStage3SchemaStatus();
   }
+  if (typeof globalThis.__pulseInvalidateStage4SchemaStatus === "function") {
+    globalThis.__pulseInvalidateStage4SchemaStatus();
+  }
   return {
     supabase,
     rawSheets,

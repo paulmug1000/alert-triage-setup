@@ -2121,22 +2121,39 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     };
   }
 
+  let s4ExternalCrmReady = false;
+  if (state?.supabase) {
+    const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
+    const s4 = await checkStage4SchemaStatus({ supabase: state.supabase });
+    s4ExternalCrmReady = Boolean(s4?.externalCrmRowsReady);
+  }
+
   // Load existing Google/Excel bridges BEFORE calling connector
-  let existingGoogleBridge = Array.isArray(bridgeGridOverride)
-    ? bridgeGridOverride
-    : Array.isArray(state.cfgRow?.crm_google_bridge_grid)
+  let existingGoogleBridge = Array.isArray(bridgeGridOverride) ? bridgeGridOverride : null;
+  if (!existingGoogleBridge && tool === "googlesheet" && s4ExternalCrmReady && state?.supabase && ctx?.clientId) {
+    const loaded = await loadExternalCrmGrid(state.supabase, ctx.clientId, "google_bridge").catch(() => []);
+    if (loaded.length > 0) existingGoogleBridge = loaded;
+  }
+  if (!existingGoogleBridge) {
+    existingGoogleBridge = Array.isArray(state.cfgRow?.crm_google_bridge_grid)
       ? state.cfgRow.crm_google_bridge_grid
       : [];
+  }
   if (existingGoogleBridge.length === 0 && tool === "googlesheet" && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "CRMGoogleBridge", null).catch(() => null);
     if (Array.isArray(rec?.values_grid)) existingGoogleBridge = rec.values_grid;
   }
 
-  let existingExcelBridge = Array.isArray(bridgeGridOverride)
-    ? bridgeGridOverride
-    : Array.isArray(state.cfgRow?.crm_excel_bridge_grid)
+  let existingExcelBridge = Array.isArray(bridgeGridOverride) ? bridgeGridOverride : null;
+  if (!existingExcelBridge && tool === "excel" && s4ExternalCrmReady && state?.supabase && ctx?.clientId) {
+    const loaded = await loadExternalCrmGrid(state.supabase, ctx.clientId, "excel_bridge").catch(() => []);
+    if (loaded.length > 0) existingExcelBridge = loaded;
+  }
+  if (!existingExcelBridge) {
+    existingExcelBridge = Array.isArray(state.cfgRow?.crm_excel_bridge_grid)
       ? state.cfgRow.crm_excel_bridge_grid
       : [];
+  }
   if (existingExcelBridge.length === 0 && tool === "excel" && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
     const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "CRMExcelBridge", null).catch(() => null);
     if (Array.isArray(rec?.values_grid)) existingExcelBridge = rec.values_grid;
@@ -2466,12 +2483,29 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
       const cfgPatch = {
         crm_raw_headers: nextGrid[0] || connectorOut.headers,
       };
-      if (connectorOut.nextBridgeGrid) {
-        if (tool === "googlesheet") cfgPatch.crm_google_bridge_grid = connectorOut.nextBridgeGrid;
-        if (tool === "excel") cfgPatch.crm_excel_bridge_grid = connectorOut.nextBridgeGrid;
-      }
-      if (connectorOut.nextExcelCopyGrid) {
-        cfgPatch.crm_excel_copy_grid = connectorOut.nextExcelCopyGrid;
+      if (s4ExternalCrmReady) {
+        if (connectorOut.nextBridgeGrid) {
+          if (tool === "googlesheet") {
+            await saveExternalCrmGrid(supabase, ctx, "google_bridge", connectorOut.nextBridgeGrid);
+            cfgPatch.crm_google_bridge_grid = [];
+          }
+          if (tool === "excel") {
+            await saveExternalCrmGrid(supabase, ctx, "excel_bridge", connectorOut.nextBridgeGrid);
+            cfgPatch.crm_excel_bridge_grid = [];
+          }
+        }
+        if (connectorOut.nextExcelCopyGrid) {
+          await saveExternalCrmGrid(supabase, ctx, "excel_copy", connectorOut.nextExcelCopyGrid);
+          cfgPatch.crm_excel_copy_grid = [];
+        }
+      } else {
+        if (connectorOut.nextBridgeGrid) {
+          if (tool === "googlesheet") cfgPatch.crm_google_bridge_grid = connectorOut.nextBridgeGrid;
+          if (tool === "excel") cfgPatch.crm_excel_bridge_grid = connectorOut.nextBridgeGrid;
+        }
+        if (connectorOut.nextExcelCopyGrid) {
+          cfgPatch.crm_excel_copy_grid = connectorOut.nextExcelCopyGrid;
+        }
       }
       await saveConnectorConfigPatch(ctx, cfgPatch);
     }
@@ -2524,3 +2558,91 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     lastError: "",
   };
 }
+
+/**
+ * Loads normalized `pulse_external_crm_rows` (`google_bridge` | `excel_bridge` | `excel_copy`)
+ * in paginated batches ordered by `row_order` and returns a 2D array grid.
+ */
+export async function loadExternalCrmGrid(supabase, clientId, sourceKind) {
+  if (!supabase || !clientId || !sourceKind) return [];
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from("pulse_external_crm_rows")
+      .select("row_order, is_header, row_values")
+      .eq("client_id", clientId)
+      .eq("source_kind", sourceKind)
+      .order("row_order", { ascending: true })
+      .range(from, from + 999);
+    if (error) throw new Error(`pulse_external_crm_rows load failed: ${error.message}`);
+    if (!Array.isArray(data) || data.length === 0) break;
+    rows.push(...data);
+    if (data.length < 1000) break;
+  }
+  if (rows.length === 0) return [];
+  const maxOrder = rows.reduce((mx, r) => Math.max(mx, Number(r.row_order) || 0), 0);
+  const grid = Array.from({ length: maxOrder + 1 }, () => []);
+  for (const r of rows) {
+    const idx = Number(r.row_order);
+    if (Number.isInteger(idx) && idx >= 0) {
+      grid[idx] = Array.isArray(r.row_values) ? [...r.row_values] : [];
+    }
+  }
+  return grid;
+}
+
+/**
+ * Replaces `pulse_external_crm_rows` for `(clientId, sourceKind)` using typed
+ * `row_values` + sanitized `row_object` payloads and prunes truncated trailing rows.
+ */
+export async function saveExternalCrmGrid(supabase, ctx, sourceKind, grid = []) {
+  if (!supabase || !ctx?.clientId || !sourceKind) return;
+  const rows = Array.isArray(grid) ? grid : [];
+  const headers = Array.isArray(rows[0]) ? rows[0].map((h) => String(h ?? "").trim()) : [];
+  const nowIso = new Date().toISOString();
+
+  const payload = rows.map((r, rowOrder) => {
+    const vals = Array.isArray(r) ? [...r] : [];
+    const isHeader = rowOrder === 0;
+    const obj = Object.create(null);
+    if (!isHeader && headers.length > 0 && vals.length > 0) {
+      const limit = Math.min(headers.length, vals.length);
+      for (let c = 0; c < limit; c++) {
+        const hdr = headers[c];
+        if (!hdr || hdr === "__proto__" || hdr === "constructor" || hdr === "prototype") continue;
+        obj[hdr] = vals[c] ?? "";
+      }
+    }
+    const firstVal = !isHeader && vals.length > 0 && (typeof vals[0] === "string" || typeof vals[0] === "number")
+      ? String(vals[0]).trim().slice(0, 255)
+      : "";
+    return {
+      client_id: ctx.clientId,
+      client_name: ctx.clientName || "",
+      source_kind: sourceKind,
+      row_order: rowOrder,
+      is_header: isHeader,
+      external_row_id: firstVal,
+      row_values: vals,
+      row_object: { ...obj },
+      updated_at: nowIso,
+    };
+  });
+
+  for (let i = 0; i < payload.length; i += 500) {
+    const chunk = payload.slice(i, i + 500);
+    const { error } = await supabase
+      .from("pulse_external_crm_rows")
+      .upsert(chunk, { onConflict: "client_id,source_kind,row_order" });
+    if (error) throw new Error(`pulse_external_crm_rows upsert failed: ${error.message}`);
+  }
+
+  const { error: delErr } = await supabase
+    .from("pulse_external_crm_rows")
+    .delete()
+    .eq("client_id", ctx.clientId)
+    .eq("source_kind", sourceKind)
+    .gte("row_order", payload.length);
+  if (delErr) throw new Error(`pulse_external_crm_rows prune failed: ${delErr.message}`);
+}
+

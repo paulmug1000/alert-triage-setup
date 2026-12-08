@@ -284,7 +284,7 @@ export default function PerformanceTrajectoryChartRow({
                         fontSize="10"
                         fontWeight={tick === 0 ? "700" : "500"}
                         fill={tick === 0 ? "#1e293b" : "#64748b"}
-                        fontFamily="'Kumbh Sans', sans-serif"
+                        style={{ fontFamily: "var(--font-pulse-sans)" }}
                       >
                         {formatShortMoney(tick)}
                       </text>
@@ -395,7 +395,7 @@ export default function PerformanceTrajectoryChartRow({
                         fontSize="9"
                         fontWeight="700"
                         fill="#64748b"
-                        fontFamily="'Kumbh Sans', sans-serif"
+                        style={{ fontFamily: "var(--font-pulse-sans)" }}
                         letterSpacing="0.4px"
                       >
                         ACTUAL
@@ -418,7 +418,7 @@ export default function PerformanceTrajectoryChartRow({
                         fontSize="9"
                         fontWeight="700"
                         fill="#0047AB"
-                        fontFamily="'Kumbh Sans', sans-serif"
+                        style={{ fontFamily: "var(--font-pulse-sans)" }}
                         letterSpacing="0.4px"
                       >
                         FORECAST
@@ -605,7 +605,7 @@ export default function PerformanceTrajectoryChartRow({
                         fontSize="10"
                         fontWeight={isAct ? "600" : "500"}
                         fill={isAct ? "#1e293b" : "#64748b"}
-                        fontFamily="'Kumbh Sans', sans-serif"
+                        style={{ fontFamily: "var(--font-pulse-sans)" }}
                       >
                         {monthText}
                       </text>
@@ -636,7 +636,7 @@ export default function PerformanceTrajectoryChartRow({
                       zIndex: 10,
                       whiteSpace: "nowrap",
                       fontSize: "11px",
-                      fontFamily: "'Kumbh Sans', sans-serif",
+                      fontFamily: "var(--font-pulse-sans)",
                       minWidth: "160px",
                     }}
                   >
@@ -713,7 +713,7 @@ export default function PerformanceTrajectoryChartRow({
                   gap: "20px",
                   padding: "12px 14px 14px 14px",
                   fontSize: "11px",
-                  fontFamily: "'Kumbh Sans', sans-serif",
+                  fontFamily: "var(--font-pulse-sans)",
                   flexWrap: "wrap",
                 }}
               >

@@ -497,7 +497,7 @@ export default function CashflowView({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "'Kumbh Sans', sans-serif" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "1.5rem", width: "100%", fontFamily: "var(--font-pulse-sans)" }}>
       {/* Deep Dive Popover */}
       <DeepDivePopover
         isOpen={Boolean(activePopover?.isOpen)}
@@ -699,7 +699,7 @@ export default function CashflowView({
                   borderCollapse: "separate",
                   borderSpacing: 0,
                   fontSize: "13px",
-                  fontFamily: "'Kumbh Sans', sans-serif",
+                  fontFamily: "var(--font-pulse-sans)",
                 }}
               >
                 <colgroup>
@@ -764,7 +764,7 @@ export default function CashflowView({
                         fontSize: "11px",
                         letterSpacing: "0.8px",
                         textTransform: "uppercase",
-                        fontFamily: "'Kumbh Sans', sans-serif",
+                        fontFamily: "var(--font-pulse-sans)",
                       }}
                     >
                       <span style={{ position: "sticky", left: "14px", display: "inline-flex", alignItems: "center", gap: "8px" }}>
@@ -940,7 +940,7 @@ export default function CashflowView({
                         fontSize: "11px",
                         letterSpacing: "0.8px",
                         textTransform: "uppercase",
-                        fontFamily: "'Kumbh Sans', sans-serif",
+                        fontFamily: "var(--font-pulse-sans)",
                       }}
                     >
                       <span style={{ position: "sticky", left: "14px", display: "inline-flex", alignItems: "center", gap: "8px" }}>
@@ -1139,14 +1139,14 @@ export default function CashflowView({
                     letterSpacing: "0.8px",
                     textTransform: "uppercase",
                     color: "#64748b",
-                    fontFamily: "'Kumbh Sans', sans-serif",
+                    fontFamily: "var(--font-pulse-sans)",
                   }}
                 >
                   CASHFLOW TRAJECTORY
                 </div>
 
                 {/* Legend - Both Lines Solid */}
-                <div style={{ display: "flex", alignItems: "center", gap: "18px", fontSize: "11px", fontFamily: "'Kumbh Sans', sans-serif" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "18px", fontSize: "11px", fontFamily: "var(--font-pulse-sans)" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
                     <span
                       style={{
@@ -1216,7 +1216,7 @@ export default function CashflowView({
                           fontSize="16"
                           fontWeight="600"
                           fill="#64748b"
-                          fontFamily="'Kumbh Sans', sans-serif"
+                          style={{ fontFamily: "var(--font-pulse-sans)" }}
                         >
                           {formatShortMoney(yVal)}
                         </text>
@@ -1274,7 +1274,7 @@ export default function CashflowView({
                       fontSize="16"
                       fontWeight="600"
                       fill="#64748b"
-                      fontFamily="'Kumbh Sans', sans-serif"
+                      style={{ fontFamily: "var(--font-pulse-sans)" }}
                     >
                       {m}
                     </text>
@@ -1370,7 +1370,7 @@ export default function CashflowView({
                       display: "flex",
                       flexDirection: "column",
                       gap: "4px",
-                      fontFamily: "'Kumbh Sans', sans-serif",
+                      fontFamily: "var(--font-pulse-sans)",
                     }}
                   >
                     <div style={{ fontWeight: 700, color: "#e2e8f0", borderBottom: "1px solid rgba(255, 255, 255, 0.15)", paddingBottom: "2px" }}>

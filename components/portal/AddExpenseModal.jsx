@@ -74,7 +74,7 @@ export default function AddExpenseModal({ clientSheetId, clientName, onClose, on
         justifyContent: "center",
         padding: mobileViewport ? "8px" : "1rem",
         boxSizing: "border-box",
-        fontFamily: "'Kumbh Sans', sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
       }}
     >
       <div

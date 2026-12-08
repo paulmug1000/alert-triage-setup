@@ -409,7 +409,7 @@ export default function BudgetVarianceView({
 
   if (data && data.hasBudget === false) {
     return (
-      <div style={{ background: "#ffffff", borderRadius: "8px", padding: "3rem 2rem", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)", border: "1px solid #e2e8f0", textAlign: "center", fontFamily: "'Kumbh Sans', sans-serif" }}>
+      <div style={{ background: "#ffffff", borderRadius: "8px", padding: "3rem 2rem", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)", border: "1px solid #e2e8f0", textAlign: "center", fontFamily: "var(--font-pulse-sans)" }}>
         <h3 style={{ color: "#0047AB", fontWeight: 700, margin: "0 0 8px 0" }}>No budget configured</h3>
         <p style={{ color: "#64748b", maxWidth: "460px", margin: "0 auto" }}>This client does not have budget tracking enabled.</p>
       </div>
@@ -647,7 +647,7 @@ export default function BudgetVarianceView({
     cursor: "pointer",
     outline: "none",
     fontWeight: 600,
-    fontFamily: "'Kumbh Sans', sans-serif",
+    fontFamily: "var(--font-pulse-sans)",
   };
 
   const handleDownloadCSV = () => {
@@ -682,7 +682,7 @@ export default function BudgetVarianceView({
       {/* Action Bar Header */}
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px" }}>
         <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-          <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "'Kumbh Sans', sans-serif" }}>
+          <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)" }}>
             Budget variance analysis
           </h2>
           <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
@@ -870,7 +870,7 @@ export default function BudgetVarianceView({
                 borderSpacing: 0,
                 tableLayout: "fixed",
                 fontSize: viewMode === "fy" ? "11px" : "12px",
-                fontFamily: "'Kumbh Sans', sans-serif",
+                fontFamily: "var(--font-pulse-sans)",
               }}
             >
               <thead>

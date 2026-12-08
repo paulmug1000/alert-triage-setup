@@ -2747,7 +2747,7 @@ export default function OutgoingsView({
               padding: "24px",
               width: "min(94vw, 440px)",
               boxShadow: "0 20px 50px -10px rgba(0, 0, 0, 0.25)",
-              fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+              fontFamily: "var(--font-pulse-sans)",
             }}
           >
             <div style={{ display: "flex", alignItems: "flex-start", gap: "12px", marginBottom: "16px" }}>
@@ -2899,7 +2899,7 @@ export default function OutgoingsView({
               padding: "24px",
               width: "min(94vw, 440px)",
               boxShadow: "0 20px 50px -10px rgba(0, 0, 0, 0.25)",
-              fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+              fontFamily: "var(--font-pulse-sans)",
             }}
           >
             <h3 style={{ margin: "0 0 8px", fontSize: "16px", fontWeight: "700", color: "#1e293b" }}>

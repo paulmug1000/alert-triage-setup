@@ -204,7 +204,7 @@ export function MonthViewSkeleton() {
             color: "#64748b",
             fontSize: "13px",
             fontWeight: 500,
-            fontFamily: "'Kumbh Sans', sans-serif",
+            fontFamily: "var(--font-pulse-sans)",
           }}
         >
           <span
@@ -748,7 +748,7 @@ const PMA_PAGE_CONTAINER_STYLE = {
   margin: "0 auto",
   padding: "24px 32px 60px",
   boxSizing: "border-box",
-  fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+  fontFamily: "var(--font-pulse-sans)",
 };
 
 function PmaPageSkeletonShell({ children, style = {} }) {
@@ -2091,7 +2091,7 @@ export function PmaTransitionSkeleton({ user = null, targetNav = "home", clientN
     <div
       data-pulse-skeleton="true"
       style={{
-        fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
         minHeight: "100vh",
         background: "#f8fafc",
       }}

@@ -50,7 +50,7 @@ export default class ErrorBoundary extends React.Component {
           margin: "2rem auto",
           textAlign: "center",
           boxShadow: "0 1px 4px rgba(15, 23, 42, 0.06)",
-          fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+          fontFamily: "var(--font-pulse-sans)",
         }}
       >
         <div

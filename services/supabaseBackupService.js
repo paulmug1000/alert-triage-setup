@@ -102,6 +102,7 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "accounting_invoices", domain: "master" },
   { table: "accounting_direct_costs", domain: "master" },
   { table: "accounting_pl_lines", domain: "master" },
+  { table: "pulse_external_crm_rows", domain: "master", optionalTable: true },
   { table: "pulse_master_sync_configs", domain: "master" },
   { table: "pulse_sheet_bridge_baselines", domain: "master", optionalTable: true },
   { table: "pulse_automation_logs", domain: "master" },
@@ -109,6 +110,8 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   // Recon domain
   { table: "bank_recon_periods", domain: "recon" },
   { table: "bank_recon_items", domain: "recon" },
+  { table: "pulse_bank_recon_breakdowns", domain: "recon", optionalTable: true },
+  { table: "pulse_pl_adjustments", domain: "recon", optionalTable: true },
   { table: "bank_recon_learning_map", domain: "recon" },
   { table: "pulse_recon_configs", domain: "recon" },
   // Client domain (parent entities before child & cross-domain FK tables)

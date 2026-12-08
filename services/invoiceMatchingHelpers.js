@@ -164,8 +164,8 @@ export function buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule
     const kind = String(row.record_kind || "invoice").trim().toLowerCase();
     if (kind === "revenue_line" || kind === "credit_note") continue;
 
-    const rawRow = Array.isArray(row.raw_row) ? row.raw_row : null;
-    const rawNo = String(row.invoice_number ?? rawRow?.[5] ?? "").replace(/^'/, "").trim();
+    const rawRow = Array.isArray(row.raw_row) && row.raw_row.length > 0 ? row.raw_row : null;
+    const rawNo = String((row.invoice_number ?? rawRow?.[5]) || "").replace(/^'/, "").trim();
     if (!rawNo) continue;
 
     const rateVal = row.currency_rate ?? rawRow?.[12];
@@ -173,10 +173,10 @@ export function buildInvoiceMetaLookupFromMasterBundle_(masterBundle, formatRule
     const subTotalGbp = round2_(parseMoney_(row.sub_total ?? rawRow?.[18]) / rate);
     const rechargedGbp = round2_(parseMoney_(row.recharged_amount ?? rawRow?.[17]) / rate);
     const entry = {
-      externalId: String(row.external_id ?? rawRow?.[0] ?? "").trim(),
+      externalId: String((row.external_id ?? rawRow?.[0]) || "").trim(),
       invoiceNumber: rawNo,
-      contactName: String(row.contact_name ?? rawRow?.[1] ?? "").trim(),
-      rawStatus: String(row.status ?? rawRow?.[15] ?? "").trim(),
+      contactName: String((row.contact_name ?? rawRow?.[1]) || "").trim(),
+      rawStatus: String((row.status ?? rawRow?.[15]) || "").trim(),
       subTotal: subTotalGbp,
       rechargedAmount: rechargedGbp,
       sentDate: row.issue_date ?? rawRow?.[6] ?? "",

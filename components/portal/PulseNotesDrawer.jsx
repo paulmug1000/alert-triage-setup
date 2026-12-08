@@ -1012,7 +1012,7 @@ export default function PulseNotesDrawer({
           boxShadow: "-10px 0 30px rgba(15, 23, 42, 0.18)",
           display: "flex",
           flexDirection: "column",
-          fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+          fontFamily: "var(--font-pulse-sans)",
         }}
       >
         <div

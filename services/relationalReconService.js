@@ -25,7 +25,8 @@ import {
   hashTabNameToSheetId_,
 } from "./masterEngineService.js";
 import { compactGrid2D } from "./utils/sheetPrimitives.js";
-import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { formatCellForDisplay, dateToSerial } from "./utils/sheetValueUtils.js";
+import { checkStage4SchemaStatus } from "./stage4SchemaStatus.js";
 import { tokenizeText, VALID_RECON_CATEGORIES } from "./bankTransactionsService.js";
 import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransactionsMerge.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered } from "./userPermissions.js";
@@ -37,6 +38,10 @@ import {
   sanitizeReconTemplateCloneGrid,
   hydrateLiveReconPeriodGridForClient,
 } from "./relationalReconLiveService.js";
+import {
+  CASHFLOW_ONLY_RECON_CATEGORIES,
+  isInvalidPlExpenseLabel,
+} from "./utils/plCategoryHelpers.js";
 
 export const RECON_CONFIG_TABS = ["PLAdds", "Data", "KeyInfo", "Template"];
 
@@ -66,6 +71,13 @@ export function isManagedReconTab(tabName) {
 export function isReconPeriodComplete(period) {
   if (!period || typeof period !== "object") return false;
   if (period.is_complete === true) return true;
+  if (
+    period.completion_value !== undefined &&
+    period.completion_value !== null &&
+    String(period.completion_value).trim().toUpperCase() === "TRUE"
+  ) {
+    return true;
+  }
   const raw = period.raw_cr2 && typeof period.raw_cr2 === "object" ? period.raw_cr2.value : period.raw_cr2;
   return raw === true || String(raw ?? "").trim().toUpperCase() === "TRUE";
 }
@@ -310,7 +322,7 @@ export function parseReconPeriodTab({
     }
   }
 
-  // 3. Breakdowns (Revenue Z4:AR104, Contractors AT4:BL44, Direct Costs AT48:BK88)
+  // 3. Breakdowns (Revenue Z4:AR.., Contractors AT4:BL44, Direct Costs AT48:BK..)
   const extractRangeSlice = (rStart, rEnd, cStart, cEnd) => {
     const out = [];
     for (let r = rStart; r <= rEnd && r < grid.length; r++) {
@@ -323,15 +335,21 @@ export function parseReconPeriodTab({
     }
     return out;
   };
+  const revEndR = Math.max(103, grid.length - 1);
+  const dcEndR = Math.max(87, grid.length - 1);
+  const fullRevenueBreakdowns = extractRangeSlice(3, revEndR, 25, 43);
+  const fullContractorsBreakdowns = extractRangeSlice(3, 43, 45, 63);
+  const fullDirectCostsBreakdowns = extractRangeSlice(47, dcEndR, 45, 62);
   const breakdownsJson = {
-    revenue: extractRangeSlice(3, 103, 25, 43),
-    contractors: extractRangeSlice(3, 43, 45, 63),
-    directCosts: extractRangeSlice(47, 87, 45, 62),
+    revenue: fullRevenueBreakdowns,
+    contractors: fullContractorsBreakdowns,
+    directCosts: fullDirectCostsBreakdowns,
   };
 
-  // 4. P&L Adds CZ3:DA120 (rows 2..119, cols 103..104)
+  // 4. P&L Adds CZ3:DA.. (rows 2..119+, cols 103..104)
+  const plAddsEndR = Math.max(119, grid.length - 1);
   const plAddsJson = [];
-  for (let r = 2; r <= 119 && r < grid.length; r++) {
+  for (let r = 2; r <= plAddsEndR && r < grid.length; r++) {
     const row = grid[r] || [];
     const acc = str_(row[103]);
     const amt = row[104] ?? "";
@@ -403,6 +421,8 @@ export function parseReconPeriodTab({
         vat_applies: "No",
         is_new: isNew,
         is_excluded: false,
+        is_non_cash: false,
+        cp_flag_value: null,
         matched_cell_coord: "",
         is_resolved: false,
         metadata: {},
@@ -460,6 +480,8 @@ export function parseReconPeriodTab({
           vat_applies: vatApplies,
           is_new: false,
           is_excluded: false,
+          is_non_cash: Boolean(isNonCashFlag),
+          cp_flag_value: rawCpVal !== undefined && rawCpVal !== "" && rawCpVal !== null ? String(rawCpVal) : null,
           matched_cell_coord: "",
           is_resolved: false,
           metadata: isNonCashFlag ? { isNonCash: true } : {},
@@ -478,6 +500,12 @@ export function parseReconPeriodTab({
     iso_month: isoMonth,
     accounting_platform: accountingPlatform,
     is_complete: isComplete,
+    platform_tag: rawDa1 || null,
+    completion_value: rawCr2 !== undefined && rawCr2 !== null && rawCr2 !== "" ? String(rawCr2) : null,
+    header_meta: {
+      hasDa1,
+      headerRows,
+    },
     actuals_summary: actualsSummary,
     comparisons_json: comparisonsJson,
     breakdowns_json: breakdownsJson,
@@ -495,13 +523,51 @@ export function parseReconPeriodTab({
     updated_at: nowIso,
   };
 
-  return { periodRow, items };
+  const breakdownRows = [];
+  const pushBdKind = (kind, arr) => {
+    for (let i = 0; i < (arr || []).length; i++) {
+      const entry = arr[i];
+      breakdownRows.push({
+        client_id: clientId,
+        client_name: clientName,
+        month_key: cleanMonthKey,
+        breakdown_kind: kind,
+        line_order: i,
+        source_row_num: Number.isInteger(Number(entry?.rowNum)) ? Number(entry.rowNum) : null,
+        cells_json: Array.isArray(entry?.cells) ? entry.cells : [],
+        updated_at: nowIso,
+      });
+    }
+  };
+  pushBdKind("revenue", fullRevenueBreakdowns);
+  pushBdKind("contractors", fullContractorsBreakdowns);
+  pushBdKind("direct_costs", fullDirectCostsBreakdowns);
+
+  const periodYm = /^\d{4}-\d{2}/.test(isoMonth) ? isoMonth.slice(0, 7) : "";
+  const plAdjustmentRows = plAddsJson.map((entry, idx) => ({
+    client_id: clientId,
+    client_name: clientName,
+    month_key: cleanMonthKey,
+    period_ym: periodYm,
+    line_order: idx,
+    account_name: String(entry?.accountName ?? "").trim(),
+    amount: Math.round(num_(entry?.amount) * 100) / 100,
+    raw_amount: entry?.amount ?? null,
+    updated_at: nowIso,
+  }));
+
+  return { periodRow, items, breakdownRows, plAdjustmentRows };
 }
 
 export function projectReconPeriodToGrid(period, items = []) {
   if (!period) return [];
   const frame = period.period_frame && typeof period.period_frame === "object" ? period.period_frame : {};
-  const headerRows = Array.isArray(frame.headerRows) ? frame.headerRows : [];
+  const headerRows =
+    Array.isArray(frame.headerRows) && frame.headerRows.length > 0
+      ? frame.headerRows
+      : Array.isArray(period.header_meta?.headerRows)
+        ? period.header_meta.headerRows
+        : [];
   const sparseCells = Array.isArray(frame.sparseCells) ? frame.sparseCells : [];
 
   let maxRow = Math.max(Number(period.row_count) || 0, headerRows.length, 2);
@@ -527,22 +593,83 @@ export function projectReconPeriodToGrid(period, items = []) {
     grid[r][c] = v;
   }
 
+  if (period.platform_tag && (!grid[0] || grid[0][104] === undefined || grid[0][104] === "")) {
+    while (grid.length <= 0) grid.push([]);
+    while (grid[0].length <= 104) grid[0].push("");
+    grid[0][104] = period.platform_tag;
+  }
+  if (
+    (period.completion_value !== undefined && period.completion_value !== null && period.completion_value !== "") ||
+    period.is_complete !== undefined
+  ) {
+    while (grid.length <= 1) grid.push([]);
+    while (grid[1].length <= 95) grid[1].push("");
+    if (grid[1][95] === undefined || grid[1][95] === "") {
+      grid[1][95] =
+        period.completion_value ??
+        (period.raw_cr2 && Object.prototype.hasOwnProperty.call(period.raw_cr2, "value")
+          ? period.raw_cr2.value
+          : Boolean(period.is_complete));
+    }
+  }
+
   for (const it of items || []) {
     const r0 = Number(it.row_index) - 1;
     if (!Number.isInteger(r0) || r0 < 0) continue;
-    const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
+    const hasRaw = Array.isArray(it.raw_row) && it.raw_row.length > 0;
     if (it.item_type === "reconciled" && r0 >= 2) {
+      const raw = hasRaw
+        ? it.raw_row
+        : [
+            "",
+            it.txn_date || "",
+            it.account_name || "",
+            it.payee || "",
+            it.particulars || "",
+            "",
+            it.reference || "",
+            "",
+            Number(it.out_amount) || "",
+            Number(it.in_amount) || "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "",
+            it.category || "",
+          ];
       while (grid.length <= r0) grid.push([]);
       for (let c = 0; c < raw.length && c <= 16; c++) {
         while (grid[r0].length <= c) grid[r0].push("");
         grid[r0][c] = raw[c];
       }
     } else if (it.item_type === "unreconciled" && r0 >= 3) {
+      const raw = hasRaw
+        ? it.raw_row
+        : [
+            it.account_name || "",
+            it.is_non_cash || it.metadata?.isNonCash ? "Non-cash" : "",
+            it.txn_date || "",
+            it.payee || "",
+            it.particulars || "",
+            (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
+            "",
+            "",
+            "",
+            it.category || "",
+            it.vat_applies || "No",
+          ];
       while (grid.length <= r0) grid.push([]);
       for (let c = 0; c < raw.length && c <= 10; c++) {
         const destC = 81 + c;
         while (grid[r0].length <= destC) grid[r0].push("");
         grid[r0][destC] = raw[c];
+      }
+      const cpFlag = it.cp_flag_value ?? it.raw_cp?.value;
+      if (cpFlag !== undefined && cpFlag !== null && cpFlag !== "" && (!hasRaw || it.raw_row.length <= 12)) {
+        while (grid[r0].length <= 93) grid[r0].push("");
+        grid[r0][93] = cpFlag;
       }
     }
   }
@@ -579,11 +706,11 @@ export function computeReconLearningMapFromItems({
     if (rowIdx < 3 || rowIdx > 150) continue; // Matches A3:Q150 verbatim
 
     const r = Array.isArray(it.raw_row) ? it.raw_row : [];
-    const cat = String(r[16] || it.category || "").trim();
+    const cat = String((r.length > 16 && r[16]) || it.category || "").trim();
     if (!cat || !VALID_RECON_CATEGORIES.includes(cat)) continue;
 
-    const outVal = r.length > 8 ? parseFloat(r[8]) || 0 : Number(it.out_amount) || 0;
-    const inVal = r.length > 9 ? parseFloat(r[9]) || 0 : Number(it.in_amount) || 0;
+    const outVal = r.length > 8 && r[8] !== "" && r[8] !== undefined ? parseFloat(r[8]) || 0 : Number(it.out_amount) || 0;
+    const inVal = r.length > 9 && r[9] !== "" && r[9] !== undefined ? parseFloat(r[9]) || 0 : Number(it.in_amount) || 0;
     if (outVal === 0 && inVal === 0) continue;
     if (outVal > 0 && inVal === 0 && cat === "Revenue") continue;
     if (
@@ -761,9 +888,24 @@ function headerCellToMonthKey_(val) {
 }
 
 /**
+ * Returns true if `grid` has a valid PLAdds row-0 header with at least one
+ * recognizable month column at index >= 1.
+ */
+export function hasValidPlAddsHeaderRow(grid) {
+  if (!Array.isArray(grid) || grid.length === 0 || !Array.isArray(grid[0])) return false;
+  const headerRow = grid[0];
+  for (let c = 1; c < headerRow.length; c++) {
+    if (headerCellToMonthKey_(headerRow[c])) return true;
+  }
+  return false;
+}
+
+/**
  * Rebuilds the `PLAdds` summary grid from `bank_recon_periods.pl_adds_json` (`CZ3:DA120`).
  * Only overwrites month columns whose period row has populated `pl_adds_json` or `col_count >= 104`,
  * preserving legacy pre-CZ:DA (`col_count < 104` with `pl_adds_json = []`) columns intact.
+ * If `plAddsGrid` is empty or has a broken/missing header row (e.g. `#REF!`), synthesizes a
+ * clean `PLAdds` grid from valid non-zero `pl_adds_json` entries across `periods`.
  */
 export function rebuildReconPlAddsGridFromPeriods({
   plAddsGrid = [],
@@ -771,7 +913,6 @@ export function rebuildReconPlAddsGridFromPeriods({
   periods = [],
 } = {}) {
   const baseGrid = Array.isArray(plAddsGrid) ? plAddsGrid.map((r) => (Array.isArray(r) ? [...r] : [])) : [];
-  if (baseGrid.length === 0) return [];
 
   const periodByMonth = new Map();
   for (const p of periods || []) {
@@ -785,7 +926,67 @@ export function rebuildReconPlAddsGridFromPeriods({
     const mk = headerCellToMonthKey_(headerRow[c]);
     if (mk) colToMonth.set(c, mk);
   }
-  if (colToMonth.size === 0) return compactGrid2D(baseGrid);
+  if (colToMonth.size === 0) {
+    const byMonth = new Map();
+    for (const [mk, p] of periodByMonth.entries()) {
+      if (!/^\d{4}$/.test(mk)) continue;
+      const hasModernPlAdds =
+        (Array.isArray(p?.pl_adds_json) && p.pl_adds_json.length > 0) ||
+        Number(p?.col_count || 0) >= 104;
+      if (!hasModernPlAdds) continue;
+      for (const entry of p?.pl_adds_json || []) {
+        const cat = str_(entry?.accountName);
+        if (!cat || cat.startsWith("#") || isInvalidPlExpenseLabel(cat)) continue;
+        const low = cat.toLowerCase();
+        if (CASHFLOW_ONLY_RECON_CATEGORIES.has(low)) continue;
+        const amt = num_(entry?.amount);
+        if (Math.abs(amt) <= 1e-9) continue;
+        if (!byMonth.has(mk)) byMonth.set(mk, []);
+        byMonth.get(mk).push({ accountName: cat, amount: amt });
+      }
+    }
+    if (byMonth.size > 0) {
+      const allMonths = [...byMonth.keys()].sort();
+      const synthHeader = ["Category"];
+      for (const mk of allMonths) {
+        const yy = Number(mk.slice(0, 2));
+        const mm = Number(mk.slice(2, 4));
+        const fullYear = yy < 50 ? 2000 + yy : 1900 + yy;
+        synthHeader.push(dateToSerial(new Date(Date.UTC(fullYear, mm - 1, 1))));
+      }
+      const orderedCats = [];
+      const catLowerSet = new Set();
+      for (const mk of allMonths) {
+        for (const e of byMonth.get(mk) || []) {
+          const low = e.accountName.toLowerCase();
+          if (catLowerSet.has(low)) continue;
+          catLowerSet.add(low);
+          orderedCats.push(e.accountName);
+        }
+      }
+      if (orderedCats.length > 0) {
+        const synthGrid = [synthHeader];
+        const colSums = new Array(allMonths.length).fill(0);
+        for (const cat of orderedCats) {
+          const row = [cat];
+          const catLow = cat.toLowerCase();
+          for (let mIdx = 0; mIdx < allMonths.length; mIdx++) {
+            let sum = 0;
+            for (const e of byMonth.get(allMonths[mIdx]) || []) {
+              if (e.accountName.toLowerCase() === catLow) sum += e.amount;
+            }
+            const rounded = Math.round(sum * 100) / 100;
+            row.push(rounded);
+            colSums[mIdx] += rounded;
+          }
+          synthGrid.push(row);
+        }
+        synthGrid.push(["[Total for month]", ...colSums.map((s) => Math.round(s * 100) / 100)]);
+        return compactGrid2D(synthGrid);
+      }
+    }
+    return baseGrid.length === 0 ? [] : compactGrid2D(baseGrid);
+  }
 
   let totalRowIdx = -1;
   const existingCatRows = new Set();
@@ -863,6 +1064,94 @@ export function rebuildReconPlAddsGridFromPeriods({
   return compactGrid2D(baseGrid);
 }
 
+/**
+ * Reconstructs the 2D `PLAdds` matrix purely from normalized `pulse_pl_adjustments`
+ * rows when `plAddsGridFallback` (`pulse_recon_configs.pl_adds_grid`) is empty, or
+ * merges normalized periods cleanly on top of any existing `PLAdds` grid.
+ */
+export function buildPlAddsGridFromAdjustments({
+  plAdjustments = [],
+  plAddsGridFallback = [],
+  dataGrid = [],
+  periods = [],
+} = {}) {
+  const byMonth = new Map();
+  for (const adj of plAdjustments || []) {
+    const mk = str_(adj?.month_key);
+    if (!mk) continue;
+    if (!byMonth.has(mk)) byMonth.set(mk, []);
+    byMonth.get(mk).push({
+      accountName: str_(adj?.account_name),
+      amount: adj?.raw_amount !== null && adj?.raw_amount !== undefined ? adj.raw_amount : (adj?.amount ?? 0),
+    });
+  }
+
+  if (Array.isArray(plAddsGridFallback) && plAddsGridFallback.length > 0) {
+    const mergedPeriods = new Map();
+    for (const p of periods || []) {
+      const mk = str_(p?.month_key);
+      if (mk) mergedPeriods.set(mk, p);
+    }
+    for (const [mk, entries] of byMonth.entries()) {
+      const prev = mergedPeriods.get(mk) || { month_key: mk, col_count: 105 };
+      if (!Array.isArray(prev.pl_adds_json) || prev.pl_adds_json.length === 0) {
+        mergedPeriods.set(mk, { ...prev, pl_adds_json: entries, col_count: Math.max(Number(prev.col_count) || 0, 105) });
+      }
+    }
+    return rebuildReconPlAddsGridFromPeriods({
+      plAddsGrid: plAddsGridFallback,
+      dataGrid,
+      periods: [...mergedPeriods.values()],
+    });
+  }
+
+  const allMonths = [...new Set([...byMonth.keys(), ...(periods || []).map((p) => str_(p?.month_key)).filter(Boolean)])]
+    .filter((mk) => /^\d{4}$/.test(mk))
+    .sort();
+  if (allMonths.length === 0 || byMonth.size === 0) return [];
+
+  const headerRow = ["Category"];
+  for (const mk of allMonths) {
+    const yy = Number(mk.slice(0, 2));
+    const mm = Number(mk.slice(2, 4));
+    const fullYear = yy < 50 ? 2000 + yy : 1900 + yy;
+    headerRow.push(dateToSerial(new Date(Date.UTC(fullYear, mm - 1, 1))));
+  }
+
+  const orderedCats = [];
+  const catLowerSet = new Set();
+  for (const mk of allMonths) {
+    for (const e of byMonth.get(mk) || []) {
+      const cat = str_(e.accountName);
+      if (!cat) continue;
+      const low = cat.toLowerCase();
+      if (low === "[total for month]" || catLowerSet.has(low)) continue;
+      catLowerSet.add(low);
+      orderedCats.push(cat);
+    }
+  }
+  if (orderedCats.length === 0) return [];
+
+  const grid = [headerRow];
+  const colSums = new Array(allMonths.length).fill(0);
+  for (const cat of orderedCats) {
+    const row = [cat];
+    const catLow = cat.toLowerCase();
+    for (let mIdx = 0; mIdx < allMonths.length; mIdx++) {
+      let sum = 0;
+      for (const e of byMonth.get(allMonths[mIdx]) || []) {
+        if (str_(e.accountName).toLowerCase() === catLow) sum += num_(e.amount);
+      }
+      const rounded = Math.round(sum * 100) / 100;
+      row.push(rounded);
+      colSums[mIdx] += rounded;
+    }
+    grid.push(row);
+  }
+  grid.push(["[Total for month]", ...colSums.map((s) => Math.round(s * 100) / 100)]);
+  return compactGrid2D(grid);
+}
+
 async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) {
   const schema = await checkPhase4ReconSchemaStatus();
   if (!schema.schemaReady) return null;
@@ -926,9 +1215,13 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
     if (p?.month_key) updatedPeriodByMonth.set(p.month_key, p);
   }
 
+  const s4Status = await checkStage4SchemaStatus({ supabase });
+
   if (targetMonths.length > 0) {
     const periodRows = [];
     const parsedByMonth = new Map();
+    const bdByMonth = new Map();
+    const plAdjByMonth = new Map();
     for (const mKey of targetMonths) {
       const rec = byTab.get(mKey);
       const parsed = parseReconPeriodTab({
@@ -938,9 +1231,21 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
         grid: Array.isArray(rec?.values_grid) ? compactGrid2D(rec.values_grid) : [],
         notesGrid: rec?.notes_grid || {},
       });
-      periodRows.push(parsed.periodRow);
+      if (s4Status?.reconNormalizedReady) {
+        periodRows.push(parsed.periodRow);
+      } else {
+        const {
+          platform_tag: _pt,
+          completion_value: _cv,
+          header_meta: _hm,
+          ...legacyPeriodRow
+        } = parsed.periodRow;
+        periodRows.push(legacyPeriodRow);
+      }
       updatedPeriodByMonth.set(mKey, parsed.periodRow);
       parsedByMonth.set(mKey, parsed.items);
+      bdByMonth.set(mKey, parsed.breakdownRows || []);
+      plAdjByMonth.set(mKey, parsed.plAdjustmentRows || []);
     }
 
     const periodIdByMonth = new Map();
@@ -962,7 +1267,21 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
       const pid = periodIdByMonth.get(mKey) || null;
       const keepSet = new Set();
       for (const it of parsedByMonth.get(mKey) || []) {
-        itemsToUpsert.push({ ...it, period_id: pid });
+        const rowPayload = s4Status?.reconNormalizedReady
+          ? { ...it, period_id: pid }
+          : (() => {
+              const {
+                is_non_cash: _inc,
+                cp_flag_value: _cpv,
+                matched_entity_type: _met,
+                matched_entity_id: _mei,
+                matched_metric_key: _mmk,
+                matched_period_ym: _mpy,
+                ...legacyIt
+              } = it;
+              return { ...legacyIt, period_id: pid };
+            })();
+        itemsToUpsert.push(rowPayload);
         keepSet.add(`${it.item_type}::${it.row_index}`);
         if (it.item_type === "reconciled") totalReconciled++;
         else totalUnreconciled++;
@@ -996,6 +1315,85 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
         .delete()
         .in("id", staleItemIds.slice(i, i + 200));
       if (delErr) throw new Error(`bank_recon_items delete failed: ${delErr.message}`);
+    }
+
+    if (s4Status?.reconNormalizedReady) {
+      const bdToUpsert = [];
+      const keepBdKeys = new Set();
+      const plAdjToUpsert = [];
+      const keepPlAdjKeys = new Set();
+
+      for (const mKey of targetMonths) {
+        const pid = periodIdByMonth.get(mKey) || null;
+        for (const bd of bdByMonth.get(mKey) || []) {
+          bdToUpsert.push({ ...bd, period_id: pid });
+          keepBdKeys.add(`${bd.month_key}::${bd.breakdown_kind}::${bd.line_order}`);
+        }
+        for (const adj of plAdjByMonth.get(mKey) || []) {
+          plAdjToUpsert.push(adj);
+          keepPlAdjKeys.add(`${adj.month_key}::${adj.line_order}`);
+        }
+      }
+
+      if (bdToUpsert.length > 0) {
+        await upsertInChunks_(
+          supabase,
+          "pulse_bank_recon_breakdowns",
+          bdToUpsert,
+          "client_id,month_key,breakdown_kind,line_order"
+        );
+      }
+      const existingBd = [];
+      for (let from = 0; ; from += 1000) {
+        const { data: bdPage, error: bdReadErr } = await supabase
+          .from("pulse_bank_recon_breakdowns")
+          .select("id, month_key, breakdown_kind, line_order")
+          .eq("client_id", ctx.clientId)
+          .in("month_key", targetMonths)
+          .order("line_order", { ascending: true })
+          .order("id", { ascending: true })
+          .range(from, from + 999);
+        if (bdReadErr) throw new Error(`pulse_bank_recon_breakdowns query failed: ${bdReadErr.message}`);
+        if (!Array.isArray(bdPage) || bdPage.length === 0) break;
+        existingBd.push(...bdPage);
+        if (bdPage.length < 1000) break;
+      }
+      const staleBdIds = existingBd
+        .filter((r) => !keepBdKeys.has(`${r.month_key}::${r.breakdown_kind}::${r.line_order}`))
+        .map((r) => r.id);
+      for (let i = 0; i < staleBdIds.length; i += 200) {
+        const { error: delBdErr } = await supabase
+          .from("pulse_bank_recon_breakdowns")
+          .delete()
+          .in("id", staleBdIds.slice(i, i + 200));
+        if (delBdErr) throw new Error(`pulse_bank_recon_breakdowns delete failed: ${delBdErr.message}`);
+      }
+
+      if (plAdjToUpsert.length > 0) {
+        await upsertInChunks_(
+          supabase,
+          "pulse_pl_adjustments",
+          plAdjToUpsert,
+          "client_id,month_key,line_order"
+        );
+      }
+      const existingAdj = await fetchAllSelectByClientId_(
+        supabase,
+        "pulse_pl_adjustments",
+        "id, month_key, line_order",
+        ctx.clientId,
+        { month_key: targetMonths }
+      );
+      const staleAdjIds = existingAdj
+        .filter((r) => !keepPlAdjKeys.has(`${r.month_key}::${r.line_order}`))
+        .map((r) => r.id);
+      for (let i = 0; i < staleAdjIds.length; i += 200) {
+        const { error: delAdjErr } = await supabase
+          .from("pulse_pl_adjustments")
+          .delete()
+          .in("id", staleAdjIds.slice(i, i + 200));
+        if (delAdjErr) throw new Error(`pulse_pl_adjustments delete failed: ${delAdjErr.message}`);
+      }
     }
   }
 
@@ -1396,6 +1794,7 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { targ
   }
 
   const supabase = getSupabaseAdmin();
+
   const [cfgRes, periods, items, learningRows] = await Promise.all([
     supabase
       .from("pulse_recon_configs")
@@ -1414,8 +1813,89 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { targ
     throw new Error(`pulse_recon_configs load failed (${ctx.clientName}): ${cfgRes.error.message}`);
   }
 
+  const s4Status = await checkStage4SchemaStatus({ supabase });
+
+  const loadPaginatedBreakdowns = async () => {
+    if (!s4Status?.reconNormalizedReady) return [];
+    const out = [];
+    for (let from = 0; ; from += 1000) {
+      let q = supabase
+        .from("pulse_bank_recon_breakdowns")
+        .select("*")
+        .eq("client_id", ctx.clientId);
+      if (isScoped) q = q.in("month_key", cleanTargets);
+      const { data, error } = await q
+        .order("line_order", { ascending: true })
+        .order("id", { ascending: true })
+        .range(from, from + 999);
+      if (error) throw new Error(`pulse_bank_recon_breakdowns query failed: ${error.message}`);
+      if (!Array.isArray(data) || data.length === 0) break;
+      out.push(...data);
+      if (data.length < 1000) break;
+    }
+    return out;
+  };
+
+  const [breakdownRows, plAdjustmentRows] = s4Status?.reconNormalizedReady
+    ? await Promise.all([
+        loadPaginatedBreakdowns(),
+        isScoped
+          ? fetchAllSelectByClientId_(supabase, "pulse_pl_adjustments", "*", ctx.clientId, { month_key: cleanTargets })
+          : fetchAllRowsByClientId_(supabase, "pulse_pl_adjustments", ctx.clientId, "line_order"),
+      ])
+    : [[], []];
+
+  const breakdownsByMonth = new Map();
+  for (const b of breakdownRows || []) {
+    if (!b?.month_key) continue;
+    if (!breakdownsByMonth.has(b.month_key)) {
+      breakdownsByMonth.set(b.month_key, { revenue: [], contractors: [], directCosts: [] });
+    }
+    const bucket = breakdownsByMonth.get(b.month_key);
+    const kindKey =
+      b.breakdown_kind === "direct_costs"
+        ? "directCosts"
+        : b.breakdown_kind === "contractors"
+          ? "contractors"
+          : "revenue";
+    bucket[kindKey].push({
+      rowNum: b.source_row_num ?? (Number(b.line_order) || 0) + 1,
+      cells: Array.isArray(b.cells_json) ? b.cells_json : [],
+    });
+  }
+
+  const plAdjustmentsByMonth = new Map();
+  for (const adj of plAdjustmentRows || []) {
+    if (!adj?.month_key) continue;
+    if (!plAdjustmentsByMonth.has(adj.month_key)) plAdjustmentsByMonth.set(adj.month_key, []);
+    plAdjustmentsByMonth.get(adj.month_key).push(adj);
+  }
+
   const periodByMonth = new Map();
   for (const p of periods) {
+    const bdNormalized = breakdownsByMonth.get(p.month_key);
+    if (bdNormalized) {
+      const existingBd = p.breakdowns_json && typeof p.breakdowns_json === "object" ? p.breakdowns_json : {};
+      const nextBd = { ...existingBd };
+      if (!Array.isArray(nextBd.revenue) || bdNormalized.revenue.length > nextBd.revenue.length) {
+        nextBd.revenue = bdNormalized.revenue;
+      }
+      if (!Array.isArray(nextBd.contractors) || bdNormalized.contractors.length > nextBd.contractors.length) {
+        nextBd.contractors = bdNormalized.contractors;
+      }
+      if (!Array.isArray(nextBd.directCosts) || bdNormalized.directCosts.length > nextBd.directCosts.length) {
+        nextBd.directCosts = bdNormalized.directCosts;
+      }
+      p.breakdowns_json = nextBd;
+    }
+    const adjList = plAdjustmentsByMonth.get(p.month_key);
+    if (adjList && (!Array.isArray(p.pl_adds_json) || p.pl_adds_json.length === 0)) {
+      p.pl_adds_json = adjList.map((a, idx) => ({
+        rowNum: (Number(a.line_order) || idx) + 3,
+        accountName: a.account_name || "",
+        amount: a.raw_amount !== null && a.raw_amount !== undefined ? a.raw_amount : (a.amount ?? 0),
+      }));
+    }
     periodByMonth.set(p.month_key, p);
   }
   const itemsByMonth = new Map();
@@ -1432,6 +1912,9 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { targ
     periods,
     periodByMonth,
     itemsByMonth,
+    breakdownsByMonth,
+    plAdjustmentsByMonth,
+    plAdjustments: plAdjustmentRows || [],
     learningRows,
     reconstructedTabCache: new Map(),
   };
@@ -1482,13 +1965,20 @@ export function reconstructRelationalReconTabFromBundle(bundle, tabName) {
   } else if (cleanTab === "PLAdds") {
     const rawPlAdds = Array.isArray(cfg.pl_adds_grid) ? cfg.pl_adds_grid : [];
     const g =
-      rawPlAdds.length > 0
-        ? rebuildReconPlAddsGridFromPeriods({
-          plAddsGrid: rawPlAdds,
-          dataGrid: Array.isArray(cfg.data_grid) ? cfg.data_grid : [],
-          periods: Array.isArray(bundle.periods) ? bundle.periods : [],
-        })
-        : [];
+      Array.isArray(bundle.plAdjustments) && bundle.plAdjustments.length > 0
+        ? buildPlAddsGridFromAdjustments({
+            plAdjustments: bundle.plAdjustments,
+            plAddsGridFallback: rawPlAdds,
+            dataGrid: Array.isArray(cfg.data_grid) ? cfg.data_grid : [],
+            periods: Array.isArray(bundle.periods) ? bundle.periods : [],
+          })
+        : rawPlAdds.length > 0 || (Array.isArray(bundle.periods) && bundle.periods.length > 0)
+          ? rebuildReconPlAddsGridFromPeriods({
+              plAddsGrid: rawPlAdds,
+              dataGrid: Array.isArray(cfg.data_grid) ? cfg.data_grid : [],
+              periods: Array.isArray(bundle.periods) ? bundle.periods : [],
+            })
+          : [];
     const hasTab = (cfg.tab_list || []).some((t) => t.tab_name === "PLAdds") || g.length > 0;
     if (hasTab) {
       out = {

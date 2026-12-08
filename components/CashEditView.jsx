@@ -1228,7 +1228,7 @@ export default function CashEditView({
         boxSizing: "border-box",
         minHeight: "100vh",
         background: "#f8fafc",
-        fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
       }}
     >
       {/* ── HEADER / TOOLBAR (MATCHES OTHER EDIT SCREENS) ──────────────────────── */}

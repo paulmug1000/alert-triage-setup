@@ -753,6 +753,24 @@ export async function runBackgroundTriageRefresh({
   }
 }
 
+function buildDiscrepancyEntityMeta_(dRow = {}, clientId = null) {
+  return {
+    clientId: dRow?.client_id || clientId || null,
+    domain: String(dRow?.domain || ""),
+    entityType: dRow?.entity_type || null,
+    entityKey: String(dRow?.entity_key || ""),
+    jobId: dRow?.job_id || null,
+    jobInvoiceId: dRow?.job_invoice_id || null,
+    jobExpenseId: dRow?.job_expense_id || null,
+    outgoingItemId: dRow?.outgoing_item_id || null,
+    contractorEntryId: dRow?.contractor_entry_id || null,
+    retainerPeriodId: dRow?.retainer_period_id || null,
+    crmDealId: dRow?.crm_deal_id || null,
+    accountingId: dRow?.accounting_id || null,
+    periodYm: dRow?.period_ym || null,
+  };
+}
+
 export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null, cachedInvFromApp = null, cachedInvFormatRule = "", cachedTrackerStart = undefined) {
   try {
     console.log(`\n📖 Reading InvComp alerts from ${spreadsheetId}...`);
@@ -853,6 +871,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
               rowNumber: row0 + 1,
               data: { accounting, confirmed, flags },
               flagColumns: flagCols,
+              entityMeta: buildDiscrepancyEntityMeta_(dRow, sbCtx.clientId),
             };
             alert.summary = buildInvCompSummary(alert);
             const invNo = String(alert.summary?.invoiceNo || accounting[5] || confirmed[0] || "").trim();
@@ -1171,6 +1190,7 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
               rowNumber: 7 + (Number(dRow.row_index) || 0),
               data: { accounting, confirmed, flags },
               flagColumns: flagCols,
+              entityMeta: buildDiscrepancyEntityMeta_(dRow, sbCtx.clientId),
             };
             alert.isDuplicateExpense = Boolean(f.duplicateAppId);
             alert.summary = buildDirCompSummary(alert);
@@ -1501,6 +1521,7 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
                 sheetName: "CRMComp",
                 rowNumber: 7 + (Number(dRow.row_index) || 0),
                 data: { crmData, sheetData, flags: filteredFlags },
+                entityMeta: buildDiscrepancyEntityMeta_(dRow, sbCtx.clientId),
               });
             }
           }

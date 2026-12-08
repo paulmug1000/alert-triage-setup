@@ -276,12 +276,16 @@ export async function handleAnalyzeNoActionFlag(req, res, initialSheets) {
     const loadOutgoingsTab_ = async () => {
       if (useRelInputs) {
         if (!_cachedRelOutgTab) {
-          const { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle } = await import("./relationalInputsService.js");
+          const { preloadClientRelationalInputsBundle } = await import("./relationalInputsService.js");
+          const { buildOutgoingsLookupGridFromBundle_ } = await import("./triageAnalyzerService.js");
+          const { colIdxForMonth36 } = await import("./calcEngine/outgoingsCalc.js");
           const inputsBundle = await preloadClientRelationalInputsBundle(sbCtx, {
             includeOutgoings: true,
             includeOutgNotes: true,
           });
-          _cachedRelOutgTab = reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") || { valuesGrid: [], notesGrid: {} };
+          _cachedRelOutgTab = inputsBundle
+            ? buildOutgoingsLookupGridFromBundle_(inputsBundle, { colIdxForMonth36 })
+            : { valuesGrid: [], notesGrid: {} };
         }
         return _cachedRelOutgTab;
       }

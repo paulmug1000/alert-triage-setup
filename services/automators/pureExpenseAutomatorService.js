@@ -25,7 +25,7 @@
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
 import { acquireSequenceLock, releaseSequenceLock } from "./sequenceLockService.js";
-import { buildMasterComparisonSeedGridsFromBundle } from "../relationalMasterService.js";
+import { buildMasterComparisonSeedGridsFromBundle, synthesizeDirectCostRow } from "../relationalMasterService.js";
 import {
   evaluateRelationalDirDomain,
   loadRelationalDiscrepancies,
@@ -1461,21 +1461,26 @@ function buildJnlLookupMaps_(repo) {
   const partPaidMap = new Map();
   const fullyPaidMap = new Map();
 
+  const jnlHeaders = masterCfg.jnl_headers || [];
   for (const rec of repo.masterBundle?.accountingDirectCosts || []) {
-    const row = Array.isArray(rec.raw_row) ? rec.raw_row : [];
-    const txnId = String((idxId !== -1 ? row[idxId] : null) ?? rec.transaction_id ?? rec.external_id ?? "").trim();
+    const row =
+      Array.isArray(rec.raw_row) && rec.raw_row.length > 0
+        ? rec.raw_row
+        : synthesizeDirectCostRow(rec, jnlHeaders);
+    const hasCell = (idx) => idx >= 0 && row[idx] !== "" && row[idx] !== undefined && row[idx] !== null;
+    const txnId = String((hasCell(idxId) ? row[idxId] : null) ?? rec.external_id ?? rec.transaction_id ?? "").trim();
     if (!txnId) continue;
 
-    const rawDue = idxDue !== -1 ? parseMoneyLocal_(row[idxDue]) : parseMoneyLocal_(rec.amount_due);
-    const rawPaid = idxPaid !== -1 ? parseMoneyLocal_(row[idxPaid]) : parseMoneyLocal_(rec.amount_paid);
-    const rawNet = idxNet !== -1 ? parseMoneyLocal_(row[idxNet]) : parseMoneyLocal_(rec.amount);
-    const rawGross = idxGross !== -1 ? parseMoneyLocal_(row[idxGross]) || rawNet : parseMoneyLocal_(rec.gross) || rawNet;
-    const status = String((idxStatus !== -1 ? row[idxStatus] : rec.status) || "").trim().toUpperCase();
-    const recDate = idxDate !== -1 ? row[idxDate] : rec.tx_date;
-    const payDate = idxPayDate !== -1 ? row[idxPayDate] : rec.paid_date;
-    const dueDate = idxDueDate !== -1 ? row[idxDueDate] : rec.due_date;
-    const desc = String((idxDesc !== -1 ? row[idxDesc] : rec.description) || "").trim();
-    const ref = String((idxRef !== -1 ? row[idxRef] : rec.reference) || "").trim();
+    const rawDue = hasCell(idxDue) ? parseMoneyLocal_(row[idxDue]) : parseMoneyLocal_(rec.amount_due);
+    const rawPaid = hasCell(idxPaid) ? parseMoneyLocal_(row[idxPaid]) : parseMoneyLocal_(rec.amount_paid);
+    const rawNet = hasCell(idxNet) ? parseMoneyLocal_(row[idxNet]) : parseMoneyLocal_(rec.net_amount ?? rec.amount);
+    const rawGross = hasCell(idxGross) ? parseMoneyLocal_(row[idxGross]) || rawNet : parseMoneyLocal_(rec.gross_amount ?? rec.gross) || rawNet;
+    const status = String((hasCell(idxStatus) ? row[idxStatus] : rec.status) || "").trim().toUpperCase();
+    const recDate = hasCell(idxDate) ? row[idxDate] : (rec.txn_date ?? rec.tx_date);
+    const payDate = hasCell(idxPayDate) ? row[idxPayDate] : rec.paid_date;
+    const dueDate = hasCell(idxDueDate) ? row[idxDueDate] : rec.due_date;
+    const desc = String((hasCell(idxDesc) ? row[idxDesc] : rec.description) || "").trim();
+    const ref = String((hasCell(idxRef) ? row[idxRef] : rec.reference) || "").trim();
 
     const ratio = rawGross > 0 ? rawNet / rawGross : 1;
     const paidNet = round2_(rawPaid * ratio);

@@ -157,7 +157,7 @@ export default function ClientNotesView({
         margin: "0 auto",
         padding: "20px 32px 60px",
         boxSizing: "border-box",
-        fontFamily: "'Kumbh Sans', system-ui, -apple-system, sans-serif",
+        fontFamily: "var(--font-pulse-sans)",
       }}
     >
       {/* Header Card */}

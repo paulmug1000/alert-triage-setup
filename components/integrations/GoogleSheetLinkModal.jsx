@@ -478,7 +478,7 @@ export default function GoogleSheetLinkModal({
         zIndex: 9999,
         padding: "16px",
         overflowY: "auto",
-        fontFamily: "'Kumbh Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+        fontFamily: "var(--font-pulse-sans)"
       }}
       onClick={onClose}
     >

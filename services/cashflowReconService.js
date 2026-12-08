@@ -41,6 +41,11 @@ import { loadPersistedOrEvaluateMasterComparisonTab } from "./nativeMasterCompar
 import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransactionsMerge.js";
 import { parseContractorDescription } from "../utils/cashflowComparisonHelpers.js";
 import { loadQuarantinedPLCategoriesForClient } from "./plQuarantineService.js";
+import {
+  buildExcludedPlCategoryKeys,
+  buildCompletePlAccountOptions,
+  isInvalidPlExpenseLabel,
+} from "./utils/plCategoryHelpers.js";
 
 
 // Google Sheets light green 3 (used on Incredibble Cash tab)
@@ -473,7 +478,7 @@ export async function getCashflowReconData({
           .catch(() => null)
         : withRetry(() => sheets.spreadsheets.values.batchGet({
           spreadsheetId: cleanMasterSheetId,
-          ranges: ["PLComp!E89:E596", "PLComp!E30:E49", "PLComp!B180:B229"],
+          ranges: ["PLComp!E89:E596", "PLComp!E30:E49", "PLComp!B180:B229", "KeyInfo!AW2:AW"],
           valueRenderOption: "FORMATTED_VALUE",
         })).catch(() => null)
       : Promise.resolve(null),
@@ -953,7 +958,7 @@ export async function getCashflowReconData({
             : cleanMasterSheetId && sheets
               ? await withRetry(() => sheets.spreadsheets.values.batchGet({
                 spreadsheetId: cleanMasterSheetId,
-                ranges: ["PLComp!E89:E596", "PLComp!E30:E49", "PLComp!B180:B229"],
+                ranges: ["PLComp!E89:E596", "PLComp!E30:E49", "PLComp!B180:B229", "KeyInfo!AW2:AW"],
                 valueRenderOption: "FORMATTED_VALUE"
               })).catch(() => null)
               : null
@@ -1441,9 +1446,40 @@ export async function getCashflowReconData({
           }
         }
 
-        plAccountOptions = activePlCompCategories.length > 0
-          ? activePlCompCategories
-          : extractActivePlCompCategories(rawPlRows, []);
+        const outgoingsCategoryNames = Array.isArray(prefetchedInputsBundle?.outgoingItems)
+          ? [...prefetchedInputsBundle.outgoingItems]
+            .filter((it) => {
+              const sec = String(it?.section || "").trim().toLowerCase();
+              const rn = Number(it?.sheet_row_num);
+              if (sec !== "expense" || rn === 225 || rn === 226) return false;
+              const name = String(it?.name || "").trim();
+              return Boolean(name && name !== "0" && !isInvalidPlExpenseLabel(name));
+            })
+            .sort((a, b) => Number(a?.sheet_row_num ?? a?.sort_order ?? 9999) - Number(b?.sheet_row_num ?? b?.sort_order ?? 9999))
+            .map((it) => String(it.name).trim())
+          : [];
+
+        const chartOfAccounts =
+          Array.isArray(tkiRecord?.chart_of_accounts) && tkiRecord.chart_of_accounts.length > 0
+            ? tkiRecord.chart_of_accounts
+            : (plCompRes?.data?.valueRanges?.[3]?.values || [])
+              .map((r) => String(r?.[0] || "").trim())
+              .filter(Boolean);
+
+        const excludedPlKeys = buildExcludedPlCategoryKeys({
+          tenantKeyInfo: tkiRecord,
+          plCompGrid: plCompRes?._plCompGrid || null,
+          plCompB180To229: plCompRes?.data?.valueRanges?.[2]?.values || null,
+        });
+
+        plAccountOptions = buildCompletePlAccountOptions({
+          activePlCompCategories,
+          otherCostOfSale: tkiRecord?.accounting_category_mappings?.otherCostOfSale || [],
+          outgoingsCategoryNames,
+          chartOfAccounts,
+          excludedKeys: excludedPlKeys,
+          fallbackRawPlRows: rawPlRows,
+        });
 
         if (!trackedBankAccounts || trackedBankAccounts.length === 0) {
           trackedBankAccounts = (vRanges[8]?.values || [])

@@ -1710,6 +1710,8 @@ export async function commitDirectRelationalProjectionToEngine_(
     inputsBundle: { outgoingItems: p9Res?.inputs?.outgoingItems || [] },
     phase9CalcMode: "pure_relational",
     counts: p9Res?.counts || null,
+    budgetResult: p9Res?.result?.budgetResult || null,
+    budgetRollups: p9Res?.inputs?.nbToFindRow?.budget_rollups || null,
     didInvalidateCache: true,
   };
 }

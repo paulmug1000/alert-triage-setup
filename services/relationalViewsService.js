@@ -57,7 +57,8 @@ import {
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { resolveCashRowKeyToNum } from "../utils/cashRowKeys.js";
-import { evaluateSafeArithmetic, formatTextForSheetUserEntered, sanitizeFormulaInput, stripSheetTextEscape } from "../utils/helpers.js";
+import { evaluateSafeArithmetic, formatTextForSheetUserEntered, sanitizeFormulaInput, stripSheetTextEscape, toSheetDateFormat } from "../utils/helpers.js";
+import { isBudgetSalaryTemplateFormula, formatBudgetDateDMmmYy } from "../utils/budgetCalcHelper.js";
 import {
   buildPayrollValidationReport,
   computePreviousYearMonthKey,
@@ -329,6 +330,42 @@ function formatBudgetMatrixFromRecord_(budRecord, parseCellFn, normalizeDatesFn)
   return normalizeDatesFn ? normalizeDatesFn(rawMatrix) : rawMatrix;
 }
 
+export function buildBudgetItemMetaByRow_(budgetItems = [], ymLookup = null) {
+  const out = {};
+  for (const item of budgetItems || []) {
+    const rn = Number(item?.sheet_row_num);
+    if (!Number.isInteger(rn) || rn < 1) continue;
+    const entry = {
+      id: item.id || null,
+      section: item.section || "",
+    };
+    if (item.section === "salary" || (rn >= 58 && rn <= 112)) {
+      const cf = item.custom_formulas && typeof item.custom_formulas === "object" ? item.custom_formulas : {};
+      const ff = item.field_formulas && typeof item.field_formulas === "object" ? item.field_formulas : {};
+      const mv = item.monthly_values && typeof item.monthly_values === "object" ? item.monthly_values : {};
+      const mym = item.monthly_ym_values && typeof item.monthly_ym_values === "object" ? item.monthly_ym_values : {};
+      const staticCols = [];
+      for (const c of MONTHLY_48_COLS) {
+        const k = String(c);
+        const ym = ymLookup?.colToYm?.get(c) || "";
+        const fYm = ym ? (ff[ym] ?? ff[`ym:${ym}`]) : undefined;
+        const fCol = cf[k];
+        const fCand = typeof fYm === "string" && fYm.startsWith("=") ? fYm : typeof fCol === "string" && fCol.startsWith("=") ? fCol : "";
+        if (fCand && isBudgetSalaryTemplateFormula(fCand)) continue;
+        const hasVal =
+          (ym && mym[ym] !== undefined && mym[ym] !== null && String(mym[ym]).trim() !== "") ||
+          (mv[k] !== undefined && mv[k] !== null && String(mv[k]).trim() !== "");
+        if (cf[`fg:${k}`] === "" || (!fCand && hasVal)) {
+          staticCols.push(c);
+        }
+      }
+      entry.staticMonthCols = staticCols;
+    }
+    out[rn] = entry;
+  }
+  return out;
+}
+
 /**
  * Direct SQL handler for `viewsService.handleUpdateViewCell`.
  */
@@ -528,7 +565,10 @@ export async function updateViewCellDirect({
       await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Outgoings", overridesToRecord);
     }
 
-    const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], { deferBackgroundRecompute: true });
+    const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings"], {
+      deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
+    });
     let outRecord = projRes?.grids?.Outgoings || null;
     if (!outRecord && resolveStage2WriteMode_(sbCtx) !== "pure_entity") {
       outRecord = (await getLiveClientTabGrid_(sbCtx, "Outgoings", { includeNotes: true }))?.data || null;
@@ -633,20 +673,52 @@ export async function updateViewCellDirect({
 
     const updatePatch = {};
 
+    let normalizedSafeValue = safeValue;
     if (effColIdx <= 4) {
-      applyNormalizedCellWrite_(rawScalars, customFormulas, String(effColIdx), "Budget", r0, effColIdx, safeValue);
+      if (
+        (effColIdx === 4 || (existing.section === "making_up_cos" && effColIdx === 1)) &&
+        typeof safeValue === "string" &&
+        safeValue.trim() !== "" &&
+        !safeValue.trim().startsWith("=") &&
+        !safeValue.includes("%")
+      ) {
+        const numPct = Number(safeValue.replace(/[%\s,]/g, ""));
+        if (Number.isFinite(numPct)) {
+          const clamped = Math.max(0, Math.min(100, numPct));
+          normalizedSafeValue = `${clamped}%`;
+        }
+      } else if (
+        existing.section === "salary" &&
+        (effColIdx === 2 || effColIdx === 3) &&
+        typeof safeValue === "string" &&
+        safeValue.trim() !== "" &&
+        !safeValue.trim().startsWith("=")
+      ) {
+        normalizedSafeValue = toSheetDateFormat(safeValue.trim()) || safeValue.trim();
+      }
+      applyNormalizedCellWrite_(rawScalars, customFormulas, String(effColIdx), "Budget", r0, effColIdx, normalizedSafeValue);
       if (effColIdx === 0) {
-        updatePatch.name = String(rawScalars["0"] ?? safeValue).trim();
+        updatePatch.name = String(rawScalars["0"] ?? normalizedSafeValue).trim();
       } else if (effColIdx === 1) {
         if (existing.section === "salary") updatePatch.equiv_salary = parseNumericOrDefault_(rawScalars["1"], 0);
         else if (existing.section === "making_up_cos") updatePatch.making_up_cos_pct = parseDeliveryFraction_(rawScalars["1"], 0);
       } else if (effColIdx === 2 && existing.section === "salary") {
-        updatePatch.start_date = formatExcelSerialOrDateText_(rawScalars["2"] ?? "");
+        updatePatch.start_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(rawScalars["2"] ?? ""));
       } else if (effColIdx === 3 && existing.section === "salary") {
-        updatePatch.end_date = formatExcelSerialOrDateText_(rawScalars["3"] ?? "");
+        updatePatch.end_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(rawScalars["3"] ?? ""));
       } else if (effColIdx === 4) {
-        const clearedDel = !Object.prototype.hasOwnProperty.call(rawScalars, "4") && String(safeValue ?? "").trim() === "";
-        updatePatch.delivery_pct = clearedDel ? 0 : parseDeliveryFraction_(rawScalars["4"] ?? safeValue, existing.delivery_pct ?? 0);
+        const clearedDel = !Object.prototype.hasOwnProperty.call(rawScalars, "4") && String(normalizedSafeValue ?? "").trim() === "";
+        updatePatch.delivery_pct = clearedDel ? 0 : parseDeliveryFraction_(rawScalars["4"] ?? normalizedSafeValue, existing.delivery_pct ?? 0);
+      }
+      if (existing.section === "salary" && (effColIdx === 1 || effColIdx === 2 || effColIdx === 3)) {
+        for (const c of MONTHLY_48_COLS) {
+          const ck = String(c);
+          const fStr = customFormulas[ck];
+          const isStaticOverride = customFormulas[`fg:${ck}`] === "";
+          if (!isStaticOverride && (!fStr || isBudgetSalaryTemplateFormula(fStr))) {
+            delete monthlyValues[ck];
+          }
+        }
       }
     } else {
       applyNormalizedCellWrite_(monthlyValues, customFormulas, String(effColIdx), "Budget", r0, effColIdx, safeValue);
@@ -693,7 +765,10 @@ export async function updateViewCellDirect({
       await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Budget", overridesToRecord);
     }
 
-    const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], { deferBackgroundRecompute: true });
+    const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+      deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
+    });
     let budRecord = projRes?.grids?.Budget || null;
     if (!budRecord) {
       budRecord = resolveStage2WriteMode_(sbCtx) === "pure_entity"
@@ -720,6 +795,7 @@ export async function updateViewCellDirect({
       formattedValue,
       headerLabel: headerVal ? String(headerVal) : "",
       updatedMatrix,
+      didInvalidateCache: Boolean(projRes?.didInvalidateCache),
       clientName: sbCtx.clientName,
       masterSheetId: sbCtx.masterSheetId,
     };
@@ -865,7 +941,10 @@ export async function spreadViewRowDirect({
     await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Budget", overridesToRecord);
   }
 
-  const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], { deferBackgroundRecompute: true });
+  const projRes = await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
   let budRecord = projRes?.grids?.Budget || null;
   if (!budRecord) {
     budRecord = resolveStage2WriteMode_(sbCtx) === "pure_entity"
@@ -880,6 +959,7 @@ export async function spreadViewRowDirect({
     success: true,
     safeValues,
     updatedMatrix,
+    didInvalidateCache: Boolean(projRes?.didInvalidateCache),
     clientName: sbCtx.clientName,
     masterSheetId: sbCtx.masterSheetId,
   };

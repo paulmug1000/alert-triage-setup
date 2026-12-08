@@ -4281,6 +4281,7 @@ export async function setClientJobsMode(clientName, jobsMode) {
       await redisClient
         .del([
           `pulse:portal:payload:${cl.client_sheet_id}`,
+          `pulse:portal:leadsource:${cl.client_sheet_id}`,
           `pulse:portal:keydata:${cl.client_sheet_id}:all`,
           `pulse:portal:keydata:${cl.client_sheet_id}:jobs`,
         ])
@@ -5736,6 +5737,7 @@ export async function setClientJobsReadMode(clientName, jobsReadMode) {
       await redisClient
         .del([
           `pulse:portal:payload:${cl.client_sheet_id}`,
+          `pulse:portal:leadsource:${cl.client_sheet_id}`,
           `pulse:portal:keydata:${cl.client_sheet_id}:all`,
           `pulse:portal:keydata:${cl.client_sheet_id}:jobs`,
           `pulse:pma:jobs:${cl.client_sheet_id}:All`,

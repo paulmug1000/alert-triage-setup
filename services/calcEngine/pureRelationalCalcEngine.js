@@ -1547,6 +1547,9 @@ export function runPureRelationalCalculation(inputs, options = {}) {
       tenantKeyInfo,
       fyCalendar,
       windowOffsetMonths,
+      salaryIncreaseRules: Array.isArray(nbToFindRow?.budget_rollups?.salaryIncreaseRules)
+        ? nbToFindRow.budget_rollups.salaryIncreaseRules
+        : [],
     });
   }
 
@@ -3287,14 +3290,22 @@ export async function recalculateClientPureRelational({
         else rowObj[String(b.col)] = totVal;
       }
     }
+    const activeSalRows = new Set();
     if (result.budgetResult?.salaryItemMonthlyByRow instanceof Map) {
       for (const [sRowNum, arrN] of result.budgetResult.salaryItemMonthlyByRow.entries()) {
+        activeSalRows.add(sRowNum);
         const arr36 = arrN.slice(wStart, wStart + 36);
         const r0Str = String(sRowNum - 1);
         if (!budgetRollupPatch.rows[r0Str] || typeof budgetRollupPatch.rows[r0Str] !== "object") {
           budgetRollupPatch.rows[r0Str] = {};
         }
         const rowObj = budgetRollupPatch.rows[r0Str];
+        const costPm = result.budgetResult?.salaryItemCostPmByRow?.get(sRowNum);
+        if (typeof costPm === "number" && Number.isFinite(costPm) && costPm !== 0) {
+          rowObj["5"] = costPm;
+        } else {
+          delete rowObj["5"];
+        }
         for (let bm = 0; bm < 36; bm++) {
           const colStr = String(colIdxForMonth36(bm));
           const v = arr36[bm];
@@ -3307,6 +3318,37 @@ export async function recalculateClientPureRelational({
           else rowObj[String(b.col)] = totVal;
         }
       }
+    }
+    for (let sRn = 58; sRn <= 112; sRn++) {
+      if (!activeSalRows.has(sRn)) {
+        delete budgetRollupPatch.rows[String(sRn - 1)];
+      }
+    }
+    const prevRuleCells =
+      nbPrev?.budget_rollups?._salaryRuleCells && typeof nbPrev.budget_rollups._salaryRuleCells === "object"
+        ? nbPrev.budget_rollups._salaryRuleCells
+        : {};
+    const prevRemovedCells =
+      nbPrev?.budget_rollups?._prevSalaryRuleCells && typeof nbPrev.budget_rollups._prevSalaryRuleCells === "object"
+        ? nbPrev.budget_rollups._prevSalaryRuleCells
+        : {};
+    const nextRuleCells = {};
+    for (const rc of result.budgetResult?.salaryRuleAppliedCells || []) {
+      if (Number.isInteger(rc?.rowNum) && Number.isInteger(rc?.colIdx) && rc.colIdx >= 0) {
+        nextRuleCells[`${rc.rowNum}:${rc.colIdx}`] = rc.value;
+      }
+    }
+    const nextPrevRemoved = {};
+    for (const k of [...Object.keys(prevRemovedCells), ...Object.keys(prevRuleCells)]) {
+      if (!Object.prototype.hasOwnProperty.call(nextRuleCells, k)) {
+        nextPrevRemoved[k] = true;
+      }
+    }
+    budgetRollupPatch._salaryRuleCells = nextRuleCells;
+    if (Object.keys(nextPrevRemoved).length > 0) {
+      budgetRollupPatch._prevSalaryRuleCells = nextPrevRemoved;
+    } else {
+      delete budgetRollupPatch._prevSalaryRuleCells;
     }
     if (Array.isArray(result.budgetResult?.quarters)) {
       budgetRollupPatch.quarters = result.budgetResult.quarters.slice(winFyOffset * 4, winFyOffset * 4 + 12);

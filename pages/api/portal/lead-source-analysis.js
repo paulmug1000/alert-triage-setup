@@ -1,0 +1,103 @@
+import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
+import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
+import { verifyUserAuthorizedForSheet, unwrapSheetId } from "../../../services/userPermissions.js";
+import { assertClientPortalLive } from "../../../services/setupService.js";
+import { resolvePortalCache } from "../../../services/cacheService.js";
+import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
+import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { buildLeadSourceAnalysisPayload } from "../../../services/leadSourceAnalysisService.js";
+
+const LEAD_SOURCE_L1_TTL_SECS = 60;
+const LEAD_SOURCE_REDIS_TTL_SECS = 86400;
+
+export default async function handler(req, res) {
+  if (req.method !== "GET" && req.method !== "POST") {
+    return res.status(405).json({ success: false, error: "Method not allowed" });
+  }
+  if (req.method === "POST" && !assertTrustedOrigin(req, res)) return;
+
+  const sessionUser = await resolveLiveSessionUser(req, res);
+  if (!sessionUser) {
+    return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
+  }
+
+  const rl = await checkRateLimit("portal-lead-source-analysis", sessionUser.email || getTrustedClientIp(req), 120, 60);
+  if (!rl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
+  }
+
+  const rawClientSheetId = String(req.query.clientSheetId || req.body?.clientSheetId || "").trim();
+  const clientName = String(req.query.clientName || req.body?.clientName || "").trim();
+  const bypassCache = req.query.bypassCache === "true" || req.body?.bypassCache === true;
+  const isAutoRefresh = req.query.autoRefresh === "true" || req.body?.autoRefresh === true;
+
+  if (!rawClientSheetId) {
+    return res.status(400).json({ success: false, error: "clientSheetId is required" });
+  }
+
+  const cleanClientId = unwrapSheetId(extractSheetIdFromUrl(rawClientSheetId) || rawClientSheetId);
+  if (!cleanClientId || cleanClientId === "__INVALID_WS_TOKEN__") {
+    return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
+  }
+
+  let sheets = null;
+  let auth = await verifyUserAuthorizedForSheet(sessionUser, cleanClientId, clientName, sheets);
+  if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
+    sheets = await getSheetsClient();
+    auth = await verifyUserAuthorizedForSheet(sessionUser, cleanClientId, clientName, sheets);
+  }
+  if (!auth.authorized) {
+    return res.status(auth.status || 403).json({
+      success: false,
+      error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+    });
+  }
+
+  const liveGate = await assertClientPortalLive(sessionUser, auth.clientName || clientName, res);
+  if (!liveGate.allowed) return;
+
+  res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+
+  const cacheKey = `pulse:portal:leadsource:${cleanClientId}`;
+
+  try {
+    const result = await resolvePortalCache({
+      cacheKey,
+      bypassCache,
+      isAutoRefresh,
+      isReadOnly: Boolean(sessionUser.isReadOnly),
+      l1TtlSecs: LEAD_SOURCE_L1_TTL_SECS,
+      redisTtlSecs: LEAD_SOURCE_REDIS_TTL_SECS,
+      isValidPayload: (p) => Boolean(p && p.enabled === true && p.bookings && p.pipeline),
+      fetchFreshFn: async () =>
+        buildLeadSourceAnalysisPayload({
+          clientSheetId: cleanClientId,
+          clientName: auth.clientName || clientName,
+        }),
+    });
+
+    if (!result?.data?.enabled) {
+      return res.status(403).json({
+        success: false,
+        enabled: false,
+        error: "Lead source, bookings and pipeline analysis is not enabled for this client.",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      fromCache: result.fromCache,
+      fromMemory: result.fromMemory,
+      fromRedis: result.fromRedis,
+      staleRevalidating: result.staleRevalidating,
+      data: result.data,
+      cachedAt: result.cachedAt,
+    });
+  } catch (err) {
+    console.error("❌ /api/portal/lead-source-analysis error:", err);
+    return res.status(500).json({
+      success: false,
+      error: sessionUser?.isAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Request failed."),
+    });
+  }
+}

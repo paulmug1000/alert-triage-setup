@@ -9,6 +9,7 @@ const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
 const { computeNativeMgmtRepForClient, invalidateMgmtRepCache } = await import("../../services/mgmtRepEngine.js");
 const { fetchOverheadTransactionContext_ } = await import("../../services/eomNarrativeService.js");
 const { extractRevenueItemsFromMasterSheet_ } = await import("../../services/eomRevenueCheckService.js");
+const { verifyNativeMasterComparisonParity } = await import("../../services/nativeMasterComparisonService.js");
 const { resolveBridgeCodecMode_ } = await import("../../services/clientSheetBridgeService.js");
 const {
   checkStage6SchemaStatus,
@@ -379,4 +380,37 @@ test("Cat44.4: Stage 6 invariants — legacy config tables dropped from SQL sche
   // Sheet Bridge remains permanently live on direct_sql codec (Rule 17)
   assert.equal(resolveBridgeCodecMode_({}), "direct_sql");
   assert.equal(resolveBridgeCodecMode_({ bridgeCodecMode: "legacy_virtual" }), "direct_sql");
+});
+
+test("Cat44.5: verifyNativeMasterComparisonParity with skipPhase7aTabs matches Outgoings without bridge tab reconstructor", async () => {
+  clearAllCaches();
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(44005),
+    clientName: "Stage6 Native Comp Parity Co",
+    clientSheetId: "sb-client-stage6-comp",
+    masterSheetId: "sb-master-stage6-comp",
+    reconSheetId: "sb-recon-stage6-comp",
+  });
+  f.tables.clients[0].grid_storage_retired = true;
+
+  const { rawSheets } = resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsOptions: {
+      failOnCall: new Error("FATAL: Google Sheets called during pure relational verifyNativeMasterComparisonParity"),
+    },
+  });
+
+  const res = await verifyNativeMasterComparisonParity({
+    clientName: f.clientName,
+    source: "db",
+    skipPhase7aTabs: true,
+  });
+  assert.equal(res.clientsChecked, 1);
+  assert.equal(res.matchedClientsCount, 1);
+  assert.equal(res.mismatchClientsCount, 0);
+  assert.equal(res.errorClientsCount, 0);
+  assert.equal(res.results?.[0]?.matched, true);
+  assert.equal(res.results?.[0]?.error, null);
+  assert.equal(rawSheets.__calls.length, 0);
 });

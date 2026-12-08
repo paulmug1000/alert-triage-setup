@@ -18,7 +18,11 @@ import {
   spreadViewRowDirect,
   updateCellNoteDirect,
   validateSpreadViewRowRequest_,
+  buildBudgetItemMetaByRow_,
 } from "./relationalViewsService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
+import { extractPayrollTaxTable, formatBudgetDateDMmmYy } from "../utils/budgetCalcHelper.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -48,11 +52,7 @@ function formatBudgetSerialMonth_(val) {
   if (!/^\d{5}(?:\.\d+)?$/.test(s)) return val;
   const serial = Number(s);
   if (!Number.isFinite(serial) || serial < 20000 || serial > 75000) return val;
-  const utc = new Date(Math.round((Math.floor(serial) - 25569) * 86400 * 1000));
-  if (Number.isNaN(utc.getTime())) return val;
-  const mShort = SHORT_MONTH_NAMES[utc.getUTCMonth()];
-  const yy = String(utc.getUTCFullYear()).slice(-2);
-  return `${mShort}-${yy}`;
+  return formatBudgetDateDMmmYy(serial) || val;
 }
 
 export function normalizeBudgetSalaryDatesInMatrix_(matrix) {
@@ -227,8 +227,19 @@ function sanitizeViewDataForUser(result, sessionUser) {
     };
   }
   if (result.tab === "budget" && Array.isArray(result.matrix)) {
+    const safeMeta = {};
+    if (result.budgetItemMetaByRow && typeof result.budgetItemMetaByRow === "object") {
+      for (const [rk, rv] of Object.entries(result.budgetItemMetaByRow)) {
+        const rn = Number(rk);
+        if (Number.isInteger(rn) && rn >= 58 && rn <= 120) continue;
+        safeMeta[rk] = rv;
+      }
+    }
+    const { payrollTaxTable: _pt, ...restResult } = result;
     return {
-      ...result,
+      ...restResult,
+      salaryIncreaseRules: [],
+      budgetItemMetaByRow: safeMeta,
       matrix: result.matrix.map((row, idx) => {
         const sheetRow = idx + 1;
         if (sheetRow >= 58 && sheetRow <= 120) {
@@ -531,8 +542,14 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
       let rowData = [];
       let keyInfoRes = { data: { valueRanges: [] } };
       let usedRelReads = false;
+      let salaryIncreaseRules = [];
+      let payrollTaxTable = extractPayrollTaxTable(null);
+      let profitSharePct = 0;
+      let profitShareNone = true;
+      let useGpMethod = true;
+      let budgetItemMetaByRow = {};
       if (useRelReads && sbCtx?.clientId) {
-        const [relBundle, kiCtx] = await Promise.all([
+        const [relBundle, kiCtx, tki] = await Promise.all([
           preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true }).catch(() => null),
           useRelFinReads
             ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
@@ -541,7 +558,14 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
                 ranges: ["KeyInfo!B15", "KeyInfo!D8"],
                 valueRenderOption: "FORMATTED_VALUE",
               }))).catch(() => ({ data: { valueRanges: [] } })),
+          loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
         ]);
+        if (tki) {
+          payrollTaxTable = extractPayrollTaxTable(tki.payroll_tax_tables);
+          profitSharePct = Number(tki.profit_share_pct) || 0;
+          profitShareNone = String(tki.profit_share_accrual || "None").trim().toLowerCase() === "none";
+          useGpMethod = String(tki.use_gross_profit_method || "Yes").trim().toLowerCase() !== "no";
+        }
         if (kiCtx && !kiCtx.data && (kiCtx.revenueFocus || kiCtx.directCostsMode)) {
           keyInfoRes = {
             data: {
@@ -558,6 +582,11 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
           usedRelReads = true;
           const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
           rowData = buildRelationalSheetRowData(budState, "Budget", { startRow0: 0, endRow0: 252, startCol0: 0, endCol0: 49, notesOnly: false });
+          salaryIncreaseRules = Array.isArray(relBundle?.rollups?._budgetRollups?.salaryIncreaseRules)
+            ? relBundle.rollups._budgetRollups.salaryIncreaseRules
+            : [];
+          const ymLookups = buildClientHeaderYmLookups({ rollups: relBundle.rollups || {}, inputsBundle: relBundle });
+          budgetItemMetaByRow = buildBudgetItemMetaByRow_(relBundle.budgetItems || [], ymLookups?.Budget || null);
         }
       }
       if (!usedRelReads) {
@@ -613,6 +642,12 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         defaultFyIndex,
         isIncomeMode,
         directCostsMode,
+        salaryIncreaseRules,
+        payrollTaxTable,
+        profitSharePct,
+        profitShareNone,
+        useGpMethod,
+        budgetItemMetaByRow,
         matrix, // rows 0 to 252 (Budget rows 1 to 253)
       });
     }
@@ -995,11 +1030,13 @@ export async function handleUpdateViewCell(req, res, sheets) {
     if (redisClient?.isOpen) {
       redisClient.del(`pulse:view_data:${cleanId}:${screenTab}`).catch(() => { });
     }
-    await invalidatePmaClientCache(
-      cleanClientArg,
-      cleanMasterArg,
-      screenTab === "budget" ? ["views"] : ["outgoings", "views", "cash"]
-    ).catch(() => { });
+    if (!directRes?.didInvalidateCache) {
+      await invalidatePmaClientCache(
+        cleanClientArg,
+        cleanMasterArg,
+        screenTab === "budget" ? ["views"] : ["outgoings", "views", "cash"]
+      ).catch(() => { });
+    }
 
     return res.status(200).json({
       success: true,
@@ -1185,11 +1222,13 @@ export async function handleSpreadViewRow(req, res, sheets) {
     if (redisClient?.isOpen) {
       redisClient.del(`pulse:view_data:${cleanId}:budget`).catch(() => { });
     }
-    await invalidatePmaClientCache(
-      cleanClientArg,
-      cleanMasterArg,
-      ["views"]
-    ).catch(() => { });
+    if (!directRes?.didInvalidateCache) {
+      await invalidatePmaClientCache(
+        cleanClientArg,
+        cleanMasterArg,
+        ["views"]
+      ).catch(() => { });
+    }
 
     return res.status(200).json({
       success: true,

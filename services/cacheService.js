@@ -429,6 +429,7 @@ export async function invalidatePmaClientCache(clientSheetId, masterSheetId, sco
     exactKeys.add(`pulse:portal:performance:${id}`);
     exactKeys.add(`pulse:portal:budget:${id}`);
     exactKeys.add(`pulse:portal:cash:${id}`);
+    exactKeys.add(`pulse:portal:leadsource:${id}`);
     exactKeys.add(`portal_cash_${id}`);
     exactKeys.add(`pulse:portal:keydata:${id}`);
     exactKeys.add(`pulse:portal:key-data:${id}`);

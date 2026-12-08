@@ -1,0 +1,1202 @@
+import React, { useState, useEffect, useMemo, useRef } from "react";
+import Spinner from "../Spinner";
+import DateInput from "../DateInput";
+import {
+  computeEmployerMonthlyCost,
+  formatBudgetDateDMmmYy,
+  parseBudgetDateToSerial,
+} from "../../utils/budgetCalcHelper";
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PULL LATEST EMPLOYEES MODAL
+// ─────────────────────────────────────────────────────────────────────────────
+export function PullEmployeesModal({
+  isOpen,
+  onClose,
+  selectedClient,
+  selectedFyIdx,
+  activeFyLabel,
+  formatMoney2,
+  isSysAdmin,
+  onApplied,
+}) {
+  const [loading, setLoading] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [error, setError] = useState("");
+  const [preview, setPreview] = useState(null);
+  const [includeLeavers, setIncludeLeavers] = useState(false);
+  const [selectedUpdateRows, setSelectedUpdateRows] = useState(new Set());
+  const [selectedAdditionIds, setSelectedAdditionIds] = useState(new Set());
+  const [removeBudgetRows, setRemoveBudgetRows] = useState(new Set());
+
+  useEffect(() => {
+    if (!isOpen || !selectedClient) return;
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    setPreview(null);
+    fetch("/api/pma/budget", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "preview_pull_employees",
+        clientName: selectedClient.clientName,
+        clientSheetId: selectedClient.clientSheetId,
+        masterSheetId: selectedClient.masterSheetId,
+        selectedFyIdx,
+      }),
+    })
+      .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
+      .then(({ ok, d }) => {
+        if (cancelled) return;
+        if (!ok || !d?.success) throw new Error(d?.error || "Failed to load latest employee details");
+        setPreview(d);
+        setSelectedUpdateRows(
+          new Set(
+            (d.matched || [])
+              .filter((m) => m.hasChanges && !m.isHistoricalLeaver)
+              .map((m) => m.sheetRow)
+          )
+        );
+        setSelectedAdditionIds(
+          new Set(
+            (d.newFromSalaries || [])
+              .filter((n) => !n.isHistoricalLeaver)
+              .map((n) => n.employeeId)
+          )
+        );
+        setRemoveBudgetRows(new Set());
+      })
+      .catch((err) => {
+        if (!cancelled) setError(err.message || "Failed to load latest employee details");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, selectedClient, selectedFyIdx]);
+
+  const visibleMatched = useMemo(() => {
+    if (!preview?.matched) return [];
+    return preview.matched.filter((m) => includeLeavers || !m.isHistoricalLeaver);
+  }, [preview, includeLeavers]);
+
+  const visibleNew = useMemo(() => {
+    if (!preview?.newFromSalaries) return [];
+    return preview.newFromSalaries.filter((n) => includeLeavers || !n.isHistoricalLeaver);
+  }, [preview, includeLeavers]);
+
+  const hiddenLeaversCount = useMemo(() => {
+    if (!preview || includeLeavers) return 0;
+    const mCount = (preview.matched || []).filter((m) => m.isHistoricalLeaver).length;
+    const nCount = (preview.newFromSalaries || []).filter((n) => n.isHistoricalLeaver).length;
+    return mCount + nCount;
+  }, [preview, includeLeavers]);
+
+  if (!isOpen) return null;
+
+  const handleApply = async () => {
+    if (!preview || applying) return;
+    setApplying(true);
+    setError("");
+    try {
+      const updates = visibleMatched
+        .filter((m) => selectedUpdateRows.has(m.sheetRow))
+        .map((m) => ({
+          sheetRow: m.sheetRow,
+          name: m.name,
+          equivSalary: m.latest.equivSalary,
+          startDate: m.latest.startDate,
+          endDate: m.latest.endDate,
+          deliveryPct: m.latest.deliveryPct,
+        }));
+      const additions = visibleNew
+        .filter((n) => selectedAdditionIds.has(n.employeeId))
+        .map((n) => ({
+          name: n.name,
+          equivSalary: n.equivSalary,
+          startDate: n.startDate,
+          endDate: n.endDate,
+          deliveryPct: n.deliveryPct,
+        }));
+      const removeSheetRows = Array.from(removeBudgetRows);
+
+      const res = await fetch("/api/pma/budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "apply_pull_employees",
+          clientName: selectedClient.clientName,
+          clientSheetId: selectedClient.clientSheetId,
+          masterSheetId: selectedClient.masterSheetId,
+          updates,
+          additions,
+          removeSheetRows,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || "Failed to apply employee updates");
+      }
+      onApplied?.(data);
+      onClose();
+    } catch (err) {
+      setError(err.message || "Failed to apply employee updates");
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const totalActions = selectedUpdateRows.size + selectedAdditionIds.size + removeBudgetRows.size;
+
+  return (
+    <div
+      onClick={() => !applying && onClose()}
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(15, 23, 42, 0.55)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        zIndex: 9999,
+        padding: "16px",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: "#ffffff",
+          borderRadius: "10px",
+          boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
+          width: "100%",
+          maxWidth: "820px",
+          maxHeight: "90vh",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          border: "1px solid #cbd5e1",
+        }}
+      >
+        <div
+          style={{
+            padding: "14px 20px",
+            background: "#312e81",
+            color: "#ffffff",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <div>
+            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+              Pull latest employee information
+            </h3>
+            <div style={{ fontSize: "12px", color: "#c7d2fe", marginTop: "2px" }}>
+              Merge current staff from Salaries into Budget (dividends are not changed)
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={applying}
+            onClick={onClose}
+            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1 }}>
+          {loading ? (
+            <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "13px" }}>
+              <Spinner size={18} color="#312e81" />
+              <span>Comparing Salaries roster against Budget...</span>
+            </div>
+          ) : error ? (
+            <div style={{ padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "13px" }}>
+              {error}
+            </div>
+          ) : preview ? (
+            <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "10px", padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer", fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={includeLeavers}
+                    onChange={(e) => setIncludeLeavers(e.target.checked)}
+                  />
+                  <span>
+                    Include historical leavers (left before {activeFyLabel}
+                    {preview.fyStartDate ? ` · ${preview.fyStartDate}` : ""})
+                  </span>
+                </label>
+                {hiddenLeaversCount > 0 && (
+                  <span style={{ fontSize: "12px", color: "#64748b" }}>
+                    {hiddenLeaversCount} historical leaver{hiddenLeaversCount === 1 ? "" : "s"} hidden
+                  </span>
+                )}
+              </div>
+
+              {/* 1. Matched Employees */}
+              <div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
+                  <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                    Existing employees to update ({visibleMatched.length})
+                  </h4>
+                  <div style={{ display: "flex", gap: "8px", fontSize: "12px" }}>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedUpdateRows(new Set(visibleMatched.map((m) => m.sheetRow)))}
+                      style={{ background: "none", border: "none", color: "#312e81", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                    >
+                      Select all
+                    </button>
+                    <span style={{ color: "#cbd5e1" }}>|</span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedUpdateRows(new Set())}
+                      style={{ background: "none", border: "none", color: "#64748b", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                    >
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                {visibleMatched.length === 0 ? (
+                  <div style={{ fontSize: "12.5px", color: "#64748b", padding: "8px 0" }}>
+                    No matching employees found in Budget.
+                  </div>
+                ) : (
+                  <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                      <thead>
+                        <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
+                          <th style={{ padding: "7px 8px", width: "32px" }} />
+                          <th style={{ padding: "7px 8px" }}>Employee</th>
+                          <th style={{ padding: "7px 8px", textAlign: "right" }}>Equiv salary</th>
+                          <th style={{ padding: "7px 8px", textAlign: "center" }}>Start</th>
+                          <th style={{ padding: "7px 8px", textAlign: "center" }}>End</th>
+                          <th style={{ padding: "7px 8px", textAlign: "center" }}>Del %</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleMatched.map((m) => {
+                          const checked = selectedUpdateRows.has(m.sheetRow);
+                          return (
+                            <tr key={m.sheetRow} style={{ borderTop: "1px solid #f1f5f9", background: m.hasChanges ? "#fffbeb" : "#ffffff" }}>
+                              <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => {
+                                    setSelectedUpdateRows((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(m.sheetRow)) next.delete(m.sheetRow);
+                                      else next.add(m.sheetRow);
+                                      return next;
+                                    });
+                                  }}
+                                />
+                              </td>
+                              <td style={{ padding: "7px 8px", fontWeight: 600, color: "#1e293b" }}>
+                                {m.name}
+                                {isSysAdmin && <span style={{ marginLeft: "6px", fontSize: "11px", color: "#94a3b8" }}>Row {m.sheetRow}</span>}
+                                {!m.hasChanges && (
+                                  <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#f1f5f9", color: "#64748b", padding: "1px 6px", borderRadius: "4px" }}>
+                                    Up to date
+                                  </span>
+                                )}
+                              </td>
+                              <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                {m.diffs.equivSalary ? (
+                                  <span>
+                                    <span style={{ color: "#94a3b8", textDecoration: "line-through", marginRight: "5px" }}>
+                                      {formatMoney2(m.current.equivSalary)}
+                                    </span>
+                                    <strong style={{ color: "#15803d" }}>{formatMoney2(m.latest.equivSalary)}</strong>
+                                  </span>
+                                ) : (
+                                  formatMoney2(m.latest.equivSalary)
+                                )}
+                              </td>
+                              <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                                {m.diffs.startDate ? (
+                                  <span>
+                                    <span style={{ color: "#94a3b8", textDecoration: "line-through", marginRight: "4px" }}>
+                                      {m.current.startDate || "—"}
+                                    </span>
+                                    <strong style={{ color: "#15803d" }}>{m.latest.startDate || "—"}</strong>
+                                  </span>
+                                ) : (
+                                  m.latest.startDate || "—"
+                                )}
+                              </td>
+                              <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                                {m.diffs.endDate ? (
+                                  <span>
+                                    <span style={{ color: "#94a3b8", textDecoration: "line-through", marginRight: "4px" }}>
+                                      {m.current.endDate || "—"}
+                                    </span>
+                                    <strong style={{ color: "#15803d" }}>{m.latest.endDate || "—"}</strong>
+                                  </span>
+                                ) : (
+                                  m.latest.endDate || "—"
+                                )}
+                              </td>
+                              <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                                {m.diffs.deliveryPct ? (
+                                  <span>
+                                    <span style={{ color: "#94a3b8", textDecoration: "line-through", marginRight: "4px" }}>
+                                      {m.current.deliveryPct}%
+                                    </span>
+                                    <strong style={{ color: "#15803d" }}>{m.latest.deliveryPct}%</strong>
+                                  </span>
+                                ) : (
+                                  `${m.latest.deliveryPct}%`
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* 2. New Employees from Salaries */}
+              <div>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "8px" }}>
+                  <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                    New employees to add ({visibleNew.length})
+                  </h4>
+                  {visibleNew.length > 0 && (
+                    <div style={{ display: "flex", gap: "8px", fontSize: "12px" }}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAdditionIds(new Set(visibleNew.map((n) => n.employeeId)))}
+                        style={{ background: "none", border: "none", color: "#312e81", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                      >
+                        Select all
+                      </button>
+                      <span style={{ color: "#cbd5e1" }}>|</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAdditionIds(new Set())}
+                        style={{ background: "none", border: "none", color: "#64748b", fontWeight: 600, cursor: "pointer", padding: 0 }}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {visibleNew.length === 0 ? (
+                  <div style={{ fontSize: "12.5px", color: "#64748b" }}>
+                    All active employees are already included in the budget.
+                  </div>
+                ) : (
+                  <div style={{ border: "1px solid #bbf7d0", borderRadius: "6px", overflowX: "auto" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                      <thead>
+                        <tr style={{ background: "#f0fdf4", color: "#166534", textAlign: "left" }}>
+                          <th style={{ padding: "7px 8px", width: "32px" }} />
+                          <th style={{ padding: "7px 8px" }}>Employee</th>
+                          <th style={{ padding: "7px 8px", textAlign: "right" }}>Equiv salary</th>
+                          <th style={{ padding: "7px 8px", textAlign: "center" }}>Start</th>
+                          <th style={{ padding: "7px 8px", textAlign: "center" }}>End</th>
+                          <th style={{ padding: "7px 8px", textAlign: "center" }}>Del %</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {visibleNew.map((n) => {
+                          const checked = selectedAdditionIds.has(n.employeeId);
+                          return (
+                            <tr key={n.employeeId} style={{ borderTop: "1px solid #dcfce7" }}>
+                              <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={() => {
+                                    setSelectedAdditionIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (next.has(n.employeeId)) next.delete(n.employeeId);
+                                      else next.add(n.employeeId);
+                                      return next;
+                                    });
+                                  }}
+                                />
+                              </td>
+                              <td style={{ padding: "7px 8px", fontWeight: 600, color: "#1e293b" }}>{n.name}</td>
+                              <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                {formatMoney2(n.equivSalary)}
+                              </td>
+                              <td style={{ padding: "7px 8px", textAlign: "center" }}>{n.startDate || "—"}</td>
+                              <td style={{ padding: "7px 8px", textAlign: "center" }}>{n.endDate || "—"}</td>
+                              <td style={{ padding: "7px 8px", textAlign: "center" }}>{n.deliveryPct}%</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+
+              {/* 3. Budget-only Planned Hires */}
+              {preview.budgetOnly?.length > 0 && (
+                <div>
+                  <h4 style={{ margin: "0 0 8px", fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                    Planned hires in Budget only ({preview.budgetOnly.length})
+                  </h4>
+                  <div style={{ fontSize: "12px", color: "#64748b", marginBottom: "8px" }}>
+                    These entries are not on the Salaries roster and will be kept by default. Tick &ldquo;Remove&rdquo; only for entries you wish to delete.
+                  </div>
+                  <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
+                    <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                      <thead>
+                        <tr style={{ background: "#f8fafc", color: "#475569", textAlign: "left" }}>
+                          <th style={{ padding: "7px 8px" }}>Name</th>
+                          <th style={{ padding: "7px 8px", textAlign: "right" }}>Equiv salary</th>
+                          <th style={{ padding: "7px 8px", textAlign: "center" }}>Start</th>
+                          <th style={{ padding: "7px 8px", textAlign: "center" }}>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {preview.budgetOnly.map((b) => {
+                          const markedRemove = removeBudgetRows.has(b.sheetRow);
+                          return (
+                            <tr key={b.sheetRow} style={{ borderTop: "1px solid #f1f5f9", background: markedRemove ? "#fef2f2" : "#ffffff" }}>
+                              <td style={{ padding: "7px 8px", fontWeight: 600, color: markedRemove ? "#b91c1c" : "#1e293b" }}>
+                                {b.name}
+                                {isSysAdmin && <span style={{ marginLeft: "6px", fontSize: "11px", color: "#94a3b8" }}>Row {b.sheetRow}</span>}
+                              </td>
+                              <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                {formatMoney2(b.equivSalary)}
+                              </td>
+                              <td style={{ padding: "7px 8px", textAlign: "center" }}>{b.startDate || "—"}</td>
+                              <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                                <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", cursor: "pointer", color: markedRemove ? "#b91c1c" : "#475569" }}>
+                                  <input
+                                    type="checkbox"
+                                    checked={markedRemove}
+                                    onChange={() => {
+                                      setRemoveBudgetRows((prev) => {
+                                        const next = new Set(prev);
+                                        if (next.has(b.sheetRow)) next.delete(b.sheetRow);
+                                        else next.add(b.sheetRow);
+                                        return next;
+                                      });
+                                    }}
+                                  />
+                                  <span>Remove</span>
+                                </label>
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+
+        <div
+          style={{
+            padding: "12px 20px",
+            borderTop: "1px solid #e2e8f0",
+            background: "#f8fafc",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <span style={{ fontSize: "12px", color: "#475569" }}>
+            {selectedUpdateRows.size} update(s), {selectedAdditionIds.size} addition(s), {removeBudgetRows.size} removal(s)
+          </span>
+          <div style={{ display: "flex", gap: "10px" }}>
+            <button
+              type="button"
+              disabled={applying}
+              onClick={onClose}
+              style={{
+                padding: "7px 14px",
+                borderRadius: "6px",
+                border: "1px solid #cbd5e1",
+                background: "#ffffff",
+                color: "#334155",
+                fontSize: "13px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={applying || loading || totalActions === 0}
+              onClick={handleApply}
+              style={{
+                padding: "7px 16px",
+                borderRadius: "6px",
+                border: "none",
+                background: totalActions > 0 ? "#312e81" : "#94a3b8",
+                color: "#ffffff",
+                fontSize: "13px",
+                fontWeight: 600,
+                cursor: totalActions > 0 && !applying ? "pointer" : "not-allowed",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "6px",
+              }}
+            >
+              {applying && <Spinner size={13} color="#ffffff" />}
+              <span>Apply employee changes</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PLANNED SALARY INCREASES MODAL
+// ─────────────────────────────────────────────────────────────────────────────
+export function SalaryIncreasesModal({
+  isOpen,
+  onClose,
+  selectedClient,
+  employees = [], // [{ sheetRow, employeeId, name, equivSalary }]
+  rules = [],
+  payrollTaxTable,
+  currencySymbol = "£",
+  formatMoney2,
+  onSaved,
+}) {
+  const [localRules, setLocalRules] = useState([]);
+  const [editingRuleId, setEditingRuleId] = useState(null);
+  const [scope, setScope] = useState("all"); // "all" | "employee"
+  const [selectedEmpKey, setSelectedEmpKey] = useState("");
+  const [adjustmentType, setAdjustmentType] = useState("pct"); // "pct" | "fixed" | "target_salary"
+  const [amountInput, setAmountInput] = useState("3");
+  const [effectiveDate, setEffectiveDate] = useState("");
+  const [label, setLabel] = useState("");
+  const [excludedKeys, setExcludedKeys] = useState(new Set());
+  const [empSearch, setEmpSearch] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      return;
+    }
+    if (wasOpenRef.current) return;
+    wasOpenRef.current = true;
+    setLocalRules(Array.isArray(rules) ? rules.map((r) => ({ ...r })) : []);
+    setEditingRuleId(null);
+    setScope("all");
+    setSelectedEmpKey(employees[0] ? String(employees[0].sheetRow) : "");
+    setAdjustmentType("pct");
+    setAmountInput("3");
+    setEffectiveDate("");
+    setLabel("");
+    setExcludedKeys(new Set());
+    setEmpSearch("");
+    setError("");
+  }, [isOpen, rules, employees]);
+
+  const activeEmployees = useMemo(
+    () => (employees || []).filter((e) => String(e.name || "").trim() !== ""),
+    [employees]
+  );
+
+  const filteredEmployees = useMemo(() => {
+    const q = empSearch.trim().toLowerCase();
+    if (!q) return activeEmployees;
+    return activeEmployees.filter((e) => e.name.toLowerCase().includes(q));
+  }, [activeEmployees, empSearch]);
+
+  const previewImpact = useMemo(() => {
+    const val = parseFloat(String(amountInput || "").replace(/[£$€%,\s]/g, ""));
+    if (!Number.isFinite(val)) return null;
+    if (scope === "employee") {
+      const emp = activeEmployees.find((e) => String(e.sheetRow) === String(selectedEmpKey));
+      if (!emp) return null;
+      const baseSal = Number(emp.equivSalary) || 0;
+      const nextSal =
+        adjustmentType === "pct"
+          ? baseSal * (1 + val / 100)
+          : adjustmentType === "fixed"
+            ? baseSal + val
+            : val;
+      const clamped = Math.max(0, Math.round(nextSal * 100) / 100);
+      return {
+        label: emp.name,
+        baseSal,
+        nextSal: clamped,
+        baseCostPm: computeEmployerMonthlyCost(baseSal, payrollTaxTable),
+        nextCostPm: computeEmployerMonthlyCost(clamped, payrollTaxTable),
+      };
+    }
+    const sample = activeEmployees.find((e) => !excludedKeys.has(String(e.sheetRow))) || activeEmployees[0];
+    if (!sample) return null;
+    const baseSal = Number(sample.equivSalary) || 0;
+    const nextSal = adjustmentType === "pct" ? baseSal * (1 + val / 100) : baseSal + val;
+    const clamped = Math.max(0, Math.round(nextSal * 100) / 100);
+    const affectedCount = activeEmployees.filter((e) => !excludedKeys.has(String(e.sheetRow))).length;
+    return {
+      label: `Example (${sample.name} · applies to ${affectedCount} employee${affectedCount === 1 ? "" : "s"})`,
+      baseSal,
+      nextSal: clamped,
+      baseCostPm: computeEmployerMonthlyCost(baseSal, payrollTaxTable),
+      nextCostPm: computeEmployerMonthlyCost(clamped, payrollTaxTable),
+    };
+  }, [amountInput, scope, selectedEmpKey, activeEmployees, adjustmentType, excludedKeys, payrollTaxTable]);
+
+  if (!isOpen) return null;
+
+  const resetForm = () => {
+    setEditingRuleId(null);
+    setScope("all");
+    setSelectedEmpKey(activeEmployees[0] ? String(activeEmployees[0].sheetRow) : "");
+    setAdjustmentType("pct");
+    setAmountInput("3");
+    setEffectiveDate("");
+    setLabel("");
+    setExcludedKeys(new Set());
+    setError("");
+  };
+
+  const startEditRule = (rule) => {
+    setEditingRuleId(rule.id);
+    const nextScope = rule.scope === "all" ? "all" : "employee";
+    setScope(nextScope);
+    if (nextScope === "employee") {
+      const match =
+        activeEmployees.find((e) => e.employeeId && rule.employeeId && e.employeeId === rule.employeeId) ||
+        activeEmployees.find((e) => Number(e.sheetRow) === Number(rule.sheetRow));
+      setSelectedEmpKey(match ? String(match.sheetRow) : String(rule.sheetRow || ""));
+      setExcludedKeys(new Set());
+    } else {
+      const excl = new Set();
+      for (const sr of rule.excludedSheetRows || []) excl.add(String(sr));
+      for (const id of rule.excludedEmployeeIds || []) {
+        const match = activeEmployees.find((e) => e.employeeId === id);
+        if (match) excl.add(String(match.sheetRow));
+      }
+      setExcludedKeys(excl);
+    }
+    setAdjustmentType(rule.adjustmentType || "pct");
+    setAmountInput(String(rule.value ?? ""));
+    setEffectiveDate(rule.effectiveDate || "");
+    setLabel(rule.label || "");
+    setError("");
+  };
+
+  const handleAddOrUpdateRule = () => {
+    setError("");
+    const numVal = parseFloat(String(amountInput || "").replace(/[£$€%,\s]/g, ""));
+    if (!Number.isFinite(numVal)) {
+      setError("Please enter a valid numeric amount.");
+      return;
+    }
+    if (adjustmentType === "pct" && (numVal < -100 || numVal > 500)) {
+      setError("Percentage increase must be between -100% and 500%.");
+      return;
+    }
+    if (adjustmentType === "target_salary" && numVal < 0) {
+      setError("Target equivalent salary cannot be negative.");
+      return;
+    }
+    const effSerial = parseBudgetDateToSerial(effectiveDate);
+    if (effSerial === null) {
+      setError("Please select an effective date.");
+      return;
+    }
+    const formattedDate = formatBudgetDateDMmmYy(effSerial);
+
+    let emp = null;
+    if (scope === "employee") {
+      emp = activeEmployees.find((e) => String(e.sheetRow) === String(selectedEmpKey));
+      if (!emp) {
+        setError("Please select an employee.");
+        return;
+      }
+    }
+
+    const excludedSheetRows = [];
+    const excludedEmployeeIds = [];
+    if (scope === "all") {
+      for (const e of activeEmployees) {
+        if (excludedKeys.has(String(e.sheetRow))) {
+          excludedSheetRows.push(e.sheetRow);
+          if (e.employeeId) excludedEmployeeIds.push(e.employeeId);
+        }
+      }
+    }
+
+    const ruleObj = {
+      id: editingRuleId || `inc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      scope,
+      employeeId: scope === "employee" ? emp.employeeId || null : null,
+      sheetRow: scope === "employee" ? emp.sheetRow : null,
+      employeeName: scope === "employee" ? emp.name : "",
+      excludedEmployeeIds,
+      excludedSheetRows,
+      adjustmentType: scope === "all" && adjustmentType === "target_salary" ? "pct" : adjustmentType,
+      value: Math.round(numVal * 100) / 100,
+      effectiveDate: formattedDate,
+      label: label.trim(),
+      enabled: true,
+      createdAt: editingRuleId
+        ? localRules.find((r) => r.id === editingRuleId)?.createdAt || new Date().toISOString()
+        : new Date().toISOString(),
+    };
+
+    setLocalRules((prev) =>
+      editingRuleId ? prev.map((r) => (r.id === editingRuleId ? ruleObj : r)) : [...prev, ruleObj]
+    );
+    resetForm();
+  };
+
+  const handleSaveRules = async () => {
+    if (!selectedClient || saving) return;
+    setSaving(true);
+    setError("");
+    try {
+      const res = await fetch("/api/pma/budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "save_salary_increase_rules",
+          clientName: selectedClient.clientName,
+          clientSheetId: selectedClient.clientSheetId,
+          masterSheetId: selectedClient.masterSheetId,
+          rules: localRules,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || "Failed to save salary increase rules");
+      }
+      onSaved?.(data);
+      onClose();
+    } catch (err) {
+      setError(err.message || "Failed to save salary increase rules");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const describeRule = (r) => {
+    const scopeTxt =
+      r.scope === "all"
+        ? `All employees${r.excludedSheetRows?.length ? ` (excl. ${r.excludedSheetRows.length})` : ""}`
+        : r.employeeName || "Specific employee";
+    const valTxt =
+      r.adjustmentType === "pct"
+        ? `${r.value >= 0 ? "+" : ""}${r.value}%`
+        : r.adjustmentType === "fixed"
+          ? `${r.value >= 0 ? "+" : ""}${formatMoney2(r.value)} equiv salary`
+          : `New equiv salary ${formatMoney2(r.value)}`;
+    return `${scopeTxt}: ${valTxt} from ${r.effectiveDate}`;
+  };
+
+  return (
+    <div
+      onClick={() => !saving && onClose()}
+      style={{
+        position: "fixed",
+        inset: 0,
+        background: "rgba(15, 23, 42, 0.55)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        zIndex: 9999,
+        padding: "16px",
+      }}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: "#ffffff",
+          borderRadius: "10px",
+          boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
+          width: "100%",
+          maxWidth: "740px",
+          maxHeight: "90vh",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          border: "1px solid #cbd5e1",
+        }}
+      >
+        <div
+          style={{
+            padding: "14px 20px",
+            background: "#312e81",
+            color: "#ffffff",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+          }}
+        >
+          <div>
+            <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
+              Planned salary increases
+            </h3>
+            <div style={{ fontSize: "12px", color: "#c7d2fe", marginTop: "2px" }}>
+              Stackable across financial years · recalculates Employer NIC &amp; pension automatically
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div style={{ padding: "18px 20px", overflowY: "auto", flex: 1, display: "flex", flexDirection: "column", gap: "18px" }}>
+          {error && (
+            <div style={{ padding: "10px 12px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "12.5px" }}>
+              {error}
+            </div>
+          )}
+
+          {/* Existing Saved Rules */}
+          <div>
+            <h4 style={{ margin: "0 0 8px", fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+              Active increase rules ({localRules.length})
+            </h4>
+            {localRules.length === 0 ? (
+              <div style={{ padding: "12px", background: "#f8fafc", border: "1px dashed #cbd5e1", borderRadius: "6px", fontSize: "12.5px", color: "#64748b" }}>
+                No salary increase rules configured yet. Use the form below to add a company-wide or individual increase.
+              </div>
+            ) : (
+              <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                {localRules.map((r) => (
+                  <div
+                    key={r.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "space-between",
+                      gap: "10px",
+                      padding: "9px 12px",
+                      borderRadius: "6px",
+                      border: editingRuleId === r.id ? "1.5px solid #312e81" : "1px solid #e2e8f0",
+                      background: editingRuleId === r.id ? "#eef2ff" : "#ffffff",
+                    }}
+                  >
+                    <div>
+                      <div style={{ fontSize: "13px", fontWeight: 600, color: "#1e293b" }}>
+                        {describeRule(r)}
+                      </div>
+                      {r.label && (
+                        <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+                          {r.label}
+                        </div>
+                      )}
+                    </div>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                      <button
+                        type="button"
+                        onClick={() => startEditRule(r)}
+                        style={{
+                          padding: "4px 9px",
+                          fontSize: "11.5px",
+                          fontWeight: 600,
+                          borderRadius: "4px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: "#312e81",
+                          cursor: "pointer",
+                        }}
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setLocalRules((prev) => prev.filter((x) => x.id !== r.id));
+                          if (editingRuleId === r.id) resetForm();
+                        }}
+                        style={{
+                          padding: "4px 9px",
+                          fontSize: "11.5px",
+                          fontWeight: 600,
+                          borderRadius: "4px",
+                          border: "1px solid #fecaca",
+                          background: "#fef2f2",
+                          color: "#b91c1c",
+                          cursor: "pointer",
+                        }}
+                      >
+                        Delete
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Add / Edit Rule Form */}
+          <div style={{ padding: "14px 16px", borderRadius: "8px", border: "1px solid #cbd5e1", background: "#f8fafc" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "12px" }}>
+              <h4 style={{ margin: 0, fontSize: "13.5px", fontWeight: 700, color: "#1e293b" }}>
+                {editingRuleId ? "Edit salary increase rule" : "Add salary increase rule"}
+              </h4>
+              {editingRuleId && (
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  style={{ background: "none", border: "none", color: "#64748b", fontSize: "12px", fontWeight: 600, cursor: "pointer" }}
+                >
+                  Cancel edit
+                </button>
+              )}
+            </div>
+
+            <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "3px", borderRadius: "6px", gap: "3px", marginBottom: "12px" }}>
+              {[
+                { id: "all", label: "All employees" },
+                { id: "employee", label: "Specific employee" },
+              ].map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setScope(opt.id);
+                    if (opt.id === "all" && adjustmentType === "target_salary") {
+                      setAdjustmentType("pct");
+                    }
+                  }}
+                  style={{
+                    padding: "5px 12px",
+                    borderRadius: "4px",
+                    border: "none",
+                    fontSize: "12px",
+                    fontWeight: scope === opt.id ? 700 : 500,
+                    background: scope === opt.id ? "#ffffff" : "transparent",
+                    color: scope === opt.id ? "#312e81" : "#475569",
+                    cursor: "pointer",
+                  }}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
+            <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px", marginBottom: "12px" }}>
+              {scope === "employee" && (
+                <div>
+                  <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                    Employee
+                  </label>
+                  <select
+                    value={selectedEmpKey}
+                    onChange={(e) => setSelectedEmpKey(e.target.value)}
+                    style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                  >
+                    {activeEmployees.map((e) => (
+                      <option key={e.sheetRow} value={String(e.sheetRow)}>
+                        {e.name} ({formatMoney2(e.equivSalary)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  Increase type
+                </label>
+                <select
+                  value={adjustmentType}
+                  onChange={(e) => setAdjustmentType(e.target.value)}
+                  style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff" }}
+                >
+                  <option value="pct">Percentage increase (%)</option>
+                  <option value="fixed">Fixed increase (+{currencySymbol})</option>
+                  {scope === "employee" && (
+                    <option value="target_salary">New target equiv salary ({currencySymbol})</option>
+                  )}
+                </select>
+              </div>
+
+              <div>
+                <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  {adjustmentType === "pct"
+                    ? "Percentage (%)"
+                    : adjustmentType === "fixed"
+                      ? `Additional equiv salary (${currencySymbol})`
+                      : `New equiv salary (${currencySymbol})`}
+                </label>
+                <input
+                  type="text"
+                  value={amountInput}
+                  onChange={(e) => setAmountInput(e.target.value)}
+                  placeholder={adjustmentType === "pct" ? "e.g. 5" : "e.g. 5000"}
+                  style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                  Effective date
+                </label>
+                <DateInput
+                  value={effectiveDate}
+                  outputFormat="sheet"
+                  onChange={(e, formatted) => setEffectiveDate(formatted || e?.target?.value || "")}
+                  style={{ width: "100%", padding: "6px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", background: "#ffffff", boxSizing: "border-box" }}
+                />
+              </div>
+            </div>
+
+            <div style={{ marginBottom: "12px" }}>
+              <label style={{ display: "block", fontSize: "11.5px", fontWeight: 600, color: "#334155", marginBottom: "4px" }}>
+                Optional note
+              </label>
+              <input
+                type="text"
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="e.g. Annual pay review"
+                style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "12.5px", boxSizing: "border-box" }}
+              />
+            </div>
+
+            {scope === "all" && activeEmployees.length > 0 && (
+              <div style={{ marginBottom: "12px", padding: "10px 12px", background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "6px" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: "8px", marginBottom: "8px" }}>
+                  <span style={{ fontSize: "12px", fontWeight: 600, color: "#334155" }}>
+                    Exclude specific employees ({excludedKeys.size} excluded)
+                  </span>
+                  <input
+                    type="text"
+                    value={empSearch}
+                    onChange={(e) => setEmpSearch(e.target.value)}
+                    placeholder="Filter staff..."
+                    style={{ padding: "3px 8px", borderRadius: "4px", border: "1px solid #cbd5e1", fontSize: "11.5px", width: "150px" }}
+                  />
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: "6px", maxHeight: "110px", overflowY: "auto" }}>
+                  {filteredEmployees.map((e) => {
+                    const key = String(e.sheetRow);
+                    const isExcluded = excludedKeys.has(key);
+                    return (
+                      <label key={key} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", color: isExcluded ? "#94a3b8" : "#1e293b", cursor: "pointer" }}>
+                        <input
+                          type="checkbox"
+                          checked={isExcluded}
+                          onChange={() => {
+                            setExcludedKeys((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(key)) next.delete(key);
+                              else next.add(key);
+                              return next;
+                            });
+                          }}
+                        />
+                        <span style={{ textDecoration: isExcluded ? "line-through" : "none", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {e.name}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {previewImpact && (
+              <div style={{ padding: "8px 12px", background: "#eef2ff", border: "1px solid #c7d2fe", borderRadius: "6px", fontSize: "12px", color: "#312e81", marginBottom: "12px" }}>
+                <strong>Preview ({previewImpact.label}):</strong>{" "}
+                Equiv salary {formatMoney2(previewImpact.baseSal)} → <strong>{formatMoney2(previewImpact.nextSal)}</strong>{" "}
+                · Monthly employer cost (incl. NIC &amp; pension) {formatMoney2(previewImpact.baseCostPm)} →{" "}
+                <strong>{formatMoney2(previewImpact.nextCostPm)}</strong>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleAddOrUpdateRule}
+              style={{
+                padding: "7px 14px",
+                borderRadius: "6px",
+                border: "none",
+                background: "#4338ca",
+                color: "#ffffff",
+                fontSize: "12.5px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              {editingRuleId ? "Update rule in list" : "Add rule to list"}
+            </button>
+          </div>
+        </div>
+
+        <div
+          style={{
+            padding: "12px 20px",
+            borderTop: "1px solid #e2e8f0",
+            background: "#f8fafc",
+            display: "flex",
+            justifyContent: "flex-end",
+            gap: "10px",
+          }}
+        >
+          <button
+            type="button"
+            disabled={saving}
+            onClick={onClose}
+            style={{
+              padding: "7px 14px",
+              borderRadius: "6px",
+              border: "1px solid #cbd5e1",
+              background: "#ffffff",
+              color: "#334155",
+              fontSize: "13px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={handleSaveRules}
+            style={{
+              padding: "7px 16px",
+              borderRadius: "6px",
+              border: "none",
+              background: "#312e81",
+              color: "#ffffff",
+              fontSize: "13px",
+              fontWeight: 600,
+              cursor: saving ? "wait" : "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+            }}
+          >
+            {saving && <Spinner size={13} color="#ffffff" />}
+            <span>Save and recalculate budget</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}

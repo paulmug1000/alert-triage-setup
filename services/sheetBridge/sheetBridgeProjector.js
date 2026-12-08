@@ -45,7 +45,9 @@ import {
   projectTenantKeyInfoToClientKeyInfoGrid,
 } from "../tenantKeyInfoService.js";
 import { buildClientHeaderYmLookups, MONTHLY_48_COLS, SALARIES_SUBCOL_KEYS } from "../phase8BridgeLayoutService.js";
-import { isCanonicalCashBlueprintFormula } from "../calcEngine/statementsCalc.js";
+import {
+  isCanonicalCashBlueprintFormula,
+} from "../calcEngine/statementsCalc.js";
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import { isJobCostingStyle } from "../../utils/helpers.js";
 
@@ -635,6 +637,89 @@ export async function projectRelationalTabsForBridge(
               budAuthStaticRows0.size > 0 ? { authoritativeStaticRows0: budAuthStaticRows0 } : undefined
             )
           : projected.valuesGrid;
+      const colIdxToLettersLocal = (c0) => {
+        let n = c0 + 1;
+        let out = "";
+        while (n > 0) {
+          const rem = (n - 1) % 26;
+          out = String.fromCharCode(65 + rem) + out;
+          n = Math.floor((n - 1) / 26);
+        }
+        return out;
+      };
+      if (!valuesOnly) {
+        const monthly36Cols = [];
+        for (const blk of [
+          { start: 6, count: 12 },
+          { start: 21, count: 12 },
+          { start: 36, count: 12 },
+        ]) {
+          for (let i = 0; i < blk.count; i++) monthly36Cols.push(blk.start + i);
+        }
+        for (const bi of budItems) {
+          const rn = Number(bi?.sheet_row_num);
+          if (!Number.isInteger(rn) || rn < 58 || rn > 112) continue;
+          const r0 = rn - 1;
+          const mv = bi?.monthly_values && typeof bi.monthly_values === "object" ? bi.monthly_values : {};
+          const cf = bi?.custom_formulas && typeof bi.custom_formulas === "object" ? bi.custom_formulas : {};
+          for (const c0 of monthly36Cols) {
+            if (cf[`fg:${c0}`] === "") continue;
+            const mvVal = mv[String(c0)];
+            const hasStaticMv = mvVal !== undefined && mvVal !== null && String(mvVal).trim() !== "";
+            if (hasStaticMv) continue;
+            const curF = projected.formulasGrid?.[r0]?.[c0];
+            if (typeof curF === "string" && curF.trim().startsWith("=")) continue;
+            const colL = colIdxToLettersLocal(c0);
+            while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
+            while (projected.formulasGrid[r0].length <= c0) projected.formulasGrid[r0].push("");
+            projected.formulasGrid[r0][c0] = `=if($B${rn}=0,"", if(AND($C${rn}<=${colL}$1,OR($D${rn}>${colL}$1,$D${rn}="")),$F${rn},""))`;
+          }
+        }
+      }
+      const ruleCells = inputsBundle?.rollups?._budgetRollups?._salaryRuleCells;
+      const prevRuleCells = inputsBundle?.rollups?._budgetRollups?._prevSalaryRuleCells;
+      if (ruleCells && typeof ruleCells === "object") {
+        for (const [rcKey, rcVal] of Object.entries(ruleCells)) {
+          if (PROTOTYPE_KEYS.has(rcKey)) continue;
+          const [rStr, cStr] = rcKey.split(":");
+          const rn = Number(rStr);
+          const c0 = Number(cStr);
+          if (!Number.isInteger(rn) || rn < 58 || rn > 112 || !Number.isInteger(c0) || c0 < 6) continue;
+          const r0 = rn - 1;
+          while (finalVals.length <= r0) finalVals.push([]);
+          while (finalVals[r0].length <= c0) finalVals[r0].push("");
+          finalVals[r0][c0] = rcVal;
+          if (!valuesOnly) {
+            while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
+            while (projected.formulasGrid[r0].length <= c0) projected.formulasGrid[r0].push("");
+            projected.formulasGrid[r0][c0] = rcVal;
+          }
+        }
+      }
+      if (!valuesOnly && prevRuleCells && typeof prevRuleCells === "object") {
+        const budItemByRow = new Map();
+        for (const bi of budItems) {
+          const brn = Number(bi?.sheet_row_num);
+          if (Number.isInteger(brn)) budItemByRow.set(brn, bi);
+        }
+        for (const rcKey of Object.keys(prevRuleCells)) {
+          if (PROTOTYPE_KEYS.has(rcKey)) continue;
+          if (ruleCells && Object.prototype.hasOwnProperty.call(ruleCells, rcKey)) continue;
+          const [rStr, cStr] = rcKey.split(":");
+          const rn = Number(rStr);
+          const c0 = Number(cStr);
+          if (!Number.isInteger(rn) || rn < 58 || rn > 112 || !Number.isInteger(c0) || c0 < 6) continue;
+          const item = budItemByRow.get(rn);
+          if (item?.custom_formulas?.[`fg:${c0}`] === "") continue;
+          const r0 = rn - 1;
+          const curF = projected.formulasGrid?.[r0]?.[c0];
+          if (typeof curF === "string" && curF.startsWith("=")) continue;
+          const colL = colIdxToLettersLocal(c0);
+          while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
+          while (projected.formulasGrid[r0].length <= c0) projected.formulasGrid[r0].push("");
+          projected.formulasGrid[r0][c0] = `=if($B${rn}=0,"", if(AND($C${rn}<=${colL}$1,OR($D${rn}>${colL}$1,$D${rn}="")),$F${rn},""))`;
+        }
+      }
       const finalNotes = {
         ...(recon?.notesGrid || {}),
         ...(projected.notesGrid || {}),

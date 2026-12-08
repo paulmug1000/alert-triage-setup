@@ -1827,6 +1827,44 @@ export async function computeNativeMgmtRepForClient({
   //   E372 = IFERROR(IF(AND(B372=0,C372=0),0,IF(C372=0,"!!!",D372/C372)),"")
   //   AB372 = {FILTER(A372:C493, F372:F493=TRUE); {"Total", SUMIF(F372:F493,TRUE,B372:B493), SUMIF(F372:F493,TRUE,C372:C493)}}
   // ============================================================================
+function parseOutgoingsDeliveryFlag_(catName, delFmt, delUnfmt) {
+  const cleanCat = String(catName || "").trim();
+  if (/total other expenses\s*-\s*delivery/i.test(cleanCat)) return true;
+  if (/^total other expenses/i.test(cleanCat)) return false;
+  const rawFmt = String(delFmt ?? "").trim();
+  if (
+    /^recharged expenses/i.test(cleanCat) &&
+    rawFmt === "" &&
+    (delUnfmt === "" || delUnfmt === null || delUnfmt === undefined)
+  ) {
+    return true;
+  }
+  if (rawFmt.includes("%")) {
+    const pctStr = rawFmt.replace(/%/g, "").trim();
+    if (hasNumericValue(pctStr)) {
+      const clamped = Math.max(0, Math.min(100, parseNumber(pctStr)));
+      return clamped > 0;
+    }
+  }
+  if (typeof delUnfmt === "number" && Number.isFinite(delUnfmt)) {
+    const pct = Math.abs(delUnfmt) <= 1 ? delUnfmt * 100 : delUnfmt;
+    const clamped = Math.max(0, Math.min(100, pct));
+    return clamped > 0;
+  }
+  if (hasNumericValue(rawFmt)) {
+    const parsed = parseNumber(rawFmt);
+    const pct = Math.abs(parsed) <= 1 && parsed > 0 ? parsed * 100 : parsed;
+    const clamped = Math.max(0, Math.min(100, pct));
+    return clamped > 0;
+  }
+  return false;
+}
+
+function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }) {
+  if (isTotalRow || isDelivery) return false;
+  return Math.abs(actVal) >= 0.005 || Math.abs(budVal) >= 0.005;
+}
+
   if (G2 > 0) {
     const mHeader = formatSerialDateIfNumeric(getCell(outgoingsGrid, 1, G2)) || formatShortMonth(targetYm);
     setCell(371, 2, mHeader);
@@ -1852,6 +1890,11 @@ export async function computeNativeMgmtRepForClient({
       filteredOutgoings.push({
         catName: rawCat,
         actRaw: getCell(outgoingsUnfmt, outR, G2),
+        isDelivery: parseOutgoingsDeliveryFlag_(
+          rawCat,
+          getCell(outgoingsGrid, outR, 5),
+          getCell(outgoingsUnfmt, outR, 5)
+        ),
       });
     }
 
@@ -1956,6 +1999,12 @@ export async function computeNativeMgmtRepForClient({
       setCell(mgmtR, 5, leftPctStr);
 
       let isChecked = false;
+      const defaultChecked = isDefaultOverheadRowChecked_({
+        isTotalRow,
+        isDelivery: Boolean(entry.isDelivery),
+        actVal,
+        budVal,
+      });
       if (isTotalRow) {
         isChecked = false;
         setCell(mgmtR, 6, "FALSE");
@@ -1968,14 +2017,14 @@ export async function computeNativeMgmtRepForClient({
         } else if (hasSavedCheckedList) {
           isChecked = savedCheckedSet.has(anchorKey);
         } else {
-          isChecked = isTemplateFallback ? false : Boolean(prevCheckedByAnchor.get(anchorKey));
+          isChecked = isTemplateFallback ? defaultChecked : Boolean(prevCheckedByAnchor.get(anchorKey));
         }
         setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       } else if (hasSavedCheckedList) {
         isChecked = savedCheckedSet.has(anchorKey);
         setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       } else {
-        isChecked = isTemplateFallback ? false : Boolean(prevCheckedByAnchor.get(anchorKey));
+        isChecked = isTemplateFallback ? defaultChecked : Boolean(prevCheckedByAnchor.get(anchorKey));
         setCell(mgmtR, 6, isChecked ? "TRUE" : "FALSE");
       }
 
@@ -3586,6 +3635,190 @@ export function resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElem
   return null;
 }
 
+const CHART_CROP_EPSILON = 0.0005;
+
+/**
+ * Normalizes a Google Slides CropProperties object or plain crop fraction object into
+ * `{ left, top, right, bottom }` within [0, 0.95], returning `null` if uncropped or degenerate.
+ */
+export function normalizeChartCrop_(rawCrop) {
+  if (!rawCrop || typeof rawCrop !== "object") return null;
+  const clampEdge = (val) => {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n < CHART_CROP_EPSILON) return 0;
+    return Math.max(0, Math.min(0.95, n));
+  };
+  const left = clampEdge(rawCrop.left ?? rawCrop.leftOffset);
+  const top = clampEdge(rawCrop.top ?? rawCrop.topOffset);
+  const right = clampEdge(rawCrop.right ?? rawCrop.rightOffset);
+  const bottom = clampEdge(rawCrop.bottom ?? rawCrop.bottomOffset);
+  if (left + right >= 0.95 || top + bottom >= 0.95) return null;
+  if (left === 0 && top === 0 && right === 0 && bottom === 0) return null;
+  return { left, top, right, bottom };
+}
+
+/**
+ * Extracts persisted cumulative crop fractions from a Slides element's alt text
+ * (`PULSE_CHART:<id>|CROP:<l>,<t>,<r>,<b>`).
+ */
+export function parseSavedChartCrop_(altText) {
+  const m = String(altText || "").match(/\|CROP:(\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  return normalizeChartCrop_({
+    left: Number(m[1]),
+    top: Number(m[2]),
+    right: Number(m[3]),
+    bottom: Number(m[4]),
+  });
+}
+
+/**
+ * Composes an already-applied PNG crop (`savedCrop`) with a subsequent user crop in Google Slides (`liveCrop`).
+ */
+export function composeChartCrops_(savedCrop, liveCrop) {
+  const s = normalizeChartCrop_(savedCrop);
+  const l = normalizeChartCrop_(liveCrop);
+  if (!s) return l;
+  if (!l) return s;
+  const effW = 1 - s.left - s.right;
+  const effH = 1 - s.top - s.bottom;
+  const composed = normalizeChartCrop_({
+    left: s.left + l.left * effW,
+    top: s.top + l.top * effH,
+    right: s.right + l.right * effW,
+    bottom: s.bottom + l.bottom * effH,
+  });
+  return composed || s;
+}
+
+/**
+ * Formats normalized crop fractions into a compact suffix appended after `PULSE_CHART:<id>`.
+ */
+export function formatChartCropTag_(crop) {
+  const c = normalizeChartCrop_(crop);
+  if (!c) return "";
+  const fmt = (n) => String(Number(n.toFixed(6)));
+  return `|CROP:${fmt(c.left)},${fmt(c.top)},${fmt(c.right)},${fmt(c.bottom)}`;
+}
+
+/**
+ * Slices a chart SVG's root `viewBox`, `width`, and `height` to render only the cropped region,
+ * so rasterized PNGs fill cropped Slides containers without vertical/horizontal squishing.
+ */
+export function applyCropToChartSvg_(svgString, crop) {
+  const c = normalizeChartCrop_(crop);
+  if (!svgString || !c) return svgString;
+  const rawSvg = String(svgString);
+  const openTagMatch = rawSvg.match(/<svg\b([^>]*)>/);
+  if (!openTagMatch) return svgString;
+
+  const attrs = openTagMatch[1] || "";
+  const vbMatch = attrs.match(/\bviewBox\s*=\s*"([^"]+)"/);
+  let vbX = 0;
+  let vbY = 0;
+  let vbW = NaN;
+  let vbH = NaN;
+  if (vbMatch) {
+    const nums = vbMatch[1]
+      .trim()
+      .split(/[\s,]+/)
+      .map(Number);
+    if (nums.length === 4 && nums.every(Number.isFinite)) {
+      [vbX, vbY, vbW, vbH] = nums;
+    }
+  }
+  if (!Number.isFinite(vbW) || !Number.isFinite(vbH)) {
+    const wMatch = attrs.match(/\bwidth\s*=\s*"([^"]+)"/);
+    const hMatch = attrs.match(/\bheight\s*=\s*"([^"]+)"/);
+    vbX = 0;
+    vbY = 0;
+    vbW = wMatch ? parseFloat(wMatch[1]) : NaN;
+    vbH = hMatch ? parseFloat(hMatch[1]) : NaN;
+  }
+  if (!Number.isFinite(vbW) || !Number.isFinite(vbH) || vbW <= 0 || vbH <= 0) {
+    return svgString;
+  }
+
+  const cropX = vbX + c.left * vbW;
+  const cropY = vbY + c.top * vbH;
+  const cropW = vbW * (1 - c.left - c.right);
+  const cropH = vbH * (1 - c.top - c.bottom);
+  if (!Number.isFinite(cropW) || !Number.isFinite(cropH) || cropW <= 1 || cropH <= 1) {
+    return svgString;
+  }
+
+  const cleanedAttrs = attrs
+    .replace(/\s*\bviewBox\s*=\s*"[^"]*"/g, "")
+    .replace(/\s*\bwidth\s*=\s*"[^"]*"/g, "")
+    .replace(/\s*\bheight\s*=\s*"[^"]*"/g, "");
+  const nextOpenTag = `<svg${cleanedAttrs} viewBox="${cropX.toFixed(3)} ${cropY.toFixed(3)} ${cropW.toFixed(3)} ${cropH.toFixed(3)}" width="${cropW.toFixed(3)}" height="${cropH.toFixed(3)}">`;
+  return rawSvg.replace(openTagMatch[0], nextOpenTag);
+}
+
+/**
+ * Reads natural pixel dimensions from an encoded PNG IHDR chunk.
+ */
+export function readPngDimensions_(pngBuffer) {
+  if (
+    !Buffer.isBuffer(pngBuffer) ||
+    pngBuffer.length < 24 ||
+    pngBuffer[0] !== 0x89 ||
+    pngBuffer[1] !== 0x50 ||
+    pngBuffer[2] !== 0x4e ||
+    pngBuffer[3] !== 0x47
+  ) {
+    return null;
+  }
+  const width = pngBuffer.readUInt32BE(16);
+  const height = pngBuffer.readUInt32BE(20);
+  if (!width || !height) return null;
+  return { width, height };
+}
+
+/**
+ * Computes Google Slides `size` and `transform` for a pre-cropped PNG so `CreateImageRequest`
+ * does not shrink-and-center inside the uncropped `pe.size` aspect ratio and preserves all
+ * four corner coordinates of the user's cropped slide bounding box identically.
+ */
+export function computeCroppedElementGeometry_(pe, pngWidth, pngHeight) {
+  const origW = Number(pe?.size?.width?.magnitude);
+  const origH = Number(pe?.size?.height?.magnitude);
+  const tx = pe?.transform;
+  if (
+    !Number.isFinite(origW) ||
+    origW <= 0 ||
+    !Number.isFinite(origH) ||
+    origH <= 0 ||
+    !tx ||
+    !Number.isFinite(pngWidth) ||
+    pngWidth <= 0 ||
+    !Number.isFinite(pngHeight) ||
+    pngHeight <= 0
+  ) {
+    return null;
+  }
+  const baseW = origW;
+  const rawBaseH = (origW * pngHeight) / pngWidth;
+  const baseH = origW >= 1000 ? Math.max(1, Math.round(rawBaseH)) : Math.max(0.01, Number(rawBaseH.toFixed(3)));
+  const heightRatio = origH / baseH;
+
+  const nextTransform = {
+    ...tx,
+    scaleY: (Number(tx.scaleY) || 1) * heightRatio,
+  };
+  if (Number.isFinite(Number(tx.shearX)) && Number(tx.shearX) !== 0) {
+    nextTransform.shearX = Number(tx.shearX) * heightRatio;
+  }
+
+  return {
+    size: {
+      width: { ...pe.size.width, magnitude: baseW },
+      height: { ...pe.size.height, magnitude: baseH },
+    },
+    transform: nextTransform,
+  };
+}
+
 /**
  * Updates a Google Slides Management Report presentation 100% natively:
  * - Replaces {{Month Year}} / {{Previous Month Year}} placeholders (when mode === "GENERATE")
@@ -3714,12 +3947,12 @@ export async function updateGoogleSlidesPresentationNative({
       opGroups.push(rolloverReqs);
     }
 
-    // 2. Prepare chart PNG signed URLs for all chart elements present in the deck
-    const chartSignedUrlByChartId = new Map();
-    const resolvedChartIdByElementId = new Map();
+    // 2. Prepare chart PNG signed URLs for all chart elements present in the deck (keyed by chartId + crop)
+    const chartAssetByRenderKey = new Map();
+    const resolvedChartVariantByElementId = new Map();
     if (!skipChartRefresh && sb) {
       await ensureChartStorageBucket_(sb);
-      const neededChartIds = new Set();
+      const neededRenderSpecs = new Map();
 
       for (const slide of slides) {
         const slideChartElements = (slide.pageElements || []).filter(
@@ -3728,20 +3961,41 @@ export async function updateGoogleSlidesPresentationNative({
         for (const pe of slideChartElements) {
           const cid = resolveCanonicalChartIdForSlideElement(slide, pe, slideChartElements, chartIdMap);
           if (cid && chartIdMap.has(cid)) {
-            resolvedChartIdByElementId.set(pe.objectId, cid);
-            neededChartIds.add(cid);
+            const altText = `${String(pe.title || "")} ${String(pe.description || "")}`;
+            const savedCrop = pe?.image ? parseSavedChartCrop_(altText) : null;
+            const liveCrop = pe?.image ? normalizeChartCrop_(pe.image?.imageProperties?.cropProperties) : null;
+            const effectiveCrop = composeChartCrops_(savedCrop, liveCrop);
+            const cropTag = formatChartCropTag_(effectiveCrop);
+            const renderKey = `${cid}::${cropTag}`;
+            resolvedChartVariantByElementId.set(pe.objectId, {
+              cid,
+              crop: effectiveCrop,
+              cropTag,
+              renderKey,
+            });
+            if (!neededRenderSpecs.has(renderKey)) {
+              neededRenderSpecs.set(renderKey, {
+                cid,
+                crop: effectiveCrop,
+                cropTag,
+                idx: neededRenderSpecs.size,
+              });
+            }
           }
         }
       }
 
       const runStamp = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       await Promise.all(
-        [...neededChartIds].map(async (cid) => {
-          const chartDef = chartIdMap.get(cid);
+        [...neededRenderSpecs.entries()].map(async ([renderKey, spec]) => {
+          const chartDef = chartIdMap.get(spec.cid);
           if (!chartDef || !chartDef.svg) return;
           const isSparkline = chartDef.id.startsWith("sparkline");
-          const pngBuffer = rasterizeSvgToPngBuffer(chartDef.svg, isSparkline ? 3 : 2);
-          const storagePath = `${cleanPresId}/${runStamp}_chart_${cid}.png`;
+          const svgToRender = spec.crop ? applyCropToChartSvg_(chartDef.svg, spec.crop) : chartDef.svg;
+          const pngBuffer = rasterizeSvgToPngBuffer(svgToRender, isSparkline ? 3 : 2);
+          const pngDims = readPngDimensions_(pngBuffer);
+          const suffix = spec.crop ? `_c${spec.idx}` : "";
+          const storagePath = `${cleanPresId}/${runStamp}_chart_${spec.cid}${suffix}.png`;
           const { error: upErr } = await sb.storage
             .from(EOM_CHART_STORAGE_BUCKET)
             .upload(storagePath, pngBuffer, { contentType: "image/png", upsert: true });
@@ -3751,7 +4005,11 @@ export async function updateGoogleSlidesPresentationNative({
               .from(EOM_CHART_STORAGE_BUCKET)
               .createSignedUrl(storagePath, 300);
             if (signed?.signedUrl) {
-              chartSignedUrlByChartId.set(cid, signed.signedUrl);
+              chartAssetByRenderKey.set(renderKey, {
+                signedUrl: signed.signedUrl,
+                pngWidth: pngDims?.width || 0,
+                pngHeight: pngDims?.height || 0,
+              });
             }
           }
         })
@@ -3784,17 +4042,25 @@ export async function updateGoogleSlidesPresentationNative({
         const pageElements = slide.pageElements || [];
         for (let peIdx = 0; peIdx < pageElements.length; peIdx++) {
           const pe = pageElements[peIdx];
-          const matchedChartId = resolvedChartIdByElementId.get(pe.objectId) || null;
+          const variant = resolvedChartVariantByElementId.get(pe.objectId) || null;
+          const asset = variant ? chartAssetByRenderKey.get(variant.renderKey) || null : null;
 
-          if (matchedChartId && chartSignedUrlByChartId.has(matchedChartId)) {
-            const signedUrl = chartSignedUrlByChartId.get(matchedChartId);
+          if (variant && asset?.signedUrl) {
+            const matchedChartId = variant.cid;
+            const signedUrl = asset.signedUrl;
             const chartDef = chartIdMap.get(matchedChartId);
             const newObjId = `pulse_ch_${sIdx}_${peIdx}_${matchedChartId}_${Date.now().toString(36).slice(-4)}`;
 
-            // Restore canonical 2.56:1 (256x100) bounding box if a previous sparkline PNG run altered the height
+            // Preserve cropped chart aspect ratio + visible box, or restore canonical 2.56:1 for uncropped sparklines
             let targetSize = pe.size;
             let targetTransform = pe.transform;
-            if (chartDef?.id?.startsWith("sparkline") && pe.size?.width?.magnitude && pe.size?.height?.magnitude) {
+            if (variant.crop && asset.pngWidth > 0 && asset.pngHeight > 0) {
+              const croppedGeom = computeCroppedElementGeometry_(pe, asset.pngWidth, asset.pngHeight);
+              if (croppedGeom) {
+                targetSize = croppedGeom.size;
+                targetTransform = croppedGeom.transform;
+              }
+            } else if (chartDef?.id?.startsWith("sparkline") && pe.size?.width?.magnitude && pe.size?.height?.magnitude) {
               const sx = Number(pe.transform?.scaleX) || 1;
               const sy = Number(pe.transform?.scaleY) || 1;
               const curW = pe.size.width.magnitude * sx;
@@ -3814,6 +4080,7 @@ export async function updateGoogleSlidesPresentationNative({
               }
             }
 
+            const altTag = `PULSE_CHART:${matchedChartId}${variant.cropTag}`;
             opGroups.push([
               {
                 createImage: {
@@ -3829,8 +4096,8 @@ export async function updateGoogleSlidesPresentationNative({
               {
                 updatePageElementAltText: {
                   objectId: newObjId,
-                  title: `PULSE_CHART:${matchedChartId}`,
-                  description: `PULSE_CHART:${matchedChartId}`,
+                  title: altTag,
+                  description: altTag,
                 },
               },
               {

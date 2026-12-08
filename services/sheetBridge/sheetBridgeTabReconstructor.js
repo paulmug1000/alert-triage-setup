@@ -27,6 +27,7 @@ import {
   buildPlAddsGridFromAdjustments,
   rebuildReconPlAddsGridFromPeriods,
 } from "../relationalReconService.js";
+import { isBudgetSalaryTemplateFormula } from "../../utils/budgetCalcHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/sheetBridge/sheetBridgeTabReconstructor.js must never run in browser code.");
@@ -49,10 +50,8 @@ const MONTHLY_48_COL_SET = new Set(MONTHLY_48_COLS);
 const NBTF_ROLLUP_ROWS0 = [0, 3, 5, 6, 7, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22, 23];
 
 const BUDGET_SECTION_ROWS = new Set();
-for (let r = 4; r <= 79; r++) BUDGET_SECTION_ROWS.add(r);
-for (let r = 82; r <= 123; r++) BUDGET_SECTION_ROWS.add(r);
-for (let r = 128; r <= 137; r++) BUDGET_SECTION_ROWS.add(r);
-BUDGET_SECTION_ROWS.add(142);
+for (let r = 4; r <= 123; r++) BUDGET_SECTION_ROWS.add(r);
+for (let r = 126; r <= 143; r++) BUDGET_SECTION_ROWS.add(r);
 for (let r = 149; r <= 253; r++) BUDGET_SECTION_ROWS.add(r);
 for (let r = 259; r <= 290; r++) BUDGET_SECTION_ROWS.add(r);
 for (let r = 297; r <= 325; r++) BUDGET_SECTION_ROWS.add(r);
@@ -448,12 +447,14 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
       };
       const fyTotals = it.fy_totals && typeof it.fy_totals === "object" ? it.fy_totals : {};
       const customFormulas = it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {};
+      const fieldFormulas = it.field_formulas && typeof it.field_formulas === "object" ? it.field_formulas : {};
       const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
 
       const useScalarFallback =
         Object.keys(rawScalars).length === 0 &&
         Object.keys(monthlyValues).length === 0 &&
         Object.keys(customFormulas).length === 0 &&
+        Object.keys(fieldFormulas).length === 0 &&
         Object.keys(cellNotes).length === 0;
       const scalarFallback = {
         0: it.name || "",
@@ -470,6 +471,14 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
       }
       for (const c of MONTHLY_48_COLS) {
         const k = String(c);
+        const colYm = ymLookups?.Budget?.colToYm?.get(c);
+        const fStr =
+          (colYm && (fieldFormulas[colYm] ?? fieldFormulas[`ym:${colYm}`])) ||
+          customFormulas[k] ||
+          "";
+        if (it.section === "salary" && isBudgetSalaryTemplateFormula(fStr)) {
+          continue;
+        }
         const val = Object.prototype.hasOwnProperty.call(monthlyValues, k) ? monthlyValues[k] : "";
         if (isNonEmptyCell_(val)) setGridCellDirect_(valuesGrid, r0, c, val);
       }

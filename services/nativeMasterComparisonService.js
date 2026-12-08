@@ -63,6 +63,7 @@ import {
   evaluateStage1MasterComparisonTabDirect,
   evaluateRelationalPLCompDirect,
   evaluateRelationalTimeCompDirect,
+  evaluateRelationalMasterOutgoingsDirect,
 } from "./relationalMasterPlTimeService.js";
 import {
   PHASE7A_REPLACED_COMP_TABS,
@@ -592,9 +593,18 @@ export async function evaluateNativeMasterComparisonsInMemory(
     checkMasterCalcIntegrity_(clientConfCalcs, "ConfCalcs");
     checkMasterCalcIntegrity_(clientPipeCalcs, "PipeCalcs");
   }
-  const clientOutgoings = clientCalcsMap.Outgoings?.values_grid
+  let clientOutgoings = clientCalcsMap.Outgoings?.values_grid
     ? compactGrid2D((clientCalcsMap.Outgoings.values_grid || []).slice(0, 295).map((r) => (r || []).slice(0, 50)))
     : [];
+  if (clientOutgoings.length === 0 && (!domainSet || domainSet.has("dir"))) {
+    const outRes = await evaluateRelationalMasterOutgoingsDirect(ctx, {
+      masterBundle,
+      inputsBundle,
+      tki: effectiveTki,
+      keyInfoGridOverride: masterKeyInfo,
+    });
+    clientOutgoings = compactGrid2D(outRes?.grid || []);
+  }
   const clientOutgNotes = clientCalcsMap.OutgNotes?.values_grid
     ? compactGrid2D((clientCalcsMap.OutgNotes.values_grid || []).slice(0, 112).map((r) => (r || []).slice(0, 48)))
     : [];

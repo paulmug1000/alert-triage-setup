@@ -3806,6 +3806,27 @@ export default function ClientSettingsView({
                           </div>
                         </>
                       )}
+
+                      <div data-setting-id="setting-main-showLeadSourceAnalysis" style={settingHighlightStyle("setting-main-showLeadSourceAnalysis")}>
+                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
+                          Lead source, bookings and pipeline analysis
+                        </label>
+                        <select
+                          value={settings.main?.showLeadSourceAnalysis || "No"}
+                          onChange={(e) => updateSettingsField(prev => ({
+                            ...prev,
+                            main: { ...prev.main, showLeadSourceAnalysis: e.target.value }
+                          }))}
+                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
+                        >
+                          {YES_NO_OPTIONS.map(opt => (
+                            <option key={opt} value={opt}>{opt}</option>
+                          ))}
+                        </select>
+                        <div style={{ fontSize: "11px", color: "#64748B", marginTop: "4px" }}>
+                          Shows the Bookings &amp; pipeline analysis screen in Pulse.
+                        </div>
+                      </div>
                     </div>
                   </div>
 

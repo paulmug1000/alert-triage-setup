@@ -956,6 +956,8 @@ export function buildPortalHomeAndPerformanceFromSeries({
   const showExtraRows = normalizeYesNoFlag_(featureFlags?.showStaffCostsRatio, "Yes").toLowerCase() === "yes";
   const hasCash = normalizeYesNoFlag_(featureFlags?.showCashMenu, "Yes").toLowerCase() === "yes";
   const hasBudget = normalizeYesNoFlag_(featureFlags?.showBudget, "Yes").toLowerCase() === "yes";
+  const hasLeadSourceAnalysis =
+    normalizeYesNoFlag_(featureFlags?.showLeadSourceAnalysis, "No").toLowerCase() === "yes";
   const numRows = showExtraRows ? 34 : 32;
   const zeroCcy = `${currencySymbol}0`;
 
@@ -1194,6 +1196,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
     fyCount,
     hasBudget,
     hasCash,
+    hasLeadSourceAnalysis,
     hasNBToFind,
     mode,
     directCostsMode,
@@ -1211,6 +1214,7 @@ export function buildPortalHomeAndPerformanceFromSeries({
       vatRate,
       hasBudget,
       hasCash,
+      hasLeadSourceAnalysis,
       hasNBToFind,
       mode,
       directCostsMode,

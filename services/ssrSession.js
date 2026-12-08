@@ -775,6 +775,13 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
       const setupKey = `pulse:setup:${String(selectedRaw.clientName || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "_")}`;
 
       initialPayload = memoryCache.get(payloadKey) || null;
+      if (
+        initialPayload &&
+        initialPayload.hasLeadSourceAnalysis === undefined &&
+        initialPayload.clientInfo?.hasLeadSourceAnalysis === undefined
+      ) {
+        initialPayload = null;
+      }
       initialPerformanceData = memoryCache.get(perfKey) || null;
 
       await ensureRedisConnected(400);
@@ -794,8 +801,14 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
             if (!initialPayload) {
               const rawP = vals[idx++];
               if (rawP) {
-                initialPayload = JSON.parse(rawP);
-                memoryCache.set(payloadKey, initialPayload, 60);
+                const parsedP = JSON.parse(rawP);
+                if (
+                  parsedP &&
+                  (parsedP.hasLeadSourceAnalysis !== undefined || parsedP.clientInfo?.hasLeadSourceAnalysis !== undefined)
+                ) {
+                  initialPayload = parsedP;
+                  memoryCache.set(payloadKey, initialPayload, 60);
+                }
               }
             }
             if (!initialPerformanceData) {

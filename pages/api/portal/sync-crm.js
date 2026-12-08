@@ -86,12 +86,14 @@ async function invalidatePortalClientCaches_(cleanClientSheetId, rawClientSheetI
       `pulse:portal:payload:${cleanClientSheetId}`,
       `pulse:portal:performance:${cleanClientSheetId}`,
       `pulse:portal:cash:${cleanClientSheetId}`,
+      `pulse:portal:leadsource:${cleanClientSheetId}`,
     ];
     if (rawClientSheetId && rawClientSheetId !== cleanClientSheetId) {
       keys.push(
         `pulse:portal:payload:${rawClientSheetId}`,
         `pulse:portal:performance:${rawClientSheetId}`,
-        `pulse:portal:cash:${rawClientSheetId}`
+        `pulse:portal:cash:${rawClientSheetId}`,
+        `pulse:portal:leadsource:${rawClientSheetId}`
       );
     }
     await redisClient.del(keys).catch(() => {});

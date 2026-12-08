@@ -1,0 +1,401 @@
+/**
+ * ============================================================================
+ * PURE BUDGET CALCULATION & FORMATTING HELPERS (utils/budgetCalcHelper.js)
+ * ============================================================================
+ * Client- & server-safe pure helpers shared across BudgetView.jsx,
+ * outgoingsCalc.js, budgetPmaService.js, and sheetBridgeProjector.js.
+ *
+ * Strictly zero server-only imports.
+ * ============================================================================
+ */
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const MS_PER_DAY = 86400000;
+const EXCEL_EPOCH_UTC_MS = Date.UTC(1899, 11, 30);
+
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const MONTH_INDEX_BY_ABBR = new Map(SHORT_MONTHS.map((m, idx) => [m.toLowerCase(), idx + 1]));
+
+export const DEFAULT_PAYROLL_TAX_TABLE = Object.freeze({
+  erNicThresholdMonthly: 417,
+  erNicRate: 0.15,
+  pensionLowerMonthly: 520,
+  pensionUpperMonthly: 4189,
+  erPensionRate: 0.03,
+});
+
+function toNum(val, fallback = 0) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : fallback;
+  if (val === null || val === undefined || val === "") return fallback;
+  const s = String(val).trim();
+  if (!s || s === "-" || s === "£-" || s === "$-" || s === "€-") return fallback;
+  const isNeg = (s.startsWith("(") && s.endsWith(")")) || s.startsWith("-");
+  const cleaned = s.replace(/[£$€%,\s()]/g, "");
+  if (!cleaned) return fallback;
+  const n = Number(cleaned);
+  if (!Number.isFinite(n)) return fallback;
+  return isNeg ? -Math.abs(n) : n;
+}
+
+export function extractPayrollTaxTable(payrollTaxTables) {
+  if (!payrollTaxTables || typeof payrollTaxTables !== "object") {
+    return { ...DEFAULT_PAYROLL_TAX_TABLE };
+  }
+  const keys = Object.keys(payrollTaxTables)
+    .filter((k) => !PROTOTYPE_KEYS.has(k))
+    .sort();
+  if (keys.length === 0) {
+    return { ...DEFAULT_PAYROLL_TAX_TABLE };
+  }
+  const tbl = payrollTaxTables[keys[0]] || {};
+  return {
+    erNicThresholdMonthly: toNum(tbl.erNicSecondaryThreshold ?? tbl.erNicThresholdMonthly ?? tbl.B83, DEFAULT_PAYROLL_TAX_TABLE.erNicThresholdMonthly),
+    erNicRate: toNum(tbl.erNicRateAboveSt ?? tbl.erNicRate ?? tbl.C84, DEFAULT_PAYROLL_TAX_TABLE.erNicRate),
+    pensionLowerMonthly: toNum(tbl.pensionMinThreshold ?? tbl.pensionLowerMonthly ?? tbl.B90, DEFAULT_PAYROLL_TAX_TABLE.pensionLowerMonthly),
+    pensionUpperMonthly: toNum(tbl.pensionMaxThreshold ?? tbl.pensionUpperMonthly ?? tbl.B91, DEFAULT_PAYROLL_TAX_TABLE.pensionUpperMonthly),
+    erPensionRate: toNum(tbl.pensionErRate ?? tbl.erPensionRate ?? tbl.C93, DEFAULT_PAYROLL_TAX_TABLE.erPensionRate),
+  };
+}
+
+export function isBudgetSalaryTemplateFormula(formulaStr) {
+  if (typeof formulaStr !== "string") return false;
+  const trimmed = formulaStr.trim();
+  if (!trimmed.startsWith("=")) return false;
+  if (/^=\s*if\s*\(\s*\$?B\d+\s*=\s*0\b/i.test(trimmed)) return true;
+  if (/\$?F\d+/i.test(trimmed) && /\$?C\d+/i.test(trimmed) && /\$?D\d+/i.test(trimmed)) {
+    return true;
+  }
+  return false;
+}
+
+function utcYmdToSerial(year, month1, day = 1) {
+  return Math.round((Date.UTC(year, month1 - 1, day) - EXCEL_EPOCH_UTC_MS) / MS_PER_DAY);
+}
+
+export function parseBudgetDateToSerial(val) {
+  if (val === null || val === undefined || val === "") return null;
+  if (typeof val === "number") {
+    if (!Number.isFinite(val) || val <= 0) return null;
+    return Math.trunc(val);
+  }
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return null;
+    return utcYmdToSerial(val.getUTCFullYear(), val.getUTCMonth() + 1, val.getUTCDate());
+  }
+  const s = String(val).trim();
+  if (!s) return null;
+
+  if (/^\d+(\.\d+)?$/.test(s)) {
+    const n = Number(s);
+    return Number.isFinite(n) && n > 10000 ? Math.trunc(n) : null;
+  }
+
+  // ISO YYYY-MM-DD (optionally with timestamp)
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/);
+  if (m) {
+    const y = Number(m[1]);
+    const mo = Number(m[2]);
+    const d = Number(m[3]);
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return utcYmdToSerial(y, mo, d);
+  }
+
+  // UK DD/MM/YYYY or D/M/YY
+  m = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (m) {
+    const d = Number(m[1]);
+    const mo = Number(m[2]);
+    let y = Number(m[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    if (mo >= 1 && mo <= 12 && d >= 1 && d <= 31) return utcYmdToSerial(y, mo, d);
+  }
+
+  // D-MMM-YY or D-MMM-YYYY or D MMM YYYY (e.g., "1-Apr-26", "30 Sep 2026")
+  m = s.match(/^(\d{1,2})[\s\-]([A-Za-z]{3,9})[\s\-](\d{2,4})$/);
+  if (m) {
+    const d = Number(m[1]);
+    const mo = MONTH_INDEX_BY_ABBR.get(m[2].slice(0, 3).toLowerCase());
+    let y = Number(m[3]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    if (mo && d >= 1 && d <= 31) return utcYmdToSerial(y, mo, d);
+  }
+
+  // MMM-YY / MMM YYYY fallback -> 1st of month
+  m = s.match(/^([A-Za-z]{3,9})[\s\-](\d{2,4})$/);
+  if (m) {
+    const mo = MONTH_INDEX_BY_ABBR.get(m[1].slice(0, 3).toLowerCase());
+    let y = Number(m[2]);
+    if (y < 100) y += y >= 70 ? 1900 : 2000;
+    if (mo) return utcYmdToSerial(y, mo, 1);
+  }
+
+  const parsed = Date.parse(s);
+  if (Number.isFinite(parsed)) {
+    const dt = new Date(parsed);
+    return utcYmdToSerial(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  }
+  return null;
+}
+
+export function formatBudgetDateDMmmYy(val) {
+  if (val === null || val === undefined || val === "") return "";
+  const serial = parseBudgetDateToSerial(val);
+  if (serial === null) return String(val).trim();
+  const dt = new Date(EXCEL_EPOCH_UTC_MS + serial * MS_PER_DAY);
+  if (Number.isNaN(dt.getTime())) return String(val).trim();
+  const day = dt.getUTCDate();
+  const mmm = SHORT_MONTHS[dt.getUTCMonth()];
+  const yy = String(dt.getUTCFullYear()).slice(-2);
+  return `${day}-${mmm}-${yy}`;
+}
+
+export function computeEmployerMonthlyCost(equivSalary, taxTable = DEFAULT_PAYROLL_TAX_TABLE) {
+  const eq = Number(equivSalary) || 0;
+  if (eq === 0) return 0;
+  const tbl = taxTable && typeof taxTable === "object" ? taxTable : DEFAULT_PAYROLL_TAX_TABLE;
+  const erNicThresh = Number(tbl.erNicThresholdMonthly ?? DEFAULT_PAYROLL_TAX_TABLE.erNicThresholdMonthly);
+  const erNicRate = Number(tbl.erNicRate ?? DEFAULT_PAYROLL_TAX_TABLE.erNicRate);
+  const pensLow = Number(tbl.pensionLowerMonthly ?? DEFAULT_PAYROLL_TAX_TABLE.pensionLowerMonthly);
+  const pensHigh = Number(tbl.pensionUpperMonthly ?? DEFAULT_PAYROLL_TAX_TABLE.pensionUpperMonthly);
+  const pensRate = Number(tbl.erPensionRate ?? DEFAULT_PAYROLL_TAX_TABLE.erPensionRate);
+
+  const pm = eq / 12;
+  const nic = pm < erNicThresh ? 0 : (pm - erNicThresh) * erNicRate;
+  const pen =
+    pm < pensLow
+      ? 0
+      : pm > pensHigh
+        ? (pensHigh - pensLow) * pensRate
+        : (pm - pensLow) * pensRate;
+  return pm + nic + pen;
+}
+
+export function resolveEffectiveSalaryForMonth({
+  baseEquivSalary,
+  employeeId = null,
+  sheetRow = null,
+  monthStartSerial,
+  rules = [],
+}) {
+  const base = Number(baseEquivSalary) || 0;
+  if (!Array.isArray(rules) || rules.length === 0 || monthStartSerial === null || monthStartSerial === undefined) {
+    return { effectiveSalary: base, appliedRules: [], hasIncrease: false };
+  }
+
+  const empIdStr = employeeId ? String(employeeId).trim() : "";
+  const rowNum = sheetRow !== null && sheetRow !== undefined && sheetRow !== "" ? Number(sheetRow) : null;
+
+  const matching = [];
+  for (let idx = 0; idx < rules.length; idx++) {
+    const r = rules[idx];
+    if (!r || typeof r !== "object") continue;
+    if (r.enabled === false) continue;
+
+    const effSerial = parseBudgetDateToSerial(r.effectiveDate);
+    if (effSerial === null || effSerial > monthStartSerial) continue;
+
+    const scope = String(r.scope || "employee").trim().toLowerCase();
+    if (scope === "all") {
+      const exclIds = Array.isArray(r.excludedEmployeeIds) ? r.excludedEmployeeIds.map(String) : [];
+      const exclRows = Array.isArray(r.excludedSheetRows) ? r.excludedSheetRows.map(Number) : [];
+      if (empIdStr && exclIds.includes(empIdStr)) continue;
+      if (Number.isInteger(rowNum) && exclRows.includes(rowNum)) continue;
+    } else {
+      const rEmpId = r.employeeId ? String(r.employeeId).trim() : "";
+      const rSheetRow = r.sheetRow !== null && r.sheetRow !== undefined && r.sheetRow !== "" ? Number(r.sheetRow) : null;
+      const matchesById = Boolean(empIdStr && rEmpId && empIdStr === rEmpId);
+      const matchesByRow = Boolean(Number.isInteger(rowNum) && Number.isInteger(rSheetRow) && rowNum === rSheetRow);
+      if (!matchesById && !matchesByRow) continue;
+    }
+
+    matching.push({
+      rule: r,
+      effSerial,
+      scopeOrder: scope === "all" ? 0 : 1,
+      sortOrder: Number.isFinite(Number(r.sortOrder)) ? Number(r.sortOrder) : idx,
+      createdAt: String(r.createdAt || ""),
+    });
+  }
+
+  if (matching.length === 0) {
+    return { effectiveSalary: base, appliedRules: [], hasIncrease: false };
+  }
+
+  matching.sort((a, b) => {
+    if (a.effSerial !== b.effSerial) return a.effSerial - b.effSerial;
+    if (a.scopeOrder !== b.scopeOrder) return a.scopeOrder - b.scopeOrder;
+    if (a.sortOrder !== b.sortOrder) return a.sortOrder - b.sortOrder;
+    return a.createdAt.localeCompare(b.createdAt);
+  });
+
+  let sal = base;
+  const appliedRules = [];
+  for (const item of matching) {
+    const r = item.rule;
+    const adjType = String(r.adjustmentType || "pct").trim().toLowerCase();
+    const val = Number(r.value);
+    if (!Number.isFinite(val)) continue;
+    if (adjType === "pct") {
+      sal = sal * (1 + val / 100);
+    } else if (adjType === "fixed") {
+      sal = sal + val;
+    } else if (adjType === "target_salary") {
+      sal = val;
+    } else {
+      continue;
+    }
+    sal = Math.max(0, Math.round(sal * 100) / 100);
+    appliedRules.push(r);
+  }
+
+  return {
+    effectiveSalary: sal,
+    appliedRules,
+    hasIncrease: appliedRules.length > 0,
+  };
+}
+
+export function computeSalaryRowMonthValue({
+  baseEquivSalary,
+  startDate,
+  endDate,
+  monthStartSerial,
+  taxTable = DEFAULT_PAYROLL_TAX_TABLE,
+  employeeId = null,
+  sheetRow = null,
+  rules = [],
+  staticOverrideValue = null,
+  isStaticOverride = false,
+}) {
+  if (isStaticOverride) {
+    return {
+      value: Number(staticOverrideValue) || 0,
+      isActive: true,
+      hasIncrease: false,
+      appliedRules: [],
+      effectiveSalary: Number(baseEquivSalary) || 0,
+      source: "static",
+    };
+  }
+
+  const eqSal = Number(baseEquivSalary) || 0;
+  const sStart = parseBudgetDateToSerial(startDate);
+  const sEnd = parseBudgetDateToSerial(endDate);
+  const isActive =
+    eqSal !== 0 &&
+    monthStartSerial !== null &&
+    monthStartSerial !== undefined &&
+    sStart !== null &&
+    sStart <= monthStartSerial &&
+    (sEnd === null || sEnd > monthStartSerial);
+
+  if (!isActive) {
+    return {
+      value: 0,
+      isActive: false,
+      hasIncrease: false,
+      appliedRules: [],
+      effectiveSalary: eqSal,
+      source: "inactive",
+    };
+  }
+
+  const resolved = resolveEffectiveSalaryForMonth({
+    baseEquivSalary: eqSal,
+    employeeId,
+    sheetRow,
+    monthStartSerial,
+    rules,
+  });
+  const monthlyCost = computeEmployerMonthlyCost(resolved.effectiveSalary, taxTable);
+
+  return {
+    value: monthlyCost,
+    isActive: true,
+    hasIncrease: resolved.hasIncrease,
+    appliedRules: resolved.appliedRules,
+    effectiveSalary: resolved.effectiveSalary,
+    source: resolved.hasIncrease ? "rule" : "formula",
+  };
+}
+
+export function solveMakingUpCosMonth({
+  totalRev10 = 0,
+  totalRev26 = 0,
+  r18 = 0,
+  r30 = 0,
+  r31 = 0,
+  r41 = 0,
+  r113 = 0,
+  r114 = 0,
+  r119 = 0,
+  r121 = 0,
+  c126Sum = 0,
+  c126Del = 0,
+  c126NonDel = 0,
+  r143Val = 0,
+  b142 = 0,
+  del142 = 1,
+  del143 = 1,
+  isIncome = false,
+  isContrDC = true,
+  profitSharePct = 0,
+  profitShareNone = true,
+}) {
+  let r142 = 0;
+  let r259 = 0;
+  let r257 = 0;
+  let r258 = 0;
+  let r260 = 0;
+  let r144 = 0;
+  let r145Val = 0;
+  const salTot = r113 + r114;
+
+  for (let iter = 0; iter < 50; iter++) {
+    r144 = c126Del + r142 * del142 + r143Val * del143;
+    r145Val = c126NonDel + r142 * (1 - del142) + r143Val * (1 - del143);
+    r257 = totalRev26 - r30 - r31 - r41 - r113 - r114 - (c126Sum + r142 + r143Val) - r119;
+    r258 = profitShareNone ? 0 : r257 * profitSharePct;
+    const nextR259 = salTot === 0 ? 0 : r258 * (r113 / salTot);
+    r260 = salTot === 0 ? 0 : r258 * (r114 / salTot);
+
+    let nextR142 = 0;
+    if (b142 !== 0) {
+      const raw142 = isIncome
+        ? totalRev26 * b142 - r30 - r113 - r121 - nextR259 - c126Del
+        : totalRev10 * b142 - r18 - (isContrDC ? r30 : r31) - r113 - r121 - nextR259 - c126Del;
+      nextR142 = raw142 < 0 ? 0 : raw142;
+    }
+
+    if (Math.abs(nextR142 - r142) < 1e-11 && Math.abs(nextR259 - r259) < 1e-11) {
+      r142 = nextR142;
+      r259 = nextR259;
+      r144 = c126Del + r142 * del142 + r143Val * del143;
+      r145Val = c126NonDel + r142 * (1 - del142) + r143Val * (1 - del143);
+      r257 = totalRev26 - r30 - r31 - r41 - r113 - r114 - (c126Sum + r142 + r143Val) - r119;
+      r258 = profitShareNone ? 0 : r257 * profitSharePct;
+      r260 = salTot === 0 ? 0 : r258 * (r114 / salTot);
+      break;
+    }
+    r142 = nextR142;
+    r259 = nextR259;
+  }
+
+  return { r142, r144, r145: r145Val, r257, r258, r259, r260 };
+}
+
+export function roundToIncrement(val, increment = 10) {
+  const n = Number(val) || 0;
+  if (Math.abs(n) < 0.005) return 0;
+  const inc = Number(increment);
+  if (!Number.isFinite(inc) || inc <= 0) {
+    return Math.round(n * 100) / 100;
+  }
+  return Math.round(n / inc) * inc;
+}
+
+export function normalizeBudgetCategoryName(name) {
+  return String(name || "")
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, " ");
+}

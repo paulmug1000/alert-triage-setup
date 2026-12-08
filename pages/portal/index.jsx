@@ -55,6 +55,9 @@ const BudgetVarianceView = dynamic(() => import("../../components/portal/BudgetV
 const ScenariosView = dynamic(() => import("../../components/portal/ScenariosView"), {
   loading: () => <PerformanceSkeleton isYtd={false} />,
 });
+const LeadSourceAnalysisView = dynamic(() => import("../../components/portal/LeadSourceAnalysisView"), {
+  loading: () => <PerformanceSkeleton isYtd={false} />,
+});
 const SetupHoldingGate = dynamic(() => import("../../components/portal/SetupHoldingGate"), {
   loading: () => <MonthViewSkeleton />,
 });
@@ -75,6 +78,10 @@ const PORTAL_VIEW_ALIAS_MAP = {
   budgetvariance: "budgetVariance",
   scenario: "scenarios",
   scenarioplanning: "scenarios",
+  "bookings-pipeline": "leadSourceAnalysis",
+  bookingspipeline: "leadSourceAnalysis",
+  "lead-source-analysis": "leadSourceAnalysis",
+  leadsourceanalysis: "leadSourceAnalysis",
   fy: "dashboard",
   financialyear: "dashboard",
 };
@@ -318,6 +325,11 @@ export default function PortalPage({
   const [loadingBudget, setLoadingBudget] = useState(false);
   const [budgetError, setBudgetError] = useState(null);
 
+  // Lead source, bookings & pipeline analysis state
+  const [leadSourceData, setLeadSourceData] = useState(null);
+  const [loadingLeadSource, setLoadingLeadSource] = useState(false);
+  const [leadSourceError, setLeadSourceError] = useState(null);
+
   const inFlightPayloadRef = useRef(false);
   const inFlightPerfSheetIdRef = useRef(null);
   const inFlightCashSheetIdRef = useRef(null);
@@ -325,6 +337,7 @@ export default function PortalPage({
   const keyDataLoadingVisibleRef = useRef(false);
   const keyDataReqSeqRef = useRef(0);
   const inFlightBudgetSheetIdRef = useRef(null);
+  const inFlightLeadSourceSheetIdRef = useRef(null);
 
   const fetchPayload = useCallback(async (client, bypassCache = false, isSilent = false) => {
     if (!client || !client.clientSheetId) return;
@@ -415,6 +428,7 @@ export default function PortalPage({
       inFlightCashSheetIdRef.current = null;
       inFlightKeyDataSheetIdRef.current = null;
       inFlightBudgetSheetIdRef.current = null;
+      inFlightLeadSourceSheetIdRef.current = null;
       keyDataLoadingVisibleRef.current = false;
       setPayload(null);
       setPayloadError(null);
@@ -426,6 +440,8 @@ export default function PortalPage({
       setKeyDataError(null);
       setBudgetData(null);
       setBudgetError(null);
+      setLeadSourceData(null);
+      setLeadSourceError(null);
       fetchPayload(selectedClient, false);
     } else if (!ssrSilentRevalidatedRef.current && initialPayload) {
       ssrSilentRevalidatedRef.current = true;
@@ -650,6 +666,7 @@ export default function PortalPage({
       if (performanceData) fetchPerformance(selectedClient, true, true);
       if (cashflowData) fetchCashflow(selectedClient, true, true);
       if (budgetData) fetchBudget(selectedClient, true, true);
+      if (leadSourceData) fetchLeadSourceAnalysis(selectedClient, true, true);
     }
   };
 
@@ -660,6 +677,7 @@ export default function PortalPage({
     if (performanceData) fetchPerformance(selectedClient, true, true);
     if (cashflowData) fetchCashflow(selectedClient, true, true);
     if (budgetData) fetchBudget(selectedClient, true, true);
+    if (leadSourceData) fetchLeadSourceAnalysis(selectedClient, true, true);
   };
 
   const fetchBudget = useCallback(async (client, bypassCache = false, isSilent = false) => {
@@ -724,6 +742,59 @@ export default function PortalPage({
       if (!keyData && !loadingKeyData && !keyDataError) fetchKeyData(selectedClient, false);
     }
   }, [activeView, selectedClient, performanceData, loadingPerformance, perfError, keyData, loadingKeyData, keyDataError, fetchPerformance, fetchKeyData]);
+
+  const fetchLeadSourceAnalysis = useCallback(async (client, bypassCache = false, isSilent = false) => {
+    if (!client || !client.clientSheetId) return;
+    if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+    if (!bypassCache && inFlightLeadSourceSheetIdRef.current === client.clientSheetId) return;
+    inFlightLeadSourceSheetIdRef.current = client.clientSheetId;
+    if (!isSilent) {
+      setLoadingLeadSource(true);
+      setLeadSourceError(null);
+    }
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 15000);
+    try {
+      const url = `/api/portal/lead-source-analysis?clientSheetId=${encodeURIComponent(client.clientSheetId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const res = await fetch(url, { signal: controller.signal });
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (jsonErr) {
+        if (!res.ok) throw new Error(`Server returned error (${res.status})`);
+        throw jsonErr;
+      }
+      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (data.success && data.data) {
+        setLeadSourceData(data.data);
+      } else if (!isSilent) {
+        throw new Error(data.error || "Failed to load bookings & pipeline analysis");
+      }
+    } catch (err) {
+      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      console.error("Lead source analysis fetch error:", err);
+      if (!isSilent) {
+        setLeadSourceError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load bookings & pipeline analysis"));
+      }
+    } finally {
+      clearTimeout(timeoutId);
+      if (inFlightLeadSourceSheetIdRef.current === client.clientSheetId) {
+        inFlightLeadSourceSheetIdRef.current = null;
+      }
+      if (!isSilent && client.clientSheetId === activeClientSheetIdRef.current) {
+        setLoadingLeadSource(false);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const canShowLeadSource = payload ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis) : false;
+    if (activeView === "leadSourceAnalysis" && canShowLeadSource && selectedClient?.clientSheetId) {
+      if (!leadSourceData && !loadingLeadSource && !leadSourceError) {
+        fetchLeadSourceAnalysis(selectedClient, false);
+      }
+    }
+  }, [activeView, payload, selectedClient, leadSourceData, loadingLeadSource, leadSourceError, fetchLeadSourceAnalysis]);
 
   // Background preloading queue: ONLY after the Pulse Home Page (payload + performanceData) has 100% finished
   // loading, preload secondary sections promptly so switching views is instant without contesting Home paint.
@@ -812,6 +883,9 @@ export default function PortalPage({
       }
       if (["viewBudget", "budgetVariance"].includes(activeView)) {
         fetchBudget(selectedClient, false, true);
+      }
+      if (activeView === "leadSourceAnalysis") {
+        fetchLeadSourceAnalysis(selectedClient, false, true);
       }
     };
 
@@ -1143,6 +1217,11 @@ export default function PortalPage({
     setLoadingBudget(false);
     setBudgetError(null);
 
+    inFlightLeadSourceSheetIdRef.current = null;
+    setLeadSourceData(null);
+    setLoadingLeadSource(false);
+    setLeadSourceError(null);
+
     if (client) {
       if (typeof window !== "undefined") {
         localStorage.setItem(getScopedStorageKey("pulse_portal_client", user?.email), client.clientName);
@@ -1232,6 +1311,10 @@ export default function PortalPage({
     setBudgetData(null);
     setLoadingBudget(false);
     setBudgetError(null);
+    inFlightLeadSourceSheetIdRef.current = null;
+    setLeadSourceData(null);
+    setLoadingLeadSource(false);
+    setLeadSourceError(null);
     setClients([]);
     if (typeof window !== "undefined") {
       localStorage.removeItem(getScopedStorageKey("pulse_portal_client", user?.email));
@@ -1338,6 +1421,9 @@ export default function PortalPage({
 
   const hasBudget = payload ? Boolean(payload.clientInfo?.hasBudget ?? payload.hasBudget) : true;
   const hasCash = payload ? Boolean(payload.clientInfo?.hasCash ?? payload.hasCash) : true;
+  const hasLeadSourceAnalysis = payload
+    ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis)
+    : false;
 
   const rawSymbol =
     payload?.clientInfo?.currencySymbol ||
@@ -1382,6 +1468,13 @@ export default function PortalPage({
       setActiveView("month");
     }
   }, [payload, hasCash, activeView]);
+
+  // Guard Lead source, bookings & pipeline analysis view when disabled for client
+  useEffect(() => {
+    if (payload && !hasLeadSourceAnalysis && activeView === "leadSourceAnalysis") {
+      setActiveView("month");
+    }
+  }, [payload, hasLeadSourceAnalysis, activeView]);
 
   // Guard salaries & dividends for senior restricted users
   useEffect(() => {
@@ -1539,6 +1632,7 @@ export default function PortalPage({
         onLogout={handleLogout}
         hasBudget={hasBudget}
         hasCash={hasCash}
+        hasLeadSourceAnalysis={hasLeadSourceAnalysis}
         setupStatus={setupStatus}
         onPreviewSetup={isAdminOrManager ? () => setIsPreviewSetup(true) : null}
         onRefreshSetupStatus={refreshSetupStatus}
@@ -1806,7 +1900,23 @@ export default function PortalPage({
                 />
               )}
 
-              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "scenarios", "viewBudget", "budgetVariance"].includes(activeView) && (
+              {activeView === "leadSourceAnalysis" && hasLeadSourceAnalysis && (
+                <LeadSourceAnalysisView
+                  key={selectedClient?.clientSheetId || "leadSourceAnalysis"}
+                  clientName={selectedClient?.clientName || "Client"}
+                  data={leadSourceData}
+                  currencySymbol={currencySymbol}
+                  thousandsSeparator={thousandsSeparator}
+                  isLoading={loadingLeadSource}
+                  error={leadSourceError}
+                  onRefresh={() => {
+                    if (selectedClient) fetchLeadSourceAnalysis(selectedClient, true);
+                  }}
+                  isAdmin={Boolean(user?.isAdmin)}
+                />
+              )}
+
+              {!["month", "dashboard", "ytd", "perfBreakdown", "cash", "cashBreakdown", "jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"].includes(activeView) && (
                 <div
                   style={{
                     background: "#ffffff",
@@ -1868,6 +1978,7 @@ function getViewTitle(key) {
     dividends: "Dividends",
     nbtofind: "New business to find",
     scenarios: "Scenario planning",
+    leadSourceAnalysis: "Bookings & pipeline",
     viewBudget: "Budget overview",
     budgetVariance: "Budget variance analysis"
   };

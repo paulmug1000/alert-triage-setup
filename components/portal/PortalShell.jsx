@@ -19,6 +19,7 @@ export default function PortalShell({
   onLogout,
   hasBudget = true,
   hasCash = true,
+  hasLeadSourceAnalysis = false,
   setupStatus = null,
   onPreviewSetup = null,
   onRefreshSetupStatus = null,
@@ -735,9 +736,9 @@ export default function PortalShell({
                   border: "none",
                   cursor: "pointer",
                   fontSize: "15px",
-                  fontWeight: isViewInGroup(["scenarios", "viewBudget", "budgetVariance"]) ? 700 : 500,
-                  background: isViewInGroup(["scenarios", "viewBudget", "budgetVariance"]) ? "#ffffff" : "transparent",
-                  color: isViewInGroup(["scenarios", "viewBudget", "budgetVariance"]) ? "#0047AB" : "#ffffff",
+                  fontWeight: isViewInGroup(["scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"]) ? 700 : 500,
+                  background: isViewInGroup(["scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"]) ? "#ffffff" : "transparent",
+                  color: isViewInGroup(["scenarios", "leadSourceAnalysis", "viewBudget", "budgetVariance"]) ? "#0047AB" : "#ffffff",
                   display: "flex",
                   alignItems: "center",
                   gap: "6px",
@@ -758,6 +759,16 @@ export default function PortalShell({
                   >
                     Scenarios
                   </a>
+                  {hasLeadSourceAnalysis && (
+                    <a
+                      href={getPortalViewHref("leadSourceAnalysis")}
+                      className={`portal-dropdown-item${activeView === "leadSourceAnalysis" ? " is-active" : ""}`}
+                      onClick={(e) => handleLinkClick(e, "leadSourceAnalysis")}
+                      style={dropdownItemStyle(activeView === "leadSourceAnalysis")}
+                    >
+                      Bookings &amp; pipeline
+                    </a>
+                  )}
                   {hasBudget && (
                     <>
                       <div style={{ borderBottom: "1px solid #e2e8f0", margin: "4px 0" }} />
@@ -1362,6 +1373,11 @@ export default function PortalShell({
               <a href={getPortalViewHref("scenarios")} onClick={(e) => handleLinkClick(e, "scenarios")} style={mobileSubItemStyle(activeView === "scenarios")}>
                 Scenarios
               </a>
+              {hasLeadSourceAnalysis && (
+                <a href={getPortalViewHref("leadSourceAnalysis")} onClick={(e) => handleLinkClick(e, "leadSourceAnalysis")} style={mobileSubItemStyle(activeView === "leadSourceAnalysis")}>
+                  Bookings &amp; pipeline
+                </a>
+              )}
               {hasBudget && (
                 <>
                   <a href={getPortalViewHref("viewBudget")} onClick={(e) => handleLinkClick(e, "viewBudget")} style={mobileSubItemStyle(activeView === "viewBudget")}>

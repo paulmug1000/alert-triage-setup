@@ -53,6 +53,7 @@ const SERVER_ONLY_IMPORTS = [
   "relationalDomainTables",
   "relationalJobFormulaSyncService",
   "tenantKeyInfoService",
+  "leadSourceAnalysisService",
   "pureRelationalCalcEngine",
   "calcEngine/year0Calc",
   "relationalAccountingInvariantsService",

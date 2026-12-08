@@ -280,6 +280,16 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     adminOnly: true,
   },
   {
+    id: "setting-main-showLeadSourceAnalysis",
+    section: "main",
+    sectionLabel: "Main",
+    group: "Reporting & customisation",
+    label: "Lead source, bookings and pipeline analysis",
+    keywords: "lead source bookings pipeline analysis management report charts",
+    cellRef: "",
+    adminOnly: true,
+  },
+  {
     id: "setting-main-accountingTool",
     section: "main",
     sectionLabel: "Main",

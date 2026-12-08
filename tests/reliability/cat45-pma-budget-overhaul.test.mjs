@@ -1,0 +1,349 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
+
+resetOfflineHarness();
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+function readRel(relPath) {
+  return fs.readFileSync(path.join(ROOT, relPath), "utf8");
+}
+
+const {
+  DEFAULT_PAYROLL_TAX_TABLE,
+  extractPayrollTaxTable,
+  isBudgetSalaryTemplateFormula,
+  parseBudgetDateToSerial,
+  formatBudgetDateDMmmYy,
+  computeEmployerMonthlyCost,
+  resolveEffectiveSalaryForMonth,
+  computeSalaryRowMonthValue,
+  solveMakingUpCosMonth,
+  roundToIncrement,
+  normalizeBudgetCategoryName,
+} = await import("../../utils/budgetCalcHelper.js");
+
+const { computeBudgetModel } = await import("../../services/calcEngine/outgoingsCalc.js");
+const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
+const { reconstructBridgeInputsTabFromBundle } = await import(
+  "../../services/sheetBridge/sheetBridgeTabReconstructor.js"
+);
+const { projectBudgetItemsToGrid } = await import("../../services/relationalInputsService.js");
+
+test("Cat45-1: budgetCalcHelper parses dates, formats d-Mmm-yy, rounds, and solves Making up CoS accurately", () => {
+  assert.equal(formatBudgetDateDMmmYy("2026-04-01"), "1-Apr-26");
+  assert.equal(formatBudgetDateDMmmYy("April 2025"), "1-Apr-25");
+  assert.equal(formatBudgetDateDMmmYy("30/09/2026"), "30-Sep-26");
+  const ser = parseBudgetDateToSerial("1-Apr-26");
+  assert.ok(Number.isInteger(ser) && ser > 45000);
+  assert.equal(formatBudgetDateDMmmYy(ser), "1-Apr-26");
+
+  assert.equal(isBudgetSalaryTemplateFormula('=if($B59=0,"", if(AND($C59<=G$1,OR($D59>G$1,$D59="")),$F59,""))'), true);
+  assert.equal(isBudgetSalaryTemplateFormula("=SUM(G59:G60)"), false);
+
+  assert.equal(roundToIncrement(124.9, 10), 120);
+  assert.equal(roundToIncrement(125.1, 10), 130);
+  assert.equal(roundToIncrement(125.1, 50), 150);
+  assert.equal(roundToIncrement(125.1, 100), 100);
+  assert.equal(roundToIncrement(123.4, 5), 125);
+  assert.equal(roundToIncrement(123.6, 1), 124);
+  assert.equal(roundToIncrement(123.456, 0), 123.46);
+  assert.equal(roundToIncrement(0.001, 10), 0);
+
+  assert.equal(normalizeBudgetCategoryName("  Software   Licences "), "software licences");
+
+  // Making up CoS solver: 0% target strictly returns 0
+  const zeroTarget = solveMakingUpCosMonth({
+    totalRev10: 50000,
+    totalRev26: 50000,
+    r113: 10000,
+    b142: 0,
+    del142: 1,
+    isIncome: false,
+    isContrDC: true,
+    profitShareNone: true,
+  });
+  assert.equal(zeroTarget.r142, 0);
+
+  // Making up CoS solver: 50% target of £50,000 = £25,000 minus £10,000 staff del = £15,000
+  const halfTarget = solveMakingUpCosMonth({
+    totalRev10: 50000,
+    totalRev26: 50000,
+    r113: 10000,
+    b142: 0.5,
+    del142: 1,
+    isIncome: false,
+    isContrDC: true,
+    profitShareNone: true,
+  });
+  assert.equal(halfTarget.r142, 15000);
+});
+
+test("Cat45-2: Salary increase rules stack chronologically and recalculate Employer NIC + Pension", () => {
+  const taxTbl = extractPayrollTaxTable(null);
+  assert.deepEqual(taxTbl, DEFAULT_PAYROLL_TAX_TABLE);
+
+  const apr26 = parseBudgetDateToSerial("1-Apr-26");
+  const jul26 = parseBudgetDateToSerial("1-Jul-26");
+  const oct26 = parseBudgetDateToSerial("1-Oct-26");
+  const jan27 = parseBudgetDateToSerial("1-Jan-27");
+
+  const rules = [
+    {
+      id: "all-1",
+      scope: "all",
+      excludedEmployeeIds: ["emp-excluded"],
+      excludedSheetRows: [59],
+      adjustmentType: "pct",
+      value: 10,
+      effectiveDate: "1-Jul-26",
+      enabled: true,
+    },
+    {
+      id: "emp-fixed",
+      scope: "employee",
+      employeeId: "emp-alice",
+      sheetRow: 58,
+      adjustmentType: "fixed",
+      value: 6000,
+      effectiveDate: "1-Oct-26",
+      enabled: true,
+    },
+    {
+      id: "emp-target",
+      scope: "employee",
+      employeeId: "emp-excluded",
+      sheetRow: 59,
+      adjustmentType: "target_salary",
+      value: 72000,
+      effectiveDate: "1-Jan-27",
+      enabled: true,
+    },
+  ];
+
+  // Alice base £60,000:
+  // - Apr 26: £60,000
+  const mApr = resolveEffectiveSalaryForMonth({
+    baseEquivSalary: 60000,
+    employeeId: "emp-alice",
+    sheetRow: 58,
+    monthStartSerial: apr26,
+    rules,
+  });
+  assert.equal(mApr.effectiveSalary, 60000);
+  assert.equal(mApr.hasIncrease, false);
+
+  // - Jul 26: +10% => £66,000
+  const mJul = resolveEffectiveSalaryForMonth({
+    baseEquivSalary: 60000,
+    employeeId: "emp-alice",
+    sheetRow: 58,
+    monthStartSerial: jul26,
+    rules,
+  });
+  assert.equal(mJul.effectiveSalary, 66000);
+  assert.equal(mJul.hasIncrease, true);
+
+  // - Oct 26: +10% then +£6,000 => £72,000
+  const mOct = resolveEffectiveSalaryForMonth({
+    baseEquivSalary: 60000,
+    employeeId: "emp-alice",
+    sheetRow: 58,
+    monthStartSerial: oct26,
+    rules,
+  });
+  assert.equal(mOct.effectiveSalary, 72000);
+
+  // Employer monthly cost reflects NIC (15% over £417) + Pension (3% capped at £4189 - £520)
+  const expectedAprCost = computeEmployerMonthlyCost(60000, taxTbl);
+  const expectedOctCost = computeEmployerMonthlyCost(72000, taxTbl);
+  assert.ok(expectedOctCost > expectedAprCost);
+  // Check exact formula: £72k/12 = £6,000pm; NIC = (6000-417)*0.15 = 837.45; Pension = (4189-520)*0.03 = 110.07; Total = 6947.52
+  assert.equal(Math.round(expectedOctCost * 100) / 100, 6947.52);
+
+  // Bob excluded from company-wide rule, gets target salary in Jan 27
+  const bobJul = resolveEffectiveSalaryForMonth({
+    baseEquivSalary: 50000,
+    employeeId: "emp-excluded",
+    sheetRow: 59,
+    monthStartSerial: jul26,
+    rules,
+  });
+  assert.equal(bobJul.effectiveSalary, 50000);
+  assert.equal(bobJul.hasIncrease, false);
+
+  const bobJan = resolveEffectiveSalaryForMonth({
+    baseEquivSalary: 50000,
+    employeeId: "emp-excluded",
+    sheetRow: 59,
+    monthStartSerial: jan27,
+    rules,
+  });
+  assert.equal(bobJan.effectiveSalary, 72000);
+  assert.equal(bobJan.hasIncrease, true);
+
+  // Inactive month after end_date returns 0 unless static override
+  const endedCalc = computeSalaryRowMonthValue({
+    baseEquivSalary: 60000,
+    startDate: "1-Apr-26",
+    endDate: "30-Sep-26",
+    monthStartSerial: oct26,
+    taxTable: taxTbl,
+    employeeId: "emp-alice",
+    sheetRow: 58,
+    rules,
+  });
+  assert.equal(endedCalc.value, 0);
+  assert.equal(endedCalc.isActive, false);
+});
+
+test("Cat45-3: computeBudgetModel ignores stale cached monthly_values on template formulas and recalculates rules", () => {
+  const fyCalendar = computeFyCalendar("2026-04-01", { fyCount: 3 });
+  const staleMonthly = {};
+  const templateFormulas = {};
+  for (let c = 6; c <= 17; c++) {
+    staleMonthly[String(c)] = 9999; // stale cached amount when employee previously had a start date in Apr
+    templateFormulas[String(c)] = '=if($B58=0,"", if(AND($C58<=G$1,OR($D58>G$1,$D58="")),$F58,""))';
+  }
+  // Genuine static override in Col H (colIdx 7 = May 26)
+  staleMonthly["7"] = 1234.56;
+  delete templateFormulas["7"];
+  templateFormulas["fg:7"] = "";
+
+  const budgetItems = [
+    {
+      id: "emp-58",
+      section: "salary",
+      sheet_row_num: 58,
+      name: "Alice",
+      equiv_salary: 60000,
+      start_date: "1-Jun-26", // Moved start date to Jun 26 (month index 2, col 8)!
+      end_date: "",
+      delivery_pct: 1,
+      monthly_values: staleMonthly,
+      custom_formulas: templateFormulas,
+    },
+  ];
+
+  const salaryIncreaseRules = [
+    {
+      id: "inc-58",
+      scope: "employee",
+      employeeId: "emp-58",
+      sheetRow: 58,
+      adjustmentType: "pct",
+      value: 10,
+      effectiveDate: "1-Jul-26", // Month index 3 (col 9)
+      enabled: true,
+    },
+  ];
+
+  const res = computeBudgetModel({
+    budgetItems,
+    nbToFindRow: {},
+    tenantKeyInfo: { fy_start_date: "2026-04-01" },
+    fyCalendar,
+    salaryIncreaseRules,
+  });
+
+  const aliceMonths = res.salaryItemMonthlyByRow.get(58);
+  assert.ok(Array.isArray(aliceMonths));
+  // Apr 26 (index 0): template formula with startDate 1-Jun-26 must be blank "", NOT stale 9999!
+  assert.equal(aliceMonths[0], "");
+  // May 26 (index 1): explicit static override preserved!
+  assert.equal(aliceMonths[1], 1234.56);
+  // Jun 26 (index 2): base £60,000 => computeEmployerMonthlyCost(60000)
+  const expectedBaseCost = computeEmployerMonthlyCost(60000, DEFAULT_PAYROLL_TAX_TABLE);
+  assert.ok(Math.abs(aliceMonths[2] - expectedBaseCost) < 0.01);
+  // Jul 26 (index 3): +10% => £66,000 => computeEmployerMonthlyCost(66000)
+  const expectedStepCost = computeEmployerMonthlyCost(66000, DEFAULT_PAYROLL_TAX_TABLE);
+  assert.ok(Math.abs(aliceMonths[3] - expectedStepCost) < 0.01);
+
+  // Cost/mth Col F tracked cleanly
+  assert.ok(Math.abs(res.salaryItemCostPmByRow.get(58) - expectedBaseCost) < 0.01);
+  // salaryRuleAppliedCells contains row 58 col 9 (Jul 26)
+  assert.ok(
+    res.salaryRuleAppliedCells.some((c) => c.rowNum === 58 && c.colIdx === 9 && Math.abs(c.value - Math.round(expectedStepCost * 100) / 100) < 0.01)
+  );
+});
+
+test("Cat45-4: Sheet Bridge reconstructor & projector cover rows 80-81, 126-127, 138-143 and skip stale salary formula values", () => {
+  const sampleItems = [80, 81, 126, 127, 138, 141, 143].map((rn) => ({
+    id: `item-${rn}`,
+    section: rn <= 112 ? "salary" : "contractor",
+    sheet_row_num: rn,
+    name: `Row ${rn}`,
+    equiv_salary: rn <= 112 ? 48000 : 0,
+    start_date: rn <= 112 ? "1-Apr-26" : "",
+    end_date: "",
+    delivery_pct: 1,
+    raw_scalars: { 0: `Row ${rn}`, ...(rn <= 112 ? { 1: 48000, 2: "1-Apr-26" } : {}), 4: "100%" },
+    monthly_values: rn <= 112
+      ? { 6: 9999 }
+      : { 6: 2500 },
+    custom_formulas: rn <= 112
+      ? { 6: `=if($B${rn}=0,"", if(AND($C${rn}<=G$1,OR($D${rn}>G$1,$D${rn}="")),$F${rn},""))` }
+      : {},
+  }));
+
+  const recon = reconstructBridgeInputsTabFromBundle(
+    {
+      rollups: { _budgetRollups: { rowCount: 260, rows: {} } },
+      budgetItems: sampleItems,
+    },
+    "Budget"
+  );
+
+  for (const rn of [80, 81, 126, 127, 138, 141, 143]) {
+    assert.equal(recon.valuesGrid[rn - 1]?.[0], `Row ${rn}`, `Budget row ${rn} must be reconstructed`);
+  }
+  // Salary template-formula cell must NOT keep stale 9999 in valuesGrid
+  assert.notEqual(recon.valuesGrid[79]?.[6], 9999);
+  assert.equal(recon.valuesGrid[125]?.[6], 2500);
+
+  // Also check projectBudgetItemsToGrid skips stale cached template-formula monthly_values
+  const projected = projectBudgetItemsToGrid({
+    items: sampleItems,
+    baseValuesGrid: Array.from({ length: 260 }, () => []),
+    baseFormulasGrid: Array.from({ length: 260 }, () => []),
+    baseNotesGrid: {},
+  });
+  assert.notEqual(projected.valuesGrid[79]?.[6], 9999);
+  assert.equal(projected.valuesGrid[125]?.[6], 2500);
+});
+
+test("Cat45-5: Security, test anchors, and UI invariants on pages/api/pma/budget.js and components/BudgetView.jsx", () => {
+  const apiSrc = readRel("pages/api/pma/budget.js");
+  assert.ok(apiSrc.includes("resolveLiveSessionUser"), "API must enforce live session");
+  assert.ok(apiSrc.includes("canAccessPma"), "API must enforce PMA role access");
+  assert.ok(apiSrc.includes("assertTrustedOrigin"), "API must enforce trusted origin");
+  assert.ok(apiSrc.includes("isReadOnlySession"), "API must block read-only mutations");
+  assert.ok(apiSrc.includes("checkRateLimit"), "API must rate limit");
+  assert.ok(apiSrc.includes("assertSetupClientSheetBinding"), "API must enforce dual-sheet client binding");
+  assert.ok(apiSrc.includes("canViewSalariesAndDividends"), "API must guard salary actions and rows 58..120");
+  assert.ok(apiSrc.includes("sanitizeSpreadsheetTerms"), "API must sanitize non-admin errors");
+
+  const viewSrc = readRel("components/BudgetView.jsx");
+  // Existing test anchors preserved
+  assert.ok(viewSrc.includes('import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal"'));
+  assert.ok(viewSrc.includes("requiresFormulaOverride"));
+  assert.ok(viewSrc.includes("confirmFormulaOverride: true"));
+  assert.ok(viewSrc.includes("isAdmin={isSysAdmin}"));
+  assert.ok(viewSrc.includes("fetchReqSeqRef"));
+  assert.ok(viewSrc.includes("if (!isAdmin) return null;"));
+  assert.ok(viewSrc.includes("{isAdmin && r.isEditable &&"));
+  assert.ok(viewSrc.includes("isAdmin && isEditingCosTarget"));
+  assert.ok(viewSrc.includes('invalidateCachedClientData(targetKey, "budget")'));
+
+  // Overhaul UI & logic invariants
+  assert.ok(viewSrc.includes("DateInput"), "BudgetView must render calendar DateInput for salary start/end dates");
+  assert.ok(viewSrc.includes("formatMoney2"), "BudgetView must format Salaries & Dividends with 2 decimal places");
+  assert.ok(viewSrc.includes("PullEmployeesModal") && viewSrc.includes("SalaryIncreasesModal"));
+  assert.ok(viewSrc.includes("BudgetCopyExpensesModal") && viewSrc.includes("PullCurrentExpensesModal") && viewSrc.includes("PullPrevFyActualsModal"));
+  assert.ok(viewSrc.includes("mutationSeqRef") && viewSrc.includes("queueBatchSave"), "BudgetView must use race-free batched saves");
+  assert.equal(viewSrc.includes('"50%"'), false, "Making up CoS must not default to 50%");
+});

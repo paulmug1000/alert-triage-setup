@@ -371,6 +371,8 @@ export function buildPortalPayloadFromGrids({
     normalizeYesNoFlag(featureFlags?.showCashMenu, "Yes").toLowerCase() === "yes";
   const hasBudget =
     normalizeYesNoFlag(featureFlags?.showBudget, "Yes").toLowerCase() === "yes";
+  const hasLeadSourceAnalysis =
+    normalizeYesNoFlag(featureFlags?.showLeadSourceAnalysis, "No").toLowerCase() === "yes";
   const hasNBToFind = detectHasNBToFindFromGrids({
     dashDisp,
     dashMath,
@@ -581,6 +583,7 @@ export function buildPortalPayloadFromGrids({
     fyCount: dashFyCount,
     hasBudget,
     hasCash,
+    hasLeadSourceAnalysis,
     hasNBToFind,
     mode,
     directCostsMode,
@@ -598,6 +601,7 @@ export function buildPortalPayloadFromGrids({
       vatRate,
       hasBudget,
       hasCash,
+      hasLeadSourceAnalysis,
       hasNBToFind,
       mode,
       directCostsMode,
@@ -923,6 +927,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     let year0Disp = [];
     let year0Math = [];
     let usedRel = false;
+    let relPortalFlags = null;
     let loadedSeries = null;
     let fallbackDashTab = null;
     let fallbackYear0Tab = null;
@@ -935,6 +940,7 @@ export async function fetchAndBuildPortalHomeAndPerformance(
       if (series || (tabs.Dashboard && tabs.Year0Data)) {
         const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
         usedRel = true;
+        relPortalFlags = kiCtx?.portalFeatureFlags || null;
         loadedSeries = series;
         fallbackDashTab = tabs.Dashboard || null;
         fallbackYear0Tab = tabs.Year0Data || null;
@@ -1030,9 +1036,9 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     };
 
     const hasMissingSheetFlags = Object.values(sheetFlagRaw).some((v) => !v);
-    const dbFallbackFlags = hasMissingSheetFlags
-      ? await getCachedPortalFeatureFlags(cleanClientId, keyInfoData[0]?.[1] || clientName)
-      : null;
+    const dbFallbackFlags = relPortalFlags
+      ? relPortalFlags
+      : await getCachedPortalFeatureFlags(cleanClientId, keyInfoData[0]?.[1] || clientName);
 
     const featureFlags = {
       version: dbFallbackFlags?.version || keyInfoData[0]?.[0] || "",
@@ -1059,6 +1065,10 @@ export async function fetchAndBuildPortalHomeAndPerformance(
       showTrendlines: normalizeYesNoFlag(
         sheetFlagRaw.showTrendlines || dbFallbackFlags?.showTrendlines,
         "Yes"
+      ),
+      showLeadSourceAnalysis: normalizeYesNoFlag(
+        relPortalFlags?.showLeadSourceAnalysis ?? dbFallbackFlags?.showLeadSourceAnalysis,
+        "No"
       ),
     };
 
@@ -1157,10 +1167,7 @@ export async function warmPortalHomeFromVirtualGrids({
     showTrendlines: String(keyInfoRulesDisp[25]?.[0] ?? "").trim(),
   };
 
-  const hasMissingSheetFlags = Object.values(sheetFlagRaw).some((v) => !v);
-  const dbFallbackFlags = hasMissingSheetFlags
-    ? await getCachedPortalFeatureFlags(cleanClientId, keyInfoData[0]?.[1] || clientName)
-    : null;
+  const dbFallbackFlags = await getCachedPortalFeatureFlags(cleanClientId, keyInfoData[0]?.[1] || clientName);
 
   const featureFlags = {
     version: dbFallbackFlags?.version || keyInfoData[0]?.[0] || "",
@@ -1187,6 +1194,10 @@ export async function warmPortalHomeFromVirtualGrids({
     showTrendlines: normalizeYesNoFlag(
       sheetFlagRaw.showTrendlines || dbFallbackFlags?.showTrendlines,
       "Yes"
+    ),
+    showLeadSourceAnalysis: normalizeYesNoFlag(
+      dbFallbackFlags?.showLeadSourceAnalysis,
+      "No"
     ),
   };
 

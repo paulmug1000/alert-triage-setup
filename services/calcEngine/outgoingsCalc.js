@@ -23,6 +23,11 @@
 import { parseDateToExcelSerial, computeContractorCashScheduleFromEntries } from "./jobVectors.js";
 import { evaluateSemanticFormula } from "../semanticFormulaService.js";
 import { parseAccountingFloat } from "../../utils/helpers.js";
+import {
+  isBudgetSalaryTemplateFormula,
+  computeEmployerMonthlyCost,
+  resolveEffectiveSalaryForMonth,
+} from "../../utils/budgetCalcHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("calcEngine/outgoingsCalc.js is server-only and must not be imported in client code.");
@@ -338,6 +343,7 @@ export function computeBudgetModel({
   tenantKeyInfo = {},
   fyCalendar,
   windowOffsetMonths = 0,
+  salaryIncreaseRules = [],
 } = {}) {
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
@@ -393,13 +399,20 @@ export function computeBudgetModel({
 
   const salaryItemMonthlyByRow = new Map();
   const salaryItemMonthlyById = new Map();
+  const salaryItemCostPmByRow = new Map();
+  const salaryItemCostPmById = new Map();
+  const salaryRuleAppliedCells = [];
   for (const sItem of salaryItems) {
     const rn = Number(sItem?.sheet_row_num);
+    const eqSal = toNumOrZero(sItem?.equiv_salary);
+    const baseCostPm = eqSal !== 0 ? computeEmployerMonthlyCost(eqSal, taxTbl) : 0;
     if (Number.isInteger(rn) && rn >= 58 && rn <= 112) {
       salaryItemMonthlyByRow.set(rn, blanksN(totalMonths));
+      salaryItemCostPmByRow.set(rn, baseCostPm);
     }
     if (sItem?.id) {
       salaryItemMonthlyById.set(sItem.id, blanksN(totalMonths));
+      salaryItemCostPmById.set(sItem.id, baseCostPm);
     }
   }
 
@@ -448,7 +461,23 @@ export function computeBudgetModel({
     let r114 = 0;
     for (const sItem of salaryItems) {
       const delPct = toNumOrZero(sItem.delivery_pct);
-      const explicit = resolveMonthlyLineCell_(sItem, m, ym, { windowOffsetMonths });
+      const bm = m - (Number(windowOffsetMonths) || 0);
+      const colIdx = bm >= 0 && bm < 36 ? colIdxForMonth36(bm) : -1;
+      const colStr = colIdx >= 0 ? String(colIdx) : "";
+      const fYm = ym
+        ? (getMapValSafe_(sItem?.field_formulas, ym) ?? getMapValSafe_(sItem?.field_formulas, `ym:${ym}`))
+        : undefined;
+      const fCol = colStr ? getMapValSafe_(sItem?.custom_formulas, colStr) : undefined;
+      const fCandidate =
+        typeof fYm === "string" && fYm.startsWith("=")
+          ? fYm
+          : typeof fCol === "string" && fCol.startsWith("=")
+            ? fCol
+            : null;
+      const isTemplateFormula = Boolean(fCandidate && isBudgetSalaryTemplateFormula(fCandidate));
+      const explicit = isTemplateFormula
+        ? { value: 0, isBlank: true, raw: "" }
+        : resolveMonthlyLineCell_(sItem, m, ym, { windowOffsetMonths });
       let salVal = 0;
       let hasSalVal = false;
       if (!explicit.isBlank) {
@@ -459,16 +488,23 @@ export function computeBudgetModel({
         const sStart = parseDateToExcelSerial(sItem.start_date);
         const sEnd = parseDateToExcelSerial(sItem.end_date);
         if (eqSal !== 0 && sStart !== null && sStart <= mStart && (sEnd === null || sEnd > mStart)) {
-          const pm = eqSal / 12;
-          const nic = pm < taxTbl.erNicThresholdMonthly ? 0 : (pm - taxTbl.erNicThresholdMonthly) * taxTbl.erNicRate;
-          const pen =
-            pm < taxTbl.pensionLowerMonthly
-              ? 0
-              : pm > taxTbl.pensionUpperMonthly
-                ? (taxTbl.pensionUpperMonthly - taxTbl.pensionLowerMonthly) * taxTbl.erPensionRate
-                : (pm - taxTbl.pensionLowerMonthly) * taxTbl.erPensionRate;
-          salVal = pm + nic + pen;
+          const eff = resolveEffectiveSalaryForMonth({
+            baseEquivSalary: eqSal,
+            employeeId: sItem.id || null,
+            sheetRow: Number(sItem.sheet_row_num) || null,
+            monthStartSerial: mStart,
+            rules: salaryIncreaseRules,
+          });
+          salVal = computeEmployerMonthlyCost(eff.effectiveSalary, taxTbl);
           hasSalVal = true;
+          if (eff.hasIncrease && Number.isInteger(Number(sItem?.sheet_row_num)) && colIdx >= 0) {
+            salaryRuleAppliedCells.push({
+              rowNum: Number(sItem.sheet_row_num),
+              colIdx,
+              ym,
+              value: Math.round(salVal * 100) / 100,
+            });
+          }
         }
       }
       const sRowNum = Number(sItem?.sheet_row_num);
@@ -645,7 +681,16 @@ export function computeBudgetModel({
     });
   }
 
-  return { rows, fyTotals, quarters, salaryItemMonthlyByRow, salaryItemMonthlyById };
+  return {
+    rows,
+    fyTotals,
+    quarters,
+    salaryItemMonthlyByRow,
+    salaryItemMonthlyById,
+    salaryItemCostPmByRow,
+    salaryItemCostPmById,
+    salaryRuleAppliedCells,
+  };
 }
 
 // ============================================================================

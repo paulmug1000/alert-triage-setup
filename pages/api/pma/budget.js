@@ -1,0 +1,290 @@
+/**
+ * ============================================================================
+ * PMA BUDGET API: /api/pma/budget
+ * ============================================================================
+ * High-performance batched endpoints for BudgetView:
+ *   POST action:
+ *     - save_batch
+ *     - add_expense_category
+ *     - save_salary_increase_rules
+ *     - preview_pull_employees
+ *     - apply_pull_employees
+ *     - preview_pull_expenses
+ *     - preview_pull_prev_fy_expenses
+ *     - apply_pull_expenses
+ * ============================================================================
+ */
+
+import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
+import {
+  assertSetupClientSheetBinding,
+  canAccessPma,
+  canViewSalariesAndDividends,
+  isReadOnlySession,
+} from "../../../services/userPermissions.js";
+import { getClients } from "../../../services/workspaces.js";
+import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
+import {
+  saveBudgetBatch,
+  addBudgetExpenseCategory,
+  saveBudgetSalaryIncreaseRules,
+  previewPullLatestEmployees,
+  applyPullLatestEmployees,
+  previewPullCurrentExpenses,
+  previewPullPrevFyActualExpenses,
+  applyPullExpensesToBudget,
+} from "../../../services/budgetPmaService.js";
+import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+
+function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
+  if (!result || typeof result !== "object") return result;
+  let out = result;
+  if (!canViewSalariesAndDividends(sessionUser)) {
+    const safeMeta = {};
+    if (out.budgetItemMetaByRow && typeof out.budgetItemMetaByRow === "object") {
+      for (const [rk, rv] of Object.entries(out.budgetItemMetaByRow)) {
+        const rn = Number(rk);
+        if (Number.isInteger(rn) && rn >= 58 && rn <= 120) continue;
+        safeMeta[rk] = rv;
+      }
+    }
+    out = {
+      ...out,
+      salaryIncreaseRules: [],
+      budgetItemMetaByRow: safeMeta,
+      ...(Array.isArray(out.updatedMatrix)
+        ? {
+            updatedMatrix: out.updatedMatrix.map((row, idx) => {
+              const rn = idx + 1;
+              if (rn >= 58 && rn <= 120) {
+                return Array.isArray(row) ? row.map((c, ci) => (ci === 0 ? c : null)) : row;
+              }
+              return row;
+            }),
+          }
+        : {}),
+    };
+  }
+  if (!isSysAdmin) {
+    const { sheetRow: _sr, ...rest } = out;
+    out = rest;
+  }
+  return out;
+}
+
+export default async function handler(req, res) {
+  if (req.method !== "POST") {
+    return res.status(405).json({ success: false, error: "Method not allowed." });
+  }
+
+  const sessionUser = await resolveLiveSessionUser(req, res);
+  if (!sessionUser) {
+    return res.status(401).json({ success: false, error: "Active session required." });
+  }
+
+  if (!canAccessPma(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Forbidden: PMA access required." });
+  }
+
+  installSheetIdBoundary(req, res, sessionUser);
+
+  if (!assertTrustedOrigin(req, res)) {
+    return;
+  }
+
+  const rl = await checkRateLimit("pma-budget", sessionUser.email || getTrustedClientIp(req), 120, 60);
+  if (!rl.allowed) {
+    return res.status(429).json({ success: false, error: "Too many requests. Please retry shortly." });
+  }
+
+  const isSysAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
+  const body = req.body || {};
+  const action = String(body.action || "").trim();
+  const isReadPreview =
+    action === "preview_pull_employees" ||
+    action === "preview_pull_expenses" ||
+    action === "preview_pull_prev_fy_expenses";
+
+  if (!isReadPreview && isReadOnlySession(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Read-only session cannot modify Budget." });
+  }
+
+  let { clientName = "", clientSheetId = "", masterSheetId = "" } = body;
+  if (!clientSheetId && !masterSheetId && clientName) {
+    try {
+      const all = await getClients();
+      const match = (all || []).find((c) => c.clientName?.toLowerCase() === String(clientName).toLowerCase().trim());
+      if (match) {
+        clientSheetId = match.clientSheetId || "";
+        masterSheetId = match.masterSheetId || "";
+      }
+    } catch { }
+  }
+
+  if (!clientSheetId && !masterSheetId) {
+    return res.status(400).json({ success: false, error: "Missing required workspace identifier." });
+  }
+
+  const sheets = await getSheetsClient().catch(() => null);
+  const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    sheets,
+  });
+  if (!bindAuth.authorized) {
+    return res.status(bindAuth.status || 403).json({
+      success: false,
+      error: isSysAdmin ? (bindAuth.error || "Access denied to this client.") : "Access denied to this client.",
+    });
+  }
+  clientName = bindAuth.clientName || clientName;
+
+  const salaryActions = new Set([
+    "preview_pull_employees",
+    "apply_pull_employees",
+    "save_salary_increase_rules",
+  ]);
+  if (salaryActions.has(action) && !canViewSalariesAndDividends(sessionUser)) {
+    return res.status(403).json({ success: false, error: "Forbidden: Salary access restricted." });
+  }
+
+  try {
+    if (action === "save_batch") {
+      const updates = Array.isArray(body.updates) ? body.updates : [];
+      const cellNotes = Array.isArray(body.cellNotes) ? body.cellNotes : [];
+      if (updates.length > 1500 || cellNotes.length > 1500) {
+        return res.status(400).json({ success: false, error: "Batch update size exceeds maximum limit (1500)." });
+      }
+      if (!canViewSalariesAndDividends(sessionUser)) {
+        const touchesRestricted =
+          updates.some((u) => Number(u?.sheetRow) >= 58 && Number(u?.sheetRow) <= 120) ||
+          cellNotes.some((n) => Number(n?.sheetRow) >= 58 && Number(n?.sheetRow) <= 120);
+        if (touchesRestricted) {
+          return res.status(403).json({ success: false, error: "Forbidden: You do not have permission to modify salary or dividend figures." });
+        }
+      }
+      const result = await saveBudgetBatch({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        updates,
+        cellNotes,
+        confirmFormulaOverride: Boolean(body.confirmFormulaOverride),
+        isSysAdmin,
+        userEmail: sessionUser.email || "",
+      });
+      if (result?.requiresFormulaOverride) {
+        return res.status(result.statusCode || 409).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+      }
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "add_expense_category") {
+      const result = await addBudgetExpenseCategory({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        category: body.category,
+        deliveryPct: body.deliveryPct,
+        isSysAdmin,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "save_salary_increase_rules") {
+      const rules = Array.isArray(body.rules) ? body.rules : null;
+      if (!rules || rules.length > 200) {
+        return res.status(400).json({ success: false, error: "rules must be an array of at most 200 items." });
+      }
+      const result = await saveBudgetSalaryIncreaseRules({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        rules,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "preview_pull_employees") {
+      const result = await previewPullLatestEmployees({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        selectedFyIdx: body.selectedFyIdx,
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "apply_pull_employees") {
+      const updates = Array.isArray(body.updates) ? body.updates : [];
+      const additions = Array.isArray(body.additions) ? body.additions : [];
+      const removeSheetRows = Array.isArray(body.removeSheetRows) ? body.removeSheetRows : [];
+      if (updates.length > 100 || additions.length > 100 || removeSheetRows.length > 100) {
+        return res.status(400).json({ success: false, error: "Employee sync payload exceeds maximum limit (100)." });
+      }
+      const result = await applyPullLatestEmployees({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        updates,
+        additions,
+        removeSheetRows,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "preview_pull_expenses") {
+      const result = await previewPullCurrentExpenses({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        selectedFyIdx: body.selectedFyIdx,
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "preview_pull_prev_fy_expenses") {
+      const result = await previewPullPrevFyActualExpenses({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        selectedFyIdx: body.selectedFyIdx,
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "apply_pull_expenses") {
+      const items = Array.isArray(body.items) ? body.items : null;
+      if (!items || items.length > 150) {
+        return res.status(400).json({ success: false, error: "items must be an array of at most 150 items." });
+      }
+      const result = await applyPullExpensesToBudget({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        selectedFyIdx: body.selectedFyIdx,
+        items,
+        overwriteMode: body.overwriteMode === "zero-only" ? "zero-only" : "overwrite",
+        updateDeliveryPct: body.updateDeliveryPct !== false,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    return res.status(400).json({ success: false, error: "Invalid budget action specified." });
+  } catch (err) {
+    console.error("POST /api/pma/budget error:", err);
+    const msg = isSysAdmin
+      ? err.message || "Budget operation failed."
+      : sanitizeSpreadsheetTerms(err.message || "Budget operation failed.");
+    return res.status(500).json({ success: false, error: msg });
+  } finally {
+    await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => {});
+  }
+}

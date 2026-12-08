@@ -666,6 +666,8 @@ function buildSettingsObjectFromRelational_({
       primaryCurrency: String(effectiveTki?.primary_currency || "").trim(),
       externalSheetLinking:
         String(effectiveTki?.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
+      showLeadSourceAnalysis:
+        String(pFlags.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
     },
     customisation: {
       revenueFocus: revFocus,
@@ -1172,22 +1174,20 @@ export async function getClientSettings({
     ? sparse.outgoingsA112
     : (String(cVals[0]?.values?.[0]?.[0] ?? "0%").trim() || "0%");
 
-  // Pulse portal settings from KeyInfo!B143:B148 (rows 23..28 of KeyInfo!A120:B148) with Supabase fallback
+  // Pulse portal settings from KeyInfo!B143:B148 (rows 23..28 of KeyInfo!A120:B148) with Supabase lookup
   let pulseDbFlags = null;
   const sheetPulseVals = [23, 24, 25, 26, 27, 28].map((idx) => String(keyA120B141[idx]?.[1] || "").trim());
-  if (sheetPulseVals.some((v) => !v)) {
-    try {
-      const sb = getSupabaseAdmin();
-      if (sb && clientName) {
-        const { data: tkiRows } = await sb
-          .from("tenant_key_info")
-          .select("portal_feature_flags")
-          .eq("client_name", clientName)
-          .limit(1);
-        pulseDbFlags = tkiRows?.[0]?.portal_feature_flags || null;
-      }
-    } catch (_) { }
-  }
+  try {
+    const sb = getSupabaseAdmin();
+    if (sb && clientName) {
+      const { data: tkiRows } = await sb
+        .from("tenant_key_info")
+        .select("portal_feature_flags")
+        .eq("client_name", clientName)
+        .limit(1);
+      pulseDbFlags = tkiRows?.[0]?.portal_feature_flags || null;
+    }
+  } catch (_) { }
 
   // --------------------------------------------------------------------------
   // Parse Accounting Categories Mapping (BA2:BA180)
@@ -1330,7 +1330,9 @@ export async function getClientSettings({
       qbTaxRegion: normalizeQbTaxRegion_(keyX5),                           // X5
       hoursPerWorkday: String(normalizeHoursPerWorkday_(keyA1F20[21]?.[1], 7.5)), // B22
       primaryCurrency: String(keyA1F20[16]?.[1] || "").trim(), // B17
-      externalSheetLinking: String(keyA1F20[2]?.[8] || "No").trim().toLowerCase() === "yes" ? "Yes" : "No" // I3
+      externalSheetLinking: String(keyA1F20[2]?.[8] || "No").trim().toLowerCase() === "yes" ? "Yes" : "No", // I3
+      showLeadSourceAnalysis:
+        String(pulseDbFlags?.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No"
     },
 
     // 2. CUSTOMISATION
@@ -1726,22 +1728,27 @@ export async function invalidateClientSettingsCaches_({
       keysToDelete.push(crmPreviewKey);
     }
     if (clientSheetId) {
+      memoryCache.del(`pulse:portal:leadsource:${clientSheetId}`);
       keysToDelete.push(
         `pulse:portal:payload:${clientSheetId}`,
         `pulse:portal:performance:${clientSheetId}`,
-        `pulse:portal:cash:${clientSheetId}`
+        `pulse:portal:cash:${clientSheetId}`,
+        `pulse:portal:leadsource:${clientSheetId}`
       );
       if (cleanClientId && cleanClientId !== clientSheetId) {
+        memoryCache.del(`pulse:portal:leadsource:${cleanClientId}`);
         keysToDelete.push(
           `pulse:portal:payload:${cleanClientId}`,
           `pulse:portal:performance:${cleanClientId}`,
-          `pulse:portal:cash:${cleanClientId}`
+          `pulse:portal:cash:${cleanClientId}`,
+          `pulse:portal:leadsource:${cleanClientId}`
         );
       }
     }
     invalidationOps.push(redisClient.del(keysToDelete).catch(() => { }));
   }
   if (cleanClientId || clientSheetId) {
+    memoryCache.del(`pulse:portal:leadsource:${cleanClientId || clientSheetId}`);
     clearPortalFeatureFlagsMemoryCache(cleanClientId || clientSheetId);
   }
   if (clientSheetId) {
@@ -2406,7 +2413,7 @@ async function saveClientSettingsRelational_({
     }
   }
 
-  // Merge Section 8: PULSE PORTAL FEATURE FLAGS
+  // Merge Section 8: PULSE PORTAL FEATURE FLAGS (plus admin-only Main portal flags)
   let portalFeatureFlags = tki.portal_feature_flags && typeof tki.portal_feature_flags === "object"
     ? { ...tki.portal_feature_flags }
     : {};
@@ -2419,6 +2426,13 @@ async function saveClientSettingsRelational_({
       showCashflowChart: normToggle(settings.pulse.showCashflowChart),
       showLast12MonthsChart: normToggle(settings.pulse.showLast12MonthsChart),
       showTrendlines: normToggle(settings.pulse.showTrendlines),
+    };
+  }
+  if (settings.main?.showLeadSourceAnalysis !== undefined) {
+    portalFeatureFlags = {
+      ...portalFeatureFlags,
+      showLeadSourceAnalysis:
+        String(settings.main.showLeadSourceAnalysis ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
     };
   }
 
@@ -3397,8 +3411,9 @@ export async function saveClientSettings({
     settings.automation?.invoices?.stalePushDays !== undefined ||
     settings.automation?.invoices?.autoMatchDrafts !== undefined ||
     settings.automation?.expenses?.stalePushDays !== undefined;
+  const hasLeadSourceAnalysisUpdate = settings.main?.showLeadSourceAnalysis !== undefined;
 
-  if (updatedPulseFlags || hasStalePushUpdates) {
+  if (updatedPulseFlags || hasStalePushUpdates || hasLeadSourceAnalysisUpdate) {
     postMasterOps.push((async () => {
       try {
         const sb = getSupabaseAdmin();
@@ -3412,13 +3427,19 @@ export async function saveClientSettings({
             throw new Error(`Failed to load tenant_key_info settings for ${clientName}: ${existingTkiErr.message}`);
           }
           const tkiPatch = {};
-          if (updatedPulseFlags) {
+          if (updatedPulseFlags || hasLeadSourceAnalysisUpdate) {
             const existingFlags = existingTki?.portal_feature_flags && typeof existingTki.portal_feature_flags === "object"
               ? existingTki.portal_feature_flags
               : {};
             tkiPatch.portal_feature_flags = {
               ...existingFlags,
-              ...updatedPulseFlags,
+              ...(updatedPulseFlags || {}),
+              ...(hasLeadSourceAnalysisUpdate
+                ? {
+                  showLeadSourceAnalysis:
+                    String(settings.main.showLeadSourceAnalysis ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
+                }
+                : {}),
             };
           }
           if (hasStalePushUpdates) {

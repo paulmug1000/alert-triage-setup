@@ -32,6 +32,13 @@ const {
   buildNativeStyledTables,
   invalidateTemplateStylesCache,
   resolveCanonicalChartIdForSlideElement,
+  normalizeChartCrop_,
+  parseSavedChartCrop_,
+  composeChartCrops_,
+  formatChartCropTag_,
+  applyCropToChartSvg_,
+  readPngDimensions_,
+  computeCroppedElementGeometry_,
   updateGoogleSlidesPresentationNative,
   rasterizeSvgToPngBuffer,
 } = await import("../../services/mgmtRepEngine.js");
@@ -1909,4 +1916,426 @@ test("Cat18.8: Dense 3D pie chart callouts clamp strictly inside canvas bounds, 
   });
   assert.equal(sparseSvg.includes("…"), false, "Sparse pie chart wraps long labels cleanly without truncation");
   assert.ok(sparseSvg.includes("Extra") && sparseSvg.includes("Words"), "Sparse pie chart preserves complete long label words");
+});
+
+test("Cat18.9: Overheads fallback checks active non-delivery rows when overheadCheckedCategories is absent, and cropped Slides charts preserve viewBox & aspect ratio across updates (0 Sheets calls)", async () => {
+  // 1. Overheads default fallback & saved list precedence (Stage 6 pure-relational post-0043 state)
+  clearAllCaches();
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(18090),
+    clientName: "Overheads Default & Crop Co",
+    clientSheetId: "sb-client-mgmt-18090",
+    masterSheetId: "sb-master-mgmt-18090",
+    reconSheetId: "sb-recon-mgmt-18090",
+    includeTabHeaders: false,
+  });
+  f.tables.clients[0].grid_storage_retired = true;
+  f.tables.pulse_client_tab_blueprints = [];
+  f.tables.system_config = [
+    { key: "template_snapshot::master::MgmtRep", value: { values_grid: Array.from({ length: 1800 }, () => []) } },
+    {
+      key: "eom_reporting_control_state",
+      value: {
+        configsByClient: {
+          [f.clientName]: {
+            overheadFinalisedByMonth: { "2026-10": "2026-11-03T16:48:34.773Z" },
+            // Explicitly absent `overheadCheckedCategories` (as after Stage 6 migration 0043)
+          },
+        },
+      },
+    },
+  ];
+
+  const fyCal = computeFyCalendar(f.tables.tenant_key_info[0].fy_start_date);
+  const reportMonthKey = fyCal.months[4].ym; // col0 = 10 in Outgoings & Budget
+  const mkOutgoing = (uuidSuffix, rowNum, name, delPct, actAmt, rawCol4 = delPct, isSystem = false) => ({
+    id: makeSyntheticUuid(uuidSuffix),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    section: "expense",
+    sort_order: rowNum,
+    sheet_row_num: rowNum,
+    name,
+    vat_applicable: "Yes",
+    invoice_timing: "Curr",
+    payment_timing: "Curr",
+    delivery_pct: delPct,
+    is_hidden: false,
+    is_system_row: isSystem,
+    monthly_amounts: { 10: actAmt },
+    monthly_ym_amounts: { [reportMonthKey]: actAmt },
+    fy_totals: {},
+    raw_scalars: rawCol4 === null ? { 0: name, 1: "Yes" } : { 0: name, 1: "Yes", 4: rawCol4 },
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+  });
+
+  f.tables.pulse_outgoing_items = [
+    mkOutgoing(18901, 126, "600 - Office", 0, 500), // Actual & Budget
+    mkOutgoing(18902, 127, "620 - Travel", 0, 250), // Actual only (Budget = 0)
+    mkOutgoing(18903, 128, "630 - Insurance", 0, 0), // Budget only (Actual = 0)
+    mkOutgoing(18904, 129, "640 - Dormant Zero", 0, 0), // Actual = 0 & Budget = 0 -> unchecked
+    mkOutgoing(18905, 130, "510 - Delivery Full", 1, 800, 1), // Delivery = 100% -> unchecked
+    mkOutgoing(18906, 131, "520 - Delivery Half", 0.5, 400, 0.5), // Delivery = 50% -> unchecked
+    mkOutgoing(18907, 132, "Recharged expenses", 0, 150, null), // Recharged expenses w/ blank Col E -> delivery -> unchecked
+    mkOutgoing(18908, 227, "Total other expenses - delivery", 0, 1350, "", true), // Total row -> unchecked
+    mkOutgoing(18909, 228, "Total other expenses - non-del", 0, 750, "", true), // Total row -> unchecked
+  ];
+  const baseBud = f.tables.pulse_budget_items[0];
+  f.tables.pulse_budget_items = [
+    {
+      ...baseBud,
+      id: makeSyntheticUuid(18920),
+      section: "expense",
+      sort_order: 150,
+      sheet_row_num: 150,
+      name: "600 - Office",
+      monthly_values: { 10: 600 },
+      monthly_ym_values: { [reportMonthKey]: 600 },
+      raw_scalars: { 0: "600 - Office" },
+    },
+    {
+      ...baseBud,
+      id: makeSyntheticUuid(18921),
+      section: "expense",
+      sort_order: 151,
+      sheet_row_num: 151,
+      name: "630 - Insurance",
+      monthly_values: { 10: 120 },
+      monthly_ym_values: { [reportMonthKey]: 120 },
+      raw_scalars: { 0: "630 - Insurance" },
+    },
+    {
+      ...baseBud,
+      id: makeSyntheticUuid(18922),
+      section: "expense",
+      sort_order: 152,
+      sheet_row_num: 152,
+      name: "640 - Dormant Zero",
+      monthly_values: { 10: 0 },
+      monthly_ym_values: { [reportMonthKey]: 0 },
+      raw_scalars: { 0: "640 - Dormant Zero" },
+    },
+    {
+      ...baseBud,
+      id: makeSyntheticUuid(18923),
+      section: "expense",
+      sort_order: 153,
+      sheet_row_num: 153,
+      name: "510 - Delivery Full",
+      monthly_values: { 10: 900 },
+      monthly_ym_values: { [reportMonthKey]: 900 },
+      raw_scalars: { 0: "510 - Delivery Full" },
+    },
+  ];
+
+  const h = makeStrictHarness(f);
+  h.rawSheets.__failNext({ method: "*", error: new Error("FATAL: Sheets called during Cat18.9 Overheads fallback test") });
+
+  const resDefault = await computeNativeMgmtRepForClient({
+    sheets: null,
+    clientName: f.clientName,
+    clientId: f.clientId,
+    clientSheetId: f.clientSheetId,
+    masterSheetId: f.masterSheetId,
+    reportMonthKey,
+    persistToSupabase: false,
+    forceMode: "relational",
+  });
+  const gDef = resDefault.mgmtGrid;
+  // Left rows (r0 = 371..379, Col A = 0, Col F = 5)
+  const leftCheckedMap = new Map();
+  for (let r0 = 371; r0 <= 385; r0++) {
+    const label = String(gDef[r0]?.[0] || "").trim();
+    if (label) leftCheckedMap.set(label, gDef[r0]?.[5]);
+  }
+  assert.equal(leftCheckedMap.get("600 - Office"), "TRUE");
+  assert.equal(leftCheckedMap.get("620 - Travel"), "TRUE");
+  assert.equal(leftCheckedMap.get("630 - Insurance"), "TRUE");
+  assert.equal(leftCheckedMap.get("640 - Dormant Zero"), "FALSE");
+  assert.equal(leftCheckedMap.get("510 - Delivery Full"), "FALSE");
+  assert.equal(leftCheckedMap.get("520 - Delivery Half"), "FALSE");
+  assert.equal(leftCheckedMap.get("Recharged expenses"), "FALSE");
+  assert.equal(leftCheckedMap.get("Total other expenses - delivery"), "FALSE");
+  assert.equal(leftCheckedMap.get("Total other expenses - non-del"), "FALSE");
+
+  // Right table AB372:AG375 (r0 = 371..374, c0 = 27..32)
+  assert.equal(gDef[371][27], "600 - Office");
+  assert.equal(gDef[372][27], "620 - Travel");
+  assert.equal(gDef[373][27], "630 - Insurance");
+  assert.equal(gDef[374][27], "Total");
+  assert.equal(gDef[374][28], "£750");
+  assert.equal(gDef[374][29], "£720");
+
+  // Explicit saved list strictly overrides defaults
+  await h.supabase
+    .from("system_config")
+    .update({
+      value: {
+        configsByClient: {
+          [f.clientName]: {
+            overheadCheckedCategories: ["600 - office"],
+          },
+        },
+      },
+    })
+    .eq("key", "eom_reporting_control_state");
+  clearAllCaches();
+  const resSavedOne = await computeNativeMgmtRepForClient({
+    sheets: null,
+    clientName: f.clientName,
+    clientId: f.clientId,
+    clientSheetId: f.clientSheetId,
+    masterSheetId: f.masterSheetId,
+    reportMonthKey,
+    persistToSupabase: false,
+    forceMode: "relational",
+  });
+  assert.equal(resSavedOne.mgmtGrid[371][27], "600 - Office");
+  assert.equal(resSavedOne.mgmtGrid[372][27], "Total");
+  assert.equal(resSavedOne.mgmtGrid[372][28], "£500");
+
+  // Explicit empty saved list [] strictly yields 0 checked rows
+  await h.supabase
+    .from("system_config")
+    .update({
+      value: {
+        configsByClient: {
+          [f.clientName]: {
+            overheadCheckedCategories: [],
+          },
+        },
+      },
+    })
+    .eq("key", "eom_reporting_control_state");
+  clearAllCaches();
+  const resSavedEmpty = await computeNativeMgmtRepForClient({
+    sheets: null,
+    clientName: f.clientName,
+    clientId: f.clientId,
+    clientSheetId: f.clientSheetId,
+    masterSheetId: f.masterSheetId,
+    reportMonthKey,
+    persistToSupabase: false,
+    forceMode: "relational",
+  });
+  assert.equal(resSavedEmpty.mgmtGrid[371][27], "Total");
+  assert.equal(resSavedEmpty.mgmtGrid[371][28], "£0");
+  assert.equal(h.rawSheets.__calls.length, 0, "Cat18.9 Overheads checks made 0 Sheets calls");
+
+  // 2. Unit & E2E verification for chart crop preservation across updates
+  assert.equal(normalizeChartCrop_({ leftOffset: -1e-7, topOffset: 0.0001 }), null);
+  assert.equal(normalizeChartCrop_({ leftOffset: 0.6, rightOffset: 0.4 }), null);
+  assert.deepEqual(parseSavedChartCrop_("PULSE_CHART:1403245524|CROP:0,0.070712,0,0.107055"), {
+    left: 0,
+    top: 0.070712,
+    right: 0,
+    bottom: 0.107055,
+  });
+  const composedCrop = composeChartCrops_(
+    { left: 0, top: 0.070712, right: 0, bottom: 0.107055 },
+    { left: 0, top: 0.05, right: 0, bottom: 0 }
+  );
+  assert.ok(Math.abs(composedCrop.top - 0.111824) < 0.0001);
+  assert.ok(Math.abs(composedCrop.bottom - 0.107055) < 0.0001);
+  assert.equal(
+    formatChartCropTag_({ left: 0, top: 0.07071206, right: 0, bottom: 0.10705471 }),
+    "|CROP:0,0.070712,0,0.107055"
+  );
+
+  // resolveCanonicalChartIdForSlideElement matches cropped alt text cleanly
+  const chartIdMapTest = new Map([[1403245524, { chartId: 1403245524 }]]);
+  assert.equal(
+    resolveCanonicalChartIdForSlideElement(
+      {},
+      { objectId: "p1", title: "PULSE_CHART:1403245524|CROP:0,0.070712,0,0.107055", image: {} },
+      [],
+      chartIdMapTest
+    ),
+    1403245524
+  );
+
+  // applyCropToChartSvg_ slices viewBox + dimensions accurately
+  const sampleSvg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 540" width="880" height="540"></svg>';
+  const slicedSvg = applyCropToChartSvg_(sampleSvg, { left: 0, top: 0.1, right: 0, bottom: 0.2 });
+  assert.ok(slicedSvg.includes('viewBox="0.000 54.000 880.000 378.000"'), `Sliced viewBox: ${slicedSvg}`);
+  assert.ok(slicedSvg.includes('width="880.000" height="378.000"'));
+
+  // Populate client rows in mgmtGrid so 2003233270 & 1403245524 pies render non-empty charts
+  const chartTestGrid = Array.from({ length: 2450 }, () => []);
+  chartTestGrid[1430] = ["Client A", "", 40000];
+  chartTestGrid[1431] = ["Client B", "", 25000];
+  chartTestGrid[2167] = ["Inbound", "", "", "", "", "", "", "", "", "", "", "", "", 18000];
+  chartTestGrid[2168] = ["Referral", "", "", "", "", "", "", "", "", "", "", "", "", 12000];
+
+  const uploadedPngs = new Map();
+  h.supabase.storage = {
+    listBuckets: async () => ({ data: [{ name: "eom-report-charts" }] }),
+    from: () => ({
+      upload: async (storagePath, buffer) => {
+        uploadedPngs.set(storagePath, buffer);
+        return { error: null };
+      },
+      createSignedUrl: async (storagePath) => ({ data: { signedUrl: `https://example.test/${storagePath}` } }),
+      remove: async () => ({ error: null }),
+    }),
+  };
+
+  // Pass 1: Initial live cropProperties on Slide 16 + uncropped pie on Slide 8
+  const pass1Slide16Pe = {
+    objectId: "old_s16_crop",
+    size: { width: { magnitude: 44000, unit: "EMU" }, height: { magnitude: 27000, unit: "EMU" } },
+    transform: { scaleX: 151.5801, scaleY: 118.0111, translateX: 1200000, translateY: 1400000, unit: "EMU" },
+    title: "PULSE_CHART:1403245524",
+    description: "PULSE_CHART:1403245524",
+    image: {
+      imageProperties: {
+        cropProperties: { leftOffset: 0, topOffset: 0.07071206, bottomOffset: 0.10705471 },
+      },
+    },
+  };
+  const pass1Slide8Pe = {
+    objectId: "old_s8_uncrop",
+    size: { width: { magnitude: 44000, unit: "EMU" }, height: { magnitude: 27000, unit: "EMU" } },
+    transform: { scaleX: 139.3909, scaleY: 139.3907, translateX: 1000000, translateY: 1200000, unit: "EMU" },
+    title: "PULSE_CHART:2003233270",
+    description: "PULSE_CHART:2003233270",
+    image: { imageProperties: {} },
+  };
+
+  const pass1Reqs = [];
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({
+        data: {
+          title: "Cropped Charts Pass 1",
+          slides: [
+            { objectId: "slide_8", pageElements: [pass1Slide8Pe] },
+            { objectId: "slide_16", pageElements: [pass1Slide16Pe] },
+          ],
+        },
+      }),
+      batchUpdate: async ({ requestBody }) => {
+        pass1Reqs.push(...(requestBody.requests || []));
+        return { data: {} };
+      },
+    },
+  };
+
+  await updateGoogleSlidesPresentationNative({
+    presentationId: "1AbCdEfGhIjKlMnOpQrStUvWxYz789040",
+    mgmtGrid: chartTestGrid,
+    chartRefsList: [],
+    targetMonthKey: "2026-11",
+    mode: "UPDATE",
+  });
+
+  const p1CreateS16 = pass1Reqs.find((r) => r.createImage?.elementProperties?.pageObjectId === "slide_16")?.createImage;
+  const p1AltS16 = pass1Reqs.find((r) => r.updatePageElementAltText?.objectId === p1CreateS16?.objectId)?.updatePageElementAltText;
+  const p1CreateS8 = pass1Reqs.find((r) => r.createImage?.elementProperties?.pageObjectId === "slide_8")?.createImage;
+  const p1AltS8 = pass1Reqs.find((r) => r.updatePageElementAltText?.objectId === p1CreateS8?.objectId)?.updatePageElementAltText;
+  assert.ok(p1CreateS16 && p1CreateS8, "Emits createImage for both cropped and uncropped charts");
+
+  const s16Path1 = String(p1CreateS16.url).replace("https://example.test/", "");
+  const s8Path1 = String(p1CreateS8.url).replace("https://example.test/", "");
+  const s16Dims1 = readPngDimensions_(uploadedPngs.get(s16Path1));
+  const s8Dims1 = readPngDimensions_(uploadedPngs.get(s8Path1));
+  assert.deepEqual(s16Dims1, { width: 1760, height: 888 }, "Cropped PNG rasterizes cleanly at 1760x888");
+  assert.deepEqual(s8Dims1, { width: 1760, height: 1080 }, "Uncropped PNG stays full 1760x1080");
+
+  // Aspect ratio of elementProperties.size matches PNG dimensions AND visible bounding box matches original cropped box
+  const s16SizeRatio1 = p1CreateS16.elementProperties.size.width.magnitude / p1CreateS16.elementProperties.size.height.magnitude;
+  assert.ok(Math.abs(s16SizeRatio1 - s16Dims1.width / s16Dims1.height) < 0.002, "Slides size aspect matches cropped PNG 1:1");
+  const origBoxW = pass1Slide16Pe.size.width.magnitude * pass1Slide16Pe.transform.scaleX;
+  const origBoxH = pass1Slide16Pe.size.height.magnitude * pass1Slide16Pe.transform.scaleY;
+  const newBoxW1 = p1CreateS16.elementProperties.size.width.magnitude * p1CreateS16.elementProperties.transform.scaleX;
+  const newBoxH1 = p1CreateS16.elementProperties.size.height.magnitude * p1CreateS16.elementProperties.transform.scaleY;
+  assert.ok(Math.abs(newBoxW1 - origBoxW) / origBoxW < 0.001, "Preserves exact visible width");
+  assert.ok(Math.abs(newBoxH1 - origBoxH) / origBoxH < 0.001, "Preserves exact visible cropped height");
+  assert.equal(p1AltS16.title, "PULSE_CHART:1403245524|CROP:0,0.070712,0,0.107055");
+  assert.equal(p1AltS16.description, "PULSE_CHART:1403245524|CROP:0,0.070712,0,0.107055");
+  assert.equal(p1AltS8.title, "PULSE_CHART:2003233270");
+
+  // Pass 2: Subsequent Update where Slides cropProperties is now null (persisted via alt text)
+  uploadedPngs.clear();
+  const pass2Slide16Pe = {
+    objectId: p1CreateS16.objectId,
+    size: p1CreateS16.elementProperties.size,
+    transform: p1CreateS16.elementProperties.transform,
+    title: p1AltS16.title,
+    description: p1AltS16.description,
+    image: { imageProperties: {} },
+  };
+  const pass2Reqs = [];
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({
+        data: {
+          title: "Cropped Charts Pass 2",
+          slides: [{ objectId: "slide_16", pageElements: [pass2Slide16Pe] }],
+        },
+      }),
+      batchUpdate: async ({ requestBody }) => {
+        pass2Reqs.push(...(requestBody.requests || []));
+        return { data: {} };
+      },
+    },
+  };
+  await updateGoogleSlidesPresentationNative({
+    presentationId: "1AbCdEfGhIjKlMnOpQrStUvWxYz789040",
+    mgmtGrid: chartTestGrid,
+    chartRefsList: [],
+    targetMonthKey: "2026-11",
+    mode: "UPDATE",
+  });
+  const p2CreateS16 = pass2Reqs.find((r) => r.createImage)?.createImage;
+  const p2AltS16 = pass2Reqs.find((r) => r.updatePageElementAltText)?.updatePageElementAltText;
+  const s16Dims2 = readPngDimensions_(uploadedPngs.get(String(p2CreateS16.url).replace("https://example.test/", "")));
+  assert.deepEqual(s16Dims2, { width: 1760, height: 888 }, "Pass 2 retains exact cropped 1760x888 PNG");
+  assert.equal(p2AltS16.title, "PULSE_CHART:1403245524|CROP:0,0.070712,0,0.107055", "Pass 2 preserves CROP alt tag");
+
+  // Pass 3: User adds another 5% top crop on top of Pass 2's already-cropped chart
+  uploadedPngs.clear();
+  const pass3Slide16Pe = {
+    objectId: p2CreateS16.objectId,
+    size: p2CreateS16.elementProperties.size,
+    transform: {
+      ...p2CreateS16.elementProperties.transform,
+      scaleY: p2CreateS16.elementProperties.transform.scaleY * 0.95,
+    },
+    title: p2AltS16.title,
+    description: p2AltS16.description,
+    image: { imageProperties: { cropProperties: { topOffset: 0.05 } } },
+  };
+  const pass3Reqs = [];
+  globalThis._pulseSheetsCredPool[0].rawSlides = {
+    presentations: {
+      get: async () => ({
+        data: {
+          title: "Cropped Charts Pass 3",
+          slides: [{ objectId: "slide_16", pageElements: [pass3Slide16Pe] }],
+        },
+      }),
+      batchUpdate: async ({ requestBody }) => {
+        pass3Reqs.push(...(requestBody.requests || []));
+        return { data: {} };
+      },
+    },
+  };
+  await updateGoogleSlidesPresentationNative({
+    presentationId: "1AbCdEfGhIjKlMnOpQrStUvWxYz789040",
+    mgmtGrid: chartTestGrid,
+    chartRefsList: [],
+    targetMonthKey: "2026-11",
+    mode: "UPDATE",
+  });
+  const p3CreateS16 = pass3Reqs.find((r) => r.createImage)?.createImage;
+  const p3AltS16 = pass3Reqs.find((r) => r.updatePageElementAltText)?.updatePageElementAltText;
+  const s16Dims3 = readPngDimensions_(uploadedPngs.get(String(p3CreateS16.url).replace("https://example.test/", "")));
+  assert.equal(s16Dims3.width, 1760);
+  assert.ok(s16Dims3.height >= 842 && s16Dims3.height <= 846, `Pass 3 further reduces PNG height (~844, got ${s16Dims3.height})`);
+  const parsedP3Crop = parseSavedChartCrop_(p3AltS16.title);
+  assert.ok(Math.abs(parsedP3Crop.top - 0.111824) < 0.0001 && Math.abs(parsedP3Crop.bottom - 0.107055) < 0.0001);
 });

@@ -1,0 +1,1669 @@
+/**
+ * ============================================================================
+ * PMA BUDGET SERVICE (services/budgetPmaService.js)
+ * ============================================================================
+ * High-performance batched operations for the PMA Budget screen:
+ *   - Batched cell & note saves with deferred Master comparison recomputes
+ *   - Add Budget expense category
+ *   - Save & recompute salary increase rules (company-wide & individual)
+ *   - Preview & apply "Pull latest employee information" (excluding Dividends)
+ *   - Preview "Pull current expenses" for the active FY
+ *   - Preview "Pull previous FY actuals & monthly averages" (Year 0 / prior FY)
+ *   - Apply pulled expenses in one batch
+ * ============================================================================
+ */
+
+import crypto from "node:crypto";
+import { getSupabaseAdmin } from "./supabaseClient.js";
+import { extractSheetIdFromUrl } from "./sheetsClient.js";
+import { unwrapSheetId } from "./sheetTokenService.js";
+import { memoryCache } from "./cacheService.js";
+import { redisClient } from "./redisClient.js";
+import { logPmaActivity } from "./pmaLogger.js";
+import {
+  resolveSupabaseSheetContext,
+  commitDirectRelationalProjectionToEngine_,
+} from "./masterEngineService.js";
+import {
+  preloadClientRelationalInputsBundle,
+  reconstructRelationalTabFromBundle,
+  buildRelationalSheetRowData,
+} from "./relationalInputsService.js";
+import {
+  applyNormalizedCellWrite_,
+  colIdxToLetter_,
+  formatExcelSerialOrDateText_,
+  hydrateEntityFormulasAndNotes_,
+  loadClientYmLookups_,
+  mergePreservedOutOfWindowYmMap_,
+  parseDeliveryFraction_,
+  parseNumericOrDefault_,
+  resolveSemanticMonthlyColMap_,
+} from "./relationalWorkspaceService.js";
+import {
+  buildBudgetItemMetaByRow_,
+} from "./relationalViewsService.js";
+import {
+  buildClientHeaderYmLookups,
+  convertColMapToYmMap,
+  splitEntityFormulasAndNotes,
+} from "./phase8BridgeLayoutService.js";
+import {
+  detectNonJobExternalFormulaConflicts_,
+  recordNonJobFormulaOverrides_,
+} from "./formulaOverrideHelper.js";
+import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
+import { fetchExpensesData, parseBudgetMonthHeader } from "./expensesService.js";
+import {
+  isBudgetCellEditable,
+  parseCell,
+  normalizeBudgetSalaryDatesInMatrix_,
+} from "./viewsService.js";
+import { sanitizeFormulaInput, stripSheetTextEscape, toSheetDateFormat } from "../utils/helpers.js";
+import {
+  extractPayrollTaxTable,
+  formatBudgetDateDMmmYy,
+  isBudgetSalaryTemplateFormula,
+  normalizeBudgetCategoryName,
+  parseBudgetDateToSerial,
+} from "../utils/budgetCalcHelper.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("SECURITY VIOLATION: services/budgetPmaService.js must never run in browser code.");
+}
+
+const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+const MONTHLY_36_COLS = [];
+for (const b of [
+  { start: 6, count: 12 },
+  { start: 21, count: 12 },
+  { start: 36, count: 12 },
+]) {
+  for (let i = 0; i < b.count; i++) MONTHLY_36_COLS.push(b.start + i);
+}
+
+const BUDGET_SECTION_BY_ROW = (() => {
+  const m = new Map();
+  for (let r = 5; r <= 9; r++) m.set(r, "revenue");
+  for (let r = 21; r <= 25; r++) m.set(r, "revenue");
+  for (let r = 13; r <= 17; r++) m.set(r, "direct_cost");
+  for (let r = 58; r <= 112; r++) m.set(r, "salary");
+  for (let r = 118; r <= 120; r++) m.set(r, "dividend");
+  for (let r = 126; r <= 141; r++) m.set(r, "contractor");
+  m.set(142, "making_up_cos");
+  m.set(143, "contractor");
+  for (let r = 149; r <= 251; r++) m.set(r, "expense");
+  return m;
+})();
+
+function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+const EXCEL_EPOCH_UTC_MS = Date.UTC(1899, 11, 30);
+
+function headerValToIsoYm_(val) {
+  if (val === null || val === undefined || val === "") return null;
+  const s = String(val).trim();
+  if (!s) return null;
+  const parsed = parseBudgetMonthHeader(s);
+  if (parsed?.isoMonth) return parsed.isoMonth;
+  const serial = parseBudgetDateToSerial(val);
+  if (serial === null) return null;
+  const dt = new Date(EXCEL_EPOCH_UTC_MS + serial * 86400000);
+  if (Number.isNaN(dt.getTime())) return null;
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, "0")}`;
+}
+
+function isNonExpensePlSection_(sectionName, accountName) {
+  const sec = String(sectionName || "").trim();
+  const acc = String(accountName || "").trim();
+  return (
+    /^(trading\s+)?income$|^turnover$|^revenue$|^sales$|^other\s+income$|^gross\s+profit|^operating\s+profit|^net\s+profit|^profit\s+(before|after)/i.test(
+      sec
+    ) || /^(gross\s+profit|operating\s+profit|net\s+profit|total\s+)/i.test(acc)
+  );
+}
+
+function cleanSheetRef(raw) {
+  if (!raw) return "";
+  const u = unwrapSheetId(String(raw).trim());
+  return extractSheetIdFromUrl(u) || u;
+}
+
+async function resolveBudgetContext({ clientName = "", clientSheetId = "", masterSheetId = "" }) {
+  const cleanClient = cleanSheetRef(clientSheetId);
+  const cleanMaster = cleanSheetRef(masterSheetId);
+  const sbCtx = await resolveSupabaseSheetContext({
+    spreadsheetId: cleanClient || cleanMaster,
+    clientName: clientName || "",
+  });
+  if (!sbCtx?.clientId) {
+    throw new Error("Client relational workspace could not be resolved.");
+  }
+  return {
+    sbCtx,
+    cleanClientId: cleanSheetRef(sbCtx.clientSheetId || cleanClient) || `sb-client-${sbCtx.normalizedKey || sbCtx.clientId}`,
+    cleanMasterId: cleanSheetRef(sbCtx.masterSheetId || cleanMaster),
+  };
+}
+
+function invalidateLocalBudgetViewCaches(cleanClientId, cleanMasterId) {
+  for (const id of [cleanClientId, cleanMasterId].filter(Boolean)) {
+    memoryCache.del(`pulse:view_data:${id}:*`);
+    memoryCache.del(`pulse:view_data:${id}:budget`);
+    if (redisClient?.isOpen) {
+      redisClient.del(`pulse:view_data:${id}:budget`).catch(() => {});
+    }
+  }
+}
+
+async function rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId) {
+  invalidateLocalBudgetViewCaches(cleanClientId, cleanMasterId);
+  const relBundle = await preloadClientRelationalInputsBundle(sbCtx, { includeBudget: true });
+  const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
+  const rowData = buildRelationalSheetRowData(budState, "Budget", {
+    startRow0: 0,
+    endRow0: 252,
+    startCol0: 0,
+    endCol0: 49,
+    notesOnly: false,
+  });
+  const updatedMatrix = normalizeBudgetSalaryDatesInMatrix_(
+    rowData.map((r) => (r.values || []).map(parseCell))
+  );
+  const salaryIncreaseRules = Array.isArray(relBundle?.rollups?._budgetRollups?.salaryIncreaseRules)
+    ? relBundle.rollups._budgetRollups.salaryIncreaseRules
+    : [];
+  const ymLookups = buildClientHeaderYmLookups({
+    rollups: relBundle?.rollups || {},
+    inputsBundle: relBundle,
+  });
+  const budgetItemMetaByRow = buildBudgetItemMetaByRow_(
+    relBundle?.budgetItems || [],
+    ymLookups?.Budget || null
+  );
+  return { updatedMatrix, salaryIncreaseRules, budgetItemMetaByRow };
+}
+
+function buildEmptyBudgetRowPayload(sbCtx, rowNum, sectionOverride = null) {
+  const section = sectionOverride || BUDGET_SECTION_BY_ROW.get(rowNum) || "expense";
+  return {
+    client_id: sbCtx.clientId,
+    client_name: sbCtx.clientName,
+    section,
+    sort_order: rowNum,
+    sheet_row_num: rowNum,
+    name: "",
+    equiv_salary: 0,
+    start_date: "",
+    end_date: "",
+    delivery_pct: section === "contractor" ? 1 : 0,
+    making_up_cos_pct: 0,
+    monthly_values: {},
+    monthly_ym_values: {},
+    fy_totals: {},
+    raw_scalars: {},
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+  };
+}
+
+async function fetchBudgetItemsForClient(supabase, clientId) {
+  const rows = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from("pulse_budget_items")
+      .select(
+        "id, client_id, client_name, section, sort_order, sheet_row_num, name, equiv_salary, start_date, end_date, delivery_pct, making_up_cos_pct, monthly_values, monthly_ym_values, fy_totals, raw_scalars, custom_formulas, cell_notes, field_formulas, field_notes"
+      )
+      .eq("client_id", clientId)
+      .order("sheet_row_num", { ascending: true })
+      .range(from, from + 999);
+    if (error) throw new Error(`Failed loading Budget items: ${error.message}`);
+    if (Array.isArray(data) && data.length > 0) rows.push(...data);
+    if (!Array.isArray(data) || data.length < 1000) break;
+  }
+  return rows;
+}
+
+async function persistBudgetItemUpdates(supabase, clientId, { toInsert = [], toUpdate = [] }) {
+  if (toInsert.length > 0) {
+    const { error: insErr } = await supabase.from("pulse_budget_items").insert(toInsert);
+    if (insErr) throw new Error(`Failed inserting Budget rows: ${insErr.message}`);
+  }
+  for (let i = 0; i < toUpdate.length; i += 25) {
+    const slice = toUpdate.slice(i, i + 25);
+    const results = await Promise.all(
+      slice.map(({ id, patch }) =>
+        supabase
+          .from("pulse_budget_items")
+          .update(patch)
+          .eq("id", id)
+          .eq("client_id", clientId)
+      )
+    );
+    const failed = results.find((r) => r.error)?.error;
+    if (failed) throw new Error(`Failed updating Budget rows: ${failed.message}`);
+  }
+}
+
+/**
+ * Saves batched cell edits and cell notes on Budget in a single round-trip
+ * with deferred Master comparisons for fast response times.
+ */
+export async function saveBudgetBatch({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  updates = [],
+  cellNotes = [],
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
+  userEmail = "",
+}) {
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+
+  const normalizedUpdates = [];
+  for (const u of updates || []) {
+    const rn = parseInt(u?.sheetRow, 10);
+    const cIdx = parseInt(u?.colIdx, 10);
+    if (!Number.isInteger(rn) || !Number.isInteger(cIdx) || !isBudgetCellEditable(rn, cIdx)) {
+      throw new Error(
+        isSysAdmin
+          ? `Cell ${colIdxToLetter_(Number.isInteger(cIdx) ? cIdx : 0)}${rn} is not editable.`
+          : "One or more selected fields cannot be edited."
+      );
+    }
+    const rawVal = u?.value ?? "";
+    const strVal = String(rawVal).trim();
+    if ((cIdx === 4 || (rn === 142 && cIdx === 1)) && strVal !== "" && !strVal.startsWith("=")) {
+      const cleanPct = parseFloat(strVal.replace(/[%\s,]/g, ""));
+      if (!Number.isFinite(cleanPct) || cleanPct < 0 || cleanPct > 100) {
+        throw new Error(
+          `${rn === 142 && cIdx === 1 ? "Making up CoS target" : "Delivery %"} must be a percentage between 0 and 100.`
+        );
+      }
+    }
+    normalizedUpdates.push({ sheetRow: rn, colIdx: cIdx, value: sanitizeFormulaInput(rawVal) });
+  }
+
+  const normalizedNotes = [];
+  for (const n of cellNotes || []) {
+    const rn = parseInt(n?.sheetRow, 10);
+    const cIdx = parseInt(n?.colIdx, 10);
+    if (!Number.isInteger(rn) || rn < 1 || rn > 253 || !Number.isInteger(cIdx) || cIdx < 0 || cIdx > 49) {
+      throw new Error("Invalid cell note coordinates.");
+    }
+    normalizedNotes.push({
+      sheetRow: rn,
+      colIdx: cIdx,
+      note: sanitizeFormulaInput(String(n?.note ?? "").trim()),
+    });
+  }
+
+  if (normalizedUpdates.length === 0 && normalizedNotes.length === 0) {
+    const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+    return { success: true, updatedCount: 0, ...rebuilt };
+  }
+
+  const [existingRows, ymLookups] = await Promise.all([
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
+  ]);
+  const byRow = new Map();
+  for (const r of existingRows) {
+    const rn = Number(r.sheet_row_num);
+    if (Number.isInteger(rn) && !byRow.has(rn)) byRow.set(rn, r);
+  }
+
+  const touchedRows = new Set([
+    ...normalizedUpdates.map((u) => u.sheetRow),
+    ...normalizedNotes.map((n) => n.sheetRow),
+  ]);
+
+  const rowStates = new Map();
+  const formulaEdits = [];
+  for (const rn of touchedRows) {
+    const existing = byRow.get(rn) || { ...buildEmptyBudgetRowPayload(sbCtx, rn), _isNew: true };
+    const rawScalars = existing.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
+    const monthlyValues = resolveSemanticMonthlyColMap_(existing, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
+    const { customFormulas, cellNotes: rowNotes } = hydrateEntityFormulasAndNotes_(existing, {
+      entityType: "budget_item",
+      ymLookup: ymLookups.Budget,
+    });
+    rowStates.set(rn, {
+      existing,
+      rawScalars,
+      monthlyValues,
+      customFormulas,
+      rowNotes,
+      updatePatch: {},
+    });
+  }
+
+  for (const u of normalizedUpdates) {
+    const st = rowStates.get(u.sheetRow);
+    const existingVal = u.colIdx <= 4 ? (st.rawScalars[String(u.colIdx)] ?? "") : (st.monthlyValues[String(u.colIdx)] ?? "");
+    formulaEdits.push({
+      rowNum: u.sheetRow,
+      colIdx0: u.colIdx,
+      colLetter: colIdxToLetter_(u.colIdx),
+      fieldName: `${st.existing.name || `Budget row ${u.sheetRow}`} (${colIdxToLetter_(u.colIdx)})`,
+      existingFormula: st.customFormulas[String(u.colIdx)] || "",
+      incomingVal: u.value,
+      existingVal,
+    });
+  }
+
+  const { conflicts, overridesToRecord, warningResponse } = detectNonJobExternalFormulaConflicts_({
+    tabName: "Budget",
+    edits: formulaEdits,
+    isSysAdmin,
+  });
+  if (conflicts.length > 0 && !confirmFormulaOverride) {
+    return warningResponse;
+  }
+
+  for (const u of normalizedUpdates) {
+    const st = rowStates.get(u.sheetRow);
+    const r0 = u.sheetRow - 1;
+    const cIdx = u.colIdx;
+    const section = st.existing.section;
+
+    if (cIdx <= 4) {
+      let valToWrite = u.value;
+      if (
+        (cIdx === 4 || (section === "making_up_cos" && cIdx === 1)) &&
+        typeof valToWrite === "string" &&
+        valToWrite.trim() !== "" &&
+        !valToWrite.trim().startsWith("=") &&
+        !valToWrite.includes("%")
+      ) {
+        const numPct = Number(valToWrite.replace(/[%\s,]/g, ""));
+        if (Number.isFinite(numPct)) {
+          valToWrite = `${Math.max(0, Math.min(100, numPct))}%`;
+        }
+      } else if (
+        section === "salary" &&
+        (cIdx === 2 || cIdx === 3) &&
+        typeof valToWrite === "string" &&
+        valToWrite.trim() !== "" &&
+        !valToWrite.trim().startsWith("=")
+      ) {
+        valToWrite = toSheetDateFormat(valToWrite.trim()) || valToWrite.trim();
+      }
+
+      applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, String(cIdx), "Budget", r0, cIdx, valToWrite);
+      if (cIdx === 0) {
+        st.updatePatch.name = String(st.rawScalars["0"] ?? valToWrite).trim();
+      } else if (cIdx === 1) {
+        if (section === "salary") st.updatePatch.equiv_salary = parseNumericOrDefault_(st.rawScalars["1"], 0);
+        else if (section === "making_up_cos") st.updatePatch.making_up_cos_pct = parseDeliveryFraction_(st.rawScalars["1"], 0);
+      } else if (cIdx === 2 && section === "salary") {
+        st.updatePatch.start_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(st.rawScalars["2"] ?? ""));
+      } else if (cIdx === 3 && section === "salary") {
+        st.updatePatch.end_date = formatBudgetDateDMmmYy(formatExcelSerialOrDateText_(st.rawScalars["3"] ?? ""));
+      } else if (cIdx === 4) {
+        const clearedDel = !Object.prototype.hasOwnProperty.call(st.rawScalars, "4") && String(valToWrite ?? "").trim() === "";
+        st.updatePatch.delivery_pct = clearedDel
+          ? 0
+          : parseDeliveryFraction_(st.rawScalars["4"] ?? valToWrite, st.existing.delivery_pct ?? 0);
+      }
+      if (section === "salary" && (cIdx === 1 || cIdx === 2 || cIdx === 3)) {
+        for (const mc of MONTHLY_36_COLS) {
+          const mk = String(mc);
+          const fStr = st.customFormulas[mk];
+          const isStaticOverride = st.customFormulas[`fg:${mk}`] === "";
+          if (!isStaticOverride && (!fStr || isBudgetSalaryTemplateFormula(fStr))) {
+            delete st.monthlyValues[mk];
+          }
+        }
+      }
+    } else {
+      applyNormalizedCellWrite_(st.monthlyValues, st.customFormulas, String(cIdx), "Budget", r0, cIdx, u.value);
+      if (section === "salary" && !String(u.value || "").trim().startsWith("=")) {
+        st.customFormulas[`fg:${cIdx}`] = "";
+      } else if (section === "salary") {
+        delete st.customFormulas[`fg:${cIdx}`];
+      }
+    }
+  }
+
+  for (const n of normalizedNotes) {
+    const st = rowStates.get(n.sheetRow);
+    if (!n.note) delete st.rowNotes[String(n.colIdx)];
+    else st.rowNotes[String(n.colIdx)] = n.note;
+  }
+
+  const toInsert = [];
+  const toUpdate = [];
+  for (const [, st] of rowStates.entries()) {
+    const split = splitEntityFormulasAndNotes({
+      entityType: "budget_item",
+      record: {
+        custom_formulas: st.customFormulas,
+        cell_notes: st.rowNotes,
+        field_formulas: st.existing.field_formulas,
+        field_notes: st.existing.field_notes,
+      },
+      tabName: "Budget",
+      colToYm: ymLookups.Budget.colToYm,
+    });
+    const fullPayload = {
+      ...st.updatePatch,
+      raw_scalars: st.rawScalars,
+      monthly_values: st.monthlyValues,
+      monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+        st.existing.monthly_ym_values,
+        convertColMapToYmMap(st.monthlyValues, ymLookups.Budget.colToYm),
+        ymLookups.Budget.ymToCol
+      ),
+      custom_formulas: st.customFormulas,
+      cell_notes: st.rowNotes,
+      field_formulas: split.fieldFormulas,
+      field_notes: split.fieldNotes,
+    };
+    if (st.existing._isNew) {
+      const { _isNew, ...base } = st.existing;
+      void _isNew;
+      toInsert.push({ ...base, ...fullPayload });
+    } else {
+      toUpdate.push({ id: st.existing.id, patch: fullPayload });
+    }
+  }
+
+  await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert, toUpdate });
+
+  if (conflicts.length > 0 && confirmFormulaOverride) {
+    await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Budget", overridesToRecord);
+  }
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Budget Batch Updated",
+    summary: `Updated ${normalizedUpdates.length} budget field(s)${normalizedNotes.length > 0 ? ` and ${normalizedNotes.length} note(s)` : ""}`,
+    details: {
+      updateCount: normalizedUpdates.length,
+      noteCount: normalizedNotes.length,
+      userEmail,
+    },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    updatedCount: normalizedUpdates.length + normalizedNotes.length,
+    ...rebuilt,
+  };
+}
+
+/**
+ * Adds a new expense category to Budget rows 150..251 (fallback 149).
+ */
+export async function addBudgetExpenseCategory({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  category = "",
+  deliveryPct = "0%",
+  userEmail = "",
+}) {
+  const rawName = stripSheetTextEscape(String(category || "").trim());
+  if (!rawName) throw new Error("Category name is required.");
+  if (rawName.length > 150) throw new Error("Category name must be 150 characters or fewer.");
+
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+
+  const [existingRows, ymLookups] = await Promise.all([
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
+  ]);
+
+  const byRow = new Map();
+  const normTarget = normalizeBudgetCategoryName(rawName);
+  for (const r of existingRows) {
+    const rn = Number(r.sheet_row_num);
+    if (Number.isInteger(rn)) byRow.set(rn, r);
+    if ((r.section === "expense" || (rn >= 149 && rn <= 251)) && normalizeBudgetCategoryName(r.name) === normTarget) {
+      throw new Error(`Expense category "${rawName}" already exists in the budget.`);
+    }
+  }
+
+  let targetRow = null;
+  for (let rn = 150; rn <= 251; rn++) {
+    const ex = byRow.get(rn);
+    if (!ex || !String(ex.name || "").trim()) {
+      targetRow = rn;
+      break;
+    }
+  }
+  if (!targetRow) {
+    const ex149 = byRow.get(149);
+    if (!ex149 || !String(ex149.name || "").trim()) targetRow = 149;
+  }
+  if (!targetRow) {
+    throw new Error("No free expense slots remaining in Budget.");
+  }
+
+  const delFrac = parseDeliveryFraction_(deliveryPct, 0);
+  const delPctNum = round2(delFrac * 100);
+  const safeName = sanitizeFormulaInput(rawName);
+  const existing = byRow.get(targetRow);
+  const rawScalars = { ...(existing?.raw_scalars || {}) };
+  const customFormulas = { ...(existing?.custom_formulas || {}) };
+  applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Budget", targetRow - 1, 0, safeName);
+  applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Budget", targetRow - 1, 4, `${delPctNum}%`);
+
+  const split = splitEntityFormulasAndNotes({
+    entityType: "budget_item",
+    record: {
+      custom_formulas: customFormulas,
+      cell_notes: existing?.cell_notes || {},
+      field_formulas: existing?.field_formulas || {},
+      field_notes: existing?.field_notes || {},
+    },
+    tabName: "Budget",
+    colToYm: ymLookups.Budget.colToYm,
+  });
+
+  const payload = {
+    ...(existing || buildEmptyBudgetRowPayload(sbCtx, targetRow, "expense")),
+    name: stripSheetTextEscape(safeName),
+    section: "expense",
+    delivery_pct: delFrac,
+    raw_scalars: rawScalars,
+    custom_formulas: customFormulas,
+    field_formulas: split.fieldFormulas,
+    field_notes: split.fieldNotes,
+  };
+
+  if (existing?.id) {
+    const { id, ...patch } = payload;
+    await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toUpdate: [{ id, patch }] });
+  } else {
+    await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert: [payload] });
+  }
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Budget Expense Category Added",
+    summary: `Added budget expense category "${rawName}" (${delPctNum}% delivery)`,
+    details: { sheetRow: targetRow, userEmail },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    sheetRow: targetRow,
+    category: rawName,
+    deliveryPct: delPctNum,
+    ...rebuilt,
+  };
+}
+
+/**
+ * Validates and persists salary increase rules to `pulse_nb_to_find.budget_rollups.salaryIncreaseRules`,
+ * then recomputes Budget, downstream statements, and Sheet Bridge `_salaryRuleCells`.
+ */
+export async function saveBudgetSalaryIncreaseRules({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  rules = [],
+  userEmail = "",
+}) {
+  if (!Array.isArray(rules) || rules.length > 200) {
+    throw new Error("Salary increase rules must be an array of at most 200 rules.");
+  }
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+
+  const cleanedRules = rules.map((r, idx) => {
+    if (!r || typeof r !== "object") throw new Error(`Rule #${idx + 1} is invalid.`);
+    const scope = String(r.scope || "employee").trim().toLowerCase() === "all" ? "all" : "employee";
+    const adjustmentType = String(r.adjustmentType || "pct").trim().toLowerCase();
+    if (!["pct", "fixed", "target_salary"].includes(adjustmentType)) {
+      throw new Error(`Unsupported adjustment type: ${adjustmentType}`);
+    }
+    if (scope === "all" && adjustmentType === "target_salary") {
+      throw new Error("Target equivalent salary is only supported for individual employee rules.");
+    }
+    const val = Number(r.value);
+    if (!Number.isFinite(val)) throw new Error("Increase amount must be a valid number.");
+    if (adjustmentType === "pct" && (val < -100 || val > 500)) {
+      throw new Error("Percentage increase must be between -100% and 500%.");
+    }
+    if (adjustmentType === "target_salary" && val < 0) {
+      throw new Error("Target equivalent salary cannot be negative.");
+    }
+    if (adjustmentType === "fixed" && (val < -1000000 || val > 1000000)) {
+      throw new Error("Fixed salary increase must be between -1,000,000 and 1,000,000.");
+    }
+    const effSerial = parseBudgetDateToSerial(r.effectiveDate);
+    if (effSerial === null) {
+      throw new Error("Each salary increase rule requires a valid effective date.");
+    }
+    const effectiveDate = formatBudgetDateDMmmYy(effSerial);
+    const sRow = r.sheetRow !== null && r.sheetRow !== undefined && r.sheetRow !== "" ? parseInt(r.sheetRow, 10) : null;
+    if (scope === "employee" && !r.employeeId && !Number.isInteger(sRow)) {
+      throw new Error("Individual salary increase rules require an employee selection.");
+    }
+
+    return {
+      id: String(r.id || "").trim() || crypto.randomUUID(),
+      scope,
+      employeeId: scope === "employee" && r.employeeId ? String(r.employeeId).trim() : null,
+      sheetRow: scope === "employee" && Number.isInteger(sRow) ? sRow : null,
+      employeeName: scope === "employee" ? stripSheetTextEscape(String(r.employeeName || "").trim()).slice(0, 120) : "",
+      excludedEmployeeIds:
+        scope === "all" && Array.isArray(r.excludedEmployeeIds)
+          ? [...new Set(r.excludedEmployeeIds.map((x) => String(x || "").trim()).filter(Boolean))].slice(0, 100)
+          : [],
+      excludedSheetRows:
+        scope === "all" && Array.isArray(r.excludedSheetRows)
+          ? [...new Set(r.excludedSheetRows.map((x) => parseInt(x, 10)).filter(Number.isInteger))].slice(0, 100)
+          : [],
+      adjustmentType,
+      value: round2(val),
+      effectiveDate,
+      label: stripSheetTextEscape(String(r.label || "").trim()).slice(0, 120),
+      enabled: r.enabled !== false,
+      sortOrder: idx,
+      createdAt: String(r.createdAt || new Date().toISOString()),
+    };
+  });
+
+  const { data: nbRow, error: nbErr } = await supabase
+    .from("pulse_nb_to_find")
+    .select("id, budget_rollups")
+    .eq("client_id", sbCtx.clientId)
+    .maybeSingle();
+  if (nbErr) throw new Error(`Failed loading Budget configuration: ${nbErr.message}`);
+
+  const nextRollups =
+    nbRow?.budget_rollups && typeof nbRow.budget_rollups === "object"
+      ? { ...nbRow.budget_rollups, salaryIncreaseRules: cleanedRules }
+      : { rowCount: 260, rows: {}, salaryIncreaseRules: cleanedRules };
+
+  if (nbRow?.id) {
+    const { error: updErr } = await supabase
+      .from("pulse_nb_to_find")
+      .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })
+      .eq("id", nbRow.id)
+      .eq("client_id", sbCtx.clientId);
+    if (updErr) throw new Error(`Failed saving salary increase rules: ${updErr.message}`);
+  } else {
+    const { error: insErr } = await supabase
+      .from("pulse_nb_to_find")
+      .insert({
+        client_id: sbCtx.clientId,
+        client_name: sbCtx.clientName,
+        use_targets: "No",
+        use_budget_for_targets: "No",
+        direct_costs_pct: "0%",
+        budget_rollups: nextRollups,
+      });
+    if (insErr) throw new Error(`Failed creating Budget configuration: ${insErr.message}`);
+  }
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Budget Salary Increases Updated",
+    summary: `Saved ${cleanedRules.length} planned salary increase rule(s)`,
+    details: { ruleCount: cleanedRules.length, userEmail },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    ...rebuilt,
+  };
+}
+
+/**
+ * Previews pulling the latest employee roster from `pulse_employees` (Salaries screen)
+ * into Budget rows 58..112 without modifying Dividends.
+ */
+export async function previewPullLatestEmployees({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  selectedFyIdx = 0,
+}) {
+  const { sbCtx } = await resolveBudgetContext({ clientName, clientSheetId, masterSheetId });
+  const supabase = getSupabaseAdmin();
+
+  const [tki, empRes, budItems] = await Promise.all([
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+    supabase
+      .from("pulse_employees")
+      .select("id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct")
+      .eq("client_id", sbCtx.clientId)
+      .order("sheet_row_num", { ascending: true })
+      .range(0, 999),
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+  ]);
+  if (empRes.error) throw new Error(`Failed loading Salaries roster: ${empRes.error.message}`);
+
+  const fyIdx = Math.max(0, Math.min(2, parseInt(selectedFyIdx, 10) || 0));
+  const cal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null;
+  const fyStartMonth = cal?.months?.[fyIdx * 12] || null;
+  const fyStartSerial = fyStartMonth?.startSerial ?? null;
+  const fyStartDateFormatted = fyStartSerial ? formatBudgetDateDMmmYy(fyStartSerial) : "";
+  const fyLabel = `FY${fyIdx + 1}`;
+  const taxTable = extractPayrollTaxTable(tki?.payroll_tax_tables);
+
+  const budgetSalaryItems = budItems
+    .filter((b) => b.section === "salary" || (Number(b.sheet_row_num) >= 58 && Number(b.sheet_row_num) <= 112))
+    .filter((b) => String(b.name || "").trim() !== "" || Number(b.equiv_salary) > 0)
+    .sort((a, b) => (Number(a.sheet_row_num) || 999) - (Number(b.sheet_row_num) || 999));
+
+  const unmatchedBudgetRows = [...budgetSalaryItems];
+  const takeBudgetMatch = (empName) => {
+    const norm = normalizeBudgetCategoryName(empName);
+    const idx = unmatchedBudgetRows.findIndex((b) => normalizeBudgetCategoryName(b.name) === norm);
+    if (idx === -1) return null;
+    return unmatchedBudgetRows.splice(idx, 1)[0];
+  };
+
+  const matched = [];
+  const newFromSalaries = [];
+
+  for (const emp of empRes.data || []) {
+    const name = String(emp.employee_name || "").trim();
+    if (!name || name.toLowerCase() === "hide") continue;
+
+    const fteSalary = Number(emp.fte_salary) || 0;
+    const fte = emp.fte !== null && emp.fte !== undefined && emp.fte !== "" ? Number(emp.fte) : 1;
+    const equivSalary = round2(fteSalary * fte);
+    const startDate = formatBudgetDateDMmmYy(emp.start_date || tki?.fy_start_date || "");
+    const endDate = formatBudgetDateDMmmYy(emp.end_date || "");
+    const delFrac = parseDeliveryFraction_(emp.delivery_pct, 0);
+    const deliveryPct = round2(delFrac * 100);
+
+    const endSerial = parseBudgetDateToSerial(endDate);
+    const isHistoricalLeaver = Boolean(endSerial !== null && fyStartSerial !== null && endSerial < fyStartSerial);
+
+    const budMatch = takeBudgetMatch(name);
+    if (budMatch) {
+      const curSalary = round2(Number(budMatch.equiv_salary) || 0);
+      const curStart = formatBudgetDateDMmmYy(budMatch.start_date || "");
+      const curEnd = formatBudgetDateDMmmYy(budMatch.end_date || "");
+      const curDel = round2(parseDeliveryFraction_(budMatch.delivery_pct, 0) * 100);
+      const diffs = {
+        equivSalary: Math.abs(curSalary - equivSalary) > 0.005,
+        startDate: curStart !== startDate,
+        endDate: curEnd !== endDate,
+        deliveryPct: Math.abs(curDel - deliveryPct) > 0.01,
+      };
+      matched.push({
+        employeeId: emp.id,
+        sheetRow: Number(budMatch.sheet_row_num),
+        name,
+        isHistoricalLeaver,
+        hasChanges: Object.values(diffs).some(Boolean),
+        diffs,
+        current: {
+          equivSalary: curSalary,
+          startDate: curStart,
+          endDate: curEnd,
+          deliveryPct: curDel,
+        },
+        latest: {
+          equivSalary,
+          startDate,
+          endDate,
+          deliveryPct,
+        },
+      });
+    } else {
+      newFromSalaries.push({
+        employeeId: emp.id,
+        name,
+        isHistoricalLeaver,
+        equivSalary,
+        startDate,
+        endDate,
+        deliveryPct,
+      });
+    }
+  }
+
+  const budgetOnly = unmatchedBudgetRows.map((b) => ({
+    budgetItemId: b.id,
+    sheetRow: Number(b.sheet_row_num),
+    name: String(b.name || "").trim(),
+    equivSalary: round2(Number(b.equiv_salary) || 0),
+    startDate: formatBudgetDateDMmmYy(b.start_date || ""),
+    endDate: formatBudgetDateDMmmYy(b.end_date || ""),
+    deliveryPct: round2(parseDeliveryFraction_(b.delivery_pct, 0) * 100),
+  }));
+
+  return {
+    success: true,
+    fyLabel,
+    fyStartDate: fyStartDateFormatted,
+    taxTable,
+    matched,
+    newFromSalaries,
+    budgetOnly,
+  };
+}
+
+/**
+ * Applies user-confirmed employee updates, additions, and optional removals to Budget rows 58..112.
+ * Never modifies Dividends (row 119).
+ */
+export async function applyPullLatestEmployees({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  updates = [],
+  additions = [],
+  removeSheetRows = [],
+  userEmail = "",
+}) {
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+
+  const [existingRows, ymLookups] = await Promise.all([
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
+  ]);
+  const byRow = new Map();
+  for (const r of existingRows) {
+    const rn = Number(r.sheet_row_num);
+    if (Number.isInteger(rn) && !byRow.has(rn)) byRow.set(rn, r);
+  }
+
+  const removeSet = new Set(
+    (removeSheetRows || [])
+      .map((r) => parseInt(r, 10))
+      .filter((r) => Number.isInteger(r) && r >= 58 && r <= 112)
+  );
+
+  const toDeleteIds = [];
+  for (const rn of removeSet) {
+    const ex = byRow.get(rn);
+    if (ex?.id) {
+      toDeleteIds.push(ex.id);
+      byRow.delete(rn);
+    }
+  }
+
+  const toUpdate = [];
+  const toInsert = [];
+
+  const applySalaryFields = (existing, rowNum, itemData) => {
+    const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
+    const monthlyValues = resolveSemanticMonthlyColMap_(existing || {}, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing || {}, {
+      entityType: "budget_item",
+      ymLookup: ymLookups.Budget,
+    });
+
+    const cleanName = sanitizeFormulaInput(String(itemData.name || "").trim());
+    const equivSalary = round2(Number(itemData.equivSalary) || 0);
+    const startFormatted = itemData.startDate ? formatBudgetDateDMmmYy(itemData.startDate) : "";
+    const endFormatted = itemData.endDate ? formatBudgetDateDMmmYy(itemData.endDate) : "";
+    const delFrac = Math.max(0, Math.min(1, (Number(itemData.deliveryPct) || 0) / 100));
+    const delPctStr = `${round2(delFrac * 100)}%`;
+
+    const r0 = rowNum - 1;
+    applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Budget", r0, 0, cleanName);
+    applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Budget", r0, 1, equivSalary);
+    applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Budget", r0, 2, startFormatted);
+    applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Budget", r0, 3, endFormatted);
+    applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Budget", r0, 4, delPctStr);
+
+    // Clear stale cached template-formula monthly values while preserving explicit static actuals
+    for (const mc of MONTHLY_36_COLS) {
+      const mk = String(mc);
+      const fStr = customFormulas[mk];
+      const isStaticOverride = customFormulas[`fg:${mk}`] === "";
+      if (!isStaticOverride && (!fStr || isBudgetSalaryTemplateFormula(fStr))) {
+        delete monthlyValues[mk];
+      }
+    }
+
+    const split = splitEntityFormulasAndNotes({
+      entityType: "budget_item",
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: existing?.field_formulas || {},
+        field_notes: existing?.field_notes || {},
+      },
+      tabName: "Budget",
+      colToYm: ymLookups.Budget.colToYm,
+    });
+
+    return {
+      section: "salary",
+      sort_order: rowNum,
+      sheet_row_num: rowNum,
+      name: stripSheetTextEscape(cleanName),
+      equiv_salary: equivSalary,
+      start_date: startFormatted,
+      end_date: endFormatted,
+      delivery_pct: delFrac,
+      raw_scalars: rawScalars,
+      monthly_values: monthlyValues,
+      monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+        existing?.monthly_ym_values,
+        convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+        ymLookups.Budget.ymToCol
+      ),
+      custom_formulas: customFormulas,
+      cell_notes: cellNotes,
+      field_formulas: split.fieldFormulas,
+      field_notes: split.fieldNotes,
+    };
+  };
+
+  for (const upd of updates || []) {
+    const rn = parseInt(upd?.sheetRow, 10);
+    if (!Number.isInteger(rn) || rn < 58 || rn > 112 || removeSet.has(rn)) continue;
+    const ex = byRow.get(rn);
+    if (!ex) continue;
+    const patch = applySalaryFields(ex, rn, upd);
+    toUpdate.push({ id: ex.id, patch });
+  }
+
+  const freeSlots = [];
+  for (let rn = 58; rn <= 112; rn++) {
+    const ex = byRow.get(rn);
+    if (!ex || (!String(ex.name || "").trim() && (Number(ex.equiv_salary) || 0) === 0)) {
+      freeSlots.push({ rowNum: rn, existing: ex || null });
+    }
+  }
+
+  const cleanAdditions = (additions || []).filter((a) => a && String(a.name || "").trim());
+  if (cleanAdditions.length > freeSlots.length) {
+    throw new Error(
+      `Only ${freeSlots.length} empty salary slot(s) remaining in Budget (need ${cleanAdditions.length}).`
+    );
+  }
+
+  for (let i = 0; i < cleanAdditions.length; i++) {
+    const slot = freeSlots[i];
+    const patch = applySalaryFields(slot.existing, slot.rowNum, cleanAdditions[i]);
+    if (slot.existing?.id) {
+      toUpdate.push({ id: slot.existing.id, patch });
+    } else {
+      toInsert.push({
+        ...buildEmptyBudgetRowPayload(sbCtx, slot.rowNum, "salary"),
+        ...patch,
+      });
+    }
+  }
+
+  if (toDeleteIds.length > 0) {
+    const { error: delErr } = await supabase
+      .from("pulse_budget_items")
+      .delete()
+      .eq("client_id", sbCtx.clientId)
+      .in("id", toDeleteIds);
+    if (delErr) throw new Error(`Failed removing budget salary entries: ${delErr.message}`);
+  }
+
+  await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert, toUpdate });
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Budget Employees Synced",
+    summary: `Synced latest employees (${updates.length} updated, ${cleanAdditions.length} added, ${toDeleteIds.length} removed)`,
+    details: { updated: updates.length, added: cleanAdditions.length, removed: toDeleteIds.length, userEmail },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    updatedCount: updates.length,
+    addedCount: cleanAdditions.length,
+    removedCount: toDeleteIds.length,
+    ...rebuilt,
+  };
+}
+
+/**
+ * Previews pulling current Expenses screen categories and monthly amounts
+ * for the selected budget FY.
+ */
+export async function previewPullCurrentExpenses({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  selectedFyIdx = 0,
+}) {
+  const { sbCtx, cleanClientId } = await resolveBudgetContext({ clientName, clientSheetId, masterSheetId });
+  const supabase = getSupabaseAdmin();
+
+  const [expData, budItems] = await Promise.all([
+    fetchExpensesData(sbCtx.clientName || clientName || "Client", cleanClientId, true),
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+  ]);
+
+  const fyIdx = Math.max(0, Math.min(2, parseInt(selectedFyIdx, 10) || 0));
+  const fyCfg = expData?.fyConfigs?.[fyIdx] || expData?.fyConfigs?.[0] || null;
+  if (!fyCfg) {
+    throw new Error("Could not resolve financial year columns from Expenses.");
+  }
+
+  const budgetByNorm = new Map();
+  const budgetExpenseRows = budItems.filter(
+    (b) => (b.section === "expense" || (Number(b.sheet_row_num) >= 149 && Number(b.sheet_row_num) <= 251)) && String(b.name || "").trim()
+  );
+  const ymLookups = await loadClientYmLookups_(sbCtx, supabase);
+  for (const b of budgetExpenseRows) {
+    const norm = normalizeBudgetCategoryName(b.name);
+    if (norm && !budgetByNorm.has(norm)) budgetByNorm.set(norm, b);
+  }
+
+  const items = [];
+  for (const exp of expData?.expenses || []) {
+    if (!exp?.isPopulated || exp.isSystemRow) continue;
+    const rn = Number(exp.sheetRow);
+    if (Number.isInteger(rn) && (rn < 126 || rn > 224)) continue;
+    const name = String(exp.category || "").trim();
+    if (!name || /^recharged expenses/i.test(name) || name.toLowerCase() === "hide") continue;
+
+    const delPct = round2(parseDeliveryFraction_(exp.deliveryPct, exp.isDelivery ? 1 : 0) * 100);
+    const months = exp.fyData?.[fyCfg.id]?.months || [];
+    const monthlyValues = Array.from({ length: 12 }, (_, mIdx) => {
+      const v = months[mIdx]?.value;
+      return round2(parseNumericOrDefault_(v, 0));
+    });
+    const annualTotal = round2(monthlyValues.reduce((s, n) => s + n, 0));
+
+    const matched = budgetByNorm.get(normalizeBudgetCategoryName(name)) || null;
+    const existingMonthly = matched
+      ? (() => {
+          const mv = resolveSemanticMonthlyColMap_(matched, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
+          const startCol = fyIdx === 0 ? 6 : fyIdx === 1 ? 21 : 36;
+          return Array.from({ length: 12 }, (_, mIdx) => round2(parseNumericOrDefault_(mv[String(startCol + mIdx)], 0)));
+        })()
+      : new Array(12).fill(0);
+
+    items.push({
+      name,
+      deliveryPct: delPct,
+      isDelivery: delPct > 0,
+      monthlyValues,
+      annualTotal,
+      matchedBudgetRow: matched ? Number(matched.sheet_row_num) : null,
+      existingMonthlyValues: existingMonthly,
+      isNew: !matched,
+    });
+  }
+
+  return {
+    success: true,
+    fyLabel: fyCfg.label || `FY${fyIdx + 1}`,
+    monthLabels: (fyCfg.monthCols || []).map((m) => m.label),
+    items,
+  };
+}
+
+function buildExcludedPlCategorySet(tki) {
+  const accMap = tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
+    ? tki.accounting_category_mappings
+    : {};
+  const excluded = new Set();
+  for (const key of [
+    "revenue",
+    "cosStaffCosts",
+    "nonCosStaffCosts",
+    "corporationTax",
+    "nonOperatingIncome",
+    "nonOperatingExpenses",
+    "ignore",
+  ]) {
+    for (const c of Array.isArray(accMap[key]) ? accMap[key] : []) {
+      const norm = normalizeBudgetCategoryName(c);
+      if (norm) excluded.add(norm);
+    }
+  }
+  for (const c of Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : []) {
+    const norm = normalizeBudgetCategoryName(c);
+    if (norm) excluded.add(norm);
+  }
+  for (const c of Array.isArray(tki?.passthrough_categories) ? tki.passthrough_categories : []) {
+    const norm = normalizeBudgetCategoryName(c);
+    if (norm) excluded.add(norm);
+  }
+  const cosOtherSet = new Set(
+    (Array.isArray(accMap.otherCostOfSale) ? accMap.otherCostOfSale : [])
+      .map(normalizeBudgetCategoryName)
+      .filter(Boolean)
+  );
+  return { excluded, cosOtherSet };
+}
+
+/**
+ * Previews categories actually used over the previous FY (Year 0 P&L when building FY1,
+ * or prior FY Expenses + P&L when building FY2/FY3), returning totals & completed month count.
+ */
+export async function previewPullPrevFyActualExpenses({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  selectedFyIdx = 0,
+}) {
+  const { sbCtx } = await resolveBudgetContext({ clientName, clientSheetId, masterSheetId });
+  const supabase = getSupabaseAdmin();
+
+  const fyIdx = Math.max(0, Math.min(2, parseInt(selectedFyIdx, 10) || 0));
+  const [tki, connCfg, budItems] = await Promise.all([
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+    loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+  ]);
+
+  const { excluded, cosOtherSet } = buildExcludedPlCategorySet(tki);
+
+  const budgetByNorm = new Map();
+  for (const b of budItems) {
+    const rn = Number(b.sheet_row_num);
+    if ((b.section === "expense" || (rn >= 149 && rn <= 251)) && String(b.name || "").trim()) {
+      const norm = normalizeBudgetCategoryName(b.name);
+      if (norm && !budgetByNorm.has(norm)) budgetByNorm.set(norm, b);
+    }
+  }
+
+  let prevFyLabel = fyIdx === 0 ? "Year 0" : `FY${fyIdx}`;
+  let sourceDescription = "";
+  let monthLabels = [];
+  let completedMonthCount = 12;
+  const rawCategories = [];
+
+  if (fyIdx === 0) {
+    // Year 0 P&L actuals
+    const { data: y0Lines, error: y0Err } = await supabase
+      .from("accounting_pl_lines")
+      .select("account_name, row_kind, section, monthly_amounts, sort_order")
+      .eq("client_id", sbCtx.clientId)
+      .eq("source_tab", "Year0PLFromApp")
+      .order("sort_order", { ascending: true })
+      .range(0, 1999);
+    if (y0Err) throw new Error(`Failed loading Year 0 P&L data: ${y0Err.message}`);
+
+    const rawHdrs = Array.isArray(connCfg?.year0_pl_headers) ? connCfg.year0_pl_headers.slice(1, 13) : [];
+    monthLabels = rawHdrs.map((h, i) => String(h || `M${i + 1}`));
+    if (monthLabels.length === 0 && tki?.fy_start_date) {
+      const cal = computeFyCalendar(tki.fy_start_date, { fyCount: 1 });
+      const fy1Start = cal?.months?.[0];
+      if (fy1Start) {
+        const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        for (let i = 0; i < 12; i++) {
+          const d = new Date(Date.UTC(fy1Start.year - 1, fy1Start.month1 - 1 + i, 1));
+          monthLabels.push(`${months[d.getUTCMonth()]} ${String(d.getUTCFullYear()).slice(-2)}`);
+        }
+      }
+    }
+    while (monthLabels.length < 12) monthLabels.push(`M${monthLabels.length + 1}`);
+
+    const allRows = y0Lines || [];
+    const activeColIndices = [];
+    for (let m = 0; m < 12; m++) {
+      const hasActivity = allRows.some((r) => {
+        if (r.row_kind !== "account") return false;
+        const arr = Array.isArray(r.monthly_amounts) ? r.monthly_amounts : [];
+        return Math.abs(parseNumericOrDefault_(arr[m], 0)) > 0.005;
+      });
+      if (hasActivity) activeColIndices.push(m);
+    }
+    const effectiveActiveCols =
+      activeColIndices.length > 0 ? activeColIndices : Array.from({ length: 12 }, (_, m) => m);
+    completedMonthCount = effectiveActiveCols.length;
+    sourceDescription = "Year 0 P&L actuals";
+
+    for (const r of allRows) {
+      if (r.row_kind !== "account") continue;
+      const name = String(r.account_name || "").trim();
+      const norm = normalizeBudgetCategoryName(name);
+      if (!name || excluded.has(norm) || /^total\b/i.test(name)) continue;
+      if (isNonExpensePlSection_(r.section, name) && !cosOtherSet.has(norm) && !budgetByNorm.has(norm)) {
+        continue;
+      }
+
+      const arr = Array.isArray(r.monthly_amounts) ? r.monthly_amounts : [];
+      const monthlyBreakdown = Array.from({ length: 12 }, (_, m) => round2(parseNumericOrDefault_(arr[m], 0)));
+      const completedTotal = round2(
+        effectiveActiveCols.reduce((s, m) => s + (monthlyBreakdown[m] || 0), 0)
+      );
+      const fullYearTotal = round2(monthlyBreakdown.reduce((s, n) => s + n, 0));
+      if (Math.abs(completedTotal) <= 0.005 && Math.abs(fullYearTotal) <= 0.005) continue;
+
+      const activeMonthsCount = monthlyBreakdown.filter((v) => Math.abs(v) > 0.005).length;
+      const isCos = cosOtherSet.has(norm) || /cost of sales|direct cost/i.test(String(r.section || ""));
+      const matched = budgetByNorm.get(norm) || null;
+      const deliveryPct = matched
+        ? round2(parseDeliveryFraction_(matched.delivery_pct, isCos ? 1 : 0) * 100)
+        : isCos
+          ? 100
+          : 0;
+
+      rawCategories.push({
+        name,
+        deliveryPct,
+        isDelivery: deliveryPct > 0,
+        completedTotal,
+        fullYearTotal,
+        activeMonthsCount,
+        matchedBudgetRow: matched ? Number(matched.sheet_row_num) : null,
+        isNew: !matched,
+        monthlyBreakdown,
+      });
+    }
+  } else {
+    // FY1 or FY2 prior FY
+    const cal = tki?.fy_start_date ? computeFyCalendar(tki.fy_start_date, { fyCount: 3 }) : null;
+    const prevFyIdx = fyIdx - 1;
+    const prevFyMonths = cal?.months?.slice(prevFyIdx * 12, (prevFyIdx + 1) * 12) || [];
+    monthLabels = prevFyMonths.map((m) => m.label);
+    while (monthLabels.length < 12) monthLabels.push(`M${monthLabels.length + 1}`);
+
+    const [reconRes, vatRes, outgRes, plLinesRes, ymLookups] = await Promise.all([
+      supabase
+        .from("bank_recon_periods")
+        .select("month_key, is_complete, completion_value, raw_cr2")
+        .eq("client_id", sbCtx.clientId)
+        .range(0, 999),
+      supabase
+        .from("pulse_vat_period_actuals")
+        .select("period_ym, is_reconciled")
+        .eq("client_id", sbCtx.clientId)
+        .range(0, 999),
+      supabase
+        .from("pulse_outgoing_items")
+        .select("id, sheet_row_num, name, delivery_pct, is_hidden, is_system_row, monthly_amounts, monthly_ym_amounts")
+        .eq("client_id", sbCtx.clientId)
+        .eq("section", "expense")
+        .order("sheet_row_num", { ascending: true })
+        .range(0, 999),
+      supabase
+        .from("accounting_pl_lines")
+        .select("account_name, row_kind, section, monthly_amounts, sort_order")
+        .eq("client_id", sbCtx.clientId)
+        .eq("source_tab", "PLFromApp")
+        .order("sort_order", { ascending: true })
+        .range(0, 1999),
+      loadClientYmLookups_(sbCtx, supabase),
+    ]);
+
+    const reconciledYmSet = new Set();
+    for (const r of reconRes.data || []) {
+      const tab = String(r.month_key || "").trim();
+      if (!/^\d{4}$/.test(tab)) continue;
+      const rawCr2 = r.raw_cr2 && typeof r.raw_cr2 === "object" ? r.raw_cr2.value : r.raw_cr2;
+      const isRec = Boolean(
+        r.is_complete === true ||
+          String(r.completion_value || "").trim().toUpperCase() === "TRUE" ||
+          rawCr2 === true ||
+          String(rawCr2 || "").trim().toUpperCase() === "TRUE"
+      );
+      if (isRec) {
+        const yy = parseInt(tab.slice(0, 2), 10);
+        const mm = tab.slice(2, 4);
+        reconciledYmSet.add(`${yy < 50 ? 2000 + yy : 1900 + yy}-${mm}`);
+      }
+    }
+    for (const vr of vatRes.data || []) {
+      if (vr?.is_reconciled && vr.period_ym) reconciledYmSet.add(String(vr.period_ym).trim());
+    }
+
+    const now = new Date();
+    const curYm = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}`;
+    const completedIndices = [];
+    for (let i = 0; i < prevFyMonths.length; i++) {
+      const ym = prevFyMonths[i].ym;
+      if (reconciledYmSet.size > 0 ? reconciledYmSet.has(ym) : ym < curYm) {
+        completedIndices.push(i);
+      }
+    }
+    completedMonthCount = completedIndices.length > 0 ? completedIndices.length : 12;
+    const completedIdxSet = new Set(completedIndices.length > 0 ? completedIndices : Array.from({ length: 12 }, (_, i) => i));
+    prevFyLabel = `FY${prevFyIdx + 1}`;
+    sourceDescription = `${prevFyLabel} actuals (${completedMonthCount} of 12 months completed)`;
+
+    const plHdrs = Array.isArray(connCfg?.pl_headers) ? connCfg.pl_headers.slice(1) : [];
+    const plMonthIdxByYm = new Map();
+    for (let i = 0; i < plHdrs.length; i++) {
+      const isoMonth = headerValToIsoYm_(plHdrs[i]);
+      if (isoMonth) plMonthIdxByYm.set(isoMonth, i);
+    }
+
+    const plByNorm = new Map();
+    for (const r of plLinesRes.data || []) {
+      if (r.row_kind !== "account") continue;
+      const name = String(r.account_name || "").trim();
+      const norm = normalizeBudgetCategoryName(name);
+      if (!name || excluded.has(norm) || /^total\b/i.test(name)) continue;
+      if (isNonExpensePlSection_(r.section, name) && !cosOtherSet.has(norm) && !budgetByNorm.has(norm)) {
+        continue;
+      }
+      const arr = Array.isArray(r.monthly_amounts) ? r.monthly_amounts : [];
+      const breakdown = prevFyMonths.map((pm) => {
+        const pIdx = plMonthIdxByYm.get(pm.ym);
+        return pIdx !== undefined ? round2(parseNumericOrDefault_(arr[pIdx], 0)) : 0;
+      });
+      plByNorm.set(norm, {
+        name,
+        isCos: cosOtherSet.has(norm) || /cost of sales|direct cost/i.test(String(r.section || "")),
+        breakdown,
+      });
+    }
+
+    const seenNorms = new Set();
+    const startOutgCol = prevFyIdx === 0 ? 6 : 21;
+    for (const exp of outgRes.data || []) {
+      const rn = Number(exp.sheet_row_num);
+      if (exp.is_hidden || exp.is_system_row || rn === 225 || rn === 226) continue;
+      const name = String(exp.name || "").trim();
+      const norm = normalizeBudgetCategoryName(name);
+      if (!name || /^recharged expenses/i.test(name) || name.toLowerCase() === "hide") continue;
+      seenNorms.add(norm);
+
+      const amtMap = resolveSemanticMonthlyColMap_(exp, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+      const plEntry = plByNorm.get(norm) || null;
+      const monthlyBreakdown = Array.from({ length: 12 }, (_, mIdx) => {
+        const colVal = amtMap[String(startOutgCol + mIdx)];
+        if (colVal !== undefined && colVal !== null && String(colVal).trim() !== "") {
+          return round2(parseNumericOrDefault_(colVal, 0));
+        }
+        return plEntry ? plEntry.breakdown[mIdx] : 0;
+      });
+
+      const completedTotal = round2(
+        monthlyBreakdown.reduce((s, n, idx) => (completedIdxSet.has(idx) ? s + n : s), 0)
+      );
+      const fullYearTotal = round2(monthlyBreakdown.reduce((s, n) => s + n, 0));
+      if (Math.abs(completedTotal) <= 0.005 && Math.abs(fullYearTotal) <= 0.005) continue;
+
+      const matched = budgetByNorm.get(norm) || null;
+      const deliveryPct = round2(parseDeliveryFraction_(exp.delivery_pct, 0) * 100);
+      rawCategories.push({
+        name,
+        deliveryPct,
+        isDelivery: deliveryPct > 0,
+        completedTotal,
+        fullYearTotal,
+        activeMonthsCount: monthlyBreakdown.filter((v) => Math.abs(v) > 0.005).length,
+        matchedBudgetRow: matched ? Number(matched.sheet_row_num) : null,
+        isNew: !matched,
+        monthlyBreakdown,
+      });
+    }
+
+    for (const [norm, plEntry] of plByNorm.entries()) {
+      if (seenNorms.has(norm)) continue;
+      const completedTotal = round2(
+        plEntry.breakdown.reduce((s, n, idx) => (completedIdxSet.has(idx) ? s + n : s), 0)
+      );
+      const fullYearTotal = round2(plEntry.breakdown.reduce((s, n) => s + n, 0));
+      if (Math.abs(completedTotal) <= 0.005 && Math.abs(fullYearTotal) <= 0.005) continue;
+      const matched = budgetByNorm.get(norm) || null;
+      const deliveryPct = matched
+        ? round2(parseDeliveryFraction_(matched.delivery_pct, plEntry.isCos ? 1 : 0) * 100)
+        : plEntry.isCos
+          ? 100
+          : 0;
+      rawCategories.push({
+        name: plEntry.name,
+        deliveryPct,
+        isDelivery: deliveryPct > 0,
+        completedTotal,
+        fullYearTotal,
+        activeMonthsCount: plEntry.breakdown.filter((v) => Math.abs(v) > 0.005).length,
+        matchedBudgetRow: matched ? Number(matched.sheet_row_num) : null,
+        isNew: !matched,
+        monthlyBreakdown: plEntry.breakdown,
+      });
+    }
+  }
+
+  return {
+    success: true,
+    prevFyLabel,
+    sourceDescription,
+    completedMonthCount,
+    totalMonths: 12,
+    hasIncompleteYear: completedMonthCount < 12,
+    monthLabels,
+    categories: rawCategories,
+  };
+}
+
+/**
+ * Unified batch writer for "Pull current expenses" (per-month 12 values) and
+ * "Pull previous FY actuals" (monthly average replicated across all 12 months).
+ */
+export async function applyPullExpensesToBudget({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  selectedFyIdx = 0,
+  items = [],
+  overwriteMode = "overwrite",
+  updateDeliveryPct = true,
+  userEmail = "",
+}) {
+  if (!Array.isArray(items) || items.length > 150) {
+    throw new Error("Expense pull items must be an array of at most 150 categories.");
+  }
+
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+
+  const fyIdx = Math.max(0, Math.min(2, parseInt(selectedFyIdx, 10) || 0));
+  const startCol = fyIdx === 0 ? 6 : fyIdx === 1 ? 21 : 36;
+
+  const [existingRows, ymLookups] = await Promise.all([
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
+  ]);
+
+  const byRow = new Map();
+  const byNorm = new Map();
+  for (const r of existingRows) {
+    const rn = Number(r.sheet_row_num);
+    if (Number.isInteger(rn) && !byRow.has(rn)) byRow.set(rn, r);
+    if (r.section === "expense" || (rn >= 149 && rn <= 251)) {
+      const norm = normalizeBudgetCategoryName(r.name);
+      if (norm && !byNorm.has(norm)) byNorm.set(norm, r);
+    }
+  }
+
+  const freeSlots = [];
+  for (let rn = 150; rn <= 251; rn++) {
+    const ex = byRow.get(rn);
+    if (!ex || !String(ex.name || "").trim()) {
+      freeSlots.push({ rowNum: rn, existing: ex || null });
+    }
+  }
+  const ex149 = byRow.get(149);
+  if (!ex149 || !String(ex149.name || "").trim()) {
+    freeSlots.push({ rowNum: 149, existing: ex149 || null });
+  }
+
+  const toInsert = [];
+  const toUpdate = [];
+  let freeIdx = 0;
+  let updatedCount = 0;
+  let addedCount = 0;
+
+  for (const item of items) {
+    const cleanName = stripSheetTextEscape(String(item?.name || "").trim());
+    if (!cleanName) continue;
+    const norm = normalizeBudgetCategoryName(cleanName);
+    const existing = byNorm.get(norm) || null;
+    const vals12 = Array.isArray(item.monthlyValues)
+      ? Array.from({ length: 12 }, (_, m) => round2(parseNumericOrDefault_(item.monthlyValues[m], 0)))
+      : Array.from({ length: 12 }, () => round2(parseNumericOrDefault_(item.monthlyAmount, 0)));
+
+    let targetRowNum = existing ? Number(existing.sheet_row_num) : null;
+    let targetExisting = existing;
+    if (!targetExisting) {
+      if (freeIdx >= freeSlots.length) {
+        throw new Error("Not enough free expense slots remaining in Budget to add all selected categories.");
+      }
+      const slot = freeSlots[freeIdx++];
+      targetRowNum = slot.rowNum;
+      targetExisting = slot.existing;
+      addedCount++;
+    } else {
+      updatedCount++;
+    }
+
+    const r0 = targetRowNum - 1;
+    const rawScalars =
+      targetExisting?.raw_scalars && typeof targetExisting.raw_scalars === "object"
+        ? { ...targetExisting.raw_scalars }
+        : {};
+    const monthlyValues = resolveSemanticMonthlyColMap_(
+      targetExisting || {},
+      "monthly_ym_values",
+      "monthly_values",
+      ymLookups.Budget.ymToCol
+    );
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(targetExisting || {}, {
+      entityType: "budget_item",
+      ymLookup: ymLookups.Budget,
+    });
+
+    const safeName = sanitizeFormulaInput(cleanName);
+    if (!existing) {
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Budget", r0, 0, safeName);
+    }
+
+    let nextDeliveryPct = targetExisting?.delivery_pct ?? 0;
+    if (!existing || updateDeliveryPct) {
+      const delFrac = Math.max(0, Math.min(1, (Number(item.deliveryPct) || 0) / 100));
+      nextDeliveryPct = delFrac;
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Budget", r0, 4, `${round2(delFrac * 100)}%`);
+    }
+
+    for (let m = 0; m < 12; m++) {
+      const cIdx = startCol + m;
+      const curNum = parseNumericOrDefault_(monthlyValues[String(cIdx)], 0);
+      if (overwriteMode === "zero-only" && Math.abs(curNum) > 0.005) continue;
+      applyNormalizedCellWrite_(monthlyValues, customFormulas, String(cIdx), "Budget", r0, cIdx, vals12[m]);
+    }
+
+    const split = splitEntityFormulasAndNotes({
+      entityType: "budget_item",
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: targetExisting?.field_formulas || {},
+        field_notes: targetExisting?.field_notes || {},
+      },
+      tabName: "Budget",
+      colToYm: ymLookups.Budget.colToYm,
+    });
+
+    const patch = {
+      section: "expense",
+      sort_order: targetRowNum,
+      sheet_row_num: targetRowNum,
+      name: existing ? existing.name : stripSheetTextEscape(safeName),
+      delivery_pct: nextDeliveryPct,
+      raw_scalars: rawScalars,
+      monthly_values: monthlyValues,
+      monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+        targetExisting?.monthly_ym_values,
+        convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+        ymLookups.Budget.ymToCol
+      ),
+      custom_formulas: customFormulas,
+      cell_notes: cellNotes,
+      field_formulas: split.fieldFormulas,
+      field_notes: split.fieldNotes,
+    };
+
+    if (targetExisting?.id) {
+      toUpdate.push({ id: targetExisting.id, patch });
+    } else {
+      toInsert.push({
+        ...buildEmptyBudgetRowPayload(sbCtx, targetRowNum, "expense"),
+        ...patch,
+      });
+    }
+  }
+
+  await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert, toUpdate });
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Budget Expenses Imported",
+    summary: `Applied ${updatedCount + addedCount} expense category line(s) into FY${fyIdx + 1}`,
+    details: { updatedCount, addedCount, overwriteMode, userEmail },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    updatedCount,
+    addedCount,
+    ...rebuilt,
+  };
+}

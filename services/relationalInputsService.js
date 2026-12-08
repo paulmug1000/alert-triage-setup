@@ -29,6 +29,7 @@ import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { isActiveClientRow, isCashCellEditable, isPlaceholderExpense, mapWithConcurrency, parseAccountingFloat, toSheetDateFormat } from "../utils/helpers.js";
+import { isBudgetSalaryTemplateFormula } from "../utils/budgetCalcHelper.js";
 import {
   buildContractorBillNoteKey,
   buildContractorRowNoteKey,
@@ -1788,8 +1789,9 @@ export function projectBudgetItemsToGrid({
 
     for (const c of MONTHLY_48_COLS) {
       const k = String(c);
-      const val = Object.prototype.hasOwnProperty.call(monthlyValues, k) ? monthlyValues[k] : "";
+      const rawVal = Object.prototype.hasOwnProperty.call(monthlyValues, k) ? monthlyValues[k] : "";
       const fStr = Object.prototype.hasOwnProperty.call(customFormulas, k) ? customFormulas[k] : undefined;
+      const val = it.section === "salary" && isBudgetSalaryTemplateFormula(fStr) ? "" : rawVal;
       const fgOverride = Object.prototype.hasOwnProperty.call(customFormulas, `fg:${k}`) ? customFormulas[`fg:${k}`] : undefined;
       const nStr = Object.prototype.hasOwnProperty.call(cellNotes, k) ? cellNotes[k] : "";
       if (isNonEmptyCell_(val) || isFormulaStr_(fStr) || fgOverride !== undefined || nStr) {

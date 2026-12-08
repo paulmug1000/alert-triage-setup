@@ -2,15 +2,31 @@ import React, { useState, useEffect, useMemo, useCallback, useRef } from "react"
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { BudgetSkeleton } from "./Skeleton";
+import DateInput from "./DateInput";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
-import { formatMoney as universalFormatMoney, parseMoney } from "../services/deepDiveHelper";
-import { downloadCsv } from "../utils/helpers";
+import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
+import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import {
+  extractPayrollTaxTable,
+  computeEmployerMonthlyCost,
+  computeSalaryRowMonthValue,
+  parseBudgetDateToSerial,
+  formatBudgetDateDMmmYy,
+  solveMakingUpCosMonth,
+} from "../utils/budgetCalcHelper";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
 import EditClientSelector from "./EditClientSelector";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import { PullEmployeesModal, SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
+import {
+  computeBudgetExpenseBulkCopyPlan,
+  BudgetCopyExpensesModal,
+  PullCurrentExpensesModal,
+  PullPrevFyActualsModal,
+} from "./budget/BudgetExpensesModals";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // HELPERS
@@ -99,10 +115,7 @@ function formatBudgetSalaryDate(val, { parseAllDates = false } = {}) {
     (typeof val === "number" && Number.isFinite(val) && val >= 20000 && val <= 75000) ||
     (typeof val === "string" && /^\d{5}(?:\.\d+)?$/.test(val.trim()) && Number(val.trim()) >= 20000 && Number(val.trim()) <= 75000);
   if (isSerial || parseAllDates) {
-    const d = parseSheetDate(val);
-    if (d && !isNaN(d.getTime())) {
-      return `${BUDGET_SHORT_MONTHS[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
-    }
+    return formatBudgetDateDMmmYy(val) || String(val);
   }
   return String(val);
 }
@@ -122,10 +135,12 @@ function parseNum(val) {
 function parsePct(val) {
   if (val === null || val === undefined || val === "") return 0;
   if (typeof val === "number") return val > 1 ? val / 100 : val;
-  const clean = String(val).replace(/%/g, "").trim();
+  const str = String(val).trim();
+  const hasPct = str.includes("%");
+  const clean = str.replace(/[%\s,]/g, "");
   const num = parseFloat(clean);
   if (isNaN(num)) return 0;
-  return num > 1 ? num / 100 : num;
+  return hasPct || num > 1 ? num / 100 : num;
 }
 
 export function isBudgetCellEditable(sheetRow, colIdx) {
@@ -166,6 +181,12 @@ export default function BudgetView({
   const { user } = useAuth();
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
+  const canViewSalaries = useMemo(() => {
+    if (!user) return false;
+    if (user.isAdmin || user.role === "Admin" || user.role === "ClientManager") return true;
+    if (user.isSenior || String(user.role || "").toLowerCase().includes("senior")) return false;
+    return true;
+  }, [user]);
   const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
 
   // Client State (synchronous initial selection from managedClient or initialClient to eliminate flash)
@@ -227,15 +248,52 @@ export default function BudgetView({
 
   const [expensesSearch, setExpensesSearch] = useState("");
   const [showEmptyExpenses, setShowEmptyExpenses] = useState(false);
+  const [expensesFilter, setExpensesFilter] = useState("all"); // "all" | "delivery" | "non-delivery"
 
-  // Cell In-Place Editing
+  // Cell In-Place Editing & Batched Save State
   const [editingCell, setEditingCell] = useState(null); // { sheetRow, colIdx, editValue }
   const [savingKey, setSavingKey] = useState(null); // `${sheetRow}_${colIdx}`
   const committingRef = useRef(false);
+  const mutationSeqRef = useRef(0);
+  const inFlightSavesRef = useRef(0);
+  const pendingUpdatesRef = useRef(new Map());
+  const pendingNotesRef = useRef(new Map());
+  const saveTimeoutRef = useRef(null);
+  const savedBadgeTimeoutRef = useRef(null);
+  const [saveStatus, setSaveStatus] = useState("idle"); // "idle" | "saving" | "saved" | "error"
+  const [saveErrorMsg, setSaveErrorMsg] = useState("");
 
   // Making up CoS Setting Popover/Inline State
   const [isEditingCosTarget, setIsEditingCosTarget] = useState(false);
   const [cosTargetInput, setCosTargetInput] = useState("");
+  const [cosTargetError, setCosTargetError] = useState("");
+
+  // Salaries & Expenses Modal States
+  const [pullEmployeesOpen, setPullEmployeesOpen] = useState(false);
+  const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
+  const [copyExpensesModalState, setCopyExpensesModalState] = useState({
+    isOpen: false,
+    initialSourceMode: "month",
+    initialSourceFyIdx: 0,
+    initialSourceMonthIdx: 0,
+    initialTargetFyIdx: 0,
+    initialTargetMonthIndices: null,
+  });
+  const [pullCurrentExpensesOpen, setPullCurrentExpensesOpen] = useState(false);
+  const [pullPrevFyOpen, setPullPrevFyOpen] = useState(false);
+
+  // Other Expenses Grid Interaction States (ExpensesView parity)
+  const [selectedExpCell, setSelectedExpCell] = useState(null); // { sheetRow, colIdx }
+  const [expClipboard, setExpClipboard] = useState(null); // { value }
+  const [copiedExpColumn, setCopiedExpColumn] = useState(null); // { fyIdx, monthIdx, label, valuesByRow }
+  const [expColMenu, setExpColMenu] = useState(null); // { fyIdx, monthIdx, colIdx, label, left, top }
+  const [expCellCtxMenu, setExpCellCtxMenu] = useState(null); // { sheetRow, colIdx, value, left, top }
+  const [expHistory, setExpHistory] = useState({ undoStack: [], redoStack: [] });
+  const [fillDragState, setFillDragState] = useState(null);
+  const fillDragRef = useRef(null);
+  const [newExpCatName, setNewExpCatName] = useState("");
+  const [newExpDelPct, setNewExpDelPct] = useState("0");
+  const [addingExpCat, setAddingExpCat] = useState(false);
 
   // Spread Modal State: { isOpen: boolean, sheetRow: 5 | 13, label: string, annualTotal: string }
   const [spreadModal, setSpreadModal] = useState({
@@ -250,9 +308,14 @@ export default function BudgetView({
   const currencySymbol = keyData?.currencySymbol || "£";
   const thousandsSeparator = keyData?.thousandsSeparator || ",";
 
-  const formatMoney = (val) => {
-    return universalFormatMoney(val, 0, currencySymbol, thousandsSeparator);
-  };
+  const formatMoney = useCallback(
+    (val) => universalFormatMoney(val, 0, currencySymbol, thousandsSeparator),
+    [currencySymbol, thousandsSeparator]
+  );
+  const formatMoney2 = useCallback(
+    (val) => universalFormatMoney(val, 2, currencySymbol, thousandsSeparator),
+    [currencySymbol, thousandsSeparator]
+  );
   const formatPctDisplay = (val) => `${Math.round((val || 0) * 100)}%`;
 
   // Traffic Light Conditional Thresholds matching Pulse Budget overview
@@ -348,9 +411,28 @@ export default function BudgetView({
 
   const fetchReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
+  const selectedClientRef = useRef(selectedClient);
+  selectedClientRef.current = selectedClient;
   activeClientIdRef.current = selectedClient?.clientSheetId
     ? (cleanSheetId ? cleanSheetId(selectedClient.clientSheetId) : selectedClient.clientSheetId)
     : (selectedClient?.masterSheetId || "");
+
+  useEffect(() => {
+    if (saveTimeoutRef.current) {
+      clearTimeout(saveTimeoutRef.current);
+      saveTimeoutRef.current = null;
+    }
+    pendingUpdatesRef.current = new Map();
+    pendingNotesRef.current = new Map();
+    inFlightSavesRef.current = 0;
+    setSaveStatus("idle");
+    setSaveErrorMsg("");
+    setSelectedExpCell(null);
+    setExpColMenu(null);
+    setExpCellCtxMenu(null);
+    setExpHistory({ undoStack: [], redoStack: [] });
+    setCosTargetError("");
+  }, [selectedClient?.clientSheetId, selectedClient?.masterSheetId]);
 
   // Fetch Budget Data & Key Data with caching
   const fetchBudgetData = useCallback(async (client, bypassCache = false, silent = false) => {
@@ -358,7 +440,13 @@ export default function BudgetView({
     const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
     const expectedKey = cleanId || client.masterSheetId || "";
     const reqSeq = ++fetchReqSeqRef.current;
+    const seqAtStart = mutationSeqRef.current;
     const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== expectedKey;
+    const hasConcurrentLocalEdits = () =>
+      mutationSeqRef.current !== seqAtStart ||
+      pendingUpdatesRef.current.size > 0 ||
+      pendingNotesRef.current.size > 0 ||
+      inFlightSavesRef.current > 0;
 
     const cached = (!bypassCache && !silent) ? getCachedClientData(client.clientSheetId, "budget") : null;
     if (cached?.data) {
@@ -419,6 +507,7 @@ export default function BudgetView({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load budget data");
       }
+      if (silent && hasConcurrentLocalEdits()) return;
       setBudgetData(data);
       if (!silent && data.defaultFyIndex !== undefined) {
         setSelectedFyIdx(data.defaultFyIndex);
@@ -459,10 +548,18 @@ export default function BudgetView({
       !savingKey &&
       !savingSpread &&
       !committingRef.current &&
+      pendingUpdatesRef.current.size === 0 &&
+      pendingNotesRef.current.size === 0 &&
+      inFlightSavesRef.current === 0 &&
       !editingCell &&
       !noteModalData &&
       !isEditingCosTarget &&
-      !spreadModal.isOpen,
+      !spreadModal.isOpen &&
+      !pullEmployeesOpen &&
+      !salaryIncreasesOpen &&
+      !copyExpensesModalState.isOpen &&
+      !pullCurrentExpensesOpen &&
+      !pullPrevFyOpen,
     onRevalidate: () => {
       if (selectedClient) {
         fetchBudgetData(selectedClient, true, true);
@@ -505,30 +602,49 @@ export default function BudgetView({
     return parsePct(rawVal);
   }, [matrix]);
 
+  const payrollTaxTable = useMemo(
+    () => extractPayrollTaxTable(budgetData?.payrollTaxTable ? { default: budgetData.payrollTaxTable } : null),
+    [budgetData?.payrollTaxTable]
+  );
+  const salaryIncreaseRules = useMemo(
+    () => (Array.isArray(budgetData?.salaryIncreaseRules) ? budgetData.salaryIncreaseRules : []),
+    [budgetData?.salaryIncreaseRules]
+  );
+  const activeSalaryIncreaseRuleCount = useMemo(
+    () => salaryIncreaseRules.filter((r) => r && r.enabled !== false).length,
+    [salaryIncreaseRules]
+  );
+
   // ───────────────────────────────────────────────────────────────────────────
   // INSTANT MATHEMATICAL MODEL RECALCULATION ENGINE
-  // Mirrors Master Sheet formulas to ensure instant top table reflection
+  // Mirrors Master Sheet & outgoingsCalc.js formulas to ensure instant updates
   // ───────────────────────────────────────────────────────────────────────────
   const computedModel = useMemo(() => {
     if (!matrix || matrix.length === 0) return null;
 
-    // Helper to get array of 12 numeric values for a matrix row
     const getMonthVals = (rowIdx) => {
       const r = matrix[rowIdx] || [];
       return fyCols.map((cIdx) => parseNum(r[cIdx]?.v));
     };
 
-    // 1. Revenue
-    const conf = isRevMode ? getMonthVals(4) : getMonthVals(20); // Row 5 or Row 21
-    const pipe = isRevMode ? getMonthVals(5) : getMonthVals(21); // Row 6 or Row 22
-    const nb = isRevMode ? getMonthVals(6) : getMonthVals(22);   // Row 7 or Row 23
+    const monthStartSerials = fyCols.map((cIdx, mIdx) => {
+      const hdr = row0[cIdx]?.v ?? currentFy?.months?.[mIdx]?.parsed ?? "";
+      return parseBudgetDateToSerial(hdr);
+    });
+
+    // 1. Revenue / Income
+    const revConf = getMonthVals(4);
+    const revPipe = getMonthVals(5);
+    const revNb = getMonthVals(6);
+    const dcConf = getMonthVals(12);
+    const dcPipe = getMonthVals(13);
+    const dcNb = getMonthVals(14);
+    const conf = isRevMode ? revConf : revConf.map((v, i) => v - dcConf[i]);
+    const pipe = isRevMode ? revPipe : revPipe.map((v, i) => v - dcPipe[i]);
+    const nb = isRevMode ? revNb : revNb.map((v, i) => v - dcNb[i]);
     const totalRev = conf.map((v, i) => v + pipe[i] + nb[i]);
 
     // 2. Direct / Pass-through Costs
-    // Row 13 in Master Sheet is direct costs input (plus rows 14-15 if populated)
-    const dcConf = isRevMode ? getMonthVals(12) : new Array(12).fill(0);
-    const dcPipe = isRevMode ? getMonthVals(13) : new Array(12).fill(0);
-    const dcNb = isRevMode ? getMonthVals(14) : new Array(12).fill(0);
     const rawDirCosts = isRevMode
       ? dcConf.map((v, i) => v + (dcPipe[i] || 0) + (dcNb[i] || 0))
       : new Array(12).fill(0);
@@ -536,43 +652,53 @@ export default function BudgetView({
       isRevMode && directCostsMode === "Pass-through"
         ? rawDirCosts
         : new Array(12).fill(0);
+    const isContrDC = !isRevMode || directCostsMode !== "Pass-through";
 
     // 3. Salaries (Rows 58 to 112 -> matrix[57] to matrix[111])
+    const itemMetaByRow = budgetData?.budgetItemMetaByRow || {};
     const salaryDel = new Array(12).fill(0);
     const salaryNonDel = new Array(12).fill(0);
+    const salaryByRow = {};
 
     for (let rIdx = 57; rIdx <= 111; rIdx++) {
+      const sheetRow = rIdx + 1;
       const row = matrix[rIdx];
       if (!row) continue;
-      const name = String(row[0]?.v || "").trim();
       const equivSalary = parseNum(row[1]?.v);
       const startStr = row[2]?.v;
       const endStr = row[3]?.v;
       const delPct = parsePct(row[4]?.v);
-      const costPmInSheet = parseNum(row[5]?.v);
+      const costPm = equivSalary !== 0 ? computeEmployerMonthlyCost(equivSalary, payrollTaxTable) : parseNum(row[5]?.v);
 
-      if (!name && equivSalary === 0 && !costPmInSheet) continue;
+      const meta = itemMetaByRow[sheetRow] || itemMetaByRow[String(sheetRow)] || null;
+      const staticSet = new Set(Array.isArray(meta?.staticMonthCols) ? meta.staticMonthCols : []);
 
-      const startDate = parseSheetDate(startStr);
-      const endDate = parseSheetDate(endStr);
-      // Col F cost pm: if sheet has value, use it; otherwise estimate equivSalary / 12 * 1.15
-      const costPm = costPmInSheet || (equivSalary ? Math.round((equivSalary / 12) * 1.15) : 0);
-
-      fyCols.forEach((cIdx, mIdx) => {
-        // If sheet cell has calculated value, prefer it
-        const cellVal = parseNum(row[cIdx]?.v);
-        let activeVal = cellVal;
-        if (cellVal === 0 && costPm > 0) {
-          const mDate = parseSheetDate(row0[cIdx]?.v);
-          let isActive = true;
-          if (startDate && mDate && mDate < startDate) isActive = false;
-          if (endDate && mDate && mDate > endDate) isActive = false;
-          if (isActive) activeVal = costPm;
-        }
-
-        salaryDel[mIdx] += activeVal * delPct;
-        salaryNonDel[mIdx] += activeVal * (1 - delPct);
+      let rowTotal = 0;
+      const rowMonths = fyCols.map((cIdx, mIdx) => {
+        const isStaticOverride = staticSet.has(cIdx);
+        const calc = computeSalaryRowMonthValue({
+          baseEquivSalary: equivSalary,
+          startDate: startStr,
+          endDate: endStr,
+          monthStartSerial: monthStartSerials[mIdx],
+          taxTable: payrollTaxTable,
+          employeeId: meta?.id || null,
+          sheetRow,
+          rules: salaryIncreaseRules,
+          staticOverrideValue: isStaticOverride ? parseNum(row[cIdx]?.v) : null,
+          isStaticOverride,
+        });
+        rowTotal += calc.value;
+        salaryDel[mIdx] += calc.value * delPct;
+        salaryNonDel[mIdx] += calc.value * (1 - delPct);
+        return calc;
       });
+
+      salaryByRow[sheetRow] = {
+        costPm,
+        months: rowMonths,
+        total: rowTotal,
+      };
     }
 
     // Dividends (Row 119 -> matrix[118])
@@ -582,17 +708,25 @@ export default function BudgetView({
     const divDel = divVals.map((v) => v * divDelPct);
     const divNonDel = divVals.map((v) => v * (1 - divDelPct));
 
-    // 4. Contractors (Rows 126 to 140 -> matrix[125] to matrix[139])
+    // 4. Contractors (Rows 126 to 141 + Row 143)
+    const contractorSum = new Array(12).fill(0);
     const contractorDel = new Array(12).fill(0);
-    for (let rIdx = 125; rIdx <= 139; rIdx++) {
+    const contractorNonDel = new Array(12).fill(0);
+    for (let rIdx = 125; rIdx <= 140; rIdx++) {
       const row = matrix[rIdx];
       if (!row) continue;
       const delPct = parsePct(row[4]?.v);
       const vals = getMonthVals(rIdx);
       vals.forEach((v, mIdx) => {
+        contractorSum[mIdx] += v;
         contractorDel[mIdx] += v * delPct;
+        contractorNonDel[mIdx] += v * (1 - delPct);
       });
     }
+    const r143Row = matrix[142];
+    const r143DelPct = r143Row ? parsePct(r143Row[4]?.v || "100%") : 1;
+    const r143Vals = r143Row ? getMonthVals(142) : new Array(12).fill(0);
+    const del142 = matrix[141]?.[4]?.v ? parsePct(matrix[141][4].v) : 1;
 
     // 5. Other Expenses (Rows 149 to 251 -> matrix[148] to matrix[250])
     const expDel = new Array(12).fill(0);
@@ -608,35 +742,49 @@ export default function BudgetView({
       });
     }
 
-    // 6. Making up CoS (Row 142 -> matrix[141])
-    // Formula: if (TotalRev * DesCoS) - otherCoS > 0 -> difference, else 0
+    // 6. Making up CoS (Row 142 -> matrix[141]) & Summary Rollups
+    const profitSharePct = Number(budgetData?.profitSharePct) || 0;
+    const profitShareNone = budgetData?.profitShareNone !== false;
     const makingUpCosVals = new Array(12).fill(0);
-    if (desCosPct > 0) {
-      for (let m = 0; m < 12; m++) {
-        const targetCos = totalRev[m] * desCosPct;
-        const otherCos =
-          (isRevMode ? rawDirCosts[m] : 0) +
-          salaryDel[m] +
-          divDel[m] +
-          contractorDel[m] +
-          expDel[m];
-        makingUpCosVals[m] = Math.max(0, Math.round(targetCos - otherCos));
-      }
+    const staffDel = new Array(12).fill(0);
+    const staffNonDel = new Array(12).fill(0);
+
+    for (let m = 0; m < 12; m++) {
+      const solved = solveMakingUpCosMonth({
+        totalRev10: totalRev[m],
+        totalRev26: totalRev[m],
+        r18: dcConf[m] || 0,
+        r30: isContrDC ? rawDirCosts[m] : dirCosts[m],
+        r31: expDel[m],
+        r41: expNonDel[m],
+        r113: salaryDel[m],
+        r114: salaryNonDel[m],
+        r119: divVals[m] || 0,
+        r121: divDel[m] || 0,
+        c126Sum: contractorSum[m],
+        c126Del: contractorDel[m],
+        c126NonDel: contractorNonDel[m],
+        r143Val: r143Vals[m] || 0,
+        b142: desCosPct,
+        del142,
+        del143: r143DelPct,
+        isIncome: !isRevMode,
+        isContrDC,
+        profitSharePct,
+        profitShareNone,
+      });
+
+      makingUpCosVals[m] = solved.r142;
+      staffDel[m] =
+        salaryDel[m] +
+        divDel[m] +
+        solved.r144 +
+        (isRevMode && isContrDC ? rawDirCosts[m] : 0);
+      staffNonDel[m] =
+        salaryNonDel[m] +
+        divNonDel[m] +
+        solved.r145;
     }
-
-    // 7. Summary Line Rollups
-    // Staff costs - delivery = salaries del + divs del + contractors del + (direct costs if Contractors mode) + making up CoS
-    const staffDel = salaryDel.map(
-      (v, i) =>
-        v +
-        divDel[i] +
-        contractorDel[i] +
-        (isRevMode && directCostsMode === "Contractors" ? rawDirCosts[i] : 0) +
-        makingUpCosVals[i]
-    );
-
-    // Staff costs - non-delivery = salaries non-del + divs non-del
-    const staffNonDel = salaryNonDel.map((v, i) => v + divNonDel[i]);
 
     // Total Costs of Sale
     const totalCoS = isRevMode
@@ -659,7 +807,6 @@ export default function BudgetView({
       totalRev[i] ? (staffDel[i] + staffNonDel[i]) / totalRev[i] : 0
     );
 
-    // Helpers to append 13th item (FY Total)
     const sumArr = (arr) => arr.reduce((acc, n) => acc + (n || 0), 0);
     const withTotal = (arr) => [...arr, sumArr(arr)];
 
@@ -711,12 +858,26 @@ export default function BudgetView({
       opProfitPct: opProfitPctWithTot,
       staffToIncPct: staffToIncWithTot,
       makingUpCosVals: withTotal(makingUpCosVals),
+      salaryByRow,
       salaryDelTotal: sumArr(salaryDel),
       salaryNonDelTotal: sumArr(salaryNonDel),
       expDelTotal: sumArr(expDel),
       expNonDelTotal: sumArr(expNonDel),
     };
-  }, [matrix, fyCols, isRevMode, directCostsMode, desCosPct, row0]);
+  }, [
+    matrix,
+    fyCols,
+    isRevMode,
+    directCostsMode,
+    desCosPct,
+    row0,
+    currentFy,
+    payrollTaxTable,
+    salaryIncreaseRules,
+    budgetData?.budgetItemMetaByRow,
+    budgetData?.profitSharePct,
+    budgetData?.profitShareNone,
+  ]);
 
   // Construct Top Table Rows
   const tableRows = useMemo(() => {
@@ -846,104 +1007,276 @@ export default function BudgetView({
   }, [computedModel, isRevMode, directCostsMode]);
 
   // ───────────────────────────────────────────────────────────────────────────
-  // CELL UPDATE HANDLER (OPTIMISTIC + PERSIST TO GOOGLE SHEETS)
+  // OPTIMISTIC + RACE-FREE BATCHED SAVE PIPELINE
   // ───────────────────────────────────────────────────────────────────────────
-  const handleUpdateCell = async (sheetRow, colIdx, newValue, confirmFormulaOverride = false) => {
-    if (!isAdmin || !selectedClient) return;
-    const targetClient = selectedClient;
-    const targetKey = cleanSheetId ? cleanSheetId(targetClient.clientSheetId) : (targetClient.clientSheetId || targetClient.masterSheetId || "");
-    const isConfirmedOverride = confirmFormulaOverride === true;
-    const clientKey = targetClient.clientSheetId;
-    const masterKey = targetClient.masterSheetId;
-    const colLetter = colIndexToLetter(colIdx + 1);
-
-    let displayVal = newValue;
-    if (colIdx >= 6 && newValue !== "") {
-      displayVal = formatMoney(parseNum(newValue));
-    } else if (sheetRow >= 58 && sheetRow <= 112 && colIdx === 1 && newValue !== "") {
-      displayVal = formatMoney(parseNum(newValue));
-    } else if (sheetRow >= 58 && sheetRow <= 112 && (colIdx === 2 || colIdx === 3) && newValue !== "") {
-      displayVal = formatBudgetSalaryDate(newValue, { parseAllDates: true });
-    } else if (
-      (colIdx === 4 || (sheetRow === 142 && colIdx === 1)) &&
-      newValue !== ""
-    ) {
-      const clean = String(newValue).replace(/%/g, "").trim();
-      const num = parseFloat(clean);
-      if (!isNaN(num)) {
-        displayVal = `${num}%`;
+  const formatOptimisticDisplayVal = useCallback(
+    (sheetRow, colIdx, newValue) => {
+      if (newValue === "" || newValue === null || newValue === undefined) return "";
+      const strVal = String(newValue).trim();
+      if (strVal.startsWith("=")) return strVal;
+      if (colIdx >= 6) {
+        return sheetRow === 119 ? formatMoney2(parseNum(newValue)) : formatMoney(parseNum(newValue));
       }
-    }
-
-    // Optimistically update local matrix
-    setBudgetData((prev) => {
-      if (!prev || !prev.matrix) return prev;
-      const newMatrix = [...prev.matrix];
-      const rIdx = sheetRow - 1;
-      if (newMatrix[rIdx]) {
-        const newRow = [...newMatrix[rIdx]];
-        newRow[colIdx] = { ...(newRow[colIdx] || {}), v: displayVal };
-        newMatrix[rIdx] = newRow;
-
-        // If Direct costs row 13 was updated, also update row 30 (formula mirror)
-        if (sheetRow === 13 && newMatrix[29]) {
-          const row30 = [...newMatrix[29]];
-          row30[colIdx] = { ...(row30[colIdx] || {}), v: displayVal };
-          newMatrix[29] = row30;
+      if (sheetRow >= 58 && sheetRow <= 112 && colIdx === 1) {
+        return formatMoney2(parseNum(newValue));
+      }
+      if (sheetRow >= 58 && sheetRow <= 112 && (colIdx === 2 || colIdx === 3)) {
+        return formatBudgetSalaryDate(newValue, { parseAllDates: true });
+      }
+      if (colIdx === 4 || (sheetRow === 142 && colIdx === 1)) {
+        const clean = strVal.replace(/[%\s,]/g, "");
+        const num = parseFloat(clean);
+        if (!isNaN(num)) {
+          return `${Math.max(0, Math.min(100, num))}%`;
         }
       }
-      return { ...prev, matrix: newMatrix };
-    });
+      return strVal;
+    },
+    [formatMoney, formatMoney2]
+  );
 
-    try {
-      const rowDesc = budgetData?.matrix?.[sheetRow - 1]?.[0]?.v || `Row ${sheetRow}`;
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "update_view_cell",
-          clientSheetId: clientKey,
-          masterSheetId: masterKey,
-          tab: "budget",
-          screenTab: "budget",
-          sheetRow,
-          colLetter,
-          colIdx,
-          value: newValue,
-          rowDescription: rowDesc,
-          clientName: targetClient.clientName,
-          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
-        }),
+  const applyOptimisticEdits = useCallback(
+    (updates = [], notes = []) => {
+      const targetClient = selectedClientRef.current;
+      mutationSeqRef.current += 1;
+      setBudgetData((prev) => {
+        if (!prev || !prev.matrix) return prev;
+        const newMatrix = [...prev.matrix];
+        let nextMeta = prev.budgetItemMetaByRow ? { ...prev.budgetItemMetaByRow } : null;
+
+        for (const u of updates) {
+          const rIdx = u.sheetRow - 1;
+          if (!newMatrix[rIdx]) continue;
+          const newRow = [...newMatrix[rIdx]];
+          const displayVal = formatOptimisticDisplayVal(u.sheetRow, u.colIdx, u.value);
+          newRow[u.colIdx] = { ...(newRow[u.colIdx] || {}), v: displayVal };
+          newMatrix[rIdx] = newRow;
+
+          if (u.sheetRow === 13 && u.colIdx >= 6 && newMatrix[29]) {
+            const row30 = [...newMatrix[29]];
+            row30[u.colIdx] = { ...(row30[u.colIdx] || {}), v: displayVal };
+            newMatrix[29] = row30;
+          }
+
+          if (u.sheetRow >= 58 && u.sheetRow <= 112 && nextMeta) {
+            const existingMeta = nextMeta[u.sheetRow] || nextMeta[String(u.sheetRow)];
+            if (existingMeta) {
+              const staticList = Array.isArray(existingMeta.staticMonthCols) ? [...existingMeta.staticMonthCols] : [];
+              if (u.colIdx >= 6) {
+                const isF = String(u.value ?? "").trim().startsWith("=");
+                const filtered = staticList.filter((c) => c !== u.colIdx);
+                if (!isF && String(u.value ?? "").trim() !== "") filtered.push(u.colIdx);
+                nextMeta[u.sheetRow] = { ...existingMeta, staticMonthCols: filtered };
+              }
+            }
+          }
+        }
+
+        for (const n of notes) {
+          const rIdx = n.sheetRow - 1;
+          if (!newMatrix[rIdx]) continue;
+          const newRow = [...newMatrix[rIdx]];
+          newRow[n.colIdx] = { ...(newRow[n.colIdx] || {}), note: n.note || undefined };
+          newMatrix[rIdx] = newRow;
+        }
+
+        const nextData = {
+          ...prev,
+          matrix: newMatrix,
+          ...(nextMeta ? { budgetItemMetaByRow: nextMeta } : {}),
+        };
+        if (targetClient?.clientSheetId) {
+          setCachedClientData(targetClient.clientSheetId, "budget", nextData);
+        }
+        return nextData;
       });
+    },
+    [formatOptimisticDisplayVal, setCachedClientData]
+  );
 
-      const data = await res.json();
-      if (activeClientIdRef.current !== targetKey) return;
-      if (data?.requiresFormulaOverride) {
-        setFormulaOverridePrompt({
-          conflicts: data.formulaConflicts || [],
-          message: data.error || "",
-          onConfirmAction: () => handleUpdateCell(sheetRow, colIdx, newValue, true),
-          onCancelAction: () => fetchBudgetData(targetClient, true),
+  const flushPendingSaves = useCallback(
+    async ({ confirmFormulaOverride = false, explicitBatch = null } = {}) => {
+      const targetClient = selectedClientRef.current;
+      if (!isAdmin || !targetClient) return;
+
+      let updatesToSend;
+      let notesToSend;
+      if (explicitBatch) {
+        updatesToSend = explicitBatch.updates || [];
+        notesToSend = explicitBatch.notes || [];
+      } else {
+        updatesToSend = Array.from(pendingUpdatesRef.current.values());
+        notesToSend = Array.from(pendingNotesRef.current.values());
+        pendingUpdatesRef.current = new Map();
+        pendingNotesRef.current = new Map();
+      }
+      if (updatesToSend.length === 0 && notesToSend.length === 0) return;
+
+      const targetKey = cleanSheetId
+        ? cleanSheetId(targetClient.clientSheetId)
+        : targetClient.clientSheetId || targetClient.masterSheetId || "";
+      const seqAtSend = mutationSeqRef.current;
+      inFlightSavesRef.current += 1;
+      setSaveStatus("saving");
+      setSaveErrorMsg("");
+
+      try {
+        const res = await fetch("/api/pma/budget", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "save_batch",
+            clientName: targetClient.clientName,
+            clientSheetId: targetClient.clientSheetId,
+            masterSheetId: targetClient.masterSheetId,
+            updates: updatesToSend,
+            cellNotes: notesToSend,
+            ...(confirmFormulaOverride ? { confirmFormulaOverride: true } : {}),
+          }),
         });
-        return;
+
+        const data = await res.json();
+        if (activeClientIdRef.current !== targetKey) return;
+
+        if (data?.requiresFormulaOverride) {
+          setFormulaOverridePrompt({
+            conflicts: data.formulaConflicts || [],
+            message: data.error || "",
+            onConfirmAction: () =>
+              flushPendingSaves({
+                confirmFormulaOverride: true,
+                explicitBatch: { updates: updatesToSend, notes: notesToSend },
+              }),
+            onCancelAction: () => fetchBudgetData(targetClient, true),
+          });
+          return;
+        }
+
+        if (!res.ok || !data.success) {
+          throw new Error(data?.error || `Failed to save budget changes (status ${res.status})`);
+        }
+
+        const canSafelyMerge =
+          mutationSeqRef.current === seqAtSend &&
+          pendingUpdatesRef.current.size === 0 &&
+          pendingNotesRef.current.size === 0;
+
+        if (canSafelyMerge && data.updatedMatrix) {
+          setBudgetData((prev) => {
+            if (!prev) return prev;
+            const merged = {
+              ...prev,
+              matrix: data.updatedMatrix,
+              ...(Array.isArray(data.salaryIncreaseRules) ? { salaryIncreaseRules: data.salaryIncreaseRules } : {}),
+              ...(data.budgetItemMetaByRow ? { budgetItemMetaByRow: data.budgetItemMetaByRow } : {}),
+            };
+            if (targetClient.clientSheetId) {
+              setCachedClientData(targetClient.clientSheetId, "budget", merged);
+            }
+            return merged;
+          });
+        } else {
+          invalidateCachedClientData(targetKey, "budget");
+        }
+      } catch (err) {
+        console.error("save_batch error:", err);
+        if (activeClientIdRef.current !== targetKey) return;
+        for (const u of updatesToSend) {
+          const k = `${u.sheetRow}_${u.colIdx}`;
+          if (!pendingUpdatesRef.current.has(k)) pendingUpdatesRef.current.set(k, u);
+        }
+        for (const n of notesToSend) {
+          const k = `${n.sheetRow}_${n.colIdx}`;
+          if (!pendingNotesRef.current.has(k)) pendingNotesRef.current.set(k, n);
+        }
+        const safeErr = isSysAdmin
+          ? err.message || "Failed to save changes"
+          : sanitizeSpreadsheetTerms(err.message || "Failed to save changes");
+        setSaveStatus("error");
+        setSaveErrorMsg(safeErr);
+        setError(safeErr);
+      } finally {
+        inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+        if (activeClientIdRef.current === targetKey) {
+          if (pendingUpdatesRef.current.size > 0 || pendingNotesRef.current.size > 0) {
+            if (!saveTimeoutRef.current && inFlightSavesRef.current === 0) {
+              saveTimeoutRef.current = setTimeout(() => {
+                saveTimeoutRef.current = null;
+                flushPendingSaves();
+              }, 120);
+            }
+          } else if (inFlightSavesRef.current === 0) {
+            setSaveStatus((prev) => (prev === "error" ? "error" : "saved"));
+            if (savedBadgeTimeoutRef.current) clearTimeout(savedBadgeTimeoutRef.current);
+            savedBadgeTimeoutRef.current = setTimeout(() => {
+              setSaveStatus((cur) => (cur === "saved" ? "idle" : cur));
+            }, 2500);
+          }
+        }
       }
-      if (!res.ok || !data.success) {
-        throw new Error(data?.error || (isSysAdmin ? `Failed to update cell (status ${res.status})` : `Failed to update amount (status ${res.status})`));
+    },
+    [cleanSheetId, fetchBudgetData, invalidateCachedClientData, isAdmin, isSysAdmin, setCachedClientData]
+  );
+
+  const queueBatchSave = useCallback(
+    (updates = [], notes = [], { immediate = false } = {}) => {
+      if (!isAdmin || !selectedClientRef.current) return Promise.resolve();
+      if (updates.length === 0 && notes.length === 0) return Promise.resolve();
+
+      applyOptimisticEdits(updates, notes);
+
+      for (const u of updates) {
+        pendingUpdatesRef.current.set(`${u.sheetRow}_${u.colIdx}`, u);
+      }
+      for (const n of notes) {
+        pendingNotesRef.current.set(`${n.sheetRow}_${n.colIdx}`, n);
       }
 
-      if (data.updatedMatrix) {
-        setBudgetData((prev) => (prev ? { ...prev, matrix: data.updatedMatrix } : prev));
+      setSaveStatus("saving");
+      setSaveErrorMsg("");
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
       }
-      invalidateCachedClientData(targetKey, "budget");
-      setSaveSuccessMsg(isSysAdmin ? `Updated Row ${sheetRow} (${colLetter})` : "Budget updated");
-      setTimeout(() => setSaveSuccessMsg(""), 3000);
-    } catch (err) {
-      console.error("update_view_cell error:", err);
-      if (activeClientIdRef.current === targetKey) {
-        setError(err.message || "Failed to update value");
-        fetchBudgetData(targetClient, true);
+
+      if (immediate) {
+        return flushPendingSaves();
+      }
+      saveTimeoutRef.current = setTimeout(() => {
+        saveTimeoutRef.current = null;
+        flushPendingSaves();
+      }, 380);
+      return Promise.resolve();
+    },
+    [applyOptimisticEdits, flushPendingSaves, isAdmin]
+  );
+
+  const handleUpdateCell = async (sheetRow, colIdx, newValue, confirmFormulaOverride = false) => {
+    if (!isAdmin || !selectedClient) return;
+    const isExpenseMonthCell = sheetRow >= 149 && sheetRow <= 251 && colIdx >= 6;
+    if (isExpenseMonthCell && !confirmFormulaOverride) {
+      const oldRaw = budgetData?.matrix?.[sheetRow - 1]?.[colIdx]?.v ?? "";
+      const oldNum = parseNum(oldRaw);
+      const nextNum = parseNum(newValue);
+      const strNext = String(newValue ?? "").trim();
+      if (strNext.startsWith("=") || Math.abs(oldNum - nextNum) > 0.004 || String(oldRaw).trim() !== strNext) {
+        setExpHistory((prev) => ({
+          undoStack: [
+            ...prev.undoStack.slice(-49),
+            {
+              label: "Edited expense amount",
+              items: [{ sheetRow, colIdx, oldValue: oldRaw === "" ? 0 : oldNum, newValue: strNext.startsWith("=") ? strNext : nextNum }],
+            },
+          ],
+          redoStack: [],
+        }));
       }
     }
+    await queueBatchSave(
+      [{ sheetRow, colIdx, value: newValue }],
+      [],
+      { immediate: !isExpenseMonthCell || confirmFormulaOverride }
+    );
   };
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -967,59 +1300,10 @@ export default function BudgetView({
 
   const handleSaveCellNote = async (newNote) => {
     if (!isAdmin || !noteModalData || !selectedClient) return;
-    const targetClient = selectedClient;
-    const targetKey = cleanSheetId ? cleanSheetId(targetClient.clientSheetId) : (targetClient.clientSheetId || targetClient.masterSheetId || "");
     const { sheetRow, colIdx } = noteModalData;
-    const clientKey = targetClient.clientSheetId || targetClient.clientSpreadsheetId || targetClient.spreadsheetId;
-    const masterKey = targetClient.masterSpreadsheetId || targetClient.masterSheetId;
-
-    // Optimistically update local matrix
-    setBudgetData((prev) => {
-      if (!prev || !prev.matrix) return prev;
-      const newMatrix = [...prev.matrix];
-      const rIdx = sheetRow - 1;
-      if (newMatrix[rIdx]) {
-        const newRow = [...newMatrix[rIdx]];
-        const currentCell = newRow[colIdx] || {};
-        newRow[colIdx] = { ...currentCell, note: newNote || undefined };
-        newMatrix[rIdx] = newRow;
-      }
-      return { ...prev, matrix: newMatrix };
-    });
-
-    try {
-      const res = await fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "update_cell_note",
-          clientSheetId: clientKey,
-          masterSheetId: masterKey,
-          tab: "Budget",
-          sheetRow,
-          colIdx,
-          note: newNote,
-          clientName: targetClient.clientName,
-        }),
-      });
-
-      const data = await res.json();
-      if (activeClientIdRef.current !== targetKey) return;
-      if (!res.ok || !data.success) {
-        throw new Error(data?.error || "Failed to update note");
-      }
-
-      invalidateCachedClientData(targetKey, "budget");
-      setSaveSuccessMsg(isSysAdmin ? `Updated note on Row ${sheetRow}` : "Note updated");
-      setTimeout(() => setSaveSuccessMsg(""), 3000);
-    } catch (err) {
-      console.error("update_cell_note error:", err);
-      if (activeClientIdRef.current === targetKey) {
-        setError(err.message || "Failed to update note");
-        fetchBudgetData(targetClient, true);
-      }
-      throw err;
-    }
+    await queueBatchSave([], [{ sheetRow, colIdx, note: newNote }], { immediate: true });
+    setSaveSuccessMsg(isSysAdmin ? `Updated note on Row ${sheetRow}` : "Note updated");
+    setTimeout(() => setSaveSuccessMsg(""), 3000);
   };
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1039,29 +1323,11 @@ export default function BudgetView({
     const values = Array(12).fill(monthlyVal);
 
     setSavingSpread(true);
-
-    // Optimistically update matrix
-    setBudgetData((prev) => {
-      if (!prev || !prev.matrix) return prev;
-      const newMatrix = [...prev.matrix];
-      const rIdx = sheetRow - 1;
-      if (newMatrix[rIdx]) {
-        const newRow = [...newMatrix[rIdx]];
-        fyCols.forEach((cIdx) => {
-          newRow[cIdx] = { ...(newRow[cIdx] || {}), v: formatMoney(monthlyVal) };
-        });
-        newMatrix[rIdx] = newRow;
-
-        if (sheetRow === 13 && newMatrix[29]) {
-          const row30 = [...newMatrix[29]];
-          fyCols.forEach((cIdx) => {
-            row30[cIdx] = { ...(row30[cIdx] || {}), v: formatMoney(monthlyVal) };
-          });
-          newMatrix[29] = row30;
-        }
-      }
-      return { ...prev, matrix: newMatrix };
-    });
+    const seqAtSpread = mutationSeqRef.current + 1;
+    applyOptimisticEdits(
+      fyCols.map((cIdx) => ({ sheetRow, colIdx: cIdx, value: monthlyVal })),
+      []
+    );
 
     try {
       const res = await fetch("/api/triage", {
@@ -1105,7 +1371,12 @@ export default function BudgetView({
         throw new Error(data?.error || "Failed to spread row across months");
       }
 
-      if (data.updatedMatrix) {
+      if (
+        data.updatedMatrix &&
+        mutationSeqRef.current === seqAtSpread &&
+        pendingUpdatesRef.current.size === 0 &&
+        pendingNotesRef.current.size === 0
+      ) {
         setBudgetData((prev) => (prev ? { ...prev, matrix: data.updatedMatrix } : prev));
       }
       invalidateCachedClientData(targetKey, "budget");
@@ -1157,12 +1428,7 @@ export default function BudgetView({
         if (!cur && overrideVal === undefined) return;
 
         const rawVal = overrideVal !== undefined ? overrideVal : cur ? cur.editValue : "";
-        setSavingKey(`${sheetRow}_${colIdx}`);
-        try {
-          await handleUpdateCell(sheetRow, colIdx, rawVal);
-        } finally {
-          setSavingKey(null);
-        }
+        await handleUpdateCell(sheetRow, colIdx, rawVal);
       },
       onStartEdit: () => {
         setEditingCell({ sheetRow, colIdx, editValue: initialEditVal });
@@ -1230,6 +1496,21 @@ export default function BudgetView({
     return salaryRows.filter((s) => s.hasContent).length;
   }, [salaryRows]);
 
+  const activeSalaryEmployees = useMemo(() => {
+    const itemMetaByRow = budgetData?.budgetItemMetaByRow || {};
+    return salaryRows
+      .filter((s) => String(s.name || "").trim() !== "")
+      .map((s) => {
+        const meta = itemMetaByRow[s.sheetRow] || itemMetaByRow[String(s.sheetRow)] || null;
+        return {
+          sheetRow: s.sheetRow,
+          employeeId: meta?.id || null,
+          name: s.name,
+          equivSalary: parseNum(s.row[1]?.v),
+        };
+      });
+  }, [salaryRows, budgetData?.budgetItemMetaByRow]);
+
   // 2. Contractors (Rows 126 to 140)
   const contractorRows = useMemo(() => {
     const list = [];
@@ -1275,18 +1556,317 @@ export default function BudgetView({
   }, [matrix, fyCols]);
 
   const filteredExpenseRows = useMemo(() => {
-    return expenseRows.filter(({ hasContent, name }) => {
+    return expenseRows.filter(({ hasContent, name, row }) => {
       if (!showEmptyExpenses && !hasContent) return false;
+      if (expensesFilter !== "all" && hasContent) {
+        const isDel = parsePct(row[4]?.v) > 0;
+        if (expensesFilter === "delivery" && !isDel) return false;
+        if (expensesFilter === "non-delivery" && isDel) return false;
+      }
       if (expensesSearch.trim()) {
         return name.toLowerCase().includes(expensesSearch.toLowerCase().trim());
       }
       return true;
     });
-  }, [expenseRows, showEmptyExpenses, expensesSearch]);
+  }, [expenseRows, showEmptyExpenses, expensesFilter, expensesSearch]);
 
   const activeExpenseCount = useMemo(() => {
     return expenseRows.filter((e) => e.hasContent).length;
   }, [expenseRows]);
+
+  // ───────────────────────────────────────────────────────────────────────────
+  // OTHER EXPENSES BULK, COPY/PASTE, UNDO/REDO & DRAG-FILL HANDLERS
+  // ───────────────────────────────────────────────────────────────────────────
+  const applyExpenseChangesWithHistory = useCallback(
+    (changes = [], label = "Updated expenses") => {
+      if (!isAdmin || !Array.isArray(changes) || changes.length === 0) return;
+      const undoItems = changes.map((c) => {
+        const curRaw = matrix[c.sheetRow - 1]?.[c.colIdx]?.v ?? "";
+        const oldValue = curRaw === "" ? 0 : parseNum(curRaw);
+        return { sheetRow: c.sheetRow, colIdx: c.colIdx, oldValue, newValue: c.value };
+      });
+      setExpHistory((prev) => ({
+        undoStack: [...prev.undoStack.slice(-49), { label, items: undoItems }],
+        redoStack: [],
+      }));
+      queueBatchSave(
+        changes.map((c) => ({ sheetRow: c.sheetRow, colIdx: c.colIdx, value: c.value })),
+        [],
+        { immediate: false }
+      );
+      setSaveSuccessMsg(label);
+      setTimeout(() => setSaveSuccessMsg(""), 3000);
+    },
+    [isAdmin, matrix, queueBatchSave]
+  );
+
+  const handleExpUndo = useCallback(() => {
+    if (!isAdmin) return;
+    setExpHistory((prev) => {
+      if (prev.undoStack.length === 0) return prev;
+      const entry = prev.undoStack[prev.undoStack.length - 1];
+      const undoUpdates = entry.items.map((it) => ({
+        sheetRow: it.sheetRow,
+        colIdx: it.colIdx,
+        value: it.oldValue,
+      }));
+      queueBatchSave(undoUpdates, [], { immediate: false });
+      setSaveSuccessMsg(`Undid: ${entry.label}`);
+      setTimeout(() => setSaveSuccessMsg(""), 2500);
+      return {
+        undoStack: prev.undoStack.slice(0, -1),
+        redoStack: [...prev.redoStack.slice(-49), entry],
+      };
+    });
+  }, [isAdmin, queueBatchSave]);
+
+  const handleExpRedo = useCallback(() => {
+    if (!isAdmin) return;
+    setExpHistory((prev) => {
+      if (prev.redoStack.length === 0) return prev;
+      const entry = prev.redoStack[prev.redoStack.length - 1];
+      const redoUpdates = entry.items.map((it) => ({
+        sheetRow: it.sheetRow,
+        colIdx: it.colIdx,
+        value: it.newValue,
+      }));
+      queueBatchSave(redoUpdates, [], { immediate: false });
+      setSaveSuccessMsg(`Redid: ${entry.label}`);
+      setTimeout(() => setSaveSuccessMsg(""), 2500);
+      return {
+        undoStack: [...prev.undoStack.slice(-49), entry],
+        redoStack: prev.redoStack.slice(0, -1),
+      };
+    });
+  }, [isAdmin, queueBatchSave]);
+
+  const handleServerPayloadApplied = useCallback(
+    (data, message) => {
+      const targetClient = selectedClientRef.current;
+      mutationSeqRef.current += 1;
+      setBudgetData((prev) => {
+        if (!prev) return prev;
+        const nextData = {
+          ...prev,
+          ...(data?.updatedMatrix ? { matrix: data.updatedMatrix } : {}),
+          ...(Array.isArray(data?.salaryIncreaseRules) ? { salaryIncreaseRules: data.salaryIncreaseRules } : {}),
+          ...(data?.budgetItemMetaByRow ? { budgetItemMetaByRow: data.budgetItemMetaByRow } : {}),
+        };
+        if (targetClient?.clientSheetId) {
+          setCachedClientData(targetClient.clientSheetId, "budget", nextData);
+        }
+        return nextData;
+      });
+      if (message) {
+        setSaveSuccessMsg(message);
+        setTimeout(() => setSaveSuccessMsg(""), 3500);
+      }
+    },
+    [setCachedClientData]
+  );
+
+  const handleAddExpenseCategory = async (e) => {
+    e?.preventDefault?.();
+    if (!isAdmin || !selectedClient || addingExpCat) return;
+    const cat = newExpCatName.trim();
+    if (!cat) return;
+    const rawPct = parseFloat(String(newExpDelPct || "0").replace(/[%\s,]/g, ""));
+    const clampedPct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
+
+    setAddingExpCat(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/pma/budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "add_expense_category",
+          clientName: selectedClient.clientName,
+          clientSheetId: selectedClient.clientSheetId,
+          masterSheetId: selectedClient.masterSheetId,
+          category: cat,
+          deliveryPct: `${clampedPct}%`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || "Failed to add expense category");
+      }
+      setNewExpCatName("");
+      setNewExpDelPct("0");
+      setExpensesFilter("all");
+      handleServerPayloadApplied(data, `Added expense category "${cat}"`);
+    } catch (err) {
+      const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to add category");
+      setError(msg || "Failed to add expense category");
+    } finally {
+      setAddingExpCat(false);
+    }
+  };
+
+  // Close menus on outside click
+  useEffect(() => {
+    if (!expColMenu && !expCellCtxMenu) return;
+    const handleOutside = () => {
+      setExpColMenu(null);
+      setExpCellCtxMenu(null);
+    };
+    window.addEventListener("click", handleOutside);
+    return () => window.removeEventListener("click", handleOutside);
+  }, [expColMenu, expCellCtxMenu]);
+
+  // Complete drag-to-fill on mouseup
+  useEffect(() => {
+    if (!fillDragState) return;
+    const handleMouseUp = () => {
+      const drag = fillDragRef.current;
+      fillDragRef.current = null;
+      setFillDragState(null);
+      if (!drag) return;
+      const rowSpan = Math.abs(drag.targetRow - drag.startRow);
+      const colSpan = Math.abs(drag.targetMIdx - drag.startMIdx);
+      const changes = [];
+      if (colSpan >= rowSpan && colSpan > 0) {
+        const minM = Math.min(drag.startMIdx, drag.targetMIdx);
+        const maxM = Math.max(drag.startMIdx, drag.targetMIdx);
+        for (let m = minM; m <= maxM; m++) {
+          const cIdx = fyCols[m];
+          if (cIdx !== undefined && cIdx !== drag.startCol) {
+            changes.push({ sheetRow: drag.startRow, colIdx: cIdx, value: drag.value });
+          }
+        }
+      } else if (rowSpan > 0) {
+        const visRows = filteredExpenseRows.map((r) => r.sheetRow);
+        const sPos = visRows.indexOf(drag.startRow);
+        const tPos = visRows.indexOf(drag.targetRow);
+        if (sPos !== -1 && tPos !== -1) {
+          const minP = Math.min(sPos, tPos);
+          const maxP = Math.max(sPos, tPos);
+          for (let p = minP; p <= maxP; p++) {
+            const sr = visRows[p];
+            if (sr !== drag.startRow) {
+              changes.push({ sheetRow: sr, colIdx: drag.startCol, value: drag.value });
+            }
+          }
+        }
+      }
+      if (changes.length > 0) {
+        applyExpenseChangesWithHistory(changes, `Filled ${changes.length} expense amount${changes.length === 1 ? "" : "s"}`);
+      }
+    };
+    window.addEventListener("mouseup", handleMouseUp);
+    return () => window.removeEventListener("mouseup", handleMouseUp);
+  }, [fillDragState, fyCols, filteredExpenseRows, applyExpenseChangesWithHistory]);
+
+  // Keyboard navigation & copy/paste/undo/redo for Other expenses cells
+  useEffect(() => {
+    if (!expensesOpen || !selectedExpCell || editingCell || !isAdmin) return;
+    const handleKeyDown = (e) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (
+        pullEmployeesOpen ||
+        salaryIncreasesOpen ||
+        copyExpensesModalState.isOpen ||
+        pullCurrentExpensesOpen ||
+        pullPrevFyOpen ||
+        spreadModal.isOpen ||
+        noteModalData
+      ) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      const { sheetRow, colIdx } = selectedExpCell;
+      const curVal = parseNum(matrix[sheetRow - 1]?.[colIdx]?.v);
+
+      if (mod && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        if (e.shiftKey) handleExpRedo();
+        else handleExpUndo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "y") {
+        e.preventDefault();
+        handleExpRedo();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "c") {
+        e.preventDefault();
+        setExpClipboard({ value: curVal });
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "v" && expClipboard) {
+        e.preventDefault();
+        applyExpenseChangesWithHistory([{ sheetRow, colIdx, value: expClipboard.value }], "Pasted expense amount");
+        return;
+      }
+      if (e.key === "Enter" || e.key === "F2") {
+        e.preventDefault();
+        setEditingCell({ sheetRow, colIdx, editValue: String(curVal || "") });
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        applyExpenseChangesWithHistory([{ sheetRow, colIdx, value: 0 }], "Cleared expense amount");
+        return;
+      }
+      if (/^[0-9.-]$/.test(e.key) && !mod && !e.altKey) {
+        e.preventDefault();
+        setEditingCell({ sheetRow, colIdx, editValue: e.key });
+        return;
+      }
+
+      const mIdx = fyCols.indexOf(colIdx);
+      const rowPos = filteredExpenseRows.findIndex((r) => r.sheetRow === sheetRow);
+      if (mIdx === -1 || rowPos === -1) return;
+
+      if (e.key === "ArrowRight" || (e.key === "Tab" && !e.shiftKey)) {
+        e.preventDefault();
+        if (mIdx < fyCols.length - 1) setSelectedExpCell({ sheetRow, colIdx: fyCols[mIdx + 1] });
+        else if (rowPos < filteredExpenseRows.length - 1) {
+          setSelectedExpCell({ sheetRow: filteredExpenseRows[rowPos + 1].sheetRow, colIdx: fyCols[0] });
+        }
+      } else if (e.key === "ArrowLeft" || (e.key === "Tab" && e.shiftKey)) {
+        e.preventDefault();
+        if (mIdx > 0) setSelectedExpCell({ sheetRow, colIdx: fyCols[mIdx - 1] });
+        else if (rowPos > 0) {
+          setSelectedExpCell({ sheetRow: filteredExpenseRows[rowPos - 1].sheetRow, colIdx: fyCols[fyCols.length - 1] });
+        }
+      } else if (e.key === "ArrowDown") {
+        e.preventDefault();
+        if (rowPos < filteredExpenseRows.length - 1) {
+          setSelectedExpCell({ sheetRow: filteredExpenseRows[rowPos + 1].sheetRow, colIdx });
+        }
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        if (rowPos > 0) {
+          setSelectedExpCell({ sheetRow: filteredExpenseRows[rowPos - 1].sheetRow, colIdx });
+        }
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [
+    expensesOpen,
+    selectedExpCell,
+    editingCell,
+    isAdmin,
+    pullEmployeesOpen,
+    salaryIncreasesOpen,
+    copyExpensesModalState.isOpen,
+    pullCurrentExpensesOpen,
+    pullPrevFyOpen,
+    spreadModal.isOpen,
+    noteModalData,
+    matrix,
+    fyCols,
+    filteredExpenseRows,
+    expClipboard,
+    handleExpUndo,
+    handleExpRedo,
+    applyExpenseChangesWithHistory,
+  ]);
 
   return (
     <div
@@ -1512,8 +2092,82 @@ export default function BudgetView({
                 gap: "6px",
               }}
             >
-              📥 Export CSV
+              <span>Export CSV</span>
             </button>
+
+            {/* Live Save Status Indicator */}
+            {saveStatus === "saving" && (
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  padding: "5px 10px",
+                  borderRadius: "6px",
+                  background: "#fef9c3",
+                  border: "1px solid #fde047",
+                  color: "#854d0e",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                }}
+              >
+                <Spinner size={12} color="#ca8a04" />
+                <span>Saving...</span>
+              </span>
+            )}
+            {saveStatus === "saved" && (
+              <span
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "5px",
+                  padding: "5px 10px",
+                  borderRadius: "6px",
+                  background: "#f0fdf4",
+                  border: "1px solid #bbf7d0",
+                  color: "#15803d",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                }}
+              >
+                Saved
+              </span>
+            )}
+            {saveStatus === "error" && (
+              <span
+                title={saveErrorMsg || "Failed to save changes"}
+                style={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  padding: "5px 10px",
+                  borderRadius: "6px",
+                  background: "#fef2f2",
+                  border: "1px solid #fecaca",
+                  color: "#b91c1c",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                }}
+              >
+                <span>Save failed</span>
+                <button
+                  type="button"
+                  onClick={() => flushPendingSaves()}
+                  style={{
+                    padding: "2px 7px",
+                    borderRadius: "4px",
+                    border: "1px solid #fca5a5",
+                    background: "#ffffff",
+                    color: "#b91c1c",
+                    fontSize: "11px",
+                    fontWeight: 700,
+                    cursor: "pointer",
+                  }}
+                >
+                  Retry
+                </button>
+              </span>
+            )}
           </div>
         )}
       </div>
@@ -2034,9 +2688,62 @@ export default function BudgetView({
               </div>
 
               <div
-                style={{ display: "flex", alignItems: "center", gap: "12px" }}
+                style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}
                 onClick={(e) => e.stopPropagation()}
               >
+                {canViewSalaries && isAdmin && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setPullEmployeesOpen(true)}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "4px",
+                        border: "1px solid #4f46e5",
+                        background: "#eef2ff",
+                        color: "#312e81",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Pull latest employees
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSalaryIncreasesOpen(true)}
+                      style={{
+                        padding: "5px 10px",
+                        borderRadius: "4px",
+                        border: "1px solid #4338ca",
+                        background: activeSalaryIncreaseRuleCount > 0 ? "#312e81" : "#ffffff",
+                        color: activeSalaryIncreaseRuleCount > 0 ? "#ffffff" : "#312e81",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                      }}
+                    >
+                      <span>Salary increases</span>
+                      {activeSalaryIncreaseRuleCount > 0 && (
+                        <span
+                          style={{
+                            background: "#c7d2fe",
+                            color: "#1e1b4b",
+                            borderRadius: "10px",
+                            padding: "0 6px",
+                            fontSize: "11px",
+                            fontWeight: 700,
+                          }}
+                        >
+                          {activeSalaryIncreaseRuleCount}
+                        </span>
+                      )}
+                    </button>
+                  </>
+                )}
                 <DeferredSearchInput
                   type="text"
                   placeholder="Search staff..."
@@ -2074,7 +2781,12 @@ export default function BudgetView({
             </div>
 
             {/* Content Table */}
-            {salariesOpen && (
+            {salariesOpen && !canViewSalaries && (
+              <div style={{ padding: "16px 18px", fontSize: "13px", color: "#64748b", background: "#f8fafc" }}>
+                Salary and dividend figures are restricted for your role.
+              </div>
+            )}
+            {salariesOpen && canViewSalaries && (
               <div style={{ overflowX: "auto" }}>
                 <table
                   style={{
@@ -2087,21 +2799,21 @@ export default function BudgetView({
                   <thead>
                     <tr style={{ background: "#312e81", color: "#ffffff" }}>
                       {isSysAdmin && <th style={{ padding: "8px 6px", width: "42px", textAlign: "center" }}>Row</th>}
-                      <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "220px" }}>Name</th>
-                      <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "110px" }}>
+                      <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "200px" }}>Name</th>
+                      <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "115px" }}>
                         Equiv salary
                       </th>
-                      <th style={{ padding: "8px 6px", textAlign: "center", minWidth: "90px" }}>Start</th>
-                      <th style={{ padding: "8px 6px", textAlign: "center", minWidth: "90px" }}>End</th>
+                      <th style={{ padding: "8px 6px", textAlign: "center", minWidth: "128px" }}>Start</th>
+                      <th style={{ padding: "8px 6px", textAlign: "center", minWidth: "128px" }}>End</th>
                       <th style={{ padding: "8px 6px", textAlign: "center", width: "65px" }}>Del %</th>
-                      <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "95px" }}>Cost/mth</th>
+                      <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "100px" }}>Cost/mth</th>
                       {fyCols.map((cIdx) => (
                         <th
                           key={cIdx}
                           style={{
                             padding: "8px 6px",
                             textAlign: "right",
-                            minWidth: "75px",
+                            minWidth: "85px",
                             borderLeft: "1px solid #4338ca",
                           }}
                         >
@@ -2112,7 +2824,7 @@ export default function BudgetView({
                         style={{
                           padding: "8px 8px",
                           textAlign: "right",
-                          minWidth: "85px",
+                          minWidth: "95px",
                           background: "#1e1b4b",
                           borderLeft: "1px solid #4338ca",
                         }}
@@ -2124,11 +2836,17 @@ export default function BudgetView({
                   <tbody>
                     {filteredSalaryRows.map(({ sheetRow, row, hasContent }) => {
                       const name = row[0]?.v || "";
-                      const equivSalary = row[1]?.v || "";
-                      const startMth = formatBudgetSalaryDate(row[2]?.v);
-                      const endMth = formatBudgetSalaryDate(row[3]?.v);
+                      const equivRaw = row[1]?.v ?? "";
+                      const equivDisplay =
+                        equivRaw !== "" && equivRaw !== null && equivRaw !== undefined
+                          ? formatMoney2(parseNum(equivRaw))
+                          : "";
+                      const startMth = formatBudgetSalaryDate(row[2]?.v, { parseAllDates: true });
+                      const endMth = formatBudgetSalaryDate(row[3]?.v, { parseAllDates: true });
                       const delPct = row[4]?.v || "";
-                      const costPm = row[5]?.v || "";
+                      const calcSalaryRow = computedModel?.salaryByRow?.[sheetRow] || null;
+                      const costPmVal = calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[5]?.v);
+                      const costPmDisplay = hasContent || costPmVal > 0 ? formatMoney2(costPmVal) : "";
 
                       return (
                         <tr
@@ -2157,45 +2875,145 @@ export default function BudgetView({
                             }
                           />
 
-                          {/* Col B: Equiv Salary */}
+                          {/* Col B: Equiv Salary (2 decimal places) */}
                           <EditableGridCell
                             sheetRow={sheetRow}
                             colIdx={1}
-                            value={equivSalary}
+                            value={equivDisplay}
                             align="right"
                             isCurrency={true}
-                            editableOpts={getEditableOpts(sheetRow, 1, equivSalary)}
+                            editableOpts={getEditableOpts(sheetRow, 1, equivRaw)}
                             note={row[1]?.note || ""}
                             onNoteClick={() =>
                               handleOpenNoteModal(sheetRow, 1, `Cell note: ${name || "Employee"} (Salary)`, `Row ${sheetRow}, Col B`)
                             }
                           />
 
-                          {/* Col C: Start Month */}
-                          <EditableGridCell
-                            sheetRow={sheetRow}
-                            colIdx={2}
-                            value={startMth}
-                            align="center"
-                            editableOpts={getEditableOpts(sheetRow, 2, startMth)}
-                            note={row[2]?.note || ""}
-                            onNoteClick={() =>
-                              handleOpenNoteModal(sheetRow, 2, `Cell note: ${name || "Employee"} (Start month)`, `Row ${sheetRow}, Col C`)
-                            }
-                          />
+                          {/* Col C: Start Date (Calendar selector) */}
+                          <td
+                            style={{
+                              position: "relative",
+                              padding: "3px 4px",
+                              textAlign: "center",
+                              borderRight: "1px solid #f1f5f9",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {isAdmin ? (
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
+                                <DateInput
+                                  value={startMth}
+                                  outputFormat="sheet"
+                                  onChange={(e, formatted) => {
+                                    const nextVal = formatted || e?.target?.value || "";
+                                    if (nextVal !== startMth) {
+                                      queueBatchSave([{ sheetRow, colIdx: 2, value: nextVal }], [], { immediate: true });
+                                    }
+                                  }}
+                                  style={{
+                                    width: "102px",
+                                    padding: "3px 5px",
+                                    fontSize: "11.5px",
+                                    border: "1px solid #cbd5e1",
+                                    borderRadius: "4px",
+                                    background: "#ffffff",
+                                    textAlign: "center",
+                                    boxSizing: "border-box",
+                                  }}
+                                />
+                                {startMth && (
+                                  <button
+                                    type="button"
+                                    title="Clear start date"
+                                    onClick={() => queueBatchSave([{ sheetRow, colIdx: 2, value: "" }], [], { immediate: true })}
+                                    style={{
+                                      background: "none",
+                                      border: "none",
+                                      color: "#94a3b8",
+                                      cursor: "pointer",
+                                      padding: "0 2px",
+                                      fontSize: "12px",
+                                      lineHeight: 1,
+                                    }}
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <span>{startMth || "—"}</span>
+                            )}
+                            <CellNoteIndicator
+                              note={row[2]?.note || ""}
+                              showAddOnHover={isAdmin}
+                              onClick={() =>
+                                handleOpenNoteModal(sheetRow, 2, `Cell note: ${name || "Employee"} (Start date)`, `Row ${sheetRow}, Col C`)
+                              }
+                            />
+                          </td>
 
-                          {/* Col D: End Month */}
-                          <EditableGridCell
-                            sheetRow={sheetRow}
-                            colIdx={3}
-                            value={endMth}
-                            align="center"
-                            editableOpts={getEditableOpts(sheetRow, 3, endMth)}
-                            note={row[3]?.note || ""}
-                            onNoteClick={() =>
-                              handleOpenNoteModal(sheetRow, 3, `Cell note: ${name || "Employee"} (End month)`, `Row ${sheetRow}, Col D`)
-                            }
-                          />
+                          {/* Col D: End Date (Calendar selector) */}
+                          <td
+                            style={{
+                              position: "relative",
+                              padding: "3px 4px",
+                              textAlign: "center",
+                              borderRight: "1px solid #f1f5f9",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {isAdmin ? (
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
+                                <DateInput
+                                  value={endMth}
+                                  outputFormat="sheet"
+                                  onChange={(e, formatted) => {
+                                    const nextVal = formatted || e?.target?.value || "";
+                                    if (nextVal !== endMth) {
+                                      queueBatchSave([{ sheetRow, colIdx: 3, value: nextVal }], [], { immediate: true });
+                                    }
+                                  }}
+                                  style={{
+                                    width: "102px",
+                                    padding: "3px 5px",
+                                    fontSize: "11.5px",
+                                    border: "1px solid #cbd5e1",
+                                    borderRadius: "4px",
+                                    background: "#ffffff",
+                                    textAlign: "center",
+                                    boxSizing: "border-box",
+                                  }}
+                                />
+                                {endMth && (
+                                  <button
+                                    type="button"
+                                    title="Clear end date"
+                                    onClick={() => queueBatchSave([{ sheetRow, colIdx: 3, value: "" }], [], { immediate: true })}
+                                    style={{
+                                      background: "none",
+                                      border: "none",
+                                      color: "#94a3b8",
+                                      cursor: "pointer",
+                                      padding: "0 2px",
+                                      fontSize: "12px",
+                                      lineHeight: 1,
+                                    }}
+                                  >
+                                    ×
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <span>{endMth || "—"}</span>
+                            )}
+                            <CellNoteIndicator
+                              note={row[3]?.note || ""}
+                              showAddOnHover={isAdmin}
+                              onClick={() =>
+                                handleOpenNoteModal(sheetRow, 3, `Cell note: ${name || "Employee"} (End date)`, `Row ${sheetRow}, Col D`)
+                              }
+                            />
+                          </td>
 
                           {/* Col E: Del % */}
                           <EditableGridCell
@@ -2211,27 +3029,52 @@ export default function BudgetView({
                             }
                           />
 
-                          {/* Col F: Cost pm (formula in sheet) */}
-                          <td style={{ padding: "5px 8px", textAlign: "right", color: "#64748b", background: "#f8fafc" }}>
-                            {costPm}
+                          {/* Col F: Cost pm (2 decimal places) */}
+                          <td
+                            style={{
+                              padding: "5px 8px",
+                              textAlign: "right",
+                              color: "#475569",
+                              background: "#f8fafc",
+                              fontVariantNumeric: "tabular-nums",
+                              whiteSpace: "nowrap",
+                            }}
+                          >
+                            {costPmDisplay}
                           </td>
 
-                          {/* Monthly Columns across FY */}
-                          {fyCols.map((cIdx) => (
-                            <td
-                              key={cIdx}
-                              style={{
-                                padding: "5px 6px",
-                                textAlign: "right",
-                                borderLeft: "1px solid #f8fafc",
-                                color: "#334155",
-                              }}
-                            >
-                              {row[cIdx]?.v || ""}
-                            </td>
-                          ))}
+                          {/* Live Monthly Salary Columns across FY (2 decimal places) */}
+                          {fyCols.map((cIdx, mIdx) => {
+                            const mCalc = calcSalaryRow?.months?.[mIdx] || null;
+                            const numVal = mCalc ? mCalc.value : parseNum(row[cIdx]?.v);
+                            const hasIncrease = Boolean(mCalc?.hasIncrease);
+                            const cellDisplay = hasContent || Math.abs(numVal) > 0.005 ? formatMoney2(numVal) : "";
+                            const tooltipTxt = hasIncrease
+                              ? `Effective salary: ${formatMoney2(mCalc.effectiveSalary)} (${(mCalc.appliedRules || [])
+                                  .map((r) => r.label || `${r.adjustmentType === "pct" ? `${r.value}%` : formatMoney2(r.value)} from ${r.effectiveDate}`)
+                                  .join("; ")})`
+                              : undefined;
+                            return (
+                              <td
+                                key={cIdx}
+                                title={tooltipTxt}
+                                style={{
+                                  padding: "5px 6px",
+                                  textAlign: "right",
+                                  borderLeft: "1px solid #f1f5f9",
+                                  background: hasIncrease ? "#eef2ff" : "transparent",
+                                  color: hasIncrease ? "#312e81" : "#334155",
+                                  fontWeight: hasIncrease ? 600 : 400,
+                                  fontVariantNumeric: "tabular-nums",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {cellDisplay}
+                              </td>
+                            );
+                          })}
 
-                          {/* FY Total */}
+                          {/* Live FY Total (2 decimal places) */}
                           <td
                             style={{
                               padding: "5px 8px",
@@ -2239,15 +3082,17 @@ export default function BudgetView({
                               fontWeight: 700,
                               background: "#f8fafc",
                               borderLeft: "1px solid #e2e8f0",
+                              fontVariantNumeric: "tabular-nums",
+                              whiteSpace: "nowrap",
                             }}
                           >
-                            {row[totalCol]?.v || ""}
+                            {hasContent || (calcSalaryRow?.total || 0) > 0 ? formatMoney2(calcSalaryRow?.total || 0) : ""}
                           </td>
                         </tr>
                       );
                     })}
 
-                    {/* ── Dividends Row (Row 119) ── */}
+                    {/* ── Dividends Row (Row 119, 2 decimal places) ── */}
                     {matrix[118] && (
                       <tr style={{ background: "#fefce8", borderTop: "2px solid #fef08a", fontWeight: 600 }}>
                         {isSysAdmin && (
@@ -2290,16 +3135,18 @@ export default function BudgetView({
 
                         <td style={{ padding: "6px 8px", textAlign: "right", color: "#94a3b8" }}>—</td>
 
-                        {/* Monthly Dividend Cells - Editable */}
+                        {/* Monthly Dividend Cells - Editable (2 decimal places) */}
                         {fyCols.map((cIdx, mIdx) => {
                           const cell = matrix[118][cIdx];
                           const opts = getEditableOpts(119, cIdx, cell?.v);
+                          const hasVal = cell?.v !== undefined && cell?.v !== null && cell?.v !== "";
+                          const displayDiv = hasVal ? formatMoney2(parseNum(cell?.v)) : "";
                           return (
                             <EditableGridCell
                               key={cIdx}
                               sheetRow={119}
                               colIdx={cIdx}
-                              value={cell?.v}
+                              value={displayDiv}
                               align="right"
                               isCurrency={true}
                               editableOpts={opts}
@@ -2316,8 +3163,17 @@ export default function BudgetView({
                           );
                         })}
 
-                        <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, background: "#fef9c3" }}>
-                          {matrix[118][totalCol]?.v || ""}
+                        <td
+                          style={{
+                            padding: "6px 8px",
+                            textAlign: "right",
+                            fontWeight: 700,
+                            background: "#fef9c3",
+                            fontVariantNumeric: "tabular-nums",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {formatMoney2(fyCols.reduce((s, cIdx) => s + parseNum(matrix[118][cIdx]?.v), 0))}
                         </td>
                       </tr>
                     )}
@@ -2391,44 +3247,72 @@ export default function BudgetView({
                     <Spinner size={12} color="#7e22ce" />
                   ) : isAdmin && isEditingCosTarget ? (
                     <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                      <input
-                        type="text"
-                        value={cosTargetInput}
-                        autoFocus
-                        onChange={(e) => setCosTargetInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") {
-                            e.preventDefault();
-                            e.currentTarget.blur();
-                          } else if (e.key === "Escape") {
-                            e.currentTarget.dataset.cancelled = "true";
+                      <div style={{ display: "inline-flex", alignItems: "center", border: cosTargetError ? "1px solid #dc2626" : "1px solid #a855f7", borderRadius: "4px", background: "#ffffff", overflow: "hidden" }}>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          step="0.5"
+                          value={cosTargetInput}
+                          autoFocus
+                          onChange={(e) => {
+                            setCosTargetInput(e.target.value);
+                            if (cosTargetError) setCosTargetError("");
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              e.currentTarget.blur();
+                            } else if (e.key === "Escape") {
+                              e.currentTarget.dataset.cancelled = "true";
+                              setCosTargetError("");
+                              setIsEditingCosTarget(false);
+                            }
+                          }}
+                          onBlur={(e) => {
+                            if (e.currentTarget.dataset.cancelled === "true") {
+                              delete e.currentTarget.dataset.cancelled;
+                              return;
+                            }
+                            const cleaned = String(cosTargetInput ?? "").replace(/[%\s,]/g, "").trim();
+                            const num = cleaned === "" ? 0 : Number(cleaned);
+                            if (!Number.isFinite(num) || num < 0 || num > 100) {
+                              setCosTargetError("Enter 0 to 100");
+                              return;
+                            }
+                            const rounded = Math.round(num * 100) / 100;
+                            setCosTargetError("");
                             setIsEditingCosTarget(false);
-                          }
-                        }}
-                        onBlur={(e) => {
-                          if (e.currentTarget.dataset.cancelled === "true") {
-                            delete e.currentTarget.dataset.cancelled;
-                            return;
-                          }
-                          setIsEditingCosTarget(false);
-                          setSavingKey("142_1");
-                          Promise.resolve(handleUpdateCell(142, 1, cosTargetInput)).finally(() => setSavingKey(null));
-                        }}
-                        style={{
-                          width: "55px",
-                          padding: "2px 4px",
-                          fontSize: "12px",
-                          border: "1px solid #a855f7",
-                          borderRadius: "4px",
-                          textAlign: "center",
-                        }}
-                      />
+                            queueBatchSave([{ sheetRow: 142, colIdx: 1, value: `${rounded}%` }], [], { immediate: true });
+                          }}
+                          style={{
+                            width: "56px",
+                            padding: "2px 4px",
+                            fontSize: "12px",
+                            border: "none",
+                            textAlign: "right",
+                            outline: "none",
+                          }}
+                        />
+                        <span style={{ padding: "2px 5px", background: "#f3e8ff", color: "#6b21a8", fontWeight: 700, fontSize: "11.5px", borderLeft: "1px solid #e9d5ff" }}>
+                          %
+                        </span>
+                      </div>
+                      {cosTargetError && (
+                        <span style={{ fontSize: "11px", color: "#dc2626", fontWeight: 600 }}>{cosTargetError}</span>
+                      )}
                     </div>
                   ) : isAdmin ? (
                     <button
                       type="button"
                       onClick={() => {
-                        setCosTargetInput(matrix[141]?.[1]?.v ? String(matrix[141][1].v).replace(/%/g, "") : "50");
+                        const cur = matrix[141]?.[1]?.v;
+                        const cleaned = cur !== undefined && cur !== null && String(cur).trim() !== ""
+                          ? String(cur).replace(/[%\s,]/g, "").trim()
+                          : "0";
+                        const num = parseFloat(cleaned);
+                        setCosTargetInput(Number.isFinite(num) ? String(num) : "0");
+                        setCosTargetError("");
                         setIsEditingCosTarget(true);
                       }}
                       style={{
@@ -2441,9 +3325,9 @@ export default function BudgetView({
                         borderRadius: "4px",
                         cursor: "pointer",
                       }}
-                      title="Click to edit desired CoS %"
+                      title="Click to edit target CoS %"
                     >
-                      {matrix[141]?.[1]?.v || "50%"}
+                      {`${Math.round(desCosPct * 10000) / 100}%`}
                     </button>
                   ) : (
                     <span
@@ -2457,7 +3341,7 @@ export default function BudgetView({
                         borderRadius: "4px",
                       }}
                     >
-                      {matrix[141]?.[1]?.v || "50%"}
+                      {`${Math.round(desCosPct * 10000) / 100}%`}
                     </span>
                   )}
                 </div>
@@ -2671,14 +3555,23 @@ export default function BudgetView({
                               textAlign: "right",
                               borderLeft: "1px solid #f3e8ff",
                               color: "#7e22ce",
+                              fontVariantNumeric: "tabular-nums",
                             }}
                           >
-                            {formatMoney(computedModel?.makingUpCosVals?.[mIdx] || parseNum(matrix[141][cIdx]?.v))}
+                            {formatMoney(computedModel?.makingUpCosVals?.[mIdx] ?? 0)}
                           </td>
                         ))}
 
-                        <td style={{ padding: "6px 8px", textAlign: "right", fontWeight: 700, background: "#f3e8ff" }}>
-                          {formatMoney(computedModel?.makingUpCosVals?.[12] || parseNum(matrix[141][totalCol]?.v))}
+                        <td
+                          style={{
+                            padding: "6px 8px",
+                            textAlign: "right",
+                            fontWeight: 700,
+                            background: "#f3e8ff",
+                            fontVariantNumeric: "tabular-nums",
+                          }}
+                        >
+                          {formatMoney(computedModel?.makingUpCosVals?.[12] ?? 0)}
                         </td>
                       </tr>
                     )}
@@ -2706,6 +3599,8 @@ export default function BudgetView({
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
+                flexWrap: "wrap",
+                gap: "10px",
                 padding: "12px 18px",
                 background: "#f8fafc",
                 borderBottom: expensesOpen ? "1px solid #e2e8f0" : "none",
@@ -2714,7 +3609,7 @@ export default function BudgetView({
               }}
               onClick={() => setExpensesOpen((prev) => !prev)}
             >
-              <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                 <span style={{ fontSize: "14px", color: "#64748b" }}>{expensesOpen ? "▼" : "▶"}</span>
                 <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
                   Other expenses
@@ -2733,15 +3628,153 @@ export default function BudgetView({
                 </span>
                 {isSysAdmin && (
                   <span style={{ fontSize: "12px", color: "#64748b" }}>
-                    · Master Sheet Budget rows 149–251 (filtered to active lines by default)
+                    · Master Sheet Budget rows 149–251
                   </span>
                 )}
               </div>
 
               <div
-                style={{ display: "flex", alignItems: "center", gap: "12px" }}
+                style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}
                 onClick={(e) => e.stopPropagation()}
               >
+                {/* Delivery / Non-delivery grouping filter */}
+                <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "2px", borderRadius: "6px", gap: "2px" }}>
+                  {[
+                    { id: "all", label: "All" },
+                    { id: "delivery", label: "Delivery" },
+                    { id: "non-delivery", label: "Non-delivery" },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setExpensesFilter(tab.id)}
+                      style={{
+                        padding: "3px 9px",
+                        borderRadius: "4px",
+                        border: "none",
+                        fontSize: "11.5px",
+                        fontWeight: expensesFilter === tab.id ? 700 : 500,
+                        background: expensesFilter === tab.id ? "#ffffff" : "transparent",
+                        color: expensesFilter === tab.id ? "#0047AB" : "#475569",
+                        cursor: "pointer",
+                      }}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+
+                {isAdmin && (
+                  <>
+                    <div style={{ display: "inline-flex", gap: "4px" }}>
+                      <button
+                        type="button"
+                        disabled={expHistory.undoStack.length === 0}
+                        onClick={handleExpUndo}
+                        title={
+                          expHistory.undoStack.length > 0
+                            ? `Undo: ${expHistory.undoStack[expHistory.undoStack.length - 1].label} (Ctrl+Z)`
+                            : "Nothing to undo"
+                        }
+                        style={{
+                          padding: "4px 8px",
+                          borderRadius: "4px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: expHistory.undoStack.length > 0 ? "#1e293b" : "#94a3b8",
+                          fontSize: "11.5px",
+                          fontWeight: 600,
+                          cursor: expHistory.undoStack.length > 0 ? "pointer" : "not-allowed",
+                        }}
+                      >
+                        Undo
+                      </button>
+                      <button
+                        type="button"
+                        disabled={expHistory.redoStack.length === 0}
+                        onClick={handleExpRedo}
+                        title={
+                          expHistory.redoStack.length > 0
+                            ? `Redo: ${expHistory.redoStack[expHistory.redoStack.length - 1].label} (Ctrl+Y)`
+                            : "Nothing to redo"
+                        }
+                        style={{
+                          padding: "4px 8px",
+                          borderRadius: "4px",
+                          border: "1px solid #cbd5e1",
+                          background: "#ffffff",
+                          color: expHistory.redoStack.length > 0 ? "#1e293b" : "#94a3b8",
+                          fontSize: "11.5px",
+                          fontWeight: 600,
+                          cursor: expHistory.redoStack.length > 0 ? "pointer" : "not-allowed",
+                        }}
+                      >
+                        Redo
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setCopyExpensesModalState({
+                          isOpen: true,
+                          initialSourceMode: "month",
+                          initialSourceFyIdx: selectedFyIdx,
+                          initialSourceMonthIdx: 0,
+                          initialTargetFyIdx: selectedFyIdx,
+                          initialTargetMonthIndices: null,
+                        })
+                      }
+                      style={{
+                        padding: "4px 9px",
+                        borderRadius: "4px",
+                        border: "1px solid #93c5fd",
+                        background: "#eff6ff",
+                        color: "#1d4ed8",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Copy expenses
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setPullCurrentExpensesOpen(true)}
+                      style={{
+                        padding: "4px 9px",
+                        borderRadius: "4px",
+                        border: "1px solid #cbd5e1",
+                        background: "#ffffff",
+                        color: "#1e293b",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Pull current expenses
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setPullPrevFyOpen(true)}
+                      style={{
+                        padding: "4px 9px",
+                        borderRadius: "4px",
+                        border: "1px solid #0f766e",
+                        background: "#f0fdfa",
+                        color: "#115e59",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Pull previous FY actuals
+                    </button>
+                  </>
+                )}
+
                 <DeferredSearchInput
                   type="text"
                   placeholder="Search expenses..."
@@ -2756,7 +3789,7 @@ export default function BudgetView({
                     border: "1px solid #cbd5e1",
                     fontSize: "12px",
                     outline: "none",
-                    width: "160px",
+                    width: "150px",
                   }}
                 />
                 <button
@@ -2778,138 +3811,342 @@ export default function BudgetView({
               </div>
             </div>
 
+            {expensesOpen && copiedExpColumn && (
+              <div
+                style={{
+                  padding: "7px 18px",
+                  background: "#eff6ff",
+                  borderBottom: "1px solid #bfdbfe",
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                  fontSize: "12px",
+                  color: "#1d4ed8",
+                }}
+              >
+                <span>
+                  Copied column: <strong>{copiedExpColumn.label}</strong> ({fyConfigs[copiedExpColumn.fyIdx]?.label || `FY${copiedExpColumn.fyIdx + 1}`}). Click any month column header below to paste into that month.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCopiedExpColumn(null)}
+                  style={{ background: "none", border: "none", color: "#1d4ed8", fontWeight: 700, cursor: "pointer" }}
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+
             {/* Content Table */}
             {expensesOpen && (
-              <div style={{ overflowX: "auto" }}>
-                <table
-                  style={{
-                    width: "100%",
-                    borderCollapse: "collapse",
-                    fontSize: "12px",
-                    fontFamily: "var(--font-pulse-sans)",
-                  }}
-                >
-                  <thead>
-                    <tr style={{ background: "#334155", color: "#ffffff" }}>
-                      {isSysAdmin && <th style={{ padding: "8px 6px", width: "42px", textAlign: "center" }}>Row</th>}
-                      <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "260px" }}>Expense category</th>
-                      <th style={{ padding: "8px 6px", textAlign: "center", width: "70px" }}>Del %</th>
-                      {fyCols.map((cIdx) => (
+              <>
+                <div style={{ overflowX: "auto" }}>
+                  <table
+                    style={{
+                      width: "100%",
+                      borderCollapse: "collapse",
+                      fontSize: "12px",
+                      fontFamily: "var(--font-pulse-sans)",
+                    }}
+                  >
+                    <thead>
+                      <tr style={{ background: "#334155", color: "#ffffff" }}>
+                        {isSysAdmin && <th style={{ padding: "8px 6px", width: "42px", textAlign: "center" }}>Row</th>}
+                        <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "240px" }}>Expense category</th>
+                        <th style={{ padding: "8px 6px", textAlign: "center", width: "70px" }}>Del %</th>
+                        {fyCols.map((cIdx, mIdx) => {
+                          const mLbl = row0[cIdx]?.v || `M${mIdx + 1}`;
+                          return (
+                            <th
+                              key={cIdx}
+                              onClick={(e) => {
+                                if (!isAdmin) return;
+                                e.stopPropagation();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                setExpCellCtxMenu(null);
+                                setExpColMenu({
+                                  fyIdx: selectedFyIdx,
+                                  monthIdx: mIdx,
+                                  colIdx: cIdx,
+                                  label: mLbl,
+                                  left: Math.min(rect.left, window.innerWidth - 230),
+                                  top: rect.bottom + 4,
+                                });
+                              }}
+                              title={isAdmin ? "Click for copy & paste month actions" : undefined}
+                              style={{
+                                padding: "8px 6px",
+                                textAlign: "right",
+                                minWidth: "80px",
+                                borderLeft: "1px solid #475569",
+                                cursor: isAdmin ? "pointer" : "default",
+                                userSelect: "none",
+                              }}
+                            >
+                              <span style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
+                                <span>{mLbl}</span>
+                                {isAdmin && <span style={{ fontSize: "9px", opacity: 0.75 }}>▾</span>}
+                              </span>
+                            </th>
+                          );
+                        })}
                         <th
-                          key={cIdx}
                           style={{
-                            padding: "8px 6px",
+                            padding: "8px 8px",
                             textAlign: "right",
-                            minWidth: "75px",
+                            minWidth: "90px",
+                            background: "#1e293b",
                             borderLeft: "1px solid #475569",
                           }}
                         >
-                          {row0[cIdx]?.v || `M${cIdx}`}
+                          Total
                         </th>
-                      ))}
-                      <th
-                        style={{
-                          padding: "8px 8px",
-                          textAlign: "right",
-                          minWidth: "85px",
-                          background: "#1e293b",
-                          borderLeft: "1px solid #475569",
-                        }}
-                      >
-                        Total
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredExpenseRows.map(({ sheetRow, row, hasContent }) => {
-                      const name = row[0]?.v || "";
-                      const delPct = row[4]?.v || "";
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredExpenseRows.map(({ sheetRow, row, hasContent }) => {
+                        const name = row[0]?.v || "";
+                        const delPct = row[4]?.v || "";
+                        const liveRowTotal = fyCols.reduce((s, cIdx) => s + parseNum(row[cIdx]?.v), 0);
 
-                      return (
-                        <tr
-                          key={sheetRow}
-                          style={{
-                            borderBottom: "1px solid #f1f5f9",
-                            background: hasContent ? "#ffffff" : "#fafafa",
-                          }}
-                        >
-                          {isSysAdmin && (
-                            <td style={{ padding: "5px 4px", textAlign: "center", color: "#94a3b8", background: "#f8fafc" }}>
-                              {sheetRow}
-                            </td>
-                          )}
-
-                          {/* Expense Name */}
-                          <EditableGridCell
-                            sheetRow={sheetRow}
-                            colIdx={0}
-                            value={name}
-                            align="left"
-                            editableOpts={getEditableOpts(sheetRow, 0, name)}
-                            note={row[0]?.note || ""}
-                            onNoteClick={() =>
-                              handleOpenNoteModal(sheetRow, 0, `Cell note: ${name || "Expense"} (Name)`, `Row ${sheetRow}, Col A`)
-                            }
-                          />
-
-                          {/* Del % */}
-                          <EditableGridCell
-                            sheetRow={sheetRow}
-                            colIdx={4}
-                            value={delPct}
-                            align="center"
-                            isPercent={true}
-                            editableOpts={getEditableOpts(sheetRow, 4, delPct)}
-                            note={row[4]?.note || ""}
-                            onNoteClick={() =>
-                              handleOpenNoteModal(sheetRow, 4, `Cell note: ${name || "Expense"} (Delivery %)`, `Row ${sheetRow}, Col E`)
-                            }
-                          />
-
-                          {/* Monthly Columns (Editable) */}
-                          {fyCols.map((cIdx, mIdx) => {
-                            const cell = row[cIdx];
-                            const opts = getEditableOpts(sheetRow, cIdx, cell?.v);
-                            return (
-                              <EditableGridCell
-                                key={cIdx}
-                                sheetRow={sheetRow}
-                                colIdx={cIdx}
-                                value={cell?.v}
-                                align="right"
-                                isCurrency={true}
-                                editableOpts={opts}
-                                note={cell?.note || ""}
-                                onNoteClick={() =>
-                                  handleOpenNoteModal(
-                                    sheetRow,
-                                    cIdx,
-                                    `Cell note: ${name || "Expense"}`,
-                                    `${monthHeaders[mIdx] || `Month ${mIdx + 1}`} (Row ${sheetRow}, Col ${colIndexToLetter(cIdx + 1)})`
-                                  )
-                                }
-                              />
-                            );
-                          })}
-
-                          {/* FY Total */}
-                          <td
+                        return (
+                          <tr
+                            key={sheetRow}
                             style={{
-                              padding: "5px 8px",
-                              textAlign: "right",
-                              fontWeight: 700,
-                              background: "#f8fafc",
-                              borderLeft: "1px solid #e2e8f0",
+                              borderBottom: "1px solid #f1f5f9",
+                              background: hasContent ? "#ffffff" : "#fafafa",
                             }}
                           >
-                            {row[totalCol]?.v || ""}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                            {isSysAdmin && (
+                              <td style={{ padding: "5px 4px", textAlign: "center", color: "#94a3b8", background: "#f8fafc" }}>
+                                {sheetRow}
+                              </td>
+                            )}
+
+                            {/* Expense Name */}
+                            <EditableGridCell
+                              sheetRow={sheetRow}
+                              colIdx={0}
+                              value={name}
+                              align="left"
+                              editableOpts={getEditableOpts(sheetRow, 0, name)}
+                              note={row[0]?.note || ""}
+                              onNoteClick={() =>
+                                handleOpenNoteModal(sheetRow, 0, `Cell note: ${name || "Expense"} (Name)`, `Row ${sheetRow}, Col A`)
+                              }
+                            />
+
+                            {/* Del % */}
+                            <EditableGridCell
+                              sheetRow={sheetRow}
+                              colIdx={4}
+                              value={delPct}
+                              align="center"
+                              isPercent={true}
+                              editableOpts={getEditableOpts(sheetRow, 4, delPct)}
+                              note={row[4]?.note || ""}
+                              onNoteClick={() =>
+                                handleOpenNoteModal(sheetRow, 4, `Cell note: ${name || "Expense"} (Delivery %)`, `Row ${sheetRow}, Col E`)
+                              }
+                            />
+
+                            {/* Monthly Columns (Editable with selection, copy/paste, context menu & drag-fill) */}
+                            {fyCols.map((cIdx, mIdx) => {
+                              const cell = row[cIdx];
+                              const opts = getEditableOpts(sheetRow, cIdx, cell?.v);
+                              const isSel = selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === cIdx;
+                              const isFillTarget = (() => {
+                                if (!fillDragState) return false;
+                                const d = fillDragState;
+                                const rSpan = Math.abs(d.targetRow - d.startRow);
+                                const cSpan = Math.abs(d.targetMIdx - d.startMIdx);
+                                if (cSpan >= rSpan) {
+                                  return (
+                                    sheetRow === d.startRow &&
+                                    mIdx >= Math.min(d.startMIdx, d.targetMIdx) &&
+                                    mIdx <= Math.max(d.startMIdx, d.targetMIdx)
+                                  );
+                                }
+                                const visRows = filteredExpenseRows.map((x) => x.sheetRow);
+                                const sP = visRows.indexOf(d.startRow);
+                                const tP = visRows.indexOf(d.targetRow);
+                                const curP = visRows.indexOf(sheetRow);
+                                return (
+                                  cIdx === d.startCol &&
+                                  sP !== -1 &&
+                                  tP !== -1 &&
+                                  curP >= Math.min(sP, tP) &&
+                                  curP <= Math.max(sP, tP)
+                                );
+                              })();
+
+                              return (
+                                <EditableGridCell
+                                  key={cIdx}
+                                  sheetRow={sheetRow}
+                                  colIdx={cIdx}
+                                  value={cell?.v}
+                                  align="right"
+                                  isCurrency={true}
+                                  editableOpts={opts}
+                                  note={cell?.note || ""}
+                                  isSelected={isSel}
+                                  isInFillRange={isFillTarget}
+                                  onSelectCell={() => {
+                                    setSelectedExpCell({ sheetRow, colIdx: cIdx });
+                                    setExpColMenu(null);
+                                    setExpCellCtxMenu(null);
+                                  }}
+                                  onContextMenu={(e) => {
+                                    if (!isAdmin) return;
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    setSelectedExpCell({ sheetRow, colIdx: cIdx });
+                                    setExpColMenu(null);
+                                    setExpCellCtxMenu({
+                                      sheetRow,
+                                      colIdx: cIdx,
+                                      mIdx,
+                                      value: parseNum(cell?.v),
+                                      name: name || "Expense",
+                                      left: Math.min(e.clientX, window.innerWidth - 230),
+                                      top: Math.min(e.clientY, window.innerHeight - 220),
+                                    });
+                                  }}
+                                  onMouseEnterCell={() => {
+                                    if (!fillDragRef.current) return;
+                                    const updated = { ...fillDragRef.current, targetRow: sheetRow, targetCol: cIdx, targetMIdx: mIdx };
+                                    fillDragRef.current = updated;
+                                    setFillDragState(updated);
+                                  }}
+                                  fillHandleProps={
+                                    isAdmin && isSel && !opts?.isEditing
+                                      ? {
+                                          onMouseDown: (e) => {
+                                            e.stopPropagation();
+                                            e.preventDefault();
+                                            const drag = {
+                                              startRow: sheetRow,
+                                              startCol: cIdx,
+                                              startMIdx: mIdx,
+                                              targetRow: sheetRow,
+                                              targetCol: cIdx,
+                                              targetMIdx: mIdx,
+                                              value: parseNum(cell?.v),
+                                            };
+                                            fillDragRef.current = drag;
+                                            setFillDragState(drag);
+                                          },
+                                        }
+                                      : null
+                                  }
+                                  onNoteClick={() =>
+                                    handleOpenNoteModal(
+                                      sheetRow,
+                                      cIdx,
+                                      `Cell note: ${name || "Expense"}`,
+                                      `${monthHeaders[mIdx] || `Month ${mIdx + 1}`} (Row ${sheetRow}, Col ${colIndexToLetter(cIdx + 1)})`
+                                    )
+                                  }
+                                />
+                              );
+                            })}
+
+                            {/* Live FY Total */}
+                            <td
+                              style={{
+                                padding: "5px 8px",
+                                textAlign: "right",
+                                fontWeight: 700,
+                                background: "#f8fafc",
+                                borderLeft: "1px solid #e2e8f0",
+                                fontVariantNumeric: "tabular-nums",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {hasContent || liveRowTotal !== 0 ? formatMoney(liveRowTotal) : ""}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Inline Add Expense Category Bar */}
+                {isAdmin && (
+                  <form
+                    onSubmit={handleAddExpenseCategory}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "10px",
+                      padding: "10px 18px",
+                      background: "#f8fafc",
+                      borderTop: "1px solid #e2e8f0",
+                    }}
+                  >
+                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>
+                      Add expense category:
+                    </span>
+                    <input
+                      type="text"
+                      value={newExpCatName}
+                      onChange={(e) => setNewExpCatName(e.target.value)}
+                      placeholder="Category name..."
+                      maxLength={150}
+                      style={{
+                        padding: "5px 9px",
+                        borderRadius: "5px",
+                        border: "1px solid #cbd5e1",
+                        fontSize: "12.5px",
+                        minWidth: "220px",
+                        background: "#ffffff",
+                      }}
+                    />
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                      <span>Delivery %:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={newExpDelPct}
+                        onChange={(e) => setNewExpDelPct(e.target.value)}
+                        style={{
+                          width: "64px",
+                          padding: "5px 6px",
+                          borderRadius: "5px",
+                          border: "1px solid #cbd5e1",
+                          fontSize: "12.5px",
+                          textAlign: "right",
+                          background: "#ffffff",
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={addingExpCat || !newExpCatName.trim()}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "5px",
+                        border: "none",
+                        background: newExpCatName.trim() ? "#334155" : "#94a3b8",
+                        color: "#ffffff",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: newExpCatName.trim() && !addingExpCat ? "pointer" : "not-allowed",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                      }}
+                    >
+                      {addingExpCat && <Spinner size={12} color="#ffffff" />}
+                      <span>Add category</span>
+                    </button>
+                  </form>
+                )}
+              </>
             )}
           </div>
         </div>
@@ -3109,6 +4346,333 @@ export default function BudgetView({
           if (typeof actionFn === "function") actionFn();
         }}
       />
+
+      {/* Column Header Action Menu (Other expenses) */}
+      {expColMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "fixed",
+            left: `${expColMenu.left}px`,
+            top: `${expColMenu.top}px`,
+            background: "#ffffff",
+            border: "1px solid #cbd5e1",
+            borderRadius: "8px",
+            boxShadow: "0 10px 25px rgba(0,0,0,0.16)",
+            zIndex: 9998,
+            minWidth: "220px",
+            padding: "5px 0",
+            fontSize: "12.5px",
+          }}
+        >
+          <div style={{ padding: "5px 12px", fontSize: "11px", fontWeight: 700, color: "#64748b", borderBottom: "1px solid #f1f5f9" }}>
+            {expColMenu.label} ({activeFyLabel})
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const valuesByRow = {};
+              for (let r = 149; r <= 251; r++) {
+                const row = matrix[r - 1];
+                if (row && String(row[0]?.v || "").trim()) {
+                  valuesByRow[r] = parseNum(row[expColMenu.colIdx]?.v);
+                }
+              }
+              setCopiedExpColumn({
+                fyIdx: expColMenu.fyIdx,
+                monthIdx: expColMenu.monthIdx,
+                label: expColMenu.label,
+                valuesByRow,
+              });
+              setExpColMenu(null);
+            }}
+            style={{ width: "100%", textAlign: "left", padding: "7px 12px", background: "none", border: "none", cursor: "pointer", color: "#1e293b" }}
+          >
+            Copy {expColMenu.label} column
+          </button>
+          <button
+            type="button"
+            disabled={!copiedExpColumn}
+            onClick={() => {
+              if (!copiedExpColumn) return;
+              const plan = computeBudgetExpenseBulkCopyPlan({
+                matrix,
+                fyConfigs,
+                row0,
+                sourceMode: "month",
+                sourceFyIdx: copiedExpColumn.fyIdx,
+                sourceMonthIdx: copiedExpColumn.monthIdx,
+                targetFyIdx: expColMenu.fyIdx,
+                targetMonthIndices: [expColMenu.monthIdx],
+                categoryScope: expensesFilter,
+                overwriteMode: "overwrite",
+                overrideValuesByRow: copiedExpColumn.valuesByRow,
+              });
+              applyExpenseChangesWithHistory(
+                plan.changes,
+                `Pasted ${copiedExpColumn.label} into ${expColMenu.label}`
+              );
+              setExpColMenu(null);
+            }}
+            style={{
+              width: "100%",
+              textAlign: "left",
+              padding: "7px 12px",
+              background: "none",
+              border: "none",
+              cursor: copiedExpColumn ? "pointer" : "not-allowed",
+              color: copiedExpColumn ? "#0047AB" : "#94a3b8",
+              fontWeight: copiedExpColumn ? 600 : 400,
+            }}
+          >
+            {copiedExpColumn ? `Paste ${copiedExpColumn.label} here` : "Paste copied column"}
+          </button>
+          <button
+            type="button"
+            disabled={expColMenu.monthIdx >= 11}
+            onClick={() => {
+              const targetIndices = Array.from({ length: 11 - expColMenu.monthIdx }, (_, i) => expColMenu.monthIdx + 1 + i);
+              const plan = computeBudgetExpenseBulkCopyPlan({
+                matrix,
+                fyConfigs,
+                row0,
+                sourceMode: "month",
+                sourceFyIdx: expColMenu.fyIdx,
+                sourceMonthIdx: expColMenu.monthIdx,
+                targetFyIdx: expColMenu.fyIdx,
+                targetMonthIndices: targetIndices,
+                categoryScope: expensesFilter,
+                overwriteMode: "overwrite",
+              });
+              applyExpenseChangesWithHistory(plan.changes, `Filled ${expColMenu.label} right through ${activeFyLabel}`);
+              setExpColMenu(null);
+            }}
+            style={{
+              width: "100%",
+              textAlign: "left",
+              padding: "7px 12px",
+              background: "none",
+              border: "none",
+              cursor: expColMenu.monthIdx < 11 ? "pointer" : "not-allowed",
+              color: expColMenu.monthIdx < 11 ? "#1e293b" : "#94a3b8",
+            }}
+          >
+            Fill right to end of {activeFyLabel}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setCopyExpensesModalState({
+                isOpen: true,
+                initialSourceMode: "month",
+                initialSourceFyIdx: expColMenu.fyIdx,
+                initialSourceMonthIdx: expColMenu.monthIdx,
+                initialTargetFyIdx: expColMenu.fyIdx,
+                initialTargetMonthIndices: null,
+              });
+              setExpColMenu(null);
+            }}
+            style={{ width: "100%", textAlign: "left", padding: "7px 12px", background: "none", border: "none", cursor: "pointer", color: "#1e293b", borderTop: "1px solid #f1f5f9" }}
+          >
+            Copy to other months...
+          </button>
+        </div>
+      )}
+
+      {/* Right-Click Context Menu on Expense Cells */}
+      {expCellCtxMenu && (
+        <div
+          onClick={(e) => e.stopPropagation()}
+          style={{
+            position: "fixed",
+            left: `${expCellCtxMenu.left}px`,
+            top: `${expCellCtxMenu.top}px`,
+            background: "#ffffff",
+            border: "1px solid #cbd5e1",
+            borderRadius: "8px",
+            boxShadow: "0 10px 25px rgba(0,0,0,0.16)",
+            zIndex: 9998,
+            minWidth: "220px",
+            padding: "5px 0",
+            fontSize: "12.5px",
+          }}
+        >
+          <div style={{ padding: "5px 12px", fontSize: "11px", fontWeight: 700, color: "#64748b", borderBottom: "1px solid #f1f5f9" }}>
+            {expCellCtxMenu.name} · {monthHeaders[expCellCtxMenu.mIdx] || `M${expCellCtxMenu.mIdx + 1}`}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setExpClipboard({ value: expCellCtxMenu.value });
+              setExpCellCtxMenu(null);
+            }}
+            style={{ width: "100%", textAlign: "left", padding: "7px 12px", background: "none", border: "none", cursor: "pointer", color: "#1e293b" }}
+          >
+            Copy amount ({formatMoney(expCellCtxMenu.value)})
+          </button>
+          <button
+            type="button"
+            disabled={!expClipboard}
+            onClick={() => {
+              if (!expClipboard) return;
+              applyExpenseChangesWithHistory(
+                [{ sheetRow: expCellCtxMenu.sheetRow, colIdx: expCellCtxMenu.colIdx, value: expClipboard.value }],
+                "Pasted expense amount"
+              );
+              setExpCellCtxMenu(null);
+            }}
+            style={{
+              width: "100%",
+              textAlign: "left",
+              padding: "7px 12px",
+              background: "none",
+              border: "none",
+              cursor: expClipboard ? "pointer" : "not-allowed",
+              color: expClipboard ? "#0047AB" : "#94a3b8",
+            }}
+          >
+            Paste amount
+          </button>
+          <button
+            type="button"
+            disabled={expCellCtxMenu.mIdx >= 11}
+            onClick={() => {
+              const changes = fyCols
+                .slice(expCellCtxMenu.mIdx + 1)
+                .map((cIdx) => ({ sheetRow: expCellCtxMenu.sheetRow, colIdx: cIdx, value: expCellCtxMenu.value }));
+              applyExpenseChangesWithHistory(changes, `Filled ${expCellCtxMenu.name} right in ${activeFyLabel}`);
+              setExpCellCtxMenu(null);
+            }}
+            style={{
+              width: "100%",
+              textAlign: "left",
+              padding: "7px 12px",
+              background: "none",
+              border: "none",
+              cursor: expCellCtxMenu.mIdx < 11 ? "pointer" : "not-allowed",
+              color: expCellCtxMenu.mIdx < 11 ? "#1e293b" : "#94a3b8",
+            }}
+          >
+            Fill right in {activeFyLabel}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const changes = fyCols.map((cIdx) => ({
+                sheetRow: expCellCtxMenu.sheetRow,
+                colIdx: cIdx,
+                value: expCellCtxMenu.value,
+              }));
+              applyExpenseChangesWithHistory(changes, `Applied amount to all 12 months for ${expCellCtxMenu.name}`);
+              setExpCellCtxMenu(null);
+            }}
+            style={{ width: "100%", textAlign: "left", padding: "7px 12px", background: "none", border: "none", cursor: "pointer", color: "#1e293b" }}
+          >
+            Apply to all 12 months ({activeFyLabel})
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              const { sheetRow, colIdx, name, mIdx } = expCellCtxMenu;
+              setExpCellCtxMenu(null);
+              handleOpenNoteModal(
+                sheetRow,
+                colIdx,
+                `Cell note: ${name}`,
+                `${monthHeaders[mIdx] || `Month ${mIdx + 1}`} (Row ${sheetRow}, Col ${colIndexToLetter(colIdx + 1)})`
+              );
+            }}
+            style={{ width: "100%", textAlign: "left", padding: "7px 12px", background: "none", border: "none", cursor: "pointer", color: "#1e293b", borderTop: "1px solid #f1f5f9" }}
+          >
+            Add or edit note
+          </button>
+        </div>
+      )}
+
+      {/* New Salary & Expense Feature Modals */}
+      {canViewSalaries && (
+        <>
+          <PullEmployeesModal
+            isOpen={pullEmployeesOpen}
+            onClose={() => setPullEmployeesOpen(false)}
+            selectedClient={selectedClient}
+            selectedFyIdx={selectedFyIdx}
+            activeFyLabel={activeFyLabel}
+            formatMoney2={formatMoney2}
+            isSysAdmin={isSysAdmin}
+            onApplied={(data) =>
+              handleServerPayloadApplied(
+                data,
+                `Synced employees (${data?.updatedCount || 0} updated, ${data?.addedCount || 0} added)`
+              )
+            }
+          />
+
+          <SalaryIncreasesModal
+            isOpen={salaryIncreasesOpen}
+            onClose={() => setSalaryIncreasesOpen(false)}
+            selectedClient={selectedClient}
+            employees={activeSalaryEmployees}
+            rules={salaryIncreaseRules}
+            payrollTaxTable={payrollTaxTable}
+            currencySymbol={currencySymbol}
+            formatMoney2={formatMoney2}
+            onSaved={(data) => handleServerPayloadApplied(data, "Saved planned salary increase rules")}
+          />
+        </>
+      )}
+
+      <BudgetCopyExpensesModal
+        isOpen={copyExpensesModalState.isOpen}
+        onClose={() => setCopyExpensesModalState((prev) => ({ ...prev, isOpen: false }))}
+        matrix={matrix}
+        fyConfigs={fyConfigs}
+        row0={row0}
+        selectedFyIdx={selectedFyIdx}
+        initialSourceMode={copyExpensesModalState.initialSourceMode}
+        initialSourceFyIdx={copyExpensesModalState.initialSourceFyIdx}
+        initialSourceMonthIdx={copyExpensesModalState.initialSourceMonthIdx}
+        initialTargetFyIdx={copyExpensesModalState.initialTargetFyIdx}
+        initialTargetMonthIndices={copyExpensesModalState.initialTargetMonthIndices}
+        formatMoney={formatMoney}
+        onApplyCopy={(plan, summaryLabel, switchToFyIdx) => {
+          applyExpenseChangesWithHistory(plan.changes, summaryLabel);
+          if (switchToFyIdx !== null && switchToFyIdx !== undefined) {
+            setSelectedFyIdx(switchToFyIdx);
+          }
+        }}
+      />
+
+      <PullCurrentExpensesModal
+        isOpen={pullCurrentExpensesOpen}
+        onClose={() => setPullCurrentExpensesOpen(false)}
+        selectedClient={selectedClient}
+        selectedFyIdx={selectedFyIdx}
+        activeFyLabel={activeFyLabel}
+        formatMoney={formatMoney}
+        onApplied={(data) =>
+          handleServerPayloadApplied(
+            data,
+            `Pulled ${(data?.updatedCount || 0) + (data?.addedCount || 0)} expense categories into ${activeFyLabel}`
+          )
+        }
+      />
+
+      <PullPrevFyActualsModal
+        isOpen={pullPrevFyOpen}
+        onClose={() => setPullPrevFyOpen(false)}
+        selectedClient={selectedClient}
+        selectedFyIdx={selectedFyIdx}
+        activeFyLabel={activeFyLabel}
+        currencySymbol={currencySymbol}
+        formatMoney={formatMoney}
+        onApplied={(data) =>
+          handleServerPayloadApplied(
+            data,
+            `Applied monthly budget averages to ${(data?.updatedCount || 0) + (data?.addedCount || 0)} expense categories in ${activeFyLabel}`
+          )
+        }
+      />
     </div>
   );
 }
@@ -3217,15 +4781,17 @@ function EditableBudgetCell({
 // SUB-SECTIONS GRID CELL COMPONENT
 // ─────────────────────────────────────────────────────────────────────────────
 function EditableGridCell({
-  sheetRow,
-  colIdx,
   value,
   align = "left",
-  isCurrency = false,
-  isPercent = false,
   editableOpts,
   note = "",
   onNoteClick,
+  isSelected = false,
+  isInFillRange = false,
+  onSelectCell,
+  onContextMenu,
+  onMouseEnterCell,
+  fillHandleProps = null,
 }) {
   if (!editableOpts || !editableOpts.isEditable) {
     return (
@@ -3283,30 +4849,68 @@ function EditableGridCell({
     );
   }
 
+  const defaultBg = isInFillRange
+    ? "#dbeafe"
+    : isSelected
+      ? "#eff6ff"
+      : value
+        ? "transparent"
+        : "#fafafa";
+
   return (
     <td
-      onClick={onStartEdit}
-      title="Click to edit"
+      onClick={() => {
+        if (onSelectCell) {
+          if (isSelected) onStartEdit();
+          else onSelectCell();
+        } else {
+          onStartEdit();
+        }
+      }}
+      onDoubleClick={onSelectCell ? onStartEdit : undefined}
+      onContextMenu={onContextMenu}
+      onMouseEnter={(e) => {
+        onMouseEnterCell?.();
+        if (!isInFillRange && !isSelected) {
+          e.currentTarget.style.backgroundColor = "#eff6ff";
+        }
+      }}
+      onMouseLeave={(e) => {
+        e.currentTarget.style.backgroundColor = defaultBg;
+      }}
+      title={onSelectCell ? "Click to select, double-click or press Enter to edit" : "Click to edit"}
       style={{
         position: "relative",
         padding: "5px 8px",
         textAlign: align,
         fontSize: "12px",
         borderRight: "1px solid #f1f5f9",
+        outline: isSelected ? "2px solid #2563eb" : isInFillRange ? "1px dashed #2563eb" : "none",
+        outlineOffset: "-2px",
         cursor: "pointer",
         whiteSpace: "nowrap",
-        background: value ? "transparent" : "#fafafa",
+        background: defaultBg,
         transition: "background 0.1s ease",
-      }}
-      onMouseEnter={(e) => {
-        e.currentTarget.style.backgroundColor = "#eff6ff";
-      }}
-      onMouseLeave={(e) => {
-        e.currentTarget.style.backgroundColor = value ? "transparent" : "#fafafa";
       }}
     >
       {value ?? ""}
       <CellNoteIndicator note={note} onClick={onNoteClick} showAddOnHover={Boolean(editableOpts?.isEditable)} />
+      {fillHandleProps && (
+        <span
+          {...fillHandleProps}
+          title="Drag across months or categories to fill"
+          style={{
+            position: "absolute",
+            right: 0,
+            bottom: 0,
+            width: "7px",
+            height: "7px",
+            background: "#2563eb",
+            cursor: "crosshair",
+            zIndex: 2,
+          }}
+        />
+      )}
     </td>
   );
 }

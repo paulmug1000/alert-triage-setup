@@ -905,16 +905,19 @@ export function extractTypedKeyInfoFromGrids({
     }
     : existing.crm_connection_config || {};
 
-  // Portal feature flags (`KeyInfo!B143:B148`)
+  // Portal feature flags (`KeyInfo!B143:B148` + DB-only portal flags)
   const existingPortalFlags = existing.portal_feature_flags || {};
   const portalFeatureFlags = hasAnyGrid
     ? {
+      ...existingPortalFlags,
       showStaffCostsRatio: cell(143, "B") || existingPortalFlags.showStaffCostsRatio || "Yes",
       showCashMenu: cell(144, "B") || existingPortalFlags.showCashMenu || "Yes",
       showBudget: cell(145, "B") || existingPortalFlags.showBudget || "Yes",
       showCashflowChart: cell(146, "B") || existingPortalFlags.showCashflowChart || "Yes",
       showLast12MonthsChart: cell(147, "B") || existingPortalFlags.showLast12MonthsChart || "Yes",
       showTrendlines: cell(148, "B") || existingPortalFlags.showTrendlines || "Yes",
+      showLeadSourceAnalysis:
+        String(existingPortalFlags.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
     }
     : existingPortalFlags;
 

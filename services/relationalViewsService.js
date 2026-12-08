@@ -1843,43 +1843,30 @@ export async function saveCashflowReconCellsDirect({
   });
   const structuralRequests = [];
   if (Array.isArray(resolvedBgChanges) && resolvedBgChanges.length > 0) {
-    let finCfgRes = null;
-    try {
-      finCfgRes = await supabase
-        .from("pulse_financial_configs")
-        .select("tab_meta")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle();
-    } catch { }
-    const prevMeta = finCfgRes?.data?.tab_meta && typeof finCfgRes.data.tab_meta === "object" ? finCfgRes.data.tab_meta : {};
+    const { loadTenantFinancialTabMeta, patchTenantFinancialTabMeta } = await import("./stage6SchemaStatus.js");
+    const finCfg = await loadTenantFinancialTabMeta(sbCtx, { supabase }).catch(() => ({ tab_meta: {} }));
+    const prevMeta = finCfg?.tab_meta && typeof finCfg.tab_meta === "object" ? finCfg.tab_meta : {};
     const seedNotesGrid = {
       ...(prevMeta.Cash?.notes_grid && typeof prevMeta.Cash.notes_grid === "object" ? prevMeta.Cash.notes_grid : {}),
       ...(bp?.notes_grid && typeof bp.notes_grid === "object" ? bp.notes_grid : {}),
     };
     const nextNotesGrid = applyCashResolvedBgToNotesGrid_(seedNotesGrid, resolvedBgChanges);
-    if (!sbCtx.gridStorageRetired && sbCtx.phase9CalcMode !== "pure_relational") {
-      const { saveVirtualTabGrid_ } = await import("./masterEngineService.js");
-      await saveVirtualTabGrid_(sbCtx, "client", "Cash", cashValuesGrid, cashFormulasGrid, nextNotesGrid, {
-        notesLoaded: true,
-      });
-    }
     try {
-      if (finCfgRes && !finCfgRes.error) {
-        const nextTabMeta = {
-          ...prevMeta,
-          Cash: {
-            ...(prevMeta.Cash && typeof prevMeta.Cash === "object" ? prevMeta.Cash : {}),
-            notes_grid: nextNotesGrid,
-            updated_at: new Date().toISOString(),
+      await patchTenantFinancialTabMeta(
+        sbCtx,
+        {
+          tab_meta: {
+            Cash: {
+              ...(prevMeta.Cash && typeof prevMeta.Cash === "object" ? prevMeta.Cash : {}),
+              notes_grid: nextNotesGrid,
+              updated_at: new Date().toISOString(),
+            },
           },
-        };
-        await supabase
-          .from("pulse_financial_configs")
-          .update({ tab_meta: nextTabMeta, updated_at: new Date().toISOString() })
-          .eq("client_id", sbCtx.clientId);
-        const { invalidateClientRelationalFinancialsCache } = await import("./relationalFinancialsService.js");
-        invalidateClientRelationalFinancialsCache(sbCtx.clientName);
-      }
+        },
+        { supabase, clientName: sbCtx.clientName }
+      );
+      const { invalidateClientRelationalFinancialsCache } = await import("./relationalFinancialsService.js");
+      invalidateClientRelationalFinancialsCache(sbCtx.clientName);
     } catch { }
     for (const ch of resolvedBgChanges) {
       const rNum = parseInt(ch?.rowNum, 10);

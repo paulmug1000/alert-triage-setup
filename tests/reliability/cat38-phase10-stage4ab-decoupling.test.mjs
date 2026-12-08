@@ -347,9 +347,9 @@ test("Stage4B.2: seedNewClientTemplatesToSupabase seeds pure-relational SQL tabl
   assert.equal(clientRow.metadata.stage1_read_mode, "pure_entity");
   assert.equal(clientRow.metadata.stage2_write_mode, "pure_entity");
   assert.equal(clientRow.metadata.stage3_automator_mode, "pure_entity");
-  assert.ok(h.supabase.__getRows("tenant_key_info").some((r) => r.client_id === clientId));
-  assert.ok(h.supabase.__getRows("pulse_master_sync_configs").some((r) => r.client_id === clientId));
-  assert.ok(h.supabase.__getRows("pulse_financial_configs").some((r) => r.client_id === clientId));
+  const seededTki = h.supabase.__getRows("tenant_key_info").find((r) => r.client_id === clientId);
+  assert.ok(seededTki, "tenant_key_info exists after pure-relational onboarding");
+  assert.ok(seededTki.connector_state && typeof seededTki.connector_state === "object", "connector_state initialized on tenant_key_info");
 
   // Verify Stage 2 status & Inspector work without pulse_client_tab_blueprints or master_sheet_grids
   const status = await getStage2Status(clientName);

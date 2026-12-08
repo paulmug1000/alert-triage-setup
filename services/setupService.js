@@ -30,6 +30,7 @@ import {
   seedNewClientTemplatesToSupabase,
 } from "./masterEngineService.js";
 import { mirrorAutomationFrequenciesToSyncSchedules } from "./masterSyncEngine.js";
+import { loadTenantConnectorConfig, patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
 
 export const TRACKER_SHEET_ID = "1tx4rRD55-W53-B9Z_kMAJjXMf0nrIE9CCczYXFR84co";
 export const REPORTING_CONTROL_SHEET_ID = "1uAJS6ZWn0o-GPU9Ea3DIVU9nzQoRnXrMfmBcQYHNJ_s";
@@ -1988,9 +1989,9 @@ export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
   if (ctx?.masterMode === "supabase" && (ctx?.phase9CalcMode === "pure_relational" || ctx?.gridStorageRetired) && ctx?.clientId) {
     const { loadTenantKeyInfo, excelSerialToYmd } = await import("./tenantKeyInfoService.js");
     const sb = getSupabaseAdmin();
-    const [tki, syncCfgRes, schedRes] = await Promise.all([
+    const [tki, syncCfg, schedRes] = await Promise.all([
       loadTenantKeyInfo(ctx.clientId),
-      sb ? sb.from("pulse_master_sync_configs").select("inv_app_list_meta").eq("client_id", ctx.clientId).maybeSingle() : Promise.resolve({ data: null }),
+      sb ? loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => null) : Promise.resolve(null),
       sb ? sb.from("sync_schedules").select("inv_freq, crm_freq, exp_freq").eq("client_id", ctx.clientId).maybeSingle() : Promise.resolve({ data: null }),
     ]);
     if (tki) {
@@ -2011,7 +2012,7 @@ export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
           formattedStart = `${String(ymd.day).padStart(2, "0")}/${String(ymd.month1).padStart(2, "0")}/${ymd.year}`;
         }
       }
-      const invMeta = syncCfgRes?.data?.inv_app_list_meta || {};
+      const invMeta = syncCfg?.inv_app_list_meta || {};
       const hdrF1 = Array.isArray(invMeta.headerRows) && invMeta.headerRows.length > 0 ? invMeta.headerRows[0]?.[5] : null;
       const invoiceNumberFormatting =
         String(tki.automation_config?.invoiceNumberFormatting || hdrF1 || "StripPre").trim() || "StripPre";
@@ -2210,14 +2211,10 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
 
     await upsertTenantKeyInfo(supaCtx, typedPatch, { supabase: sb });
 
-    // Keep pulse_master_sync_configs.inv_app_list_meta aligned when invoice number formatting changed
+    // Keep inv_app_list_meta aligned when invoice number formatting changed
     if (settings.invoiceNumberFormatting !== undefined) {
       try {
-        const { data: syncCfgData } = await sb
-          .from("pulse_master_sync_configs")
-          .select("client_id, inv_app_list_meta")
-          .eq("client_id", supaCtx.clientId)
-          .maybeSingle();
+        const syncCfgData = await loadTenantConnectorConfig(supaCtx, { supabase: sb }).catch(() => null);
         if (syncCfgData?.client_id) {
           const prevMeta = syncCfgData.inv_app_list_meta && typeof syncCfgData.inv_app_list_meta === "object"
             ? { ...syncCfgData.inv_app_list_meta }
@@ -2225,10 +2222,11 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
           const hdrRows = Array.isArray(prevMeta.headerRows) ? prevMeta.headerRows.map((r) => (Array.isArray(r) ? [...r] : [])) : [[]];
           if (!Array.isArray(hdrRows[0])) hdrRows[0] = [];
           hdrRows[0][5] = nextInvFmt;
-          await sb
-            .from("pulse_master_sync_configs")
-            .update({ inv_app_list_meta: { ...prevMeta, headerRows: hdrRows } })
-            .eq("client_id", supaCtx.clientId);
+          await patchTenantConnectorConfig(
+            supaCtx,
+            { inv_app_list_meta: { ...prevMeta, headerRows: hdrRows } },
+            { supabase: sb, clientName: targetClientName || supaCtx.clientName }
+          );
         }
       } catch (_) { }
     }

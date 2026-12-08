@@ -563,10 +563,12 @@ test("Cat39.7: syncExpenseTransactionBreakdownPureEntity preserves concurrently 
           .eq("sheet_row_num", 156);
 
         const nextConcurrentSeed = Array.from({ length: 235 }, () => ["", "", "", "", ""]);
-        await sb
-          .from("pulse_master_sync_configs")
-          .update({ pl_comp_meta: { seedColsAtoE: nextConcurrentSeed } })
-          .eq("client_id", fixture.clientId);
+        const { patchTenantConnectorConfig } = await import("../../services/stage6SchemaStatus.js");
+        await patchTenantConnectorConfig(
+          fixture.clientId,
+          { pl_comp_meta: { seedColsAtoE: nextConcurrentSeed } },
+          { supabase: sb, clientName: fixture.clientName }
+        );
       }
       return {
         categories: new Map([
@@ -587,8 +589,8 @@ test("Cat39.7: syncExpenseTransactionBreakdownPureEntity preserves concurrently 
   assert.equal(row156?.name, "Charitable And Political Donations", "Concurrently classified row 156 must survive background sync");
 
   // 2. Only "New Travel" should be in pl_comp_meta quarantine (Rent not re-quarantined, Charitable not resurrected)
-  const cfgRows = harness.supabase.__getRows("pulse_master_sync_configs");
-  const finalSeed = cfgRows[0]?.pl_comp_meta?.seedColsAtoE || [];
+  const tkiRows = harness.supabase.__getRows("tenant_key_info");
+  const finalSeed = tkiRows[0]?.connector_state?.pl_comp_meta?.seedColsAtoE || [];
   const quarantinedVals = [];
   for (let r0 = 179; r0 <= 228 && r0 < finalSeed.length; r0++) {
     const v = String(finalSeed[r0]?.[1] || "").trim();

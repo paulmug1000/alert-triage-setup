@@ -35,11 +35,7 @@ export {
   trimMasterCalcsGrid_,
   compactClientTabForStorage_,
   expandClientTabFromStorage_,
-  NATIVE_CONNECTOR_BYPASS_GRID_TABS,
-  getOrLoadVirtualTabGrid_,
-  getVirtualTabGridForWrite_,
   recomputeReconTabFormulasSync_,
-  saveVirtualTabGrid_,
   hashTabNameToSheetId_,
 } from "./masterEngineCore.js";
 export {

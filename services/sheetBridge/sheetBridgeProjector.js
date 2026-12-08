@@ -24,7 +24,6 @@ import {
 } from "../relationalJobsService.js";
 import {
   preloadClientRelationalInputsBundle,
-  reconstructRelationalTabFromBundle,
   projectEmployeesToSalariesGrid,
   projectOutgoingItemsToGrid,
   projectContractorEntriesToOutgNotesGrid,
@@ -33,6 +32,7 @@ import {
   projectCashAdjustmentsToGrid,
   parseBudgetTabToItems,
 } from "../relationalInputsService.js";
+import { reconstructBridgeInputsTabFromBundle as reconstructRelationalTabFromBundle } from "./sheetBridgeTabReconstructor.js";
 import {
   PHASE5_FINANCIAL_TABS,
   preloadClientRelationalFinancialsBundle,

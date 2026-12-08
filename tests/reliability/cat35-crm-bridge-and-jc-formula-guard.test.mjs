@@ -130,12 +130,8 @@ test("Cat35.1: loadConnectorContextState loads crm_excel_bridge_grid in pure_ent
   });
   assert.equal(res2.success, true);
 
-  const { data: savedCfg } = await harness.supabase
-    .from("pulse_master_sync_configs")
-    .select("crm_excel_bridge_grid")
-    .eq("client_id", f.clientId)
-    .maybeSingle();
-  const savedBridge = savedCfg?.crm_excel_bridge_grid || [];
+  const { loadExternalCrmGrid } = await import("../../services/nativeCrmPullService.js");
+  const savedBridge = await loadExternalCrmGrid(harness.supabase, f.clientId, "excel_bridge");
   assert.equal(savedBridge.length, 3);
   const uuidCol = savedBridge[0].indexOf("System ID (Do Not Edit)");
   assert.ok(uuidCol >= 0);
@@ -217,12 +213,8 @@ test("Cat35.2: loadConnectorContextState loads crm_google_bridge_grid in pure_en
   });
   assert.equal(res.success, true);
 
-  const { data: savedCfg } = await harness.supabase
-    .from("pulse_master_sync_configs")
-    .select("crm_google_bridge_grid")
-    .eq("client_id", f.clientId)
-    .maybeSingle();
-  const savedBridge = savedCfg?.crm_google_bridge_grid || [];
+  const { loadExternalCrmGrid } = await import("../../services/nativeCrmPullService.js");
+  const savedBridge = await loadExternalCrmGrid(harness.supabase, f.clientId, "google_bridge");
   assert.equal(savedBridge.length, 3);
   const uuidCol = savedBridge[0].indexOf("System ID (Do Not Edit)");
   assert.ok(uuidCol >= 0);
@@ -492,12 +484,8 @@ test("Cat35.4: spreadsheet CRM bridge circuit breaker recovers UUIDs from crm_de
   });
   assert.equal(res.success, true);
 
-  const { data: savedCfg } = await harness.supabase
-    .from("pulse_master_sync_configs")
-    .select("crm_excel_bridge_grid")
-    .eq("client_id", f.clientId)
-    .maybeSingle();
-  const savedBridge = savedCfg?.crm_excel_bridge_grid || [];
+  const { loadExternalCrmGrid } = await import("../../services/nativeCrmPullService.js");
+  const savedBridge = await loadExternalCrmGrid(harness.supabase, f.clientId, "excel_bridge");
   assert.equal(savedBridge.length, 3);
   const uuidCol = savedBridge[0].indexOf("System ID (Do Not Edit)");
   assert.ok(uuidCol >= 0);

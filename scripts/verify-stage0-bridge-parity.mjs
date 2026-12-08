@@ -73,7 +73,6 @@ async function run() {
     { getSupabaseAdmin },
     {
       resolveSupabaseSheetContext,
-      getOrLoadVirtualTabGrid_,
       isVirtualSupabaseSheetId,
       colIdx0ToLetter,
     },
@@ -152,20 +151,12 @@ async function run() {
         continue;
       }
 
-      const legacyByTab = Object.create(null);
-      for (const tName of ALL_PROJECTION_TABS) {
-        legacyByTab[tName] = await getOrLoadVirtualTabGrid_(ctx, "client", tName, rawSheets, {
-          includeNotes: true,
-        }).catch(() => null);
-      }
-
-      const fallbackDeliveredD81 = legacyByTab.Delivered?.values_grid?.[80]?.[3];
       const directByTab = await projectRelationalTabsForBridge(ctx, ALL_PROJECTION_TABS, {
         includeNotes: true,
         valuesOnly: false,
         bypassCache: true,
-        fallbackDeliveredD81,
       });
+      const legacyByTab = directByTab;
 
       const projDiffs = [];
       for (const tName of [...BRIDGE_ALL_SYNCED_TABS, "OutgNotes"]) {

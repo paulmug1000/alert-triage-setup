@@ -91,6 +91,8 @@ const ALLOWED_TENANT_KEY_INFO_FIELDS = [
   "crm_connection_config",
   "automation_config",
   "key_info_extra",
+  "accounting_coa_categories",
+  "connector_state",
 ];
 
 // Strict parent-before-child topological order so FK constraints always succeed
@@ -103,7 +105,6 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "accounting_direct_costs", domain: "master" },
   { table: "accounting_pl_lines", domain: "master" },
   { table: "pulse_external_crm_rows", domain: "master", optionalTable: true },
-  { table: "pulse_master_sync_configs", domain: "master" },
   { table: "pulse_sheet_bridge_baselines", domain: "master", optionalTable: true },
   { table: "pulse_automation_logs", domain: "master" },
   { table: "pulse_execution_logs", domain: "master" },
@@ -113,7 +114,6 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_bank_recon_breakdowns", domain: "recon", optionalTable: true },
   { table: "pulse_pl_adjustments", domain: "recon", optionalTable: true },
   { table: "bank_recon_learning_map", domain: "recon" },
-  { table: "pulse_recon_configs", domain: "recon" },
   // Client domain (parent entities before child & cross-domain FK tables)
   { table: "pulse_retainer_series", domain: "client" },
   { table: "pulse_jobs", domain: "client" },
@@ -142,7 +142,6 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
   { table: "pulse_cashflow_lines", domain: "client" },
   { table: "pulse_metric_series", domain: "client", optionalTable: true },
   { table: "pulse_calc_dag_states", domain: "client", optionalTable: true },
-  { table: "pulse_financial_configs", domain: "client" },
   { table: "pulse_notes", domain: "client" },
   { table: "pulse_note_replies", domain: "client", keyedBy: "note_id" },
   { table: "eom_cycles_and_tasks", domain: "client", keyedBy: "client_name" },
@@ -151,10 +150,7 @@ export const RELATIONAL_BACKUP_TABLES = Object.freeze([
 ]);
 
 const CONFIG_CLIENT_PK_TABLES = new Set([
-  "pulse_master_sync_configs",
   "pulse_sheet_bridge_baselines",
-  "pulse_recon_configs",
-  "pulse_financial_configs",
 ]);
 
 function isMissingBackupTableErr_(err) {
@@ -1254,21 +1250,60 @@ export async function restoreClientSnapshot({
     }
 
     const keyInfoPayloadV2 = payload.config?.keyInfo || (payload.config && !payload.config.master_mode ? payload.config : null);
-    if (keyInfoPayloadV2 && typeof keyInfoPayloadV2 === "object" && (scope === "all" || scope === "master_recon")) {
-      const cleanKi = {
-        client_id: clientId,
-        client_name: canonicalClient,
-        normalized_key: normalizeClientKey_(canonicalClient),
-        updated_at: nowIsoV2,
-      };
-      for (const field of ALLOWED_TENANT_KEY_INFO_FIELDS) {
-        if (keyInfoPayloadV2[field] !== undefined) {
-          cleanKi[field] = keyInfoPayloadV2[field];
+    const legacyMasterSync = Array.isArray(payload.tables.pulse_master_sync_configs) ? payload.tables.pulse_master_sync_configs[0] : null;
+    const legacyFinCfg = Array.isArray(payload.tables.pulse_financial_configs) ? payload.tables.pulse_financial_configs[0] : null;
+    const legacyReconCfg = Array.isArray(payload.tables.pulse_recon_configs) ? payload.tables.pulse_recon_configs[0] : null;
+    const hasLegacyConnectorData = Boolean(
+      (allowedDomains.has("master") && legacyMasterSync) ||
+      (allowedDomains.has("recon") && legacyReconCfg) ||
+      (allowedDomains.has("client") && legacyFinCfg)
+    );
+
+    if ((keyInfoPayloadV2 && typeof keyInfoPayloadV2 === "object" && (scope === "all" || scope === "master_recon")) || hasLegacyConnectorData) {
+      const {
+        checkStage6SchemaStatus,
+        hydrateConnectorStateFromLegacyTablesPayload,
+        patchTenantConnectorConfig,
+      } = await import("./stage6SchemaStatus.js");
+      const st6 = await checkStage6SchemaStatus({ supabase: sb }).catch(() => ({ stage6Ready: false }));
+
+      if (keyInfoPayloadV2 && typeof keyInfoPayloadV2 === "object" && (scope === "all" || scope === "master_recon")) {
+        const cleanKi = {
+          client_id: clientId,
+          client_name: canonicalClient,
+          normalized_key: normalizeClientKey_(canonicalClient),
+          updated_at: nowIsoV2,
+        };
+        for (const field of ALLOWED_TENANT_KEY_INFO_FIELDS) {
+          if ((field === "accounting_coa_categories" || field === "connector_state") && !st6.stage6Ready) continue;
+          if (keyInfoPayloadV2[field] !== undefined) {
+            cleanKi[field] = keyInfoPayloadV2[field];
+          }
+        }
+        const { error: kiErr } = await sb.from("tenant_key_info").upsert([cleanKi], { onConflict: "client_id" });
+        if (kiErr) {
+          console.warn(`[supabaseBackupService] Could not restore tenant_key_info for ${canonicalClient}:`, kiErr.message);
         }
       }
-      const { error: kiErr } = await sb.from("tenant_key_info").upsert([cleanKi], { onConflict: "client_id" });
-      if (kiErr) {
-        console.warn(`[supabaseBackupService] Could not restore tenant_key_info for ${canonicalClient}:`, kiErr.message);
+
+      if (hasLegacyConnectorData) {
+        const hydrated = hydrateConnectorStateFromLegacyTablesPayload({
+          masterSyncCfg: allowedDomains.has("master") ? legacyMasterSync : null,
+          finCfg: allowedDomains.has("client") ? legacyFinCfg : null,
+          reconCfg: allowedDomains.has("recon") ? legacyReconCfg : null,
+        });
+        await patchTenantConnectorConfig(
+          clientId,
+          {
+            ...(allowedDomains.has("master") && hydrated.accounting_coa_categories.length > 0
+              ? { accounting_coa_categories: hydrated.accounting_coa_categories }
+              : {}),
+            ...hydrated.connector_state,
+          },
+          { supabase: sb, clientName: canonicalClient }
+        ).catch((connErr) => {
+          console.warn(`[supabaseBackupService] Legacy snapshot connector config translation warning (${canonicalClient}):`, connErr?.message);
+        });
       }
     }
 

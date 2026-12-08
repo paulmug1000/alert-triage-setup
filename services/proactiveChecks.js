@@ -11,6 +11,7 @@ import { invalidatePrecomputedMemoryCache } from "./triageEngine.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   resolveSupabaseSheetContext,
   recomputeMasterFormulasForTabs,
@@ -1606,12 +1607,10 @@ async function loadActiveAccountingInvRefsFromDb_(sbCtx) {
     const supabase = getSupabaseAdmin();
     if (!supabase || !sbCtx?.clientId) return null;
 
-    const { data: cfg, error: cfgErr } = await supabase
-      .from("pulse_master_sync_configs")
-      .select("inv_app_list_meta")
-      .eq("client_id", sbCtx.clientId)
-      .maybeSingle();
-    if (cfgErr) {
+    let cfg = null;
+    try {
+      cfg = await loadTenantConnectorConfig(sbCtx, { supabase, throwOnError: true });
+    } catch (cfgErr) {
       console.warn(`[checkDeletedInvoices_] Failed loading inv_app_list_meta (${sbCtx.clientName}):`, cfgErr.message);
       return null;
     }
@@ -3781,19 +3780,12 @@ export async function handleClassifyPLCategory(sheets, {
 
       const tWriteStart = Date.now();
       await withClientPlClassifyWriteLock(supaCtx.clientName || clientName, async () => {
-        const [tki, syncCfgRes] = await Promise.all([
+        const [tki, syncCfgLoaded] = await Promise.all([
           loadTenantKeyInfo(supaCtx.clientId, { supabase, bypassCache: true }),
-          supabase
-            .from("pulse_master_sync_configs")
-            .select("pl_comp_meta, accounting_coa_categories")
-            .eq("client_id", supaCtx.clientId)
-            .maybeSingle(),
+          loadTenantConnectorConfig(supaCtx, { supabase, throwOnError: true }),
         ]);
-        if (syncCfgRes?.error) {
-          throw new Error(`Failed loading pulse_master_sync_configs: ${syncCfgRes.error.message}`);
-        }
 
-        const syncCfg = syncCfgRes?.data || {};
+        const syncCfg = syncCfgLoaded || {};
         const tkiPatch = {};
         if (needsContractorKeyInfo) {
           const coaList = (

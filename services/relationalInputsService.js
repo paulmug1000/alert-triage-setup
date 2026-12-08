@@ -21,7 +21,6 @@ import path from "path";
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
-  getOrLoadVirtualTabGrid_,
   resolveSupabaseSheetContext,
   invalidateSheetContextCache,
 } from "./masterEngineService.js";
@@ -2538,7 +2537,8 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         const strictNative = Boolean(ctx.gridStorageRetired || ctx.clientComputeMode === "native");
         let rec = null;
         try {
-          rec = await getOrLoadVirtualTabGrid_(ctx, "client", tabName, null, { includeNotes: true });
+          const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+          rec = await projectRelationalTabForBridge(ctx, tabName, { includeNotes: true });
         } catch (err) {
           if (strictNative) throw err;
           rec = null;
@@ -3090,7 +3090,8 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         if (!nbG) {
           const strictNative = Boolean(ctx.gridStorageRetired || ctx.clientComputeMode === "native");
           try {
-            nbG = await getOrLoadVirtualTabGrid_(ctx, "client", "NBtoFind", null, { includeNotes: true });
+            const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+            nbG = await projectRelationalTabForBridge(ctx, "NBtoFind", { includeNotes: true });
           } catch (err) {
             if (strictNative) throw err;
             nbG = null;
@@ -3608,15 +3609,19 @@ export async function verifyRelationalInputsParity({ clientName = null, source =
         clientName: cl.client_name,
         clientComputeMode: "native",
       };
-      const [salG, outG, outNg, nbG, budG, cashG, bkData] = await Promise.all([
-        getOrLoadVirtualTabGrid_(ctx, "client", "Salaries", null, { includeNotes: true }),
-        getOrLoadVirtualTabGrid_(ctx, "client", "Outgoings", null, { includeNotes: true }),
-        getOrLoadVirtualTabGrid_(ctx, "client", "OutgNotes", null, { includeNotes: true }),
-        getOrLoadVirtualTabGrid_(ctx, "client", "NBtoFind", null, { includeNotes: true }),
-        getOrLoadVirtualTabGrid_(ctx, "client", "Budget", null, { includeNotes: true }),
-        getOrLoadVirtualTabGrid_(ctx, "client", "Cash", null, { includeNotes: true }),
+      const { projectRelationalTabsForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+      const [projTabs, bkData] = await Promise.all([
+        projectRelationalTabsForBridge(ctx, ["Salaries", "Outgoings", "OutgNotes", "NBtoFind", "Budget", "Cash"], {
+          includeNotes: true,
+        }),
         getClientCashBankBreakdowns(cl.client_name, { forceSource: "system_config" }),
       ]);
+      const salG = projTabs.Salaries || { values_grid: [], notes_grid: {} };
+      const outG = projTabs.Outgoings || { values_grid: [], notes_grid: {} };
+      const outNg = projTabs.OutgNotes || { values_grid: [], notes_grid: {} };
+      const nbG = projTabs.NBtoFind || { values_grid: [], notes_grid: {} };
+      const budG = projTabs.Budget || { values_grid: [], notes_grid: {} };
+      const cashG = projTabs.Cash || { values_grid: [], notes_grid: {} };
 
       const canUseDb =
         schema.schemaReady &&
@@ -4206,390 +4211,12 @@ function applySparseRollupsToGrid_(valuesGrid, sparseRows = {}) {
 
 /**
  * Reconstructs `{ valuesGrid, notesGrid }` for an operating input tab strictly from
- * the preloaded Phase 3 relational bundle (zero `master_sheet_grids` / Sheet reads).
+ * the preloaded Phase 3 relational bundle (isolated into `sheetBridgeTabReconstructor.js`).
  */
-export function reconstructRelationalTabFromBundle(bundle, tabName) {
-  if (!bundle) return { valuesGrid: [], notesGrid: {} };
-  const rollups = bundle.rollups && typeof bundle.rollups === "object" ? bundle.rollups : {};
-  const ymLookups = buildClientHeaderYmLookups({ rollups, inputsBundle: bundle });
-
-  if (tabName === "Salaries") {
-    const salR = rollups._salariesRollups && typeof rollups._salariesRollups === "object" ? rollups._salariesRollups : {};
-    const targetLen = Math.max(0, Number(salR.rowCount) || 0);
-    const valuesGrid = Array.from({ length: targetLen }, () => []);
-    const notesGrid = {};
-    if (salR.dateCells && typeof salR.dateCells === "object") notesGrid.__dateCells = salR.dateCells;
-    if (salR.notes && typeof salR.notes === "object") {
-      for (const [k, v] of Object.entries(salR.notes)) {
-        if (!PROTOTYPE_KEYS.has(k) && v) notesGrid[k] = v;
-      }
-    }
-
-    applySparseRollupsToGrid_(valuesGrid, salR.rows || {});
-
-    for (const emp of bundle.employees || []) {
-      const r0 = Number(emp.sheet_row_num) - 1;
-      if (!Number.isInteger(r0) || r0 < 3 || r0 > 52) continue;
-      const rawScalars = emp.raw_scalars && typeof emp.raw_scalars === "object" ? emp.raw_scalars : {};
-      const semOverrides =
-        emp.monthly_ym_overrides && typeof emp.monthly_ym_overrides === "object" && Object.keys(emp.monthly_ym_overrides).length > 0
-          ? convertSalariesSemanticMapToColMap(emp.monthly_ym_overrides, ymLookups.Salaries)
-          : null;
-      const monthlyOverrides = {
-        ...(emp.monthly_overrides && typeof emp.monthly_overrides === "object" ? emp.monthly_overrides : {}),
-        ...(semOverrides || {}),
-      };
-      const semForecasts =
-        emp.monthly_ym_forecasts && typeof emp.monthly_ym_forecasts === "object" && Object.keys(emp.monthly_ym_forecasts).length > 0
-          ? convertSalariesSemanticMapToColMap(emp.monthly_ym_forecasts, ymLookups.Salaries)
-          : null;
-      const monthlyForecasts = {
-        ...(emp.monthly_forecasts && typeof emp.monthly_forecasts === "object" ? emp.monthly_forecasts : {}),
-        ...(semForecasts || {}),
-      };
-      const semEffective =
-        emp.monthly_ym_effective && typeof emp.monthly_ym_effective === "object" && Object.keys(emp.monthly_ym_effective).length > 0
-          ? convertSalariesSemanticMapToColMap(emp.monthly_ym_effective, ymLookups.Salaries)
-          : null;
-      const monthlyEffective = {
-        ...(emp.monthly_effective && typeof emp.monthly_effective === "object" ? emp.monthly_effective : {}),
-        ...(semEffective || {}),
-      };
-      const customFormulas = emp.custom_formulas && typeof emp.custom_formulas === "object" ? emp.custom_formulas : {};
-      const cellNotes = emp.cell_notes && typeof emp.cell_notes === "object" ? emp.cell_notes : {};
-
-      const hasNonMetaScalars = Object.keys(rawScalars).some((k) => !k.startsWith("_"));
-      const useScalarFallback =
-        !hasNonMetaScalars &&
-        Object.keys(monthlyOverrides).length === 0 &&
-        Object.keys(customFormulas).length === 0 &&
-        Object.keys(cellNotes).length === 0;
-      const scalarFallback = {
-        0: emp.employee_name || "",
-        1: emp.role_title || "",
-        2: emp.fte_salary ?? "",
-        3: emp.fte ?? "",
-        4: emp.start_date || "",
-        5: emp.end_date || "",
-        6: emp.delivery_pct ?? "",
-        7: emp.student_loan_plan || "",
-        8: emp.pension_pct || "",
-      };
-      for (let c = 0; c <= 8; c++) {
-        const k = String(c);
-        const val = Object.prototype.hasOwnProperty.call(rawScalars, k)
-          ? rawScalars[k]
-          : useScalarFallback
-            ? scalarFallback[c]
-            : "";
-        if (isNonEmptyCell_(val)) setGridCellDirect_(valuesGrid, r0, c, val);
-      }
-      for (const [k, v] of Object.entries(monthlyOverrides)) {
-        const c = parseInt(k, 10);
-        if (Number.isInteger(c) && c >= 11 && isNonEmptyCell_(v)) setGridCellDirect_(valuesGrid, r0, c, v);
-      }
-      for (const [k, v] of Object.entries(monthlyForecasts)) {
-        const c = parseInt(k, 10);
-        if (Number.isInteger(c) && c >= 11 && isNonEmptyCell_(v)) setGridCellDirect_(valuesGrid, r0 + 150, c, v);
-      }
-      for (const [k, v] of Object.entries(monthlyEffective)) {
-        const c = parseInt(k, 10);
-        if (Number.isInteger(c) && c >= 0 && isNonEmptyCell_(v)) setGridCellDirect_(valuesGrid, r0 + 300, c, v);
-      }
-      for (const [k, nStr] of Object.entries(cellNotes)) {
-        const c = parseInt(k, 10);
-        if (Number.isInteger(c) && c >= 0 && nStr) notesGrid[`${r0}:${c}`] = nStr;
-      }
-    }
-
-    for (let r = 0; r < valuesGrid.length; r++) valuesGrid[r] = trimTrailingEmptyGridCells_(valuesGrid[r]);
-    return { valuesGrid, notesGrid };
-  }
-
-  if (tabName === "Outgoings") {
-    const outR = rollups._outgoingsRollups && typeof rollups._outgoingsRollups === "object" ? rollups._outgoingsRollups : {};
-    const hasNormalizedActuals =
-      (Array.isArray(bundle.vatPeriodActuals) && bundle.vatPeriodActuals.length > 0) ||
-      (Array.isArray(bundle.outgoingPeriodTransactions) && bundle.outgoingPeriodTransactions.length > 0);
-    const targetLen = Math.max(hasNormalizedActuals ? 305 : 0, Number(outR.rowCount) || 0);
-    const valuesGrid = Array.from({ length: targetLen }, () => []);
-    const notesGrid = {};
-    if (outR.dateCells && typeof outR.dateCells === "object") notesGrid.__dateCells = outR.dateCells;
-    if (outR.bgColors && typeof outR.bgColors === "object") notesGrid.__bg_colors = outR.bgColors;
-    if (outR.formulaRowCount != null) notesGrid.__formulaRowCount = Number(outR.formulaRowCount) || 0;
-    if (outR.formulaColCounts && typeof outR.formulaColCounts === "object") notesGrid.__formulaColCounts = outR.formulaColCounts;
-    if (outR.notes && typeof outR.notes === "object") {
-      for (const [k, v] of Object.entries(outR.notes)) {
-        if (!PROTOTYPE_KEYS.has(k) && v) notesGrid[k] = v;
-      }
-    }
-
-    applySparseRollupsToGrid_(valuesGrid, outR.rows || {});
-
-    if (hasNormalizedActuals && ymLookups?.Outgoings?.ymToCol) {
-      const txnsByYm = new Map();
-      for (const t of bundle.outgoingPeriodTransactions || []) {
-        const ym = String(t?.period_ym || "").trim();
-        if (!ym) continue;
-        if (!txnsByYm.has(ym)) txnsByYm.set(ym, []);
-        txnsByYm.get(ym).push(t);
-      }
-      const reconciledYms = new Set();
-      for (const vr of bundle.vatPeriodActuals || []) {
-        const ym = String(vr?.period_ym || "").trim();
-        if (!ym) continue;
-        if (vr.is_reconciled) reconciledYms.add(ym);
-        const colIdx = ymLookups.Outgoings.ymToCol.get(ym);
-        if (colIdx === undefined || colIdx === null) continue;
-        if (vr.cash_vat_actual !== null && vr.cash_vat_actual !== undefined && vr.cash_vat_actual !== "") {
-          setGridCellDirect_(valuesGrid, 303, colIdx, Number(vr.cash_vat_actual));
-        } else if (vr.is_reconciled) {
-          setGridCellDirect_(valuesGrid, 303, colIdx, "");
-        }
-        if (vr.accrual_vat_actual !== null && vr.accrual_vat_actual !== undefined && vr.accrual_vat_actual !== "") {
-          setGridCellDirect_(valuesGrid, 304, colIdx, Number(vr.accrual_vat_actual));
-        } else if (vr.is_reconciled) {
-          setGridCellDirect_(valuesGrid, 304, colIdx, "");
-        }
-      }
-      for (const [ym, txns] of txnsByYm.entries()) {
-        const colIdx = ymLookups.Outgoings.ymToCol.get(ym);
-        if (colIdx === undefined || colIdx === null) continue;
-        setGridCellDirect_(valuesGrid, 299, colIdx, serializeOutgoingPeriodTransactionsJson(txns));
-      }
-      for (const ym of reconciledYms) {
-        if (txnsByYm.has(ym)) continue;
-        const colIdx = ymLookups.Outgoings.ymToCol.get(ym);
-        if (colIdx === undefined || colIdx === null) continue;
-        setGridCellDirect_(valuesGrid, 299, colIdx, "[]");
-      }
-    }
-
-    for (const it of bundle.outgoingItems || []) {
-      const rowNum = Number(it.sheet_row_num);
-      const r0 = rowNum - 1;
-      if (!resolveOutgoingsSection_(rowNum)) continue;
-
-      const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
-      const semMonthly =
-        it.monthly_ym_amounts && typeof it.monthly_ym_amounts === "object" && Object.keys(it.monthly_ym_amounts).length > 0
-          ? convertYmMapToColMap(it.monthly_ym_amounts, ymLookups.Outgoings.ymToCol)
-          : null;
-      const monthlyAmounts = {
-        ...(it.monthly_amounts && typeof it.monthly_amounts === "object" ? it.monthly_amounts : {}),
-        ...(semMonthly || {}),
-      };
-      const fyTotals = it.fy_totals && typeof it.fy_totals === "object" ? it.fy_totals : {};
-      const customFormulas = it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {};
-      const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
-
-      const useScalarFallback =
-        Object.keys(rawScalars).length === 0 &&
-        Object.keys(monthlyAmounts).length === 0 &&
-        Object.keys(customFormulas).length === 0 &&
-        Object.keys(cellNotes).length === 0;
-      const scalarFallback = {
-        0: it.name || "",
-        1: it.vat_applicable || "",
-        2: it.invoice_timing || "",
-        3: it.payment_timing || "",
-        4: it.delivery_pct ?? "",
-      };
-      for (let c = 0; c <= 5; c++) {
-        const k = String(c);
-        const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, k);
-        const val = hasRaw ? rawScalars[k] : useScalarFallback && c <= 4 ? scalarFallback[c] : "";
-        if (isNonEmptyCell_(val)) setGridCellDirect_(valuesGrid, r0, c, val);
-      }
-      for (const c of MONTHLY_48_COLS) {
-        const k = String(c);
-        const val = Object.prototype.hasOwnProperty.call(monthlyAmounts, k) ? monthlyAmounts[k] : "";
-        if (isNonEmptyCell_(val)) setGridCellDirect_(valuesGrid, r0, c, val);
-      }
-      for (const b of YEAR_MONTH_BANDS) {
-        const tv = fyTotals[String(b.fyIndex)];
-        if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
-      }
-      for (const [k, nStr] of Object.entries(cellNotes)) {
-        const c = parseInt(k, 10);
-        if (Number.isInteger(c) && c >= 0 && nStr) notesGrid[`${r0}:${c}`] = nStr;
-      }
-    }
-
-    for (let r = 0; r < valuesGrid.length; r++) valuesGrid[r] = trimTrailingEmptyGridCells_(valuesGrid[r]);
-    return { valuesGrid, notesGrid };
-  }
-
-  if (tabName === "OutgNotes") {
-    const outHdr = rollups._outgoingsRollups?.rows?.["0"] || null;
-    const valuesGrid = Array.from({ length: 112 }, () => []);
-    if (outHdr) applySparseRollupsToGrid_(valuesGrid, { 0: outHdr });
-    const byCell = new Map();
-    for (const e of bundle.contractorEntries || []) {
-      const resolvedRow =
-        e.sheet_row_num !== null && e.sheet_row_num !== undefined
-          ? Number(e.sheet_row_num)
-          : Number(bundle.relLookup?.outgoingsByUuid?.get(e.outgoing_item_id)?.sheet_row_num || 0);
-      const resolvedCol =
-        e.sheet_col_idx !== null && e.sheet_col_idx !== undefined
-          ? Number(e.sheet_col_idx)
-          : ymLookups.Outgoings.ymToCol.get(String(e.period_ym || "").trim());
-      if (!Number.isInteger(resolvedRow) || !Number.isInteger(resolvedCol)) continue;
-      const k = `${resolvedRow}:${resolvedCol}`;
-      if (!byCell.has(k)) byCell.set(k, []);
-      byCell.get(k).push({ ...e, _resolvedRow: resolvedRow, _resolvedCol: resolvedCol });
-    }
-    for (const list of byCell.values()) {
-      list.sort((a, b) => (Number(a.block_order) || 0) - (Number(b.block_order) || 0));
-      const first = list[0];
-      const r0 = Number(first._resolvedRow) - 1;
-      const c0 = Number(first._resolvedCol);
-      if (r0 < 12 || r0 > 110 || !MONTHLY_48_COL_SET.has(c0)) continue;
-      const formulaMeta = String(first.custom_formula || "");
-      let combined = list.map((b) => String(b.raw_block ?? "")).join("");
-      if (formulaMeta === "__number__" && combined !== "" && !Number.isNaN(Number(combined))) {
-        combined = Number(combined);
-      }
-      if (isNonEmptyCell_(combined)) setGridCellDirect_(valuesGrid, r0, c0, combined);
-    }
-    for (let r = 0; r < valuesGrid.length; r++) valuesGrid[r] = trimTrailingEmptyGridCells_(valuesGrid[r]);
-    return { valuesGrid, notesGrid: {} };
-  }
-
-  if (tabName === "NBtoFind") {
-    const rec = bundle.nbRecord;
-    const rr = rec?.reconciled_rollups && typeof rec.reconciled_rollups === "object" ? rec.reconciled_rollups : {};
-    const nbMeta = rr._nbMeta && typeof rr._nbMeta === "object" ? rr._nbMeta : {};
-    const targetLen = Math.max(25, Number(nbMeta.rowCount) || 0);
-    const valuesGrid = Array.from({ length: targetLen }, () => []);
-    const notesGrid = {};
-    if (nbMeta.dateCells && typeof nbMeta.dateCells === "object") notesGrid.__dateCells = nbMeta.dateCells;
-
-    if (rec) {
-      for (const r0 of NBTF_ROLLUP_ROWS0) {
-        const rowObj = rr[String(r0)];
-        if (!rowObj || typeof rowObj !== "object") continue;
-        for (const [cKey, val] of Object.entries(rowObj)) {
-          const c0 = parseInt(cKey, 10);
-          if (Number.isInteger(c0) && c0 >= 0 && isNonEmptyCell_(val)) {
-            setGridCellDirect_(valuesGrid, r0, c0, val);
-          }
-        }
-      }
-      const rawCells = rec.raw_cells && typeof rec.raw_cells === "object" ? rec.raw_cells : {};
-      for (const [k, val] of Object.entries(rawCells)) {
-        const colon = k.indexOf(":");
-        if (colon <= 0) continue;
-        const r0 = parseInt(k.slice(0, colon), 10);
-        const c0 = parseInt(k.slice(colon + 1), 10);
-        if (Number.isInteger(r0) && Number.isInteger(c0) && isNonEmptyCell_(val)) {
-          setGridCellDirect_(valuesGrid, r0, c0, val);
-        }
-      }
-      const ymOverlayRows = [
-        [2, rec.ym_manual_revenue_targets],
-        [4, rec.ym_manual_direct_costs],
-        [9, rec.ym_total_income_targets],
-        [11, rec.ym_budget_targets],
-        [24, rec.ym_use_nb_flags],
-      ];
-      for (const [r0, ymMap] of ymOverlayRows) {
-        if (!ymMap || typeof ymMap !== "object" || Object.keys(ymMap).length === 0) continue;
-        const colMap = convertYmMapToColMap(ymMap, ymLookups.NBtoFind.ymToCol);
-        for (const [cKey, val] of Object.entries(colMap)) {
-          const c0 = parseInt(cKey, 10);
-          if (Number.isInteger(c0) && isNonEmptyCell_(val)) {
-            setGridCellDirect_(valuesGrid, r0, c0, val);
-          }
-        }
-      }
-      const cellNotes = rec.cell_notes && typeof rec.cell_notes === "object" ? rec.cell_notes : {};
-      for (const [k, nStr] of Object.entries(cellNotes)) {
-        if (!PROTOTYPE_KEYS.has(k) && nStr) notesGrid[k] = nStr;
-      }
-
-      if (!String(valuesGrid[7]?.[0] ?? "").trim()) setGridCellDirect_(valuesGrid, 7, 0, "Use targets?");
-      if (!String(valuesGrid[10]?.[0] ?? "").trim()) setGridCellDirect_(valuesGrid, 10, 0, "Use budget for revenue targets?");
-    }
-
-    for (let r = 0; r < valuesGrid.length; r++) valuesGrid[r] = trimTrailingEmptyGridCells_(valuesGrid[r]);
-    return { valuesGrid, notesGrid };
-  }
-
-  if (tabName === "Budget") {
-    const budR = rollups._budgetRollups && typeof rollups._budgetRollups === "object" ? rollups._budgetRollups : {};
-    const targetLen = Math.max(0, Number(budR.rowCount) || 0);
-    const valuesGrid = Array.from({ length: targetLen }, () => []);
-    const notesGrid = {};
-    if (budR.dateCells && typeof budR.dateCells === "object") notesGrid.__dateCells = budR.dateCells;
-    if (budR.bgColors && typeof budR.bgColors === "object") notesGrid.__bg_colors = budR.bgColors;
-    if (budR.formulaRowCount != null) notesGrid.__formulaRowCount = Number(budR.formulaRowCount) || 0;
-    if (budR.formulaColCounts && typeof budR.formulaColCounts === "object") notesGrid.__formulaColCounts = budR.formulaColCounts;
-    if (budR.notes && typeof budR.notes === "object") {
-      for (const [k, v] of Object.entries(budR.notes)) {
-        if (!PROTOTYPE_KEYS.has(k) && v) notesGrid[k] = v;
-      }
-    }
-
-    applySparseRollupsToGrid_(valuesGrid, budR.rows || {});
-
-    for (const it of bundle.budgetItems || []) {
-      const rowNum = Number(it.sheet_row_num);
-      const r0 = rowNum - 1;
-      if (!BUDGET_SECTION_BY_ROW.has(rowNum)) continue;
-
-      const rawScalars = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
-      const semMonthly =
-        it.monthly_ym_values && typeof it.monthly_ym_values === "object" && Object.keys(it.monthly_ym_values).length > 0
-          ? convertYmMapToColMap(it.monthly_ym_values, ymLookups.Budget.ymToCol)
-          : null;
-      const monthlyValues = {
-        ...(it.monthly_values && typeof it.monthly_values === "object" ? it.monthly_values : {}),
-        ...(semMonthly || {}),
-      };
-      const fyTotals = it.fy_totals && typeof it.fy_totals === "object" ? it.fy_totals : {};
-      const customFormulas = it.custom_formulas && typeof it.custom_formulas === "object" ? it.custom_formulas : {};
-      const cellNotes = it.cell_notes && typeof it.cell_notes === "object" ? it.cell_notes : {};
-
-      const useScalarFallback =
-        Object.keys(rawScalars).length === 0 &&
-        Object.keys(monthlyValues).length === 0 &&
-        Object.keys(customFormulas).length === 0 &&
-        Object.keys(cellNotes).length === 0;
-      const scalarFallback = {
-        0: it.name || "",
-        1: it.section === "salary" ? (it.equiv_salary ?? "") : (it.section === "making_up_cos" ? (it.making_up_cos_pct ?? "") : ""),
-        2: it.start_date || "",
-        3: it.end_date || "",
-        4: it.delivery_pct ?? "",
-      };
-      for (let c = 0; c <= 4; c++) {
-        const k = String(c);
-        const hasRaw = Object.prototype.hasOwnProperty.call(rawScalars, k);
-        const val = hasRaw ? rawScalars[k] : useScalarFallback ? scalarFallback[c] : "";
-        if (isNonEmptyCell_(val)) setGridCellDirect_(valuesGrid, r0, c, val);
-      }
-      for (const c of MONTHLY_48_COLS) {
-        const k = String(c);
-        const val = Object.prototype.hasOwnProperty.call(monthlyValues, k) ? monthlyValues[k] : "";
-        if (isNonEmptyCell_(val)) setGridCellDirect_(valuesGrid, r0, c, val);
-      }
-      for (const b of YEAR_MONTH_BANDS) {
-        const tv = fyTotals[String(b.fyIndex)];
-        if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
-      }
-      for (const [k, nStr] of Object.entries(cellNotes)) {
-        const c = parseInt(k, 10);
-        if (Number.isInteger(c) && c >= 0 && nStr) notesGrid[`${r0}:${c}`] = nStr;
-      }
-    }
-
-    for (let r = 0; r < valuesGrid.length; r++) valuesGrid[r] = trimTrailingEmptyGridCells_(valuesGrid[r]);
-    return { valuesGrid, notesGrid };
-  }
-
-  return { valuesGrid: [], notesGrid: {} };
-}
+import {
+  reconstructBridgeInputsTabFromBundle as reconstructRelationalTabFromBundle,
+} from "./sheetBridge/sheetBridgeTabReconstructor.js";
+export { reconstructRelationalTabFromBundle };
 
 /**
  * Slices a reconstructed relational tab into either `FORMATTED_VALUE` or `UNFORMATTED_VALUE` rows,

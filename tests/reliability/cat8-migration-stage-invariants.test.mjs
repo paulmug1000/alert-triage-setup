@@ -61,7 +61,7 @@ const {
 const {
   synthesizeJobCalcsGrid,
   synthesizeMonthlyGrid,
-} = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
+} = await import("../../services/sheetBridge/sheetBridgeCalcsSynthesizer.js");
 const {
   recalculateClientPureRelational,
   comparePureRelationalWithStored,
@@ -191,8 +191,8 @@ test("Cat8.1: pure_relational zero-blueprint fail-closed execution across getLiv
   const r8Adj = supabase.__getRows("pulse_cash_adjustments").find((a) => a.sheet_row_num === 8 && a.sheet_col_idx === 1);
   assert.equal(r8Adj.raw_value, "");
   assert.equal(r8Adj.cell_note, "Cleared direct costs test note");
-  const finCfg = supabase.__getRows("pulse_financial_configs")[0];
-  assert.ok(finCfg.tab_meta?.Cash?.notes_grid?.__bg_colors?.["7:1"]);
+  const tkiFinCfg = supabase.__getRows("tenant_key_info")[0];
+  assert.ok(tkiFinCfg?.connector_state?.financial_tab_meta?.Cash?.notes_grid?.__bg_colors?.["7:1"]);
 
   // 1d. updateCellNoteDirect on Outgoings and empty invoice slot clearing (handled: true, never handled: false)
   const outgNote = await updateCellNoteDirect({
@@ -1155,13 +1155,13 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   assert.equal(out112.name, "12.5%");
   assert.equal(out112.raw_scalars["0"], 0.125);
 
-  // JobCosting headers provisioned onto pulse_master_sync_configs.crm_comp_controls
-  const { data: savedSyncCfg } = await supabase
-    .from("pulse_master_sync_configs")
-    .select("crm_comp_controls")
+  // JobCosting headers provisioned onto tenant_key_info.connector_state.crm_comp_controls
+  const { data: savedTkiCfg } = await supabase
+    .from("tenant_key_info")
+    .select("connector_state")
     .eq("client_id", fixture.clientId)
     .single();
-  assert.equal(savedSyncCfg.crm_comp_controls?.headerRows?.[4]?.[66], "Date job will start");
+  assert.equal(savedTkiCfg?.connector_state?.crm_comp_controls?.headerRows?.[4]?.[66], "Date job will start");
   // Azure secret persisted encrypted via Central Vault (tenant_integrations tool = excel), never in plaintext
   const secretRows = supabase.__getRows("tenant_integrations").filter((r) => r.tool === "excel");
   assert.equal(secretRows.length, 1);

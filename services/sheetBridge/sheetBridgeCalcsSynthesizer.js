@@ -27,12 +27,12 @@ import {
   parseDateToExcelSerial,
   roundHalfAway_,
   toNum_,
-} from "./jobVectors.js";
+} from "../calcEngine/jobVectors.js";
 import { computeFyCalendar } from "../tenantKeyInfoService.js";
-import { colIdxForMonth36 } from "./outgoingsCalc.js";
+import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
 
 if (typeof window !== "undefined") {
-  throw new Error("calcEngine/jobCalcsGridSynthesizer.js is server-only and must not be imported in client code.");
+  throw new Error("sheetBridge/sheetBridgeCalcsSynthesizer.js is server-only and must not be imported in client code.");
 }
 
 const DERIVED_COMMON_HEADERS = Object.freeze({
@@ -705,7 +705,7 @@ export async function computeOutgoingsRow111InMemory({ ctx, supabase, workspace 
 
   const [{ loadPureRelationalInputs, runPureRelationalCalculation }, { parseTabGridToRelationalModel }, { parseOutgoingsTabToItems }, { extractFixedRetainerPeriodsForJob }] =
     await Promise.all([
-      import("./pureRelationalCalcEngine.js"),
+      import("../calcEngine/pureRelationalCalcEngine.js"),
       import("../relationalJobsService.js"),
       import("../relationalInputsService.js"),
       import("../phase8BridgeLayoutService.js"),

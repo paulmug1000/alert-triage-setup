@@ -5,12 +5,13 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { extractSheetIdFromUrl } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { formatGridForDisplay, normalizeCellForStorage } from "./utils/sheetValueUtils.js";
+import { compactGrid2D } from "./utils/sheetPrimitives.js";
+import { loadTenantReconMeta, patchTenantConnectorConfig, loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   invalidateMasterEngineCache,
   resolveSupabaseSheetContext,
   isVirtualSupabaseSheetId,
   CORE_MASTER_TABS,
-  saveVirtualTabGrid_,
   parseNumericVal_,
   _sheetContextCache,
   CORE_CLIENT_TABS,
@@ -22,19 +23,19 @@ import {
   PAUSED_STAGE2_MIRROR_TABLES,
   PHASE5_FINANCIAL_TAB_SET_,
   PHASE4_MASTER_TAB_SET_,
-  getOrLoadVirtualTabGrid_,
   findLastActiveClientJobRow_,
   colIdx0ToLetter,
+  syncStructuredKeyInfoFromGrid_,
+  recomputeReconTabFormulasSync_,
 } from "./masterEngineCore.js";
 import {
   syncPhase2RelationalJobsIfEnabled_,
   syncPhase3OperatingInputsIfEnabled_,
   syncPhase5FinancialsIfEnabled_,
-  recomputeMasterFormulasAfterVirtualWrite_,
   syncPhase4MasterIngestionIfEnabled_,
   mirrorMasterWriteToClientSheetIfNeeded_,
   syncPhase4ReconIfEnabled_,
-  recomputeClientFormulasAfterVirtualWrite_,
+  commitDirectRelationalProjectionToEngine_,
 } from "./masterEngineRecomputeService.js";
 
 /**
@@ -110,7 +111,6 @@ export async function migrateClientMasterAndReconToSupabase(sheets, clientName =
         const vGrid = vList[j]?.values || [];
         const fGrid = fList[j]?.values || vGrid;
         pulledMasterGrids[tabName] = { values: vGrid, formulas: fGrid, notes: {} };
-        await saveVirtualTabGrid_(ctx, "master", tabName, vGrid, fGrid, {});
         summary.masterTabsSynced++;
 
         if (tabName === "KeyInfo") {
@@ -161,6 +161,24 @@ export async function migrateClientMasterAndReconToSupabase(sheets, clientName =
       summary.crmDealsCount = masterIngestRes.crmDealsCount ?? summary.crmDealsCount;
       summary.timeEntriesCount = masterIngestRes.timeEntriesCount ?? summary.timeEntriesCount;
     }
+
+    if (pulledMasterGrids.KeyInfo?.values || pulledMasterGrids.DataChgAlert?.values) {
+      await syncStructuredKeyInfoFromGrid_(ctx, pulledMasterGrids.KeyInfo?.values || null, {
+        dataChgAlertGrid: pulledMasterGrids.DataChgAlert?.values || null,
+      }).catch((kiErr) => console.warn("[masterEngineService] Pull KeyInfo/DataChgAlert sync warning:", kiErr?.message));
+    }
+    try {
+      const { MASTER_COMP_TYPE_BY_TAB, syncMasterContextGridsToConfig } = await import("./nativeMasterComparisonService.js");
+      const compGridMap = {};
+      for (const [tName, gObj] of Object.entries(pulledMasterGrids)) {
+        if ((tName === "PLAdds" || Object.prototype.hasOwnProperty.call(MASTER_COMP_TYPE_BY_TAB, tName)) && Array.isArray(gObj?.values)) {
+          compGridMap[tName] = compactGrid2D(gObj.values);
+        }
+      }
+      if (Object.keys(compGridMap).length > 0) {
+        await syncMasterContextGridsToConfig(ctx, compGridMap);
+      }
+    } catch (_) { }
   }
 
   // 2. Fetch Recon Sheet metadata & tabs
@@ -199,11 +217,22 @@ export async function migrateClientMasterAndReconToSupabase(sheets, clientName =
       const vList = valBatch.data.valueRanges || [];
       const fList = formBatch.data.valueRanges || [];
 
+      const { reconcileClientReconFromGrids } = await import("./relationalReconService.js");
       for (let j = 0; j < chunk.length; j++) {
         const tabName = chunk[j];
         const vGrid = vList[j]?.values || [];
         const fGrid = fList[j]?.values || vGrid;
-        await saveVirtualTabGrid_(ctx, "recon", tabName, vGrid, fGrid, {}, { syncNormalizedMirrors: true });
+        await reconcileClientReconFromGrids(ctx, [tabName], {
+          recordsOverride: {
+            [tabName]: {
+              values_grid: vGrid,
+              formulas_grid: fGrid,
+              notes_grid: {},
+              row_count: vGrid.length,
+              col_count: vGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+            },
+          },
+        });
         summary.reconTabsSynced++;
 
         if (/^\d{4}$/.test(tabName)) {
@@ -1090,14 +1119,16 @@ export async function seedClientSheetToSupabase(sheets, clientName = "APPTEST") 
         values: valuesGrid,
         formulas: formulasGrid,
         notes: notesGrid,
+        values_grid: valuesGrid,
+        formulas_grid: formulasGrid,
+        notes_grid: notesGrid,
       };
-      await saveVirtualTabGrid_(ctx, "client", tabName, valuesGrid, formulasGrid, notesGrid);
     }
   }
 
-  await syncPhase2RelationalJobsIfEnabled_(ctx, tabsToFetch);
-  await syncPhase3OperatingInputsIfEnabled_(ctx, tabsToFetch);
-  await syncPhase5FinancialsIfEnabled_(ctx, tabsToFetch);
+  await syncPhase2RelationalJobsIfEnabled_(ctx, tabsToFetch, grids);
+  await syncPhase3OperatingInputsIfEnabled_(ctx, tabsToFetch, grids);
+  await syncPhase5FinancialsIfEnabled_(ctx, tabsToFetch, grids);
 
   await import("./clientSheetBridgeService.js")
     .then(({ seedSheetBridgeBaselineFromSheetSeed }) => seedSheetBridgeBaselineFromSheetSeed(ctx, grids))
@@ -1520,12 +1551,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
       if (availableTabs.recon.length === 0) {
         let rcData = null;
         try {
-          const { data } = await supabase
-            .from("pulse_recon_configs")
-            .select("tab_list, updated_at")
-            .eq("client_name", targetClientRow.client_name)
-            .maybeSingle();
-          rcData = data || null;
+          rcData = await loadTenantReconMeta(targetClientRow.id, { supabase }).catch(() => null);
         } catch {
           rcData = null;
         }
@@ -1544,7 +1570,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
           tab_name,
           row_count: null,
           col_count: null,
-          updated_at: rcData?.updated_at || null,
+          updated_at: null,
         }));
       }
     }
@@ -2084,7 +2110,165 @@ export async function setSupabaseClockSchedule(newSchedule = "*/10 * * * *", upd
 }
 
 /**
- * Fetches a virtual tab grid for the Admin Workbook Inspector
+ * Pure relational loader for Admin Workbook Inspector & cell inspector edits.
+ * Zero virtual-grid or `_gridMemoryCache` dependencies.
+ */
+async function loadRelationalTabForInspector_(
+  ctx,
+  sheetRole,
+  tabName,
+  { includeFormulas = true, includeNotes = true } = {}
+) {
+  const emptyRec = {
+    row_count: 0,
+    col_count: 0,
+    values_grid: [],
+    formulas_grid: [],
+    notes_grid: {},
+    updated_at: new Date().toISOString(),
+  };
+  if (!ctx) return emptyRec;
+  const supabase = getSupabaseAdmin();
+
+  const wrapGrid = (grid, { formulasGrid = null, notesGrid = {}, updatedAt = null } = {}) => {
+    const vals = Array.isArray(grid) ? grid : [];
+    const maxCols = vals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0);
+    return {
+      row_count: vals.length,
+      col_count: maxCols,
+      values_grid: vals,
+      formulas_grid: includeFormulas ? formulasGrid || vals : vals,
+      notes_grid: notesGrid && typeof notesGrid === "object" ? notesGrid : {},
+      updated_at: updatedAt || new Date().toISOString(),
+    };
+  };
+
+  if (sheetRole === "master") {
+    if (PHASE4_MASTER_TAB_SET_.has(tabName)) {
+      const { preloadClientRelationalMasterBundle, reconstructRelationalMasterTabFromBundle } = await import(
+        "./relationalMasterService.js"
+      );
+      const bundle = await preloadClientRelationalMasterBundle(ctx, { source: "db", tabs: [tabName] });
+      const reconGrid = await reconstructRelationalMasterTabFromBundle(bundle, tabName, ctx);
+      return wrapGrid(reconGrid);
+    }
+    const {
+      MASTER_COMP_TYPE_BY_TAB,
+      loadMasterContextTabFromConfig,
+      loadPersistedOrEvaluateMasterComparisonTab,
+    } = await import("./nativeMasterComparisonService.js");
+    if (tabName === "KeyInfo" || tabName === "DataChgAlert" || tabName === "PLAdds") {
+      const grid = await loadMasterContextTabFromConfig(ctx, tabName).catch(() => []);
+      return wrapGrid(grid);
+    }
+    if (Object.prototype.hasOwnProperty.call(MASTER_COMP_TYPE_BY_TAB, tabName)) {
+      const compGrid = await loadPersistedOrEvaluateMasterComparisonTab(ctx, tabName).catch(() => []);
+      return wrapGrid(compGrid);
+    }
+    if (tabName === "CRMGoogleBridge" || tabName === "CRMExcelBridge" || tabName === "CRMExcelCopy") {
+      const srcKind =
+        tabName === "CRMGoogleBridge"
+          ? "google_bridge"
+          : tabName === "CRMExcelBridge"
+            ? "excel_bridge"
+            : "excel_copy";
+      if (supabase && ctx.clientId) {
+        const { loadExternalCrmGrid } = await import("./nativeCrmPullService.js");
+        const grid = await loadExternalCrmGrid(supabase, ctx.clientId, srcKind).catch(() => []);
+        return wrapGrid(grid);
+      }
+      return emptyRec;
+    }
+    if (tabName === "GasScriptProps") {
+      if (supabase && ctx.clientId) {
+        const cfg = await loadTenantConnectorConfig(supabase, ctx.clientId).catch(() => null);
+        const sp = cfg?.script_properties && typeof cfg.script_properties === "object" ? cfg.script_properties : {};
+        return wrapGrid([["Key", "Value"], ...Object.entries(sp).map(([k, v]) => [k, String(v ?? "")])]);
+      }
+      return wrapGrid([["Key", "Value"]]);
+    }
+    const {
+      MASTER_AUX_COL_BY_TAB,
+      MASTER_TRANSIENT_CLIENT_MIRROR_TABS,
+      loadClientAutomationLogGrid,
+      loadClientExecutionLogGrid,
+      loadMasterAuxTabFromConfig,
+    } = await import("./nativeSyncOrchestratorService.js");
+    if (tabName === "AutoLog") {
+      return wrapGrid(await loadClientAutomationLogGrid(ctx, { limit: 2500 }).catch(() => []));
+    }
+    if (tabName === "GasExecLogs") {
+      return wrapGrid(await loadClientExecutionLogGrid(ctx, { limit: 50 }).catch(() => []));
+    }
+    if (Object.prototype.hasOwnProperty.call(MASTER_AUX_COL_BY_TAB, tabName)) {
+      const auxRec = await loadMasterAuxTabFromConfig(ctx, tabName).catch(() => null);
+      if (auxRec && Array.isArray(auxRec.values_grid)) {
+        return wrapGrid(auxRec.values_grid, { formulasGrid: auxRec.formulas_grid });
+      }
+      return emptyRec;
+    }
+    if (MASTER_TRANSIENT_CLIENT_MIRROR_TABS.has(tabName)) {
+      const clientTargetTab = tabName === "MthlyClient" ? "Monthly" : tabName;
+      const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+      const cRec = await projectRelationalTabForBridge(ctx, clientTargetTab, { includeNotes }).catch(() => null);
+      if (cRec && Array.isArray(cRec.values_grid)) {
+        return wrapGrid(cRec.values_grid, { formulasGrid: cRec.formulas_grid, notesGrid: cRec.notes_grid });
+      }
+    }
+    return emptyRec;
+  }
+
+  if (sheetRole === "recon") {
+    const { isManagedReconTab, preloadClientRelationalReconBundle, reconstructRelationalReconTabFromBundle } =
+      await import("./relationalReconService.js");
+    if (isManagedReconTab(tabName)) {
+      const bundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
+      const reconTab = reconstructRelationalReconTabFromBundle(bundle, tabName);
+      if (reconTab && Array.isArray(reconTab.values_grid)) {
+        return wrapGrid(reconTab.values_grid, {
+          formulasGrid: reconTab.formulas_grid,
+          notesGrid: reconTab.notes_grid,
+          updatedAt: reconTab.updated_at,
+        });
+      }
+    }
+    return emptyRec;
+  }
+
+  if (sheetRole === "client") {
+    const { projectRelationalTabForBridge } = await import("./sheetBridge/sheetBridgeProjector.js");
+    const projRec = await projectRelationalTabForBridge(ctx, tabName, {
+      valuesOnly: !includeFormulas,
+      includeNotes,
+    }).catch(() => null);
+    if (projRec && Array.isArray(projRec.values_grid) && projRec.values_grid.length > 0) {
+      return wrapGrid(projRec.values_grid, {
+        formulasGrid: projRec.formulas_grid,
+        notesGrid: projRec.notes_grid,
+        updatedAt: projRec.updated_at,
+      });
+    }
+    if (PHASE5_FINANCIAL_TAB_SET_.has(tabName)) {
+      const { preloadClientRelationalFinancialsBundle, reconstructRelationalFinancialTabFromBundle } = await import(
+        "./relationalFinancialsService.js"
+      );
+      const bundle = await preloadClientRelationalFinancialsBundle(ctx, { source: "db", includeFormulas });
+      const finTab = reconstructRelationalFinancialTabFromBundle(bundle, tabName, { includeFormulas });
+      if (finTab && Array.isArray(finTab.values_grid)) {
+        return wrapGrid(finTab.values_grid, {
+          formulasGrid: finTab.formulas_grid,
+          notesGrid: finTab.notes_grid,
+          updatedAt: finTab.updated_at,
+        });
+      }
+    }
+  }
+
+  return emptyRec;
+}
+
+/**
+ * Fetches a tab grid for the Admin Workbook Inspector (pure relational/native).
  */
 export async function getVirtualTabForInspector({
   clientName = "APPTEST",
@@ -2259,7 +2443,10 @@ export async function getVirtualTabForInspector({
         const shouldUseNativeMaster =
           forceMasterSource === "relational" || (ctx && (ctx.masterComputeMode === "native" || ctx.syncOrchestratorMode === "native"));
         if (shouldUseNativeMaster && ctx) {
-          const rec = await getOrLoadVirtualTabGrid_(ctx, "master", tabName, null).catch(() => null);
+          const rec = await loadRelationalTabForInspector_(ctx, "master", tabName, {
+            includeFormulas,
+            includeNotes,
+          }).catch(() => null);
           if (rec && Array.isArray(rec.values_grid)) {
             data = {
               row_count: rec.row_count || rec.values_grid.length,
@@ -2421,7 +2608,10 @@ export async function updateVirtualTabCellsFromInspector({
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx) throw new Error(`Client "${clientName}" not found.`);
 
-  const rec = await getOrLoadVirtualTabGrid_(ctx, sheetRole, tabName, null);
+  const rec = await loadRelationalTabForInspector_(ctx, sheetRole, tabName, {
+    includeFormulas: true,
+    includeNotes: true,
+  });
   const nextVals = Array.isArray(rec.values_grid) ? rec.values_grid.map((r) => (Array.isArray(r) ? [...r] : [])) : [];
   const baseForms = rec.formulas_grid || rec.values_grid || [];
   const nextForms = Array.isArray(baseForms) ? baseForms.map((r) => (Array.isArray(r) ? [...r] : [])) : [];
@@ -2463,20 +2653,129 @@ export async function updateVirtualTabCellsFromInspector({
     }
   }
 
-  await saveVirtualTabGrid_(ctx, sheetRole, tabName, nextVals, nextForms, rec.notes_grid);
+  const compactedNextVals = compactGrid2D(nextVals);
 
   if (sheetRole === "master") {
-    if (!(ctx.masterComputeMode === "native" && tabName === "TimeComp")) {
-      await recomputeMasterFormulasAfterVirtualWrite_(ctx, [tabName], sheets);
-      await syncPhase4MasterIngestionIfEnabled_(ctx, [tabName]);
-      if (sheets && masterMirrorRanges.length > 0) {
-        await mirrorMasterWriteToClientSheetIfNeeded_(ctx, sheets, masterMirrorRanges);
+    const {
+      MASTER_COMP_TYPE_BY_TAB,
+      syncMasterContextGridsToConfig,
+      invalidateClientNativeMasterCompCache,
+      computeAndPersistNativeMasterComparisons,
+    } = await import("./nativeMasterComparisonService.js");
+    if (tabName === "KeyInfo") {
+      await syncStructuredKeyInfoFromGrid_(ctx, nextVals);
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+      await computeAndPersistNativeMasterComparisons(ctx, { source: "db" }).catch(() => { });
+    } else if (tabName === "DataChgAlert") {
+      await syncStructuredKeyInfoFromGrid_(ctx, null, { dataChgAlertGrid: nextVals });
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+      await computeAndPersistNativeMasterComparisons(ctx, { source: "db", domains: ["crm"] }).catch(() => { });
+    } else if (tabName === "PLAdds" || Object.prototype.hasOwnProperty.call(MASTER_COMP_TYPE_BY_TAB, tabName)) {
+      await syncMasterContextGridsToConfig(ctx, { [tabName]: compactedNextVals });
+      if (tabName === "TimeComp") {
+        const { reconcileClientMasterIngestionFromGrids } = await import("./relationalMasterService.js");
+        await reconcileClientMasterIngestionFromGrids(ctx, ["TimeComp"], {
+          gridsOverride: { TimeComp: compactedNextVals },
+          skipConfigUpsert: true,
+        });
       }
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+      const masterTabDomainMap = {
+        InvAppList: ["inv"],
+        InvDashList: ["inv"],
+        InvComp: ["inv"],
+        JnlAppList: ["dir"],
+        DirDashList: ["dir"],
+        DirComp: ["dir"],
+        Outgoings: ["dir"],
+        CRMList: ["crm"],
+        CRMComp: ["crm"],
+        PLAdds: ["pl"],
+        PLComp: ["pl"],
+        TimeComp: ["time"],
+      };
+      await computeAndPersistNativeMasterComparisons(ctx, {
+        source: "db",
+        domains: masterTabDomainMap[tabName] || null,
+      }).catch(() => { });
+    } else if (PHASE4_MASTER_TAB_SET_.has(tabName)) {
+      const { reconcileClientMasterIngestionFromGrids } = await import("./relationalMasterService.js");
+      await reconcileClientMasterIngestionFromGrids(ctx, [tabName], {
+        gridsOverride: { [tabName]: compactedNextVals },
+      });
+    } else if (tabName === "GasScriptProps") {
+      const spMap = {};
+      for (let r = 1; r < compactedNextVals.length; r++) {
+        const k = String(compactedNextVals[r]?.[0] ?? "").trim();
+        if (k) spMap[k] = String(compactedNextVals[r]?.[1] ?? "");
+      }
+      const supabase = getSupabaseAdmin();
+      if (supabase) {
+        await patchTenantConnectorConfig(supabase, ctx, { script_properties: spMap });
+      }
+    } else {
+      await syncPhase4MasterIngestionIfEnabled_(ctx, [tabName]);
+    }
+    if (sheets && masterMirrorRanges.length > 0) {
+      await mirrorMasterWriteToClientSheetIfNeeded_(ctx, sheets, masterMirrorRanges);
     }
   } else if (sheetRole === "recon") {
-    await syncPhase4ReconIfEnabled_(ctx, [tabName]);
+    if (/^\d{4}$/.test(String(tabName || "").trim())) {
+      recomputeReconTabFormulasSync_(nextVals);
+    }
+    const { isManagedReconTab, reconcileClientReconFromGrids } = await import("./relationalReconService.js");
+    if (isManagedReconTab(tabName)) {
+      await reconcileClientReconFromGrids(ctx, [tabName], {
+        recordsOverride: {
+          [tabName]: {
+            values_grid: nextVals,
+            formulas_grid: nextForms,
+            notes_grid: rec?.notes_grid || {},
+            row_count: nextVals.length,
+            col_count: nextVals.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+          },
+        },
+      });
+    } else {
+      await syncPhase4ReconIfEnabled_(ctx, [tabName]);
+    }
   } else if (sheetRole === "client") {
-    await recomputeClientFormulasAfterVirtualWrite_(ctx, [tabName], sheets);
+    const preloadedGrids = {
+      [tabName]: {
+        values: nextVals,
+        formulas: nextForms,
+        notes: rec?.notes_grid || {},
+        values_grid: nextVals,
+        formulas_grid: nextForms,
+        notes_grid: rec?.notes_grid || {},
+      },
+    };
+    if (tabName === "Confirmed" || tabName === "Pipeline") {
+      const [{ loadTenantKeyInfo }, { synthesizeJobCalcsGrid }] = await Promise.all([
+        import("./tenantKeyInfoService.js"),
+        import("./sheetBridge/sheetBridgeCalcsSynthesizer.js"),
+      ]);
+      const tki = await loadTenantKeyInfo(ctx.clientId).catch(() => ({}));
+      const calcsTab = tabName === "Pipeline" ? "PipeCalcs" : "ConfCalcs";
+      const calcsGrid = synthesizeJobCalcsGrid({
+        tabName: calcsTab,
+        sourceValuesGrid: nextVals,
+        tenantKeyInfo: tki || {},
+      });
+      preloadedGrids[calcsTab] = { values: calcsGrid, formulas: calcsGrid, notes: {} };
+      await syncPhase2RelationalJobsIfEnabled_(ctx, [tabName], preloadedGrids, { throwOnError: true });
+    } else if (new Set(["Salaries", "Outgoings", "OutgNotes", "NBtoFind", "Budget", "Cash"]).has(tabName)) {
+      await syncPhase3OperatingInputsIfEnabled_(ctx, [tabName], preloadedGrids, { throwOnError: true });
+    } else if (PHASE5_FINANCIAL_TAB_SET_.has(tabName)) {
+      await syncPhase5FinancialsIfEnabled_(ctx, [tabName], preloadedGrids);
+      if (tabName === "KeyInfo") {
+        await syncStructuredKeyInfoFromGrid_(ctx, null, {
+          clientKeyInfoGrid: nextVals,
+          preserveMasterOnlyFields: true,
+        });
+      }
+    }
+    await commitDirectRelationalProjectionToEngine_(ctx, [tabName]);
   }
 
   return {
@@ -2758,7 +3057,7 @@ export async function seedNewClientTemplatesToSupabase(
   );
 
   // 2. Seed relational control/config tables cleanly (zero *_grid columns, zero template_snapshot::*)
-  const [{ error: schedErr }, { error: masterCfgErr }, { error: finCfgErr }, existingOutRes] = await Promise.all([
+  const [{ error: schedErr }, , existingOutRes] = await Promise.all([
     supabase
       .from("sync_schedules")
       .upsert(
@@ -2774,33 +3073,18 @@ export async function seedNewClientTemplatesToSupabase(
         },
         { onConflict: "client_name" }
       ),
-    supabase
-      .from("pulse_master_sync_configs")
-      .upsert(
-        {
-          client_id: clientId,
-          client_name: clientName,
-          script_properties: {
-            INV_LAST_IMPORT_MODE: "Whole",
-            EXP_LAST_IMPORT_MODE: "Whole",
-          },
-          updated_at: nowIso,
+    patchTenantConnectorConfig(
+      { clientId, clientName },
+      {
+        script_properties: {
+          INV_LAST_IMPORT_MODE: "Whole",
+          EXP_LAST_IMPORT_MODE: "Whole",
         },
-        { onConflict: "client_id" }
-      ),
-    supabase
-      .from("pulse_financial_configs")
-      .upsert(
-        {
-          client_id: clientId,
-          client_name: clientName,
-          client_key_info_notes: {},
-          tab_meta: getCanonicalFinancialTabMeta(nowIso),
-          formula_blueprints: {},
-          updated_at: nowIso,
-        },
-        { onConflict: "client_id" }
-      ),
+        client_key_info_notes: {},
+        financial_tab_meta: getCanonicalFinancialTabMeta(nowIso),
+      },
+      { supabase, clientName }
+    ),
     supabase
       .from("pulse_outgoing_items")
       .select("sheet_row_num")
@@ -2808,8 +3092,6 @@ export async function seedNewClientTemplatesToSupabase(
   ]);
 
   if (schedErr) throw new Error(`sync_schedules seed failed: ${schedErr.message}`);
-  if (masterCfgErr) throw new Error(`pulse_master_sync_configs seed failed: ${masterCfgErr.message}`);
-  if (finCfgErr) throw new Error(`pulse_financial_configs seed failed: ${finCfgErr.message}`);
 
   const existingRowNums = new Set((existingOutRes?.data || []).map((r) => Number(r.sheet_row_num)));
   const starterOutgoings = buildCanonicalStarterOutgoingItems({ clientId, clientName, nowIso })

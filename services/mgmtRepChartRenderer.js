@@ -115,6 +115,27 @@ function wrapLabelLines(text, maxCharsPerLine = 27, maxLines = 3) {
   return lines;
 }
 
+function truncateSingleLine(text, maxChars = 24) {
+  const clean = String(text || "").trim();
+  if (!clean || clean.length <= maxChars) return clean;
+  const budget = Math.max(4, maxChars - 1);
+  const words = clean.split(/\s+/);
+  let prefix = "";
+  for (const w of words) {
+    const candidate = prefix ? `${prefix} ${w}` : w;
+    if (candidate.length <= budget) {
+      prefix = candidate;
+    } else {
+      break;
+    }
+  }
+  if (!prefix) {
+    prefix = clean.slice(0, budget).trimEnd();
+  }
+  prefix = prefix.replace(/[,;:\-–—]+$/g, "").trimEnd() || clean.slice(0, budget);
+  return `${prefix}…`;
+}
+
 function escapeXml(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -399,15 +420,44 @@ export function renderPie3DSvg({
   const leftCallouts = [];
   const rightCallouts = [];
   const marginX = 20;
+  const leftMarginX = marginX;
+  const rightMarginX = width - marginX;
+  const topCanvasPad = 10;
+  const bottomCanvasPad = 8;
+  const calloutGap = 3;
+  const singleTopExtent = 16;
+  const singleBottomExtent = 14.5;
+  const singleSlotStep = singleTopExtent + singleBottomExtent + calloutGap;
+  const singleMinTopY = topCanvasPad + singleTopExtent;
+  const singleMaxBotY = height - bottomCanvasPad - singleBottomExtent;
+  const maxSingleSlots = Math.max(1, Math.floor((singleMaxBotY - singleMinTopY) / singleSlotStep) + 1);
 
-  const computeCalloutWrapAtY = (label, y) => {
-    // Determine how wide the 3D pie is in the text band above y
-    const pieHalfW = getPieHalfWidthInBand(y - 30, y + 2);
-    const availPx = cx - marginX - pieHalfW - 14; // 14px minimum gap between text and pie edge
-    const maxChars = Math.max(24, Math.min(38, Math.floor(availPx / 6.0)));
-    const lines = wrapLabelLines(label, maxChars, 3);
+  const computeElbowX = (c, lineY, isRight) => {
+    const pieHalfWAtLine = getPieHalfWidthAtY(lineY);
+    const rawElbow = isRight
+      ? Math.max(c.anchorX + 14, cx + pieHalfWAtLine + 14)
+      : Math.min(c.anchorX - 14, cx - pieHalfWAtLine - 14);
+    return isRight
+      ? Math.min(rightMarginX - 105, rawElbow)
+      : Math.max(leftMarginX + 105, rawElbow);
+  };
+
+  const computeAvailCharsAtY = (c, y, isRight, isSingleLine) => {
+    const bandTop = isSingleLine ? y - 16 : y - 30;
+    const pieHalfW = getPieHalfWidthInBand(bandTop, y + 4);
+    const pieEdgeAvail = cx - marginX - pieHalfW - 16;
+    const elbowX = computeElbowX(c, y, isRight);
+    const edgeX = isRight ? rightMarginX : leftMarginX;
+    const elbowAvail = Math.abs(edgeX - elbowX) - 4;
+    const availPx = Math.max(95, Math.min(pieEdgeAvail, elbowAvail));
+    return Math.max(14, Math.min(36, Math.floor(availPx / 6.6)));
+  };
+
+  const computeCalloutWrapAtY = (c, y, isRight) => {
+    const maxChars = computeAvailCharsAtY(c, y, isRight, false);
+    const lines = wrapLabelLines(c.label, maxChars, 3);
     const topExtent = 4 + (lines.length - 1) * 13.5 + 12;
-    const bottomExtent = 15;
+    const bottomExtent = 14.5;
     return { lines, topExtent, bottomExtent };
   };
 
@@ -427,92 +477,163 @@ export function renderPie3DSvg({
     // Callout anchor inside the outer ring of the slice
     const anchorX = cx + rx * 0.85 * cosM;
     const anchorY = cy + ry * 0.85 * sinM;
-    const wrapInfo = computeCalloutWrapAtY(s.label, anchorY);
+    const isRight = cosM >= 0;
     const item = {
       ...s,
-      ...wrapInfo,
       anchorX,
       anchorY,
       targetY: anchorY,
+      lines: [s.label],
+      topExtent: singleTopExtent,
+      bottomExtent: singleBottomExtent,
     };
-    if (cosM >= 0) {
+    if (isRight) {
       rightCallouts.push(item);
     } else {
       leftCallouts.push(item);
     }
   }
 
-  // Sort callouts top-to-bottom and enforce compact multi-line vertical separation
-  const resolveCalloutCollisions = (list) => {
-    if (list.length === 0) return;
-    list.sort((a, b) => a.anchorY - b.anchorY);
+  // Resolve vertical collisions strictly inside canvas bounds; switch dense sides to
+  // single-line labels prioritized by slice value so bottom slices never clip off-canvas.
+  const layoutCalloutSide = (rawList, isRight) => {
+    if (rawList.length === 0) return [];
 
-    for (let iter = 0; iter < 40; iter++) {
-      // Re-evaluate ellipse-aware line wrapping at each item's current targetY
-      for (const item of list) {
-        const w = computeCalloutWrapAtY(item.label, item.targetY);
+    // Path A: Multi-line wrapped layout for non-dense sides
+    if (rawList.length <= maxSingleSlots) {
+      const wrapped = rawList.map((it) => ({ ...it })).sort((a, b) => a.anchorY - b.anchorY);
+      for (let iter = 0; iter < 40; iter++) {
+        for (const item of wrapped) {
+          const w = computeCalloutWrapAtY(item, item.targetY, isRight);
+          item.lines = w.lines;
+          item.topExtent = w.topExtent;
+          item.bottomExtent = w.bottomExtent;
+        }
+        let moved = false;
+        for (let i = 1; i < wrapped.length; i++) {
+          const minGap = wrapped[i - 1].bottomExtent + wrapped[i].topExtent + calloutGap;
+          const diff = wrapped[i].targetY - wrapped[i - 1].targetY;
+          if (diff < minGap - 0.1) {
+            const push = (minGap - diff) / 2;
+            wrapped[i - 1].targetY -= push;
+            wrapped[i].targetY += push;
+            moved = true;
+          }
+        }
+        const minTopY = topCanvasPad + wrapped[0].topExtent;
+        if (wrapped[0].targetY < minTopY) wrapped[0].targetY = minTopY;
+        const maxBotY = height - bottomCanvasPad - wrapped[wrapped.length - 1].bottomExtent;
+        if (wrapped[wrapped.length - 1].targetY > maxBotY) wrapped[wrapped.length - 1].targetY = maxBotY;
+        if (!moved) break;
+      }
+
+      // Final forward push + backward clamp using settled extents
+      for (let i = 1; i < wrapped.length; i++) {
+        const minGap = wrapped[i - 1].bottomExtent + wrapped[i].topExtent + calloutGap;
+        if (wrapped[i].targetY - wrapped[i - 1].targetY < minGap) {
+          wrapped[i].targetY = wrapped[i - 1].targetY + minGap;
+        }
+      }
+      const lastIdx = wrapped.length - 1;
+      const maxLastY = height - bottomCanvasPad - wrapped[lastIdx].bottomExtent;
+      if (wrapped[lastIdx].targetY > maxLastY) {
+        wrapped[lastIdx].targetY = maxLastY;
+      }
+      for (let i = lastIdx - 1; i >= 0; i--) {
+        const minGap = wrapped[i].bottomExtent + wrapped[i + 1].topExtent + calloutGap;
+        if (wrapped[i].targetY > wrapped[i + 1].targetY - minGap) {
+          wrapped[i].targetY = wrapped[i + 1].targetY - minGap;
+        }
+      }
+
+      // Recompute wrap at final targetY and verify strict non-clip / non-overlap invariants
+      for (const item of wrapped) {
+        const w = computeCalloutWrapAtY(item, item.targetY, isRight);
         item.lines = w.lines;
         item.topExtent = w.topExtent;
         item.bottomExtent = w.bottomExtent;
       }
+      let fitsWrapped =
+        wrapped[0].targetY - wrapped[0].topExtent >= topCanvasPad - 0.5 &&
+        wrapped[lastIdx].targetY + wrapped[lastIdx].bottomExtent <= height - bottomCanvasPad + 0.5;
+      if (fitsWrapped) {
+        for (let i = 1; i < wrapped.length; i++) {
+          const minGap = wrapped[i - 1].bottomExtent + wrapped[i].topExtent + calloutGap;
+          if (wrapped[i].targetY - wrapped[i - 1].targetY < minGap - 0.5) {
+            fitsWrapped = false;
+            break;
+          }
+        }
+      }
+      if (fitsWrapped) return wrapped;
+    }
 
+    // Path B: Guaranteed-fit single-line layout prioritizing largest slices
+    const prioritized = rawList.length > maxSingleSlots
+      ? [...rawList].sort((a, b) => b.value - a.value).slice(0, maxSingleSlots)
+      : rawList;
+    const single = prioritized
+      .map((it) => ({
+        ...it,
+        topExtent: singleTopExtent,
+        bottomExtent: singleBottomExtent,
+        targetY: Math.max(singleMinTopY, Math.min(singleMaxBotY, it.anchorY)),
+      }))
+      .sort((a, b) => a.anchorY - b.anchorY);
+
+    for (let iter = 0; iter < 60; iter++) {
       let moved = false;
-      for (let i = 1; i < list.length; i++) {
-        const minGap = list[i - 1].bottomExtent + list[i].topExtent + 3;
-        const diff = list[i].targetY - list[i - 1].targetY;
-        if (diff < minGap - 0.1) {
-          const push = (minGap - diff) / 2;
-          list[i - 1].targetY -= push;
-          list[i].targetY += push;
+      for (let i = 1; i < single.length; i++) {
+        const diff = single[i].targetY - single[i - 1].targetY;
+        if (diff < singleSlotStep - 0.1) {
+          const push = (singleSlotStep - diff) / 2;
+          single[i - 1].targetY -= push;
+          single[i].targetY += push;
           moved = true;
         }
       }
-      const minTopY = 16 + list[0].topExtent;
-      if (list[0].targetY < minTopY) {
-        list[0].targetY = minTopY;
-      }
-      const maxBottomY = height - 20;
-      if (list[list.length - 1].targetY > maxBottomY) {
-        list[list.length - 1].targetY = maxBottomY;
-      }
+      if (single[0].targetY < singleMinTopY) single[0].targetY = singleMinTopY;
+      if (single[single.length - 1].targetY > singleMaxBotY) single[single.length - 1].targetY = singleMaxBotY;
       if (!moved) break;
     }
 
-    // Final forward pass to guarantee strict non-overlap
-    for (let i = 1; i < list.length; i++) {
-      const minGap = list[i - 1].bottomExtent + list[i].topExtent + 3;
-      if (list[i].targetY - list[i - 1].targetY < minGap) {
-        list[i].targetY = list[i - 1].targetY + minGap;
+    for (let i = 1; i < single.length; i++) {
+      if (single[i].targetY < single[i - 1].targetY + singleSlotStep) {
+        single[i].targetY = single[i - 1].targetY + singleSlotStep;
       }
     }
-    for (const item of list) {
-      const w = computeCalloutWrapAtY(item.label, item.targetY);
-      item.lines = w.lines;
-      item.topExtent = w.topExtent;
-      item.bottomExtent = w.bottomExtent;
+    const lastS = single.length - 1;
+    if (single[lastS].targetY > singleMaxBotY) {
+      single[lastS].targetY = singleMaxBotY;
     }
+    for (let i = lastS - 1; i >= 0; i--) {
+      if (single[i].targetY > single[i + 1].targetY - singleSlotStep) {
+        single[i].targetY = single[i + 1].targetY - singleSlotStep;
+      }
+    }
+
+    for (const item of single) {
+      const maxChars = computeAvailCharsAtY(item, item.targetY, isRight, true);
+      item.lines = [truncateSingleLine(item.label, maxChars)];
+    }
+    return single;
   };
 
-  resolveCalloutCollisions(leftCallouts);
-  resolveCalloutCollisions(rightCallouts);
+  const finalLeft = layoutCalloutSide(leftCallouts, false);
+  const finalRight = layoutCalloutSide(rightCallouts, true);
 
   const calloutEls = [];
-  const leftMarginX = marginX;
-  const rightMarginX = width - marginX;
 
   const renderCalloutItem = (c, isRight) => {
     const edgeX = isRight ? rightMarginX : leftMarginX;
     const align = isRight ? "end" : "start";
     const lineY = c.targetY;
-    const pieHalfWAtLine = getPieHalfWidthAtY(lineY);
 
     let polyPoints;
     if (Math.abs(lineY - c.anchorY) < 4) {
       polyPoints = `${c.anchorX.toFixed(1)},${lineY.toFixed(1)} ${edgeX},${lineY.toFixed(1)}`;
     } else {
-      const elbowX = isRight
-        ? Math.max(c.anchorX + 14, cx + pieHalfWAtLine + 14)
-        : Math.min(c.anchorX - 14, cx - pieHalfWAtLine - 14);
+      const elbowX = computeElbowX(c, lineY, isRight);
       polyPoints = `${c.anchorX.toFixed(1)},${c.anchorY.toFixed(1)} ${elbowX.toFixed(1)},${lineY.toFixed(1)} ${edgeX},${lineY.toFixed(1)}`;
     }
 
@@ -521,7 +642,7 @@ export function renderPie3DSvg({
       `<circle cx="${c.anchorX.toFixed(1)}" cy="${c.anchorY.toFixed(1)}" r="2.4" fill="#999999"/>`
     );
 
-    // Render full wrapped label lines above the horizontal leader line
+    // Render label lines above the horizontal leader line
     const lineCount = c.lines.length;
     c.lines.forEach((lineText, idx) => {
       const offsetFromBottomLine = (lineCount - 1 - idx) * 13.5;
@@ -537,8 +658,8 @@ export function renderPie3DSvg({
     );
   };
 
-  leftCallouts.forEach((c) => renderCalloutItem(c, false));
-  rightCallouts.forEach((c) => renderCalloutItem(c, true));
+  finalLeft.forEach((c) => renderCalloutItem(c, false));
+  finalRight.forEach((c) => renderCalloutItem(c, true));
 
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}">
     <rect width="${width}" height="${height}" fill="#ffffff"/>

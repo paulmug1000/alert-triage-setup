@@ -19,6 +19,7 @@ import {
   reconstructRelationalTabFromBundle,
 } from "./relationalInputsService.js";
 import { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadTenantReconMeta } from "./stage6SchemaStatus.js";
 import {
   compactGrid2D,
   eomonthSerial,
@@ -303,12 +304,8 @@ export async function evaluateRelationalPLCompDirect(
   if (!plAdds && supabase) {
     const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
     const s4 = await checkStage4SchemaStatus({ supabase });
-    const [rCfgRes, adjRes] = await Promise.all([
-      supabase
-        .from("pulse_recon_configs")
-        .select("pl_adds_grid, data_grid")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle(),
+    const [rCfg, adjRes] = await Promise.all([
+      loadTenantReconMeta(ctx, { supabase }).catch(() => ({})),
       s4?.reconNormalizedReady
         ? supabase
             .from("pulse_pl_adjustments")
@@ -317,7 +314,6 @@ export async function evaluateRelationalPLCompDirect(
             .order("line_order", { ascending: true })
         : Promise.resolve({ data: [] }),
     ]);
-    const rCfg = rCfgRes?.data || null;
     const adjRows = Array.isArray(adjRes?.data) ? adjRes.data : [];
     if (adjRows.length > 0) {
       const { buildPlAddsGridFromAdjustments } = await import("./relationalReconService.js");

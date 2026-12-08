@@ -15,7 +15,6 @@ import { fileURLToPath } from "url";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
   resolveSupabaseSheetContext,
-  getOrLoadVirtualTabGrid_,
   invalidateMasterEngineCache,
   applyWriteToGrid2D_,
   clearRangeInGrid2D_,
@@ -24,6 +23,11 @@ import {
   commitDirectRelationalProjectionToEngine_,
   hashTabNameToSheetId_,
 } from "./masterEngineService.js";
+import {
+  loadTenantConnectorConfig,
+  loadTenantReconMeta,
+  patchTenantReconMeta,
+} from "./stage6SchemaStatus.js";
 import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import { formatCellForDisplay, dateToSerial } from "./utils/sheetValueUtils.js";
 import { checkStage4SchemaStatus } from "./stage4SchemaStatus.js";
@@ -124,19 +128,12 @@ export async function syncBankAccountsToReconKeyInfoGrid(
   { cashDetails = null, nonCashDetails = null, clientName = "" } = {}
 ) {
   if (!supabase || !clientId) return { updated: false };
-  const { data: cfg, error: readErr } = await supabase
-    .from("pulse_recon_configs")
-    .select("key_info_grid")
-    .eq("client_id", clientId)
-    .maybeSingle();
-  if (readErr) {
-    throw new Error(`pulse_recon_configs read failed: ${readErr.message}`);
+  const reconMeta = await loadTenantReconMeta(clientId, { supabase }).catch(() => ({}));
+  if (!Array.isArray(reconMeta?.key_info_grid) || reconMeta.key_info_grid.length === 0) {
+    return { updated: false };
   }
-  if (!cfg) return { updated: false };
 
-  const grid = Array.isArray(cfg.key_info_grid)
-    ? cfg.key_info_grid.map((r) => (Array.isArray(r) ? [...r] : []))
-    : [];
+  const grid = reconMeta.key_info_grid.map((r) => (Array.isArray(r) ? [...r] : []));
   while (grid.length < 28) grid.push([]);
   for (let r = 11; r <= 27; r++) {
     while (grid[r].length < 9) grid[r].push("");
@@ -162,16 +159,7 @@ export async function syncBankAccountsToReconKeyInfoGrid(
     }
   }
 
-  const { error: updErr } = await supabase
-    .from("pulse_recon_configs")
-    .update({
-      key_info_grid: grid,
-      updated_at: new Date().toISOString(),
-    })
-    .eq("client_id", clientId);
-  if (updErr) {
-    throw new Error(`pulse_recon_configs key_info_grid update failed: ${updErr.message}`);
-  }
+  await patchTenantReconMeta(clientId, { key_info_grid: grid }, { supabase, clientName });
 
   if (clientName) {
     invalidateClientRelationalReconCache(clientName);
@@ -802,7 +790,7 @@ export async function checkPhase4ReconSchemaStatus({ forceRefresh = false } = {}
   const supabase = getSupabaseAdmin();
   try {
     const checks = await Promise.all([
-      supabase.from("pulse_recon_configs").select("client_id").limit(1),
+      supabase.from("tenant_key_info").select("client_id").limit(1),
       supabase.from("bank_recon_periods").select("period_frame, notes_grid, raw_da1, raw_cr2").limit(1),
       supabase.from("bank_recon_items").select("period_id, raw_row, raw_cp").limit(1),
       supabase.from("bank_recon_learning_map").select("probability, total_occurrences").limit(1),
@@ -841,7 +829,7 @@ export async function getPhase4ReconOverviewStats() {
     supabase.from("bank_recon_items").select("id", { count: "exact", head: true }).eq("item_type", "reconciled"),
     supabase.from("bank_recon_items").select("id", { count: "exact", head: true }).eq("item_type", "unreconciled"),
     supabase.from("bank_recon_learning_map").select("id", { count: "exact", head: true }),
-    supabase.from("pulse_recon_configs").select("client_id", { count: "exact", head: true }),
+    supabase.from("tenant_key_info").select("client_id", { count: "exact", head: true }),
   ]);
 
   return {
@@ -1427,32 +1415,29 @@ async function runSingleReconReconcilePass_(ctx, tabNames = null, options = {}) 
       dataGrid,
       periods: [...updatedPeriodByMonth.values()],
     });
-    const cfgPayload = {
-      client_id: ctx.clientId,
-      client_name: ctx.clientName,
-      pl_adds_grid: rebuiltPlAddsGrid,
-      data_grid: dataGrid,
-      key_info_grid: Array.isArray(kiRec?.values_grid) ? compactGrid2D(kiRec.values_grid) : [],
-      template_meta: tplRec
-        ? {
-          row_count: tplRec.row_count || 0,
-          col_count: tplRec.col_count || 0,
-          values_grid: Array.isArray(tplRec.values_grid) ? compactGrid2D(tplRec.values_grid) : [],
-          formulas_grid: Array.isArray(tplRec.formulas_grid) ? compactGrid2D(tplRec.formulas_grid) : [],
-          notes_grid: tplRec.notes_grid || {},
-        }
-        : {},
-      tab_list: reconRows.map((r) => ({
-        tab_name: r.tab_name,
-        row_count: r.row_count || 0,
-        col_count: r.col_count || 0,
-      })),
-      updated_at: new Date().toISOString(),
-    };
-    const { error: cfgErr } = await supabase
-      .from("pulse_recon_configs")
-      .upsert(cfgPayload, { onConflict: "client_id" });
-    if (cfgErr) throw new Error(`pulse_recon_configs upsert failed: ${cfgErr.message}`);
+    await patchTenantReconMeta(
+      ctx,
+      {
+        pl_adds_grid: rebuiltPlAddsGrid,
+        data_grid: dataGrid,
+        key_info_grid: Array.isArray(kiRec?.values_grid) ? compactGrid2D(kiRec.values_grid) : [],
+        template_meta: tplRec
+          ? {
+            row_count: tplRec.row_count || 0,
+            col_count: tplRec.col_count || 0,
+            values_grid: Array.isArray(tplRec.values_grid) ? compactGrid2D(tplRec.values_grid) : [],
+            formulas_grid: Array.isArray(tplRec.formulas_grid) ? compactGrid2D(tplRec.formulas_grid) : [],
+            notes_grid: tplRec.notes_grid || {},
+          }
+          : {},
+        tab_list: reconRows.map((r) => ({
+          tab_name: r.tab_name,
+          row_count: r.row_count || 0,
+          col_count: r.col_count || 0,
+        })),
+      },
+      { supabase, clientName: ctx.clientName }
+    );
 
     if (
       (ctx.masterComputeMode === "native" ||
@@ -1795,12 +1780,8 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { targ
 
   const supabase = getSupabaseAdmin();
 
-  const [cfgRes, periods, items, learningRows] = await Promise.all([
-    supabase
-      .from("pulse_recon_configs")
-      .select("*")
-      .eq("client_id", ctx.clientId)
-      .maybeSingle(),
+  const [connCfg, periods, items, learningRows] = await Promise.all([
+    loadTenantConnectorConfig(ctx, { supabase, throwOnError: true }),
     isScoped
       ? fetchAllSelectByClientId_(supabase, "bank_recon_periods", "*", ctx.clientId, { month_key: cleanTargets })
       : fetchAllRowsByClientId_(supabase, "bank_recon_periods", ctx.clientId, "month_key"),
@@ -1809,9 +1790,19 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { targ
       : fetchAllRowsByClientId_(supabase, "bank_recon_items", ctx.clientId, "row_index"),
     fetchAllRowsByClientId_(supabase, "bank_recon_learning_map", ctx.clientId, "match_pattern"),
   ]);
-  if (cfgRes.error) {
-    throw new Error(`pulse_recon_configs load failed (${ctx.clientName}): ${cfgRes.error.message}`);
-  }
+  const reconMeta = connCfg?.recon_meta && typeof connCfg.recon_meta === "object" ? connCfg.recon_meta : {};
+  const cfgRes = {
+    data: {
+      client_id: ctx.clientId,
+      client_name: ctx.clientName,
+      template_meta: reconMeta.template_meta || {},
+      data_grid: Array.isArray(reconMeta.data_grid) ? reconMeta.data_grid : [],
+      tab_list: Array.isArray(reconMeta.tab_list) ? reconMeta.tab_list : [],
+      key_info_grid: Array.isArray(reconMeta.key_info_grid) ? reconMeta.key_info_grid : [],
+      pl_adds_grid: Array.isArray(reconMeta.pl_adds_grid) ? reconMeta.pl_adds_grid : [],
+      updated_at: connCfg?.updated_at || null,
+    },
+  };
 
   const s4Status = await checkStage4SchemaStatus({ supabase });
 
@@ -1928,133 +1919,10 @@ export async function preloadClientRelationalReconBundle(ctxOrClientName, { targ
   return bundle;
 }
 
-export function reconstructRelationalReconTabFromBundle(bundle, tabName) {
-  if (!bundle || !tabName) return null;
-  const cleanTab = str_(tabName);
-  if (bundle.reconstructedTabCache?.has(cleanTab)) {
-    const c = bundle.reconstructedTabCache.get(cleanTab);
-    return c
-      ? {
-        ...c,
-        values_grid: clone2D_(c.values_grid),
-        formulas_grid: clone2D_(c.formulas_grid),
-        notes_grid: { ...(c.notes_grid || {}) },
-      }
-      : null;
-  }
-
-  const cfg = bundle.config || {};
-  let out = null;
-
-  if (isReconMonthTab(cleanTab)) {
-    const period = bundle.periodByMonth?.get(cleanTab);
-    if (!period) return null;
-    const items = bundle.itemsByMonth?.get(cleanTab) || [];
-    const valuesGrid = projectReconPeriodToGrid(period, items);
-    const maxCols = valuesGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0);
-    out = {
-      sheet_role: "recon",
-      tab_name: cleanTab,
-      values_grid: valuesGrid,
-      formulas_grid: valuesGrid,
-      notes_grid: period.notes_grid && typeof period.notes_grid === "object" ? { ...period.notes_grid } : {},
-      row_count: valuesGrid.length,
-      col_count: maxCols,
-      updated_at: period.updated_at || cfg.updated_at || null,
-    };
-  } else if (cleanTab === "PLAdds") {
-    const rawPlAdds = Array.isArray(cfg.pl_adds_grid) ? cfg.pl_adds_grid : [];
-    const g =
-      Array.isArray(bundle.plAdjustments) && bundle.plAdjustments.length > 0
-        ? buildPlAddsGridFromAdjustments({
-            plAdjustments: bundle.plAdjustments,
-            plAddsGridFallback: rawPlAdds,
-            dataGrid: Array.isArray(cfg.data_grid) ? cfg.data_grid : [],
-            periods: Array.isArray(bundle.periods) ? bundle.periods : [],
-          })
-        : rawPlAdds.length > 0 || (Array.isArray(bundle.periods) && bundle.periods.length > 0)
-          ? rebuildReconPlAddsGridFromPeriods({
-              plAddsGrid: rawPlAdds,
-              dataGrid: Array.isArray(cfg.data_grid) ? cfg.data_grid : [],
-              periods: Array.isArray(bundle.periods) ? bundle.periods : [],
-            })
-          : [];
-    const hasTab = (cfg.tab_list || []).some((t) => t.tab_name === "PLAdds") || g.length > 0;
-    if (hasTab) {
-      out = {
-        sheet_role: "recon",
-        tab_name: "PLAdds",
-        values_grid: g,
-        formulas_grid: g,
-        notes_grid: {},
-        row_count: g.length,
-        col_count: g.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
-        updated_at: cfg.updated_at || null,
-      };
-    }
-  } else if (cleanTab === "Data") {
-    const g = Array.isArray(cfg.data_grid) ? compactGrid2D(cfg.data_grid) : [];
-    const hasTab = (cfg.tab_list || []).some((t) => t.tab_name === "Data") || g.length > 0;
-    if (hasTab) {
-      out = {
-        sheet_role: "recon",
-        tab_name: "Data",
-        values_grid: g,
-        formulas_grid: g,
-        notes_grid: {},
-        row_count: g.length,
-        col_count: g.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
-        updated_at: cfg.updated_at || null,
-      };
-    }
-  } else if (cleanTab === "KeyInfo") {
-    const g = Array.isArray(cfg.key_info_grid) ? compactGrid2D(cfg.key_info_grid) : [];
-    const hasTab = (cfg.tab_list || []).some((t) => t.tab_name === "KeyInfo") || g.length > 0;
-    if (hasTab) {
-      out = {
-        sheet_role: "recon",
-        tab_name: "KeyInfo",
-        values_grid: g,
-        formulas_grid: g,
-        notes_grid: {},
-        row_count: g.length,
-        col_count: g.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
-        updated_at: cfg.updated_at || null,
-      };
-    }
-  } else if (cleanTab === "Template") {
-    const tpl = cfg.template_meta && typeof cfg.template_meta === "object" ? cfg.template_meta : null;
-    const hasTab =
-      (cfg.tab_list || []).some((t) => t.tab_name === "Template") ||
-      (Array.isArray(tpl?.values_grid) && tpl.values_grid.length > 0);
-    if (hasTab && tpl) {
-      const vg = Array.isArray(tpl.values_grid) ? compactGrid2D(tpl.values_grid) : [];
-      const fg = Array.isArray(tpl.formulas_grid) && tpl.formulas_grid.length > 0
-        ? compactGrid2D(tpl.formulas_grid)
-        : vg;
-      out = {
-        sheet_role: "recon",
-        tab_name: "Template",
-        values_grid: vg,
-        formulas_grid: fg,
-        notes_grid: tpl.notes_grid && typeof tpl.notes_grid === "object" ? { ...tpl.notes_grid } : {},
-        row_count: vg.length,
-        col_count: vg.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
-        updated_at: cfg.updated_at || null,
-      };
-    }
-  }
-
-  bundle.reconstructedTabCache?.set(cleanTab, out);
-  return out
-    ? {
-      ...out,
-      values_grid: clone2D_(out.values_grid),
-      formulas_grid: clone2D_(out.formulas_grid),
-      notes_grid: { ...(out.notes_grid || {}) },
-    }
-    : null;
-}
+import {
+  reconstructBridgeReconTabFromBundle as reconstructRelationalReconTabFromBundle,
+} from "./sheetBridge/sheetBridgeTabReconstructor.js";
+export { reconstructRelationalReconTabFromBundle };
 
 export function getAvailableReconTabsFromBundle(bundle) {
   if (!bundle) return [];
@@ -2534,23 +2402,15 @@ async function refreshReconPlAddsAndNativeMasterPl_(
   updatedPeriodRow,
   { prependTabMeta = null } = {}
 ) {
-  const [periodMetaRows, cfgRes] = await Promise.all([
+  const [periodMetaRows, cfg] = await Promise.all([
     fetchAllSelectByClientId_(
       supabase,
       "bank_recon_periods",
       "month_key, pl_adds_json, col_count",
       ctx.clientId
     ),
-    supabase
-      .from("pulse_recon_configs")
-      .select("pl_adds_grid, data_grid, key_info_grid, template_meta, tab_list")
-      .eq("client_id", ctx.clientId)
-      .maybeSingle(),
+    loadTenantReconMeta(ctx, { supabase }).catch(() => ({})),
   ]);
-  if (cfgRes?.error) {
-    throw new Error(`pulse_recon_configs read failed: ${cfgRes.error.message}`);
-  }
-  const cfg = cfgRes?.data || null;
 
   const periodsByMonth = new Map();
   for (const p of periodMetaRows || []) {
@@ -2580,25 +2440,14 @@ async function refreshReconPlAddsAndNativeMasterPl_(
       ]
     : prevTabList;
 
-  const { error: cfgUpsertErr } = await supabase
-    .from("pulse_recon_configs")
-    .upsert(
-      {
-        client_id: ctx.clientId,
-        client_name: ctx.clientName,
-        pl_adds_grid: rebuiltPlAddsGrid,
-        data_grid: dataGrid,
-        key_info_grid: Array.isArray(cfg?.key_info_grid) ? cfg.key_info_grid : [],
-        template_meta:
-          cfg?.template_meta && typeof cfg.template_meta === "object" ? cfg.template_meta : {},
-        tab_list: nextTabList,
-        updated_at: new Date().toISOString(),
-      },
-      { onConflict: "client_id" }
-    );
-  if (cfgUpsertErr) {
-    throw new Error(`pulse_recon_configs upsert failed: ${cfgUpsertErr.message}`);
-  }
+  await patchTenantReconMeta(
+    ctx,
+    {
+      data_grid: dataGrid,
+      tab_list: nextTabList,
+    },
+    { supabase, clientName: ctx.clientName }
+  );
 
   if ((ctx.masterComputeMode === "native" || ctx.comparisonExecMode === "relational") && rebuiltPlAddsGrid.length > 0) {
     try {
@@ -3414,24 +3263,17 @@ export async function ensureReconTabExistsDirect({
   if (!supabase) throw new Error("Supabase client unavailable.");
 
   return runSerializedDirectReconWrite_(ctx.clientId, async () => {
-    const [existingPeriodRes, cfgRes] = await Promise.all([
+    const [existingPeriodRes, reconMeta] = await Promise.all([
       supabase
         .from("bank_recon_periods")
         .select("id, month_key")
         .eq("client_id", ctx.clientId)
         .eq("month_key", cleanTab)
         .maybeSingle(),
-      supabase
-        .from("pulse_recon_configs")
-        .select("template_meta")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle(),
+      loadTenantReconMeta(ctx, { supabase }).catch(() => ({})),
     ]);
     if (existingPeriodRes?.error) {
       throw new Error(`bank_recon_periods read failed: ${existingPeriodRes.error.message}`);
-    }
-    if (cfgRes?.error) {
-      throw new Error(`pulse_recon_configs read failed: ${cfgRes.error.message}`);
     }
 
     if (existingPeriodRes?.data) {
@@ -3446,12 +3288,26 @@ export async function ensureReconTabExistsDirect({
       };
     }
 
-    const tplMeta = cfgRes?.data?.template_meta;
-    if (!Array.isArray(tplMeta?.values_grid) || tplMeta.values_grid.length === 0) {
-      throw new Error(
-        `Template tab 'Template' not found in Recon Sheet (${cleanId}) for ${clientName || ctx.clientName}`
-      );
-    }
+    void cleanId;
+    const tplMeta = reconMeta?.template_meta && Array.isArray(reconMeta.template_meta?.values_grid) && reconMeta.template_meta.values_grid.length > 0
+      ? reconMeta.template_meta
+      : {
+          values_grid: Array.from({ length: 120 }, (_, r) => {
+            const row = new Array(106).fill("");
+            if (r === 1) {
+              row[0] = "Statement Balance";
+              row[1] = "Date";
+              row[2] = "Payee";
+              row[3] = "Description";
+              row[4] = "Reference";
+              row[5] = "Amount";
+              row[6] = "Bank";
+              row[8] = "Category";
+            }
+            return row;
+          }),
+          notes_grid: {},
+        };
 
     const grid = tplMeta.values_grid.map((r) => (Array.isArray(r) ? [...r] : []));
     const notesGrid =

@@ -20,6 +20,7 @@ import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
 import { getSupabaseAdmin } from "../supabaseClient.js";
 import { loadTenantKeyInfo } from "../tenantKeyInfoService.js";
+import { loadTenantConnectorConfig } from "../stage6SchemaStatus.js";
 import { evaluateRelationalPLCompDirect } from "../relationalMasterPlTimeService.js";
 import { buildBaseRawMasterTabsFromBundle } from "../relationalMasterService.js";
 import {
@@ -987,12 +988,8 @@ export async function syncExpenseTransactionBreakdownPureEntity(
         let freshOutRows = [];
 
         if (supabase && ctx.clientId) {
-          const [cfgRes, tkiRes, outRes] = await Promise.all([
-            supabase
-              .from("pulse_master_sync_configs")
-              .select("pl_comp_meta")
-              .eq("client_id", ctx.clientId)
-              .maybeSingle(),
+          const [cfgData, tkiRes, outRes] = await Promise.all([
+            loadTenantConnectorConfig(ctx, { supabase }).catch(() => null),
             loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase }).catch(() => null),
             supabase
               .from("pulse_outgoing_items")
@@ -1002,8 +999,8 @@ export async function syncExpenseTransactionBreakdownPureEntity(
               .lte("sheet_row_num", 224)
               .limit(200),
           ]);
-          if (cfgRes?.data?.pl_comp_meta && typeof cfgRes.data.pl_comp_meta === "object") {
-            freshPrevMeta = cfgRes.data.pl_comp_meta;
+          if (cfgData?.pl_comp_meta && typeof cfgData.pl_comp_meta === "object") {
+            freshPrevMeta = cfgData.pl_comp_meta;
           }
           if (tkiRes) freshTki = tkiRes;
           if (Array.isArray(outRes?.data)) freshOutRows = outRes.data;

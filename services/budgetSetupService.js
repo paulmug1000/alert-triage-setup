@@ -138,19 +138,6 @@ export async function pullBudgetSetupData({ clientName, masterSheetId }) {
     const kiExtraChk = tki?.key_info_extra?.starterPlHistoricalMonths;
     if (Array.isArray(kiExtraChk)) {
       starterPlChk = kiExtraChk.slice(0, 12);
-    } else {
-      const sbAdmin = getSupabaseAdmin();
-      if (sbAdmin) {
-        const { data: syncCfg } = await sbAdmin
-          .from("pulse_master_sync_configs")
-          .select("master_starter_pl_grid")
-          .eq("client_id", sbCtx.clientId)
-          .maybeSingle();
-        const fallbackRow82 = syncCfg?.master_starter_pl_grid?.[81];
-        if (Array.isArray(fallbackRow82)) {
-          starterPlChk = fallbackRow82.slice(16, 28);
-        }
-      }
     }
 
     const taxTables = tki?.payroll_tax_tables && typeof tki.payroll_tax_tables === "object"

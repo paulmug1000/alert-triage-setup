@@ -25,7 +25,7 @@ registerHooks({
 
 const { resetOfflineHarness, createMockReqRes } = await import("./helpers/offline-harness.mjs");
 const { buildPureRelationalPhase9TenantFixture, makeConfirmedHeaders, makeSyntheticUuid } = await import("./fixtures/format-v2-snapshots.mjs");
-const { invalidateSheetContextCache, getOrLoadVirtualTabGrid_ } = await import("../../services/masterEngineService.js");
+const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const { invalidateTenantKeyInfoCache, computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
@@ -35,7 +35,7 @@ const { invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComp
 const { invalidateClientRelationalDiscrepanciesCache } = await import("../../services/relationalComparisonEngine.js");
 const { buildCanonicalJobTabHeaderRow } = await import("../../services/relationalJobsService.js");
 
-const { synthesizeJobCalcsGrid, computeOutgoingsRow111InMemory } = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
+const { synthesizeJobCalcsGrid, computeOutgoingsRow111InMemory } = await import("../../services/sheetBridge/sheetBridgeCalcsSynthesizer.js");
 const { computeJobVectors, roundHalfAway_ } = await import("../../services/calcEngine/jobVectors.js");
 const { parseDateValueString, datedifSerial, utcDateToSerial } = await import("../../services/utils/sheetPrimitives.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
@@ -585,11 +585,10 @@ test("Cat23B.11 (A2-M5): clearing the final/only note on Salaries, Outgoings, Co
   const empAfter = empsAfter.find((r) => r.id === emp.id);
   assert.equal(empAfter.field_notes?.name, undefined);
   assert.equal(empAfter.cell_notes?.["0"], undefined);
-  const salLive = await getOrLoadVirtualTabGrid_(
+  const { projectRelationalTabForBridge } = await import("../../services/sheetBridge/sheetBridgeProjector.js");
+  const salLive = await projectRelationalTabForBridge(
     { clientId: f.clientId, clientName: f.clientName, masterSheetId: f.masterSheetId, clientSheetId: f.clientSheetId, clientMode: "supabase" },
-    "client",
     "Salaries",
-    null,
     { includeNotes: true }
   );
   assert.equal(salLive?.notes_grid?.[`${emp.sheet_row_num - 1}:0`], undefined);
@@ -910,8 +909,8 @@ test("Cat23B.19 (A3-M4): saveCashflowReconCellsDirect preserves pulse_financial_
   });
   assert.equal(res.handled, true);
   assert.equal(res.success, true);
-  const cfgs = await getTableRows(h.supabase, "pulse_financial_configs");
-  assert.equal(cfgs[0].tab_meta?.Cash?.notes_grid?.[4]?.[6], "Important bank colour note");
+  const tkis = await getTableRows(h.supabase, "tenant_key_info");
+  assert.equal(tkis[0]?.connector_state?.financial_tab_meta?.Cash?.notes_grid?.[4]?.[6], "Important bank colour note");
 });
 
 test("Cat23B.20 (A3-M5): pullAndBuildStarterPlData detects hasExistingSalaries=true from emp.employee_name when emp.name is absent", async () => {
@@ -1132,9 +1131,9 @@ test("Cat23B.26 (B2-M2): guardNativeCrmRowCountSwing & pullNativeCrmDeals clear 
   assert.equal(res.blocked, true);
   assert.equal(res.syncBlocked, true);
   assert.ok(String(res.lastError || "").includes("CRM sync paused"));
-  const cfgs = await getTableRows(h.supabase, "pulse_master_sync_configs");
-  const cfg = cfgs.find((r) => r.client_id === f.clientId);
-  assert.equal(cfg?.connector_script_properties?.CRM_SYNC_SWING_OVERRIDE_ONCE, undefined, "Expired override removed from DB props even on blocked run");
+  const tkis = await getTableRows(h.supabase, "tenant_key_info");
+  const tki = tkis.find((r) => r.client_id === f.clientId);
+  assert.equal(tki?.connector_state?.script_properties?.CRM_SYNC_SWING_OVERRIDE_ONCE, undefined, "Expired override removed from DB props even on blocked run");
 });
 
 test("Cat23B.27 (B2-M3): nativeCrmAutomatorService coerces numeric text-column Deal IDs to string across update & instant-confirm evaluators", () => {

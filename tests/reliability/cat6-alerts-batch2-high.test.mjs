@@ -364,12 +364,12 @@ test("Batch 2 Fix 2.4: computeAndPersistNativeMasterComparisons Phase 7A early r
   assert.ok("crmDashDiscrepancyCount" in res.summary);
   assert.ok("crmAppDiscrepancyCount" in res.summary);
 
-  const { data: cfg } = await supabase
-    .from("pulse_master_sync_configs")
-    .select("crm_comp_controls")
+  const { data: tkiRow } = await supabase
+    .from("tenant_key_info")
+    .select("connector_state")
     .eq("client_id", CLIENT_ID)
     .maybeSingle();
-  assert.equal(cfg?.crm_comp_controls?.headerRows?.[1]?.[1], "Confirmed");
+  assert.equal(tkiRow?.connector_state?.crm_comp_controls?.headerRows?.[1]?.[1], "Confirmed");
 
   const { data: cl } = await supabase
     .from("clients")

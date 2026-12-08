@@ -184,7 +184,7 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
     return { data: all, error: null };
   };
 
-  const [tkiRes, finRes, syncRes, dedicatedBaselineRes] = await Promise.all([
+  const [tkiRes, dedicatedBaselineRes] = await Promise.all([
     fetchPagedQuery_(
       () => {
         let q = supabase.from("tenant_key_info").select("client_id");
@@ -194,24 +194,6 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
       "client_id",
       "tenant_key_info"
     ).catch(() => ({ data: [], error: null })),
-    fetchPagedQuery_(
-      () => {
-        let q = supabase.from("pulse_financial_configs").select("client_id");
-        if (filterByClient) q = q.in("client_id", clientIds);
-        return q;
-      },
-      "client_id",
-      "financials"
-    ),
-    fetchPagedQuery_(
-      () => {
-        let q = supabase.from("pulse_master_sync_configs").select(syncSelect);
-        if (filterByClient) q = q.in("client_id", clientIds);
-        return q;
-      },
-      "client_id",
-      "sync configs"
-    ),
     checkPhase6fBaselineTableSchemaStatus().then((s6f) =>
       s6f.schemaReady
         ? fetchPagedQuery_(
@@ -227,13 +209,13 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
     ),
   ]);
 
-  if (finRes.error) throw new Error(`verifyZeroGridReadiness financials query failed: ${finRes.error.message}`);
-  if (syncRes.error) throw new Error(`verifyZeroGridReadiness sync configs query failed: ${syncRes.error.message}`);
+  if (tkiRes.error) throw new Error(`verifyZeroGridReadiness tenant_key_info query failed: ${tkiRes.error.message}`);
 
   const bpRows = [];
   const tkiSet = new Set((tkiRes?.data || []).map((r) => r.client_id).filter(Boolean));
-  const finRows = finRes.data;
-  const syncRows = syncRes.data;
+  const finRows = [];
+  const syncRows = [];
+  void syncSelect;
   const gridMetaRows = [];
   const bridgeRows = [];
   const relBaselineSet = new Set([
@@ -262,13 +244,8 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
     const bpCount = bpCountByClient.get(c.id) || 0;
     const hasTenantKeyInfo = tkiSet.has(c.id);
     if (!hasTenantKeyInfo) blockers.push("missing tenant_key_info");
-    if (!finSet.has(c.id)) blockers.push("missing pulse_financial_configs");
-    const syncCfg = syncByClientId.get(c.id);
-    if (!syncCfg) {
-      blockers.push("missing pulse_master_sync_configs");
-    } else if (!syncCfg.sync_orchestrator_backfilled_at) {
-      blockers.push("missing sync_orchestrator_backfilled_at");
-    }
+    void finSet;
+    void syncByClientId;
 
     const hasGridBaseline = gridBaselineSet.has(c.client_name);
     const hasRelationalBaseline = relBaselineSet.has(c.id);
@@ -514,7 +491,7 @@ export async function verifyBlueprintRetirementReadiness({ clientName = null, on
     return all;
   };
 
-  const [tkiRows, finRows, syncRows] = await Promise.all([
+  const [tkiRows] = await Promise.all([
     fetchPaged_(
       () => {
         let q = supabase.from("tenant_key_info").select("client_id, fy_start_date, payroll_tax_tables");
@@ -524,26 +501,10 @@ export async function verifyBlueprintRetirementReadiness({ clientName = null, on
       "client_id",
       "tenant_key_info"
     ),
-    fetchPaged_(
-      () => {
-        let q = supabase.from("pulse_financial_configs").select("client_id");
-        if (filterByClient) q = q.in("client_id", clientIds);
-        return q;
-      },
-      "client_id",
-      "pulse_financial_configs"
-    ),
-    fetchPaged_(
-      () => {
-        let q = supabase.from("pulse_master_sync_configs").select("client_id, sync_orchestrator_backfilled_at");
-        if (filterByClient) q = q.in("client_id", clientIds);
-        return q;
-      },
-      "client_id",
-      "pulse_master_sync_configs"
-    ),
   ]);
   const bpRows = [];
+  const finRows = [];
+  const syncRows = [];
 
   const bpCountByClient = new Map();
   for (const r of bpRows) {
@@ -577,13 +538,8 @@ export async function verifyBlueprintRetirementReadiness({ clientName = null, on
         blockers.push("tenant_key_info.payroll_tax_tables is empty");
       }
     }
-    if (!finSet.has(c.id)) blockers.push("missing pulse_financial_configs");
-    const syncCfg = syncByClient.get(c.id);
-    if (!syncCfg) {
-      blockers.push("missing pulse_master_sync_configs");
-    } else if (!syncCfg.sync_orchestrator_backfilled_at) {
-      blockers.push("missing sync_orchestrator_backfilled_at");
-    }
+    void finSet;
+    void syncByClient;
 
     const blueprintRowsCount = bpCountByClient.get(c.id) || 0;
     totalBlueprintRowsRemaining += blueprintRowsCount;

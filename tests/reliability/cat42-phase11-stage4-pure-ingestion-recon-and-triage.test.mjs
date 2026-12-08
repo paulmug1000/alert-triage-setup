@@ -355,16 +355,13 @@ test("Cat42.2: pulse_external_crm_rows paginated >1050 round-trip & RevComp scri
     draft_amount: 0,
     raw_row: [],
   });
-  const cfgRow = (supabase.__tables.get("pulse_master_sync_configs") || []).find(
-    (c) => c.client_id === fixture.clientId
-  );
-  if (cfgRow) {
-    cfgRow.accounting_coa_categories = [{ AccountID: "acc-1", Code: "200", Name: "Sales", Type: "REVENUE" }];
-    cfgRow.script_properties = { ...(cfgRow.script_properties || {}) };
+  const tkiRows = supabase.__getRows("tenant_key_info") || [];
+  if (tkiRows[0]) {
+    const prevTki = { ...tkiRows[0] };
+    prevTki.accounting_tool = "Xero";
+    prevTki.accounting_coa_categories = [{ AccountID: "acc-1", Code: "200", Name: "Sales", Type: "REVENUE" }];
+    supabase.__setRows("tenant_key_info", [prevTki, ...tkiRows.slice(1)]);
   }
-
-  const tkiRows = supabase.__tables.get("tenant_key_info") || [];
-  if (tkiRows[0]) tkiRows[0].accounting_tool = "Xero";
   const kiOv = Array.from({ length: 12 }, () => new Array(25).fill(""));
   kiOv[3][16] = "Xero";
 
@@ -389,11 +386,10 @@ test("Cat42.2: pulse_external_crm_rows paginated >1050 round-trip & RevComp scri
   assert.equal(revRes1.success, true);
   assert.equal(revRes1.targetMonth, "2026-11");
 
-  const updatedCfg = (supabase.__tables.get("pulse_master_sync_configs") || []).find(
+  const updatedTki = (supabase.__getRows("tenant_key_info") || []).find(
     (c) => c.client_id === fixture.clientId
   );
-  assert.equal(updatedCfg.script_properties?.rev_comp_target_month, "2026-11-01");
-  assert.deepEqual(updatedCfg.master_rev_comp_grid, []);
+  assert.equal(updatedTki?.connector_state?.script_properties?.rev_comp_target_month, "2026-11-01");
 
   // Re-run without customTargetMonth or revCompGridOverride -> reads from script_properties.rev_comp_target_month
   const revRes2 = await runNativeRevenueComparisonDirect(ctx, {

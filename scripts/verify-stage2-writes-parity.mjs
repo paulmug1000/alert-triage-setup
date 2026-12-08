@@ -114,10 +114,7 @@ async function fetchLiveTenantSnapshot(sb, clientRow) {
       if (r.error) throw new Error(`Failed reading tenant_key_info: ${r.error.message}`);
       return r.data || [];
     }),
-    sb.from("pulse_financial_configs").select("*").eq("client_id", cid).limit(10).then((r) => {
-      if (r.error) throw new Error(`Failed reading pulse_financial_configs: ${r.error.message}`);
-      return r.data || [];
-    }),
+    Promise.resolve([]),
     fetchPaginatedTable(sb, "pulse_jobs", "*", cid),
     fetchPaginatedTable(sb, "pulse_job_invoices", "*", cid),
     fetchPaginatedTable(sb, "pulse_job_expenses", "*", cid),

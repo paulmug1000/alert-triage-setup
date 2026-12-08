@@ -33,6 +33,7 @@ import {
   resolveStage2WriteMode_,
 } from "./masterEngineService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import {
   ALLOWED_JOBS_WRITE_MODES,
@@ -1891,12 +1892,8 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
     if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
   }
 
-  const [{ data: cfg }, tki] = await Promise.all([
-    supabase
-      .from("pulse_master_sync_configs")
-      .select("inv_app_list_meta")
-      .eq("client_id", sbCtx.clientId)
-      .maybeSingle(),
+  const [cfg, tki] = await Promise.all([
+    loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
     loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
   ]);
 

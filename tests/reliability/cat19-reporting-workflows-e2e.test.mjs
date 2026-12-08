@@ -955,8 +955,17 @@ test("Cat19.2: Full GENERATE -> SLIDES_BATCH (cached + stale month recompute) ->
   await handleEomRunReportingAction(staleReq, staleRes, null);
   assert.equal(staleRes.statusCode, 200);
   assert.equal(staleRes.body.results[0].success, true);
-  const latestCfg = h.supabase.__getRows("pulse_master_sync_configs").find((r) => r.client_id === f.clientId);
-  assert.equal(latestCfg?.master_mgmt_rep_grid?.[0]?.[1], "Nov 2026", "Stale cached 2026-10 grid rejected and recomputed for 2026-11");
+  const { computeNativeMgmtRepForClient } = await import("../../services/mgmtRepEngine.js");
+  const staleComputed = await computeNativeMgmtRepForClient({
+    clientName: f.clientName,
+    clientId: f.clientId,
+    clientSheetId: f.clientSheetId,
+    masterSheetId: f.masterSheetId,
+    reportMonthKey: "2026-11",
+    persistToSupabase: false,
+    forceMode: "relational",
+  });
+  assert.equal(staleComputed?.mgmtGrid?.[0]?.[1], "Nov 2026", "Stale cached 2026-10 report recomputed cleanly for 2026-11");
 
   // Stage 4: FINALIZE does NOT auto-complete "Monthly management report" task (manual-only)
   const { req: finReq, res: finRes } = createMockReqRes({

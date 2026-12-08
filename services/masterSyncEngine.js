@@ -33,6 +33,11 @@ import {
 } from "./accountingPreflightService.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import {
+  loadTenantConnectorConfig,
+  patchTenantConnectorConfig,
+  loadEstateConnectorConfigsMap,
+} from "./stage6SchemaStatus.js";
+import {
   CLIENT_PROBE_TABLES_BY_KIND,
   getFreshnessTablesForDomains,
   fetchLatestRelationalUpdatedAtMs,
@@ -221,33 +226,32 @@ export async function ensureFreshMasterComparisons(
             ctx.clientId,
             getFreshnessTablesForDomains(["inv", "dir", "crm", "pl", "time"])
           );
-        const [discMetaRes, mSyncRes, rCfgRes, relMaxRes] = await Promise.all([
+        const [discMetaRes, tkiRes, reconPeriodMaxRes, relMaxRes] = await Promise.all([
           supabase
             .from("pulse_discrepancies")
             .select("domain, computed_at")
             .eq("client_id", ctx.clientId)
             .eq("side", "meta"),
           supabase
-            .from("pulse_master_sync_configs")
+            .from("tenant_key_info")
             .select("updated_at")
             .eq("client_id", ctx.clientId)
             .maybeSingle(),
           supabase
-            .from("pulse_recon_configs")
+            .from("bank_recon_periods")
             .select("updated_at")
             .eq("client_id", ctx.clientId)
+            .order("updated_at", { ascending: false })
+            .limit(1)
             .maybeSingle(),
           latestRelUpdatedMs_(),
         ]);
 
-        let effectiveMasterSyncUpdatedMs = 0;
-        if (mSyncRes?.data?.updated_at) {
-          effectiveMasterSyncUpdatedMs = Date.parse(mSyncRes.data.updated_at) || 0;
-        }
-
-        let dbMaxUpdatedMs = effectiveMasterSyncUpdatedMs;
-        if (rCfgRes?.data?.updated_at) {
-          const t = Date.parse(rCfgRes.data.updated_at) || 0;
+        let dbMaxUpdatedMs = tkiRes?.data?.updated_at
+          ? (Date.parse(tkiRes.data.updated_at) || 0)
+          : 0;
+        if (reconPeriodMaxRes?.data?.updated_at) {
+          const t = Date.parse(reconPeriodMaxRes.data.updated_at) || 0;
           if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
         }
         const relMaxMs = Number(relMaxRes) || 0;
@@ -642,12 +646,9 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
             grid = extGrid;
           }
         }
-        if (!Array.isArray(grid) || grid.length === 0) {
-          const { data: cfg } = await supabase
-            .from("pulse_master_sync_configs")
-            .select("crm_excel_copy_grid")
-            .eq("client_name", targetClient)
-            .maybeSingle();
+        if ((!Array.isArray(grid) || grid.length === 0) && ctx?.clientId) {
+          const estateMap = await loadEstateConnectorConfigsMap(supabase, [targetClient]).catch(() => new Map());
+          const cfg = estateMap.get(targetClient);
           if (Array.isArray(cfg?.crm_excel_copy_grid) && cfg.crm_excel_copy_grid.length > 0) {
             grid = cfg.crm_excel_copy_grid;
           }
@@ -1415,13 +1416,12 @@ export async function dispatchDueNativeMasterSyncs({
       .select("id, client_name, status, metadata, master_sheet_id, client_sheet_id, recon_sheet_id");
     const clientRows = clientsResp?.data || [];
 
-    const [{ data: schedRows }, { data: nativeSyncCfgRows }, { data: setupStateRows }] = await Promise.all([
+    const [{ data: schedRows }, estateCfgMap, { data: setupStateRows }] = await Promise.all([
       supabase.from("sync_schedules").select("*"),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("client_name, crm_comp_controls"),
+      loadEstateConnectorConfigsMap(supabase).catch(() => new Map()),
       supabase.from("client_setup_state").select("client_name, setup_status"),
     ]);
+    const nativeSyncCfgRows = [...estateCfgMap.values()];
     if (!Array.isArray(schedRows) || schedRows.length === 0) return { dispatched: 0, syncs: [] };
 
     const setupStateByClient = new Map();
@@ -1648,13 +1648,14 @@ export async function dispatchDueNativeMasterSyncs({
 
         if (resetCrmControls) {
           try {
-            await supabase
-              .from("pulse_master_sync_configs")
-              .update({
-                crm_comp_controls: resetCrmControls,
-                updated_at: new Date().toISOString(),
-              })
-              .eq("client_name", clientName);
+            const clientRow = supabaseClientRowByName.get(clientName);
+            if (clientRow?.id) {
+              await patchTenantConnectorConfig(
+                { clientId: clientRow.id, clientName },
+                { crm_comp_controls: resetCrmControls },
+                { supabase, clientName }
+              );
+            }
           } catch { }
         }
       }
@@ -1776,25 +1777,8 @@ export async function dispatchDueNativeMasterSyncs({
         );
       };
 
-      const [{ data: nativeSyncCfgMeta }, { data: reconCfgRows }, { data: reconPeriodRows }, pureRelStamps] = await Promise.all([
-        fetchEstateChunkedByClients_(
-          candidateNames,
-          (chunk) =>
-            supabase
-              .from("pulse_master_sync_configs")
-              .select("client_name, crm_list_config")
-              .in("client_name", chunk),
-          "client_id"
-        ),
-        fetchEstateChunkedByClients_(
-          candidateNames,
-          (chunk) =>
-            supabase
-              .from("pulse_recon_configs")
-              .select("client_name, updated_at")
-              .in("client_name", chunk),
-          "client_id"
-        ),
+      const [estateCfgMap, { data: reconPeriodRows }, pureRelStamps] = await Promise.all([
+        loadEstateConnectorConfigsMap(supabase, candidateNames).catch(() => new Map()),
         fetchEstateChunkedByClients_(
           candidateNames,
           (chunk) =>
@@ -1806,6 +1790,8 @@ export async function dispatchDueNativeMasterSyncs({
         ),
         probePureRelUpdates_(candidateNames),
       ]);
+      const nativeSyncCfgMeta = [...estateCfgMap.values()];
+      const reconCfgRows = [];
 
       const tkiByClient = new Map();
       const kiByClient = new Map();

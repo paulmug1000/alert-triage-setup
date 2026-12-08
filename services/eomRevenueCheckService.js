@@ -499,25 +499,29 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
   let confResp = null;
 
   if (isPureRelMaster) {
+    const supabase = getSupabaseAdmin();
     const [
       { preloadClientRelationalMasterBundle, buildBaseRawMasterTabsFromBundle },
       { loadTenantKeyInfo, computeFyCalendar },
-      { preloadClientRelationalJobsBundle, projectPhase8ModelToTabGrid, buildCanonicalJobTabHeaderRow },
+      { preloadClientRelationalJobsBundle },
       { computeJobVectors, computeMonthlyClientBreakdown },
-      { synthesizeMonthlyGrid },
+      { checkStage5SchemaStatus },
     ] = await Promise.all([
       import("./relationalMasterService.js"),
       import("./tenantKeyInfoService.js"),
       import("./relationalJobsService.js"),
       import("./calcEngine/jobVectors.js"),
-      import("./calcEngine/jobCalcsGridSynthesizer.js"),
+      import("./stage5SchemaStatus.js"),
     ]);
-    const [mBundle, tki, jobsBundle] = await Promise.all([
+    const [mBundle, tki, jobsBundle, s5Status] = await Promise.all([
       preloadClientRelationalMasterBundle(supaCtx, { tables: ["invoices"], source: "db" }),
       hasValidMonth ? loadTenantKeyInfo(supaCtx.clientId || supaCtx.clientName).catch(() => null) : Promise.resolve(null),
       hasValidMonth
         ? preloadClientRelationalJobsBundle(supaCtx, { includeConfirmed: true, includePipeline: true })
         : Promise.resolve(null),
+      hasValidMonth && supabase
+        ? checkStage5SchemaStatus({ supabase }).catch(() => ({ stage5Ready: false }))
+        : Promise.resolve({ stage5Ready: false }),
     ]);
     if (!mBundle) {
       throw new Error("Could not load relational accounting invoices.");
@@ -528,62 +532,141 @@ export async function extractRevenueItemsFromMasterSheet_(sheets, masterSheetId,
       if (!jobsBundle) {
         throw new Error("Could not load relational Confirmed/Pipeline jobs data.");
       }
-      const isJobCostingTenant =
-        String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
-        Boolean((jobsBundle?.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing))) ||
-        Boolean((jobsBundle?.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing)));
-      const projConf = projectPhase8ModelToTabGrid({
-        tabName: "Confirmed",
-        jobs: jobsBundle?.jobsByTab?.Confirmed || [],
-        invoicesByJobId: jobsBundle?.invoicesByJobId,
-        expensesByJobId: jobsBundle?.expensesByJobId,
-        retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
-        seriesById: jobsBundle?.seriesById || null,
-        bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.Confirmed || null,
-        baseValuesGrid: [buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJobCostingTenant })],
-      });
-      confResp = { data: { values: (projConf?.valuesGrid || []).slice(1, 5000) } };
 
-      const allInvoices = [];
-      for (const invList of jobsBundle?.invoicesByJobId?.values?.() || []) {
-        if (Array.isArray(invList)) allInvoices.push(...invList);
+      // 2a. Recognized revenue items from Stage 5 pulse_job_period_recognitions (cold fallback: computeJobVectors)
+      let recRows = [];
+      if (s5Status?.stage5Ready && supabase) {
+        const PAGE = 1000;
+        for (let from = 0; ; from += PAGE) {
+          const { data, error } = await supabase
+            .from("pulse_job_period_recognitions")
+            .select("job_id, is_retainer, recognised_revenue")
+            .eq("client_id", supaCtx.clientId)
+            .eq("scenario_id", "base")
+            .eq("period_ym", monthKey)
+            .eq("tab_type", "confirmed")
+            .order("id", { ascending: true })
+            .range(from, from + PAGE - 1);
+          if (error || !Array.isArray(data) || data.length === 0) break;
+          recRows.push(...data);
+          if (data.length < PAGE) break;
+        }
       }
-      const allExpenses = [];
-      for (const expList of jobsBundle?.expensesByJobId?.values?.() || []) {
-        if (Array.isArray(expList)) allExpenses.push(...expList);
+
+      if (recRows.length > 0) {
+        const confJobsById = new Map();
+        for (const j of jobsBundle?.jobsByTab?.Confirmed || []) {
+          if (j?.id) confJobsById.set(j.id, j);
+        }
+        recRows.forEach((rec, idx) => {
+          const job = confJobsById.get(rec.job_id);
+          const client = String(job?.customer_name || "").trim();
+          const sales = Number(rec?.recognised_revenue) || 0;
+          if (client && sales > 0) {
+            pulseItems.push({
+              id: `pulse-${idx}`,
+              clientName: client,
+              jobName: String(job?.job_name || "").trim(),
+              type: rec.is_retainer ? "Retainer" : "Project",
+              amount: sales,
+            });
+          }
+        });
+      } else {
+        const allInvoices = [];
+        for (const invList of jobsBundle?.invoicesByJobId?.values?.() || []) {
+          if (Array.isArray(invList)) allInvoices.push(...invList);
+        }
+        const allExpenses = [];
+        for (const expList of jobsBundle?.expensesByJobId?.values?.() || []) {
+          if (Array.isArray(expList)) allExpenses.push(...expList);
+        }
+        const allPeriods = [];
+        for (const pList of jobsBundle?.retainerPeriodsByJobId?.values?.() || []) {
+          if (Array.isArray(pList)) allPeriods.push(...pList);
+        }
+        const confVecs = computeJobVectors({
+          jobs: jobsBundle?.jobsByTab?.Confirmed || [],
+          invoices: allInvoices,
+          expenses: allExpenses,
+          retainerPeriods: allPeriods,
+          tenantKeyInfo: tki || {},
+          tabType: "confirmed",
+        });
+        const pipeVecs = computeJobVectors({
+          jobs: jobsBundle?.jobsByTab?.Pipeline || [],
+          invoices: allInvoices,
+          expenses: allExpenses,
+          retainerPeriods: allPeriods,
+          tenantKeyInfo: tki || {},
+          tabType: "pipeline",
+        });
+        const fyCal = computeFyCalendar(tki?.fy_start_date);
+        const bd = computeMonthlyClientBreakdown({
+          confirmedVectors: confVecs,
+          pipelineVectors: pipeVecs,
+          tenantKeyInfo: tki || {},
+          fyCalendar: fyCal,
+        });
+        const mIdx = (fyCal?.months || []).findIndex((m) => m?.ym === monthKey);
+        if (mIdx >= 0 && Array.isArray(bd?.[mIdx]?.confirmedItems)) {
+          bd[mIdx].confirmedItems.forEach((item, idx) => {
+            const client = String(item?.customerName || "").trim();
+            const sales = Number(item?.revenue) || 0;
+            if (client && sales > 0) {
+              pulseItems.push({
+                id: `pulse-${idx}`,
+                clientName: client,
+                jobName: String(item?.jobName || "").trim(),
+                type: item?.isRetainer ? "Retainer" : "Project",
+                amount: sales,
+              });
+            }
+          });
+        }
       }
-      const allPeriods = [];
-      for (const pList of jobsBundle?.retainerPeriodsByJobId?.values?.() || []) {
-        if (Array.isArray(pList)) allPeriods.push(...pList);
+
+      // 2b. Add invoiced Confirmed recharged expenses directly from pulse_jobs + pulse_job_invoices
+      const parseMoneyVal = (v) => (typeof v === "number" ? v : (parseFloat(String(v || "").replace(/[£$€,\s]/g, "")) || 0));
+      let rechIdx = 0;
+      for (const job of jobsBundle?.jobsByTab?.Confirmed || []) {
+        const curClient = String(job?.customer_name || "").trim();
+        const curJob = String(job?.job_name || "").trim();
+        if (!curClient) continue;
+        const jobInvs = jobsBundle?.invoicesByJobId?.get?.(job.id) || [];
+        for (const inv of jobInvs) {
+          rechIdx++;
+          const rechAmt = parseMoneyVal(inv?.of_which_recharged);
+          if (rechAmt <= 0) continue;
+          const refStr = String(inv?.invoice_ref || "").trim();
+          const stLower = String(inv?.status || "").trim().toLowerCase();
+          if (!refStr || isPlaceholderInvoice(refStr, inv?.status)) continue;
+          if (stLower.includes("draft") || stLower.includes("unsent") || stLower.includes("placeholder")) continue;
+
+          const sentVal = inv?.send_date;
+          let dateMatches = false;
+          if (typeof sentVal === "number" && sentVal > 30000 && sentVal < 60000) {
+            const d = new Date(Math.round((sentVal - 25569) * 86400 * 1000));
+            dateMatches = d.getUTCFullYear() === targetYear && d.getUTCMonth() === targetMonth;
+          } else if (sentVal) {
+            const parsedD = parseSheetDate(sentVal);
+            if (parsedD && parsedD.getFullYear() === targetYear && parsedD.getMonth() === targetMonth) {
+              dateMatches = true;
+            } else if (matchesRevenueMonthKey_(sentVal, monthKey)) {
+              dateMatches = true;
+            }
+          }
+          if (!dateMatches) continue;
+
+          pulseItems.push({
+            id: `pulse-rech-${rechIdx}`,
+            clientName: curClient,
+            jobName: curJob ? `${curJob} (recharged expenses)` : "Recharged expenses",
+            type: "Recharged expenses",
+            amount: Math.round(rechAmt * 100) / 100,
+          });
+        }
       }
-      const confVecs = computeJobVectors({
-        jobs: jobsBundle?.jobsByTab?.Confirmed || [],
-        invoices: allInvoices,
-        expenses: allExpenses,
-        retainerPeriods: allPeriods,
-        tenantKeyInfo: tki || {},
-        tabType: "confirmed",
-      });
-      const pipeVecs = computeJobVectors({
-        jobs: jobsBundle?.jobsByTab?.Pipeline || [],
-        invoices: allInvoices,
-        expenses: allExpenses,
-        retainerPeriods: allPeriods,
-        tenantKeyInfo: tki || {},
-        tabType: "pipeline",
-      });
-      const fyCal = computeFyCalendar(tki?.fy_start_date);
-      const bd = computeMonthlyClientBreakdown({
-        confirmedVectors: confVecs,
-        pipelineVectors: pipeVecs,
-        tenantKeyInfo: tki || {},
-        fyCalendar: fyCal,
-      });
-      const monthlyGrid = synthesizeMonthlyGrid({ monthlyBreakdown: bd, fyCalendar: fyCal });
-      if (!Array.isArray(monthlyGrid)) {
-        throw new Error("Could not compute relational Monthly revenue data.");
-      }
-      monthlyResp = { data: { values: monthlyGrid.slice(0, 2850) } };
     }
   } else {
     const activeSheets = sheets || (await getSheetsClient());

@@ -862,23 +862,24 @@ export function buildPureRelationalPhase9TenantFixture({
         no_end_date_retainer_months: 18,
         bank_account_details: [{ name: "Main Bank", id: "acc-main-1" }],
         key_info_extra: { templateVersion: "v2.458" },
-      },
-    ],
-    pulse_financial_configs: [
-      {
-        client_id: clientId,
-        client_name: clientName,
-        client_key_info_notes: {},
-        tab_meta: {
-          KeyInfo: { present: true, row_count: 30, col_count: 10, notes_grid: {} },
-          Cash: { present: true, row_count: 77, col_count: 37, notes_grid: { "3:1": "Opening note" } },
-          Performance: { present: true, row_count: 70, col_count: 50, notes_grid: {} },
-          Dashboard: { present: true, row_count: 200, col_count: 50, notes_grid: {} },
-          GPbyPL: { present: true, row_count: 120, col_count: 50, notes_grid: {} },
-          VAT: { present: true, row_count: 40, col_count: 45, notes_grid: {} },
-          Year0Data: { present: true, row_count: 50, col_count: 20, notes_grid: {} },
+        accounting_coa_categories: [],
+        connector_state: {
+          client_key_info_notes: {},
+          financial_tab_meta: {
+            KeyInfo: { present: true, row_count: 30, col_count: 10, notes_grid: {} },
+            Cash: { present: true, row_count: 77, col_count: 37, notes_grid: { "3:1": "Opening note" } },
+            Performance: { present: true, row_count: 70, col_count: 50, notes_grid: {} },
+            Dashboard: { present: true, row_count: 200, col_count: 50, notes_grid: {} },
+            GPbyPL: { present: true, row_count: 120, col_count: 50, notes_grid: {} },
+            VAT: { present: true, row_count: 40, col_count: 45, notes_grid: {} },
+            Year0Data: { present: true, row_count: 50, col_count: 20, notes_grid: {} },
+          },
+          recon_meta: {
+            key_info_grid: reconKiGrid,
+            template_meta: { values_grid: [["Header"]] },
+            tab_list: [{ tab_name: "KeyInfo" }, { tab_name: "2611" }, { tab_name: "Template" }],
+          },
         },
-        formula_blueprints: {},
       },
     ],
     pulse_financial_statements: [
@@ -1286,11 +1287,17 @@ export function buildPureRelationalPhase9TenantFixture({
       {
         client_id: clientId,
         client_name: clientName,
-        pl_adds_grid: [],
-        data_grid: [],
-        key_info_grid: reconKiGrid,
-        template_meta: { values_grid: [["Header"]] },
-        tab_list: [{ tab_name: "KeyInfo" }, { tab_name: "2611" }, { tab_name: "Template" }],
+        template_meta: {},
+        tab_list: ["2611"],
+        key_info_grid: [],
+      },
+    ],
+    pulse_financial_configs: [
+      {
+        client_id: clientId,
+        client_name: clientName,
+        tab_meta: {},
+        client_key_info_notes: {},
       },
     ],
     pulse_master_comparisons: [

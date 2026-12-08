@@ -9,7 +9,8 @@ import { toSheetDateFormat, parseAccountingFloat } from "../utils/helpers.js";
 import { projectPhase8ModelToTabGrid } from "./relationalJobsService.js";
 import { preloadClientRelationalInputsBundle, reconstructRelationalTabFromBundle } from "./relationalInputsService.js";
 import { preloadClientRelationalJobsBundle, buildCanonicalJobTabHeaderRow } from "./relationalJobsService.js";
-import { getOrLoadVirtualTabGrid_, resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { projectRelationalTabForBridge } from "./sheetBridge/sheetBridgeProjector.js";
 
 const MIGRATION_0024_PATH = path.join(
   process.cwd(),
@@ -293,14 +294,6 @@ export async function getLiveClientTabGrid_(
           }
         }
         const jobsList = bundle?.jobsByTab?.[tabName] || [];
-        if (hdrArr.length === 0 && !strictNoFallback) {
-          const fallbackRec = await getOrLoadVirtualTabGrid_(sbCtx, "client", tabName, null, {
-            valuesOnly: true,
-          }).catch(() => null);
-          if (Array.isArray(fallbackRec?.values_grid?.[0]) && fallbackRec.values_grid[0].length > 0) {
-            hdrArr = [...fallbackRec.values_grid[0]];
-          }
-        }
         if (hdrArr.length === 0 && (jobsList.length > 0 || strictNoFallback || sbCtx.storageMode === "pure_relational")) {
           const isJobCostingTenant = jobsList.some((j) => Boolean(j?.is_job_costing));
           hdrArr = buildCanonicalJobTabHeaderRow(tabName, { isJobCosting: isJobCostingTenant });
@@ -346,7 +339,7 @@ export async function getLiveClientTabGrid_(
     throw new Error(`strictNoFallback: relational mode unavailable for ${tabName}`);
   }
 
-  const rec = await getOrLoadVirtualTabGrid_(sbCtx, "client", tabName, null, {
+  const rec = await projectRelationalTabForBridge(sbCtx, tabName, {
     valuesOnly,
     includeNotes,
   }).catch(() => null);

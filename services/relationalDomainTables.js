@@ -43,7 +43,6 @@ export const BRIDGE_RELATIONAL_SYNC_TABLES = Object.freeze([
   "pulse_metric_series",
   "pulse_job_period_recognitions",
   "pulse_calc_dag_states",
-  "pulse_financial_configs",
   "tenant_key_info",
 ]);
 
@@ -96,7 +95,6 @@ export const RELATIONAL_DOMAIN_TABLES = Object.freeze({
     "pulse_employees",
     "pulse_financial_statements",
     "pulse_metric_series",
-    "pulse_recon_configs",
     "bank_recon_periods",
     "bank_recon_items",
     "pulse_bank_recon_breakdowns",

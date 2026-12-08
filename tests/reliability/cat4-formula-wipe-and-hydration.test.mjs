@@ -161,12 +161,19 @@ test("F4.4 (Guarded): loadPersistedOrEvaluateMasterComparisonTab caches PLComp c
       updated_at: futureIso,
     },
   ]);
-  supabase.__setRows("pulse_master_sync_configs", [
+  const prevTki = supabase.__getRows("tenant_key_info")[0] || {};
+  supabase.__setRows("tenant_key_info", [
     {
-      ...supabase.__getRows("pulse_master_sync_configs")[0],
-      pl_headers: ["AFTER_HEADER"],
+      ...prevTki,
+      connector_state: {
+        ...(prevTki.connector_state || {}),
+        pl_headers: ["AFTER_HEADER"],
+      },
+      updated_at: futureIso,
     },
   ]);
+  const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+  invalidateTenantKeyInfoCache();
   const refreshedPl = await loadPersistedOrEvaluateMasterComparisonTab(ctx, "PLComp");
   const plReadsRefreshed = supabase.__opLog.filter((op) => op.table === "accounting_pl_lines" && op.hasRange === true).length;
   assert.equal(refreshedPl?.[88]?.[4], "AFTER_HEADER", "F4.4: Newer Salaries updated_at triggered fresh PLComp evaluation");

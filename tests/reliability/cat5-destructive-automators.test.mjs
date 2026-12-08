@@ -766,7 +766,7 @@ test("F5.6 (Guarded): NativeGridTab.setNote / setNotes marks non-remote tabs dir
 
 test("F5.8 (Guarded): buildCanonicalJobTabHeaderRow emits exact non-shifted 107/108-col canonical headers (standard & JobCosting) and synthesizeJobCalcsGrid aligns PipeCalcs/ConfCalcs", async () => {
   const { buildCanonicalJobTabHeaderRow } = await import("../../services/relationalJobsService.js");
-  const { synthesizeJobCalcsGrid } = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
+  const { synthesizeJobCalcsGrid } = await import("../../services/sheetBridge/sheetBridgeCalcsSynthesizer.js");
 
   const stdConf = buildCanonicalJobTabHeaderRow("Confirmed");
   assert.equal(stdConf.length, 107);

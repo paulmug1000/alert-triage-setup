@@ -1676,8 +1676,8 @@ async function main() {
       ),
       fetchSingleByClientId(
         sb,
-        "pulse_master_sync_configs",
-        "client_id, updated_at",
+        "tenant_key_info",
+        "client_id, job_costing_style, updated_at",
         clientId,
         { optional: true }
       ),
@@ -1688,13 +1688,7 @@ async function main() {
         clientId,
         { optional: true }
       ),
-      fetchSingleByClientId(
-        sb,
-        "tenant_key_info",
-        "client_id, job_costing_style",
-        clientId,
-        { optional: true }
-      ),
+      Promise.resolve({ row: null, error: null }),
       fetchPaginatedByClientId(sb, "pulse_financial_statements", "id, client_id, raw_row", clientId, { optional: true }),
       fetchPaginatedByClientId(sb, "pulse_vat_schedules", "id, client_id, raw_row", clientId, { optional: true }),
       fetchPaginatedByClientId(sb, "pulse_cashflow_lines", "id, client_id, raw_row", clientId, { optional: true }),

@@ -29,6 +29,7 @@ import {
 } from "./masterEngineService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   buildCanonicalJobTabHeaderRow,
   preloadClientRelationalJobsBundle,
@@ -1334,20 +1335,14 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-    const [tki, syncRes, tolRes] = await Promise.all([
+    const [tki, syncCfg, tolRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("inv_app_list_meta")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle(),
+      loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
       getToleranceValues(null, effectiveMasterId, {
         clientName: resolvedName,
         clientId: sbCtx.clientId,
       }).catch(() => ({})),
     ]);
-
-    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
     startDate = parseYear0Date(tki?.fy_start_date);
     if (!startDate) {
       throw new Error("A valid start date is required in company settings before importing invoices.");
@@ -1557,15 +1552,10 @@ export async function createInitialRetainerJobs({
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-    const [tki, syncRes] = await Promise.all([
+    const [tki, syncCfg] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("inv_app_list_meta")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle(),
+      loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
     ]);
-    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
     const startDate = parseYear0Date(tki?.fy_start_date);
     const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
     if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
@@ -1843,17 +1833,13 @@ export async function createInitialProjectJobs({
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-    const [tki, syncRes] = await Promise.all([
+    const [tki, syncCfg] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("inv_app_list_meta")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle(),
+      loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
     ]);
     const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
     if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
-    const invFormatRule = resolveInvFormatRule(syncRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5]);
+    const invFormatRule = resolveInvFormatRule(syncCfg?.inv_app_list_meta?.headerRows?.[0]?.[5]);
     const meta = await readConfirmedMetadataRelational_(sbCtx, tki);
 
     const seenRefs = new Set(meta.existingRefs);

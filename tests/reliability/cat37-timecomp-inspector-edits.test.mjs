@@ -288,17 +288,18 @@ test("Cat37.1: TimeComp staff row edit persists to time_entries_raw, recomputes 
   assert.equal(tcAfter?.[11]?.[12], 140, "TimeComp direct evaluation reflects new M12 billable hours 140");
   assert.equal(tcAfter?.[9]?.[12], 220, "TimeComp direct evaluation reflects new total 220");
 
-  // Verify unrelated pulse_master_sync_configs columns remained 100% untouched
-  const { data: cfgRow } = await supabase
-    .from("pulse_master_sync_configs")
-    .select("inv_headers, inv_comp_controls, dir_comp_controls, crm_comp_controls, pl_comp_meta")
+  // Verify unrelated connector_state fields on tenant_key_info remained 100% untouched
+  const { data: tkiRow } = await supabase
+    .from("tenant_key_info")
+    .select("connector_state")
     .eq("client_id", fixture.clientId)
     .maybeSingle();
-  assert.deepEqual(cfgRow.inv_headers, sentinelInvHeaders);
-  assert.deepEqual(cfgRow.inv_comp_controls, sentinelInvControls);
-  assert.deepEqual(cfgRow.dir_comp_controls, sentinelDirControls);
-  assert.deepEqual(cfgRow.crm_comp_controls, sentinelCrmControls);
-  assert.deepEqual(cfgRow.pl_comp_meta, sentinelPlMeta);
+  const cs = tkiRow?.connector_state || {};
+  assert.deepEqual(cs.inv_headers, sentinelInvHeaders);
+  assert.deepEqual(cs.inv_comp_controls, sentinelInvControls);
+  assert.deepEqual(cs.dir_comp_controls, sentinelDirControls);
+  assert.deepEqual(cs.crm_comp_controls, sentinelCrmControls);
+  assert.deepEqual(cs.pl_comp_meta, sentinelPlMeta);
 });
 
 test("Cat37.2: TimeComp batch-adding staff row 22 and toggling E2 On/off persist and reflect immediately", async () => {
@@ -365,7 +366,7 @@ test("Cat37.2: TimeComp batch-adding staff row 22 and toggling E2 On/off persist
   assert.equal(cfg22?.raw_row?.[12], 60);
 });
 
-test("Cat37.3: reconcileClientMasterIngestionFromGrids with skipConfigUpsert: true skips pulse_master_sync_configs upsert", async () => {
+test("Cat37.3: reconcileClientMasterIngestionFromGrids with skipConfigUpsert: true skips tenant_key_info connector_state upsert", async () => {
   const { fixture } = makeTimeCompFixture();
   const { supabase } = makeStrictTimeCompHarness(fixture);
 
@@ -373,8 +374,13 @@ test("Cat37.3: reconcileClientMasterIngestionFromGrids with skipConfigUpsert: tr
   const origFrom = supabase.from.bind(supabase);
   supabase.from = (tableName) => {
     const q = origFrom(tableName);
-    if (tableName === "pulse_master_sync_configs") {
+    if (tableName === "tenant_key_info") {
+      const origUpdate = q.update.bind(q);
       const origUpsert = q.upsert.bind(q);
+      q.update = (...args) => {
+        configUpserts++;
+        return origUpdate(...args);
+      };
       q.upsert = (...args) => {
         configUpserts++;
         return origUpsert(...args);
@@ -392,7 +398,7 @@ test("Cat37.3: reconcileClientMasterIngestionFromGrids with skipConfigUpsert: tr
     skipConfigUpsert: true,
   });
 
-  assert.equal(configUpserts, 0, "pulse_master_sync_configs must NOT be upserted when skipConfigUpsert: true");
+  assert.equal(configUpserts, 0, "tenant_key_info must NOT be updated when skipConfigUpsert: true");
   assert.equal(summary.timeEntriesCount, 1, "Only staff_config partition synced");
   assert.equal(summary.linkedJobInvoices, 0);
   assert.equal(summary.linkedCrmDeals, 0);

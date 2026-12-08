@@ -40,10 +40,6 @@ import {
   relinkAccountingForeignKeysForClient_,
 } from "./relationalMasterService.js";
 import { preloadClientRelationalJobsBundle } from "./relationalJobsService.js";
-import {
-  saveVirtualTabGrid_,
-  getOrLoadVirtualTabGrid_,
-} from "./masterEngineService.js";
 import { isPlaceholderInvoice, parseSheetDate } from "../utils/helpers.js";
 import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 import {
@@ -1320,14 +1316,6 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
         invLoadErr = err?.message || String(err);
       }
     }
-    if ((!existingGrid || existingGrid.length === 0) && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
-      try {
-        const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "InvFromApp", null);
-        if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) existingGrid = rec.values_grid;
-      } catch (err) {
-        if (!invLoadErr) invLoadErr = err?.message || String(err);
-      }
-    }
     if ((!existingGrid || existingGrid.length === 0) && invLoadErr) {
       const errMsg = `Failed loading existing InvFromApp baseline (${invLoadErr}); aborting invoice sync.`;
       import("./systemHealthWatchdog.js")
@@ -1451,9 +1439,6 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
     }
     await stampMasterCompTimestamp(ctx, "InvComp", "L2", nowDate);
 
-    if (ctx.connectorPullMode !== "native") {
-      await saveVirtualTabGrid_(ctx, "master", "InvFromApp", nextGrid, nextGrid, {}).catch(() => { });
-    }
     invalidateClientRelationalMasterCache(ctx.clientName);
     if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational")) {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["inv"] }).catch(() => { });
@@ -2920,14 +2905,6 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
         costLoadErr = err?.message || String(err);
       }
     }
-    if ((!existingGrid || existingGrid.length === 0) && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
-      try {
-        const rec = await getOrLoadVirtualTabGrid_(ctx, "master", NATIVE_COST_CONFIG.TARGET_SHEET_NAME, null);
-        if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) existingGrid = rec.values_grid;
-      } catch (err) {
-        if (!costLoadErr) costLoadErr = err?.message || String(err);
-      }
-    }
     if ((!existingGrid || existingGrid.length === 0) && costLoadErr) {
       const errMsg = `Failed loading existing JnlsFromApp baseline (${costLoadErr}); aborting direct cost sync.`;
       import("./systemHealthWatchdog.js")
@@ -3121,16 +3098,6 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
 
     await stampMasterCompTimestamp(ctx, "DirComp", "K2", nowDate);
 
-    if (ctx.connectorPullMode !== "native") {
-      await saveVirtualTabGrid_(
-        ctx,
-        "master",
-        NATIVE_COST_CONFIG.TARGET_SHEET_NAME,
-        nextGrid,
-        nextGrid,
-        {}
-      ).catch(() => { });
-    }
     invalidateClientRelationalMasterCache(ctx.clientName);
     if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational")) {
       await computeAndPersistNativeMasterComparisons(ctx, { domains: ["dir"] }).catch(() => { });
@@ -3458,9 +3425,6 @@ async function persistPlGridToRelationalTable_(ctx, sourceTab, nextGrid) {
   if (sourceTab === "PLFromApp") {
     await saveConnectorConfigPatch(ctx, { pl_headers: nextGrid[0] || [] });
   }
-  if (ctx.connectorPullMode !== "native") {
-    await saveVirtualTabGrid_(ctx, "master", sourceTab, nextGrid, nextGrid, {}).catch(() => { });
-  }
   invalidateClientRelationalMasterCache(ctx.clientName);
 }
 
@@ -3611,13 +3575,8 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
     hasExplicitKeyInfo ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "Xero") : String(tki?.accounting_tool || "Xero")
   );
 
-  // Year0Data!AM1 (col 39 / idx 38, row 0), fallback to fy_start_date - 12m
+  // Resolve Year 0 start date from override or fy_start_date - 12m
   let periodStartDate = periodStartDateOverride ? parseDateSafe_(periodStartDateOverride) : null;
-  if (!periodStartDate && !ctx?.gridStorageRetired && ctx?.stage1ReadMode !== "pure_entity") {
-    const y0Rec = await getOrLoadVirtualTabGrid_(ctx, "master", "Year0Data", null).catch(() => null);
-    const am1Raw = y0Rec?.values_grid?.[0]?.[38];
-    if (am1Raw) periodStartDate = parseDateSafe_(am1Raw);
-  }
   if (!periodStartDate) {
     const b2Date = readTkiOrOverrideStartDate_(tki, hasExplicitKeyInfo ? keyInfoOverride : null);
     if (b2Date) {
@@ -3801,17 +3760,6 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
       }
     } catch (err) {
       plLoadErr = err?.message || String(err);
-    }
-  }
-  if ((!existingGrid || existingGrid.length === 0) && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
-    try {
-      const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "PLFromApp", null);
-      if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) {
-        const compactedPl = compactGrid2D(rec.values_grid);
-        if (compactedPl.length > 0) existingGrid = compactedPl;
-      }
-    } catch (err) {
-      if (!plLoadErr) plLoadErr = err?.message || String(err);
     }
   }
   if ((!existingGrid || existingGrid.length === 0) && plLoadErr) {
@@ -4940,19 +4888,7 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
   const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
   const cfgRow = state.cfgRow;
 
-  let revCompGrid = Array.isArray(revCompGridOverride) ? revCompGridOverride.map((r) => [...r]) : null;
-  const useNativeRevComp =
-    ["native", "relational"].includes(ctx?.syncOrchestratorMode) || Boolean(ctx?.gridStorageRetired);
-  if (!Array.isArray(revCompGrid)) {
-    if (useNativeRevComp && Array.isArray(cfgRow?.master_rev_comp_grid)) {
-      revCompGrid = cfgRow.master_rev_comp_grid.map((r) => [...r]);
-    } else if (!ctx?.gridStorageRetired) {
-      const rcRec = await getOrLoadVirtualTabGrid_(ctx, "master", "RevComp", sheets).catch(() => null);
-      revCompGrid = Array.isArray(rcRec?.values_grid) ? rcRec.values_grid.map((r) => [...r]) : [];
-    } else {
-      revCompGrid = [];
-    }
-  }
+  let revCompGrid = Array.isArray(revCompGridOverride) ? revCompGridOverride.map((r) => [...r]) : [];
 
   let targetDate = null;
   if (customTargetMonth) {
@@ -5100,16 +5036,8 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
         skipConfigUpsert: true,
       });
     }
-    if (ctx.connectorPullMode !== "native" && !ctx.gridStorageRetired) {
-      await saveVirtualTabGrid_(ctx, "master", "RevFromApp", revFromAppGrid, revFromAppGrid, {}).catch(() => { });
-    }
-    if (["native", "relational"].includes(ctx.syncOrchestratorMode) || ctx.gridStorageRetired) {
-      const targetMonthIso = formatGasDate(targetDate, timeZone, "yyyy-MM-01");
-      await persistConnectorScriptProperties(ctx, { rev_comp_target_month: targetMonthIso });
-      await saveConnectorConfigPatch(ctx, { master_rev_comp_grid: [] });
-    } else {
-      await saveVirtualTabGrid_(ctx, "master", "RevComp", nextRevCompGrid, nextRevCompGrid, {}).catch(() => { });
-    }
+    const targetMonthIso = formatGasDate(targetDate, timeZone, "yyyy-MM-01");
+    await persistConnectorScriptProperties(ctx, { rev_comp_target_month: targetMonthIso });
   }
 
   return {

@@ -17,11 +17,11 @@ import path from "path";
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
-  getOrLoadVirtualTabGrid_,
   resolveSupabaseSheetContext,
   invalidateSheetContextCache,
   isVirtualSupabaseSheetId,
 } from "./masterEngineService.js";
+import { projectRelationalTabForBridge } from "./sheetBridge/sheetBridgeProjector.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
 import { buildJobNoteKey } from "../utils/pulseNotesKeys.js";
@@ -2228,7 +2228,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         formulas_grid: preloaded[tabName].formulas || preloaded[tabName].formulas_grid || [],
         notes_grid: preloaded[tabName].notes || preloaded[tabName].notes_grid || {},
       })
-      : getOrLoadVirtualTabGrid_(ctx, "client", tabName, null, { includeNotes: true })
+      : projectRelationalTabForBridge(ctx, tabName, { includeNotes: true })
   );
   const calcsGridPromises = targetTabs.map((tabName) => {
     const calcsTab = tabName === "Pipeline" ? "PipeCalcs" : "ConfCalcs";
@@ -2237,7 +2237,7 @@ async function runSingleReconcilePass_(ctx, targetTabs, options = {}) {
         values_grid: preloaded[calcsTab].values || preloaded[calcsTab].values_grid || [],
         notes_grid: preloaded[calcsTab].notes || preloaded[calcsTab].notes_grid || {},
       })
-      : getOrLoadVirtualTabGrid_(ctx, "client", calcsTab, null, { valuesOnly: true }).catch(() => null);
+      : projectRelationalTabForBridge(ctx, calcsTab, { valuesOnly: true }).catch(() => null);
   });
 
   const [gridsList, calcsGridsList, existingSeries, existingJobs, existingPeriods, existingLayoutRows, clMetaResp] = await Promise.all([
@@ -4078,8 +4078,8 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
         jobsWriteMode: "relational_direct",
       };
       const [confGrid, pipeGrid] = await Promise.all([
-        getOrLoadVirtualTabGrid_(ctx, "client", "Confirmed", null, { includeNotes: true }),
-        getOrLoadVirtualTabGrid_(ctx, "client", "Pipeline", null, { includeNotes: true }),
+        projectRelationalTabForBridge(ctx, "Confirmed", { includeNotes: true }),
+        projectRelationalTabForBridge(ctx, "Pipeline", { includeNotes: true }),
       ]);
 
       const canUseDb =
@@ -5591,15 +5591,15 @@ export async function verifyRelationalJobsReadParity({ clientName = null, onlyAc
 
       // 3. Portal key-data Confirmed & Pipeline parsed job payloads (ConfCalcs / PipeCalcs)
       const [confGridRec, pipeGridRec] = await Promise.all([
-        getOrLoadVirtualTabGrid_(ctx, "client", "ConfCalcs", sheets, { valuesOnly: true }).catch(() => null),
-        getOrLoadVirtualTabGrid_(ctx, "client", "PipeCalcs", sheets, { valuesOnly: true }).catch(() => null),
+        projectRelationalTabForBridge(ctx, "ConfCalcs", { valuesOnly: true }).catch(() => null),
+        projectRelationalTabForBridge(ctx, "PipeCalcs", { valuesOnly: true }).catch(() => null),
       ]);
       const confFallback = confGridRec?.values_grid?.length
         ? confGridRec
-        : await getOrLoadVirtualTabGrid_(ctx, "client", "Confirmed", sheets, { valuesOnly: true });
+        : await projectRelationalTabForBridge(ctx, "Confirmed", { valuesOnly: true });
       const pipeFallback = pipeGridRec?.values_grid?.length
         ? pipeGridRec
-        : await getOrLoadVirtualTabGrid_(ctx, "client", "Pipeline", sheets, { valuesOnly: true });
+        : await projectRelationalTabForBridge(ctx, "Pipeline", { valuesOnly: true });
 
       const [gridConfDisp, gridPipeDisp] = await Promise.all([
         sheets.spreadsheets.values.batchGet({

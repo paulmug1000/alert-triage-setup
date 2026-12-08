@@ -323,6 +323,171 @@ export async function withRedisTimeout(promiseOrFn, timeoutMs = 2500, label = "r
 
 bootstrapGlobalsAndHooks();
 
+function normalizeLegacyConfigSeedForStage6_(rawSeed = {}) {
+  if (!rawSeed || typeof rawSeed !== "object") return rawSeed;
+  const hasMsc = Array.isArray(rawSeed.pulse_master_sync_configs) && rawSeed.pulse_master_sync_configs.length > 0;
+  const hasFc = Array.isArray(rawSeed.pulse_financial_configs) && rawSeed.pulse_financial_configs.length > 0;
+  const hasRc = Array.isArray(rawSeed.pulse_recon_configs) && rawSeed.pulse_recon_configs.length > 0;
+  if (
+    !hasMsc &&
+    !hasFc &&
+    !hasRc &&
+    !("pulse_master_sync_configs" in rawSeed) &&
+    !("pulse_financial_configs" in rawSeed) &&
+    !("pulse_recon_configs" in rawSeed)
+  ) {
+    return rawSeed;
+  }
+
+  const nextSeed = { ...rawSeed };
+  const tkiRows = Array.isArray(rawSeed.tenant_key_info) ? rawSeed.tenant_key_info.map((r) => ({ ...r })) : [];
+  const tkiByClientId = new Map(tkiRows.map((r) => [String(r.client_id || ""), r]));
+  const ensureTki = (clientId, clientName = "") => {
+    const cid = String(clientId || "");
+    if (!cid) return null;
+    let rec = tkiByClientId.get(cid);
+    if (!rec) {
+      rec = { client_id: cid, client_name: clientName || "", accounting_coa_categories: [], connector_state: {} };
+      tkiRows.push(rec);
+      tkiByClientId.set(cid, rec);
+    }
+    if (!rec.connector_state || typeof rec.connector_state !== "object") rec.connector_state = {};
+    else rec.connector_state = { ...rec.connector_state };
+    if (!Array.isArray(rec.accounting_coa_categories)) rec.accounting_coa_categories = [];
+    return rec;
+  };
+
+  for (const msc of Array.isArray(rawSeed.pulse_master_sync_configs) ? rawSeed.pulse_master_sync_configs : []) {
+    const rec = ensureTki(msc?.client_id, msc?.client_name);
+    if (!rec) continue;
+    if (Array.isArray(msc.accounting_coa_categories) && msc.accounting_coa_categories.length > 0 && rec.accounting_coa_categories.length === 0) {
+      rec.accounting_coa_categories = [...msc.accounting_coa_categories];
+    }
+    for (const k of [
+      "script_properties", "inv_headers", "rev_headers", "jnl_headers", "pl_headers", "year0_pl_headers",
+      "crm_raw_headers", "time_data_headers", "time_projects_headers", "inv_app_list_meta", "jnl_app_list_meta",
+      "inv_comp_controls", "dir_comp_controls", "crm_list_config", "crm_comp_controls", "pl_comp_meta", "time_comp_controls",
+    ]) {
+      if (msc[k] !== undefined && msc[k] !== null && rec.connector_state[k] === undefined) {
+        rec.connector_state[k] = msc[k];
+      }
+    }
+    if (Array.isArray(msc.master_year0_formulas_grid) && msc.master_year0_formulas_grid.length > 0 && !rec.connector_state.year0_formula_rows) {
+      const y0Forms = {};
+      for (const r0 of [6, 14, 24]) {
+        if (Array.isArray(msc.master_year0_formulas_grid[r0])) y0Forms[String(r0)] = msc.master_year0_formulas_grid[r0];
+      }
+      if (Object.keys(y0Forms).length > 0) rec.connector_state.year0_formula_rows = y0Forms;
+    }
+    if (Array.isArray(msc.master_starter_pl_grid) && msc.master_starter_pl_grid.length > 81 && Array.isArray(msc.master_starter_pl_grid[81])) {
+      rec.key_info_extra = { ...(rec.key_info_extra || {}), ...(rec.key_info_extra?.starterPlHistoricalMonths ? {} : { starterPlHistoricalMonths: Array.from({ length: 12 }, (_, i) => msc.master_starter_pl_grid[81][16 + i] ?? "") }) };
+    }
+    if (Array.isArray(msc.master_year0_data_grid) && msc.master_year0_data_grid.length > 0) {
+      const existingY0 = Array.isArray(nextSeed.pulse_year0_lines) ? [...nextSeed.pulse_year0_lines] : [];
+      const y0ByKey = new Map(existingY0.map((r, i) => [`${r.client_id}:${r.row_index}`, i]));
+      const lim = Math.min(205, msc.master_year0_data_grid.length);
+      for (let r0 = 0; r0 < lim; r0++) {
+        const row = msc.master_year0_data_grid[r0];
+        if (!Array.isArray(row) || row.length === 0) continue;
+        const k = `${msc.client_id}:${r0 + 1}`;
+        const prevIdx = y0ByKey.get(k);
+        const rawRowLen = Array.isArray(existingY0[prevIdx]?.raw_row) ? existingY0[prevIdx].raw_row.length : 0;
+        const entry = {
+          id: existingY0[prevIdx]?.id || `seed-y0-${r0 + 1}`,
+          client_id: msc.client_id,
+          client_name: msc.client_name || "",
+          row_index: r0 + 1,
+          line_label: String(row[0] ?? ""),
+          fy0_months: Array.from({ length: 12 }, (_, m) => row[6 + m] ?? ""),
+          fy0_total: row[19] !== undefined && row[19] !== "" && Number.isFinite(Number(row[19])) ? Number(row[19]) : null,
+          raw_row: row,
+        };
+        if (prevIdx === undefined) {
+          y0ByKey.set(k, existingY0.length);
+          existingY0.push(entry);
+        } else if (rawRowLen < row.length) {
+          existingY0[prevIdx] = { ...existingY0[prevIdx], raw_row: row };
+        }
+      }
+      nextSeed.pulse_year0_lines = existingY0;
+    }
+
+    // Translate external CRM bridge grids (removed from Stage 6 configs) into typed `pulse_external_crm_rows`
+    const extGridPairs = [
+      ["google_bridge", msc.crm_google_bridge_grid],
+      ["excel_bridge", msc.crm_excel_bridge_grid],
+      ["excel_copy", msc.crm_excel_copy_grid],
+    ];
+    const hasExtGrid = extGridPairs.some(([, g]) => Array.isArray(g) && g.length > 0);
+    if (hasExtGrid) {
+      const existingExt = Array.isArray(nextSeed.pulse_external_crm_rows) ? [...nextSeed.pulse_external_crm_rows] : [];
+      for (const [srcKind, grid] of extGridPairs) {
+        if (!Array.isArray(grid) || grid.length === 0) continue;
+        const already = existingExt.some(
+          (r) => String(r?.client_id || "") === String(msc.client_id || "") && r?.source_kind === srcKind
+        );
+        if (already) continue;
+        const hdrs = Array.isArray(grid[0]) ? grid[0].map((h) => String(h ?? "").trim()) : [];
+        const nowIso = new Date().toISOString();
+        grid.forEach((rowVals, rowOrder) => {
+          const vals = Array.isArray(rowVals) ? [...rowVals] : [];
+          const isHeader = rowOrder === 0;
+          const obj = {};
+          if (!isHeader && hdrs.length > 0 && vals.length > 0) {
+            for (let c = 0; c < Math.min(hdrs.length, vals.length); c++) {
+              const hdr = hdrs[c];
+              if (!hdr || hdr === "__proto__" || hdr === "constructor" || hdr === "prototype") continue;
+              obj[hdr] = vals[c] ?? "";
+            }
+          }
+          const firstVal = !isHeader && vals.length > 0 ? String(vals[0] ?? "").trim().slice(0, 255) : "";
+          existingExt.push({
+            id: `00000000-0000-4000-8000-${String(existingExt.length + 1).padStart(12, "0")}`,
+            client_id: msc.client_id,
+            client_name: msc.client_name || "",
+            source_kind: srcKind,
+            row_order: rowOrder,
+            is_header: isHeader,
+            external_row_id: firstVal,
+            row_values: vals,
+            row_object: obj,
+            updated_at: nowIso,
+          });
+        });
+      }
+      nextSeed.pulse_external_crm_rows = existingExt;
+    }
+  }
+
+  for (const fc of Array.isArray(rawSeed.pulse_financial_configs) ? rawSeed.pulse_financial_configs : []) {
+    const rec = ensureTki(fc?.client_id, fc?.client_name);
+    if (!rec) continue;
+    if (fc.tab_meta && typeof fc.tab_meta === "object") {
+      rec.connector_state.financial_tab_meta = { ...(rec.connector_state.financial_tab_meta || {}), ...fc.tab_meta };
+    }
+    if (fc.client_key_info_notes && typeof fc.client_key_info_notes === "object" && Object.keys(fc.client_key_info_notes).length > 0) {
+      rec.connector_state.client_key_info_notes = { ...(rec.connector_state.client_key_info_notes || {}), ...fc.client_key_info_notes };
+    }
+  }
+
+  for (const rc of Array.isArray(rawSeed.pulse_recon_configs) ? rawSeed.pulse_recon_configs : []) {
+    const rec = ensureTki(rc?.client_id, rc?.client_name);
+    if (!rec) continue;
+    const prevRm = rec.connector_state.recon_meta && typeof rec.connector_state.recon_meta === "object" ? { ...rec.connector_state.recon_meta } : {};
+    if (rc.template_meta && !prevRm.template_meta) prevRm.template_meta = rc.template_meta;
+    if (Array.isArray(rc.data_grid) && rc.data_grid.length > 0 && !prevRm.data_grid) prevRm.data_grid = rc.data_grid;
+    if (Array.isArray(rc.tab_list) && rc.tab_list.length > 0 && !prevRm.tab_list) prevRm.tab_list = rc.tab_list;
+    if (Array.isArray(rc.key_info_grid) && rc.key_info_grid.length > 2 && !prevRm.key_info_grid) prevRm.key_info_grid = rc.key_info_grid;
+    if (Object.keys(prevRm).length > 0) rec.connector_state.recon_meta = prevRm;
+  }
+
+  nextSeed.tenant_key_info = tkiRows;
+  delete nextSeed.pulse_master_sync_configs;
+  delete nextSeed.pulse_financial_configs;
+  delete nextSeed.pulse_recon_configs;
+  return nextSeed;
+}
+
 export function resetOfflineHarness({
   supabaseSeed = {},
   supabaseOptions = {},
@@ -332,7 +497,8 @@ export function resetOfflineHarness({
   redisAutoReconnect = false,
   controlPlaneSource = "supabase",
 } = {}) {
-  const supabase = createInMemorySupabase(supabaseSeed, supabaseOptions);
+  const migratedSeed = normalizeLegacyConfigSeedForStage6_(supabaseSeed);
+  const supabase = createInMemorySupabase(migratedSeed, supabaseOptions);
   const { rawSheets, rawDrive } = createInMemorySheets(sheetsBooks, sheetsOptions);
   globalThis.__pulseOfflineSupabase = supabase;
   globalThis.__pulseOfflineSheets = rawSheets;
@@ -353,6 +519,9 @@ export function resetOfflineHarness({
   }
   if (typeof globalThis.__pulseInvalidateStage5SchemaStatus === "function") {
     globalThis.__pulseInvalidateStage5SchemaStatus();
+  }
+  if (typeof globalThis.__pulseInvalidateStage6SchemaStatus === "function") {
+    globalThis.__pulseInvalidateStage6SchemaStatus();
   }
   return {
     supabase,

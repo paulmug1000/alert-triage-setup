@@ -19,6 +19,7 @@ const {
   projectReconPeriodToGrid,
   computeReconLearningMapFromItems,
   invalidateClientRelationalReconCache,
+  rebuildReconPlAddsGridFromPeriods,
 } = await import("../../services/relationalReconService.js");
 const {
   didPersistedBankTxnsChange,
@@ -594,8 +595,8 @@ test("Stage 9B-2b: All 7 Cashflow Recon writers execute direct relational SQL wi
   assert.ok(period2612, "Period 2612 must exist in bank_recon_periods");
   assert.equal(period2612.accounting_platform, "Xero");
   assert.equal(period2612.is_complete, false);
-  const cfgAfterCreate = supabase.__getRows("pulse_recon_configs")[0];
-  assert.equal(cfgAfterCreate.tab_list[0].tab_name, "2612");
+  const tkiAfterCreate = supabase.__getRows("tenant_key_info")[0];
+  assert.equal(tkiAfterCreate?.connector_state?.recon_meta?.tab_list?.[0]?.tab_name, "2612");
 
   // Idempotent second call returns alreadyExists: true
   const createAgain = await ensureReconTabExists({
@@ -701,8 +702,10 @@ test("Stage 9B-2b: All 7 Cashflow Recon writers execute direct relational SQL wi
   assert.equal(unrecAfterSync.length, 1);
   assert.equal(unrecAfterSync[0].out_amount, 240);
   assert.equal(unrecAfterSync[0].raw_row[6], "Preserved CJ4", "Cols CJ..CL must be preserved");
-  const cfgAfterUnrec = supabase.__getRows("pulse_recon_configs")[0];
-  assert.equal(cfgAfterUnrec.pl_adds_grid[1][1], 200, "PLAdds Nov 26 must reflect 240 / 1.2 = 200 net");
+  const rebuiltAfterUnrec = rebuildReconPlAddsGridFromPeriods({
+    periods: supabase.__getRows("bank_recon_periods"),
+  });
+  assert.equal(rebuiltAfterUnrec[1][1], 200, "PLAdds Nov 26 must reflect 240 / 1.2 = 200 net");
 
   // 5. setReconDa1Platform switches Xero -> Quickbooks, flipping CZ:DA sign & PLAdds + unreconciled item interpretation
   const da1Res = await setReconDa1Platform({
@@ -716,8 +719,10 @@ test("Stage 9B-2b: All 7 Cashflow Recon writers execute direct relational SQL wi
   const p2611AfterDa1 = supabase.__getRows("bank_recon_periods").find((p) => p.month_key === "2611");
   assert.equal(p2611AfterDa1.accounting_platform, "Quickbooks");
   assert.equal(p2611AfterDa1.pl_adds_json.find((x) => x.accountName === "600 - Office")?.amount, -200);
-  const cfgAfterDa1 = supabase.__getRows("pulse_recon_configs")[0];
-  assert.equal(cfgAfterDa1.pl_adds_grid[1][1], -200);
+  const rebuiltAfterDa1 = rebuildReconPlAddsGridFromPeriods({
+    periods: supabase.__getRows("bank_recon_periods"),
+  });
+  assert.equal(rebuiltAfterDa1[1][1], -200);
 
   // 6. dismissNewBankTransactions clears B3:P* shading & sets is_new = false while keeping non-tx bg colors
   const seededNotesGrid = {
@@ -843,8 +848,10 @@ test("Non-cash unreconciled attribution: syncReconUnreconciledItems persists CD/
 
   const periodAfter = supabase.__getRows("bank_recon_periods").find((p) => p.month_key === "2611");
   assert.deepEqual(periodAfter.actuals_summary, actualsBefore, "U3:X16 cash actuals must be untouched by non-cash unreconciled items");
-  const plCfg = supabase.__getRows("pulse_recon_configs")[0];
-  assert.equal(plCfg.pl_adds_grid[1][1], 100, "PLAdds Nov 26 must reflect 120 / 1.2 = 100 net");
+  const rebuiltNonCash = rebuildReconPlAddsGridFromPeriods({
+    periods: supabase.__getRows("bank_recon_periods"),
+  });
+  assert.equal(rebuiltNonCash[1][1], 100, "PLAdds Nov 26 must reflect 120 / 1.2 = 100 net");
 
   // Round-trip via projectReconPeriodToGrid -> parseReconPeriodTab
   const projected = projectReconPeriodToGrid(periodAfter, unrecRows);

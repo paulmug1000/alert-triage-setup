@@ -1067,9 +1067,9 @@ test("Cat17.2: Proactive Checks parity — handleClassifyPLCategory relational M
       tkiAfter.pl_categories.includes("Freelancers"),
     "classified categories added to tenant_key_info.pl_categories"
   );
-  const cfgAfter = h.supabase.__getRows("pulse_master_sync_configs")[0];
-  assert.equal(cfgAfter.pl_comp_meta.seedColsAtoE[179][1], "", "Quarantined Software cleared from pl_comp_meta");
-  assert.equal(cfgAfter.pl_comp_meta.seedColsAtoE[180][1], "", "Quarantined Freelancers cleared from pl_comp_meta");
+  const tkiAfterCls = h.supabase.__getRows("tenant_key_info")[0];
+  assert.equal(tkiAfterCls?.connector_state?.pl_comp_meta?.seedColsAtoE?.[179]?.[1], "", "Quarantined Software cleared from pl_comp_meta");
+  assert.equal(tkiAfterCls?.connector_state?.pl_comp_meta?.seedColsAtoE?.[180]?.[1], "", "Quarantined Freelancers cleared from pl_comp_meta");
   assert.ok(h.supabase.__getRows("pulse_automation_logs").length >= 2, "Classification logged to pulse_automation_logs");
 
   // 4. checkSalaryForecastInActualMonth_ detects slotless employee & resolves via employeeUuid + monthKey
@@ -1167,13 +1167,16 @@ test("Cat17.2: Proactive Checks parity — handleClassifyPLCategory relational M
   // 7. non_delivery_expense updates tenant_key_info.pl_categories immediately, logs synchronously, and offloads sync to waitUntil
   await drainPendingWaitUntilTasks();
   await h.supabase.from("clients").update({ client_sheet_id: f.clientSheetId }).eq("id", f.clientId);
-  const cfgBeforeCharity = h.supabase.__getRows("pulse_master_sync_configs")[0];
-  const seedWithCharity = cfgBeforeCharity.pl_comp_meta.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []));
+  const tkiBeforeCharity = h.supabase.__getRows("tenant_key_info")[0];
+  const prevPlMeta = tkiBeforeCharity?.connector_state?.pl_comp_meta || {};
+  const seedWithCharity = prevPlMeta.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []));
   seedWithCharity[181][1] = "Charity";
-  await h.supabase
-    .from("pulse_master_sync_configs")
-    .update({ pl_comp_meta: { ...cfgBeforeCharity.pl_comp_meta, seedColsAtoE: seedWithCharity } })
-    .eq("client_id", f.clientId);
+  const { patchTenantConnectorConfig } = await import("../../services/stage6SchemaStatus.js");
+  await patchTenantConnectorConfig(
+    f.clientId,
+    { pl_comp_meta: { ...prevPlMeta, seedColsAtoE: seedWithCharity } },
+    { supabase: h.supabase, clientName: f.clientName }
+  );
   clearAllCaches();
   const autoLogsCountBeforeCharity = h.supabase.__getRows("pulse_automation_logs").length;
   const clsCharityRes = await handleClassifyPLCategory(null, {
@@ -1198,8 +1201,8 @@ test("Cat17.2: Proactive Checks parity — handleClassifyPLCategory relational M
     .find((it) => it.section === "expense" && String(it.name || "").trim() === "Charity");
   assert.ok(charityOutgoing, "non_delivery_expense provisions category in pulse_outgoing_items");
   assert.equal(Number(charityOutgoing.delivery_pct), 0, "non_delivery_expense sets delivery_pct=0");
-  const cfgAfterCharity = h.supabase.__getRows("pulse_master_sync_configs")[0];
-  assert.equal(cfgAfterCharity.pl_comp_meta.seedColsAtoE[181][1], "", "Quarantined Charity cleared from pl_comp_meta");
+  const tkiAfterCharity = h.supabase.__getRows("tenant_key_info")[0];
+  assert.equal(tkiAfterCharity?.connector_state?.pl_comp_meta?.seedColsAtoE?.[181]?.[1], "", "Quarantined Charity cleared from pl_comp_meta");
   assert.ok(
     h.supabase.__getRows("pulse_automation_logs").length > autoLogsCountBeforeCharity,
     "Classification automation log persisted synchronously before waitUntil drains"
@@ -1425,8 +1428,8 @@ test("Cat17.5: Invoice Automator runNativeInvoiceSequenceDirect with sheets=null
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
   const res = await runNativeInvoiceSequenceDirect(ctx, { sheets: null, nowDate: new Date(Date.UTC(2026, 10, 20)) });
   assert.ok(res, "runNativeInvoiceSequenceDirect completed with sheets=null");
-  const cfg = h.supabase.__getRows("pulse_master_sync_configs")[0];
-  assert.equal(Number(cfg.inv_comp_controls?.headerRows?.[1]?.[0]), 12, "B33 (12 months) persisted to inv_comp_controls");
+  const tkiInvCfg = h.supabase.__getRows("tenant_key_info")[0];
+  assert.equal(Number(tkiInvCfg?.connector_state?.inv_comp_controls?.headerRows?.[1]?.[0]), 12, "B33 (12 months) persisted to inv_comp_controls");
   assert.ok(h.supabase.__getRows("pulse_automation_logs").length >= 1, "Invoice sequence logged to pulse_automation_logs");
   assert.equal(h.rawSheets.__calls.length, 0, "Cat17.5 must make 0 Google Sheets API calls");
 });
@@ -1708,17 +1711,19 @@ test("Cat17.9: Relational Comparison Engine (Inv/Dir/CRM) + unpinned job_id + te
   ];
   for (let hi = 0; hi < pipeListHdrs.length; hi++) crmListSeed[2][124 + hi] = pipeListHdrs[hi];
 
-  await h.supabase
-    .from("pulse_master_sync_configs")
-    .update({
+  const { patchTenantConnectorConfig } = await import("../../services/stage6SchemaStatus.js");
+  await patchTenantConnectorConfig(
+    f.clientId,
+    {
       crm_raw_headers: [
         "Client", "Job name", "Project code", "Revenue", "Direct costs",
         "Start date", "End date", "Likelihood", "Status", "Project / retainer",
       ],
       crm_list_config: { headerRows: crmListSeed },
       crm_comp_controls: { headerRows: crmCompSeed },
-    })
-    .eq("client_id", f.clientId);
+    },
+    { supabase: h.supabase, clientName: f.clientName }
+  );
 
   const unpPipeJobId = makeSyntheticUuid(97450);
   await h.supabase.from("pulse_jobs").insert({

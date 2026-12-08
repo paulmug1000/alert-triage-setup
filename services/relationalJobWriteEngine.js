@@ -42,6 +42,7 @@ import {
   syncJobBridgeLayoutAfterDirectWrite,
 } from "./phase8BridgeLayoutService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   compileJobEntityA1FormulaToSemantic,
   evaluateJobSemanticFormulasInMemory,
@@ -217,11 +218,7 @@ export async function resolveSlotFkMapsEngine_(supabase, clientId, { invoiceRefs
       ? (async () => {
           let invFormatRule = "";
           try {
-            const { data: cfg } = await supabase
-              .from("pulse_master_sync_configs")
-              .select("inv_app_list_meta")
-              .eq("client_id", clientId)
-              .maybeSingle();
+            const cfg = await loadTenantConnectorConfig(clientId, { supabase }).catch(() => null);
             const headerRows = cfg?.inv_app_list_meta?.headerRows || [];
             invFormatRule = String(headerRows?.[0]?.[5] ?? "").trim().toLowerCase();
           } catch {

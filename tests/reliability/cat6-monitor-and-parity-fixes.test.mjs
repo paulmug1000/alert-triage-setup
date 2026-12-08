@@ -23,7 +23,7 @@ const {
   reconcileClientOperatingInputsFromGrids,
 } = await import("../../services/relationalInputsService.js");
 const { projectRelationalTabsForBridge } = await import("../../services/sheetBridge/sheetBridgeProjector.js");
-const { synthesizeMonthlyGrid } = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
+const { synthesizeMonthlyGrid } = await import("../../services/sheetBridge/sheetBridgeCalcsSynthesizer.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 const {
   isSafetyAbortExecLogSummary,

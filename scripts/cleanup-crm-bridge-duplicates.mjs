@@ -31,6 +31,8 @@
 import { getSupabaseAdmin } from "../services/supabaseClient.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "../services/masterEngineService.js";
 import { loadTenantKeyInfo, projectTenantKeyInfoToClientKeyInfoGrid } from "../services/tenantKeyInfoService.js";
+import { loadTenantConnectorConfig } from "../services/stage6SchemaStatus.js";
+import { loadExternalCrmGrid } from "../services/nativeCrmPullService.js";
 import {
   parseCrmDealsFromGrids,
   invalidateClientRelationalMasterCache,
@@ -309,11 +311,9 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
         .eq("client_id", clientId)
     ),
     loadTenantKeyInfo(clientId, { supabase }),
-    supabase
-      .from("pulse_master_sync_configs")
-      .select("crm_google_bridge_grid, crm_excel_bridge_grid, crm_raw_headers")
-      .eq("client_id", clientId)
-      .maybeSingle(),
+    loadTenantConnectorConfig(clientId, { supabase }).catch(() => null),
+    loadExternalCrmGrid(supabase, clientId, "google_bridge").catch(() => []),
+    loadExternalCrmGrid(supabase, clientId, "excel_bridge").catch(() => []),
   ]);
 
   const invsByJob = new Map();
@@ -358,9 +358,9 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
       : "";
   const rawBridgeGrid =
     bridgeKind === "excel"
-      ? cfgRes?.data?.crm_excel_bridge_grid || []
+      ? (extExcelBridge?.length > 0 ? extExcelBridge : cfgRes?.crm_excel_bridge_grid || [])
       : bridgeKind === "googlesheet"
-        ? cfgRes?.data?.crm_google_bridge_grid || []
+        ? (extGoogleBridge?.length > 0 ? extGoogleBridge : cfgRes?.crm_google_bridge_grid || [])
         : [];
   const bridgeCols =
     Array.isArray(rawBridgeGrid) && rawBridgeGrid.length > 0

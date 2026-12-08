@@ -70,6 +70,7 @@ import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { readRelationalSequenceLocksForClient } from "./automators/sequenceLockService.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
@@ -780,13 +781,9 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
         await ensureFreshMasterComparisons(sheets, { spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [invDisc, cfgRes, tki, dbInvRes] = await Promise.all([
+          const [invDisc, cfgData, tki, dbInvRes] = await Promise.all([
             loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
-            supabase
-              .from("pulse_master_sync_configs")
-              .select("inv_app_list_meta, inv_comp_controls")
-              .eq("client_id", sbCtx.clientId)
-              .maybeSingle(),
+            loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
             cachedTrackerStart === undefined ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
             !Array.isArray(cachedInvFromApp)
               ? (async () => {
@@ -810,13 +807,13 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
               })()
               : Promise.resolve({ data: null }),
           ]);
-          const invFormatRuleRel = String(cachedInvFormatRule || cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+          const invFormatRuleRel = String(cachedInvFormatRule || cfgData?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
           const trackerStartRawRel = cachedTrackerStart !== undefined
             ? cachedTrackerStart
             : (tki?.fy_start_date ?? "");
           const trackerStartSerRel = toSerialOrNull(trackerStartRawRel);
           const preStartCut = trackerStartSerRel !== null ? edateSerial(trackerStartSerRel, -3) : null;
-          const flagCols = cfgRes?.data?.inv_comp_controls?.headerRows?.[4]?.slice(18, 25) || [
+          const flagCols = cfgData?.inv_comp_controls?.headerRows?.[4]?.slice(18, 25) || [
             "Missing invoice?",
             "Client mismatch?",
             "Amount mismatch?",
@@ -1113,13 +1110,9 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
         await ensureFreshMasterComparisons(sheets, { spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [dirDisc, cfgRes, tki] = await Promise.all([
+          const [dirDisc, cfgData, tki] = await Promise.all([
             loadRelationalDiscrepancies(sbCtx, { domain: "dir", side: "app_vs_pulse", onlyFlagged: true }),
-            supabase
-              .from("pulse_master_sync_configs")
-              .select("dir_comp_controls")
-              .eq("client_id", sbCtx.clientId)
-              .maybeSingle(),
+            loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
             loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
           ]);
           let cfgRel = categoryConfig;
@@ -1137,7 +1130,7 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
           }
           const dirTrackerStartSerial = toSerialOrNull(cfgRel?.trackerStartRaw);
           const dirPassThroughCutoff = dirTrackerStartSerial !== null ? edateSerial(dirTrackerStartSerial, -3) : null;
-          const flagCols = cfgRes?.data?.dir_comp_controls?.headerRows?.[4]?.slice(40, 48) || [
+          const flagCols = cfgData?.dir_comp_controls?.headerRows?.[4]?.slice(40, 48) || [
             "Missing cost?", "Duplicate app ID?", "Description mismatch?", "Net mismatch?",
             "VAT mismatch?", "Rec date mismatch?", "Pay date mismatch?", "Status mismatch?",
           ];

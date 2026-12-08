@@ -30,6 +30,7 @@ import {
   computeFyCalendar,
   MONTHLY_36_BAND_COLS,
 } from "./tenantKeyInfoService.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   buildLegacyGasLocksRowFromFlags,
   readRelationalSequenceLocksForClient,
@@ -642,7 +643,7 @@ export async function preloadClientRelationalProactiveBundle(
 
   let plCompLoadFailed = false;
   const [
-    syncCfgRes,
+    syncCfgLoaded,
     schedRes,
     autoLogRes,
     jobsRows,
@@ -661,12 +662,8 @@ export async function preloadClientRelationalProactiveBundle(
     tkiLoaded,
   ] = await Promise.all([
     includeMasterMeta || includeInvoices
-      ? supabase
-        .from("pulse_master_sync_configs")
-        .select("script_properties, inv_headers, inv_app_list_meta, inv_comp_controls")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle()
-      : Promise.resolve({ data: null, error: null }),
+      ? loadTenantConnectorConfig(ctx, { supabase, throwOnError: true })
+      : Promise.resolve(null),
     includeMasterMeta
       ? supabase
         .from("sync_schedules")
@@ -810,13 +807,12 @@ export async function preloadClientRelationalProactiveBundle(
       : Promise.resolve(null),
   ]);
 
-  if (syncCfgRes?.error) throw new Error(`Failed loading pulse_master_sync_configs: ${syncCfgRes.error.message}`);
   if (autoLogRes?.error) throw new Error(`Failed loading pulse_automation_logs: ${autoLogRes.error.message}`);
   if (empRows?.error) throw new Error(`Failed loading pulse_employees: ${empRows.error.message}`);
   if (outgRows?.error) throw new Error(`Failed loading pulse_outgoing_items: ${outgRows.error.message}`);
   if (perfRowsRes?.error) throw new Error(`Failed loading performance header rows: ${perfRowsRes.error.message}`);
 
-  const syncCfg = syncCfgRes?.data || null;
+  const syncCfg = syncCfgLoaded || null;
   let masterMeta = null;
   if (includeMasterMeta) {
     const gasLocksRow = buildLegacyGasLocksRowFromFlags(schedRes?.data?.flags || {});

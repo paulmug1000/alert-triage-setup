@@ -11,6 +11,7 @@ import { addZeroBudgetCategoriesDirect } from "./relationalViewsService.js";
 import { syncVirtualMgmtRepGridNative } from "./masterSyncEngine.js";
 import {
   computeNativeMgmtRepForClient,
+  invalidateMgmtRepCache,
   buildNativeStyledTables,
   updateGoogleSlidesPresentationNative,
   loadMgmtRepTemplateStyles,
@@ -1324,32 +1325,16 @@ export async function handleEomRunReportingAction(req, res, sheets) {
         const folderUrl = clientConf.folderUrl || matchedClientRecord?.mgmtReportsFolderUrl || "";
         const reconSheetId = clientConf.reconSheetId || matchedClientRecord?.reconSheetId || "";
 
-        // 1. Load or compute MgmtRep grid (relational pulse_master_sync_configs; retired master_sheet_grids fallback)
-        let mgmtGrid = null;
-        if (!isFirstBatch && sb) {
-          const { data: cfgRow } = await sb
-            .from("pulse_master_sync_configs")
-            .select("master_mgmt_rep_grid")
-            .eq("client_name", cName)
-            .maybeSingle();
-          if (Array.isArray(cfgRow?.master_mgmt_rep_grid) && cfgRow.master_mgmt_rep_grid.length > 500) {
-            const cachedYm = parseOutgoingsHeaderMonthKey_(cfgRow.master_mgmt_rep_grid?.[0]?.[1]);
-            if (!effectiveReportMonth || cachedYm === effectiveReportMonth) {
-              mgmtGrid = cfgRow.master_mgmt_rep_grid;
-            }
-          }
-        }
-        if (!mgmtGrid) {
-          const computed = await computeNativeMgmtRepForClient({
-            sheets,
-            clientName: cName,
-            clientSheetId: c.clientSheetId,
-            masterSheetId: c.masterSheetId,
-            reportMonthKey: effectiveReportMonth,
-            persistToSupabase: true,
-          });
-          mgmtGrid = computed.mgmtGrid;
-        }
+        // 1. Compute live MgmtRep grid purely from relational SQL tables
+        const computed = await computeNativeMgmtRepForClient({
+          sheets,
+          clientName: cName,
+          clientSheetId: c.clientSheetId,
+          masterSheetId: c.masterSheetId,
+          reportMonthKey: effectiveReportMonth,
+          persistToSupabase: false,
+        });
+        const mgmtGrid = computed.mgmtGrid;
 
         // 2. Update Recon Sheet tab (creating YYMM period in relational bank_recon_periods or Google Recon Sheet)
         if (mode === "GENERATE" && isFirstBatch) {
@@ -1999,32 +1984,15 @@ async function readAndParseOverheadExpenses_(sheets, masterSheetId, checkboxOver
   let hasUnroundedBudget = false;
 
   if (isPureRelMaster) {
-    const sb = getSupabaseAdmin();
-    let mgmtGrid = null;
-    if (sb && supaCtx.clientId) {
-      const { data: cfgRow } = await sb
-        .from("pulse_master_sync_configs")
-        .select("master_mgmt_rep_grid")
-        .eq("client_id", supaCtx.clientId)
-        .maybeSingle();
-      if (Array.isArray(cfgRow?.master_mgmt_rep_grid) && cfgRow.master_mgmt_rep_grid.length > 490) {
-        const cachedYm = parseOutgoingsHeaderMonthKey_(cfgRow.master_mgmt_rep_grid?.[0]?.[1]);
-        if (!reportMonthKey || cachedYm === reportMonthKey) {
-          mgmtGrid = cfgRow.master_mgmt_rep_grid;
-        }
-      }
-    }
-    if (!mgmtGrid) {
-      const computed = await computeNativeMgmtRepForClient({
-        sheets: null,
-        clientName: supaCtx.clientName || clientName,
-        clientSheetId: supaCtx.clientSheetId || clientSheetId,
-        masterSheetId: supaCtx.masterSheetId || masterSheetId,
-        reportMonthKey,
-        persistToSupabase: true,
-      });
-      mgmtGrid = computed?.mgmtGrid || [];
-    }
+    const computed = await computeNativeMgmtRepForClient({
+      sheets: null,
+      clientName: supaCtx.clientName || clientName,
+      clientSheetId: supaCtx.clientSheetId || clientSheetId,
+      masterSheetId: supaCtx.masterSheetId || masterSheetId,
+      reportMonthKey,
+      persistToSupabase: false,
+    });
+    const mgmtGrid = computed?.mgmtGrid || [];
     const rawB1 = mgmtGrid?.[0]?.[1];
     currentMonthFormatted = typeof rawB1 === "number" ? formatSerialDateIfNumeric(rawB1) : String(rawB1 || "").trim();
     rawG2 = mgmtGrid?.[1]?.[6];
@@ -2636,32 +2604,15 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
 
     let rawRows = [];
     if (isPureRelMaster) {
-      const sb = getSupabaseAdmin();
-      let mgmtGrid = null;
-      if (sb && supaCtx.clientId) {
-        const { data: cfgRow } = await sb
-          .from("pulse_master_sync_configs")
-          .select("master_mgmt_rep_grid")
-          .eq("client_id", supaCtx.clientId)
-          .maybeSingle();
-        if (Array.isArray(cfgRow?.master_mgmt_rep_grid) && cfgRow.master_mgmt_rep_grid.length > 490) {
-          const cachedYm = parseOutgoingsHeaderMonthKey_(cfgRow.master_mgmt_rep_grid?.[0]?.[1]);
-          if (!reportMonthKey || cachedYm === reportMonthKey) {
-            mgmtGrid = cfgRow.master_mgmt_rep_grid;
-          }
-        }
-      }
-      if (!mgmtGrid) {
-        const computed = await computeNativeMgmtRepForClient({
-          sheets: null,
-          clientName: supaCtx.clientName || clientName,
-          clientSheetId: supaCtx.clientSheetId || "",
-          masterSheetId: supaCtx.masterSheetId || mId,
-          reportMonthKey,
-          persistToSupabase: true,
-        });
-        mgmtGrid = computed?.mgmtGrid || [];
-      }
+      const computed = await computeNativeMgmtRepForClient({
+        sheets: null,
+        clientName: supaCtx.clientName || clientName,
+        clientSheetId: supaCtx.clientSheetId || "",
+        masterSheetId: supaCtx.masterSheetId || mId,
+        reportMonthKey,
+        persistToSupabase: false,
+      });
+      const mgmtGrid = computed?.mgmtGrid || [];
       rawRows = mgmtGrid.slice(371, 493).map((r) => (Array.isArray(r) ? r.slice(0, 6) : []));
     } else {
       const sheetsApi = sheets || (await getSheetsClient());
@@ -2750,13 +2701,14 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
     const finalisedAt = new Date().toISOString();
     let overheadFinalisedByMonth = Object.create(null);
 
+    if (resolvedClientName) invalidateMgmtRepCache(resolvedClientName);
     const computedRes = await computeNativeMgmtRepForClient({
       sheets: sheetsApi,
       clientName: resolvedClientName,
       masterSheetId: mId,
       reportMonthKey,
       checkedCategoriesOverride: checkedCategoriesMap,
-      persistToSupabase: true,
+      persistToSupabase: false,
     });
 
     const effectiveMonthKey = reportMonthKey || monthStrToEomKey_(computedRes?.reportMonthLabel) || "";
@@ -2798,6 +2750,7 @@ export async function handleEomConfirmOverheadExpenses(req, res, sheets) {
             updatedAt: finalisedAt,
           };
           await saveEomReportingControlState(state);
+          invalidateMgmtRepCache(resolvedClientName);
         }
       } catch (cfgErr) {
         console.warn("Could not persist overhead finalised status to Supabase state:", cfgErr.message);

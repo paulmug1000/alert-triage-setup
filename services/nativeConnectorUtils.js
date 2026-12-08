@@ -20,12 +20,12 @@ import {
 } from "./utils/sheetValueUtils.js";
 import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import {
-  getOrLoadVirtualTabGrid_,
-  saveVirtualTabGrid_,
-} from "./masterEngineService.js";
-import {
   invalidateClientRelationalMasterCache,
 } from "./relationalMasterService.js";
+import {
+  loadTenantConnectorConfig,
+  patchTenantConnectorConfig,
+} from "./stage6SchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeConnectorUtils.js must never run in browser code.");
@@ -661,33 +661,12 @@ export async function loadConnectorContextState(ctx, keyInfoOverride = null) {
       "crm_google_bridge_grid",
       "crm_excel_bridge_grid",
     ];
-    let selectCols = [
+    const selectCols = [
       "script_properties",
       ...optionalCols,
     ];
-    let { data, error } = await supabase
-      .from("pulse_master_sync_configs")
-      .select(selectCols.join(", "))
-      .eq("client_id", ctx.clientId)
-      .maybeSingle();
-    if (error) {
-      const errMsg = String(error.message || "");
-      const missingCols = optionalCols.filter((c) => errMsg.includes(c));
-      if (missingCols.length > 0) {
-        selectCols = selectCols.filter((c) => !missingCols.includes(c));
-        const retry = await supabase
-          .from("pulse_master_sync_configs")
-          .select(selectCols.join(", "))
-          .eq("client_id", ctx.clientId)
-          .maybeSingle();
-        data = retry.data;
-        error = retry.error;
-      }
-    }
-    if (error && !/42P01|does not exist/i.test(String(error.message || ""))) {
-      throw new Error(`Failed loading pulse_master_sync_configs for ${ctx.clientName}: ${error.message}`);
-    }
-    if (data) cfgRow = data;
+    void selectCols;
+    cfgRow = await loadTenantConnectorConfig(ctx, { supabase, throwOnError: true });
   }
 
   let tki = null;
@@ -716,28 +695,14 @@ export async function loadConnectorContextState(ctx, keyInfoOverride = null) {
     } catch (_) { }
   }
 
-  if (keyInfoGrid.length === 0 && !ctx?.gridStorageRetired && ctx?.stage1ReadMode !== "pure_entity") {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "KeyInfo", null).catch(() => null);
-    if (Array.isArray(rec?.values_grid)) {
-      keyInfoGrid = rec.values_grid.map((r) => (Array.isArray(r) ? [...r] : []));
-    }
-  }
-
-  // Merge ScriptProperties from config column and GasScriptProps tab fallback
+  // Merge ScriptProperties from unified connector_state config
   let scriptProps = {};
   if (cfgRow?.script_properties && typeof cfgRow.script_properties === "object" && !Array.isArray(cfgRow.script_properties)) {
     scriptProps = { ...cfgRow.script_properties };
   }
-  if (Object.keys(scriptProps).length === 0 && !ctx?.gridStorageRetired && ctx?.stage1ReadMode !== "pure_entity") {
-    const gpRec = await getOrLoadVirtualTabGrid_(ctx, "master", "GasScriptProps", null).catch(() => null);
-    const gpRows = Array.isArray(gpRec?.values_grid) ? gpRec.values_grid : [];
-    for (let r = 1; r < gpRows.length; r++) {
-      const k = String(gpRows[r]?.[0] ?? "").trim();
-      if (k) scriptProps[k] = String(gpRows[r]?.[1] ?? "");
-    }
-  }
 
   return {
+    supabase,
     cfgRow: cfgRow || {},
     tki,
     keyInfoGrid,
@@ -750,45 +715,10 @@ export async function loadConnectorContextState(ctx, keyInfoOverride = null) {
 export async function saveConnectorConfigPatch(ctx, patch = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase || !ctx?.clientId) return;
-  const nowIso = new Date().toISOString();
-  const payload = {
-    client_id: ctx.clientId,
-    client_name: ctx.clientName,
-    ...patch,
-    updated_at: nowIso,
-  };
-  const { error } = await supabase
-    .from("pulse_master_sync_configs")
-    .upsert(payload, { onConflict: "client_id" });
-  if (error) {
-    // Graceful fallback only if Migration 0018 columns are not added yet
-    const safePatch = { ...patch };
-    let strippedAny = false;
-    for (const col of [
-      "crm_google_bridge_grid",
-      "crm_excel_bridge_grid",
-      "crm_excel_copy_grid",
-      "accounting_coa_categories",
-      "script_properties",
-      "connectors_backfilled_at",
-    ]) {
-      if (col in safePatch && String(error.message || "").includes(col)) {
-        delete safePatch[col];
-        strippedAny = true;
-      }
-    }
-    if (!strippedAny) {
-      throw new Error(`pulse_master_sync_configs upsert failed (${ctx.clientName}): ${error.message}`);
-    }
-    if (Object.keys(safePatch).length > 0) {
-      const { error: retryErr } = await supabase
-        .from("pulse_master_sync_configs")
-        .upsert({ client_id: ctx.clientId, client_name: ctx.clientName, ...safePatch, updated_at: nowIso }, { onConflict: "client_id" });
-      if (retryErr) {
-        throw new Error(`pulse_master_sync_configs retry upsert failed (${ctx.clientName}): ${retryErr.message}`);
-      }
-    }
-  }
+  await patchTenantConnectorConfig(ctx, patch, {
+    supabase,
+    clientName: ctx.clientName,
+  });
   invalidateClientRelationalMasterCache(ctx.clientName);
 }
 
@@ -802,15 +732,6 @@ export async function persistConnectorScriptProperties(ctx, updates = {}, delete
     nextProps[k] = String(v ?? "");
   }
   await saveConnectorConfigPatch(ctx, { script_properties: nextProps });
-
-  // Also keep GasScriptProps virtual tab synchronized unless connector_pull_mode === 'native'
-  if (ctx?.connectorPullMode !== "native") {
-    const propRows = [["Key", "Value"]];
-    for (const [k, v] of Object.entries(nextProps)) {
-      propRows.push([k, v]);
-    }
-    await saveVirtualTabGrid_(ctx, "master", "GasScriptProps", propRows, propRows, {}).catch(() => { });
-  }
   return nextProps;
 }
 
@@ -835,11 +756,7 @@ export async function stampMasterCompTimestamp(ctx, compTabName, cellA1, dateObj
   if (!colName) return;
 
   try {
-    const { data: cfg } = await supabase
-      .from("pulse_master_sync_configs")
-      .select(colName)
-      .eq("client_id", ctx.clientId)
-      .maybeSingle();
+    const cfg = await loadTenantConnectorConfig(ctx, { supabase });
     if (!cfg || !cfg[colName]) return;
     const ctrl = { ...cfg[colName] };
     if (compTabName === "PLComp") {

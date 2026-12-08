@@ -13,11 +13,11 @@ import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 import { Resvg } from "@resvg/resvg-js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { getSlidesClient, getSheetsClient } from "./sheetsClient.js";
 import {
   resolveSupabaseSheetContext,
-  invalidateMasterEngineCache,
   isVirtualSupabaseSheetId,
 } from "./masterEngineService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
@@ -30,6 +30,117 @@ import { isNBToFindLabel } from "./deepDiveHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/mgmtRepEngine.js must never run in browser code.");
+}
+
+const MGMT_REP_L1_TTL_MS = 5000;
+const _mgmtRepL1Cache = new Map();
+
+export function invalidateMgmtRepCache(clientName = "") {
+  const clean = String(clientName || "").trim().toLowerCase();
+  if (!clean) {
+    _mgmtRepL1Cache.clear();
+    return;
+  }
+  const prefix = `${clean}::`;
+  for (const key of _mgmtRepL1Cache.keys()) {
+    if (key.startsWith(prefix)) {
+      _mgmtRepL1Cache.delete(key);
+    }
+  }
+}
+
+async function fetchAllMgmtRepPages_(buildPagedQuery) {
+  const rows = [];
+  const PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await buildPagedQuery(from, from + PAGE - 1);
+    if (error) throw new Error(error.message || "Paginated MgmtRep query failed");
+    if (Array.isArray(data) && data.length > 0) rows.push(...data);
+    if (!Array.isArray(data) || data.length < PAGE) break;
+  }
+  return rows;
+}
+
+const MGMT_REP_YEAR_MONTH_BANDS = [
+  { fyIndex: 1, startCol: 6, count: 12, totalCol: 19 },
+  { fyIndex: 2, startCol: 21, count: 12, totalCol: 34 },
+  { fyIndex: 3, startCol: 36, count: 12, totalCol: 49 },
+];
+
+function buildStatementRawGrid_(rows, maxRows, maxCols, { year0 = false, statementKind = "dashboard" } = {}) {
+  const grid = Array.from({ length: maxRows }, () => []);
+  for (const r of rows || []) {
+    const rowIdx = Number(r?.row_index);
+    if (!Number.isInteger(rowIdx) || rowIdx < 1 || rowIdx > maxRows) continue;
+    const r0 = rowIdx - 1;
+    const rawArr = Array.isArray(r.raw_row) ? r.raw_row : [];
+    const out = rawArr.slice(0, maxCols).map((v) => (v === undefined || v === null ? "" : v));
+    const setIfBlank = (c, v) => {
+      if (c >= maxCols || v === undefined || v === null || v === "") return;
+      while (out.length <= c) out.push("");
+      if (out[c] === "" || out[c] === null || out[c] === undefined) out[c] = v;
+    };
+    setIfBlank(0, r.line_label);
+    if (year0) {
+      if (Array.isArray(r.fy0_months)) {
+        for (let m = 0; m < 12; m++) setIfBlank(6 + m, r.fy0_months[m]);
+      }
+      setIfBlank(19, r.fy0_total);
+    } else if (statementKind === "cash") {
+      if (Array.isArray(r.fy1_months)) {
+        for (let m = 0; m < 12; m++) setIfBlank(1 + m, r.fy1_months[m]);
+      }
+      setIfBlank(13, r.fy1_total);
+      if (Array.isArray(r.fy2_months)) {
+        for (let m = 0; m < 12; m++) setIfBlank(14 + m, r.fy2_months[m]);
+      }
+      setIfBlank(26, r.fy2_total);
+      if (Array.isArray(r.fy3_months)) {
+        for (let m = 0; m < 12; m++) setIfBlank(27 + m, r.fy3_months[m]);
+      }
+      setIfBlank(39, r.fy3_total);
+    } else {
+      if (Array.isArray(r.fy1_months)) {
+        for (let m = 0; m < 12; m++) setIfBlank(6 + m, r.fy1_months[m]);
+      }
+      setIfBlank(19, r.fy1_total);
+      if (Array.isArray(r.fy2_months)) {
+        for (let m = 0; m < 12; m++) setIfBlank(21 + m, r.fy2_months[m]);
+      }
+      setIfBlank(34, r.fy2_total);
+      if (Array.isArray(r.fy3_months)) {
+        for (let m = 0; m < 12; m++) setIfBlank(36 + m, r.fy3_months[m]);
+      }
+      setIfBlank(49, r.fy3_total);
+    }
+    grid[r0] = out;
+  }
+  return grid;
+}
+
+function sliceAndFormatMgmtRepGrid_(srcGrid, tabName, maxRows, maxCols, { formatted = true, notesGrid = {} } = {}) {
+  const out = [];
+  for (let r = 0; r < maxRows; r++) {
+    const row = Array.isArray(srcGrid?.[r]) ? srcGrid[r] : [];
+    const rowOut = [];
+    for (let c = 0; c < maxCols; c++) {
+      const val = c < row.length ? row[c] : "";
+      if (val === undefined || val === null || val === "") {
+        rowOut.push("");
+      } else if (!formatted) {
+        rowOut.push(val);
+      } else {
+        const disp = formatCellForDisplay("client", tabName, r, c, val, srcGrid, notesGrid);
+        rowOut.push(disp !== "" ? disp : val === "" ? "" : String(val));
+      }
+    }
+    let lastNonEmpty = rowOut.length - 1;
+    while (lastNonEmpty >= 0 && (rowOut[lastNonEmpty] === "" || rowOut[lastNonEmpty] === null || rowOut[lastNonEmpty] === undefined)) {
+      lastNonEmpty--;
+    }
+    out.push(lastNonEmpty >= 0 ? rowOut.slice(0, lastNonEmpty + 1) : []);
+  }
+  return out;
 }
 
 const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -645,6 +756,19 @@ export async function computeNativeMgmtRepForClient({
   const resolvedClientName = ctx?.clientName || clientName || "";
   const resolvedClientSheetId = ctx?.clientSheetId || cleanClientSheetIdInput;
 
+  const l1CacheKey = resolvedClientName
+    ? `${resolvedClientName.trim().toLowerCase()}::${String(reportMonthKey || "").trim()}`
+    : "";
+  if (l1CacheKey && !checkedCategoriesOverride && forceMode !== "grid") {
+    const hit = _mgmtRepL1Cache.get(l1CacheKey);
+    if (hit && hit.expiresAt > Date.now() && hit.value) {
+      return {
+        ...hit.value,
+        mgmtGrid: hit.value.mgmtGrid.map((r) => (Array.isArray(r) ? [...r] : [])),
+      };
+    }
+  }
+
   const useRelational =
     forceMode !== "grid" &&
     (forceMode === "relational" ||
@@ -658,13 +782,6 @@ export async function computeNativeMgmtRepForClient({
   const isNativeMasterCompute = Boolean(
     ctx &&
     (["native", "relational"].includes(ctx.masterComputeMode) ||
-      ctx.gridStorageRetired ||
-      ctx.phase9CalcMode === "pure_relational" ||
-      useRelational)
-  );
-  const isNativeSyncOrch = Boolean(
-    ctx &&
-    (["native", "relational"].includes(ctx.syncOrchestratorMode) ||
       ctx.gridStorageRetired ||
       ctx.phase9CalcMode === "pure_relational" ||
       useRelational)
@@ -707,51 +824,28 @@ export async function computeNativeMgmtRepForClient({
       }
     })();
 
-    if (ctx && (isNativeSyncOrch || isNativeMasterCompute)) {
+    if (ctx && isNativeMasterCompute) {
       try {
-        const subTasks = [];
-        if (isNativeMasterCompute) {
-          subTasks.push((async () => {
-            const {
-              loadMasterContextTabFromConfig,
-              loadPersistedOrEvaluateMasterComparisonTab,
-            } = await import("./nativeMasterComparisonService.js");
-            const [kiGrid, tcGrid] = await Promise.all([
-              loadMasterContextTabFromConfig(ctx, "KeyInfo"),
-              loadPersistedOrEvaluateMasterComparisonTab(ctx, "TimeComp"),
-            ]);
-            if (Array.isArray(kiGrid) && kiGrid.length > 0) mg.KeyInfo = kiGrid;
-            if (Array.isArray(tcGrid) && tcGrid.length > 0) mg.TimeComp = tcGrid;
-          })());
-        }
-        if (isNativeSyncOrch) {
-          subTasks.push((async () => {
-            const { loadMasterAuxTabFromConfig } = await import("./nativeSyncOrchestratorService.js");
-            const [mgmtRec, y0Rec] = await Promise.all([
-              loadMasterAuxTabFromConfig(ctx, "MgmtRep"),
-              loadMasterAuxTabFromConfig(ctx, "Year0Data"),
-            ]);
-            if (Array.isArray(mgmtRec?.values_grid) && mgmtRec.values_grid.length > 0) {
-              mg.MgmtRep = mgmtRec.values_grid;
-            }
-            if (Array.isArray(y0Rec?.values_grid) && y0Rec.values_grid.length > 0) {
-              mg.Year0Data = y0Rec.values_grid;
-            }
-          })());
-        }
-        await Promise.all(subTasks);
+        const {
+          loadMasterContextTabFromConfig,
+          loadPersistedOrEvaluateMasterComparisonTab,
+        } = await import("./nativeMasterComparisonService.js");
+        const [kiGrid, tcGrid] = await Promise.all([
+          loadMasterContextTabFromConfig(ctx, "KeyInfo"),
+          loadPersistedOrEvaluateMasterComparisonTab(ctx, "TimeComp"),
+        ]);
+        if (Array.isArray(kiGrid) && kiGrid.length > 0) mg.KeyInfo = kiGrid;
+        if (Array.isArray(tcGrid) && tcGrid.length > 0) mg.TimeComp = tcGrid;
       } catch (err) {
         console.warn("[mgmtRepEngine] Native master tab load warning:", err?.message || err);
       }
     }
 
-    // Fallback to bundled immutable MgmtRep template labels (zero template_snapshot queries)
-    if (!mg.MgmtRep) {
-      const tpl = getBundledMgmtRepTemplate_();
-      if (Array.isArray(tpl?.values_grid)) {
-        mg.MgmtRep = tpl.values_grid;
-        mg._isTemplateMgmtRepFallback = true;
-      }
+    // Load immutable bundled MgmtRep template labels (zero legacy master_mgmt_rep_grid reads)
+    const tpl = getBundledMgmtRepTemplate_();
+    if (Array.isArray(tpl?.values_grid)) {
+      mg.MgmtRep = tpl.values_grid;
+      mg._isTemplateMgmtRepFallback = true;
     }
     await savedOverheadPromise;
     return mg;
@@ -772,154 +866,318 @@ export async function computeNativeMgmtRepForClient({
   let confDatesVals;
   let pipeLeadCol;
   let pipeDatesVals;
+  let relJobRecognitions = null;
+  let relJobsBundle = null;
+  let relTki = null;
 
   if (useRelational && ctx?.clientId) {
     const [
       tkiMod,
-      finViewMod,
-      inputsMod,
       jobsMod,
       jobVecMod,
-      synthMod,
+      layoutMod,
+      stage5Mod,
+      stage6Mod,
+      calcsMod,
     ] = await Promise.all([
       import("./tenantKeyInfoService.js"),
-      import("./relationalFinancialViewHelper.js"),
-      import("./relationalInputsService.js"),
       import("./relationalJobsService.js"),
       import("./calcEngine/jobVectors.js"),
-      import("./calcEngine/jobCalcsGridSynthesizer.js"),
+      import("./phase8BridgeLayoutService.js"),
+      import("./stage5SchemaStatus.js"),
+      import("./stage6SchemaStatus.js"),
+      import("./calcEngine/outgoingsCalc.js"),
     ]);
 
-    const [loadedMaster, tki, finRes, inputsBundle, jobsBundle] = await Promise.all([
+    const [
+      loadedMaster,
+      tki,
+      finMeta,
+      stmtDashRows,
+      cashRows,
+      year0Rows,
+      outgoingItems,
+      budgetItems,
+      nbRowRes,
+      jobsBundle,
+      s5Status,
+    ] = await Promise.all([
       loadMasterPromise,
       tkiMod.loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => null),
-      finViewMod.loadRelationalFinancialGrids(ctx, ["Dashboard", "Cash", "Year0Data"], {
-        includeFormulas: false,
-      }),
-      inputsMod.preloadClientRelationalInputsBundle(ctx, {
-        includeSalaries: false,
-        includeOutgoings: true,
-        includeOutgNotes: false,
-        includeNbToFind: false,
-        includeBudget: true,
-        includeCash: false,
-      }),
+      stage6Mod.loadTenantFinancialTabMeta(ctx.clientId, { supabase: sb }).catch(() => ({ tab_meta: {} })),
+      fetchAllMgmtRepPages_((from, to) =>
+        sb
+          .from("pulse_financial_statements")
+          .select("row_index, line_label, fy1_months, fy1_total, fy2_months, fy2_total, fy3_months, fy3_total, raw_row")
+          .eq("client_id", ctx.clientId)
+          .eq("statement_type", "dashboard")
+          .order("row_index", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllMgmtRepPages_((from, to) =>
+        sb
+          .from("pulse_cashflow_lines")
+          .select("row_index, line_label, raw_row")
+          .eq("client_id", ctx.clientId)
+          .order("row_index", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllMgmtRepPages_((from, to) =>
+        sb
+          .from("pulse_year0_lines")
+          .select("row_index, line_label, fy0_months, fy0_total, raw_row")
+          .eq("client_id", ctx.clientId)
+          .order("row_index", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllMgmtRepPages_((from, to) =>
+        sb
+          .from("pulse_outgoing_items")
+          .select("sheet_row_num, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, monthly_amounts, monthly_ym_amounts, fy_totals, raw_scalars")
+          .eq("client_id", ctx.clientId)
+          .order("sheet_row_num", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllMgmtRepPages_((from, to) =>
+        sb
+          .from("pulse_budget_items")
+          .select("sheet_row_num, section, name, equiv_salary, start_date, end_date, delivery_pct, making_up_cos_pct, monthly_values, monthly_ym_values, fy_totals, raw_scalars")
+          .eq("client_id", ctx.clientId)
+          .order("sheet_row_num", { ascending: true })
+          .range(from, to)
+      ),
+      sb
+        .from("pulse_nb_to_find")
+        .select("outgoings_rollups, budget_rollups")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle(),
       jobsMod.preloadClientRelationalJobsBundle(ctx, {
         includeConfirmed: true,
         includePipeline: true,
       }),
+      stage5Mod.checkStage5SchemaStatus({ supabase: sb }).catch(() => ({ stage5Ready: false })),
     ]);
 
     masterGrids = loadedMaster;
+    relTki = tki;
+    relJobsBundle = jobsBundle;
     if (tki) {
       masterGrids.KeyInfo = tkiMod.patchMasterGridsFromTenantKeyInfo(tki, {}).masterKeyInfoGrid;
     }
-    const relYear0Grid = finRes?.tabs?.Year0Data?.values_grid || [];
-    if (
-      relYear0Grid.length > 0 &&
-      (!Array.isArray(masterGrids.Year0Data) ||
-        masterGrids.Year0Data.length === 0 ||
-        (!hasNonZeroYear0Summary_(masterGrids.Year0Data) && hasNonZeroYear0Summary_(relYear0Grid)))
-    ) {
+
+    const relYear0Grid = buildStatementRawGrid_(year0Rows, 205, 85, { year0: true });
+    if (hasNonZeroYear0Summary_(relYear0Grid) || !Array.isArray(masterGrids.Year0Data) || masterGrids.Year0Data.length === 0) {
       masterGrids.Year0Data = relYear0Grid;
     }
 
-    const dashRec = finRes?.tabs?.Dashboard || { values_grid: [], notes_grid: {} };
-    const cashRec = finRes?.tabs?.Cash || { values_grid: [], notes_grid: {} };
-    const outRecon = inputsMod.reconstructRelationalTabFromBundle(inputsBundle, "Outgoings");
-    const budRecon = inputsMod.reconstructRelationalTabFromBundle(inputsBundle, "Budget");
-    const outRec = { values_grid: outRecon?.valuesGrid || [], notes_grid: outRecon?.notesGrid || {} };
-    const budRec = { values_grid: budRecon?.valuesGrid || [], notes_grid: budRecon?.notesGrid || {} };
+    const dashNotes = finMeta?.tab_meta?.Dashboard?.notes_grid || {};
+    const cashNotes = finMeta?.tab_meta?.Cash?.notes_grid || {};
+    const rawDash = buildStatementRawGrid_(stmtDashRows, 150, 67, { statementKind: "dashboard" });
+    const rawCash = buildStatementRawGrid_(cashRows, 80, 71, { statementKind: "cash" });
 
-    dashGrid = finViewMod.sliceFinancialTabValues(dashRec, "Dashboard", { startRow0: 0, endRow0: 149, startCol0: 0, endCol0: 66, formatted: true });
-    dashUnfmt = finViewMod.sliceFinancialTabValues(dashRec, "Dashboard", { startRow0: 0, endRow0: 149, startCol0: 0, endCol0: 66, formatted: false });
-    budgetGrid = finViewMod.sliceFinancialTabValues(budRec, "Budget", { startRow0: 0, endRow0: 324, startCol0: 0, endCol0: 66, formatted: true });
-    budgetUnfmt = finViewMod.sliceFinancialTabValues(budRec, "Budget", { startRow0: 0, endRow0: 324, startCol0: 0, endCol0: 66, formatted: false });
-    outgoingsGrid = finViewMod.sliceFinancialTabValues(outRec, "Outgoings", { startRow0: 0, endRow0: 234, startCol0: 0, endCol0: 54, formatted: true });
-    outgoingsUnfmt = finViewMod.sliceFinancialTabValues(outRec, "Outgoings", { startRow0: 0, endRow0: 234, startCol0: 0, endCol0: 54, formatted: false });
-    cashGrid = finViewMod.sliceFinancialTabValues(cashRec, "Cash", { startRow0: 0, endRow0: 79, startCol0: 0, endCol0: 70, formatted: true });
-    cashUnfmt = finViewMod.sliceFinancialTabValues(cashRec, "Cash", { startRow0: 0, endRow0: 79, startCol0: 0, endCol0: 70, formatted: false });
+    const ymLookups = tki ? layoutMod.buildClientHeaderYmLookups(tki) : null;
+    const nbData = nbRowRes?.data || {};
+    const applySparse = (targetGrid, rowsObj) => {
+      if (!rowsObj || typeof rowsObj !== "object") return;
+      for (const [rKey, rowMap] of Object.entries(rowsObj)) {
+        const r0 = parseInt(rKey, 10);
+        if (!Number.isInteger(r0) || r0 < 0 || r0 >= targetGrid.length || !rowMap || typeof rowMap !== "object") continue;
+        for (const [cKey, val] of Object.entries(rowMap)) {
+          const c0 = parseInt(cKey, 10);
+          if (Number.isInteger(c0) && c0 >= 0 && val !== undefined && val !== null && val !== "") {
+            while (targetGrid[r0].length <= c0) targetGrid[r0].push("");
+            targetGrid[r0][c0] = val;
+          }
+        }
+      }
+    };
+    const seedHeaderSerials = (targetGrid, colToYmMap) => {
+      if (!(colToYmMap instanceof Map) || colToYmMap.size === 0) return;
+      for (const [c0, ym] of colToYmMap.entries()) {
+        if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+        if (targetGrid[0][c0] !== undefined && targetGrid[0][c0] !== null && targetGrid[0][c0] !== "") continue;
+        const [yy, mm] = ym.split("-").map(Number);
+        const ser = Math.floor((Date.UTC(yy, mm - 1, 1) - Date.UTC(1899, 11, 30)) / 86400000);
+        while (targetGrid[0].length <= c0) targetGrid[0].push("");
+        targetGrid[0][c0] = ser;
+      }
+    };
 
-    const isJobCostingTenant =
-      String(tki?.job_costing_style || "").trim().toLowerCase() === "jobcosting" ||
-      Boolean((jobsBundle?.jobsByTab?.Confirmed || []).some((j) => Boolean(j?.is_job_costing))) ||
-      Boolean((jobsBundle?.jobsByTab?.Pipeline || []).some((j) => Boolean(j?.is_job_costing)));
-
-    const projConf = jobsMod.projectPhase8ModelToTabGrid({
-      tabName: "Confirmed",
-      jobs: jobsBundle?.jobsByTab?.Confirmed || [],
-      invoicesByJobId: jobsBundle?.invoicesByJobId,
-      expensesByJobId: jobsBundle?.expensesByJobId,
-      retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
-      seriesById: jobsBundle?.seriesById || null,
-      bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.Confirmed || null,
-      baseValuesGrid: [jobsMod.buildCanonicalJobTabHeaderRow("Confirmed", { isJobCosting: isJobCostingTenant })],
-    });
-    const projPipe = jobsMod.projectPhase8ModelToTabGrid({
-      tabName: "Pipeline",
-      jobs: jobsBundle?.jobsByTab?.Pipeline || [],
-      invoicesByJobId: jobsBundle?.invoicesByJobId,
-      expensesByJobId: jobsBundle?.expensesByJobId,
-      retainerPeriodsByJobId: jobsBundle?.retainerPeriodsByJobId,
-      seriesById: jobsBundle?.seriesById || null,
-      bridgeLayoutByEntityKey: jobsBundle?.bridgeLayoutByTab?.Pipeline || null,
-      baseValuesGrid: [jobsMod.buildCanonicalJobTabHeaderRow("Pipeline", { isJobCosting: isJobCostingTenant })],
-    });
-
-    const confCalcs = synthMod.synthesizeJobCalcsGrid({
-      tabName: "ConfCalcs",
-      sourceValuesGrid: projConf.valuesGrid,
-      tenantKeyInfo: tki || {},
-    });
-    const pipeCalcs = synthMod.synthesizeJobCalcsGrid({
-      tabName: "PipeCalcs",
-      sourceValuesGrid: projPipe.valuesGrid,
-      tenantKeyInfo: tki || {},
-    });
-    confLeadCol = confCalcs.map((r) => [r?.[4] ?? ""]);
-    confDatesVals = confCalcs.map((r) => [r?.[218] ?? "", r?.[219] ?? "", r?.[220] ?? "", r?.[221] ?? ""]);
-    pipeLeadCol = pipeCalcs.map((r) => [r?.[4] ?? ""]);
-    pipeDatesVals = pipeCalcs.map((r) => [r?.[218] ?? "", r?.[219] ?? "", r?.[220] ?? "", r?.[221] ?? ""]);
-
-    const allInvoices = [];
-    for (const invList of jobsBundle?.invoicesByJobId?.values?.() || []) {
-      if (Array.isArray(invList)) allInvoices.push(...invList);
+    const rawOut = Array.from({ length: 235 }, () => []);
+    applySparse(rawOut, nbData?.outgoings_rollups?.rows);
+    seedHeaderSerials(rawOut, ymLookups?.Outgoings?.colToYm);
+    for (const it of outgoingItems || []) {
+      const rowNum = Number(it.sheet_row_num);
+      const r0 = rowNum - 1;
+      if (r0 < 0 || r0 >= 235) continue;
+      const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
+      const semM = it.monthly_ym_amounts && Object.keys(it.monthly_ym_amounts).length > 0 && ymLookups?.Outgoings?.ymToCol
+        ? layoutMod.convertYmMapToColMap(it.monthly_ym_amounts, ymLookups.Outgoings.ymToCol)
+        : null;
+      const mergedM = { ...(it.monthly_amounts || {}), ...(semM || {}) };
+      const scalarFallback = { 0: it.name || "", 1: it.vat_applicable || "", 2: it.invoice_timing || "", 3: it.payment_timing || "", 4: it.delivery_pct ?? "" };
+      for (let c = 0; c <= 5; c++) {
+        const v = Object.prototype.hasOwnProperty.call(rs, String(c)) ? rs[String(c)] : scalarFallback[c];
+        if (v !== undefined && v !== null && v !== "") {
+          while (rawOut[r0].length <= c) rawOut[r0].push("");
+          rawOut[r0][c] = v;
+        }
+      }
+      for (const [cStr, v] of Object.entries(mergedM)) {
+        const c = parseInt(cStr, 10);
+        if (Number.isInteger(c) && c >= 0 && c < 55 && v !== undefined && v !== null && v !== "") {
+          while (rawOut[r0].length <= c) rawOut[r0].push("");
+          rawOut[r0][c] = v;
+        }
+      }
+      for (const b of MGMT_REP_YEAR_MONTH_BANDS) {
+        let tv = it.fy_totals?.[String(b.fyIndex)];
+        if (tv === undefined || tv === null || tv === "") {
+          let bandSum = 0;
+          let hasAny = false;
+          for (let m = 0; m < b.count; m++) {
+            const mv = Number(rawOut[r0]?.[b.startCol + m]);
+            if (Number.isFinite(mv) && rawOut[r0]?.[b.startCol + m] !== "" && rawOut[r0]?.[b.startCol + m] !== null && rawOut[r0]?.[b.startCol + m] !== undefined) {
+              bandSum += mv;
+              hasAny = true;
+            }
+          }
+          if (hasAny) tv = bandSum;
+        }
+        if (tv !== undefined && tv !== null && tv !== "" && b.totalCol < 55) {
+          while (rawOut[r0].length <= b.totalCol) rawOut[r0].push("");
+          rawOut[r0][b.totalCol] = tv;
+        }
+      }
     }
-    const allExpenses = [];
-    for (const expList of jobsBundle?.expensesByJobId?.values?.() || []) {
-      if (Array.isArray(expList)) allExpenses.push(...expList);
+
+    const rawBud = Array.from({ length: 325 }, () => []);
+    applySparse(rawBud, nbData?.budget_rollups?.rows);
+    seedHeaderSerials(rawBud, ymLookups?.Budget?.colToYm);
+    for (const it of budgetItems || []) {
+      const rowNum = Number(it.sheet_row_num);
+      const r0 = rowNum - 1;
+      if (r0 < 0 || r0 >= 325) continue;
+      const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
+      const semM = it.monthly_ym_values && Object.keys(it.monthly_ym_values).length > 0 && ymLookups?.Budget?.ymToCol
+        ? layoutMod.convertYmMapToColMap(it.monthly_ym_values, ymLookups.Budget.ymToCol)
+        : null;
+      const mergedM = { ...(it.monthly_values || {}), ...(semM || {}) };
+      const scalarFallback = {
+        0: it.name || "",
+        1: it.section === "salary" ? (it.equiv_salary ?? "") : (it.section === "making_up_cos" ? (it.making_up_cos_pct ?? "") : ""),
+        2: it.start_date || "",
+        3: it.end_date || "",
+        4: it.delivery_pct ?? "",
+      };
+      for (let c = 0; c <= 4; c++) {
+        const v = Object.prototype.hasOwnProperty.call(rs, String(c)) ? rs[String(c)] : scalarFallback[c];
+        if (v !== undefined && v !== null && v !== "") {
+          while (rawBud[r0].length <= c) rawBud[r0].push("");
+          rawBud[r0][c] = v;
+        }
+      }
+      for (const [cStr, v] of Object.entries(mergedM)) {
+        const c = parseInt(cStr, 10);
+        if (Number.isInteger(c) && c >= 0 && c < 67 && v !== undefined && v !== null && v !== "") {
+          while (rawBud[r0].length <= c) rawBud[r0].push("");
+          rawBud[r0][c] = v;
+        }
+      }
+      for (const b of MGMT_REP_YEAR_MONTH_BANDS) {
+        let tv = it.fy_totals?.[String(b.fyIndex)];
+        if (tv === undefined || tv === null || tv === "") {
+          let bandSum = 0;
+          let hasAny = false;
+          for (let m = 0; m < b.count; m++) {
+            const mv = Number(rawBud[r0]?.[b.startCol + m]);
+            if (Number.isFinite(mv) && rawBud[r0]?.[b.startCol + m] !== "" && rawBud[r0]?.[b.startCol + m] !== null && rawBud[r0]?.[b.startCol + m] !== undefined) {
+              bandSum += mv;
+              hasAny = true;
+            }
+          }
+          if (hasAny) tv = bandSum;
+        }
+        if (tv !== undefined && tv !== null && tv !== "" && b.totalCol < 67) {
+          while (rawBud[r0].length <= b.totalCol) rawBud[r0].push("");
+          rawBud[r0][b.totalCol] = tv;
+        }
+      }
     }
-    const allPeriods = [];
-    for (const pList of jobsBundle?.retainerPeriodsByJobId?.values?.() || []) {
-      if (Array.isArray(pList)) allPeriods.push(...pList);
-    }
-    const confVecs = jobVecMod.computeJobVectors({
-      jobs: jobsBundle?.jobsByTab?.Confirmed || [],
-      invoices: allInvoices,
-      expenses: allExpenses,
-      retainerPeriods: allPeriods,
-      tenantKeyInfo: tki || {},
-      tabType: "confirmed",
-    });
-    const pipeVecs = jobVecMod.computeJobVectors({
-      jobs: jobsBundle?.jobsByTab?.Pipeline || [],
-      invoices: allInvoices,
-      expenses: allExpenses,
-      retainerPeriods: allPeriods,
-      tenantKeyInfo: tki || {},
-      tabType: "pipeline",
-    });
-    const fyCal = tkiMod.computeFyCalendar(
-      tki?.fy_start_date || masterGrids.KeyInfo?.[1]?.[1]
+
+    dashGrid = sliceAndFormatMgmtRepGrid_(rawDash, "Dashboard", 150, 67, { formatted: true, notesGrid: dashNotes });
+    dashUnfmt = sliceAndFormatMgmtRepGrid_(rawDash, "Dashboard", 150, 67, { formatted: false });
+    budgetGrid = sliceAndFormatMgmtRepGrid_(rawBud, "Budget", 325, 67, { formatted: true });
+    budgetUnfmt = sliceAndFormatMgmtRepGrid_(rawBud, "Budget", 325, 67, { formatted: false });
+    outgoingsGrid = sliceAndFormatMgmtRepGrid_(rawOut, "Outgoings", 235, 55, { formatted: true });
+    outgoingsUnfmt = sliceAndFormatMgmtRepGrid_(rawOut, "Outgoings", 235, 55, { formatted: false });
+    cashGrid = sliceAndFormatMgmtRepGrid_(rawCash, "Cash", 80, 71, { formatted: true, notesGrid: cashNotes });
+    cashUnfmt = sliceAndFormatMgmtRepGrid_(rawCash, "Cash", 80, 71, { formatted: false });
+
+    // Compute parent-job lead source & HK:HN booking values directly from relational job entities
+    const todaySerial = jobVecMod.getLondonTodaySerial_();
+    const dateRules = tki?.date_adjustment_rules || {};
+    const noEndDateRetainerMonths = Math.max(
+      1,
+      Math.trunc(jobVecMod.toNum_(tki?.no_end_date_retainer_months ?? dateRules.noEndDateRetainerMonths, 18))
     );
-    const bd = jobVecMod.computeMonthlyClientBreakdown({
-      confirmedVectors: confVecs,
-      pipelineVectors: pipeVecs,
-      tenantKeyInfo: tki || {},
-      fyCalendar: fyCal,
-    });
-    monthlyGrid = synthMod.synthesizeMonthlyGrid({ monthlyBreakdown: bd, fyCalendar: fyCal });
-    monthlyUnfmt = monthlyGrid;
+    const buildLeadAndDatesCols_ = (jobs, isPipeline) => {
+      const leads = [[""]];
+      const dates = [["", "", "", ""]];
+      for (const job of jobs || []) {
+        const jobType = String(job?.job_type ?? "").trim();
+        if (!jobType) continue;
+        const jtLower = jobType.toLowerCase();
+        const isProject = jtLower === "project";
+        const revenue = jobVecMod.toNum_(job?.revenue, 0);
+        const directCosts = jobVecMod.toNum_(job?.direct_costs, 0);
+        const epInc = revenue - directCosts;
+        const alSerial = jobVecMod.parseDateToExcelSerial(job?.start_date);
+        const amSerial = jobVecMod.parseDateToExcelSerial(job?.end_date);
+        const dSerial = jobVecMod.parseDateToExcelSerial(job?.date_confirmed);
+        const likelihoodPct = jobVecMod.normalizeLikelihoodPct_(job?.likelihood_pct, isPipeline ? "pipeline" : "confirmed");
+        const ddCopied = isPipeline && jobVecMod.isYes_(job?.copied_to_confirmed);
+        const parentDates = jobVecMod.computeParentJobDatesAndMonths_({
+          jobType,
+          alSerial,
+          amSerial,
+          likelihoodPct,
+          copiedToConfirmed: ddCopied,
+          dateRules,
+          isPipeline,
+          todaySerial,
+        });
+        const esMonths = parentDates.esMonths || 0;
+        const bookedMult = amSerial === jobVecMod.NO_END_DATE_SERIAL ? noEndDateRetainerMonths : esMonths;
+        leads.push([job?.lead_source ?? ""]);
+        dates.push([
+          dSerial !== null ? jobVecMod.monthStartSerial(dSerial) : "",
+          dSerial !== null ? jobVecMod.eomonthSerial(dSerial, 0) : "",
+          isProject ? epInc : epInc * bookedMult,
+          isProject ? revenue : revenue * bookedMult,
+        ]);
+      }
+      return { leads, dates };
+    };
+    const confLD = buildLeadAndDatesCols_(jobsBundle?.jobsByTab?.Confirmed, false);
+    const pipeLD = buildLeadAndDatesCols_(jobsBundle?.jobsByTab?.Pipeline, true);
+    confLeadCol = confLD.leads;
+    confDatesVals = confLD.dates;
+    pipeLeadCol = pipeLD.leads;
+    pipeDatesVals = pipeLD.dates;
+
+    if (s5Status?.stage5Ready) {
+      relJobRecognitions = await fetchAllMgmtRepPages_((from, to) =>
+        sb
+          .from("pulse_job_period_recognitions")
+          .select("job_id, period_ym, tab_type, is_retainer, recognised_revenue, recognised_net_income")
+          .eq("client_id", ctx.clientId)
+          .eq("scenario_id", "base")
+          .range(from, to)
+      ).catch(() => null);
+    }
+    monthlyGrid = [];
+    monthlyUnfmt = [];
   } else {
     if (ctx?.gridStorageRetired || isVirtualSupabaseSheetId(resolvedClientSheetId)) {
       throw new Error(`Google Sheets MgmtRep read blocked for retired/virtual client "${resolvedClientName}".`);
@@ -2203,34 +2461,126 @@ export async function computeNativeMgmtRepForClient({
       return clientFyData.get(lower);
     };
 
+    const currFyYmToPos = new Map();
     for (let m = 0; m < 12; m++) {
-      const ym = addMonths(currFyStartYm, m);
-      const blk = monthBlocks.get(monthIndex(ym));
-      if (!blk) continue;
+      const ymObj = addMonths(currFyStartYm, m);
+      currFyYmToPos.set(`${ymObj.year}-${String(ymObj.month).padStart(2, "0")}`, m);
+    }
 
-      for (let r0 = blk.startRow0 + 4; r0 <= blk.endRow0; r0++) {
-        const row = monthlyGrid[r0] || [];
-        const uRow = monthlyUnfmt[r0] || row;
-        const confClient = String(row[2] || "").trim();
-        if (confClient && !confClient.toUpperCase().includes("TOTAL:")) {
-          const cKey = ensureClientKey(confClient);
-          if (cKey) {
-            const entry = getClientEntry(cKey);
-            const cType = String(row[4] || "").trim().toLowerCase();
-            const val = parseNumber(isIncomeMode ? uRow[6] : uRow[5]);
-            if (cType === "project") entry.confProj[m] += val;
-            else if (cType === "retainer") entry.confRet[m] += val;
-          }
+    if (relJobsBundle && Array.isArray(relJobRecognitions) && relJobRecognitions.length > 0) {
+      const jobsById = new Map();
+      for (const j of [...(relJobsBundle.jobsByTab?.Confirmed || []), ...(relJobsBundle.jobsByTab?.Pipeline || [])]) {
+        if (j?.id) jobsById.set(j.id, j);
+      }
+      for (const rec of relJobRecognitions) {
+        const mPos = currFyYmToPos.get(String(rec?.period_ym || "").trim());
+        if (mPos === undefined) continue;
+        const job = jobsById.get(rec.job_id);
+        const custKey = ensureClientKey(job?.customer_name);
+        if (!custKey) continue;
+        const entry = getClientEntry(custKey);
+        const val = parseNumber(isIncomeMode ? rec.recognised_net_income : rec.recognised_revenue);
+        const isPipe = String(rec?.tab_type || job?.tab_type || "").toLowerCase() === "pipeline";
+        const isRet = Boolean(rec?.is_retainer);
+        if (isPipe) {
+          if (isRet) entry.pipeRet[mPos] += val;
+          else entry.pipeProj[mPos] += val;
+        } else {
+          if (isRet) entry.confRet[mPos] += val;
+          else entry.confProj[mPos] += val;
         }
-        const pipeClient = String(row[10] || "").trim();
-        if (pipeClient && !pipeClient.toUpperCase().includes("TOTAL:")) {
-          const pKey = ensureClientKey(pipeClient);
-          if (pKey) {
-            const entry = getClientEntry(pKey);
-            const pType = String(row[12] || "").trim().toLowerCase();
-            const val = parseNumber(isIncomeMode ? uRow[14] : uRow[13]);
-            if (pType === "project") entry.pipeProj[m] += val;
-            else if (pType === "retainer") entry.pipeRet[m] += val;
+      }
+    } else if (relJobsBundle) {
+      const [{ computeJobVectors, computeMonthlyClientBreakdown }, { computeFyCalendar }] = await Promise.all([
+        import("./calcEngine/jobVectors.js"),
+        import("./tenantKeyInfoService.js"),
+      ]);
+      const allInvoices = [];
+      for (const invList of relJobsBundle?.invoicesByJobId?.values?.() || []) {
+        if (Array.isArray(invList)) allInvoices.push(...invList);
+      }
+      const allExpenses = [];
+      for (const expList of relJobsBundle?.expensesByJobId?.values?.() || []) {
+        if (Array.isArray(expList)) allExpenses.push(...expList);
+      }
+      const allPeriods = [];
+      for (const pList of relJobsBundle?.retainerPeriodsByJobId?.values?.() || []) {
+        if (Array.isArray(pList)) allPeriods.push(...pList);
+      }
+      const confVecs = computeJobVectors({
+        jobs: relJobsBundle?.jobsByTab?.Confirmed || [],
+        invoices: allInvoices,
+        expenses: allExpenses,
+        retainerPeriods: allPeriods,
+        tenantKeyInfo: relTki || {},
+        tabType: "confirmed",
+      });
+      const pipeVecs = computeJobVectors({
+        jobs: relJobsBundle?.jobsByTab?.Pipeline || [],
+        invoices: allInvoices,
+        expenses: allExpenses,
+        retainerPeriods: allPeriods,
+        tenantKeyInfo: relTki || {},
+        tabType: "pipeline",
+      });
+      const fyCal = computeFyCalendar(relTki?.fy_start_date || masterGrids.KeyInfo?.[1]?.[1]);
+      const bd = computeMonthlyClientBreakdown({
+        confirmedVectors: confVecs,
+        pipelineVectors: pipeVecs,
+        tenantKeyInfo: relTki || {},
+        fyCalendar: fyCal,
+      });
+      for (let idx = 0; idx < (fyCal?.months?.length || 0); idx++) {
+        const mPos = currFyYmToPos.get(fyCal.months[idx]?.ym);
+        if (mPos === undefined) continue;
+        const mBd = bd[idx] || {};
+        for (const cIt of mBd.confirmedItems || []) {
+          const cKey = ensureClientKey(cIt.customerName);
+          if (!cKey) continue;
+          const entry = getClientEntry(cKey);
+          const val = parseNumber(isIncomeMode ? cIt.income : cIt.revenue);
+          if (cIt.isRetainer) entry.confRet[mPos] += val;
+          else entry.confProj[mPos] += val;
+        }
+        for (const pIt of mBd.pipelineItems || []) {
+          const pKey = ensureClientKey(pIt.customerName);
+          if (!pKey) continue;
+          const entry = getClientEntry(pKey);
+          const val = parseNumber(isIncomeMode ? pIt.income : pIt.revenue);
+          if (pIt.isRetainer) entry.pipeRet[mPos] += val;
+          else entry.pipeProj[mPos] += val;
+        }
+      }
+    } else {
+      for (let m = 0; m < 12; m++) {
+        const ym = addMonths(currFyStartYm, m);
+        const blk = monthBlocks.get(monthIndex(ym));
+        if (!blk) continue;
+
+        for (let r0 = blk.startRow0 + 4; r0 <= blk.endRow0; r0++) {
+          const row = monthlyGrid[r0] || [];
+          const uRow = monthlyUnfmt[r0] || row;
+          const confClient = String(row[2] || "").trim();
+          if (confClient && !confClient.toUpperCase().includes("TOTAL:")) {
+            const cKey = ensureClientKey(confClient);
+            if (cKey) {
+              const entry = getClientEntry(cKey);
+              const cType = String(row[4] || "").trim().toLowerCase();
+              const val = parseNumber(isIncomeMode ? uRow[6] : uRow[5]);
+              if (cType === "project") entry.confProj[m] += val;
+              else if (cType === "retainer") entry.confRet[m] += val;
+            }
+          }
+          const pipeClient = String(row[10] || "").trim();
+          if (pipeClient && !pipeClient.toUpperCase().includes("TOTAL:")) {
+            const pKey = ensureClientKey(pipeClient);
+            if (pKey) {
+              const entry = getClientEntry(pKey);
+              const pType = String(row[12] || "").trim().toLowerCase();
+              const val = parseNumber(isIncomeMode ? uRow[14] : uRow[13]);
+              if (pType === "project") entry.pipeProj[m] += val;
+              else if (pType === "retainer") entry.pipeRet[m] += val;
+            }
           }
         }
       }
@@ -2696,17 +3046,10 @@ export async function computeNativeMgmtRepForClient({
     clearUtilRows_();
   }
 
-  // Persist updated MgmtRep virtual grid back to Supabase
-  if (persistToSupabase && sb && ctx?.clientId) {
-    const { saveMasterAuxTabsToConfig } = await import("./nativeSyncOrchestratorService.js");
-    await saveMasterAuxTabsToConfig(ctx, { MgmtRep: mgmtGrid });
-    invalidateMasterEngineCache(resolvedClientName, "master", ["MgmtRep"]);
-  }
-
   const charts = renderMgmtRepChartsFromGrid(mgmtGrid);
   const chartIdMap = buildMgmtRepChartIdMapFromGrid(mgmtGrid);
 
-  return {
+  const resultObj = {
     mgmtGrid,
     charts,
     chartIdMap,
@@ -2714,6 +3057,15 @@ export async function computeNativeMgmtRepForClient({
     reportMonthLabel: formatLongMonth(targetYm),
     hasNBToFind,
   };
+
+  if (l1CacheKey && !checkedCategoriesOverride && forceMode !== "grid" && persistToSupabase !== false) {
+    _mgmtRepL1Cache.set(l1CacheKey, {
+      expiresAt: Date.now() + MGMT_REP_L1_TTL_MS,
+      value: resultObj,
+    });
+  }
+
+  return resultObj;
 }
 
 // ============================================================================

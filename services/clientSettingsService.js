@@ -30,10 +30,13 @@ import { clearAllClientsMemoryCache, getClientWebAppUrl } from "./workspaces.js"
 import { clearSsrClientsMemoryCache } from "./ssrSession.js";
 import {
   resolveSupabaseSheetContext,
-  getOrLoadVirtualTabGrid_,
   invalidateMasterEngineCache,
   flushImmediateAndScheduleBackgroundClientRecomputes,
 } from "./masterEngineService.js";
+import {
+  loadTenantConnectorConfig,
+  patchTenantConnectorConfig,
+} from "./stage6SchemaStatus.js";
 import { memoryCache, del2TierCache, invalidatePmaClientCache, invalidateAllClientsRedisKeys } from "./cacheService.js";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { clearPortalFeatureFlagsMemoryCache } from "./portalDataService.js";
@@ -246,11 +249,7 @@ async function readSparseTabsFromSupabase_({ clientName, masterSheetId, clientSh
       tasks.push(
         (async () => {
           try {
-            const { data: syncCfg } = await sb
-              .from("pulse_master_sync_configs")
-              .select("inv_app_list_meta, jnl_app_list_meta, crm_list_config, crm_raw_headers")
-              .eq("client_id", supaCtx.clientId)
-              .maybeSingle();
+            const syncCfg = await loadTenantConnectorConfig(supaCtx, { supabase: sb }).catch(() => null);
             if (syncCfg) {
               const invMeta = syncCfg.inv_app_list_meta;
               if (invMeta && Array.isArray(invMeta.headerRows) && invMeta.headerRows.length > 0) {
@@ -944,13 +943,9 @@ export async function getClientSettings({
   if (useRelational && sbCtx?.clientId) {
     const sb = getSupabaseAdmin();
     if (sb) {
-      const [tki, syncRes, outgRes] = await Promise.all([
+      const [tki, syncCfg, outgRes] = await Promise.all([
         loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null),
-        sb
-          .from("pulse_master_sync_configs")
-          .select("inv_app_list_meta, jnl_app_list_meta, crm_list_config, crm_raw_headers, accounting_coa_categories")
-          .eq("client_id", sbCtx.clientId)
-          .maybeSingle(),
+        loadTenantConnectorConfig(sbCtx, { supabase: sb }).catch(() => null),
         sb
           .from("pulse_outgoing_items")
           .select("name, raw_scalars")
@@ -965,7 +960,7 @@ export async function getClientSettings({
           masterSheetId,
           clientSheetId: clientSheetId || sbCtx.clientSheetId || "",
           tki,
-          syncCfg: syncRes?.data || null,
+          syncCfg: syncCfg || null,
           outgRow112: outgRes?.data || null,
           nowIso: new Date().toISOString(),
         });
@@ -1805,13 +1800,9 @@ async function saveClientSettingsRelational_({
   const sTrim = (v) => String(sanitizeFormulaInput(String(v ?? ""))).trim();
   const normToggle = (v) => (String(v ?? "").trim().toLowerCase() === "no" ? "No" : "Yes");
 
-  const [tkiExisting, syncRes, outgRes] = await Promise.all([
+  const [tkiExisting, syncCfgLoaded, outgRes] = await Promise.all([
     loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true, supabase: sb }),
-    sb
-      .from("pulse_master_sync_configs")
-      .select("inv_app_list_meta, jnl_app_list_meta, crm_list_config, crm_comp_controls, inv_comp_controls, dir_comp_controls")
-      .eq("client_id", sbCtx.clientId)
-      .maybeSingle(),
+    loadTenantConnectorConfig(sbCtx, { supabase: sb, throwOnError: true }),
     sb
       .from("pulse_outgoing_items")
       .select("id, client_id, client_name, section, sort_order, sheet_row_num, name, vat_applicable, invoice_timing, payment_timing, delivery_pct, is_hidden, is_system_row, monthly_amounts, monthly_ym_amounts, fy_totals, raw_scalars, custom_formulas, cell_notes, field_formulas, field_notes")
@@ -1820,15 +1811,12 @@ async function saveClientSettingsRelational_({
       .maybeSingle(),
   ]);
 
-  if (syncRes?.error) {
-    throw new Error(`Failed loading pulse_master_sync_configs: ${syncRes.error.message}`);
-  }
   if (outgRes?.error) {
     throw new Error(`Failed loading pulse_outgoing_items row 112: ${outgRes.error.message}`);
   }
 
   const tki = tkiExisting || {};
-  const syncCfg = syncRes?.data || {};
+  const syncCfg = syncCfgLoaded || {};
   const outgRow112 = outgRes?.data || null;
 
   // Validate external CRM spreadsheet URL ONLY if newly set or changed
@@ -2630,9 +2618,7 @@ async function saveClientSettingsRelational_({
     })());
   }
 
-  const syncPatch = {
-    updated_at: nowIso,
-  };
+  const syncPatch = {};
   if (invMetaChanged && nextInvMeta) syncPatch.inv_app_list_meta = nextInvMeta;
   if (jnlMetaChanged && nextJnlMeta) syncPatch.jnl_app_list_meta = nextJnlMeta;
   if (crmListConfigChanged && nextCrmListConfig) syncPatch.crm_list_config = nextCrmListConfig;
@@ -2677,15 +2663,15 @@ async function saveClientSettingsRelational_({
     };
   }
 
-  persistOps.push((async () => {
-    const { error: syncUpdErr } = await sb
-      .from("pulse_master_sync_configs")
-      .update(syncPatch)
-      .eq("client_id", sbCtx.clientId);
-    if (syncUpdErr) {
-      console.warn("⚠️ Failed patching pulse_master_sync_configs from saveClientSettings:", syncUpdErr.message);
-    }
-  })());
+  if (Object.keys(syncPatch).length > 0) {
+    persistOps.push((async () => {
+      try {
+        await patchTenantConnectorConfig(sbCtx, syncPatch, { supabase: sb, clientName: resolvedName });
+      } catch (syncUpdErr) {
+        console.warn("⚠️ Failed patching tenant connector config from saveClientSettings:", syncUpdErr.message);
+      }
+    })());
+  }
 
   if (
     settings.accounting &&
@@ -3767,11 +3753,7 @@ export async function refreshChartOfAccountsService({ clientName, masterSheetId 
       const tki = await loadTenantKeyInfo(supaCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null);
       chartOfAccounts = Array.isArray(tki?.chart_of_accounts) ? tki.chart_of_accounts.filter(Boolean) : [];
       if (chartOfAccounts.length === 0) {
-        const { data: syncCfg } = await sb
-          .from("pulse_master_sync_configs")
-          .select("accounting_coa_categories")
-          .eq("client_id", supaCtx.clientId)
-          .maybeSingle();
+        const syncCfg = await loadTenantConnectorConfig(supaCtx, { supabase: sb }).catch(() => null);
         if (Array.isArray(syncCfg?.accounting_coa_categories) && syncCfg.accounting_coa_categories.length > 0) {
           chartOfAccounts = syncCfg.accounting_coa_categories.map((c) => String(c || "").trim()).filter(Boolean);
         }

@@ -24,6 +24,9 @@ export const RETIRED_TABLES = new Set([
   "client_salaries",
   "client_budgets_and_targets",
   "client_cash_balances",
+  "pulse_master_sync_configs",
+  "pulse_recon_configs",
+  "pulse_financial_configs",
 ]);
 
 export const HIGH_VOLUME_TABLES = new Set([
@@ -44,7 +47,6 @@ export const HIGH_VOLUME_TABLES = new Set([
 ]);
 
 export const WIDE_JSONB_TABLES = new Set([
-  "pulse_master_sync_configs",
   "pulse_calc_dag_states",
 ]);
 

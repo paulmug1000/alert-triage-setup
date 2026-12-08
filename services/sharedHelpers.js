@@ -5,6 +5,7 @@ import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { recomputeCrmComparisonInSupabase } from "./masterSyncEngine.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { readRelationalSequenceLocksForClient } from "./automators/sequenceLockService.js";
 
 function hasNonZeroMoney_(val) {
@@ -129,21 +130,12 @@ export async function getCRMMatchingMode(sheets, masterSheetId, { clientName = "
         clientId: clientId || "",
       }).catch(() => null);
       if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && isSupabaseConfigured()) {
-        const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
         const supabase = getSupabaseAdmin();
-        const [tki, cfgRes] = await Promise.all([
+        const [tki, cfgData] = await Promise.all([
           loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
-          supabase
-            ? Promise.resolve(
-                supabase
-                  .from("pulse_master_sync_configs")
-                  .select("crm_comp_controls")
-                  .eq("client_id", sbCtx.clientId)
-                  .maybeSingle()
-              ).catch(() => ({ data: null }))
-            : Promise.resolve({ data: null }),
+          supabase ? loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null) : Promise.resolve(null),
         ]);
-        const mode = String(tki?.crm_drives || cfgRes?.data?.crm_comp_controls?.[1]?.[1] || "").trim();
+        const mode = String(tki?.crm_drives || cfgData?.crm_comp_controls?.[1]?.[1] || "").trim();
         if (mode) {
           return mode === "Confirmed" ? "Confirmed" : "Pipeline";
         }

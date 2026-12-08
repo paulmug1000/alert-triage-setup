@@ -1041,8 +1041,16 @@ function createRelAnalyzerLoader_(alert, sharedData = null) {
     }
     const bundle = await inputsBundlePromise;
     if (!bundle) return null;
-    const { reconstructRelationalTabFromBundle } = await import("./relationalInputsService.js");
-    return reconstructRelationalTabFromBundle(bundle, "Outgoings");
+    const { valuesGrid } = buildOutgoingsLookupGridFromBundle_(bundle);
+    const notesGrid = {};
+    for (const it of bundle.outgoingItems || []) {
+      const r0 = Number(it.sheet_row_num) - 1;
+      if (!Number.isInteger(r0) || r0 < 0 || !it.cell_notes || typeof it.cell_notes !== "object") continue;
+      for (const [ck, nVal] of Object.entries(it.cell_notes)) {
+        if (nVal) notesGrid[`${r0}:${ck}`] = nVal;
+      }
+    }
+    return { valuesGrid, notesGrid };
   };
 
   const getMasterMeta = async () => {

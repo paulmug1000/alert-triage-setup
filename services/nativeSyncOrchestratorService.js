@@ -37,6 +37,7 @@ import {
 import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import { normalizeCellForStorage, dateToSerial, formatGasDate } from "./utils/sheetValueUtils.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeSyncOrchestratorService.js must never run in browser code.");
@@ -116,12 +117,7 @@ export async function checkPhase6NativeSyncSchemaStatus({ forceRefresh = false }
     Promise.resolve({ error: null }),
     supabase.from("pulse_automation_logs").select("id").limit(1),
     supabase.from("pulse_execution_logs").select("id").limit(1),
-    supabase
-      .from("pulse_master_sync_configs")
-      .select(
-        "master_year0_data_grid, master_year0_formulas_grid, master_rev_comp_grid, master_starter_pl_grid, master_mgmt_rep_grid, sync_orchestrator_backfilled_at"
-      )
-      .limit(1),
+    supabase.from("tenant_key_info").select("client_id").limit(1),
   ]);
 
   const errors = checks.map((c) => c.error?.message).filter(Boolean);
@@ -152,10 +148,7 @@ export async function getPhase6NativeSyncOverviewStats() {
   const [autoRes, execRes, cfgRes] = await Promise.all([
     supabase.from("pulse_automation_logs").select("id", { count: "exact", head: true }),
     supabase.from("pulse_execution_logs").select("id", { count: "exact", head: true }),
-    supabase
-      .from("pulse_master_sync_configs")
-      .select("client_id", { count: "exact", head: true })
-      .not("sync_orchestrator_backfilled_at", "is", null),
+    supabase.from("tenant_key_info").select("client_id", { count: "exact", head: true }),
   ]);
 
   return {
@@ -479,64 +472,17 @@ export async function loadClientExecutionLogGrid(ctx, { limit = 50 } = {}) {
 }
 
 export async function loadMasterAuxTabFromConfig(ctx, tabName) {
-  const col = Object.prototype.hasOwnProperty.call(MASTER_AUX_COL_BY_TAB, tabName)
-    ? MASTER_AUX_COL_BY_TAB[tabName]
-    : null;
-  if (!col || !ctx?.clientId) return null;
-  const supabase = getSupabaseAdmin();
-  if (!supabase) return null;
-
-  const selectCols = tabName === "Year0Data" ? `${col}, master_year0_formulas_grid` : col;
-  const { data, error } = await supabase
-    .from("pulse_master_sync_configs")
-    .select(selectCols)
-    .eq("client_id", ctx.clientId)
-    .maybeSingle();
-
-  if (error || !data) return null;
-  const vGrid = Array.isArray(data[col]) ? compactGrid2D(data[col]) : [];
-  const fGrid =
-    tabName === "Year0Data" && Array.isArray(data.master_year0_formulas_grid) && data.master_year0_formulas_grid.length > 0
-      ? compactGrid2D(data.master_year0_formulas_grid)
-      : vGrid;
-
-  return { values_grid: vGrid, formulas_grid: fGrid };
+  void ctx;
+  void tabName;
+  // Phase 11 Stage 6: legacy virtual aux grids (`master_year0_data_grid`, `master_mgmt_rep_grid`,
+  // `master_starter_pl_grid`, `master_rev_comp_grid`) are retired alongside `pulse_master_sync_configs`.
+  return null;
 }
 
 export async function saveMasterAuxTabsToConfig(ctx, auxTabsMap = {}) {
-  const supabase = getSupabaseAdmin();
-  if (!supabase || !ctx?.clientId) return;
-
-  const patch = {
-    client_id: ctx.clientId,
-    client_name: ctx.clientName,
-    updated_at: new Date().toISOString(),
-  };
-  let hasField = false;
-
-  for (const [tabName, entry] of Object.entries(auxTabsMap || {})) {
-    if (tabName === "__proto__" || tabName === "constructor" || tabName === "prototype") continue;
-    const col = Object.prototype.hasOwnProperty.call(MASTER_AUX_COL_BY_TAB, tabName)
-      ? MASTER_AUX_COL_BY_TAB[tabName]
-      : null;
-    if (!col) continue;
-    const vals = Array.isArray(entry?.values_grid)
-      ? compactGrid2D(entry.values_grid)
-      : Array.isArray(entry)
-        ? compactGrid2D(entry)
-        : [];
-    patch[col] = vals;
-    hasField = true;
-    if (tabName === "Year0Data" && Array.isArray(entry?.formulas_grid) && entry.formulas_grid.length > 0) {
-      patch.master_year0_formulas_grid = compactGrid2D(entry.formulas_grid);
-    }
-  }
-
-  if (!hasField) return;
-  const { error } = await supabase
-    .from("pulse_master_sync_configs")
-    .upsert(patch, { onConflict: "client_id" });
-  if (error) throw new Error(`saveMasterAuxTabsToConfig failed for ${ctx.clientName}: ${error.message}`);
+  void ctx;
+  void auxTabsMap;
+  // Phase 11 Stage 6: no-op once legacy aux grid columns are retired.
 }
 
 // ============================================================================
@@ -552,17 +498,16 @@ export async function backfillClientNativeSync(clientName) {
   const ctx = await resolveSupabaseSheetContext({ clientName });
   if (!ctx?.clientId) throw new Error(`Client "${clientName}" not found.`);
   const supa = getSupabaseAdmin();
-  const [aCnt, eCnt, cfgRes] = await Promise.all([
+  const [aCnt, eCnt] = await Promise.all([
     supa.from("pulse_automation_logs").select("id", { count: "exact", head: true }).eq("client_id", ctx.clientId),
     supa.from("pulse_execution_logs").select("id", { count: "exact", head: true }).eq("client_id", ctx.clientId),
-    supa.from("pulse_master_sync_configs").select("master_year0_data_grid, master_rev_comp_grid, master_mgmt_rep_grid").eq("client_id", ctx.clientId).maybeSingle(),
   ]);
   return {
     clientName: ctx.clientName,
     skippedRetired: true,
     autoLogsCount: aCnt.count ?? 0,
     execLogsCount: eCnt.count ?? 0,
-    auxTabsSynced: cfgRes?.data ? Object.values(cfgRes.data).filter((g) => Array.isArray(g) && g.length > 0).length : 0,
+    auxTabsSynced: 0,
   };
 }
 
@@ -616,10 +561,9 @@ export async function setClientSyncOrchestratorMode(clientName, modeRaw) {
       );
     }
     const supa = getSupabaseAdmin();
-    const [aCnt, eCnt, cfgRes] = await Promise.all([
+    const [aCnt, eCnt] = await Promise.all([
       supa.from("pulse_automation_logs").select("id", { count: "exact", head: true }).eq("client_id", ctx.clientId),
       supa.from("pulse_execution_logs").select("id", { count: "exact", head: true }).eq("client_id", ctx.clientId),
-      supa.from("pulse_master_sync_configs").select("master_year0_data_grid, master_rev_comp_grid, master_mgmt_rep_grid").eq("client_id", ctx.clientId).maybeSingle(),
     ]);
     return {
       clientName: ctx.clientName,
@@ -627,20 +571,12 @@ export async function setClientSyncOrchestratorMode(clientName, modeRaw) {
       skippedRetired: true,
       autoLogsCount: aCnt.count ?? 0,
       execLogsCount: eCnt.count ?? 0,
-      auxTabsSynced: cfgRes?.data ? Object.values(cfgRes.data).filter((g) => Array.isArray(g) && g.length > 0).length : 0,
+      auxTabsSynced: 0,
     };
   }
 
   const supabase = getSupabaseAdmin();
   if (mode === "native") {
-    const { data: cfg } = await supabase
-      .from("pulse_master_sync_configs")
-      .select("sync_orchestrator_backfilled_at")
-      .eq("client_id", ctx.clientId)
-      .maybeSingle();
-    if (!cfg?.sync_orchestrator_backfilled_at) {
-      await backfillClientNativeSync(ctx.clientName);
-    }
     const parity = await verifyNativeSyncStateParity({ clientName: ctx.clientName });
     if ((parity.mismatchClientsCount || 0) > 0 || (parity.errorClientsCount || 0) > 0) {
       throw new Error(
@@ -768,40 +704,7 @@ export async function verifyNativeSyncStateParity({
     const mode = "native";
     try {
       const ctx = await resolveSupabaseSheetContext({ clientName: c.client_name });
-      const syncCols =
-        mode === "native"
-          ? "client_id, sync_orchestrator_backfilled_at"
-          : "client_id, sync_orchestrator_backfilled_at, master_year0_data_grid, master_rev_comp_grid, master_starter_pl_grid, master_mgmt_rep_grid";
-      const { data: cfg } = await supabase
-        .from("pulse_master_sync_configs")
-        .select(syncCols)
-        .eq("client_id", c.id)
-        .maybeSingle();
-
-      if (!cfg) {
-        return {
-          clientName: c.client_name,
-          mode,
-          matched: false,
-          mismatchCount: 1,
-          sampleMismatches: [
-            { tab: "pulse_master_sync_configs", cell: "row", rowLabel: "Missing config", colLabel: "6D", sheetValue: "exists", supabaseValue: "missing" },
-          ],
-        };
-      }
-
       const mismatches = [];
-
-      if (!cfg.sync_orchestrator_backfilled_at) {
-        mismatches.push({
-          tab: "pulse_master_sync_configs",
-          cell: "sync_orchestrator_backfilled_at",
-          rowLabel: "Backfill stamp",
-          colLabel: "6D native",
-          sheetValue: "timestamp",
-          supabaseValue: "null",
-        });
-      }
       const [alGrid, exGrid, reconSampleRes, masterCfgProbe] = await Promise.all([
         loadClientAutomationLogGrid(ctx, { limit: 1 }),
         loadClientExecutionLogGrid(ctx, { limit: 1 }),
@@ -810,11 +713,7 @@ export async function verifyNativeSyncStateParity({
           .select("id, month_key")
           .eq("client_id", ctx.clientId)
           .limit(1),
-        supabase
-          .from("pulse_master_sync_configs")
-          .select("client_id")
-          .eq("client_id", ctx.clientId)
-          .maybeSingle(),
+        loadTenantConnectorConfig(ctx, { supabase }).catch(() => null),
       ]);
       if (!Array.isArray(alGrid) || alGrid.length === 0) {
         mismatches.push({ tab: "pulse_automation_logs", cell: "rows", rowLabel: "AutoLog", colLabel: "6D native", sheetValue: "Array", supabaseValue: "invalid" });
@@ -825,7 +724,7 @@ export async function verifyNativeSyncStateParity({
       if (reconSampleRes?.error) {
         mismatches.push({ tab: "bank_recon_periods", cell: "bundle", rowLabel: "Recon probe", colLabel: "6D native", sheetValue: "OK", supabaseValue: reconSampleRes.error.message });
       }
-      if (masterCfgProbe?.error || !masterCfgProbe?.data?.client_id) {
+      if (!masterCfgProbe?.client_id) {
         mismatches.push({ tab: "relationalMaster", cell: "bundle", rowLabel: "Master config", colLabel: "6D native", sheetValue: "Loaded", supabaseValue: "missing" });
       }
 

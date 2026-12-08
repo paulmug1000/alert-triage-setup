@@ -18,7 +18,7 @@ const { invalidateTenantKeyInfoCache, computeFyCalendar } = await import("../../
 const { invalidateMasterEngineCache } = await import("../../services/masterEngineCore.js");
 const { projectRelationalTabsForBridge } = await import("../../services/sheetBridge/sheetBridgeProjector.js");
 const { recalculateClientPureRelational } = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
-const { synthesizeMonthlyGrid } = await import("../../services/calcEngine/jobCalcsGridSynthesizer.js");
+const { synthesizeMonthlyGrid } = await import("../../services/sheetBridge/sheetBridgeCalcsSynthesizer.js");
 const {
   BRIDGE_BIDIRECTIONAL_TABS,
   checkAndSyncClientSheetBridge,
@@ -981,13 +981,9 @@ test("Cat18.5: Bundled Resvg chart fonts, sparkline clamping, Year0 fallback, Pe
     assert.equal(g[112][23], "", `${mKey}: BusinessPerformance spacer dRow 8 leaves Budget col blank`);
   }
 
-  // Also test the reverse: when master_year0_data_grid has non-zero data and pulse_year0_lines is all zeros
-  const nonZeroMasterY0 = Array.from({ length: 108 }, () => []);
-  nonZeroMasterY0[0] = ["", "", "", "", "", "", ...y0Serials];
-  nonZeroMasterY0[8] = ["Total revenue", "", "", "", "", "", ...new Array(12).fill(54321)];
-  f.tables.pulse_master_sync_configs[0].master_year0_data_grid = nonZeroMasterY0;
-  f.tables.pulse_year0_lines[1].fy0_months = new Array(12).fill(0);
-  f.tables.pulse_year0_lines[1].raw_row = ["Total revenue", "", "", "", "", "", ...new Array(12).fill(0)];
+  // Stage 6 (0043) consolidated all Year 0 statements onto pulse_year0_lines directly (master_year0_data_grid dropped)
+  f.tables.pulse_year0_lines[1].fy0_months = new Array(12).fill(54321);
+  f.tables.pulse_year0_lines[1].raw_row = ["Total revenue", "", "", "", "", "", ...new Array(12).fill(54321)];
   makeStrictHarness(f);
   const resMasterY0 = await computeNativeMgmtRepForClient({
     sheets: null,
@@ -999,7 +995,7 @@ test("Cat18.5: Bundled Resvg chart fonts, sparkline clamping, Year0 fallback, Pe
     persistToSupabase: false,
     forceMode: "relational",
   });
-  assert.equal(resMasterY0.mgmtGrid[19][28], "£54,321", "Preserves populated master_year0_data_grid when pulse_year0_lines is zeros");
+  assert.equal(resMasterY0.mgmtGrid[19][28], "£54,321", "Reads populated pulse_year0_lines cleanly in pure relational MgmtRep");
 
   // 4. Slides table shading, PerfYTD c14 width floor (29.5pt -> 38pt), and row-sibling fontSize inheritance
   const h2 = makeStrictHarness(f);
@@ -1510,7 +1506,6 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
     includeTabHeaders: false,
   });
   f.tables.clients[0].grid_storage_retired = true;
-  f.tables.tenant_key_info[0].fy_start_date = "2026-01-01";
   f.tables.pulse_client_tab_blueprints = [];
 
   const baseBud = f.tables.pulse_budget_items[0];
@@ -1540,9 +1535,9 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
     fy3_total: val * 12,
     raw_row: [
       label, "", "", "", "", "",
-      ...new Array(12).fill(val), val * 12, "", "",
-      ...new Array(12).fill(val), val * 12, "", "",
-      ...new Array(12).fill(val), val * 12,
+      ...new Array(12).fill(val), "", val * 12, "",
+      ...new Array(12).fill(val), "", val * 12, "",
+      ...new Array(12).fill(val), "", val * 12,
     ],
   });
   f.tables.pulse_financial_statements.push(
@@ -1562,7 +1557,7 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      master_key_info_grid: [["", ""], ["", "1-Jan-2026"]],
+      master_key_info_grid: [["", ""], ["", "1-Apr-2025"]],
       master_year0_data_grid: [["", ""], ["", ""], ["", ""], ["", ""], ["", ""], ["New business to find revenue", "", "", "", "", "", ...new Array(12).fill(0)]],
       data_chg_alert_grid: [],
       crm_comp_controls: {},
@@ -1579,7 +1574,7 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
     clientId: f.clientId,
     clientSheetId: f.clientSheetId,
     masterSheetId: f.masterSheetId,
-    reportMonthKey: "2026-11",
+    reportMonthKey: "2025-11",
     persistToSupabase: false,
     forceMode: "relational",
   });
@@ -1609,7 +1604,7 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
   assert.equal(resHidden.mgmtGrid[504][25], "", "CurrMonth Confirmed revenue omits Var £");
   assert.equal(resHidden.mgmtGrid[504][26], "", "CurrMonth Confirmed revenue omits Var %");
   assert.equal(resHidden.mgmtGrid[546][0], "Confirmed revenue");
-  assert.equal(resHidden.mgmtGrid[546][16], "£330,000", "PerfYTD Confirmed revenue keeps Budget total");
+  assert.equal(resHidden.mgmtGrid[546][16], "£240,000", "PerfYTD Confirmed revenue keeps Budget total");
   assert.equal(resHidden.mgmtGrid[546][18], "", "PerfYTD Confirmed revenue omits Var £");
   assert.equal(resHidden.mgmtGrid[546][19], "", "PerfYTD Confirmed revenue omits Var %");
   assert.equal(resHidden.mgmtGrid[645][0], "Confirmed revenue");
@@ -1627,7 +1622,7 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
     clientId: f.clientId,
     clientSheetId: f.clientSheetId,
     masterSheetId: f.masterSheetId,
-    reportMonthKey: "2026-11",
+    reportMonthKey: "2025-11",
     persistToSupabase: false,
     forceMode: "relational",
   });
@@ -1652,7 +1647,7 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
     clientId: f.clientId,
     clientSheetId: f.clientSheetId,
     masterSheetId: f.masterSheetId,
-    reportMonthKey: "2026-11",
+    reportMonthKey: "2025-11",
     persistToSupabase: false,
     forceMode: "relational",
   });
@@ -1819,4 +1814,99 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
       r.updateTextStyle?.cellLocation?.columnIndex === 0
   )?.updateTextStyle;
   assert.equal(restoreC0Style?.style?.fontSize?.magnitude, 7, "Restores r5c0 fontSize from 1pt back to sibling r4 size (7pt)");
+});
+
+test("Cat18.8: Dense 3D pie chart callouts clamp strictly inside canvas bounds, avoid overlaps, and prioritize major slices", async () => {
+  const denseItems = [
+    { label: "Accelerated Manufacturing Solutions, Inc.", value: 47850 },
+    { label: "Alive Publishing Group Inc", value: 16500 },
+    { label: "Aura-Soma Products Ltd", value: 500 },
+    { label: "By Suzannah Ltd", value: 40813 },
+    { label: "Chimney Fire Coffee", value: 20500 },
+    { label: "Divertimenti Limited", value: 2500 },
+    { label: "Frahm Technical Limited", value: 6250 },
+    { label: "Furniture Online Global Ltd", value: 12960 },
+    { label: "Glowwa Beauty Ltd", value: 3750 },
+    { label: "Hapi Lifestyle", value: 1080 },
+    { label: "Health Nag Food Supplements Trading Llc", value: 13000 },
+    { label: "Hunter & Gather Foods Ltd", value: 17500 },
+    { label: "Jenki Drinks Ltd", value: 2240 },
+    { label: "Jika Inc (Skio)", value: 87 },
+    { label: "Joonbyrd Limited", value: 25536 },
+    { label: "Kickback Coffee Roasters Limited", value: 240 },
+    { label: "Kippy Srl", value: 4080 },
+    { label: "Kormotech Llc (Dba Optimeal)", value: 1125 },
+    { label: "Lousin Apparel Limited", value: 4438 },
+    { label: "M A Rapport & Co Ltd", value: 39750 },
+    { label: "Magic Scoop", value: 2496 },
+    { label: "Marmoris Srl", value: 7125 },
+    { label: "Naturally Better Nutrition Ltd", value: 27648 },
+    { label: "Necessarygood Ltd", value: 4185 },
+    { label: "Number J Limited C/o Hillier Hopkins Llp", value: 4200 },
+    { label: "Phizz Ltd", value: 8333 },
+    { label: "Plum & Ashby England Limited", value: 1805 },
+    { label: "Primal Strength Limited", value: 22800 },
+    { label: "Purearth Evolution Ltd", value: 560 },
+    { label: "Shopify", value: 6124 },
+    { label: "Shopify International Limited", value: 3076 },
+    { label: "Space Pets Ltd", value: 16500 },
+    { label: "The Dog-G8 Company Ltd", value: 16168 },
+    { label: "Trip Drink Ltd", value: 40656 },
+    { label: "Vita Coco", value: 2500 },
+    { label: "We Are Rise Brands Limited", value: 960 },
+    { label: "Ymw Ltd", value: 16000 },
+  ];
+
+  const denseSvg = renderPie3DSvg({ items: denseItems, width: 880, height: 540, labelColor: "#1a1a1a" });
+  const textYs = [...denseSvg.matchAll(/<text[^>]*\sy="([^"]+)"/g)].map((m) => Number(m[1]));
+  assert.ok(textYs.length > 0, "Renders text elements");
+  for (const y of textYs) {
+    assert.ok(y >= 10 && y <= 536, `Every <text> y=${y} stays strictly within [10, 536]`);
+  }
+
+  const leftLineYs = [];
+  const rightLineYs = [];
+  for (const m of denseSvg.matchAll(/<polyline points="([^"]+)"/g)) {
+    const pts = m[1].trim().split(/\s+/).map((p) => {
+      const [px, py] = p.split(",").map(Number);
+      return { px, py };
+    });
+    for (const pt of pts) {
+      assert.ok(pt.py >= 10 && pt.py <= 532, `Every leader point y=${pt.py} stays strictly within [10, 532]`);
+    }
+    const endPt = pts[pts.length - 1];
+    if (endPt.px > 440) rightLineYs.push(endPt.py);
+    else leftLineYs.push(endPt.py);
+  }
+
+  leftLineYs.sort((a, b) => a - b);
+  rightLineYs.sort((a, b) => a - b);
+  for (let i = 1; i < leftLineYs.length; i++) {
+    assert.ok(leftLineYs[i] - leftLineYs[i - 1] >= 32, `Left callout gap >= 32px (${leftLineYs[i] - leftLineYs[i - 1]})`);
+  }
+  for (let i = 1; i < rightLineYs.length; i++) {
+    assert.ok(rightLineYs[i] - rightLineYs[i - 1] >= 32, `Right callout gap >= 32px (${rightLineYs[i] - rightLineYs[i - 1]})`);
+  }
+
+  for (const mustShow of ["M A Rapport", "Joonbyrd", "Naturally Better Nutrition", "Accelerated", "By Suzannah", "Trip Drink"]) {
+    assert.ok(denseSvg.includes(mustShow), `Dense pie SVG renders callout for major slice: ${mustShow}`);
+  }
+  assert.equal(denseSvg.includes("Jika Inc"), false, "Dense pie SVG omits tiny £87 slice from overflowing callout slots");
+  const topWedgeCount = [...denseSvg.matchAll(/<path d="M 440 260 /g)].length;
+  assert.equal(topWedgeCount, denseItems.length, "All 37 pie wedges are still rendered on the 3D pie");
+
+  const densePng = rasterizeSvgToPngBuffer(denseSvg, 2);
+  assert.ok(densePng.byteLength > 10000, "Dense pie SVG rasterizes to PNG cleanly");
+
+  // Sparse 4-slice chart with long labels keeps multi-line wrapped labels untruncated
+  const sparseSvg = renderPie3DSvg({
+    items: [
+      { label: "Very Long Client Name Limited With Extra Words", value: 50000 },
+      { label: "Another Fairly Long Client Name Holdings Ltd", value: 30000 },
+      { label: "Third Enterprise Services Company Ltd", value: 15000 },
+      { label: "Fourth Advisory Partners Limited", value: 5000 },
+    ],
+  });
+  assert.equal(sparseSvg.includes("…"), false, "Sparse pie chart wraps long labels cleanly without truncation");
+  assert.ok(sparseSvg.includes("Extra") && sparseSvg.includes("Words"), "Sparse pie chart preserves complete long label words");
 });

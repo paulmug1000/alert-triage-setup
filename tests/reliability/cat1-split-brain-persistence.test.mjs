@@ -14,7 +14,6 @@ import {
 
 const {
   expandClientTabFromStorage_,
-  saveVirtualTabGrid_,
   flushPendingClientImmediatePersists,
   flushImmediateAndScheduleBackgroundClientRecomputes,
   flushPendingClientRecomputes,
@@ -377,8 +376,8 @@ test("F1.4 (Guarded): supabaseBackupService.restoreClientSnapshot invalidates _m
     skipSheetBridgeSync: true,
   });
 
-  const dbSyncCfg = supabase.__getRows("pulse_master_sync_configs");
-  assert.deepEqual(dbSyncCfg[0]?.pl_headers, ["RESTORED_SNAPSHOT_DATA"]);
+  const tkiRows = supabase.__getRows("tenant_key_info");
+  assert.deepEqual(tkiRows[0]?.connector_state?.pl_headers, ["RESTORED_SNAPSHOT_DATA"]);
 
   // Immediately after restoreClientSnapshot (without manual invalidation), _masterCompCache must be fresh!
   const afterRestoreImmediate = await loadPersistedOrEvaluateMasterComparisonTab(ctx, "PLComp");
@@ -579,7 +578,6 @@ test("Invariant (Cat 1): flushPendingClientImmediatePersists holds Redis bridge 
   invalidateMasterEngineCache();
 
   const ctx = await resolveSupabaseSheetContext({ clientName, spreadsheetId: clientSheetId });
-  await saveVirtualTabGrid_(ctx, "client", "Confirmed", bp.base_values_grid, bp.formulas_blueprint, {}, { memoryOnly: true });
   stageDeferredBridgeStructOps_(
     clientName,
     [
@@ -595,22 +593,17 @@ test("Invariant (Cat 1): flushPendingClientImmediatePersists holds Redis bridge 
   );
   queuePendingClientTabs_(ctx, ["Confirmed"], { isSkippedStep: true });
 
-  // Spy on pulse_jobs and pulse_sheet_bridge_baselines writes to verify Redis lock is held during both
-  let lockHeldDuringJobsWrite = false;
+  // Spy on clients metadata stamp and pulse_sheet_bridge_baselines writes to verify Redis lock is held during both
+  let lockHeldDuringClientStamp = false;
   let lockHeldDuringBaselineWrite = false;
   const origFrom = supabase.from.bind(supabase);
   supabase.from = (table) => {
     const q = origFrom(table);
-    if (table === "pulse_jobs") {
-      const origInsert = q.insert.bind(q);
-      const origUpsert = q.upsert.bind(q);
-      q.insert = (...args) => {
-        if (redis.__store.has(lockRedisKey)) lockHeldDuringJobsWrite = true;
-        return origInsert(...args);
-      };
-      q.upsert = (...args) => {
-        if (redis.__store.has(lockRedisKey)) lockHeldDuringJobsWrite = true;
-        return origUpsert(...args);
+    if (table === "clients") {
+      const origUpdate = q.update.bind(q);
+      q.update = (...args) => {
+        if (redis.__store.has(lockRedisKey)) lockHeldDuringClientStamp = true;
+        return origUpdate(...args);
       };
     } else if (table === "pulse_sheet_bridge_baselines") {
       const origUpsert = q.upsert.bind(q);
@@ -624,7 +617,7 @@ test("Invariant (Cat 1): flushPendingClientImmediatePersists holds Redis bridge 
 
   await flushPendingClientImmediatePersists(rawSheets, clientName);
 
-  assert.equal(lockHeldDuringJobsWrite, true, "Redis bridge lock must be held during pulse_jobs commit");
+  assert.equal(lockHeldDuringClientStamp, true, "Redis bridge lock must be held during clients relational stamp");
   assert.equal(lockHeldDuringBaselineWrite, true, "Redis bridge lock must stay held until __pending_structural_ops commits");
   assert.equal(redis.__store.has(lockRedisKey), false, "Redis bridge lock must be released in finally after atomic commit");
 });

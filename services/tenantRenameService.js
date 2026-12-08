@@ -605,26 +605,8 @@ async function updateKeyInfoGridsAndSheets_({
   newClientName,
   summary,
 }) {
-  // Update embedded KeyInfo grid inside relational recon config (`pulse_recon_configs.key_info_grid`)
-  try {
-    const { data: reconCfg } = await sb
-      .from("pulse_recon_configs")
-      .select("client_id, key_info_grid")
-      .eq("client_id", clientRow.id)
-      .maybeSingle();
-    if (Array.isArray(reconCfg?.key_info_grid) && reconCfg.key_info_grid.length > 0) {
-      const res = patchGridB1Cell_(reconCfg.key_info_grid, newClientName);
-      if (res.changed) {
-        await sb
-          .from("pulse_recon_configs")
-          .update({ key_info_grid: res.grid })
-          .eq("client_id", clientRow.id);
-        summary.keyInfoTabsUpdated.push("pulse_recon_configs");
-      }
-    }
-  } catch (cfgErr) {
-    summary.warnings.push(`Native config KeyInfo update warning: ${cfgErr.message}`);
-  }
+  // TenantKeyInfo (already renamed in database) carries consolidated recon_meta cleanly in Stage 6.
+  void sb;
 
   if (!sheets?.spreadsheets?.values?.update) return;
 

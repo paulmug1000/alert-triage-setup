@@ -66,8 +66,11 @@ const SERVER_ONLY_IMPORTS = [
   "sheetBridgeWindowService",
   "metricSeriesService",
   "stage5SchemaStatus",
+  "stage6SchemaStatus",
   "portalScenariosService",
   "sheetBridgeInboundCommitter",
+  "sheetBridgeCalcsSynthesizer",
+  "sheetBridgeTabReconstructor",
   "sheetBridgeFormattingSync",
   "sheetBridgeFormulaCompiler",
   "sheetBridge/",
@@ -843,6 +846,35 @@ function scanStage3AutomatorBoundaries(appRoot) {
   return violations;
 }
 
+const STAGE6_FORBIDDEN_SERVICE_TOKENS = [
+  "getOrLoadVirtualTabGrid_",
+  "saveVirtualTabGrid_",
+  "_gridMemoryCache",
+  "jobCalcsGridSynthesizer",
+];
+
+function scanStage6VirtualGridBoundaries(appRoot) {
+  const violations = [];
+  const files = walkFiles(path.join(appRoot, "services"), [".js", ".mjs"]);
+  for (const absPath of files) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    const codeOnly = stripJsCommentsPreserveLines(src);
+    for (const token of STAGE6_FORBIDDEN_SERVICE_TOKENS) {
+      const idx = codeOnly.indexOf(token);
+      if (idx !== -1) {
+        violations.push({
+          rule: "STAGE6_RETIRED_VIRTUAL_GRID",
+          file: relPath,
+          line: getLineNumber(src, idx),
+          message: `Retired Stage 6 virtual-grid symbol "${token}" must not appear in "${relPath}".`,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
 export function runStaticStageGuards() {
   const appRoot = resolveAppRoot();
   const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
@@ -862,6 +894,7 @@ export function runStaticStageGuards() {
   const violations = [];
   violations.push(...validateFreshnessRegistry(appRoot, schema));
   violations.push(...scanStage3AutomatorBoundaries(appRoot));
+  violations.push(...scanStage6VirtualGridBoundaries(appRoot));
   violations.push(...validateConnectorContextCfgRowColumns(appRoot));
 
   for (const absPath of serviceAndApiFiles) {

@@ -14,7 +14,8 @@ import { evaluateSafeArithmetic, isCashCellEditable } from "../utils/helpers.js"
 import { resolveCashRowKeyToNum } from "../utils/cashRowKeys.js";
 import { buildCashSemanticKeys_ } from "./relationalInputsService.js";
 import { convertColMapToYmMap, splitEntityFormulasAndNotes, syncJobBridgeLayoutAfterDirectWrite } from "./phase8BridgeLayoutService.js";
-import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_, saveVirtualTabGrid_ } from "./masterEngineService.js";
+import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";
+import { loadTenantFinancialTabMeta, patchTenantFinancialTabMeta } from "./stage6SchemaStatus.js";
 import { loadTenantKeyInfo, computeFyCalendar, MONTHLY_36_BAND_COLS } from "./tenantKeyInfoService.js";
 import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
 import {
@@ -1295,15 +1296,7 @@ export async function updatePerformanceInputCellDirect({
   const r0 = targetRow - 1;
   const finCfgPre =
     supabase && isPureRelFin
-      ? await Promise.resolve(
-        supabase
-          .from("pulse_financial_configs")
-          .select("client_id, tab_meta")
-          .eq("client_id", sbCtx.clientId)
-          .maybeSingle()
-      )
-        .then((r) => r?.data || null)
-        .catch(() => null)
+      ? await loadTenantFinancialTabMeta(sbCtx, { supabase }).catch(() => null)
       : null;
   const preExistingFormula =
     String(finCfgPre?.tab_meta?.Performance?.formulas_grid?.[r0]?.[targetCol] ?? "") ||
@@ -1427,11 +1420,7 @@ export async function updatePerformanceInputCellDirect({
       .upsert(stmtPayload, { onConflict: "client_id,statement_type,row_index" });
     if (stUpdErr) throw new Error(`Failed saving Performance row ${targetRow}: ${stUpdErr.message}`);
 
-    const { data: finCfg } = await supabase
-      .from("pulse_financial_configs")
-      .select("client_id, tab_meta")
-      .eq("client_id", sbCtx.clientId)
-      .maybeSingle();
+    const finCfg = await loadTenantFinancialTabMeta(sbCtx, { supabase }).catch(() => ({ tab_meta: {} }));
     const prevTabMeta = finCfg?.tab_meta && typeof finCfg.tab_meta === "object" ? finCfg.tab_meta : {};
     const prevPerfFormulas = prevTabMeta?.Performance?.formulas_grid;
     if (isFormulaWrite || isFormulaCandidate || isTriggerLike || (Array.isArray(prevPerfFormulas) && prevPerfFormulas.length > 0)) {
@@ -1442,37 +1431,22 @@ export async function updatePerformanceInputCellDirect({
       while (mergedFormulasGrid.length <= r0) mergedFormulasGrid.push([]);
       while (mergedFormulasGrid[r0].length <= targetCol) mergedFormulasGrid[r0].push("");
       mergedFormulasGrid[r0][targetCol] = formulasGrid[r0][targetCol];
-      const nextTabMeta = {
-        ...prevTabMeta,
-        Performance: {
-          ...(prevTabMeta.Performance || {}),
-          present: true,
-          row_count: Math.max(Number(prevTabMeta?.Performance?.row_count) || 0, mergedFormulasGrid.length),
-          col_count: Math.max(Number(prevTabMeta?.Performance?.col_count) || 0, mergedFormulasGrid[r0].length),
-          formulas_grid: mergedFormulasGrid,
-          updated_at: nowIso,
-        },
-      };
-      if (finCfg?.client_id) {
-        const { error: cfgUpdErr } = await supabase
-          .from("pulse_financial_configs")
-          .update({ tab_meta: nextTabMeta, updated_at: nowIso })
-          .eq("client_id", sbCtx.clientId);
-        if (cfgUpdErr) throw new Error(`Failed updating Performance tab_meta: ${cfgUpdErr.message}`);
-      } else {
-        const { error: cfgInsErr } = await supabase
-          .from("pulse_financial_configs")
-          .upsert(
-            {
-              client_id: sbCtx.clientId,
-              client_name: sbCtx.clientName,
-              tab_meta: nextTabMeta,
+      await patchTenantFinancialTabMeta(
+        sbCtx,
+        {
+          tab_meta: {
+            Performance: {
+              ...(prevTabMeta.Performance || {}),
+              present: true,
+              row_count: Math.max(Number(prevTabMeta?.Performance?.row_count) || 0, mergedFormulasGrid.length),
+              col_count: Math.max(Number(prevTabMeta?.Performance?.col_count) || 0, mergedFormulasGrid[r0].length),
+              formulas_grid: mergedFormulasGrid,
               updated_at: nowIso,
             },
-            { onConflict: "client_id" }
-          );
-        if (cfgInsErr) throw new Error(`Failed initializing Performance tab_meta: ${cfgInsErr.message}`);
-      }
+          },
+        },
+        { supabase, clientName: sbCtx.clientName }
+      );
     }
 
     const { invalidateClientRelationalFinancialsCache } = await import("./relationalFinancialsService.js");
@@ -1480,9 +1454,6 @@ export async function updatePerformanceInputCellDirect({
   }
 
   if (!sbCtx.gridStorageRetired && sbCtx.phase9CalcMode !== "pure_relational") {
-    await saveVirtualTabGrid_(sbCtx, "client", "Performance", valuesGrid, formulasGrid, notesGrid, {
-      notesLoaded: true,
-    });
     if (sbCtx.financialsMode === "relational") {
       const { reconcileClientFinancialsFromGrids } = await import("./relationalFinancialsService.js");
       await reconcileClientFinancialsFromGrids(sbCtx, ["Performance"], {

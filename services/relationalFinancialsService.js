@@ -32,6 +32,7 @@ import {
 } from "./portalDataService.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import { loadTenantKeyInfo, projectTenantKeyInfoToClientKeyInfoGrid } from "./tenantKeyInfoService.js";
+import { loadTenantFinancialTabMeta, patchTenantFinancialTabMeta } from "./stage6SchemaStatus.js";
 
 export const PHASE5_FINANCIAL_TABS = [
   "Calcs",
@@ -571,7 +572,7 @@ export async function checkPhase5FinancialsSchemaStatus({ forceRefresh = false }
       supabase.from("pulse_financial_statements").select("id, statement_type, row_index, raw_row").limit(1),
       supabase.from("pulse_vat_schedules").select("id, row_index, raw_row").limit(1),
       supabase.from("pulse_cashflow_lines").select("id, row_index, raw_row").limit(1),
-      supabase.from("pulse_financial_configs").select("client_id, tab_meta, formula_blueprints").limit(1),
+      supabase.from("tenant_key_info").select("client_id").limit(1),
     ]);
     const ready = checks.every((c) => !c.error);
     _schemaReadyCache = { ready, checkedAt: now };
@@ -608,7 +609,7 @@ export async function getPhase5FinancialsOverviewStats() {
     supabase.from("pulse_financial_statements").select("id", { count: "exact", head: true }),
     supabase.from("pulse_vat_schedules").select("id", { count: "exact", head: true }),
     supabase.from("pulse_cashflow_lines").select("id", { count: "exact", head: true }),
-    supabase.from("pulse_financial_configs").select("client_id", { count: "exact", head: true }),
+    supabase.from("tenant_key_info").select("client_id", { count: "exact", head: true }),
   ]);
 
   return {
@@ -753,11 +754,15 @@ async function runSingleFinancialsReconcilePass_(ctx, tabNames = null, options =
     includeBlueprints: true,
   });
 
-  // Always keep pulse_financial_configs synchronized (carries KeyInfo, ErrorCheck, tab_meta, blueprints)
-  const { error: cfgErr } = await supabase
-    .from("pulse_financial_configs")
-    .upsert(parsed.configRow, { onConflict: "client_id" });
-  if (cfgErr) throw new Error(`pulse_financial_configs upsert failed: ${cfgErr.message}`);
+  // Always keep consolidated financial tab_meta & notes synchronized on tenant_key_info
+  await patchTenantFinancialTabMeta(
+    ctx,
+    {
+      tab_meta: parsed.configRow?.tab_meta || {},
+      client_key_info_notes: parsed.configRow?.client_key_info_notes || {},
+    },
+    { supabase, clientName: ctx.clientName }
+  );
 
   if (shouldSyncCalcs) {
     await upsertInChunks_(
@@ -1128,20 +1133,16 @@ export async function preloadClientRelationalFinancialsBundle(
     }
 
     const supabase = getSupabaseAdmin();
-    const cfgSelect = includeFormulas
-      ? "client_id, client_name, client_key_info_notes, tab_meta, formula_blueprints, updated_at"
-      : "client_id, client_name, client_key_info_notes, tab_meta, updated_at";
-
-    const [rollupRows, year0Rows, statementRows, vatRows, cashflowRows, cfgRes, tenantKeyInfo] = await Promise.all([
+    void includeFormulas;
+    const [rollupRows, year0Rows, statementRows, vatRows, cashflowRows, finTabMeta, tenantKeyInfo] = await Promise.all([
       fetchAllRowsByClientId_(supabase, "pulse_job_monthly_rollups", ctx.clientId, "month_index"),
       fetchAllRowsByClientId_(supabase, "pulse_year0_lines", ctx.clientId, "row_index"),
       fetchAllRowsByClientId_(supabase, "pulse_financial_statements", ctx.clientId, "row_index"),
       fetchAllRowsByClientId_(supabase, "pulse_vat_schedules", ctx.clientId, "row_index"),
       fetchAllRowsByClientId_(supabase, "pulse_cashflow_lines", ctx.clientId, "row_index"),
-      supabase.from("pulse_financial_configs").select(cfgSelect).eq("client_id", ctx.clientId).maybeSingle(),
+      loadTenantFinancialTabMeta(ctx, { supabase }),
       loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null),
     ]);
-    if (cfgRes.error) throw new Error(`pulse_financial_configs query failed: ${cfgRes.error.message}`);
 
     const statementRowsByType = new Map();
     for (const r of statementRows) {
@@ -1161,8 +1162,16 @@ export async function preloadClientRelationalFinancialsBundle(
       vatRows,
       cashflowRows,
       tenantKeyInfo,
-      config: cfgRes.data || {
-        client_id: ctx.clientId,
+      config: finTabMeta?.tab_meta || finTabMeta?.client_key_info_notes || finTabMeta?.updated_at
+        ? {
+            client_id: ctx.clientId,
+            client_name: ctx.clientName,
+            client_key_info_notes: finTabMeta.client_key_info_notes || {},
+            tab_meta: finTabMeta.tab_meta || {},
+            updated_at: finTabMeta.updated_at || null,
+          }
+        : {
+            client_id: ctx.clientId,
         client_name: ctx.clientName,
         client_key_info_notes: {},
         tab_meta: {},

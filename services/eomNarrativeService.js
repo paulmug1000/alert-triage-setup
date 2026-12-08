@@ -6,17 +6,10 @@ import { logClaudeUsage_ } from "./systemConfig.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { getAllClients, DEFAULT_AC_SHEET_ID } from "./workspaces.js";
+import { getSupabaseAdmin } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
-import {
-  preloadClientRelationalInputsBundle,
-  reconstructRelationalTabFromBundle,
-} from "./relationalInputsService.js";
-import {
-  preloadClientRelationalReconBundle,
-  reconstructRelationalReconTabFromBundle,
-  sliceReconTabValues,
-} from "./relationalReconService.js";
-import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { loadTenantKeyInfo, computeDualFyCalendars } from "./tenantKeyInfoService.js";
 import {
   DEFAULT_REPORTING_WEBAPP_URL,
   ensureEomReportingTabs_,
@@ -840,54 +833,30 @@ export async function fetchOverheadTransactionContext_(sheets, {
   // 1. Read Client Sheet Outgoings Row 300 JSON breakdown for the target month
   if (usePureRelOutgoings) {
     try {
-      const [inpBundle, tki] = await Promise.all([
-        preloadClientRelationalInputsBundle(sbCtx, { source: "db", includeOutgoings: true, includeNbToFind: true }),
-        loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
-      ]);
-      let targetColIdx = -1;
-      const row0Map =
-        inpBundle?.nbToFindRecord?.outgoings_rollups?.rows?.["0"] ||
-        inpBundle?.rollups?._outgoingsRollups?.rows?.["0"] ||
-        inpBundle?.nbRecord?.outgoings_rollups?.rows?.["0"] ||
-        null;
-      if (row0Map && typeof row0Map === "object") {
-        for (const [ck, hv] of Object.entries(row0Map)) {
-          if (parseHeaderToMonthKeyLocal_(hv) === reportMonthKey) {
-            const parsedC = Number(ck);
-            if (Number.isInteger(parsedC) && parsedC >= 1) {
-              targetColIdx = parsedC;
-              break;
-            }
-          }
-        }
-      }
-      let outgGrid = null;
-      if (targetColIdx === -1) {
-        outgGrid = reconstructRelationalTabFromBundle(inpBundle, "Outgoings")?.valuesGrid || [];
-        const headerRow = outgGrid[0] || [];
-        for (let c = 1; c < headerRow.length; c++) {
-          if (parseHeaderToMonthKeyLocal_(headerRow[c]) === reportMonthKey) {
-            targetColIdx = c;
-            break;
-          }
-        }
-      }
-      if (targetColIdx === -1 && Array.isArray(tki?.fyCalendar?.months)) {
-        const mIdx = tki.fyCalendar.months.findIndex((m) => m?.ym === reportMonthKey);
-        if (mIdx >= 0 && mIdx < 36) {
-          targetColIdx = mIdx < 12 ? 6 + mIdx : mIdx < 24 ? 21 + (mIdx - 12) : 36 + (mIdx - 24);
-        }
-      }
-
+      const supabase = getSupabaseAdmin();
       const targetIsoMonth = yyMm.length === 4 ? `20${yyMm.slice(0, 2)}-${yyMm.slice(2, 4)}` : "";
-      const normVatRec = targetIsoMonth
-        ? (inpBundle?.vatPeriodActuals || []).find((vr) => String(vr?.period_ym || "").trim() === targetIsoMonth)
-        : null;
-      const normMonthTxns = targetIsoMonth
-        ? (inpBundle?.outgoingPeriodTransactions || [])
-            .filter((t) => String(t?.period_ym || "").trim() === targetIsoMonth)
-            .sort((a, b) => (Number(a?.txn_index) || 0) - (Number(b?.txn_index) || 0))
-        : [];
+      const [vatRecRes, normTxRes] = await Promise.all([
+        supabase && targetIsoMonth
+          ? supabase
+              .from("pulse_vat_period_actuals")
+              .select("period_ym, is_reconciled")
+              .eq("client_id", sbCtx.clientId)
+              .eq("period_ym", targetIsoMonth)
+              .maybeSingle()
+          : Promise.resolve({ data: null }),
+        supabase && targetIsoMonth
+          ? supabase
+              .from("pulse_outgoing_period_transactions")
+              .select("txn_index, period_ym, txn_date, supplier_desc, category, net_amount, gross_amount, is_unreconciled")
+              .eq("client_id", sbCtx.clientId)
+              .eq("period_ym", targetIsoMonth)
+              .order("txn_index", { ascending: true })
+              .limit(2000)
+          : Promise.resolve({ data: [] }),
+      ]);
+
+      const normVatRec = vatRecRes?.data || null;
+      const normMonthTxns = Array.isArray(normTxRes?.data) ? normTxRes.data : [];
       if (normVatRec?.is_reconciled || normMonthTxns.length > 0) {
         result.reconAvailable = true;
       }
@@ -916,20 +885,39 @@ export async function fetchOverheadTransactionContext_(sheets, {
             isUnreconciled: Boolean(tx.is_unreconciled),
           });
         }
-      } else {
-        const row299Map =
-          inpBundle?.nbToFindRecord?.outgoings_rollups?.rows?.["299"] ||
-          inpBundle?.rollups?._outgoingsRollups?.rows?.["299"] ||
-          inpBundle?.nbRecord?.outgoings_rollups?.rows?.["299"] ||
-          null;
-        const rawCell =
-          targetColIdx !== -1
-            ? (
-                row299Map?.[String(targetColIdx)] ||
-                (outgGrid?.[299]?.[targetColIdx]) ||
-                ""
-              )
-            : "";
+      } else if (supabase) {
+        const [nbRes, tki] = await Promise.all([
+          supabase
+            .from("pulse_nb_to_find")
+            .select("outgoings_rollups")
+            .eq("client_id", sbCtx.clientId)
+            .maybeSingle(),
+          loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+        ]);
+        const rollups = nbRes?.data?.outgoings_rollups || {};
+        let targetColIdx = -1;
+        const row0Map = rollups?.rows?.["0"] || null;
+        if (row0Map && typeof row0Map === "object") {
+          for (const [ck, hv] of Object.entries(row0Map)) {
+            if (parseHeaderToMonthKeyLocal_(hv) === reportMonthKey) {
+              const parsedC = Number(ck);
+              if (Number.isInteger(parsedC) && parsedC >= 1) {
+                targetColIdx = parsedC;
+                break;
+              }
+            }
+          }
+        }
+        if (targetColIdx === -1 && tki) {
+          const dual = computeDualFyCalendars(tki);
+          const monthsList = dual?.pulseFyCalendar?.months || dual?.bridgeFyCalendar?.months || [];
+          const mIdx = monthsList.findIndex((m) => m?.ym === reportMonthKey);
+          if (mIdx >= 0 && mIdx < 36) {
+            targetColIdx = mIdx < 12 ? 6 + mIdx : mIdx < 24 ? 21 + (mIdx - 12) : 36 + (mIdx - 24);
+          }
+        }
+        const row299Map = rollups?.rows?.["299"] || null;
+        const rawCell = targetColIdx !== -1 ? (row299Map?.[String(targetColIdx)] || "") : "";
         const rawJson = String(rawCell || "").trim();
         if (rawJson.startsWith("[")) {
           const parsedTx = JSON.parse(rawJson);
@@ -955,14 +943,14 @@ export async function fetchOverheadTransactionContext_(sheets, {
                 netAmount,
                 netFormatted: formatGbpShort_(netAmount),
                 grossFormatted: formatGbpShort_(Number(tx.g ?? netAmount)),
-                isUnreconciled: Boolean(tx.u)
+                isUnreconciled: Boolean(tx.u),
               });
             }
           }
         }
       }
     } catch (clientErr) {
-      console.warn(`[fetchOverheadTransactionContext_] Relational Outgoings row 300 note:`, clientErr.message);
+      console.warn(`[fetchOverheadTransactionContext_] Relational Outgoings note:`, clientErr.message);
     }
   } else if (resolvedClientSheetId && !/^sb-/i.test(resolvedClientSheetId) && !sbCtx?.gridStorageRetired) {
     try {
@@ -1027,17 +1015,67 @@ export async function fetchOverheadTransactionContext_(sheets, {
       let expRows = [];
       let bankRows = [];
       if (useRelationalRecon) {
-        const reconBundle = await preloadClientRelationalReconBundle(sbCtx, {
-          source: "db",
-          targetMonthKeys: [yyMm],
-        });
-        const rec = reconstructRelationalReconTabFromBundle(reconBundle, yyMm);
-        expRows = rec
-          ? sliceReconTabValues(rec, yyMm, { startRow0: 0, endRow0: 159, startCol0: 81, endCol0: 95, formatted: true })
-          : [];
-        bankRows = rec
-          ? sliceReconTabValues(rec, yyMm, { startRow0: 2, endRow0: 199, startCol0: 0, endCol0: 16, formatted: true })
-          : [];
+        const supabase = getSupabaseAdmin();
+        if (supabase && sbCtx?.clientId) {
+          const periodRes = await supabase
+            .from("bank_recon_periods")
+            .select("id, month_key, is_complete")
+            .eq("client_id", sbCtx.clientId)
+            .eq("month_key", yyMm)
+            .maybeSingle();
+          const reconItems = [];
+          const PAGE = 1000;
+          for (let from = 0; ; from += PAGE) {
+            const { data, error } = await supabase
+              .from("bank_recon_items")
+              .select("row_index, item_type, txn_date, payee, particulars, reference, out_amount, in_amount, category, raw_row")
+              .eq("client_id", sbCtx.clientId)
+              .eq("month_key", yyMm)
+              .order("row_index", { ascending: true })
+              .range(from, from + PAGE - 1);
+            if (error || !Array.isArray(data) || data.length === 0) break;
+            reconItems.push(...data);
+            if (data.length < PAGE) break;
+          }
+          if (periodRes?.data || reconItems.length > 0) {
+            result.reconAvailable = true;
+          }
+          const fmtCell = (r0, c0, val) => {
+            if (val === undefined || val === null || val === "") return "";
+            const d = formatCellForDisplay("recon", yyMm, r0, c0, val);
+            return d !== "" ? d : String(val);
+          };
+          const expGrid = Array.from({ length: 160 }, () => []);
+          const bankGrid = Array.from({ length: 198 }, () => []);
+          for (const it of reconItems) {
+            const rowNum = Number(it.row_index);
+            const r0 = rowNum - 1;
+            if (!Number.isInteger(r0) || r0 < 0) continue;
+            const raw = Array.isArray(it.raw_row) ? it.raw_row : [];
+            if (it.item_type === "unreconciled" && r0 >= 3 && r0 <= 159) {
+              const vals = raw.length > 0
+                ? raw
+                : [
+                    "", "", it.txn_date || "", it.payee || "", it.particulars || "",
+                    (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
+                    "", "", "", it.category || "", "", "",
+                    (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
+                  ];
+              expGrid[r0] = Array.from({ length: 15 }, (_, c) => fmtCell(r0, 81 + c, vals[c]));
+            } else if (it.item_type === "reconciled" && r0 >= 2 && r0 <= 199) {
+              const vals = raw.length > 0
+                ? raw
+                : [
+                    "", it.txn_date || "", "", it.payee || "", it.particulars || "",
+                    "", it.reference || "", "", Number(it.out_amount) || "",
+                    Number(it.in_amount) || "", "", "", "", "", "", "", it.category || "",
+                  ];
+              bankGrid[r0 - 2] = Array.from({ length: 17 }, (_, c) => fmtCell(r0, c, vals[c]));
+            }
+          }
+          expRows = expGrid;
+          bankRows = bankGrid;
+        }
       } else if (resolvedReconId && !/^sb-/i.test(resolvedReconId) && !sbCtx?.gridStorageRetired) {
         const sheetsApi = sheets || await getSheetsClient();
         const reconBatch = await withRetry(() => sheetsApi.spreadsheets.values.batchGet({

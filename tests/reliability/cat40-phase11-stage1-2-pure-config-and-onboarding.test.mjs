@@ -374,8 +374,7 @@ test("Cat40.5: Template-free pure-SQL onboarding seeds full client dataset with 
   assert.equal(tki.fy_start_date, "1-Apr-2026");
   assert.deepEqual(tki.payroll_tax_tables?.["26"]?.niThreshold, DEFAULT_PAYROLL_TAX_TABLES["26"].niThreshold);
 
-  assert.equal(supabase.__getRows("pulse_financial_configs").filter((r) => r.client_id === clientId).length, 1);
-  assert.equal(supabase.__getRows("pulse_master_sync_configs").filter((r) => r.client_id === clientId).length, 1);
+  assert.ok(tki.connector_state && typeof tki.connector_state === "object", "Unified Stage 6 connector_state seeded on tenant_key_info");
   assert.ok(supabase.__getRows("pulse_financial_statements").filter((r) => r.client_id === clientId).length > 10);
   assert.ok(supabase.__getRows("pulse_cashflow_lines").filter((r) => r.client_id === clientId).length > 10);
   assert.ok(supabase.__getRows("pulse_vat_schedules").filter((r) => r.client_id === clientId).length >= 2);

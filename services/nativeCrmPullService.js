@@ -22,10 +22,6 @@ import {
   invalidateClientRelationalMasterCache,
   syncMasterIngestionRowsAdaptive_,
 } from "./relationalMasterService.js";
-import {
-  saveVirtualTabGrid_,
-  getOrLoadVirtualTabGrid_,
-} from "./masterEngineService.js";
 import { computeAndPersistNativeMasterComparisons } from "./nativeMasterComparisonService.js";
 import {
   sanitizeSheetCell_,
@@ -2122,16 +2118,17 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
   }
 
   let s4ExternalCrmReady = false;
-  if (state?.supabase) {
+  const sbForProbe = state?.supabase || getSupabaseAdmin();
+  if (sbForProbe) {
     const { checkStage4SchemaStatus } = await import("./stage4SchemaStatus.js");
-    const s4 = await checkStage4SchemaStatus({ supabase: state.supabase });
+    const s4 = await checkStage4SchemaStatus({ supabase: sbForProbe });
     s4ExternalCrmReady = Boolean(s4?.externalCrmRowsReady);
   }
 
   // Load existing Google/Excel bridges BEFORE calling connector
   let existingGoogleBridge = Array.isArray(bridgeGridOverride) ? bridgeGridOverride : null;
-  if (!existingGoogleBridge && tool === "googlesheet" && s4ExternalCrmReady && state?.supabase && ctx?.clientId) {
-    const loaded = await loadExternalCrmGrid(state.supabase, ctx.clientId, "google_bridge").catch(() => []);
+  if (!existingGoogleBridge && tool === "googlesheet" && s4ExternalCrmReady && sbForProbe && ctx?.clientId) {
+    const loaded = await loadExternalCrmGrid(sbForProbe, ctx.clientId, "google_bridge").catch(() => []);
     if (loaded.length > 0) existingGoogleBridge = loaded;
   }
   if (!existingGoogleBridge) {
@@ -2139,24 +2136,16 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
       ? state.cfgRow.crm_google_bridge_grid
       : [];
   }
-  if (existingGoogleBridge.length === 0 && tool === "googlesheet" && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "CRMGoogleBridge", null).catch(() => null);
-    if (Array.isArray(rec?.values_grid)) existingGoogleBridge = rec.values_grid;
-  }
 
   let existingExcelBridge = Array.isArray(bridgeGridOverride) ? bridgeGridOverride : null;
-  if (!existingExcelBridge && tool === "excel" && s4ExternalCrmReady && state?.supabase && ctx?.clientId) {
-    const loaded = await loadExternalCrmGrid(state.supabase, ctx.clientId, "excel_bridge").catch(() => []);
+  if (!existingExcelBridge && tool === "excel" && s4ExternalCrmReady && sbForProbe && ctx?.clientId) {
+    const loaded = await loadExternalCrmGrid(sbForProbe, ctx.clientId, "excel_bridge").catch(() => []);
     if (loaded.length > 0) existingExcelBridge = loaded;
   }
   if (!existingExcelBridge) {
     existingExcelBridge = Array.isArray(state.cfgRow?.crm_excel_bridge_grid)
       ? state.cfgRow.crm_excel_bridge_grid
       : [];
-  }
-  if (existingExcelBridge.length === 0 && tool === "excel" && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "CRMExcelBridge", null).catch(() => null);
-    if (Array.isArray(rec?.values_grid)) existingExcelBridge = rec.values_grid;
   }
 
   // Load existing DataFromCRM virtual grid & CRMList BEFORE connector fetch
@@ -2192,16 +2181,6 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
       }
     } catch (err) {
       loadErr = err?.message || String(err);
-    }
-  }
-  if ((!existingGrid || existingGrid.length === 0) && !ctx?.gridStorageRetired && ctx?.connectorPullMode !== "native" && ctx?.stage1ReadMode !== "pure_entity") {
-    try {
-      const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "DataFromCRM", null);
-      if (Array.isArray(rec?.values_grid) && rec.values_grid.length > 0) {
-        existingGrid = rec.values_grid;
-      }
-    } catch (err) {
-      if (!loadErr) loadErr = err?.message || String(err);
     }
   }
   if ((!existingGrid || existingGrid.length === 0) && loadErr) {
@@ -2515,19 +2494,6 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
     }
 
     await stampMasterCompTimestamp(ctx, "CRMComp", "J2", nowDate);
-
-    if (ctx.connectorPullMode !== "native") {
-      await saveVirtualTabGrid_(ctx, "master", "DataFromCRM", nextGrid, nextGrid, {}).catch(() => { });
-      if (connectorOut.nextBridgeGrid && tool === "googlesheet") {
-        await saveVirtualTabGrid_(ctx, "master", "CRMGoogleBridge", connectorOut.nextBridgeGrid, connectorOut.nextBridgeGrid, {}).catch(() => { });
-      }
-      if (connectorOut.nextBridgeGrid && tool === "excel") {
-        await saveVirtualTabGrid_(ctx, "master", "CRMExcelBridge", connectorOut.nextBridgeGrid, connectorOut.nextBridgeGrid, {}).catch(() => { });
-      }
-      if (connectorOut.nextExcelCopyGrid && tool === "excel") {
-        await saveVirtualTabGrid_(ctx, "master", "CRMExcelCopy", connectorOut.nextExcelCopyGrid, connectorOut.nextExcelCopyGrid, {}).catch(() => { });
-      }
-    }
 
     invalidateClientRelationalMasterCache(ctx.clientName);
     if (!skipComparisonRecompute && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow" || ctx.comparisonExecMode === "relational")) {

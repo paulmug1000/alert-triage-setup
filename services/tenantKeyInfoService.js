@@ -2236,15 +2236,8 @@ async function resolveMasterKeyInfoSupabaseClient_(supabase = null) {
 
 async function resolveMasterSyncConfigRow_(sb, clientId) {
   if (!sb || !clientId) return null;
-  const { data, error } = await sb
-    .from("pulse_master_sync_configs")
-    .select("client_id, crm_list_config, crm_raw_headers")
-    .eq("client_id", clientId)
-    .maybeSingle();
-  if (error) {
-    throw new Error(`pulse_master_sync_configs load failed: ${error.message}`);
-  }
-  return data || null;
+  const { loadTenantConnectorConfig } = await import("./stage6SchemaStatus.js");
+  return loadTenantConnectorConfig(clientId, { supabase: sb, throwOnError: true });
 }
 
 /**
@@ -2393,15 +2386,12 @@ export async function saveSpreadsheetCrmIntegrationDirect(
     if (!Array.isArray(nextCrmListCfg.headerRows[1])) nextCrmListCfg.headerRows[1] = [];
     while (nextCrmListCfg.headerRows[1].length <= 29) nextCrmListCfg.headerRows[1].push("");
     nextCrmListCfg.headerRows[1][29] = "System ID (Do Not Edit)";
-    syncUpdate.crm_list_config = nextCrmListCfg;
-    syncUpdate.updated_at = new Date().toISOString();
-    const { error: syncErr } = await sb
-      .from("pulse_master_sync_configs")
-      .update(syncUpdate)
-      .eq("client_id", ctx.clientId);
-    if (syncErr) {
-      throw new Error(`saveSpreadsheetCrmIntegrationDirect master sync update failed: ${syncErr.message}`);
-    }
+    const { patchTenantConnectorConfig } = await import("./stage6SchemaStatus.js");
+    await patchTenantConnectorConfig(
+      ctx,
+      { crm_list_config: nextCrmListCfg },
+      { supabase: sb, clientName: ctx.clientName }
+    );
   }
 
   invalidateTenantKeyInfoCache(ctx.clientName, ctx.clientId);

@@ -53,6 +53,7 @@ import { readRelationalSequenceLocksForClient } from "./automators/sequenceLockS
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { memoryCache, get2TierCache, set2TierCache } from "./cacheService.js";
 import { retDetectIntervalMonths } from "./retainers.js";
+import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 
 let _allClientsMemoryCache = null;
 
@@ -1016,12 +1017,8 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
       try {
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [cfgRes, allLocks, invDisc] = await Promise.all([
-            supabase
-              .from("pulse_master_sync_configs")
-              .select("inv_app_list_meta")
-              .eq("client_id", sbCtx.clientId)
-              .maybeSingle(),
+          const [cfgData, allLocks, invDisc] = await Promise.all([
+            loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
             readRelationalSequenceLocksForClient(sbCtx, { supabase }),
             loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
           ]);
@@ -1061,7 +1058,7 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
 
           if (!dbInvRes?.error) {
             const dbInvRows = dbInvRes.data || [];
-            const invFormatRule = String(cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+            const invFormatRule = String(cfgData?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
             const exactInvMap = new Map();
             for (const dbRow of dbInvRows) {
               const rawNo = String(dbRow?.invoice_number ?? "").replace(/^'/, "").trim().toLowerCase();
@@ -1118,12 +1115,8 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
         const supabase = getSupabaseAdmin();
         if (supabase) {
           const { loadPersistedOrEvaluateMasterComparisonTab } = await import("./nativeMasterComparisonService.js");
-          const [cfgRes, allLocks, invCompGrid] = await Promise.all([
-            supabase
-              .from("pulse_master_sync_configs")
-              .select("inv_app_list_meta")
-              .eq("client_id", sbCtx.clientId)
-              .maybeSingle(),
+          const [cfgData2, allLocks, invCompGrid] = await Promise.all([
+            loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
             readRelationalSequenceLocksForClient(sbCtx, { supabase }),
             loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "InvComp"),
           ]);
@@ -1167,7 +1160,7 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
 
             if (!dbInvRes?.error) {
               const dbInvRows = dbInvRes.data || [];
-              const invFormatRule = String(cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+              const invFormatRule = String(cfgData2?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
               const exactInvMap = new Map();
               for (const dbRow of dbInvRows) {
                 const rawNo = String(dbRow?.invoice_number ?? "").replace(/^'/, "").trim().toLowerCase();
@@ -1341,7 +1334,7 @@ export async function fetchInvoiceDetailsForClient({
             matchedRow = Array.isArray(exactRows) && exactRows.length > 0 ? exactRows[0] : null;
             if (!matchedRow) {
               const cleanNoZeros = cleanInvNo.replace(/^0+(?=\d)/, "") || cleanInvNo;
-              const [suffixRes, cfgRes] = await Promise.all([
+              const [suffixRes, cfgData] = await Promise.all([
                 supabase
                   .from("accounting_invoices")
                   .select(selectCols)
@@ -1349,14 +1342,10 @@ export async function fetchInvoiceDetailsForClient({
                   .eq("record_kind", "invoice")
                   .ilike("invoice_number", `%${escapeIlikeExact(cleanNoZeros)}`)
                   .limit(25),
-                supabase
-                  .from("pulse_master_sync_configs")
-                  .select("inv_app_list_meta")
-                  .eq("client_id", sbCtx.clientId)
-                  .maybeSingle(),
+                loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
               ]);
               if (!suffixRes.error && Array.isArray(suffixRes.data) && suffixRes.data.length > 0) {
-                const invFormatRule = String(cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
+                const invFormatRule = String(cfgData?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
                 matchedRow = matchInvoiceRowByNumberAndRule(suffixRes.data, invFormatRule, cleanInvNo);
               }
             }

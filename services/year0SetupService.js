@@ -43,6 +43,10 @@ import { evaluateYear0Data } from "./calcEngine/year0Calc.js";
 import { invalidateClientRelationalFinancialsCache } from "./relationalFinancialsService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
 import { logPmaActivity } from "./pmaLogger.js";
+import {
+  loadTenantConnectorConfig,
+  patchTenantConnectorConfig,
+} from "./stage6SchemaStatus.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { parseAccountingFloat } from "../utils/helpers.js";
 
@@ -526,19 +530,14 @@ async function persistEvaluatedYear0Relational_({
     if (y0Err) throw new Error(`pulse_year0_lines upsert failed: ${y0Err.message}`);
   }
 
-  const syncPatch = {
-    client_id: sbCtx.clientId,
-    client_name: resolvedName,
-    master_year0_data_grid: compacted,
-    updated_at: nowIso,
-  };
+  void nowIso;
+  const connPatch = {};
   if (Array.isArray(year0PlHeaders)) {
-    syncPatch.year0_pl_headers = year0PlHeaders;
+    connPatch.year0_pl_headers = year0PlHeaders;
   }
-  const { error: syncErr } = await supabase
-    .from("pulse_master_sync_configs")
-    .upsert(syncPatch, { onConflict: "client_id" });
-  if (syncErr) throw new Error(`pulse_master_sync_configs upsert failed: ${syncErr.message}`);
+  if (Object.keys(connPatch).length > 0) {
+    await patchTenantConnectorConfig(sbCtx, connPatch, { supabase, clientName: resolvedName });
+  }
 
   invalidateClientRelationalFinancialsCache(resolvedName);
   invalidateClientRelationalMasterCache(resolvedName);
@@ -580,13 +579,9 @@ export async function getYear0SetupData({ clientName, masterSheetId }) {
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-    const [tki, syncRes, y0Res, y0PlRes, authRes] = await Promise.all([
+    const [tki, syncCfg, y0Res, y0PlRes, authRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("master_year0_data_grid, master_year0_formulas_grid, year0_pl_headers")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle(),
+      loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
       supabase
         .from("pulse_year0_lines")
         .select("row_index, line_label, fy0_months, fy0_total, raw_row")
@@ -602,7 +597,6 @@ export async function getYear0SetupData({ clientName, masterSheetId }) {
     ]);
 
     auth = authRes;
-    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
     const y0Rows = y0Res?.error ? [] : y0Res?.data || [];
     rawB2 = tki?.fy_start_date || "";
     revOrInc = String(tki?.revenue_or_income_mode || "Revenue").trim() || "Revenue";
@@ -617,16 +611,16 @@ export async function getYear0SetupData({ clientName, masterSheetId }) {
       (Array.isArray(y0PlRes?.data) && y0PlRes.data.length > 0) ||
       (Array.isArray(syncCfg?.year0_pl_headers) && syncCfg.year0_pl_headers.length > 1);
 
-    const fullY0 = buildYear0FullGridFromRelational_(syncCfg?.master_year0_data_grid || [], y0Rows);
+    const fullY0 = buildYear0FullGridFromRelational_([], y0Rows);
     summaryGrid = fullY0.slice(0, 35).map((r) => (r || []).slice(0, 20));
     bdTopGrid = fullY0.slice(0, 77).map((r) => (r || []).slice(55, 70));
     bdOhGrid = fullY0.slice(81, 205).map((r) => (r || []).slice(55, 70));
 
-    const formGrid = Array.isArray(syncCfg?.master_year0_formulas_grid) ? syncCfg.master_year0_formulas_grid : [];
+    const y0FormRows = syncCfg?.year0_formula_rows && typeof syncCfg.year0_formula_rows === "object" ? syncCfg.year0_formula_rows : {};
     adjFormVR = [
-      { values: [(formGrid[6] || []).slice(6, 18)] },
-      { values: [(formGrid[14] || []).slice(6, 18)] },
-      { values: [(formGrid[24] || []).slice(6, 18)] },
+      { values: [((y0FormRows["6"] || [])).slice(6, 18)] },
+      { values: [((y0FormRows["14"] || [])).slice(6, 18)] },
+      { values: [((y0FormRows["24"] || [])).slice(6, 18)] },
     ];
   } else {
     const sheets = await getSheetsClient();
@@ -858,13 +852,8 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-    const [tki, syncRes, y0Res] = await Promise.all([
+    const [tki, y0Res] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("master_year0_data_grid")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle(),
       supabase
         .from("pulse_year0_lines")
         .select("row_index, line_label, fy0_months, fy0_total, raw_row")
@@ -872,7 +861,6 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
         .order("row_index", { ascending: true }),
     ]);
 
-    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
     const rawB2 = tki?.fy_start_date || null;
     const monthColumns = buildYear0MonthColumns(rawB2);
     if (monthColumns.length !== 12) {
@@ -911,7 +899,7 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
 
     const { masterKeyInfoGrid: patchedKeyInfo } = patchMasterGridsFromTenantKeyInfo(tki || {}, {});
     const y0Rows = y0Res?.error ? [] : y0Res?.data || [];
-    const year0Grid = buildYear0FullGridFromRelational_(syncCfg?.master_year0_data_grid || [], y0Rows);
+    const year0Grid = buildYear0FullGridFromRelational_([], y0Rows);
     evaluateYear0Data({
       KeyInfo: patchedKeyInfo,
       tenantKeyInfo: tki || null,
@@ -1382,13 +1370,9 @@ export async function saveYear0Adjustments({
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-    const [tki, syncRes, y0Res, y0PlRes] = await Promise.all([
+    const [tki, syncCfg, y0Res, y0PlRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("master_year0_data_grid, master_year0_formulas_grid, year0_pl_headers")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle(),
+      loadTenantConnectorConfig(sbCtx, { supabase }).catch(() => null),
       supabase
         .from("pulse_year0_lines")
         .select("row_index, line_label, fy0_months, fy0_total, raw_row")
@@ -1402,14 +1386,13 @@ export async function saveYear0Adjustments({
         .order("sheet_row_num", { ascending: true }),
     ]);
 
-    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
     const y0Rows = y0Res?.error ? [] : y0Res?.data || [];
     const y0PlRows = y0PlRes?.error ? [] : y0PlRes?.data || [];
-    const formGrid = Array.isArray(syncCfg?.master_year0_formulas_grid) ? syncCfg.master_year0_formulas_grid : [];
+    const y0FormRows = syncCfg?.year0_formula_rows && typeof syncCfg.year0_formula_rows === "object" ? syncCfg.year0_formula_rows : {};
     const hasFormula = (row0) =>
-      (formGrid[row0] || []).slice(6, 18).some((c) => typeof c === "string" && c.startsWith("="));
+      (y0FormRows[String(row0)] || []).slice(6, 18).some((c) => typeof c === "string" && c.startsWith("="));
 
-    const year0Grid = buildYear0FullGridFromRelational_(syncCfg?.master_year0_data_grid || [], y0Rows);
+    const year0Grid = buildYear0FullGridFromRelational_([], y0Rows);
     for (let m = 0; m < 12; m++) {
       year0Grid[34][56 + m] = cosDividends[m];
       year0Grid[48][56 + m] = nonCosDividends[m];

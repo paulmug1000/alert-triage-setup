@@ -42,11 +42,10 @@ import {
 } from "./relationalMasterService.js";
 import {
   preloadClientRelationalInputsBundle,
-  reconstructRelationalTabFromBundle,
 } from "./relationalInputsService.js";
 import {
   preloadClientRelationalReconBundle,
-  reconstructRelationalReconTabFromBundle,
+  buildPlAddsGridFromAdjustments,
   invalidateClientRelationalReconCache,
 } from "./relationalReconService.js";
 import {
@@ -54,10 +53,11 @@ import {
   fetchLatestRelationalUpdatedAtMs,
 } from "./relationalDomainTables.js";
 import { projectRelationalTabsForBridge } from "./sheetBridge/sheetBridgeProjector.js";
+import { compactGrid2D, evaluateOutgoingsMasterTab } from "./utils/sheetPrimitives.js";
 import {
-  compactGrid2D,
-  evaluateOutgoingsMasterTab,
-} from "./utils/sheetPrimitives.js";
+  loadTenantConnectorConfig,
+  patchTenantConnectorConfig,
+} from "./stage6SchemaStatus.js";
 import {
   STAGE1_RELATIONAL_COMP_TABS,
   evaluateStage1MasterComparisonTabDirect,
@@ -174,7 +174,7 @@ async function checkMasterCompSchemaStatus_({ forceRefresh = false } = {}) {
   void forceRefresh;
   const supabase = getSupabaseAdmin();
   if (!supabase) return { schemaReady: false };
-  const { error } = await supabase.from("pulse_master_sync_configs").select("client_id").limit(1);
+  const { error } = await supabase.from("tenant_key_info").select("client_id").limit(1);
   return { schemaReady: !error };
 }
 
@@ -496,9 +496,17 @@ export async function evaluateNativeMasterComparisonsInMemory(
   const cfg = masterBundle?.config || {};
   let masterKeyInfo = clone2D_(contextGridsOverride?.KeyInfo || []);
   let dataChgAlert = clone2D_(contextGridsOverride?.DataChgAlert || []);
-  let masterPlAdds = clone2D_(
-    contextGridsOverride?.PLAdds || (!domainSet || domainSet.has("pl") ? cfg.master_pl_adds_grid : []) || []
-  );
+  let masterPlAdds = clone2D_(contextGridsOverride?.PLAdds || []);
+  if (masterPlAdds.length === 0 && (!domainSet || domainSet.has("pl")) && reconBundle) {
+    try {
+      const { buildPlAddsGridFromAdjustments } = await import("./relationalReconService.js");
+      masterPlAdds = buildPlAddsGridFromAdjustments({
+        plAdjustments: reconBundle.plAdjustments || [],
+        periods: reconBundle.periods || [],
+        dataGrid: reconBundle.config?.data_grid || [],
+      });
+    } catch { }
+  }
 
   let effectiveTki = loadedTki;
   if (
@@ -547,11 +555,17 @@ export async function evaluateNativeMasterComparisonsInMemory(
     };
   }
 
-  const outRecon =
-    !skipPhase7aReplaced && inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "Outgoings") : null;
-  const outNotesRecon =
-    !skipPhase7aReplaced && inputsBundle ? reconstructRelationalTabFromBundle(inputsBundle, "OutgNotes") : null;
-  const reconPlAddsRec = reconBundle ? reconstructRelationalReconTabFromBundle(reconBundle, "PLAdds") : null;
+  let reconPlAddsVals = null;
+  if (reconBundle) {
+    const builtPlAdds = buildPlAddsGridFromAdjustments({
+      plAdjustments: reconBundle.plAdjustments || [],
+      periods: reconBundle.periods || [],
+      dataGrid: reconBundle.config?.data_grid || [],
+    });
+    if (Array.isArray(builtPlAdds) && builtPlAdds.length > 0) {
+      reconPlAddsVals = compactGrid2D(builtPlAdds);
+    }
+  }
 
   const clientConfCalcs = clientCalcsMap.ConfCalcs
     ? trimMasterCalcsGrid_(
@@ -578,16 +592,12 @@ export async function evaluateNativeMasterComparisonsInMemory(
     checkMasterCalcIntegrity_(clientConfCalcs, "ConfCalcs");
     checkMasterCalcIntegrity_(clientPipeCalcs, "PipeCalcs");
   }
-  const clientOutgoings = outRecon
-    ? compactGrid2D((outRecon.valuesGrid || []).slice(0, 295).map((r) => (r || []).slice(0, 50)))
+  const clientOutgoings = clientCalcsMap.Outgoings?.values_grid
+    ? compactGrid2D((clientCalcsMap.Outgoings.values_grid || []).slice(0, 295).map((r) => (r || []).slice(0, 50)))
     : [];
-  const clientOutgNotes = outNotesRecon
-    ? compactGrid2D((outNotesRecon.valuesGrid || []).slice(0, 112).map((r) => (r || []).slice(0, 48)))
+  const clientOutgNotes = clientCalcsMap.OutgNotes?.values_grid
+    ? compactGrid2D((clientCalcsMap.OutgNotes.values_grid || []).slice(0, 112).map((r) => (r || []).slice(0, 48)))
     : [];
-  const reconPlAddsVals =
-    Array.isArray(reconPlAddsRec?.values_grid) && reconPlAddsRec.values_grid.length > 0
-      ? compactGrid2D(reconPlAddsRec.values_grid)
-      : null;
 
   const needCrmSanitizer = (!domainSet || domainSet.has("crm")) && !skipPhase7aReplaced;
   const resolvedClosedMonthsMeta = closedMonthsMetaOverride !== null
@@ -677,8 +687,7 @@ export async function syncMasterContextGridsToConfig(ctxOrClientName, partialGri
   if (!schema.schemaReady) return null;
 
   const supabase = getSupabaseAdmin();
-  const patch = { updated_at: new Date().toISOString() };
-  if (partialGrids.PLAdds) patch.master_pl_adds_grid = compactGrid2D(partialGrids.PLAdds);
+  const patch = {};
 
   if (
     partialGrids.CRMList ||
@@ -696,12 +705,7 @@ export async function syncMasterContextGridsToConfig(ctxOrClientName, partialGri
     const needJnlHalf = Boolean(partialGrids.JnlAppList) !== Boolean(partialGrids.DirDashList);
     let existingCfg = null;
     if (needInvHalf || needJnlHalf) {
-      const { data: exRow } = await supabase
-        .from("pulse_master_sync_configs")
-        .select("inv_app_list_meta, jnl_app_list_meta")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle();
-      existingCfg = exRow || null;
+      existingCfg = await loadTenantConnectorConfig(ctx, { supabase }).catch(() => null);
     }
 
     const extracted = extractMasterSyncConfigFromGrids(ctx.clientId, ctx.clientName, partialGrids);
@@ -747,11 +751,8 @@ export async function syncMasterContextGridsToConfig(ctxOrClientName, partialGri
     if (partialGrids.TimeComp) patch.time_comp_controls = extracted.time_comp_controls;
   }
 
-  const { error } = await supabase
-    .from("pulse_master_sync_configs")
-    .upsert({ client_id: ctx.clientId, client_name: ctx.clientName, ...patch }, { onConflict: "client_id" });
-  if (error) {
-    throw new Error(`syncMasterContextGridsToConfig failed (${ctx.clientName}): ${error.message}`);
+  if (Object.keys(patch).length > 0) {
+    await patchTenantConnectorConfig(ctx, patch, { supabase, clientName: ctx.clientName });
   }
   invalidateClientRelationalMasterCache(ctx.clientName);
   invalidateClientNativeMasterCompCache(ctx.clientName);
@@ -792,30 +793,19 @@ export async function computeAndPersistNativeMasterComparisons(
     );
 
     const persistCrmCompControlMode_ = async (nowIso) => {
+      void nowIso;
       if (!requestedCrmMode) return;
-      const { data: cfgRow, error: cfgErr } = await supabase
-        .from("pulse_master_sync_configs")
-        .select("crm_comp_controls")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle();
-      if (cfgErr) {
-        throw new Error(`Failed reading pulse_master_sync_configs (${ctx.clientName}): ${cfgErr.message}`);
-      }
+      const cfgRow = await loadTenantConnectorConfig(ctx, { supabase, throwOnError: true });
       const prevCtrl = cfgRow?.crm_comp_controls || {};
       const nextHdrs = Array.isArray(prevCtrl.headerRows) ? clone2D_(prevCtrl.headerRows) : [[], []];
       while (nextHdrs.length <= 1) nextHdrs.push([]);
       while (nextHdrs[1].length <= 1) nextHdrs[1].push("");
       nextHdrs[1][1] = requestedCrmMode;
-      const { error: cfgUpdErr } = await supabase
-        .from("pulse_master_sync_configs")
-        .update({
-          crm_comp_controls: { ...prevCtrl, headerRows: nextHdrs },
-          updated_at: nowIso,
-        })
-        .eq("client_id", ctx.clientId);
-      if (cfgUpdErr) {
-        throw new Error(`Failed updating crm_comp_controls (${ctx.clientName}): ${cfgUpdErr.message}`);
-      }
+      await patchTenantConnectorConfig(
+        ctx,
+        { crm_comp_controls: { ...prevCtrl, headerRows: nextHdrs } },
+        { supabase, clientName: ctx.clientName }
+      );
     };
 
     let phase7aRes = null;
@@ -1190,27 +1180,17 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
     Array.isArray(cached.byTab?.[tabName]) &&
     (!normalizedMaxAgeMs || Date.now() - cachedTabComputedMs <= normalizedMaxAgeMs)
   ) {
-    const [mSyncRes, rCfgRes, relMaxRes] = await Promise.all([
+    const [tkiRes, relMaxRes] = await Promise.all([
       supabase
-        .from("pulse_master_sync_configs")
-        .select("updated_at")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle(),
-      supabase
-        .from("pulse_recon_configs")
+        .from("tenant_key_info")
         .select("updated_at")
         .eq("client_id", ctx.clientId)
         .maybeSingle(),
       fetchRelationalMasterCompLatestUpdatedMs_(supabase, ctx.clientId, scopedDomains),
     ]);
-    const effectiveMasterSyncUpdatedMs = mSyncRes?.data?.updated_at
-      ? (Date.parse(mSyncRes.data.updated_at) || 0)
+    let dbMaxUpdatedMs = tkiRes?.data?.updated_at
+      ? (Date.parse(tkiRes.data.updated_at) || 0)
       : 0;
-    let dbMaxUpdatedMs = effectiveMasterSyncUpdatedMs;
-    if (rCfgRes?.data?.updated_at) {
-      const t = Date.parse(rCfgRes.data.updated_at) || 0;
-      if (t > dbMaxUpdatedMs) dbMaxUpdatedMs = t;
-    }
     const relMaxMs = Number(relMaxRes) || 0;
     if (relMaxMs > dbMaxUpdatedMs) dbMaxUpdatedMs = relMaxMs;
     if (cachedTabComputedMs >= Math.max(lastEditMs, dbMaxUpdatedMs)) {
@@ -1301,15 +1281,19 @@ export async function loadMasterContextTabFromConfig(ctxOrClientName, tabName) {
 
   if (tabName !== "PLAdds") return [];
 
-  const supabase = getSupabaseAdmin();
-  const { data } = await supabase
-    .from("pulse_master_sync_configs")
-    .select("master_pl_adds_grid")
-    .eq("client_id", ctx.clientId)
-    .maybeSingle();
-
-  const grid = Array.isArray(data?.master_pl_adds_grid) ? data.master_pl_adds_grid : [];
-  return grid.length > 0 ? clone2D_(grid) : [];
+  try {
+    const reconBundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
+    if (reconBundle) {
+      const { buildPlAddsGridFromAdjustments } = await import("./relationalReconService.js");
+      const built = buildPlAddsGridFromAdjustments({
+        plAdjustments: reconBundle.plAdjustments || [],
+        periods: reconBundle.periods || [],
+        dataGrid: reconBundle.config?.data_grid || [],
+      });
+      if (Array.isArray(built) && built.length > 0) return clone2D_(built);
+    }
+  } catch { }
+  return [];
 }
 
 export async function backfillClientNativeMasterComparisons(clientName) {

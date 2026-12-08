@@ -922,6 +922,7 @@ const DAG_STATE_SELECT_COLS =
   "id, client_id, client_name, scenario_id, fy_start_date, fy_count, reconciled_through_ym, pipeline_date_bucket, horizon_fy_idx, statement_inputs, domain_vectors, computed_at";
 
 async function loadReconGridsForAdjustments_(supabase, cashAdjustments, { clientId, clientName }) {
+  void clientName;
   const reconTabsNeeded = new Set();
   for (const adj of cashAdjustments || []) {
     const f = String(adj?.formula || "");
@@ -936,21 +937,37 @@ async function loadReconGridsForAdjustments_(supabase, cashAdjustments, { client
       if (sm[1]) reconTabsNeeded.add(sm[1]);
     }
   }
-  if (reconTabsNeeded.size === 0 || !clientId) return null;
+  if (reconTabsNeeded.size === 0 || !clientId || !supabase) return null;
   try {
-    const { preloadClientRelationalReconBundle, reconstructRelationalReconTabFromBundle } = await import(
-      "../relationalReconService.js"
-    );
-    const bundle = await preloadClientRelationalReconBundle(
-      { clientId, clientName },
-      { source: "db", targetMonthKeys: [...reconTabsNeeded] }
-    );
+    const monthKeys = [...reconTabsNeeded];
+    const [periodsRes, items] = await Promise.all([
+      supabase
+        .from("bank_recon_periods")
+        .select("month_key, period_frame, header_meta, row_count, platform_tag, raw_da1, is_complete, completion_value, raw_cr2")
+        .eq("client_id", clientId)
+        .in("month_key", monthKeys),
+      fetchPaginatedByClientId_(
+        supabase,
+        "bank_recon_items",
+        clientId,
+        "month_key, row_index, item_type, txn_date, account_name, payee, particulars, reference, out_amount, in_amount, category, vat_applies, cp_flag_value, raw_cp, raw_row",
+        (q) => q.in("month_key", monthKeys).order("row_index", { ascending: true })
+      ),
+    ]);
+    if (periodsRes?.error) return null;
+    const { projectReconPeriodToGrid } = await import("../relationalReconService.js");
+    const itemsByMonth = new Map();
+    for (const it of items || []) {
+      const mk = String(it?.month_key || "").trim();
+      if (!mk) continue;
+      if (!itemsByMonth.has(mk)) itemsByMonth.set(mk, []);
+      itemsByMonth.get(mk).push(it);
+    }
     const loaded = Object.create(null);
-    for (const tabKey of reconTabsNeeded) {
-      const rec = reconstructRelationalReconTabFromBundle(bundle, tabKey);
-      if (rec && Array.isArray(rec.values_grid)) {
-        loaded[tabKey] = rec.values_grid;
-      }
+    for (const period of periodsRes?.data || []) {
+      const tabKey = String(period?.month_key || "").trim();
+      if (!tabKey) continue;
+      loaded[tabKey] = projectReconPeriodToGrid(period, itemsByMonth.get(tabKey) || []);
     }
     return Object.keys(loaded).length > 0 ? loaded : null;
   } catch {

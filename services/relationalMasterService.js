@@ -20,6 +20,11 @@ import {
 } from "./masterEngineService.js";
 import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
+import {
+  checkStage6SchemaStatus,
+  loadTenantConnectorConfig,
+  patchTenantConnectorConfig,
+} from "./stage6SchemaStatus.js";
 
 export const PHASE4_RAW_INGESTION_TABS = [
   "InvFromApp",
@@ -1484,14 +1489,16 @@ export async function checkPhase4MasterSchemaStatus({ forceRefresh = false } = {
   }
   const supabase = getSupabaseAdmin();
   try {
-    const checks = await Promise.all([
-      supabase.from("pulse_master_sync_configs").select("client_id").limit(1),
+    const [stage6St, ...checks] = await Promise.all([
+      checkStage6SchemaStatus({ supabase }),
+      supabase.from("tenant_key_info").select("client_id").limit(1),
       supabase.from("accounting_invoices").select("record_kind, sheet_row_num, recharged_amount").limit(1),
       supabase.from("accounting_direct_costs").select("sheet_row_num, source_type").limit(1),
       supabase.from("accounting_pl_lines").select("source_tab, sheet_row_num, row_kind, monthly_amounts").limit(1),
       supabase.from("crm_deals_raw").select("sheet_row_num, matched_job_id, crm_list_row").limit(1),
       supabase.from("time_entries_raw").select("entry_kind, sheet_row_num, employee_id").limit(1),
     ]);
+    void stage6St;
     const failed = checks.find((c) => Boolean(c.error));
     if (failed) {
       return { schemaReady: false, reason: failed.error.message };
@@ -1541,7 +1548,7 @@ export async function getPhase4MasterOverviewStats() {
     supabase.from("accounting_pl_lines").select("id", { count: "exact", head: true }),
     supabase.from("crm_deals_raw").select("id", { count: "exact", head: true }),
     supabase.from("time_entries_raw").select("id", { count: "exact", head: true }),
-    supabase.from("pulse_master_sync_configs").select("client_id", { count: "exact", head: true }),
+    supabase.from("tenant_key_info").select("client_id", { count: "exact", head: true }),
     supabase.from("pulse_job_invoices").select("id", { count: "exact", head: true }).not("accounting_invoice_id", "is", null),
     supabase.from("pulse_job_expenses").select("id", { count: "exact", head: true }).not("accounting_direct_cost_id", "is", null),
     supabase.from("pulse_contractor_entries").select("id", { count: "exact", head: true }).not("accounting_direct_cost_id", "is", null),
@@ -1947,10 +1954,8 @@ async function runSingleMasterReconcilePass_(ctx, tabNames = ALL_PHASE4_MASTER_T
 
   if (needsConfig && !options?.skipConfigUpsert) {
     const cfg = extractMasterSyncConfigFromGrids(ctx.clientId, ctx.clientName, gridsMap);
-    const { error: cfgErr } = await supabase
-      .from("pulse_master_sync_configs")
-      .upsert(cfg, { onConflict: "client_id" });
-    if (cfgErr) throw new Error(`pulse_master_sync_configs upsert failed: ${cfgErr.message}`);
+    const { client_id: _cid, client_name: _cname, ...connPatch } = cfg;
+    await patchTenantConnectorConfig(ctx, connPatch, { supabase, clientName: ctx.clientName });
   }
 
   if (needsInv) {
@@ -2469,24 +2474,18 @@ export async function preloadClientRelationalMasterBundle(
 
   const loadPromise = (async () => {
     const supabase = getSupabaseAdmin();
-    const [cfgRes, ...tableResults] = await Promise.all([
-      supabase
-        .from("pulse_master_sync_configs")
-        .select(RELATIONAL_MASTER_SYNC_CFG_COLS)
-        .eq("client_id", ctx.clientId)
-        .maybeSingle(),
+    void RELATIONAL_MASTER_SYNC_CFG_COLS;
+    const [cfgRow, ...tableResults] = await Promise.all([
+      loadTenantConnectorConfig(ctx, { supabase, throwOnError: true }),
       ...requestedTables.map(async (tKey) => [tKey, await fetchMasterBundleTable_(supabase, ctx.clientId, tKey)]),
     ]);
-    if (cfgRes.error) {
-      throw new Error(`pulse_master_sync_configs load failed (${ctx.clientName}): ${cfgRes.error.message}`);
-    }
 
     const byTable = Object.fromEntries(tableResults);
     const bundle = {
       clientId: ctx.clientId,
       clientName: ctx.clientName,
       source: "db",
-      config: cfgRes.data || {},
+      config: cfgRow || {},
       accountingInvoices: byTable.invoices || [],
       accountingDirectCosts: byTable.directCosts || [],
       accountingPlLines: byTable.plLines || [],

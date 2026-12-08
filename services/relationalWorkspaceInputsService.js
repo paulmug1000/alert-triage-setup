@@ -23,7 +23,6 @@ import {
 } from "./phase8BridgeLayoutService.js";
 import {
   commitDirectRelationalProjectionToEngine_,
-  getOrLoadVirtualTabGrid_,
   resolveStage2WriteMode_,
   resolveSupabaseSheetContext,
 } from "./masterEngineService.js";
@@ -4793,14 +4792,6 @@ export async function provisionPlCategoryInOutgoingsDirect({
             plAppRows = rawTabs.PLFromApp;
           }
         } catch { }
-      }
-      if ((plAppRows === null || plCompRows === null) && !resolvedMasterCtx.gridStorageRetired) {
-        const [plAppRec, plCompRec] = await Promise.all([
-          plAppRows === null ? getOrLoadVirtualTabGrid_(resolvedMasterCtx, "master", "PLFromApp").catch(() => null) : null,
-          plCompRows === null ? getOrLoadVirtualTabGrid_(resolvedMasterCtx, "master", "PLComp").catch(() => null) : null,
-        ]);
-        if (plAppRows === null) plAppRows = plAppRec?.values_grid || [];
-        if (plCompRows === null) plCompRows = plCompRec?.values_grid || [];
       }
       if (plAppRows === null) plAppRows = [];
       if (plCompRows === null) plCompRows = [];

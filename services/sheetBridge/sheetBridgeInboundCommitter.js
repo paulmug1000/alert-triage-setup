@@ -24,7 +24,7 @@ import {
   loadTenantKeyInfo,
   upsertTenantKeyInfo,
 } from "../tenantKeyInfoService.js";
-import { synthesizeJobCalcsGrid } from "../calcEngine/jobCalcsGridSynthesizer.js";
+import { synthesizeJobCalcsGrid } from "./sheetBridgeCalcsSynthesizer.js";
 import { recalculateClientPureRelational } from "../calcEngine/pureRelationalCalcEngine.js";
 import { syncRelationalJobCustomFormulasDirect_ } from "../relationalJobFormulaSyncService.js";
 import {

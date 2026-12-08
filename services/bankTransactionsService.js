@@ -20,6 +20,7 @@ import { fetchQuickBooksBankAccounts, fetchQuickBooksAccountTransactions, refres
 import { syncReconBankTransactions, syncReconUnreconciledItems } from "./cashflowReconService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
+import { loadTenantReconMeta } from "./stage6SchemaStatus.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import {
   VALID_RECON_CATEGORIES,
@@ -308,12 +309,8 @@ export async function fetchClientReconciledBankTransactions({
       if (relCash.length === 0 && relNonCash.length === 0) {
         try {
           const sb = getSupabaseAdmin();
-          const { data: cfg } = await sb
-            .from("pulse_recon_configs")
-            .select("key_info_grid")
-            .eq("client_id", sbCtx.clientId)
-            .maybeSingle();
-          const kiGrid = Array.isArray(cfg?.key_info_grid) ? cfg.key_info_grid : [];
+          const reconMeta = await loadTenantReconMeta(sbCtx, { supabase: sb }).catch(() => ({}));
+          const kiGrid = Array.isArray(reconMeta?.key_info_grid) ? reconMeta.key_info_grid : [];
           for (let r = 11; r <= 20 && r < kiGrid.length; r++) {
             const name = String(kiGrid[r]?.[7] || "").trim();
             if (name && !name.toLowerCase().includes("non-cash") && !name.endsWith(":")) {
@@ -327,7 +324,7 @@ export async function fetchClientReconciledBankTransactions({
             }
           }
         } catch (cfgErr) {
-          console.warn("⚠️ Could not load pulse_recon_configs.key_info_grid bank accounts:", cfgErr?.message);
+          console.warn("⚠️ Could not load recon key_info_grid bank accounts:", cfgErr?.message);
         }
       }
 

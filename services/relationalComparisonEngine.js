@@ -23,7 +23,6 @@ import {
   invalidateSheetContextCache,
   getLastClientEditTimestamp,
   trimMasterCalcsGrid_,
-  getOrLoadVirtualTabGrid_,
   resolveStage1ReadMode_,
   resolveStage3AutomatorMode_,
 } from "./masterEngineService.js";

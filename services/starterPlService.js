@@ -39,6 +39,7 @@ import {
   invalidateSalariesCache,
 } from "./salariesService.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
+import { patchTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import {
   flushImmediateAndScheduleBackgroundClientRecomputes,
   resolveClientSheetIdFromMaster,
@@ -940,13 +941,8 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-    const [tki, syncRes, y0Res, inpBundle, finRes] = await Promise.all([
+    const [tki, y0Res, inpBundle, finRes] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("master_year0_data_grid")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle(),
       supabase
         .from("pulse_year0_lines")
         .select("row_index, raw_row")
@@ -960,7 +956,6 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
       loadRelationalFinancialGrids(sbCtx, ["Dashboard"]).catch(() => null),
     ]);
 
-    const syncCfg = syncRes?.error ? null : syncRes?.data || null;
     startDate = parseYear0Date(tki?.fy_start_date);
     if (!startDate) throw new Error("A valid start date is required in tenant KeyInfo.");
     splitDelivery = String(tki?.use_gross_profit_method || "Yes").trim().toLowerCase() !== "no";
@@ -995,11 +990,10 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
       }
     }
 
-    const y0Grid = Array.isArray(syncCfg?.master_year0_data_grid) ? syncCfg.master_year0_data_grid : [];
     const y0RowsByIdx = new Map((y0Res?.error ? [] : y0Res?.data || []).map((r) => [Number(r.row_index), r]));
     const readY0DivRow = (row1) => {
       const dbRaw = y0RowsByIdx.get(row1)?.raw_row;
-      const gRow = Array.isArray(dbRaw) && dbRaw.length >= 68 ? dbRaw : y0Grid[row1 - 1] || [];
+      const gRow = Array.isArray(dbRaw) && dbRaw.length >= 68 ? dbRaw : [];
       return Array.from({ length: 12 }, (_, m) => parseYear0Number(gRow[56 + m]));
     };
     y0CosDiv = readY0DivRow(35);
@@ -1292,17 +1286,11 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
         selectColsSemantic: "id, source_record_key",
         selectColsLegacy: "id, sheet_row_num",
       });
-      await supabase
-        .from("pulse_master_sync_configs")
-        .upsert(
-          {
-            client_id: sbCtx.clientId,
-            client_name: resolvedName,
-            pl_headers: matrix[0] || [],
-            updated_at: new Date().toISOString(),
-          },
-          { onConflict: "client_id" }
-        );
+      await patchTenantConnectorConfig(
+        sbCtx,
+        { pl_headers: matrix[0] || [] },
+        { supabase, clientName: resolvedName }
+      );
       invalidateClientRelationalMasterCache(resolvedName);
       await import("./nativeMasterComparisonService.js")
         .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
@@ -1728,7 +1716,7 @@ export async function pushStarterPlSetup({
   if (usePureRel) {
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
-    const [tki, inpBundle, syncRes] = await Promise.all([
+    const [tki, inpBundle] = await Promise.all([
       loadTenantKeyInfo(sbCtx.clientId),
       preloadClientRelationalInputsBundle(sbCtx, {
         source: "db",
@@ -1736,11 +1724,6 @@ export async function pushStarterPlSetup({
         includeSalaries: true,
         includeNbToFind: true,
       }),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("master_starter_pl_grid")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle(),
     ]);
 
     startDate = parseYear0Date(tki?.fy_start_date);
@@ -1817,9 +1800,7 @@ export async function pushStarterPlSetup({
     relState = {
       supabase,
       inpBundle,
-      starterPlGrid: Array.isArray(syncRes?.data?.master_starter_pl_grid)
-        ? syncRes.data.master_starter_pl_grid.map((r) => (Array.isArray(r) ? [...r] : []))
-        : [],
+      starterPlGrid: [],
       outgValuesGrid,
       outgFormulasGrid,
       outgNotesMap,
@@ -2253,23 +2234,6 @@ export async function pushStarterPlSetup({
         allowClearAllNotes: true,
       }
     );
-
-    const nextStarterGrid = relState.starterPlGrid;
-    while (nextStarterGrid.length <= 81) nextStarterGrid.push([]);
-    while (nextStarterGrid[81].length < 28) nextStarterGrid[81].push("");
-    for (let i = 0; i < 12; i++) nextStarterGrid[81][16 + i] = masterChkVals[i];
-
-    await relState.supabase
-      .from("pulse_master_sync_configs")
-      .upsert(
-        {
-          client_id: sbCtx.clientId,
-          client_name: resolvedName,
-          master_starter_pl_grid: nextStarterGrid,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "client_id" }
-      );
 
     const existingTkiForStarter = await loadTenantKeyInfo(sbCtx.clientId, { supabase: relState.supabase }).catch(() => null);
     await upsertTenantKeyInfo(

@@ -34,6 +34,11 @@ import {
 } from "./jobVectors.js";
 import { computeSalariesRollups } from "./salariesCalc.js";
 import {
+  buildCanonicalStatementSkeletonRows,
+  buildCanonicalVatSkeletonRows,
+  buildCanonicalYear0SkeletonRows,
+} from "./canonicalStatementSkeletons.js";
+import {
   computeBudgetModel,
   computeNbToFind,
   computeOutgoingsRollups,
@@ -124,10 +129,10 @@ export const VALID_PHASE9_CALC_MODES = new Set(["blueprint_ast", "shadow", "pure
  * Updates `clients.phase9_calc_mode` (`blueprint_ast` | `shadow` | `pure_relational`)
  * and invalidates engine context caches.
  */
-export async function setClientPhase9CalcMode(clientName, mode) {
-  const cleanMode = String(mode || "").trim().toLowerCase();
-  if (!VALID_PHASE9_CALC_MODES.has(cleanMode)) {
-    throw new Error(`Invalid phase9_calc_mode "${mode}". Must be one of: blueprint_ast, shadow, pure_relational.`);
+export async function setClientPhase9CalcMode(clientName, mode = "pure_relational") {
+  const cleanMode = String(mode || "pure_relational").trim().toLowerCase();
+  if (cleanMode !== "pure_relational") {
+    throw new Error(`Invalid phase9_calc_mode "${mode}". Phase 11 runs exclusively in 'pure_relational' mode.`);
   }
   const cleanName = String(clientName || "").trim();
   if (!cleanName) throw new Error("clientName is required.");
@@ -137,7 +142,7 @@ export async function setClientPhase9CalcMode(clientName, mode) {
 
   const { data: clients, error: findErr } = await supabase
     .from("clients")
-    .select("id, client_name, phase9_calc_mode")
+    .select("id, client_name")
     .ilike("client_name", cleanName)
     .limit(5);
   if (findErr) throw new Error(`Client lookup failed: ${findErr.message}`);
@@ -147,23 +152,13 @@ export async function setClientPhase9CalcMode(clientName, mode) {
     (clients || []).find((c) => String(c.client_name || "").trim().toLowerCase().includes(cleanName.toLowerCase()));
   if (!match?.id) throw new Error(`Client not found: ${cleanName}`);
 
-  const { error: updErr } = await supabase
-    .from("clients")
-    .update({ phase9_calc_mode: cleanMode, updated_at: new Date().toISOString() })
-    .eq("id", match.id);
-  if (updErr) throw new Error(`Failed updating phase9_calc_mode for ${match.client_name}: ${updErr.message}`);
-
-  try {
-    const { invalidateSheetContextCache } = await import("../masterEngineCore.js");
-    invalidateSheetContextCache();
-  } catch { }
-
   return {
     ok: true,
+    retired: true,
     clientId: match.id,
     clientName: match.client_name,
-    previousMode: match.phase9_calc_mode || "blueprint_ast",
-    phase9CalcMode: cleanMode,
+    previousMode: "pure_relational",
+    phase9CalcMode: "pure_relational",
   };
 }
 
@@ -616,16 +611,11 @@ export async function loadPureRelationalInputs(supabase, clientId) {
 
   let tenantKeyInfo = tenantKeyInfoRes;
   if (!tenantKeyInfo && clientRow) {
-    const { data: cfg } = await supabase
-      .from("pulse_financial_configs")
-      .select("client_key_info_grid")
-      .eq("client_id", clientId)
-      .maybeSingle();
     tenantKeyInfo = extractTypedKeyInfoFromGrids({
       clientId,
       clientName: clientRow.client_name,
       normalizedKey: clientRow.normalized_key,
-      clientKeyInfoGrid: cfg?.client_key_info_grid || null,
+      clientKeyInfoGrid: null,
       existingTenantKeyInfo: null,
     });
   }
@@ -906,7 +896,11 @@ function buildStatementUpsertRows_(
   nowIso,
   { fyCount = 3, windowOffsetMonths = 0, persistAllFys = false } = {}
 ) {
-  const existingByRow = new Map(existingRows.map((r) => [Number(r.row_index), r]));
+  const hasExisting = Array.isArray(existingRows) && existingRows.length > 0;
+  const seedExisting = hasExisting
+    ? existingRows
+    : buildCanonicalStatementSkeletonRows({ clientId, clientName, statementType, nowIso });
+  const existingByRow = new Map(seedExisting.map((r) => [Number(r.row_index), r]));
   const processedRowNums = new Set();
   const out = [];
   const winFyOffset = Math.max(0, Math.floor((Number(windowOffsetMonths) || 0) / 12));
@@ -1031,6 +1025,40 @@ function buildStatementUpsertRows_(
         rowPayload.fy_totals_by_index = fyTotalsByIndex;
       }
 
+      out.push(rowPayload);
+    }
+  }
+
+  // Emit static header/divider skeleton rows when initializing a freshly onboarded client
+  if (!hasExisting) {
+    for (const prev of seedExisting) {
+      const rNum = Number(prev.row_index);
+      if (!Number.isInteger(rNum) || rNum <= 0 || processedRowNums.has(rNum)) continue;
+      processedRowNums.add(rNum);
+      const rowPayload = {
+        client_id: clientId,
+        client_name: clientName,
+        statement_type: statementType,
+        row_index: rNum,
+        section: prev.section || "",
+        line_label: prev.line_label || "",
+        fy1_months: Array.isArray(prev.fy1_months) ? prev.fy1_months : new Array(12).fill(""),
+        fy1_total: null,
+        fy2_months: Array.isArray(prev.fy2_months) ? prev.fy2_months : new Array(12).fill(""),
+        fy2_total: null,
+        fy3_months: Array.isArray(prev.fy3_months) ? prev.fy3_months : new Array(12).fill(""),
+        fy3_total: null,
+        raw_row: Array.isArray(prev.raw_row) ? prev.raw_row : new Array(50).fill(""),
+        updated_at: nowIso,
+      };
+      if (persistAllFys) {
+        const fyMonthsByIndex = {};
+        for (let fy = 0; fy < fyCount; fy++) {
+          fyMonthsByIndex[String(fy)] = new Array(12).fill("");
+        }
+        rowPayload.fy_months_by_index = fyMonthsByIndex;
+        rowPayload.fy_totals_by_index = {};
+      }
       out.push(rowPayload);
     }
   }
@@ -1190,13 +1218,19 @@ export async function recalculateClientPureRelational({
   ];
 
   // 3. VAT rows
-  const vatByRow = new Map((inputs.existingVatRows || []).map((r) => [Number(r.row_index), r]));
+  const hasExistingVat = Array.isArray(inputs.existingVatRows) && inputs.existingVatRows.length > 0;
+  const effectiveVatRows = hasExistingVat
+    ? inputs.existingVatRows
+    : buildCanonicalVatSkeletonRows({ clientId, clientName: resolvedName, nowIso });
+  const vatByRow = new Map(effectiveVatRows.map((r) => [Number(r.row_index), r]));
   const vatUpserts = [];
+  const processedVatRows = new Set();
   const sumVat12_ = (slice) => slice.reduce((acc, v) => acc + toNumOrZero(v), 0);
   for (const [rKey, arrN] of Object.entries(result.vatResult.rows)) {
     const rNum = Number(rKey.slice(1));
     const prev = vatByRow.get(rNum);
     if (!prev) continue;
+    processedVatRows.add(rNum);
     const fy1 = arrN.slice(wStart, wStart + 12);
     const fy2 = arrN.slice(wStart + 12, wStart + 24);
     const fy3 = arrN.slice(wStart + 24, wStart + 36);
@@ -1230,6 +1264,32 @@ export async function recalculateClientPureRelational({
       vatRow.fy_months_by_index = fyMonthsByIndex;
     }
     vatUpserts.push(vatRow);
+  }
+  if (!hasExistingVat) {
+    for (const prev of effectiveVatRows) {
+      const rNum = Number(prev.row_index);
+      if (processedVatRows.has(rNum)) continue;
+      const vatRow = {
+        client_id: clientId,
+        client_name: resolvedName,
+        row_index: rNum,
+        scheme: prev.scheme || "",
+        line_label: prev.line_label || "",
+        fy1_months: Array.isArray(prev.fy1_months) ? prev.fy1_months : new Array(12).fill(""),
+        fy2_months: Array.isArray(prev.fy2_months) ? prev.fy2_months : new Array(12).fill(""),
+        fy3_months: Array.isArray(prev.fy3_months) ? prev.fy3_months : new Array(12).fill(""),
+        raw_row: Array.isArray(prev.raw_row) ? prev.raw_row : new Array(50).fill(""),
+        updated_at: nowIso,
+      };
+      if (horizonStatus?.vatHorizonReady) {
+        const fyMonthsByIndex = {};
+        for (let fy = 0; fy < totalFyCount; fy++) {
+          fyMonthsByIndex[String(fy)] = new Array(12).fill("");
+        }
+        vatRow.fy_months_by_index = fyMonthsByIndex;
+      }
+      vatUpserts.push(vatRow);
+    }
   }
 
   // 4. Cashflow rows
@@ -1276,14 +1336,20 @@ export async function recalculateClientPureRelational({
   }
 
   // 5. Year0Data rows
-  const year0ByRow = new Map((inputs.existingYear0Rows || []).map((r) => [Number(r.row_index), r]));
+  const hasExistingYear0 = Array.isArray(inputs.existingYear0Rows) && inputs.existingYear0Rows.length > 0;
+  const effectiveYear0Rows = hasExistingYear0
+    ? inputs.existingYear0Rows
+    : buildCanonicalYear0SkeletonRows({ clientId, clientName: resolvedName, nowIso });
+  const year0ByRow = new Map(effectiveYear0Rows.map((r) => [Number(r.row_index), r]));
   const year0Upserts = [];
+  const processedYear0Rows = new Set();
   const year0Totals = result.year0Result.totals || {};
   for (const [rKey, arr12] of Object.entries(result.year0Result.rows || {})) {
     if (!/^R\d+$/.test(rKey)) continue;
     const rNum = Number(rKey.slice(1));
     const prev = year0ByRow.get(rNum);
     if (!prev) continue;
+    processedYear0Rows.add(rNum);
     const fy0 = Array.isArray(arr12) ? arr12.slice(0, 12) : new Array(12).fill("");
     const rawRow = Array.isArray(prev.raw_row) ? [...prev.raw_row] : new Array(20).fill("");
     while (rawRow.length < 20) rawRow.push("");
@@ -1303,6 +1369,22 @@ export async function recalculateClientPureRelational({
       raw_row: rawRow,
       updated_at: nowIso,
     });
+  }
+  if (!hasExistingYear0) {
+    for (const prev of effectiveYear0Rows) {
+      const rNum = Number(prev.row_index);
+      if (processedYear0Rows.has(rNum)) continue;
+      year0Upserts.push({
+        client_id: clientId,
+        client_name: resolvedName,
+        row_index: rNum,
+        line_label: prev.line_label || "",
+        fy0_months: Array.isArray(prev.fy0_months) ? prev.fy0_months : new Array(12).fill(""),
+        fy0_total: null,
+        raw_row: Array.isArray(prev.raw_row) ? prev.raw_row : new Array(20).fill(""),
+        updated_at: nowIso,
+      });
+    }
   }
 
   // 6. Employees `monthly_ym_effective`, `monthly_ym_forecasts`, `monthly_effective`, & `monthly_forecasts` updates (changed employees only)

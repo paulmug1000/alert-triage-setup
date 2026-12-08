@@ -87,23 +87,6 @@ export default async function handler(req, res) {
           if (!resolvedClientSheetId && supaCtx.clientSheetId) resolvedClientSheetId = supaCtx.clientSheetId;
           if (!resolvedMasterSheetId && supaCtx.masterSheetId) resolvedMasterSheetId = supaCtx.masterSheetId;
         }
-        if ((!resolvedMasterSheetId || !resolvedClientSheetId) && !(await isSupabaseControlPlaneActive())) {
-          const sheets = await getSheetsClient();
-          const resp = await sheets.spreadsheets.values.get({
-            spreadsheetId: DEFAULT_AC_SHEET_ID,
-            range: "AutoUpdates!A2:N500"
-          });
-          const rows = resp.data.values || [];
-          const match = rows.find(r => matchesClientName(r[0], resolvedClientName));
-          if (match) {
-            if (!resolvedClientSheetId && match[11]) {
-              resolvedClientSheetId = extractSheetIdFromUrl(match[11]) || String(match[11]).trim();
-            }
-            if (!resolvedMasterSheetId && match[12]) {
-              resolvedMasterSheetId = extractSheetIdFromUrl(match[12]) || String(match[12]).trim();
-            }
-          }
-        }
       } catch (lookupErr) {
         console.warn("⚠️ QuickBooks Connect: Note resolving sheet IDs:", lookupErr.message);
       }

@@ -66,16 +66,21 @@ function makeMockRes() {
 test("Cat13.1 (Jobs C2, C3, C5, C9, H5, H6, H8, H10, H11, M2, M10): updateJobFieldDirect & updateJobFieldsDirect JC/slotless/Retainer/series/formula parity", async () => {
   const f = buildPureRelationalPhase9TenantFixture();
 
-  // Configure custom client tolerances on pulse_master_sync_configs so M10 is proven via clientName/clientId
+  // Configure custom client tolerances on tenant_key_info so M10 is proven via clientName/clientId
+  f.tables.tenant_key_info[0].automation_config = {
+    ...(f.tables.tenant_key_info[0].automation_config || {}),
+    invoices: {
+      ...(f.tables.tenant_key_info[0].automation_config?.invoices || {}),
+      defaultRetainerInvoiceDate: "28",
+      defaultDaysToPay: "45",
+    },
+  };
   f.tables.pulse_master_sync_configs = [
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      data_chg_alert_grid: Array.from({ length: 55 }, () => Array(5).fill("")),
     },
   ];
-  f.tables.pulse_master_sync_configs[0].data_chg_alert_grid[50][1] = 28; // B51 retainer invoice day
-  f.tables.pulse_master_sync_configs[0].data_chg_alert_grid[51][1] = 45; // B52 default daysToPay = 45
 
   // Add JobCosting Confirmed job at row 6 with explicit contractor costs (K = 400) & custom_formulas
   const jcJobId = makeSyntheticUuid(93001);

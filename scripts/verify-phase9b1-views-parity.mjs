@@ -203,7 +203,7 @@ async function run() {
   const sheets = await getSheetsClient();
   const { data: allClients, error } = await sb
     .from("clients")
-    .select("id, client_name, client_sheet_id, master_sheet_id, normalized_key, grid_storage_retired")
+    .select("id, client_name, client_sheet_id, master_sheet_id, normalized_key")
     .order("client_name", { ascending: true });
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
@@ -374,7 +374,7 @@ async function run() {
           client: c.client_name,
           view: label,
           diffs: diffs.length,
-          status: pass ? (c.grid_storage_retired ? "PASS (pure-rel)" : "PASS") : "FAIL",
+          status: pass ? "PASS (pure-rel)" : "FAIL",
           firstDiff: firstReason,
         });
       } catch (err) {

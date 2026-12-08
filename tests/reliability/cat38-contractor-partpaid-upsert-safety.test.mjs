@@ -30,7 +30,11 @@ const {
   resolveSupabaseSheetContext,
   invalidateSheetContextCache,
 } = await import("../../services/masterEngineService.js");
-const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+const {
+  extractTypedKeyInfoFromGrids,
+  invalidateTenantKeyInfoCache,
+  patchMasterGridsFromTenantKeyInfo,
+} = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const { invalidateClientRelationalMasterCache, buildMasterComparisonSeedGridsFromBundle } = await import("../../services/relationalMasterService.js");
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
@@ -57,6 +61,7 @@ function buildMasterSeedsForDir() {
 
   const alert = Array.from({ length: 120 }, () => new Array(68).fill(""));
   alert[100][1] = "All";
+  alert[101][1] = "All";
   alert[110][0] = "Missing cost?";
   alert[110][1] = "Include";
   alert[110][7] = "Create";
@@ -147,8 +152,6 @@ function setupStrictHarness(fixture, { sheetBridgeMode = "off", stage3Mode = "pu
 
   tables.clients = (tables.clients || []).map((c) => ({
     ...c,
-    sheet_bridge_mode: sheetBridgeMode,
-    stage3_automator_mode: stage3Mode,
     metadata: {
       ...(c.metadata || {}),
       stage1_read_mode: "pure_entity",
@@ -158,12 +161,20 @@ function setupStrictHarness(fixture, { sheetBridgeMode = "off", stage3Mode = "pu
     },
   }));
   tables.pulse_client_tab_blueprints = [];
+  if (tables.tenant_key_info?.[0]) {
+    tables.tenant_key_info[0] = extractTypedKeyInfoFromGrids({
+      clientId: fixture.clientId,
+      clientName: fixture.clientName,
+      normalizedKey: tables.tenant_key_info[0].normalized_key,
+      masterKeyInfoGrid: seeds.keyInfo,
+      dataChgAlertGrid: seeds.alert,
+      existingTenantKeyInfo: tables.tenant_key_info[0],
+    });
+  }
   tables.pulse_master_sync_configs = [
     {
       client_id: fixture.clientId,
       client_name: fixture.clientName,
-      master_key_info_grid: seeds.keyInfo,
-      data_chg_alert_grid: seeds.alert,
       jnl_headers: seeds.jnlHeaders,
       jnl_app_list_meta: { headerRows: seeds.jnlAppRows.slice(0, 3), dashHeaderRows: seeds.dirDashRows },
       dir_comp_controls: { headerRows: seeds.dirComp.slice(0, 5) },
@@ -447,7 +458,7 @@ test("Cat38.1 multi-tranche part-paid contractor bill resolves without 21000 ups
       confCalcsGrid: [],
       outgoingsGrid: [],
       outgNotesGrid: [],
-      keyInfoGrid: repoAfter.masterBundle.config.master_key_info_grid,
+      keyInfoGrid: patchMasterGridsFromTenantKeyInfo(repoAfter.tenantKeyInfo).masterKeyInfoGrid,
       jnlAppListSeed: seeds.JnlAppList,
       dirDashListSeed: seeds.DirDashList,
       dirCompSeed: seeds.DirComp,

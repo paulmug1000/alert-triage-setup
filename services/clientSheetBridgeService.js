@@ -86,6 +86,7 @@ async function loadBridgeProjectedTabRecord_(
     valuesOnly = false,
     preloadedDirectBatch = null,
     fallbackDeliveredD81 = undefined,
+    keyInfoBaselineGrid = null,
   } = {}
 ) {
   const codecMode = resolveBridgeCodecMode_(ctx);
@@ -97,6 +98,7 @@ async function loadBridgeProjectedTabRecord_(
       includeNotes,
       valuesOnly,
       fallbackDeliveredD81,
+      keyInfoBaselineGrid,
     });
   }
 
@@ -113,6 +115,7 @@ async function loadBridgeProjectedTabRecord_(
           includeNotes,
           valuesOnly,
           fallbackDeliveredD81,
+          keyInfoBaselineGrid,
         }));
       if (directRec) {
         const diffs = compareBridgeProjectedEditableCells(tabName, legacyRec, directRec, {
@@ -2092,29 +2095,6 @@ export async function loadBaselineRecord_(supabase, ctx, retryOpts = {}) {
     }
   }
 
-  if (!baselinePayload && ctx.clientId) {
-    const { data: cfgData, error: cfgErr } = await withSupabaseBaselineRetry_(
-      () =>
-        supabase
-          .from("pulse_master_sync_configs")
-          .select("sheet_bridge_baseline, updated_at")
-          .eq("client_id", ctx.clientId)
-          .maybeSingle(),
-      `pulse_master_sync_configs baseline read (${ctx.clientName})`,
-      retryOpts
-    );
-    if (!cfgErr && cfgData?.sheet_bridge_baseline && typeof cfgData.sheet_bridge_baseline === "object") {
-      baselinePayload = cfgData.sheet_bridge_baseline;
-      updatedAt = cfgData.updated_at || null;
-    } else if (
-      cfgErr &&
-      !isMissingRelationErr_(cfgErr) &&
-      !/column .* does not exist/i.test(String(cfgErr.message || ""))
-    ) {
-      throw new Error(`pulse_master_sync_configs baseline read failed (${ctx.clientName}): ${cfgErr.message}`);
-    }
-  }
-
   const ng = baselinePayload && typeof baselinePayload === "object" ? baselinePayload : {};
   const topNoteBoundsVer = Number(ng.noteBoundsVersion || 1);
   const tabsOut = createSafeMap_();
@@ -2218,17 +2198,6 @@ export async function saveBaselineRecord_(
       retryOpts
     );
     if (!dedErr) {
-      // Opportunistically clear legacy pulse_master_sync_configs JSONB blob once per client
-      if (!_clearedLegacyBaselineClients.has(ctx.clientId)) {
-        _clearedLegacyBaselineClients.add(ctx.clientId);
-        try {
-          await supabase
-            .from("pulse_master_sync_configs")
-            .update({ sheet_bridge_baseline: null })
-            .eq("client_id", ctx.clientId)
-            .not("sheet_bridge_baseline", "is", null);
-        } catch (_) { }
-      }
       return;
     }
     if (!isMissingRelationErr_(dedErr)) {
@@ -2237,60 +2206,14 @@ export async function saveBaselineRecord_(
     _baselinesTableCache = { checkedAt: Date.now(), ready: false };
   }
 
-  let prevMasterUpdatedAt = null;
-  if (ctx.clientId) {
-    const { data: curSyncMeta } = await supabase
-      .from("pulse_master_sync_configs")
-      .select("updated_at, baseline_at:sheet_bridge_baseline->>updatedAt, prev_master_at:sheet_bridge_baseline->>prevMasterUpdatedAt")
-      .eq("client_id", ctx.clientId)
-      .maybeSingle();
-    if (curSyncMeta?.updated_at) {
-      const uMs = Date.parse(curSyncMeta.updated_at) || 0;
-      const bMs = curSyncMeta.baseline_at ? (Date.parse(curSyncMeta.baseline_at) || 0) : 0;
-      if (!bMs || Math.abs(uMs - bMs) >= 10000) {
-        prevMasterUpdatedAt = curSyncMeta.updated_at;
-      } else {
-        prevMasterUpdatedAt = curSyncMeta.prev_master_at || null;
-      }
-    }
-  }
-
-  const payload = {
-    driveVersion: cleanDriveVer,
-    updatedAt: nowIso,
-    ...(prevMasterUpdatedAt ? { prevMasterUpdatedAt } : {}),
-    noteBoundsVersion: cleanBoundsVer,
-    tabs: compactedTabs,
-  };
-
-  if (!ctx.clientId) {
-    throw new Error(`Cannot save bridge baseline for "${ctx.clientName}": missing clientId.`);
-  }
-  const { error: cfgErr } = await withSupabaseBaselineRetry_(
-    () =>
-      supabase
-        .from("pulse_master_sync_configs")
-        .upsert(
-          {
-            client_id: ctx.clientId,
-            client_name: ctx.clientName,
-            sheet_bridge_baseline: payload,
-          },
-          { onConflict: "client_id" }
-        ),
-    `pulse_master_sync_configs baseline upsert (${ctx.clientName})`,
-    retryOpts
-  );
-  if (cfgErr) {
-    throw new Error(`pulse_master_sync_configs baseline upsert failed: ${cfgErr.message}`);
-  }
+  throw new Error(`pulse_sheet_bridge_baselines table is unavailable for "${ctx.clientName}".`);
 }
 
 async function updateClientBridgeState_(supabase, clientName, patchState = {}, newLogEntry = null, overrideMode = undefined) {
   if (!supabase || !clientName) return null;
   const { data: curRow } = await supabase
     .from("clients")
-    .select("id, metadata, client_mode")
+    .select("id, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (!curRow) return null;
@@ -4181,6 +4104,7 @@ export async function checkAndSyncClientSheetBridge(
             {
               includeNotes: true,
               fallbackDeliveredD81: baseline.tabs?.Delivered?.values?.[80]?.[3],
+              keyInfoBaselineGrid: baseline.tabs?.KeyInfo?.values || null,
             }
           ).catch((projErr) => {
             if (isDirectSqlCodec) throw projErr;
@@ -4265,6 +4189,7 @@ export async function checkAndSyncClientSheetBridge(
               includeNotes: true,
               preloadedDirectBatch,
               fallbackDeliveredD81: baseline.tabs?.Delivered?.values?.[80]?.[3],
+              keyInfoBaselineGrid: baseline.tabs?.KeyInfo?.values || null,
             }).catch(() => null);
         if (!supaRec) continue;
         mergedRevByTab[tabName] = hasFreshPreload
@@ -5060,26 +4985,16 @@ export async function setClientSheetBridgeMode(sheets, clientName, targetMode) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  let { data: clientRow, error } = await supabase
+  const { data: clientRow, error } = await supabase
     .from("clients")
-    .select("id, client_name, client_mode, client_compute_mode, phase9_calc_mode, client_sheet_id, grid_storage_retired, metadata")
+    .select("id, client_name, client_sheet_id, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
-  if (error && /client_compute_mode|phase9_calc_mode/i.test(String(error.message || ""))) {
-    ({ data: clientRow, error } = await supabase
-      .from("clients")
-      .select("id, client_name, client_mode, client_sheet_id, grid_storage_retired, metadata")
-      .eq("client_name", clientName)
-      .maybeSingle());
-  }
   if (error || !clientRow) throw new Error(`Client "${clientName}" not found.`);
 
-  const phase9Mode = String(clientRow.phase9_calc_mode || clientRow.metadata?.phase9_calc_mode || "blueprint_ast").trim().toLowerCase();
+  const phase9Mode = "pure_relational";
 
   if (cleanMode !== "off") {
-    if (clientRow.client_mode !== "supabase") {
-      throw new Error(`Enable Client Portal Supabase engine (Step 5) for "${clientName}" before enabling the Google Sheet bridge.`);
-    }
     if (!clientRow.client_sheet_id || isVirtualSupabaseSheetId(clientRow.client_sheet_id)) {
       throw new Error(`"${clientName}" has no Google Client Sheet linked for bidirectional syncing.`);
     }
@@ -5097,11 +5012,11 @@ export async function setClientSheetBridgeMode(sheets, clientName, targetMode) {
         clientId: clientRow.id,
         clientName: clientRow.client_name,
         clientSheetId: clientRow.client_sheet_id,
-        clientMode: clientRow.client_mode,
-        gridStorageRetired: Boolean(clientRow.grid_storage_retired),
-        clientComputeMode: String(clientRow.client_compute_mode || clientRow.metadata?.client_compute_mode || "grid_gas").trim().toLowerCase(),
+        clientMode: "supabase",
+        gridStorageRetired: true,
+        clientComputeMode: "native",
         phase9CalcMode: phase9Mode,
-        bridgeCodecMode: String(clientRow.metadata?.bridge_codec_mode || "legacy_virtual").trim().toLowerCase(),
+        bridgeCodecMode: "direct_sql",
       };
     const prevBridgeMode = String(clientRow.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
     const existingBase = await loadBaselineRecord_(supabase, ctx);
@@ -5206,16 +5121,10 @@ export async function setClientBridgeCodecMode(clientName, targetCodecMode) {
     bridge_codec_mode: cleanMode,
   };
 
-  let { error: upErr } = await supabase
+  const { error: upErr } = await supabase
     .from("clients")
-    .update({ bridge_codec_mode: cleanMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", clientRow.id);
-  if (upErr && /bridge_codec_mode/i.test(String(upErr.message || ""))) {
-    ({ error: upErr } = await supabase
-      .from("clients")
-      .update({ metadata: nextMeta })
-      .eq("id", clientRow.id));
-  }
   if (upErr) throw new Error(`Failed updating bridge_codec_mode for "${clientRow.client_name}": ${upErr.message}`);
 
   invalidateSheetContextCache();
@@ -5241,9 +5150,8 @@ export async function runScheduledSheetBridgeSweep() {
 
   const { data: clients, error } = await supabase
     .from("clients")
-    .select("client_name, status, client_mode, client_sheet_id, metadata")
-    .eq("status", "live")
-    .eq("client_mode", "supabase");
+    .select("client_name, status, client_sheet_id, metadata")
+    .eq("status", "live");
   if (error || !Array.isArray(clients) || clients.length === 0) {
     return { checked: 0, synced: 0 };
   }
@@ -5440,6 +5348,7 @@ export async function pushSupabaseClientToSheet(clientName) {
       ? await projectRelationalTabsForBridge(ctx, BRIDGE_ALL_SYNCED_TABS, {
           includeNotes: true,
           fallbackDeliveredD81: existingPushBase?.tabs?.Delivered?.values?.[80]?.[3],
+          keyInfoBaselineGrid: existingPushBase?.tabs?.KeyInfo?.values || null,
         })
       : null;
 
@@ -6120,24 +6029,14 @@ export async function verifyBridgedClientsParity({
 
   let query = supabase
     .from("clients")
-    .select("id, client_name, status, master_mode, client_mode, jobs_mode, inputs_mode, client_compute_mode, master_compute_mode, client_sheet_id, master_sheet_id, metadata")
+    .select("id, client_name, status, client_sheet_id, master_sheet_id, metadata")
     .order("client_name", { ascending: true });
 
   if (clientName) {
     query = query.eq("client_name", String(clientName).trim());
   }
 
-  let { data: rows, error } = await query;
-  if (error && (String(error.message || "").includes("client_compute_mode") || String(error.message || "").includes("master_compute_mode"))) {
-    let fbQuery = supabase
-      .from("clients")
-      .select("id, client_name, status, master_mode, client_mode, jobs_mode, inputs_mode, client_sheet_id, master_sheet_id, metadata")
-      .order("client_name", { ascending: true });
-    if (clientName) {
-      fbQuery = fbQuery.eq("client_name", String(clientName).trim());
-    }
-    ({ data: rows, error } = await fbQuery);
-  }
+  const { data: rows, error } = await query;
   if (error) throw new Error(`Could not query clients: ${error.message}`);
 
   const targets = (rows || []).filter((c) => {
@@ -6167,11 +6066,11 @@ export async function verifyBridgedClientsParity({
             clientName: c.client_name,
             clientSheetId: c.client_sheet_id,
             masterSheetId: c.master_sheet_id,
-            clientMode: c.client_mode,
-            masterMode: c.master_mode,
-            clientComputeMode: String(c.client_compute_mode || c.metadata?.client_compute_mode || "grid_gas").trim().toLowerCase(),
-            masterComputeMode: String(c.master_compute_mode || c.metadata?.master_compute_mode || "grid_gas").trim().toLowerCase(),
-            bridgeCodecMode: String(c.metadata?.bridge_codec_mode || "legacy_virtual").trim().toLowerCase(),
+            clientMode: "supabase",
+            masterMode: "supabase",
+            clientComputeMode: "native",
+            masterComputeMode: "native",
+            bridgeCodecMode: "direct_sql",
           };
 
         const loadParityHeadlines_ = async () => {
@@ -6190,14 +6089,12 @@ export async function verifyBridgedClientsParity({
 
         try {
           if (!isBridgedTarget) {
-            const relJobsMode = String(c.jobs_mode || c.metadata?.jobs_mode || "grid").toLowerCase();
-            const relInputsMode = String(c.inputs_mode || c.metadata?.inputs_mode || "grid").toLowerCase();
             const [[supaDash, supaYear0, supaCash], relParity, relInputsParity] = await Promise.all([
               loadParityHeadlines_(),
-              !skipRelationalSummary && relJobsMode === "relational"
+              !skipRelationalSummary
                 ? verifyRelationalJobsParity({ clientName: c.client_name, source: "db" }).catch(() => null)
                 : Promise.resolve(null),
-              !skipRelationalSummary && relInputsMode === "relational"
+              !skipRelationalSummary
                 ? verifyRelationalInputsParity({ clientName: c.client_name, source: "db" }).catch(() => null)
                 : Promise.resolve(null),
             ]);

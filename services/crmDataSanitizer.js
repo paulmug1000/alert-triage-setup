@@ -785,20 +785,38 @@ export function buildExistingPulseJobsByCode({ confCalcsGrid = [], pipeCalcsGrid
   return { confirmedByCode, pipelineByCode };
 }
 
-export function extractCrmSanitizerTenantConfig({ keyInfoGrid = [], dataChgAlertGrid = [], todaySerial = null } = {}) {
+export function extractCrmSanitizerTenantConfig({ tki = null, tenantKeyInfo = null, keyInfoGrid = [], dataChgAlertGrid = [], todaySerial = null } = {}) {
+  const effectiveTki = tenantKeyInfo || tki || null;
   const getCell = (grid, r0, c0) =>
     Array.isArray(grid) && Array.isArray(grid[r0]) ? (grid[r0][c0] ?? "") : "";
   const isIgn = (r0, c0) => String(getCell(dataChgAlertGrid, r0, c0) || "").trim().toLowerCase() === "ignore";
 
-  const crmTool = String(getCell(keyInfoGrid, 7, 16) || "").trim() || "CRM";
-  const crmDrives = String(getCell(keyInfoGrid, 8, 16) || "").trim();
-  const copyToConfEnabled = String(getCell(dataChgAlertGrid, 81, 1) || "").trim().toLowerCase() === "yes";
-  const rightDatesIgnored = isIgn(76, 4); // DataChgAlert!E77
-  const confirmedStartIgnored = isIgn(63, 4) && rightDatesIgnored; // DataChgAlert!E64 & E77
-  const confirmedEndIgnored = isIgn(64, 4) && rightDatesIgnored; // DataChgAlert!E65 & E77
+  const hasAutoCrm = Boolean(effectiveTki?.automation_config?.crm);
+  const crmTool = String(effectiveTki?.crm_tool || getCell(keyInfoGrid, 7, 16) || "").trim() || "CRM";
+  const crmDrives = String(effectiveTki?.crm_drives || getCell(keyInfoGrid, 8, 16) || "").trim();
+  const copyToConfEnabled = hasAutoCrm
+    ? String(effectiveTki.automation_config.crm.pipelineAddJobsToConf || "").trim().toLowerCase() === "yes"
+    : String(getCell(dataChgAlertGrid, 81, 1) || "").trim().toLowerCase() === "yes";
+
+  let rightDatesIgnored;
+  let confirmedStartIgnored;
+  let confirmedEndIgnored;
+  if (effectiveTki?.automation_config?.crm?.rules) {
+    const rules = effectiveTki.automation_config.crm.rules;
+    const ruleIgn = (arr, idx) => String(arr?.[idx]?.gasAction || "").trim().toLowerCase() === "ignore";
+    rightDatesIgnored = ruleIgn(rules.crmConf, 5); // DataChgAlert!E77
+    confirmedStartIgnored = ruleIgn(rules.dashConf, 5) && rightDatesIgnored; // E64 & E77
+    confirmedEndIgnored = ruleIgn(rules.dashConf, 6) && rightDatesIgnored; // E65 & E77
+  } else {
+    rightDatesIgnored = isIgn(76, 4); // DataChgAlert!E77
+    confirmedStartIgnored = isIgn(63, 4) && rightDatesIgnored; // DataChgAlert!E64 & E77
+    confirmedEndIgnored = isIgn(64, 4) && rightDatesIgnored; // DataChgAlert!E65 & E77
+  }
 
   const effToday = Number.isFinite(Number(todaySerial)) ? Number(todaySerial) : todaySerialLondon();
-  const rawB55 = getCell(dataChgAlertGrid, 54, 1); // DataChgAlert!B55
+  const rawB55 = hasAutoCrm
+    ? (effectiveTki.automation_config.crm.monthsToCompare ?? "")
+    : getCell(dataChgAlertGrid, 54, 1); // DataChgAlert!B55
   let lookbackCutoffSerial = null;
   if (!isBlankValue_(rawB55)) {
     const b55Str = String(rawB55).trim().toLowerCase();

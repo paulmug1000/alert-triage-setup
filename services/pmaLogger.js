@@ -1,58 +1,15 @@
-import { withRetry } from "./sheetsClient.js";
 import { redisClient } from "./redisClient.js";
-import { parseLogDate, formatRelativeTime, isWithin30Days, appendLiveActivityToCache } from "./activityService.js";
+import { formatRelativeTime, appendLiveActivityToCache } from "./activityService.js";
 import { escapeIlikeExact } from "../utils/helpers.js";
 import {
   getSupabaseAdmin,
   isSupabaseConfigured,
   isSupabaseControlPlaneActive,
-  shouldDualWriteLegacyControlPlaneSheets,
 } from "./supabaseClient.js";
 
 export const DEFAULT_AC_SHEET_ID = "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
 export const PMA_ACTIVITY_LOG_TAB = "PmaActivityLog";
 const REDIS_ACTIVITY_PREFIX = "pulse:activity:";
-
-/**
- * Ensure PmaActivityLog tab exists on Automation Commander with correct headers
- */
-export async function ensurePmaActivityLogTab(sheets, automationCommanderSheetId = DEFAULT_AC_SHEET_ID) {
-  const acId = automationCommanderSheetId || DEFAULT_AC_SHEET_ID;
-  try {
-    const meta = await sheets.spreadsheets.get({
-      spreadsheetId: acId,
-      fields: "sheets.properties.title"
-    });
-    const exists = meta.data.sheets?.some(s => s.properties?.title === PMA_ACTIVITY_LOG_TAB);
-    if (!exists) {
-      await sheets.spreadsheets.batchUpdate({
-        spreadsheetId: acId,
-        requestBody: {
-          requests: [
-            {
-              addSheet: {
-                properties: {
-                  title: PMA_ACTIVITY_LOG_TAB,
-                  gridProperties: { rowCount: 1000, columnCount: 10 }
-                }
-              }
-            }
-          ]
-        }
-      });
-      await sheets.spreadsheets.values.update({
-        spreadsheetId: acId,
-        range: `${PMA_ACTIVITY_LOG_TAB}!A1:G1`,
-        valueInputOption: "RAW",
-        requestBody: {
-          values: [["Timestamp", "Client", "Category", "Action", "Summary", "Details", "User"]]
-        }
-      });
-    }
-  } catch (err) {
-    console.warn(`⚠️ Could not ensure ${PMA_ACTIVITY_LOG_TAB} tab:`, err.message);
-  }
-}
 
 /**
  * Log an activity event performed inside Pulse Management Area (PMA)
@@ -115,33 +72,6 @@ export async function logPmaActivity(sheetsOrOptions, maybeOptions = {}) {
       }
     }
 
-    const appendToSheet = async () => {
-      if (!sheets) {
-        const { getSheetsClient } = await import("./sheetsClient.js");
-        sheets = await getSheetsClient();
-      }
-      await withRetry(() =>
-        sheets.spreadsheets.values.append({
-          spreadsheetId: acId,
-          range: `${PMA_ACTIVITY_LOG_TAB}!A:G`,
-          valueInputOption: "RAW",
-          requestBody: {
-            values: [[nowISO, cleanClient, cleanCategory, cleanAction, cleanSummary, detailsStr, cleanUser]],
-          },
-        })
-      );
-    };
-
-    // 1. Append row to Automation Commander only if legacy mode or explicit dual-write enabled
-    const supaActive = await isSupabaseControlPlaneActive();
-    if (!supaActive || shouldDualWriteLegacyControlPlaneSheets()) {
-      if (supaActive) {
-        appendToSheet().catch(e => console.warn("⚠️ Background PmaActivityLog mirror warning:", e.message));
-      } else {
-        await appendToSheet();
-      }
-    }
-
     console.log(`📝 [PMA Log] ${cleanCategory} (${cleanClient || "All"}): ${cleanAction} - ${cleanSummary}`);
 
     // 2. Non-destructively prepend new event to Redis cache so fresh event is visible immediately
@@ -177,7 +107,7 @@ export async function logPmaActivity(sheetsOrOptions, maybeOptions = {}) {
 /**
  * Fetch and parse PMA Activity logs from Automation Commander
  */
-export async function fetchPmaActivity(sheets, automationCommanderSheetId = DEFAULT_AC_SHEET_ID, targetClientName = null) {
+export async function fetchPmaActivity(_sheets, _automationCommanderSheetId = DEFAULT_AC_SHEET_ID, targetClientName = null) {
   if (await isSupabaseControlPlaneActive()) {
     try {
       const sb = getSupabaseAdmin();
@@ -239,81 +169,9 @@ export async function fetchPmaActivity(sheets, automationCommanderSheetId = DEFA
         });
       }
     } catch (sbErr) {
-      console.warn("⚠️ Supabase fetchPmaActivity fallback to sheet:", sbErr.message);
+      console.warn("⚠️ Supabase fetchPmaActivity error:", sbErr.message);
     }
   }
 
-  const acId = automationCommanderSheetId || DEFAULT_AC_SHEET_ID;
-  try {
-    const resp = await withRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: acId,
-        range: `${PMA_ACTIVITY_LOG_TAB}!A2:G2000`,
-        valueRenderOption: "FORMATTED_VALUE"
-      })
-    );
-
-    const rows = resp.data.values || [];
-    const events = [];
-
-    rows.forEach((row, idx) => {
-      const rawTimestamp = row[0];
-      const client = String(row[1] || "").trim();
-      const category = String(row[2] || "PMA").trim().toUpperCase();
-      const action = String(row[3] || "").trim();
-      const summary = String(row[4] || "").trim();
-      const rawDetails = String(row[5] || "").trim();
-      const user = String(row[6] || "PMA Admin").trim();
-
-      if (!rawTimestamp || !summary) return;
-
-      // Filter by targetClient if specified
-      if (targetClientName && targetClientName !== "ALL") {
-        if (!client || client.toLowerCase() !== targetClientName.toLowerCase()) {
-          return;
-        }
-      }
-
-      const date = parseLogDate(rawTimestamp);
-      if (!date || !isWithin30Days(date)) return;
-
-      let structuredDetails = {};
-      try {
-        if (rawDetails.startsWith("{") || rawDetails.startsWith("[")) {
-          structuredDetails = JSON.parse(rawDetails);
-        } else {
-          structuredDetails = { raw: rawDetails };
-        }
-      } catch {
-        structuredDetails = { raw: rawDetails };
-      }
-
-      // Add common metadata to structuredDetails
-      structuredDetails.pmaAction = action;
-      structuredDetails.pmaUser = user;
-      structuredDetails.pmaTimestamp = rawTimestamp;
-
-      events.push({
-        id: `pma_${date.getTime()}_${client.replace(/\s+/g, "_")}_${idx}`,
-        timestamp: rawTimestamp,
-        timestampMs: date.getTime(),
-        relativeTime: formatRelativeTime(date),
-        clientName: client,
-        category,
-        source: "PMA",
-        action,
-        summary,
-        structuredDetails,
-        userEmail: user,
-        author: user,
-        isRoutine: false,
-        rawDetails: rawDetails ? `${summary}\n\nDetails: ${rawDetails}` : summary
-      });
-    });
-
-    return events;
-  } catch (err) {
-    console.warn(`⚠️ Could not fetch ${PMA_ACTIVITY_LOG_TAB}:`, err.message);
-    return [];
-  }
+  return [];
 }

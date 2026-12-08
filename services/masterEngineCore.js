@@ -18,14 +18,6 @@ export const STAGE2_TABLES = [
   { name: "bank_recon_learning_map", label: "Bank recon category learning map" },
 ];
 
-const STAGE4_TABLES = [
-  { name: "client_jobs", label: "Confirmed & Pipeline jobs" },
-  { name: "client_outgoings", label: "Overhead & Direct cost forecasts (Outgoings)" },
-  { name: "client_salaries", label: "Staff salaries & roles (Salaries)" },
-  { name: "client_budgets_and_targets", label: "Budgets & NB targets (Budget / NBtoFind)" },
-  { name: "client_cash_balances", label: "Actual & forecast cash balances (Cash)" },
-];
-
 export const PAUSED_STAGE2_MIRROR_TABLES = new Set();
 
 export const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
@@ -488,7 +480,7 @@ export function invalidateMasterEngineCache(clientName = null, sheetRole = null,
  */
 export function isVirtualSupabaseSheetId(id) {
   const s = String(id || "").trim();
-  return !s || s.startsWith("sb-");
+  return !s || s.startsWith("sb-") || s.startsWith("supabase::");
 }
 
 export function patchGridCell_(grid, r0, c0, val) {
@@ -515,82 +507,7 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
         try {
           let { data, error } = await supabase
             .from("clients")
-            .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, phase9_calc_mode, bridge_codec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
-          if (error && String(error.message || "").includes("bridge_codec_mode")) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, phase9_calc_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && String(error.message || "").includes("phase9_calc_mode")) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && String(error.message || "").includes("phase8_mode")) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && String(error.message || "").includes("automator_exec_mode")) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && String(error.message || "").includes("calc_exec_mode")) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && String(error.message || "").includes("proactive_exec_mode")) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && (String(error.message || "").includes("comparison_exec_mode") || String(error.message || "").includes("jobs_write_mode"))) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && String(error.message || "").includes("grid_storage_retired")) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && String(error.message || "").includes("sync_orchestrator_mode")) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && (String(error.message || "").includes("client_compute_mode") || String(error.message || "").includes("master_compute_mode") || String(error.message || "").includes("connector_pull_mode"))) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && (String(error.message || "").includes("financials_mode") || String(error.message || "").includes("financials_read_mode"))) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && (String(error.message || "").includes("recon_mode") || String(error.message || "").includes("recon_read_mode"))) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && (String(error.message || "").includes("master_ingestion_mode") || String(error.message || "").includes("master_read_mode"))) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && (String(error.message || "").includes("inputs_mode") || String(error.message || "").includes("jobs_read_mode"))) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, jobs_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
-          if (error && String(error.message || "").includes("jobs_mode")) {
-            ({ data, error } = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, master_mode, client_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata"));
-          }
+            .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
           if (!error && Array.isArray(data)) {
             const bySheetId = new Map();
             const byClientName = new Map();
@@ -599,72 +516,44 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
               const cId =
                 extractSheetIdFromUrl(row.client_sheet_id) ||
                 String(row.client_sheet_id || "").trim() ||
-                (row.client_mode === "supabase" && normKey ? `sb-client-${normKey}` : "");
+                (normKey ? `sb-client-${normKey}` : "");
               const mId =
                 extractSheetIdFromUrl(row.master_sheet_id) ||
                 String(row.master_sheet_id || "").trim() ||
-                (row.master_mode === "supabase" && normKey ? `sb-master-${normKey}` : "");
+                (normKey ? `sb-master-${normKey}` : "");
               const rId =
                 extractSheetIdFromUrl(row.recon_sheet_id) ||
                 String(row.recon_sheet_id || "").trim() ||
-                ((row.metadata?.reconMode === "supabase" || row.master_mode === "supabase") && normKey
-                  ? `sb-recon-${normKey}`
-                  : "");
+                (normKey ? `sb-recon-${normKey}` : "");
               const entry = {
                 clientId: row.id,
                 clientName: row.client_name,
                 normalizedKey: normKey,
-                masterMode: row.master_mode || "sheet",
-                clientMode: row.client_mode || "sheet",
-                jobsMode: String(row.jobs_mode || row.metadata?.jobs_mode || "grid").trim().toLowerCase() === "relational"
-                  ? "relational"
-                  : "grid",
-                jobsReadMode: String(row.jobs_read_mode || row.metadata?.jobs_read_mode || "grid").trim().toLowerCase() === "relational"
-                  ? "relational"
-                  : "grid",
-                inputsMode: String(row.inputs_mode || row.metadata?.inputs_mode || "grid").trim().toLowerCase() === "relational"
-                  ? "relational"
-                  : "grid",
-                inputsReadMode: String(row.inputs_read_mode || row.metadata?.inputs_read_mode || "grid").trim().toLowerCase() === "relational"
-                  ? "relational"
-                  : "grid",
-                masterIngestionMode: String(row.master_ingestion_mode || row.metadata?.master_ingestion_mode || "grid").trim().toLowerCase() === "relational"
-                  ? "relational"
-                  : "grid",
-                masterReadMode: String(row.master_read_mode || row.metadata?.master_read_mode || "grid").trim().toLowerCase() === "relational"
-                  ? "relational"
-                  : "grid",
-                reconMode: String(row.recon_mode || row.metadata?.recon_mode || "grid").trim().toLowerCase() === "relational"
-                  ? "relational"
-                  : "grid",
-                reconReadMode: String(row.recon_read_mode || row.metadata?.recon_read_mode || "grid").trim().toLowerCase() === "relational"
-                  ? "relational"
-                  : "grid",
-                financialsMode: String(row.financials_mode || row.metadata?.financials_mode || "grid").trim().toLowerCase() === "relational"
-                  ? "relational"
-                  : "grid",
-                financialsReadMode: String(row.financials_read_mode || row.metadata?.financials_read_mode || "grid").trim().toLowerCase() === "relational"
-                  ? "relational"
-                  : "grid",
-                clientComputeMode: String(row.client_compute_mode || row.metadata?.client_compute_mode || "grid_gas").trim().toLowerCase(),
-                masterComputeMode: String(row.master_compute_mode || row.metadata?.master_compute_mode || "grid_gas").trim().toLowerCase(),
-                connectorPullMode: String(row.connector_pull_mode || row.metadata?.connector_pull_mode || "grid_gas").trim().toLowerCase(),
-                syncOrchestratorMode: String(row.sync_orchestrator_mode || row.metadata?.sync_orchestrator_mode || "grid_gas").trim().toLowerCase(),
-                gridStorageRetired: Boolean(row.grid_storage_retired),
-                comparisonExecMode: String(row.comparison_exec_mode || row.metadata?.comparison_exec_mode || "grid_virtual").trim().toLowerCase(),
-                jobsWriteMode: String(row.jobs_write_mode || row.metadata?.jobs_write_mode || "grid_virtual").trim().toLowerCase(),
-                proactiveExecMode: String(row.proactive_exec_mode || row.metadata?.proactive_exec_mode || "grid_virtual").trim().toLowerCase(),
-                calcExecMode: String(row.calc_exec_mode || row.metadata?.calc_exec_mode || "grid_virtual").trim().toLowerCase(),
-                automatorExecMode: String(row.automator_exec_mode || row.metadata?.automator_exec_mode || "native").trim().toLowerCase(),
-                phase8Mode: String(row.phase8_mode || row.metadata?.phase8_mode || "legacy_hybrid").trim().toLowerCase(),
-                phase9CalcMode: (() => {
-                  const m = String(row.phase9_calc_mode || row.metadata?.phase9_calc_mode || (row.client_mode === "supabase" ? "pure_relational" : "blueprint_ast")).trim().toLowerCase();
-                  return m === "pure_relational" || m === "shadow" || m === "blueprint_ast" ? m : "pure_relational";
-                })(),
-                bridgeCodecMode: (() => {
-                  const m = String(row.bridge_codec_mode || row.metadata?.bridge_codec_mode || (row.client_mode === "supabase" ? "direct_sql" : "legacy_virtual")).trim().toLowerCase();
-                  return m === "direct_sql" || m === "shadow" || m === "legacy_virtual" ? m : "direct_sql";
-                })(),
+                masterMode: "supabase",
+                clientMode: "supabase",
+                jobsMode: "relational",
+                jobsReadMode: "relational",
+                inputsMode: "relational",
+                inputsReadMode: "relational",
+                masterIngestionMode: "relational",
+                masterReadMode: "relational",
+                reconMode: "relational",
+                reconReadMode: "relational",
+                financialsMode: "relational",
+                financialsReadMode: "relational",
+                clientComputeMode: "native",
+                masterComputeMode: "native",
+                connectorPullMode: "native",
+                syncOrchestratorMode: "native",
+                gridStorageRetired: true,
+                comparisonExecMode: "relational",
+                jobsWriteMode: "relational_direct",
+                proactiveExecMode: "relational",
+                calcExecMode: "relational",
+                automatorExecMode: "native",
+                phase8Mode: "pure_relational",
+                phase9CalcMode: "pure_relational",
+                bridgeCodecMode: "direct_sql",
                 stage1ReadMode: resolveStage1ReadMode_(row),
                 stage2WriteMode: resolveStage2WriteMode_(row),
                 stage3AutomatorMode: resolveStage3AutomatorMode_(row),
@@ -680,13 +569,9 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
               if (rId) bySheetId.set(rId, { ...entry, sheetRole: "recon" });
               if (cId) bySheetId.set(cId, { ...entry, sheetRole: "client" });
               if (normKey) {
-                if (row.client_mode === "supabase") {
-                  bySheetId.set(`sb-client-${normKey}`, { ...entry, sheetRole: "client" });
-                }
-                if (row.master_mode === "supabase") {
-                  bySheetId.set(`sb-master-${normKey}`, { ...entry, sheetRole: "master" });
-                  bySheetId.set(`sb-recon-${normKey}`, { ...entry, sheetRole: "recon" });
-                }
+                bySheetId.set(`sb-client-${normKey}`, { ...entry, sheetRole: "client" });
+                bySheetId.set(`sb-master-${normKey}`, { ...entry, sheetRole: "master" });
+                bySheetId.set(`sb-recon-${normKey}`, { ...entry, sheetRole: "recon" });
               }
             }
             _sheetContextCache = {
@@ -2365,22 +2250,22 @@ export async function saveVirtualTabGrid_(
       invalidateClientNativeMasterCompCache,
       computeAndPersistNativeMasterComparisons,
     } = await import("./nativeMasterComparisonService.js");
-    if (
-      tabName === "KeyInfo" ||
-      tabName === "DataChgAlert" ||
+    if (tabName === "KeyInfo") {
+      await syncStructuredKeyInfoFromGrid_(ctx, valuesGrid).catch((e) =>
+        console.warn("[masterEngineService] KeyInfo relational sync warning:", e.message)
+      );
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+    } else if (tabName === "DataChgAlert") {
+      await syncStructuredKeyInfoFromGrid_(ctx, null, { dataChgAlertGrid: valuesGrid }).catch((e) =>
+        console.warn("[masterEngineService] DataChgAlert relational sync warning:", e.message)
+      );
+      invalidateClientNativeMasterCompCache(ctx.clientName);
+    } else if (
       tabName === "PLAdds" ||
       Object.prototype.hasOwnProperty.call(MASTER_COMP_TYPE_BY_TAB, tabName)
     ) {
       await syncMasterContextGridsToConfig(ctx, { [tabName]: compactedValues });
-      if (tabName === "KeyInfo") {
-        await syncStructuredKeyInfoFromGrid_(ctx, valuesGrid).catch((e) =>
-          console.warn("[masterEngineService] KeyInfo relational sync warning:", e.message)
-        );
-      } else if (tabName === "DataChgAlert") {
-        await syncStructuredKeyInfoFromGrid_(ctx, null, { dataChgAlertGrid: valuesGrid }).catch((e) =>
-          console.warn("[masterEngineService] DataChgAlert relational sync warning:", e.message)
-        );
-      } else if (tabName === "TimeComp" && ctx.masterIngestionMode === "relational") {
+      if (tabName === "TimeComp" && ctx.masterIngestionMode === "relational") {
         const { reconcileClientMasterIngestionFromGrids } = await import("./relationalMasterService.js");
         await reconcileClientMasterIngestionFromGrids(ctx, ["TimeComp"], {
           gridsOverride: { TimeComp: compactedValues },
@@ -2827,267 +2712,4 @@ export async function syncReconPeriodAndItemsFromGrid_(ctx, monthKey, grid) {
   }
 }
 
-/**
- * Synchronizes the 5 Stage 4 structured relational tables (client_jobs, client_outgoings,
- * client_salaries, client_budgets_and_targets, client_cash_balances) when those tables exist in Supabase.
- */
-let _stage4TablesVerified = false;
-
-const _inFlightStage4SyncByClient = new Map();
-
-export async function syncStructuredClientTablesFromGrids_(ctx, grids, changedTabs = null, options = {}) {
-  if (!options?.force && !shouldSyncNormalizedMirrorTables()) return;
-  const clientKey = String(ctx?.clientName || "").trim().toLowerCase();
-  if (!clientKey) {
-    return syncStructuredClientTablesFromGridsImpl_(ctx, grids, changedTabs, options);
-  }
-  const prev = _inFlightStage4SyncByClient.get(clientKey) || Promise.resolve();
-  const next = prev
-    .catch(() => { })
-    .then(() => syncStructuredClientTablesFromGridsImpl_(ctx, grids, changedTabs, options));
-  _inFlightStage4SyncByClient.set(clientKey, next);
-  try {
-    await next;
-  } finally {
-    if (_inFlightStage4SyncByClient.get(clientKey) === next) {
-      _inFlightStage4SyncByClient.delete(clientKey);
-    }
-  }
-}
-
-async function syncStructuredClientTablesFromGridsImpl_(ctx, grids, changedTabs = null, options = {}) {
-  if (!options?.force && !shouldSyncNormalizedMirrorTables()) return;
-  const supabase = getSupabaseAdmin();
-  if (!supabase || !grids) return;
-  const tabSet = changedTabs ? new Set(changedTabs) : null;
-
-  if (!_stage4TablesVerified) {
-    // Quick probe once per process to see if Stage 4 tables exist in Supabase
-    const { error: probeErr } = await supabase.from("client_jobs").select("id").limit(1);
-    if (probeErr) return; // 0004_stage4_client_sheet_engine.sql not applied yet
-    _stage4TablesVerified = true;
-  }
-
-  const nowIso = new Date().toISOString();
-
-  // 1. client_jobs (Confirmed & Pipeline)
-  for (const [tabName, tabType] of [
-    ["Confirmed", "confirmed"],
-    ["Pipeline", "pipeline"],
-  ]) {
-    if (tabSet && !tabSet.has(tabName)) continue;
-    const vGrid = grids[tabName]?.values;
-    if (!Array.isArray(vGrid) || vGrid.length === 0) continue;
-    const maxRow = findLastActiveClientJobRow_(vGrid, 1);
-    const jobRows = [];
-    for (let r = 1; r <= maxRow && r < vGrid.length; r++) {
-      const row = vGrid[r] || [];
-      const cName = String(row[0] ?? "").trim();
-      const jName = String(row[1] ?? "").trim();
-      const totalVal = parseNumericVal_(row[32]);
-      if (!cName && !jName && !totalVal) continue;
-      jobRows.push({
-        client_id: ctx.clientId,
-        client_name: ctx.clientName,
-        tab_type: tabType,
-        row_index: r + 1,
-        sort_order: r,
-        customer_name: cName,
-        job_name: jName,
-        project_code: String(row[2] ?? "").trim(),
-        date_confirmed: formatCellForDisplay("client", tabName, r, 3, row[3], vGrid),
-        lead_source: String(row[5] ?? "").trim(),
-        job_type: String(row[35] ?? "Project").trim(),
-        product_line: String(row[6] ?? "").trim(),
-        start_date: formatCellForDisplay("client", tabName, r, 37, row[37], vGrid),
-        end_date: formatCellForDisplay("client", tabName, r, 38, row[38], vGrid),
-        likelihood_pct: parseNumericVal_(row[39] ?? 1),
-        total_revenue: totalVal,
-        total_direct_costs: parseNumericVal_(row[33]),
-        raw_row: row.slice(0, 108),
-        updated_at: nowIso,
-      });
-    }
-    const { error: delErr } = await supabase
-      .from("client_jobs")
-      .delete()
-      .eq("client_name", ctx.clientName)
-      .eq("tab_type", tabType);
-    if (delErr) {
-      console.warn(`[masterEngineService] client_jobs delete error (${ctx.clientName}/${tabType}):`, delErr.message);
-    }
-    for (let i = 0; i < jobRows.length; i += 200) {
-      const { error: insErr } = await supabase.from("client_jobs").insert(jobRows.slice(i, i + 200));
-      if (insErr) {
-        console.warn(`[masterEngineService] client_jobs insert error (${ctx.clientName}/${tabType}):`, insErr.message);
-      }
-    }
-  }
-
-  // 2. client_outgoings (Outgoings)
-  if (!tabSet || tabSet.has("Outgoings")) {
-    const outGrid = grids.Outgoings?.values;
-    if (Array.isArray(outGrid) && outGrid.length > 0) {
-      const outNotes = grids.Outgoings?.notes || {};
-      const mHeaders = (outGrid[0] || []).slice(6, 48).map((v, i) => formatCellForDisplay("client", "Outgoings", 0, 6 + i, v, outGrid));
-      const outRows = [];
-      for (let r = 11; r < Math.min(outGrid.length, 310); r++) {
-        const row = outGrid[r] || [];
-        const catName = String(row[0] ?? "").trim();
-        if (!catName) continue;
-        const monthlyAmounts = {};
-        const monthlyNotes = {};
-        for (let c = 6; c <= 47; c++) {
-          const mKey = mHeaders[c - 6] || `Col_${c}`;
-          const v = row[c];
-          if (v !== "" && v !== null && v !== undefined) monthlyAmounts[mKey] = parseNumericVal_(v);
-          const nk = `${r}:${c}`;
-          if (outNotes[nk]) monthlyNotes[mKey] = outNotes[nk];
-        }
-        outRows.push({
-          client_id: ctx.clientId,
-          client_name: ctx.clientName,
-          section: r < 110 ? "contractor" : r < 120 ? "cos_topup" : "expense",
-          row_index: r + 1,
-          label: catName,
-          vat_applicable: String(row[1] ?? "No").trim(),
-          invoice_status: String(row[2] ?? "").trim(),
-          pay_status: String(row[3] ?? "").trim(),
-          delivery_pct: parseNumericVal_(row[4]),
-          likelihood_pct: parseNumericVal_(row[5] ?? 1),
-          monthly_values: monthlyAmounts,
-          cell_notes: monthlyNotes,
-          raw_row: row.slice(0, 50),
-          updated_at: nowIso,
-        });
-      }
-      const { error: delOutErr } = await supabase.from("client_outgoings").delete().eq("client_name", ctx.clientName);
-      if (delOutErr) {
-        console.warn(`[masterEngineService] client_outgoings delete error (${ctx.clientName}):`, delOutErr.message);
-      }
-      for (let i = 0; i < outRows.length; i += 200) {
-        const { error: insOutErr } = await supabase.from("client_outgoings").insert(outRows.slice(i, i + 200));
-        if (insOutErr) {
-          console.warn(`[masterEngineService] client_outgoings insert error (${ctx.clientName}):`, insOutErr.message);
-        }
-      }
-    }
-  }
-
-  // 3. client_salaries (Salaries)
-  if (!tabSet || tabSet.has("Salaries")) {
-    const salGrid = grids.Salaries?.values;
-    if (Array.isArray(salGrid) && salGrid.length > 0) {
-      const salRows = [];
-      for (let r = 3; r < Math.min(salGrid.length, 65); r++) {
-        const row = salGrid[r] || [];
-        const sName = String(row[0] ?? "").trim();
-        const sRole = String(row[1] ?? "").trim();
-        const annual = parseNumericVal_(row[2]);
-        if (!sName && !sRole && !annual) continue;
-        salRows.push({
-          client_id: ctx.clientId,
-          client_name: ctx.clientName,
-          row_index: r + 1,
-          sort_order: r,
-          employee_name: sName,
-          role_title: sRole,
-          fte_salary: annual,
-          fte_fraction: parseNumericVal_(row[3] ?? 1),
-          start_date: formatCellForDisplay("client", "Salaries", r, 4, row[4], salGrid),
-          end_date: formatCellForDisplay("client", "Salaries", r, 5, row[5], salGrid),
-          delivery_pct: parseNumericVal_(row[6]),
-          student_loan_plan: String(row[7] ?? "None").trim(),
-          pension_opt_in: String(row[8] ?? "Yes").trim(),
-          raw_row: row.slice(0, 270),
-          updated_at: nowIso,
-        });
-      }
-      const { error: delSalErr } = await supabase.from("client_salaries").delete().eq("client_name", ctx.clientName);
-      if (delSalErr) {
-        console.warn(`[masterEngineService] client_salaries delete error (${ctx.clientName}):`, delSalErr.message);
-      }
-      if (salRows.length > 0) {
-        const { error: insSalErr } = await supabase.from("client_salaries").insert(salRows);
-        if (insSalErr) {
-          console.warn(`[masterEngineService] client_salaries insert error (${ctx.clientName}):`, insSalErr.message);
-        }
-      }
-    }
-  }
-
-  // 4. client_budgets_and_targets (Budget & NBtoFind)
-  for (const [tabName, modelType] of [
-    ["Budget", "budget"],
-    ["NBtoFind", "nb_to_find"],
-  ]) {
-    if (tabSet && !tabSet.has(tabName)) continue;
-    const bGrid = grids[tabName]?.values;
-    if (!Array.isArray(bGrid) || bGrid.length === 0) continue;
-    const bRows = [];
-    for (let r = 1; r < Math.min(bGrid.length, 260); r++) {
-      const row = bGrid[r] || [];
-      const lbl = String(row[0] ?? "").trim();
-      if (!lbl) continue;
-      bRows.push({
-        client_id: ctx.clientId,
-        client_name: ctx.clientName,
-        model_type: modelType,
-        row_index: r + 1,
-        line_key: `R${r + 1}`,
-        label: lbl,
-        raw_row: row.slice(0, 60),
-        updated_at: nowIso,
-      });
-    }
-    const { error: delBudErr } = await supabase
-      .from("client_budgets_and_targets")
-      .delete()
-      .eq("client_name", ctx.clientName)
-      .eq("model_type", modelType);
-    if (delBudErr) {
-      console.warn(`[masterEngineService] client_budgets_and_targets delete error (${ctx.clientName}/${modelType}):`, delBudErr.message);
-    }
-    for (let i = 0; i < bRows.length; i += 200) {
-      const { error: insBudErr } = await supabase.from("client_budgets_and_targets").insert(bRows.slice(i, i + 200));
-      if (insBudErr) {
-        console.warn(`[masterEngineService] client_budgets_and_targets insert error (${ctx.clientName}/${modelType}):`, insBudErr.message);
-      }
-    }
-  }
-
-  // 5. client_cash_balances (Cash)
-  if ((!tabSet || tabSet.has("Cash")) && Array.isArray(grids.Cash?.values) && grids.Cash.values.length > 0) {
-    const cashGrid = grids.Cash.values;
-    const cashRow0 = cashGrid[0] || [];
-    const cashRows = [];
-    for (let c = 1; c < cashRow0.length; c++) {
-      const mDate = formatCellForDisplay("client", "Cash", 0, c, cashRow0[c], cashGrid);
-      if (!mDate) continue;
-      cashRows.push({
-        client_id: ctx.clientId,
-        client_name: ctx.clientName,
-        month_date: mDate,
-        col_index: c + 1,
-        account_balances: {
-          opening_balance: parseNumericVal_(cashGrid[3]?.[c]),
-          forecast_closing_balance: parseNumericVal_(cashGrid[33]?.[c]),
-          actual_closing_balance:
-            cashGrid[35]?.[c] !== "" && cashGrid[35]?.[c] !== undefined ? parseNumericVal_(cashGrid[35]?.[c]) : null,
-        },
-        adjustments: {},
-        updated_at: nowIso,
-      });
-    }
-    const { error: delCashErr } = await supabase.from("client_cash_balances").delete().eq("client_name", ctx.clientName);
-    if (delCashErr) {
-      console.warn(`[masterEngineService] client_cash_balances delete error (${ctx.clientName}):`, delCashErr.message);
-    }
-    if (cashRows.length > 0) {
-      const { error: insCashErr } = await supabase.from("client_cash_balances").insert(cashRows);
-      if (insCashErr) {
-        console.warn(`[masterEngineService] client_cash_balances insert error (${ctx.clientName}):`, insCashErr.message);
-      }
-    }
-  }
-}
+// Stage-4 zombie mirror tables (`client_jobs`, `client_outgoings`, `client_salaries`, `client_budgets_and_targets`, `client_cash_balances`) retired in Phase 11 Stage 1.

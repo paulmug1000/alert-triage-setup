@@ -326,8 +326,6 @@ function makeWave6bPureRelFixture({ clientPatch = {}, includeJobs = true } = {})
         seedColsAtoE: Array.from({ length: 230 }, () => ["", "", "", "", ""]),
       },
       pl_headers: ["Account", "Category", "", "", "", "", "", "Apr 25", "May 25", "Jun 25"],
-      master_key_info_grid: makeMasterKeyInfoGrid(),
-      data_chg_alert_grid: makeDataChgAlertGrid(),
       script_properties: {},
       accounting_coa_categories: ["200 - Sales", "400 - Advertising", "410 - Software"],
       updated_at: nowIso,
@@ -1377,7 +1375,10 @@ test("Cat17.4: extractDashboardRevenueDataFromRelationalJobs reads retainer chil
 
 test("Cat17.5: Invoice Automator runNativeInvoiceSequenceDirect with sheets=null + B33 persistence", async () => {
   const f = makeWave6bPureRelFixture();
-  f.tables.pulse_master_sync_configs[0].data_chg_alert_grid = makeDataChgAlertGrid({ b32: 6, b33: 12 });
+  f.tables.tenant_key_info[0].automation_config = {
+    ...(f.tables.tenant_key_info[0].automation_config || {}),
+    invoices: { monthsToCompare: "6", monthsForOthers: "12" },
+  };
   const job1 = f.tables.pulse_jobs[0];
   f.tables.pulse_job_invoices = [
     {
@@ -1554,8 +1555,6 @@ test("Cat17.8: commitDirectRelationalProjectionToEngine_ (OutgNotes/KeyInfo awai
 
 test("Cat17.9: Relational Comparison Engine (Inv/Dir/CRM) + unpinned job_id + tenant_key_info override", async () => {
   const f = makeWave6bPureRelFixture({ includeJobs: false });
-  // Stale master_key_info_grid says Q9="Confirmed", while tenant_key_info says crm_drives="Pipeline"
-  f.tables.pulse_master_sync_configs[0].master_key_info_grid[8][16] = "Confirmed";
   f.tables.tenant_key_info[0].crm_drives = "Pipeline";
 
   const unpinnedJobId = makeSyntheticUuid(97401);
@@ -1640,7 +1639,7 @@ test("Cat17.9: Relational Comparison Engine (Inv/Dir/CRM) + unpinned job_id + te
 
   const batch = await serializeRelationalComparisonsBatch(ctx, ["InvComp", "DirComp", "CRMComp"]);
   assert.ok(Array.isArray(batch?.InvComp) && Array.isArray(batch?.DirComp) && Array.isArray(batch?.CRMComp));
-  assert.equal(batch.CRMComp[1]?.[1], "Pipeline", "tenant_key_info crm_drives overrode stale master_key_info_grid");
+  assert.equal(batch.CRMComp[1]?.[1], "Pipeline", "tenant_key_info crm_drives projects into CRMComp");
   assert.equal(typeof evaluateRelationalInvDomain, "function");
   assert.equal(typeof evaluateRelationalDirDomain, "function");
   assert.equal(typeof evaluateRelationalCrmDomain, "function");
@@ -1907,7 +1906,10 @@ test("Cat17.11: applyExternalSheetJobUpdatesDirect & applyBlankCodePipelineMatch
 
 test("Cat17.12: M1 latent fixes — pulse_retainer_periods overflow row_offset & error surfacing + getToleranceValues explicit 0", async () => {
   const f = makeWave6bPureRelFixture({ includeJobs: false });
-  f.tables.pulse_master_sync_configs[0].data_chg_alert_grid = makeDataChgAlertGrid({ b52: 0 });
+  f.tables.tenant_key_info[0].automation_config = {
+    ...(f.tables.tenant_key_info[0].automation_config || {}),
+    invoices: { defaultDaysToPay: "0" },
+  };
   const retJobId = makeSyntheticUuid(97601);
   const serId = makeSyntheticUuid(97602);
   const p0Id = makeSyntheticUuid(97603);

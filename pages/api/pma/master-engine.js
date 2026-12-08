@@ -25,7 +25,6 @@ import {
   setSupabaseClockSchedule,
   triggerSupabaseClockNow,
   backfillNormalizedMirrorTablesFromVirtualGrids,
-  clearPausedNormalizedMirrorTables,
   resolveSupabaseSheetContext,
   setClientStage1ReadMode,
   VALID_STAGE1_READ_MODES,
@@ -111,7 +110,6 @@ import {
   verifyNativeMasterComparisonParity,
   setClientMasterComputeMode,
 } from "../../../services/nativeMasterComparisonService.js";
-import { getPhase7eAutomatorOverviewStats } from "../../../services/nativeOutgoingsSyncService.js";
 import {
   backfillClientNativeSync,
   backfillAllClientsNativeSync,
@@ -135,13 +133,7 @@ import {
   verifyDirectRelationalWriteParity,
   setClientJobsWriteMode,
 } from "../../../services/relationalWorkspaceService.js";
-import {
-  verifyRelationalProactiveParity,
-  setClientProactiveExecMode,
-} from "../../../services/relationalProactiveService.js";
-import {
-  setClientAutomatorExecMode,
-} from "../../../services/nativeOutgoingsSyncService.js";
+import { verifyRelationalProactiveParity, setClientProactiveExecMode } from "../../../services/relationalProactiveService.js";
 import {
   backfillPhase8Foundation,
   verifyPhase8aFoundationParity,
@@ -1160,26 +1152,11 @@ export default async function handler(req, res) {
     }
 
     if (action === "set_client_automator_exec_mode") {
-      const automatorExecMode = String(req.body?.automatorExecMode || "").trim().toLowerCase();
-      if (automatorExecMode !== "native") {
-        return res.status(400).json({
-          success: false,
-          error: "Legacy GAS VM was decommissioned in Phase 7E-5; only 'native' automator mode is supported.",
-        });
-      }
-      const updated = await setClientAutomatorExecMode(cleanClient, automatorExecMode);
-      const sheets = await getSheetsClient();
-      await logPmaActivity(sheets, {
-        automationCommanderSheetId: acId,
-        clientName: cleanClient,
-        category: "SYSTEM",
-        action: "CLIENT_AUTOMATOR_EXEC_MODE_CHANGED",
-        summary: `Switched ${cleanClient} Phase 7E automator mode to "${automatorExecMode}"`,
-        details: updated,
-        userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
-      }).catch(() => { });
-      const status = await getStage2Status(cleanClient);
-      return res.status(200).json({ success: true, updated, status });
+      return res.status(200).json({
+        success: true,
+        retired: true,
+        message: "Phase 11 Stage 1: automator_exec_mode retired (all tenants run native pure-relational automators unconditionally).",
+      });
     }
 
     if (action === "backfill_phase8_foundation") {
@@ -1542,24 +1519,6 @@ export default async function handler(req, res) {
           category: "SYSTEM",
           action: "NORMALIZED_MIRROR_TABLES_BACKFILLED",
           summary: `Backfilled normalised SQL mirror tables for ${cleanClient}`,
-          details: summary,
-          userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
-        }).catch(() => { })
-      );
-      const status = await getStage2Status(cleanClient);
-      return res.status(200).json({ success: true, summary, status });
-    }
-
-    if (action === "clear_paused_mirrors") {
-      const sheets = await getSheetsClient();
-      const summary = await clearPausedNormalizedMirrorTables({ force: Boolean(req.body?.force) });
-      scheduleBackgroundWork_(
-        logPmaActivity(sheets, {
-          automationCommanderSheetId: acId,
-          clientName: cleanClient,
-          category: "SYSTEM",
-          action: "PAUSED_MIRROR_TABLES_CLEARED",
-          summary: `Cleared ${summary.totalDeleted || 0} stale row(s) across 14 paused SQL mirror tables`,
           details: summary,
           userEmail: sessionUser?.email || (isCronAuth ? "System (Scheduled Sync)" : "Admin"),
         }).catch(() => { })

@@ -211,7 +211,7 @@ async function listActiveBurnInClients_(supabase, { clientName = null, bridgedOn
   const [{ data: clients, error: clErr }, { data: setupRows, error: stErr }] = await Promise.all([
     supabase
       .from("clients")
-      .select("id, client_name, client_sheet_id, status, client_mode, metadata")
+      .select("id, client_name, client_sheet_id, status, metadata")
       .order("client_name"),
     supabase.from("client_setup_state").select("client_name, setup_status"),
   ]);

@@ -91,8 +91,9 @@ test("S0.1: projectRelationalTabsForBridge projects all 10 synced tabs + OutgNot
   assert.equal(tabs.Outgoings.values_grid[126][4], 0, "Unoccupied expense row retains default Col E = 0");
   assert.equal(tabs.Budget.values_grid[60]?.[4] ?? "", "", "Unoccupied Budget salary row matches nativeClientCalcService (not forcibly backfilled)");
   assert.equal(tabs.KeyInfo.values_grid[0][0], "v2.458", "KeyInfo A1 preserves version from finBundle");
-  assert.equal(tabs.KeyInfo.values_grid[3][1], 46387, "KeyInfo B4 renders corp tax deadline");
-  assert.equal(tabs.KeyInfo.values_grid[8][1], "Accrual", "KeyInfo matches finBundle verbatim");
+  assert.equal(tabs.KeyInfo.values_grid[3][1], 46023, "KeyInfo B4 renders corp tax deadline");
+  assert.equal(tabs.KeyInfo.values_grid[7][1], "Accrual", "KeyInfo B8 renders vat_payment_scheme");
+  assert.equal(tabs.KeyInfo.values_grid[8][1], 0.2, "KeyInfo B9 renders vat_rate");
   const tkiFallbackTabs = await projectRelationalTabsForBridge(ctx, ["KeyInfo"], {
     financialsBundleOverride: { config: { tab_meta: {} } },
   });

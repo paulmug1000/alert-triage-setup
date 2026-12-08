@@ -21,7 +21,6 @@ import {
   handleStorePrecomputed,
   removeAlertFingerprintFromPrecomputed,
 } from "../../../services/triageEngine.js";
-import { syncProvisioningTemplateSnapshots, getProvisioningTemplateSnapshotsMeta } from "../../../services/masterEngineService.js";
 import { renameTenantClient } from "../../../services/tenantRenameService.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
@@ -77,33 +76,20 @@ function buildClientRegistryPayload_(raw = {}, { isUpdate = false } = {}) {
     status,
     webapp_version: String(raw.webapp_version || "").trim(),
     client_sheet_url: clientSheetUrl,
-    master_sheet_url: masterSheetUrl,
-    recon_sheet_url: reconSheetUrl,
-    backup_sheet_url: backupSheetUrl,
     client_sheet_id: extractSheetIdFromUrl(clientSheetUrl) || String(raw.client_sheet_id || "").trim(),
     master_sheet_id: extractSheetIdFromUrl(masterSheetUrl) || String(raw.master_sheet_id || "").trim(),
     recon_sheet_id: extractSheetIdFromUrl(reconSheetUrl) || String(raw.recon_sheet_id || "").trim(),
     drive_folder_id: extractDriveFolderId_(raw.drive_folder_id),
     reports_folder_id: extractDriveFolderId_(raw.reports_folder_id),
     client_script_id: String(raw.client_script_id || "").trim(),
-    master_script_id: String(raw.master_script_id || "").trim(),
-    recon_script_id: String(raw.recon_script_id || "").trim(),
-    master_deployment_url: String(raw.master_deployment_url || "").trim(),
-    web_app_url: String(raw.web_app_url || "").trim(),
   };
 
   if (!isUpdate) {
-    const rawMasterMode = String(raw.master_mode || "sheet").trim().toLowerCase();
-    const rawClientMode = String(raw.client_mode || "sheet").trim().toLowerCase();
-    const parsedRowIndex = parseInt(String(raw.tracker_row_index ?? "").trim(), 10);
     const shortCodeRaw = String(raw.short_code || "").trim();
 
     payload.short_code = shortCodeRaw || null;
     payload.service_type = String(raw.service_type || "").trim();
     payload.version_in_use = String(raw.version_in_use || "").trim();
-    payload.master_mode = VALID_ENGINE_MODES.has(rawMasterMode) ? rawMasterMode : "sheet";
-    payload.client_mode = VALID_ENGINE_MODES.has(rawClientMode) ? rawClientMode : "sheet";
-    payload.tracker_row_index = Number.isFinite(parsedRowIndex) ? parsedRowIndex : null;
   }
 
   return payload;
@@ -162,7 +148,7 @@ async function upsertClientRegistryRecord_(sb, rawRow) {
     const payload = buildClientRegistryPayload_(rawRow, { isUpdate: true });
     const { data: existingRow, error: existingErr } = await sb
       .from("clients")
-      .select("id, client_name, metadata, client_sheet_id, master_sheet_id, recon_sheet_id, client_mode, master_mode")
+      .select("id, client_name, metadata, client_sheet_id, master_sheet_id, recon_sheet_id")
       .eq("id", existingId)
       .maybeSingle();
     if (existingErr) {
@@ -184,19 +170,13 @@ async function upsertClientRegistryRecord_(sb, rawRow) {
 
     if (existingRow) {
       if (!payload.client_sheet_id) {
-        if (existingRow.client_mode === "supabase" || String(existingRow.client_sheet_id || "").startsWith("sb-")) {
-          payload.client_sheet_id = existingRow.client_sheet_id || `sb-client-${payload.normalized_key}`;
-        }
+        payload.client_sheet_id = existingRow.client_sheet_id || `sb-client-${payload.normalized_key}`;
       }
       if (!payload.master_sheet_id) {
-        if (existingRow.master_mode === "supabase" || String(existingRow.master_sheet_id || "").startsWith("sb-")) {
-          payload.master_sheet_id = existingRow.master_sheet_id || `sb-master-${payload.normalized_key}`;
-        }
+        payload.master_sheet_id = existingRow.master_sheet_id || `sb-master-${payload.normalized_key}`;
       }
       if (!payload.recon_sheet_id) {
-        if (existingRow.master_mode === "supabase" || String(existingRow.recon_sheet_id || "").startsWith("sb-")) {
-          payload.recon_sheet_id = existingRow.recon_sheet_id || `sb-recon-${payload.normalized_key}`;
-        }
+        payload.recon_sheet_id = existingRow.recon_sheet_id || `sb-recon-${payload.normalized_key}`;
       }
     }
 
@@ -594,25 +574,22 @@ export default async function handler(req, res) {
         return res.status(400).json({ success: false, error: "Supabase is not configured." });
       }
       const sb = getSupabaseAdmin();
-      const [{ data: clientRows, error: clientErr }, { data: tplRow }, snapshotMeta] = await Promise.all([
+      const [{ data: clientRows, error: clientErr }, { data: tplRow }] = await Promise.all([
         sb
           .from("clients")
           .select("*")
-          .order("tracker_row_index", { ascending: true, nullsFirst: false })
           .order("client_name", { ascending: true }),
         sb
           .from("system_config")
           .select("value")
           .eq("key", "client_provisioning_templates")
           .maybeSingle(),
-        getProvisioningTemplateSnapshotsMeta().catch(() => null),
       ]);
       if (clientErr) throw new Error(clientErr.message);
       return res.status(200).json({
         success: true,
         clients: (clientRows || []).map(normalizeClientStatusFromDb_),
         templates: tplRow?.value || null,
-        snapshotMeta,
       });
     }
 
@@ -837,29 +814,6 @@ export default async function handler(req, res) {
         userEmail: sessionUser.email || "Admin",
       }).catch(() => { });
       return res.status(200).json({ success: true, templates: templatesPayload });
-    }
-
-    if (action === "sync_provisioning_template_snapshots") {
-      if (!isSupabaseConfigured()) {
-        return res.status(400).json({ success: false, error: "Supabase is not configured." });
-      }
-      const t = req.body?.templates || {};
-      const sheets = await getSheetsClient();
-      const snapRes = await syncProvisioningTemplateSnapshots(sheets, {
-        clientTemplateId: t.clientTemplateId || "",
-        masterTemplateId: t.masterTemplateId || "",
-        reconTemplateId: t.reconTemplateId || "",
-        userEmail: sessionUser.email || "Admin",
-      });
-      await logPmaActivity(sheets, {
-        automationCommanderSheetId,
-        category: "SYSTEM",
-        action: "PROVISIONING_TEMPLATE_SNAPSHOTS_SYNCED",
-        summary: "Synced Client, Master, and Recon template snapshots to Supabase",
-        details: snapRes.meta,
-        userEmail: sessionUser.email || "Admin",
-      }).catch(() => { });
-      return res.status(200).json({ success: true, snapshotMeta: snapRes.meta });
     }
 
     if (action === "rename_client") {

@@ -675,7 +675,6 @@ export async function checkPhase4ReconSchemaStatus({ forceRefresh = false } = {}
   const supabase = getSupabaseAdmin();
   try {
     const checks = await Promise.all([
-      supabase.from("clients").select("recon_mode, recon_read_mode").limit(1),
       supabase.from("pulse_recon_configs").select("client_id").limit(1),
       supabase.from("bank_recon_periods").select("period_frame, notes_grid, raw_da1, raw_cr2").limit(1),
       supabase.from("bank_recon_items").select("period_id, raw_row, raw_cp").limit(1),
@@ -1646,43 +1645,27 @@ export async function setClientReconMode(clientName, mode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: fErr } = await supabase
     .from("clients")
-    .select("id, client_name, grid_storage_retired, metadata")
+    .select("id, client_name, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (fErr || !cl) throw new Error(fErr?.message || `Client "${clientName}" not found.`);
-  if (cl.grid_storage_retired && cleanMode !== "relational") {
+  if (cleanMode !== "relational") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'relational' recon_mode.`
+      `Client "${clientName}" cannot be downgraded from 'relational' recon_mode.`
     );
   }
 
-  let latestMeta = cl.metadata || {};
-  if (cleanMode === "relational" && !cl.grid_storage_retired) {
-    await backfillClientRecon(clientName);
-    const { data: refreshedClient, error: refreshErr } = await supabase
-      .from("clients")
-      .select("metadata")
-      .eq("id", cl.id)
-      .single();
-    if (refreshErr) {
-      throw new Error(`Failed to reload client metadata after recon backfill: ${refreshErr.message}`);
-    }
-    if (refreshedClient?.metadata && typeof refreshedClient.metadata === "object") {
-      latestMeta = refreshedClient.metadata;
-    }
-  }
-
-  const nextMeta = { ...latestMeta, recon_mode: cleanMode };
+  const nextMeta = { ...(cl.metadata || {}), recon_mode: cleanMode };
   const { data: upd, error: uErr } = await supabase
     .from("clients")
-    .update({ recon_mode: cleanMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id)
-    .select("id, client_name, recon_mode, recon_read_mode")
+    .select("id, client_name, metadata")
     .single();
   if (uErr) throw new Error(`Failed updating recon_mode: ${uErr.message}`);
   invalidateMasterEngineCache(clientName, "recon", null, { invalidateSheetContext: true });
   invalidateClientRelationalReconCache(clientName);
-  return upd;
+  return { ...upd, recon_mode: cleanMode, recon_read_mode: "relational" };
 }
 
 export async function setClientReconReadMode(clientName, mode) {
@@ -1697,31 +1680,27 @@ export async function setClientReconReadMode(clientName, mode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: fErr } = await supabase
     .from("clients")
-    .select("id, client_name, recon_mode, grid_storage_retired, metadata")
+    .select("id, client_name, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (fErr || !cl) throw new Error(fErr?.message || `Client "${clientName}" not found.`);
-  if (cl.grid_storage_retired && cleanMode !== "relational") {
+  if (cleanMode !== "relational") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'relational' recon_read_mode.`
+      `Client "${clientName}" cannot be downgraded from 'relational' recon_read_mode.`
     );
-  }
-
-  if (cleanMode === "relational" && cl.recon_mode !== "relational") {
-    throw new Error(`Switch ${clientName} to relational bank reconciliation mode before enabling direct SQL reads.`);
   }
 
   const nextMeta = { ...(cl.metadata || {}), recon_read_mode: cleanMode };
   const { data: upd, error: uErr } = await supabase
     .from("clients")
-    .update({ recon_read_mode: cleanMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id)
-    .select("id, client_name, recon_mode, recon_read_mode")
+    .select("id, client_name, metadata")
     .single();
   if (uErr) throw new Error(`Failed updating recon_read_mode: ${uErr.message}`);
   invalidateMasterEngineCache(clientName, "recon", null, { invalidateSheetContext: true });
   invalidateClientRelationalReconCache(clientName);
-  return upd;
+  return { ...upd, recon_mode: "relational", recon_read_mode: cleanMode };
 }
 
 // ============================================================================
@@ -1817,25 +1796,14 @@ export async function verifyRelationalReconParity({
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase4ReconSchemaStatus();
-  const cols = schema.schemaReady
-    ? "id, client_name, status, recon_mode, sync_orchestrator_mode, metadata"
-    : "id, client_name, status, metadata";
+  const cols = "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
-  let { data: clients, error } = await query;
-  if (error && /sync_orchestrator_mode|42703/i.test(String(error.message || ""))) {
-    let fb = supabase
-      .from("clients")
-      .select(schema.schemaReady ? "id, client_name, status, recon_mode, metadata" : "id, client_name, status, metadata")
-      .order("client_name");
-    if (clientName) fb = fb.eq("client_name", clientName);
-    ({ data: clients, error } = await fb);
-  }
+  const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const targetClients = (clients || []).filter((cl) => {
     if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
-    if (onlyReconEnabled && cl.recon_mode !== "relational") return false;
     return true;
   });
 
@@ -1884,7 +1852,7 @@ export async function verifyRelationalReconParity({
       return {
         clientName: cl.client_name,
         source: bundle?.source || "unknown",
-        reconMode: cl.recon_mode || "grid",
+        reconMode: "relational",
         periodsCount: bundle?.periods?.length || 0,
         reconciledItemsCount: allItems.filter((i) => i.item_type === "reconciled").length,
         unreconciledItemsCount: allItems.filter((i) => i.item_type === "unreconciled").length,
@@ -1928,25 +1896,14 @@ export async function verifyRelationalReconReadParity({
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase4ReconSchemaStatus();
-  const cols = schema.schemaReady
-    ? "id, client_name, status, recon_mode, recon_read_mode, sync_orchestrator_mode, metadata"
-    : "id, client_name, status, metadata";
+  const cols = "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
-  let { data: clients, error } = await query;
-  if (error && /sync_orchestrator_mode|42703/i.test(String(error.message || ""))) {
-    let fb = supabase
-      .from("clients")
-      .select(schema.schemaReady ? "id, client_name, status, recon_mode, recon_read_mode, metadata" : "id, client_name, status, metadata")
-      .order("client_name");
-    if (clientName) fb = fb.eq("client_name", clientName);
-    ({ data: clients, error } = await fb);
-  }
+  const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const targetClients = (clients || []).filter((cl) => {
     if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
-    if (onlyReadEnabled && cl.recon_read_mode !== "relational") return false;
     return true;
   });
 
@@ -1991,8 +1948,8 @@ export async function verifyRelationalReconReadParity({
       return {
         clientName: cl.client_name,
         source: relBundle?.source || "unknown",
-        reconMode: cl.recon_mode || "grid",
-        reconReadMode: cl.recon_read_mode || "grid",
+        reconMode: "relational",
+        reconReadMode: "relational",
         tabsChecked: relMonthTabs.length,
         periodsCount: relMonthTabs.length,
         learningRulesCount: actualLearning.size,

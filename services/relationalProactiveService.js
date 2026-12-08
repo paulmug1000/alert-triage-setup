@@ -29,8 +29,11 @@ import {
   loadTenantKeyInfo,
   computeFyCalendar,
   MONTHLY_36_BAND_COLS,
-  patchMasterGridsFromTenantKeyInfo,
 } from "./tenantKeyInfoService.js";
+import {
+  buildLegacyGasLocksRowFromFlags,
+  readRelationalSequenceLocksForClient,
+} from "./automators/sequenceLockService.js";
 import {
   buildClientHeaderYmLookups,
   convertYmMapToColMap,
@@ -117,10 +120,9 @@ export async function checkPhase7cProactiveSchemaStatus({ forceRefresh = false }
     return { schemaReady: false, modeColReady: false, migrationSql: readMigration0025Sql() };
   }
 
-  const colRes = await supabase.from("clients").select("proactive_exec_mode").limit(1);
   const status = {
-    schemaReady: !colRes.error,
-    modeColReady: !colRes.error,
+    schemaReady: true,
+    modeColReady: true,
     migrationSql: readMigration0025Sql(),
   };
   _phase7cSchemaCache = { value: status, expiresAt: now + 30000 };
@@ -143,13 +145,13 @@ export async function getPhase7cProactiveStatus() {
 
   const { data: clients } = await supabase
     .from("clients")
-    .select(schema.schemaReady ? "client_name, proactive_exec_mode, metadata" : "client_name, metadata");
+    .select("client_name, metadata");
 
   let relationalCount = 0;
   let shadowCount = 0;
   let gridVirtualCount = 0;
   for (const c of clients || []) {
-    const mode = String(c?.proactive_exec_mode || c?.metadata?.proactive_exec_mode || "grid_virtual")
+    const mode = String(c?.metadata?.proactive_exec_mode || "relational")
       .trim()
       .toLowerCase();
     if (mode === "relational") relationalCount++;
@@ -288,11 +290,10 @@ function addActiveInvRefVariants_(set, val) {
  * active (non-deleted, non-voided) formatted & raw invoice references across
  * all `accounting_invoices` rows regardless of `InvComp!A2` lookback cutoff.
  */
-export function buildInvCompCandidatesAndActiveRefs_(syncCfg, accountingInvoices = []) {
+export function buildInvCompCandidatesAndActiveRefs_(syncCfg, accountingInvoices = [], { tki = null } = {}) {
   if (!syncCfg || !Array.isArray(accountingInvoices) || accountingInvoices.length === 0) {
     return { invCompCandidateRows: [], activeAccountingInvRefs: new Set() };
   }
-  const keyInfoGrid = Array.isArray(syncCfg.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
   const invAppMeta = syncCfg.inv_app_list_meta || {};
   const invCompCtrl = syncCfg.inv_comp_controls || {};
   const invAppListSeed = buildSeedMetaGrid_(invAppMeta.headerRows, invAppMeta.rowCount || 3, invAppMeta.extraCells);
@@ -303,7 +304,7 @@ export function buildInvCompCandidatesAndActiveRefs_(syncCfg, accountingInvoices
       config: { inv_headers: Array.isArray(syncCfg.inv_headers) ? syncCfg.inv_headers : [] },
       accountingInvoices,
     },
-    keyInfoGrid,
+    tenantKeyInfo: tki,
     invAppListSeed,
     invCompSeed,
   });
@@ -606,6 +607,7 @@ export async function preloadClientRelationalProactiveBundle(
   let plCompLoadFailed = false;
   const [
     syncCfgRes,
+    schedRes,
     autoLogRes,
     jobsRows,
     invRows,
@@ -625,7 +627,14 @@ export async function preloadClientRelationalProactiveBundle(
     includeMasterMeta || includeInvoices
       ? supabase
         .from("pulse_master_sync_configs")
-        .select("master_key_info_grid, data_chg_alert_grid, script_properties, inv_headers, inv_app_list_meta, inv_comp_controls")
+        .select("script_properties, inv_headers, inv_app_list_meta, inv_comp_controls")
+        .eq("client_id", ctx.clientId)
+        .maybeSingle()
+      : Promise.resolve({ data: null, error: null }),
+    includeMasterMeta
+      ? supabase
+        .from("sync_schedules")
+        .select("flags")
         .eq("client_id", ctx.clientId)
         .maybeSingle()
       : Promise.resolve({ data: null, error: null }),
@@ -774,43 +783,23 @@ export async function preloadClientRelationalProactiveBundle(
   const syncCfg = syncCfgRes?.data || null;
   let masterMeta = null;
   if (includeMasterMeta) {
-    let dcaGrid = Array.isArray(syncCfg?.data_chg_alert_grid) ? syncCfg.data_chg_alert_grid : [];
-    let keyInfoGrid = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
-    if (tkiLoaded && (isPureRel || keyInfoGrid.length === 0)) {
-      const patched = patchMasterGridsFromTenantKeyInfo(tkiLoaded, {
-        masterKeyInfoGrid: keyInfoGrid,
-        dataChgAlertGrid: dcaGrid,
-      });
-      if (Array.isArray(patched?.masterKeyInfoGrid)) keyInfoGrid = patched.masterKeyInfoGrid;
-      if (Array.isArray(patched?.dataChgAlertGrid)) dcaGrid = patched.dataChgAlertGrid;
-    }
-    const gasLocksRow = [];
-    for (let i = 0; i < 8; i++) {
-      const rawLock = getGridCell_(dcaGrid, 3, 1 + i);
-      const fmtLock = formatCellForDisplay("master", "DataChgAlert", 3, 1 + i, rawLock);
-      gasLocksRow.push(fmtLock === null || fmtLock === undefined ? "" : String(fmtLock));
-    }
-    const crmTool = String(getGridCell_(keyInfoGrid, 7, 16) || "").trim();
-    const crmMode = String(getGridCell_(keyInfoGrid, 8, 16) || "").trim();
-    const revFocus = String(getGridCell_(keyInfoGrid, 14, 1) || "Revenue").trim() || "Revenue";
-    const rawDcMode = String(getGridCell_(keyInfoGrid, 7, 3) || "Contractors").trim() || "Contractors";
-    const trackerRawCell = getGridCell_(keyInfoGrid, 1, 1);
-    const trackerStartRaw = String(formatCellForDisplay("master", "KeyInfo", 1, 1, trackerRawCell) ?? "");
-    const contractorsList = [];
-    for (let r = 3; r <= 21; r++) {
-      const v = String(getGridCell_(keyInfoGrid, r, 45) || "").trim();
-      if (v) contractorsList.push(v);
-    }
-    const passThroughList = [];
-    for (let r = 23; r <= 39; r++) {
-      const v = String(getGridCell_(keyInfoGrid, r, 45) || "").trim();
-      if (v) passThroughList.push(v);
-    }
+    const gasLocksRow = buildLegacyGasLocksRowFromFlags(schedRes?.data?.flags || {});
+    const crmTool = String(tkiLoaded?.crm_tool || "").trim();
+    const crmMode = String(tkiLoaded?.crm_drives || "").trim();
+    const revFocus = String(tkiLoaded?.revenue_or_income_mode || "Revenue").trim() || "Revenue";
+    const rawDcMode = String(tkiLoaded?.direct_costs_mode || "Contractors").trim() || "Contractors";
+    const trackerStartRaw = String(tkiLoaded?.fy_start_date ?? "");
+    const contractorsList = (Array.isArray(tkiLoaded?.contractor_categories) ? tkiLoaded.contractor_categories : [])
+      .map((v) => String(v || "").trim())
+      .filter(Boolean);
+    const passThroughList = (Array.isArray(tkiLoaded?.passthrough_categories) ? tkiLoaded.passthrough_categories : [])
+      .map((v) => String(v || "").trim())
+      .filter(Boolean);
     const spObj = syncCfg?.script_properties && typeof syncCfg.script_properties === "object"
       ? syncCfg.script_properties
       : {};
     const gasScriptProps = [["Key", "Value"], ...Object.entries(spObj).map(([k, v]) => [k, String(v ?? "")])];
-    const retMode = String(getGridCell_(keyInfoGrid, 17, 5) || "Raw date rounding").trim() || "Raw date rounding";
+    const retMode = String(tkiLoaded?.date_adjustment_rules?.retainerDur || "Raw date rounding").trim() || "Raw date rounding";
     const autoLog = (autoLogRes?.data || []).map((row) => {
       const rawTs = row.raw_timestamp_cell;
       let tsVal = "";
@@ -1046,7 +1035,7 @@ export async function preloadClientRelationalProactiveBundle(
     : null;
 
   const invCompEval = includeInvoices
-    ? buildInvCompCandidatesAndActiveRefs_(syncCfg, accInvRows || [])
+    ? buildInvCompCandidatesAndActiveRefs_(syncCfg, accInvRows || [], { tki: tkiLoaded })
     : null;
   const invCompCandidateRows = invCompEval ? invCompEval.invCompCandidateRows : null;
   const activeAccountingInvRefs = invCompEval ? invCompEval.activeAccountingInvRefs : null;
@@ -1414,8 +1403,7 @@ export async function runRelationalProactiveChecksForClient(
   { hasCRM = true, hasInvoice = true, hasExpense = true, gasLocks = null, bundle = null, sheets = null } = {}
 ) {
   const relBundle = bundle || (await preloadClientRelationalProactiveBundle(ctx));
-  const resolvedLocks =
-    gasLocks || (await checkAllGASLocks(sheets, ctx.masterSheetId, relBundle.masterMeta?.gasLocks || []));
+  const resolvedLocks = gasLocks || (await readRelationalSequenceLocksForClient(ctx));
   const sharedData = buildRelationalSharedDataFromBundle(relBundle, resolvedLocks);
 
   const clientName = ctx.clientName;
@@ -1700,7 +1688,7 @@ export async function verifyRelationalProactiveParity({ clientName = null, onlyA
 
   let clQuery = supabase
     .from("clients")
-    .select("id, client_name, status, master_mode, client_mode, metadata")
+    .select("id, client_name, status, metadata")
     .order("client_name", { ascending: true });
   if (clientName) clQuery = clQuery.eq("client_name", clientName);
   const { data: clients, error: clErr } = await clQuery;
@@ -1737,7 +1725,7 @@ export async function verifyRelationalProactiveParity({ clientName = null, onlyA
       const t0Rel = Date.now();
       const relBundle = await preloadClientRelationalProactiveBundle(ctx);
       const effHasCrmRel = hasCRM && hasActiveCrmIntegration(relBundle.masterMeta?.crmTool || "");
-      const relLocks = await checkAllGASLocks(sheets, ctx.masterSheetId, relBundle.masterMeta?.gasLocks || []);
+      const relLocks = await readRelationalSequenceLocksForClient(ctx);
       const relOut = await runRelationalProactiveChecksForClient(ctx, {
         hasCRM: effHasCrmRel,
         hasInvoice,
@@ -1845,22 +1833,12 @@ export async function setClientProactiveExecMode(clientName, mode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: clErr } = await supabase
     .from("clients")
-    .select("id, client_name, master_mode, client_mode, jobs_mode, inputs_mode, comparison_exec_mode, metadata")
+    .select("id, client_name, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (clErr || !cl) throw new Error(`Client "${clientName}" not found.`);
 
   if (mode === "relational") {
-    if (cl.master_mode !== "supabase" || cl.client_mode !== "supabase") {
-      throw new Error(`Client "${cl.client_name}" must run on Supabase master and client modes before enabling Phase 7C relational.`);
-    }
-    const jobsMode = String(cl.jobs_mode || cl.metadata?.jobs_mode || "grid").toLowerCase();
-    const inputsMode = String(cl.inputs_mode || cl.metadata?.inputs_mode || "grid").toLowerCase();
-    const compMode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "grid_virtual").toLowerCase();
-    if (jobsMode !== "relational" || inputsMode !== "relational" || compMode !== "relational") {
-      throw new Error(`Client "${cl.client_name}" must have jobs_mode, inputs_mode, and comparison_exec_mode in 'relational' before switching Phase 7C to 'relational'.`);
-    }
-
     const parity = await verifyRelationalProactiveParity({ clientName: cl.client_name });
     const rec = parity.results?.[0];
     if (!rec || rec.error || !rec.matched) {
@@ -1874,7 +1852,6 @@ export async function setClientProactiveExecMode(clientName, mode) {
   const { error: updErr } = await supabase
     .from("clients")
     .update({
-      proactive_exec_mode: mode,
       metadata: {
         ...prevMeta,
         proactive_exec_mode: mode,

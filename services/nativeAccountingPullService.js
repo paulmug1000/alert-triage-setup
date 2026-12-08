@@ -71,7 +71,7 @@ import {
 import {
   derivePlCategoriesFromLines,
   loadTenantKeyInfo,
-  patchMasterGridsFromTenantKeyInfo,
+  persistMasterAccountingOrgIdDirect,
   upsertTenantKeyInfo,
 } from "./tenantKeyInfoService.js";
 
@@ -385,28 +385,42 @@ async function fetchAllClientIdsRows_(supabase, table, selectCols, clientId, ext
   return all;
 }
 
-async function stampDataChgAlertInConfig_(ctx, cellA1Pair) {
-  const state = await loadConnectorContextState(ctx);
-  let alertGrid = state.dataChgAlertGrid.length > 0 ? state.dataChgAlertGrid : [[]];
-  for (const { row1, col1, val } of cellA1Pair) {
-    const writeVal = val instanceof Date ? dateToSerial(val) : val;
-    alertGrid = patchGrid2DCell(alertGrid, row1, col1, writeVal);
+function readTkiOrOverrideAccountingOrgId_(tki, keyInfoOverride, tool) {
+  if (Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0) {
+    const cellCoord = tool === "quickbooks" ? "X3" : "X2";
+    return String(readKeyInfoCellRaw(keyInfoOverride, cellCoord, "")).trim();
   }
-  await saveConnectorConfigPatch(ctx, { data_chg_alert_grid: alertGrid });
-  if (ctx?.connectorPullMode !== "native") {
-    await saveVirtualTabGrid_(ctx, "master", "DataChgAlert", alertGrid, alertGrid, {}).catch(() => { });
-  }
+  const extra = tki?.key_info_extra && typeof tki.key_info_extra === "object" ? tki.key_info_extra : {};
+  return String(tool === "quickbooks" ? extra.qbRealmId || "" : extra.xeroTenantId || "").trim();
 }
 
-async function resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride = null) {
-  const cellCoord = tool === "quickbooks" ? "X3" : "X2";
-  const row1 = tool === "quickbooks" ? 3 : 2;
-  const col1 = 24; // X = 24
+function readTkiOrOverrideStartDate_(tki, keyInfoOverride) {
+  if (Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0) {
+    return readKeyInfoDateCell(keyInfoOverride, "B2");
+  }
+  const raw = tki?.fy_start_date;
+  if (!raw) return null;
+  if (typeof raw === "number" || /^\d{5}$/.test(String(raw).trim())) {
+    const d = serialToDate(Number(raw));
+    if (d && !isNaN(d.getTime())) return d;
+  }
+  return parseDateSafe_(raw);
+}
+
+async function resolveAccountingAuth_(ctx, stateOrGrid, tool, tokenOverride = null) {
+  const isRawGrid = Array.isArray(stateOrGrid);
+  const keyInfoOverride = isRawGrid
+    ? stateOrGrid
+    : Array.isArray(stateOrGrid?.keyInfoOverride) && stateOrGrid.keyInfoOverride.length > 0
+      ? stateOrGrid.keyInfoOverride
+      : null;
+  const tki = !isRawGrid ? stateOrGrid?.tki || null : null;
+  const rawId = readTkiOrOverrideAccountingOrgId_(tki, keyInfoOverride, tool);
 
   if (tokenOverride && typeof tokenOverride === "object" && tokenOverride.accessToken) {
-    const rawId = String(readKeyInfoCellRaw(keyInfoGrid, cellCoord, "")).trim();
     const resolvedId = String(
       rawId ||
+      tokenOverride.tenantOrRealmId ||
       (tool === "quickbooks"
         ? tokenOverride.realmId || tokenOverride.tenantId || ""
         : tokenOverride.tenantId || tokenOverride.realmId || "")
@@ -414,7 +428,7 @@ async function resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride = nu
     return {
       accessToken: tokenOverride.accessToken,
       tenantOrRealmId: resolvedId,
-      healedCellCoord: !rawId && resolvedId ? { row1, col1, val: resolvedId } : null,
+      shouldHealOrgId: !keyInfoOverride && !rawId && Boolean(resolvedId),
     };
   }
 
@@ -426,7 +440,6 @@ async function resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride = nu
     throw err;
   }
 
-  const rawId = String(readKeyInfoCellRaw(keyInfoGrid, cellCoord, "")).trim();
   const brokerId = String(
     tool === "quickbooks"
       ? brokerRes.body.realmId || brokerRes.body.tenantId || ""
@@ -437,7 +450,7 @@ async function resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride = nu
   return {
     accessToken: brokerRes.body.accessToken,
     tenantOrRealmId,
-    healedCellCoord: !rawId && tenantOrRealmId ? { row1, col1, val: tenantOrRealmId } : null,
+    shouldHealOrgId: !keyInfoOverride && !rawId && Boolean(tenantOrRealmId),
   };
 }
 
@@ -1196,30 +1209,35 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
   } = options;
 
   const state = await loadConnectorContextState(ctx, keyInfoOverride);
-  let keyInfoGrid = state.keyInfoGrid;
+  const tki = state.tki || null;
+  const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
   const scriptProps = scriptPropsOverride ? { ...scriptPropsOverride } : { ...state.scriptProps };
 
-  const toolRaw = readKeyInfoCellRaw(keyInfoGrid, "Q4", "Xero");
+  const toolRaw = hasExplicitKeyInfo
+    ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "Xero")
+    : String(tki?.accounting_tool || "Xero").trim() || "Xero";
   const tool = normalizeAccountingToolName_(toolRaw);
-  const rawDate = readKeyInfoDateCell(keyInfoGrid, "B2");
+  const rawDate = readTkiOrOverrideStartDate_(tki, hasExplicitKeyInfo ? keyInfoOverride : null);
   if (!rawDate) {
     return {
       success: false,
       newInvoices: [],
       updatedInvoices: [],
       dataChanged: false,
-      lastError: "Cell B2 in KeyInfo must contain a valid date.",
+      lastError: "FY start date (fy_start_date) must contain a valid date.",
     };
   }
   const cutoffDate = new Date(rawDate);
   cutoffDate.setMonth(cutoffDate.getMonth() - 12);
 
-  const modeVal = readKeyInfoCellRaw(keyInfoGrid, "F8", "Whole");
+  const modeVal = hasExplicitKeyInfo
+    ? readKeyInfoCellRaw(keyInfoOverride, "F8", "Whole")
+    : String(tki?.invoice_method || "Whole").trim() || "Whole";
   const importMode = String(modeVal).trim().toLowerCase() === "lines" ? "Lines" : "Whole";
 
   let auth;
   try {
-    auth = await resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride);
+    auth = await resolveAccountingAuth_(ctx, { tki, keyInfoOverride: hasExplicitKeyInfo ? keyInfoOverride : null }, tool, tokenOverride);
   } catch (err) {
     return {
       success: false,
@@ -1237,18 +1255,15 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
       newInvoices: [],
       updatedInvoices: [],
       dataChanged: false,
-      lastError: `Missing ${tool === "quickbooks" ? "Realm ID (KeyInfo!X3)" : "Tenant ID (KeyInfo!X2)"}.`,
+      lastError: `Missing ${tool === "quickbooks" ? "QuickBooks Realm ID" : "Xero Tenant ID"}.`,
     };
   }
 
-  if (auth.healedCellCoord && persistToDb) {
-    keyInfoGrid = patchGrid2DCell(
-      keyInfoGrid,
-      auth.healedCellCoord.row1,
-      auth.healedCellCoord.col1,
-      auth.healedCellCoord.val
-    );
-    await saveConnectorConfigPatch(ctx, { master_key_info_grid: keyInfoGrid });
+  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId) {
+    await persistMasterAccountingOrgIdDirect(
+      ctx,
+      tool === "quickbooks" ? { qbRealmId: auth.tenantOrRealmId } : { xeroTenantId: auth.tenantOrRealmId }
+    ).catch(() => { });
   }
 
   let rawMappedData = [];
@@ -1433,12 +1448,6 @@ export async function pullNativeAccountingInvoices(ctx, options = {}) {
 
     if (lastMode !== importMode) {
       await persistConnectorScriptProperties(ctx, { INV_LAST_IMPORT_MODE: importMode });
-    }
-    if ((needsModeOverwrite && finalData.length > 0) || (!needsModeOverwrite && dataChanged)) {
-      await stampDataChgAlertInConfig_(ctx, [
-        { row1: 2, col1: 2, val: "Yes" },
-        { row1: 2, col1: 3, val: nowDate },
-      ]);
     }
     await stampMasterCompTimestamp(ctx, "InvComp", "L2", nowDate);
 
@@ -2805,14 +2814,27 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
   } = options;
 
   const state = await loadConnectorContextState(ctx, keyInfoOverride);
-  let keyInfoGrid = state.keyInfoGrid;
+  const tki = state.tki || null;
+  const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
 
-  // Exact KeyInfo!AT4:AT40 (rows 3..39 0-idx, col AT = idx 45)
+  // Target direct cost categories (`contractor_categories` + `passthrough_categories` in tenant_key_info, or KeyInfo!AT4:AT40 when keyInfoOverride supplied)
   const rawTargets = [];
-  for (let r = 3; r <= 39; r++) {
-    const val = keyInfoGrid?.[r]?.[45];
-    if (val !== undefined && val !== null && String(val).trim() !== "") {
-      rawTargets.push(String(val));
+  if (hasExplicitKeyInfo) {
+    for (let r = 3; r <= 39; r++) {
+      const val = keyInfoOverride?.[r]?.[45];
+      if (val !== undefined && val !== null && String(val).trim() !== "") {
+        rawTargets.push(String(val));
+      }
+    }
+  } else {
+    const combinedTargets = [
+      ...(Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : []),
+      ...(Array.isArray(tki?.passthrough_categories) ? tki.passthrough_categories : []),
+    ];
+    for (const val of combinedTargets) {
+      if (val !== undefined && val !== null && String(val).trim() !== "") {
+        rawTargets.push(String(val));
+      }
     }
   }
   const targetCodes = rawTargets
@@ -2830,7 +2852,9 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
     };
   }
 
-  const rawToolName = readKeyInfoCellRaw(keyInfoGrid, "Q4", "");
+  const rawToolName = hasExplicitKeyInfo
+    ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "")
+    : String(tki?.accounting_tool || "").trim();
   const tool = normalizeAccountingToolName_(rawToolName);
   if (tool !== "xero" && tool !== "quickbooks") {
     return {
@@ -2845,7 +2869,7 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
 
   let auth;
   try {
-    auth = await resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride);
+    auth = await resolveAccountingAuth_(ctx, { tki, keyInfoOverride: hasExplicitKeyInfo ? keyInfoOverride : null }, tool, tokenOverride);
   } catch (err) {
     return {
       success: false,
@@ -2865,18 +2889,15 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
       updatedExpenses: [],
       allExpenseData: [],
       dataChanged: false,
-      lastError: `Missing ${tool === "quickbooks" ? "Realm ID (KeyInfo!X3)" : "Tenant ID (KeyInfo!X2)"}.`,
+      lastError: `Missing ${tool === "quickbooks" ? "QuickBooks Realm ID" : "Xero Tenant ID"}.`,
     };
   }
 
-  if (auth.healedCellCoord && persistToDb) {
-    keyInfoGrid = patchGrid2DCell(
-      keyInfoGrid,
-      auth.healedCellCoord.row1,
-      auth.healedCellCoord.col1,
-      auth.healedCellCoord.val
-    );
-    await saveConnectorConfigPatch(ctx, { master_key_info_grid: keyInfoGrid });
+  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId) {
+    await persistMasterAccountingOrgIdDirect(
+      ctx,
+      tool === "quickbooks" ? { qbRealmId: auth.tenantOrRealmId } : { xeroTenantId: auth.tenantOrRealmId }
+    ).catch(() => { });
   }
 
   // Load existing JnlsFromApp grid + placed App IDs BEFORE fetching so legacy bills preserve their IDs
@@ -3076,7 +3097,10 @@ export async function pullNativeAccountingDirectCosts(ctx, options = {}) {
         clientId: ctx.clientId,
         clientName: ctx.clientName,
         grid: nextGrid,
-        keyInfoGrid,
+        passthroughCategories: !hasExplicitKeyInfo && Array.isArray(tki?.passthrough_categories)
+          ? tki.passthrough_categories
+          : null,
+        keyInfoGrid: hasExplicitKeyInfo ? keyInfoOverride : null,
         metaByExternalId,
       });
       await syncMasterIngestionRowsAdaptive_(supabase, {
@@ -3140,8 +3164,11 @@ export async function fetchNativeAllCostTransactions(ctx, options = {}) {
   } = options;
 
   const state = await loadConnectorContextState(ctx, keyInfoOverride);
-  const keyInfoGrid = state.keyInfoGrid;
-  const rawToolName = readKeyInfoCellRaw(keyInfoGrid, "Q4", "");
+  const tki = state.tki || null;
+  const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
+  const rawToolName = hasExplicitKeyInfo
+    ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "")
+    : String(tki?.accounting_tool || "").trim();
   const tool = normalizeAccountingToolName_(rawToolName);
   if (tool !== "xero" && tool !== "quickbooks") {
     return { success: false, rows: [], error: `Unsupported accounting tool: ${rawToolName}` };
@@ -3149,7 +3176,7 @@ export async function fetchNativeAllCostTransactions(ctx, options = {}) {
 
   let auth;
   try {
-    auth = await resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride);
+    auth = await resolveAccountingAuth_(ctx, { tki, keyInfoOverride: hasExplicitKeyInfo ? keyInfoOverride : null }, tool, tokenOverride);
   } catch (err) {
     return {
       success: false,
@@ -3461,23 +3488,6 @@ async function syncTenantPlCategoriesFromDb_(ctx, { headerLabel = "Description",
     if (isSame) return plCategories;
 
     await upsertTenantKeyInfo(ctx, { pl_categories: plCategories }, { supabase });
-    if (ctx.phase9CalcMode !== "pure_relational") {
-      const [updatedTki, syncRow] = await Promise.all([
-        loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase }),
-        supabase
-          .from("pulse_master_sync_configs")
-          .select("master_key_info_grid")
-          .eq("client_id", ctx.clientId)
-          .maybeSingle()
-          .then((r) => r.data),
-      ]);
-      if (updatedTki && Array.isArray(syncRow?.master_key_info_grid) && syncRow.master_key_info_grid.length > 0) {
-        const { masterKeyInfoGrid } = patchMasterGridsFromTenantKeyInfo(updatedTki, {
-          masterKeyInfoGrid: syncRow.master_key_info_grid,
-        });
-        await saveConnectorConfigPatch(ctx, { master_key_info_grid: masterKeyInfoGrid });
-      }
-    }
     await import("./clientSettingsService.js")
       .then(({ invalidateClientSettingsOnlyCache }) =>
         invalidateClientSettingsOnlyCache(ctx.clientName, { includeCrmPreview: false })
@@ -3507,12 +3517,15 @@ export async function pullNativeProfitAndLoss(ctx, options = {}) {
   } = options;
 
   const state = await loadConnectorContextState(ctx, keyInfoOverride);
-  let keyInfoGrid = state.keyInfoGrid;
-  const tool = normalizeAccountingToolName_(readKeyInfoCellRaw(keyInfoGrid, "Q4", "Xero"));
+  const tki = state.tki || null;
+  const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
+  const tool = normalizeAccountingToolName_(
+    hasExplicitKeyInfo ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "Xero") : String(tki?.accounting_tool || "Xero")
+  );
 
   let auth;
   try {
-    auth = await resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride);
+    auth = await resolveAccountingAuth_(ctx, { tki, keyInfoOverride: hasExplicitKeyInfo ? keyInfoOverride : null }, tool, tokenOverride);
   } catch (err) {
     return {
       success: false,
@@ -3521,9 +3534,11 @@ export async function pullNativeProfitAndLoss(ctx, options = {}) {
     };
   }
 
-  if (auth.healedCellCoord && persistToDb) {
-    keyInfoGrid = patchGrid2DCell(keyInfoGrid, auth.healedCellCoord.row1, auth.healedCellCoord.col1, auth.healedCellCoord.val);
-    await saveConnectorConfigPatch(ctx, { master_key_info_grid: keyInfoGrid });
+  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId) {
+    await persistMasterAccountingOrgIdDirect(
+      ctx,
+      tool === "quickbooks" ? { qbRealmId: auth.tenantOrRealmId } : { xeroTenantId: auth.tenantOrRealmId }
+    ).catch(() => { });
   }
 
   // Matches 1_Core_and_Xero.gs:1144 & 3_QuickBooks_and_Starters.gs:748 (i = 0..11)
@@ -3590,10 +3605,13 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
   } = options;
 
   const state = await loadConnectorContextState(ctx, keyInfoOverride);
-  let keyInfoGrid = state.keyInfoGrid;
-  const tool = normalizeAccountingToolName_(readKeyInfoCellRaw(keyInfoGrid, "Q4", "Xero"));
+  const tki = state.tki || null;
+  const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
+  const tool = normalizeAccountingToolName_(
+    hasExplicitKeyInfo ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "Xero") : String(tki?.accounting_tool || "Xero")
+  );
 
-  // Year0Data!AM1 (col 39 / idx 38, row 0), fallback to KeyInfo!B2 - 12m
+  // Year0Data!AM1 (col 39 / idx 38, row 0), fallback to fy_start_date - 12m
   let periodStartDate = periodStartDateOverride ? parseDateSafe_(periodStartDateOverride) : null;
   if (!periodStartDate && !ctx?.gridStorageRetired && ctx?.stage1ReadMode !== "pure_entity") {
     const y0Rec = await getOrLoadVirtualTabGrid_(ctx, "master", "Year0Data", null).catch(() => null);
@@ -3601,7 +3619,7 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
     if (am1Raw) periodStartDate = parseDateSafe_(am1Raw);
   }
   if (!periodStartDate) {
-    const b2Date = readKeyInfoDateCell(keyInfoGrid, "B2");
+    const b2Date = readTkiOrOverrideStartDate_(tki, hasExplicitKeyInfo ? keyInfoOverride : null);
     if (b2Date) {
       periodStartDate = new Date(b2Date.getFullYear() - 1, b2Date.getMonth(), 1);
     }
@@ -3609,13 +3627,13 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
   if (!periodStartDate) {
     return {
       success: false,
-      lastError: "Missing Year 0 start date in Year0Data!AM1 or KeyInfo!B2.",
+      lastError: "Missing Year 0 start date in Year0Data!AM1 or fy_start_date.",
     };
   }
 
   let auth;
   try {
-    auth = await resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride);
+    auth = await resolveAccountingAuth_(ctx, { tki, keyInfoOverride: hasExplicitKeyInfo ? keyInfoOverride : null }, tool, tokenOverride);
   } catch (err) {
     return {
       success: false,
@@ -3674,9 +3692,19 @@ export async function pullNativeYear0ProfitAndLoss(ctx, options = {}) {
 // ============================================================================
 
 export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr, options = {}) {
-  const state = await loadConnectorContextState(ctx, options.keyInfoOverride || null);
-  const tool = normalizeAccountingToolName_(readKeyInfoCellRaw(state.keyInfoGrid, "Q4", "Xero"));
-  const auth = await resolveAccountingAuth_(ctx, state.keyInfoGrid, tool, options.tokenOverride || null);
+  const keyInfoOverride = options.keyInfoOverride || null;
+  const state = await loadConnectorContextState(ctx, keyInfoOverride);
+  const tki = state.tki || null;
+  const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
+  const tool = normalizeAccountingToolName_(
+    hasExplicitKeyInfo ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "Xero") : String(tki?.accounting_tool || "Xero")
+  );
+  const auth = await resolveAccountingAuth_(
+    ctx,
+    { tki, keyInfoOverride: hasExplicitKeyInfo ? keyInfoOverride : null },
+    tool,
+    options.tokenOverride || null
+  );
 
   const plMap = new Map();
   let depreciationVal = 0;
@@ -3926,8 +3954,11 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
   } = options;
 
   const state = await loadConnectorContextState(ctx, keyInfoOverride);
-  let keyInfoGrid = state.keyInfoGrid;
-  const rawToolName = readKeyInfoCellRaw(keyInfoGrid, "Q4", "");
+  const tki = state.tki || null;
+  const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
+  const rawToolName = hasExplicitKeyInfo
+    ? readKeyInfoCellRaw(keyInfoOverride, "Q4", "")
+    : String(tki?.accounting_tool || "").trim();
   const tool = normalizeAccountingToolName_(rawToolName);
 
   if (tool !== "xero" && tool !== "quickbooks") {
@@ -3938,17 +3969,25 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
     };
   }
 
-  const auth = await resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride);
+  const auth = await resolveAccountingAuth_(
+    ctx,
+    { tki, keyInfoOverride: hasExplicitKeyInfo ? keyInfoOverride : null },
+    tool,
+    tokenOverride
+  );
   if (!auth.tenantOrRealmId) {
     return {
       success: false,
       categories: [],
-      lastError: `Missing ${tool === "quickbooks" ? "Realm ID (KeyInfo!X3)" : "Tenant ID (KeyInfo!X2)"}.`,
+      lastError: `Missing ${tool === "quickbooks" ? "QuickBooks Realm ID" : "Xero Tenant ID"}.`,
     };
   }
 
-  if (auth.healedCellCoord && persistToDb) {
-    keyInfoGrid = patchGrid2DCell(keyInfoGrid, auth.healedCellCoord.row1, auth.healedCellCoord.col1, auth.healedCellCoord.val);
+  if (auth.shouldHealOrgId && persistToDb && ctx?.clientId) {
+    await persistMasterAccountingOrgIdDirect(
+      ctx,
+      tool === "quickbooks" ? { qbRealmId: auth.tenantOrRealmId } : { xeroTenantId: auth.tenantOrRealmId }
+    ).catch(() => { });
   }
 
   const accounts =
@@ -3972,25 +4011,13 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
   // Matches 7_Cost_Sync.gs:134 verbatim (preserves API order without re-sorting)
   const sanitizedCategories = accounts.map((acc) => sanitizeSheetCell_(`${acc.code} - ${acc.name}`));
 
-  // Clear col AW (49) from row 2 downwards & populate
-  const maxClearRows = Math.max(keyInfoGrid.length, sanitizedCategories.length + 1, 500);
-  for (let row1 = 2; row1 <= maxClearRows; row1++) {
-    const idx = row1 - 2;
-    const val = idx < sanitizedCategories.length ? sanitizedCategories[idx] : "";
-    keyInfoGrid = patchGrid2DCell(keyInfoGrid, row1, 49, val);
-  }
-
   if (persistToDb && ctx?.clientId) {
     await saveConnectorConfigPatch(ctx, {
-      master_key_info_grid: keyInfoGrid,
       accounting_coa_categories: sanitizedCategories,
     });
     await upsertTenantKeyInfo(ctx, { chart_of_accounts: sanitizedCategories }).catch((e) =>
       console.warn("[refreshNativeChartOfAccountsDirect] tenant_key_info CoA sync warning:", e.message)
     );
-    if (ctx.connectorPullMode !== "native") {
-      await saveVirtualTabGrid_(ctx, "master", "KeyInfo", keyInfoGrid, keyInfoGrid, {}).catch(() => { });
-    }
     invalidateClientRelationalMasterCache(ctx.clientName);
     await import("./nativeMasterComparisonService.js")
       .then(({ invalidateClientNativeMasterCompCache }) => invalidateClientNativeMasterCompCache(ctx.clientName))
@@ -4002,7 +4029,6 @@ export async function refreshNativeChartOfAccountsDirect(ctx, options = {}) {
     tool,
     accountsCount: sanitizedCategories.length,
     categories: sanitizedCategories,
-    keyInfoGrid,
   };
 }
 
@@ -4150,29 +4176,18 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
   const targetMonthKey = `${targetYear}-${String(targetMonth + 1).padStart(2, "0")}`;
 
   let jobsBundle = options.jobsBundle || null;
-  let clientKeyInfoGrid = Array.isArray(options.clientKeyInfoGrid) ? options.clientKeyInfoGrid : null;
+  const hasClientKeyInfoGrid = Array.isArray(options.clientKeyInfoGrid);
 
-  const [loadedJobs, loadedKeyInfo] = await Promise.all([
+  const [loadedJobs, loadedTki] = await Promise.all([
     jobsBundle
       ? Promise.resolve(jobsBundle)
       : preloadClientRelationalJobsBundle(ctx, { includeConfirmed: true, includePipeline: false }),
-    clientKeyInfoGrid
-      ? Promise.resolve(clientKeyInfoGrid)
-      : (async () => {
-        try {
-          const { loadTenantKeyInfo, projectTenantKeyInfoToClientKeyInfoGrid } = await import("./tenantKeyInfoService.js");
-          const tki = await loadTenantKeyInfo(ctx.clientId || ctx.clientName);
-          if (tki) {
-            const kiGrid = projectTenantKeyInfoToClientKeyInfoGrid(tki);
-            if (Array.isArray(kiGrid) && kiGrid.length > 0) return kiGrid;
-          }
-        } catch (_) { }
-        return [];
-      })(),
+    hasClientKeyInfoGrid
+      ? Promise.resolve(null)
+      : loadTenantKeyInfo(ctx.clientId || ctx.clientName).catch(() => null),
   ]);
 
   jobsBundle = loadedJobs;
-  clientKeyInfoGrid = loadedKeyInfo || [];
 
   const confirmedJobs = jobsBundle?.jobsByTab?.Confirmed || [];
   const retainerPeriodsByJobId = jobsBundle?.retainerPeriodsByJobId || new Map();
@@ -4182,11 +4197,28 @@ export async function extractDashboardRevenueDataFromRelationalJobs(ctx, targetD
   const expensesByJobId = jobsBundle?.expensesByJobId || new Map();
 
   // Client KeyInfo settings controlling ConfCalcs + Monthly
-  const splitEnabled = String(clientKeyInfoGrid[15]?.[3] ?? "").trim().toLowerCase() === "yes"; // D16
-  const projStartAdj = String(clientKeyInfoGrid[14]?.[5] ?? "").trim(); // F15
-  const projEndAdj = String(clientKeyInfoGrid[15]?.[5] ?? "").trim(); // F16
-  const retStartAdj = String(clientKeyInfoGrid[16]?.[5] ?? "").trim(); // F17
-  const retDurBias = String(clientKeyInfoGrid[17]?.[5] ?? "").trim(); // F18
+  let splitEnabled;
+  let projStartAdj;
+  let projEndAdj;
+  let retStartAdj;
+  let retDurBias;
+  if (hasClientKeyInfoGrid) {
+    const clientKeyInfoGrid = options.clientKeyInfoGrid;
+    splitEnabled = String(clientKeyInfoGrid[15]?.[3] ?? "").trim().toLowerCase() === "yes"; // D16
+    projStartAdj = String(clientKeyInfoGrid[14]?.[5] ?? "").trim(); // F15
+    projEndAdj = String(clientKeyInfoGrid[15]?.[5] ?? "").trim(); // F16
+    retStartAdj = String(clientKeyInfoGrid[16]?.[5] ?? "").trim(); // F17
+    retDurBias = String(clientKeyInfoGrid[17]?.[5] ?? "").trim(); // F18
+  } else {
+    const adj = loadedTki?.date_adjustment_rules && typeof loadedTki.date_adjustment_rules === "object"
+      ? loadedTki.date_adjustment_rules
+      : {};
+    splitEnabled = String(loadedTki?.uneven_split ?? "").trim().toLowerCase() === "yes";
+    projStartAdj = String(adj.projectStartDate ?? "").trim();
+    projEndAdj = String(adj.projectEndDate ?? "").trim();
+    retStartAdj = String(adj.retainerDates ?? "").trim();
+    retDurBias = String(adj.retainerDur ?? "").trim();
+  }
 
   const calcRows = [];
   const lastRetainerByKey = new Map();
@@ -4903,7 +4935,10 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
     timeZone = "Europe/London",
   } = options;
 
-  const { keyInfoGrid, cfgRow } = await loadConnectorContextState(ctx, keyInfoOverride);
+  const state = await loadConnectorContextState(ctx, keyInfoOverride);
+  const tki = state.tki || null;
+  const hasExplicitKeyInfo = Array.isArray(keyInfoOverride) && keyInfoOverride.length > 0;
+  const cfgRow = state.cfgRow;
 
   let revCompGrid = Array.isArray(revCompGridOverride) ? revCompGridOverride.map((r) => [...r]) : null;
   const useNativeRevComp =
@@ -4956,7 +4991,9 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
 
   let dashboardData = null;
   let rechargedExpenseItems = [];
-  const rawToolName = readKeyInfoCellRaw(keyInfoGrid, "Q4"); // Q4
+  const rawToolName = hasExplicitKeyInfo
+    ? readKeyInfoCellRaw(keyInfoOverride, "Q4")
+    : String(tki?.accounting_tool || "").trim();
   const tool = normalizeAccountingToolName_(rawToolName);
   if (tool !== "xero" && tool !== "quickbooks") {
     throw new Error(`Accounting Tool (Q4) is set to "${rawToolName}". Unsupported for revenue sync.`);
@@ -4995,9 +5032,14 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
       })();
 
   const accountingPromise = (async () => {
-    const auth = await resolveAccountingAuth_(ctx, keyInfoGrid, tool, tokenOverride);
+    const auth = await resolveAccountingAuth_(
+      ctx,
+      { tki, keyInfoOverride: hasExplicitKeyInfo ? keyInfoOverride : null },
+      tool,
+      tokenOverride
+    );
     if (!auth.tenantOrRealmId) {
-      throw new Error(`Missing ${tool === "quickbooks" ? "Realm ID (KeyInfo!X3)" : "Tenant ID (KeyInfo!X2)"}.`);
+      throw new Error(`Missing ${tool === "quickbooks" ? "QuickBooks Realm ID" : "Xero Tenant ID"}.`);
     }
     return tool === "quickbooks"
       ? fetchQBRevenueByDateDirect_({

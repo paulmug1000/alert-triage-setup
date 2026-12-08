@@ -724,9 +724,8 @@ test("Cat23A.15 (A3-H4): loadInitialTaxSetupData ignores default Cash template v
 test("Cat23A.16 (A3-H5): syncAllExternalSheetLinks works on pure_relational clients with client_sheet_id = null", async () => {
   const f = buildPureRelationalPhase9TenantFixture({ clientId: makeSyntheticUuid(231601) });
   f.tables.clients[0].client_sheet_id = null;
-  f.tables.clients[0].grid_storage_retired = true;
   f.tables.pulse_client_tab_blueprints = [];
-  f.tables.pulse_financial_configs[0].client_key_info_grid[2][8] = "Yes";
+  f.tables.tenant_key_info[0].external_sheet_linking = "Yes";
   f.tables.pulse_jobs[0].extra_fields = {
     _externalLinks: {
       revenue: { spreadsheetId: "1ExtSheetId1234567890123456", sheetName: "Forecast", cellRef: "B4", lastValue: 1000 },
@@ -736,7 +735,6 @@ test("Cat23A.16 (A3-H5): syncAllExternalSheetLinks works on pure_relational clie
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      sheet_bridge_baseline: null,
     },
   ];
   const h = makeStrictHarness(f, {

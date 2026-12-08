@@ -440,16 +440,15 @@ export async function checkPhase8SchemaStatus({ forceRefresh = false } = {}) {
 
   const supabase = getSupabaseAdmin();
   try {
-    const [layoutProbe, periodProbe, clientColProbe, jobColProbe, empColProbe, nbColProbe] = await Promise.all([
+    const [layoutProbe, periodProbe, jobColProbe, empColProbe, nbColProbe] = await Promise.all([
       supabase.from("pulse_sheet_bridge_layout_map").select("id").limit(1),
       supabase.from("pulse_retainer_periods").select("id").limit(1),
-      supabase.from("clients").select("phase8_mode").limit(1),
       supabase.from("pulse_jobs").select("field_formulas, field_notes").limit(1),
       supabase.from("pulse_employees").select("monthly_ym_overrides, field_formulas").limit(1),
       supabase.from("pulse_nb_to_find").select("ym_manual_revenue_targets, salaries_rollups").limit(1),
     ]);
 
-    const probes = [layoutProbe, periodProbe, clientColProbe, jobColProbe, empColProbe, nbColProbe];
+    const probes = [layoutProbe, periodProbe, jobColProbe, empColProbe, nbColProbe];
     const errProbe = probes.find((p) => p?.error);
     const schemaReady = !errProbe;
     const status = {
@@ -685,7 +684,7 @@ export async function setClientPhase8Mode(clientName, targetMode) {
 
   const { error: updErr } = await supabase
     .from("clients")
-    .update({ phase8_mode: cleanMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", ctx.clientId);
   if (updErr) throw new Error(`Failed updating phase8_mode: ${updErr.message}`);
 
@@ -5777,9 +5776,7 @@ export async function verifyPhase8fFinalCutoverReadiness({ clientName = null, on
   const [clientsRes, metaDiscRes, legacyMcRes] = await Promise.all([
     supabase
       .from("clients")
-      .select(
-        "id, client_name, status, client_mode, master_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, metadata"
-      )
+      .select("id, client_name, status, metadata")
       .order("client_name", { ascending: true }),
     supabase
       .from("pulse_discrepancies")
@@ -5837,28 +5834,11 @@ export async function verifyPhase8fFinalCutoverReadiness({ clientName = null, on
   for (const cl of targets) {
     try {
       const diffs = [];
-      const phase8Mode = String(cl.phase8_mode || cl.metadata?.phase8_mode || "legacy_hybrid").trim().toLowerCase();
-      if (phase8Mode === "pure_relational") pureRelationalClientsCount++;
+      const phase8Mode = "pure_relational";
+      pureRelationalClientsCount++;
 
       const blobCount = legacyBlobCountByClient.get(cl.id) || 0;
       legacyComparisonBlobsTotal += blobCount;
-
-      if (!cl.grid_storage_retired) diffs.push("grid_storage_retired is false");
-      if (String(cl.comparison_exec_mode || "").toLowerCase() !== "relational") {
-        diffs.push(`comparison_exec_mode=${cl.comparison_exec_mode} (expected relational)`);
-      }
-      if (String(cl.jobs_write_mode || "").toLowerCase() !== "relational_direct") {
-        diffs.push(`jobs_write_mode=${cl.jobs_write_mode} (expected relational_direct)`);
-      }
-      if (String(cl.client_compute_mode || "").toLowerCase() !== "native") {
-        diffs.push(`client_compute_mode=${cl.client_compute_mode} (expected native)`);
-      }
-      if (String(cl.master_compute_mode || "").toLowerCase() !== "native") {
-        diffs.push(`master_compute_mode=${cl.master_compute_mode} (expected native)`);
-      }
-      if (String(cl.automator_exec_mode || "native").toLowerCase() !== "native") {
-        diffs.push(`automator_exec_mode=${cl.automator_exec_mode} (expected native)`);
-      }
 
       const discDomains = metaDomainsByClient.get(cl.id) || new Set();
       for (const reqDom of ["inv", "dir", "crm"]) {
@@ -5995,8 +5975,7 @@ export async function promoteClientsToPureRelational({
 
   const { count: remainingPurCount } = await supabase
     .from("clients")
-    .select("id", { count: "exact", head: true })
-    .eq("phase8_mode", "pure_relational");
+    .select("id", { count: "exact", head: true });
 
   return {
     success: true,

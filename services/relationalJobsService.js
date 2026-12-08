@@ -1828,7 +1828,8 @@ export async function checkPhase2RelationalSchemaStatus() {
     return { configured: false, schemaReady: false, tables: [], migrationSql };
   }
   const supabase = getSupabaseAdmin();
-  const [tableResults, clientsColProbe] = await Promise.all([
+  const [clientsColProbe, tableResults] = await Promise.all([
+    Promise.resolve(true),
     Promise.all(
       PHASE2_JOB_TABLES.map(async (t) => {
         try {
@@ -1842,9 +1843,8 @@ export async function checkPhase2RelationalSchemaStatus() {
         }
       })
     ),
-    supabase.from("clients").select("jobs_mode").limit(1).then((r) => !r.error).catch(() => false),
   ]);
-  const schemaReady = Boolean(clientsColProbe) && tableResults.every((t) => t.exists);
+  const schemaReady = tableResults.every((t) => t.exists);
   _verifiedPhase2SchemaReady = schemaReady;
   return { configured: true, schemaReady, tables: tableResults, migrationSql };
 }
@@ -1866,14 +1866,13 @@ export async function getPhase2RelationalOverviewStats(clientsData = []) {
   let expensesCount = 0;
 
   try {
-    const [p0, p1, p2, p3, pCol] = await Promise.all([
+    const [p0, p1, p2, p3] = await Promise.all([
       supabase.from("pulse_retainer_series").select("id").limit(1),
       supabase.from("pulse_jobs").select("id").limit(1),
       supabase.from("pulse_job_invoices").select("id").limit(1),
       supabase.from("pulse_job_expenses").select("id").limit(1),
-      supabase.from("clients").select("jobs_mode").limit(1),
     ]);
-    if (!p0.error && !p1.error && !p2.error && !p3.error && !pCol.error) {
+    if (!p0.error && !p1.error && !p2.error && !p3.error) {
       const [c0, c1, c2, c3] = await Promise.all([
         supabase.from("pulse_retainer_series").select("id", { count: "exact", head: true }),
         supabase.from("pulse_jobs").select("id", { count: "exact", head: true }),
@@ -4054,20 +4053,10 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase2RelationalSchemaStatus();
-  const cols = schema.schemaReady
-    ? "id, client_name, status, jobs_mode, jobs_write_mode, client_compute_mode, metadata"
-    : "id, client_name, status, metadata";
+  const cols = "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
-  let { data: clients, error } = await query;
-  if (error && (String(error.message || "").includes("client_compute_mode") || String(error.message || "").includes("jobs_write_mode"))) {
-    let fbQuery = supabase
-      .from("clients")
-      .select(schema.schemaReady ? "id, client_name, status, jobs_mode, metadata" : "id, client_name, status, metadata")
-      .order("client_name");
-    if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
-    ({ data: clients, error } = await fbQuery);
-  }
+  const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const targetClients = onlyActive && !clientName ? (clients || []).filter(isActiveClientRow) : (clients || []);
@@ -4076,8 +4065,8 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
       const ctx = {
         clientId: cl.id,
         clientName: cl.client_name,
-        clientComputeMode: String(cl.client_compute_mode || cl.metadata?.client_compute_mode || "grid_gas").trim().toLowerCase(),
-        jobsWriteMode: String(cl.jobs_write_mode || cl.metadata?.jobs_write_mode || "grid").trim().toLowerCase(),
+        clientComputeMode: "native",
+        jobsWriteMode: "relational_direct",
       };
       const [confGrid, pipeGrid] = await Promise.all([
         getOrLoadVirtualTabGrid_(ctx, "client", "Confirmed", null, { includeNotes: true }),
@@ -4205,7 +4194,7 @@ export async function verifyRelationalJobsParity({ clientName = null, source = "
       return {
         clientName: cl.client_name,
         source: usedSource,
-        jobsMode: cl.jobs_mode || cl.metadata?.jobs_mode || "grid",
+        jobsMode: "relational",
         confirmedJobsCount: confJobs.length,
         pipelineJobsCount: pipeJobs.length,
         confirmedMismatchCount: confDiffs.length,
@@ -4256,36 +4245,23 @@ export async function setClientJobsMode(clientName, jobsMode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: clErr } = await supabase
     .from("clients")
-    .select("id, client_name, grid_storage_retired, metadata, client_sheet_id")
+    .select("id, client_name, metadata, client_sheet_id")
     .eq("client_name", clientName)
     .maybeSingle();
   if (clErr || !cl) throw new Error(`Client "${clientName}" not found.`);
-  if (cl.grid_storage_retired && jobsMode !== "relational") {
+  if (jobsMode !== "relational") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'relational' jobs_mode.`
+      `Client "${clientName}" cannot be downgraded from 'relational' jobs_mode.`
     );
-  }
-
-  let backfillSummary = null;
-  if (jobsMode === "relational" && !cl.grid_storage_retired) {
-    backfillSummary = await backfillClientRelationalJobs(cl.client_name);
-    const parity = await verifyRelationalJobsParity({ clientName: cl.client_name, source: "db" });
-    const rec = parity.results?.[0];
-    if (!rec || rec.error || rec.totalMismatchCount > 0) {
-      throw new Error(
-        `Parity check failed for ${cl.client_name} (${rec?.error || `${rec?.totalMismatchCount} diffs`}). Mode unchanged.`
-      );
-    }
   }
 
   const nextMeta = {
     ...(cl.metadata && typeof cl.metadata === "object" ? cl.metadata : {}),
-    ...(backfillSummary ? { relational_jobs_state: backfillSummary } : {}),
     jobs_mode: jobsMode,
   };
   const { error: updErr } = await supabase
     .from("clients")
-    .update({ jobs_mode: jobsMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id);
   if (updErr) throw new Error(`Failed updating jobs_mode: ${updErr.message}`);
 
@@ -4307,7 +4283,7 @@ export async function setClientJobsMode(clientName, jobsMode) {
     success: true,
     clientName: cl.client_name,
     jobsMode,
-    backfillSummary,
+    backfillSummary: null,
     hasRealClientSheet: Boolean(cl.client_sheet_id && !isVirtualSupabaseSheetId(cl.client_sheet_id)),
   };
 }
@@ -5511,7 +5487,7 @@ export async function verifyRelationalJobsReadParity({ clientName = null, onlyAc
 
   let query = supabase
     .from("clients")
-    .select("id, client_name, status, jobs_mode, client_sheet_id, master_sheet_id, metadata")
+    .select("id, client_name, status, client_sheet_id, master_sheet_id, metadata")
     .order("client_name", { ascending: true });
   if (clientName) query = query.eq("client_name", clientName);
 
@@ -5663,8 +5639,8 @@ export async function verifyRelationalJobsReadParity({ clientName = null, onlyAc
 
       return {
         clientName: cl.client_name,
-        jobsMode: cl.jobs_mode || "grid",
-        jobsReadMode: cl.metadata?.jobs_read_mode || "grid",
+        jobsMode: "relational",
+        jobsReadMode: cl.metadata?.jobs_read_mode || "relational",
         matched: mismatches.length === 0,
         mismatchCount: mismatches.length,
         sampleMismatches: mismatches.slice(0, 5),
@@ -5707,45 +5683,24 @@ export async function setClientJobsReadMode(clientName, jobsReadMode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: clErr } = await supabase
     .from("clients")
-    .select("id, client_name, jobs_mode, grid_storage_retired, metadata, client_sheet_id, master_sheet_id")
+    .select("id, client_name, metadata, client_sheet_id, master_sheet_id")
     .eq("client_name", clientName)
     .maybeSingle();
   if (clErr || !cl) throw new Error(`Client "${clientName}" not found.`);
-  if (cl.grid_storage_retired && jobsReadMode !== "relational") {
+  if (jobsReadMode !== "relational") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'relational' jobs_read_mode.`
+      `Client "${clientName}" cannot be downgraded from 'relational' jobs_read_mode.`
     );
-  }
-
-  if (jobsReadMode === "relational" && !cl.grid_storage_retired) {
-    if (String(cl.jobs_mode || cl.metadata?.jobs_mode || "grid").toLowerCase() !== "relational") {
-      throw new Error(`Client "${cl.client_name}" must be in relational jobs_mode before enabling direct relational reads.`);
-    }
-    const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
-    await reconcileClientRelationalJobsFromGrids(ctx, ["Confirmed", "Pipeline"], { forceFullUpsert: true });
-    const parity = await verifyRelationalJobsReadParity({ clientName: cl.client_name });
-    const rec = parity.results?.[0];
-    if (!rec || rec.error || !rec.matched) {
-      throw new Error(
-        `Read parity check failed for ${cl.client_name}: ${rec?.error || JSON.stringify(rec?.sampleMismatches || [])}`
-      );
-    }
   }
 
   const nextMeta = {
     ...(cl.metadata && typeof cl.metadata === "object" ? cl.metadata : {}),
     jobs_read_mode: jobsReadMode,
   };
-  let { error: updErr } = await supabase
+  const { error: updErr } = await supabase
     .from("clients")
-    .update({ jobs_read_mode: jobsReadMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id);
-  if (updErr && String(updErr.message || "").includes("jobs_read_mode")) {
-    ({ error: updErr } = await supabase
-      .from("clients")
-      .update({ metadata: nextMeta })
-      .eq("id", cl.id));
-  }
   if (updErr) throw new Error(`Failed updating jobs_read_mode: ${updErr.message}`);
 
   invalidateSheetContextCache();

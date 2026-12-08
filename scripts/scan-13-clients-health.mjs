@@ -270,9 +270,9 @@ function resolveClientSheetIds(clientRow) {
   const mRaw = unwrapSheetId(extractSheetIdFromUrl(clientRow?.master_sheet_id) || clientRow?.master_sheet_id || "");
   const rRaw = unwrapSheetId(extractSheetIdFromUrl(clientRow?.recon_sheet_id) || clientRow?.recon_sheet_id || "");
 
-  const clientSheetId = cRaw || (clientRow?.client_mode === "supabase" && normKey ? `sb-client-${normKey}` : "");
-  const masterSheetId = mRaw || (clientRow?.master_mode === "supabase" && normKey ? `sb-master-${normKey}` : "");
-  const reconSheetId = rRaw || (clientRow?.master_mode === "supabase" && normKey ? `sb-recon-${normKey}` : "");
+  const clientSheetId = cRaw || (normKey ? `sb-client-${normKey}` : "");
+  const masterSheetId = mRaw || (normKey ? `sb-master-${normKey}` : "");
+  const reconSheetId = rRaw || (normKey ? `sb-recon-${normKey}` : "");
 
   return {
     clientSheetId,
@@ -1081,7 +1081,7 @@ function analyzeWipedFormulas({
   clientTabsLive,
   masterTabsLive,
   dbJobs,
-  financialConfigRow,
+  tenantKeyInfoRow,
   phase5Counts,
   modes,
 }) {
@@ -1116,7 +1116,7 @@ function analyzeWipedFormulas({
   // Detect JobCosting style & external links
   const confHeaders = clientTabsLive?.Confirmed?.formattedValues?.[0] || [];
   const keyInfoLive = clientTabsLive?.KeyInfo?.formattedValues || [];
-  const keyInfoD11 = keyInfoLive?.[10]?.[3] ?? financialConfigRow?.client_key_info_grid?.[10]?.[3] ?? "";
+  const keyInfoD11 = keyInfoLive?.[10]?.[3] ?? tenantKeyInfoRow?.job_costing_style ?? "";
   const isJobCosting = isJobCostingStyle({ headers: confHeaders, keyInfoD11 });
 
   const externalLinksByTab = { Confirmed: new Set(), Pipeline: new Set() };
@@ -1595,7 +1595,7 @@ async function main() {
       baselineRes,
       masterCfgRes,
       layoutMapRes,
-      finCfgRes,
+      tkiRes,
       finStmtRes,
       vatRes,
       cfRes,
@@ -1677,7 +1677,7 @@ async function main() {
       fetchSingleByClientId(
         sb,
         "pulse_master_sync_configs",
-        "client_id, sheet_bridge_baseline, updated_at",
+        "client_id, updated_at",
         clientId,
         { optional: true }
       ),
@@ -1690,8 +1690,8 @@ async function main() {
       ),
       fetchSingleByClientId(
         sb,
-        "pulse_financial_configs",
-        "client_id, client_key_info_grid, error_check_grid",
+        "tenant_key_info",
+        "client_id, job_costing_style",
         clientId,
         { optional: true }
       ),
@@ -1868,9 +1868,6 @@ async function main() {
     for (const row of vatRes.rows) errTracker.scanJsonValue("relationalTables", "pulse_vat_schedules", row.id, row.raw_row);
     for (const row of y0Res.rows) errTracker.scanJsonValue("relationalTables", "pulse_year0_lines", row.id, row.raw_row);
     for (const row of rollupRes.rows) errTracker.scanJsonValue("relationalTables", "pulse_job_monthly_rollups", row.id, row.raw_row);
-    if (finCfgRes.row?.error_check_grid) {
-      errTracker.scanGrid("relationalTables", "ErrorCheck", finCfgRes.row.error_check_grid, null);
-    }
     for (const j of jobsHealth.nonBlankJobs) {
       if (j.raw_scalars) errTracker.scanJsonValue("relationalTables", "pulse_jobs", `row${j.sheet_row_num || 0}.raw_scalars`, j.raw_scalars);
       if (j.custom_formulas) errTracker.scanJsonValue("relationalTables", "pulse_jobs", `row${j.sheet_row_num || 0}.custom_formulas`, j.custom_formulas);
@@ -1880,34 +1877,33 @@ async function main() {
     }
 
     const liveEcVals = clientWorkbook.tabs?.ErrorCheck?.formattedValues || [];
-    const dbEcVals = finCfgRes.row?.error_check_grid || [];
     const errorCheckB3B4 = {
       live: [String(liveEcVals?.[2]?.[1] ?? ""), String(liveEcVals?.[3]?.[1] ?? "")],
-      db: [String(dbEcVals?.[2]?.[1] ?? ""), String(dbEcVals?.[3]?.[1] ?? "")],
+      db: ["", ""],
     };
 
     // 7. Wiped formulas analysis
     const modes = {
-      client_mode: c.client_mode || "sheet",
-      master_mode: c.master_mode || "sheet",
-      jobs_mode: c.jobs_mode || "grid",
-      jobs_read_mode: c.jobs_read_mode || "grid",
-      inputs_mode: c.inputs_mode || "grid",
-      inputs_read_mode: c.inputs_read_mode || "grid",
-      client_compute_mode: c.client_compute_mode || "grid_gas",
-      master_compute_mode: c.master_compute_mode || "grid_gas",
-      calc_exec_mode: c.calc_exec_mode || "grid_virtual",
-      comparison_exec_mode: c.comparison_exec_mode || "grid_virtual",
-      phase8_mode: c.phase8_mode || null,
+      client_mode: "supabase",
+      master_mode: "supabase",
+      jobs_mode: "relational",
+      jobs_read_mode: "relational",
+      inputs_mode: "relational",
+      inputs_read_mode: "relational",
+      client_compute_mode: "native",
+      master_compute_mode: "native",
+      calc_exec_mode: "relational",
+      comparison_exec_mode: "relational",
+      phase8_mode: "pure_relational",
       sheet_bridge_mode: c?.metadata?.sheet_bridge_mode || c?.metadata?.sheetBridgeMode || "off",
-      grid_storage_retired: Boolean(c.grid_storage_retired),
+      grid_storage_retired: true,
     };
 
     const wipedFormulas = analyzeWipedFormulas({
       clientTabsLive: clientWorkbook.tabs,
       masterTabsLive: masterWorkbook.accessible ? masterWorkbook.tabs : null,
       dbJobs: jobsRes.rows,
-      financialConfigRow: finCfgRes.row,
+      tenantKeyInfoRow: tkiRes.row,
       phase5Counts: {
         pulse_financial_statements: finStmtRes.rows.length,
         pulse_cashflow_lines: cfRes.rows.length,

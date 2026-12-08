@@ -19,6 +19,11 @@ export const RETIRED_TABLES = new Set([
   "pulse_client_tab_blueprints",
   "master_sheet_grids",
   "pulse_master_comparisons",
+  "client_jobs",
+  "client_outgoings",
+  "client_salaries",
+  "client_budgets_and_targets",
+  "client_cash_balances",
 ]);
 
 export const HIGH_VOLUME_TABLES = new Set([

@@ -3,7 +3,6 @@ import { redisClient } from "./redisClient.js";
 import {
   getSupabaseAdmin,
   isSupabaseControlPlaneActive,
-  shouldDualWriteLegacyControlPlaneSheets,
 } from "./supabaseClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
@@ -19,6 +18,7 @@ import {
   saveMgmtRepTemplateStyles,
   resetMgmtRepTemplateStyles,
   formatSerialDateIfNumeric,
+  getBundledMgmtRepTemplate_,
   parseA1RangeCoords,
 } from "./mgmtRepEngine.js";
 import {
@@ -1111,7 +1111,7 @@ export async function handleEomGetRevenueCheck(req, res, sheets) {
   const cleanMonthKey = String(monthKey || "").trim();
   const automationCommanderSheetId = getCanonicalAcSheetId();
   const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  const needsLegacyAcId = !supaControlPlane || shouldDualWriteLegacyControlPlaneSheets();
+  const needsLegacyAcId = !supaControlPlane;
   if (!clientName || !cleanMonthKey || (needsLegacyAcId && !automationCommanderSheetId)) {
     return res.status(400).json({ success: false, error: "Missing clientName or monthKey" });
   }
@@ -1156,7 +1156,7 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
   const cleanMonthKey = String(monthKey || "").trim();
   const automationCommanderSheetId = getCanonicalAcSheetId();
   const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  const needsLegacyAcId = !supaControlPlane || shouldDualWriteLegacyControlPlaneSheets();
+  const needsLegacyAcId = !supaControlPlane;
   const sb = getSupabaseAdmin();
   if (!clientName || !cleanMonthKey || (needsLegacyAcId && !automationCommanderSheetId)) {
     return res.status(400).json({ success: false, error: "Missing clientName or monthKey" });
@@ -1179,7 +1179,7 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
     if (supaControlPlane && sb) {
       const { data: dbClients } = await sb
         .from("clients")
-        .select("client_name, normalized_key, status, metadata, client_mode, master_mode, client_sheet_id, master_sheet_id, client_sheet_url, master_sheet_url, web_app_url, master_deployment_url");
+        .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url");
       const matched = (dbClients || []).find(
         (c) =>
           c.client_name &&
@@ -1192,29 +1192,12 @@ export async function handleEomRunRevenueComparison(req, res, sheets) {
         clientSheetId =
           extractSheetIdFromUrl(matched.client_sheet_url || matched.client_sheet_id) ||
           String(matched.client_sheet_id || "").trim() ||
-          (matched.client_mode === "supabase" && norm ? `sb-client-${norm}` : "");
+          (norm ? `sb-client-${norm}` : "");
         masterSheetId =
-          extractSheetIdFromUrl(matched.master_sheet_url || matched.master_sheet_id) ||
           String(matched.master_sheet_id || "").trim() ||
-          (matched.master_mode === "supabase" && norm ? `sb-master-${norm}` : "");
-        webAppUrl = String(matched.master_deployment_url || matched.web_app_url || "").trim();
+          (norm ? `sb-master-${norm}` : "");
+        webAppUrl = "";
       }
-    }
-
-    if (!masterSheetId && sheets && automationCommanderSheetId) {
-      const clientResp = await withRetry(() => sheets.spreadsheets.values.get({
-        spreadsheetId: automationCommanderSheetId,
-        range: "AutoUpdates!A2:N500"
-      }));
-      const rows = clientResp.data.values || [];
-      const clientRow = rows.find(r => matchesClientName(r[0], clientName));
-      if (!clientRow) {
-        return res.status(404).json({ success: false, error: `Client "${clientName}" not found.` });
-      }
-      resolvedName = String(clientRow[0] || clientName).trim();
-      clientSheetId = extractSheetIdFromUrl(clientRow[11]);
-      masterSheetId = extractSheetIdFromUrl(clientRow[12]);
-      webAppUrl = String(clientRow[13] || "").trim();
     }
 
     if (!masterSheetId) {
@@ -1375,7 +1358,7 @@ export async function handleEomSaveRevenueCheckNotes(req, res, sheets) {
   const cleanMonthKey = String(monthKey || "").trim();
   const automationCommanderSheetId = getCanonicalAcSheetId();
   const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  const needsLegacyAcId = !supaControlPlane || shouldDualWriteLegacyControlPlaneSheets();
+  const needsLegacyAcId = !supaControlPlane;
   if (!clientName || !cleanMonthKey || (needsLegacyAcId && !automationCommanderSheetId) || !notes) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
@@ -1826,16 +1809,11 @@ export async function handleEomGetTemplateStyles(req, res, sheets) {
     ]);
     const chartRefs = Array.isArray(state?.chartRefs) && state.chartRefs.length > 0 ? state.chartRefs : DEFAULT_CHART_REFS;
 
-    // Fetch sample display labels/values from template_snapshot::master::MgmtRep so the editor shows real row labels
+    // Fetch sample display labels/values from bundled MgmtRep template labels so the editor shows real row labels
     const sampleValuesByRange = Object.create(null);
-    const sb = getSupabaseAdmin();
-    if (sb) {
-      const { data: tplSnap } = await sb
-        .from("system_config")
-        .select("value")
-        .eq("key", "template_snapshot::master::MgmtRep")
-        .maybeSingle();
-      const grid = tplSnap?.value?.values_grid;
+    {
+      const tplSnap = getBundledMgmtRepTemplate_();
+      const grid = tplSnap?.values_grid;
       if (Array.isArray(grid)) {
         for (const blk of styles?.blocks || []) {
           const blkRange = String(blk?.range || "").trim();

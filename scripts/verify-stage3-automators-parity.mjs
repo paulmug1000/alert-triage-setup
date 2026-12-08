@@ -210,7 +210,7 @@ async function main() {
   for (let from = 0; ; from += 1000) {
     const { data, error } = await sb
       .from("clients")
-      .select("id, client_name, status, client_mode, phase9_calc_mode, metadata")
+      .select("id, client_name, status, metadata")
       .order("client_name", { ascending: true })
       .range(from, from + 999);
     if (error) throw new Error(`Failed reading clients: ${error.message}`);

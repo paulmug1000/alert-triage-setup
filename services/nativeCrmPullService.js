@@ -455,16 +455,7 @@ async function upsertCrmRowsInChunks_(supabase, clientId, parsedRows) {
   });
 }
 
-async function stampCrmChangeAlert_(ctx, nowDate = new Date()) {
-  const state = await loadConnectorContextState(ctx);
-  let alertGrid = state.dataChgAlertGrid.length > 0 ? state.dataChgAlertGrid : [[]];
-  alertGrid = patchGrid2DCell(alertGrid, 2, 8, "Yes"); // H2
-  alertGrid = patchGrid2DCell(alertGrid, 2, 9, dateToSerial(nowDate)); // I2
-  await saveConnectorConfigPatch(ctx, { data_chg_alert_grid: alertGrid });
-  if (ctx?.connectorPullMode !== "native") {
-    await saveVirtualTabGrid_(ctx, "master", "DataChgAlert", alertGrid, alertGrid, {}).catch(() => { });
-  }
-}
+// External CRM pull change alert telemetry removed in Phase 11 Stage 2 (`data_chg_alert_grid` retired).
 
 // ============================================================================
 // CONNECTOR #1: HUBSPOT (`HubSpotConnector.gs:46-260`)
@@ -2489,9 +2480,6 @@ export async function pullNativeCrmDeals(ctx, options = {}) {
       await persistConnectorScriptProperties(ctx, {}, guardResult.clearProps);
     }
 
-    if (connectorOut.stampDataChgAlertOnWrite && dataChanged) {
-      await stampCrmChangeAlert_(ctx, nowDate);
-    }
     await stampMasterCompTimestamp(ctx, "CRMComp", "J2", nowDate);
 
     if (ctx.connectorPullMode !== "native") {

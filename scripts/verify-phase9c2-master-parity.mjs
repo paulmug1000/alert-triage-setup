@@ -21,6 +21,7 @@ import { isActiveClientRow } from "../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../services/masterEngineService.js";
 import { evaluateNativeMasterComparisonsInMemory } from "../services/nativeMasterComparisonService.js";
 import { preloadClientRelationalProactiveBundle } from "../services/relationalProactiveService.js";
+import { evaluateRelationalPLCompDirect, evaluateRelationalTimeCompDirect } from "../services/relationalMasterPlTimeService.js";
 
 function cellsEquivalent(a, b) {
   if (a === b) return true;
@@ -84,21 +85,9 @@ async function main() {
   for (const row of activeClients) {
     const ctx = await resolveSupabaseSheetContext({ clientName: row.client_name });
     try {
-      const { data: syncCfg } = await sb
-        .from("pulse_master_sync_configs")
-        .select("master_key_info_grid, data_chg_alert_grid")
-        .eq("client_id", ctx.clientId)
-        .maybeSingle();
-
-      const rawKi = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
-      const rawDca = Array.isArray(syncCfg?.data_chg_alert_grid) ? syncCfg.data_chg_alert_grid : [];
-
-      const [rawRes, tkiRes, proRes] = await Promise.all([
-        evaluateNativeMasterComparisonsInMemory(ctx, {
-          domains: ["pl", "time"],
-          source: "db",
-          contextGridsOverride: { KeyInfo: rawKi, DataChgAlert: rawDca },
-        }),
+      const [directPl, directTime, tkiRes, proRes] = await Promise.all([
+        evaluateRelationalPLCompDirect(ctx, { source: "db" }),
+        evaluateRelationalTimeCompDirect(ctx, { source: "db" }),
         evaluateNativeMasterComparisonsInMemory(ctx, {
           domains: ["pl", "time"],
           source: "db",
@@ -113,8 +102,8 @@ async function main() {
         }),
       ]);
 
-      const plDiffs = diffGrid("PLComp", rawRes?.grids?.PLComp || [], tkiRes?.grids?.PLComp || [], 260);
-      const timeDiffs = diffGrid("TimeComp", rawRes?.grids?.TimeComp || [], tkiRes?.grids?.TimeComp || [], 65);
+      const plDiffs = diffGrid("PLComp", directPl?.grid || [], tkiRes?.grids?.PLComp || [], 260);
+      const timeDiffs = diffGrid("TimeComp", directTime?.grid || [], tkiRes?.grids?.TimeComp || [], 65);
       const hasPro =
         Boolean(proRes?.masterMeta) &&
         Array.isArray(proRes?.confirmedData) &&

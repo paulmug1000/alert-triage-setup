@@ -1891,18 +1891,20 @@ async function loadAccountingInvoicesDirect_(sbCtx, supabase) {
     if (!Array.isArray(data) || data.length < PAGE_SIZE) break;
   }
 
-  const { data: cfg } = await supabase
-    .from("pulse_master_sync_configs")
-    .select("inv_app_list_meta, master_key_info_grid")
-    .eq("client_id", sbCtx.clientId)
-    .maybeSingle();
+  const [{ data: cfg }, tki] = await Promise.all([
+    supabase
+      .from("pulse_master_sync_configs")
+      .select("inv_app_list_meta")
+      .eq("client_id", sbCtx.clientId)
+      .maybeSingle(),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+  ]);
 
   const headerRows = cfg?.inv_app_list_meta?.headerRows || [];
   const invFormatRule = String(headerRows?.[0]?.[5] ?? "").trim();
   const ca1Val = String(headerRows?.[0]?.[78] ?? "").trim().toLowerCase(); // CA is col 78 (0-indexed)
   const excludeDeleted = ca1Val !== "no";
-  const kiGrid = cfg?.master_key_info_grid || [];
-  const accountingTool = String(kiGrid?.[3]?.[16] ?? "None").trim() || "None";
+  const accountingTool = String(tki?.accounting_tool ?? "None").trim() || "None";
 
   const invFromAppRows = [
     ["InvoiceNumber", "ContactName", "Reference", "Description", "Total", "SubTotal", "TotalTax", "Type", "DateString", "DueDateString", "FullyPaidOnDate", "Status", "CurrencyCode", "CurrencyRate", "RechargedAmount", "LineItems"],
@@ -3768,12 +3770,29 @@ export async function saveTableDataDirect({
   }
 
   if (nbWrites.length > 0) {
-    const { data: nbRec, error: nbErr } = await supabase
+    let { data: nbRec, error: nbErr } = await supabase
       .from("pulse_nb_to_find")
       .select("*")
       .eq("client_id", sbCtx.clientId)
       .maybeSingle();
-    if (nbErr || !nbRec?.id) return { handled: false };
+    if (nbErr) throw new Error(`Failed loading pulse_nb_to_find: ${nbErr.message}`);
+    if (!nbRec?.id) {
+      const { data: insertedNb, error: insNbErr } = await supabase
+        .from("pulse_nb_to_find")
+        .insert({
+          client_id: sbCtx.clientId,
+          client_name: sbCtx.clientName,
+          use_targets: "No",
+          use_budget_for_targets: "No",
+          direct_costs_pct: "0%",
+        })
+        .select("*")
+        .single();
+      if (insNbErr || !insertedNb?.id) {
+        throw new Error(`Failed initializing pulse_nb_to_find: ${insNbErr?.message || "insert failed"}`);
+      }
+      nbRec = insertedNb;
+    }
 
     const rawCells = nbRec.raw_cells && typeof nbRec.raw_cells === "object" ? { ...nbRec.raw_cells } : {};
     const customFormulas = nbRec.custom_formulas && typeof nbRec.custom_formulas === "object" ? { ...nbRec.custom_formulas } : {};
@@ -3943,30 +3962,20 @@ export async function setClientJobsWriteMode(clientName, jobsWriteMode) {
 
   const { data: clRow, error: clErr } = await supabase
     .from("clients")
-    .select("id, client_name, client_mode, client_compute_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode")
+    .select("id, client_name, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (clErr || !clRow) {
     throw new Error(`Client '${clientName}' not found.`);
   }
-  if (jobsWriteMode === "relational_direct") {
-    if (
-      clRow.client_mode !== "supabase" ||
-      clRow.client_compute_mode !== "native" ||
-      clRow.jobs_mode !== "relational" ||
-      clRow.jobs_read_mode !== "relational" ||
-      clRow.inputs_mode !== "relational" ||
-      clRow.inputs_read_mode !== "relational"
-    ) {
-      throw new Error(
-        `Client '${clientName}' must be in supabase + native + relational jobs/inputs read & write modes before enabling 'relational_direct'.`
-      );
-    }
-  }
 
+  const nextMeta = {
+    ...(clRow.metadata && typeof clRow.metadata === "object" ? clRow.metadata : {}),
+    jobs_write_mode: jobsWriteMode,
+  };
   const { error } = await supabase
     .from("clients")
-    .update({ jobs_write_mode: jobsWriteMode })
+    .update({ metadata: nextMeta })
     .eq("id", clRow.id);
   if (error) throw new Error(`Failed updating jobs_write_mode for ${clientName}: ${error.message}`);
 

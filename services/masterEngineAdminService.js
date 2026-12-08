@@ -5,7 +5,6 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { extractSheetIdFromUrl } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { formatGridForDisplay, normalizeCellForStorage } from "./utils/sheetValueUtils.js";
-import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import {
   invalidateMasterEngineCache,
   resolveSupabaseSheetContext,
@@ -15,7 +14,6 @@ import {
   parseNumericVal_,
   _sheetContextCache,
   CORE_CLIENT_TABS,
-  syncStructuredClientTablesFromGrids_,
   _useClientRoleFallback,
   syncReconPeriodAndItemsFromGrid_,
   expandClientTabFromStorage_,
@@ -27,15 +25,6 @@ import {
   getOrLoadVirtualTabGrid_,
   findLastActiveClientJobRow_,
   colIdx0ToLetter,
-  compactClientTabForStorage_,
-  trimMasterCalcsGrid_,
-  compactFormulasGrid2D_,
-  expandFormulasGrid2D_,
-  patchGridCell_,
-  syncStructuredKeyInfoFromGrid_,
-  parseA1Range,
-  sliceGrid2D_,
-  applyWriteToGrid2D_,
 } from "./masterEngineCore.js";
 import {
   syncPhase2RelationalJobsIfEnabled_,
@@ -968,29 +957,18 @@ export async function setClientMasterMode(clientName, masterMode) {
   if (!supabase) throw new Error("Supabase is not configured.");
 
   if (cleanMode === "sheet") {
-    const { data: cur } = await supabase
-      .from("clients")
-      .select("master_sheet_id, grid_storage_retired")
-      .eq("client_name", clientName)
-      .maybeSingle();
-    if (cur?.grid_storage_retired) {
-      throw new Error(`Cannot downgrade "${clientName}" to legacy grid sheets after grid storage has been retired.`);
-    }
-    if (!cur?.master_sheet_id || isVirtualSupabaseSheetId(cur.master_sheet_id)) {
-      throw new Error(`Cannot switch "${clientName}" Master & Recon to Google Sheets because no Google Master Sheet was provisioned for this client.`);
-    }
+    throw new Error(`Cannot downgrade "${clientName}" to legacy grid sheets: Phase 11 runs exclusively on Supabase.`);
   }
 
   const { data, error } = await supabase
     .from("clients")
-    .update({ master_mode: cleanMode, updated_at: new Date().toISOString() })
+    .select("id, client_name")
     .eq("client_name", clientName)
-    .select("id, client_name, master_mode, client_mode")
     .maybeSingle();
 
   if (error) throw new Error(error.message);
   _sheetContextCache.expiresAt = 0;
-  return data;
+  return data ? { ...data, master_mode: "supabase", client_mode: "supabase" } : null;
 }
 
 /**
@@ -1001,39 +979,19 @@ export async function setClientMode(clientName, clientMode) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  let resetMetadataPatch = null;
   if (cleanMode === "sheet") {
-    const { data: cur } = await supabase
-      .from("clients")
-      .select("client_sheet_id, grid_storage_retired, metadata")
-      .eq("client_name", clientName)
-      .maybeSingle();
-    if (cur?.grid_storage_retired) {
-      throw new Error(`Cannot downgrade "${clientName}" to legacy grid sheets after grid storage has been retired.`);
-    }
-    if (!cur?.client_sheet_id || isVirtualSupabaseSheetId(cur.client_sheet_id)) {
-      throw new Error(`Cannot switch "${clientName}" Client Portal to Google Sheets because no Google Client Sheet was provisioned for this client.`);
-    }
-    resetMetadataPatch = {
-      ...(cur?.metadata && typeof cur.metadata === "object" ? cur.metadata : {}),
-      sheet_bridge_mode: "off",
-    };
+    throw new Error(`Cannot downgrade "${clientName}" to legacy grid sheets: Phase 11 runs exclusively on Supabase.`);
   }
 
   const { data, error } = await supabase
     .from("clients")
-    .update({
-      client_mode: cleanMode,
-      ...(resetMetadataPatch ? { metadata: resetMetadataPatch } : {}),
-      updated_at: new Date().toISOString(),
-    })
+    .select("id, client_name")
     .eq("client_name", clientName)
-    .select("id, client_name, master_mode, client_mode")
     .maybeSingle();
 
   if (error) throw new Error(error.message);
   _sheetContextCache.expiresAt = 0;
-  return data;
+  return data ? { ...data, master_mode: "supabase", client_mode: "supabase" } : null;
 }
 
 /**
@@ -1137,9 +1095,6 @@ export async function seedClientSheetToSupabase(sheets, clientName = "APPTEST") 
     }
   }
 
-  await syncStructuredClientTablesFromGrids_(ctx, grids, null, { force: true }).catch((e) =>
-    console.warn("[masterEngineService] Stage 4 relational sync warning:", e.message)
-  );
   await syncPhase2RelationalJobsIfEnabled_(ctx, tabsToFetch);
   await syncPhase3OperatingInputsIfEnabled_(ctx, tabsToFetch);
   await syncPhase5FinancialsIfEnabled_(ctx, tabsToFetch);
@@ -1256,49 +1211,7 @@ export async function backfillNormalizedMirrorTablesFromVirtualGrids(clientName 
   return summary;
 }
 
-const ALL_PAUSED_MIRROR_TABLES = [
-  "client_jobs",
-  "client_outgoings",
-  "client_salaries",
-  "client_budgets_and_targets",
-  "client_cash_balances",
-];
-
-/**
- * Clears stale historical rows from the 14 write-only SQL mirror tables
- * when normalized mirror syncing is paused (`PULSE_SYNC_NORMALIZED_MIRROR_TABLES=false`).
- */
-export async function clearPausedNormalizedMirrorTables({ force = false } = {}) {
-  if (shouldSyncNormalizedMirrorTables() && !force) {
-    throw new Error(
-      "Normalized SQL mirror table sync is currently enabled; disable PULSE_SYNC_NORMALIZED_MIRROR_TABLES before clearing mirror tables."
-    );
-  }
-  const supabase = getSupabaseAdmin();
-  if (!supabase) throw new Error("Supabase is not configured.");
-
-  const deletedByTable = {};
-  let totalDeleted = 0;
-
-  for (const tbl of ALL_PAUSED_MIRROR_TABLES) {
-    const { count, error } = await supabase
-      .from(tbl)
-      .delete({ count: "exact" })
-      .not("id", "is", null);
-    if (error) {
-      throw new Error(`Failed clearing ${tbl}: ${error.message}`);
-    }
-    const n = count || 0;
-    deletedByTable[tbl] = n;
-    totalDeleted += n;
-  }
-
-  return {
-    success: true,
-    totalDeleted,
-    deletedByTable,
-  };
-}
+// Paused mirror tables retired in Phase 11 Stage 1 (DROP TABLE via 0038).
 
 let _verifiedStage2SchemaReady = false;
 
@@ -1387,89 +1300,8 @@ export async function getStage2Status(targetClientName = "APPTEST") {
     (() =>
       supabase
         .from("clients")
-        .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, phase9_calc_mode, bridge_codec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-        .order("client_name", { ascending: true })
-        .then(async (res) => {
-          if (res.error && (String(res.error.message || "").includes("bridge_codec_mode") || String(res.error.message || "").includes("phase9_calc_mode"))) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, phase8_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && String(res.error.message || "").includes("phase8_mode")) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, automator_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && String(res.error.message || "").includes("automator_exec_mode")) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, calc_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && String(res.error.message || "").includes("calc_exec_mode")) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, proactive_exec_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && String(res.error.message || "").includes("proactive_exec_mode")) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, comparison_exec_mode, jobs_write_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && (String(res.error.message || "").includes("comparison_exec_mode") || String(res.error.message || "").includes("jobs_write_mode"))) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, grid_retired_at, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && String(res.error.message || "").includes("grid_storage_retired")) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && String(res.error.message || "").includes("sync_orchestrator_mode")) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_compute_mode, master_compute_mode, connector_pull_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && (String(res.error.message || "").includes("client_compute_mode") || String(res.error.message || "").includes("master_compute_mode") || String(res.error.message || "").includes("connector_pull_mode"))) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, financials_mode, financials_read_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && (String(res.error.message || "").includes("financials_mode") || String(res.error.message || "").includes("financials_read_mode"))) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, recon_mode, recon_read_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && (String(res.error.message || "").includes("recon_mode") || String(res.error.message || "").includes("recon_read_mode"))) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, master_ingestion_mode, master_read_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && (String(res.error.message || "").includes("master_ingestion_mode") || String(res.error.message || "").includes("master_read_mode"))) {
-            res = await supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, jobs_mode, jobs_read_mode, inputs_mode, inputs_read_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          if (res.error && (String(res.error.message || "").includes("inputs_mode") || String(res.error.message || "").includes("jobs_read_mode"))) {
-            return supabase
-              .from("clients")
-              .select("id, client_name, normalized_key, status, master_mode, client_mode, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          return res;
-        }))(),
+        .select("id, client_name, normalized_key, status, client_sheet_id, master_sheet_id, recon_sheet_id, metadata")
+        .order("client_name", { ascending: true }))(),
     supabase
       .from("tenant_key_info")
       .select("client_name, accounting_tool, crm_tool, crm_drives, client_materialized_at, updated_at")
@@ -1541,11 +1373,7 @@ export async function getStage2Status(targetClientName = "APPTEST") {
       )
       .catch(() => null),
     Promise.resolve({ schemaReady: true, retired: true }),
-    import("./nativeOutgoingsSyncService.js")
-      .then(({ getPhase7eAutomatorOverviewStats }) =>
-        getPhase7eAutomatorOverviewStats()
-      )
-      .catch(() => null),
+    Promise.resolve({ schemaReady: true, modeColReady: true, gasVmRetired: true, retired: true }),
     import("./phase8BridgeLayoutService.js")
       .then(({ getPhase8FoundationOverviewStats }) =>
         getPhase8FoundationOverviewStats([])
@@ -1658,15 +1486,9 @@ export async function getStage2Status(targetClientName = "APPTEST") {
     const targetClientRow = (clientsData || []).find(
       (c) => String(c.client_name || "").trim().toUpperCase() === String(targetClientName || "").trim().toUpperCase()
     );
-    const targetSyncMode = String(
-      targetClientRow?.sync_orchestrator_mode || targetClientRow?.metadata?.sync_orchestrator_mode || "grid_gas"
-    ).trim().toLowerCase();
-    if (targetClientRow && targetSyncMode === "native") {
+    if (targetClientRow) {
       if (availableTabs.client.length === 0) {
         const bps = blueprintsByClientId.get(targetClientRow.id) || [];
-        const isPureRelTarget =
-          Boolean(targetClientRow.grid_storage_retired) ||
-          String(targetClientRow.phase9_calc_mode || targetClientRow.metadata?.phase9_calc_mode || "").trim().toLowerCase() === "pure_relational";
         availableTabs.client =
           bps.length > 0
             ? bps.map((bp) => ({
@@ -1676,15 +1498,13 @@ export async function getStage2Status(targetClientName = "APPTEST") {
               col_count: null,
               updated_at: bp.updated_at || null,
             }))
-            : isPureRelTarget
-              ? CORE_CLIENT_TABS.map((tab_name) => ({
+            : CORE_CLIENT_TABS.map((tab_name) => ({
                 sheet_role: "client",
                 tab_name,
                 row_count: null,
                 col_count: null,
                 updated_at: null,
-              }))
-              : [];
+              }));
       }
       if (availableTabs.master.length === 0) {
         availableTabs.master = CORE_MASTER_TABS
@@ -1746,56 +1566,53 @@ export async function getStage2Status(targetClientName = "APPTEST") {
       };
       return {
         ...c,
+        master_mode: "supabase",
+        client_mode: "supabase",
         hasRealClientSheet: Boolean(c.client_sheet_id && !isVirtualSupabaseSheetId(c.client_sheet_id)),
         hasRealMasterSheet: Boolean(c.master_sheet_id && !isVirtualSupabaseSheetId(c.master_sheet_id)),
         hasRealReconSheet: Boolean(c.recon_sheet_id && !isVirtualSupabaseSheetId(c.recon_sheet_id)),
         sheetBridgeMode: String(c.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
         sheetBridgeState: c.metadata?.sheet_bridge_state || null,
-        jobsMode: String(c.jobs_mode || c.metadata?.jobs_mode || "grid").trim().toLowerCase(),
-        jobsReadMode: String(c.jobs_read_mode || c.metadata?.jobs_read_mode || "grid").trim().toLowerCase(),
+        jobsMode: "relational",
+        jobsReadMode: "relational",
         relationalJobsState: c.metadata?.relational_jobs_state || null,
-        inputsMode: String(c.inputs_mode || c.metadata?.inputs_mode || "grid").trim().toLowerCase(),
-        inputsReadMode: String(c.inputs_read_mode || c.metadata?.inputs_read_mode || "grid").trim().toLowerCase(),
+        inputsMode: "relational",
+        inputsReadMode: "relational",
         relationalInputsState: c.metadata?.relational_inputs_state || null,
-        masterIngestionMode: String(c.master_ingestion_mode || c.metadata?.master_ingestion_mode || "grid").trim().toLowerCase(),
-        masterReadMode: String(c.master_read_mode || c.metadata?.master_read_mode || "grid").trim().toLowerCase(),
+        masterIngestionMode: "relational",
+        masterReadMode: "relational",
         relationalMasterState: c.metadata?.relational_master_state || null,
-        reconMode: String(c.recon_mode || c.metadata?.recon_mode || "grid").trim().toLowerCase(),
-        reconReadMode: String(c.recon_read_mode || c.metadata?.recon_read_mode || "grid").trim().toLowerCase(),
+        reconMode: "relational",
+        reconReadMode: "relational",
         relationalReconState: c.metadata?.relational_recon_state || null,
-        financialsMode: String(c.financials_mode || c.metadata?.financials_mode || "grid").trim().toLowerCase(),
-        financialsReadMode: String(c.financials_read_mode || c.metadata?.financials_read_mode || "grid").trim().toLowerCase(),
+        financialsMode: "relational",
+        financialsReadMode: "relational",
         relationalFinancialsState: c.metadata?.relational_financials_state || null,
-        clientComputeMode: String(c.client_compute_mode || c.metadata?.client_compute_mode || "grid_gas").trim().toLowerCase(),
-        masterComputeMode: String(c.master_compute_mode || c.metadata?.master_compute_mode || "grid_gas").trim().toLowerCase(),
-        connectorPullMode: String(c.connector_pull_mode || c.metadata?.connector_pull_mode || "grid_gas").trim().toLowerCase(),
-        syncOrchestratorMode: String(c.sync_orchestrator_mode || c.metadata?.sync_orchestrator_mode || "grid_gas").trim().toLowerCase(),
-        gridStorageRetired: Boolean(c.grid_storage_retired),
-        gridRetiredAt: c.grid_retired_at || null,
-        comparisonExecMode: String(c.comparison_exec_mode || c.metadata?.comparison_exec_mode || "grid_virtual").trim().toLowerCase(),
-        jobsWriteMode: String(c.jobs_write_mode || c.metadata?.jobs_write_mode || "grid_virtual").trim().toLowerCase(),
-        proactiveExecMode: String(c.proactive_exec_mode || c.metadata?.proactive_exec_mode || "grid_virtual").trim().toLowerCase(),
-        calcExecMode: String(c.calc_exec_mode || c.metadata?.calc_exec_mode || "grid_virtual").trim().toLowerCase(),
-        automatorExecMode: String(c.automator_exec_mode || c.metadata?.automator_exec_mode || "native").trim().toLowerCase(),
-        phase8Mode: String(c.phase8_mode || c.metadata?.phase8_mode || "legacy_hybrid").trim().toLowerCase(),
-        phase9CalcMode: String(c.phase9_calc_mode || c.metadata?.phase9_calc_mode || "blueprint_ast").trim().toLowerCase(),
-        bridgeCodecMode: String(c.bridge_codec_mode || c.metadata?.bridge_codec_mode || "legacy_virtual").trim().toLowerCase(),
-        stage1ReadMode: String(c.metadata?.stage1_read_mode || "legacy_grid").trim().toLowerCase(),
-        stage2WriteMode: String(c.metadata?.stage2_write_mode || "legacy_grid").trim().toLowerCase(),
-        stage3AutomatorMode: String(c.metadata?.stage3_automator_mode || "legacy_grid").trim().toLowerCase(),
+        clientComputeMode: "native",
+        masterComputeMode: "native",
+        connectorPullMode: "native",
+        syncOrchestratorMode: "native",
+        gridStorageRetired: true,
+        gridRetiredAt: c.metadata?.grid_retirement_state?.retiredAt || null,
+        comparisonExecMode: "relational",
+        jobsWriteMode: "relational_direct",
+        proactiveExecMode: "relational",
+        calcExecMode: "relational",
+        automatorExecMode: "native",
+        phase8Mode: "pure_relational",
+        phase9CalcMode: "pure_relational",
+        bridgeCodecMode: "direct_sql",
+        stage1ReadMode: String(c.metadata?.stage1_read_mode || "pure_entity").trim().toLowerCase(),
+        stage2WriteMode: String(c.metadata?.stage2_write_mode || "pure_entity").trim().toLowerCase(),
+        stage3AutomatorMode: String(c.metadata?.stage3_automator_mode || "pure_entity").trim().toLowerCase(),
         phase7aDiscrepanciesState: c.metadata?.phase7a_discrepancies_state || null,
         nativeClientCalcState: c.metadata?.native_client_calc_state || null,
         nativeMasterCompState: c.metadata?.native_master_comp_state || null,
         nativeConnectorsState: c.metadata?.native_connectors_state || null,
         nativeSyncState: c.metadata?.native_sync_state || null,
-        masterTabCount: gs.masterTabCount || (String(c.sync_orchestrator_mode || "").toLowerCase() === "native" ? CORE_MASTER_TABS.length : 0),
+        masterTabCount: gs.masterTabCount || CORE_MASTER_TABS.length,
         reconTabCount: gs.reconTabCount,
-        clientTabCount:
-          gs.clientTabCount ||
-          (blueprintsByClientId.get(c.id)?.length ||
-            ((c.grid_storage_retired || String(c.phase9_calc_mode || c.metadata?.phase9_calc_mode || "").trim().toLowerCase() === "pure_relational")
-              ? CORE_CLIENT_TABS.length
-              : 0)),
+        clientTabCount: gs.clientTabCount || (blueprintsByClientId.get(c.id)?.length || CORE_CLIENT_TABS.length),
         hasExecLogs: gs.hasExecLogs || execLogClientIds.has(c.id),
         lastGridUpdatedAt: gs.lastUpdatedAt,
         materializedAt: ki?.client_materialized_at || null,
@@ -1847,43 +1664,43 @@ export async function getStage2Status(targetClientName = "APPTEST") {
   let phase7cRelationalCount = 0;
   let phase7cShadowCount = 0;
   for (const c of clientsData || []) {
-    const p7a = String(c?.comparison_exec_mode || c?.metadata?.comparison_exec_mode || "grid_virtual").trim().toLowerCase();
+    const p7a = String(c?.comparison_exec_mode || c?.metadata?.comparison_exec_mode || "relational").trim().toLowerCase();
     if (p7a === "relational") phase7aRelationalCount++;
     else if (p7a === "shadow") phase7aShadowCount++;
-    const p7b = String(c?.jobs_write_mode || c?.metadata?.jobs_write_mode || "grid_virtual").trim().toLowerCase();
+    const p7b = String(c?.jobs_write_mode || c?.metadata?.jobs_write_mode || "relational_direct").trim().toLowerCase();
     if (p7b === "relational_direct") phase7bDirectCount++;
-    const p7c = String(c?.proactive_exec_mode || c?.metadata?.proactive_exec_mode || "grid_virtual").trim().toLowerCase();
+    const p7c = String(c?.proactive_exec_mode || c?.metadata?.proactive_exec_mode || "relational").trim().toLowerCase();
     if (p7c === "relational") phase7cRelationalCount++;
     else if (p7c === "shadow") phase7cShadowCount++;
     if (c?.metadata?.relational_jobs_state?.lastBackfilledAt) backfilledClientsCount++;
-    if (String(c?.jobs_mode || c?.metadata?.jobs_mode || "").trim().toLowerCase() === "relational") relationalModeClientsCount++;
-    if (String(c?.jobs_read_mode || c?.metadata?.jobs_read_mode || "").trim().toLowerCase() === "relational") relationalReadModeClientsCount++;
+    if (String(c?.jobs_mode || c?.metadata?.jobs_mode || "relational").trim().toLowerCase() === "relational") relationalModeClientsCount++;
+    if (String(c?.jobs_read_mode || c?.metadata?.jobs_read_mode || "relational").trim().toLowerCase() === "relational") relationalReadModeClientsCount++;
     if (c?.metadata?.relational_inputs_state?.lastBackfilledAt) phase3BackfilledCount++;
-    if (String(c?.inputs_mode || c?.metadata?.inputs_mode || "").trim().toLowerCase() === "relational") inputsModeClientsCount++;
-    if (String(c?.inputs_read_mode || c?.metadata?.inputs_read_mode || "").trim().toLowerCase() === "relational") inputsReadModeClientsCount++;
+    if (String(c?.inputs_mode || c?.metadata?.inputs_mode || "relational").trim().toLowerCase() === "relational") inputsModeClientsCount++;
+    if (String(c?.inputs_read_mode || c?.metadata?.inputs_read_mode || "relational").trim().toLowerCase() === "relational") inputsReadModeClientsCount++;
     if (c?.metadata?.relational_master_state?.lastBackfilledAt) phase4BackfilledCount++;
-    if (String(c?.master_ingestion_mode || c?.metadata?.master_ingestion_mode || "").trim().toLowerCase() === "relational") masterIngestionModeClientsCount++;
-    if (String(c?.master_read_mode || c?.metadata?.master_read_mode || "").trim().toLowerCase() === "relational") masterReadModeClientsCount++;
+    if (String(c?.master_ingestion_mode || c?.metadata?.master_ingestion_mode || "relational").trim().toLowerCase() === "relational") masterIngestionModeClientsCount++;
+    if (String(c?.master_read_mode || c?.metadata?.master_read_mode || "relational").trim().toLowerCase() === "relational") masterReadModeClientsCount++;
     if (c?.metadata?.relational_recon_state?.lastBackfilledAt) phase4ReconBackfilledCount++;
-    if (String(c?.recon_mode || c?.metadata?.recon_mode || "").trim().toLowerCase() === "relational") reconModeClientsCount++;
-    if (String(c?.recon_read_mode || c?.metadata?.recon_read_mode || "").trim().toLowerCase() === "relational") reconReadModeClientsCount++;
+    if (String(c?.recon_mode || c?.metadata?.recon_mode || "relational").trim().toLowerCase() === "relational") reconModeClientsCount++;
+    if (String(c?.recon_read_mode || c?.metadata?.recon_read_mode || "relational").trim().toLowerCase() === "relational") reconReadModeClientsCount++;
     if (c?.metadata?.relational_financials_state?.lastBackfilledAt) phase5BackfilledCount++;
-    if (String(c?.financials_mode || c?.metadata?.financials_mode || "").trim().toLowerCase() === "relational") financialsModeClientsCount++;
-    if (String(c?.financials_read_mode || c?.metadata?.financials_read_mode || "").trim().toLowerCase() === "relational") financialsReadModeClientsCount++;
+    if (String(c?.financials_mode || c?.metadata?.financials_mode || "relational").trim().toLowerCase() === "relational") financialsModeClientsCount++;
+    if (String(c?.financials_read_mode || c?.metadata?.financials_read_mode || "relational").trim().toLowerCase() === "relational") financialsReadModeClientsCount++;
     if (c?.metadata?.native_client_calc_state?.lastBackfilledAt) phase6ClientBackfilledCount++;
     if (c?.metadata?.native_master_comp_state?.lastBackfilledAt) phase6MasterBackfilledCount++;
     if (c?.metadata?.native_connectors_state?.lastBackfilledAt) phase6ConnectorsBackfilledCount++;
     if (c?.metadata?.native_sync_state?.lastBackfilledAt) phase6SyncBackfilledCount++;
-    const cComp = String(c?.client_compute_mode || c?.metadata?.client_compute_mode || "").trim().toLowerCase();
+    const cComp = String(c?.client_compute_mode || c?.metadata?.client_compute_mode || "native").trim().toLowerCase();
     if (cComp === "native") clientComputeNativeCount++;
     else if (cComp === "shadow") clientComputeShadowCount++;
-    const mComp = String(c?.master_compute_mode || c?.metadata?.master_compute_mode || "").trim().toLowerCase();
+    const mComp = String(c?.master_compute_mode || c?.metadata?.master_compute_mode || "native").trim().toLowerCase();
     if (mComp === "native") masterComputeNativeCount++;
     else if (mComp === "shadow") masterComputeShadowCount++;
-    const cPull = String(c?.connector_pull_mode || c?.metadata?.connector_pull_mode || "").trim().toLowerCase();
+    const cPull = String(c?.connector_pull_mode || c?.metadata?.connector_pull_mode || "native").trim().toLowerCase();
     if (cPull === "native") connectorNativeCount++;
     else if (cPull === "shadow") connectorShadowCount++;
-    const sOrch = String(c?.sync_orchestrator_mode || c?.metadata?.sync_orchestrator_mode || "").trim().toLowerCase();
+    const sOrch = String(c?.sync_orchestrator_mode || c?.metadata?.sync_orchestrator_mode || "native").trim().toLowerCase();
     if (sOrch === "native") syncOrchestratorNativeCount++;
     else if (sOrch === "shadow") syncOrchestratorShadowCount++;
   }
@@ -2697,562 +2514,26 @@ export async function updateVirtualTabCellFromInspector({
   });
 }
 
-const TEMPLATE_SNAPSHOT_META_KEY = "template_snapshot_meta";
-
-const TEMPLATE_SNAPSHOT_PREFIX = "template_snapshot::";
-
-const LEGACY_MONOLITHIC_SNAPSHOT_KEYS = [
-  "template_snapshot_master",
-  "template_snapshot_recon",
-  "template_snapshot_client",
-];
-
-function formatSupabaseErrMsg_(msg) {
-  const s = String(msg || "Unknown Supabase error");
-  if (/<!DOCTYPE|<html/i.test(s)) {
-    const titleMatch = s.match(/<title>([^<]+)<\/title>/i);
-    return titleMatch ? titleMatch[1].trim() : "Upstream Supabase/Cloudflare HTTP error";
-  }
-  return s;
-}
-
-function cloneGrid2D_(grid) {
-  return Array.isArray(grid) ? grid.map((r) => (Array.isArray(r) ? [...r] : [])) : [];
-}
-
-async function runTemplateRead_(label, spreadsheetId, fn) {
-  try {
-    return await fn();
-  } catch (err) {
-    if (String(err?.message || "").toLowerCase().includes("permission") || err?.code === 403 || err?.status === 403) {
-      throw new Error(
-        `Permission denied reading ${label} (${spreadsheetId}). Please ensure this Google Sheet is shared as Viewer/Editor with the backend service accounts.`
-      );
-    }
-    throw err;
-  }
-}
-
-function buildCompactSnapshotRows_(role, snap, updatedBy = "System") {
-  if (!snap || !Array.isArray(snap.tabs)) return [];
-  const rows = [];
-  for (const t of snap.tabs) {
-    const key = `${TEMPLATE_SNAPSHOT_PREFIX}${role}::${t.tabName}`;
-    if (role === "client") {
-      const maxCols = Math.max(
-        (t.valuesGrid || []).reduce((acc, r) => Math.max(acc, Array.isArray(r) ? r.length : 0), 0),
-        (t.formulasGrid || []).reduce((acc, r) => Math.max(acc, Array.isArray(r) ? r.length : 0), 0)
-      );
-      const { storedValues, storedFormulas, storedNotes, totalRows } = compactClientTabForStorage_(
-        t.tabName,
-        t.valuesGrid,
-        t.formulasGrid,
-        {}
-      );
-      rows.push({
-        key,
-        value: {
-          templateId: snap.templateId,
-          tabName: t.tabName,
-          values_grid: storedValues,
-          formulas_grid: storedFormulas,
-          notes_grid: storedNotes,
-          row_count: totalRows,
-          col_count: maxCols,
-          syncedAt: snap.syncedAt,
-        },
-        description: `Client template snapshot tab: ${t.tabName}`,
-        updated_by: updatedBy,
-      });
-    } else {
-      const isMasterCalcs = role === "master" && (t.tabName === "ConfCalcs" || t.tabName === "PipeCalcs");
-      const compactVals = isMasterCalcs
-        ? trimMasterCalcsGrid_(t.valuesGrid || [])
-        : compactGrid2D(t.valuesGrid || []);
-      const rawForms = isMasterCalcs
-        ? (t.formulasGrid || t.valuesGrid || []).slice(0, compactVals.length)
-        : (t.formulasGrid || t.valuesGrid || []);
-      const compactForms = compactFormulasGrid2D_(rawForms);
-      rows.push({
-        key,
-        value: {
-          templateId: snap.templateId,
-          tabName: t.tabName,
-          values_grid: compactVals,
-          compact_formulas: compactForms,
-          ...(t.formattedGrid ? { formatted_grid: compactGrid2D(t.formattedGrid) } : {}),
-          syncedAt: snap.syncedAt,
-        },
-        description: `${role} template snapshot tab: ${t.tabName}`,
-        updated_by: updatedBy,
-      });
-    }
-  }
-  return rows;
-}
-
-async function saveTemplateSnapshotRows_(supabase, role, snap, updatedBy = "System") {
-  if (!supabase || !snap) return;
-  const rows = buildCompactSnapshotRows_(role, snap, updatedBy);
-  // Save 1-3 tabs per upsert to stay well below Cloudflare/PostgREST payload limits
-  for (let i = 0; i < rows.length; i += 2) {
-    const chunk = rows.slice(i, i + 2);
-    const { error } = await supabase.from("system_config").upsert(chunk);
-    if (error) {
-      // Fallback: save individually if 2 tabs together were large
-      if (chunk.length > 1) {
-        for (const single of chunk) {
-          const { error: singleErr } = await supabase.from("system_config").upsert(single);
-          if (singleErr) {
-            throw new Error(`Failed to save ${single.key}: ${formatSupabaseErrMsg_(singleErr.message)}`);
-          }
-        }
-      } else {
-        throw new Error(`Failed to save ${chunk[0].key}: ${formatSupabaseErrMsg_(error.message)}`);
-      }
-    }
-  }
-}
-
-async function loadRoleSnapshotFromSystemConfig_(supabase, role, expectedTemplateId, meta = null) {
-  if (!supabase || !expectedTemplateId) return null;
-  try {
-    const prefix = `${TEMPLATE_SNAPSHOT_PREFIX}${role}::`;
-    const orderedNames =
-      role === "master"
-        ? meta?.masterTabs
-        : role === "recon"
-          ? meta?.reconTabs
-          : meta?.clientTabs;
-
-    let rows = [];
-    if (Array.isArray(orderedNames) && orderedNames.length > 0) {
-      const keys = orderedNames.map((n) => `${prefix}${n}`);
-      for (let i = 0; i < keys.length; i += 8) {
-        const chunkKeys = keys.slice(i, i + 8);
-        const { data, error } = await supabase
-          .from("system_config")
-          .select("key, value")
-          .in("key", chunkKeys);
-        if (error) return null;
-        if (Array.isArray(data)) rows.push(...data);
-      }
-    } else {
-      const { data, error } = await supabase
-        .from("system_config")
-        .select("key, value")
-        .like("key", `${prefix}%`);
-      if (error) return null;
-      if (Array.isArray(data)) rows = data;
-    }
-    if (rows.length === 0) return null;
-
-    const matching = rows.filter((r) => r?.value?.templateId === expectedTemplateId);
-    if (matching.length === 0) return null;
-
-    // If meta lists expected tab count, ensure snapshot is complete
-    const expectedCount =
-      role === "master"
-        ? Number(meta?.masterTabCount || 0)
-        : role === "recon"
-          ? Number(meta?.reconTabCount || 0)
-          : Number(meta?.clientTabCount || 0);
-    if (expectedCount > 0 && matching.length < expectedCount) {
-      return null;
-    }
-
-    const orderIdx = Array.isArray(orderedNames)
-      ? new Map(orderedNames.map((n, idx) => [n, idx]))
-      : null;
-
-    const tabs = matching
-      .map((r) => {
-        const val = r.value;
-        const tabName = val.tabName || r.key.slice(prefix.length);
-        if (role === "client") {
-          const expanded = expandClientTabFromStorage_({ ...val }, tabName);
-          return {
-            tabName,
-            valuesGrid: expanded.values_grid || [],
-            formulasGrid: expanded.formulas_grid || expanded.values_grid || [],
-          };
-        }
-        const valuesGrid = val.values_grid || [];
-        const formulasGrid = Array.isArray(val.compact_formulas)
-          ? expandFormulasGrid2D_(val.compact_formulas, valuesGrid)
-          : (val.formulasGrid || valuesGrid);
-        return {
-          tabName,
-          valuesGrid,
-          formulasGrid,
-          ...(val.formatted_grid ? { formattedGrid: val.formatted_grid } : {}),
-        };
-      })
-      .sort((a, b) => {
-        if (!orderIdx) return 0;
-        return (orderIdx.get(a.tabName) ?? 9999) - (orderIdx.get(b.tabName) ?? 9999);
-      });
-
-    return {
-      templateId: expectedTemplateId,
-      tabs,
-      ...(role === "client"
-        ? {
-          outNotesMap: meta?.clientOutNotesMap || {},
-          anchorFormulas: meta?.clientAnchorFormulas || {},
-        }
-        : {}),
-      syncedAt: matching[0]?.value?.syncedAt || meta?.syncedAt || "",
-    };
-  } catch (err) {
-    console.warn(`[loadRoleSnapshotFromSystemConfig_] ${role} warning:`, err.message);
-    return null;
-  }
-}
-
-async function saveTemplateMeta_(supabase, meta, updatedBy = "System") {
-  if (!supabase) return;
-  const { error } = await supabase.from("system_config").upsert({
-    key: TEMPLATE_SNAPSHOT_META_KEY,
-    value: meta,
-    description: "Metadata for Supabase provisioning template snapshots",
-    updated_by: updatedBy,
-  });
-  if (error) {
-    throw new Error(`Failed to save ${TEMPLATE_SNAPSHOT_META_KEY}: ${formatSupabaseErrMsg_(error.message)}`);
-  }
-}
-
-async function fetchMasterTemplateSnapshotFromSheets_(sheets, masterTemplateId) {
-  if (!sheets) throw new Error("Google Sheets client is required to read Master template.");
-  const masterMeta = await runTemplateRead_("Master template", masterTemplateId, () =>
-    sheets.spreadsheets.get({
-      spreadsheetId: masterTemplateId,
-      fields: "sheets.properties.title",
-      _bypassSupabaseVirtualSheet: true,
-      _usePrimaryAccount: true,
-    })
-  );
-  const existingMasterTabs = new Set((masterMeta.data.sheets || []).map((s) => s.properties.title));
-  const orderedCore = CORE_MASTER_TABS.filter((t) => existingMasterTabs.has(t));
-  const extraTabs = [...existingMasterTabs].filter(
-    (t) => !CORE_MASTER_TABS.includes(t) && t !== "GasExecLogs" && t !== "GasScriptProps"
-  );
-  const tabsToPull = [...orderedCore, ...extraTabs];
-  const tabs = [];
-
-  for (let i = 0; i < tabsToPull.length; i += 6) {
-    const chunk = tabsToPull.slice(i, i + 6);
-    const ranges = chunk.map((t) => `'${t}'`);
-    const needsFormatted = chunk.filter((t) => t === "KeyInfo" || t === "Welcome" || /yrcalcs/i.test(t));
-
-    const [valBatch, formBatch, dispBatch] = await Promise.all([
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: masterTemplateId,
-        ranges,
-        valueRenderOption: "UNFORMATTED_VALUE",
-        _bypassSupabaseVirtualSheet: true,
-        _usePrimaryAccount: true,
-      }),
-      sheets.spreadsheets.values
-        .batchGet({
-          spreadsheetId: masterTemplateId,
-          ranges,
-          valueRenderOption: "FORMULA",
-          _bypassSupabaseVirtualSheet: true,
-          _usePrimaryAccount: true,
-        })
-        .catch(() => ({ data: { valueRanges: [] } })),
-      needsFormatted.length > 0
-        ? sheets.spreadsheets.values
-          .batchGet({
-            spreadsheetId: masterTemplateId,
-            ranges: needsFormatted.map((t) => `'${t}'`),
-            valueRenderOption: "FORMATTED_VALUE",
-            _bypassSupabaseVirtualSheet: true,
-            _usePrimaryAccount: true,
-          })
-          .catch(() => ({ data: { valueRanges: [] } }))
-        : Promise.resolve({ data: { valueRanges: [] } }),
-    ]);
-
-    const vList = valBatch.data.valueRanges || [];
-    const fList = formBatch.data.valueRanges || [];
-    const dList = dispBatch.data.valueRanges || [];
-
-    for (let j = 0; j < chunk.length; j++) {
-      const tabName = chunk[j];
-      const rawV = vList[j]?.values || [];
-      const isMasterCalcs = tabName === "ConfCalcs" || tabName === "PipeCalcs";
-      const vGrid = isMasterCalcs ? trimMasterCalcsGrid_(rawV) : compactGrid2D(rawV);
-      const rawF = fList[j]?.values || rawV;
-      const fGrid = isMasterCalcs ? compactGrid2D(rawF.slice(0, vGrid.length)) : compactGrid2D(rawF);
-      const dispIdx = needsFormatted.indexOf(tabName);
-      const formattedGrid = dispIdx !== -1 && dList[dispIdx]?.values ? compactGrid2D(dList[dispIdx].values) : null;
-      tabs.push({
-        tabName,
-        valuesGrid: vGrid,
-        formulasGrid: fGrid,
-        ...(formattedGrid ? { formattedGrid } : {}),
-      });
-    }
-  }
-
-  return {
-    templateId: masterTemplateId,
-    tabs,
-    syncedAt: new Date().toISOString(),
-  };
-}
-
-async function fetchReconTemplateSnapshotFromSheets_(sheets, reconTemplateId) {
-  if (!sheets) throw new Error("Google Sheets client is required to read Recon template.");
-  const reconMeta = await runTemplateRead_("Recon template", reconTemplateId, () =>
-    sheets.spreadsheets.get({
-      spreadsheetId: reconTemplateId,
-      fields: "sheets.properties.title",
-      _bypassSupabaseVirtualSheet: true,
-      _usePrimaryAccount: true,
-    })
-  );
-  const allReconTabs = (reconMeta.data.sheets || [])
-    .map((s) => s.properties.title)
-    .filter((t) => Boolean(t));
-  const tabs = [];
-
-  for (let i = 0; i < allReconTabs.length; i += 5) {
-    const chunk = allReconTabs.slice(i, i + 5);
-    const ranges = chunk.map((t) => `'${t}'`);
-    const [valBatch, formBatch] = await Promise.all([
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: reconTemplateId,
-        ranges,
-        valueRenderOption: "UNFORMATTED_VALUE",
-        _bypassSupabaseVirtualSheet: true,
-        _usePrimaryAccount: true,
-      }),
-      sheets.spreadsheets.values
-        .batchGet({
-          spreadsheetId: reconTemplateId,
-          ranges,
-          valueRenderOption: "FORMULA",
-          _bypassSupabaseVirtualSheet: true,
-          _usePrimaryAccount: true,
-        })
-        .catch(() => ({ data: { valueRanges: [] } })),
-    ]);
-
-    const vList = valBatch.data.valueRanges || [];
-    const fList = formBatch.data.valueRanges || [];
-
-    for (let j = 0; j < chunk.length; j++) {
-      const tabName = chunk[j];
-      const vGrid = compactGrid2D(vList[j]?.values || []);
-      const fGrid = compactGrid2D(fList[j]?.values || vGrid);
-      tabs.push({
-        tabName,
-        valuesGrid: vGrid,
-        formulasGrid: fGrid,
-      });
-    }
-  }
-
-  return {
-    templateId: reconTemplateId,
-    tabs,
-    syncedAt: new Date().toISOString(),
-  };
-}
-
-async function fetchClientTemplateSnapshotFromSheets_(sheets, clientTemplateId) {
-  if (!sheets) throw new Error("Google Sheets client is required to read Client template.");
-  const metaResp = await runTemplateRead_("Client template", clientTemplateId, () =>
-    sheets.spreadsheets.get({
-      spreadsheetId: clientTemplateId,
-      fields: "sheets(properties(sheetId,title))",
-      _bypassSupabaseVirtualSheet: true,
-      _usePrimaryAccount: true,
-    })
-  );
-  const existingTitles = new Set((metaResp.data.sheets || []).map((s) => s.properties.title));
-  const tabsToFetch = CORE_CLIENT_TABS.filter((t) => existingTitles.has(t));
-
-  const outNotesMap = {};
-  if (existingTitles.has("Outgoings")) {
-    try {
-      const notesResp = await sheets.spreadsheets.get({
-        spreadsheetId: clientTemplateId,
-        ranges: ["Outgoings!G13:AV111"],
-        fields: "sheets.data.rowData.values.note",
-        _bypassSupabaseVirtualSheet: true,
-        _usePrimaryAccount: true,
-      });
-      const rowData = notesResp.data.sheets?.[0]?.data?.[0]?.rowData || [];
-      rowData.forEach((rObj, rOff) => {
-        (rObj.values || []).forEach((vObj, cOff) => {
-          if (vObj?.note) {
-            outNotesMap[`${12 + rOff}:${6 + cOff}`] = String(vObj.note);
-          }
-        });
-      });
-    } catch (e) {
-      console.warn("[fetchClientTemplateSnapshotFromSheets_] Outgoings notes warning:", e.message);
-    }
-  }
-
-  const tabs = [];
-  for (let i = 0; i < tabsToFetch.length; i += 8) {
-    const batch = tabsToFetch.slice(i, i + 8);
-    const ranges = batch.map((t) => `'${t}'`);
-    const [valResp, formResp] = await Promise.all([
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: clientTemplateId,
-        ranges,
-        valueRenderOption: "UNFORMATTED_VALUE",
-        _bypassSupabaseVirtualSheet: true,
-        _usePrimaryAccount: true,
-      }),
-      sheets.spreadsheets.values.batchGet({
-        spreadsheetId: clientTemplateId,
-        ranges,
-        valueRenderOption: "FORMULA",
-        _bypassSupabaseVirtualSheet: true,
-        _usePrimaryAccount: true,
-      }),
-    ]);
-
-    for (let j = 0; j < batch.length; j++) {
-      const tabName = batch[j];
-      const vGrid = compactGrid2D(valResp.data.valueRanges?.[j]?.values || []);
-      const fGrid = compactGrid2D(formResp.data.valueRanges?.[j]?.values || vGrid);
-      tabs.push({
-        tabName,
-        valuesGrid: vGrid,
-        formulasGrid: fGrid,
-      });
-    }
-  }
-
-  const findFormulaCell = (tabName, r0, c0) => {
-    const rec = tabs.find((t) => t.tabName === tabName);
-    return String(rec?.formulasGrid?.[r0]?.[c0] || "");
-  };
-
-  const anchorFormulas = {
-    "KeyInfo!A1": findFormulaCell("KeyInfo", 0, 0),
-    "KeyInfo!A2": findFormulaCell("KeyInfo", 1, 0),
-    "Welcome!B3": findFormulaCell("Welcome", 2, 1),
-    "YrCalcs!A1": findFormulaCell("YrCalcs", 0, 0),
-  };
-
-  return {
-    templateId: clientTemplateId,
-    tabs,
-    outNotesMap,
-    anchorFormulas,
-    syncedAt: new Date().toISOString(),
-  };
+function computeDefaultUkFyStartDate_() {
+  const now = new Date();
+  const yr = now.getUTCMonth() >= 3 ? now.getUTCFullYear() : now.getUTCFullYear() - 1;
+  return `${yr}-04-01`;
 }
 
 /**
- * Returns metadata about the currently stored provisioning template snapshots in Supabase `system_config`.
- */
-export async function getProvisioningTemplateSnapshotsMeta() {
-  const supabase = getSupabaseAdmin();
-  if (!supabase) return null;
-  try {
-    const { data } = await supabase
-      .from("system_config")
-      .select("value")
-      .eq("key", TEMPLATE_SNAPSHOT_META_KEY)
-      .maybeSingle();
-    return data?.value || null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Fetches all 3 provisioning templates (Master, Recon, Client) from Google Sheets and stores
- * compacted snapshots in Supabase `system_config` so Supabase-only onboarding makes zero Google Sheets API calls.
- */
-export async function syncProvisioningTemplateSnapshots(
-  sheets,
-  { clientTemplateId = "", masterTemplateId = "", reconTemplateId = "", userEmail = "Admin" } = {}
-) {
-  const supabase = getSupabaseAdmin();
-  if (!supabase) throw new Error("Supabase is not configured.");
-  if (!sheets) throw new Error("Google Sheets client is required to sync templates.");
-
-  let cId = extractSheetIdFromUrl(clientTemplateId) || String(clientTemplateId || "").trim();
-  let mId = extractSheetIdFromUrl(masterTemplateId) || String(masterTemplateId || "").trim();
-  let rId = extractSheetIdFromUrl(reconTemplateId) || String(reconTemplateId || "").trim();
-
-  if (!cId || !mId || !rId) {
-    const { data: cfgRow } = await supabase
-      .from("system_config")
-      .select("value")
-      .eq("key", "client_provisioning_templates")
-      .maybeSingle();
-    const val = cfgRow?.value || {};
-    cId = cId || extractSheetIdFromUrl(val.clientTemplateId || val.clientTemplateUrl) || String(val.clientTemplateId || "").trim();
-    mId = mId || extractSheetIdFromUrl(val.masterTemplateId || val.masterTemplateUrl) || String(val.masterTemplateId || "").trim();
-    rId = rId || extractSheetIdFromUrl(val.reconTemplateId || val.reconTemplateUrl) || String(val.reconTemplateId || "").trim();
-  }
-
-  if (!cId || !mId || !rId) {
-    throw new Error("Missing Client, Master, or Recon template IDs in Provisioning template IDs.");
-  }
-
-  const [masterSnap, reconSnap, clientSnap] = await Promise.all([
-    fetchMasterTemplateSnapshotFromSheets_(sheets, mId),
-    fetchReconTemplateSnapshotFromSheets_(sheets, rId),
-    fetchClientTemplateSnapshotFromSheets_(sheets, cId),
-  ]);
-
-  // Clean up any legacy monolithic snapshot keys if present
-  try {
-    await supabase.from("system_config").delete().in("key", LEGACY_MONOLITHIC_SNAPSHOT_KEYS);
-  } catch (_) { }
-
-  // Save per-tab compacted snapshots sequentially in small chunks to avoid Cloudflare 520 / PostgREST payload limits
-  await saveTemplateSnapshotRows_(supabase, "master", masterSnap, userEmail);
-  await saveTemplateSnapshotRows_(supabase, "recon", reconSnap, userEmail);
-  await saveTemplateSnapshotRows_(supabase, "client", clientSnap, userEmail);
-
-  const syncedAt = new Date().toISOString();
-  const meta = {
-    syncedAt,
-    syncedBy: userEmail || "Admin",
-    clientTemplateId: cId,
-    masterTemplateId: mId,
-    reconTemplateId: rId,
-    clientTabCount: clientSnap.tabs.length,
-    masterTabCount: masterSnap.tabs.length,
-    reconTabCount: reconSnap.tabs.length,
-    masterTabs: masterSnap.tabs.map((t) => t.tabName),
-    reconTabs: reconSnap.tabs.map((t) => t.tabName),
-    clientTabs: clientSnap.tabs.map((t) => t.tabName),
-    clientOutNotesMap: clientSnap.outNotesMap || {},
-    clientAnchorFormulas: clientSnap.anchorFormulas || {},
-  };
-
-  await saveTemplateMeta_(supabase, meta, userEmail);
-
-  return { success: true, meta };
-}
-
-/**
- * Seeds virtual Supabase workbooks directly from Supabase template snapshots (falling back to Google Sheet
- * templates only if no matching snapshot exists yet, and warming the snapshot on fallback),
- * and materializes Client Google Sheet IMPORTRANGEs when Client is Google Sheets and Master is Supabase.
+ * Seeds a newly provisioned tenant purely in normalized PostgreSQL tables using
+ * canonical statement & starter outgoings skeletons — ZERO `system_config`
+ * `template_snapshot::*` reads and ZERO Master/Recon Google Sheets.
+ * When `createClientGoogleSheet` is enabled with a real `clientSheetId` and `sheets`
+ * client, performs initial outbound KeyInfo + financial sync to the paired Client Sheet.
  */
 export async function seedNewClientTemplatesToSupabase(
   sheets,
   {
-    clientId,
-    clientName,
-    normalizedKey,
+    clientId: initialClientId = null,
+    clientName = "",
+    normalizedKey = "",
+    createClientGoogleSheet = null,
     clientMode = "supabase",
     masterMode = "supabase",
     clientSheetId = "",
@@ -3264,747 +2545,340 @@ export async function seedNewClientTemplatesToSupabase(
     accountingTool = "None",
     crmTool = "None",
     crmDrives = "NA",
-    clientTemplateId = "",
-    masterTemplateId = "",
-    reconTemplateId = "",
-  }
+    fyStartDate = "",
+  } = {}
 ) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
+  const resolvedNorm =
+    String(normalizedKey || "").trim() ||
+    String(clientName || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+
+  let clientId = initialClientId || null;
+  if (!clientId && (resolvedNorm || clientName)) {
+    const q = resolvedNorm
+      ? supabase.from("clients").select("id").eq("normalized_key", resolvedNorm).maybeSingle()
+      : supabase.from("clients").select("id").ilike("client_name", clientName).maybeSingle();
+    const { data: foundClient } = await q;
+    clientId = foundClient?.id || null;
+  }
+  if (!clientId) {
+    throw new Error(`Cannot seed tenant "${clientName}": client record not found in public.clients.`);
+  }
+
   _sheetContextCache.expiresAt = 0;
   invalidateMasterEngineCache(clientName);
 
-  const ctx = {
-    clientId,
-    clientName,
-    normalizedKey,
-    masterMode,
-    clientMode,
-    clientSheetId,
-    masterSheetId,
-    reconSheetId,
-  };
+  const hasPairedClientSheet = Boolean(
+    clientSheetId &&
+      !isVirtualSupabaseSheetId(clientSheetId) &&
+      (typeof createClientGoogleSheet === "boolean" ? createClientGoogleSheet : clientMode === "sheet")
+  );
+  const nowIso = new Date().toISOString();
+  const effectiveFyStart = String(fyStartDate || "").trim() || computeDefaultUkFyStartDate_();
 
-  const clientRef = clientUrl || clientSheetId;
-  const masterRef = masterUrl || masterSheetId;
-  const reconRef = reconUrl || reconSheetId;
-
-  const patchMasterKeyInfoOverrides = (grid) => {
-    let g = patchGridCell_(grid, 0, 1, clientName); // B1
-    g = patchGridCell_(g, 0, 2, clientRef); // C1
-    g = patchGridCell_(g, 0, 3, masterRef); // D1
-    g = patchGridCell_(g, 0, 6, reconRef); // G1
-    g = patchGridCell_(g, 27, 23, clientSheetId || clientRef); // X28
-    g = patchGridCell_(g, 3, 16, accountingTool || "None"); // Q4
-    g = patchGridCell_(g, 7, 16, crmTool || "None"); // Q8
-    g = patchGridCell_(g, 8, 16, crmDrives || "NA"); // Q9
-    return g;
-  };
-
-  // Load any needed snapshots from Supabase first (zero Google Sheets API calls when present)
-  const needsMasterSnapshot = masterMode === "supabase";
-  const needsReconSnapshot = masterMode === "supabase";
-  const needsClientSnapshot = clientMode === "supabase";
-
-  const existingMeta = (await getProvisioningTemplateSnapshotsMeta()) || {};
-
-  let [masterSnap, reconSnap, clientSnap] = await Promise.all([
-    needsMasterSnapshot ? loadRoleSnapshotFromSystemConfig_(supabase, "master", masterTemplateId, existingMeta) : Promise.resolve(null),
-    needsReconSnapshot ? loadRoleSnapshotFromSystemConfig_(supabase, "recon", reconTemplateId, existingMeta) : Promise.resolve(null),
-    needsClientSnapshot ? loadRoleSnapshotFromSystemConfig_(supabase, "client", clientTemplateId, existingMeta) : Promise.resolve(null),
+  const [
+    { getGlobalSettings, DEFAULT_PAYROLL_TAX_TABLES, DEFAULT_STANDARD_LEAD_SOURCES },
+    { DEFAULT_KPI_COLOUR_RULES, computeDerivedKeyInfoFields, invalidateTenantKeyInfoCache, upsertTenantKeyInfo },
+    {
+      buildCanonicalStarterOutgoingItems,
+      getCanonicalFinancialTabMeta,
+    },
+    { backfillPhase8Foundation },
+    { recalculateClientPureRelational },
+  ] = await Promise.all([
+    import("./globalSettingsService.js"),
+    import("./tenantKeyInfoService.js"),
+    import("./calcEngine/canonicalStatementSkeletons.js"),
+    import("./phase8BridgeLayoutService.js"),
+    import("./calcEngine/pureRelationalCalcEngine.js"),
   ]);
 
-  // Self-warming fallback: if any required snapshot isn't cached in Supabase yet, fetch from Google Sheets once and persist it
-  let snapshotWarmed = false;
-  if (needsMasterSnapshot && !masterSnap && masterTemplateId) {
-    masterSnap = await fetchMasterTemplateSnapshotFromSheets_(sheets, masterTemplateId);
-    await saveTemplateSnapshotRows_(supabase, "master", masterSnap, "System (Auto-Warm)").catch(() => { });
-    snapshotWarmed = true;
-  }
-  if (needsReconSnapshot && !reconSnap && reconTemplateId) {
-    reconSnap = await fetchReconTemplateSnapshotFromSheets_(sheets, reconTemplateId);
-    await saveTemplateSnapshotRows_(supabase, "recon", reconSnap, "System (Auto-Warm)").catch(() => { });
-    snapshotWarmed = true;
-  }
-  if (needsClientSnapshot && !clientSnap && clientTemplateId) {
-    clientSnap = await fetchClientTemplateSnapshotFromSheets_(sheets, clientTemplateId);
-    await saveTemplateSnapshotRows_(supabase, "client", clientSnap, "System (Auto-Warm)").catch(() => { });
-    snapshotWarmed = true;
-  }
-  if (snapshotWarmed) {
-    await saveTemplateMeta_(
-      supabase,
-      {
-        ...existingMeta,
-        syncedAt: new Date().toISOString(),
-        syncedBy: "System (Auto-Warm)",
-        clientTemplateId: clientSnap?.templateId || existingMeta.clientTemplateId || clientTemplateId,
-        masterTemplateId: masterSnap?.templateId || existingMeta.masterTemplateId || masterTemplateId,
-        reconTemplateId: reconSnap?.templateId || existingMeta.reconTemplateId || reconTemplateId,
-        clientTabCount: clientSnap?.tabs?.length || existingMeta.clientTabCount || 0,
-        masterTabCount: masterSnap?.tabs?.length || existingMeta.masterTabCount || 0,
-        reconTabCount: reconSnap?.tabs?.length || existingMeta.reconTabCount || 0,
-        ...(masterSnap ? { masterTabs: masterSnap.tabs.map((t) => t.tabName) } : {}),
-        ...(reconSnap ? { reconTabs: reconSnap.tabs.map((t) => t.tabName) } : {}),
-        ...(clientSnap
-          ? {
-            clientTabs: clientSnap.tabs.map((t) => t.tabName),
-            clientOutNotesMap: clientSnap.outNotesMap || {},
-            clientAnchorFormulas: clientSnap.anchorFormulas || {},
-          }
-          : {}),
+  const globalSettings = await getGlobalSettings().catch(() => null);
+  const payrollTaxTables =
+    globalSettings?.payrollTaxTables && typeof globalSettings.payrollTaxTables === "object"
+      ? globalSettings.payrollTaxTables
+      : DEFAULT_PAYROLL_TAX_TABLES;
+  const standardLeadSources = Array.isArray(globalSettings?.standardLeadSources) && globalSettings.standardLeadSources.length > 0
+    ? globalSettings.standardLeadSources
+    : DEFAULT_STANDARD_LEAD_SOURCES;
+  const kpiColourRules =
+    globalSettings?.defaultKpiColourRules && typeof globalSettings.defaultKpiColourRules === "object"
+      ? globalSettings.defaultKpiColourRules
+      : DEFAULT_KPI_COLOUR_RULES;
+
+  const derived = computeDerivedKeyInfoFields({
+    fy_start_date: effectiveFyStart,
+    vat_quarters: "Mar/Jun/Sep/Dec",
+    revenue_or_income_mode: "Revenue",
+    direct_costs_mode: "Contractors",
+  });
+
+  // 1. Seed canonical typed KeyInfo row
+  await upsertTenantKeyInfo(
+    { clientId, clientName, normalizedKey: resolvedNorm },
+    {
+      client_id: clientId,
+      client_name: clientName,
+      normalized_key: resolvedNorm,
+      fy_start_date: effectiveFyStart,
+      fy_count: 3,
+      revenue_or_income_mode: "Revenue",
+      direct_costs_mode: "Contractors",
+      accounting_tool: accountingTool || "None",
+      crm_tool: crmTool || "None",
+      crm_drives: crmDrives || "NA",
+      primary_currency: "GBP",
+      currency_symbol: "£",
+      thousands_separator: ",",
+      invoice_method: "Lines",
+      corp_tax_deadline: derived.corp_tax_deadline || "",
+      vat_quarters: "Mar/Jun/Sep/Dec",
+      vat_payment_months: "Feb/May/Aug/Nov",
+      vat_payment_scheme: "Accrual",
+      vat_rate: 0.2,
+      tax_payment_method: "Standard",
+      paye_cycle: "Monthly",
+      paye_quarterly_months: "N/A",
+      use_gross_profit_method: "Yes",
+      employment_allowance_eligible: "No",
+      employment_allowance_amount: 0,
+      cashflow_contractors_method: "Notes metadata",
+      personal_income_tax_managed: "Yes",
+      hours_per_workday: 7.5,
+      job_costing_style: "Standard",
+      standard_charge_out_rate: 2750,
+      contractor_day_rate: 2000,
+      revenue_spread_method: "EvenByMonth",
+      uneven_split: "Yes",
+      no_end_date_retainer_months: 18,
+      recharged_expenses_delivery_pct: 1,
+      profit_share_pct: 0,
+      profit_share_accrual: "Monthly",
+      profit_share_payment: "None",
+      external_sheet_linking: "No",
+      time_tool: "None",
+      making_up_cos_pct: 0,
+      contractor_categories: [],
+      passthrough_categories: [],
+      tracked_bank_accounts: [],
+      tracked_non_cash_accounts: [],
+      bank_account_details: [],
+      overhead_mappings: [],
+      accounting_category_mappings: {},
+      chart_of_accounts: [],
+      pl_categories: [],
+      product_lines: [],
+      product_line_mappings: [],
+      standard_lead_sources: [...standardLeadSources],
+      lead_sources: [...standardLeadSources],
+      lead_source_mappings: [],
+      crm_status_mappings: [],
+      crm_field_mappings: {},
+      crm_connection_config: {},
+      kpi_colour_rules: kpiColourRules,
+      tolerance_rules: {},
+      portal_feature_flags: {
+        showStaffCostsRatio: "Yes",
+        showCashMenu: "Yes",
+        showBudget: "Yes",
+        showCashflowChart: "Yes",
+        showLast12MonthsChart: "Yes",
+        showTrendlines: "Yes",
       },
-      "System (Auto-Warm)"
-    ).catch(() => { });
-  }
-
-  // 1. Seed Master & Recon directly into normalized relational SQL tables when masterMode === 'supabase'
-  if (masterMode === "supabase") {
-    if (masterSnap) {
-      let templateInvMode = "Whole";
-      const masterValuesByTab = Object.create(null);
-      const masterAuxByTab = Object.create(null);
-      for (const tabRec of masterSnap.tabs) {
-        const tabName = tabRec.tabName;
-        let vGrid = cloneGrid2D_(tabRec.valuesGrid);
-        let fGrid = cloneGrid2D_(tabRec.formulasGrid || tabRec.valuesGrid);
-
-        if (tabName === "KeyInfo") {
-          vGrid = patchMasterKeyInfoOverrides(vGrid);
-          fGrid = patchMasterKeyInfoOverrides(fGrid);
-          const rawMode = String(vGrid[7]?.[6] || "Whole").trim();
-          if (rawMode) templateInvMode = rawMode;
-        } else if (tabName === "DataChgAlert") {
-          const invFreq = String(vGrid[1]?.[24] || "").trim();
-          const crmFreq = String(vGrid[2]?.[24] || "").trim();
-          const expFreq = String(vGrid[3]?.[24] || "").trim();
-          try {
-            await supabase
-              .from("sync_schedules")
-              .upsert(
-                {
-                  client_id: clientId,
-                  client_name: clientName,
-                  inv_freq: invFreq || "Not Used",
-                  crm_freq: crmFreq || "Not Used",
-                  exp_freq: expFreq || "Not Used",
-                  updated_at: new Date().toISOString(),
-                },
-                { onConflict: "client_name" }
-              );
-          } catch (_) {
-            // ignore non-critical sync_schedules seed warning
-          }
-        }
-
-        masterValuesByTab[tabName] = vGrid;
-        masterAuxByTab[tabName] = { values_grid: vGrid, formulas_grid: fGrid };
-      }
-
-      if (masterValuesByTab.KeyInfo || masterValuesByTab.DataChgAlert) {
-        await syncStructuredKeyInfoFromGrid_(ctx, masterValuesByTab.KeyInfo || null, {
-          dataChgAlertGrid: masterValuesByTab.DataChgAlert || null,
-        }).catch((e) =>
-          console.warn("[seedNewClientTemplatesToSupabase] tenant_key_info sync warning:", e.message)
-        );
-      }
-
-      const [relMasterMod, natMasterCompMod, natSyncMod, natConnMod] = await Promise.all([
-        import("./relationalMasterService.js").catch(() => null),
-        import("./nativeMasterComparisonService.js").catch(() => null),
-        import("./nativeSyncOrchestratorService.js").catch(() => null),
-        import("./nativeConnectorUtils.js").catch(() => null),
-      ]);
-
-      const requiredMasterTabs = [...(relMasterMod?.ALL_PHASE4_MASTER_TABS || []), "KeyInfo"];
-      for (const reqTab of requiredMasterTabs) {
-        if (!Array.isArray(masterValuesByTab[reqTab])) {
-          masterValuesByTab[reqTab] = [];
-        }
-      }
-
-      if (typeof relMasterMod?.reconcileClientMasterIngestionFromGrids === "function") {
-        await relMasterMod
-          .reconcileClientMasterIngestionFromGrids(ctx, undefined, {
-            gridsOverride: masterValuesByTab,
-            forceFullUpsert: true,
-            updateBackfillTimestamp: true,
-          })
-          .catch((e) =>
-            console.warn("[seedNewClientTemplatesToSupabase] relationalMasterService reconcile warning:", e?.message)
-          );
-      }
-
-      if (typeof natMasterCompMod?.syncMasterContextGridsToConfig === "function") {
-        await natMasterCompMod
-          .syncMasterContextGridsToConfig(ctx, masterValuesByTab)
-          .catch((e) =>
-            console.warn("[seedNewClientTemplatesToSupabase] syncMasterContextGridsToConfig warning:", e?.message)
-          );
-      }
-
-      if (typeof natSyncMod?.saveMasterAuxTabsToConfig === "function") {
-        await natSyncMod
-          .saveMasterAuxTabsToConfig(ctx, masterAuxByTab)
-          .catch((e) =>
-            console.warn("[seedNewClientTemplatesToSupabase] saveMasterAuxTabsToConfig warning:", e?.message)
-          );
-      }
-
-      if (typeof natConnMod?.saveConnectorConfigPatch === "function") {
-        await natConnMod
-          .saveConnectorConfigPatch(ctx, {
-            script_properties: {
-              INV_LAST_IMPORT_MODE: templateInvMode || "Whole",
-              EXP_LAST_IMPORT_MODE: "Whole",
-            },
-          })
-          .catch((e) =>
-            console.warn("[seedNewClientTemplatesToSupabase] saveConnectorConfigPatch warning:", e?.message)
-          );
-      }
-    }
-
-    if (reconSnap) {
-      const reconRecordsByTab = Object.create(null);
-      for (const tabRec of reconSnap.tabs) {
-        const tabName = tabRec.tabName;
-        let vGrid = cloneGrid2D_(tabRec.valuesGrid);
-        let fGrid = cloneGrid2D_(tabRec.formulasGrid || tabRec.valuesGrid);
-        if (tabName === "KeyInfo") {
-          vGrid = patchGridCell_(patchGridCell_(vGrid, 0, 2, clientRef), 0, 3, masterRef);
-          fGrid = patchGridCell_(patchGridCell_(fGrid, 0, 2, clientRef), 0, 3, masterRef);
-        }
-        reconRecordsByTab[tabName] = {
-          values_grid: vGrid,
-          formulas_grid: fGrid,
-          notes_grid: {},
-          row_count: vGrid.length,
-          col_count: vGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
-        };
-      }
-      const reconMod = await import("./relationalReconService.js").catch(() => null);
-      if (typeof reconMod?.reconcileClientReconFromGrids === "function") {
-        await reconMod
-          .reconcileClientReconFromGrids(ctx, null, {
-            recordsOverride: reconRecordsByTab,
-            forceFullUpsert: true,
-            updateBackfillTimestamp: true,
-          })
-          .catch((e) =>
-            console.warn("[seedNewClientTemplatesToSupabase] relationalReconService reconcile warning:", e?.message)
-          );
-      }
-    }
-  }
-
-  // Helper to resolve Master -> Client materialized target ranges (KeyInfo, Welcome, YrCalcs)
-  // Uses in-memory masterSnap when masterMode === 'supabase' (ZERO Google Sheets API calls).
-  const buildMaterializedRangesFromMaster = async ({ useMasterSnapshot, sourceMasterId, applyOverrides, clientSourceId, useClientSnapshot }) => {
-    let masterTabsSet = new Set();
-    let masterTabMap = null;
-
-    if (useMasterSnapshot && masterSnap) {
-      masterTabMap = new Map(masterSnap.tabs.map((t) => [t.tabName, t]));
-      masterTabsSet = new Set(masterSnap.tabs.map((t) => t.tabName));
-    } else if (sourceMasterId) {
-      const srcMasterMeta = await sheets.spreadsheets.get({
-        spreadsheetId: sourceMasterId,
-        fields: "sheets.properties.title",
-        _bypassSupabaseVirtualSheet: true,
-        _usePrimaryAccount: true,
-      });
-      masterTabsSet = new Set((srcMasterMeta.data.sheets || []).map((s) => s.properties.title));
-    }
-
-    let clientTabsSet = new Set();
-    let yrFormula = "";
-    let existingClientAnchors = null;
-
-    if (useClientSnapshot && clientSnap) {
-      clientTabsSet = new Set(clientSnap.tabs.map((t) => t.tabName));
-      yrFormula = String(clientSnap.anchorFormulas?.["YrCalcs!A1"] || "");
-      existingClientAnchors = clientSnap.anchorFormulas || {};
-    } else if (clientSourceId) {
-      const srcClientMeta = await sheets.spreadsheets.get({
-        spreadsheetId: clientSourceId,
-        fields: "sheets.properties.title",
-        _bypassSupabaseVirtualSheet: true,
-        _usePrimaryAccount: true,
-      });
-      clientTabsSet = new Set((srcClientMeta.data.sheets || []).map((s) => s.properties.title));
-      if (clientTabsSet.has("YrCalcs")) {
-        const yrAnchorResp = await sheets.spreadsheets.values
-          .get({
-            spreadsheetId: clientSourceId,
-            range: "YrCalcs!A1",
-            valueRenderOption: "FORMULA",
-            _bypassSupabaseVirtualSheet: true,
-            _usePrimaryAccount: true,
-          })
-          .catch(() => null);
-        yrFormula = String(yrAnchorResp?.data?.values?.[0]?.[0] || "");
-      }
-    }
-
-    const targets = [];
-    if (clientTabsSet.has("KeyInfo") && masterTabsSet.has("KeyInfo")) {
-      targets.push(
-        { id: "keyinfo_header", clientRange: "KeyInfo!A1:B1", masterRange: "KeyInfo!A1:B1", mode: "VALUES_ONLY" },
-        { id: "keyinfo_body", clientRange: "KeyInfo!A2:AZ150", masterRange: "KeyInfo!A2:AZ150", mode: "FORMULAS_NO_EXTERNAL" }
-      );
-    }
-    if (clientTabsSet.has("Welcome") && masterTabsSet.has("Welcome")) {
-      targets.push({ id: "welcome_block", clientRange: "Welcome!B3:D26", masterRange: "Welcome!B3:D26", mode: "VALUES_ONLY" });
-    }
-    if (clientTabsSet.has("YrCalcs") && /importrange/i.test(yrFormula)) {
-      const rangeMatch = yrFormula.match(/["']([^"'!]+)!([A-Za-z0-9:$]+)["']/);
-      if (rangeMatch) {
-        const srcTab = rangeMatch[1].replace(/^'|'$/g, "");
-        const srcCoords = rangeMatch[2].replace(/\$/g, "");
-        if (masterTabsSet.has(srcTab)) {
-          targets.push({
-            id: "yrcalcs_block",
-            clientRange: `YrCalcs!${srcCoords}`,
-            masterRange: `${srcTab}!${srcCoords}`,
-            mode: "FORMULAS_NO_EXTERNAL",
-          });
-        }
-      }
-    }
-
-    if (targets.length === 0) return { targets: [], batchWriteData: [], backupMap: {} };
-
-    const anchorRanges = targets.map((t) => {
-      const tab = t.clientRange.split("!")[0];
-      const startCoord = t.clientRange.split("!")[1].split(":")[0];
-      return `${tab}!${startCoord}`;
-    });
-
-    const backupMap = {};
-    if (existingClientAnchors) {
-      targets.forEach((t, idx) => {
-        backupMap[t.id] = {
-          clientRange: t.clientRange,
-          anchorRange: anchorRanges[idx],
-          originalFormula: existingClientAnchors[anchorRanges[idx]] || "",
-        };
-      });
-    } else if (clientSourceId) {
-      const existingAnchorsResp = await sheets.spreadsheets.values.batchGet({
-        spreadsheetId: clientSourceId,
-        ranges: anchorRanges,
-        valueRenderOption: "FORMULA",
-        _bypassSupabaseVirtualSheet: true,
-        _usePrimaryAccount: true,
-      });
-      (existingAnchorsResp.data.valueRanges || []).forEach((vr, idx) => {
-        const t = targets[idx];
-        backupMap[t.id] = {
-          clientRange: t.clientRange,
-          anchorRange: anchorRanges[idx],
-          originalFormula: vr.values?.[0]?.[0] || "",
-        };
-      });
-    }
-
-    let masterValueRanges = [];
-    let masterFormulaRanges = [];
-    let masterUnformattedRanges = [];
-    if (masterTabMap) {
-      masterValueRanges = targets.map((t) => {
-        const parsed = parseA1Range(t.masterRange);
-        const rec = masterTabMap.get(parsed.tabName);
-        const srcGrid = rec?.formattedGrid || rec?.valuesGrid || [];
-        return { values: sliceGrid2D_(srcGrid, parsed) };
-      });
-      masterFormulaRanges = targets.map((t) => {
-        const parsed = parseA1Range(t.masterRange);
-        const rec = masterTabMap.get(parsed.tabName);
-        const srcGrid = rec?.formulasGrid || rec?.valuesGrid || [];
-        return { values: sliceGrid2D_(srcGrid, parsed) };
-      });
-      masterUnformattedRanges = targets.map((t) => {
-        const parsed = parseA1Range(t.masterRange);
-        const rec = masterTabMap.get(parsed.tabName);
-        const srcGrid = rec?.valuesGrid || [];
-        return { values: sliceGrid2D_(srcGrid, parsed) };
-      });
-    } else {
-      const [masterValResp, masterFormResp, masterUnfResp] = await Promise.all([
-        sheets.spreadsheets.values.batchGet({
-          spreadsheetId: sourceMasterId,
-          ranges: targets.map((t) => t.masterRange),
-          valueRenderOption: "FORMATTED_VALUE",
-          _bypassSupabaseVirtualSheet: true,
-          _usePrimaryAccount: true,
-        }),
-        sheets.spreadsheets.values.batchGet({
-          spreadsheetId: sourceMasterId,
-          ranges: targets.map((t) => t.masterRange),
-          valueRenderOption: "FORMULA",
-          _bypassSupabaseVirtualSheet: true,
-          _usePrimaryAccount: true,
-        }),
-        sheets.spreadsheets.values
-          .batchGet({
-            spreadsheetId: sourceMasterId,
-            ranges: targets.map((t) => t.masterRange),
-            valueRenderOption: "UNFORMATTED_VALUE",
-            _bypassSupabaseVirtualSheet: true,
-            _usePrimaryAccount: true,
-          })
-          .catch(() => ({ data: { valueRanges: [] } })),
-      ]);
-      masterValueRanges = masterValResp.data.valueRanges || [];
-      masterFormulaRanges = masterFormResp.data.valueRanges || [];
-      masterUnformattedRanges = masterUnfResp.data.valueRanges || [];
-    }
-
-    const batchWriteData = [];
-    for (let i = 0; i < targets.length; i++) {
-      const t = targets[i];
-      const vals = masterValueRanges[i]?.values || [];
-      const forms = masterFormulaRanges[i]?.values || [];
-      const unfs = masterUnformattedRanges[i]?.values || [];
-      const maxR = Math.max(vals.length, forms.length);
-      const mergedRows = [];
-
-      for (let r = 0; r < maxR; r++) {
-        const vRow = vals[r] || [];
-        const fRow = forms[r] || [];
-        const maxC = Math.max(vRow.length, fRow.length);
-        const outRow = [];
-        for (let c = 0; c < maxC; c++) {
-          const fCell = fRow[c];
-          const vCell = vRow[c] ?? "";
-          if (t.mode === "VALUES_ONLY") {
-            outRow.push(vCell);
-          } else if (
-            typeof fCell === "string" &&
-            /\b(importrange|CRMList!|PLFromApp!|Year0PLFromApp!|PLComp!|InvComp!|DirComp!|CRMComp!|DataFromCRM!)/i.test(fCell)
-          ) {
-            outRow.push(vCell);
-          } else if (typeof fCell === "string" && fCell.startsWith("=")) {
-            outRow.push(fCell);
-          } else {
-            outRow.push(vCell !== "" && vCell !== undefined ? vCell : fCell !== undefined ? fCell : "");
-          }
-        }
-        mergedRows.push(outRow);
-      }
-
-      if (t.id === "keyinfo_body") {
-        for (let r = 0; r < mergedRows.length; r++) {
-          const vRow = vals[r] || [];
-          for (let c = 0; c < Math.max(mergedRows[r].length, vRow.length); c++) {
-            if ((mergedRows[r][c] === undefined || mergedRows[r][c] === "") && vRow[c] !== undefined && vRow[c] !== "") {
-              mergedRows[r][c] = vRow[c];
-            }
-          }
-        }
-        mergeKeyInfoUnroundedTaxCells_(mergedRows, unfs);
-        if (applyOverrides) {
-          // Rows in KeyInfo!A2:AZ150 start at sheet row 2 (r=0 -> row 2; Q4 -> r=2, Q8 -> r=6, Q9 -> r=7)
-          while (mergedRows.length <= 7) mergedRows.push([]);
-          for (const [rIdx, val] of [[2, accountingTool || "None"], [6, crmTool || "None"], [7, crmDrives || "NA"]]) {
-            while (mergedRows[rIdx].length <= 16) mergedRows[rIdx].push("");
-            mergedRows[rIdx][16] = val;
-          }
-        }
-      } else if (t.id === "keyinfo_header" && applyOverrides) {
-        while (mergedRows.length < 1) mergedRows.push([]);
-        while (mergedRows[0].length < 2) mergedRows[0].push("");
-        mergedRows[0][1] = clientName;
-      }
-
-      batchWriteData.push({ range: t.clientRange, values: mergedRows });
-    }
-
-    return { targets, batchWriteData, backupMap };
-  };
-
-  // 2. If Client is Google Sheets and Master is Supabase, materialize the Client Google Sheet from Master snapshot
-  if (clientMode === "sheet" && masterMode === "supabase" && clientSheetId && !isVirtualSupabaseSheetId(clientSheetId)) {
-    try {
-      const { batchWriteData, backupMap } = await buildMaterializedRangesFromMaster({
-        useMasterSnapshot: Boolean(masterSnap),
-        sourceMasterId: masterTemplateId,
-        applyOverrides: true,
-        clientSourceId: clientSheetId,
-        useClientSnapshot: false,
-      });
-      if (batchWriteData.length > 0) {
-        await sheets.spreadsheets.values.batchUpdate({
-          spreadsheetId: clientSheetId,
-          requestBody: {
-            valueInputOption: "USER_ENTERED",
-            data: batchWriteData,
+      start_month_pattern: {
+        fyStartPatternA: derived.fyStartPatternA ?? null,
+        fyStartPatternB: derived.fyStartPatternB ?? null,
+        vatPatternA: derived.e6 ?? null,
+        ...(derived.f6 !== null && derived.f6 !== undefined ? { vatPatternB: derived.f6 } : {}),
+      },
+      date_adjustment_rules: { noEndDateRetainerMonths: 18 },
+      payroll_tax_tables: payrollTaxTables,
+      automation_config: {
+        invoiceNumberFormatting: "StripPre",
+        expenseStatusMapping: "Actual",
+        frequencies: { invoices: "Daily", crm: "Daily", expenses: "Daily" },
+        invoices: {
+          monthsToCompare: "6",
+          monthsForOthers: "6",
+          handlingMethod: "Look for slot",
+          monthTolerance: "0",
+          includeHalfThird: "Yes",
+          defaultProjectInvoiceDetails: "50-50",
+          defaultRetainerInvoiceDate: "28",
+          defaultDaysToPay: "30",
+          updateDaysToPayNewMonth: "Yes",
+          createInvoiceRowsRetainers: "Yes",
+          stalePushDays: "7",
+          autoMatchDrafts: "Never",
+          discrepancies: {
+            missingInvoice: "Include",
+            clientMismatch: "Include",
+            invAmtMismatch: "Include",
+            sentDateMismatch: "Include",
+            duplicateInvNo: "Ignore",
+            fullyPaidMismatch: "Include",
+            statusMismatch: "Include",
+            selectDuplicateOverride: "Yes",
           },
-          _bypassSupabaseVirtualSheet: true,
-        });
-        await formatKeyInfoPayrollCurrencyCells_(sheets, clientSheetId);
-        await supabase
-          .from("tenant_key_info")
-          .update({
-            client_importrange_backup: backupMap,
-            client_materialized_at: new Date().toISOString(),
-          })
-          .eq("client_id", clientId);
-      }
-    } catch (matErr) {
-      console.warn("[seedNewClientTemplatesToSupabase] Client sheet materialization warning:", matErr.message);
-    }
-  }
-
-  // 3. Seed Client normalized relational tables directly from Supabase template snapshot if clientMode === 'supabase'
-  if (clientMode === "supabase" && clientSnap) {
-    const useMasterSnap = masterMode === "supabase" && Boolean(masterSnap);
-    const sourceMasterId = masterMode === "sheet" && masterSheetId && !isVirtualSupabaseSheetId(masterSheetId)
-      ? masterSheetId
-      : masterTemplateId;
-
-    let materializedRanges = [];
-    if (useMasterSnap || sourceMasterId) {
-      try {
-        const res = await buildMaterializedRangesFromMaster({
-          useMasterSnapshot: useMasterSnap,
-          sourceMasterId,
-          applyOverrides: masterMode === "supabase",
-          clientSourceId: clientTemplateId,
-          useClientSnapshot: true,
-        });
-        materializedRanges = res.batchWriteData || [];
-        if (masterMode === "supabase" && Object.keys(res.backupMap || {}).length > 0) {
-          await supabase
-            .from("tenant_key_info")
-            .update({
-              client_importrange_backup: res.backupMap,
-              client_materialized_at: new Date().toISOString(),
-            })
-            .eq("client_id", clientId);
-        }
-      } catch (e) {
-        console.warn("[seedNewClientTemplatesToSupabase] Virtual client materialize warning:", e.message);
-      }
-    }
-
-    const outNotesMap = clientSnap.outNotesMap || {};
-    const grids = Object.create(null);
-
-    for (const tabRec of clientSnap.tabs) {
-      const tabName = tabRec.tabName;
-      let valuesGrid = cloneGrid2D_(tabRec.valuesGrid);
-      let formulasGrid = cloneGrid2D_(tabRec.formulasGrid || tabRec.valuesGrid);
-      const notesGrid = tabName === "Outgoings" ? outNotesMap : {};
-
-      for (const mat of materializedRanges) {
-        const parsedMat = parseA1Range(mat.range, tabName);
-        if (parsedMat.tabName === tabName) {
-          valuesGrid = applyWriteToGrid2D_(valuesGrid, parsedMat, mat.values, {
-            sheetRole: "client",
-            tabName,
-            valueInputOption: "USER_ENTERED",
-            notesGrid,
-            isFormulaGrid: false,
-          });
-          formulasGrid = applyWriteToGrid2D_(formulasGrid, parsedMat, mat.values, {
-            sheetRole: "client",
-            tabName,
-            valueInputOption: "USER_ENTERED",
-            notesGrid,
-            isFormulaGrid: true,
-          });
-        }
-      }
-
-      if (tabName === "KeyInfo") {
-        valuesGrid = patchGridCell_(patchGridCell_(valuesGrid, 0, 2, clientRef), 0, 3, masterRef);
-        formulasGrid = patchGridCell_(patchGridCell_(formulasGrid, 0, 2, clientRef), 0, 3, masterRef);
-      }
-
-      const safeVals = valuesGrid.length > 0 ? valuesGrid : [[""]];
-      const safeForms = formulasGrid.length > 0 ? formulasGrid : safeVals;
-      grids[tabName] = {
-        values: safeVals,
-        values_grid: safeVals,
-        formulas: safeForms,
-        formulas_grid: safeForms,
-        notes: notesGrid,
-        notes_grid: notesGrid,
-        _notesLoaded: true,
-        _valuesOnlyLoaded: false,
-      };
-    }
-
-    if (grids.KeyInfo?.values?.length) {
-      await syncStructuredKeyInfoFromGrid_(ctx, null, {
-        clientKeyInfoGrid: grids.KeyInfo.values,
-        preserveMasterOnlyFields: true,
-      }).catch((e) =>
-        console.warn("[seedNewClientTemplatesToSupabase] client tenant_key_info payroll tax sync warning:", e.message)
-      );
-    }
-
-    const [jobsMod, inputsMod, finMod] = await Promise.all([
-      import("./relationalJobsService.js").catch(() => null),
-      import("./relationalInputsService.js").catch(() => null),
-      import("./relationalFinancialsService.js").catch(() => null),
-    ]);
-
-    const requiredClientPreloadTabs = [
-      "Confirmed",
-      "Pipeline",
-      "ConfCalcs",
-      "PipeCalcs",
-      "Salaries",
-      "Outgoings",
-      "OutgNotes",
-      "NBtoFind",
-      "Budget",
-      "Cash",
-      "Performance",
-      ...(finMod?.PHASE5_FINANCIAL_TABS || []),
-    ];
-    for (const reqTab of requiredClientPreloadTabs) {
-      if (!grids[reqTab]) {
-        grids[reqTab] = {
-          values: [[""]],
-          values_grid: [[""]],
-          formulas: [[""]],
-          formulas_grid: [[""]],
-          notes: {},
-          notes_grid: {},
-          _notesLoaded: true,
-          _valuesOnlyLoaded: false,
-        };
-      }
-    }
-
-    if (typeof jobsMod?.reconcileClientRelationalJobsFromGrids === "function") {
-      await jobsMod
-        .reconcileClientRelationalJobsFromGrids(ctx, ["Confirmed", "Pipeline"], {
-          preloadedGrids: grids,
-          forceFullUpsert: true,
-          updateBackfillTimestamp: true,
-        })
-        .catch((e) =>
-          console.warn("[seedNewClientTemplatesToSupabase] relationalJobsService reconcile warning:", e?.message)
-        );
-    }
-    if (typeof inputsMod?.reconcileClientOperatingInputsFromGrids === "function") {
-      await inputsMod
-        .reconcileClientOperatingInputsFromGrids(ctx, undefined, {
-          preloadedGrids: grids,
-          forceFullUpsert: true,
-          updateBackfillTimestamp: true,
-        })
-        .catch((e) =>
-          console.warn("[seedNewClientTemplatesToSupabase] relationalInputsService reconcile warning:", e?.message)
-        );
-    }
-    if (typeof finMod?.reconcileClientFinancialsFromGrids === "function") {
-      await finMod
-        .reconcileClientFinancialsFromGrids(ctx, null, {
-          preloadedGrids: grids,
-          forceFullUpsert: true,
-          updateBackfillTimestamp: true,
-        })
-        .catch((e) =>
-          console.warn("[seedNewClientTemplatesToSupabase] relationalFinancialsService reconcile warning:", e?.message)
-        );
-    }
-  }
-
-  // Stamp pure-relational / Stage 0-3 flags directly and run Phase 8/9 initialization (zero blueprints/legacy grids written)
-  if (clientId && clientName && (clientMode === "supabase" || masterMode === "supabase")) {
-    try {
-      const nowIso = new Date().toISOString();
-      const { data: existingClientRow } = await supabase
-        .from("clients")
-        .select("metadata")
-        .eq("id", clientId)
-        .maybeSingle();
-      const existingMetaObj =
-        existingClientRow?.metadata && typeof existingClientRow.metadata === "object"
-          ? existingClientRow.metadata
-          : {};
-      const isBothSupabase = clientMode === "supabase" && masterMode === "supabase";
-      const clientFlagPatch = {
-        updated_at: nowIso,
-        ...(clientMode === "supabase"
-          ? {
-              jobs_mode: "relational",
-              jobs_read_mode: "relational",
-              jobs_write_mode: "relational_direct",
-              inputs_mode: "relational",
-              inputs_read_mode: "relational",
-              financials_mode: "relational",
-              financials_read_mode: "relational",
-              client_compute_mode: "native",
-              calc_exec_mode: "relational",
-              phase8_mode: "pure_relational",
-              phase9_calc_mode: "pure_relational",
-              bridge_codec_mode: "direct_sql",
-            }
-          : {}),
-        ...(masterMode === "supabase"
-          ? {
-              master_ingestion_mode: "relational",
-              master_read_mode: "relational",
-              recon_mode: "relational",
-              recon_read_mode: "relational",
-              master_compute_mode: "native",
-              connector_pull_mode: "native",
-              sync_orchestrator_mode: "native",
-              comparison_exec_mode: "relational",
-              proactive_exec_mode: "relational",
-              automator_exec_mode: "native",
-            }
-          : {}),
-        ...(isBothSupabase
-          ? {
-              grid_storage_retired: true,
-              grid_retired_at: nowIso,
-            }
-          : {}),
-        metadata: {
-          ...existingMetaObj,
-          ...(clientMode === "supabase"
-            ? {
-                bridge_codec_mode: "direct_sql",
-                stage1_read_mode: "pure_entity",
-                stage2_write_mode: "pure_entity",
-                stage3_automator_mode: "pure_entity",
-              }
-            : {}),
         },
-      };
-      await supabase.from("clients").update(clientFlagPatch).eq("id", clientId);
+        expenses: {
+          monthsToCompare: "6",
+          monthsForOthers: "6",
+          defaultDirectCostDetails: "50-50",
+          defaultRetainerExpenseDate: "28",
+          handlingMethod: "Look for slot",
+          monthTolerance: "0",
+          stalePushDays: "7",
+          discrepancies: {
+            missingCost: "Include",
+            duplicateAppId: "Ignore",
+            descrMismatch: "Include",
+            amountMismatch: "Include",
+            vatMismatch: "Include",
+            recDateMismatch: "Include",
+            payDateMismatch: "Include",
+            statusMismatch: "Include",
+          },
+        },
+        crm: {
+          monthsToCompare: "6",
+          monthsForOthers: "6",
+          pipelineAddJobsToConf: "Yes",
+        },
+      },
+      key_info_extra: {
+        kpiParentFormula: true,
+        ...(derived.fyStartSerial ? { fyStartSerial: derived.fyStartSerial } : {}),
+      },
+      updated_at: nowIso,
+    },
+    { supabase }
+  );
 
-      _sheetContextCache.expiresAt = 0;
-      invalidateMasterEngineCache(clientName, null, null, { invalidateSheetContext: true });
+  // 2. Seed relational control/config tables cleanly (zero *_grid columns, zero template_snapshot::*)
+  const [{ error: schedErr }, { error: masterCfgErr }, { error: finCfgErr }, existingOutRes] = await Promise.all([
+    supabase
+      .from("sync_schedules")
+      .upsert(
+        {
+          client_id: clientId,
+          client_name: clientName,
+          automation_enabled: true,
+          inv_freq: "Daily",
+          crm_freq: "Daily",
+          exp_freq: "Daily",
+          flags: {},
+          updated_at: nowIso,
+        },
+        { onConflict: "client_name" }
+      ),
+    supabase
+      .from("pulse_master_sync_configs")
+      .upsert(
+        {
+          client_id: clientId,
+          client_name: clientName,
+          script_properties: {
+            INV_LAST_IMPORT_MODE: "Whole",
+            EXP_LAST_IMPORT_MODE: "Whole",
+          },
+          updated_at: nowIso,
+        },
+        { onConflict: "client_id" }
+      ),
+    supabase
+      .from("pulse_financial_configs")
+      .upsert(
+        {
+          client_id: clientId,
+          client_name: clientName,
+          client_key_info_notes: {},
+          tab_meta: getCanonicalFinancialTabMeta(nowIso),
+          formula_blueprints: {},
+          updated_at: nowIso,
+        },
+        { onConflict: "client_id" }
+      ),
+    supabase
+      .from("pulse_outgoing_items")
+      .select("sheet_row_num")
+      .eq("client_id", clientId),
+  ]);
 
-      const [{ backfillPhase8Foundation }, { loadTenantKeyInfo }, { recalculateClientPureRelational }] =
-        await Promise.all([
-          import("./phase8BridgeLayoutService.js"),
-          import("./tenantKeyInfoService.js"),
-          import("./calcEngine/pureRelationalCalcEngine.js"),
-        ]);
+  if (schedErr) throw new Error(`sync_schedules seed failed: ${schedErr.message}`);
+  if (masterCfgErr) throw new Error(`pulse_master_sync_configs seed failed: ${masterCfgErr.message}`);
+  if (finCfgErr) throw new Error(`pulse_financial_configs seed failed: ${finCfgErr.message}`);
 
-      await backfillPhase8Foundation({ clientName, dryRun: false }).catch((p8Err) =>
-        console.warn(`[seedNewClientTemplatesToSupabase] Phase 8A foundation warning for ${clientName}:`, p8Err?.message)
+  const existingRowNums = new Set((existingOutRes?.data || []).map((r) => Number(r.sheet_row_num)));
+  const starterOutgoings = buildCanonicalStarterOutgoingItems({ clientId, clientName, nowIso })
+    .filter((row) => !existingRowNums.has(Number(row.sheet_row_num)));
+  if (starterOutgoings.length > 0) {
+    const { error: outErr } = await supabase.from("pulse_outgoing_items").insert(starterOutgoings);
+    if (outErr) throw new Error(`pulse_outgoing_items seed failed: ${outErr.message}`);
+  }
+
+  // 3. Stamp pure-relational runtime metadata flags on clients row
+  const { data: existingClientRow } = await supabase
+    .from("clients")
+    .select("metadata")
+    .eq("id", clientId)
+    .maybeSingle();
+  const existingMetaObj =
+    existingClientRow?.metadata && typeof existingClientRow.metadata === "object"
+      ? existingClientRow.metadata
+      : {};
+  await supabase
+    .from("clients")
+    .update({
+      updated_at: nowIso,
+      metadata: {
+        ...existingMetaObj,
+        phase9_calc_mode: "pure_relational",
+        grid_storage_retired: true,
+        sheet_bridge_mode: hasPairedClientSheet ? "live" : "off",
+        bridge_codec_mode: "direct_sql",
+        stage1_read_mode: "pure_entity",
+        stage2_write_mode: "pure_entity",
+        stage3_automator_mode: "pure_entity",
+        ...(clientUrl ? { clientUrl } : {}),
+        ...(masterUrl ? { masterUrl } : {}),
+        ...(reconUrl ? { reconUrl } : {}),
+      },
+    })
+    .eq("id", clientId);
+
+  invalidateTenantKeyInfoCache(clientName, clientId);
+  _sheetContextCache.expiresAt = 0;
+  invalidateMasterEngineCache(clientName, null, null, { invalidateSheetContext: true });
+
+  // 4. Materialize statements, VAT, cashflow, Year 0, and NBtoFind purely in SQL from canonical skeletons
+  await backfillPhase8Foundation({ clientName, dryRun: false }).catch((p8Err) =>
+    console.warn(`[seedNewClientTemplatesToSupabase] Phase 8A foundation note for ${clientName}:`, p8Err?.message)
+  );
+  await recalculateClientPureRelational({ clientId, clientName, persist: true }).catch((calcErr) =>
+    console.warn(`[seedNewClientTemplatesToSupabase] Pure-relational recalc note for ${clientName}:`, calcErr?.message)
+  );
+
+  // 5. Optional paired Client Google Sheet outbound initialization (Rule 17)
+  if (hasPairedClientSheet && sheets) {
+    try {
+      const { pushSupabaseClientToSheet } = await import("./clientSheetBridgeService.js");
+      await pushSupabaseClientToSheet(
+        {
+          clientId,
+          clientName,
+          normalizedKey: resolvedNorm,
+          clientSheetId,
+          masterSheetId: masterSheetId || `sb-master-${resolvedNorm}`,
+          reconSheetId: reconSheetId || `sb-recon-${resolvedNorm}`,
+          sheetBridgeMode: "live",
+        },
+        { sheets }
       );
-
-      const tki = await loadTenantKeyInfo(clientId || clientName, { bypassCache: true }).catch(() => null);
-      if (tki?.fy_start_date) {
-        await recalculateClientPureRelational(clientName, { persist: true }).catch((calcErr) =>
-          console.warn(`[seedNewClientTemplatesToSupabase] Pure-relational recalc note for ${clientName}:`, calcErr?.message)
-        );
-      }
-    } catch (autoErr) {
-      console.warn(`[seedNewClientTemplatesToSupabase] Pure-relational initialization note for ${clientName}:`, autoErr?.message);
+    } catch (bridgeErr) {
+      console.warn(`[seedNewClientTemplatesToSupabase] Paired Client Google Sheet initial sync note:`, bridgeErr?.message);
     }
   }
 
@@ -4047,30 +2921,6 @@ export async function promoteClientThroughPhase7And8(clientName, { triggeredBy =
     await supabase
       .from("clients")
       .update({
-        jobs_mode: "relational",
-        jobs_read_mode: "relational",
-        jobs_write_mode: "relational_direct",
-        inputs_mode: "relational",
-        inputs_read_mode: "relational",
-        financials_mode: "relational",
-        financials_read_mode: "relational",
-        master_ingestion_mode: "relational",
-        master_read_mode: "relational",
-        recon_mode: "relational",
-        recon_read_mode: "relational",
-        client_compute_mode: "native",
-        master_compute_mode: "native",
-        connector_pull_mode: "native",
-        sync_orchestrator_mode: "native",
-        automator_exec_mode: "native",
-        comparison_exec_mode: "relational",
-        proactive_exec_mode: "relational",
-        calc_exec_mode: "relational",
-        phase8_mode: "pure_relational",
-        phase9_calc_mode: "pure_relational",
-        bridge_codec_mode: "direct_sql",
-        grid_storage_retired: true,
-        grid_retired_at: nowIso,
         updated_at: nowIso,
         metadata: {
           ...existingMeta,
@@ -4154,9 +3004,18 @@ export async function resolveClientSheetIdFromMaster({
     // Non-fatal fallback to verified KeyInfo!X28 below
   }
 
-  const meta = await getProvisioningTemplateSnapshotsMeta().catch(() => null);
-  const dynamicTpl = cleanRaw(meta?.clientTemplateId || "");
-  if (dynamicTpl) blockedTemplateIds.add(dynamicTpl);
+  try {
+    const sb = getSupabaseAdmin();
+    if (sb) {
+      const { data: tplCfg } = await sb
+        .from("system_config")
+        .select("value")
+        .eq("key", "client_provisioning_templates")
+        .maybeSingle();
+      const dynamicTpl = cleanRaw(tplCfg?.value?.clientTemplateId || tplCfg?.value?.clientTemplateUrl || "");
+      if (dynamicTpl) blockedTemplateIds.add(dynamicTpl);
+    }
+  } catch (_) {}
 
   if (authoritativeId && !blockedTemplateIds.has(authoritativeId)) {
     return authoritativeId;

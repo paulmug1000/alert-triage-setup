@@ -18,10 +18,10 @@ const {
 } = await import("../../services/workspacesShared.js");
 const {
   cleanupEmptyTrailingProjectChildRows_,
-} = await import("../../services/nativeInvoiceAutomatorService.js");
+} = await import("./helpers/legacyGridAutomatorEvaluators.mjs");
 const {
   NativeGridTab,
-} = await import("../../services/nativeGridWorkspace.js");
+} = await import("./helpers/nativeGridWorkspace.mjs");
 const {
   isEmptyGhostFormulaSlot_,
   packTabJobsToVirtualLayout,

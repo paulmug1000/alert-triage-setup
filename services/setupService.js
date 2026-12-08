@@ -568,7 +568,7 @@ export async function saveClientSetupConfig({
       const norm = normalizeKey(clientName);
       const { data: existingClient } = await sb
         .from("clients")
-        .select("id, client_mode, master_mode, phase8_mode, grid_storage_retired, metadata")
+        .select("id, metadata")
         .eq("normalized_key", norm)
         .maybeSingle();
       sbClientRow = existingClient || null;
@@ -604,67 +604,23 @@ export async function saveClientSetupConfig({
             invalidateClientRelationalMasterCache(clientName)
           ),
         ]);
-
-        if (
-          !record.setupMode &&
-          existingClient.client_mode === "supabase" &&
-          existingClient.master_mode === "supabase" &&
-          String(existingClient.phase8_mode || "").toLowerCase() !== "pure_relational"
-        ) {
-          const { promoteClientThroughPhase7And8 } = await import("./masterEngineService.js");
-          await promoteClientThroughPhase7And8(clientName, { triggeredBy: "SetupExit" }).catch((promoErr) => {
-            console.warn(`[saveClientSetupConfig] Deferred Phase 7/8 promotion warning for ${clientName}:`, promoErr?.message);
-          });
-        }
       }
     } catch (sbSyncErr) {
       console.warn("Supabase saveClientSetupConfig metadata sync notice:", sbSyncErr.message);
     }
   }
 
-  const skipMasterSheetWrite =
-    !realMasterSheetId ||
-    realMasterSheetId === "__INVALID_WS_TOKEN__" ||
-    isVirtualSupabaseSheetId(realMasterSheetId) ||
-    sbClientRow?.master_mode === "supabase" ||
-    Boolean(sbClientRow?.grid_storage_retired);
-
-  if (!skipMasterSheetWrite) {
-    try {
-      const sheets = await getSheetsClient();
-      await withRetry(() =>
-        sheets.spreadsheets.values.batchUpdate({
-          spreadsheetId: realMasterSheetId,
-          requestBody: {
-            valueInputOption: "USER_ENTERED",
-            data: [
-              { range: "KeyInfo!Q4", values: [[sanitizeFormulaInput(String(record.accountingTool || "None"))]] },
-              { range: "KeyInfo!Q8", values: [[sanitizeFormulaInput(String(record.crmTool || "None"))]] },
-              { range: "KeyInfo!Q9", values: [[sanitizeFormulaInput(String(record.crmDrives || "NA"))]] }
-            ]
-          }
-        })
-      );
-      console.log(`✅ Saved KeyInfo Q4/Q8/Q9 for ${clientName}: Accounting=${record.accountingTool}, CRM=${record.crmTool}, Drives=${record.crmDrives}`);
-    } catch (sheetErr) {
-      console.error(`Warning: Failed to update KeyInfo Q4/Q8/Q9 for ${clientName}:`, sheetErr.message);
-      // Non-fatal for the web response, but logged
-    }
-  }
-
-  // 3. Update setup status in Supabase client_setup_state (and AC in legacy mode)
+  // 3. Update setup status in Supabase client_setup_state
   try {
-    const supaActive = await isSupabaseControlPlaneActive().catch(() => false);
-    const sheets = supaActive ? null : await getSheetsClient().catch(() => null);
     if (!record.setupMode) {
-      await updateClientSetupOverviewRow(sheets, {
+      await updateClientSetupOverviewRow(null, {
         clientName,
         status: "LIVE",
         progressPercent: 100,
         completedAt: now
       });
     } else {
-      await updateClientSetupOverviewRow(sheets, {
+      await updateClientSetupOverviewRow(null, {
         clientName,
         status: "IN_PROGRESS"
       });
@@ -708,15 +664,11 @@ export async function getClientSetupStatusForPortal({ clientName, masterSheetId,
       const norm = normalizeKey(clientName);
       const { data: dbClient } = await sb
         .from("clients")
-        .select("id, master_sheet_id, client_sheet_id, master_mode, client_mode, grid_storage_retired, metadata")
+        .select("id, master_sheet_id, client_sheet_id, metadata")
         .eq("normalized_key", norm)
         .maybeSingle();
       if (dbClient) {
-        isSupabaseBackedClient = Boolean(
-          dbClient.master_mode === "supabase" ||
-          dbClient.grid_storage_retired ||
-          isVirtualSupabaseSheetId(dbClient.master_sheet_id)
-        );
+        isSupabaseBackedClient = true;
         if (!resolvedMasterSheetId && dbClient.master_sheet_id) {
           resolvedMasterSheetId = unwrapSheetId(dbClient.master_sheet_id);
         }
@@ -1127,129 +1079,8 @@ let setupTabsVerified = false;
 /**
  * Ensure ClientSetupOverview, ClientSetupTasks, and SetupProcessTemplate tabs exist on Automation Commander.
  */
-export async function ensureClientSetupTabs(sheets, automationCommanderSheetId = DEFAULT_AC_SHEET_ID) {
-  const acId = automationCommanderSheetId || DEFAULT_AC_SHEET_ID;
-  if (setupTabsVerified) return;
-
-  try {
-    const meta = await sheets.spreadsheets.get({
-      spreadsheetId: acId,
-      fields: "sheets.properties.title"
-    });
-    const titles = new Set((meta.data.sheets || []).map(s => s.properties.title));
-
-    const requests = [];
-    if (!titles.has(CLIENT_SETUP_OVERVIEW_TAB)) {
-      requests.push({
-        addSheet: {
-          properties: {
-            title: CLIENT_SETUP_OVERVIEW_TAB,
-            gridProperties: { rowCount: 500, columnCount: 15, frozenRowCount: 1 }
-          }
-        }
-      });
-    }
-    if (!titles.has(CLIENT_SETUP_TASKS_TAB)) {
-      requests.push({
-        addSheet: {
-          properties: {
-            title: CLIENT_SETUP_TASKS_TAB,
-            gridProperties: { rowCount: 5000, columnCount: 10, frozenRowCount: 1 }
-          }
-        }
-      });
-    }
-    if (!titles.has(SETUP_PROCESS_TEMPLATE_TAB)) {
-      requests.push({
-        addSheet: {
-          properties: {
-            title: SETUP_PROCESS_TEMPLATE_TAB,
-            gridProperties: { rowCount: 200, columnCount: 15, frozenRowCount: 1 }
-          }
-        }
-      });
-    }
-
-    if (requests.length > 0) {
-      await sheets.spreadsheets.batchUpdate({
-        spreadsheetId: acId,
-        requestBody: { requests }
-      });
-
-      if (!titles.has(CLIENT_SETUP_OVERVIEW_TAB)) {
-        await sheets.spreadsheets.values.update({
-          spreadsheetId: acId,
-          range: `${CLIENT_SETUP_OVERVIEW_TAB}!A1:L1`,
-          valueInputOption: "RAW",
-          requestBody: {
-            values: [[
-              "Client Name", "Status", "Progress %", "Completed Tasks", "Total Tasks",
-              "Started At", "Completed At", "Drive Folder URL", "Client Sheet URL",
-              "Master Sheet URL", "Recon Sheet URL", "Backup Sheet URL"
-            ]]
-          }
-        });
-      }
-
-      if (!titles.has(CLIENT_SETUP_TASKS_TAB)) {
-        await sheets.spreadsheets.values.update({
-          spreadsheetId: acId,
-          range: `${CLIENT_SETUP_TASKS_TAB}!A1:H1`,
-          valueInputOption: "RAW",
-          requestBody: {
-            values: [[
-              "Client Name", "Phase ID", "Task ID", "Task Title",
-              "Is Completed", "Completed At", "Completed By", "Metadata"
-            ]]
-          }
-        });
-      }
-
-      if (!titles.has(SETUP_PROCESS_TEMPLATE_TAB)) {
-        await sheets.spreadsheets.values.update({
-          spreadsheetId: acId,
-          range: `${SETUP_PROCESS_TEMPLATE_TAB}!A1:L1`,
-          valueInputOption: "RAW",
-          requestBody: {
-            values: [[
-              "Phase ID", "Phase Title", "Phase Description", "Phase Order",
-              "Task ID", "Task Title", "Task Order", "Auto Completable",
-              "Notes", "Active", "Updated At", "Updated By"
-            ]]
-          }
-        });
-
-        // Seed default tasks
-        const defaultRows = DEFAULT_SETUP_TASKS_CATALOG.map((t, idx) => {
-          const phase = DEFAULT_SETUP_PHASES.find(p => p.id === t.phaseId);
-          const phaseOrder = phase ? (DEFAULT_SETUP_PHASES.indexOf(phase) + 1) : 1;
-          return [
-            t.phaseId,
-            phase?.title || "",
-            phase?.description || "",
-            phaseOrder,
-            t.id,
-            t.title,
-            (idx + 1) * 10,
-            t.autoCompletable ? "TRUE" : "FALSE",
-            "",
-            "TRUE",
-            new Date().toISOString(),
-            "System Initialiser"
-          ];
-        });
-        await sheets.spreadsheets.values.update({
-          spreadsheetId: acId,
-          range: `${SETUP_PROCESS_TEMPLATE_TAB}!A2:L${defaultRows.length + 1}`,
-          valueInputOption: "RAW",
-          requestBody: { values: defaultRows }
-        });
-      }
-    }
-    setupTabsVerified = true;
-  } catch (err) {
-    console.warn("⚠️ ensureClientSetupTabs error:", err.message);
-  }
+export async function ensureClientSetupTabs() {
+  // Retired in Phase 11 Stage 1: setup tabs are stored purely in Supabase (client_setup_state / system_config).
 }
 
 function normalizeSetupPhases(phases = []) {
@@ -1552,36 +1383,10 @@ export async function getSetupProcessTemplate(sheets, forceRefresh = false) {
     }
   }
 
-  const acId = DEFAULT_AC_SHEET_ID;
-  let templateData = null;
-
-  try {
-    const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-    const activeSheets = sheets || (!supaControlPlane ? await getSheetsClient().catch(() => null) : null);
-    if (activeSheets && acId) {
-      await ensureClientSetupTabs(activeSheets);
-      const res = await withRetry(() =>
-        activeSheets.spreadsheets.values.get({
-          spreadsheetId: acId,
-          range: `${SETUP_PROCESS_TEMPLATE_TAB}!A2:L200`
-        })
-      );
-      const rows = res.data.values || [];
-      if (rows.length > 0) {
-        templateData = parseSetupTemplateSheetRows_(rows);
-        templateData.tasks = normalizeSetupTasks(templateData.tasks).tasks;
-      }
-    }
-  } catch (err) {
-    console.warn("Setup process template AC sheet seed fallback:", err.message);
-  }
-
-  if (!templateData || !templateData.tasks?.length) {
-    templateData = {
-      phases: normalizeSetupPhases(DEFAULT_SETUP_PHASES),
-      tasks: DEFAULT_SETUP_TASKS_CATALOG.map((t, idx) => ({ ...t, order: (idx + 1) * 10, active: true, description: "" }))
-    };
-  }
+  let templateData = {
+    phases: normalizeSetupPhases(DEFAULT_SETUP_PHASES),
+    tasks: DEFAULT_SETUP_TASKS_CATALOG.map((t, idx) => ({ ...t, order: (idx + 1) * 10, active: true, description: "" }))
+  };
 
   if (sb) {
     try {
@@ -1629,47 +1434,6 @@ export async function saveSetupProcessTemplate(sheets, { phases, tasks }, userEm
       description: "Client onboarding setup phases and task checklist catalog",
       updated_by: userEmail || "admin@pulse"
     });
-  }
-
-  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  if (!supaControlPlane && sheets && acId) {
-    await ensureClientSetupTabs(sheets);
-    const rows = (tasks || []).map((t, idx) => {
-      const phase = phaseMap.get(t.phaseId) || { id: t.phaseId, title: t.phaseId, description: "", order: 1 };
-      const taskOrder = t.order !== undefined && !isNaN(Number(t.order)) ? Number(t.order) : ((idx + 1) * 10);
-      return [
-        phase.id || "",
-        phase.title || "",
-        phase.description || "",
-        phase.order || 1,
-        t.id,
-        t.title,
-        taskOrder,
-        t.autoCompletable ? "TRUE" : "FALSE",
-        t.description || "",
-        t.active !== false ? "TRUE" : "FALSE",
-        now,
-        userEmail
-      ];
-    });
-
-    await withRetry(() =>
-      sheets.spreadsheets.values.clear({
-        spreadsheetId: acId,
-        range: `${SETUP_PROCESS_TEMPLATE_TAB}!A2:L300`
-      })
-    );
-
-    if (rows.length > 0) {
-      await withRetry(() =>
-        sheets.spreadsheets.values.update({
-          spreadsheetId: acId,
-          range: `${SETUP_PROCESS_TEMPLATE_TAB}!A2:L${rows.length + 1}`,
-          valueInputOption: "RAW",
-          requestBody: { values: rows }
-        })
-      );
-    }
   }
 
   await redisClient.set("pulse:setup:process_template", JSON.stringify(templateData), { EX: 86400 }).catch(() => { });
@@ -1726,7 +1490,7 @@ export async function getAllClientsSetupOverview(sheets, sessionUser, allOutgoin
     try {
       const [{ data: stateRows }, { data: dbClients }] = await Promise.all([
         sb.from("client_setup_state").select("client_name, normalized_key, setup_status, accounting_tool, crm_tool, overview_data"),
-        sb.from("clients").select("id, client_name, normalized_key, status, client_sheet_url, master_sheet_url, recon_sheet_url, drive_folder_id, metadata"),
+        sb.from("clients").select("id, client_name, normalized_key, status, client_sheet_url, drive_folder_id, metadata"),
       ]);
       for (const c of (dbClients || [])) {
         if (c.normalized_key) clientMetaMap.set(c.normalized_key, c);
@@ -1747,152 +1511,15 @@ export async function getAllClientsSetupOverview(sheets, sessionUser, allOutgoin
           completedAt: ov.completedAt || "",
           driveFolderUrl: ov.driveFolderUrl || (cRow.drive_folder_id ? `https://drive.google.com/drive/folders/${cRow.drive_folder_id}` : ""),
           clientSheetUrl: ov.clientSheetUrl || cRow.client_sheet_url || "",
-          masterSheetUrl: ov.masterSheetUrl || cRow.master_sheet_url || "",
-          reconSheetUrl: ov.reconSheetUrl || cRow.recon_sheet_url || "",
-          backupSheetUrl: ov.backupSheetUrl || "",
+          masterSheetUrl: "",
+          reconSheetUrl: "",
+          backupSheetUrl: "",
           accountingTool: s.accounting_tool || "",
           crmTool: s.crm_tool || "",
         });
       }
     } catch (sbErr) {
       console.warn("Warning reading Supabase client_setup_state:", sbErr.message);
-    }
-  }
-
-  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  if (!supaControlPlane && overviewMap.size === 0 && sheets && acId) {
-    await ensureClientSetupTabs(sheets);
-    try {
-      const [overviewRes, tasksRes] = await Promise.all([
-        withRetry(() =>
-          sheets.spreadsheets.values.get({
-            spreadsheetId: acId,
-            range: `${CLIENT_SETUP_OVERVIEW_TAB}!A2:L500`
-          })
-        ),
-        sb
-          ? withRetry(() =>
-            sheets.spreadsheets.values.get({
-              spreadsheetId: acId,
-              range: `${CLIENT_SETUP_TASKS_TAB}!A2:H5000`
-            })
-          ).catch(() => null)
-          : Promise.resolve(null),
-      ]);
-
-      const tasksByClientKey = new Map();
-      const tasksClientNames = new Map();
-      for (const r of (tasksRes?.data?.values || [])) {
-        const cName = String(r[0] || "").trim();
-        const taskId = String(r[2] || "").trim();
-        if (!cName || !taskId) continue;
-        const cKey = normalizeKey(cName);
-        if (!tasksByClientKey.has(cKey)) tasksByClientKey.set(cKey, {});
-        if (!tasksClientNames.has(cKey)) tasksClientNames.set(cKey, cName);
-        const isComp = String(r[4] || "").toUpperCase() === "TRUE";
-        tasksByClientKey.get(cKey)[taskId] = {
-          phaseId: String(r[1] || "").trim(),
-          isCompleted: isComp,
-          status: isComp ? "completed" : "pending",
-          completedAt: r[5] || "",
-          completedBy: r[6] || "",
-          metadata: r[7] || "",
-        };
-      }
-
-      const seedRows = [];
-      const seededKeys = new Set();
-      for (const r of (overviewRes.data.values || [])) {
-        const name = String(r[0] || "").trim();
-        if (name) {
-          const pctRaw = parseInt(String(r[2] ?? "").replace(/[^0-9]/g, ""), 10);
-          const compRaw = parseInt(String(r[3] ?? ""), 10);
-          const totalRaw = parseInt(String(r[4] ?? ""), 10);
-          const entry = {
-            clientName: name,
-            status: String(r[1] || "LIVE").trim(),
-            progressPercent: Number.isNaN(pctRaw) ? 100 : pctRaw,
-            completedTasks: Number.isNaN(compRaw) ? 34 : compRaw,
-            totalTasks: Number.isNaN(totalRaw) ? 34 : totalRaw,
-            startedAt: r[5] || "",
-            completedAt: r[6] || "",
-            driveFolderUrl: r[7] || "",
-            clientSheetUrl: r[8] || "",
-            masterSheetUrl: r[9] || "",
-            reconSheetUrl: r[10] || "",
-            backupSheetUrl: r[11] || ""
-          };
-          overviewMap.set(name.toLowerCase(), entry);
-
-          const norm = normalizeKey(name);
-          seededKeys.add(norm);
-          const cRow = clientMetaMap.get(norm) || clientMetaMap.get(name.toLowerCase()) || {};
-          seedRows.push({
-            client_id: cRow.id || null,
-            client_name: name,
-            normalized_key: norm,
-            setup_status: entry.status,
-            accounting_tool: cRow.metadata?.accountingTool || "None",
-            crm_tool: cRow.metadata?.crmTool || "None",
-            crm_drives: cRow.metadata?.crmDrives || "NA",
-            tasks_map: tasksByClientKey.get(norm) || {},
-            overview_data: {
-              status: entry.status,
-              progressPercent: entry.progressPercent,
-              completedTasks: entry.completedTasks,
-              totalTasks: entry.totalTasks,
-              startedAt: entry.startedAt,
-              completedAt: entry.completedAt,
-              driveFolderUrl: entry.driveFolderUrl,
-              clientSheetUrl: entry.clientSheetUrl,
-              masterSheetUrl: entry.masterSheetUrl,
-              reconSheetUrl: entry.reconSheetUrl,
-              backupSheetUrl: entry.backupSheetUrl,
-            },
-          });
-        }
-      }
-
-      for (const [cKey, tMap] of tasksByClientKey.entries()) {
-        if (seededKeys.has(cKey)) continue;
-        const origName = tasksClientNames.get(cKey) || cKey;
-        const cRow = clientMetaMap.get(cKey) || clientMetaMap.get(origName.toLowerCase()) || {};
-        const name = cRow.client_name || origName;
-        seedRows.push({
-          client_id: cRow.id || null,
-          client_name: name,
-          normalized_key: cKey,
-          setup_status: "LIVE",
-          accounting_tool: cRow.metadata?.accountingTool || "None",
-          crm_tool: cRow.metadata?.crmTool || "None",
-          crm_drives: cRow.metadata?.crmDrives || "NA",
-          tasks_map: tMap,
-          overview_data: {
-            status: "LIVE",
-            progressPercent: 100,
-            completedTasks: 34,
-            totalTasks: 34,
-            driveFolderUrl: cRow.drive_folder_id ? `https://drive.google.com/drive/folders/${cRow.drive_folder_id}` : "",
-            clientSheetUrl: cRow.client_sheet_url || "",
-            masterSheetUrl: cRow.master_sheet_url || "",
-            reconSheetUrl: cRow.recon_sheet_url || "",
-            backupSheetUrl: "",
-          },
-        });
-      }
-
-      if (sb && seedRows.length > 0) {
-        try {
-          const { error: upsertErr } = await sb.from("client_setup_state").upsert(seedRows, { onConflict: "normalized_key" });
-          if (upsertErr) {
-            console.warn("Warning seeding client_setup_state:", upsertErr.message);
-          }
-        } catch (seedErr) {
-          console.warn("Warning seeding client_setup_state from ClientSetupOverview:", seedErr.message);
-        }
-      }
-    } catch (err) {
-      console.warn("Warning reading ClientSetupOverview:", err.message);
     }
   }
 
@@ -2048,73 +1675,6 @@ export async function getClientChecklistState(sheets, clientName, masterSheetId)
     } catch (_) { }
   }
 
-  // If still not found in Redis or Supabase (and legacy AC control plane is active), read ClientSetupTasks tab on AC once and backfill Supabase
-  if (!supaControlPlane && !foundInRedisOrSupabase && sheets && acId) {
-    await ensureClientSetupTabs(sheets);
-    try {
-      const res = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: acId,
-          range: `${CLIENT_SETUP_TASKS_TAB}!A2:H5000`
-        })
-      );
-      const rows = res.data.values || [];
-      const clientRows = rows.filter(r => String(r[0] || "").trim().toLowerCase() === clientName.toLowerCase());
-      const seedTasksMap = {};
-
-      for (const r of clientRows) {
-        const taskId = String(r[2] || "").trim();
-        if (taskId) {
-          const isComp = String(r[4] || "").toUpperCase() === "TRUE";
-          taskStatusMap.set(taskId, {
-            taskId,
-            phaseId: r[1] || "",
-            isCompleted: isComp,
-            completedAt: r[5] || "",
-            completedBy: r[6] || "",
-            metadata: r[7] || ""
-          });
-          seedTasksMap[taskId] = {
-            phaseId: String(r[1] || "").trim(),
-            isCompleted: isComp,
-            status: isComp ? "completed" : "pending",
-            completedAt: r[5] || "",
-            completedBy: r[6] || "",
-            metadata: r[7] || ""
-          };
-        }
-      }
-
-      if (isSupabaseConfigured() && Object.keys(seedTasksMap).length > 0) {
-        try {
-          const sb = getSupabaseAdmin();
-          const norm = normalizeKey(clientName);
-          const { data: existingState, error: existingStateErr } = await sb
-            .from("client_setup_state")
-            .select("tasks_map")
-            .eq("normalized_key", norm)
-            .maybeSingle();
-          if (existingStateErr) {
-            throw new Error(`Failed to read client_setup_state for ${norm}: ${existingStateErr.message}`);
-          }
-          const mergedTasks = {
-            ...seedTasksMap,
-            ...(existingState?.tasks_map && typeof existingState.tasks_map === "object" ? existingState.tasks_map : {}),
-          };
-          await sb.from("client_setup_state").upsert({
-            client_name: clientName,
-            normalized_key: norm,
-            tasks_map: mergedTasks,
-          }, { onConflict: "normalized_key" });
-        } catch (seedErr) {
-          console.warn("Warning seeding client_setup_state tasks_map:", seedErr.message);
-        }
-      }
-    } catch (err) {
-      console.warn("Error reading ClientSetupTasks from AC:", err.message);
-    }
-  }
-
   // Check live setup config & tool status from Vault for auto-completable tasks
   const config = await getClientSetupConfig({ clientName, masterSheetId }).catch(() => null);
 
@@ -2140,23 +1700,23 @@ export async function getClientChecklistState(sheets, clientName, masterSheetId)
       const sb = getSupabaseAdmin();
       const { data } = await sb
         .from("clients")
-        .select("client_mode, master_mode, client_sheet_id, master_sheet_id, recon_sheet_id, client_script_id, master_script_id, recon_script_id, master_deployment_url")
+        .select("client_sheet_id, master_sheet_id, recon_sheet_id, client_script_id")
         .eq("normalized_key", normalizeKey(clientName))
         .maybeSingle();
       clientRowMeta = data || null;
     } catch (_) { }
   }
 
-  const clientMode = (clientRowMeta?.client_mode || sheetCtx?.clientMode) === "supabase" ? "supabase" : "sheet";
-  const masterMode = (clientRowMeta?.master_mode || sheetCtx?.masterMode) === "supabase" ? "supabase" : "sheet";
+  const clientMode = "supabase";
+  const masterMode = "supabase";
   const resolvedClientSheetId = clientRowMeta?.client_sheet_id || sheetCtx?.clientSheetId || config?.clientSheetId || "";
   const resolvedMasterSheetId = masterSheetId || clientRowMeta?.master_sheet_id || sheetCtx?.masterSheetId || config?.masterSheetId || "";
   const resolvedReconSheetId = clientRowMeta?.recon_sheet_id || sheetCtx?.reconSheetId || "";
 
-  const hasRealClientSheet = clientMode === "sheet" && Boolean(resolvedClientSheetId && !isVirtualSupabaseSheetId(resolvedClientSheetId));
-  const hasRealMasterSheet = masterMode === "sheet" && Boolean(resolvedMasterSheetId && !isVirtualSupabaseSheetId(resolvedMasterSheetId));
-  const hasRealReconSheet = masterMode === "sheet" && Boolean(resolvedReconSheetId && !isVirtualSupabaseSheetId(resolvedReconSheetId));
-  const hasAnyGoogleSheet = clientMode === "sheet" || masterMode === "sheet";
+  const hasRealClientSheet = Boolean(resolvedClientSheetId && !isVirtualSupabaseSheetId(resolvedClientSheetId));
+  const hasRealMasterSheet = false;
+  const hasRealReconSheet = false;
+  const hasAnyGoogleSheet = hasRealClientSheet;
 
   const hasCrmSelected = Boolean(
     config?.crmTool &&
@@ -2342,54 +1902,6 @@ export async function updateClientChecklistTask(sheets, { clientName, taskId, is
     }
   }
 
-  // 1b. Legacy Automation Commander fallback mirror (only when AC control plane is active)
-  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  if (!supaControlPlane && sheets && acId) {
-    await ensureClientSetupTabs(sheets);
-    const res = await withRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: acId,
-        range: `${CLIENT_SETUP_TASKS_TAB}!A2:H5000`
-      })
-    );
-    const rows = res.data.values || [];
-    const existingIdx = rows.findIndex(
-      r => String(r[0] || "").trim().toLowerCase() === clientName.toLowerCase() && String(r[2] || "").trim() === taskId
-    );
-
-    const newRowValues = [
-      sanitizeFormulaInput(String(clientName || "")),
-      sanitizeFormulaInput(String(phaseId || "")),
-      sanitizeFormulaInput(String(taskId || "")),
-      sanitizeFormulaInput(String(taskTitle || "")),
-      isCompleted ? "TRUE" : "FALSE",
-      isCompleted ? now : "",
-      sanitizeFormulaInput(String(userEmail || "Admin")),
-      sanitizeFormulaInput(String(metadata || ""))
-    ];
-
-    if (existingIdx === -1) {
-      await withRetry(() =>
-        sheets.spreadsheets.values.append({
-          spreadsheetId: acId,
-          range: `${CLIENT_SETUP_TASKS_TAB}!A:H`,
-          valueInputOption: "USER_ENTERED",
-          requestBody: { values: [newRowValues] }
-        })
-      );
-    } else {
-      const rowNum = existingIdx + 2;
-      await withRetry(() =>
-        sheets.spreadsheets.values.update({
-          spreadsheetId: acId,
-          range: `${CLIENT_SETUP_TASKS_TAB}!A${rowNum}:H${rowNum}`,
-          valueInputOption: "USER_ENTERED",
-          requestBody: { values: [newRowValues] }
-        })
-      );
-    }
-  }
-
   // 2. Invalidate checklist cache
   await redisClient.del(getChecklistRedisKey(clientName)).catch(() => { });
 
@@ -2465,44 +1977,6 @@ export async function updateClientSetupOverviewRow(sheets, { clientName, status,
       await sb.from("client_setup_state").upsert(upsertPayload, { onConflict: "normalized_key" });
     } catch (_) { }
   }
-
-  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  if (supaControlPlane || !sheets) return;
-
-  await ensureClientSetupTabs(sheets);
-  const acId = DEFAULT_AC_SHEET_ID;
-  try {
-    const res = await withRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: acId,
-        range: `${CLIENT_SETUP_OVERVIEW_TAB}!A2:G500`
-      })
-    );
-    const rows = res.data.values || [];
-    const idx = rows.findIndex(r => String(r[0] || "").trim().toLowerCase() === clientName.toLowerCase());
-    if (idx !== -1) {
-      const rowNum = idx + 2;
-      const updateData = [];
-      if (status !== undefined) updateData.push({ range: `${CLIENT_SETUP_OVERVIEW_TAB}!B${rowNum}`, values: [[status]] });
-      if (progressPercent !== undefined) updateData.push({ range: `${CLIENT_SETUP_OVERVIEW_TAB}!C${rowNum}`, values: [[`${progressPercent}%`]] });
-      if (completedTasks !== undefined) updateData.push({ range: `${CLIENT_SETUP_OVERVIEW_TAB}!D${rowNum}`, values: [[String(completedTasks)]] });
-      if (completedAt !== undefined) updateData.push({ range: `${CLIENT_SETUP_OVERVIEW_TAB}!G${rowNum}`, values: [[completedAt]] });
-
-      if (updateData.length > 0) {
-        await withRetry(() =>
-          sheets.spreadsheets.values.batchUpdate({
-            spreadsheetId: acId,
-            requestBody: {
-              valueInputOption: "USER_ENTERED",
-              data: updateData
-            }
-          })
-        );
-      }
-    }
-  } catch (err) {
-    console.warn("updateClientSetupOverviewRow error:", err.message);
-  }
 }
 
 /**
@@ -2514,11 +1988,10 @@ export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
   if (ctx?.masterMode === "supabase" && (ctx?.phase9CalcMode === "pure_relational" || ctx?.gridStorageRetired) && ctx?.clientId) {
     const { loadTenantKeyInfo, excelSerialToYmd } = await import("./tenantKeyInfoService.js");
     const sb = getSupabaseAdmin();
-    const [tki, syncCfgRes, schedRes, clientRes] = await Promise.all([
+    const [tki, syncCfgRes, schedRes] = await Promise.all([
       loadTenantKeyInfo(ctx.clientId),
       sb ? sb.from("pulse_master_sync_configs").select("inv_app_list_meta").eq("client_id", ctx.clientId).maybeSingle() : Promise.resolve({ data: null }),
       sb ? sb.from("sync_schedules").select("inv_freq, crm_freq, exp_freq").eq("client_id", ctx.clientId).maybeSingle() : Promise.resolve({ data: null }),
-      sb ? sb.from("clients").select("master_deployment_url").eq("id", ctx.clientId).maybeSingle() : Promise.resolve({ data: null }),
     ]);
     if (tki) {
       const fmtPct = (rawVal, fallback = "") => {
@@ -2573,7 +2046,7 @@ export async function getMasterKeyInfoSettings(sheets, masterSheetId) {
         invoicesFrequency: String(schedRes?.data?.inv_freq || freqCfg.invoices || "").trim(),
         crmFrequency: String(schedRes?.data?.crm_freq || freqCfg.crm || "").trim(),
         expensesFrequency: String(schedRes?.data?.exp_freq || freqCfg.expenses || "").trim(),
-        masterDeploymentUrl: String(clientRes?.data?.master_deployment_url || "").trim(),
+        masterDeploymentUrl: "",
       };
     }
   }
@@ -2641,8 +2114,6 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
       computeDerivedKeyInfoFields,
       parsePercentOrDecimal,
       invalidateTenantKeyInfoCache,
-      projectTenantKeyInfoToClientKeyInfoGrid,
-      patchMasterGridsFromTenantKeyInfo,
     } = await import("./tenantKeyInfoService.js");
     const { recalculateClientPureRelational } = await import("./calcEngine/pureRelationalCalcEngine.js");
     const { invalidateSheetContextCache } = await import("./masterEngineService.js");
@@ -2738,42 +2209,29 @@ export async function saveMasterKeyInfoSettings(sheets, { masterSheetId, clientN
     }
 
     await upsertTenantKeyInfo(supaCtx, typedPatch, { supabase: sb });
-    const mergedTki = { ...(currentTki || {}), ...typedPatch };
 
-    // Keep pulse_financial_configs / pulse_master_sync_configs grids & inv_app_list_meta aligned
-    try {
-      const [finCfgRes, syncCfgRes] = await Promise.all([
-        sb.from("pulse_financial_configs").select("client_id, client_key_info_grid").eq("client_id", supaCtx.clientId).maybeSingle(),
-        sb.from("pulse_master_sync_configs").select("client_id, master_key_info_grid, data_chg_alert_grid, inv_app_list_meta").eq("client_id", supaCtx.clientId).maybeSingle(),
-      ]);
-      if (finCfgRes?.data?.client_id) {
-        const nextClientGrid = projectTenantKeyInfoToClientKeyInfoGrid(mergedTki, finCfgRes.data.client_key_info_grid || []);
-        await sb
-          .from("pulse_financial_configs")
-          .update({ client_key_info_grid: nextClientGrid })
-          .eq("client_id", supaCtx.clientId);
-      }
-      if (syncCfgRes?.data?.client_id) {
-        const patchedMaster = patchMasterGridsFromTenantKeyInfo(mergedTki, {
-          masterKeyInfoGrid: syncCfgRes.data.master_key_info_grid || [],
-          dataChgAlertGrid: syncCfgRes.data.data_chg_alert_grid || [],
-        });
-        const nextSyncUpdate = {
-          master_key_info_grid: patchedMaster.masterKeyInfoGrid,
-          data_chg_alert_grid: patchedMaster.dataChgAlertGrid,
-        };
-        if (settings.invoiceNumberFormatting !== undefined) {
-          const prevMeta = syncCfgRes.data.inv_app_list_meta && typeof syncCfgRes.data.inv_app_list_meta === "object"
-            ? { ...syncCfgRes.data.inv_app_list_meta }
+    // Keep pulse_master_sync_configs.inv_app_list_meta aligned when invoice number formatting changed
+    if (settings.invoiceNumberFormatting !== undefined) {
+      try {
+        const { data: syncCfgData } = await sb
+          .from("pulse_master_sync_configs")
+          .select("client_id, inv_app_list_meta")
+          .eq("client_id", supaCtx.clientId)
+          .maybeSingle();
+        if (syncCfgData?.client_id) {
+          const prevMeta = syncCfgData.inv_app_list_meta && typeof syncCfgData.inv_app_list_meta === "object"
+            ? { ...syncCfgData.inv_app_list_meta }
             : {};
           const hdrRows = Array.isArray(prevMeta.headerRows) ? prevMeta.headerRows.map((r) => (Array.isArray(r) ? [...r] : [])) : [[]];
           if (!Array.isArray(hdrRows[0])) hdrRows[0] = [];
           hdrRows[0][5] = nextInvFmt;
-          nextSyncUpdate.inv_app_list_meta = { ...prevMeta, headerRows: hdrRows };
+          await sb
+            .from("pulse_master_sync_configs")
+            .update({ inv_app_list_meta: { ...prevMeta, headerRows: hdrRows } })
+            .eq("client_id", supaCtx.clientId);
         }
-        await sb.from("pulse_master_sync_configs").update(nextSyncUpdate).eq("client_id", supaCtx.clientId);
-      }
-    } catch (_) { }
+      } catch (_) { }
+    }
 
     if (freqChanged && targetClientName) {
       await mirrorAutomationFrequenciesToSyncSchedules(targetClientName, {
@@ -3083,85 +2541,34 @@ export async function getProvisioningTemplates(sheets) {
     }
   }
 
-  const activeSheets = sheets || (await getSheetsClient().catch(() => null));
-  if (!activeSheets) {
-    throw new Error("Could not load client provisioning templates from Supabase or Google Sheets.");
-  }
-
-  const templateRowRes = await withRetry(() =>
-    activeSheets.spreadsheets.values.get({
-      spreadsheetId: TRACKER_SHEET_ID,
-      range: "Clients!A3:T3"
-    })
-  );
-  const templateRow = (templateRowRes.data.values || [[]])[0] || [];
-  const clientTemplateUrl = String(templateRow[11] || "").trim(); // Col L
-  const masterTemplateUrl = String(templateRow[12] || "").trim(); // Col M
-  const reconTemplateUrl = String(templateRow[13] || "").trim();  // Col N
-
-  const clientTemplateId = extractSheetIdFromUrl(clientTemplateUrl);
-  const masterTemplateId = extractSheetIdFromUrl(masterTemplateUrl);
-  const reconTemplateId = extractSheetIdFromUrl(reconTemplateUrl);
-
-  const result = {
-    clientTemplateUrl,
-    masterTemplateUrl,
-    reconTemplateUrl,
-    clientTemplateId,
-    masterTemplateId,
-    reconTemplateId,
-    clientTemplateScriptId: String(templateRow[17] || "").trim(), // Col R
-    masterTemplateScriptId: String(templateRow[18] || "").trim(), // Col S
-    reconTemplateScriptId: String(templateRow[19] || "").trim(),  // Col T
-  };
-
-  if (sb && clientTemplateId && masterTemplateId && reconTemplateId) {
-    const nowIso = new Date().toISOString();
-    try {
-      await sb.from("system_config").upsert({
-        key: CLIENT_PROVISIONING_TEMPLATES_KEY,
-        value: {
-          ...result,
-          seededAt: nowIso,
-          updatedAt: nowIso,
-        },
-        description: "Client, Master, and Recon Google Sheet template URLs and Script IDs seeded from Tracker row 3",
-        updated_by: "System (Migration Seed)",
-      });
-    } catch (_) { }
-  }
-
-  return result;
+  throw new Error("Could not load client provisioning templates from Supabase.");
 }
 
 /**
- * Saves Script IDs to Supabase `public.clients` (primary) and legacy Clients Version Tracker (non-Supabase control plane mode).
+ * Saves Script IDs to Supabase `public.clients`.
  */
 export async function saveScriptIdsToTracker(sheets, { clientName, clientScriptId, masterScriptId, reconScriptId, userEmail }) {
   if (!clientName) throw new Error("Missing clientName");
 
   const norm = normalizeKey(clientName);
-  let rowNum = null;
-  let clientMode = "sheet";
-  let masterMode = "sheet";
 
   if (isSupabaseConfigured()) {
     const sb = getSupabaseAdmin();
     const { data: existingClient } = await sb
       .from("clients")
-      .select("client_mode, master_mode, client_script_id, master_script_id, recon_script_id")
+      .select("client_script_id, metadata")
       .eq("normalized_key", norm)
       .maybeSingle();
 
-    if (existingClient) {
-      clientMode = existingClient.client_mode || "sheet";
-      masterMode = existingClient.master_mode || "sheet";
-    }
-
     const updatePayload = {};
     if (clientScriptId !== undefined) updatePayload.client_script_id = String(clientScriptId || "");
-    if (masterScriptId !== undefined) updatePayload.master_script_id = String(masterScriptId || "");
-    if (reconScriptId !== undefined) updatePayload.recon_script_id = String(reconScriptId || "");
+    if (masterScriptId !== undefined || reconScriptId !== undefined) {
+      updatePayload.metadata = {
+        ...(existingClient?.metadata || {}),
+        ...(masterScriptId !== undefined ? { masterScriptId: String(masterScriptId || "") } : {}),
+        ...(reconScriptId !== undefined ? { reconScriptId: String(reconScriptId || "") } : {}),
+      };
+    }
 
     if (Object.keys(updatePayload).length > 0) {
       await sb
@@ -3171,46 +2578,7 @@ export async function saveScriptIdsToTracker(sheets, { clientName, clientScriptI
     }
   }
 
-  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  if (!supaControlPlane && sheets) {
-    try {
-      const trackerRes = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: TRACKER_SHEET_ID,
-          range: "Clients!A1:A100"
-        })
-      );
-      const rows = trackerRes.data.values || [];
-      const targetRowIdx = rows.findIndex(r => String(r[0] || "").trim().toLowerCase() === clientName.toLowerCase());
-
-      if (targetRowIdx !== -1) {
-        rowNum = targetRowIdx + 1;
-        await withRetry(() =>
-          sheets.spreadsheets.values.update({
-            spreadsheetId: TRACKER_SHEET_ID,
-            range: `Clients!R${rowNum}:T${rowNum}`,
-            valueInputOption: "USER_ENTERED",
-            requestBody: {
-              values: [[
-                sanitizeFormulaInput(String(clientScriptId || "")),
-                sanitizeFormulaInput(String(masterScriptId || "")),
-                sanitizeFormulaInput(String(reconScriptId || ""))
-              ]]
-            }
-          })
-        );
-      }
-    } catch (trackerErr) {
-      console.warn("[saveScriptIdsToTracker] Legacy tracker update note:", trackerErr.message);
-    }
-  }
-
-  const metaParts = [];
-  if (clientMode === "sheet") metaParts.push(`Client: ${clientScriptId || "NA"}`);
-  if (masterMode === "sheet") {
-    metaParts.push(`Master: ${masterScriptId || "NA"}`);
-    metaParts.push(`Recon: ${reconScriptId || "NA"}`);
-  }
+  const metaParts = [`Client: ${clientScriptId || "NA"}`];
 
   // Auto-mark task p1_script_ids as complete
   await updateClientChecklistTask(sheets, {
@@ -3223,19 +2591,16 @@ export async function saveScriptIdsToTracker(sheets, { clientName, clientScriptI
 
   logPmaActivity({
     action: "setup_script_ids_saved",
-    details: rowNum
-      ? `Saved Script IDs into Supabase and Client Version Tracker row ${rowNum} for ${clientName}`
-      : `Saved Script IDs for ${clientName}`,
+    details: `Saved Script IDs for ${clientName}`,
     clientName,
     userEmail: userEmail || "Admin"
   }).catch(() => { });
 
-  return { success: true, rowNum };
+  return { success: true, rowNum: null };
 }
 
 /**
- * Saves Master Sheet Deployment URL to KeyInfo!X29, Supabase `public.clients` (`master_deployment_url`),
- * and (in legacy mode) Column W of Client Version Tracker.
+ * Saves Master Sheet Deployment URL to Supabase `public.clients.metadata` (legacy script compatibility).
  */
 export async function saveDeploymentUrl(sheets, { clientName, masterSheetId, deploymentUrl, userEmail }) {
   if (!clientName || !deploymentUrl) throw new Error("Missing clientName or deploymentUrl");
@@ -3245,72 +2610,26 @@ export async function saveDeploymentUrl(sheets, { clientName, masterSheetId, dep
     throw new Error("Invalid deployment URL: Must be a deployed Google Apps Script Web App URL (https://script.google.com/macros/s/<id>/exec).");
   }
 
-  // 1. Write to Master Sheet KeyInfo!X29 (legacy sheet-backed masters only)
-  const cleanMasterId = unwrapSheetId(masterSheetId);
-  if (cleanMasterId && cleanMasterId !== "__INVALID_WS_TOKEN__" && !isVirtualSupabaseSheetId(cleanMasterId) && sheets) {
-    let isSupaMaster = false;
-    if (isSupabaseConfigured()) {
-      try {
-        const sb = getSupabaseAdmin();
-        const { data: cl } = await sb
-          .from("clients")
-          .select("master_mode, grid_storage_retired")
-          .eq("normalized_key", normalizeKey(clientName))
-          .maybeSingle();
-        isSupaMaster = Boolean(cl?.master_mode === "supabase" || cl?.grid_storage_retired);
-      } catch (_) { }
-    }
-    if (!isSupaMaster) {
-      await withRetry(() =>
-        sheets.spreadsheets.values.update({
-          spreadsheetId: cleanMasterId,
-          range: "KeyInfo!X29",
-          valueInputOption: "RAW",
-          requestBody: { values: [[trimmedUrl]] }
-        })
-      );
-    }
-  }
-
-  // 2. Write to Supabase public.clients (primary)
   if (isSupabaseConfigured()) {
     try {
       const sb = getSupabaseAdmin();
+      const norm = normalizeKey(clientName);
+      const { data: existingClient } = await sb
+        .from("clients")
+        .select("metadata")
+        .eq("normalized_key", norm)
+        .maybeSingle();
       await sb
         .from("clients")
-        .update({ master_deployment_url: trimmedUrl })
-        .eq("normalized_key", normalizeKey(clientName));
+        .update({
+          metadata: {
+            ...(existingClient?.metadata || {}),
+            masterDeploymentUrl: trimmedUrl,
+          },
+        })
+        .eq("normalized_key", norm);
     } catch (sbErr) {
       console.warn("[saveDeploymentUrl] Supabase update warning:", sbErr.message);
-    }
-  }
-
-  // 2b. Legacy mirror to Column W of Clients Version Tracker when not on Supabase control plane
-  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  if (!supaControlPlane && sheets) {
-    try {
-      const trackerRes = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: TRACKER_SHEET_ID,
-          range: "Clients!A1:A100"
-        })
-      );
-      const rows = trackerRes.data.values || [];
-      const targetRowIdx = rows.findIndex(r => String(r[0] || "").trim().toLowerCase() === clientName.toLowerCase());
-
-      if (targetRowIdx !== -1) {
-        const rowNum = targetRowIdx + 1;
-        await withRetry(() =>
-          sheets.spreadsheets.values.update({
-            spreadsheetId: TRACKER_SHEET_ID,
-            range: `Clients!W${rowNum}`,
-            valueInputOption: "RAW",
-            requestBody: { values: [[trimmedUrl]] }
-          })
-        );
-      }
-    } catch (trackerErr) {
-      console.warn("[saveDeploymentUrl] Legacy tracker update note:", trackerErr.message);
     }
   }
 
@@ -3354,6 +2673,7 @@ function extractDriveFolderId(input) {
 
 export async function provisionNewClientSystem({
   clientName,
+  createClientGoogleSheet = null,
   clientMode = "supabase",
   masterMode = "supabase",
   accountingTool = "None",
@@ -3361,16 +2681,14 @@ export async function provisionNewClientSystem({
   crmDrives = "NA",
   targetParentFolderId = DEFAULT_CLIENTS_FOLDER_ID,
   existingFolderId = "",
+  fyStartDate = "",
   userEmail = "Admin"
 }) {
   if (!clientName || !clientName.trim()) {
     throw new Error("Client name is required");
   }
-  if (!["supabase", "sheet"].includes(clientMode) || !["supabase", "sheet"].includes(masterMode)) {
-    throw new Error("Invalid provisioning mode: clientMode and masterMode must be 'supabase' or 'sheet'.");
-  }
-  if ((clientMode === "supabase" || masterMode === "supabase") && !isSupabaseConfigured()) {
-    throw new Error("Supabase must be configured to provision Supabase-backed client or master engines.");
+  if (!isSupabaseConfigured()) {
+    throw new Error("Supabase must be configured to provision client workspaces.");
   }
 
   const cleanClientName = sanitizeFormulaInput(clientName.trim());
@@ -3378,55 +2696,41 @@ export async function provisionNewClientSystem({
   const safeAccountingTool = sanitizeFormulaInput(String(accountingTool || "None").trim() || "None");
   const safeCrmTool = sanitizeFormulaInput(String(crmTool || "None").trim() || "None");
   const safeCrmDrives = sanitizeFormulaInput(String(crmDrives || "NA").trim() || "NA");
-  const needsClientSheet = clientMode === "sheet";
-  const needsMasterSheet = masterMode === "sheet";
-  const needsDriveFolder = needsClientSheet || needsMasterSheet;
+  const shouldCreateClientSheet =
+    typeof createClientGoogleSheet === "boolean"
+      ? createClientGoogleSheet
+      : clientMode === "sheet";
+  const needsClientSheet = shouldCreateClientSheet;
+  const needsMasterSheet = false;
+  const needsDriveFolder = shouldCreateClientSheet;
 
-  if (isSupabaseConfigured()) {
-    const sb = getSupabaseAdmin();
-    if (sb) {
-      const { data: existingClient } = await sb
-        .from("clients")
-        .select("id, client_name")
-        .eq("normalized_key", norm)
-        .maybeSingle();
-      if (existingClient) {
-        const conflictErr = new Error(`A client matching "${existingClient.client_name || cleanClientName}" already exists.`);
-        conflictErr.statusCode = 409;
-        throw conflictErr;
-      }
-    }
-  }
-
-  const supaControlPlane = await isSupabaseControlPlaneActive().catch(() => false);
-  const sheets = (needsDriveFolder || !supaControlPlane) ? await getSheetsClient() : null;
-  const drive = needsDriveFolder ? await getDriveClient() : null;
-  if (!supaControlPlane && sheets) {
-    const autoCheckResp = await withRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: DEFAULT_AC_SHEET_ID,
-        range: "AutoUpdates!A2:A500",
-      })
-    ).catch(() => null);
-    const existingRow = (autoCheckResp?.data?.values || []).find(
-      (r) => normalizeKey(r?.[0] || "") === norm
-    );
-    if (existingRow) {
-      const conflictErr = new Error(`A client matching "${existingRow[0] || cleanClientName}" already exists.`);
+  const sb = getSupabaseAdmin();
+  if (sb) {
+    const { data: existingClient } = await sb
+      .from("clients")
+      .select("id, client_name")
+      .eq("normalized_key", norm)
+      .maybeSingle();
+    if (existingClient) {
+      const conflictErr = new Error(`A client matching "${existingClient.client_name || cleanClientName}" already exists.`);
       conflictErr.statusCode = 409;
       throw conflictErr;
     }
-    await ensureClientSetupTabs(sheets);
   }
 
-  console.log(`🚀 Starting Provisioning for new client: "${cleanClientName}" (client=${clientMode}, master=${masterMode})...`);
+  const sheets = needsDriveFolder ? await getSheetsClient() : null;
+  const drive = needsDriveFolder ? await getDriveClient() : null;
 
-  // 1. Get Template IDs from Supabase `system_config` (`client_provisioning_templates`) with Tracker fallback
-  const templates = await getProvisioningTemplates(sheets);
-  const { clientTemplateId, masterTemplateId, reconTemplateId } = templates;
+  console.log(`🚀 Starting Provisioning for new client: "${cleanClientName}" (pairedClientSheet=${shouldCreateClientSheet})...`);
 
-  if (!clientTemplateId || !masterTemplateId || !reconTemplateId) {
-    throw new Error("Missing client provisioning template IDs in Supabase system_config (`client_provisioning_templates`) or Clients Version Tracker Row 3.");
+  // 1. Resolve Client Template ID only when creating an optional paired Client Google Sheet (Rule 17)
+  let clientTemplateId = "";
+  if (shouldCreateClientSheet) {
+    const templates = await getProvisioningTemplates(sheets);
+    clientTemplateId = templates?.clientTemplateId || "";
+    if (!clientTemplateId) {
+      throw new Error("Missing client provisioning template ID in Supabase system_config (`client_provisioning_templates`).");
+    }
   }
 
   // 2. Use Existing Folder or Create Destination Folder in Google Drive (ONLY if at least one sheet is Google Sheets)
@@ -3466,74 +2770,32 @@ export async function provisionNewClientSystem({
     }
   }
 
-  // 3. Duplicate Only Required Templates into the Drive Folder
+  // 3. Duplicate Only the Paired Client Google Sheet Template when enabled (Rule 17)
   let clientCopy = null;
-  let masterCopy = null;
-  let reconCopy = null;
-  let backupCopy = null;
 
-  if (needsDriveFolder) {
-    console.log(`  📋 Copying required templates into Google Drive (client=${needsClientSheet}, master=${needsMasterSheet})...`);
-    const copyTasks = [];
-    if (needsClientSheet) {
-      copyTasks.push(
-        drive.files.copy({
-          fileId: clientTemplateId,
-          requestBody: {
-            name: `${cleanClientName} Agency Management Dashboard`,
-            parents: [folderId]
-          },
-          fields: "id, name, webViewLink"
-        }).then((res) => { clientCopy = res; })
-      );
-    }
-    if (needsMasterSheet) {
-      copyTasks.push(
-        drive.files.copy({
-          fileId: masterTemplateId,
-          requestBody: {
-            name: `AMD ${cleanClientName} master`,
-            parents: [folderId]
-          },
-          fields: "id, name, webViewLink"
-        }).then((res) => { masterCopy = res; }),
-        drive.files.copy({
-          fileId: reconTemplateId,
-          requestBody: {
-            name: `Recon ${cleanClientName}`,
-            parents: [folderId]
-          },
-          fields: "id, name, webViewLink"
-        }).then((res) => { reconCopy = res; }),
-        drive.files.create({
-          requestBody: {
-            name: `${cleanClientName} backup sheet`,
-            mimeType: "application/vnd.google-apps.spreadsheet",
-            parents: [folderId]
-          },
-          fields: "id, name, webViewLink"
-        }).then((res) => { backupCopy = res; })
-      );
-    }
-    await Promise.all(copyTasks);
+  if (needsClientSheet) {
+    console.log(`  📋 Copying paired Client Google Sheet template into Google Drive...`);
+    clientCopy = await drive.files.copy({
+      fileId: clientTemplateId,
+      requestBody: {
+        name: `${cleanClientName} Agency Management Dashboard`,
+        parents: [folderId]
+      },
+      fields: "id, name, webViewLink"
+    });
   }
 
   const clientSheetId = needsClientSheet ? clientCopy.data.id : `sb-client-${norm}`;
-  const masterSheetId = needsMasterSheet ? masterCopy.data.id : `sb-master-${norm}`;
-  const reconSheetId = needsMasterSheet ? reconCopy.data.id : `sb-recon-${norm}`;
+  const masterSheetId = `sb-master-${norm}`;
+  const reconSheetId = `sb-recon-${norm}`;
 
   const clientUrl = needsClientSheet ? (clientCopy.data.webViewLink || `https://docs.google.com/spreadsheets/d/${clientSheetId}/edit`) : "";
-  const masterUrl = needsMasterSheet ? (masterCopy.data.webViewLink || `https://docs.google.com/spreadsheets/d/${masterSheetId}/edit`) : "";
-  const reconUrl = needsMasterSheet ? (reconCopy.data.webViewLink || `https://docs.google.com/spreadsheets/d/${reconSheetId}/edit`) : "";
-  const backupUrl = needsMasterSheet ? (backupCopy.data.webViewLink || `https://docs.google.com/spreadsheets/d/${backupCopy.data.id}/edit`) : "";
+  const masterUrl = "";
+  const reconUrl = "";
+  const backupUrl = "";
 
-  // 4. Grant Editor Permissions on created Google Drive files
-  const createdFileIds = [
-    clientCopy?.data?.id,
-    masterCopy?.data?.id,
-    reconCopy?.data?.id,
-    backupCopy?.data?.id,
-  ].filter(Boolean);
+  // 4. Grant Editor Permissions on created paired Client Google Sheet (when enabled)
+  const createdFileIds = [clientCopy?.data?.id].filter(Boolean);
 
   if (createdFileIds.length > 0 && drive) {
     const emailsToShare = [
@@ -3557,152 +2819,27 @@ export async function provisionNewClientSystem({
     }
   }
 
-  // 5. Update KeyInfo Tabs Across Created Google Sheets
-  if (createdFileIds.length > 0) {
-    console.log(`  🔗 Linking KeyInfo tabs across created Google Sheets...`);
-    const linkPromises = [];
+  // 5. Update KeyInfo client/master metadata in paired Client Google Sheet (when created)
+  if (needsClientSheet && clientCopy?.data?.id) {
     const clientRefForSheet = clientUrl || clientSheetId;
-    const masterRefForSheet = masterUrl || masterSheetId;
-    const reconRefForSheet = reconUrl || reconSheetId;
-
-    if (needsMasterSheet && masterCopy?.data?.id) {
-      linkPromises.push(
-        withRetry(() =>
-          sheets.spreadsheets.values.batchUpdate({
-            spreadsheetId: masterCopy.data.id,
-            requestBody: {
-              valueInputOption: "USER_ENTERED",
-              data: [
-                { range: "KeyInfo!B1", values: [[cleanClientName]] },
-                { range: "KeyInfo!C1", values: [[clientRefForSheet]] },
-                { range: "KeyInfo!D1", values: [[masterRefForSheet]] },
-                { range: "KeyInfo!G1", values: [[reconRefForSheet]] },
-                { range: "KeyInfo!Q4", values: [[safeAccountingTool]] },
-                { range: "KeyInfo!Q8", values: [[safeCrmTool]] },
-                { range: "KeyInfo!Q9", values: [[safeCrmDrives]] }
-              ]
-            },
-            _bypassSupabaseVirtualSheet: true,
-          })
-        ).catch(e => console.warn("Master KeyInfo update note:", e.message))
-      );
-    }
-
-    if (needsMasterSheet && reconCopy?.data?.id) {
-      linkPromises.push(
-        withRetry(() =>
-          sheets.spreadsheets.values.update({
-            spreadsheetId: reconCopy.data.id,
-            range: "KeyInfo!C1:D1",
-            valueInputOption: "USER_ENTERED",
-            requestBody: { values: [[clientRefForSheet, masterRefForSheet]] },
-            _bypassSupabaseVirtualSheet: true,
-          })
-        ).catch(e => console.warn("Recon KeyInfo update note:", e.message))
-      );
-    }
-
-    if (needsClientSheet && clientCopy?.data?.id) {
-      linkPromises.push(
-        withRetry(() =>
-          sheets.spreadsheets.values.batchUpdate({
-            spreadsheetId: clientCopy.data.id,
-            requestBody: {
-              valueInputOption: "USER_ENTERED",
-              data: [
-                { range: "KeyInfo!C1", values: [[clientRefForSheet]] },
-                { range: "KeyInfo!D1", values: [[masterRefForSheet]] }
-              ]
-            },
-            _bypassSupabaseVirtualSheet: true,
-          })
-        ).catch(e => console.warn("Client KeyInfo update note:", e.message))
-      );
-    }
-
-    await Promise.all(linkPromises);
-  }
-
-  // 6. Enroll in Legacy Sheets Control Plane (only when Supabase control plane is inactive)
-  if (!supaControlPlane) {
-    console.log(`  📝 Enrolling into Clients Version Tracker...`);
-    try {
-      const aRes = await sheets.spreadsheets.values.get({
-        spreadsheetId: TRACKER_SHEET_ID,
-        range: "Clients!A1:A100"
-      });
-      const aVals = aRes.data.values || [];
-      let targetRow = -1;
-      for (let i = 4; i < aVals.length; i++) {
-        if (!aVals[i] || !aVals[i][0] || aVals[i][0].trim() === "") {
-          targetRow = i + 1;
-          break;
-        }
-      }
-      if (targetRow === -1) targetRow = aVals.length + 1;
-
-      await sheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: TRACKER_SHEET_ID,
+    const masterRefForSheet = masterSheetId;
+    await withRetry(() =>
+      sheets.spreadsheets.values.batchUpdate({
+        spreadsheetId: clientCopy.data.id,
         requestBody: {
           valueInputOption: "USER_ENTERED",
           data: [
-            { range: `Clients!A${targetRow}`, values: [[cleanClientName]] },
-            { range: `Clients!L${targetRow}`, values: [[clientUrl]] },
-            { range: `Clients!M${targetRow}`, values: [[masterUrl]] },
-            { range: `Clients!N${targetRow}`, values: [[reconUrl]] },
-            { range: `Clients!Y${targetRow}`, values: [[backupUrl]] }
+            { range: "KeyInfo!B1", values: [[cleanClientName]] },
+            { range: "KeyInfo!C1", values: [[clientRefForSheet]] },
+            { range: "KeyInfo!D1", values: [[masterRefForSheet]] }
           ]
-        }
-      });
-    } catch (trackerErr) {
-      console.warn("Tracker enrollment note:", trackerErr.message);
-    }
-
-    // 7. Enroll in Automation Commander (AutoUpdates!A:A)
-    console.log(`  🤖 Enrolling into Automation Commander AutoUpdates...`);
-    try {
-      const acRes = await sheets.spreadsheets.values.get({
-        spreadsheetId: DEFAULT_AC_SHEET_ID,
-        range: "AutoUpdates!A1:A500"
-      });
-      const acNames = (acRes.data.values || []).map(r => String(r[0] || "").trim().toLowerCase());
-      if (!acNames.includes(cleanClientName.toLowerCase())) {
-        await sheets.spreadsheets.values.append({
-          spreadsheetId: DEFAULT_AC_SHEET_ID,
-          range: "AutoUpdates!A:M",
-          valueInputOption: "USER_ENTERED",
-          requestBody: {
-            values: [[
-              cleanClientName, "", "", "", "", "", "", "", "", "", "",
-              clientUrl, masterUrl
-            ]]
-          }
-        });
-      }
-    } catch (acErr) {
-      console.warn("AC AutoUpdates enrollment note:", acErr.message);
-    }
-
-    // 8. Enroll in Reporting Control (RepControl!A:A)
-    console.log(`  📊 Enrolling into Reporting Control...`);
-    try {
-      const repRes = await sheets.spreadsheets.values.get({
-        spreadsheetId: REPORTING_CONTROL_SHEET_ID,
-        range: "RepControl!A1:A500"
-      });
-      const repNames = (repRes.data.values || []).map(r => String(r[0] || "").trim().toLowerCase());
-      if (!repNames.includes(cleanClientName.toLowerCase())) {
-        await sheets.spreadsheets.values.append({
-          spreadsheetId: REPORTING_CONTROL_SHEET_ID,
-          range: "RepControl!A:A",
-          valueInputOption: "USER_ENTERED",
-          requestBody: { values: [[cleanClientName]] }
-        });
-      }
-    } catch (repErr) {
-      console.warn("Reporting Control enrollment note:", repErr.message);
-    }
+        },
+        _bypassSupabaseVirtualSheet: true,
+      })
+    ).catch(e => console.warn("Client KeyInfo update note:", e.message));
   }
+
+  // 6-8. Control-plane Sheets enrollment retired in Phase 11 Stage 1 (Supabase clients table is authoritative).
 
   // 9. Seed Overview & Initial Tasks
   const now = new Date().toISOString();
@@ -3741,47 +2878,7 @@ export async function provisionNewClientSystem({
     ? Math.round((applicableCompletedCount / applicableTasksCount) * 100)
     : 0;
 
-  if (!supaControlPlane) {
-    console.log(`  🎯 Seeding ClientSetupOverview & ClientSetupTasks...`);
-    try {
-      await sheets.spreadsheets.values.append({
-        spreadsheetId: DEFAULT_AC_SHEET_ID,
-        range: `${CLIENT_SETUP_OVERVIEW_TAB}!A:L`,
-        valueInputOption: "USER_ENTERED",
-        requestBody: {
-          values: [[
-            cleanClientName, "IN_PROGRESS", `${initialProgressPct}%`, String(applicableCompletedCount), String(applicableTasksCount), now, "",
-            folderUrl, clientUrl, masterUrl, reconUrl, backupUrl
-          ]]
-        }
-      });
-
-      const initialTaskRows = catalogTasks.map(t => {
-        const isAutoDone = autoDoneTaskIds.has(t.id);
-        return [
-          cleanClientName,
-          t.phaseId,
-          t.id,
-          t.title,
-          isAutoDone ? "TRUE" : "FALSE",
-          isAutoDone ? now : "",
-          isAutoDone ? "Provisioning Engine" : "",
-          isAutoDone ? "Automated upon creation" : ""
-        ];
-      });
-
-      await sheets.spreadsheets.values.append({
-        spreadsheetId: DEFAULT_AC_SHEET_ID,
-        range: `${CLIENT_SETUP_TASKS_TAB}!A:H`,
-        valueInputOption: "USER_ENTERED",
-        requestBody: { values: initialTaskRows }
-      });
-    } catch (seedErr) {
-      console.warn("Setup tabs seed note:", seedErr.message);
-    }
-  }
-
-  // 9b. Seed Default EoM Tasks for this client into Supabase EoM state (and EomClientTasks if legacy)
+  // 9b. Seed Default EoM Tasks for this client into Supabase EoM state
   console.log(`  📋 Seeding Default EoM tasks for "${cleanClientName}"...`);
   try {
     const { applyDefaultEomTasksToClient_ } = await import("./eomTools");
@@ -3799,8 +2896,9 @@ export async function provisionNewClientSystem({
     clientName: cleanClientName,
     masterSheetId,
     clientSheetId,
-    clientMode,
-    masterMode,
+    clientMode: "supabase",
+    masterMode: "supabase",
+    createClientGoogleSheet: needsClientSheet,
     setupMode: true,
     requestConnections: hasSelectedTools,
     accountingTool,
@@ -3821,70 +2919,31 @@ export async function provisionNewClientSystem({
   if (isSupabaseConfigured()) {
     try {
       const sb = getSupabaseAdmin();
-      const isPureSupabaseOnboarding = clientMode === "supabase" && masterMode === "supabase";
       const { data: insertedClient, error: clientUpsertErr } = await sb
         .from("clients")
         .upsert({
           client_name: cleanClientName,
           normalized_key: norm,
           status: "live",
-          client_mode: clientMode,
-          master_mode: masterMode,
-          automator_exec_mode: "native",
-          ...(isPureSupabaseOnboarding
-            ? {
-                jobs_mode: "relational",
-                jobs_read_mode: "relational",
-                jobs_write_mode: "relational_direct",
-                inputs_mode: "relational",
-                inputs_read_mode: "relational",
-                financials_mode: "relational",
-                financials_read_mode: "relational",
-                master_ingestion_mode: "relational",
-                master_read_mode: "relational",
-                recon_mode: "relational",
-                recon_read_mode: "relational",
-                client_compute_mode: "native",
-                master_compute_mode: "native",
-                connector_pull_mode: "native",
-                sync_orchestrator_mode: "native",
-                comparison_exec_mode: "relational",
-                proactive_exec_mode: "relational",
-                calc_exec_mode: "relational",
-                phase8_mode: "pure_relational",
-                phase9_calc_mode: "pure_relational",
-                bridge_codec_mode: "direct_sql",
-                grid_storage_retired: true,
-                grid_retired_at: now,
-              }
-            : {
-                grid_storage_retired: false,
-                grid_retired_at: null,
-              }),
           client_sheet_id: clientSheetId,
           client_sheet_url: clientUrl,
           master_sheet_id: masterSheetId,
-          master_sheet_url: masterUrl,
           recon_sheet_id: reconSheetId,
-          recon_sheet_url: reconUrl,
-          backup_sheet_url: backupUrl,
           drive_folder_id: folderId,
           metadata: {
             setupMode: true,
             requestConnections: hasSelectedTools,
             folderUrl,
-            backupSheetId: backupCopy?.data?.id || "",
-            accountingTool: accountingTool || "None",
-            crmTool: crmTool || "None",
-            crmDrives: crmDrives || "NA",
-            ...(isPureSupabaseOnboarding
-              ? {
-                  bridge_codec_mode: "direct_sql",
-                  stage1_read_mode: "pure_entity",
-                  stage2_write_mode: "pure_entity",
-                  stage3_automator_mode: "pure_entity",
-                }
-              : {}),
+            accountingTool: safeAccountingTool,
+            crmTool: safeCrmTool,
+            crmDrives: safeCrmDrives,
+            phase9_calc_mode: "pure_relational",
+            grid_storage_retired: true,
+            sheet_bridge_mode: needsClientSheet ? "live" : "off",
+            bridge_codec_mode: "direct_sql",
+            stage1_read_mode: "pure_entity",
+            stage2_write_mode: "pure_entity",
+            stage3_automator_mode: "pure_entity",
           },
         }, { onConflict: "normalized_key" })
         .select("id")
@@ -3894,29 +2953,26 @@ export async function provisionNewClientSystem({
         console.warn("⚠️ Supabase clients upsert warning:", clientUpsertErr.message);
       }
 
-      // Seed virtual Supabase grids directly from templates (and materialize Client Google Sheet if Master is Supabase)
-      if (clientMode === "supabase" || masterMode === "supabase") {
-        console.log(`  🗄️ Seeding Supabase virtual workbooks from templates (client=${clientMode}, master=${masterMode})...`);
-        await seedNewClientTemplatesToSupabase(sheets, {
-          clientId: insertedClient?.id || null,
-          clientName: cleanClientName,
-          normalizedKey: norm,
-          clientMode,
-          masterMode,
-          clientSheetId,
-          clientUrl,
-          masterSheetId,
-          masterUrl,
-          reconSheetId,
-          reconUrl,
-          accountingTool,
-          crmTool,
-          crmDrives,
-          clientTemplateId,
-          masterTemplateId,
-          reconTemplateId,
-        });
-      }
+      console.log(`  🗄️ Seeding pure-relational PostgreSQL workspace for "${cleanClientName}"...`);
+      await seedNewClientTemplatesToSupabase(sheets, {
+        clientId: insertedClient?.id || null,
+        clientName: cleanClientName,
+        normalizedKey: norm,
+        createClientGoogleSheet: needsClientSheet,
+        clientMode: "supabase",
+        masterMode: "supabase",
+        clientSheetId,
+        clientUrl,
+        masterSheetId,
+        masterUrl,
+        reconSheetId,
+        reconUrl,
+        accountingTool: safeAccountingTool,
+        crmTool: safeCrmTool,
+        crmDrives: safeCrmDrives,
+        fyStartDate,
+        clientTemplateId,
+      });
 
       await sb.from("client_setup_state").upsert({
         client_id: insertedClient?.id || null,
@@ -3942,9 +2998,7 @@ export async function provisionNewClientSystem({
       }, { onConflict: "normalized_key" });
     } catch (sbErr) {
       console.warn("⚠️ Supabase provisionNewClientSystem warning:", sbErr.message);
-      if (clientMode === "supabase" || masterMode === "supabase") {
-        throw sbErr;
-      }
+      throw sbErr;
     }
   }
 
@@ -3962,7 +3016,7 @@ export async function provisionNewClientSystem({
 
   logPmaActivity({
     action: "client_provisioned",
-    details: `Provisioned new client "${cleanClientName}" (client: ${clientMode}, master: ${masterMode})`,
+    details: `Provisioned new client "${cleanClientName}" in PostgreSQL (pairedClientSheet=${needsClientSheet})`,
     clientName: cleanClientName,
     userEmail
   }).catch(() => { });
@@ -3972,8 +3026,9 @@ export async function provisionNewClientSystem({
   return {
     success: true,
     clientName: cleanClientName,
-    clientMode,
-    masterMode,
+    clientMode: "supabase",
+    masterMode: "supabase",
+    createClientGoogleSheet: needsClientSheet,
     setupMode: true,
     requestConnections: hasSelectedTools,
     accountingTool: accountingTool || "None",

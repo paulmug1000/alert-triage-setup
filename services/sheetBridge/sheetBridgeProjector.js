@@ -213,6 +213,7 @@ export async function projectRelationalTabsForBridge(
     inputsBundleOverride = null,
     financialsBundleOverride = null,
     tenantKeyInfoOverride = null,
+    keyInfoBaselineGrid = null,
     fallbackDeliveredD81 = undefined,
     strictYmWindow: strictYmWindowOption = false,
   } = {}
@@ -657,7 +658,31 @@ export async function projectRelationalTabsForBridge(
       continue;
     }
 
-    if (isPhase5Tab_(tabName) && finBundle) {
+    if (tabName === "KeyInfo" && tenantKeyInfo) {
+      const baseKiGrid = Array.isArray(keyInfoBaselineGrid) && keyInfoBaselineGrid.length > 0
+        ? keyInfoBaselineGrid
+        : null;
+      const kiGrid = projectTenantKeyInfoToClientKeyInfoGrid(
+        tenantKeyInfo,
+        baseKiGrid
+      );
+      const kiNotes = includeNotes
+        ? (finBundle?.config?.tab_meta?.KeyInfo?.notes_grid || finBundle?.config?.client_key_info_notes || {})
+        : {};
+      outByTab[tabName] = {
+        sheet_role: "client",
+        tab_name: tabName,
+        row_count: kiGrid.length,
+        col_count: kiGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
+        values_grid: kiGrid,
+        formulas_grid: !valuesOnly ? kiGrid : [],
+        notes_grid: kiNotes && typeof kiNotes === "object" ? kiNotes : {},
+        updated_at: tenantKeyInfo.updated_at || null,
+      };
+      continue;
+    }
+
+    if (isPhase5Tab_(tabName) && tabName !== "KeyInfo" && finBundle) {
       const finRec = reconstructRelationalFinancialTabFromBundle(finBundle, tabName, {
         includeFormulas: Boolean(!valuesOnly && tabName === "Cash"),
       });
@@ -699,24 +724,6 @@ export async function projectRelationalTabsForBridge(
         };
         continue;
       }
-    }
-
-    if (tabName === "KeyInfo" && tenantKeyInfo) {
-      const kiGrid = projectTenantKeyInfoToClientKeyInfoGrid(
-        tenantKeyInfo,
-        finBundle?.config?.client_key_info_grid || []
-      );
-      outByTab[tabName] = {
-        sheet_role: "client",
-        tab_name: tabName,
-        row_count: kiGrid.length,
-        col_count: kiGrid.reduce((m, r) => Math.max(m, Array.isArray(r) ? r.length : 0), 0),
-        values_grid: kiGrid,
-        formulas_grid: !valuesOnly ? kiGrid : [],
-        notes_grid: {},
-        updated_at: tenantKeyInfo.updated_at || null,
-      };
-      continue;
     }
 
     if (tabName === "Delivered") {

@@ -884,11 +884,18 @@ test("Cat14.2: Fixed Start/End date shifts (relocations, notes, 0-day, JC), Send
 
 test("Cat14.3: computeRetainerAlertResolutionDirect (Slot 2 match, unmatched null, labels) + computeRetainerSplitInvoicePreviewDirect + applyRetainerSplitInvoiceDirect (JC Mode 3, tolerance lookup, periodId)", async () => {
   const f = buildPureRelationalPhase9TenantFixture();
+  f.tables.tenant_key_info[0].automation_config = {
+    ...(f.tables.tenant_key_info[0].automation_config || {}),
+    invoices: {
+      ...(f.tables.tenant_key_info[0].automation_config?.invoices || {}),
+      defaultRetainerInvoiceDate: "28",
+      defaultDaysToPay: "14",
+    },
+  };
   f.tables.pulse_master_sync_configs = [
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      data_chg_alert_grid: makeBlankDataChgGrid(28, 14, 28), // B52 = 14 (non-default tolerance verification)
     },
   ];
   const jcRetId = makeSyntheticUuid(94201);
@@ -1155,11 +1162,18 @@ test("Cat14.4: Variable Retainer empty pure_relational JC create, confirmPortalJ
   f.tables.pulse_jobs = []; // completely empty Confirmed & Pipeline!
   f.tables.pulse_job_invoices = [];
   f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
+  f.tables.tenant_key_info[0].automation_config = {
+    ...(f.tables.tenant_key_info[0].automation_config || {}),
+    invoices: {
+      ...(f.tables.tenant_key_info[0].automation_config?.invoices || {}),
+      defaultRetainerInvoiceDate: "28",
+      defaultDaysToPay: "0",
+    },
+  };
   f.tables.pulse_master_sync_configs = [
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      data_chg_alert_grid: makeBlankDataChgGrid(28, 0, 28), // B52 = 0 days
     },
   ];
 

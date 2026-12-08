@@ -14,10 +14,7 @@
 import fs from "fs";
 import path from "path";
 import { createClient } from "@supabase/supabase-js";
-import {
-  computeFyCalendar,
-  extractTypedKeyInfoFromGrids,
-} from "../services/tenantKeyInfoService.js";
+import { computeFyCalendar } from "../services/tenantKeyInfoService.js";
 import {
   computeJobVectors,
   computeCalcsRollups,
@@ -125,7 +122,7 @@ async function run() {
   });
 
   const startedAt = Date.now();
-  let clients = await fetchAllPaginated(sb, "clients", "id, client_name, normalized_key, status, phase9_calc_mode, grid_storage_retired");
+  let clients = await fetchAllPaginated(sb, "clients", "id, client_name, normalized_key, status, metadata");
   clients.sort((a, b) => a.client_name.localeCompare(b.client_name));
   if (!opts.includeArchived) {
     clients = clients.filter((c) => String(c.status || "").toLowerCase() !== "archived");
@@ -137,23 +134,14 @@ async function run() {
   const tkiRows = await fetchAllPaginated(sb, "tenant_key_info", "*", null, "client_id");
   const tkiByClientId = new Map(tkiRows.map((r) => [r.client_id, r]));
 
-  const cfgRows = await fetchAllPaginated(sb, "pulse_financial_configs", "client_id, client_key_info_grid", null, "client_id");
-  const cfgByClientId = new Map(cfgRows.map((r) => [r.client_id, r]));
-
   const summaryRows = [];
   let totalFailures = 0;
 
   for (const c of clients) {
-    const tki = extractTypedKeyInfoFromGrids({
-      clientId: c.id,
-      clientName: c.client_name,
-      normalizedKey: c.normalized_key,
-      clientKeyInfoGrid: cfgByClientId.get(c.id)?.client_key_info_grid || null,
-      existingTenantKeyInfo: tkiByClientId.get(c.id) || null,
-    });
-    const fyCalendar = computeFyCalendar(tki.fy_start_date);
+    const tki = tkiByClientId.get(c.id) || null;
+    const fyCalendar = computeFyCalendar(tki?.fy_start_date);
     if (!fyCalendar || fyCalendar.months.length !== 36) {
-      summaryRows.push({ clientName: c.client_name, pass: false, error: `Invalid FY calendar (${tki.fy_start_date})` });
+      summaryRows.push({ clientName: c.client_name, pass: false, error: `Invalid FY calendar (${tki?.fy_start_date})` });
       totalFailures++;
       continue;
     }
@@ -640,8 +628,7 @@ async function run() {
 
       if (
         maxRechDiff > 0.01 &&
-        stage9a2DiffCount === 0 &&
-        (c.phase9_calc_mode === "pure_relational" || c.grid_storage_retired)
+        stage9a2DiffCount === 0
       ) {
         notes.push("Outgoings.base_values_grid Row 226 predates live post-cutover job updates; verified Recharged recovery matches live Stage 9A-2 statements (0 diffs)");
         maxRechDiff = 0;

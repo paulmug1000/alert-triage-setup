@@ -5,10 +5,8 @@ import {
   getSupabaseAdmin,
   isSupabaseConfigured,
   isSupabaseControlPlaneActive,
-  shouldDualWriteLegacyControlPlaneSheets,
 } from "./supabaseClient.js";
 import { memoryCache } from "./cacheService.js";
-import { seedEomControlPlaneFromSheets } from "./controlPlaneMigrationService.js";
 import { getSessionUser } from "./authService.js";
 import { getCanonicalAcSheetId } from "./userPermissions.js";
 import { DEFAULT_AC_SHEET_ID } from "./workspaces.js";
@@ -19,7 +17,6 @@ const _verifiedEomSheetIds = new Set();
 export const _verifiedDefaultTasksSheetIds = new Set();
 const EOM_SB_CACHE_PREFIX = "eom_sb_state_v2_";
 const EOM_SB_CACHE_TTL_SECONDS = 15;
-let _pendingEomSeedPromise = null;
 
 export function sanitizeEomTaskListForUser_(list, isAdmin) {
   if (isAdmin || !Array.isArray(list)) return list;
@@ -51,126 +48,86 @@ export function scheduleBg_(promise) {
   return p;
 }
 
-export function scheduleSheetMirrorBg_(fn) {
-  return scheduleBg_((async () => {
-    if ((await isSupabaseControlPlaneActive()) && !shouldDualWriteLegacyControlPlaneSheets()) return;
-    await fn();
-  })());
+export function scheduleSheetMirrorBg_(_fn) {
+  return Promise.resolve();
 }
 
-export async function loadAllClientRoutingRows_(sheets, automationCommanderSheetId) {
-  if (isSupabaseConfigured() && await isSupabaseControlPlaneActive()) {
-    const sb = getSupabaseAdmin();
-    if (sb) {
-      const { data: dbClients } = await sb
-        .from("clients")
-        .select("client_name, normalized_key, status, metadata, client_mode, master_mode, client_sheet_id, master_sheet_id, client_sheet_url, master_sheet_url, backup_sheet_url, web_app_url, master_deployment_url")
-        .order("client_name", { ascending: true });
-      const activeRows = (dbClients || [])
-        .filter((c) => {
-          const cName = String(c?.client_name || "").trim();
-          const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
-          return cName && !["inactive", "archived", "suspended"].includes(st);
-        })
-        .map((matched) => {
-          const norm = String(matched.normalized_key || "").trim();
-          const clientSheetId =
-            extractSheetIdFromUrl(matched.client_sheet_url || matched.client_sheet_id) ||
-            String(matched.client_sheet_id || "").trim() ||
-            (matched.client_mode === "supabase" && norm ? `sb-client-${norm}` : "");
-          const masterSheetId =
-            extractSheetIdFromUrl(matched.master_sheet_url || matched.master_sheet_id) ||
-            String(matched.master_sheet_id || "").trim() ||
-            (matched.master_mode === "supabase" && norm ? `sb-master-${norm}` : "");
-          return {
-            clientName: String(matched.client_name).trim(),
-            clientSheetId,
-            masterSheetId,
-            clientMode: String(matched.client_mode || "sheet").trim().toLowerCase(),
-            masterMode: String(matched.master_mode || "sheet").trim().toLowerCase(),
-            webAppUrl: String(matched.master_deployment_url || matched.web_app_url || "").trim(),
-            backupSheetId: extractSheetIdFromUrl(matched.backup_sheet_url) || String(matched.backup_sheet_url || "").trim(),
-          };
-        });
-      if (activeRows.length > 0) return activeRows;
-    }
-  }
-  if (!sheets || !automationCommanderSheetId) return [];
-  const clientResp = await withRetry(() => sheets.spreadsheets.values.get({
-    spreadsheetId: automationCommanderSheetId,
-    range: "AutoUpdates!A2:N500",
-  }));
-  return (clientResp.data.values || [])
-    .map((r) => ({
-      clientName: String(r[0] || "").trim(),
-      clientSheetId: extractSheetIdFromUrl(r[11]) || String(r[11] || "").trim(),
-      masterSheetId: extractSheetIdFromUrl(r[12]) || String(r[12] || "").trim(),
-      clientMode: "sheet",
-      masterMode: "sheet",
-      webAppUrl: String(r[13] || "").trim(),
-      backupSheetId: extractSheetIdFromUrl(r[4]) || String(r[4] || "").trim(),
-    }))
-    .filter((c) => c.clientName && c.clientName.toLowerCase() !== "client" && c.clientName.toLowerCase() !== "client name");
-}
-
-export async function resolveClientRoutingRow_(sheets, automationCommanderSheetId, clientName) {
-  if (isSupabaseConfigured() && await isSupabaseControlPlaneActive()) {
-    const sb = getSupabaseAdmin();
-    const selectCols = "client_name, normalized_key, status, metadata, client_mode, master_mode, client_sheet_id, master_sheet_id, client_sheet_url, master_sheet_url, backup_sheet_url, web_app_url, master_deployment_url";
-    const cleanTarget = String(clientName || "").trim();
-    const normTarget = cleanTarget.toLowerCase().replace(/[^a-z0-9]/g, "");
-    const isActiveRow = (c) =>
-      c?.client_name &&
-      !["inactive", "archived", "suspended"].includes(String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase());
-
-    let matched = null;
-    if (cleanTarget) {
-      const escapedExact = escapeIlikeExact(cleanTarget).replace(/[,()]/g, "");
-      const { data: fastRows } = await sb
-        .from("clients")
-        .select(selectCols)
-        .or(`client_name.ilike.${escapedExact},normalized_key.eq.${normTarget}`);
-      matched = (fastRows || []).find((c) => isActiveRow(c) && matchesClientName(c.client_name, cleanTarget)) || null;
-    }
-    if (!matched) {
-      const { data: dbClients } = await sb
-        .from("clients")
-        .select(selectCols);
-      matched = (dbClients || []).find((c) => isActiveRow(c) && matchesClientName(c.client_name, clientName)) || null;
-    }
-    if (matched) {
+export async function loadAllClientRoutingRows_(_sheets, _automationCommanderSheetId) {
+  if (!isSupabaseConfigured()) return [];
+  const sb = getSupabaseAdmin();
+  if (!sb) return [];
+  const { data: dbClients } = await sb
+    .from("clients")
+    .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url")
+    .order("client_name", { ascending: true });
+  return (dbClients || [])
+    .filter((c) => {
+      const cName = String(c?.client_name || "").trim();
+      const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
+      return cName && !["inactive", "archived", "suspended"].includes(st);
+    })
+    .map((matched) => {
       const norm = String(matched.normalized_key || "").trim();
       const clientSheetId =
         extractSheetIdFromUrl(matched.client_sheet_url || matched.client_sheet_id) ||
         String(matched.client_sheet_id || "").trim() ||
-        (matched.client_mode === "supabase" && norm ? `sb-client-${norm}` : "");
+        (norm ? `sb-client-${norm}` : "");
       const masterSheetId =
-        extractSheetIdFromUrl(matched.master_sheet_url || matched.master_sheet_id) ||
         String(matched.master_sheet_id || "").trim() ||
-        (matched.master_mode === "supabase" && norm ? `sb-master-${norm}` : "");
+        (norm ? `sb-master-${norm}` : "");
       return {
         clientName: String(matched.client_name).trim(),
         clientSheetId,
         masterSheetId,
-        webAppUrl: String(matched.master_deployment_url || matched.web_app_url || "").trim(),
-        backupSheetId: extractSheetIdFromUrl(matched.backup_sheet_url) || String(matched.backup_sheet_url || "").trim(),
+        clientMode: "supabase",
+        masterMode: "supabase",
+        webAppUrl: "",
+        backupSheetId: "",
       };
-    }
+    });
+}
+
+export async function resolveClientRoutingRow_(_sheets, _automationCommanderSheetId, clientName) {
+  if (!isSupabaseConfigured()) return null;
+  const sb = getSupabaseAdmin();
+  if (!sb) return null;
+  const selectCols = "client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url";
+  const cleanTarget = String(clientName || "").trim();
+  const normTarget = cleanTarget.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const isActiveRow = (c) =>
+    c?.client_name &&
+    !["inactive", "archived", "suspended"].includes(String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase());
+
+  let matched = null;
+  if (cleanTarget) {
+    const escapedExact = escapeIlikeExact(cleanTarget).replace(/[,()]/g, "");
+    const { data: fastRows } = await sb
+      .from("clients")
+      .select(selectCols)
+      .or(`client_name.ilike.${escapedExact},normalized_key.eq.${normTarget}`);
+    matched = (fastRows || []).find((c) => isActiveRow(c) && matchesClientName(c.client_name, cleanTarget)) || null;
   }
-  if (!sheets || !automationCommanderSheetId) return null;
-  const clientResp = await withRetry(() => sheets.spreadsheets.values.get({
-    spreadsheetId: automationCommanderSheetId,
-    range: "AutoUpdates!A2:N500",
-  }));
-  const rows = clientResp.data.values || [];
-  const clientRow = rows.find((r) => matchesClientName(r[0], clientName));
-  if (!clientRow) return null;
+  if (!matched) {
+    const { data: dbClients } = await sb
+      .from("clients")
+      .select(selectCols);
+    matched = (dbClients || []).find((c) => isActiveRow(c) && matchesClientName(c.client_name, clientName)) || null;
+  }
+  if (!matched) return null;
+  const norm = String(matched.normalized_key || "").trim();
+  const clientSheetId =
+    extractSheetIdFromUrl(matched.client_sheet_url || matched.client_sheet_id) ||
+    String(matched.client_sheet_id || "").trim() ||
+    (norm ? `sb-client-${norm}` : "");
+  const masterSheetId =
+    String(matched.master_sheet_id || "").trim() ||
+    (norm ? `sb-master-${norm}` : "");
   return {
-    clientName: String(clientRow[0] || clientName).trim(),
-    clientSheetId: extractSheetIdFromUrl(clientRow[11]) || String(clientRow[11] || "").trim(),
-    masterSheetId: extractSheetIdFromUrl(clientRow[12]) || String(clientRow[12] || "").trim(),
-    webAppUrl: String(clientRow[13] || "").trim(),
-    backupSheetId: extractSheetIdFromUrl(clientRow[4]) || String(clientRow[4] || "").trim(),
+    clientName: String(matched.client_name).trim(),
+    clientSheetId,
+    masterSheetId,
+    webAppUrl: "",
+    backupSheetId: "",
   };
 }
 
@@ -317,20 +274,8 @@ export function eomTargetMonthToWorkMonth_(targetMonthKey) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
 }
 
-async function ensureEomSeededInSupabase_(sheets, acSheetId, sb) {
-  if (!sb || !sheets || !acSheetId) return false;
-  if (_pendingEomSeedPromise) {
-    await _pendingEomSeedPromise;
-    return true;
-  }
-  _pendingEomSeedPromise = (async () => {
-    await seedEomControlPlaneFromSheets(sheets, acSheetId, sb, "auto-seed");
-    invalidateEomMemoryCache_();
-  })().finally(() => {
-    _pendingEomSeedPromise = null;
-  });
-  await _pendingEomSeedPromise;
-  return true;
+async function ensureEomSeededInSupabase_() {
+  return false;
 }
 
 export async function getEomSupabaseState_(sheets, acSheetId, monthKeys = [], options = {}) {
@@ -371,31 +316,20 @@ export async function getEomSupabaseState_(sheets, acSheetId, monthKeys = [], op
   );
 
   if (!globalRow || globalRow.tasks_payload?.schemaVersion !== 2) {
-    if (!sheets || !acSheetId) return null;
-    try {
-      await ensureEomSeededInSupabase_(sheets, acSheetId, sb);
-      rows = [];
-      for (let from = 0; ; from += 1000) {
-        const retryResp = await sb
-          .from("eom_cycles_and_tasks")
-          .select("work_month_key, client_name, record_type, tasks_payload")
-          .in("record_type", ["template", "client_tasks"])
-          .in("work_month_key", targetMonths)
-          .order("id", { ascending: true })
-          .range(from, from + 999);
-        if (retryResp.error) return null;
-        const pageRows = retryResp.data || [];
-        rows.push(...pageRows);
-        if (pageRows.length < 1000) break;
-      }
-      globalRow = rows.find(
-        (r) => r.work_month_key === "__global__" && r.client_name === "__system__" && r.record_type === "template"
-      );
-      if (!globalRow || globalRow.tasks_payload?.schemaVersion !== 2) return null;
-    } catch (seedErr) {
-      console.warn("[eomTools] Auto-seed into Supabase failed, falling back to Sheets:", seedErr.message);
-      return null;
-    }
+    globalRow = {
+      work_month_key: "__global__",
+      client_name: "__system__",
+      record_type: "template",
+      tasks_payload: {
+        schemaVersion: 2,
+        seededAt: new Date().toISOString(),
+        templates: [],
+        excludedClients: [],
+        defaultTasks: [],
+        bankAccountsByClient: {},
+        bankAccountsLoadedAt: "",
+      },
+    };
   }
 
   const gp = globalRow.tasks_payload || {};
@@ -666,24 +600,8 @@ export async function syncEomTaskStatusToSupabase_(clientName, monthKey, taskId,
   } catch (_) { }
 }
 
-export function mirrorEomStatusSheetUpdate_(sheets, automationCommanderSheetId, clientName, taskId, workMonthKey, status, completedAt) {
-  return scheduleSheetMirrorBg_(async () => {
-    if (!sheets || !automationCommanderSheetId) return;
-    const statusResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "EomMonthlyStatus!A2:F200000" }));
-    const statusRows = statusResp.data.values || [];
-    const existingIdx = statusRows.findIndex(r => r[0] === clientName && r[1] === taskId && r[2] === workMonthKey);
-    if (existingIdx === -1) {
-      await withRetry(() => sheets.spreadsheets.values.append({
-        spreadsheetId: automationCommanderSheetId, range: "EomMonthlyStatus!A:F", valueInputOption: "RAW",
-        requestBody: { values: [[clientName, taskId, workMonthKey, status, completedAt, ""]] },
-      }));
-    } else {
-      await withRetry(() => sheets.spreadsheets.values.update({
-        spreadsheetId: automationCommanderSheetId, range: `EomMonthlyStatus!D${existingIdx + 2}:E${existingIdx + 2}`,
-        valueInputOption: "RAW", requestBody: { values: [[status, completedAt]] },
-      }));
-    }
-  });
+export function mirrorEomStatusSheetUpdate_() {
+  return Promise.resolve();
 }
 
 export async function autoCompleteLinkedEomTask_(sheets, automationCommanderSheetId, clientName, linkedFunctionValue, workMonthKey) {
@@ -770,37 +688,9 @@ export async function autoCompleteLinkedEomTask_(sheets, automationCommanderShee
         };
         return statuses;
       });
-      mirrorEomStatusSheetUpdate_(sheets, automationCommanderSheetId, clientName, linkedTask.taskId, workMonthKey, "done", nowDoneIso);
       return linkedTask.taskId || true;
     }
-
-    const [templatesR, clientTasksR] = await Promise.all([
-      withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "EomTemplates!A2:F1000" })),
-      withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "EomClientTasks!A2:H5000" })),
-    ]);
-    const linkedTemplateIds = new Set((templatesR.data.values || []).filter(r => r[0] && r[3] === linkedFunctionValue).map(r => r[0]));
-    const linkedTask = (clientTasksR.data.values || []).find(r =>
-      r[0] && r[1] === clientName && (linkedTemplateIds.has(r[2]) || r[7] === linkedFunctionValue) && (r[5] !== "FALSE" && r[5] !== false)
-    );
-    if (!linkedTask) return false;
-
-    const statusResp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "EomMonthlyStatus!A2:E200000" }));
-    const statusRows = statusResp.data.values || [];
-    const existingIdx = statusRows.findIndex(r => r[0] === clientName && r[1] === linkedTask[0] && r[2] === workMonthKey);
-    const nowDoneIso = new Date().toISOString();
-    await syncEomTaskStatusToSupabase_(clientName, workMonthKey, linkedTask[0], "done", nowDoneIso);
-    if (existingIdx === -1) {
-      await withRetry(() => sheets.spreadsheets.values.append({
-        spreadsheetId: automationCommanderSheetId, range: "EomMonthlyStatus!A:E", valueInputOption: "RAW",
-        requestBody: { values: [[clientName, linkedTask[0], workMonthKey, "done", nowDoneIso]] },
-      }));
-    } else {
-      await withRetry(() => sheets.spreadsheets.values.update({
-        spreadsheetId: automationCommanderSheetId, range: `EomMonthlyStatus!D${existingIdx + 2}:E${existingIdx + 2}`,
-        valueInputOption: "RAW", requestBody: { values: [["done", nowDoneIso]] },
-      }));
-    }
-    return linkedTask[0] || true;
+    return false;
   } catch (e) {
     return false;
   }
@@ -984,64 +874,6 @@ export async function getEomPayrollRunTargetMonthsForClient_(
           }
         }
       } catch (_) { }
-    }
-
-    if (sheets && acId) {
-      const sheetCacheKey = `eom_sheet_payroll_state_${acId}`;
-      let sheetState = memoryCache.get(sheetCacheKey);
-      if (!sheetState) {
-        const [tmplR, tasksR, statusR] = await Promise.all([
-          withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: acId, range: "EomTemplates!A2:H1000" })),
-          withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: acId, range: "EomClientTasks!A2:H5000" })),
-          withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: acId, range: "EomMonthlyStatus!A2:E200000" })),
-        ]);
-        sheetState = {
-          tmplRows: tmplR.data?.values || [],
-          taskRows: tasksR.data?.values || [],
-          statusRows: statusR.data?.values || [],
-        };
-        memoryCache.set(sheetCacheKey, sheetState, EOM_SB_CACHE_TTL_SECONDS);
-      }
-
-      const linkedSalaryTemplateIds = new Set(
-        sheetState.tmplRows.filter((r) => r[0] && r[3] === "salaries").map((r) => r[0])
-      );
-      const salaryTaskIds = new Set(
-        sheetState.taskRows
-          .filter(
-            (r) =>
-              r[0] &&
-              r[1] &&
-              matchesClientName(r[1], cleanClientName) &&
-              (linkedSalaryTemplateIds.has(r[2]) || r[7] === "salaries") &&
-              r[5] !== "FALSE" &&
-              r[5] !== false
-          )
-          .map((r) => r[0])
-      );
-
-      if (salaryTaskIds.size > 0) {
-        const workMonthSet = new Set(workMonthKeys);
-        const doneWorkMonths = new Set();
-        for (const r of sheetState.statusRows) {
-          if (
-            r[0] &&
-            r[1] &&
-            r[2] &&
-            workMonthSet.has(r[2]) &&
-            salaryTaskIds.has(r[1]) &&
-            matchesClientName(r[0], cleanClientName) &&
-            String(r[3] || "").trim().toLowerCase() === "done"
-          ) {
-            doneWorkMonths.add(r[2]);
-          }
-        }
-        for (const { targetMonthKey, workMonthKey } of pairs) {
-          if (doneWorkMonths.has(workMonthKey)) {
-            runMonths.add(targetMonthKey);
-          }
-        }
-      }
     }
   } catch (err) {
     console.warn(`[getEomPayrollRunTargetMonthsForClient_] Non-fatal lookup failure for ${cleanClientName}:`, err?.message || err);

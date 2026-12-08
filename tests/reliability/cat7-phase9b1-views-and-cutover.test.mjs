@@ -241,8 +241,8 @@ test("sanitizeCashForUser immutably redacts Senior salaries & dividends while me
 test("Phase 9 calc modes and pure_relational dispatch wiring invariants hold", () => {
   assert.deepEqual([...VALID_PHASE9_CALC_MODES].sort(), ["blueprint_ast", "pure_relational", "shadow"]);
   const coreSrc = fs.readFileSync(path.join(process.cwd(), "services", "masterEngineCore.js"), "utf8");
-  assert.ok(coreSrc.includes("phase9_calc_mode"));
-  assert.ok(coreSrc.includes("phase9CalcMode"));
+  assert.ok(!coreSrc.includes("phase9_calc_mode"), "Phase 11 retires clients.phase9_calc_mode column");
+  assert.ok(coreSrc.includes('phase9CalcMode: "pure_relational"'));
   const recomputeSrc = fs.readFileSync(path.join(process.cwd(), "services", "masterEngineRecomputeService.js"), "utf8");
   assert.ok(recomputeSrc.includes("recalculateClientPureRelational"));
   assert.ok(!recomputeSrc.includes("clientFormulaEngine"));

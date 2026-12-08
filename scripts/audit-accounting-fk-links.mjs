@@ -335,7 +335,7 @@ async function main() {
     process.exit(1);
   }
 
-  const allClients = await fetchPaginated(supabase, "clients", "id, client_name, metadata, phase9_calc_mode");
+  const allClients = await fetchPaginated(supabase, "clients", "id, client_name, metadata");
   const targetClients = allClients.filter((c) => {
     const name = String(c.client_name || "").trim();
     if (!name) return false;

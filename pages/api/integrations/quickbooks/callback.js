@@ -124,19 +124,6 @@ export default async function handler(req, res) {
           masterSheetId = supaCtx.masterSheetId;
           console.log(`🔗 QB Callback: Auto-resolved masterSheetId for "${clientName}" -> ${masterSheetId}`);
         }
-        if (!masterSheetId && !(await isSupabaseControlPlaneActive())) {
-          const sheets = await getSheetsClient();
-          const resp = await sheets.spreadsheets.values.get({
-            spreadsheetId: DEFAULT_AC_SHEET_ID,
-            range: "AutoUpdates!A2:N500"
-          });
-          const rows = resp.data.values || [];
-          const match = rows.find(r => matchesClientName(r[0], clientName));
-          if (match && match[12]) {
-            masterSheetId = extractSheetIdFromUrl(match[12]) || String(match[12]).trim();
-            console.log(`🔗 QB Callback: Auto-resolved masterSheetId for "${clientName}" -> ${masterSheetId}`);
-          }
-        }
       } catch (lookupErr) {
         console.warn("⚠️ QB Callback: Note resolving masterSheetId:", lookupErr.message);
       }

@@ -93,18 +93,10 @@ const EMPTY_TEMPLATES = {
 const COLUMNS = [
   { key: "client_name", label: "Client name", type: "text", width: 170, stickyLeft: 0, placeholder: "Required client name" },
   { key: "status", label: "Status", type: "select", options: STATUS_OPTIONS, width: 108 },
-  { key: "master_mode", label: "Master mode", type: "readonly_mode", width: 92 },
-  { key: "client_mode", label: "Portal mode", type: "readonly_mode", width: 92 },
-  { key: "client_sheet_url", label: "Client sheet URL", type: "url", width: 125, placeholder: "https://docs.google.com/..." },
-  { key: "master_sheet_url", label: "Master sheet URL", type: "url", width: 125, placeholder: "https://docs.google.com/..." },
-  { key: "recon_sheet_url", label: "Recon sheet URL", type: "url", width: 125, placeholder: "https://docs.google.com/..." },
-  { key: "backup_sheet_url", label: "Backup sheet URL", type: "url", width: 125, placeholder: "https://docs.google.com/..." },
-  { key: "drive_folder_id", label: "Drive folder ID", type: "folder", width: 120, placeholder: "Folder ID or URL" },
-  { key: "reports_folder_id", label: "Reports folder ID", type: "folder", width: 120, placeholder: "Folder ID or URL" },
-  { key: "client_script_id", label: "Client script ID", type: "mono", width: 115, placeholder: "Apps Script ID" },
-  { key: "master_script_id", label: "Master script ID", type: "mono", width: 115, placeholder: "Apps Script ID" },
-  { key: "recon_script_id", label: "Recon script ID", type: "mono", width: 115, placeholder: "Apps Script ID" },
-  { key: "master_deployment_url", label: "Master deployment URL", type: "url", width: 125, placeholder: "https://script.google.com/..." },
+  { key: "client_sheet_url", label: "Client sheet URL", type: "url", width: 150, placeholder: "https://docs.google.com/..." },
+  { key: "drive_folder_id", label: "Drive folder ID", type: "folder", width: 135, placeholder: "Folder ID or URL" },
+  { key: "reports_folder_id", label: "Reports folder ID", type: "folder", width: 135, placeholder: "Folder ID or URL" },
+  { key: "client_script_id", label: "Client script ID", type: "mono", width: 135, placeholder: "Apps Script ID" },
 ];
 
 function getRowKey(row) {
@@ -117,24 +109,14 @@ function normalizeEditableRow(raw = {}) {
     normalized_key: raw.normalized_key || "",
     client_name: raw.client_name || "",
     status: raw.status || "live",
-    master_mode: raw.master_mode || "sheet",
-    client_mode: raw.client_mode || "sheet",
     client_sheet_id: raw.client_sheet_id || "",
     master_sheet_id: raw.master_sheet_id || "",
     recon_sheet_id: raw.recon_sheet_id || "",
     version_in_use: raw.version_in_use || "",
     client_sheet_url: raw.client_sheet_url || "",
-    master_sheet_url: raw.master_sheet_url || "",
-    recon_sheet_url: raw.recon_sheet_url || "",
-    backup_sheet_url: raw.backup_sheet_url || "",
     drive_folder_id: raw.drive_folder_id || "",
     reports_folder_id: raw.reports_folder_id || "",
     client_script_id: raw.client_script_id || "",
-    master_script_id: raw.master_script_id || "",
-    recon_script_id: raw.recon_script_id || "",
-    master_deployment_url: raw.master_deployment_url || "",
-    web_app_url: raw.web_app_url || "",
-    webapp_version: raw.webapp_version || "",
   };
 }
 
@@ -186,10 +168,8 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
   const [rows, setRows] = useState([]);
   const [originalMap, setOriginalMap] = useState({});
   const [templates, setTemplates] = useState(EMPTY_TEMPLATES);
-  const [snapshotMeta, setSnapshotMeta] = useState(null);
   const [showTemplates, setShowTemplates] = useState(false);
   const [savingTemplates, setSavingTemplates] = useState(false);
-  const [syncingSnapshots, setSyncingSnapshots] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [savingBatch, setSavingBatch] = useState(false);
@@ -266,9 +246,6 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
       if (data.templates) {
         setTemplates({ ...EMPTY_TEMPLATES, ...data.templates });
       }
-      if (data.snapshotMeta !== undefined) {
-        setSnapshotMeta(data.snapshotMeta || null);
-      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -334,8 +311,6 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
       const haystack = [
         r.client_name,
         r.client_script_id,
-        r.master_script_id,
-        r.recon_script_id,
       ]
         .join(" ")
         .toLowerCase();
@@ -410,35 +385,6 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
       setError(err.message);
     } finally {
       setSavingTemplates(false);
-    }
-  };
-
-  const handleSyncTemplateSnapshots = async () => {
-    setSyncingSnapshots(true);
-    setError("");
-    setNotice("");
-    try {
-      const res = await fetch("/api/pma/control-plane", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "sync_provisioning_template_snapshots",
-          automationCommanderSheetId,
-          templates,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        throw new Error(data.error || "Failed to sync template snapshots to Supabase.");
-      }
-      if (data.snapshotMeta) {
-        setSnapshotMeta(data.snapshotMeta);
-      }
-      setNotice("Provisioning template snapshots synced to Supabase.");
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setSyncingSnapshots(false);
     }
   };
 
@@ -654,23 +600,8 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
             </div>
             <div style={{ display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" }}>
               <button
-                type="button"
-                onClick={handleSyncTemplateSnapshots}
-                disabled={syncingSnapshots || savingTemplates}
-                style={{
-                  ...btnSecondaryStyle,
-                  background: "#166534",
-                  borderColor: "#166534",
-                  color: "#ffffff",
-                  cursor: syncingSnapshots ? "wait" : "pointer",
-                }}
-              >
-                {syncingSnapshots ? <Spinner size={12} color="#ffffff" /> : null}
-                {syncingSnapshots ? "Syncing snapshots..." : "Sync templates to Supabase"}
-              </button>
-              <button
                 type="submit"
-                disabled={savingTemplates || syncingSnapshots}
+                disabled={savingTemplates}
                 style={{
                   ...btnSecondaryStyle,
                   background: "#0047AB",
@@ -690,29 +621,12 @@ export default function ClientRegistryCard({ automationCommanderSheetId, onClien
               padding: "8px 10px",
               borderRadius: "6px",
               fontSize: "11.5px",
-              background: snapshotMeta?.syncedAt ? "#ecfdf5" : "#fffbeb",
-              border: `1px solid ${snapshotMeta?.syncedAt ? "#a7f3d0" : "#fde68a"}`,
-              color: snapshotMeta?.syncedAt ? "#065f46" : "#92400e",
+              background: "#ecfdf5",
+              border: "1px solid #a7f3d0",
+              color: "#065f46",
             }}
           >
-            {snapshotMeta?.syncedAt ? (
-              snapshotMeta.clientTemplateId === templates.clientTemplateId &&
-                snapshotMeta.masterTemplateId === templates.masterTemplateId &&
-                snapshotMeta.reconTemplateId === templates.reconTemplateId ? (
-                <span>
-                  Supabase snapshot synced ({snapshotMeta.masterTabCount || 0} Master, {snapshotMeta.reconTabCount || 0} Recon, {snapshotMeta.clientTabCount || 0} Client tabs) on{" "}
-                  {new Date(snapshotMeta.syncedAt).toLocaleString()}. Supabase-only onboarding makes zero Google Sheets API calls.
-                </span>
-              ) : (
-                <span>
-                  Template IDs have changed since the last snapshot. Click <b>Sync templates to Supabase</b> to refresh.
-                </span>
-              )
-            ) : (
-              <span>
-                No Supabase template snapshot synced yet. Click <b>Sync templates to Supabase</b> so Supabase-only client onboarding runs without reading Google Sheets.
-              </span>
-            )}
+            New clients are provisioned directly in PostgreSQL using canonical skeletons. The Client template sheet ID below is only needed when creating an optional paired Client Google Sheet.
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "10px" }}>
             {TEMPLATE_FIELDS.map(tf => (

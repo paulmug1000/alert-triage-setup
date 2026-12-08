@@ -435,8 +435,6 @@ test("Cat22.11 (B1-H3): updateNativeSingleMonthPL matches 'Mar-26' header cleanl
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      master_key_info_grid: [],
-      data_chg_alert_grid: [],
       pl_headers: ["Description", "Mar-26", "Feb-26"],
     },
   ];
@@ -627,8 +625,6 @@ test("Cat22.17: updateNativeSingleMonthPL syncs newly discovered P&L accounts in
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      master_key_info_grid: [],
-      data_chg_alert_grid: [],
       pl_headers: ["Description", "Mar-26", "Feb-26"],
     },
   ];

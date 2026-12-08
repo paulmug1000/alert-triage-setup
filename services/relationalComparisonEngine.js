@@ -164,15 +164,14 @@ export async function checkPhase7aDiscrepanciesSchemaStatus({ forceRefresh = fal
     return { schemaReady: false, modeColReady: false, migrationSql: readMigration0023Sql() };
   }
 
-  const [tblRes, colRes] = await Promise.all([
+  const [tblRes] = await Promise.all([
     supabase.from("pulse_discrepancies").select("id", { count: "exact", head: true }),
-    supabase.from("clients").select("comparison_exec_mode").limit(1),
   ]);
 
   const status = {
-    schemaReady: !tblRes.error && !colRes.error,
+    schemaReady: !tblRes.error,
     tableReady: !tblRes.error,
-    modeColReady: !colRes.error,
+    modeColReady: true,
     migrationSql: readMigration0023Sql(),
   };
   _phase7aSchemaCache = { value: status, expiresAt: now + 30000 };
@@ -277,20 +276,53 @@ function normalizeAppInvoiceStatus_(rawStatus, sentToContact, accountingSystem) 
   return "Sent";
 }
 
+function buildExpenseCategoryConfigFromTki_(tki, keyInfoGrid = []) {
+  if (
+    !tki ||
+    (!tki.id &&
+      !tki.client_id &&
+      !Array.isArray(tki.contractor_categories) &&
+      !Array.isArray(tki.passthrough_categories) &&
+      !tki.direct_costs_mode &&
+      !tki.revenue_or_income_mode)
+  ) {
+    return getExpenseCategoryConfig_(keyInfoGrid);
+  }
+  const revFocus = String(tki.revenue_or_income_mode || getCell(keyInfoGrid, 14, 1) || "Revenue").trim();
+  const rawDcMode = String(tki.direct_costs_mode || getCell(keyInfoGrid, 7, 3) || "Contractors").trim();
+  const directCostsMode =
+    revFocus.toLowerCase() === "income"
+      ? "Pass-through"
+      : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+  const cleanList = (arr) =>
+    (Array.isArray(arr) ? arr : []).map((v) => String(v ?? "").trim()).filter(Boolean);
+  return {
+    directCostsMode,
+    contractorsList: Array.isArray(tki.contractor_categories)
+      ? cleanList(tki.contractor_categories)
+      : getExpenseCategoryConfig_(keyInfoGrid).contractorsList,
+    passThroughList: Array.isArray(tki.passthrough_categories)
+      ? cleanList(tki.passthrough_categories)
+      : getExpenseCategoryConfig_(keyInfoGrid).passThroughList,
+  };
+}
+
 /**
  * Evaluates InvAppList and left-side InvComp (`InvComp!A6:K`) directly from
- * relational `accounting_invoices` + `pulse_master_sync_configs` metadata.
+ * relational `accounting_invoices` + `tenant_key_info` metadata.
  */
 export function buildInvCompLeftRows({
   masterBundle,
   keyInfoGrid = [],
+  tenantKeyInfo = null,
   invAppListSeed = [],
   invCompSeed = [],
   unpaidPulseInvKeys = null,
 } = {}) {
+  const tki = tenantKeyInfo || masterBundle?.tenantKeyInfo || null;
   const f1Format = String(getCell(invAppListSeed, 0, 5) || "Full").trim();
   const ca1Excl = String(getCell(invAppListSeed, 0, 78) || "").trim();
-  const accountingSystem = String(getCell(keyInfoGrid, 3, 16) || "Xero").trim();
+  const accountingSystem = String(tki?.accounting_tool || getCell(keyInfoGrid, 3, 16) || "Xero").trim();
 
   const sortHeader = getCell(invCompSeed, 1, 1) || "Sent date";
   const bu3Headers = (invAppListSeed[2] || []).slice(72, 85);
@@ -301,7 +333,8 @@ export function buildInvCompLeftRows({
   const a2Months = getCell(invCompSeed, 1, 0);
   const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
   const d2Start = edateSerial(today, monthsOffset);
-  const trackerStart = getTrackerStartSerial_(keyInfoGrid);
+  const tkiTrackerStart = tki?.fy_start_date ? toSerialOrNull(tki.fy_start_date) : null;
+  const trackerStart = tkiTrackerStart !== null ? tkiTrackerStart : getTrackerStartSerial_(keyInfoGrid);
   const preStartFloor = trackerStart !== null ? edateSerial(trackerStart, -3) : null;
   const effectiveStart = typeof preStartFloor === "number" ? Math.max(d2Start, preStartFloor) : d2Start;
 
@@ -1094,11 +1127,13 @@ export function evaluateRelationalInvDomain({
   const cd1Match0 = matchInRow0(sortHeaderPre, by2Headers);
   const cd1Col1 = cd1Match0 >= 0 ? cd1Match0 + 1 : 7;
 
+  const tki = entityInputs?.tenantKeyInfo || masterBundle?.tenantKeyInfo || null;
   const todayPre = todaySerial();
   const a2Months = getCell(invCompSeed, 1, 0);
   const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
   const d2Start = edateSerial(todayPre, monthsOffset);
-  const trackerStart = getTrackerStartSerial_(keyInfoGrid);
+  const tkiTrackerStart = tki?.fy_start_date ? toSerialOrNull(tki.fy_start_date) : null;
+  const trackerStart = tkiTrackerStart !== null ? tkiTrackerStart : getTrackerStartSerial_(keyInfoGrid);
   const preStartFloor = trackerStart !== null ? edateSerial(trackerStart, -3) : null;
   const effectiveStartPre = typeof preStartFloor === "number" ? Math.max(d2Start, preStartFloor) : d2Start;
   const e2On = getCell(invCompSeed, 1, 4);
@@ -1228,6 +1263,7 @@ export function evaluateRelationalInvDomain({
   const leftSide = buildInvCompLeftRows({
     masterBundle,
     keyInfoGrid,
+    tenantKeyInfo: tki,
     invAppListSeed,
     invCompSeed,
     unpaidPulseInvKeys,
@@ -1668,12 +1704,14 @@ export function evaluateRelationalDirDomain({
     evaluateOutgoingsMasterTab({ Outgoings: outgoingsClone, KeyInfo: keyInfoGrid });
   }
 
+  const tki = entityInputs?.tenantKeyInfo || masterBundle?.tenantKeyInfo || null;
   const today = todaySerial();
   const a2Months = getCell(dirCompSeed, 1, 0);
   const monthsOffset = gsEq(a2Months, "All") ? -720 : -toNumOrZero(a2Months);
   const d2Start = edateSerial(today, monthsOffset);
-  const trackerStart = getTrackerStartSerial_(keyInfoGrid);
-  const expCfg = getExpenseCategoryConfig_(keyInfoGrid);
+  const tkiTrackerStart = tki?.fy_start_date ? toSerialOrNull(tki.fy_start_date) : null;
+  const trackerStart = tkiTrackerStart !== null ? tkiTrackerStart : getTrackerStartSerial_(keyInfoGrid);
+  const expCfg = buildExpenseCategoryConfigFromTki_(tki, keyInfoGrid);
   const ptFloor = trackerStart !== null ? edateSerial(trackerStart, -3) : null;
   const contractorCutoff = trackerStart !== null ? Math.max(d2Start, trackerStart) : d2Start;
   const passThroughCutoff = typeof ptFloor === "number" ? Math.max(d2Start, ptFloor) : d2Start;
@@ -2462,8 +2500,9 @@ export function evaluateRelationalCrmDomain({
   const getH4 = (c) => crmCompHeaderRow4[c] ?? "";
   const setH4 = (c, v) => { crmCompHeaderRow4[c] = v; };
 
+  const tkiEntity = entityInputs?.tenantKeyInfo || null;
   const isJobCosting =
-    gsEq(String(getCell(keyInfoGrid, 10, 3) || "").trim(), "JobCosting") ||
+    gsEq(String(tkiEntity?.job_costing_style || getCell(keyInfoGrid, 10, 3) || "").trim(), "JobCosting") ||
     !isBlankCell(getH5(66)) ||
     !isBlankCell(getH5(175));
 
@@ -2577,7 +2616,23 @@ export function evaluateRelationalCrmDomain({
   const cb2Sort = String(getCell(crmListSeed, 1, 79) || "Start date").trim();
 
   const lookupKeyInfo = (needle, startR0, endR0, keyCol0, valCol0) => {
-    if (isBlankCell(needle) || !Array.isArray(keyInfoGrid)) return "";
+    if (isBlankCell(needle)) return "";
+    if (tkiEntity) {
+      if (keyCol0 === 4 && Array.isArray(tkiEntity.product_line_mappings)) {
+        const hit = tkiEntity.product_line_mappings.find((m) => gsValEq(m?.crmProductLine, needle));
+        return hit ? (hit.mappedTo ?? "") : "";
+      }
+      if (keyCol0 === 8 && Array.isArray(tkiEntity.lead_source_mappings)) {
+        const hit = tkiEntity.lead_source_mappings.find((m) => gsValEq(m?.crmSource, needle));
+        return hit ? (hit.mappedTo ?? "") : "";
+      }
+      if (keyCol0 === 11 && Array.isArray(tkiEntity.crm_status_mappings)) {
+        const hit = tkiEntity.crm_status_mappings.find((m) => gsValEq(m?.status, needle));
+        if (!hit) return "";
+        return valCol0 === 13 ? (hit.startDateRule ?? "") : (hit.likelihood ?? "");
+      }
+    }
+    if (!Array.isArray(keyInfoGrid)) return "";
     for (let r = startR0; r <= endR0 && r < keyInfoGrid.length; r++) {
       const k = getCell(keyInfoGrid, r, keyCol0);
       if (gsValEq(k, needle)) return getCell(keyInfoGrid, r, valCol0);
@@ -2600,6 +2655,7 @@ export function evaluateRelationalCrmDomain({
   const exclRegex = buildSafeCommaOrRegex_(ea2StatExcl);
   const addExclRegex = buildSafeCommaOrRegex_(ee2AddExcl);
   const tenantSanitizerCfg = extractCrmSanitizerTenantConfig({
+    tenantKeyInfo: tkiEntity,
     keyInfoGrid,
     dataChgAlertGrid,
     todaySerial: today,
@@ -2904,7 +2960,18 @@ export function evaluateRelationalCrmDomain({
     if (key && !dmByProjCode.has(key)) dmByProjCode.set(key, dObj);
   }
 
-  const isAlertIgnore = (r0, c0) => gsEq(getCell(dataChgAlertGrid, r0, c0), "Ignore");
+  const tkiCrmRules = tkiEntity?.automation_config?.crm?.rules || null;
+  const isAlertIgnore = (r0, c0) => {
+    if (tkiCrmRules) {
+      const bucket = r0 >= 71 ? (c0 === 4 ? "crmConf" : "crmPipe") : (c0 === 4 ? "dashConf" : "dashPipe");
+      const ruleIdx = r0 >= 71 ? r0 - 71 : r0 - 58;
+      const rule = Array.isArray(tkiCrmRules[bucket]) ? tkiCrmRules[bucket][ruleIdx] : null;
+      if (rule && rule.gasAction !== undefined) {
+        return gsEq(String(rule.gasAction || "").trim(), "Ignore");
+      }
+    }
+    return gsEq(getCell(dataChgAlertGrid, r0, c0), "Ignore");
+  };
   const colIgnore4 = (c0) => gsEq(getH4(c0), "Ignore");
 
   const aoHeaders = crmCompHeaderRow5.slice(40, 50);
@@ -3592,14 +3659,10 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
     ]);
 
     const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
-    const cfg = masterBundle?.config || {};
-    let keyInfoGrid = clone2D_(cfg.master_key_info_grid || []);
-    let dataChgAlertGrid = clone2D_(needCrm ? cfg.data_chg_alert_grid || [] : []);
+    let keyInfoGrid = [];
+    let dataChgAlertGrid = [];
     if (tki) {
-      const patched = patchMasterGridsFromTenantKeyInfo(tki, {
-        masterKeyInfoGrid: keyInfoGrid,
-        dataChgAlertGrid,
-      });
+      const patched = patchMasterGridsFromTenantKeyInfo(tki, {});
       if (Array.isArray(patched.masterKeyInfoGrid)) keyInfoGrid = patched.masterKeyInfoGrid;
       if (needCrm && Array.isArray(patched.dataChgAlertGrid)) dataChgAlertGrid = patched.dataChgAlertGrid;
     }
@@ -3777,32 +3840,17 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   }
 
   const seedTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
-  const cfg = masterBundle?.config || {};
-  let keyInfoGrid = clone2D_(cfg.master_key_info_grid || []);
-  let dataChgAlertGrid = clone2D_(needCrm ? cfg.data_chg_alert_grid || [] : []);
-  if ((ctx.phase9CalcMode === "pure_relational" || keyInfoGrid.length === 0 || (needCrm && dataChgAlertGrid.length === 0)) && ctx.clientId) {
+  let keyInfoGrid = [];
+  let dataChgAlertGrid = [];
+  let tki = null;
+  if (ctx.clientId) {
     const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
-    const tki = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
+    tki = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
     if (tki) {
-      const patched = patchMasterGridsFromTenantKeyInfo(tki, {
-        masterKeyInfoGrid: keyInfoGrid,
-        dataChgAlertGrid,
-      });
-      if ((ctx.phase9CalcMode === "pure_relational" || keyInfoGrid.length === 0) && Array.isArray(patched.masterKeyInfoGrid)) {
-        keyInfoGrid = patched.masterKeyInfoGrid;
-      }
-      if (needCrm && (ctx.phase9CalcMode === "pure_relational" || dataChgAlertGrid.length === 0) && Array.isArray(patched.dataChgAlertGrid)) {
-        dataChgAlertGrid = patched.dataChgAlertGrid;
-      }
+      const patched = patchMasterGridsFromTenantKeyInfo(tki, {});
+      if (Array.isArray(patched.masterKeyInfoGrid)) keyInfoGrid = patched.masterKeyInfoGrid;
+      if (needCrm && Array.isArray(patched.dataChgAlertGrid)) dataChgAlertGrid = patched.dataChgAlertGrid;
     }
-  }
-  if (keyInfoGrid.length === 0 && ctx.phase9CalcMode !== "pure_relational" && !ctx.gridStorageRetired) {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "KeyInfo", null, { valuesOnly: true }).catch(() => null);
-    keyInfoGrid = clone2D_(rec?.values_grid || []);
-  }
-  if (needCrm && dataChgAlertGrid.length === 0 && ctx.phase9CalcMode !== "pure_relational" && !ctx.gridStorageRetired) {
-    const rec = await getOrLoadVirtualTabGrid_(ctx, "master", "DataChgAlert", null, { valuesOnly: true }).catch(() => null);
-    dataChgAlertGrid = clone2D_(rec?.values_grid || []);
   }
 
   const confCalcsGrid = clientCalcsMap.ConfCalcs
@@ -3835,6 +3883,9 @@ async function loadDomainContextData_(ctx, domainsSet, source = "db") {
   const closedMonthsMeta = needCrm
     ? await loadClientClosedMonthsMeta(ctx, { keyInfoGrid }).catch(() => null)
     : null;
+  if (tki && masterBundle) {
+    masterBundle.tenantKeyInfo = tki;
+  }
 
   return {
     masterBundle,
@@ -4409,35 +4460,21 @@ export async function verifyRelationalDiscrepanciesParity({
   const schema = await checkPhase7aDiscrepanciesSchemaStatus();
   let query = supabase
     .from("clients")
-    .select(
-      schema.modeColReady
-        ? "id, client_name, status, comparison_exec_mode, master_compute_mode, metadata"
-        : "id, client_name, status, master_compute_mode, metadata"
-    )
+    .select("id, client_name, status, metadata")
     .order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
-  let { data: clients, error } = await query;
-  if (error && /comparison_exec_mode|42703/i.test(String(error.message || ""))) {
-    let fb = supabase
-      .from("clients")
-      .select("id, client_name, status, metadata")
-      .order("client_name");
-    if (clientName) fb = fb.eq("client_name", clientName);
-    ({ data: clients, error } = await fb);
-  }
+  const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const targetClients = (clients || []).filter((cl) => {
     if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
-    const mode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "grid_virtual").toLowerCase();
-    if (onlyActiveOrShadow && mode !== "shadow" && mode !== "relational") return false;
     return true;
   });
 
   const { evaluateNativeMasterComparisonsInMemory } = await import("./nativeMasterComparisonService.js");
 
   const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
-    const mode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "grid_virtual").toLowerCase();
+    const mode = "relational";
     try {
       const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
       const loaded = await loadDomainContextData_(ctx, new Set(["inv", "dir", "crm"]), "db");
@@ -4637,16 +4674,12 @@ export async function setClientComparisonExecMode(clientName, mode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: clErr } = await supabase
     .from("clients")
-    .select("id, client_name, master_compute_mode, metadata")
+    .select("id, client_name, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (clErr || !cl) throw new Error(`Client "${clientName}" not found.`);
 
   if (mode === "relational") {
-    const mComp = String(cl.master_compute_mode || cl.metadata?.master_compute_mode || "grid_gas").toLowerCase();
-    if (mComp !== "native") {
-      throw new Error(`Client "${cl.client_name}" must have master_compute_mode = 'native' before switching Phase 7A to 'relational'.`);
-    }
     const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
     await computeAndPersistRelationalDiscrepancies(ctx);
     const parity = await verifyRelationalDiscrepanciesParity({ clientName: cl.client_name });
@@ -4665,7 +4698,6 @@ export async function setClientComparisonExecMode(clientName, mode) {
   const { error: updErr } = await supabase
     .from("clients")
     .update({
-      comparison_exec_mode: mode,
       metadata: {
         ...prevMeta,
         comparison_exec_mode: mode,

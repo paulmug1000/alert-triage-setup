@@ -172,11 +172,11 @@ test("P0-3, P0-8b/c/d, P0-9: Portal & PMA hotfixes invariants hold in source", (
   const portalIdxSrc = readRel("pages/portal/index.jsx");
   assert.ok(portalIdxSrc.includes("isEditingInput || hasOpenDialog"), "Portal 60s poll must skip while editing or modal open");
 
-  // P0-8d: Expense & CRM pure automators refresh alertGrid after bundle reload
+  // P0-8d: Expense & CRM pure automators resolve relational config via resolvePureAutomatorConfig
   const expAutoSrc = readRel("services/automators/pureExpenseAutomatorService.js");
-  assert.ok(expAutoSrc.includes("const refreshedAlertGrid = repo.masterBundle?.config?.data_chg_alert_grid;"));
+  assert.ok(expAutoSrc.includes("resolvePureAutomatorConfig(repo,") || expAutoSrc.includes("resolvePureAutomatorConfig(repo)"));
   const crmAutoSrc = readRel("services/automators/pureCrmAutomatorService.js");
-  assert.ok(crmAutoSrc.includes("const refreshedAlertGrid = masterBundle?.config?.data_chg_alert_grid;"));
+  assert.ok(crmAutoSrc.includes("resolvePureAutomatorConfig(repo,"));
 
   // P0-9a: TasksView safe note date formatting & triageSweepService timestamp/text schema
   const sweepSrc = readRel("services/triageSweepService.js");

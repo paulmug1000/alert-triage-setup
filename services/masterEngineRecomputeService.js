@@ -37,8 +37,6 @@ import {
   shouldStoreClientRecordInCache_,
   _useClientRoleFallback,
   expandClientTabFromStorage_,
-  shouldSyncNormalizedMirrorTables,
-  syncStructuredClientTablesFromGrids_,
   syncStructuredKeyInfoFromGrid_,
 } from "./masterEngineCore.js";
 import {

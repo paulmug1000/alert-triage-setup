@@ -18,6 +18,7 @@
 
 import fs from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import {
   DEFAULT_STALE_PUSH_DAYS,
@@ -256,14 +257,13 @@ export async function checkPhase9FoundationSchemaStatus({ forceRefresh = false, 
     }
   };
 
-  const [clientsFlagReady, cashSemanticFormulaReady, tenantKeyInfoExpandedReady] = await Promise.all([
-    probeCol("clients", "phase9_calc_mode"),
+  const [cashSemanticFormulaReady, tenantKeyInfoExpandedReady] = await Promise.all([
     probeCol("pulse_cash_adjustments", "semantic_formula"),
     probeCol("tenant_key_info", "payroll_tax_tables"),
   ]);
+  const clientsFlagReady = true;
 
   const missing = [];
-  if (!clientsFlagReady) missing.push("clients.phase9_calc_mode");
   if (!cashSemanticFormulaReady) missing.push("pulse_cash_adjustments.semantic_formula");
   if (!tenantKeyInfoExpandedReady) missing.push("tenant_key_info.payroll_tax_tables");
 
@@ -1066,14 +1066,27 @@ export function extractTypedKeyInfoFromGrids({
   const payrollTaxTables =
     Object.keys(parsedTaxTables).length > 0 ? parsedTaxTables : existing.payroll_tax_tables || {};
 
+  const sheetStdLeads = hasAnyGrid ? getRangeCol_(primary, "G", 32, 60, fallback) : [];
   const standardLeadSources = hasAnyGrid
-    ? getRangeCol_(primary, "G", 32, 60, fallback)
+    ? preserveMasterOnlyFields
+      ? [
+          ...(sheetStdLeads.length > 0 ? sheetStdLeads : (existing.standard_lead_sources || []).slice(0, 29)),
+          ...(Array.isArray(existing.standard_lead_sources) ? existing.standard_lead_sources.slice(29) : []),
+        ]
+      : sheetStdLeads
     : existing.standard_lead_sources || [];
+  const sheetClientLeads = hasAnyGrid ? getRangeCol_(primary, "G", 63, 72, fallback) : [];
+  const existingClientLeads = Array.isArray(existingExtra.clientLeadSources)
+    ? existingExtra.clientLeadSources
+    : [];
   const clientLeadSources = hasAnyGrid
-    ? getRangeCol_(primary, "G", 63, 72, fallback)
-    : Array.isArray(existingExtra.clientLeadSources)
-      ? existingExtra.clientLeadSources
-      : [];
+    ? preserveMasterOnlyFields
+      ? [
+          ...(sheetClientLeads.length > 0 ? sheetClientLeads : existingClientLeads.slice(0, 10)),
+          ...existingClientLeads.slice(10),
+        ]
+      : sheetClientLeads
+    : existingClientLeads;
   const combinedLeadSources = hasAnyGrid
     ? [...standardLeadSources, ...clientLeadSources]
     : existing.lead_sources || [];
@@ -1131,9 +1144,18 @@ export function extractTypedKeyInfoFromGrids({
     tracked_bank_accounts: extractMasterFields ? trackedBankAccounts : existing.tracked_bank_accounts || [],
     tracked_non_cash_accounts: extractMasterFields ? nonCashAccounts : existing.tracked_non_cash_accounts || [],
     overhead_mappings: extractMasterFields ? overheadMappings : existing.overhead_mappings || [],
-    product_lines: hasAnyGrid && (!preserveMasterOnlyFields || getRangeCol_(primary, "B", 23, 37, fallback).length > 0)
-      ? getRangeCol_(primary, "B", 23, 37, fallback)
-      : existing.product_lines || [],
+    product_lines: (() => {
+      if (!hasAnyGrid) return existing.product_lines || [];
+      const sheetPls = getRangeCol_(primary, "B", 23, 37, fallback);
+      if (preserveMasterOnlyFields) {
+        if (sheetPls.length === 0) return existing.product_lines || [];
+        return [
+          ...sheetPls,
+          ...(Array.isArray(existing.product_lines) ? existing.product_lines.slice(15) : []),
+        ];
+      }
+      return sheetPls;
+    })(),
     lead_sources: combinedLeadSources,
     crm_field_mappings: crmFieldMappings,
     kpi_colour_rules:
@@ -1358,66 +1380,26 @@ export async function loadTenantKeyInfo(clientNameOrId, { bypassCache = false, s
   }
   if (!row) return null;
 
-  const needsGridHydration =
-    !status.tenantKeyInfoExpandedReady ||
-    !row.payroll_tax_tables ||
-    Object.keys(row.payroll_tax_tables).length === 0;
-
-  let enriched = row;
-  if (needsGridHydration && row.client_id) {
-    const { data: cfgRows } = await sb
-      .from("pulse_financial_configs")
-      .select("client_key_info_grid")
-      .eq("client_id", row.client_id)
-      .limit(1);
-    const clientKiGrid = cfgRows?.[0]?.client_key_info_grid;
-    if (Array.isArray(clientKiGrid) && clientKiGrid.length > 0) {
-      const hydrated = extractTypedKeyInfoFromGrids({
-        clientId: row.client_id,
-        clientName: row.client_name,
-        normalizedKey: row.normalized_key,
-        clientKeyInfoGrid: clientKiGrid,
-        existingTenantKeyInfo: row,
-        preserveMasterOnlyFields: true,
-      });
-      // Typed tenant_key_info columns take precedence over stale client_key_info_grid cells
-      enriched = { ...hydrated };
-      for (const [k, v] of Object.entries(row)) {
-        if (PROTOTYPE_KEYS.has(k) || v === null || v === undefined || v === "") continue;
-        if (k === "payroll_tax_tables" && (!v || typeof v !== "object" || Object.keys(v).length === 0)) {
-          continue;
-        }
-        if (
-          typeof v === "object" &&
-          !Array.isArray(v) &&
-          Object.keys(v).length === 0 &&
-          hydrated[k] &&
-          typeof hydrated[k] === "object" &&
-          Object.keys(hydrated[k]).length > 0 &&
-          !status.tenantKeyInfoExpandedReady
-        ) {
-          continue;
-        }
-        enriched[k] = v;
-      }
-    }
-  }
-
-  const resolvedSheetStart = resolveSheetFyStartDate(enriched);
+  const resolvedSheetStart = resolveSheetFyStartDate(row);
   const resolvedFyCount = Math.max(
     3,
-    Number(enriched.fy_count || enriched.key_info_extra?.fy_count || 3) || 3
+    Number(row.fy_count || row.key_info_extra?.fy_count || 3) || 3
   );
   const resolvedExtendedMeta =
-    (enriched.extended_fy_meta && typeof enriched.extended_fy_meta === "object" && Object.keys(enriched.extended_fy_meta).length > 0)
-      ? enriched.extended_fy_meta
-      : (enriched.key_info_extra?.extended_fy_meta && typeof enriched.key_info_extra.extended_fy_meta === "object")
-        ? enriched.key_info_extra.extended_fy_meta
+    (row.extended_fy_meta && typeof row.extended_fy_meta === "object" && Object.keys(row.extended_fy_meta).length > 0)
+      ? row.extended_fy_meta
+      : (row.key_info_extra?.extended_fy_meta && typeof row.key_info_extra.extended_fy_meta === "object")
+        ? row.key_info_extra.extended_fy_meta
         : {};
+  const enriched = row;
 
   enriched.sheet_fy_start_date = resolvedSheetStart;
   enriched.fy_count = resolvedFyCount;
   enriched.extended_fy_meta = resolvedExtendedMeta;
+  if (!enriched.payroll_tax_tables || typeof enriched.payroll_tax_tables !== "object" || Object.keys(enriched.payroll_tax_tables).length === 0) {
+    const { DEFAULT_PAYROLL_TAX_TABLES } = await import("./globalSettingsService.js");
+    enriched.payroll_tax_tables = JSON.parse(JSON.stringify(DEFAULT_PAYROLL_TAX_TABLES));
+  }
 
   const calendar = computeFyCalendar(enriched.fy_start_date, { fyCount: 3 });
   const bridgeCalendar = computeFyCalendar(resolvedSheetStart || enriched.fy_start_date, { fyCount: 3 }) || calendar;
@@ -1879,6 +1861,8 @@ function applyPayrollTaxTablesToKeyInfoGrid_(grid, payrollTaxTables) {
 }
 
 function applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent = false } = {}) {
+  const tplVer = String(tki?.key_info_extra?.templateVersion || "").trim();
+  if (tplVer) setGridCell1_(grid, 1, "A", tplVer);
   const fyVal = derived.fyStartSerial ?? tki.fy_start_date ?? "";
   setGridCell1_(grid, 2, "B", fyVal);
   if (derived.e2 !== null) setGridCell1_(grid, 2, "E", derived.e2);
@@ -1983,13 +1967,35 @@ function applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent =
   applyPayrollTaxTablesToKeyInfoGrid_(grid, tki.payroll_tax_tables);
 }
 
+let _cachedStaticClientKeyInfoTpl = null;
+export function getStaticClientKeyInfoTemplate() {
+  if (_cachedStaticClientKeyInfoTpl) return _cachedStaticClientKeyInfoTpl;
+  const dir = path.dirname(fileURLToPath(import.meta.url));
+  const candidates = [
+    path.join(dir, "sheetBridge", "clientKeyInfoStaticTemplate.json"),
+    path.join(process.cwd(), "services", "sheetBridge", "clientKeyInfoStaticTemplate.json"),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      _cachedStaticClientKeyInfoTpl = JSON.parse(fs.readFileSync(p, "utf8"));
+      return _cachedStaticClientKeyInfoTpl;
+    }
+  }
+  _cachedStaticClientKeyInfoTpl = { values_grid: [], formulas_grid: [] };
+  return _cachedStaticClientKeyInfoTpl;
+}
+
 /**
  * Projects typed `tenant_key_info` fields cleanly onto a Client `KeyInfo` grid
- * (`pulse_financial_configs.client_key_info_grid` / Sheet Bridge outbound `KeyInfo`),
- * projecting canonical unrounded payroll tax tables (`A77:T105`) and never writing any secrets.
+ * for live Sheet Bridge outbound sync, defaulting missing static label scaffolding
+ * from `clientKeyInfoStaticTemplate.json` and never writing any secrets.
  */
 export function projectTenantKeyInfoToClientKeyInfoGrid(tki, baseGrid = null, { resetKpiToParent = false } = {}) {
-  const grid = clone2DGrid_(baseGrid);
+  const effectiveBase =
+    Array.isArray(baseGrid) && baseGrid.length > 0
+      ? baseGrid
+      : (getStaticClientKeyInfoTemplate().values_grid || []);
+  const grid = clone2DGrid_(effectiveBase);
   if (!tki || typeof tki !== "object") return grid;
   const sheetStartDate = resolveSheetFyStartDate(tki) || tki.fy_start_date;
   const sheetCal = computeFyCalendar(sheetStartDate, { fyCount: 1 });
@@ -2015,7 +2021,7 @@ export function projectTenantKeyInfoToClientKeyInfoGrid(tki, baseGrid = null, { 
  */
 export function patchMasterGridsFromTenantKeyInfo(
   tki,
-  { masterKeyInfoGrid = null, dataChgAlertGrid = null, rawAzureSecret = null, resetKpiToParent = false } = {}
+  { masterKeyInfoGrid = null, dataChgAlertGrid = null, resetKpiToParent = false } = {}
 ) {
   const keyInfoGrid = clone2DGrid_(masterKeyInfoGrid);
   const dcaGrid = clone2DGrid_(dataChgAlertGrid);
@@ -2054,9 +2060,7 @@ export function patchMasterGridsFromTenantKeyInfo(
     const excel = crmConn.excel || {};
     setGridCell1_(keyInfoGrid, 33, "X", excel.azureTenantId || "");
     setGridCell1_(keyInfoGrid, 34, "X", excel.azureClientId || "");
-    if (rawAzureSecret !== null && rawAzureSecret !== undefined && rawAzureSecret !== "••••••••") {
-      setGridCell1_(keyInfoGrid, 35, "X", rawAzureSecret);
-    }
+    setGridCell1_(keyInfoGrid, 35, "X", "");
     setGridCell1_(keyInfoGrid, 36, "X", excel.driveId || "");
     setGridCell1_(keyInfoGrid, 37, "X", excel.fileId || "");
     setGridCell1_(keyInfoGrid, 38, "X", excel.worksheetName || "");
@@ -2114,8 +2118,14 @@ export function patchMasterGridsFromTenantKeyInfo(
       setGridCell1_(dcaGrid, 3, "Y", auto.frequencies.crm ?? "");
       setGridCell1_(dcaGrid, 4, "Y", auto.frequencies.expenses ?? "");
     }
-    if (auto.invoices) {
-      const inv = auto.invoices;
+    const ensureDcaLabel_ = (r1, colLetter, labelText) => {
+      const r0 = r1 - 1;
+      const c0 = colLetterToIdx0_(colLetter);
+      const cur = String(dcaGrid?.[r0]?.[c0] ?? "").trim();
+      if (!cur) setGridCell1_(dcaGrid, r1, colLetter, labelText);
+    };
+    {
+      const inv = auto.invoices || {};
       setGridCell1_(dcaGrid, 32, "B", inv.monthsToCompare ?? "6");
       setGridCell1_(dcaGrid, 33, "B", inv.monthsForOthers ?? "6");
       setGridCell1_(dcaGrid, 39, "D", inv.handlingMethod ?? "Look for slot");
@@ -2127,6 +2137,13 @@ export function patchMasterGridsFromTenantKeyInfo(
       setGridCell1_(dcaGrid, 47, "B", inv.updateDaysToPayNewMonth ?? "Yes");
       setGridCell1_(dcaGrid, 48, "B", inv.createInvoiceRowsRetainers ?? "Yes");
       const d = inv.discrepancies || {};
+      ensureDcaLabel_(39, "A", "Missing invoice?");
+      ensureDcaLabel_(40, "A", "Client mismatch");
+      ensureDcaLabel_(41, "A", "Inv amt mismatch?");
+      ensureDcaLabel_(42, "A", "Sent date mismatch?");
+      ensureDcaLabel_(43, "A", "Duplicate inv no ?");
+      ensureDcaLabel_(44, "A", "Fully paid on mismatch?");
+      ensureDcaLabel_(45, "A", "Status mismatch?");
       setGridCell1_(dcaGrid, 39, "B", d.missingInvoice ?? "Include");
       setGridCell1_(dcaGrid, 40, "B", d.clientMismatch ?? "Include");
       setGridCell1_(dcaGrid, 41, "B", d.invAmtMismatch ?? "Include");
@@ -2136,8 +2153,8 @@ export function patchMasterGridsFromTenantKeyInfo(
       setGridCell1_(dcaGrid, 45, "B", d.statusMismatch ?? "Include");
       setGridCell1_(dcaGrid, 46, "B", d.selectDuplicateOverride ?? "Yes");
     }
-    if (auto.expenses) {
-      const exp = auto.expenses;
+    {
+      const exp = auto.expenses || {};
       setGridCell1_(dcaGrid, 101, "B", exp.monthsToCompare ?? "6");
       setGridCell1_(dcaGrid, 102, "B", exp.monthsForOthers ?? "6");
       setGridCell1_(dcaGrid, 105, "B", exp.defaultDirectCostDetails ?? "50-50");
@@ -2145,6 +2162,14 @@ export function patchMasterGridsFromTenantKeyInfo(
       setGridCell1_(dcaGrid, 111, "H", exp.handlingMethod ?? "Look for slot");
       setGridCell1_(dcaGrid, 111, "J", exp.monthTolerance ?? "0");
       const d = exp.discrepancies || {};
+      ensureDcaLabel_(111, "A", "Missing cost?");
+      ensureDcaLabel_(112, "A", "Duplicate app ID?");
+      ensureDcaLabel_(113, "A", "Descr. mismatch?");
+      ensureDcaLabel_(114, "A", "Amount mismatch?");
+      ensureDcaLabel_(115, "A", "VAT mismatch?");
+      ensureDcaLabel_(116, "A", "Rec date mismatch?");
+      ensureDcaLabel_(117, "A", "Pay date mismatch?");
+      ensureDcaLabel_(118, "A", "Status mismatch?");
       setGridCell1_(dcaGrid, 111, "B", d.missingCost ?? "Include");
       setGridCell1_(dcaGrid, 112, "B", d.duplicateAppId ?? "Ignore");
       setGridCell1_(dcaGrid, 113, "B", d.descrMismatch ?? "Include");
@@ -2154,25 +2179,64 @@ export function patchMasterGridsFromTenantKeyInfo(
       setGridCell1_(dcaGrid, 117, "B", d.payDateMismatch ?? "Include");
       setGridCell1_(dcaGrid, 118, "B", d.statusMismatch ?? "Include");
     }
-    if (auto.crm) {
-      const crmAuto = auto.crm;
+    {
+      const crmAuto = auto.crm || {};
       const crmMonths = crmAuto.monthsToCompare ?? crmAuto.monthsForOthers ?? "6";
       setGridCell1_(dcaGrid, 55, "B", crmMonths);
       setGridCell1_(dcaGrid, 56, "B", crmMonths);
       setGridCell1_(dcaGrid, 82, "B", crmAuto.pipelineAddJobsToConf ?? "Yes");
       const rules = crmAuto.rules || {};
-      const patchRuleList = (startR1, nameCol, gasCol, pmaCol, list) => {
-        if (!Array.isArray(list)) return;
-        list.forEach((rule, idx) => {
-          if (rule?.label) setGridCell1_(dcaGrid, startR1 + idx, nameCol, rule.label);
-          if (rule?.gasAction) setGridCell1_(dcaGrid, startR1 + idx, gasCol, rule.gasAction);
-          if (rule?.pmaAction) setGridCell1_(dcaGrid, startR1 + idx, pmaCol, rule.pmaAction);
-        });
+      const defaultDashPipeLabels = [
+        "Missing job?",
+        "Client mismatch?",
+        "Job name mismatch?",
+        "Revenue mismatch?",
+        "Start date mismatch?",
+        "End date mismatch?",
+        "% likel. mismatch",
+      ];
+      const defaultDashConfLabels = [
+        "Missing job?",
+        "Client mismatch?",
+        "Job name mismatch?",
+        "Revenue mismatch?",
+        "Start date mismatch?",
+        "End date mismatch?",
+      ];
+      const defaultCrmPipeLabels = [
+        "Client mismatch?",
+        "Job name mismatch?",
+        "Revenue mismatch?",
+        "Start date mismatch?",
+        "End date mismatch?",
+        "% likel. mismatch",
+      ];
+      const defaultCrmConfLabels = [
+        "Client mismatch?",
+        "Job name mismatch?",
+        "Revenue mismatch?",
+        "Start date mismatch?",
+        "End date mismatch?",
+      ];
+      const patchRuleList = (startR1, nameCol, gasCol, pmaCol, list, defaultLabels) => {
+        if (Array.isArray(list) && list.length > 0) {
+          list.forEach((rule, idx) => {
+            if (rule?.label) setGridCell1_(dcaGrid, startR1 + idx, nameCol, rule.label);
+            if (rule?.gasAction) setGridCell1_(dcaGrid, startR1 + idx, gasCol, rule.gasAction);
+            if (rule?.pmaAction) setGridCell1_(dcaGrid, startR1 + idx, pmaCol, rule.pmaAction);
+          });
+        } else if (Array.isArray(defaultLabels)) {
+          defaultLabels.forEach((lbl, idx) => {
+            ensureDcaLabel_(startR1 + idx, nameCol, lbl);
+            ensureDcaLabel_(startR1 + idx, gasCol, "Include");
+            ensureDcaLabel_(startR1 + idx, pmaCol, "Include");
+          });
+        }
       };
-      patchRuleList(59, "A", "B", "C", rules.dashPipe);
-      patchRuleList(59, "D", "E", "F", rules.dashConf);
-      patchRuleList(72, "A", "B", "C", rules.crmPipe);
-      patchRuleList(72, "D", "E", "F", rules.crmConf);
+      patchRuleList(59, "A", "B", "C", rules.dashPipe, defaultDashPipeLabels);
+      patchRuleList(59, "D", "E", "F", rules.dashConf, defaultDashConfLabels);
+      patchRuleList(72, "A", "B", "C", rules.crmPipe, defaultCrmPipeLabels);
+      patchRuleList(72, "D", "E", "F", rules.crmConf, defaultCrmConfLabels);
     }
   }
 
@@ -2189,7 +2253,7 @@ async function resolveMasterSyncConfigRow_(sb, clientId) {
   if (!sb || !clientId) return null;
   const { data, error } = await sb
     .from("pulse_master_sync_configs")
-    .select("client_id, master_key_info_grid, crm_list_config, crm_raw_headers")
+    .select("client_id, crm_list_config, crm_raw_headers")
     .eq("client_id", clientId)
     .maybeSingle();
   if (error) {
@@ -2199,8 +2263,8 @@ async function resolveMasterSyncConfigRow_(sb, clientId) {
 }
 
 /**
- * Direct-SQL helper for updating Master KeyInfo!X2 (Xero Tenant ID) and/or KeyInfo!X3 (QB Realm ID)
- * without routing through legacy virtual Sheets calls.
+ * Direct-SQL helper for updating Accounting Org IDs (`tenant_key_info.key_info_extra.xeroTenantId` / `qbRealmId`)
+ * without routing through legacy virtual Sheets or JSONB grids.
  */
 export async function persistMasterAccountingOrgIdDirect(
   ctx,
@@ -2230,27 +2294,13 @@ export async function persistMasterAccountingOrgIdDirect(
     await upsertTenantKeyInfo(ctx, { key_info_extra: nextExtra }, { supabase: sb });
   }
 
-  const syncCfg = await resolveMasterSyncConfigRow_(sb, ctx.clientId).catch(() => null);
-  if (syncCfg && Array.isArray(syncCfg.master_key_info_grid) && touched) {
-    const grid = clone2DGrid_(syncCfg.master_key_info_grid);
-    if (xeroTenantId !== undefined) setGridCell1_(grid, 2, "X", String(xeroTenantId ?? "").trim());
-    if (qbRealmId !== undefined) setGridCell1_(grid, 3, "X", String(qbRealmId ?? "").trim());
-    const { error: syncErr } = await sb
-      .from("pulse_master_sync_configs")
-      .update({ master_key_info_grid: grid, updated_at: new Date().toISOString() })
-      .eq("client_id", ctx.clientId);
-    if (syncErr) {
-      throw new Error(`persistMasterAccountingOrgIdDirect master grid update failed: ${syncErr.message}`);
-    }
-  }
-
   invalidateTenantKeyInfoCache(ctx.clientName, ctx.clientId);
   return { ok: true };
 }
 
 /**
  * Reads typed + Master Sync Config spreadsheet CRM integration settings directly from Supabase
- * (KeyInfo!X11:X15 Google Sheet config, KeyInfo!X33:X41 Excel config, KeyInfo!Q8, CRMList!AD2, DataFromCRM!1:1).
+ * (`tenant_key_info.crm_connection_config`, `crm_tool`, `CRMList!AD2`, `DataFromCRM!1:1`).
  */
 export async function readSpreadsheetCrmConfigDirect(ctx, { supabase = null } = {}) {
   if (!ctx?.clientId) return null;
@@ -2262,22 +2312,10 @@ export async function readSpreadsheetCrmConfigDirect(ctx, { supabase = null } = 
     resolveMasterSyncConfigRow_(sb, ctx.clientId).catch(() => null),
   ]);
 
-  const kiGrid = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
-  const mCell = (r1, colLetter) => {
-    const c0 = colLetterToIdx0_(colLetter);
-    return String(kiGrid?.[r1 - 1]?.[c0] ?? "").trim();
-  };
-
   const conn = tki?.crm_connection_config && typeof tki.crm_connection_config === "object"
     ? tki.crm_connection_config
     : {};
   const excelConn = conn.excel && typeof conn.excel === "object" ? conn.excel : {};
-
-  const rawX14 = mCell(14, "X");
-  const isX14LegacyUrl =
-    Boolean(rawX14) &&
-    !/^\d{1,4}$/.test(rawX14) &&
-    (rawX14.includes("docs.google.com") || /^[A-Za-z0-9_-]{15,120}$/.test(rawX14));
 
   const crmRow2 = Array.isArray(syncCfg?.crm_list_config?.headerRows?.[1])
     ? syncCfg.crm_list_config.headerRows[1]
@@ -2287,28 +2325,28 @@ export async function readSpreadsheetCrmConfigDirect(ctx, { supabase = null } = 
     .filter(Boolean);
 
   return {
-    crmTool: String(tki?.crm_tool || mCell(8, "Q") || "").trim(),
+    crmTool: String(tki?.crm_tool || "").trim(),
     googleSheet: {
-      url: String(conn.googleSheetUrl || mCell(11, "X") || (isX14LegacyUrl ? rawX14 : "") || "").trim(),
-      tab: String(conn.googleSheetTab || mCell(12, "X") || mCell(15, "X") || "").trim(),
-      keyHeaders: String(conn.googleSheetKeyHeaders || mCell(13, "X") || "").trim(),
-      headerRow: String(conn.googleSheetHeaderRow || (/^\d{1,4}$/.test(rawX14) ? rawX14 : "") || "1").trim(),
-      x11Url: String(conn.googleSheetUrl || mCell(11, "X") || "").trim(),
-      x12Tab: String(conn.googleSheetTab || mCell(12, "X") || "").trim(),
-      x14Url: isX14LegacyUrl ? rawX14 : "",
-      x15Tab: mCell(15, "X"),
+      url: String(conn.googleSheetUrl || "").trim(),
+      tab: String(conn.googleSheetTab || "").trim(),
+      keyHeaders: String(conn.googleSheetKeyHeaders || "").trim(),
+      headerRow: String(conn.googleSheetHeaderRow || "1").trim(),
+      x11Url: String(conn.googleSheetUrl || "").trim(),
+      x12Tab: String(conn.googleSheetTab || "").trim(),
+      x14Url: "",
+      x15Tab: "",
     },
     excel: {
-      azureTenantId: String(excelConn.azureTenantId || mCell(33, "X") || "").trim(),
-      azureClientId: String(excelConn.azureClientId || mCell(34, "X") || "").trim(),
-      hasAzureClientSecret: Boolean(excelConn.hasAzureClientSecret || mCell(35, "X")),
-      azureClientSecret: mCell(35, "X"),
-      driveId: String(excelConn.driveId || mCell(36, "X") || "").trim(),
-      fileId: String(excelConn.fileId || mCell(37, "X") || "").trim(),
-      worksheetName: String(excelConn.worksheetName || mCell(38, "X") || "").trim(),
-      range: String(excelConn.range || mCell(39, "X") || "").trim(),
-      columnRow: String(excelConn.columnRow || mCell(40, "X") || "").trim(),
-      keyHeaders: String(excelConn.keyHeaders || mCell(41, "X") || "").trim(),
+      azureTenantId: String(excelConn.azureTenantId || "").trim(),
+      azureClientId: String(excelConn.azureClientId || "").trim(),
+      hasAzureClientSecret: Boolean(excelConn.hasAzureClientSecret),
+      azureClientSecret: "",
+      driveId: String(excelConn.driveId || "").trim(),
+      fileId: String(excelConn.fileId || "").trim(),
+      worksheetName: String(excelConn.worksheetName || "").trim(),
+      range: String(excelConn.range || "").trim(),
+      columnRow: String(excelConn.columnRow || "").trim(),
+      keyHeaders: String(excelConn.keyHeaders || "").trim(),
     },
     ad2: String(crmRow2[29] ?? "").trim(),
     dfcHeaders,
@@ -2361,51 +2399,23 @@ export async function saveSpreadsheetCrmIntegrationDirect(
 
   await upsertTenantKeyInfo(ctx, typedPatch, { supabase: sb });
 
-  const syncCfg = await resolveMasterSyncConfigRow_(sb, ctx.clientId).catch(() => null);
-  if (syncCfg) {
+  const syncCfg = setDefaultAd2 ? await resolveMasterSyncConfigRow_(sb, ctx.clientId).catch(() => null) : null;
+  if (syncCfg && setDefaultAd2 && syncCfg.crm_list_config && typeof syncCfg.crm_list_config === "object") {
     const syncUpdate = {};
-    if (Array.isArray(syncCfg.master_key_info_grid)) {
-      const grid = clone2DGrid_(syncCfg.master_key_info_grid);
-      if (crmTool !== undefined) setGridCell1_(grid, 8, "Q", String(crmTool ?? "").trim() || "None");
-      if (googleSheet && typeof googleSheet === "object") {
-        if (googleSheet.url !== undefined) setGridCell1_(grid, 11, "X", String(googleSheet.url ?? "").trim());
-        if (googleSheet.tab !== undefined) setGridCell1_(grid, 12, "X", String(googleSheet.tab ?? "").trim());
-        if (googleSheet.keyHeaders !== undefined) setGridCell1_(grid, 13, "X", String(googleSheet.keyHeaders ?? "").trim());
-        if (googleSheet.headerRow !== undefined) setGridCell1_(grid, 14, "X", String(googleSheet.headerRow ?? "").trim());
-        if (googleSheet.clearLegacyX15) setGridCell1_(grid, 15, "X", "");
-      }
-      if (excel && typeof excel === "object") {
-        if (excel.azureTenantId !== undefined) setGridCell1_(grid, 33, "X", String(excel.azureTenantId ?? "").trim());
-        if (excel.azureClientId !== undefined) setGridCell1_(grid, 34, "X", String(excel.azureClientId ?? "").trim());
-        if (excel.driveId !== undefined) setGridCell1_(grid, 36, "X", String(excel.driveId ?? "").trim());
-        if (excel.fileId !== undefined) setGridCell1_(grid, 37, "X", String(excel.fileId ?? "").trim());
-        if (excel.worksheetName !== undefined) setGridCell1_(grid, 38, "X", String(excel.worksheetName ?? "").trim());
-        if (excel.range !== undefined) setGridCell1_(grid, 39, "X", String(excel.range ?? "").trim());
-        if (excel.columnRow !== undefined) setGridCell1_(grid, 40, "X", String(excel.columnRow ?? "").trim());
-        if (excel.keyHeaders !== undefined) setGridCell1_(grid, 41, "X", String(excel.keyHeaders ?? "").trim());
-      }
-      syncUpdate.master_key_info_grid = grid;
-    }
-
-    if (setDefaultAd2 && syncCfg.crm_list_config && typeof syncCfg.crm_list_config === "object") {
-      const nextCrmListCfg = structuredClone(syncCfg.crm_list_config);
-      if (!Array.isArray(nextCrmListCfg.headerRows)) nextCrmListCfg.headerRows = [[], []];
-      while (nextCrmListCfg.headerRows.length < 2) nextCrmListCfg.headerRows.push([]);
-      if (!Array.isArray(nextCrmListCfg.headerRows[1])) nextCrmListCfg.headerRows[1] = [];
-      while (nextCrmListCfg.headerRows[1].length <= 29) nextCrmListCfg.headerRows[1].push("");
-      nextCrmListCfg.headerRows[1][29] = "System ID (Do Not Edit)";
-      syncUpdate.crm_list_config = nextCrmListCfg;
-    }
-
-    if (Object.keys(syncUpdate).length > 0) {
-      syncUpdate.updated_at = new Date().toISOString();
-      const { error: syncErr } = await sb
-        .from("pulse_master_sync_configs")
-        .update(syncUpdate)
-        .eq("client_id", ctx.clientId);
-      if (syncErr) {
-        throw new Error(`saveSpreadsheetCrmIntegrationDirect master sync update failed: ${syncErr.message}`);
-      }
+    const nextCrmListCfg = structuredClone(syncCfg.crm_list_config);
+    if (!Array.isArray(nextCrmListCfg.headerRows)) nextCrmListCfg.headerRows = [[], []];
+    while (nextCrmListCfg.headerRows.length < 2) nextCrmListCfg.headerRows.push([]);
+    if (!Array.isArray(nextCrmListCfg.headerRows[1])) nextCrmListCfg.headerRows[1] = [];
+    while (nextCrmListCfg.headerRows[1].length <= 29) nextCrmListCfg.headerRows[1].push("");
+    nextCrmListCfg.headerRows[1][29] = "System ID (Do Not Edit)";
+    syncUpdate.crm_list_config = nextCrmListCfg;
+    syncUpdate.updated_at = new Date().toISOString();
+    const { error: syncErr } = await sb
+      .from("pulse_master_sync_configs")
+      .update(syncUpdate)
+      .eq("client_id", ctx.clientId);
+    if (syncErr) {
+      throw new Error(`saveSpreadsheetCrmIntegrationDirect master sync update failed: ${syncErr.message}`);
     }
   }
 
@@ -2453,23 +2463,6 @@ export async function clearSpreadsheetCrmIntegrationDirect(
   }
 
   await upsertTenantKeyInfo(ctx, { crm_connection_config: nextConn }, { supabase: sb });
-
-  const syncCfg = await resolveMasterSyncConfigRow_(sb, ctx.clientId).catch(() => null);
-  if (syncCfg && Array.isArray(syncCfg.master_key_info_grid)) {
-    const grid = clone2DGrid_(syncCfg.master_key_info_grid);
-    if (isExcel) {
-      for (let r1 = 33; r1 <= 41; r1++) setGridCell1_(grid, r1, "X", "");
-    } else {
-      for (let r1 = 11; r1 <= 15; r1++) setGridCell1_(grid, r1, "X", "");
-    }
-    const { error: syncErr } = await sb
-      .from("pulse_master_sync_configs")
-      .update({ master_key_info_grid: grid, updated_at: new Date().toISOString() })
-      .eq("client_id", ctx.clientId);
-    if (syncErr) {
-      throw new Error(`clearSpreadsheetCrmIntegrationDirect master grid update failed: ${syncErr.message}`);
-    }
-  }
 
   invalidateTenantKeyInfoCache(ctx.clientName, ctx.clientId);
   return { ok: true };

@@ -34,7 +34,11 @@ const {
   VALID_STAGE3_AUTOMATOR_MODES,
   resolveStage3AutomatorMode_,
 } = await import("../../services/masterEngineService.js");
-const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+const {
+  extractTypedKeyInfoFromGrids,
+  invalidateTenantKeyInfoCache,
+  patchMasterGridsFromTenantKeyInfo,
+} = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
@@ -316,8 +320,6 @@ function makeStage3StrictHarness(fixture, { sheetBridgeMode = "off", stage3Mode 
 
   tables.clients = (tables.clients || []).map((c) => ({
     ...c,
-    sheet_bridge_mode: sheetBridgeMode,
-    stage3_automator_mode: stage3Mode,
     metadata: {
       ...(c.metadata || {}),
       stage1_read_mode: "pure_entity",
@@ -328,13 +330,29 @@ function makeStage3StrictHarness(fixture, { sheetBridgeMode = "off", stage3Mode 
   }));
   tables.pulse_client_tab_blueprints = [];
 
+  if (tables.tenant_key_info?.[0]) {
+    const prevTki = tables.tenant_key_info[0];
+    const extracted = extractTypedKeyInfoFromGrids({
+      clientId: fixture.clientId,
+      clientName: fixture.clientName,
+      normalizedKey: prevTki.normalized_key,
+      masterKeyInfoGrid: seeds.keyInfo,
+      dataChgAlertGrid: seeds.alert,
+      existingTenantKeyInfo: prevTki,
+    });
+    tables.tenant_key_info[0] = {
+      ...extracted,
+      ...(prevTki.standard_charge_out_rate ? { standard_charge_out_rate: prevTki.standard_charge_out_rate } : {}),
+      ...(prevTki.contractor_day_rate ? { contractor_day_rate: prevTki.contractor_day_rate } : {}),
+      ...(prevTki.job_costing_style && prevTki.job_costing_style !== "Standard" ? { job_costing_style: prevTki.job_costing_style } : {}),
+    };
+  }
+
   if (!tables.pulse_master_sync_configs || tables.pulse_master_sync_configs.length === 0) {
     tables.pulse_master_sync_configs = [
       {
         client_id: fixture.clientId,
         client_name: fixture.clientName,
-        master_key_info_grid: seeds.keyInfo,
-        data_chg_alert_grid: seeds.alert,
         inv_headers: seeds.invHeaders,
         inv_app_list_meta: { headerRows: seeds.invAppRows.slice(0, 3), dashHeaderRows: seeds.invDashRows },
         inv_comp_controls: { headerRows: seeds.invComp.slice(0, 5) },
@@ -777,14 +795,13 @@ test("S3.4 3B pure Invoice automator: B47 stale vs overdue split, part-paid spli
     includeOutgoings: false,
     includeMasterTables: ["invoices"],
   });
-  const monthlyAlertGrid = Array.from({ length: 55 }, (_, r) => {
-    const srcRow = slotRepo.masterBundle?.config?.data_chg_alert_grid?.[r];
-    return Array.isArray(srcRow) ? [...srcRow] : [];
-  });
+  const projectedSlot = patchMasterGridsFromTenantKeyInfo(slotRepo.tenantKeyInfo);
+  const monthlyAlertGrid = (projectedSlot.dataChgAlertGrid || []).map((r) => (Array.isArray(r) ? [...r] : []));
+  while (monthlyAlertGrid.length <= 54) monthlyAlertGrid.push([]);
   monthlyAlertGrid[49][1] = "Even-Split"; // B50 -> Even-Split so all 4 slots (offset 0 & 1) update in-place
   const multiSlotRes = auditInvoiceGapsOnRepo(slotRepo, {
     alertGrid: monthlyAlertGrid,
-    keyInfoGrid: slotRepo.masterBundle?.config?.master_key_info_grid || [],
+    keyInfoGrid: projectedSlot.masterKeyInfoGrid || [],
     nowDate: fixedNow,
   });
   assert.equal(multiSlotRes.count, 4);
@@ -957,13 +974,18 @@ test("S3.6 3D pure CRM automator: Pipeline update + copy to Confirmed + linked-i
   ];
   const harness = makeStage3StrictHarness(fixture, { sheetBridgeMode: "off", stage3Mode: "pure_entity" });
   const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
-  // Enable copy pipeline won -> confirmed in DataChgAlert!B82
-  const cfgRow = harness.supabase.__getRows("pulse_master_sync_configs")[0];
-  cfgRow.data_chg_alert_grid[81][1] = "Yes";
+  // Enable copy pipeline won -> confirmed in tenant_key_info.automation_config
+  const tkiRow = harness.supabase.__getRows("tenant_key_info")[0];
   await harness.supabase
-    .from("pulse_master_sync_configs")
-    .update({ data_chg_alert_grid: cfgRow.data_chg_alert_grid })
+    .from("tenant_key_info")
+    .update({
+      automation_config: {
+        ...(tkiRow.automation_config || {}),
+        crm: { ...(tkiRow.automation_config?.crm || {}), copyWonToConfirmed: "Yes" },
+      },
+    })
     .eq("client_id", fixture.clientId);
+  invalidateTenantKeyInfoCache(fixture.clientId);
 
   const fixedNow = new Date("2026-12-07T08:00:00.000Z");
   const crmRes = await runPureCrmSequenceDirect(ctx, { dryRun: false, skipPull: true, nowDate: fixedNow });
@@ -976,13 +998,12 @@ test("S3.6 3D pure CRM automator: Pipeline update + copy to Confirmed + linked-i
   const gammaConf = jobs.find((j) => j.project_code === "P9-NEW-PIPE" && j.tab_type === "confirmed");
   assert.ok(gammaConf, "Created won job P9-NEW-PIPE in Confirmed");
 
-  // Switch Q9 = Pipeline to verify InstantConfirmed creates Pipeline + Confirmed together
-  const kiPipe = [...cfgRow.master_key_info_grid];
-  kiPipe[8][16] = "Pipeline";
+  // Switch crm_drives = Pipeline to verify InstantConfirmed creates Pipeline + Confirmed together
   await harness.supabase
-    .from("pulse_master_sync_configs")
-    .update({ master_key_info_grid: kiPipe })
+    .from("tenant_key_info")
+    .update({ crm_drives: "Pipeline" })
     .eq("client_id", fixture.clientId);
+  invalidateTenantKeyInfoCache(fixture.clientId);
   const instDeal = {
     id: makeSyntheticUuid(9952),
     client_id: fixture.clientId,
@@ -1130,16 +1151,23 @@ test("S3.6b 3D pure CRM automator updates PLACE-INV placeholders on date shifts 
 
   const harness = makeStage3StrictHarness(fixture, { sheetBridgeMode: "off", stage3Mode: "pure_entity" });
   const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
-  const cfgRow = harness.supabase.__getRows("pulse_master_sync_configs")[0];
-  cfgRow.data_chg_alert_grid[49][1] = "50-50"; // B50
-  cfgRow.data_chg_alert_grid[50][1] = 28;      // B51
-  cfgRow.data_chg_alert_grid[51][1] = 30;      // B52
-  const kiFwd = [...cfgRow.master_key_info_grid];
-  kiFwd[8][16] = "Pipeline"; // Q9
+  const tkiFwdRow = harness.supabase.__getRows("tenant_key_info")[0];
   await harness.supabase
-    .from("pulse_master_sync_configs")
-    .update({ data_chg_alert_grid: cfgRow.data_chg_alert_grid, master_key_info_grid: kiFwd })
+    .from("tenant_key_info")
+    .update({
+      crm_drives: "Pipeline",
+      automation_config: {
+        ...(tkiFwdRow.automation_config || {}),
+        invoices: {
+          ...(tkiFwdRow.automation_config?.invoices || {}),
+          retainerSplitMethod: "50-50",
+          defaultRetainerInvoiceDate: "28",
+          defaultDaysToPay: "30",
+        },
+      },
+    })
     .eq("client_id", fixture.clientId);
+  invalidateTenantKeyInfoCache(fixture.clientId);
 
   const fixedNow = new Date("2026-12-07T14:30:00.000Z");
   const fwdRes = await runPureCrmSequenceDirect(ctx, { dryRun: false, skipPull: true, nowDate: fixedNow });
@@ -1180,9 +1208,10 @@ test("S3.6b 3D pure CRM automator updates PLACE-INV placeholders on date shifts 
     .update({ send_date: "25-Dec-26", raw_cells: [27500, "PLACE-INV-Nov-26-3039", "25-Dec-26", 30, "", 0, ""] })
     .eq("id", makeSyntheticUuid(9980));
   const pastRepo = await loadPureAutomatorRepo(ctx, { includeConfirmed: false, includePipeline: true, includeOutgoings: false, includeMasterTables: [] });
+  const projectedPast = patchMasterGridsFromTenantKeyInfo(pastRepo.tenantKeyInfo);
   auditInvoiceGapsOnRepo(pastRepo, {
-    alertGrid: cfgRow.data_chg_alert_grid,
-    keyInfoGrid: kiFwd,
+    alertGrid: projectedPast.dataChgAlertGrid,
+    keyInfoGrid: projectedPast.masterKeyInfoGrid,
     nowDate: fixedNow,
     pushDays: 10,
   });
@@ -1456,13 +1485,21 @@ test("S3.8 3C compacts multi-row expense slots, shrinks empty trailing rows, and
 
   const harness = makeStage3StrictHarness(fixture, { sheetBridgeMode: "off", stage3Mode: "pure_entity" });
   const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
-  const seeds = makeMasterSeedGrids();
-  seeds.alert[104][1] = "100 at end";
-  seeds.alert[105][1] = 28;
+  const tkiGapRow = harness.supabase.__getRows("tenant_key_info")[0];
   await harness.supabase
-    .from("pulse_master_sync_configs")
-    .update({ data_chg_alert_grid: seeds.alert })
+    .from("tenant_key_info")
+    .update({
+      automation_config: {
+        ...(tkiGapRow.automation_config || {}),
+        expenses: {
+          ...(tkiGapRow.automation_config?.expenses || {}),
+          placeExpSplitMethod: "100 at end",
+          defaultPaymentDayOfMonth: "28",
+        },
+      },
+    })
     .eq("client_id", fixture.clientId);
+  invalidateTenantKeyInfoCache(fixture.clientId);
 
   const fixedNow = new Date("2026-12-07T08:00:00.000Z");
   const auditRes = await runPureAuditAllOutgoingsGapsDirect(ctx, { dryRun: false, nowDate: fixedNow });

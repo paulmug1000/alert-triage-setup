@@ -518,6 +518,37 @@ function scanSupabaseChains(src, relPath, { schema, enforcePaginationAndColumns 
     }
   }
 
+  // Check 5: Indirect pagination helper calls (`fetchAllPaginated(sb, "table", "cols")`, etc.)
+  const helperRe = /\b(?:fetchAllPaginated|fetchPaginated|fetchPaginatedRows_|fetchPaginatedInputTable_|fetchPaginatedTableForClient_|fetchSingleByClientId|fetchPaginatedByClientId)\s*\(\s*[A-Za-z_$][A-Za-z0-9_$]*\s*,\s*(["'`])([a-z0-9_]+)\1\s*,\s*(["'`])([^"'`]+)\3/gi;
+  let hm;
+  while ((hm = helperRe.exec(src)) !== null) {
+    const tableLiteral = hm[2];
+    const tableName = tableLiteral.toLowerCase();
+    const colsRaw = hm[4];
+    const helperLine = getLineNumber(src, hm.index);
+    if (RETIRED_TABLES.has(tableName)) {
+      violations.push({
+        rule: "RETIRED_TABLE",
+        file: relPath,
+        line: helperLine,
+        message: `Access to retired Phase-4 table "${tableLiteral}" via pagination helper is forbidden.`,
+      });
+      continue;
+    }
+    const tableCols = schema.tables.get(tableName);
+    if (!tableCols) continue;
+    for (const col of parseSelectColumnNames(colsRaw)) {
+      if (!tableCols.has(col)) {
+        violations.push({
+          rule: "UNKNOWN_COLUMN",
+          file: relPath,
+          line: helperLine,
+          message: `Pagination helper on "${tableLiteral}" selects unknown column "${col}".`,
+        });
+      }
+    }
+  }
+
   return violations;
 }
 

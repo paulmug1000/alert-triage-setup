@@ -2673,15 +2673,15 @@ export async function autoReconcileClientBankTransactions({
         const sb = getSupabaseAdmin();
         const { data: sbClients, error: sbErr } = await sb
           .from("clients")
-          .select("client_name, normalized_key, master_mode, master_sheet_id, master_sheet_url, recon_sheet_id, recon_sheet_url");
+          .select("client_name, normalized_key, master_sheet_id, recon_sheet_id");
         if (!sbErr && Array.isArray(sbClients)) {
           const match = sbClients.find(c => {
             const cName = String(c.client_name || "").trim().toLowerCase();
             const nKey = String(c.normalized_key || cName.replace(/[^a-z0-9_-]/g, "_")).trim();
             const mId =
-              extractSheetIdFromUrl(c.master_sheet_url || c.master_sheet_id) ||
+              extractSheetIdFromUrl(c.master_sheet_id) ||
               String(c.master_sheet_id || "").trim() ||
-              (c.master_mode === "supabase" && nKey ? `sb-master-${nKey}` : "");
+              (nKey ? `sb-master-${nKey}` : "");
             if (cleanMasterId && mId === cleanMasterId) return true;
             if (resolvedClient && cName === resolvedClient.toLowerCase().trim()) return true;
             return false;
@@ -2691,15 +2691,15 @@ export async function autoReconcileClientBankTransactions({
             if (!resolvedClient) resolvedClient = String(match.client_name || "").trim();
             if (!cleanMasterId) {
               cleanMasterId =
-                extractSheetIdFromUrl(match.master_sheet_url || match.master_sheet_id) ||
+                extractSheetIdFromUrl(match.master_sheet_id) ||
                 String(match.master_sheet_id || "").trim() ||
-                (match.master_mode === "supabase" && nKey ? `sb-master-${nKey}` : "");
+                (nKey ? `sb-master-${nKey}` : "");
             }
             if (!cleanReconId) {
               cleanReconId =
-                extractSheetIdFromUrl(match.recon_sheet_url || match.recon_sheet_id) ||
+                extractSheetIdFromUrl(match.recon_sheet_id) ||
                 String(match.recon_sheet_id || "").trim() ||
-                (match.master_mode === "supabase" && nKey ? `sb-recon-${nKey}` : "");
+                (nKey ? `sb-recon-${nKey}` : "");
             }
             resolvedFromSupa = Boolean(resolvedClient && cleanMasterId);
           }

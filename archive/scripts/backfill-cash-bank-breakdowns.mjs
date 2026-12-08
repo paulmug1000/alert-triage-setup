@@ -365,7 +365,7 @@ async function main() {
 
   const { data: allClients, error } = await sb
     .from("clients")
-    .select("client_name, status, client_mode, grid_storage_retired, master_sheet_id, client_sheet_id, metadata")
+    .select("client_name, status, master_sheet_id, client_sheet_id, metadata")
     .order("client_name", { ascending: true });
 
   if (error) throw new Error(`Failed to fetch clients: ${error.message}`);

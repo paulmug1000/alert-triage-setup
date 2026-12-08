@@ -48,7 +48,6 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import {
   invalidateTenantKeyInfoCache,
   loadTenantKeyInfo,
-  patchMasterGridsFromTenantKeyInfo,
   projectTenantKeyInfoToClientKeyInfoGrid,
   upsertTenantKeyInfo,
 } from "./tenantKeyInfoService.js";
@@ -945,7 +944,7 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
       loadTenantKeyInfo(sbCtx.clientId),
       supabase
         .from("pulse_master_sync_configs")
-        .select("master_year0_data_grid, master_key_info_grid")
+        .select("master_year0_data_grid")
         .eq("client_id", sbCtx.clientId)
         .maybeSingle(),
       supabase
@@ -962,16 +961,13 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
     ]);
 
     const syncCfg = syncRes?.error ? null : syncRes?.data || null;
-    const mki = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
-    startDate = parseYear0Date(tki?.fy_start_date || mki[1]?.[1]);
-    if (!startDate) throw new Error("A valid start date is required in KeyInfo!B2.");
-    splitDelivery = String(tki?.use_gross_profit_method || mki[15]?.[1] || "Yes").trim().toLowerCase() !== "no";
-    currency = String(tki?.primary_currency || mki[16]?.[1] || "GBP").trim() || "GBP";
+    startDate = parseYear0Date(tki?.fy_start_date);
+    if (!startDate) throw new Error("A valid start date is required in tenant KeyInfo.");
+    splitDelivery = String(tki?.use_gross_profit_method || "Yes").trim().toLowerCase() !== "no";
+    currency = String(tki?.primary_currency || "GBP").trim() || "GBP";
     cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
 
-    const rawContractors = Array.isArray(tki?.contractor_categories) && tki.contractor_categories.length > 0
-      ? tki.contractor_categories
-      : mki.slice(3, 40).map((r) => r?.[45]).filter(Boolean);
+    const rawContractors = Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : [];
     trackedRawList = rawContractors.map((v) => String(v || "").trim()).filter(Boolean);
 
     const accMap = tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
@@ -990,9 +986,9 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
       ignore: cleanArr(accMap.ignore),
     };
     const allMappedLower = new Set(Object.values(mappedSections).flat().map((x) => x.toLowerCase()));
-    const beList = Array.isArray(tki?.pl_categories) && tki.pl_categories.length > 0
+    const beList = Array.isArray(tki?.pl_categories)
       ? tki.pl_categories.map((v) => String(v || "").trim()).filter(Boolean)
-      : mki.slice(1, 502).map((r) => String(r?.[56] || "").trim()).filter(Boolean);
+      : [];
     for (const cat of beList) {
       if (!allMappedLower.has(cat.toLowerCase()) && !overheadsCats.includes(cat)) {
         overheadsCats.push(cat);
@@ -1022,9 +1018,6 @@ export async function pullAndBuildStarterPlData({ clientName, masterSheetId }) {
 
     const projClientKi = projectTenantKeyInfoToClientKeyInfoGrid(tki || {});
     keyInfoTaxGrid = projClientKi.slice(76, 105).map((r) => (r || []).slice(0, 20));
-    if (!keyInfoTaxGrid.length && mki.length > 76) {
-      keyInfoTaxGrid = mki.slice(76, 105).map((r) => (r || []).slice(0, 20));
-    }
     taxTable = tki?.payroll_tax_tables && Object.keys(tki.payroll_tax_tables).length > 0
       ? parseKeyInfoTaxTable({ paramsByPrefix: tki.payroll_tax_tables })
       : parseKeyInfoTaxTable(keyInfoTaxGrid);
@@ -2490,14 +2483,7 @@ export async function assignStarterPlCategoryMapping({
     const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
     if (!supabase) throw new Error("Supabase admin client unavailable.");
 
-    const [tki, syncRes] = await Promise.all([
-      loadTenantKeyInfo(sbCtx.clientId),
-      supabase
-        .from("pulse_master_sync_configs")
-        .select("master_key_info_grid")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle(),
-    ]);
+    const tki = await loadTenantKeyInfo(sbCtx.clientId);
 
     const tkiKey = STARTER_PL_SECTION_TKI_KEY[targetSection];
     const prevMap =
@@ -2530,7 +2516,7 @@ export async function assignStarterPlCategoryMapping({
       const il = item.toLowerCase();
       return il === cleanLower || il === rawLower;
     });
-    const maxCap = targetConfig.fallbackEnd - targetConfig.fallbackStart + 1;
+    const maxCap = 500;
     let targetBaRow = -1;
     if (existingIdx !== -1) {
       targetBaRow = targetConfig.fallbackStart + existingIdx;
@@ -2545,21 +2531,6 @@ export async function assignStarterPlCategoryMapping({
     await upsertTenantKeyInfo(sbCtx, {
       accounting_category_mappings: nextMap,
     }, { supabase });
-    const nextTki = { ...(tki || {}), accounting_category_mappings: nextMap };
-    const { masterKeyInfoGrid: patchedKeyInfo } = patchMasterGridsFromTenantKeyInfo(nextTki, {
-      masterKeyInfoGrid: syncRes?.data?.master_key_info_grid || [],
-    });
-    await supabase
-      .from("pulse_master_sync_configs")
-      .upsert(
-        {
-          client_id: sbCtx.clientId,
-          client_name: resolvedName,
-          master_key_info_grid: patchedKeyInfo,
-          updated_at: new Date().toISOString(),
-        },
-        { onConflict: "client_id" }
-      );
 
     invalidateTenantKeyInfoCache(sbCtx.clientId);
     invalidateClientRelationalMasterCache(resolvedName);

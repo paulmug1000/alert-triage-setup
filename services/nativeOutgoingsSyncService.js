@@ -10,10 +10,6 @@
  * ============================================================================
  */
 
-import fs from "fs";
-import path from "path";
-import { getSupabaseAdmin } from "./supabaseClient.js";
-import { invalidateMasterEngineCache } from "./masterEngineService.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
 import {
   serialToDate,
@@ -67,127 +63,21 @@ const MONTH_MAP_3 = {
   dec: 11,
 };
 
-let _cachedMigration0027Sql = null;
-let _schema7eCache = { checkedAt: 0, status: null };
-
-// ============================================================================
-// 1. SCHEMA, OVERVIEW & MODE MANAGEMENT (Migration 0027)
-// ============================================================================
-
-export function readMigration0027Sql() {
-  if (_cachedMigration0027Sql !== null) return _cachedMigration0027Sql;
-  try {
-    const p = path.resolve(process.cwd(), "supabase/migrations/0027_phase7e_native_automator.sql");
-    _cachedMigration0027Sql = fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "";
-  } catch {
-    _cachedMigration0027Sql = "";
-  }
-  return _cachedMigration0027Sql;
-}
-
-export async function checkPhase7eAutomatorSchemaStatus({ forceRefresh = false } = {}) {
-  const now = Date.now();
-  if (!forceRefresh && _schema7eCache.status && now - _schema7eCache.checkedAt < 15000) {
-    return _schema7eCache.status;
-  }
-
-  const migrationSql = readMigration0027Sql();
-  const supabase = getSupabaseAdmin();
-  if (!supabase) {
-    return { schemaReady: false, modeColReady: false, migrationSql, error: "Supabase is not configured." };
-  }
-
-  const { error } = await supabase.from("clients").select("automator_exec_mode").limit(1);
-  const modeColReady = !error;
-  const status = {
-    schemaReady: modeColReady,
-    modeColReady,
-    migrationSql,
-    error: error ? error.message : null,
-  };
-  _schema7eCache = { checkedAt: now, status };
-  return status;
+export async function checkPhase7eAutomatorSchemaStatus() {
+  return { schemaReady: true, modeColReady: true, gasVmRetired: true, retired: true, migrationSql: "", error: null };
 }
 
 export async function getPhase7eAutomatorOverviewStats() {
-  const schema = await checkPhase7eAutomatorSchemaStatus();
-  if (!schema.schemaReady) {
-    return {
-      ...schema,
-      clientsOnNative: 0,
-      clientsOnShadow: 0,
-      clientsOnGasVm: 0,
-      phase7eModulesReady: [...PHASE7E_MODULES_READY],
-    };
-  }
-
-  const supabase = getSupabaseAdmin();
-  const { data: rows, error } = await supabase.from("clients").select("automator_exec_mode");
-  if (error) {
-    return {
-      ...schema,
-      clientsOnNative: 0,
-      clientsOnShadow: 0,
-      clientsOnGasVm: 0,
-      phase7eModulesReady: [...PHASE7E_MODULES_READY],
-      error: error.message,
-    };
-  }
-
-  let clientsOnNative = 0;
-  let clientsOnShadow = 0;
-  let clientsOnGasVm = 0;
-  for (const r of rows || []) {
-    const m = String(r.automator_exec_mode || "native").trim().toLowerCase();
-    if (m === "native") clientsOnNative++;
-    else if (m === "shadow") clientsOnShadow++;
-    else clientsOnGasVm++;
-  }
-
   return {
-    ...schema,
+    schemaReady: true,
+    modeColReady: true,
     gasVmRetired: true,
-    clientsOnNative,
-    clientsOnShadow,
-    clientsOnGasVm,
+    retired: true,
+    clientsOnNative: 0,
+    clientsOnShadow: 0,
+    clientsOnGasVm: 0,
     phase7eModulesReady: [...PHASE7E_MODULES_READY],
   };
-}
-
-export async function setClientAutomatorExecMode(clientName, mode) {
-  const cleanMode = String(mode || "").trim().toLowerCase();
-  if (!VALID_AUTOMATOR_EXEC_MODES.includes(cleanMode)) {
-    throw new Error(`Invalid automatorExecMode "${mode}". Legacy GAS VM was decommissioned in Phase 7E-5; only 'native' is supported.`);
-  }
-
-  const schema = await checkPhase7eAutomatorSchemaStatus({ forceRefresh: true });
-  if (!schema.schemaReady) {
-    throw new Error("Migration 0027 (0027_phase7e_native_automator.sql) must be applied in Supabase SQL Editor first.");
-  }
-
-  const supabase = getSupabaseAdmin();
-  const { data: cl, error: fErr } = await supabase
-    .from("clients")
-    .select("id, client_name, metadata")
-    .eq("client_name", clientName)
-    .maybeSingle();
-  if (fErr || !cl) throw new Error(fErr?.message || `Client "${clientName}" not found.`);
-
-  const prevMeta = cl.metadata && typeof cl.metadata === "object" ? cl.metadata : {};
-  const { error: updErr } = await supabase
-    .from("clients")
-    .update({
-      automator_exec_mode: cleanMode,
-      metadata: {
-        ...prevMeta,
-        automator_exec_mode: cleanMode,
-      },
-    })
-    .eq("id", cl.id);
-  if (updErr) throw new Error(`Failed updating automator_exec_mode: ${updErr.message}`);
-
-  invalidateMasterEngineCache(cl.client_name, null, null, { invalidateSheetContext: true });
-  return { success: true, clientName: cl.client_name, automatorExecMode: cleanMode };
 }
 
 // ============================================================================
@@ -935,6 +825,7 @@ export function computeQuarantineUnmappedPLCategories_({
   plFromAppGrid = [],
   plCompGrid = [],
   keyInfoGrid = [],
+  tenantKeyInfo = null,
   outgoingsValues = [],
   knownNormCats = null,
 } = {}) {
@@ -980,8 +871,23 @@ export function computeQuarantineUnmappedPLCategories_({
     addKnown(plCompGrid[r]?.[1]);
   }
 
-  // KeyInfo!AT4:AT40 (col idx 45) & KeyInfo!BA2:BA180 (col idx 52)
-  if (Array.isArray(keyInfoGrid)) {
+  // Prefer full typed tenantKeyInfo category arrays (<=500 items); fallback to legacy KeyInfo slices
+  if (tenantKeyInfo && typeof tenantKeyInfo === "object") {
+    if (Array.isArray(tenantKeyInfo.contractor_categories)) {
+      for (const c of tenantKeyInfo.contractor_categories) addKnown(c);
+    }
+    if (Array.isArray(tenantKeyInfo.passthrough_categories)) {
+      for (const p of tenantKeyInfo.passthrough_categories) addKnown(p);
+    }
+    const accMap = tenantKeyInfo.accounting_category_mappings;
+    if (accMap && typeof accMap === "object") {
+      for (const arr of Object.values(accMap)) {
+        if (Array.isArray(arr)) {
+          for (const item of arr) addKnown(item);
+        }
+      }
+    }
+  } else if (Array.isArray(keyInfoGrid)) {
     for (let r = 3; r <= 39 && r < keyInfoGrid.length; r++) {
       addKnown(keyInfoGrid[r]?.[45]);
     }
@@ -1543,6 +1449,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
   plCompGrid = [],
   plFromAppGrid = [],
   keyInfoGrid = [],
+  tenantKeyInfo = null,
   reconTabsMap = {},
   expenseRows = [],
   storedFingerprints = {},
@@ -1589,12 +1496,26 @@ export async function computeExpenseTransactionBreakdownEdits_({
     labelEdits.push({ row1: 305, col1: 1, value: "Actual VAT on expenses (Accrual basis)", style: "boldLabel" });
   }
 
-  // KeyInfo!AT4:AT40 contractor exclusions (rows 3..39, col 45)
+  // Contractor & pass-through exclusions (prefer full typed tenantKeyInfo; fallback KeyInfo!AT4:AT40)
   const rawTargets = [];
-  for (let r = 3; r <= 39; r++) {
-    const val = keyInfoGrid?.[r]?.[45];
-    if (val !== undefined && val !== null && String(val).trim() !== "") {
-      rawTargets.push(String(val));
+  if (
+    tenantKeyInfo &&
+    (Array.isArray(tenantKeyInfo.contractor_categories) || Array.isArray(tenantKeyInfo.passthrough_categories))
+  ) {
+    for (const v of [
+      ...(Array.isArray(tenantKeyInfo.contractor_categories) ? tenantKeyInfo.contractor_categories : []),
+      ...(Array.isArray(tenantKeyInfo.passthrough_categories) ? tenantKeyInfo.passthrough_categories : []),
+    ]) {
+      if (v !== undefined && v !== null && String(v).trim() !== "") {
+        rawTargets.push(String(v));
+      }
+    }
+  } else {
+    for (let r = 3; r <= 39; r++) {
+      const val = keyInfoGrid?.[r]?.[45];
+      if (val !== undefined && val !== null && String(val).trim() !== "") {
+        rawTargets.push(String(val));
+      }
     }
   }
   const contractorCodes = rawTargets.filter(String).map((s) => s.split(" - ")[0].trim());
@@ -1716,6 +1637,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         plFromAppGrid,
         plCompGrid: plCompData,
         keyInfoGrid,
+        tenantKeyInfo,
         outgoingsValues: nextOutgoingsValues,
         knownNormCats,
       });
@@ -2476,6 +2398,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
         plFromAppGrid: freshPlRows,
         plCompGrid: plCompData,
         keyInfoGrid,
+        tenantKeyInfo,
         outgoingsValues: nextOutgoingsValues,
         knownNormCats,
       });

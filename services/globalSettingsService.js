@@ -25,8 +25,6 @@ import {
   invalidateTenantKeyInfoCache,
   loadTenantKeyInfo,
   parsePercentOrDecimal,
-  patchMasterGridsFromTenantKeyInfo,
-  projectTenantKeyInfoToClientKeyInfoGrid,
   upsertTenantKeyInfo,
 } from "./tenantKeyInfoService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
@@ -255,7 +253,7 @@ export function normalizeStandardLeadSources(rawList, fallbackList = DEFAULT_STA
     if (seen.has(key)) continue;
     seen.add(key);
     out.push(cleaned);
-    if (out.length >= 60) break;
+    if (out.length >= 500) break;
   }
   return out;
 }
@@ -362,7 +360,7 @@ export async function getGlobalSettings({ supabase = null } = {}) {
       .maybeSingle(),
     sb
       .from("clients")
-      .select("id, client_name, status, master_mode, client_mode, master_sheet_id, client_sheet_id, phase9_calc_mode, metadata"),
+      .select("id, client_name, status, master_sheet_id, client_sheet_id, metadata"),
     sb
       .from("tenant_key_info")
       .select("client_id, client_name, payroll_tax_tables, standard_lead_sources, kpi_colour_rules, key_info_extra"),
@@ -528,7 +526,7 @@ export async function saveGlobalSettings({
   const { data: clientRows, error: clientsErr } = await sb
     .from("clients")
     .select(
-      "id, client_name, status, master_mode, client_mode, master_sheet_id, client_sheet_id, recon_sheet_id, phase9_calc_mode, master_compute_mode, comparison_exec_mode, metadata"
+      "id, client_name, status, master_sheet_id, client_sheet_id, recon_sheet_id, metadata"
     );
   if (clientsErr) {
     throw new Error(`Failed loading clients for propagation: ${clientsErr.message}`);
@@ -547,19 +545,7 @@ export async function saveGlobalSettings({
 
   for (const client of targetClients) {
     try {
-      const [tki, syncRes, finRes] = await Promise.all([
-        loadTenantKeyInfo(client.id, { bypassCache: true, supabase: sb }),
-        sb
-          .from("pulse_master_sync_configs")
-          .select("client_id, master_key_info_grid, data_chg_alert_grid")
-          .eq("client_id", client.id)
-          .maybeSingle(),
-        sb
-          .from("pulse_financial_configs")
-          .select("client_id, client_key_info_grid")
-          .eq("client_id", client.id)
-          .maybeSingle(),
-      ]);
+      const tki = await loadTenantKeyInfo(client.id, { bypassCache: true, supabase: sb });
 
       if (!tki) continue;
 
@@ -613,42 +599,6 @@ export async function saveGlobalSettings({
         { supabase: sb }
       );
 
-      const syncCfg = syncRes?.data || null;
-      const finCfg = finRes?.data || null;
-      const gridWrites = [];
-
-      if (syncCfg && Array.isArray(syncCfg.master_key_info_grid)) {
-        const { masterKeyInfoGrid } = patchMasterGridsFromTenantKeyInfo(nextTki, {
-          masterKeyInfoGrid: syncCfg.master_key_info_grid,
-          dataChgAlertGrid: syncCfg.data_chg_alert_grid,
-        });
-        gridWrites.push(
-          sb
-            .from("pulse_master_sync_configs")
-            .update({ master_key_info_grid: masterKeyInfoGrid, updated_at: nowIso })
-            .eq("client_id", client.id)
-        );
-      }
-
-      if (finCfg && Array.isArray(finCfg.client_key_info_grid)) {
-        const nextClientKiGrid = projectTenantKeyInfoToClientKeyInfoGrid(nextTki, finCfg.client_key_info_grid);
-        gridWrites.push(
-          sb
-            .from("pulse_financial_configs")
-            .update({ client_key_info_grid: nextClientKiGrid, updated_at: nowIso })
-            .eq("client_id", client.id)
-        );
-      }
-
-      if (gridWrites.length > 0) {
-        const writeResults = await Promise.all(gridWrites);
-        for (const wr of writeResults) {
-          if (wr?.error) {
-            console.warn(`⚠️ Grid patch warning during global settings propagation (${client.client_name}):`, wr.error.message);
-          }
-        }
-      }
-
       invalidateTenantKeyInfoCache(client.client_name, client.id);
       invalidateClientRelationalFinancialsCache(client.client_name);
       invalidateClientRelationalMasterCache(client.client_name);
@@ -667,10 +617,7 @@ export async function saveGlobalSettings({
         if (shouldUpdateKpi) propagation.kpiUpdatedClients++;
       }
 
-      const calcMode = String(client.phase9_calc_mode || client.metadata?.phase9_calc_mode || "")
-        .trim()
-        .toLowerCase();
-      if (taxChanged && client.master_mode === "supabase" && calcMode === "pure_relational") {
+      if (taxChanged) {
         recalcQueue.push(client);
       } else if (String(client.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live") {
         const { scheduleOutboundSheetBridgeSync } = await import("./clientSheetBridgeService.js");
@@ -705,20 +652,16 @@ export async function saveGlobalSettings({
           await import("./nativeMasterComparisonService.js")
             .then(async ({ invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons }) => {
               invalidateClientNativeMasterCompCache(client.client_name);
-              const mMode = String(client.master_compute_mode || client.metadata?.master_compute_mode || "").toLowerCase();
-              const cMode = String(client.comparison_exec_mode || client.metadata?.comparison_exec_mode || "").toLowerCase();
-              if (mMode === "native" || mMode === "shadow" || cMode === "relational") {
-                await computeAndPersistNativeMasterComparisons(
-                  {
-                    clientId: client.id,
-                    clientName: client.client_name,
-                    reconSheetId: client.recon_sheet_id || "",
-                    masterComputeMode: mMode,
-                    comparisonExecMode: cMode,
-                  },
-                  { domains: ["dir"], source: "db" }
-                ).catch(() => {});
-              }
+              await computeAndPersistNativeMasterComparisons(
+                {
+                  clientId: client.id,
+                  clientName: client.client_name,
+                  reconSheetId: client.recon_sheet_id || "",
+                  masterComputeMode: "native",
+                  comparisonExecMode: "relational",
+                },
+                { domains: ["dir"], source: "db" }
+              ).catch(() => {});
             })
             .catch(() => {});
           if (String(client.metadata?.sheet_bridge_mode || "").trim().toLowerCase() === "live") {

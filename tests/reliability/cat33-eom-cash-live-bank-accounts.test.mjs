@@ -40,32 +40,16 @@ test("Cat33: handleEomGetBankAccounts returns live tenant_key_info for Supabase 
     includeTabHeaders: false,
   });
   const secondClientId = makeSyntheticUuid(9701);
-  const thirdClientId = makeSyntheticUuid(9702);
 
-  fixture.tables.clients.push(
-    {
-      id: secondClientId,
-      client_name: "Empty Supa Client",
-      normalized_key: "empty_supa_client",
-      status: "live",
-      client_mode: "supabase",
-      master_mode: "supabase",
-      master_sheet_id: "master-empty-supa",
-      client_sheet_id: "client-empty-supa",
-      metadata: {},
-    },
-    {
-      id: thirdClientId,
-      client_name: "Legacy Sheet Client",
-      normalized_key: "legacy_sheet_client",
-      status: "live",
-      client_mode: "sheet",
-      master_mode: "sheet",
-      master_sheet_id: "master-legacy-sheet",
-      client_sheet_id: "client-legacy-sheet",
-      metadata: {},
-    }
-  );
+  fixture.tables.clients.push({
+    id: secondClientId,
+    client_name: "Empty Supa Client",
+    normalized_key: "empty_supa_client",
+    status: "live",
+    master_sheet_id: "master-empty-supa",
+    client_sheet_id: "client-empty-supa",
+    metadata: {},
+  });
 
   fixture.tables.tenant_key_info[0].tracked_bank_accounts = [
     "Starling Bank",

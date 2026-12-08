@@ -113,7 +113,7 @@ async function run() {
 
     const { data: allClients, error } = await sb
       .from("clients")
-      .select("id, client_name, status, client_mode, client_sheet_id, metadata")
+      .select("id, client_name, status, client_sheet_id, metadata")
       .order("client_name", { ascending: true });
     if (error) throw new Error(`Failed listing clients: ${error.message}`);
 

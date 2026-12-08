@@ -410,10 +410,7 @@ export async function checkPhase7bDirectWritesSchemaStatus() {
     return { configured: false, schemaReady: false, hasColumn: false, hasAllocatorRpc: false, migrationSql };
   }
   const supabase = getSupabaseAdmin();
-  const [colProbe, rpcProbe] = await Promise.all([
-    Promise.resolve(supabase.from("clients").select("jobs_write_mode").limit(1))
-      .then((r) => !r.error)
-      .catch(() => false),
+  const [rpcProbe] = await Promise.all([
     Promise.resolve(
       supabase.rpc("pulse_allocate_sheet_rows", {
         p_client_id: "00000000-0000-0000-0000-000000000000",
@@ -431,7 +428,7 @@ export async function checkPhase7bDirectWritesSchemaStatus() {
       .catch(() => false),
   ]);
 
-  const hasColumn = Boolean(colProbe);
+  const hasColumn = true;
   const hasAllocatorRpc = Boolean(rpcProbe);
   return {
     configured: true,
@@ -447,17 +444,8 @@ export async function checkPhase7bDirectWritesSchemaStatus() {
  * @param {object} ctx Supabase context from `resolveSupabaseSheetContext`
  * @param {'jobs'|'inputs'|'discrepancies'} domain
  */
-export function isDirectRelationalWriteEnabled(ctx, domain = "inputs") {
-  if (!ctx || !ctx.clientId) return false;
-  if (ctx.clientMode !== "supabase" || ctx.clientComputeMode !== "native") return false;
-  if (ctx.jobsWriteMode !== "relational_direct") return false;
-  if (domain === "jobs") {
-    return ctx.jobsMode === "relational" && ctx.jobsReadMode === "relational";
-  }
-  if (domain === "inputs") {
-    return ctx.inputsMode === "relational" && ctx.inputsReadMode === "relational";
-  }
-  return ctx.jobsMode === "relational" && ctx.inputsMode === "relational";
+export function isDirectRelationalWriteEnabled(ctx) {
+  return Boolean(ctx && ctx.clientId);
 }
 
 /**

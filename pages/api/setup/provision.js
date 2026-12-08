@@ -43,36 +43,35 @@ export default async function handler(req, res) {
 
   const {
     clientName,
+    createClientGoogleSheet,
     clientMode,
-    masterMode,
     accountingTool,
     crmTool,
     crmDrives,
     targetParentFolderId,
-    existingFolderId
+    existingFolderId,
+    fyStartDate,
   } = req.body || {};
 
   if (!clientName || !clientName.trim()) {
     return res.status(400).json({ success: false, error: "Client name is required." });
   }
 
-  if (!["supabase", "sheet"].includes(clientMode) || !["supabase", "sheet"].includes(masterMode)) {
-    return res.status(400).json({
-      success: false,
-      error: "Please specify whether Client and Master sheets should be provisioned in Supabase or Google Sheets."
-    });
-  }
+  const shouldCreateSheet =
+    typeof createClientGoogleSheet === "boolean"
+      ? createClientGoogleSheet
+      : clientMode === "sheet";
 
   try {
     const result = await provisionNewClientSystem({
       clientName: clientName.trim(),
-      clientMode,
-      masterMode,
+      createClientGoogleSheet: shouldCreateSheet,
       accountingTool: accountingTool || "None",
       crmTool: crmTool || "None",
       crmDrives: crmDrives || "NA",
       targetParentFolderId,
       existingFolderId: existingFolderId ? String(existingFolderId).trim() : "",
+      fyStartDate: fyStartDate ? String(fyStartDate).trim() : "",
       userEmail: sessionUser.email
     });
 

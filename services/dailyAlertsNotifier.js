@@ -659,7 +659,7 @@ export async function checkAndNotifyTabErrors({
     try {
       const { data: dbClients, error } = await sb
         .from("clients")
-        .select("id, client_name, status, metadata, client_mode, master_mode, client_sheet_id, master_sheet_id")
+        .select("id, client_name, status, metadata, client_sheet_id, master_sheet_id")
         .order("client_name", { ascending: true });
       if (!error && Array.isArray(dbClients) && dbClients.length > 0) {
         clientList = dbClients
@@ -670,7 +670,7 @@ export async function checkAndNotifyTabErrors({
           .map((c) => ({
             clientId: c.id || null,
             clientName: String(c.client_name).trim(),
-            clientMode: String(c.client_mode || "sheet").trim().toLowerCase(),
+            clientMode: "supabase",
             clientSheetId: extractSheetIdFromUrl(c.client_sheet_id) || String(c.client_sheet_id || "").trim(),
             sheetBridgeMode: String(c?.metadata?.sheet_bridge_mode || "off").trim().toLowerCase(),
           }));
@@ -1343,12 +1343,11 @@ export function selectDateRolledMasterComparisonClients({
 
   const stale = [];
   for (const cl of activeClients || []) {
-    const mode = cl?.master_compute_mode || "grid_gas";
-    if (mode !== "native" && mode !== "shadow") continue;
-    const compExec = String(cl?.comparison_exec_mode || "grid_virtual").toLowerCase();
+    const mode = "native";
+    const compExec = "relational";
     if (compExec === "relational" && phase7aReady) {
       const oldestDisc = discByClient.get(cl.id) || "";
-      if ((!oldestDisc && mode === "native") || (oldestDisc && oldestDisc.slice(0, 10) < todayUtcPrefix)) {
+      if (!oldestDisc || oldestDisc.slice(0, 10) < todayUtcPrefix) {
         stale.push(cl);
       }
       continue;
@@ -1393,9 +1392,6 @@ export function selectDateRolledClientFinancials({
 
   const stale = [];
   for (const cl of activeClients || []) {
-    if (cl?.client_mode !== "supabase") continue;
-    const calcMode = String(cl?.client_compute_mode || cl?.metadata?.client_compute_mode || "").toLowerCase();
-    if (calcMode !== "native" && calcMode !== "shadow") continue;
     const latestTs = latestFinByClient.get(cl.id) || "";
     if (!latestTs || latestTs.slice(0, 10) < todayUtcPrefix) {
       stale.push(cl);
@@ -1436,17 +1432,8 @@ export async function runParityMonitorWorkerSuite({
     const clientsRes = sb
       ? await sb
         .from("clients")
-        .select("id, client_name, status, grid_storage_retired, client_mode, client_compute_mode, master_compute_mode, recon_sheet_id, comparison_exec_mode, phase9_calc_mode, metadata")
+        .select("id, client_name, status, recon_sheet_id, metadata")
         .order("client_name", { ascending: true })
-        .then(async (res) => {
-          if (res.error && /grid_storage_retired|comparison_exec_mode|master_compute_mode|client_compute_mode|client_mode|phase9_calc_mode/i.test(String(res.error.message || ""))) {
-            return sb
-              .from("clients")
-              .select("id, client_name, status, master_compute_mode, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          return res;
-        })
       : { data: [] };
     const activeClients = (clientsRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
     const [sheetReport, zeroGridHealth] = await Promise.all([
@@ -1604,17 +1591,8 @@ async function runFullActiveClientsParityCheck_({
     sb
       ? sb
         .from("clients")
-        .select("id, client_name, status, grid_storage_retired, client_mode, client_compute_mode, master_compute_mode, recon_sheet_id, comparison_exec_mode, phase9_calc_mode, metadata")
+        .select("id, client_name, status, recon_sheet_id, metadata")
         .order("client_name", { ascending: true })
-        .then(async (res) => {
-          if (res.error && /grid_storage_retired|comparison_exec_mode|master_compute_mode|client_compute_mode|client_mode|phase9_calc_mode/i.test(String(res.error.message || ""))) {
-            return sb
-              .from("clients")
-              .select("id, client_name, status, master_compute_mode, recon_sheet_id, metadata")
-              .order("client_name", { ascending: true });
-          }
-          return res;
-        })
       : Promise.resolve({ data: [] }),
     checkPhase4MasterSchemaStatus().catch(() => ({ schemaReady: false })),
     checkPhase4ReconSchemaStatus().catch(() => ({ schemaReady: false })),
@@ -1625,7 +1603,7 @@ async function runFullActiveClientsParityCheck_({
   ]);
 
   const activeClients = (clientsRes?.data || []).filter((c) => Boolean(c?.client_name) && isActiveClientRow(c));
-  const hasUnretiredClients = activeClients.some((c) => !c.grid_storage_retired);
+  const hasUnretiredClients = false;
 
   const phase4Ready = Boolean(phase4Schema?.schemaReady);
   const phase4ReconReady = Boolean(phase4ReconSchema?.schemaReady);
@@ -1638,12 +1616,7 @@ async function runFullActiveClientsParityCheck_({
   // Refresh TODAY()-dependent stored client financials (Dashboard/Cash/VAT/Year0Data) on UTC date rollover
   if (sb && phase5FinReady && phase6Ready) {
     try {
-      const finClientIds = activeClients
-        .filter((c) => {
-          const calcMode = String(c?.client_compute_mode || c?.metadata?.client_compute_mode || "").toLowerCase();
-          return c?.client_mode === "supabase" && (calcMode === "native" || calcMode === "shadow");
-        })
-        .map((c) => c.id);
+      const finClientIds = activeClients.map((c) => c.id);
       if (finClientIds.length > 0) {
         const { data: finUpdatedRows } = await sb
           .from("pulse_financial_statements")
@@ -1683,9 +1656,7 @@ async function runFullActiveClientsParityCheck_({
   // Refresh TODAY()-dependent stored master comparisons (InvComp/DirComp/CRMComp) when UTC date has rolled over
   if (sb && phase6Ready) {
     try {
-      const targetIds = activeClients
-        .filter((c) => c.master_compute_mode === "native" || c.master_compute_mode === "shadow")
-        .map((c) => c.id);
+      const targetIds = activeClients.map((c) => c.id);
       if (targetIds.length > 0) {
         const discRes = phase7aReady
           ? await sb
@@ -1714,15 +1685,15 @@ async function runFullActiveClientsParityCheck_({
                     clientName: cl.client_name,
                     masterSheetId: cl.master_sheet_id || "",
                     clientSheetId: cl.client_sheet_id || "",
-                    masterMode: cl.master_mode || "supabase",
-                    clientMode: cl.client_mode || "supabase",
-                    jobsMode: cl.jobs_mode || cl.metadata?.jobs_mode || "relational",
-                    inputsMode: cl.inputs_mode || cl.metadata?.inputs_mode || "relational",
-                    phase8Mode: cl.phase8_mode || cl.metadata?.phase8_mode || "pure_relational",
-                    masterComputeMode: cl.master_compute_mode || "grid_gas",
-                    comparisonExecMode: cl.comparison_exec_mode || "grid_virtual",
-                    masterReadMode: cl.master_read_mode || cl.metadata?.master_read_mode || "relational",
-                    reconReadMode: cl.recon_read_mode || cl.metadata?.recon_read_mode || "relational",
+                    masterMode: "supabase",
+                    clientMode: "supabase",
+                    jobsMode: "relational",
+                    inputsMode: "relational",
+                    phase8Mode: "pure_relational",
+                    masterComputeMode: "native",
+                    comparisonExecMode: "relational",
+                    masterReadMode: "relational",
+                    reconReadMode: "relational",
                     reconSheetId: cl.recon_sheet_id || `sb-recon-${String(cl.client_name).toLowerCase()}`,
                   },
                   { source: "db" }
@@ -1755,12 +1726,7 @@ async function runFullActiveClientsParityCheck_({
 
   // Dynamically shard Native client calc into chunks of <= 10 clients (never exceeding /api/cron's 50-client cap)
   // while keeping "Get Better" isolated in its own smaller shard of up to 5 clients.
-  const calcCandidateNames = activeClients
-    .filter((c) => {
-      const mode = String(c?.client_compute_mode || "grid_gas").toLowerCase();
-      return mode === "native" || mode === "shadow";
-    })
-    .map((c) => c.client_name);
+  const calcCandidateNames = activeClients.map((c) => c.client_name);
   const shardBSet = new Set(["Get Better"]);
   for (const name of calcCandidateNames) {
     if (shardBSet.size >= 5) break;

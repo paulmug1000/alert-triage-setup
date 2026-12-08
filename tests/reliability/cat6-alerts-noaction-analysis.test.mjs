@@ -73,7 +73,15 @@ function makeBaseAcBook(clientSheetBooks = {}) {
   };
 }
 
-function makeBaseSupabaseSeed() {
+function makeBaseSupabaseSeed(extra = {}) {
+  const baseTki = [
+    {
+      client_id: "client-uuid-na-1",
+      client_name: CLIENT_NAME,
+      fy_start_date: "2026-08-01",
+      date_adjustment_rules: { retainerDur: "Raw date rounding" },
+    },
+  ];
   return {
     clients: [
       {
@@ -81,9 +89,7 @@ function makeBaseSupabaseSeed() {
         client_name: CLIENT_NAME,
         master_sheet_id: MASTER_SHEET_ID,
         client_sheet_id: CLIENT_SHEET_ID,
-        automation_commander_sheet_id: AC_SHEET_ID,
         status: "Live",
-        setup_mode: false,
         metadata: {},
       },
     ],
@@ -96,6 +102,8 @@ function makeBaseSupabaseSeed() {
         assigned_clients: "*",
       },
     ],
+    tenant_key_info: baseTki,
+    ...extra,
   };
 }
 
@@ -147,22 +155,106 @@ test("No-action analysis Type 1 & 2 (CRM copied checked/unchecked): handles blan
   const varRetDetail = "Converted Pipeline Variable Retainer (6 months) to Confirmed: Acme | Var Ret [CRM-VR1]";
 
   resetOfflineHarness({
-    supabaseSeed: makeBaseSupabaseSeed(),
-    sheetsBooks: makeBaseAcBook({
-      [MASTER_SHEET_ID]: {
-        AutoLog: {
-          sheetId: 20,
-          values: [
-            ["Timestamp", "Category", "Summary", "Details"],
-            [new Date().toISOString(), "CRM Download", "Copied", `${checkedDetail}\n${uncheckedDetail}\n${varRetDetail}`],
-          ],
+    supabaseSeed: makeBaseSupabaseSeed({
+      pulse_automation_logs: [
+        {
+          id: "log-na-1",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          sort_seq: 1,
+          timestamp_display: new Date().toISOString(),
+          raw_timestamp_cell: new Date().toISOString(),
+          category: "CRM Download",
+          summary: "Copied",
+          details: `${checkedDetail}\n${uncheckedDetail}\n${varRetDetail}`,
         },
-      },
-      [CLIENT_SHEET_ID]: {
-        Pipeline: { sheetId: 21, values: pipelineRows },
-        Confirmed: { sheetId: 22, values: confirmedRows },
-      },
+      ],
+      pulse_jobs: [
+        {
+          id: "job-na-pipe-12",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          tab_type: "pipeline",
+          sheet_row_num: 12,
+          sheet_child_row_count: 0,
+          customer_name: "Foresight News",
+          job_name: "",
+          project_code: "20985604",
+          revenue: 5000,
+          direct_costs: 0,
+          job_type: "Project",
+          start_date: "1-Dec-26",
+          end_date: "1-Feb-27",
+          copied_to_confirmed: "Yes",
+          status: "Pipeline",
+        },
+        {
+          id: "job-na-pipe-13",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          tab_type: "pipeline",
+          sheet_row_num: 13,
+          sheet_child_row_count: 0,
+          customer_name: "Aura Soma",
+          job_name: "Ecommerce",
+          project_code: "CRM-888",
+          revenue: 2000,
+          direct_costs: 0,
+          job_type: "Project",
+          copied_to_confirmed: "No",
+          status: "Pipeline",
+        },
+        {
+          id: "job-na-pipe-14",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          tab_type: "pipeline",
+          sheet_row_num: 14,
+          sheet_child_row_count: 0,
+          customer_name: "Acme",
+          job_name: "Var Ret",
+          project_code: "CRM-VR1",
+          revenue: 1500,
+          direct_costs: 0,
+          job_type: "Retainer",
+          copied_to_confirmed: "Yes",
+          status: "Pipeline",
+        },
+        {
+          id: "job-na-conf-35",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          tab_type: "confirmed",
+          sheet_row_num: 35,
+          sheet_child_row_count: 0,
+          customer_name: "Foresight News",
+          job_name: "Nov-Jan project",
+          project_code: "20985604",
+          revenue: 5000,
+          direct_costs: 0,
+          job_type: "Project",
+          start_date: "1-Dec-26",
+          end_date: "1-Feb-27",
+          status: "Confirmed",
+        },
+        {
+          id: "job-na-conf-36",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          tab_type: "confirmed",
+          sheet_row_num: 36,
+          sheet_child_row_count: 0,
+          customer_name: "Acme",
+          job_name: "Var Ret",
+          project_code: "CRM-VR1",
+          revenue: 1500,
+          direct_costs: 0,
+          job_type: "Retainer",
+          status: "Confirmed",
+        },
+      ],
     }),
+    sheetsBooks: makeBaseAcBook(),
   });
   invalidatePrecomputedMemoryCache();
 
@@ -278,22 +370,38 @@ test("No-action analysis Type 3 (crmCopiedConfDelete): supports both 'Deleted Co
   confRows[0][0] = "Client"; confRows[0][1] = "Job name"; confRows[0][2] = "Project code";
 
   resetOfflineHarness({
-    supabaseSeed: makeBaseSupabaseSeed(),
-    sheetsBooks: makeBaseAcBook({
-      [MASTER_SHEET_ID]: {
-        AutoLog: {
-          sheetId: 20,
-          values: [
-            ["Timestamp", "Category", "Summary", "Details"],
-            [new Date().toISOString(), "CRM Download", "Delete", `${deleteLogLegacy}\n${deleteLogNative}`],
-          ],
+    supabaseSeed: makeBaseSupabaseSeed({
+      pulse_automation_logs: [
+        {
+          id: "log-na-del-1",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          sort_seq: 1,
+          timestamp_display: new Date().toISOString(),
+          raw_timestamp_cell: new Date().toISOString(),
+          category: "CRM Download",
+          summary: "Delete",
+          details: `${deleteLogLegacy}\n${deleteLogNative}`,
         },
-      },
-      [CLIENT_SHEET_ID]: {
-        Pipeline: { sheetId: 21, values: pipeRows },
-        Confirmed: { sheetId: 22, values: confRows },
-      },
+      ],
+      pulse_jobs: [
+        {
+          id: "job-na-pipe-2",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          tab_type: "pipeline",
+          sheet_row_num: 2,
+          sheet_child_row_count: 0,
+          customer_name: "Apex Media",
+          job_name: "Brand Refresh (Q4)",
+          project_code: "CRM-888",
+          likelihood_pct: 0.5,
+          copied_to_confirmed: "No",
+          status: "Pipeline",
+        },
+      ],
     }),
+    sheetsBooks: makeBaseAcBook(),
   });
   invalidatePrecomputedMemoryCache();
 
@@ -352,21 +460,80 @@ test("No-action analysis Type 4 (invoiceStaleUnsentChanges): strips (Project)/(R
   assert.equal(parsedCard.invoiceAmount, "£1,200.00");
 
   resetOfflineHarness({
-    supabaseSeed: makeBaseSupabaseSeed(),
-    sheetsBooks: makeBaseAcBook({
-      [MASTER_SHEET_ID]: {
-        AutoLog: {
-          sheetId: 20,
-          values: [
-            ["Timestamp", "Category", "Summary", "Details"],
-            [new Date().toISOString(), "Invoices", "Stale Invoices", `${staleActive}\n${staleResolved}`],
-          ],
+    supabaseSeed: makeBaseSupabaseSeed({
+      pulse_automation_logs: [
+        {
+          id: "log-na-stale-1",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          sort_seq: 1,
+          timestamp_display: new Date().toISOString(),
+          raw_timestamp_cell: new Date().toISOString(),
+          category: "Invoices",
+          summary: "Stale Invoices",
+          details: `${staleActive}\n${staleResolved}`,
         },
-      },
-      [CLIENT_SHEET_ID]: {
-        Confirmed: { sheetId: 22, values: confRows },
-      },
+      ],
+      pulse_jobs: [
+        {
+          id: "job-na-stale-48",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          tab_type: "confirmed",
+          sheet_row_num: 48,
+          sheet_child_row_count: 0,
+          customer_name: "UCL/Imperial",
+          job_name: "EnLIGHTEN( Lidocaine) - Initial Content",
+          project_code: "",
+          revenue: 10000,
+          job_type: "Project",
+          start_date: "1-Jan-27",
+          status: "Confirmed",
+        },
+        {
+          id: "job-na-stale-49",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          tab_type: "confirmed",
+          sheet_row_num: 49,
+          sheet_child_row_count: 0,
+          customer_name: "Shopify",
+          job_name: "Sales, Design & Dev",
+          project_code: "P-99",
+          job_type: "Retainer",
+          status: "Confirmed",
+        },
+      ],
+      pulse_job_invoices: [
+        {
+          id: "inv-na-stale-48-1",
+          client_id: "client-uuid-na-1",
+          job_id: "job-na-stale-48",
+          row_offset: 0,
+          slot_index: 0,
+          slot_order: 0,
+          amount: 10000,
+          invoice_ref: "PLACE-INV",
+          send_date: "28-Dec-26",
+          status: "",
+          is_placeholder: true,
+        },
+        {
+          id: "inv-na-stale-49-1",
+          client_id: "client-uuid-na-1",
+          job_id: "job-na-stale-49",
+          row_offset: 0,
+          slot_index: 0,
+          slot_order: 0,
+          amount: 1200,
+          invoice_ref: "INV-1042",
+          send_date: "28-Dec-26",
+          status: "Sent",
+          is_placeholder: false,
+        },
+      ],
     }),
+    sheetsBooks: makeBaseAcBook(),
   });
   invalidatePrecomputedMemoryCache();
 
@@ -439,23 +606,52 @@ test("No-action analysis Type 5 & 6 (retainerInvoicesCreated & retainerInvoicesD
   assert.equal(parsedDel.pipelineRow, 2);
 
   resetOfflineHarness({
-    supabaseSeed: makeBaseSupabaseSeed(),
-    sheetsBooks: makeBaseAcBook({
-      [MASTER_SHEET_ID]: {
-        AutoLog: {
-          sheetId: 20,
-          values: [
-            ["Timestamp", "Category", "Summary", "Details"],
-            [new Date().toISOString(), "Retainers", "Trimmed", delLog],
-          ],
+    supabaseSeed: makeBaseSupabaseSeed({
+      pulse_automation_logs: [
+        {
+          id: "log-na-ret-1",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          sort_seq: 1,
+          timestamp_display: new Date().toISOString(),
+          raw_timestamp_cell: new Date().toISOString(),
+          category: "Retainers",
+          summary: "Trimmed",
+          details: delLog,
         },
-      },
-      [CLIENT_SHEET_ID]: {
-        Confirmed: { sheetId: 22, values: [pipeRows[0]] },
-        Pipeline: { sheetId: 21, values: pipeRows },
-        KeyInfo: { sheetId: 23, values: Array.from({ length: 20 }, () => makeEmptyRow(10)) },
-      },
+      ],
+      pulse_jobs: [
+        {
+          id: "job-na-ret-pipe-2",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          tab_type: "pipeline",
+          sheet_row_num: 2,
+          sheet_child_row_count: 0,
+          customer_name: "Barn Theatre",
+          job_name: "Retainer",
+          project_code: "P-RET1",
+          revenue: 2000,
+          job_type: "Retainer",
+          start_date: "1-Apr-2026",
+          end_date: "30-Apr-2026",
+          status: "Pipeline",
+        },
+      ],
+      pulse_job_invoices: [
+        {
+          id: "inv-na-ret-2-1",
+          client_id: "client-uuid-na-1",
+          job_id: "job-na-ret-pipe-2",
+          row_offset: 0,
+          slot_index: 0,
+          slot_order: 0,
+          amount: 2000,
+          status: "",
+        },
+      ],
     }),
+    sheetsBooks: makeBaseAcBook(),
   });
   invalidatePrecomputedMemoryCache();
 
@@ -502,28 +698,108 @@ test("No-action analysis Type 7 & 8 (expenseUnreconGaps & expenseAdded): comma j
   assert.equal(parsedAdd.amount, "£120.00");
 
   resetOfflineHarness({
-    supabaseSeed: makeBaseSupabaseSeed(),
-    sheetsBooks: makeBaseAcBook({
-      [MASTER_SHEET_ID]: {
-        AutoLog: {
-          sheetId: 20,
-          values: [
-            ["Timestamp", "Category", "Summary", "Details"],
-            [new Date().toISOString(), "Expenses", "Updates", `${confLog}\n${ogLog}\n${addLog}`],
-          ],
+    supabaseSeed: makeBaseSupabaseSeed({
+      pulse_automation_logs: [
+        {
+          id: "log-na-exp-1",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          sort_seq: 1,
+          timestamp_display: new Date().toISOString(),
+          raw_timestamp_cell: new Date().toISOString(),
+          category: "Expenses",
+          summary: "Updates",
+          details: `${confLog}\n${ogLog}\n${addLog}`,
         },
-      },
-      [CLIENT_SHEET_ID]: {
-        Confirmed: { sheetId: 22, values: confRows },
-        Outgoings: {
-          sheetId: 21,
-          values: ogRows,
-          notes: {
-            "15:6": "{App ID: PLACE-EXP}{Amt: 1200}{Status: Unpaid}{Rec date: 05-Aug-26}{Pay date: 28-Dec-26}",
+      ],
+      pulse_jobs: [
+        {
+          id: "job-na-exp-conf-5",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          tab_type: "confirmed",
+          sheet_row_num: 5,
+          sheet_child_row_count: 0,
+          customer_name: "Jenki Drinks LTD",
+          job_name: "Dev, QA & Launch",
+          job_type: "Project",
+          status: "Confirmed",
+        },
+      ],
+      pulse_job_expenses: [
+        {
+          id: "exp-na-conf-5-1",
+          client_id: "client-uuid-na-1",
+          job_id: "job-na-exp-conf-5",
+          row_offset: 0,
+          slot_index: 0,
+          slot_order: 0,
+          amount: 1050,
+          received_date: "05-Oct-26",
+          external_app_id: "PLACE-EXP",
+          is_placeholder: true,
+        },
+      ],
+      pulse_outgoing_items: [
+        {
+          id: "og-na-16",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          section: "contractor",
+          sheet_row_num: 16,
+          name: "Studio (UK) Ltd",
+          raw_scalars: { "0": "Studio (UK) Ltd" },
+          monthly_amounts: { "6": 1200 },
+          monthly_ym_amounts: { "2026-08": 1200 },
+          cell_notes: {
+            "6": "{App ID: PLACE-EXP}{Amt: 1200}{Status: Unpaid}{Rec date: 05-Aug-26}{Pay date: 28-Dec-26}",
+          },
+          field_notes: {
+            "ym:2026-08": "{App ID: PLACE-EXP}{Amt: 1200}{Status: Unpaid}{Rec date: 05-Aug-26}{Pay date: 28-Dec-26}",
           },
         },
-      },
+        {
+          id: "og-na-17",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          section: "contractor",
+          sheet_row_num: 17,
+          name: "Office Supplies",
+          raw_scalars: { "0": "Office Supplies" },
+          monthly_amounts: { "6": 120 },
+          monthly_ym_amounts: { "2026-08": 120 },
+        },
+      ],
+      pulse_contractor_entries: [
+        {
+          id: "ce-na-16-6",
+          client_id: "client-uuid-na-1",
+          outgoing_item_id: "og-na-16",
+          contractor_name: "Studio (UK) Ltd",
+          sheet_row_num: 16,
+          sheet_col_idx: 6,
+          period_ym: "2026-08",
+          external_app_id: "PLACE-EXP",
+          amount: 1200,
+          status: "Unpaid",
+          rec_date: "05-Aug-26",
+          pay_date: "28-Dec-26",
+          raw_block: "{App ID: PLACE-EXP}{Amt: 1200}{Status: Unpaid}{Rec date: 05-Aug-26}{Pay date: 28-Dec-26}",
+        },
+      ],
+      pulse_nb_to_find: [
+        {
+          id: "nb-na-1",
+          client_id: "client-uuid-na-1",
+          client_name: CLIENT_NAME,
+          outgoings_rollups: {
+            rowCount: 306,
+            rows: { "0": { "0": "Vendor", "6": "Aug 26", "7": "Sep 26" } },
+          },
+        },
+      ],
     }),
+    sheetsBooks: makeBaseAcBook(),
   });
   invalidatePrecomputedMemoryCache();
 

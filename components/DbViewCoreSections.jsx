@@ -799,8 +799,8 @@ export default function DbViewCoreSections({ ctx }) {
                         String(activeClientName || "").trim().toUpperCase();
                       const effectiveStatus = getEffectiveClientStatus(c);
                       const isArchivedOrSuspended = isArchivedOrSuspendedClient(c);
-                      const isSupabase = c.master_mode === "supabase";
-                      const isClientSupabase = c.client_mode === "supabase";
+                      const isSupabase = (c.master_mode || "supabase") === "supabase";
+                      const isClientSupabase = (c.client_mode || "supabase") === "supabase";
                       const mTabs = c.masterTabCount || 0;
                       const rTabs = c.reconTabCount || 0;
                       const cTabs = c.clientTabCount || 0;

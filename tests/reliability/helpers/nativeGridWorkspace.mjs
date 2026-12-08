@@ -18,12 +18,12 @@ import {
   isFormattedDateString,
   serialToDate,
   toSerialOrNull,
-} from "./utils/sheetValueUtils.js";
-import { colIdx0ToLetter } from "./masterEngineService.js";
-import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
+} from "../../../services/utils/sheetValueUtils.js";
+import { colIdx0ToLetter } from "../../../services/masterEngineService.js";
+import { sanitizeSheetCell_ } from "../../../services/nativeConnectorUtils.js";
 
 if (typeof window !== "undefined") {
-  throw new Error("SECURITY VIOLATION: services/nativeGridWorkspace.js must never run in browser code.");
+  throw new Error("SECURITY VIOLATION: tests/reliability/helpers/nativeGridWorkspace.mjs must never run in browser code.");
 }
 
 export const GAS_FORMULA_TOKEN_SHIFT_RE_ =

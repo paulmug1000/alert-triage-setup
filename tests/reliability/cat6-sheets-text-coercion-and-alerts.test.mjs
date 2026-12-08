@@ -19,7 +19,7 @@ const {
 } = await import("../../services/utils/sheetValueUtils.js");
 const {
   NativeGridTab,
-} = await import("../../services/nativeGridWorkspace.js");
+} = await import("./helpers/nativeGridWorkspace.mjs");
 const {
   TRIAGE_CONFIRMED_PIPELINE_TEXT_ONLY_COLS,
 } = await import("../../services/triageActionsService.js");
@@ -278,34 +278,59 @@ test("compactAlertMemory preserves cachedOptionsJSON on pending_automation rows 
   assert.equal(secondPass.prunedRows, 0);
   assert.equal(secondPass.optionsClearedCount, 0);
 
-  // 2. Duplicate dedup merge in Sheets mode: pending_automation winner inherits loser's cachedOptionsJSON
-  const { rawSheets } = resetOfflineHarness({
-    controlPlaneSource: "sheets",
-    sheetsBooks: {
-      [acId]: {
-        AlertMemory: {
-          sheetId: 10,
-          values: [
-            ["Fingerprint", "Type", "Client", "Summary", "OptionsJSON", "Status", "IgnoreReason", "FirstSeen", "LastSeen", "LastRechecked", "Snapshot", "Category"],
-            ["fp-dup-pending", "contractorsDashboardDiscr", "Incredibble", "Winner no opts", "", "pending_automation", "", nowIso, nowIso, nowIso, "{}", "discrepancy"],
-            ["fp-dup-pending", "contractorsDashboardDiscr", "Incredibble", "Loser with opts", sampleOpts, "pending_automation", "", nowIso, nowIso, nowIso, "{}", "discrepancy"],
-          ],
+  // 2. Duplicate dedup merge in Supabase mode: pending_automation winner inherits loser's cachedOptionsJSON
+  const { supabase: sbDup } = resetOfflineHarness({
+    controlPlaneSource: "supabase",
+    supabaseSeed: {
+      alert_memory: [
+        {
+          id: 101,
+          sheet_row_index: 2,
+          fingerprint_hash: "fp-dup-pending",
+          alert_type: "contractorsDashboardDiscr",
+          client_name: "Incredibble",
+          alert_summary: "Winner no opts",
+          cached_options_json: "",
+          status: "pending_automation",
+          ignore_reason: "",
+          first_seen: nowIso,
+          last_seen: nowIso,
+          last_rechecked: nowIso,
+          data_snapshot: "{}",
+          category: "discrepancy",
         },
-      },
+        {
+          id: 102,
+          sheet_row_index: 3,
+          fingerprint_hash: "fp-dup-pending",
+          alert_type: "contractorsDashboardDiscr",
+          client_name: "Incredibble",
+          alert_summary: "Loser with opts",
+          cached_options_json: sampleOpts,
+          status: "pending_automation",
+          ignore_reason: "",
+          first_seen: nowIso,
+          last_seen: nowIso,
+          last_rechecked: nowIso,
+          data_snapshot: "{}",
+          category: "discrepancy",
+        },
+      ],
     },
   });
-  // Clear cached memory from pass 1 before Sheets pass
-  await readAlertMemory(rawSheets, acId, { bypassCache: true });
-  const sheetsDedup = await compactAlertMemory(rawSheets, acId);
-  assert.equal(sheetsDedup.originalRows, 2);
-  assert.equal(sheetsDedup.keptRows, 1);
-  assert.equal(sheetsDedup.prunedRows, 1);
-  assert.equal(sheetsDedup.optionsClearedCount, 0);
+  // Read & compact directly from Supabase alert_memory with 0 Sheets calls
+  await readAlertMemory(null, acId, { bypassCache: true });
+  const sbDedup = await compactAlertMemory(null, acId);
+  assert.equal(sbDedup.originalRows, 2);
+  assert.equal(sbDedup.keptRows, 1);
+  assert.equal(sbDedup.prunedRows, 1);
+  assert.equal(sbDedup.optionsClearedCount, 0);
 
-  const sheetRowsAfter = await readAlertMemory(rawSheets, acId, { bypassCache: true });
-  assert.equal(sheetRowsAfter.length, 1);
-  assert.equal(sheetRowsAfter[0].status, "pending_automation");
-  assert.equal(sheetRowsAfter[0].cachedOptionsJSON, sampleOpts);
+  const rowsAfterDup = await readAlertMemory(null, acId, { bypassCache: true });
+  assert.equal(rowsAfterDup.length, 1);
+  assert.equal(rowsAfterDup[0].status, "pending_automation");
+  assert.equal(rowsAfterDup[0].cachedOptionsJSON, sampleOpts);
+  assert.equal(sbDup.__getRows("alert_memory").length, 1);
 });
 
 test("shouldTriggerInlineAlertMemoryCompaction ignores permanent rows below ceiling and triggers on transient spike", () => {

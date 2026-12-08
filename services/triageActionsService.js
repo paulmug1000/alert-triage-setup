@@ -55,7 +55,7 @@ import {
 } from "../utils/helpers.js";
 import { getSessionUser } from "./authService.js";
 import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends, isReadOnlySession } from "./userPermissions.js";
-import { isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets } from "./supabaseClient.js";
+import { isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { deleteJobDirect, writeOutgoingsExpenseDirect } from "./relationalWorkspaceService.js";
 import {
   deleteExtraJobAndAdjustInvoiceDirect,
@@ -450,21 +450,8 @@ async function writeOutgoingsExpense(sheets, clientSheetId, outgoingsData) {
   return { sheetRow, colLetter, newValue, prevValue: existingValue, isNewVendor, mode: placementMode, resultingBlocks };
 }
 
-function appendTriageLogBackground_(sheets, automationCommanderSheetId, rowValues) {
-  if (!sheets || !automationCommanderSheetId || !Array.isArray(rowValues)) return;
-  const p = (async () => {
-    const supabaseActive = await isSupabaseControlPlaneActive().catch(() => false);
-    if (supabaseActive && !shouldDualWriteLegacyControlPlaneSheets()) return;
-    await sheets.spreadsheets.values.append({
-      spreadsheetId: automationCommanderSheetId,
-      range: "TriageLog!A:H",
-      valueInputOption: "USER_ENTERED",
-      requestBody: { values: [rowValues] },
-    });
-  })().catch((e) => console.warn("⚠️ Background TriageLog append warning:", e.message));
-  try {
-    if (typeof waitUntil === "function") waitUntil(p);
-  } catch { }
+function appendTriageLogBackground_() {
+  // Legacy Automation Commander TriageLog Google Sheet append retired in Phase 11 Stage 1.
 }
 
 export function resolveVerifiedDeleteParentRowIdx_(tabRows, {

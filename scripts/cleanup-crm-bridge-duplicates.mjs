@@ -311,7 +311,7 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
     loadTenantKeyInfo(clientId, { supabase }),
     supabase
       .from("pulse_master_sync_configs")
-      .select("master_key_info_grid, crm_google_bridge_grid, crm_excel_bridge_grid, crm_raw_headers")
+      .select("crm_google_bridge_grid, crm_excel_bridge_grid, crm_raw_headers")
       .eq("client_id", clientId)
       .maybeSingle(),
   ]);
@@ -349,10 +349,7 @@ async function inspectOrCleanClient({ supabase, clientName, apply }) {
   };
 
   // CRM bridge setup
-  const keyInfoGrid =
-    Array.isArray(cfgRes?.data?.master_key_info_grid) && cfgRes.data.master_key_info_grid.length > 0
-      ? cfgRes.data.master_key_info_grid
-      : projectTenantKeyInfoToClientKeyInfoGrid(tki || {}, []);
+  const keyInfoGrid = projectTenantKeyInfoToClientKeyInfoGrid(tki || {}, []);
   const crmToolLower = String(tki?.crm_tool || "").trim().toLowerCase();
   const bridgeKind = crmToolLower.includes("excel")
     ? "excel"

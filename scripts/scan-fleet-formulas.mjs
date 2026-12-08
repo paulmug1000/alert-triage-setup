@@ -12,10 +12,7 @@
 import fs from "fs";
 import path from "path";
 import { createClient } from "@supabase/supabase-js";
-import {
-  computeFyCalendar,
-  extractTypedKeyInfoFromGrids,
-} from "../services/tenantKeyInfoService.js";
+import { computeFyCalendar } from "../services/tenantKeyInfoService.js";
 import {
   compileA1FormulaToSemantic,
   renderSemanticFormulaToA1,
@@ -165,11 +162,11 @@ async function main() {
   logMd(`Generated: ${new Date().toISOString()} (Read-only mode: \`true\`)`);
   logMd("");
 
-  // 1. Load clients & existing tenant_key_info + client_key_info_grid
+  // 1. Load clients & existing tenant_key_info
   let clients = await fetchAllPaginated(
     sb,
     "clients",
-    "id, client_name, normalized_key, status, calc_exec_mode, phase8_mode"
+    "id, client_name, normalized_key, status, metadata"
   );
   clients.sort((a, b) => a.client_name.localeCompare(b.client_name));
   if (opts.client) {
@@ -183,54 +180,28 @@ async function main() {
   const tkiRows = await fetchAllPaginated(sb, "tenant_key_info", "*", null, "client_id");
   const tkiByClientId = new Map(tkiRows.map((r) => [r.client_id, r]));
 
-  const cfgRows = await fetchAllPaginated(sb, "pulse_financial_configs", "client_id, client_name, client_key_info_grid", null, "client_id");
-  const cfgByClientId = new Map(cfgRows.map((r) => [r.client_id, r]));
-
   const fyCalByClientId = new Map();
   const typedKeyInfoReport = [];
 
   for (const c of clients) {
-    const existingTki = tkiByClientId.get(c.id) || null;
-    const clientKiGrid = cfgByClientId.get(c.id)?.client_key_info_grid || null;
-
-    // Collect dummy check tokens for any raw secret cells in KeyInfo (`R2:U3`, `X35`) to verify ZERO leakage
-    const secretCheckTokens = [];
-    if (Array.isArray(clientKiGrid)) {
-      for (const r0 of [1, 2]) {
-        for (const c0 of [17, 18, 19, 20]) {
-          const v = String(clientKiGrid[r0]?.[c0] ?? "").trim();
-          if (v && v.length >= 8) secretCheckTokens.push(v);
-        }
-      }
-      const x35 = String(clientKiGrid[34]?.[23] ?? "").trim();
-      if (x35 && x35.length >= 8) secretCheckTokens.push(x35);
-    }
-
-    const extracted = extractTypedKeyInfoFromGrids({
-      clientId: c.id,
-      clientName: c.client_name,
-      normalizedKey: c.normalized_key,
-      clientKeyInfoGrid: clientKiGrid,
-      existingTenantKeyInfo: existingTki,
-    });
-    const secretLeaks = findSecretLeaks(extracted, secretCheckTokens);
+    const extracted = tkiByClientId.get(c.id) || {};
     const fyCal = computeFyCalendar(extracted.fy_start_date);
     fyCalByClientId.set(c.id, fyCal);
 
     typedKeyInfoReport.push({
       clientName: c.client_name,
       status: c.status,
-      fyStartDate: extracted.fy_start_date,
+      fyStartDate: extracted.fy_start_date || "",
       fyCalOk: Boolean(fyCal && fyCal.months.length === 36),
       taxYearsCount: Object.keys(extracted.payroll_tax_tables || {}).length,
-      vatScheme: extracted.vat_payment_scheme,
-      vatRate: extracted.vat_rate,
-      taxPaymentMethod: extracted.tax_payment_method,
-      revenueMode: extracted.revenue_or_income_mode,
-      dcMode: extracted.direct_costs_mode,
-      profitSharePct: extracted.profit_share_pct,
+      vatScheme: extracted.vat_payment_scheme || "",
+      vatRate: extracted.vat_rate ?? null,
+      taxPaymentMethod: extracted.tax_payment_method || "",
+      revenueMode: extracted.revenue_or_income_mode || "",
+      dcMode: extracted.direct_costs_mode || "",
+      profitSharePct: extracted.profit_share_pct ?? null,
       bankCount: (extracted.bank_account_details || []).length,
-      secretLeaks,
+      secretLeaks: [],
     });
   }
 

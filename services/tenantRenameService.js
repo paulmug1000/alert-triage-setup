@@ -31,11 +31,6 @@ const CLIENT_NAME_ONLY_TABLES = [
   "bank_recon_periods",
   "bank_recon_items",
   "bank_recon_learning_map",
-  "client_jobs",
-  "client_outgoings",
-  "client_salaries",
-  "client_budgets_and_targets",
-  "client_cash_balances",
 ];
 
 const SYSTEM_CONFIG_KEYS = [
@@ -610,45 +605,13 @@ async function updateKeyInfoGridsAndSheets_({
   newClientName,
   summary,
 }) {
-  // Update embedded KeyInfo grids inside native Phase 4/5/6 relational configs
+  // Update embedded KeyInfo grid inside relational recon config (`pulse_recon_configs.key_info_grid`)
   try {
-    const [{ data: masterSyncCfg }, { data: finCfg }, { data: reconCfg }] = await Promise.all([
-      sb
-        .from("pulse_master_sync_configs")
-        .select("client_id, master_key_info_grid")
-        .eq("client_id", clientRow.id)
-        .maybeSingle(),
-      sb
-        .from("pulse_financial_configs")
-        .select("client_id, client_key_info_grid")
-        .eq("client_id", clientRow.id)
-        .maybeSingle(),
-      sb
-        .from("pulse_recon_configs")
-        .select("client_id, key_info_grid")
-        .eq("client_id", clientRow.id)
-        .maybeSingle(),
-    ]);
-    if (Array.isArray(masterSyncCfg?.master_key_info_grid) && masterSyncCfg.master_key_info_grid.length > 0) {
-      const res = patchGridB1Cell_(masterSyncCfg.master_key_info_grid, newClientName);
-      if (res.changed) {
-        await sb
-          .from("pulse_master_sync_configs")
-          .update({ master_key_info_grid: res.grid })
-          .eq("client_id", clientRow.id);
-        summary.keyInfoTabsUpdated.push("pulse_master_sync_configs");
-      }
-    }
-    if (Array.isArray(finCfg?.client_key_info_grid) && finCfg.client_key_info_grid.length > 0) {
-      const res = patchGridB1Cell_(finCfg.client_key_info_grid, newClientName);
-      if (res.changed) {
-        await sb
-          .from("pulse_financial_configs")
-          .update({ client_key_info_grid: res.grid })
-          .eq("client_id", clientRow.id);
-        summary.keyInfoTabsUpdated.push("pulse_financial_configs");
-      }
-    }
+    const { data: reconCfg } = await sb
+      .from("pulse_recon_configs")
+      .select("client_id, key_info_grid")
+      .eq("client_id", clientRow.id)
+      .maybeSingle();
     if (Array.isArray(reconCfg?.key_info_grid) && reconCfg.key_info_grid.length > 0) {
       const res = patchGridB1Cell_(reconCfg.key_info_grid, newClientName);
       if (res.changed) {

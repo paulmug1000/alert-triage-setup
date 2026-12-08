@@ -1138,9 +1138,7 @@ test("Cat15.4: Initial Tax Setup V4 (,0) trigger fix) + VAT/Performance API & fo
     .find((s) => s.statement_type === "performance" && Number(s.row_index) === 55);
   assert.equal(stmtRow55Dangerous?.fy1_months?.[0], 0, "Neutralized formula must not execute and evaluates to 0");
 
-  // Reviewer Finding 4: updatePerformanceInputCellDirect with phase9_calc_mode="pure_relational" + financials_mode="sheet"
-  await h.supabase.from("clients").update({ financials_mode: "sheet" }).eq("id", f.clientId);
-  invalidateSheetContextCache(f.clientName, f.clientId);
+  // Phase 11 Stage 1: financials_mode column retired; pure_relational always persists pulse_financial_statements directly
   const perfSheetFinRes = await updatePerformanceInputCellDirect({
     clientSheetId: f.clientSheetId,
     clientName: f.clientName,
@@ -1152,9 +1150,7 @@ test("Cat15.4: Initial Tax Setup V4 (,0) trigger fix) + VAT/Performance API & fo
   const stmtRow55AfterSheetFin = h.supabase
     .__getRows("pulse_financial_statements")
     .find((s) => s.statement_type === "performance" && Number(s.row_index) === 55);
-  assert.equal(stmtRow55AfterSheetFin?.fy1_months?.[0], 0.25, "isPureRelFin must persist pulse_financial_statements even when financials_mode=sheet");
-  await h.supabase.from("clients").update({ financials_mode: "relational" }).eq("id", f.clientId);
-  invalidateSheetContextCache(f.clientName, f.clientId);
+  assert.equal(stmtRow55AfterSheetFin?.fy1_months?.[0], 0.25, "updatePerformanceInputCellDirect must persist pulse_financial_statements directly");
 
   const finCfgAfterPerf = h.supabase.__getRows("pulse_financial_configs").find((c) => c.client_id === f.clientId);
   assert.ok(finCfgAfterPerf?.tab_meta?.Performance?.formulas_grid?.[54]?.[6] === 0.25 || finCfgAfterPerf?.tab_meta?.Performance?.values_grid?.[54]?.[6] === 0.25);
@@ -1192,23 +1188,15 @@ test("Cat15.4: Initial Tax Setup V4 (,0) trigger fix) + VAT/Performance API & fo
 
 test("Cat15.5: KeyInfo hydration precedence, Setup Process Template zero-Sheets default & /api/setup/keyinfo parity", async () => {
   const f = makeWave5PureRelFixture();
-  // Seed client_key_info_grid with stale "Accrual" while typed tenant_key_info row has "Cash" & empty payroll_tax_tables
-  const staleGrid = Array.from({ length: 105 }, () => Array(10).fill(""));
-  staleGrid[7][1] = "Accrual"; // Row 8 Col B (vat_payment_scheme)
-  staleGrid[14][1] = "Revenue";
-  staleGrid[76][1] = "26a";
-  staleGrid[76][2] = "26b";
-  staleGrid[76][3] = "26c";
-  staleGrid[79][2] = 0.138;
-  f.tables.pulse_financial_configs[0].client_key_info_grid = staleGrid;
+  // Typed tenant_key_info drives VAT scheme; empty payroll_tax_tables hydrates cleanly from DEFAULT_PAYROLL_TAX_TABLES
   f.tables.tenant_key_info[0].payroll_tax_tables = {};
   f.tables.tenant_key_info[0].vat_payment_scheme = "Cash";
   f.tables.tenant_key_info[0].fy_start_date = "45748";
   const h = makeStrictHarness(f);
 
   const hydratedTki = await loadTenantKeyInfo(f.clientId, { bypassCache: true });
-  assert.equal(hydratedTki.vat_payment_scheme, "Cash", "loadTenantKeyInfo must NOT overwrite populated typed columns with stale grid");
-  assert.ok(hydratedTki.payroll_tax_tables?.["26"], "loadTenantKeyInfo still backfills missing payroll_tax_tables from grid");
+  assert.equal(hydratedTki.vat_payment_scheme, "Cash", "loadTenantKeyInfo preserves typed vat_payment_scheme");
+  assert.ok(hydratedTki.payroll_tax_tables?.["26"], "loadTenantKeyInfo backfills missing payroll_tax_tables from DEFAULT_PAYROLL_TAX_TABLES");
 
   // getSetupProcessTemplate(null) zero-Sheets fallback when system_config has no template row yet
   const tpl = await getSetupProcessTemplate(null);

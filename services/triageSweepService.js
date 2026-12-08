@@ -69,7 +69,8 @@ import { toSerialOrNull, edateSerial } from "./utils/sheetPrimitives.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { getGlobalExecutionControls } from "./globalExecutionControlsService.js";
-import { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { readRelationalSequenceLocksForClient } from "./automators/sequenceLockService.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { ensureFreshMasterComparisons } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
@@ -761,13 +762,14 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
         await ensureFreshMasterComparisons(sheets, { spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [invDisc, cfgRes, dbInvRes] = await Promise.all([
+          const [invDisc, cfgRes, tki, dbInvRes] = await Promise.all([
             loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
             supabase
               .from("pulse_master_sync_configs")
-              .select("master_key_info_grid, inv_app_list_meta, inv_comp_controls")
+              .select("inv_app_list_meta, inv_comp_controls")
               .eq("client_id", sbCtx.clientId)
               .maybeSingle(),
+            cachedTrackerStart === undefined ? loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null) : Promise.resolve(null),
             !Array.isArray(cachedInvFromApp)
               ? (async () => {
                 const rows = [];
@@ -793,7 +795,7 @@ export async function readInvCompAlerts(sheets, spreadsheetId, cachedData = null
           const invFormatRuleRel = String(cachedInvFormatRule || cfgRes?.data?.inv_app_list_meta?.headerRows?.[0]?.[5] || "").trim();
           const trackerStartRawRel = cachedTrackerStart !== undefined
             ? cachedTrackerStart
-            : (cfgRes?.data?.master_key_info_grid?.[1]?.[1] ?? "");
+            : (tki?.fy_start_date ?? "");
           const trackerStartSerRel = toSerialOrNull(trackerStartRawRel);
           const preStartCut = trackerStartSerRel !== null ? edateSerial(trackerStartSerRel, -3) : null;
           const flagCols = cfgRes?.data?.inv_comp_controls?.headerRows?.[4]?.slice(18, 25) || [
@@ -1096,29 +1098,23 @@ export async function readDirCompAlerts(sheets, spreadsheetId, cachedData = null
             loadRelationalDiscrepancies(sbCtx, { domain: "dir", side: "app_vs_pulse", onlyFlagged: true }),
             supabase
               .from("pulse_master_sync_configs")
-              .select("master_key_info_grid, dir_comp_controls")
+              .select("dir_comp_controls")
               .eq("client_id", sbCtx.clientId)
               .maybeSingle(),
             loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
           ]);
-          const patchedKi = tki
-            ? patchMasterGridsFromTenantKeyInfo(tki, {
-                masterKeyInfoGrid: cfgRes?.data?.master_key_info_grid || [],
-              }).masterKeyInfoGrid
-            : cfgRes?.data?.master_key_info_grid || [];
-          const ki = patchedKi || [];
           let cfgRel = categoryConfig;
           if (!cfgRel) {
-            const revFocus = String(ki[14]?.[1] || "Revenue").trim();
-            const rawDcMode = String(ki[7]?.[3] || "Contractors").trim();
+            const revFocus = String(tki?.revenue_or_income_mode || "Revenue").trim();
+            const rawDcMode = String(tki?.direct_costs_mode || "Contractors").trim();
             cfgRel = {
               directCostsMode: revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors"),
-              contractorsList: ki.slice(3, 22).map((r) => String(r?.[45] || "").trim()).filter(Boolean),
-              passThroughList: ki.slice(23, 40).map((r) => String(r?.[45] || "").trim()).filter(Boolean),
-              trackerStartRaw: ki[1]?.[1] ?? "",
+              contractorsList: (Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : []).map((v) => String(v || "").trim()).filter(Boolean),
+              passThroughList: (Array.isArray(tki?.passthrough_categories) ? tki.passthrough_categories : []).map((v) => String(v || "").trim()).filter(Boolean),
+              trackerStartRaw: tki?.fy_start_date ?? "",
             };
           } else if (cfgRel.trackerStartRaw === undefined) {
-            cfgRel = { ...cfgRel, trackerStartRaw: ki[1]?.[1] ?? "" };
+            cfgRel = { ...cfgRel, trackerStartRaw: tki?.fy_start_date ?? "" };
           }
           const dirTrackerStartSerial = toSerialOrNull(cfgRel?.trackerStartRaw);
           const dirPassThroughCutoff = dirTrackerStartSerial !== null ? edateSerial(dirTrackerStartSerial, -3) : null;
@@ -1307,49 +1303,35 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
         await ensureFreshMasterComparisons(sheets, { spreadsheetId: masterSheetId || spreadsheetId, clientName: sbCtx.clientName });
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [{ data: cfgRow }, tki] = await Promise.all([
-            supabase
-              .from("pulse_master_sync_configs")
-              .select("master_key_info_grid, data_chg_alert_grid")
-              .eq("client_id", sbCtx.clientId)
-              .maybeSingle(),
+          const [tki, liveLocks] = await Promise.all([
             loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+            readRelationalSequenceLocksForClient(sbCtx, { supabase }),
           ]);
-          const patchedGrids = tki
-            ? patchMasterGridsFromTenantKeyInfo(tki, {
-                masterKeyInfoGrid: cfgRow?.master_key_info_grid || [],
-                dataChgAlertGrid: cfgRow?.data_chg_alert_grid || [],
-              })
-            : {
-                masterKeyInfoGrid: cfgRow?.master_key_info_grid || [],
-                dataChgAlertGrid: cfgRow?.data_chg_alert_grid || [],
-              };
-          const ki = patchedGrids.masterKeyInfoGrid || [];
-          const dca = patchedGrids.dataChgAlertGrid || [];
-          const crmToolVal = String(ki[7]?.[16] || "").trim();
-          const crmModeVal = String(ki[8]?.[16] || "").trim();
+          const crmToolVal = String(tki?.crm_tool || "").trim();
+          const crmModeVal = String(tki?.crm_drives || "").trim();
           if (!hasActiveCrmIntegration(crmToolVal)) return [];
           if (mode === "Confirmed" && crmModeVal.toLowerCase() !== "pipeandconf" && crmModeVal.toLowerCase() !== "confirmed") {
             return [];
           }
-          const liveLocks = await checkAllGASLocks(sheets, masterSheetId || spreadsheetId, [dca?.[3]?.slice(1, 9) || []]);
           if (liveLocks.crm?.locked) return null;
 
           const SETTING_ROWS = ["missing_job", "client_mismatch", "job_name_mismatch", "revenue_mismatch",
             "direct_costs_mismatch", "start_date_mismatch", "end_date_mismatch", "likelihood_mismatch"];
-          const parseSettingsRowSlice = (startR0, col0) => {
+          const parseRuleList = (ruleList) => {
             const s = {};
+            const arr = Array.isArray(ruleList) ? ruleList : [];
             SETTING_ROWS.forEach((k, i) => {
-              const v = String(dca?.[startR0 + i]?.[col0] || "").trim().toLowerCase();
+              const v = String(arr[i]?.pmaAction || "").trim().toLowerCase();
               s[k] = v !== "ignore";
             });
             return s;
           };
+          const crmRules = tki?.automation_config?.crm?.rules || {};
           const triageSettingsRel = {
-            dashPipe: parseSettingsRowSlice(58, 2),
-            dashConf: parseSettingsRowSlice(58, 5),
-            crmPipe: parseSettingsRowSlice(71, 2),
-            crmConf: parseSettingsRowSlice(71, 5),
+            dashPipe: parseRuleList(crmRules.dashPipe),
+            dashConf: parseRuleList(crmRules.dashConf),
+            crmPipe: parseRuleList(crmRules.crmPipe),
+            crmConf: parseRuleList(crmRules.crmConf),
           };
 
           const [crmDisc, auxRes] = await Promise.all([
@@ -1535,7 +1517,8 @@ export async function readCRMCompAlerts(sheets, spreadsheetId, mode, alertTypes,
           return relAlerts.filter((a) => !(a.alertType.endsWith("AppDiscr") && a.subType === "field_mismatch" && dashMismatchKeys.has(getIdentityKey(a))));
         }
       } catch (relCrmErr) {
-        console.warn(`readCRMCompAlerts Phase7A fallback (${sbCtx.clientName}):`, relCrmErr?.message);
+        console.warn(`readCRMCompAlerts Phase7A failed (${sbCtx.clientName}):`, relCrmErr?.message);
+        throw relCrmErr;
       }
     }
     await ensureFreshMasterComparisons(sheets, { spreadsheetId: masterSheetId || spreadsheetId });
@@ -2146,7 +2129,7 @@ export async function handleRehashIgnoredAlerts(req, res, sheets) {
     if (supaControlPlane && sb) {
       const { data: dbClients } = await sb
         .from("clients")
-        .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, master_mode")
+        .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id")
         .order("client_name", { ascending: true });
       clientTargets = (dbClients || [])
         .filter((c) => {
@@ -2162,7 +2145,7 @@ export async function handleRehashIgnoredAlerts(req, res, sheets) {
             masterSheetId:
               extractSheetIdFromUrl(c.master_sheet_id) ||
               String(c.master_sheet_id || "").trim() ||
-              (c.master_mode === "supabase" && normKey ? `sb-master-${normKey}` : ""),
+              (normKey ? `sb-master-${normKey}` : ""),
           };
         });
     }
@@ -3251,30 +3234,18 @@ export async function handleRunFlagSweep(req, res, sheets) {
           if (sbCtx && sbCtx.masterMode === "supabase") {
             const supaCtx = sbCtx;
             const sb = getSupabaseAdmin();
-            const [{ data: sched }, { data: dcaRow }] = sb
+            const [{ data: sched }, tki] = sb
               ? await Promise.all([
                 sb.from("sync_schedules").select("*").eq("client_name", supaCtx.clientName).maybeSingle(),
-                sb
-                  .from("pulse_master_sync_configs")
-                  .select("data_chg_alert_grid")
-                  .eq("client_id", supaCtx.clientId)
-                  .maybeSingle()
-                  .then((r) => ({
-                    data: {
-                      values_grid:
-                        Array.isArray(r?.data?.data_chg_alert_grid) && r.data.data_chg_alert_grid.length > 0
-                          ? r.data.data_chg_alert_grid
-                          : null,
-                    },
-                  })),
+                loadTenantKeyInfo(supaCtx.clientId, { supabase: sb }).catch(() => null),
               ])
-              : [{ data: null }, { data: null }];
+              : [{ data: null }, null];
 
-            // DataChgAlert!Y2:Y4 is the canonical source of truth edited in PMA Client Settings -> Main -> Automation frequencies
-            const dcaGrid = dcaRow?.values_grid || null;
-            const effectiveInvFreq = dcaGrid ? String(dcaGrid[1]?.[24] ?? "").trim() : String(sched?.inv_freq ?? "").trim();
-            const effectiveCrmFreq = dcaGrid ? String(dcaGrid[2]?.[24] ?? "").trim() : String(sched?.crm_freq ?? "").trim();
-            const effectiveExpFreq = dcaGrid ? String(dcaGrid[3]?.[24] ?? "").trim() : String(sched?.exp_freq ?? "").trim();
+            // tenant_key_info.automation_config.frequencies is the canonical source of truth edited in PMA Client Settings -> Main -> Automation frequencies
+            const tkiFreqs = tki?.automation_config?.frequencies;
+            const effectiveInvFreq = tkiFreqs ? String(tkiFreqs.invoices ?? "").trim() : String(sched?.inv_freq ?? "").trim();
+            const effectiveCrmFreq = tkiFreqs ? String(tkiFreqs.crm ?? "").trim() : String(sched?.crm_freq ?? "").trim();
+            const effectiveExpFreq = tkiFreqs ? String(tkiFreqs.expenses ?? "").trim() : String(sched?.exp_freq ?? "").trim();
 
             if (
               sb &&

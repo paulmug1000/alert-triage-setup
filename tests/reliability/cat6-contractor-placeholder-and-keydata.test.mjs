@@ -7,7 +7,8 @@ import {
 } from "./fixtures/format-v2-snapshots.mjs";
 
 const { isPlaceholderExpense, isPlaceholderInvoice } = await import("../../utils/helpers.js");
-const { isPlaceholderExpenseId_, getCellCurrentSum_ } = await import("../../services/nativeExpenseAutomatorService.js");
+const { isPlaceholderExpenseId_ } = await import("../../services/nativeExpenseAutomatorService.js");
+const { getCellCurrentSum_ } = await import("./helpers/legacyGridAutomatorEvaluators.mjs");
 const { buildPortalKeyDataPayload } = await import("../../pages/api/portal/key-data.js");
 const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");

@@ -136,7 +136,6 @@ test("Cat9.2: isNoEndDateSentinel(55153) & reconcileAndPersistJobSlotsDirect_ ev
   const jcHeaders = makeJobCostingConfirmedHeaders();
   f.tables.clients[0].metadata.relational_jobs_state.tabHeaders.Confirmed = jcHeaders;
   f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
-  f.tables.pulse_financial_configs[0].client_key_info_grid[10][3] = "JobCosting";
 
   const retSeriesId = makeSyntheticUuid(9101);
   const period0Id = makeSyntheticUuid(9102);
@@ -398,7 +397,6 @@ test("Cat9.3: moveAccountingItemToJobDirect preserves source-job fields & restor
   const jcHeaders = makeJobCostingConfirmedHeaders();
   f.tables.clients[0].metadata.relational_jobs_state.tabHeaders.Confirmed = jcHeaders;
   f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
-  f.tables.pulse_financial_configs[0].client_key_info_grid[10][3] = "JobCosting";
 
   const srcJobId = makeSyntheticUuid(9201);
   const tgtJobId = makeSyntheticUuid(9202);
@@ -920,7 +918,6 @@ test("Cat9.6: addNewJobDirect persists prefixed '0:...' custom_formulas, sets no
   jcHeaders[107] = "Copied to confirmed tab?";
   f.tables.clients[0].metadata.relational_jobs_state.tabHeaders.Pipeline = jcHeaders;
   f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
-  f.tables.pulse_financial_configs[0].client_key_info_grid[10][3] = "JobCosting";
 
   const { rawSheets, supabase } = makeStrictHarness(f);
   rawSheets.__failNext({ method: "*", error: new Error("FATAL: Sheets called in pure_relational Cat9.6") });

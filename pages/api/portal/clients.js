@@ -45,7 +45,7 @@ export default async function handler(req, res) {
           if (sb) {
             const { data: dbClients, error: sbErr } = await sb
               .from("clients")
-              .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url, master_sheet_url, client_mode, master_mode")
+              .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url")
               .order("client_name", { ascending: true });
             if (!sbErr && Array.isArray(dbClients) && dbClients.length > 0) {
               fresh = [];
@@ -59,13 +59,13 @@ export default async function handler(req, res) {
                 const clientSheetId =
                   extractSheetIdFromUrl(c.client_sheet_url || c.client_sheet_id) ||
                   String(c.client_sheet_id || "").trim() ||
-                  (c.client_mode === "supabase" && normKey ? `sb-client-${normKey}` : "");
+                  (normKey ? `sb-client-${normKey}` : "");
                 const masterSheetId =
-                  extractSheetIdFromUrl(c.master_sheet_url || c.master_sheet_id) ||
+                  extractSheetIdFromUrl(c.master_sheet_id) ||
                   String(c.master_sheet_id || "").trim() ||
-                  (c.master_mode === "supabase" && normKey ? `sb-master-${normKey}` : "");
+                  (normKey ? `sb-master-${normKey}` : "");
                 if (!clientName) continue;
-                if (!clientSheetId && !masterSheetId && c.client_mode !== "supabase" && c.master_mode !== "supabase") continue;
+                if (!clientSheetId && !masterSheetId) continue;
                 const metaSetupMode = Boolean(c?.metadata?.setupMode);
                 const metaPulseLive = !metaSetupMode || Boolean(c?.metadata?.pulseLive);
                 fresh.push({

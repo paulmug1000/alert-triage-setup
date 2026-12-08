@@ -2072,7 +2072,7 @@ export async function checkPhase3RelationalSchemaStatus() {
     return { configured: false, schemaReady: false, tables: [], migrationSql };
   }
   const supabase = getSupabaseAdmin();
-  const [tableResults, clientsColProbe] = await Promise.all([
+  const [tableResults] = await Promise.all([
     Promise.all(
       PHASE3_INPUT_TABLES.map(async (t) => {
         try {
@@ -2086,10 +2086,9 @@ export async function checkPhase3RelationalSchemaStatus() {
         }
       })
     ),
-    supabase.from("clients").select("inputs_mode, inputs_read_mode").limit(1).then((r) => !r.error).catch(() => false),
   ]);
 
-  const schemaReady = Boolean(clientsColProbe) && tableResults.every((t) => t.exists);
+  const schemaReady = tableResults.every((t) => t.exists);
   return { configured: true, schemaReady, tables: tableResults, migrationSql };
 }
 
@@ -2118,7 +2117,6 @@ export async function getPhase3RelationalOverviewStats(clientsData = []) {
   try {
     const probes = await Promise.all([
       ...PHASE3_INPUT_TABLES.map((t) => supabase.from(t.name).select("id").limit(1)),
-      supabase.from("clients").select("inputs_mode").limit(1),
     ]);
     if (probes.every((r) => !r.error)) {
       const cntResps = await Promise.all(
@@ -3394,20 +3392,10 @@ export async function verifyRelationalInputsParity({ clientName = null, source =
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase3RelationalSchemaStatus();
-  const cols = schema.schemaReady
-    ? "id, client_name, status, inputs_mode, client_compute_mode, metadata"
-    : "id, client_name, status, metadata";
+  const cols = "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
-  let { data: clients, error } = await query;
-  if (error && String(error.message || "").includes("client_compute_mode")) {
-    let fbQuery = supabase
-      .from("clients")
-      .select(schema.schemaReady ? "id, client_name, status, inputs_mode, metadata" : "id, client_name, status, metadata")
-      .order("client_name");
-    if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
-    ({ data: clients, error } = await fbQuery);
-  }
+  const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const targetClients = onlyActive && !clientName ? (clients || []).filter(isActiveClientRow) : (clients || []);
@@ -3416,7 +3404,7 @@ export async function verifyRelationalInputsParity({ clientName = null, source =
       const ctx = {
         clientId: cl.id,
         clientName: cl.client_name,
-        clientComputeMode: String(cl.client_compute_mode || cl.metadata?.client_compute_mode || "grid_gas").trim().toLowerCase(),
+        clientComputeMode: "native",
       };
       const [salG, outG, outNg, nbG, budG, cashG, bkData] = await Promise.all([
         getOrLoadVirtualTabGrid_(ctx, "client", "Salaries", null, { includeNotes: true }),
@@ -3582,7 +3570,7 @@ export async function verifyRelationalInputsParity({ clientName = null, source =
       return {
         clientName: cl.client_name,
         source: usedSource,
-        inputsMode: cl.inputs_mode || cl.metadata?.inputs_mode || "grid",
+        inputsMode: "relational",
         employeesCount: employees.length,
         outgoingItemsCount: outgoingItems.length,
         contractorEntriesCount: contractorEntries.length,
@@ -3630,36 +3618,23 @@ export async function setClientInputsMode(clientName, inputsMode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: clErr } = await supabase
     .from("clients")
-    .select("id, client_name, grid_storage_retired, metadata, client_sheet_id, master_sheet_id")
+    .select("id, client_name, metadata, client_sheet_id, master_sheet_id")
     .eq("client_name", clientName)
     .maybeSingle();
   if (clErr || !cl) throw new Error(`Client "${clientName}" not found.`);
-  if (cl.grid_storage_retired && inputsMode !== "relational") {
+  if (inputsMode !== "relational") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'relational' inputs_mode.`
+      `Client "${clientName}" cannot be downgraded from 'relational' inputs_mode.`
     );
-  }
-
-  let backfillSummary = null;
-  if (inputsMode === "relational" && !cl.grid_storage_retired) {
-    backfillSummary = await backfillClientOperatingInputs(cl.client_name);
-    const parity = await verifyRelationalInputsParity({ clientName: cl.client_name, source: "db" });
-    const rec = parity.results?.[0];
-    if (!rec || rec.error || rec.totalMismatchCount > 0) {
-      throw new Error(
-        `Phase 3 parity check failed for ${cl.client_name} (${rec?.error || `${rec?.totalMismatchCount} diffs`}). Mode unchanged.`
-      );
-    }
   }
 
   const nextMeta = {
     ...(cl.metadata && typeof cl.metadata === "object" ? cl.metadata : {}),
-    ...(backfillSummary ? { relational_inputs_state: backfillSummary } : {}),
     inputs_mode: inputsMode,
   };
   const { error: updErr } = await supabase
     .from("clients")
-    .update({ inputs_mode: inputsMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id);
   if (updErr) throw new Error(`Failed updating inputs_mode: ${updErr.message}`);
 
@@ -3684,7 +3659,7 @@ export async function setClientInputsMode(clientName, inputsMode) {
     success: true,
     clientName: cl.client_name,
     inputsMode,
-    backfillSummary,
+    backfillSummary: null,
   };
 }
 
@@ -4558,7 +4533,7 @@ export async function verifyRelationalInputsReadParity({ clientName = null, only
 
   let query = supabase
     .from("clients")
-    .select("id, client_name, status, inputs_mode, inputs_read_mode, client_sheet_id, master_sheet_id, metadata")
+    .select("id, client_name, status, client_sheet_id, master_sheet_id, metadata")
     .order("client_name", { ascending: true });
   if (clientName) query = query.eq("client_name", clientName);
   const { data: clients, error } = await query;
@@ -4682,8 +4657,8 @@ export async function verifyRelationalInputsReadParity({ clientName = null, only
 
       return {
         clientName: cl.client_name,
-        inputsMode: cl.inputs_mode || cl.metadata?.inputs_mode || "grid",
-        inputsReadMode: cl.inputs_read_mode || cl.metadata?.inputs_read_mode || "grid",
+        inputsMode: "relational",
+        inputsReadMode: "relational",
         matched: mismatches.length === 0,
         mismatchCount: mismatches.length,
         sampleMismatches: mismatches.slice(0, 5),
@@ -4728,32 +4703,14 @@ export async function setClientInputsReadMode(clientName, inputsReadMode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: clErr } = await supabase
     .from("clients")
-    .select("id, client_name, inputs_mode, grid_storage_retired, metadata, client_sheet_id, master_sheet_id")
+    .select("id, client_name, metadata, client_sheet_id, master_sheet_id")
     .eq("client_name", clientName)
     .maybeSingle();
   if (clErr || !cl) throw new Error(`Client "${clientName}" not found.`);
-  if (cl.grid_storage_retired && inputsReadMode !== "relational") {
+  if (inputsReadMode !== "relational") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'relational' inputs_read_mode.`
+      `Client "${clientName}" cannot be downgraded from 'relational' inputs_read_mode.`
     );
-  }
-
-  if (inputsReadMode === "relational" && !cl.grid_storage_retired) {
-    if (String(cl.inputs_mode || cl.metadata?.inputs_mode || "grid").toLowerCase() !== "relational") {
-      throw new Error(`Client "${cl.client_name}" must be in relational inputs_mode before enabling direct relational reads.`);
-    }
-    const ctx = await resolveSupabaseSheetContext({ clientName: cl.client_name });
-    await reconcileClientOperatingInputsFromGrids(ctx, ALL_INPUT_TABS, {
-      forceFullUpsert: true,
-      includeBankBreakdowns: true,
-    });
-    const parity = await verifyRelationalInputsReadParity({ clientName: cl.client_name });
-    const rec = parity.results?.[0];
-    if (!rec || rec.error || !rec.matched) {
-      throw new Error(
-        `Phase 3B read parity check failed for ${cl.client_name}: ${rec?.error || JSON.stringify(rec?.sampleMismatches || [])}`
-      );
-    }
   }
 
   const nextMeta = {
@@ -4762,7 +4719,7 @@ export async function setClientInputsReadMode(clientName, inputsReadMode) {
   };
   const { error: updErr } = await supabase
     .from("clients")
-    .update({ inputs_read_mode: inputsReadMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id);
   if (updErr) throw new Error(`Failed updating inputs_read_mode: ${updErr.message}`);
 

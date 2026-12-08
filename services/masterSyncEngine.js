@@ -63,6 +63,11 @@ import {
   computeUpdatedRollingLog_,
 } from "./nativeInvoiceAutomatorService.js";
 import {
+  parseSequenceLockTimestampMs,
+  readSequenceLocksFromFlags,
+  SEQUENCE_LOCK_DISPATCH_LEASE_MS,
+} from "./automators/sequenceLockService.js";
+import {
   pushMatchedDirectCostsDirect,
   runManualExpenseGapScanDirect,
   runNativeExpenseSequenceDirect,
@@ -224,7 +229,7 @@ export async function ensureFreshMasterComparisons(
             .eq("side", "meta"),
           supabase
             .from("pulse_master_sync_configs")
-            .select("updated_at, baseline_at:sheet_bridge_baseline->>updatedAt, prev_master_at:sheet_bridge_baseline->>prevMasterUpdatedAt")
+            .select("updated_at")
             .eq("client_id", ctx.clientId)
             .maybeSingle(),
           supabase
@@ -237,15 +242,7 @@ export async function ensureFreshMasterComparisons(
 
         let effectiveMasterSyncUpdatedMs = 0;
         if (mSyncRes?.data?.updated_at) {
-          const syncU = Date.parse(mSyncRes.data.updated_at) || 0;
-          const baseU = mSyncRes.data.baseline_at ? (Date.parse(mSyncRes.data.baseline_at) || 0) : 0;
-          if (baseU > 0 && Math.abs(syncU - baseU) < 10000) {
-            effectiveMasterSyncUpdatedMs = mSyncRes.data.prev_master_at
-              ? (Date.parse(mSyncRes.data.prev_master_at) || 0)
-              : 0;
-          } else {
-            effectiveMasterSyncUpdatedMs = syncU;
-          }
+          effectiveMasterSyncUpdatedMs = Date.parse(mSyncRes.data.updated_at) || 0;
         }
 
         let dbMaxUpdatedMs = effectiveMasterSyncUpdatedMs;
@@ -1109,6 +1106,7 @@ export async function runNativeMasterSync({
         const pfCapture = await captureAccountingPreflightBaseline({
           ctx,
           sequence,
+          tki: seqRes.tki || null,
           keyInfoGrid: seqRes.keyInfoGrid,
           dcaGrid: seqRes.dcaGrid,
           runStartedIso,
@@ -1159,6 +1157,7 @@ export async function runNativeMasterSync({
         try {
           const pfCapture = await captureCrmPreflightBaseline({
             ctx,
+            tki: crmSeqRes.tki || null,
             keyInfoGrid: crmSeqRes.keyInfoGrid,
             crmListGrid: crmSeqRes.crmListGrid || [],
             dcaGrid: crmSeqRes.dcaGrid,
@@ -1400,21 +1399,16 @@ export async function dispatchDueNativeMasterSyncs({
   }
 
   try {
-    let clientsResp = await supabase
+    const clientsResp = await supabase
       .from("clients")
-      .select("id, client_name, status, metadata, client_mode, master_mode, client_compute_mode, master_compute_mode, sync_orchestrator_mode, automator_exec_mode, phase9_calc_mode, master_sheet_id, client_sheet_id, recon_sheet_id");
-    if (clientsResp.error && /sync_orchestrator_mode|automator_exec_mode|phase9_calc_mode|42703/i.test(String(clientsResp.error.message || ""))) {
-      clientsResp = await supabase
-        .from("clients")
-        .select("id, client_name, status, metadata, client_mode, master_mode, client_compute_mode, master_compute_mode, master_sheet_id, client_sheet_id, recon_sheet_id");
-    }
+      .select("id, client_name, status, metadata, master_sheet_id, client_sheet_id, recon_sheet_id");
     const clientRows = clientsResp?.data || [];
 
     const [{ data: schedRows }, { data: nativeSyncCfgRows }, { data: setupStateRows }] = await Promise.all([
       supabase.from("sync_schedules").select("*"),
       supabase
         .from("pulse_master_sync_configs")
-        .select("client_name, data_chg_alert_grid, crm_comp_controls"),
+        .select("client_name, crm_comp_controls"),
       supabase.from("client_setup_state").select("client_name, setup_status"),
     ]);
     if (!Array.isArray(schedRows) || schedRows.length === 0) return { dispatched: 0, syncs: [] };
@@ -1432,25 +1426,15 @@ export async function dispatchDueNativeMasterSyncs({
       if (st !== "live") continue;
       const cNameLower = String(c.client_name || "").trim().toLowerCase();
       if (isClientRecordInSetupMode(c, setupStateByClient.get(cNameLower))) continue;
-      if (c.master_mode === "supabase") {
-        supabaseClients.add(c.client_name);
-        supabaseClientRowByName.set(c.client_name, c);
-      } else if (c.master_sheet_id && !isVirtualSupabaseSheetId(c.master_sheet_id)) {
-        sheetClientByName.set(c.client_name, c);
-      }
+      supabaseClients.add(c.client_name);
+      supabaseClientRowByName.set(c.client_name, c);
     }
 
-    const dcaMap = new Map();
     const crmCompMap = new Map();
     if (Array.isArray(nativeSyncCfgRows)) {
       for (const cfg of nativeSyncCfgRows) {
-        if (cfg.client_name) {
-          if (Array.isArray(cfg.data_chg_alert_grid) && cfg.data_chg_alert_grid.length > 0) {
-            dcaMap.set(cfg.client_name, cfg.data_chg_alert_grid);
-          }
-          if (cfg.crm_comp_controls && typeof cfg.crm_comp_controls === "object") {
-            crmCompMap.set(cfg.client_name, cfg.crm_comp_controls);
-          }
+        if (cfg.client_name && cfg.crm_comp_controls && typeof cfg.crm_comp_controls === "object") {
+          crmCompMap.set(cfg.client_name, cfg.crm_comp_controls);
         }
       }
     }
@@ -1543,15 +1527,10 @@ export async function dispatchDueNativeMasterSyncs({
         console.warn(
           `dispatchDueNativeMasterSyncs: Clearing stale in_flight_since lease for ${clientName} (${flags.in_flight_since}).`
         );
-        await supabase
-          .from("sync_schedules")
-          .update({ flags: { ...flags, in_flight_since: null, in_flight_seqs: null } })
-          .eq("client_name", clientName);
 
-        // Also clear any orphaned DataChgAlert!B4:I4 "YES" locks older than 6 minutes left by crashed workers
-        // and log timeout failure + update rolling logs (`AC2:AC4` / `BM2:BM4`) + reset `CRMComp!U4 = "No"`
-        const staleDca = dcaMap.get(clientName);
-        const lockRow = staleDca?.[3];
+        // Clear any orphaned relational sequence_locks older than 6 minutes left by crashed workers
+        // and log timeout failure + reset CRMComp!U4 = "No"
+        const nextLocks = readSequenceLocksFromFlags(flags);
         const staleClientRow = supabaseClientRowByName.get(clientName) || sheetClientByName.get(clientName) || null;
         const staleCtx = staleClientRow
           ? {
@@ -1562,34 +1541,24 @@ export async function dispatchDueNativeMasterSyncs({
             }
           : null;
         const LOCK_SLOTS = [
-          { fCol: 1, tCol: 2, category: "INVOICES", label: "Invoice Sequence", row0: 1, lastRunCol0: 27, statusCol0: 28, jsonCol0: 64 },
-          { fCol: 3, tCol: 4, category: null }, // Legacy D4:E4
-          { fCol: 5, tCol: 6, category: "EXPENSES", label: "Expenses Sequence", row0: 3, lastRunCol0: 27, statusCol0: 28, jsonCol0: 64 },
-          { fCol: 7, tCol: 8, category: "CRM", label: "CRM Sequence", row0: 2, lastRunCol0: 27, statusCol0: 28, jsonCol0: 64, resetCrmU4: true },
+          { domain: "invoice", category: "INVOICES", label: "Invoice Sequence", statusCol: "inv_status" },
+          { domain: "outgoings", category: null, label: "Outgoings Sequence", statusCol: null },
+          { domain: "expense", category: "EXPENSES", label: "Expenses Sequence", statusCol: "exp_status" },
+          { domain: "crm", category: "CRM", label: "CRM Sequence", statusCol: "crm_status", resetCrmU4: true },
         ];
         const timedOutSlots = [];
         let clearedAnyLock = false;
-        let nextDca = Array.isArray(staleDca) ? staleDca.map((r) => (Array.isArray(r) ? [...r] : [])) : null;
-        if (Array.isArray(lockRow) && nextDca) {
-          const EPOCH_MS = new Date(1899, 11, 30).getTime();
-          while (nextDca.length <= 3) nextDca.push([]);
-          while (nextDca[3].length <= 8) nextDca[3].push("");
-          for (const slot of LOCK_SLOTS) {
-            if (String(nextDca[3][slot.fCol] || "").trim().toUpperCase() !== "YES") continue;
-            const rawTs = nextDca[3][slot.tCol];
-            let tsMs = NaN;
-            if (typeof rawTs === "number" && rawTs > 20000 && rawTs < 100000) {
-              tsMs = EPOCH_MS + Math.round(rawTs * 86400000);
-            } else if (rawTs) {
-              tsMs = new Date(rawTs).getTime();
-            }
-            if (!Number.isFinite(tsMs) || Date.now() - tsMs > 360_000) {
-              nextDca[3][slot.fCol] = "NO";
-              clearedAnyLock = true;
-              if (slot.category) timedOutSlots.push({ slot, startMs: Number.isFinite(tsMs) ? tsMs : inFlightMs });
-            }
+        for (const slot of LOCK_SLOTS) {
+          const curSlot = nextLocks[slot.domain];
+          if (!curSlot?.locked) continue;
+          const tsMs = parseSequenceLockTimestampMs(curSlot.locked_at);
+          if (!Number.isFinite(tsMs) || Date.now() - tsMs > SEQUENCE_LOCK_DISPATCH_LEASE_MS) {
+            nextLocks[slot.domain] = { locked: false, locked_at: "" };
+            clearedAnyLock = true;
+            if (slot.category) timedOutSlots.push({ slot, startMs: Number.isFinite(tsMs) ? tsMs : inFlightMs });
           }
         }
+
         // Fallback if in_flight_since expired with in_flight_seqs while lock flags were unset
         if (timedOutSlots.length === 0 && Array.isArray(flags.in_flight_seqs)) {
           for (const seqKey of flags.in_flight_seqs) {
@@ -1601,6 +1570,7 @@ export async function dispatchDueNativeMasterSyncs({
           }
         }
 
+        const schedStatusPatch = {};
         let resetCrmControls = null;
         if (timedOutSlots.length > 0) {
           const healNowIso = nowDate.toISOString();
@@ -1618,16 +1588,11 @@ export async function dispatchDueNativeMasterSyncs({
             const errDetails = `Error: ${slot.label} - Execution timed out or terminated unexpectedly (exceeded worker execution lease${startedStr ? `; started at ${startedStr}` : ""}).`;
             autoLogItems.push({ timestamp: healNowIso, category: slot.category, summary: errSummary, details: errDetails });
 
-            if (nextDca) {
-              while (nextDca.length <= slot.row0) nextDca.push([]);
-              while (nextDca[slot.row0].length <= slot.jsonCol0) nextDca[slot.row0].push("");
-              const rawHist = nextDca[slot.row0][slot.jsonCol0];
-              const rolling = computeUpdatedRollingLog_(rawHist, 0, false, errDetails, nowDate.getTime());
-              nextDca[slot.row0][slot.jsonCol0] = rolling.historyJson;
-              nextDca[slot.row0][slot.statusCol0] = rolling.summary;
-              nextDca[slot.row0][slot.lastRunCol0] = healNowIso;
-              clearedAnyLock = true;
+            if (slot.statusCol) {
+              const rolling = computeUpdatedRollingLog_("", 0, false, errSummary, nowDate.getTime());
+              schedStatusPatch[slot.statusCol] = rolling.summary;
             }
+
             if (slot.resetCrmU4) {
               const prevCrmCtrl = crmCompMap.get(clientName);
               if (prevCrmCtrl && typeof prevCrmCtrl === "object") {
@@ -1657,26 +1622,35 @@ export async function dispatchDueNativeMasterSyncs({
           }
         }
 
-        if (clearedAnyLock && nextDca) {
-          dcaMap.set(clientName, nextDca);
-          const cfgPatch = {
-            data_chg_alert_grid: nextDca,
-            updated_at: new Date().toISOString(),
-            ...(resetCrmControls ? { crm_comp_controls: resetCrmControls } : {}),
-          };
+        await supabase
+          .from("sync_schedules")
+          .update({
+            ...schedStatusPatch,
+            flags: {
+              ...flags,
+              in_flight_since: null,
+              in_flight_seqs: null,
+              ...(clearedAnyLock ? { sequence_locks: nextLocks } : {}),
+            },
+          })
+          .eq("client_name", clientName);
+
+        if (resetCrmControls) {
           try {
             await supabase
               .from("pulse_master_sync_configs")
-              .update(cfgPatch)
+              .update({
+                crm_comp_controls: resetCrmControls,
+                updated_at: new Date().toISOString(),
+              })
               .eq("client_name", clientName);
           } catch { }
         }
       }
 
-      const dcaGrid = dcaMap.get(clientName) || null;
-      const effectiveInvFreq = dcaGrid ? String(dcaGrid[1]?.[24] ?? "").trim() : String(sched.inv_freq ?? "").trim();
-      const effectiveCrmFreq = dcaGrid ? String(dcaGrid[2]?.[24] ?? "").trim() : String(sched.crm_freq ?? "").trim();
-      const effectiveExpFreq = dcaGrid ? String(dcaGrid[3]?.[24] ?? "").trim() : String(sched.exp_freq ?? "").trim();
+      const effectiveInvFreq = String(sched.inv_freq ?? "").trim();
+      const effectiveCrmFreq = String(sched.crm_freq ?? "").trim();
+      const effectiveExpFreq = String(sched.exp_freq ?? "").trim();
 
       const dueTypes = [];
       const scoreByType = {};
@@ -1797,7 +1771,7 @@ export async function dispatchDueNativeMasterSyncs({
           (chunk) =>
             supabase
               .from("pulse_master_sync_configs")
-              .select("client_name, master_key_info_grid, crm_list_config")
+              .select("client_name, crm_list_config")
               .in("client_name", chunk),
           "client_id"
         ),
@@ -1822,31 +1796,33 @@ export async function dispatchDueNativeMasterSyncs({
         probePureRelUpdates_(candidateNames),
       ]);
 
+      const tkiByClient = new Map();
       const kiByClient = new Map();
+      const dcaByClient = new Map();
       const crmListByClient = new Map();
       for (const cfg of nativeSyncCfgMeta || []) {
         if (!cfg.client_name) continue;
-        if (Array.isArray(cfg.master_key_info_grid) && cfg.master_key_info_grid.length > 0) {
-          kiByClient.set(cfg.client_name, cfg.master_key_info_grid);
-        }
         if (Array.isArray(cfg.crm_list_config?.headerRows) && cfg.crm_list_config.headerRows.length > 0) {
           crmListByClient.set(cfg.client_name, cfg.crm_list_config.headerRows);
         }
       }
 
-      const missingKiPureRel = candidateNames.filter((n) => !kiByClient.has(n) || kiByClient.get(n).length === 0);
-      if (missingKiPureRel.length > 0) {
+      if (candidateNames.length > 0) {
         try {
           const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
           await Promise.all(
-            missingKiPureRel.map(async (cName) => {
+            candidateNames.map(async (cName) => {
               const cRow = supabaseClientRowByName.get(cName);
               if (!cRow?.id) return;
               const tki = await loadTenantKeyInfo(cRow.id, { supabase }).catch(() => null);
               if (tki) {
+                tkiByClient.set(cName, tki);
                 const patched = patchMasterGridsFromTenantKeyInfo(tki);
                 if (Array.isArray(patched?.masterKeyInfoGrid) && patched.masterKeyInfoGrid.length > 0) {
                   kiByClient.set(cName, patched.masterKeyInfoGrid);
+                }
+                if (Array.isArray(patched?.dataChgAlertGrid) && patched.dataChgAlertGrid.length > 0) {
+                  dcaByClient.set(cName, patched.dataChgAlertGrid);
                 }
               }
             })
@@ -1889,9 +1865,10 @@ export async function dispatchDueNativeMasterSyncs({
               clientSheetId: cRow.client_sheet_id || "",
               reconSheetId: cRow.recon_sheet_id || "",
             };
+            const tki = tkiByClient.get(item.clientName) || null;
             const keyInfoGrid = kiByClient.get(item.clientName) || [];
             const crmListGrid = crmListByClient.get(item.clientName) || [];
-            const dcaGrid = dcaMap.get(item.clientName) || [];
+            const dcaGrid = dcaByClient.get(item.clientName) || [];
             const nextFlags = { ...(item.flags && typeof item.flags === "object" ? item.flags : {}) };
             const schedPatch = {};
             let hasScheduleUpdate = false;
@@ -1917,6 +1894,7 @@ export async function dispatchDueNativeMasterSyncs({
                 ctx,
                 sequence: acctCfg.type,
                 schedRow: item.sched,
+                tki,
                 keyInfoGrid,
                 dcaGrid,
                 maxLocalUpdatedMs: acctCfg.maxLocalUpdatedMs,
@@ -1949,6 +1927,7 @@ export async function dispatchDueNativeMasterSyncs({
               const pfRes = await evaluateScheduledCrmPreflight({
                 ctx,
                 schedRow: item.sched,
+                tki,
                 keyInfoGrid,
                 crmListGrid,
                 dcaGrid,

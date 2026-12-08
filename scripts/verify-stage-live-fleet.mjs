@@ -130,7 +130,7 @@ async function run() {
 
   const { data: allClients, error: cErr } = await sb
     .from("clients")
-    .select("id, client_name, status, phase9_calc_mode")
+    .select("id, client_name, status")
     .order("client_name", { ascending: true });
   if (cErr) throw new Error(`Failed loading clients: ${cErr.message}`);
 
@@ -384,9 +384,7 @@ async function run() {
 
   // 8. Pure-relational 2nd-pass recalculation idempotency across active pure_relational clients
   {
-    const pureClients = activeClients.filter(
-      (c) => String(c.phase9_calc_mode || "").toLowerCase() === "pure_relational"
-    );
+    const pureClients = activeClients;
     const bad = [];
     for (const c of pureClients) {
       try {

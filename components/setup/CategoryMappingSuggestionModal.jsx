@@ -3,14 +3,15 @@ import Spinner from "../Spinner";
 import DeferredSearchInput from "../DeferredSearchInput";
 
 const SECTIONS = [
-  { key: "cosStaffCosts", label: "CoS staff costs", max: 10, range: "BA19:BA28", badgeColor: "#DCFCE7", textColor: "#15803D", desc: "Salaries, Wages, Employers NI, Staff Pension, Freelancers" },
-  { key: "revenue", label: "Revenue", max: 16, range: "BA2:BA17", badgeColor: "#E0F2FE", textColor: "#0369A1", desc: "Sales, Fee income, Turnover, Consulting income" },
-  { key: "otherCostOfSale", label: "Other cost of sale", max: 20, range: "BA59:BA78", badgeColor: "#FEF3C7", textColor: "#B45309", desc: "Direct project expenses, Materials, Hosting, Disbursements" },
-  { key: "corporationTax", label: "Corporation tax", max: 3, range: "BA50:BA52", badgeColor: "#F3E8FF", textColor: "#7E22CE", desc: "Corporation tax and provisions" },
-  { key: "depreciation", label: "Depreciation", max: 3, range: "BA54:BA56", badgeColor: "#F1F5F9", textColor: "#475569", desc: "Depreciation and amortisation" },
-  { key: "nonOperatingIncome", label: "Non-operating income", max: 13, range: "BA81:BA93", badgeColor: "#ECFDF5", textColor: "#047857", desc: "Interest received, grants, R&D credits" },
-  { key: "nonOperatingExpenses", label: "Non-operating expenses", max: 10, range: "BA101:BA110", badgeColor: "#FEE2E2", textColor: "#B91C1C", desc: "Bank interest paid, loan interest, fines" },
-  { key: "ignore", label: "Ignore", max: 53, range: "BA128:BA180", badgeColor: "#E2E8F0", textColor: "#334155", desc: "Category headers, blank rows, and subtotal summary rows" },
+  { key: "cosStaffCosts", label: "CoS staff costs", max: 500, range: "Relational category group", badgeColor: "#DCFCE7", textColor: "#15803D", desc: "Salaries, Wages, Employers NI, Staff Pension, Freelancers" },
+  { key: "nonCosStaffCosts", label: "Non-CoS staff costs", max: 500, range: "Relational category group", badgeColor: "#DCFCE7", textColor: "#047857", desc: "Staff training, welfare, recruitment, director remuneration" },
+  { key: "revenue", label: "Revenue", max: 500, range: "Relational category group", badgeColor: "#E0F2FE", textColor: "#0369A1", desc: "Sales, Fee income, Turnover, Consulting income" },
+  { key: "otherCostOfSale", label: "Other cost of sale", max: 500, range: "Relational category group", badgeColor: "#FEF3C7", textColor: "#B45309", desc: "Direct project expenses, Materials, Hosting, Disbursements" },
+  { key: "corporationTax", label: "Corporation tax", max: 500, range: "Relational category group", badgeColor: "#F3E8FF", textColor: "#7E22CE", desc: "Corporation tax and provisions" },
+  { key: "depreciation", label: "Depreciation", max: 500, range: "Relational category group", badgeColor: "#F1F5F9", textColor: "#475569", desc: "Depreciation and amortisation" },
+  { key: "nonOperatingIncome", label: "Non-operating income", max: 500, range: "Relational category group", badgeColor: "#ECFDF5", textColor: "#047857", desc: "Interest received, grants, R&D credits" },
+  { key: "nonOperatingExpenses", label: "Non-operating expenses", max: 500, range: "Relational category group", badgeColor: "#FEE2E2", textColor: "#B91C1C", desc: "Bank interest paid, loan interest, fines" },
+  { key: "ignore", label: "Ignore", max: 500, range: "Relational category group", badgeColor: "#E2E8F0", textColor: "#334155", desc: "Category headers, blank rows, and subtotal summary rows" },
   { key: "overheads", label: "General overheads (unmapped)", max: 999, range: "Auto-included", badgeColor: "#F8FAFC", textColor: "#64748B", desc: "Standard operating expenses (Rent, Software, Travel, etc.)" }
 ];
 
@@ -35,6 +36,7 @@ export default function CategoryMappingSuggestionModal({
   // State: mapped categories grouped by section key
   const [mappings, setMappings] = useState({
     cosStaffCosts: [],
+    nonCosStaffCosts: [],
     revenue: [],
     otherCostOfSale: [],
     corporationTax: [],
@@ -56,6 +58,7 @@ export default function CategoryMappingSuggestionModal({
     setActiveTab("cosStaffCosts");
     setMappings({
       cosStaffCosts: [],
+      nonCosStaffCosts: [],
       revenue: [],
       otherCostOfSale: [],
       corporationTax: [],
@@ -104,6 +107,7 @@ export default function CategoryMappingSuggestionModal({
       if (result.suggested) {
         setMappings({
           cosStaffCosts: result.suggested.cosStaffCosts || [],
+          nonCosStaffCosts: result.suggested.nonCosStaffCosts || [],
           revenue: result.suggested.revenue || [],
           otherCostOfSale: result.suggested.otherCostOfSale || [],
           corporationTax: result.suggested.corporationTax || [],
@@ -240,7 +244,7 @@ export default function CategoryMappingSuggestionModal({
               {!hasPulled
                 ? "Pull the client's P&L report to load and classify categories"
                 : isAdmin
-                  ? `Classifying ${totalCategories ? `${totalCategories} ` : ""}P&L categories from ${sourceOrigin} into Master Sheet KeyInfo!BA2:BA180`
+                  ? `Classifying ${totalCategories ? `${totalCategories} ` : ""}P&L categories from ${sourceOrigin}`
                   : `Classifying ${totalCategories ? `${totalCategories} ` : ""}P&L categories from connected accounting data`}
             </p>
           </div>

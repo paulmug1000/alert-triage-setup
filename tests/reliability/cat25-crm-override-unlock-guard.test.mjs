@@ -41,14 +41,8 @@ function makeStrictHarness(fixture) {
 
 function buildCrmFixture({ crmTool = "HubSpot", crmDrives = "PipeAndConf" } = {}) {
   const f = buildPureRelationalPhase9TenantFixture();
-  const grid = f.tables.pulse_financial_configs[0].client_key_info_grid;
-  while (grid.length <= 8) grid.push([]);
-  while (grid[7].length <= 16) grid[7].push("");
-  while (grid[8].length <= 16) grid[8].push("");
-  grid[7][16] = crmTool;
-  grid[8][16] = crmDrives;
 
-  // Also set metadata so tenant metadata matches KeyInfo!Q8:Q9
+  // Also set metadata so tenant metadata matches tenant_key_info crm_tool/crm_drives
   f.tables.clients[0].metadata.crmTool = crmTool;
   f.tables.clients[0].metadata.crmDrives = crmDrives;
   f.tables.tenant_key_info[0].crm_tool = crmTool;

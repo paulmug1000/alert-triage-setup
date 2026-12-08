@@ -276,7 +276,6 @@ function runMasterComparisonEvaluators_(
           config: {
             ...(masterBundle?.config || {}),
             inv_headers: masterBundle?.config?.inv_headers || invFromApp[0] || [],
-            master_key_info_grid: grids.KeyInfo || masterBundle?.config?.master_key_info_grid || [],
           },
           accountingInvoices: invFromApp.slice(1).map((raw_row, i) => ({
             id: masterBundle?.accountingInvoices?.[i]?.id || `mem-inv-${i}`,
@@ -313,7 +312,6 @@ function runMasterComparisonEvaluators_(
           config: {
             ...(masterBundle?.config || {}),
             jnl_headers: masterBundle?.config?.jnl_headers || jnlsFromApp[0] || [],
-            master_key_info_grid: grids.KeyInfo || masterBundle?.config?.master_key_info_grid || [],
           },
           accountingDirectCosts: jnlsFromApp.slice(1).map((raw_row, i) => ({
             id: masterBundle?.accountingDirectCosts?.[i]?.id || `mem-dir-${i}`,
@@ -496,21 +494,18 @@ export async function evaluateNativeMasterComparisonsInMemory(
   const seedCompTabs = buildMasterComparisonSeedGridsFromBundle(masterBundle);
 
   const cfg = masterBundle?.config || {};
-  let masterKeyInfo = clone2D_(contextGridsOverride?.KeyInfo || cfg.master_key_info_grid || []);
-  let dataChgAlert = clone2D_(
-    contextGridsOverride?.DataChgAlert || (!domainSet || domainSet.has("crm") ? cfg.data_chg_alert_grid : []) || []
-  );
+  let masterKeyInfo = clone2D_(contextGridsOverride?.KeyInfo || []);
+  let dataChgAlert = clone2D_(contextGridsOverride?.DataChgAlert || []);
   let masterPlAdds = clone2D_(
     contextGridsOverride?.PLAdds || (!domainSet || domainSet.has("pl") ? cfg.master_pl_adds_grid : []) || []
   );
 
   let effectiveTki = loadedTki;
   if (
-    !contextGridsOverride?.KeyInfo &&
     ctx.clientId &&
-    (ctx.phase9CalcMode === "pure_relational" ||
-      masterKeyInfo.length === 0 ||
-      (!contextGridsOverride?.DataChgAlert && (!domainSet || domainSet.has("crm")) && dataChgAlert.length === 0))
+    (!contextGridsOverride?.KeyInfo ||
+      (!contextGridsOverride?.DataChgAlert && (!domainSet || domainSet.has("crm"))) ||
+      !effectiveTki)
   ) {
     try {
       const tki = effectiveTki || (await loadTenantKeyInfo(ctx.clientId, { supabase: getSupabaseAdmin() }).catch(() => null));
@@ -520,7 +515,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
           masterKeyInfoGrid: masterKeyInfo,
           dataChgAlertGrid: dataChgAlert,
         });
-        if (Array.isArray(patched?.masterKeyInfoGrid)) masterKeyInfo = patched.masterKeyInfoGrid;
+        if (!contextGridsOverride?.KeyInfo && Array.isArray(patched?.masterKeyInfoGrid)) masterKeyInfo = patched.masterKeyInfoGrid;
         if (!contextGridsOverride?.DataChgAlert && (!domainSet || domainSet.has("crm")) && Array.isArray(patched?.dataChgAlertGrid)) {
           dataChgAlert = patched.dataChgAlertGrid;
         }
@@ -681,8 +676,6 @@ export async function syncMasterContextGridsToConfig(ctxOrClientName, partialGri
 
   const supabase = getSupabaseAdmin();
   const patch = { updated_at: new Date().toISOString() };
-  if (partialGrids.KeyInfo) patch.master_key_info_grid = compactGrid2D(partialGrids.KeyInfo);
-  if (partialGrids.DataChgAlert) patch.data_chg_alert_grid = compactGrid2D(partialGrids.DataChgAlert);
   if (partialGrids.PLAdds) patch.master_pl_adds_grid = compactGrid2D(partialGrids.PLAdds);
 
   if (
@@ -1198,7 +1191,7 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
     const [mSyncRes, rCfgRes, relMaxRes] = await Promise.all([
       supabase
         .from("pulse_master_sync_configs")
-        .select("updated_at, baseline_at:sheet_bridge_baseline->>updatedAt, prev_master_at:sheet_bridge_baseline->>prevMasterUpdatedAt")
+        .select("updated_at")
         .eq("client_id", ctx.clientId)
         .maybeSingle(),
       supabase
@@ -1208,13 +1201,9 @@ export async function loadPersistedOrEvaluateMasterComparisonTab(
         .maybeSingle(),
       fetchRelationalMasterCompLatestUpdatedMs_(supabase, ctx.clientId, scopedDomains),
     ]);
-    let effectiveMasterSyncUpdatedMs = 0;
-    if (mSyncRes?.data?.updated_at) {
-      const syncU = Date.parse(mSyncRes.data.updated_at) || 0;
-      const baseU = mSyncRes.data.baseline_at ? (Date.parse(mSyncRes.data.baseline_at) || 0) : 0;
-      effectiveMasterSyncUpdatedMs =
-        baseU > 0 && syncU === baseU && !mSyncRes.data.prev_master_at ? 0 : syncU;
-    }
+    const effectiveMasterSyncUpdatedMs = mSyncRes?.data?.updated_at
+      ? (Date.parse(mSyncRes.data.updated_at) || 0)
+      : 0;
     let dbMaxUpdatedMs = effectiveMasterSyncUpdatedMs;
     if (rCfgRes?.data?.updated_at) {
       const t = Date.parse(rCfgRes.data.updated_at) || 0;
@@ -1295,35 +1284,29 @@ export async function loadMasterContextTabFromConfig(ctxOrClientName, tabName) {
     return [];
   }
 
-  const colMap = {
-    KeyInfo: "master_key_info_grid",
-    DataChgAlert: "data_chg_alert_grid",
-    PLAdds: "master_pl_adds_grid",
-  };
-  const col = colMap[tabName];
-  if (!col) return [];
-
-  const supabase = getSupabaseAdmin();
-  const { data } = await supabase
-    .from("pulse_master_sync_configs")
-    .select(col)
-    .eq("client_id", ctx.clientId)
-    .maybeSingle();
-
-  const grid = Array.isArray(data?.[col]) ? data[col] : [];
-  if ((tabName === "KeyInfo" || tabName === "DataChgAlert") && (ctx.phase9CalcMode === "pure_relational" || grid.length === 0)) {
+  if (tabName === "KeyInfo" || tabName === "DataChgAlert") {
     try {
+      const supabase = getSupabaseAdmin();
       const tki = await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
       if (tki) {
-        const patched = patchMasterGridsFromTenantKeyInfo(
-          tki,
-          tabName === "KeyInfo" ? { masterKeyInfoGrid: grid } : { dataChgAlertGrid: grid }
-        );
+        const patched = patchMasterGridsFromTenantKeyInfo(tki, {});
         const outGrid = tabName === "KeyInfo" ? patched?.masterKeyInfoGrid : patched?.dataChgAlertGrid;
         if (Array.isArray(outGrid) && outGrid.length > 0) return clone2D_(outGrid);
       }
     } catch { }
+    return [];
   }
+
+  if (tabName !== "PLAdds") return [];
+
+  const supabase = getSupabaseAdmin();
+  const { data } = await supabase
+    .from("pulse_master_sync_configs")
+    .select("master_pl_adds_grid")
+    .eq("client_id", ctx.clientId)
+    .maybeSingle();
+
+  const grid = Array.isArray(data?.master_pl_adds_grid) ? data.master_pl_adds_grid : [];
   return grid.length > 0 ? clone2D_(grid) : [];
 }
 
@@ -1391,25 +1374,19 @@ export async function setClientMasterComputeMode(clientName, mode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: fErr } = await supabase
     .from("clients")
-    .select("id, client_name, master_ingestion_mode, grid_storage_retired, metadata")
+    .select("id, client_name, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (fErr || !cl) throw new Error(fErr?.message || `Client "${clientName}" not found.`);
 
-  if (cl.grid_storage_retired && cleanMode !== "native") {
+  if (cleanMode !== "native") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'native' master_compute_mode.`
-    );
-  }
-
-  if (cleanMode === "native" && cl.master_ingestion_mode !== "relational") {
-    throw new Error(
-      `Client "${clientName}" must have master_ingestion_mode = 'relational' before enabling native master comparisons.`
+      `Client "${clientName}" cannot be downgraded from 'native' master_compute_mode in Phase 11.`
     );
   }
 
   let baseMeta = cl.metadata || {};
-  if (cleanMode === "shadow" || cleanMode === "native") {
+  if (cleanMode === "native") {
     await backfillClientNativeMasterComparisons(clientName);
     const { data: freshCl } = await supabase
       .from("clients")
@@ -1424,15 +1401,15 @@ export async function setClientMasterComputeMode(clientName, mode) {
   const nextMeta = { ...baseMeta, master_compute_mode: cleanMode };
   const { data: upd, error: uErr } = await supabase
     .from("clients")
-    .update({ master_compute_mode: cleanMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id)
-    .select("id, client_name, client_compute_mode, master_compute_mode")
+    .select("id, client_name, metadata")
     .single();
   if (uErr) throw new Error(`Failed updating master_compute_mode: ${uErr.message}`);
 
   invalidateMasterEngineCache(clientName, "master", null, { invalidateSheetContext: true });
   invalidateClientNativeMasterCompCache(clientName);
-  return upd;
+  return { ...upd, client_compute_mode: "native", master_compute_mode: cleanMode };
 }
 
 // ============================================================================
@@ -1496,36 +1473,20 @@ export async function verifyNativeMasterComparisonParity({
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkMasterCompSchemaStatus_();
-  const cols = schema.schemaReady
-    ? "id, client_name, status, master_compute_mode, comparison_exec_mode, recon_sheet_id, metadata"
-    : "id, client_name, status, recon_sheet_id, metadata";
+  const cols = "id, client_name, status, recon_sheet_id, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
-  let { data: clients, error } = await query;
-  if (error && String(error.message || "").includes("comparison_exec_mode")) {
-    let fbQuery = supabase
-      .from("clients")
-      .select(
-        schema.schemaReady
-          ? "id, client_name, status, master_compute_mode, recon_sheet_id, metadata"
-          : "id, client_name, status, recon_sheet_id, metadata"
-      )
-      .order("client_name");
-    if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
-    ({ data: clients, error } = await fbQuery);
-  }
+  const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const targetClients = (clients || []).filter((cl) => {
     if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
-    const mode = cl.master_compute_mode || "grid_gas";
-    if (onlyActiveOrShadow && mode !== "native" && mode !== "shadow") return false;
     return true;
   });
 
   const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
-    const mode = cl.master_compute_mode || "grid_gas";
-    const comparisonExecMode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "relational").toLowerCase();
+    const mode = "native";
+    const comparisonExecMode = "relational";
 
     try {
       const ctx = {
@@ -1657,7 +1618,7 @@ export async function verifyNativeMasterComparisonMutationMatrix({
   const schema = await checkMasterCompSchemaStatus_();
   const { data: clients, error } = await supabase
     .from("clients")
-    .select("id, client_name, recon_sheet_id, grid_storage_retired, metadata")
+    .select("id, client_name, recon_sheet_id, metadata")
     .in("client_name", clientNames)
     .order("client_name");
   if (error) throw new Error(`Failed loading Master matrix clients: ${error.message}`);
@@ -1667,14 +1628,10 @@ export async function verifyNativeMasterComparisonMutationMatrix({
     const ctx = {
       clientId: cl.id,
       clientName: cl.client_name,
-      gridStorageRetired: Boolean(cl.grid_storage_retired),
+      gridStorageRetired: true,
       reconSheetId: cl.recon_sheet_id || `sb-recon-${String(cl.client_name).toLowerCase()}`,
     };
-    const canUseDb =
-      schema.schemaReady &&
-      (cl.grid_storage_retired ||
-        source === "db" ||
-        (source === "auto" && Boolean(cl.metadata?.native_master_comp_state?.lastBackfilledAt)));
+    const canUseDb = schema.schemaReady;
     const effectiveSource = canUseDb ? "db" : "in_memory";
 
     const nativeBase = await evaluateNativeMasterComparisonsInMemory(ctx, { source: effectiveSource });

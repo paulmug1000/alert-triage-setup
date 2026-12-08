@@ -48,6 +48,8 @@ import { getSessionUser } from "./authService.js";
 import { redisClient } from "./redisClient.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { readRelationalSequenceLocksForClient } from "./automators/sequenceLockService.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import { memoryCache, get2TierCache, set2TierCache } from "./cacheService.js";
 import { retDetectIntervalMonths } from "./retainers.js";
@@ -95,11 +97,11 @@ export async function getClientWebAppUrl(sheets, clientName, acId = DEFAULT_AC_S
       const sb = getSupabaseAdmin();
       const { data: row, error } = await sb
         .from("clients")
-        .select("master_deployment_url, web_app_url")
+        .select("metadata")
         .eq("client_name", clientName)
         .maybeSingle();
-      if (!error && (row?.master_deployment_url || row?.web_app_url)) {
-        return String(row.master_deployment_url || row.web_app_url).trim();
+      if (!error && row?.metadata?.webAppUrl) {
+        return String(row.metadata.webAppUrl).trim();
       }
     } catch (_) { }
   }
@@ -153,16 +155,11 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
     if (await isSupabaseControlPlaneActive()) {
       try {
         const sb = getSupabaseAdmin();
-        const [{ data: sbClients, error: sbErr }, { data: kiRows }, { data: finCfgRows }, cmMap] = await Promise.all([
+        const [{ data: sbClients, error: sbErr }, { data: kiRows }, cmMap] = await Promise.all([
           sb.from("clients").select("*").order("client_name", { ascending: true }),
           sb
             .from("tenant_key_info")
-            .select("client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method")
-            .then((r) => r)
-            .catch(() => ({ data: [] })),
-          sb
-            .from("pulse_financial_configs")
-            .select("client_name, client_key_info_grid")
+            .select("client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split")
             .then((r) => r)
             .catch(() => ({ data: [] })),
           getClientManagerClientMap(sheets, acId),
@@ -173,15 +170,6 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
           for (const k of kiRows || []) {
             if (k.normalized_key) kiByNorm.set(String(k.normalized_key).trim().toLowerCase(), k);
             if (k.client_name) kiByName.set(String(k.client_name).trim().toLowerCase(), k);
-          }
-          const finCfgD16ByName = new Map();
-          for (const g of finCfgRows || []) {
-            if (g.client_name && Array.isArray(g.client_key_info_grid)) {
-              const rawD16 = g.client_key_info_grid?.[15]?.[3];
-              if (rawD16 !== undefined && rawD16 !== null && String(rawD16).trim() !== "") {
-                finCfgD16ByName.set(String(g.client_name).trim().toLowerCase(), String(rawD16).trim());
-              }
-            }
           }
           clientsArray = [];
           clientsObj = {};
@@ -195,26 +183,21 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
             const ki = kiByNorm.get(normKey.toLowerCase()) || kiByName.get(clientName.toLowerCase()) || null;
             const clientSheetId =
               String(c.client_sheet_id || "").trim() ||
-              (c.client_mode === "supabase" && normKey ? `sb-client-${normKey}` : "");
+              (normKey ? `sb-client-${normKey}` : "");
             const masterSheetId =
               String(c.master_sheet_id || "").trim() ||
-              (c.master_mode === "supabase" && normKey ? `sb-master-${normKey}` : "");
-            if (!clientName || (!clientSheetId && c.client_mode !== "supabase")) continue;
-            const reconSheetUrl = String(c.recon_sheet_url || "").trim();
+              (normKey ? `sb-master-${normKey}` : "");
+            if (!clientName) continue;
+            const reconSheetUrl = c.recon_sheet_id && !String(c.recon_sheet_id).startsWith("sb-") ? `https://docs.google.com/spreadsheets/d/${c.recon_sheet_id}` : "";
             const reconSheetId =
               String(c.recon_sheet_id || "").trim() ||
-              ((c.metadata?.reconMode === "supabase" || c.master_mode === "supabase") && normKey
-                ? `sb-recon-${normKey}`
-                : "");
+              (normKey ? `sb-recon-${normKey}` : "");
             const scriptId = String(c.client_script_id || "").trim();
-            const webAppUrl = String(c.master_deployment_url || c.web_app_url || c.metadata?.webAppUrl || "").trim();
-            const hasWebAppUrl = Boolean(webAppUrl) || c.master_mode === "supabase";
+            const webAppUrl = String(c.metadata?.webAppUrl || "").trim();
+            const hasWebAppUrl = true;
             const invMethod = String(ki?.invoice_method || c.metadata?.invoiceMethod || "").trim();
-            const d16Val =
-              c.financials_read_mode === "relational" || c.client_compute_mode === "native"
-                ? finCfgD16ByName.get(clientName.toLowerCase())
-                : undefined;
-            const splitEnabled = d16Val !== undefined
+            const d16Val = ki?.uneven_split !== undefined && ki?.uneven_split !== null ? String(ki.uneven_split).trim() : "";
+            const splitEnabled = d16Val
               ? d16Val.toLowerCase() === "yes"
               : Boolean(c.metadata?.splitEnabled || invMethod.toLowerCase().includes("split"));
             const hasClientManager = cmMap.hasManager(clientName);
@@ -242,11 +225,11 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
               crmDrives,
               directCostsMode,
               hasAccountingIntegration,
-              clientMode: c.client_mode || "sheet",
-              masterMode: c.master_mode || "sheet",
-              sheetBridgeMode: c.sheet_bridge_mode || "off",
-              phase9CalcMode: c.phase9_calc_mode || "",
-              gridStorageRetired: Boolean(c.grid_storage_retired),
+              clientMode: "supabase",
+              masterMode: "supabase",
+              sheetBridgeMode: c.metadata?.sheet_bridge_mode || "off",
+              phase9CalcMode: "pure_relational",
+              gridStorageRetired: true,
               mgmtReportsFolderUrl: String(c.metadata?.mgmtReportsFolderUrl || "").trim(),
             };
             clientsArray.push(item);
@@ -862,28 +845,22 @@ export async function handleGetOutgoingsInbox(req, res, sheets) {
       try {
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [cfgRes, dirDisc] = await Promise.all([
-            supabase
-              .from("pulse_master_sync_configs")
-              .select("data_chg_alert_grid, master_key_info_grid")
-              .eq("client_id", sbCtx.clientId)
-              .maybeSingle(),
+          const [tki, allLocks, dirDisc] = await Promise.all([
+            loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+            readRelationalSequenceLocksForClient(sbCtx, { supabase }),
             loadRelationalDiscrepancies(sbCtx, { domain: "dir", side: "app_vs_pulse", onlyFlagged: true }),
           ]);
 
-          const cachedLockRow = cfgRes?.data?.data_chg_alert_grid?.[3]?.slice(1, 9) || [];
-          const allLocks = await checkAllGASLocks(sheets, sheetIdClean, [cachedLockRow]);
-          if (allLocks.expense.locked) {
+          if (allLocks.expense?.locked) {
             return res.status(200).json({ success: true, inbox: [], locked: true, lockMessage: "Expense automation is currently running - try again in a moment" });
           }
 
-          const keyInfoGrid = cfgRes?.data?.master_key_info_grid;
-          if (Array.isArray(keyInfoGrid) && keyInfoGrid.length > 0) {
-            const revFocus = String(keyInfoGrid[14]?.[1] || "Revenue").trim();
-            const rawDcMode = String(keyInfoGrid[7]?.[3] || "Contractors").trim();
+          if (tki) {
+            const revFocus = String(tki.revenue_or_income_mode || "Revenue").trim();
+            const rawDcMode = String(tki.direct_costs_mode || "Contractors").trim();
             const directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
-            const contractorsList = keyInfoGrid.slice(3, 22).map(r => String(r?.[45] || "").trim()).filter(Boolean);
-            const passThroughList = keyInfoGrid.slice(23, 40).map(r => String(r?.[45] || "").trim()).filter(Boolean);
+            const contractorsList = (Array.isArray(tki.contractor_categories) ? tki.contractor_categories : []).map((v) => String(v || "").trim()).filter(Boolean);
+            const passThroughList = (Array.isArray(tki.passthrough_categories) ? tki.passthrough_categories : []).map((v) => String(v || "").trim()).filter(Boolean);
             const inbox = [];
             for (const dRow of dirDisc?.rows || []) {
               if (!dRow?.discrepancy_flags?.missing) continue;
@@ -917,27 +894,21 @@ export async function handleGetOutgoingsInbox(req, res, sheets) {
         const supabase = getSupabaseAdmin();
         if (supabase) {
           const { loadPersistedOrEvaluateMasterComparisonTab } = await import("./nativeMasterComparisonService.js");
-          const [cfgRes, dirCompGrid] = await Promise.all([
-            supabase
-              .from("pulse_master_sync_configs")
-              .select("data_chg_alert_grid, master_key_info_grid")
-              .eq("client_id", sbCtx.clientId)
-              .maybeSingle(),
+          const [tki, allLocks, dirCompGrid] = await Promise.all([
+            loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+            readRelationalSequenceLocksForClient(sbCtx, { supabase }),
             loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "DirComp"),
           ]);
 
-          const cachedLockRow = cfgRes?.data?.data_chg_alert_grid?.[3]?.slice(1, 9) || [];
-          const allLocks = await checkAllGASLocks(sheets, sheetIdClean, [cachedLockRow]);
-          if (allLocks.expense.locked) {
+          if (allLocks.expense?.locked) {
             return res.status(200).json({ success: true, inbox: [], locked: true, lockMessage: "Expense automation is currently running - try again in a moment" });
           }
 
-          const keyInfoGrid = cfgRes?.data?.master_key_info_grid;
-          if (Array.isArray(dirCompGrid) && dirCompGrid.length > 0 && Array.isArray(keyInfoGrid) && keyInfoGrid.length > 0) {
-            const revFocus = String(keyInfoGrid[14]?.[1] || "Revenue").trim();
-            const rawDcMode = String(keyInfoGrid[7]?.[3] || "Contractors").trim();
-            const contractorsList = keyInfoGrid.slice(3, 22).map(r => String(r?.[45] || "").trim()).filter(Boolean);
-            const passThroughList = keyInfoGrid.slice(23, 40).map(r => String(r?.[45] || "").trim()).filter(Boolean);
+          if (Array.isArray(dirCompGrid) && dirCompGrid.length > 0 && tki) {
+            const revFocus = String(tki.revenue_or_income_mode || "Revenue").trim();
+            const rawDcMode = String(tki.direct_costs_mode || "Contractors").trim();
+            const contractorsList = (Array.isArray(tki.contractor_categories) ? tki.contractor_categories : []).map((v) => String(v || "").trim()).filter(Boolean);
+            const passThroughList = (Array.isArray(tki.passthrough_categories) ? tki.passthrough_categories : []).map((v) => String(v || "").trim()).filter(Boolean);
             const payload = buildOutgoingsInboxFromRows(dirCompGrid.slice(5, 1000), revFocus, rawDcMode, contractorsList, passThroughList);
             await set2TierCache(cacheKey, payload, 60);
             return res.status(200).json(payload);
@@ -1045,18 +1016,17 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
       try {
         const supabase = getSupabaseAdmin();
         if (supabase) {
-          const [cfgRes, invDisc] = await Promise.all([
+          const [cfgRes, allLocks, invDisc] = await Promise.all([
             supabase
               .from("pulse_master_sync_configs")
-              .select("data_chg_alert_grid, inv_app_list_meta")
+              .select("inv_app_list_meta")
               .eq("client_id", sbCtx.clientId)
               .maybeSingle(),
+            readRelationalSequenceLocksForClient(sbCtx, { supabase }),
             loadRelationalDiscrepancies(sbCtx, { domain: "inv", side: "app_vs_pulse", onlyFlagged: true }),
           ]);
 
-          const cachedLockRow = cfgRes?.data?.data_chg_alert_grid?.[3]?.slice(1, 9) || [];
-          const allLocks = await checkAllGASLocks(sheets, sheetIdClean, [cachedLockRow]);
-          if (allLocks.invoice.locked) {
+          if (allLocks.invoice?.locked) {
             return res.status(200).json({ success: true, inbox: [], locked: true, lockMessage: "Invoice automation is currently running - try again in a moment" });
           }
 
@@ -1148,18 +1118,17 @@ export async function handleGetInvoicesInbox(req, res, sheets) {
         const supabase = getSupabaseAdmin();
         if (supabase) {
           const { loadPersistedOrEvaluateMasterComparisonTab } = await import("./nativeMasterComparisonService.js");
-          const [cfgRes, invCompGrid] = await Promise.all([
+          const [cfgRes, allLocks, invCompGrid] = await Promise.all([
             supabase
               .from("pulse_master_sync_configs")
-              .select("data_chg_alert_grid, inv_app_list_meta")
+              .select("inv_app_list_meta")
               .eq("client_id", sbCtx.clientId)
               .maybeSingle(),
+            readRelationalSequenceLocksForClient(sbCtx, { supabase }),
             loadPersistedOrEvaluateMasterComparisonTab(sbCtx, "InvComp"),
           ]);
 
-          const cachedLockRow = cfgRes?.data?.data_chg_alert_grid?.[3]?.slice(1, 9) || [];
-          const allLocks = await checkAllGASLocks(sheets, sheetIdClean, [cachedLockRow]);
-          if (allLocks.invoice.locked) {
+          if (allLocks.invoice?.locked) {
             return res.status(200).json({ success: true, inbox: [], locked: true, lockMessage: "Invoice automation is currently running - try again in a moment" });
           }
 

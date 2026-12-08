@@ -128,16 +128,40 @@ export function evaluateYear0Data(grids) {
     const v = getCell(y0, r0, 48);
     if (!isBlankCell(v)) usedAw.add(String(v).trim().toLowerCase());
   }
+  const tkiAccMappings = grids?.tenantKeyInfo?.accounting_category_mappings;
+  if (tkiAccMappings && typeof tkiAccMappings === "object") {
+    for (const arr of Object.values(tkiAccMappings)) {
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        const s = String(item ?? "").trim().toLowerCase();
+        if (s) usedAw.add(s);
+      }
+    }
+  }
   const caList = [];
   const ccList = [];
-  const kiLen = Math.min(502, ki.length);
-  for (let r0 = 1; r0 < kiLen; r0++) {
-    const v = getCell(ki, r0, 56); // KeyInfo!BE
-    setCell(y0, r0, 78, v); // CA
-    if (!isBlankCell(v)) {
+  const tkiPlCats = Array.isArray(grids?.tenantKeyInfo?.pl_categories)
+    ? grids.tenantKeyInfo.pl_categories.map((v) => String(v ?? "").trim()).filter(Boolean)
+    : [];
+  if (tkiPlCats.length > 0) {
+    for (let idx = 0; idx < tkiPlCats.length; idx++) {
+      const v = tkiPlCats[idx];
+      if (1 + idx < 502) setCell(y0, 1 + idx, 78, v); // CA
       caList.push(v);
-      if (!usedAw.has(String(v).trim().toLowerCase())) {
+      if (!usedAw.has(v.toLowerCase())) {
         ccList.push(v);
+      }
+    }
+  } else {
+    const kiLen = Math.min(502, ki.length);
+    for (let r0 = 1; r0 < kiLen; r0++) {
+      const v = getCell(ki, r0, 56); // KeyInfo!BE
+      setCell(y0, r0, 78, v); // CA
+      if (!isBlankCell(v)) {
+        caList.push(v);
+        if (!usedAw.has(String(v).trim().toLowerCase())) {
+          ccList.push(v);
+        }
       }
     }
   }

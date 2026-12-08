@@ -537,15 +537,15 @@ export async function getCashflowReconData({
         includeFormulas: true,
       })
       : [];
-    const rawKeyInfoGrid =
-      Array.isArray(finPrefetch?.kiCtx?.clientKeyInfoGrid) && finPrefetch.kiCtx.clientKeyInfoGrid.length > 0
-        ? finPrefetch.kiCtx.clientKeyInfoGrid
-        : finPrefetch?.finGridsRes?.tabs?.KeyInfo?.values_grid;
-    if (Array.isArray(rawKeyInfoGrid) && rawKeyInfoGrid.length > 0) {
-      taxPaymentMethodRaw = String(rawKeyInfoGrid?.[9]?.[1] ?? "").trim();
-    } else {
-      const ctxTaxMethod = String(finPrefetch?.kiCtx?.taxPaymentMethod || "").trim();
+    const ctxTaxMethod = String(finPrefetch?.kiCtx?.taxPaymentMethod || "").trim();
+    if (ctxTaxMethod) {
       taxPaymentMethodRaw = ctxTaxMethod === "Standard" ? "" : ctxTaxMethod;
+    } else {
+      const rawKeyInfoGrid =
+        Array.isArray(finPrefetch?.kiCtx?.clientKeyInfoGrid) && finPrefetch.kiCtx.clientKeyInfoGrid.length > 0
+          ? finPrefetch.kiCtx.clientKeyInfoGrid
+          : finPrefetch?.finGridsRes?.tabs?.KeyInfo?.values_grid;
+      taxPaymentMethodRaw = Array.isArray(rawKeyInfoGrid) ? String(rawKeyInfoGrid?.[9]?.[1] ?? "").trim() : "";
     }
   } else {
     const cashSheet = finPrefetch.data.sheets.find(s => s.properties.title === "Cash") || finPrefetch.data.sheets[0];
@@ -1560,7 +1560,7 @@ async function ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automation
     let reconUrl = "";
     if (isSupabaseConfigured() && await isSupabaseControlPlaneActive()) {
       const sb = getSupabaseAdmin();
-      let q = sb.from("clients").select("client_name, client_sheet_id, recon_sheet_url, recon_sheet_id");
+      let q = sb.from("clients").select("client_name, client_sheet_id, recon_sheet_id");
       const cleanName = String(clientName || "").trim();
       const filters = [];
       if (cleanName) filters.push(`client_name.ilike.${cleanName.replace(/[%_,()]/g, "")}`);
@@ -1571,7 +1571,7 @@ async function ensureClientReconSheetUrl_(sheets, cleanClientSheetId, automation
         c => matchesClientName(c.client_name, clientName) || (cleanClientSheetId && String(c.client_sheet_id || "").includes(cleanClientSheetId))
       );
       if (sbMatch) {
-        const rawRecon = String(sbMatch.recon_sheet_url || sbMatch.recon_sheet_id || "").trim();
+        const rawRecon = String(sbMatch.recon_sheet_id || "").trim();
         if (rawRecon && !rawRecon.startsWith("sb-")) {
           reconUrl = rawRecon.startsWith("http")
             ? rawRecon

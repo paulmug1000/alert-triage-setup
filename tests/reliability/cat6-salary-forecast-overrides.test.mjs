@@ -31,7 +31,7 @@ const { importPayrollMonthDirect } = await import("../../services/relationalView
 const { buildSalaryCheckData_ } = await import("../../services/relationalProactiveService.js");
 const { reconcileClientOperatingInputsFromGrids } = await import("../../services/relationalInputsService.js");
 const { checkSalaryForecastInActualMonth_ } = await import("../../services/proactiveChecks.js");
-const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.js");
+const { computeFyCalendar, loadTenantKeyInfo } = await import("../../services/tenantKeyInfoService.js");
 const { buildClientHeaderYmLookups } = await import("../../services/phase8BridgeLayoutService.js");
 
 const salariesApiHandler = (await import("../../pages/api/pma/salaries.js")).default;
@@ -263,7 +263,7 @@ test("Cat6.2: POST/GET /api/pma/salaries forecast overrides (single, range, onwa
   assert.equal(singleRes.body.success, true);
   assert.deepEqual(singleRes.body.updatedMonths, ["2026-06"]);
 
-  const tki = f.tables.tenant_key_info[0];
+  const tki = await loadTenantKeyInfo(f.clientId, { bypassCache: true });
   const expected6k = computePayrollTaxesForMonthlySalary(
     6000,
     { hasStudentLoan: false, hasPension: true },
@@ -418,7 +418,7 @@ test("Cat6.3: Employee Pension/Student Loan change recalculates edited forecast 
     },
   });
 
-  const tki = f.tables.tenant_key_info[0];
+  const tki = await loadTenantKeyInfo(f.clientId, { bypassCache: true });
   const expectedSlNoPen = computePayrollTaxesForMonthlySalary(
     4500,
     { hasStudentLoan: true, hasPension: false },

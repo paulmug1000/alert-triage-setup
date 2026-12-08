@@ -55,8 +55,6 @@ import {
   loadTenantKeyInfo,
   parseNumberLoose,
   parsePercentOrDecimal,
-  patchMasterGridsFromTenantKeyInfo,
-  projectTenantKeyInfoToClientKeyInfoGrid,
   upsertTenantKeyInfo,
 } from "./tenantKeyInfoService.js";
 import { recalculateClientPureRelational } from "./calcEngine/pureRelationalCalcEngine.js";
@@ -466,25 +464,13 @@ function buildSettingsObjectFromRelational_({
   outgRow112,
   nowIso,
 }) {
-  const mkCell = (r1, c0) => syncCfg?.master_key_info_grid?.[r1 - 1]?.[c0];
   const fmtKi = (r1, c0, rawVal) => {
     if (rawVal === undefined || rawVal === null || rawVal === "") return "";
     const f = formatCellForDisplay("master", "KeyInfo", r1 - 1, c0, rawVal);
     return f !== undefined && f !== null ? String(f).trim() : String(rawVal).trim();
   };
 
-  // Use Master grid fallback ONLY if typed automation rules were not yet backfilled
-  let effectiveTki = tki;
-  const hasTypedAutomation = Boolean(tki?.automation_config?.invoices && tki?.automation_config?.expenses);
-  if (!hasTypedAutomation && Array.isArray(syncCfg?.data_chg_alert_grid) && syncCfg.data_chg_alert_grid.length > 0) {
-    effectiveTki = extractTypedKeyInfoFromGrids({
-      clientId: tki?.client_id,
-      clientName: tki?.client_name || clientName,
-      normalizedKey: tki?.normalized_key,
-      dataChgAlertGrid: syncCfg.data_chg_alert_grid,
-      existingTenantKeyInfo: tki,
-    });
-  }
+  const effectiveTki = tki;
 
   const revFocus = String(effectiveTki?.revenue_or_income_mode || "Revenue").trim();
   const dcMode =
@@ -642,8 +628,8 @@ function buildSettingsObjectFromRelational_({
     const pct = Math.round(n * 10000) / 100;
     return `${pct}%`;
   };
-  const vatRateDisplay = formatPctFromDecimal_(mkCell(9, 1), effectiveTki?.vat_rate, "");
-  const psPctDisplay = formatPctFromDecimal_(mkCell(11, 5), effectiveTki?.profit_share_pct, "0%");
+  const vatRateDisplay = formatPctFromDecimal_(null, effectiveTki?.vat_rate, "");
+  const psPctDisplay = formatPctFromDecimal_(null, effectiveTki?.profit_share_pct, "0%");
 
   const stdRateVal = effectiveTki?.standard_charge_out_rate;
   const conRateVal = effectiveTki?.contractor_day_rate;
@@ -676,7 +662,7 @@ function buildSettingsObjectFromRelational_({
       useGrossProfitMethod: normalizeYesNo_(effectiveTki?.use_gross_profit_method, "Yes"),
       revenueSpreadMethod: normalizeRevenueSpreadMethod_(effectiveTki?.revenue_spread_method, "EvenByMonth"),
       unevenSplit: normalizeYesNo_(effectiveTki?.uneven_split, "Yes"),
-      qbTaxRegion: normalizeQbTaxRegion_(effectiveTki?.key_info_extra?.qbTaxRegion ?? mkCell(5, 23)),
+      qbTaxRegion: normalizeQbTaxRegion_(effectiveTki?.key_info_extra?.qbTaxRegion),
       hoursPerWorkday: String(normalizeHoursPerWorkday_(effectiveTki?.hours_per_workday, 7.5)),
       primaryCurrency: String(effectiveTki?.primary_currency || "").trim(),
       externalSheetLinking:
@@ -695,7 +681,7 @@ function buildSettingsObjectFromRelational_({
       makingUpCostOfSalePercent: makingUpCos,
       kpiColouring: {
         isParentFormula: Boolean(effectiveTki?.key_info_extra?.kpiParentFormula),
-        parentTemplateUrl: String(effectiveTki?.key_info_extra?.parentTemplateUrl || mkCell(1, 4) || "").trim(),
+        parentTemplateUrl: String(effectiveTki?.key_info_extra?.parentTemplateUrl || "").trim(),
         grossProfit: { greenAbove: fmtKpiSlot(0, 122), orangeAbove: fmtKpiSlot(1, 123) },
         overheads: { redAbove: fmtKpiSlot(5, 127), greenAbove: fmtKpiSlot(6, 128) },
         operatingProfit: { greenAbove: fmtKpiSlot(10, 132), orangeAbove: fmtKpiSlot(11, 133) },
@@ -739,8 +725,7 @@ function buildSettingsObjectFromRelational_({
       excel: {
         azureTenantId: String(excelConn.azureTenantId || "").trim(),
         azureClientId: String(excelConn.azureClientId || "").trim(),
-        azureClientSecret:
-          excelConn.hasAzureClientSecret || String(mkCell(35, 23) || "").trim() ? "••••••••" : "",
+        azureClientSecret: excelConn.hasAzureClientSecret ? "••••••••" : "",
         driveId: String(excelConn.driveId || "").trim(),
         fileId: String(excelConn.fileId || "").trim(),
         worksheetName: String(excelConn.worksheetName || "").trim(),
@@ -963,7 +948,7 @@ export async function getClientSettings({
         loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null),
         sb
           .from("pulse_master_sync_configs")
-          .select("inv_app_list_meta, jnl_app_list_meta, crm_list_config, crm_raw_headers, accounting_coa_categories, master_key_info_grid, data_chg_alert_grid")
+          .select("inv_app_list_meta, jnl_app_list_meta, crm_list_config, crm_raw_headers, accounting_coa_categories")
           .eq("client_id", sbCtx.clientId)
           .maybeSingle(),
         sb
@@ -1820,16 +1805,11 @@ async function saveClientSettingsRelational_({
   const sTrim = (v) => String(sanitizeFormulaInput(String(v ?? ""))).trim();
   const normToggle = (v) => (String(v ?? "").trim().toLowerCase() === "no" ? "No" : "Yes");
 
-  const [tkiExisting, syncRes, finRes, outgRes] = await Promise.all([
+  const [tkiExisting, syncRes, outgRes] = await Promise.all([
     loadTenantKeyInfo(sbCtx.clientId, { bypassCache: true, supabase: sb }),
     sb
       .from("pulse_master_sync_configs")
-      .select("master_key_info_grid, data_chg_alert_grid, inv_app_list_meta, jnl_app_list_meta, crm_list_config, crm_comp_controls, inv_comp_controls, dir_comp_controls")
-      .eq("client_id", sbCtx.clientId)
-      .maybeSingle(),
-    sb
-      .from("pulse_financial_configs")
-      .select("client_key_info_grid")
+      .select("inv_app_list_meta, jnl_app_list_meta, crm_list_config, crm_comp_controls, inv_comp_controls, dir_comp_controls")
       .eq("client_id", sbCtx.clientId)
       .maybeSingle(),
     sb
@@ -1843,16 +1823,12 @@ async function saveClientSettingsRelational_({
   if (syncRes?.error) {
     throw new Error(`Failed loading pulse_master_sync_configs: ${syncRes.error.message}`);
   }
-  if (finRes?.error) {
-    throw new Error(`Failed loading pulse_financial_configs: ${finRes.error.message}`);
-  }
   if (outgRes?.error) {
     throw new Error(`Failed loading pulse_outgoing_items row 112: ${outgRes.error.message}`);
   }
 
   const tki = tkiExisting || {};
   const syncCfg = syncRes?.data || {};
-  const finCfg = finRes?.data || {};
   const outgRow112 = outgRes?.data || null;
 
   // Validate external CRM spreadsheet URL ONLY if newly set or changed
@@ -2047,24 +2023,24 @@ async function saveClientSettingsRelational_({
       }
     }
     if (Array.isArray(acc.contractorsManual)) {
-      contractorCategories = acc.contractorsManual.slice(0, 19).map((v) => sTrim(v)).filter(Boolean);
+      contractorCategories = acc.contractorsManual.slice(0, 500).map((v) => sTrim(v)).filter(Boolean);
     }
     if (Array.isArray(acc.passThroughManual)) {
-      passthroughCategories = acc.passThroughManual.slice(0, 17).map((v) => sTrim(v)).filter(Boolean);
+      passthroughCategories = acc.passThroughManual.slice(0, 500).map((v) => sTrim(v)).filter(Boolean);
     }
     if (acc.mappings) {
       const m = acc.mappings;
-      const cleanSlice = (arr, max) => (Array.isArray(arr) ? arr.slice(0, max).map((v) => sTrim(v)).filter(Boolean) : undefined);
+      const cleanSlice = (arr, max = 500) => (Array.isArray(arr) ? arr.slice(0, max).map((v) => sTrim(v)).filter(Boolean) : undefined);
       accountingCategoryMappings = {
-        revenue: cleanSlice(m.revenue, 16) ?? (accountingCategoryMappings.revenue || []),
-        cosStaffCosts: cleanSlice(m.cosStaffCosts, 10) ?? (accountingCategoryMappings.cosStaffCosts || []),
-        nonCosStaffCosts: cleanSlice(m.nonCosStaffCosts, 9) ?? (accountingCategoryMappings.nonCosStaffCosts || []),
-        corporationTax: cleanSlice(m.corporationTax, 3) ?? (accountingCategoryMappings.corporationTax || []),
-        depreciation: cleanSlice(m.depreciation, 3) ?? (accountingCategoryMappings.depreciation || []),
-        otherCostOfSale: cleanSlice(m.otherCostOfSale, 20) ?? (accountingCategoryMappings.otherCostOfSale || []),
-        nonOperatingIncome: cleanSlice(m.nonOperatingIncome, 13) ?? (accountingCategoryMappings.nonOperatingIncome || []),
-        nonOperatingExpenses: cleanSlice(m.nonOperatingExpenses, 10) ?? (accountingCategoryMappings.nonOperatingExpenses || []),
-        ignore: cleanSlice(m.ignore, 53) ?? (accountingCategoryMappings.ignore || []),
+        revenue: cleanSlice(m.revenue, 500) ?? (accountingCategoryMappings.revenue || []),
+        cosStaffCosts: cleanSlice(m.cosStaffCosts, 500) ?? (accountingCategoryMappings.cosStaffCosts || []),
+        nonCosStaffCosts: cleanSlice(m.nonCosStaffCosts, 500) ?? (accountingCategoryMappings.nonCosStaffCosts || []),
+        corporationTax: cleanSlice(m.corporationTax, 500) ?? (accountingCategoryMappings.corporationTax || []),
+        depreciation: cleanSlice(m.depreciation, 500) ?? (accountingCategoryMappings.depreciation || []),
+        otherCostOfSale: cleanSlice(m.otherCostOfSale, 500) ?? (accountingCategoryMappings.otherCostOfSale || []),
+        nonOperatingIncome: cleanSlice(m.nonOperatingIncome, 500) ?? (accountingCategoryMappings.nonOperatingIncome || []),
+        nonOperatingExpenses: cleanSlice(m.nonOperatingExpenses, 500) ?? (accountingCategoryMappings.nonOperatingExpenses || []),
+        ignore: cleanSlice(m.ignore, 500) ?? (accountingCategoryMappings.ignore || []),
       };
     }
     if (acc.invoiceNumberFormatting !== undefined) {
@@ -2211,7 +2187,7 @@ async function saveClientSettingsRelational_({
   let crmStatusMappings = Array.isArray(tki.crm_status_mappings) ? tki.crm_status_mappings : [];
   if (Array.isArray(settings.crmStatusMapping)) {
     crmStatusMappings = settings.crmStatusMapping
-      .slice(0, 44)
+      .slice(0, 500)
       .filter((item) => item && item.status)
       .map((item) => ({
         status: sTrim(item.status),
@@ -2304,7 +2280,7 @@ async function saveClientSettingsRelational_({
     }
     if (Array.isArray(j.productLineMappings)) {
       productLineMappings = j.productLineMappings
-        .slice(0, 40)
+        .slice(0, 500)
         .filter((item) => item && (item.crmProductLine || item.mappedTo))
         .map((item) => ({
           crmProductLine: sTrim(item.crmProductLine),
@@ -2312,11 +2288,11 @@ async function saveClientSettingsRelational_({
         }));
     }
     if (Array.isArray(j.leadSources)) {
-      clientLeadSources = j.leadSources.slice(0, 10).map((v) => sTrim(v)).filter(Boolean);
+      clientLeadSources = j.leadSources.slice(0, 500).map((v) => sTrim(v)).filter(Boolean);
     }
     if (Array.isArray(j.leadSourceMappings)) {
       leadSourceMappings = j.leadSourceMappings
-        .slice(0, 44)
+        .slice(0, 500)
         .filter((item) => item && (item.crmSource || item.mappedTo))
         .map((item) => ({
           crmSource: sTrim(item.crmSource),
@@ -2589,16 +2565,72 @@ async function saveClientSettingsRelational_({
     persistOps.push(mirrorAutomationFrequenciesToSyncSchedules(resolvedName, settings.automation.frequencies));
   }
 
-  // Patch Master & Client KeyInfo JSONB grids (zero secrets leaked to tenant_key_info)
-  const { masterKeyInfoGrid, dataChgAlertGrid } = patchMasterGridsFromTenantKeyInfo(nextTki, {
-    masterKeyInfoGrid: syncCfg.master_key_info_grid,
-    dataChgAlertGrid: syncCfg.data_chg_alert_grid,
-    rawAzureSecret,
-    resetKpiToParent,
-  });
+  if (rawAzureSecret !== null && rawAzureSecret !== undefined && rawAzureSecret !== "••••••••") {
+    const trimmedSecret = rawAzureSecret.trim();
+    const excelCredsMeta = crmConnectionConfig?.excel || {};
+    persistOps.push((async () => {
+      const { getIntegrationTokens, saveIntegrationTokens, deleteIntegrationTokens } = await import("./vaultService.js");
+      const targetMasterId = sbCtx.masterSheetId || masterSheetId || "";
+      const existingGrant = await getIntegrationTokens({
+        clientKey: resolvedName,
+        masterSheetId: targetMasterId,
+        tool: "excel",
+      }).catch(() => null);
+      const existingTokens = existingGrant?.tokens || {};
+      if (trimmedSecret.length > 0) {
+        await saveIntegrationTokens({
+          clientKey: resolvedName,
+          clientName: resolvedName,
+          masterSheetId: targetMasterId,
+          tool: "excel",
+          tokens: {
+            accessToken: existingTokens.accessToken || "manual_azure_app_creds",
+            refreshToken: existingTokens.refreshToken || "",
+            idToken: existingTokens.idToken || "",
+            scope: existingTokens.scope || "",
+            expiresIn: existingGrant?.expiresAt
+              ? Math.max(60, Math.round((existingGrant.expiresAt - Date.now()) / 1000))
+              : 365 * 86400,
+            azureClientSecret: trimmedSecret,
+          },
+          metadata: {
+            ...(existingGrant?.metadata || {}),
+            azureTenantId: excelCredsMeta.azureTenantId || existingGrant?.metadata?.azureTenantId || "",
+            azureClientId: excelCredsMeta.azureClientId || existingGrant?.metadata?.azureClientId || "",
+          },
+        });
+      } else if (existingTokens.refreshToken) {
+        await saveIntegrationTokens({
+          clientKey: resolvedName,
+          clientName: resolvedName,
+          masterSheetId: targetMasterId,
+          tool: "excel",
+          tokens: {
+            accessToken: existingTokens.accessToken || "manual_azure_app_creds",
+            refreshToken: existingTokens.refreshToken,
+            idToken: existingTokens.idToken || "",
+            scope: existingTokens.scope || "",
+            expiresIn: existingGrant?.expiresAt
+              ? Math.max(60, Math.round((existingGrant.expiresAt - Date.now()) / 1000))
+              : 365 * 86400,
+          },
+          metadata: {
+            ...(existingGrant?.metadata || {}),
+            azureTenantId: excelCredsMeta.azureTenantId || existingGrant?.metadata?.azureTenantId || "",
+            azureClientId: excelCredsMeta.azureClientId || existingGrant?.metadata?.azureClientId || "",
+          },
+        });
+      } else if (existingGrant) {
+        await deleteIntegrationTokens({
+          clientKey: resolvedName,
+          masterSheetId: targetMasterId,
+          tool: "excel",
+        }).catch(() => { });
+      }
+    })());
+  }
+
   const syncPatch = {
-    master_key_info_grid: masterKeyInfoGrid,
-    data_chg_alert_grid: dataChgAlertGrid,
     updated_at: nowIso,
   };
   if (invMetaChanged && nextInvMeta) syncPatch.inv_app_list_meta = nextInvMeta;
@@ -2654,21 +2686,6 @@ async function saveClientSettingsRelational_({
       console.warn("⚠️ Failed patching pulse_master_sync_configs from saveClientSettings:", syncUpdErr.message);
     }
   })());
-
-  if (finCfg && Array.isArray(finCfg.client_key_info_grid)) {
-    const nextClientKiGrid = projectTenantKeyInfoToClientKeyInfoGrid(nextTki, finCfg.client_key_info_grid, {
-      resetKpiToParent,
-    });
-    persistOps.push((async () => {
-      const { error: finUpdErr } = await sb
-        .from("pulse_financial_configs")
-        .update({ client_key_info_grid: nextClientKiGrid, updated_at: nowIso })
-        .eq("client_id", sbCtx.clientId);
-      if (finUpdErr) {
-        console.warn("⚠️ Failed patching pulse_financial_configs.client_key_info_grid:", finUpdErr.message);
-      }
-    })());
-  }
 
   if (
     settings.accounting &&
@@ -3100,9 +3117,6 @@ export async function saveClientSettings({
       const ex = settings.crm.excel;
       if (ex.azureTenantId !== undefined) addMasterCell("KeyInfo!X33", ex.azureTenantId || "");
       if (ex.azureClientId !== undefined) addMasterCell("KeyInfo!X34", ex.azureClientId || "");
-      if (ex.azureClientSecret !== undefined && ex.azureClientSecret !== "••••••••") {
-        addMasterCell("KeyInfo!X35", ex.azureClientSecret || "");
-      }
       addMasterCell("KeyInfo!X36", ex.driveId || "");
       addMasterCell("KeyInfo!X37", ex.fileId || "");
       addMasterCell("KeyInfo!X38", ex.worksheetName || "");
@@ -3755,16 +3769,11 @@ export async function refreshChartOfAccountsService({ clientName, masterSheetId 
       if (chartOfAccounts.length === 0) {
         const { data: syncCfg } = await sb
           .from("pulse_master_sync_configs")
-          .select("accounting_coa_categories, master_key_info_grid")
+          .select("accounting_coa_categories")
           .eq("client_id", supaCtx.clientId)
           .maybeSingle();
         if (Array.isArray(syncCfg?.accounting_coa_categories) && syncCfg.accounting_coa_categories.length > 0) {
           chartOfAccounts = syncCfg.accounting_coa_categories.map((c) => String(c || "").trim()).filter(Boolean);
-        } else if (Array.isArray(syncCfg?.master_key_info_grid)) {
-          chartOfAccounts = syncCfg.master_key_info_grid
-            .slice(1)
-            .map((r) => String(r?.[48] ?? "").trim())
-            .filter(Boolean);
         }
       }
     }
@@ -3929,14 +3938,6 @@ export async function pullCrmDataService({ clientName, masterSheetId, userEmail 
       ? await loadTenantKeyInfo(supaCtx.clientId, { bypassCache: true, supabase: sb }).catch(() => null)
       : null;
     crmTool = String(tki?.crm_tool || "").trim();
-    if (!crmTool && sb) {
-      const { data: syncCfg } = await sb
-        .from("pulse_master_sync_configs")
-        .select("master_key_info_grid")
-        .eq("client_id", supaCtx.clientId)
-        .maybeSingle();
-      crmTool = String(syncCfg?.master_key_info_grid?.[7]?.[16] ?? "").trim();
-    }
   } else {
     const sheetsPre = await getSheetsClient();
     const crmToolResp = await withRetry(() => sheetsPre.spreadsheets.values.get({

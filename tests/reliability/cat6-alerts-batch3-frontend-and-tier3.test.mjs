@@ -123,9 +123,7 @@ function makeBaseSupabaseSeed(extra = {}) {
         client_name: CLIENT_A,
         master_sheet_id: CLIENT_A_MASTER_ID,
         client_sheet_id: CLIENT_A_SHEET_ID,
-        automation_commander_sheet_id: AC_SHEET_ID,
         status: "Live",
-        setup_mode: false,
         metadata: {},
       },
       {
@@ -133,11 +131,13 @@ function makeBaseSupabaseSeed(extra = {}) {
         client_name: CLIENT_B,
         master_sheet_id: CLIENT_B_MASTER_ID,
         client_sheet_id: CLIENT_B_SHEET_ID,
-        automation_commander_sheet_id: AC_SHEET_ID,
         status: "Live",
-        setup_mode: false,
         metadata: {},
       },
+    ],
+    tenant_key_info: [
+      { client_id: "client-uuid-acme", client_name: CLIENT_A, fy_start_date: "2026-04-01" },
+      { client_id: "client-uuid-otherco", client_name: CLIENT_B, fy_start_date: "2026-04-01" },
     ],
     pma_users: [
       {
@@ -364,50 +364,57 @@ test("Batch 3 Fix 3.3: handleGetAlerts preserves plain string resolvedNoActionFl
 
 test("Batch 3 Fix 3.8: /api/triage rejects non-admin get_ignored_alerts & unignore_alert (403) and sanitizes non-admin analysis payloads without mutating cache", async () => {
   const { redis } = resetOfflineHarness({
-    supabaseSeed: makeBaseSupabaseSeed(),
-    sheetsBooks: {
-      ...makeEmptyAcBook(),
-      [CLIENT_A_MASTER_ID]: {
-        AutoLog: {
-          sheetId: 20,
-          values: [
-            ["Timestamp", "Category", "Summary", "Details"],
-            [
-              new Date().toISOString(),
-              "Retainers",
-              "Retainer invoices created",
-              `[Retainers - Pipeline] Added 2 child row(s) (Parent Row: 3) for Client Alpha | Monthly Retainer`,
-            ],
-            [
-              new Date().toISOString(),
-              "Expenses",
-              "Updates",
-              `[Outgoings] Stale Expense - Row 13, Client Vendor B: Updated stale Placeholder/Gap date (Rec: 05-Jan-26 -> 05-Feb-26, Pay: 28-Nov-26 -> 28-Dec-26)`,
-            ],
-          ],
+    supabaseSeed: makeBaseSupabaseSeed({
+      pulse_automation_logs: [
+        {
+          id: "log-b3-1",
+          client_id: "client-uuid-acme",
+          client_name: CLIENT_A,
+          sort_seq: 2,
+          timestamp_display: new Date().toISOString(),
+          raw_timestamp_cell: new Date().toISOString(),
+          category: "Retainers",
+          summary: "Retainer invoices created",
+          details: `[Retainers - Pipeline] Added 2 child row(s) (Parent Row: 3) for Client Alpha | Monthly Retainer`,
         },
-      },
-      [CLIENT_A_SHEET_ID]: {
-        Outgoings: {
-          sheetId: 21,
-          values: [
-            ...Array.from({ length: 12 }, () => ["", ""]),
-            ["Client Vendor B", "200"],
-          ],
+        {
+          id: "log-b3-2",
+          client_id: "client-uuid-acme",
+          client_name: CLIENT_A,
+          sort_seq: 1,
+          timestamp_display: new Date().toISOString(),
+          raw_timestamp_cell: new Date().toISOString(),
+          category: "Expenses",
+          summary: "Updates",
+          details: `[Outgoings] Stale Expense - Row 13, Client Vendor B: Updated stale Placeholder/Gap date (Rec: 05-Jan-26 -> 05-Feb-26, Pay: 28-Nov-26 -> 28-Dec-26)`,
         },
-        Confirmed: {
-          sheetId: 22,
-          values: [
-            ["Client", "Job"],
-            ["Client Alpha", "Monthly Retainer"],
-          ],
+      ],
+      pulse_jobs: [
+        {
+          id: "job-b3-conf-1",
+          client_id: "client-uuid-acme",
+          client_name: CLIENT_A,
+          tab_type: "confirmed",
+          sheet_row_num: 2,
+          sheet_child_row_count: 0,
+          customer_name: "Client Alpha",
+          job_name: "Monthly Retainer",
+          status: "Confirmed",
         },
-        Pipeline: {
-          sheetId: 23,
-          values: [["Client", "Job"]],
+      ],
+      pulse_outgoing_items: [
+        {
+          id: "og-b3-13",
+          client_id: "client-uuid-acme",
+          client_name: CLIENT_A,
+          section: "contractor",
+          sheet_row_num: 13,
+          item_name: "Client Vendor B",
+          monthly_amounts: { "6": 200 },
         },
-      },
-    },
+      ],
+    }),
+    sheetsBooks: makeEmptyAcBook(),
   });
   invalidatePrecomputedMemoryCache();
 

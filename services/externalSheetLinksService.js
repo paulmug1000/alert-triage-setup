@@ -28,10 +28,7 @@ import {
   invalidateMasterEngineCache,
   flushImmediateAndScheduleBackgroundClientRecomputes,
 } from "./masterEngineService.js";
-import {
-  loadTenantKeyInfo,
-  projectTenantKeyInfoToClientKeyInfoGrid,
-} from "./tenantKeyInfoService.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import {
   resolveAuthoritativeJobAnchor,
 } from "./relationalJobsService.js";
@@ -337,10 +334,9 @@ export async function isClientExternalSheetLinkingEnabled({
   try {
     if (clientId || clientName) {
       const tki = await loadTenantKeyInfo(clientId || clientName).catch(() => null);
-      const kiGrid = tki ? projectTenantKeyInfoToClientKeyInfoGrid(tki) : null;
-      const val = kiGrid?.[2]?.[8];
+      const val = tki?.external_sheet_linking;
       if (val !== undefined && val !== null && String(val).trim() !== "") {
-        return String(val).trim().toLowerCase() === "yes";
+        return String(val).trim().toLowerCase() === "yes" || val === true;
       }
     }
   } catch (_) { }
@@ -866,7 +862,7 @@ export async function syncAllExternalSheetLinks({
   const clientIds = Array.from(new Set(linkedJobs.map((j) => j.client_id).filter(Boolean)));
   const { data: clientRows } = await sb
     .from("clients")
-    .select("id, client_name, status, client_sheet_id, master_sheet_id, recon_sheet_id, client_mode, phase9_calc_mode, normalized_key")
+    .select("id, client_name, status, client_sheet_id, master_sheet_id, recon_sheet_id, normalized_key")
     .in("id", clientIds);
 
   const clientById = new Map((clientRows || []).map((c) => [c.id, c]));
@@ -1124,9 +1120,7 @@ export async function syncAllExternalSheetLinks({
       cl.client_sheet_id ||
       (cl.normalized_key
         ? `sb-client-${cl.normalized_key}`
-        : cl.client_mode === "supabase" || cl.phase9_calc_mode === "pure_relational"
-          ? `sb-client-${cl.id}`
-          : "");
+        : `sb-client-${cl.id}`);
     if (hasDirectPatch || (cellUpdates.length > 0 && cl.client_sheet_id)) {
       if (!pendingValueUpdatesByClient.has(cl.id)) {
         pendingValueUpdatesByClient.set(cl.id, { cl, effectiveClientSheetId, jobUpdates: [], cellUpdates: [] });

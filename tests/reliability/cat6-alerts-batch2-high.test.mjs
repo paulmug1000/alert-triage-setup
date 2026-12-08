@@ -252,20 +252,24 @@ test("Batch 2 Fix 2.2: queryAlertMemoryTargeted unions hash + secondary filters 
 
 test("Batch 2 Fix 2.3: checkAllGASLocks accepts 1D/2D and readCRMCompAlerts Phase 7A returns null when CRM lock active", async () => {
   const freshTs = new Date().toISOString();
-  const kiGrid = Array.from({ length: 10 }, () => Array(18).fill(""));
-  kiGrid[7][16] = "HubSpot";
-  kiGrid[8][16] = "PipeAndConf";
-  const dcaGrid = Array.from({ length: 5 }, () => Array(10).fill(""));
-  dcaGrid[3][7] = "YES";
-  dcaGrid[3][8] = freshTs;
 
   const { rawSheets } = resetOfflineHarness({
     supabaseSeed: makeBaseSupabaseSeed({
       pulse_master_sync_configs: [
         {
           client_id: CLIENT_ID,
-          master_key_info_grid: kiGrid,
-          data_chg_alert_grid: dcaGrid,
+          client_name: CLIENT_NAME,
+        },
+      ],
+      sync_schedules: [
+        {
+          client_id: CLIENT_ID,
+          client_name: CLIENT_NAME,
+          flags: {
+            sequence_locks: {
+              crm: { locked: true, locked_at: freshTs },
+            },
+          },
         },
       ],
       tenant_key_info: [
@@ -279,11 +283,9 @@ test("Batch 2 Fix 2.3: checkAllGASLocks accepts 1D/2D and readCRMCompAlerts Phas
         },
       ],
     }),
+    supabaseBooks: undefined,
     sheetsBooks: makeEmptyAcBook({
-      [MASTER_SHEET_ID]: {
-        DataChgAlert: { sheetId: 21, values: dcaGrid },
-        KeyInfo: { sheetId: 22, values: kiGrid },
-      },
+      [MASTER_SHEET_ID]: {},
     }),
     redisOpen: true,
     controlPlaneSource: "supabase",

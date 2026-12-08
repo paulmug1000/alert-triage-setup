@@ -17,6 +17,7 @@
  */
 
 import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
+import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
 import { evaluateRelationalPLCompDirect } from "../relationalMasterPlTimeService.js";
 import { buildBaseRawMasterTabsFromBundle } from "../relationalMasterService.js";
 import {
@@ -588,14 +589,17 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   ]);
 
   const plCompGrid = plRes?.grid || [];
-  const keyInfoGrid = repo.masterBundle?.config?.master_key_info_grid || connState?.keyInfoGrid || [];
+  const { keyInfoGrid } = resolvePureAutomatorConfig(repo, {
+    keyInfoGrid: connState?.keyInfoGrid || null,
+    domain: "expenses",
+  });
   const rawBaseTabs = buildBaseRawMasterTabsFromBundle(repo.masterBundle);
   const plFromAppGrid = rawBaseTabs?.PLFromApp || [];
 
   let expenseRows =
     Array.isArray(injectedExpenseRows) && injectedExpenseRows.length > 0 ? injectedExpenseRows : null;
   if (!expenseRows && !dryRun) {
-    const fetchAllRes = await fetchNativeAllCostTransactions(ctx, { keyInfoOverride: keyInfoGrid });
+    const fetchAllRes = await fetchNativeAllCostTransactions(ctx, { tki: repo.tenantKeyInfo, keyInfoOverride: keyInfoGrid });
     if (fetchAllRes.success && fetchAllRes.rows.length > 0) {
       expenseRows = fetchAllRes.rows;
     }
@@ -604,7 +608,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     expenseRows = (rawBaseTabs?.JnlsFromApp || []).slice(1);
   }
 
-  const rawReconUrl = String(keyInfoGrid?.[0]?.[6] || ctx.reconSheetId || "").trim();
+  const rawReconUrl = String(ctx.reconSheetId || "").trim();
   if (rawReconUrl && !skipBankAutoRecon && !dryRun) {
     try {
       await autoReconcileClientBankTransactions({
@@ -657,6 +661,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     plCompGrid,
     plFromAppGrid,
     keyInfoGrid,
+    tenantKeyInfo: repo.tenantKeyInfo || null,
     reconTabsMap,
     expenseRows,
     storedFingerprints,
@@ -669,6 +674,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       }
       if (dryRun) return null;
       const freshPl = await fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr, {
+        tki: repo.tenantKeyInfo,
         keyInfoOverride: keyInfoGrid,
       });
       if (freshPl && !dryRun) {
@@ -767,7 +773,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
 
   if (!dryRun && !repoOverride) {
     if (evalRes.quarantined.length > 0) {
-      await refreshNativeChartOfAccountsDirect(ctx, { persistToDb: true, keyInfoOverride: keyInfoGrid }).catch(() => {});
+      await refreshNativeChartOfAccountsDirect(ctx, { persistToDb: true, tki: repo.tenantKeyInfo, keyInfoOverride: keyInfoGrid }).catch(() => {});
       const prevMeta = repo.masterBundle?.config?.pl_comp_meta || {};
       const nextSeed = Array.isArray(prevMeta.seedColsAtoE)
         ? prevMeta.seedColsAtoE.map((r) => [...(r || [])])

@@ -306,56 +306,31 @@ function buildTestOutgoingsFixtures({ currency = "£", thousandsSep = "," } = {}
   return { clientName, clientSheetId, aprTxns, mayTxns, supabaseSeed, sheetsSeed };
 }
 
-test("fetchExpensesData returns identical 12-slot transactionsByMonth across grid and relational modes and respects CR2 JSONB unwrapping", async () => {
+test("fetchExpensesData returns fixed 12-slot transactionsByMonth in pure-relational mode (0 Sheets calls) and respects CR2 JSONB unwrapping", async () => {
   invalidateSheetContextCache();
   invalidateTenantKeyInfoCache();
   memoryCache.clear();
 
   const fx = buildTestOutgoingsFixtures();
-  // Physical Sheet grid read requires legacy client_mode="sheet" (virtual-sheet transport for supabase mode retired in Stage 4D)
-  const gridSupabaseSeed = structuredClone(fx.supabaseSeed);
-  gridSupabaseSeed.clients[0].client_mode = "sheet";
-  gridSupabaseSeed.clients[0].inputs_read_mode = "grid";
-  resetOfflineHarness({
-    supabaseSeed: gridSupabaseSeed,
-    supabaseOptions: { strictSchema: true },
-    sheetsBooks: fx.sheetsSeed,
-  });
-
-  const gridData = await fetchExpensesData(fx.clientName, fx.clientSheetId, true, {
-    _forceInputsReadMode: "grid",
-  });
-
-  invalidateSheetContextCache();
-  invalidateTenantKeyInfoCache();
-  memoryCache.clear();
-  resetOfflineHarness({
+  const { rawSheets } = resetOfflineHarness({
     supabaseSeed: fx.supabaseSeed,
     supabaseOptions: { strictSchema: true },
     sheetsBooks: fx.sheetsSeed,
   });
 
-  const relData = await fetchExpensesData(fx.clientName, fx.clientSheetId, true, {
-    _forceInputsReadMode: "relational",
-  });
+  const relData = await fetchExpensesData(fx.clientName, fx.clientSheetId, true);
 
-  // Verify fixed 12-element shape for all 3 FYs
-  for (const data of [gridData, relData]) {
-    assert.ok(data.transactionsByMonth, "transactionsByMonth must be present");
-    assert.equal(data.transactionsByMonth[1].length, 12);
-    assert.equal(data.transactionsByMonth[2].length, 12);
-    assert.equal(data.transactionsByMonth[3].length, 12);
-    assert.deepEqual(data.transactionsByMonth[1][0], fx.aprTxns);
-    assert.deepEqual(data.transactionsByMonth[1][1], fx.mayTxns);
-    assert.deepEqual(data.transactionsByMonth[1][2], []);
-    assert.equal(data.fyConfigs[0].monthCols[0].isReconciled, true, "Apr 25 (is_complete=true) is reconciled");
-    assert.equal(data.fyConfigs[0].monthCols[1].isReconciled, true, "May 25 (raw_cr2.value=true) is reconciled");
-    assert.equal(data.fyConfigs[0].monthCols[2].isReconciled, false, "Jun 25 is not reconciled");
-  }
-
-  // Verify grid vs relational parity excluding timestamps/read-mode tags
-  const stripMeta = (p) => ({ ...p, lastUpdated: undefined, inputsReadMode: undefined });
-  assert.deepEqual(stripMeta(relData), stripMeta(gridData));
+  assert.equal(rawSheets.__calls.length, 0, "Zero Google Sheets calls expected in pure-relational mode");
+  assert.ok(relData.transactionsByMonth, "transactionsByMonth must be present");
+  assert.equal(relData.transactionsByMonth[1].length, 12);
+  assert.equal(relData.transactionsByMonth[2].length, 12);
+  assert.equal(relData.transactionsByMonth[3].length, 12);
+  assert.deepEqual(relData.transactionsByMonth[1][0], fx.aprTxns);
+  assert.deepEqual(relData.transactionsByMonth[1][1], fx.mayTxns);
+  assert.deepEqual(relData.transactionsByMonth[1][2], []);
+  assert.equal(relData.fyConfigs[0].monthCols[0].isReconciled, true, "Apr 25 (is_complete=true) is reconciled");
+  assert.equal(relData.fyConfigs[0].monthCols[1].isReconciled, true, "May 25 (raw_cr2.value=true) is reconciled");
+  assert.equal(relData.fyConfigs[0].monthCols[2].isReconciled, false, "Jun 25 is not reconciled");
 });
 
 test("fetchExpensesData rejects stale cached payloads that lack transactionsByMonth", async () => {

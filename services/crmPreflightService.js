@@ -99,20 +99,34 @@ function sliceGridRect_(grid, rStart, rEnd, cStart, cEnd) {
  * Deterministic hash of CRM-specific configuration slices across KeyInfo, CRMList,
  * and DataChgAlert so any mapping/rule edit invalidates the skip baseline immediately.
  */
-export function computeCrmSettingsHash({ keyInfoGrid = [], crmListGrid = [], dcaGrid = [] } = {}) {
-  const payload = {
-    keyInfoQ: sliceGridRect_(keyInfoGrid, 7, 8, 16, 16),     // Q8:Q9
-    keyInfoD: sliceGridRect_(keyInfoGrid, 10, 17, 3, 3),     // D11:D18
-    keyInfoF: sliceGridRect_(keyInfoGrid, 14, 18, 5, 5),     // F15:F19
-    keyInfoX: sliceGridRect_(keyInfoGrid, 10, 40, 23, 23),   // X11:X41
-    keyInfoPL: sliceGridRect_(keyInfoGrid, 22, 61, 4, 5),    // E23:F62
-    keyInfoLS: sliceGridRect_(keyInfoGrid, 31, 74, 8, 9),    // I32:J75
-    keyInfoSt: sliceGridRect_(keyInfoGrid, 31, 74, 11, 13),  // L32:N75
-    crmListRow2: Array.isArray(crmListGrid?.[1]) ? crmListGrid[1].slice(0, 140) : [],
-    dcaMonths: sliceGridRect_(dcaGrid, 54, 55, 1, 1),        // B55:B56
-    dcaRules: sliceGridRect_(dcaGrid, 58, 78, 0, 5),         // A59:F79
-    dcaB82: dcaGrid?.[81]?.[1] ?? "",                        // B82
-  };
+export function computeCrmSettingsHash({ tki = null, keyInfoGrid = [], crmListGrid = [], dcaGrid = [] } = {}) {
+  const payload = tki
+    ? {
+        crmTool: tki.crm_tool ?? "",
+        crmDrives: tki.crm_drives ?? "",
+        jobCostingStyle: tki.job_costing_style ?? "",
+        noEndDateRetainerMonths: tki.no_end_date_retainer_months ?? "",
+        dateAdj: tki.date_adjustment_rules || {},
+        crmConn: tki.crm_connection_config || {},
+        productLineMappings: tki.product_line_mappings || [],
+        leadSourceMappings: tki.lead_source_mappings || [],
+        crmStatusMappings: tki.crm_status_mappings || [],
+        crmListRow2: Array.isArray(crmListGrid?.[1]) ? crmListGrid[1].slice(0, 140) : [],
+        autoCrm: tki.automation_config?.crm || {},
+      }
+    : {
+        keyInfoQ: sliceGridRect_(keyInfoGrid, 7, 8, 16, 16),     // Q8:Q9
+        keyInfoD: sliceGridRect_(keyInfoGrid, 10, 17, 3, 3),     // D11:D18
+        keyInfoF: sliceGridRect_(keyInfoGrid, 14, 18, 5, 5),     // F15:F19
+        keyInfoX: sliceGridRect_(keyInfoGrid, 10, 40, 23, 23),   // X11:X41
+        keyInfoPL: sliceGridRect_(keyInfoGrid, 22, 61, 4, 5),    // E23:F62
+        keyInfoLS: sliceGridRect_(keyInfoGrid, 31, 74, 8, 9),    // I32:J75
+        keyInfoSt: sliceGridRect_(keyInfoGrid, 31, 74, 11, 13),  // L32:N75
+        crmListRow2: Array.isArray(crmListGrid?.[1]) ? crmListGrid[1].slice(0, 140) : [],
+        dcaMonths: sliceGridRect_(dcaGrid, 54, 55, 1, 1),        // B55:B56
+        dcaRules: sliceGridRect_(dcaGrid, 58, 78, 0, 5),         // A59:F79
+        dcaB82: dcaGrid?.[81]?.[1] ?? "",                        // B82
+      };
   return crypto.createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 16);
 }
 
@@ -466,6 +480,7 @@ export async function probeExternalCrmFingerprint({ ctx, keyInfoGrid, referenceS
 export async function evaluateScheduledCrmPreflight({
   ctx,
   schedRow,
+  tki = null,
   keyInfoGrid,
   crmListGrid,
   dcaGrid,
@@ -485,7 +500,7 @@ export async function evaluateScheduledCrmPreflight({
     return { decision: "sync", reason: "periodic_6h_reconcile" };
   }
 
-  const currentSettingsHash = computeCrmSettingsHash({ keyInfoGrid, crmListGrid, dcaGrid });
+  const currentSettingsHash = computeCrmSettingsHash({ tki, keyInfoGrid, crmListGrid, dcaGrid });
   if (prevPreflight.settingsHash && currentSettingsHash !== prevPreflight.settingsHash) {
     return { decision: "sync", reason: "crm_settings_changed" };
   }
@@ -541,6 +556,7 @@ export async function evaluateScheduledCrmPreflight({
  */
 export async function captureCrmPreflightBaseline({
   ctx,
+  tki = null,
   keyInfoGrid,
   crmListGrid,
   dcaGrid,
@@ -548,7 +564,7 @@ export async function captureCrmPreflightBaseline({
   completedAtIso,
   prevPreflight = null,
 }) {
-  const settingsHash = computeCrmSettingsHash({ keyInfoGrid, crmListGrid, dcaGrid });
+  const settingsHash = computeCrmSettingsHash({ tki, keyInfoGrid, crmListGrid, dcaGrid });
   const probe = await probeExternalCrmFingerprint({
     ctx,
     keyInfoGrid,

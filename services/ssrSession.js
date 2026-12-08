@@ -394,10 +394,9 @@ async function loadClientsArrayFromSupabaseFallback_() {
     if (!(await isSupabaseControlPlaneActive())) return null;
     const sb = getSupabaseAdmin();
     if (!sb) return null;
-    const [{ data: sbClients }, { data: kiRows }, { data: finCfgRows }] = await Promise.all([
+    const [{ data: sbClients }, { data: kiRows }] = await Promise.all([
       sb.from("clients").select("*").order("client_name", { ascending: true }),
-      sb.from("tenant_key_info").select("client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method"),
-      sb.from("pulse_financial_configs").select("client_name, client_key_info_grid"),
+      sb.from("tenant_key_info").select("client_name, normalized_key, revenue_or_income_mode, direct_costs_mode, accounting_tool, crm_tool, crm_drives, invoice_method, uneven_split"),
     ]);
     if (!Array.isArray(sbClients) || sbClients.length === 0) return null;
     const kiByNorm = new Map();
@@ -405,15 +404,6 @@ async function loadClientsArrayFromSupabaseFallback_() {
     for (const k of kiRows || []) {
       if (k.normalized_key) kiByNorm.set(String(k.normalized_key).trim().toLowerCase(), k);
       if (k.client_name) kiByName.set(String(k.client_name).trim().toLowerCase(), k);
-    }
-    const finCfgD16ByName = new Map();
-    for (const g of finCfgRows || []) {
-      if (g.client_name && Array.isArray(g.client_key_info_grid)) {
-        const rawD16 = g.client_key_info_grid?.[15]?.[3];
-        if (rawD16 !== undefined && rawD16 !== null && String(rawD16).trim() !== "") {
-          finCfgD16ByName.set(String(g.client_name).trim().toLowerCase(), String(rawD16).trim());
-        }
-      }
     }
     const clientsArray = [];
     for (const c of sbClients) {
@@ -424,15 +414,18 @@ async function loadClientsArrayFromSupabaseFallback_() {
       const ki = kiByNorm.get(normKey.toLowerCase()) || kiByName.get(clientName.toLowerCase()) || null;
       const clientSheetId =
         String(c.client_sheet_id || "").trim() ||
-        (c.client_mode === "supabase" && normKey ? `sb-client-${normKey}` : "");
+        (normKey ? `sb-client-${normKey}` : "");
       const masterSheetId =
         String(c.master_sheet_id || "").trim() ||
-        (c.master_mode === "supabase" && normKey ? `sb-master-${normKey}` : "");
-      if (!clientName || (!clientSheetId && c.client_mode !== "supabase")) continue;
-      const reconSheetUrl = String(c.recon_sheet_url || "").trim();
+        (normKey ? `sb-master-${normKey}` : "");
+      if (!clientName) continue;
+      const reconSheetUrl =
+        c.recon_sheet_id && !String(c.recon_sheet_id).startsWith("sb-")
+          ? `https://docs.google.com/spreadsheets/d/${c.recon_sheet_id}`
+          : "";
       const reconSheetId =
         String(c.recon_sheet_id || "").trim() ||
-        ((c.metadata?.reconMode === "supabase" || c.master_mode === "supabase") && normKey ? `sb-recon-${normKey}` : "");
+        (normKey ? `sb-recon-${normKey}` : "");
       const accountingTool = c.metadata?.accountingTool || ki?.accounting_tool || "None";
       const crmTool = c.metadata?.crmTool || ki?.crm_tool || "None";
       const crmDrives = c.metadata?.crmDrives || ki?.crm_drives || "NA";
@@ -444,14 +437,11 @@ async function loadClientsArrayFromSupabaseFallback_() {
         clientSheetId,
         masterSheetId,
         scriptId: String(c.client_script_id || "").trim(),
-        webAppUrl: String(c.master_deployment_url || c.web_app_url || c.metadata?.webAppUrl || "").trim(),
-        hasWebAppUrl: Boolean(c.master_deployment_url || c.web_app_url || c.metadata?.webAppUrl) || c.master_mode === "supabase",
+        webAppUrl: String(c.metadata?.webAppUrl || "").trim(),
+        hasWebAppUrl: true,
         splitEnabled: (() => {
-          const d16Val =
-            c.financials_read_mode === "relational" || c.client_compute_mode === "native"
-              ? finCfgD16ByName.get(clientName.toLowerCase())
-              : undefined;
-          return d16Val !== undefined
+          const d16Val = ki?.uneven_split !== undefined && ki?.uneven_split !== null ? String(ki.uneven_split).trim() : "";
+          return d16Val
             ? d16Val.toLowerCase() === "yes"
             : Boolean(c.metadata?.splitEnabled || String(ki?.invoice_method || "").toLowerCase().includes("split"));
         })(),
@@ -462,8 +452,8 @@ async function loadClientsArrayFromSupabaseFallback_() {
         crmDrives,
         directCostsMode,
         hasAccountingIntegration: ["xero", "quickbooks", "qb"].some((t) => String(accountingTool).toLowerCase().includes(t)),
-        clientMode: c.client_mode || "sheet",
-        masterMode: c.master_mode || "sheet",
+        clientMode: "supabase",
+        masterMode: "supabase",
         setupMode: Boolean(c.metadata?.setupMode),
         pulseLive: !c.metadata?.setupMode || Boolean(c.metadata?.pulseLive),
       });

@@ -199,7 +199,7 @@ async function main() {
   const [clientsRes, tkiRes, cfgRes, baseRes] = await Promise.all([
     supabase
       .from("clients")
-      .select("id, client_name, status, client_mode, master_mode, phase9_calc_mode, client_sheet_id, master_sheet_id")
+      .select("id, client_name, status, client_sheet_id, master_sheet_id")
       .order("client_name"),
     supabase.from("tenant_key_info").select("client_id, payroll_tax_tables"),
     supabase.from("pulse_financial_configs").select("client_id, client_key_info_grid"),
@@ -364,7 +364,7 @@ async function main() {
       }
 
       // E. Recompute & persist pure-relational financials for live pure_relational clients
-      if (client.status === "live" && client.phase9_calc_mode === "pure_relational") {
+      if (client.status === "live") {
         if (opts.apply) {
           invalidateTenantKeyInfoCache(client.client_name, cid);
           await recalculateClientPureRelational({
@@ -390,7 +390,7 @@ async function main() {
       tkiUpdate: tkiNeedsUpdate ? "YES" : "NO",
       cfgDiffs,
       baselineDiffs,
-      recomputed: recomputed ? "YES" : client.status === "live" && client.phase9_calc_mode === "pure_relational" ? "WOULD" : "NO",
+      recomputed: recomputed ? "YES" : client.status === "live" ? "WOULD" : "NO",
       error: clientErr,
     });
   }

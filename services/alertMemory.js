@@ -812,26 +812,10 @@ export function compressOptionsJSON_(jsonStr) {
 export async function updateAlertMemoryCacheInPlace(automationCommanderSheetId, updateFn) {
   const now = Date.now();
   let cache = _alertMemoryMemoryCache;
-  if (!cache && redisClient?.isOpen && automationCommanderSheetId) {
-    const supabaseActive = await isSupabaseControlPlaneActive();
-    // In Supabase mode, readAlertMemory/queryAlertMemoryTargeted read Supabase directly and never read this 3.6MB Redis blob.
-    if (!supabaseActive || shouldDualWriteLegacyControlPlaneSheets()) {
-      try {
-        const cached = await redisClient.get(`pulse:alert_memory:${automationCommanderSheetId}`);
-        if (cached) cache = JSON.parse(cached);
-      } catch (e) { }
-    }
-  }
   if (cache) {
     updateFn(cache);
     _alertMemoryMemoryCache = cache;
     _alertMemoryCachedAt = now;
-    if (redisClient?.isOpen && automationCommanderSheetId) {
-      const supabaseActive = await isSupabaseControlPlaneActive();
-      if (!supabaseActive || shouldDualWriteLegacyControlPlaneSheets()) {
-        redisClient.set(`pulse:alert_memory:${automationCommanderSheetId}`, JSON.stringify(cache), { EX: 86400 * 7 }).catch(() => { });
-      }
-    }
   }
 }
 
@@ -985,9 +969,7 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
       }
     } catch (sbErr) {
       console.warn("⚠️ Supabase appendAlertMemoryRow upsert warning:", sbErr.message);
-      if (supabaseActive && !shouldDualWriteLegacyControlPlaneSheets()) {
-        throw sbErr;
-      }
+      throw sbErr;
     }
   }
 
@@ -995,123 +977,35 @@ export async function appendAlertMemoryRow(sheets, automationCommanderSheetId, p
     fingerprintHash &&
     (targetStatus === "accepted" || targetStatus === "ignored" || targetStatus === "task" || targetStatus === "superseded" || targetStatus === "task_resolved")
   );
-  if (supabaseActive && !shouldDualWriteLegacyControlPlaneSheets()) {
-    const constructedRow = {
-      ...payload,
-      rowIndex: payload?.rowIndex ?? null,
-      fingerprintHash: fingerprintHash || "",
-      alertType: alertType || "",
-      clientName: clientName || "",
-      alertSummary: alertSummary || "",
-      cachedOptionsJSON: cachedOptionsJSON || "",
-      status: targetStatus,
-      ignoreReason: ignoreReason || "",
-      firstSeen,
-      lastSeen,
-      lastRechecked,
-      dataSnapshot: dataSnapshot || "",
-      category: normalizedCategory,
-    };
-    await Promise.all([
-      isHandledStatus
-        ? updateHandledAlertHash(automationCommanderSheetId, fingerprintHash, targetStatus)
-        : Promise.resolve(),
-      updateAlertMemoryCacheInPlace(automationCommanderSheetId, (cache) => {
-        const existingIdx = fingerprintHash ? cache.findIndex(r => r.fingerprintHash === fingerprintHash) : -1;
-        if (existingIdx !== -1) {
-          cache[existingIdx] = { ...cache[existingIdx], ...constructedRow };
-        } else {
-          cache.push(constructedRow);
-        }
-      }),
-    ]);
-    return constructedRow;
-  }
-
-  if (isHandledStatus) {
-    await updateHandledAlertHash(automationCommanderSheetId, fingerprintHash, targetStatus);
-  }
-
-  const response = await withRetry(() => sheets.spreadsheets.values.append({
-    spreadsheetId: automationCommanderSheetId,
-    range: `${ALERT_MEMORY_TAB}!A:L`,
-    valueInputOption: "RAW",
-    requestBody: {
-      values: [[
-        fingerprintHash, alertType, clientName, alertSummary,
-        cachedOptionsJSON, targetStatus, ignoreReason || "", firstSeen, lastSeen,
-        lastRechecked,
-        dataSnapshot || "",
-        normalizedCategory,
-      ]],
-    },
-  }));
-  const updatedRange = response.data?.updates?.updatedRange || "";
-  console.log(`  📝 DEBUG: Appended alert ${fingerprintHash} to ${updatedRange || ALERT_MEMORY_TAB} with status "${targetStatus}"`);
-  await updateHandledAlertHash(automationCommanderSheetId, fingerprintHash, targetStatus);
-  let constructedRow = null;
-  let resolvedRowIndex = null;
-  await updateAlertMemoryCacheInPlace(automationCommanderSheetId, (cache) => {
-    const actualRowIndex = parseAppendedStartRow_(updatedRange, cache);
-    resolvedRowIndex = actualRowIndex;
-    constructedRow = {
-      ...payload,
-      rowIndex: actualRowIndex,
-      fingerprintHash: fingerprintHash || "",
-      alertType: alertType || "",
-      clientName: clientName || "",
-      alertSummary: alertSummary || "",
-      cachedOptionsJSON: cachedOptionsJSON || "",
-      status: targetStatus,
-      ignoreReason: ignoreReason || "",
-      firstSeen,
-      lastSeen,
-      lastRechecked,
-      dataSnapshot: dataSnapshot || "",
-      category: normalizedCategory,
-    };
-    const existingIdx = cache.findIndex(r => r.rowIndex === actualRowIndex);
-    if (existingIdx !== -1) {
-      cache[existingIdx] = constructedRow;
-    } else {
-      cache.push(constructedRow);
-    }
-  });
-  if (resolvedRowIndex == null) {
-    resolvedRowIndex = parseAppendedStartRow_(updatedRange, _alertMemoryMemoryCache);
-  }
-  if (isSupabaseConfigured() && fingerprintHash && resolvedRowIndex != null) {
-    try {
-      const sb = getSupabaseAdmin();
-      if (sb) {
-        await sb
-          .from("alert_memory")
-          .update({ sheet_row_index: resolvedRowIndex })
-          .eq("fingerprint_hash", fingerprintHash);
+  const constructedRow = {
+    ...payload,
+    rowIndex: payload?.rowIndex ?? null,
+    fingerprintHash: fingerprintHash || "",
+    alertType: alertType || "",
+    clientName: clientName || "",
+    alertSummary: alertSummary || "",
+    cachedOptionsJSON: cachedOptionsJSON || "",
+    status: targetStatus,
+    ignoreReason: ignoreReason || "",
+    firstSeen,
+    lastSeen,
+    lastRechecked,
+    dataSnapshot: dataSnapshot || "",
+    category: normalizedCategory,
+  };
+  await Promise.all([
+    isHandledStatus
+      ? updateHandledAlertHash(automationCommanderSheetId, fingerprintHash, targetStatus)
+      : Promise.resolve(),
+    updateAlertMemoryCacheInPlace(automationCommanderSheetId, (cache) => {
+      const existingIdx = fingerprintHash ? cache.findIndex(r => r.fingerprintHash === fingerprintHash) : -1;
+      if (existingIdx !== -1) {
+        cache[existingIdx] = { ...cache[existingIdx], ...constructedRow };
+      } else {
+        cache.push(constructedRow);
       }
-    } catch (sbIdxErr) {
-      console.warn("⚠️ Supabase appendAlertMemoryRow sheet_row_index backfill warning:", sbIdxErr.message);
-    }
-  }
-  if (!constructedRow) {
-    const fallbackRowIndex = resolvedRowIndex != null ? resolvedRowIndex : parseAppendedStartRow_(updatedRange, null);
-    constructedRow = {
-      ...payload,
-      rowIndex: fallbackRowIndex,
-      fingerprintHash: fingerprintHash || "",
-      alertType: alertType || "",
-      clientName: clientName || "",
-      alertSummary: alertSummary || "",
-      cachedOptionsJSON: cachedOptionsJSON || "",
-      status: targetStatus,
-      ignoreReason: ignoreReason || "",
-      firstSeen,
-      lastSeen,
-      lastRechecked,
-      dataSnapshot: dataSnapshot || "",
-      category: normalizedCategory,
-    };
-  }
+    }),
+  ]);
   return constructedRow;
 }
 
@@ -1249,9 +1143,7 @@ export async function appendAlertMemoryRowsBatch(sheets, automationCommanderShee
       }
     } catch (sbErr) {
       console.warn("⚠️ Supabase appendAlertMemoryRowsBatch warning:", sbErr.message);
-      if (await isSupabaseControlPlaneActive() && !shouldDualWriteLegacyControlPlaneSheets()) {
-        throw sbErr;
-      }
+      throw sbErr;
     }
   }
 
@@ -1267,94 +1159,22 @@ export async function appendAlertMemoryRowsBatch(sheets, automationCommanderShee
     await updateHandledAlertHashesBatch(automationCommanderSheetId, handledStatusByHashEarly);
   }
 
-  const supabaseActive = await isSupabaseControlPlaneActive();
-  if (supabaseActive && !shouldDualWriteLegacyControlPlaneSheets()) {
-    const statusByHash = {};
-    for (const item of normalizedItems) {
-      const fp = item.rowObj.fingerprintHash;
-      const st = item.rowObj.status;
-      if (fp && st && st !== "cached" && st !== "pending_automation") {
-        statusByHash[fp] = st;
-      }
-    }
-    const pendingEarly = Object.keys(statusByHash).some((fp) => !handledStatusByHashEarly[fp]);
-    if (pendingEarly) {
-      await updateHandledAlertHashesBatch(automationCommanderSheetId, statusByHash);
-    }
-    const constructedRows = normalizedItems.map(({ rowObj }) => ({
-      ...rowObj,
-      rowIndex: rowObj.rowIndex ?? null,
-    }));
-    await updateAlertMemoryCacheInPlace(automationCommanderSheetId, (cache) => {
-      for (const fullRow of constructedRows) {
-        const existingIdx = fullRow.fingerprintHash
-          ? cache.findIndex(r => r.fingerprintHash === fullRow.fingerprintHash)
-          : -1;
-        if (existingIdx !== -1) {
-          cache[existingIdx] = { ...cache[existingIdx], ...fullRow };
-        } else {
-          cache.push(fullRow);
-        }
-      }
-    });
-    return constructedRows;
-  }
-
-  const response = await withRetry(() => sheets.spreadsheets.values.append({
-    spreadsheetId: automationCommanderSheetId,
-    range: `${ALERT_MEMORY_TAB}!A:L`,
-    valueInputOption: "RAW",
-    requestBody: {
-      values: normalizedItems.map(x => x.rowValues),
-    },
+  const constructedRows = normalizedItems.map(({ rowObj }) => ({
+    ...rowObj,
+    rowIndex: rowObj.rowIndex ?? null,
   }));
-  const updatedRange = response.data?.updates?.updatedRange || "";
-  console.log(`  📝 DEBUG: Batch appended ${filteredInputItems.length} alerts to ${updatedRange || ALERT_MEMORY_TAB}`);
-
-  const statusByHash = {};
-  for (const item of filteredInputItems) {
-    if (item.fingerprintHash) {
-      statusByHash[item.fingerprintHash] = item.status;
-    }
-  }
-  await updateHandledAlertHashesBatch(automationCommanderSheetId, statusByHash);
-  let constructedRows = [];
   await updateAlertMemoryCacheInPlace(automationCommanderSheetId, (cache) => {
-    let nextRowIndex = parseAppendedStartRow_(updatedRange, cache);
-    constructedRows = normalizedItems.map(({ rowObj }) => {
-      const rIdx = nextRowIndex++;
-      const fullRow = { ...rowObj, rowIndex: rIdx };
-      const existingIdx = cache.findIndex(r => r.rowIndex === rIdx);
+    for (const fullRow of constructedRows) {
+      const existingIdx = fullRow.fingerprintHash
+        ? cache.findIndex(r => r.fingerprintHash === fullRow.fingerprintHash)
+        : -1;
       if (existingIdx !== -1) {
-        cache[existingIdx] = fullRow;
+        cache[existingIdx] = { ...cache[existingIdx], ...fullRow };
       } else {
         cache.push(fullRow);
       }
-      return fullRow;
-    });
-  });
-  if (constructedRows.length === 0) {
-    let nextRowIndex = parseAppendedStartRow_(updatedRange, _alertMemoryMemoryCache);
-    constructedRows = normalizedItems.map(({ rowObj }) => ({ ...rowObj, rowIndex: nextRowIndex++ }));
-  }
-  if (isSupabaseConfigured() && constructedRows.length > 0) {
-    try {
-      const sb = getSupabaseAdmin();
-      if (sb) {
-        const sbRowsWithIndex = constructedRows
-          .filter(r => r.fingerprintHash && r.rowIndex != null && sbRowsByHash[r.fingerprintHash])
-          .map(r => ({
-            ...sbRowsByHash[r.fingerprintHash],
-            sheet_row_index: r.rowIndex,
-          }));
-        if (sbRowsWithIndex.length > 0) {
-          await sb.from("alert_memory").upsert(sbRowsWithIndex, { onConflict: "fingerprint_hash" });
-        }
-      }
-    } catch (sbIdxErr) {
-      console.warn("⚠️ Supabase appendAlertMemoryRowsBatch sheet_row_index backfill warning:", sbIdxErr.message);
     }
-  }
+  });
   return constructedRows;
 }
 
@@ -1489,22 +1309,9 @@ export async function updateAlertMemoryRow(sheets, automationCommanderSheetId, r
         }
       } catch (sbErr) {
         console.warn("⚠️ Supabase updateAlertMemoryRow warning:", sbErr.message);
-        if (supabaseActive && !shouldDualWriteLegacyControlPlaneSheets()) {
-          throw sbErr;
-        }
+        throw sbErr;
       }
     })());
-  }
-
-  if ((!supabaseActive || shouldDualWriteLegacyControlPlaneSheets()) && sheets && rowIndex != null) {
-    rowIoTasks.push(
-      withRetry(() => sheets.spreadsheets.values.update({
-        spreadsheetId: automationCommanderSheetId,
-        range: `${ALERT_MEMORY_TAB}!A${rowIndex}:L${rowIndex}`,
-        valueInputOption: "RAW",
-        requestBody: { values: [values] },
-      }))
-    );
   }
 
   if (rowIoTasks.length > 0) {
@@ -1674,23 +1481,9 @@ export async function updateAlertMemoryRowsBatch(sheets, automationCommanderShee
         }
       } catch (sbErr) {
         console.warn("⚠️ Supabase updateAlertMemoryRowsBatch warning:", sbErr.message);
-        if (supabaseActive && !shouldDualWriteLegacyControlPlaneSheets()) {
-          throw sbErr;
-        }
+        throw sbErr;
       }
     })());
-  }
-
-  if ((!supabaseActive || shouldDualWriteLegacyControlPlaneSheets()) && sheets && validSheetData.length > 0) {
-    batchIoTasks.push(
-      withRetry(() => sheets.spreadsheets.values.batchUpdate({
-        spreadsheetId: automationCommanderSheetId,
-        requestBody: {
-          valueInputOption: "RAW",
-          data: validSheetData,
-        },
-      }))
-    );
   }
 
   await Promise.all(batchIoTasks);
@@ -1700,39 +1493,7 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
   const { dryRun = false, force = false } = options;
   console.log(`[compactAlertMemory] Starting compaction for Automation Commander ${automationCommanderSheetId} (dryRun=${dryRun})...`);
 
-  const supabaseActive = await isSupabaseControlPlaneActive();
-  let existingRows = [];
-
-  if (supabaseActive) {
-    existingRows = await readAlertMemory(sheets, automationCommanderSheetId);
-  } else {
-    // Read all existing rows from sheet directly to be 100% authoritative
-    const response = await withRetry(() => sheets.spreadsheets.values.get({
-      spreadsheetId: automationCommanderSheetId,
-      range: ALERT_MEMORY_RANGE,
-    }));
-    const rawRows = response.data.values || [];
-    if (rawRows.length < 2) {
-      console.log(`[compactAlertMemory] AlertMemory is empty or header only. Nothing to compact.`);
-      return { originalRows: 0, keptRows: 0, prunedRows: 0 };
-    }
-
-    existingRows = rawRows.slice(1).map((row, i) => ({
-      rowIndex: i + 2,
-      fingerprintHash: row[0] || "",
-      alertType: row[1] || "",
-      clientName: row[2] || "",
-      alertSummary: row[3] || "",
-      cachedOptionsJSON: row[4] || "",
-      status: row[5] || "cached",
-      ignoreReason: row[6] || "",
-      firstSeen: row[7] || "",
-      lastSeen: row[8] || "",
-      lastRechecked: row[9] || "",
-      dataSnapshot: row[10] || "",
-      category: normalizeCategoryForType(row[1] || "", row[11] || "discrepancy"),
-    }));
-  }
+  const existingRows = await readAlertMemory(sheets, automationCommanderSheetId);
 
   if (existingRows.length === 0) {
     console.log(`[compactAlertMemory] AlertMemory is empty. Nothing to compact.`);
@@ -1862,92 +1623,6 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
     return { originalRows: existingRows.length, keptRows: kept.length, prunedRows: prunedCount, optionsClearedCount };
   }
 
-  const dualWriteSheets = !supabaseActive || shouldDualWriteLegacyControlPlaneSheets();
-
-  if (dualWriteSheets && sheets) {
-    // Re-assign sequential rowIndex for all kept rows (starting at row 2)
-    for (let idx = 0; idx < kept.length; idx++) {
-      kept[idx].rowIndex = idx + 2;
-    }
-
-    const rows2D = kept.map(r => [
-      r.fingerprintHash || "",
-      r.alertType || "",
-      r.clientName || "",
-      r.alertSummary || "",
-      r.cachedOptionsJSON || "",
-      r.status || "cached",
-      r.ignoreReason || "",
-      r.firstSeen || "",
-      r.lastSeen || "",
-      r.lastRechecked || "",
-      r.dataSnapshot || "",
-      normalizeCategoryForType(r.alertType || "", r.category || "discrepancy"),
-    ]);
-
-    const targetRange = `${ALERT_MEMORY_TAB}!A2:L${kept.length + 1}`;
-    console.log(`[compactAlertMemory] Overwriting ${targetRange} with ${rows2D.length} compacted rows...`);
-
-    await withRetry(() => sheets.spreadsheets.values.update({
-      spreadsheetId: automationCommanderSheetId,
-      range: targetRange,
-      valueInputOption: "RAW",
-      requestBody: { values: rows2D },
-    }));
-
-    // Clear any leftover rows from the old table
-    const oldRowCount = existingRows.length + 1;
-    const newRowCount = kept.length + 1;
-    if (oldRowCount > newRowCount) {
-      const clearRange = `${ALERT_MEMORY_TAB}!A${newRowCount + 1}:L${oldRowCount}`;
-      console.log(`[compactAlertMemory] Clearing leftover rows: ${clearRange}...`);
-      try {
-        await withRetry(() => sheets.spreadsheets.values.clear({
-          spreadsheetId: automationCommanderSheetId,
-          range: clearRange,
-        }));
-      } catch (clearErr) {
-        console.warn(`[compactAlertMemory] Warning clearing tail rows:`, clearErr.message);
-      }
-    }
-
-    // Truncate sheet grid height to keep the Google Sheet compact and fast
-    try {
-      const meta = await withRetry(() => sheets.spreadsheets.get({
-        spreadsheetId: automationCommanderSheetId,
-        fields: "sheets.properties",
-      }));
-      const sheetTab = meta.data.sheets?.find(s => s.properties.title === ALERT_MEMORY_TAB);
-      if (sheetTab) {
-        const sheetId = sheetTab.properties.sheetId;
-        const currentGridRows = sheetTab.properties.gridProperties?.rowCount || 0;
-        const desiredGridRows = newRowCount + 25; // Keep small 25-row buffer for appends
-        if (currentGridRows > desiredGridRows) {
-          console.log(`[compactAlertMemory] Truncating grid height from ${currentGridRows} to ${desiredGridRows}...`);
-          await withRetry(() => sheets.spreadsheets.batchUpdate({
-            spreadsheetId: automationCommanderSheetId,
-            requestBody: {
-              requests: [
-                {
-                  deleteDimension: {
-                    range: {
-                      sheetId,
-                      dimension: "ROWS",
-                      startIndex: desiredGridRows,
-                      endIndex: currentGridRows,
-                    },
-                  },
-                },
-              ],
-            },
-          }));
-        }
-      }
-    } catch (truncateErr) {
-      console.warn(`[compactAlertMemory] Warning truncating grid height:`, truncateErr.message);
-    }
-  }
-
   // Synchronize Supabase alert_memory table if configured
   if (isSupabaseConfigured()) {
     try {
@@ -1960,6 +1635,18 @@ export async function compactAlertMemory(sheets, automationCommanderSheetId, opt
         if (prunedHashes.length > 0) {
           for (let i = 0; i < prunedHashes.length; i += 200) {
             await sb.from("alert_memory").delete().in("fingerprint_hash", prunedHashes.slice(i, i + 200));
+          }
+        }
+        const fpCounts = new Map();
+        for (const r of existingRows) {
+          if (r.fingerprintHash && keptHashSet.has(r.fingerprintHash)) {
+            fpCounts.set(r.fingerprintHash, (fpCounts.get(r.fingerprintHash) || 0) + 1);
+          }
+        }
+        const dupHashes = Array.from(fpCounts.entries()).filter(([, c]) => c > 1).map(([fp]) => fp);
+        if (dupHashes.length > 0) {
+          for (let i = 0; i < dupHashes.length; i += 200) {
+            await sb.from("alert_memory").delete().in("fingerprint_hash", dupHashes.slice(i, i + 200));
           }
         }
         const sbRows = kept
@@ -2128,35 +1815,6 @@ export async function deleteAlertMemoryRows(sheets, automationCommanderSheetId, 
     await updateHandledAlertHashesBatch(automationCommanderSheetId, evictionMap);
   }
 
-  if ((!supabaseActive || shouldDualWriteLegacyControlPlaneSheets()) && sheets && numericRowIndices.length > 0) {
-    const spreadsheet = await sheets.spreadsheets.get({
-      spreadsheetId: automationCommanderSheetId,
-    });
-    const sheet = spreadsheet.data.sheets.find(
-      s => s.properties.title === ALERT_MEMORY_TAB
-    );
-    if (sheet) {
-      const sheetId = sheet.properties.sheetId;
-      const sorted = [...numericRowIndices].sort((a, b) => b - a);
-      const requests = sorted.map(rowIndex => ({
-        deleteDimension: {
-          range: {
-            sheetId,
-            dimension: "ROWS",
-            startIndex: rowIndex - 1,
-            endIndex: rowIndex,
-          },
-        },
-      }));
-
-      await withRetry(() => sheets.spreadsheets.batchUpdate({
-        spreadsheetId: automationCommanderSheetId,
-        requestBody: { requests },
-      }));
-      console.log(`  🗑️ Deleted ${numericRowIndices.length} stale AlertMemory row(s)`);
-    }
-  }
-
   await invalidateAlertMemoryCache(automationCommanderSheetId);
 }
 
@@ -2290,33 +1948,7 @@ export async function deleteAlertMemoryEntryByHash(sheets, automationCommanderSh
     }
   }
 
-  // 2. Delete matching rows from Automation Commander!AlertMemory sheet (only in legacy mode or explicit dual-write)
   let deletedSheetRows = 0;
-  const supabaseActive = await isSupabaseControlPlaneActive();
-  if ((!supabaseActive || shouldDualWriteLegacyControlPlaneSheets()) && sheets && automationCommanderSheetId) {
-    try {
-      const colAResp = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: automationCommanderSheetId,
-          range: `${ALERT_MEMORY_TAB}!A2:C50000`,
-        })
-      );
-      const colRows = colAResp.data?.values || [];
-      const matchingIndices = [];
-      colRows.forEach((r, idx) => {
-        if (String(r[0] || "").trim() === cleanHash) {
-          matchingIndices.push(idx + 2);
-          if (!deletedClientName && r[2]) deletedClientName = String(r[2]).trim();
-        }
-      });
-      if (matchingIndices.length > 0) {
-        await deleteAlertMemoryRows(sheets, automationCommanderSheetId, matchingIndices);
-        deletedSheetRows = matchingIndices.length;
-      }
-    } catch (sheetErr) {
-      console.warn("⚠️ Sheet deleteAlertMemoryEntryByHash warning:", sheetErr.message);
-    }
-  }
 
   // 3. Evict only this unignored/deleted hash from L1 + Redis handled map without flushing unrelated caches or SCANning
   if (cleanHash) {
@@ -2382,45 +2014,6 @@ export async function archiveClientAlertMemory(sheets, automationCommanderSheetI
       }
     } catch (sbErr) {
       console.warn("⚠️ Supabase archiveClientAlertMemory warning:", sbErr.message);
-    }
-  }
-
-  const supabaseActive = await isSupabaseControlPlaneActive();
-  if ((!supabaseActive || shouldDualWriteLegacyControlPlaneSheets()) && sheets && automationCommanderSheetId) {
-    try {
-      const resp = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: automationCommanderSheetId,
-          range: `${ALERT_MEMORY_TAB}!A2:F50000`,
-        })
-      );
-      const sheetRows = resp.data?.values || [];
-      const dataUpdates = [];
-      sheetRows.forEach((r, idx) => {
-        const cName = String(r[2] || "").trim().toLowerCase();
-        const st = String(r[5] || "").trim().toLowerCase();
-        if (targetLowerSet.has(cName) && (st === "cached" || st === "pending_automation")) {
-          if (r[0]) archivedHashes.add(String(r[0]).trim());
-          dataUpdates.push({
-            range: `${ALERT_MEMORY_TAB}!F${idx + 2}`,
-            values: [["superseded"]],
-          });
-        }
-      });
-      for (let i = 0; i < dataUpdates.length; i += 200) {
-        const chunk = dataUpdates.slice(i, i + 200);
-        await withRetry(() =>
-          sheets.spreadsheets.values.batchUpdate({
-            spreadsheetId: automationCommanderSheetId,
-            requestBody: {
-              valueInputOption: "RAW",
-              data: chunk,
-            },
-          })
-        );
-      }
-    } catch (sheetErr) {
-      console.warn("⚠️ Sheet archiveClientAlertMemory warning:", sheetErr.message);
     }
   }
 

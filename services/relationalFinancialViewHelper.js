@@ -95,25 +95,8 @@ export async function loadRelationalKeyInfoContext(
       : preloadClientRelationalFinancialsBundle(sbCtx, { source: "db", includeFormulas: false }).catch(() => null),
   ]);
 
-  const clientKeyInfoGrid = Array.isArray(finBundle?.config?.client_key_info_grid)
-    ? finBundle.config.client_key_info_grid
-    : [];
-
-  const gridStr = (r1, c0) => {
-    const v = clientKeyInfoGrid?.[r1 - 1]?.[c0];
-    return v === undefined || v === null ? "" : String(v).trim();
-  };
-  const gridColList = (c0, startR1, endR1) => {
-    const out = [];
-    for (let r1 = startR1; r1 <= endR1; r1++) {
-      const s = gridStr(r1, c0);
-      if (s) out.push(s);
-    }
-    return out;
-  };
-
-  const revenueFocus = String(tki?.revenue_or_income_mode || gridStr(15, 1) || "Revenue").trim();
-  const rawDcMode = String(tki?.direct_costs_mode || gridStr(8, 3) || "Contractors").trim();
+  const revenueFocus = String(tki?.revenue_or_income_mode || "Revenue").trim();
+  const rawDcMode = String(tki?.direct_costs_mode || "Contractors").trim();
   const directCostsMode =
     revenueFocus.toLowerCase() === "income"
       ? "Pass-through"
@@ -121,12 +104,7 @@ export async function loadRelationalKeyInfoContext(
         ? "Pass-through"
         : "Contractors";
 
-  const rawCurrency = String(
-    tki?.currency_symbol ||
-      gridStr(4, 3) ||
-      (gridStr(4, 2) && gridStr(4, 2) !== "Tracker currency" ? gridStr(4, 2) : "") ||
-      "£"
-  ).trim() || "£";
+  const rawCurrency = String(tki?.currency_symbol || "£").trim() || "£";
   const currencyUpper = rawCurrency.toUpperCase();
   const currencySymbol =
     currencyUpper === "EUR" || rawCurrency === "€"
@@ -138,35 +116,19 @@ export async function loadRelationalKeyInfoContext(
           : rawCurrency;
 
   const thousandsSeparator =
-    String(
-      tki?.thousands_separator ||
-        gridStr(5, 3) ||
-        (gridStr(5, 2) && gridStr(5, 2) !== "Thous. separator" ? gridStr(5, 2) : "") ||
-        ""
-    ).trim() || (currencySymbol === "€" ? "." : ",");
+    String(tki?.thousands_separator || "").trim() || (currencySymbol === "€" ? "." : ",");
 
-  const currencyRawB17 = String(gridStr(17, 1) || tki?.currency_symbol || tki?.primary_currency || "GBP").trim() || "GBP";
+  const currencyRawB17 = String(tki?.primary_currency || tki?.currency_symbol || "GBP").trim() || "GBP";
 
   const bankAccounts =
     Array.isArray(tki?.bank_account_details) && tki.bank_account_details.length > 0
       ? tki.bank_account_details
           .filter((b) => b?.name && !String(b.name).endsWith(":") && !String(b.name).toLowerCase().includes("non-cash"))
           .map((b) => ({ name: String(b.name).trim(), accountId: String(b.id || "").trim() }))
-      : (() => {
-          const out = [];
-          for (let r1 = 12; r1 <= 21; r1++) {
-            const name = gridStr(r1, 7);
-            const id = gridStr(r1, 8);
-            if (!name || name.endsWith(":") || name.toLowerCase().includes("non-cash")) continue;
-            out.push({ name, accountId: id });
-          }
-          return out;
-        })();
+      : [];
 
   const kpiRules = kpiColourRulesTo18SlotArray(tki?.kpi_colour_rules);
   const thresholdsRaw = Array.from({ length: 18 }, (_, i) => {
-    const gridV = gridStr(123 + i, 1);
-    if (gridV !== "") return gridV;
     const kv = kpiRules[i];
     return kv !== undefined && kv !== null ? String(kv) : "";
   });
@@ -175,72 +137,68 @@ export async function loadRelationalKeyInfoContext(
     ? tki.portal_feature_flags
     : {};
 
-  const leadSources =
-    Array.isArray(tki?.lead_sources) && tki.lead_sources.length > 0
-      ? tki.lead_sources
-      : gridColList(6, 32, 75);
-  const c23ProductLines = gridColList(2, 23, 26);
+  const leadSources = Array.isArray(tki?.lead_sources) ? tki.lead_sources : [];
   const productLines =
-    c23ProductLines.length > 0
-      ? c23ProductLines
-      : Array.isArray(tki?.product_lines) && tki.product_lines.length > 0
-        ? tki.product_lines
-        : [];
+    Array.isArray(tki?.product_lines) && tki.product_lines.length > 0
+      ? tki.product_lines
+          .map((p, idx) => {
+            const s = String(p || "").trim();
+            if (!s) return "";
+            return /^PL\d+\s*-/i.test(s) ? s : `PL${idx + 1} - ${s}`;
+          })
+          .filter(Boolean)
+      : [];
 
-  const f11ProfitPctRaw = gridStr(11, 5);
-  const f12ProfitSwitch = gridStr(12, 5) || String(tki?.profit_share_accrual || "").trim();
+  const f11ProfitPctRaw = tki?.profit_share_pct != null ? `${Math.round(Number(tki.profit_share_pct) * 100)}%` : "";
+  const f12ProfitSwitch = String(tki?.profit_share_accrual || "").trim();
   const f12Val = f12ProfitSwitch || (Number(tki?.profit_share_pct || 0) > 0 ? "Yes" : "");
 
   return {
     tki,
     finBundle,
-    clientKeyInfoGrid,
     tabMeta: finBundle?.config?.tab_meta || {},
-    version: String(tki?.key_info_extra?.templateVersion || gridStr(1, 0) || "").trim(),
+    version: String(tki?.key_info_extra?.templateVersion || "").trim(),
     revenueFocus,
     directCostsMode,
     currencySymbol,
     thousandsSeparator,
     currencyRawB17,
-    vatQuarters: String(tki?.vat_quarters || gridStr(6, 1) || "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec").trim(),
+    vatQuarters: String(tki?.vat_quarters || "Jan-Mar, Apr-Jun, Jul-Sep, Oct-Dec").trim(),
     vatRate:
       typeof tki?.vat_rate === "number" && Number.isFinite(tki.vat_rate)
         ? tki.vat_rate
-        : parseNumOrDefault_(gridStr(9, 1), 0.2),
-    vatScheme: String(tki?.vat_payment_scheme || gridStr(8, 1) || "Accrual").trim(),
-    taxPaymentMethod: String(tki?.tax_payment_method || gridStr(10, 1) || "Standard").trim(),
-    contractorsMethod: String(tki?.cashflow_contractors_method || gridStr(20, 1) || "Notes metadata").trim(),
-    accountingTool: String(tki?.accounting_tool || gridStr(4, 16) || "None").trim(),
-    crmTool: String(tki?.crm_tool || gridStr(8, 16) || "None").trim(),
-    crmDrives: String(tki?.crm_drives || gridStr(9, 16) || "NA").trim(),
+        : 0.2,
+    vatScheme: String(tki?.vat_payment_scheme || "Accrual").trim(),
+    taxPaymentMethod: String(tki?.tax_payment_method || "Standard").trim(),
+    contractorsMethod: String(tki?.cashflow_contractors_method || "Notes metadata").trim(),
+    accountingTool: String(tki?.accounting_tool || "None").trim(),
+    crmTool: String(tki?.crm_tool || "None").trim(),
+    crmDrives: String(tki?.crm_drives || "NA").trim(),
     productLines,
     leadSources,
-    noEndDateRetainerMonths:
-      parseInt(String(tki?.no_end_date_retainer_months || gridStr(18, 3) || "18"), 10) || 18,
-    jobCostingStyle: String(tki?.job_costing_style || gridStr(11, 3) || "Standard").trim(),
+    noEndDateRetainerMonths: parseInt(String(tki?.no_end_date_retainer_months || "18"), 10) || 18,
+    jobCostingStyle: String(tki?.job_costing_style || "Standard").trim(),
     standardChargeOutRate:
       typeof tki?.standard_charge_out_rate === "number" && Number.isFinite(tki.standard_charge_out_rate)
         ? tki.standard_charge_out_rate
-        : parseNumOrDefault_(gridStr(12, 3), 0),
+        : 0,
     contractorDayRate:
       typeof tki?.contractor_day_rate === "number" && Number.isFinite(tki.contractor_day_rate)
         ? tki.contractor_day_rate
-        : parseNumOrDefault_(gridStr(13, 3), 0),
-    splitMethod: String(tki?.revenue_spread_method || gridStr(15, 3) || "EvenByMonth").trim(),
+        : 0,
+    splitMethod: String(tki?.revenue_spread_method || "EvenByMonth").trim(),
     splitEnabled:
       typeof tki?.uneven_split === "string" && tki.uneven_split.trim()
         ? parseBoolYes_(tki.uneven_split)
-        : parseBoolYes_(gridStr(16, 3)),
-    retainerDur: String(gridStr(18, 5) || tki?.tolerance_rules?.retainerDurationRounding || "Raw date rounding").trim(),
+        : false,
+    retainerDur: String(tki?.date_adjustment_rules?.retainerDur || tki?.tolerance_rules?.retainerDurationRounding || "Raw date rounding").trim(),
     externalSheetLinkingEnabled:
       typeof tki?.external_sheet_linking === "string" && tki.external_sheet_linking.trim()
         ? parseBoolYes_(tki.external_sheet_linking)
-        : typeof tki?.external_sheet_linking === "boolean"
-          ? tki.external_sheet_linking
-          : parseBoolYes_(gridStr(3, 8)),
-    profitSharePctRaw: f11ProfitPctRaw || (tki?.profit_share_pct != null ? `${Math.round(Number(tki.profit_share_pct) * 100)}%` : ""),
+        : Boolean(tki?.external_sheet_linking),
+    profitSharePctRaw: f11ProfitPctRaw,
     profitShareSwitch: f12Val,
-    reconSheetUrl: String(gridStr(1, 6) || sbCtx.reconSheetId || "").trim(),
+    reconSheetUrl: String(sbCtx.reconSheetId || "").trim(),
     bankAccounts,
     thresholdsRaw,
     portalFeatureFlags,
@@ -248,12 +206,12 @@ export async function loadRelationalKeyInfoContext(
       ...thresholdsRaw,
       "", // B141
       "", // B142
-      portalFeatureFlags.showStaffCostsRatio || gridStr(143, 1) || "Yes",
-      portalFeatureFlags.showCashMenu || gridStr(144, 1) || "Yes",
-      portalFeatureFlags.showBudget || gridStr(145, 1) || "Yes",
-      portalFeatureFlags.showCashflowChart || gridStr(146, 1) || "Yes",
-      portalFeatureFlags.showLast12MonthsChart || gridStr(147, 1) || "Yes",
-      portalFeatureFlags.showTrendlines || gridStr(148, 1) || "Yes",
+      portalFeatureFlags.showStaffCostsRatio || "Yes",
+      portalFeatureFlags.showCashMenu || "Yes",
+      portalFeatureFlags.showBudget || "Yes",
+      portalFeatureFlags.showCashflowChart || "Yes",
+      portalFeatureFlags.showLast12MonthsChart || "Yes",
+      portalFeatureFlags.showTrendlines || "Yes",
     ],
   };
 }

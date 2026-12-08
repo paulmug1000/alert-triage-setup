@@ -108,8 +108,6 @@ const RELATIONAL_MASTER_SYNC_CFG_COLS = [
   "crm_comp_controls",
   "pl_comp_meta",
   "time_comp_controls",
-  "master_key_info_grid",
-  "data_chg_alert_grid",
   "master_pl_adds_grid",
   "script_properties",
   "updated_at",
@@ -625,6 +623,7 @@ export function parseJnlsFromAppGrid({
   clientId,
   clientName,
   grid = [],
+  passthroughCategories = null,
   keyInfoGrid = null,
   metaByExternalId = null,
 }) {
@@ -648,7 +647,12 @@ export function parseJnlsFromAppGrid({
   const cDueDate = findColByHeader_(headers, ["duedate"], 14);
 
   const passthroughAccs = new Set();
-  if (Array.isArray(keyInfoGrid)) {
+  if (Array.isArray(passthroughCategories)) {
+    for (const rawCat of passthroughCategories) {
+      const a = normKey_(rawCat);
+      if (a) passthroughAccs.add(a);
+    }
+  } else if (Array.isArray(keyInfoGrid)) {
     for (let r = 23; r <= 39 && r < keyInfoGrid.length; r++) {
       const a = normKey_(keyInfoGrid[r]?.[45]); // AT24:AT40
       if (a) passthroughAccs.add(a);
@@ -1226,7 +1230,6 @@ export async function checkPhase4MasterSchemaStatus({ forceRefresh = false } = {
   const supabase = getSupabaseAdmin();
   try {
     const checks = await Promise.all([
-      supabase.from("clients").select("master_ingestion_mode, master_read_mode").limit(1),
       supabase.from("pulse_master_sync_configs").select("client_id").limit(1),
       supabase.from("accounting_invoices").select("record_kind, sheet_row_num, recharged_amount").limit(1),
       supabase.from("accounting_direct_costs").select("sheet_row_num, source_type").limit(1),
@@ -2461,45 +2464,29 @@ export async function setClientMasterIngestionMode(clientName, mode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: fErr } = await supabase
     .from("clients")
-    .select("id, client_name, grid_storage_retired, metadata")
+    .select("id, client_name, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (fErr || !cl) throw new Error(fErr?.message || `Client "${clientName}" not found.`);
-  if (cl.grid_storage_retired && cleanMode !== "relational") {
+  if (cleanMode !== "relational") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'relational' master_ingestion_mode.`
+      `Client "${clientName}" cannot be downgraded from 'relational' master_ingestion_mode.`
     );
   }
 
-  let latestMeta = cl.metadata || {};
-  if (cleanMode === "relational" && !cl.grid_storage_retired) {
-    await backfillClientMasterIngestion(clientName);
-    const { data: refreshedClient, error: refreshErr } = await supabase
-      .from("clients")
-      .select("metadata")
-      .eq("id", cl.id)
-      .single();
-    if (refreshErr) {
-      throw new Error(`Failed to reload client metadata after master backfill: ${refreshErr.message}`);
-    }
-    if (refreshedClient?.metadata && typeof refreshedClient.metadata === "object") {
-      latestMeta = refreshedClient.metadata;
-    }
-  }
-
-  const nextMeta = { ...latestMeta, master_ingestion_mode: cleanMode };
+  const nextMeta = { ...(cl.metadata || {}), master_ingestion_mode: cleanMode };
   const { data: upd, error: uErr } = await supabase
     .from("clients")
-    .update({ master_ingestion_mode: cleanMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id)
-    .select("id, client_name, master_ingestion_mode, master_read_mode")
+    .select("id, client_name, metadata")
     .single();
   if (uErr) throw new Error(`Failed updating master_ingestion_mode: ${uErr.message}`);
   invalidateMasterEngineCache(clientName, "master", ALL_PHASE4_MASTER_TABS, {
     invalidateSheetContext: true,
   });
   invalidateClientRelationalMasterCache(clientName);
-  return upd;
+  return { ...upd, master_ingestion_mode: cleanMode, master_read_mode: "relational" };
 }
 
 export async function setClientMasterReadMode(clientName, mode) {
@@ -2514,33 +2501,29 @@ export async function setClientMasterReadMode(clientName, mode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: fErr } = await supabase
     .from("clients")
-    .select("id, client_name, master_ingestion_mode, grid_storage_retired, metadata")
+    .select("id, client_name, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (fErr || !cl) throw new Error(fErr?.message || `Client "${clientName}" not found.`);
-  if (cl.grid_storage_retired && cleanMode !== "relational") {
+  if (cleanMode !== "relational") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'relational' master_read_mode.`
+      `Client "${clientName}" cannot be downgraded from 'relational' master_read_mode.`
     );
-  }
-
-  if (cleanMode === "relational" && cl.master_ingestion_mode !== "relational") {
-    throw new Error(`Switch ${clientName} to relational master ingestion before enabling direct relational reads.`);
   }
 
   const nextMeta = { ...(cl.metadata || {}), master_read_mode: cleanMode };
   const { data: upd, error: uErr } = await supabase
     .from("clients")
-    .update({ master_read_mode: cleanMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id)
-    .select("id, client_name, master_ingestion_mode, master_read_mode")
+    .select("id, client_name, metadata")
     .single();
   if (uErr) throw new Error(`Failed updating master_read_mode: ${uErr.message}`);
   invalidateMasterEngineCache(clientName, "master", ALL_PHASE4_MASTER_TABS, {
     invalidateSheetContext: true,
   });
   invalidateClientRelationalMasterCache(clientName);
-  return upd;
+  return { ...upd, master_ingestion_mode: "relational", master_read_mode: cleanMode };
 }
 
 // ============================================================================
@@ -2606,25 +2589,14 @@ export async function verifyRelationalMasterParity({
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase4MasterSchemaStatus();
-  const cols = schema.schemaReady
-    ? "id, client_name, status, master_ingestion_mode, connector_pull_mode, metadata"
-    : "id, client_name, status, metadata";
+  const cols = "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
-  let { data: clients, error } = await query;
-  if (error && /connector_pull_mode|42703/i.test(String(error.message || ""))) {
-    let fb = supabase
-      .from("clients")
-      .select(schema.schemaReady ? "id, client_name, status, master_ingestion_mode, metadata" : "id, client_name, status, metadata")
-      .order("client_name");
-    if (clientName) fb = fb.eq("client_name", clientName);
-    ({ data: clients, error } = await fb);
-  }
+  const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const targetClients = (clients || []).filter((cl) => {
     if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
-    if (onlyIngestionEnabled && cl.master_ingestion_mode !== "relational") return false;
     return true;
   });
   const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
@@ -2644,7 +2616,7 @@ export async function verifyRelationalMasterParity({
           source: "in_memory",
           gridsOverride: {
             ...relRawTabs,
-            KeyInfo: bundle.config?.master_key_info_grid || [],
+            KeyInfo: [],
           },
         }
       ).catch(() => null);
@@ -2661,7 +2633,7 @@ export async function verifyRelationalMasterParity({
       return {
         clientName: cl.client_name,
         source: bundle.source,
-        masterIngestionMode: cl.master_ingestion_mode || "grid",
+        masterIngestionMode: "relational",
         invoicesCount: bundle.accountingInvoices.length,
         directCostsCount: bundle.accountingDirectCosts.length,
         plLinesCount: bundle.accountingPlLines.length,
@@ -2706,37 +2678,22 @@ export async function verifyRelationalMasterReadParity({
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase4MasterSchemaStatus();
-  const cols = schema.schemaReady
-    ? "id, client_name, status, master_ingestion_mode, master_read_mode, master_compute_mode, comparison_exec_mode, recon_sheet_id, metadata"
-    : "id, client_name, status, recon_sheet_id, metadata";
+  const cols = "id, client_name, status, recon_sheet_id, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
-  let { data: clients, error } = await query;
-  if (error && (String(error.message || "").includes("master_compute_mode") || String(error.message || "").includes("comparison_exec_mode"))) {
-    let fbQuery = supabase
-      .from("clients")
-      .select(
-        schema.schemaReady
-          ? "id, client_name, status, master_ingestion_mode, master_read_mode, recon_sheet_id, metadata"
-          : "id, client_name, status, recon_sheet_id, metadata"
-      )
-      .order("client_name");
-    if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
-    ({ data: clients, error } = await fbQuery);
-  }
+  const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const READ_PARITY_TABS = ["InvComp", "DirComp", "PLComp", "CRMList", "CRMComp", "TimeComp"];
   const targetClients = (clients || []).filter((cl) => {
     if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
-    if (onlyReadEnabled && cl.master_read_mode !== "relational") return false;
     return true;
   });
 
   const results = await mapWithConcurrency(targetClients, 4, async (cl) => {
     try {
-      const masterComputeMode = String(cl.master_compute_mode || cl.metadata?.master_compute_mode || "grid_gas");
-      const comparisonExecMode = String(cl.comparison_exec_mode || cl.metadata?.comparison_exec_mode || "grid_virtual").toLowerCase();
+      const masterComputeMode = "native";
+      const comparisonExecMode = "relational";
       const ctx = {
         clientId: cl.id,
         clientName: cl.client_name,
@@ -2769,8 +2726,8 @@ export async function verifyRelationalMasterReadParity({
       return {
         clientName: cl.client_name,
         source: bundle.source,
-        masterIngestionMode: cl.master_ingestion_mode || "grid",
-        masterReadMode: cl.master_read_mode || "grid",
+        masterIngestionMode: "relational",
+        masterReadMode: "relational",
         matched: mismatchCount === 0,
         mismatchCount,
         sampleMismatches: sampleMismatches.slice(0, 10),

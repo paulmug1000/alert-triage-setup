@@ -34,18 +34,9 @@ import {
   reconstructRelationalReconTabFromBundle,
   invalidateClientRelationalReconCache,
 } from "./relationalReconService.js";
-import { NativeGridTab } from "./nativeGridWorkspace.js";
 import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import { normalizeCellForStorage, dateToSerial, formatGasDate } from "./utils/sheetValueUtils.js";
 import { sanitizeSheetCell_ } from "./nativeConnectorUtils.js";
-import { runNativeRevenueComparisonDirect } from "./nativeAccountingPullService.js";
-import { computePushOutgoingsGridEdits_ } from "./nativeOutgoingsSyncService.js";
-import {
-  evaluatePushInvDetailsToConfirmed_,
-  evaluateProcessPartPaidInvoices_,
-  evaluateUpdateStaleUnsentInvoices_,
-  evaluateUpdateOverdueInvoicesInConfirmed_,
-} from "./nativeInvoiceAutomatorService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/nativeSyncOrchestratorService.js must never run in browser code.");
@@ -122,7 +113,7 @@ export async function checkPhase6NativeSyncSchemaStatus({ forceRefresh = false }
   }
 
   const checks = await Promise.all([
-    supabase.from("clients").select("sync_orchestrator_mode").limit(1),
+    Promise.resolve({ error: null }),
     supabase.from("pulse_automation_logs").select("id").limit(1),
     supabase.from("pulse_execution_logs").select("id").limit(1),
     supabase
@@ -679,7 +670,7 @@ export async function setClientSyncOrchestratorMode(clientName, modeRaw) {
 
   const { error: upErr } = await supabase
     .from("clients")
-    .update({ sync_orchestrator_mode: mode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", ctx.clientId);
   if (upErr) throw new Error(`Failed updating sync_orchestrator_mode for ${ctx.clientName}: ${upErr.message}`);
 
@@ -762,7 +753,7 @@ export async function verifyNativeSyncStateParity({
   const supabase = getSupabaseAdmin();
   let query = supabase
     .from("clients")
-    .select("id, client_name, status, sync_orchestrator_mode, metadata")
+    .select("id, client_name, status, metadata")
     .order("client_name", { ascending: true });
   if (clientName) query = query.eq("client_name", clientName);
   const { data: clients, error } = await query;
@@ -770,12 +761,11 @@ export async function verifyNativeSyncStateParity({
 
   const targets = (clients || []).filter((c) => {
     if (onlyActive && !clientName && !isActiveClientRow(c)) return false;
-    const m = String(c.sync_orchestrator_mode || c.metadata?.sync_orchestrator_mode || "grid_gas").toLowerCase();
-    return !onlyActiveOrShadow || m === "shadow" || m === "native";
+    return true;
   });
 
   const results = await mapWithConcurrency(targets, 4, async (c) => {
-    const mode = String(c.sync_orchestrator_mode || c.metadata?.sync_orchestrator_mode || "grid_gas").toLowerCase();
+    const mode = "native";
     try {
       const ctx = await resolveSupabaseSheetContext({ clientName: c.client_name });
       const syncCols =
@@ -868,370 +858,21 @@ export async function verifyNativeSyncStateParity({
 }
 
 // ============================================================================
-// 5. DETERMINISTIC 6-SUITE NATIVE SYNC REPLAY HARNESS
+// 5. RETIRED 2D REPLAY HARNESS STUB (Phase 11 Stage 1)
 // ============================================================================
 
-function makeNativeTab6D_(role, name, grid = [], maxCols = 100) {
-  const vals = compactGrid2D(grid);
-  return new NativeGridTab({
-    sheetRole: role,
-    name,
-    valuesGrid: vals,
-    formulasGrid: vals.map((r) => [...r]),
-    maxRows: Math.max(500, vals.length),
-    maxCols,
-    isRemote: role === "client",
-  });
-}
-
-function buildInvCompHeadersFixture_() {
-  // Exact InvComp header row (row 5): App section left of/at Currency (0..8), Compare section right of Currency (9..16)
-  return [
-    "Client",
-    "Job",
-    "Total excl VAT",
-    "VAT included",
-    "Invoice no",
-    "Sent date",
-    "Fully paid on",
-    "Status",
-    "Currency",
-    "Missing invoice?",
-    "Client mismatch",
-    "Inv amt mismatch?",
-    "Sent date mismatch?",
-    "Duplicate inv no ?",
-    "Fully paid on mismatch?",
-    "Status mismatch?",
-    "Push?",
-  ];
-}
-
 export async function verifyNativeSyncReplayParity() {
-  const checkedAt = new Date().toISOString();
-  const suites = [];
-
-  const canonicalConfHeaders = [
-    "Client",
-    "Job name",
-    "Confirmed?",
-    "VAT?",
-    "Project / Retainer",
-    "Inv 1 ref",
-    "Project invoice 1 / monthly retainer (excl VAT)",
-    "Inv 1 SEND date",
-    "Inv 1 days to pay",
-    "Inv 1 status",
-    "Inv 2 ref",
-    "Project invoice 2 (excl VAT)",
-    "Inv 2 SEND date",
-    "Inv 2 days to pay",
-    "Inv 2 status",
-    "Inv 3 ref",
-    "Project invoice 3 (excl VAT)",
-    "Inv 3 SEND date",
-    "Inv 3 days to pay",
-    "Inv 3 status",
-  ];
-
-  // Suite 1: PushInvDetailsToConfirmed (determinism + idempotency)
-  try {
-    const invCompH = buildInvCompHeadersFixture_();
-    const invRow = [
-      "Acme Ltd",
-      "Brand Refresh",
-      1500,
-      300,
-      "INV-9001",
-      new Date("2026-10-05T00:00:00Z"),
-      "",
-      "Sent",
-      "GBP",
-      0,
-      0,
-      1,
-      0,
-      0,
-      0,
-      0,
-      true,
-    ];
-
-    const confRow = [
-      "Acme Ltd",
-      "Brand Refresh",
-      "Yes",
-      "Yes",
-      "Project",
-      "INV-9001",
-      1000,
-      new Date("2026-10-01T00:00:00Z"),
-      30,
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-    ];
-
-    const keyInfoGrid = (() => {
-      const g = Array.from({ length: 30 }, () => []);
-      g[16] = []; g[16][1] = "GBP";
-      g[27] = []; g[27][23] = "mock_client_6d";
-      return g;
-    })();
-    const alertGrid = (() => {
-      const g = Array.from({ length: 42 }, () => []);
-      g[38] = []; g[38][3] = "None"; g[38][5] = 0; g[38][7] = "No";
-      return g;
-    })();
-    const invCompGrid = [[], [], [], [], invCompH, invRow];
-
-    const conf1 = makeNativeTab6D_("client", "Confirmed", [canonicalConfHeaders, confRow]);
-    const conf2 = makeNativeTab6D_("client", "Confirmed", [canonicalConfHeaders, confRow]);
-    const r1 = evaluatePushInvDetailsToConfirmed_({
-      invCompTab: makeNativeTab6D_("master", "InvComp", invCompGrid),
-      alertTab: makeNativeTab6D_("master", "DataChgAlert", alertGrid),
-      keyInfoTab: makeNativeTab6D_("master", "KeyInfo", keyInfoGrid),
-      confirmedTab: conf1,
-    });
-    const r2 = evaluatePushInvDetailsToConfirmed_({
-      invCompTab: makeNativeTab6D_("master", "InvComp", invCompGrid),
-      alertTab: makeNativeTab6D_("master", "DataChgAlert", alertGrid),
-      keyInfoTab: makeNativeTab6D_("master", "KeyInfo", keyInfoGrid),
-      confirmedTab: conf2,
-    });
-    const cDiff = compareGridsSampled_("Suite1:Confirmed", conf1.valuesGrid, conf2.valuesGrid);
-    const ok = cDiff.length === 0 && Number(r1?.count || 0) === 1 && Number(r2?.count || 0) === 1 && Number(conf1.valuesGrid[1][6]) === 1500;
-    suites.push({ id: 1, name: "PushInvDetailsToConfirmed", matched: ok, diffs: cDiff });
-  } catch (e) {
-    suites.push({ id: 1, name: "PushInvDetailsToConfirmed", matched: false, diffs: [{ error: e.message }] });
-  }
-
-  // Suite 2: processPartPaidInvoices (part-paid split + full payment resolution)
-  try {
-    const confRow = [
-      "Acme Ltd",
-      "Campaign",
-      "Yes",
-      "Yes",
-      "Project",
-      "INV-200",
-      1000,
-      new Date("2026-10-01T00:00:00Z"),
-      30,
-      "Sent",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-      "",
-    ];
-    const invFromApp = [
-      ["InvoiceID", "ContactName", "InvoiceNumber", "Reference", "Type", "Date", "DueDate", "Status", "AmountDue", "AmountPaid", "Total", "FullyPaidOnDate", "SentToContact", "SubTotal", "TotalTax", "CurrencyCode", "CurrencyRate"],
-      ["id-200", "Acme Ltd", "INV-200", "Ref", "ACCREC", new Date("2026-10-01T00:00:00Z"), new Date("2026-11-01T00:00:00Z"), "AUTHORISED", 600, 600, 1200, "", true, 1000, 200, "GBP", 1],
-    ];
-    const kiGrid = (() => { const g = Array.from({ length: 30 }, () => []); g[27] = []; g[27][23] = "mock_client_6d"; return g; })();
-    const appListGrid = [["", "", "", "", "", "StripPre"]];
-    const conf1 = makeNativeTab6D_("client", "Confirmed", [canonicalConfHeaders, confRow]);
-    const conf2 = makeNativeTab6D_("client", "Confirmed", [canonicalConfHeaders, confRow]);
-    const r1 = evaluateProcessPartPaidInvoices_({
-      keyInfoTab: makeNativeTab6D_("master", "KeyInfo", kiGrid),
-      invFromAppTab: makeNativeTab6D_("master", "InvFromApp", invFromApp),
-      invAppListTab: makeNativeTab6D_("master", "InvAppList", appListGrid),
-      confirmedTab: conf1,
-    });
-    const r2 = evaluateProcessPartPaidInvoices_({
-      keyInfoTab: makeNativeTab6D_("master", "KeyInfo", kiGrid),
-      invFromAppTab: makeNativeTab6D_("master", "InvFromApp", invFromApp),
-      invAppListTab: makeNativeTab6D_("master", "InvAppList", appListGrid),
-      confirmedTab: conf2,
-    });
-    const diffs = compareGridsSampled_("Suite2:Confirmed", conf1.valuesGrid, conf2.valuesGrid);
-    const sRow = conf1.valuesGrid[1];
-    const hasSplit = String(sRow[9]).includes("Part-paid (received)") && String(sRow[14]).includes("Part-paid (balance)");
-    suites.push({ id: 2, name: "processPartPaidInvoices", matched: diffs.length === 0 && hasSplit && r1.count === r2.count, diffs });
-  } catch (e) {
-    suites.push({ id: 2, name: "processPartPaidInvoices", matched: false, diffs: [{ error: e.message }] });
-  }
-
-  // Suite 3: updateStaleUnsentInvoices & updateOverdueInvoicesInConfirmed
-  try {
-    const now = new Date();
-    const oldSend = new Date(now.getFullYear(), now.getMonth(), Math.max(1, now.getDate() - 3));
-    const overdueSend = new Date(now.getFullYear(), now.getMonth() - 2, 1);
-    const confHeaders = ["Client", "Job name", "Confirmed?", "Inv 1 ref", "Inv 1 amt", "Inv 1 send date", "Inv 1 days to pay", "Inv 1 status", "Inv 2 ref", "Inv 2 amt", "Inv 2 send date", "Inv 2 days to pay", "Inv 2 status"];
-    const confRow1 = ["Acme Ltd", "Stale Job", "Yes", "", 500, oldSend, 0, "", "INV-DUE", 750, overdueSend, 15, "Sent"];
-    const kiGrid = (() => { const g = Array.from({ length: 30 }, () => []); g[27] = []; g[27][23] = "mock_client_6d"; return g; })();
-    const alertGrid = (() => {
-      const g = Array.from({ length: 55 }, () => []);
-      g[46] = []; g[46][1] = "Yes"; // B47 = Yes (overdue enabled)
-      g[51] = []; g[51][1] = 30;    // B52 = 30
-      return g;
-    })();
-    const conf1 = makeNativeTab6D_("client", "Confirmed", [confHeaders, confRow1]);
-    const conf2 = makeNativeTab6D_("client", "Confirmed", [confHeaders, confRow1]);
-    const kiTab = makeNativeTab6D_("master", "KeyInfo", kiGrid);
-    const alertTab = makeNativeTab6D_("master", "DataChgAlert", alertGrid);
-    evaluateUpdateStaleUnsentInvoices_({ keyInfoTab: kiTab, confirmedTab: conf1, nowDate: now });
-    evaluateUpdateOverdueInvoicesInConfirmed_({ alertTab, keyInfoTab: kiTab, confirmedTab: conf1, nowDate: now });
-    evaluateUpdateStaleUnsentInvoices_({ keyInfoTab: kiTab, confirmedTab: conf2, nowDate: now });
-    evaluateUpdateOverdueInvoicesInConfirmed_({ alertTab, keyInfoTab: kiTab, confirmedTab: conf2, nowDate: now });
-    const diffs = compareGridsSampled_("Suite3:Confirmed", conf1.valuesGrid, conf2.valuesGrid);
-    const pass2Stale = evaluateUpdateStaleUnsentInvoices_({ keyInfoTab: kiTab, confirmedTab: conf1, nowDate: now });
-    const pass2Overdue = evaluateUpdateOverdueInvoicesInConfirmed_({ alertTab, keyInfoTab: kiTab, confirmedTab: conf1, nowDate: now });
-    const ok = diffs.length === 0 && (pass2Stale.count || 0) === 0 && (pass2Overdue.count || 0) === 0;
-    suites.push({ id: 3, name: "updateStaleAndOverdueInvoices", matched: ok, diffs });
-  } catch (e) {
-    suites.push({ id: 3, name: "updateStaleAndOverdueInvoices", matched: false, diffs: [{ error: e.message }] });
-  }
-
-  // Suite 4: pushOutgoingsWithPLAdds (empty/guarded clean path determinism)
-  try {
-    const outHeaders = ["Category", "Include?", "Basis", "Mode", "Share", "01/10/2026", "01/11/2026"];
-    const plComp = (() => {
-      const g = Array.from({ length: 92 }, () => new Array(28).fill(""));
-      g[0][19] = new Date("2026-10-01T00:00:00Z");
-      g[86][19] = false;
-      g[88][4] = "Software";
-      return g;
-    })();
-    const outSeed = [outHeaders, ["Software", "Yes", "Curr", "Curr", 1, 100, 100]];
-    const r1 = computePushOutgoingsGridEdits_({ plCompGrid: plComp, outgoingsValues: outSeed, outgoingsFormulas: outSeed, includeUnreconciled: true });
-    const r2 = computePushOutgoingsGridEdits_({ plCompGrid: plComp, outgoingsValues: outSeed, outgoingsFormulas: outSeed, includeUnreconciled: true });
-    const diffs = compareGridsSampled_("Suite4:Outgoings", r1.nextValues || [], r2.nextValues || []);
-    const ok = diffs.length === 0 && Boolean(r1?.success) === Boolean(r2?.success) && String(r1?.error || "") === String(r2?.error || "");
-    suites.push({ id: 4, name: "pushOutgoingsWithPLAdds", matched: ok, diffs });
-  } catch (e) {
-    suites.push({ id: 4, name: "pushOutgoingsWithPLAdds", matched: false, diffs: [{ error: e.message }] });
-  }
-
-  // Suite 5: runNativeRevenueComparisonDirect (Xero mock HTTP replay)
-  try {
-    const monthlyGrid = [
-      [],
-      [],
-      [],
-      [],
-      [new Date("2026-10-01T00:00:00Z")],
-      [],
-      [],
-      [],
-      ["", "", "Acme Limited", "Website", "", 1500],
-      ["", "", "Beta Co", "Audit", "", 500],
-      [],
-      [],
-      [],
-      [new Date("2026-11-01T00:00:00Z")],
-    ];
-    const xeroPayload = {
-      Invoices: [
-        {
-          InvoiceID: "x-inv-1",
-          InvoiceNumber: "INV-001",
-          Contact: { Name: "Acme Ltd" },
-          Status: "AUTHORISED",
-          Total: 1800,
-          AmountCredited: 0,
-          CurrencyRate: 1,
-          LineAmountTypes: "Exclusive",
-          DateString: "2026-10-12T00:00:00",
-          LineItems: [{ Description: "Website Sprint", LineAmount: 1400, TaxAmount: 280 }],
-        },
-      ],
-    };
-    const revCompSeed = [[null, null, new Date("2026-10-01T00:00:00Z")], [null, null, ""]];
-    const keyInfoGrid = (() => {
-      const g = Array.from({ length: 30 }, () => []);
-      g[3] = []; g[3][16] = "Xero"; // Q4
-      g[1] = []; g[1][23] = "tenant-6d"; // X2
-      g[27] = []; g[27][23] = "mock_client_6d"; // X28
-      return g;
-    })();
-
-    const nativeRes = await runNativeRevenueComparisonDirect(
-      { clientId: "00000000-0000-0000-0000-00000000006d", clientName: "MockClient6D" },
-      {
-        customTargetMonth: "2026-10",
-        persistToDb: false,
-        keyInfoOverride: keyInfoGrid,
-        monthlyGridOverride: monthlyGrid,
-        revCompGridOverride: revCompSeed,
-        tokenOverride: { accessToken: "tok-xero-6d", metadata: { tenantId: "tenant-6d" } },
-        fetchImpl: async () => ({
-          ok: true,
-          status: 200,
-          text: async () => JSON.stringify(xeroPayload),
-          json: async () => xeroPayload,
-        }),
-      }
-    );
-
-    const totMatch =
-      Math.abs((nativeRes.dashboardTotal ?? 0) - 2000) < 0.01 &&
-      Math.abs((nativeRes.accountingTotal ?? 0) - 1400) < 0.01 &&
-      Math.abs((nativeRes.variance ?? 0) - 600) < 0.01 &&
-      (nativeRes.revFromAppGrid?.length || 0) >= 2 &&
-      (nativeRes.revCompGrid?.length || 0) >= 2;
-    suites.push({
-      id: 5,
-      name: "runRevenueComparison",
-      matched: Boolean(nativeRes?.success && totMatch),
-      diffs: totMatch ? [] : [{ error: `Unexpected totals: dash=${nativeRes?.dashboardTotal}, app=${nativeRes?.accountingTotal}, var=${nativeRes?.variance}` }],
-    });
-  } catch (e) {
-    suites.push({ id: 5, name: "runRevenueComparison", matched: false, diffs: [{ error: e.message }] });
-  }
-
-  // Suite 6: AutoLog + normalizeCellForStorage formula/HTML sanitization parity
-  try {
-    const now = new Date();
-    const rawTs = formatGasDate(now, "Europe/London", "dd-MMM-yy HH:mm");
-    const rawSerialCell = dateToSerial(now);
-    const fakeCtx = { clientId: "mock-id", clientName: "MockClient6D" };
-    const normalizedPayload = buildAutoLogRowPayload_(fakeCtx, [
-      rawSerialCell,
-      "INVOICES",
-      "<b>Test summary</b>".replace(/<\/?[^>]+(>|$)/g, ""),
-      "<b>Details line</b>\nLine 2".replace(/<\/?[^>]+(>|$)/g, ""),
-    ]);
-    const formulaNormalizedSummary = normalizeCellForStorage(
-      "master",
-      "AutoLog",
-      1,
-      2,
-      "<b>=SUM(A1)</b>".replace(/<\/?[^>]+(>|$)/g, ""),
-      "USER_ENTERED",
-      [[AUTOLOG_HEADERS], [rawTs, "INVOICES", "Test summary", "Details"]],
-      {}
-    );
-    const match =
-      normalizedPayload.summary === "Test summary" &&
-      normalizedPayload.details === "Details line\nLine 2" &&
-      String(normalizedPayload.raw_timestamp_cell) === String(rawSerialCell) &&
-      typeof formulaNormalizedSummary === "string";
-    suites.push({ id: 6, name: "writeToAutoLogParity", matched: match, diffs: match ? [] : [{ error: "AutoLog normalization mismatch" }] });
-  } catch (e) {
-    suites.push({ id: 6, name: "writeToAutoLogParity", matched: false, diffs: [{ error: e.message }] });
-  }
-
-  const suitesPassed = suites.filter((s) => s.matched).length;
   return {
-    checkedAt,
-    suitesTotal: suites.length,
-    suitesPassed,
-    suitesFailed: suites.length - suitesPassed,
-    suites,
+    checkedAt: new Date().toISOString(),
+    retired: true,
+    clientsChecked: 0,
+    matchedClientsCount: 0,
+    mismatchClientsCount: 0,
+    errorClientsCount: 0,
+    suitesTotal: 0,
+    suitesPassed: 0,
+    suitesFailed: 0,
+    suites: [],
+    results: [],
   };
 }

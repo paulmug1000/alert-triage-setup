@@ -853,19 +853,9 @@ function createRelAnalyzerLoader_(alert, sharedData = null) {
         ]);
         const supabase = isSupabaseConfigured() ? getSupabaseAdmin() : null;
         if (!supabase) return null;
-        const [tki, cfgRes] = await Promise.all([
-          loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
-          Promise.resolve(
-            supabase
-              .from("pulse_master_sync_configs")
-              .select("master_key_info_grid")
-              .eq("client_id", sbCtx.clientId)
-              .maybeSingle()
-          ).catch(() => ({ data: null })),
-        ]);
+        const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
         return {
           tki,
-          masterKeyInfoGrid: Array.isArray(cfgRes?.data?.master_key_info_grid) ? cfgRes.data.master_key_info_grid : [],
         };
       })();
     }
@@ -1801,15 +1791,15 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           let contractorsList = [];
           let passThroughList = [];
           if (masterMeta) {
-            const { tki, masterKeyInfoGrid } = masterMeta;
-            revFocus = String(tki?.revenue_or_income_mode || masterKeyInfoGrid?.[14]?.[1] || "Revenue").trim();
-            rawDcMode = String(tki?.direct_costs_mode || masterKeyInfoGrid?.[7]?.[3] || "Contractors").trim();
-            contractorsList = Array.isArray(tki?.contractor_categories) && tki.contractor_categories.length > 0
+            const { tki } = masterMeta;
+            revFocus = String(tki?.revenue_or_income_mode || "Revenue").trim();
+            rawDcMode = String(tki?.direct_costs_mode || "Contractors").trim();
+            contractorsList = Array.isArray(tki?.contractor_categories)
               ? tki.contractor_categories.map((v) => String(v || "").trim()).filter(Boolean)
-              : (masterKeyInfoGrid || []).slice(3, 22).map((r) => String(r?.[45] || "").trim()).filter(Boolean);
-            passThroughList = Array.isArray(tki?.passthrough_categories) && tki.passthrough_categories.length > 0
+              : [];
+            passThroughList = Array.isArray(tki?.passthrough_categories)
               ? tki.passthrough_categories.map((v) => String(v || "").trim()).filter(Boolean)
-              : (masterKeyInfoGrid || []).slice(23, 40).map((r) => String(r?.[45] || "").trim()).filter(Boolean);
+              : [];
           } else {
             const cfgSheetId = alert.masterSheetId || alert.clientId;
             const cfgResp = await sheets.spreadsheets.values.batchGet({
@@ -3746,7 +3736,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             const masterMetaVat = await relLoader.getMasterMeta();
             if (masterMetaVat) {
               const rawRateStr = String(
-                masterMetaVat.tki?.vat_rate ?? masterMetaVat.masterKeyInfoGrid?.[8]?.[1] ?? ""
+                masterMetaVat.tki?.vat_rate ?? ""
               ).trim();
               if (rawRateStr) {
                 const hadPct = rawRateStr.includes("%");
@@ -4321,13 +4311,13 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       const masterMetaInv = await relLoader.getMasterMeta();
       if (masterMetaInv) {
         primaryCurrency = String(
-          masterMetaInv.tki?.primary_currency || masterMetaInv.masterKeyInfoGrid?.[16]?.[1] || "GBP"
+          masterMetaInv.tki?.primary_currency || "GBP"
         ).trim().toUpperCase();
         retainerDurationMode = String(
-          masterMetaInv.masterKeyInfoGrid?.[17]?.[5] || tolerances.retainerDurationMode || "Raw date rounding"
+          masterMetaInv.tki?.date_adjustment_rules?.retainerDur || tolerances.retainerDurationMode || "Raw date rounding"
         ).trim() || "Raw date rounding";
         invoiceMethod = String(
-          masterMetaInv.tki?.invoice_method || masterMetaInv.masterKeyInfoGrid?.[7]?.[5] || "Whole"
+          masterMetaInv.tki?.invoice_method || "Whole"
         ).trim() || "Whole";
       } else {
         const keyInfoResp = await sheets.spreadsheets.values.batchGet({

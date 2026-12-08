@@ -360,7 +360,7 @@ export async function assertExternalCrmSpreadsheet(sheets, spreadsheetId) {
           .maybeSingle(),
         sb
           .from("clients")
-          .select("client_sheet_id, master_sheet_id, recon_sheet_id, client_sheet_url, master_sheet_url, recon_sheet_url, backup_sheet_url"),
+          .select("client_sheet_id, master_sheet_id, recon_sheet_id, client_sheet_url"),
       ]);
 
       if (tplErr || clientErr) {
@@ -391,9 +391,6 @@ export async function assertExternalCrmSpreadsheet(sheets, spreadsheetId) {
             c.master_sheet_id,
             c.recon_sheet_id,
             extractSheetIdFromUrl(c.client_sheet_url),
-            extractSheetIdFromUrl(c.master_sheet_url),
-            extractSheetIdFromUrl(c.recon_sheet_url),
-            extractSheetIdFromUrl(c.backup_sheet_url),
           ]
             .map((id) => String(id || "").trim())
             .filter(Boolean);

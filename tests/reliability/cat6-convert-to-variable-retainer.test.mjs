@@ -524,60 +524,14 @@ test("convertJobToVariableRetainerDirect: Pipeline Project converts in-place & d
   assert.ok(/already exists/i.test(dupRes.error));
 });
 
-test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Confirmed overflow, 2-month rejection, Pipeline conversion, and security checks", async () => {
-  const clientName = "Legacy Sheet Convert Client";
+test("Pure-relational conversion API routes (/api/triage & /api/portal/save-job): Confirmed overflow, 2-month rejection, Pipeline conversion, and security checks", async () => {
+  const clientName = "Relational Convert Client";
   const clientId = makeSyntheticUuid(9701);
-  const clientSheetId = "sheet-legacy-conv-client";
-  const masterSheetId = "sheet-legacy-conv-master";
-
-  const headers = makeConfirmedHeaders(108);
-  headers[42] = "Inv 1 ref";
-  headers[45] = "Inv 1 status";
-  headers[49] = "Inv 2 ref";
-  headers[52] = "Inv 2 status";
-  headers[56] = "Inv 3 ref";
-  headers[59] = "Inv 3 status";
-
-  // Row 3: Confirmed Project with 4 real invoices in Mar 2026 (parent row 3 + child row 4)
-  const confParent = makePopulatedJobRow(3, { client: "Legacy Co", jobName: "Flex Work", revenue: 1600, colCount: 108 }).vals;
-  confParent[37] = "1-Mar-2026";
-  confParent[38] = "30-Apr-2026";
-  confParent[41] = 400; confParent[42] = "INV-L1"; confParent[43] = "05-Mar-2026"; confParent[44] = 30; confParent[45] = "Sent";
-  confParent[48] = 400; confParent[49] = "INV-L2"; confParent[50] = "10-Mar-2026"; confParent[51] = 30; confParent[52] = "Sent";
-  confParent[55] = 400; confParent[56] = "INV-L3"; confParent[57] = "15-Mar-2026"; confParent[58] = 30; confParent[59] = "Paid";
-  const confChild = new Array(108).fill("");
-  confChild[0] = "Legacy Co";
-  confChild[1] = "Flex Work";
-  confChild[41] = 400; confChild[42] = "INV-L4"; confChild[43] = "20-Mar-2026"; confChild[44] = 30; confChild[45] = "Sent";
-
-  // Row 6: Confirmed job with 2 months of actuals (should be rejected)
-  const multiRow = makePopulatedJobRow(6, { client: "Two Month Co", jobName: "Blocked Job", revenue: 1000, colCount: 108 }).vals;
-  multiRow[37] = "1-Mar-2026";
-  multiRow[38] = "30-Apr-2026";
-  multiRow[41] = 500; multiRow[42] = "INV-M1"; multiRow[43] = "15-Mar-2026"; multiRow[45] = "Paid";
-  multiRow[48] = 500; multiRow[49] = "INV-M2"; multiRow[50] = "15-Apr-2026"; multiRow[52] = "Sent";
-
-  // Pipeline Row 3
-  const pipeRow = makePopulatedJobRow(3, { client: "Pipe Legacy Co", jobName: "Pipeline Ret", revenue: 1200, colCount: 108 }).vals;
-  pipeRow[37] = "1-Jun-2026";
-  pipeRow[38] = "31-Aug-2026";
-  pipeRow[39] = 0.5;
-
-  const confGrid = [
-    headers,
-    new Array(108).fill(""),
-    confParent,
-    confChild,
-    new Array(108).fill(""),
-    multiRow,
-    ...Array.from({ length: 14 }, () => new Array(108).fill("")),
-  ];
-  const pipeGrid = [
-    headers,
-    new Array(108).fill(""),
-    pipeRow,
-    ...Array.from({ length: 8 }, () => new Array(108).fill("")),
-  ];
+  const clientSheetId = "sheet-rel-conv-client";
+  const masterSheetId = "sheet-rel-conv-master";
+  const confOverflowJobId = makeSyntheticUuid(9711);
+  const twoMonthJobId = makeSyntheticUuid(9712);
+  const pipeJobId = makeSyntheticUuid(9713);
 
   const adminUser = {
     email: "admin@example.test",
@@ -607,7 +561,7 @@ test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Co
     _liveVerifiedAt: Date.now(),
   };
 
-  resetOfflineHarness({
+  const { supabase } = resetOfflineHarness({
     supabaseSeed: {
       clients: [
         makeClientRowRecord({
@@ -615,29 +569,79 @@ test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Co
           clientName,
           clientSheetId,
           masterSheetId,
-          modes: { client_mode: "sheet", master_mode: "sheet", jobs_mode: "sheet", jobs_write_mode: "sheet", sheet_bridge_mode: "off" },
         }),
       ],
-      pma_users: [
-        { email: "admin@example.test", name: "Admin Test", role: "Admin", status: "Active", assigned_clients: "*" },
+      tenant_key_info: [{ client_id: clientId, client_name: clientName, fy_start_date: "2025-04-01" }],
+      users: [
+        { email: "admin@example.test", full_name: "Admin Test", role: "Admin", status: "Active", assigned_clients: ["*"] },
+        { email: "client@example.test", full_name: "Client User", role: "ClientUser", status: "Active", assigned_clients: [clientName] },
+        { email: "readonly@example.test", full_name: "Read Only", role: "ClientUser", status: "Active", assigned_clients: [clientName] },
       ],
-      pulse_users: [
-        { email: "client@example.test", name: "Client User", role: "ClientUser", status: "Active", assigned_clients: [clientName] },
-        { email: "readonly@example.test", name: "Read Only", role: "ClientUser", status: "Active", assigned_clients: [clientName] },
-      ],
-    },
-    sheetsBooks: {
-      [clientSheetId]: {
-        tabs: {
-          Confirmed: { sheetId: 1, values: confGrid, formulas: confGrid.map((r) => [...r]), rowCount: 40, colCount: 108 },
-          Pipeline: { sheetId: 2, values: pipeGrid, formulas: pipeGrid.map((r) => [...r]), rowCount: 30, colCount: 108 },
-          KeyInfo: { sheetId: 3, values: Array.from({ length: 15 }, () => new Array(20).fill("")), rowCount: 15, colCount: 20 },
+      pulse_jobs: [
+        {
+          id: confOverflowJobId,
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "confirmed",
+          sheet_row_num: 3,
+          sheet_child_row_count: 1,
+          customer_name: "Legacy Co",
+          job_name: "Flex Work",
+          revenue: 1600,
+          direct_costs: 0,
+          vat_applicable: "Yes",
+          job_type: "Project",
+          start_date: "1-Mar-2026",
+          end_date: "30-Apr-2026",
+          status: "Confirmed",
         },
-      },
-      [masterSheetId]: makeMasterBook(clientName),
+        {
+          id: twoMonthJobId,
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "confirmed",
+          sheet_row_num: 6,
+          sheet_child_row_count: 0,
+          customer_name: "Two Month Co",
+          job_name: "Blocked Job",
+          revenue: 1000,
+          direct_costs: 0,
+          vat_applicable: "Yes",
+          job_type: "Project",
+          start_date: "1-Mar-2026",
+          end_date: "30-Apr-2026",
+          status: "Confirmed",
+        },
+        {
+          id: pipeJobId,
+          client_id: clientId,
+          client_name: clientName,
+          tab_type: "pipeline",
+          sheet_row_num: 3,
+          sheet_child_row_count: 0,
+          customer_name: "Pipe Legacy Co",
+          job_name: "Pipeline Ret",
+          revenue: 1200,
+          direct_costs: 0,
+          vat_applicable: "Yes",
+          job_type: "Project",
+          start_date: "1-Jun-2026",
+          end_date: "31-Aug-2026",
+          likelihood_pct: 0.5,
+          status: "Pipeline",
+        },
+      ],
+      pulse_job_invoices: [
+        { id: makeSyntheticUuid(9721), client_id: clientId, job_id: confOverflowJobId, row_offset: 0, slot_index: 0, slot_order: 0, amount: 400, invoice_ref: "INV-L1", send_date: "05-Mar-2026", days_to_pay: 30, status: "Sent", is_placeholder: false },
+        { id: makeSyntheticUuid(9722), client_id: clientId, job_id: confOverflowJobId, row_offset: 0, slot_index: 1, slot_order: 1, amount: 400, invoice_ref: "INV-L2", send_date: "10-Mar-2026", days_to_pay: 30, status: "Sent", is_placeholder: false },
+        { id: makeSyntheticUuid(9723), client_id: clientId, job_id: confOverflowJobId, row_offset: 0, slot_index: 2, slot_order: 2, amount: 400, invoice_ref: "INV-L3", send_date: "15-Mar-2026", days_to_pay: 30, status: "Paid", is_placeholder: false },
+        { id: makeSyntheticUuid(9724), client_id: clientId, job_id: confOverflowJobId, row_offset: 1, slot_index: 0, slot_order: 3, amount: 400, invoice_ref: "INV-L4", send_date: "20-Mar-2026", days_to_pay: 30, status: "Sent", is_placeholder: false },
+        { id: makeSyntheticUuid(9725), client_id: clientId, job_id: twoMonthJobId, row_offset: 0, slot_index: 0, slot_order: 0, amount: 500, invoice_ref: "INV-M1", send_date: "15-Mar-2026", days_to_pay: 30, status: "Paid", is_placeholder: false },
+        { id: makeSyntheticUuid(9726), client_id: clientId, job_id: twoMonthJobId, row_offset: 0, slot_index: 1, slot_order: 1, amount: 500, invoice_ref: "INV-M2", send_date: "15-Apr-2026", days_to_pay: 30, status: "Sent", is_placeholder: false },
+      ],
     },
+    sheetsBooks: {},
   });
-  seedAcBook(clientName, clientSheetId, masterSheetId);
   invalidateMasterEngineCache();
 
   // 1. Read-only user blocked with 403
@@ -650,6 +654,7 @@ test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Co
       clientName,
       tabName: "Confirmed",
       rowNumber: 3,
+      jobUuid: confOverflowJobId,
     },
   });
   await portalSaveJobHandler(roReq, roRes);
@@ -665,6 +670,7 @@ test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Co
       clientName,
       tabName: "Confirmed",
       rowNumber: 6,
+      jobUuid: twoMonthJobId,
       baseRevenue: 1000,
       baseDirectCosts: 0,
       startDate: "1-Mar-2026",
@@ -676,7 +682,7 @@ test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Co
   assert.equal(multiRes.body.code, "MULTIPLE_MONTHS");
   assert.ok(!/\b(sheet|spreadsheet|tab|row|col\s+ae)\b/i.test(multiRes.body.error || ""), `Portal error must not expose sheet terms: ${multiRes.body.error}`);
 
-  // 3. PMA handleConvertJobToVariableRetainer converts Confirmed row 3 (4 real invoices) -> creates series rows + overflow row & clears old rows 3-4
+  // 3. PMA handleConvertJobToVariableRetainer converts Confirmed row 3 (4 real invoices) -> creates SQL series rows + overflow invoice
   const { req: confReq, res: confRes } = createMockReqRes({
     method: "POST",
     sessionUser: adminUser,
@@ -687,6 +693,7 @@ test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Co
       clientName,
       tabName: "Confirmed",
       rowNum: 3,
+      jobUuid: confOverflowJobId,
       baseRevenue: 1000,
       baseDirectCosts: 0,
       startDate: "1-Mar-2026",
@@ -701,14 +708,14 @@ test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Co
   assert.equal(confRes.body.preservedInvoiceCount, 4);
   assert.equal(confRes.body.preservedMonthLabel, "Mar 2026");
 
-  const confBookAfter = globalThis.__pulseOfflineSheets.__getBook(clientSheetId).sheets.find((s) => s.properties.title === "Confirmed");
-  assert.equal(confBookAfter.values[2][0], "", "Old Confirmed parent row 3 cleared");
-  assert.equal(confBookAfter.values[3][0], "", "Old Confirmed child row 4 cleared");
-  const marRowIdx = confRes.body.firstRowNum - 1;
-  assert.equal(confBookAfter.values[marRowIdx][0], "Legacy Co");
-  assert.ok(parseVariableRetainerTag(confBookAfter.values[marRowIdx][30])?.overrideRev === true);
-  assert.equal(confBookAfter.values[marRowIdx][42], "INV-L1");
-  assert.equal(confBookAfter.values[marRowIdx + 1][42], "INV-L4", "4th invoice placed in overflow row");
+  const confJobsAfter = supabase.__getRows("pulse_jobs").filter((j) => j.tab_type === "confirmed");
+  assert.equal(confJobsAfter.some((j) => j.id === confOverflowJobId), false, "Old project job replaced by series month jobs");
+  const marSeriesJob = confJobsAfter.find((j) => j.customer_name === "Legacy Co" && String(j.job_name || "").includes("Mar 2026"));
+  assert.ok(marSeriesJob, "Mar 2026 variable retainer row created");
+  assert.ok(parseVariableRetainerTag(marSeriesJob.uneven_split)?.overrideRev === true);
+  const marInvs = supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === marSeriesJob.id);
+  assert.ok(marInvs.some((i) => i.invoice_ref === "INV-L1"));
+  assert.ok(marInvs.some((i) => i.invoice_ref === "INV-L4" && Number(i.row_offset) === 1), "4th invoice placed in overflow row_offset=1");
 
   // 4. PMA handleConvertJobToVariableRetainer converts Pipeline row 3 in-place
   const { req: pipeReq, res: pipeRes } = createMockReqRes({
@@ -721,6 +728,7 @@ test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Co
       clientName,
       tabName: "Pipeline",
       rowNum: 3,
+      jobUuid: pipeJobId,
       baseRevenue: 1200,
       baseDirectCosts: 100,
       startDate: "1-Jun-2026",
@@ -731,9 +739,9 @@ test("Legacy Google Sheets & API routes (/api/triage & /api/portal/save-job): Co
   pipeReq.sessionUser = adminUser;
   await handleConvertJobToVariableRetainer(pipeReq, pipeRes, globalThis.__pulseOfflineSheets);
   assert.equal(pipeRes.statusCode, 200, `Unexpected pipeline error: ${JSON.stringify(pipeRes.body)}`);
-  const pipeBookAfter = globalThis.__pulseOfflineSheets.__getBook(clientSheetId).sheets.find((s) => s.properties.title === "Pipeline");
-  assert.equal(pipeBookAfter.values[2][35], "Retainer");
-  const pipeTagAfter = parseVariableRetainerTag(pipeBookAfter.values[2][30]);
-  assert.ok(pipeTagAfter, "Pipeline row AE holds [VarRetainer] tag");
+  const updatedPipeRow = supabase.__getRows("pulse_jobs").find((j) => j.id === pipeJobId);
+  assert.equal(updatedPipeRow?.job_type, "Retainer");
+  const pipeTagAfter = parseVariableRetainerTag(updatedPipeRow?.uneven_split);
+  assert.ok(pipeTagAfter, "Pipeline row carries [VarRetainer] tag");
   assert.equal(pipeTagAfter.sendDay, 15);
 });

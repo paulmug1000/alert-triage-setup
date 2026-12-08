@@ -18,8 +18,6 @@ import {
 } from "./relationalReconService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import {
-  REPORTING_CONTROL_SHEET_ID,
-  CLIENT_VERSION_TRACKER_SHEET_ID,
   DEFAULT_REPORTING_WEBAPP_URL,
   ensureEomReportingTabs_,
   getEomReportingControlState,

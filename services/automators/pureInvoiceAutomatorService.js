@@ -24,6 +24,8 @@
  */
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
+import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
+import { acquireSequenceLock, releaseSequenceLock } from "./sequenceLockService.js";
 import { buildMasterComparisonSeedGridsFromBundle } from "../relationalMasterService.js";
 import {
   evaluateRelationalInvDomain,
@@ -2510,22 +2512,12 @@ async function resolveContextAndGrids_(ctx) {
     includeOutgoings: false,
     includeMasterTables: ["invoices"],
   });
-  const keyInfoGrid = repo.masterBundle?.config?.master_key_info_grid || repo.tenantKeyInfo?.master_key_info_grid || [];
-  const alertGrid = (repo.masterBundle?.config?.data_chg_alert_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
-  const stalePushDays = parseStalePushDays(
-    repo.tenantKeyInfo?.automation_config?.invoices?.stalePushDays,
-    DEFAULT_STALE_PUSH_DAYS
-  );
-  return { repo, keyInfoGrid, alertGrid, stalePushDays };
+  return resolvePureAutomatorConfig(repo, { domain: "invoices" });
 }
 
 export async function runPurePushInvDetailsDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, alertGrid } = repoOverride
-    ? {
-        repo: repoOverride,
-        keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [],
-        alertGrid: (repoOverride.masterBundle?.config?.data_chg_alert_grid || []).map((r) => [...r]),
-      }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "invoices" })
     : await resolveContextAndGrids_(ctx);
 
   const res = pushMatchedInvoicesOnRepo_(repo, {
@@ -2541,7 +2533,7 @@ export async function runPurePushInvDetailsDirect(ctx, { sheets = null, dryRun =
 
 export async function runPureUpdatePartPaidInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid } = repoOverride
-    ? { repo: repoOverride, keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [] }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "invoices" })
     : await resolveContextAndGrids_(ctx);
 
   const res = processPartPaidInvoicesOnRepo_(repo, { keyInfoGrid, nowDate });
@@ -2551,7 +2543,7 @@ export async function runPureUpdatePartPaidInvoicesDirect(ctx, { sheets = null, 
 
 export async function runPureRollForwardUnsentStaleInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, stalePushDays } = repoOverride
-    ? { repo: repoOverride, keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [], stalePushDays: DEFAULT_STALE_PUSH_DAYS }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "invoices" })
     : await resolveContextAndGrids_(ctx);
 
   const res = updateStaleUnsentInvoicesOnRepo_(repo, { keyInfoGrid, nowDate, pushDays: stalePushDays });
@@ -2561,12 +2553,7 @@ export async function runPureRollForwardUnsentStaleInvoicesDirect(ctx, { sheets 
 
 export async function runPureRollForwardOverdueInvoicesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, alertGrid, stalePushDays } = repoOverride
-    ? {
-        repo: repoOverride,
-        keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [],
-        alertGrid: (repoOverride.masterBundle?.config?.data_chg_alert_grid || []).map((r) => [...r]),
-        stalePushDays: DEFAULT_STALE_PUSH_DAYS,
-      }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "invoices" })
     : await resolveContextAndGrids_(ctx);
 
   const res = updateOverdueInvoicesOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays, enforceGate: false });
@@ -2668,11 +2655,7 @@ function detectCollapsedRepoInvoiceInputs_(
 
 export async function runPureRetainerAuditDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, alertGrid } = repoOverride
-    ? {
-        repo: repoOverride,
-        keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [],
-        alertGrid: (repoOverride.masterBundle?.config?.data_chg_alert_grid || []).map((r) => [...r]),
-      }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "invoices" })
     : await resolveContextAndGrids_(ctx);
 
   const preRetGuard = detectCollapsedRepoInvoiceInputs_(repo, {
@@ -2697,12 +2680,7 @@ export async function runPureRetainerAuditDirect(ctx, { sheets = null, dryRun = 
 
 export async function runPureAuditInvoiceGapsDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, alertGrid, stalePushDays } = repoOverride
-    ? {
-        repo: repoOverride,
-        keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [],
-        alertGrid: (repoOverride.masterBundle?.config?.data_chg_alert_grid || []).map((r) => [...r]),
-        stalePushDays: DEFAULT_STALE_PUSH_DAYS,
-      }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "invoices" })
     : await resolveContextAndGrids_(ctx);
 
   const preGapGuard = detectCollapsedRepoInvoiceInputs_(repo, {
@@ -2773,16 +2751,18 @@ export async function runPureInvoiceSequenceDirect(
       includeMasterTables: ["invoices"],
     }));
 
-  const keyInfoGrid = repo.masterBundle?.config?.master_key_info_grid || repo.tenantKeyInfo?.master_key_info_grid || [];
-  const alertGrid = (repo.masterBundle?.config?.data_chg_alert_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
+  const {
+    keyInfoGrid,
+    alertGrid,
+    stalePushDays: staleInvoicePushDays,
+  } = resolvePureAutomatorConfig(repo, { domain: "invoices" });
   const dca = makeMatrixAccessor_(alertGrid);
-  const staleInvoicePushDays = parseStalePushDays(
-    repo.tenantKeyInfo?.automation_config?.invoices?.stalePushDays,
-    DEFAULT_STALE_PUSH_DAYS
-  );
 
   dca.setCell("B4", "YES");
   dca.setCell("C4", nowDate);
+  if (!evalOnly && !dryRun && ctx?.clientId) {
+    await acquireSequenceLock(ctx, "invoice", nowDate).catch(() => { });
+  }
 
   const logs = [];
   let updateCount = 0;
@@ -2970,26 +2950,31 @@ export async function runPureInvoiceSequenceDirect(
   const summaryText = `Pulled: ${invPullResult.newInvoices.length} new, ${invPullResult.updatedInvoices.length} updated | Pushed: ${updateCount} | Discrepancies: ${invStats.dashDisc} dash / ${invStats.appDisc} app${hasInvErrors ? ` | Err: ${firstError}` : ""}`;
 
   if (!evalOnly) {
-    await repo.commit({
-      comparisonDomains: ["inv", "dir", "crm"],
-      masterConfigGridPatches: dryRun
-        ? null
-        : {
-            DataChgAlert: alertGrid,
-            ...(b33InvCompSeed ? { InvComp: b33InvCompSeed } : {}),
-          },
-      automationLogs: dryRun
-        ? []
-        : [
-            {
-              timestamp: nowDate.toISOString(),
-              category: "INVOICES",
-              summary: summaryText,
-              details: logs.join("\n\n"),
+    try {
+      await repo.commit({
+        comparisonDomains: ["inv", "dir", "crm"],
+        masterConfigGridPatches: dryRun
+          ? null
+          : {
+              ...(b33InvCompSeed ? { InvComp: b33InvCompSeed } : {}),
             },
-          ],
-      dryRun,
-    });
+        automationLogs: dryRun
+          ? []
+          : [
+              {
+                timestamp: nowDate.toISOString(),
+                category: "INVOICES",
+                summary: summaryText,
+                details: logs.join("\n\n"),
+              },
+            ],
+        dryRun,
+      });
+    } finally {
+      if (!dryRun && ctx?.clientId) {
+        await releaseSequenceLock(ctx, "invoice", nowDate).catch(() => { });
+      }
+    }
 
     if (!dryRun) {
       await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "invoices", "retainers", "cash", "views"]).catch(() => {});
@@ -3039,5 +3024,6 @@ export async function runPureInvoiceSequenceDirect(
     error: firstError || "",
     dcaGrid: alertGrid,
     keyInfoGrid,
+    tki: repo.tenantKeyInfo || null,
   };
 }

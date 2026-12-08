@@ -818,26 +818,25 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   const fixture = buildPureRelationalPhase9TenantFixture({ includeTabHeaders: true });
   const nowIso = new Date().toISOString();
 
-  // Ensure Client KeyInfo grid has blank KPI rows 123..140 so Bug #2 proves object kpi_colour_rules drives thresholdsRaw
-  while (fixture.tables.pulse_financial_configs[0].client_key_info_grid.length < 150) {
-    fixture.tables.pulse_financial_configs[0].client_key_info_grid.push([]);
-  }
-  // Pre-seed Master sync config & Outgoings!A112 in fixture
-  fixture.tables.pulse_master_sync_configs = [
-    {
-      client_id: fixture.clientId,
-      client_name: fixture.clientName,
-      master_key_info_grid: [],
-      data_chg_alert_grid: [],
-      inv_app_list_meta: { headerRows: [["", "", "", "", "", "StripPre"]], extraCells: [] },
-      jnl_app_list_meta: { headerRows: [[], ["", "", "", "", "", "Actual"]] },
-      crm_list_config: { headerRows: [[], new Array(135).fill("")] },
-      crm_comp_controls: { headerRows: [[], [], [], [], []] },
-      accounting_coa_categories: ["200 - Sales", "400 - Advertising"],
-      crm_raw_headers: ["Deal Name", "Amount", "Stage"],
-      updated_at: nowIso,
-    },
-  ];
+  const prevEncKey = process.env.INTEGRATION_ENCRYPTION_KEY;
+  process.env.INTEGRATION_ENCRYPTION_KEY = "0123456789abcdef0123456789abcdef0123456789abcdef";
+  try {
+    // Blank Client KeyInfo grid for unit-test extractTypedKeyInfoFromGrids check
+    const blankClientKiGrid = Array.from({ length: 150 }, () => []);
+    // Pre-seed Master sync config & Outgoings!A112 in fixture
+    fixture.tables.pulse_master_sync_configs = [
+      {
+        client_id: fixture.clientId,
+        client_name: fixture.clientName,
+        inv_app_list_meta: { headerRows: [["", "", "", "", "", "StripPre"]], extraCells: [] },
+        jnl_app_list_meta: { headerRows: [[], ["", "", "", "", "", "Actual"]] },
+        crm_list_config: { headerRows: [[], new Array(135).fill("")] },
+        crm_comp_controls: { headerRows: [[], [], [], [], []] },
+        accounting_coa_categories: ["200 - Sales", "400 - Advertising"],
+        crm_raw_headers: ["Deal Name", "Amount", "Stage"],
+        updated_at: nowIso,
+      },
+    ];
   fixture.tables.pulse_outgoing_items = [
     ...(fixture.tables.pulse_outgoing_items || []),
     {
@@ -929,7 +928,7 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
     clientId: fixture.clientId,
     clientName: fixture.clientName,
     normalizedKey: sbCtx.normalizedKey,
-    clientKeyInfoGrid: fixture.tables.pulse_financial_configs[0].client_key_info_grid,
+    clientKeyInfoGrid: blankClientKiGrid,
     existingTenantKeyInfo: fixture.tables.tenant_key_info[0],
     preserveMasterOnlyFields: true,
   });
@@ -1159,14 +1158,17 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   // JobCosting headers provisioned onto pulse_master_sync_configs.crm_comp_controls
   const { data: savedSyncCfg } = await supabase
     .from("pulse_master_sync_configs")
-    .select("crm_comp_controls, master_key_info_grid")
+    .select("crm_comp_controls")
     .eq("client_id", fixture.clientId)
     .single();
   assert.equal(savedSyncCfg.crm_comp_controls?.headerRows?.[4]?.[66], "Date job will start");
-  assert.equal(savedSyncCfg.master_key_info_grid?.[34]?.[23], AZURE_SECRET);
-  assert.equal(savedSyncCfg.master_key_info_grid?.[19]?.[1], "Cell values");
-  assert.equal(savedSyncCfg.master_key_info_grid?.[4]?.[23], "US");
-  assert.equal(savedSyncCfg.master_key_info_grid?.[21]?.[1], 8);
+  // Azure secret persisted encrypted via Central Vault (tenant_integrations tool = excel), never in plaintext
+  const secretRows = supabase.__getRows("tenant_integrations").filter((r) => r.tool === "excel");
+  assert.equal(secretRows.length, 1);
+  assert.ok(!String(secretRows[0].encrypted_payload || "").includes(AZURE_SECRET), "Azure secret must not be stored in plaintext");
+  assert.equal(savedTki.cashflow_contractors_method, "Cell values");
+  assert.equal(savedTki.key_info_extra?.qbTaxRegion, "US");
+  assert.equal(savedTki.hours_per_workday, 8);
 
   // Read back via getClientSettings with 0 Google Sheets calls
   const readBack = await getClientSettings({
@@ -1216,6 +1218,10 @@ test("Cat8.9: Stage 9B-2b clientSettings relational round-trip, Azure secret red
   });
   assert.deepEqual(masterPrefTki.chart_of_accounts, ["325 - Fresh"]);
   assert.deepEqual(masterPrefTki.lead_source_mappings, []);
+  } finally {
+    if (prevEncKey === undefined) delete process.env.INTEGRATION_ENCRYPTION_KEY;
+    else process.env.INTEGRATION_ENCRYPTION_KEY = prevEncKey;
+  }
 });
 
 test("Cat8.10: Stage 9C-1 zero-blueprint pure_relational ConfCalcs/PipeCalcs/Monthly synthesis, Row 111 automator refresh, inv/dir/crm discrepancies & MgmtRep (0 Sheets calls)", async () => {
@@ -1321,7 +1327,8 @@ test("Cat8.10: Stage 9C-1 zero-blueprint pure_relational ConfCalcs/PipeCalcs/Mon
   assert.ok(pcGrid.length > 2, "Expected synthesized PipeCalcs rows");
   assert.equal(pcGrid[2][162], 2250, "PipeCalcs weighted revenue (162) synthesized verbatim (3000 * 0.75)");
   assert.ok(monGrid.length > 5, "Expected synthesized Monthly breakdown grid");
-  assert.equal(kiGrid[8]?.[1], "Accrual", "KeyInfo synthesized from tenant_key_info");
+  assert.equal(kiGrid[7]?.[1], "Accrual", "KeyInfo synthesized from tenant_key_info");
+  assert.equal(kiGrid[8]?.[1], 0.2, "KeyInfo row 9 synthesized vat_rate from tenant_key_info");
 
   // 2. computeAndPersistRelationalDiscrepancies runs inv/dir/crm with zero blueprints & zero Sheets calls
   const discRes = await computeAndPersistRelationalDiscrepancies(ctx, {
@@ -1633,9 +1640,6 @@ test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retire
     reconSheetId: "sb-recon-phase9d",
     includeTabHeaders: false,
   });
-  fixture.tables.clients[0].connector_pull_mode = "native";
-  fixture.tables.clients[0].sync_orchestrator_mode = "native";
-  fixture.tables.clients[0].automator_exec_mode = "native";
   fixture.tables.clients[0].metadata.sheet_bridge_mode = "live";
   fixture.tables.pulse_client_tab_blueprints = [];
   fixture.tables.client_setup_state = [
@@ -1663,7 +1667,6 @@ test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retire
     {
       client_id: fixture.clientId,
       client_name: fixture.clientName,
-      client_key_info_grid: [],
       updated_at: "2026-12-02T10:00:00.000Z",
     },
   ];
@@ -1671,8 +1674,6 @@ test("Cat8.12: Phase 9D zero-blueprint EoM, Setup, Bridge, Grid/Blueprint Retire
     {
       client_id: fixture.clientId,
       client_name: fixture.clientName,
-      master_key_info_grid: [],
-      data_chg_alert_grid: [],
       master_pl_adds_grid: [],
       crm_comp_controls: {},
       inv_app_list_meta: { headerRows: [["", "", "", "", "", "StripPre"]], extraCells: [] },

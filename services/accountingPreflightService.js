@@ -122,20 +122,31 @@ function sha256Hex_(val, len = 16) {
  * Deterministic hash of Invoice-sequence configuration across KeyInfo and DataChgAlert
  * so any mapping/rule edit invalidates the skip baseline immediately.
  */
-export function computeInvoiceSettingsHash({ keyInfoGrid = [], dcaGrid = [] } = {}) {
-  const payload = {
-    keyInfoB2: keyInfoGrid?.[1]?.[1] ?? "", // B2
-    keyInfoModes: [
-      keyInfoGrid?.[14]?.[1] ?? "", // B15
-      keyInfoGrid?.[16]?.[1] ?? "", // B17
-      keyInfoGrid?.[7]?.[5] ?? "",  // F8 (Whole / Lines)
-    ],
-    keyInfoD: sliceGridRect_(keyInfoGrid, 10, 15, 3, 3),   // D11:D16
-    keyInfoQ4: keyInfoGrid?.[3]?.[16] ?? "",               // Q4
-    keyInfoX: sliceGridRect_(keyInfoGrid, 1, 4, 23, 23),   // X2:X5
-    dcaInvRules: sliceGridRect_(dcaGrid, 37, 44, 0, 8),    // A38:I45
-    dcaInvOpts: sliceGridRect_(dcaGrid, 46, 52, 1, 1),     // B47:B53
-  };
+export function computeInvoiceSettingsHash({ tki = null, keyInfoGrid = [], dcaGrid = [] } = {}) {
+  const payload = tki
+    ? {
+        fyStart: tki.fy_start_date ?? "",
+        revMode: tki.revenue_or_income_mode ?? "",
+        currency: tki.primary_currency ?? "",
+        invMethod: tki.invoice_method ?? "",
+        jobCosting: tki.job_costing_style ?? "",
+        accTool: tki.accounting_tool ?? "",
+        extra: { xeroTenantId: tki.key_info_extra?.xeroTenantId || "", qbRealmId: tki.key_info_extra?.qbRealmId || "", qbTaxRegion: tki.key_info_extra?.qbTaxRegion || "" },
+        autoInv: tki.automation_config?.invoices || {},
+      }
+    : {
+        keyInfoB2: keyInfoGrid?.[1]?.[1] ?? "", // B2
+        keyInfoModes: [
+          keyInfoGrid?.[14]?.[1] ?? "", // B15
+          keyInfoGrid?.[16]?.[1] ?? "", // B17
+          keyInfoGrid?.[7]?.[5] ?? "",  // F8 (Whole / Lines)
+        ],
+        keyInfoD: sliceGridRect_(keyInfoGrid, 10, 15, 3, 3),   // D11:D16
+        keyInfoQ4: keyInfoGrid?.[3]?.[16] ?? "",               // Q4
+        keyInfoX: sliceGridRect_(keyInfoGrid, 1, 4, 23, 23),   // X2:X5
+        dcaInvRules: sliceGridRect_(dcaGrid, 37, 44, 0, 8),    // A38:I45
+        dcaInvOpts: sliceGridRect_(dcaGrid, 46, 52, 1, 1),     // B47:B53
+      };
   return sha256Hex_(payload, 16);
 }
 
@@ -143,23 +154,40 @@ export function computeInvoiceSettingsHash({ keyInfoGrid = [], dcaGrid = [] } = 
  * Deterministic hash of Expense-sequence configuration across KeyInfo and DataChgAlert
  * so any category, mapping, or rule edit invalidates the skip baseline immediately.
  */
-export function computeExpenseSettingsHash({ keyInfoGrid = [], dcaGrid = [] } = {}) {
-  const payload = {
-    keyInfoB2: keyInfoGrid?.[1]?.[1] ?? "", // B2
-    keyInfoModes: [
-      keyInfoGrid?.[14]?.[1] ?? "", // B15
-      keyInfoGrid?.[16]?.[1] ?? "", // B17
-      keyInfoGrid?.[19]?.[1] ?? "", // B20
-      keyInfoGrid?.[7]?.[3] ?? "",  // D8
-      keyInfoGrid?.[0]?.[6] ?? "",  // G1
-    ],
-    keyInfoQ4: keyInfoGrid?.[3]?.[16] ?? "",               // Q4
-    keyInfoX: sliceGridRect_(keyInfoGrid, 1, 4, 23, 23),   // X2:X5
-    keyInfoAT: sliceGridRect_(keyInfoGrid, 3, 39, 45, 45), // AT4:AT40
-    dcaSharedOpts: sliceGridRect_(dcaGrid, 46, 52, 1, 1),  // B47:B53
-    dcaExpModes: sliceGridRect_(dcaGrid, 100, 106, 1, 1),  // B101:B107
-    dcaExpRules: sliceGridRect_(dcaGrid, 109, 118, 0, 10), // A110:K119
-  };
+export function computeExpenseSettingsHash({ tki = null, keyInfoGrid = [], dcaGrid = [] } = {}) {
+  const payload = tki
+    ? {
+        fyStart: tki.fy_start_date ?? "",
+        revMode: tki.revenue_or_income_mode ?? "",
+        currency: tki.primary_currency ?? "",
+        dcMethod: tki.cashflow_contractors_method ?? "",
+        dcMode: tki.direct_costs_mode ?? "",
+        accTool: tki.accounting_tool ?? "",
+        extra: { xeroTenantId: tki.key_info_extra?.xeroTenantId || "", qbRealmId: tki.key_info_extra?.qbRealmId || "", qbTaxRegion: tki.key_info_extra?.qbTaxRegion || "" },
+        contractors: tki.contractor_categories || [],
+        passthroughs: tki.passthrough_categories || [],
+        autoInvOpts: {
+          updateDaysToPayNewMonth: tki.automation_config?.invoices?.updateDaysToPayNewMonth ?? "",
+          defaultDaysToPay: tki.automation_config?.invoices?.defaultDaysToPay ?? "",
+        },
+        autoExp: tki.automation_config?.expenses || {},
+      }
+    : {
+        keyInfoB2: keyInfoGrid?.[1]?.[1] ?? "", // B2
+        keyInfoModes: [
+          keyInfoGrid?.[14]?.[1] ?? "", // B15
+          keyInfoGrid?.[16]?.[1] ?? "", // B17
+          keyInfoGrid?.[19]?.[1] ?? "", // B20
+          keyInfoGrid?.[7]?.[3] ?? "",  // D8
+          keyInfoGrid?.[0]?.[6] ?? "",  // G1
+        ],
+        keyInfoQ4: keyInfoGrid?.[3]?.[16] ?? "",               // Q4
+        keyInfoX: sliceGridRect_(keyInfoGrid, 1, 4, 23, 23),   // X2:X5
+        keyInfoAT: sliceGridRect_(keyInfoGrid, 3, 39, 45, 45), // AT4:AT40
+        dcaSharedOpts: sliceGridRect_(dcaGrid, 46, 52, 1, 1),  // B47:B53
+        dcaExpModes: sliceGridRect_(dcaGrid, 100, 106, 1, 1),  // B101:B107
+        dcaExpRules: sliceGridRect_(dcaGrid, 109, 118, 0, 10), // A110:K119
+      };
   return sha256Hex_(payload, 16);
 }
 
@@ -366,6 +394,7 @@ export async function evaluateScheduledAccountingPreflight({
   ctx,
   sequence = "invoice",
   schedRow,
+  tki = null,
   keyInfoGrid,
   dcaGrid,
   maxLocalUpdatedMs = 0,
@@ -393,8 +422,8 @@ export async function evaluateScheduledAccountingPreflight({
 
   const currentSettingsHash =
     sequence === "invoice"
-      ? computeInvoiceSettingsHash({ keyInfoGrid, dcaGrid })
-      : computeExpenseSettingsHash({ keyInfoGrid, dcaGrid });
+      ? computeInvoiceSettingsHash({ tki, keyInfoGrid, dcaGrid })
+      : computeExpenseSettingsHash({ tki, keyInfoGrid, dcaGrid });
   if (prevPreflight.settingsHash && currentSettingsHash !== prevPreflight.settingsHash) {
     return { decision: "sync", reason: `${sequence}_settings_changed` };
   }
@@ -434,6 +463,7 @@ export async function evaluateScheduledAccountingPreflight({
 export async function captureAccountingPreflightBaseline({
   ctx,
   sequence = "invoice",
+  tki = null,
   keyInfoGrid,
   dcaGrid,
   runStartedIso,
@@ -445,8 +475,8 @@ export async function captureAccountingPreflightBaseline({
   const baselineSinceIso = new Date(runStartedMs - BASELINE_OVERLAP_MS).toISOString();
   const settingsHash =
     sequence === "invoice"
-      ? computeInvoiceSettingsHash({ keyInfoGrid, dcaGrid })
-      : computeExpenseSettingsHash({ keyInfoGrid, dcaGrid });
+      ? computeInvoiceSettingsHash({ tki, keyInfoGrid, dcaGrid })
+      : computeExpenseSettingsHash({ tki, keyInfoGrid, dcaGrid });
 
   const probe = await probeExternalAccountingFingerprint({
     ctx,

@@ -17,7 +17,6 @@ import {
 } from "../relationalJobsService.js";
 import { reconcileClientOperatingInputsFromGrids } from "../relationalInputsService.js";
 import {
-  reconcileClientFinancialsFromGrids,
   invalidateClientRelationalFinancialsCache,
 } from "../relationalFinancialsService.js";
 import {
@@ -395,16 +394,6 @@ async function commitKeyInfoInboundDirect_(supabase, ctx, keyInfoGridRec) {
   if (!supabase || !ctx?.clientId || !Array.isArray(keyInfoGridRec?.values) || keyInfoGridRec.values.length === 0) {
     return;
   }
-  await reconcileClientFinancialsFromGrids(ctx, ["KeyInfo"], {
-    source: "in_memory",
-    preloadedGrids: {
-      KeyInfo: {
-        values_grid: keyInfoGridRec.values,
-        formulas_grid: keyInfoGridRec.formulas || keyInfoGridRec.values,
-        notes_grid: keyInfoGridRec.notes || {},
-      },
-    },
-  });
   const existingTki = await loadTenantKeyInfo(ctx.clientId, { supabase, bypassCache: true }).catch(() => null);
   const payload = extractTypedKeyInfoFromGrids({
     clientId: ctx.clientId,

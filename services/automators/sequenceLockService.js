@@ -1,0 +1,281 @@
+/**
+ * ============================================================================
+ * PULSE PHASE 11 STAGE 2: RELATIONAL AUTOMATOR SEQUENCE LOCKS
+ * ============================================================================
+ * Replaces legacy `DataChgAlert!B4:I4` lock cells with relational state stored
+ * inside `sync_schedules.flags.sequence_locks`:
+ *   {
+ *     invoice:   { locked: boolean, locked_at: string },
+ *     outgoings: { locked: boolean, locked_at: string },
+ *     expense:   { locked: boolean, locked_at: string },
+ *     crm:       { locked: boolean, locked_at: string },
+ *   }
+ * Preserves verbatim stale-timeout detection (10m) and auto-clear (30m)
+ * plus 6m dispatch-recovery lease semantics.
+ * ============================================================================
+ */
+
+import { getSupabaseAdmin } from "../supabaseClient.js";
+
+if (typeof window !== "undefined") {
+  throw new Error("SECURITY VIOLATION: services/automators/sequenceLockService.js is server-only.");
+}
+
+export const SEQUENCE_LOCK_DOMAINS = Object.freeze(["invoice", "outgoings", "expense", "crm"]);
+export const SEQUENCE_LOCK_STALE_MS = 10 * 60 * 1000;
+export const SEQUENCE_LOCK_FORCE_CLEAR_MS = 30 * 60 * 1000;
+export const SEQUENCE_LOCK_DISPATCH_LEASE_MS = 360_000;
+
+const LOCK_META_BY_DOMAIN = Object.freeze({
+  invoice: { category: "INVOICES", label: "Invoice Sequence" },
+  outgoings: { category: null, label: "Outgoings Sequence" },
+  expense: { category: "EXPENSES", label: "Expenses Sequence" },
+  crm: { category: "CRM", label: "CRM Sequence" },
+});
+
+function toIsoSafe_(nowDate) {
+  if (nowDate instanceof Date && !Number.isNaN(nowDate.getTime())) {
+    return nowDate.toISOString();
+  }
+  if (nowDate) {
+    const parsed = new Date(nowDate);
+    if (!Number.isNaN(parsed.getTime())) return parsed.toISOString();
+  }
+  return new Date().toISOString();
+}
+
+export function parseSequenceLockTimestampMs(rawTs) {
+  if (!rawTs) return NaN;
+  if (typeof rawTs === "number" && rawTs > 20000 && rawTs < 100000) {
+    const epochMs = Date.UTC(1899, 11, 30);
+    return epochMs + Math.round(rawTs * 86400 * 1000);
+  }
+  if (rawTs instanceof Date) {
+    return rawTs.getTime();
+  }
+  const str = String(rawTs).trim();
+  if (!str) return NaN;
+  const d = new Date(str);
+  if (Number.isNaN(d.getTime())) return NaN;
+  const yr = d.getUTCFullYear();
+  if (yr < 2020 || yr > 2050) return NaN;
+  return d.getTime();
+}
+
+export function readSequenceLocksFromFlags(flags) {
+  const src = flags?.sequence_locks && typeof flags.sequence_locks === "object" ? flags.sequence_locks : {};
+  const normSlot = (slot) => ({
+    locked: Boolean(slot && (slot.locked === true || String(slot.locked || "").trim().toUpperCase() === "YES")),
+    locked_at: slot?.locked_at ? String(slot.locked_at) : "",
+  });
+  return {
+    invoice: normSlot(src.invoice),
+    outgoings: normSlot(src.outgoings),
+    expense: normSlot(src.expense),
+    crm: normSlot(src.crm),
+  };
+}
+
+export function buildLegacyGasLocksRowFromFlags(flags) {
+  const locks = readSequenceLocksFromFlags(flags);
+  return [
+    locks.invoice.locked ? "YES" : "NO",
+    locks.invoice.locked_at || "",
+    locks.outgoings.locked ? "YES" : "NO",
+    locks.outgoings.locked_at || "",
+    locks.expense.locked ? "YES" : "NO",
+    locks.expense.locked_at || "",
+    locks.crm.locked ? "YES" : "NO",
+    locks.crm.locked_at || "",
+  ];
+}
+
+export function evaluateRelationalSequenceLocks(
+  flags,
+  {
+    nowMs = Date.now(),
+    staleMs = SEQUENCE_LOCK_STALE_MS,
+    forceClearMs = SEQUENCE_LOCK_FORCE_CLEAR_MS,
+  } = {}
+) {
+  const locks = readSequenceLocksFromFlags(flags);
+  const forceClearedDomains = [];
+
+  const evalDomain = (domain) => {
+    const slot = locks[domain];
+    if (!slot || !slot.locked) return { locked: false };
+    const tsMs = parseSequenceLockTimestampMs(slot.locked_at);
+    if (Number.isFinite(tsMs)) {
+      const ageMs = nowMs - tsMs;
+      if (ageMs > staleMs) {
+        const meta = LOCK_META_BY_DOMAIN[domain] || { category: domain.toUpperCase(), label: `${domain} Sequence` };
+        const startedIso = new Date(tsMs).toISOString();
+        const staleTimeout = {
+          category: meta.category,
+          label: meta.label,
+          startedAt: startedIso,
+          summary: `Error: ${meta.label} Timeout`,
+          errorText: `${meta.label} - Execution timed out or terminated unexpectedly (exceeded execution lease).`,
+        };
+        if (ageMs > forceClearMs) {
+          forceClearedDomains.push(domain);
+        }
+        return { locked: false, staleTimeout };
+      }
+    }
+    return {
+      locked: true,
+      lockedAt: slot.locked_at || "",
+      message: `The ${domain} automation sequence is currently running for this client.`,
+    };
+  };
+
+  return {
+    invoice: evalDomain("invoice"),
+    outgoings: evalDomain("outgoings"),
+    expense: evalDomain("expense"),
+    crm: evalDomain("crm"),
+    forceClearedDomains,
+  };
+}
+
+async function resolveScheduleRow_(supabase, ctxOrClient) {
+  if (!supabase || !ctxOrClient) return null;
+  const clientId = typeof ctxOrClient === "object" ? ctxOrClient.clientId || ctxOrClient.id || null : null;
+  const clientName =
+    typeof ctxOrClient === "string"
+      ? ctxOrClient.trim()
+      : String(ctxOrClient.clientName || ctxOrClient.client_name || "").trim();
+
+  if (clientId) {
+    const { data, error } = await supabase
+      .from("sync_schedules")
+      .select("id, client_id, client_name, flags")
+      .eq("client_id", clientId)
+      .maybeSingle();
+    if (!error && data) return data;
+  }
+  if (clientName) {
+    const { data, error } = await supabase
+      .from("sync_schedules")
+      .select("id, client_id, client_name, flags")
+      .eq("client_name", clientName)
+      .maybeSingle();
+    if (!error && data) return data;
+  }
+  return null;
+}
+
+export async function readRelationalSequenceLocksForClient(
+  ctxOrClient,
+  { supabase = null, nowMs = Date.now(), autoForceClear = true } = {}
+) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) {
+    return {
+      invoice: { locked: false },
+      outgoings: { locked: false },
+      expense: { locked: false },
+      crm: { locked: false },
+      forceClearedDomains: [],
+    };
+  }
+  const row = await resolveScheduleRow_(sb, ctxOrClient);
+  if (!row) {
+    return {
+      invoice: { locked: false },
+      outgoings: { locked: false },
+      expense: { locked: false },
+      crm: { locked: false },
+      forceClearedDomains: [],
+    };
+  }
+  const evalRes = evaluateRelationalSequenceLocks(row.flags || {}, { nowMs });
+  if (autoForceClear && evalRes.forceClearedDomains.length > 0 && row.id) {
+    const existingFlags = row.flags && typeof row.flags === "object" ? row.flags : {};
+    const nextLocks = readSequenceLocksFromFlags(existingFlags);
+    for (const dom of evalRes.forceClearedDomains) {
+      nextLocks[dom] = { locked: false, locked_at: "" };
+    }
+    try {
+      await sb
+        .from("sync_schedules")
+        .update({
+          flags: { ...existingFlags, sequence_locks: nextLocks },
+          updated_at: new Date(nowMs).toISOString(),
+        })
+        .eq("id", row.id);
+    } catch (_) { }
+  }
+  return evalRes;
+}
+
+async function updateSequenceLockSlot_(ctxOrClient, domain, slotVal, { supabase = null, nowDate = new Date() } = {}) {
+  if (!SEQUENCE_LOCK_DOMAINS.includes(domain)) return { ok: false, reason: "invalid_domain" };
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) return { ok: false, reason: "no_supabase" };
+
+  const row = await resolveScheduleRow_(sb, ctxOrClient);
+  const nowIso = toIsoSafe_(nowDate);
+  const rowFilterCol = row?.id ? "id" : row?.client_id ? "client_id" : row?.client_name ? "client_name" : null;
+  if (rowFilterCol) {
+    const existingFlags = row.flags && typeof row.flags === "object" ? row.flags : {};
+    const nextLocks = readSequenceLocksFromFlags(existingFlags);
+    nextLocks[domain] = slotVal;
+    const { error } = await sb
+      .from("sync_schedules")
+      .update({
+        flags: { ...existingFlags, sequence_locks: nextLocks },
+        updated_at: nowIso,
+      })
+      .eq(rowFilterCol, row[rowFilterCol]);
+    if (error) {
+      console.warn(`[sequenceLockService] update failed (${domain}): ${error.message}`);
+      return { ok: false, reason: error.message };
+    }
+    return { ok: true };
+  }
+
+  const clientId = typeof ctxOrClient === "object" ? ctxOrClient.clientId || ctxOrClient.id || null : null;
+  const clientName =
+    typeof ctxOrClient === "string"
+      ? ctxOrClient.trim()
+      : String(ctxOrClient?.clientName || ctxOrClient?.client_name || "").trim();
+  if (!clientName) return { ok: false, reason: "missing_client_name" };
+
+  const nextLocks = readSequenceLocksFromFlags({});
+  nextLocks[domain] = slotVal;
+  const { error: upErr } = await sb.from("sync_schedules").upsert(
+    {
+      ...(clientId ? { client_id: clientId } : {}),
+      client_name: clientName,
+      automation_enabled: true,
+      flags: { sequence_locks: nextLocks },
+      updated_at: nowIso,
+    },
+    { onConflict: "client_name" }
+  );
+  if (upErr) {
+    console.warn(`[sequenceLockService] upsert failed (${domain}): ${upErr.message}`);
+    return { ok: false, reason: upErr.message };
+  }
+  return { ok: true };
+}
+
+export async function acquireSequenceLock(ctxOrClient, domain, nowDate = new Date(), opts = {}) {
+  return updateSequenceLockSlot_(
+    ctxOrClient,
+    domain,
+    { locked: true, locked_at: toIsoSafe_(nowDate) },
+    { ...opts, nowDate }
+  );
+}
+
+export async function releaseSequenceLock(ctxOrClient, domain, nowDate = new Date(), opts = {}) {
+  return updateSequenceLockSlot_(
+    ctxOrClient,
+    domain,
+    { locked: false, locked_at: "" },
+    { ...opts, nowDate }
+  );
+}

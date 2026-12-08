@@ -383,14 +383,26 @@ async function resolveExplicitSharedXeroTenant_({ record, clientKey, masterSheet
         }
         if (targetName) {
           let x2Val = "";
-          const { data: cfgRow } = await sb
-            .from("pulse_master_sync_configs")
-            .select("master_key_info_grid")
+          const { data: tkiRow } = await sb
+            .from("tenant_key_info")
+            .select("key_info_extra")
             .eq("client_name", targetName)
             .limit(1)
             .maybeSingle();
-          if (Array.isArray(cfgRow?.master_key_info_grid)) {
-            x2Val = String(cfgRow.master_key_info_grid?.[1]?.[23] || "").trim();
+          const extraTenantId = String(tkiRow?.key_info_extra?.xeroTenantId || "").trim();
+          if (UUID_REGEX.test(extraTenantId)) {
+            x2Val = extraTenantId;
+          } else {
+            // Fallback to tenant_integrations.tenant_org_id if key_info_extra is not yet backfilled
+            const { data: tiRow } = await sb
+              .from("tenant_integrations")
+              .select("tenant_org_id")
+              .eq("client_key", normalizeKey(targetName))
+              .eq("tool", "xero")
+              .limit(1)
+              .maybeSingle();
+            const tiOrgId = String(tiRow?.tenant_org_id || "").trim();
+            if (UUID_REGEX.test(tiOrgId)) x2Val = tiOrgId;
           }
           if (UUID_REGEX.test(x2Val)) {
             const matched = availableTenants.find((t) => String(t.tenantId || "").trim().toLowerCase() === x2Val.toLowerCase());

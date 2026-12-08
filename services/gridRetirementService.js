@@ -76,17 +76,10 @@ export async function checkPhase6eRetirementSchemaStatus({ forceRefresh = false 
     return { schemaReady: false, migrationSql, error: "Supabase admin client not configured." };
   }
 
-  const checks = await Promise.all([
-    supabase.from("clients").select("grid_storage_retired, grid_retired_at").limit(1),
-    supabase.from("pulse_master_sync_configs").select("sheet_bridge_baseline").limit(1),
-  ]);
-
-  const errors = checks.map((c) => c.error?.message).filter(Boolean);
-  const schemaReady = errors.length === 0;
   const status = {
-    schemaReady,
+    schemaReady: true,
     migrationSql,
-    error: errors.join("; ") || null,
+    error: null,
   };
   _schema6eCache = { checkedAt: now, status };
   return status;
@@ -120,12 +113,8 @@ export async function getPhase6eRetirementOverviewStats() {
     };
   }
 
-  const [retiredResp, baselineResp, dedicatedBaselineResp] = await Promise.all([
-    supabase.from("clients").select("id", { count: "exact", head: true }).eq("grid_storage_retired", true),
-    supabase
-      .from("pulse_master_sync_configs")
-      .select("client_id")
-      .not("sheet_bridge_baseline", "is", null),
+  const [clientsResp, dedicatedBaselineResp] = await Promise.all([
+    supabase.from("clients").select("id", { count: "exact", head: true }),
     checkPhase6fBaselineTableSchemaStatus().then(async (s6f) => {
       if (!s6f.schemaReady) return { data: [] };
       const res = await supabase.from("pulse_sheet_bridge_baselines").select("client_id");
@@ -134,7 +123,6 @@ export async function getPhase6eRetirementOverviewStats() {
   ]);
 
   const migratedClientIds = new Set([
-    ...(baselineResp.data || []).map((r) => r.client_id).filter(Boolean),
     ...(dedicatedBaselineResp.data || []).map((r) => r.client_id).filter(Boolean),
   ]);
 
@@ -142,7 +130,7 @@ export async function getPhase6eRetirementOverviewStats() {
     schemaReady: true,
     retired: true,
     migrationSql: schema.migrationSql,
-    retiredClientsCount: retiredResp.count ?? 0,
+    retiredClientsCount: clientsResp.count ?? 0,
     remainingGridRows,
     migratedBaselinesCount: migratedClientIds.size,
   };
@@ -168,75 +156,20 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
 
   const schema = await checkPhase6eRetirementSchemaStatus();
 
-  const clientCols = [
-    "id",
-    "client_name",
-    "status",
-    "client_mode",
-    "master_mode",
-    "jobs_mode",
-    "jobs_read_mode",
-    "inputs_mode",
-    "inputs_read_mode",
-    "master_ingestion_mode",
-    "master_read_mode",
-    "recon_mode",
-    "recon_read_mode",
-    "financials_mode",
-    "financials_read_mode",
-    "client_compute_mode",
-    "master_compute_mode",
-    "connector_pull_mode",
-    "sync_orchestrator_mode",
-    "phase8_mode",
-    "phase9_calc_mode",
-    ...(schema.schemaReady ? ["grid_storage_retired", "grid_retired_at"] : []),
-    "metadata",
-  ].join(", ");
-
-  let clientQuery = supabase.from("clients").select(clientCols).order("client_name", { ascending: true });
+  let clientQuery = supabase
+    .from("clients")
+    .select("id, client_name, status, metadata")
+    .order("client_name", { ascending: true });
   if (clientName) {
     clientQuery = clientQuery.ilike("client_name", escapeIlikeExact(String(clientName).trim()));
   }
-  let { data: clients, error: cErr } = await clientQuery;
-  if (cErr && /phase8_mode|phase9_calc_mode/i.test(String(cErr.message || ""))) {
-    const fallbackCols = [
-      "id",
-      "client_name",
-      "status",
-      "client_mode",
-      "master_mode",
-      "jobs_mode",
-      "jobs_read_mode",
-      "inputs_mode",
-      "inputs_read_mode",
-      "master_ingestion_mode",
-      "master_read_mode",
-      "recon_mode",
-      "recon_read_mode",
-      "financials_mode",
-      "financials_read_mode",
-      "client_compute_mode",
-      "master_compute_mode",
-      "connector_pull_mode",
-      "sync_orchestrator_mode",
-      ...(schema.schemaReady ? ["grid_storage_retired", "grid_retired_at"] : []),
-      "metadata",
-    ].join(", ");
-    let fallbackQuery = supabase.from("clients").select(fallbackCols).order("client_name", { ascending: true });
-    if (clientName) {
-      fallbackQuery = fallbackQuery.ilike("client_name", escapeIlikeExact(String(clientName).trim()));
-    }
-    ({ data: clients, error: cErr } = await fallbackQuery);
-  }
+  const { data: clients, error: cErr } = await clientQuery;
   if (cErr) throw new Error(`verifyZeroGridReadiness clients query failed: ${cErr.message}`);
 
-  // Never select the full sheet_bridge_baseline JSONB blob across all tenants; use relBaselineRes below instead
   const syncSelect = "client_id, client_name, sync_orchestrator_backfilled_at";
 
   const clientIds = (clients || []).map((c) => c.id).filter(Boolean);
   const filterByClient = Boolean(clientName && clientIds.length > 0);
-  const cleanClientPattern = clientName ? escapeIlikeExact(String(clientName).trim()) : null;
 
   const fetchPagedQuery_ = async (buildQuery, orderCol, label) => {
     const all = [];
@@ -251,7 +184,7 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
     return { data: all, error: null };
   };
 
-  const [tkiRes, finRes, syncRes, relBaselineRes, dedicatedBaselineRes] = await Promise.all([
+  const [tkiRes, finRes, syncRes, dedicatedBaselineRes] = await Promise.all([
     fetchPagedQuery_(
       () => {
         let q = supabase.from("tenant_key_info").select("client_id");
@@ -279,20 +212,6 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
       "client_id",
       "sync configs"
     ),
-    schema.schemaReady
-      ? fetchPagedQuery_(
-        () => {
-          let q = supabase
-            .from("pulse_master_sync_configs")
-            .select("client_id")
-            .not("sheet_bridge_baseline->tabs", "is", null);
-          if (filterByClient) q = q.in("client_id", clientIds);
-          return q;
-        },
-        "client_id",
-        "relational bridge baseline"
-      )
-      : Promise.resolve({ data: [], error: null }),
     checkPhase6fBaselineTableSchemaStatus().then((s6f) =>
       s6f.schemaReady
         ? fetchPagedQuery_(
@@ -310,7 +229,6 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
 
   if (finRes.error) throw new Error(`verifyZeroGridReadiness financials query failed: ${finRes.error.message}`);
   if (syncRes.error) throw new Error(`verifyZeroGridReadiness sync configs query failed: ${syncRes.error.message}`);
-  if (relBaselineRes.error) throw new Error(`verifyZeroGridReadiness relational bridge baseline query failed: ${relBaselineRes.error.message}`);
 
   const bpRows = [];
   const tkiSet = new Set((tkiRes?.data || []).map((r) => r.client_id).filter(Boolean));
@@ -319,7 +237,6 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
   const gridMetaRows = [];
   const bridgeRows = [];
   const relBaselineSet = new Set([
-    ...(relBaselineRes.data || []).map((r) => r.client_id).filter(Boolean),
     ...(dedicatedBaselineRes.data || []).map((r) => r.client_id).filter(Boolean),
   ]);
 
@@ -340,36 +257,11 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
 
   for (const c of clients || []) {
     const blockers = [];
-    const checkEq = (field, expected) => {
-      const actual = String(c[field] || c.metadata?.[field] || "").trim().toLowerCase();
-      if (actual !== expected) blockers.push(`${field}=${actual || "unset"} (expected ${expected})`);
-    };
-
-    checkEq("client_mode", "supabase");
-    checkEq("master_mode", "supabase");
-    checkEq("jobs_mode", "relational");
-    checkEq("jobs_read_mode", "relational");
-    checkEq("inputs_mode", "relational");
-    checkEq("inputs_read_mode", "relational");
-    checkEq("master_ingestion_mode", "relational");
-    checkEq("master_read_mode", "relational");
-    checkEq("recon_mode", "relational");
-    checkEq("recon_read_mode", "relational");
-    checkEq("financials_mode", "relational");
-    checkEq("financials_read_mode", "relational");
-    checkEq("client_compute_mode", "native");
-    checkEq("master_compute_mode", "native");
-    checkEq("connector_pull_mode", "native");
-    checkEq("sync_orchestrator_mode", "native");
-
-    const phase9CalcMode = String(c.phase9_calc_mode || c.metadata?.phase9_calc_mode || "blueprint_ast")
-      .trim()
-      .toLowerCase();
-    const isPureRel = phase9CalcMode === "pure_relational";
+    const phase9CalcMode = "pure_relational";
+    const isPureRel = true;
     const bpCount = bpCountByClient.get(c.id) || 0;
     const hasTenantKeyInfo = tkiSet.has(c.id);
     if (!hasTenantKeyInfo) blockers.push("missing tenant_key_info");
-    if (!isPureRel) blockers.push(`phase9_calc_mode=${phase9CalcMode} (expected pure_relational)`);
     if (!finSet.has(c.id)) blockers.push("missing pulse_financial_configs");
     const syncCfg = syncByClientId.get(c.id);
     if (!syncCfg) {
@@ -382,7 +274,7 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
     const hasRelationalBaseline = relBaselineSet.has(c.id);
     const bridgeMode = String(c.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
     if (schema.schemaReady && (hasGridBaseline || bridgeMode !== "off") && !hasRelationalBaseline) {
-      blockers.push("SheetBridgeBaseline not yet migrated to pulse_master_sync_configs");
+      blockers.push("SheetBridgeBaseline not yet migrated to pulse_sheet_bridge_baselines");
     }
 
     const remainingGridRows = gridCountByName.get(c.client_name) || 0;
@@ -396,8 +288,8 @@ export async function verifyZeroGridReadiness({ clientName = null } = {}) {
       phase9CalcMode,
       hasTenantKeyInfo,
       blueprintRetired: isPureRel && bpCount === 0,
-      gridStorageRetired: Boolean(c.grid_storage_retired),
-      gridRetiredAt: c.grid_retired_at || null,
+      gridStorageRetired: true,
+      gridRetiredAt: c.metadata?.grid_retirement_state?.retiredAt || null,
       blueprintTabsCount: bpCount,
       hasRelationalBaseline,
       hasLegacyGridBaseline: hasGridBaseline,
@@ -500,13 +392,11 @@ export async function retireClientGridStorage(
   const { error: upErr } = await supabase
     .from("clients")
     .update({
-      grid_storage_retired: true,
-      grid_retired_at: nowIso,
       metadata: nextMeta,
     })
     .eq("id", target.clientId);
   if (upErr) {
-    throw new Error(`Failed setting grid_storage_retired for ${target.clientName}: ${upErr.message}`);
+    throw new Error(`Failed setting grid_retirement_state for ${target.clientName}: ${upErr.message}`);
   }
 
   const [
@@ -569,64 +459,15 @@ export async function retireAllClientsGridStorage({
 }
 
 export async function migrateSheetBridgeBaselinesToDedicatedTable({
-  clientName = null,
   dryRun = true,
 } = {}) {
-  const supabase = getSupabaseAdmin();
-  if (!supabase) throw new Error("Supabase admin client not configured.");
-  const isDryRun = dryRun !== false;
-  const s6f = await checkPhase6fBaselineTableSchemaStatus({ forceRefresh: !isDryRun });
-  if (!isDryRun && !s6f.schemaReady) {
-    throw new Error("Migration 0022 must be applied in Supabase SQL Editor first.");
-  }
-
-  let q = supabase
-    .from("pulse_master_sync_configs")
-    .select("client_id, client_name, sheet_bridge_baseline, updated_at")
-    .not("sheet_bridge_baseline", "is", null)
-    .order("client_name", { ascending: true });
-  if (clientName) {
-    q = q.ilike("client_name", escapeIlikeExact(String(clientName).trim()));
-  }
-  const { data: cfgRows, error } = await q;
-  if (error) throw new Error(`Failed reading legacy sync config baselines: ${error.message}`);
-
-  const results = [];
-  let migratedCount = 0;
-  for (const row of cfgRows || []) {
-    const baseline = row.sheet_bridge_baseline && typeof row.sheet_bridge_baseline === "object" ? row.sheet_bridge_baseline : {};
-    const tabs = baseline.tabs && typeof baseline.tabs === "object" ? baseline.tabs : {};
-    const tabCount = Object.keys(tabs).length;
-    if (isDryRun) {
-      results.push({ clientName: row.client_name, status: "would_migrate", tabCount });
-      continue;
-    }
-    const { error: upErr } = await supabase.from("pulse_sheet_bridge_baselines").upsert(
-      {
-        client_id: row.client_id,
-        client_name: row.client_name,
-        drive_version: String(baseline.driveVersion || ""),
-        note_bounds_version: Number(baseline.noteBoundsVersion || 2),
-        tabs,
-        updated_at: baseline.updatedAt || row.updated_at || new Date().toISOString(),
-      },
-      { onConflict: "client_id" }
-    );
-    if (upErr) throw new Error(`Dedicated baseline upsert failed (${row.client_name}): ${upErr.message}`);
-    const { error: clrErr } = await supabase
-      .from("pulse_master_sync_configs")
-      .update({ sheet_bridge_baseline: null })
-      .eq("client_id", row.client_id);
-    if (clrErr) throw new Error(`Legacy baseline clear failed (${row.client_name}): ${clrErr.message}`);
-    migratedCount++;
-    results.push({ clientName: row.client_name, status: "migrated", tabCount });
-  }
   return {
-    dryRun: isDryRun,
-    schemaReady: s6f.schemaReady,
-    baselinesFound: (cfgRows || []).length,
-    migratedCount,
-    results,
+    dryRun: dryRun !== false,
+    retired: true,
+    schemaReady: true,
+    baselinesFound: 0,
+    migratedCount: 0,
+    results: [],
   };
 }
 
@@ -640,33 +481,14 @@ export async function verifyBlueprintRetirementReadiness({ clientName = null, on
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase admin client not configured.");
 
-  const clientCols = [
-    "id",
-    "client_name",
-    "status",
-    "client_mode",
-    "master_mode",
-    "grid_storage_retired",
-    "phase8_mode",
-    "phase9_calc_mode",
-    "metadata",
-  ].join(", ");
-
-  let clientQuery = supabase.from("clients").select(clientCols).order("client_name", { ascending: true });
+  let clientQuery = supabase
+    .from("clients")
+    .select("id, client_name, status, metadata")
+    .order("client_name", { ascending: true });
   if (clientName) {
     clientQuery = clientQuery.ilike("client_name", escapeIlikeExact(String(clientName).trim()));
   }
-  let { data: rawClients, error: cErr } = await clientQuery;
-  if (cErr && /phase9_calc_mode|phase8_mode|grid_storage_retired/i.test(String(cErr.message || ""))) {
-    let fallbackQuery = supabase
-      .from("clients")
-      .select("id, client_name, status, client_mode, master_mode, metadata")
-      .order("client_name", { ascending: true });
-    if (clientName) {
-      fallbackQuery = fallbackQuery.ilike("client_name", escapeIlikeExact(String(clientName).trim()));
-    }
-    ({ data: rawClients, error: cErr } = await fallbackQuery);
-  }
+  const { data: rawClients, error: cErr } = await clientQuery;
   if (cErr) throw new Error(`verifyBlueprintRetirementReadiness clients query failed: ${cErr.message}`);
 
   const clients = (rawClients || []).filter((c) => {
@@ -737,20 +559,14 @@ export async function verifyBlueprintRetirementReadiness({ clientName = null, on
 
   for (const c of clients) {
     const blockers = [];
-    const clientMode = String(c.client_mode || c.metadata?.client_mode || "").trim().toLowerCase();
-    const masterMode = String(c.master_mode || c.metadata?.master_mode || "").trim().toLowerCase();
-    const phase8Mode = String(c.phase8_mode || c.metadata?.phase8_mode || "legacy_hybrid").trim().toLowerCase();
-    const phase9CalcMode = String(c.phase9_calc_mode || c.metadata?.phase9_calc_mode || "blueprint_ast").trim().toLowerCase();
-    const gridRetired = Boolean(c.grid_storage_retired);
+    const clientMode = "supabase";
+    const masterMode = "supabase";
+    const phase8Mode = "pure_relational";
+    const phase9CalcMode = "pure_relational";
+    const gridRetired = true;
     const bridgeMode = String(c.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
     const burnInBridgeActive = bridgeMode === "live" || bridgeMode === "dry_run";
     if (burnInBridgeActive) burnInBridgeActiveCount++;
-
-    if (clientMode !== "supabase") blockers.push(`client_mode=${clientMode || "unset"} (expected supabase)`);
-    if (masterMode !== "supabase") blockers.push(`master_mode=${masterMode || "unset"} (expected supabase)`);
-    if (!gridRetired) blockers.push("grid_storage_retired is false");
-    if (phase8Mode !== "pure_relational") blockers.push(`phase8_mode=${phase8Mode} (expected pure_relational)`);
-    if (phase9CalcMode !== "pure_relational") blockers.push(`phase9_calc_mode=${phase9CalcMode} (expected pure_relational)`);
 
     const tki = tkiByClient.get(c.id);
     if (!tki) {

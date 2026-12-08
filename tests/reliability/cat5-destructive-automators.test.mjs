@@ -9,7 +9,7 @@ import {
   buildFormulaWipeZoneFixture,
 } from "./fixtures/format-v2-snapshots.mjs";
 
-const { NativeGridTab } = await import("../../services/nativeGridWorkspace.js");
+const { NativeGridTab } = await import("./helpers/nativeGridWorkspace.mjs");
 const {
   invalidateMasterEngineCache,
   resolveSupabaseSheetContext,
@@ -21,20 +21,20 @@ const {
   evaluateAuditAllOutgoingsGaps_,
   evaluatePushExpDetails_,
   evaluateUpdateOverdueExpensesInOutgoings_,
-} = await import("../../services/nativeExpenseAutomatorService.js");
-const {
-  computeExpenseTransactionBreakdownEdits_,
-  computePushOutgoingsGridEdits_,
-  computePullOutgoingsNotesGrid_,
   computeQuarantineUnmappedPLCategories_,
-  syncExpenseTransactionBreakdownDirect,
-} = await import("../../services/nativeOutgoingsSyncService.js");
-const {
   detectCollapsedConfirmedInvoiceFormulas_,
   detectCollapsedInvoiceInputs_,
   evaluateProcessRetainerAudit_,
   evaluateAuditInvoiceGaps_,
-} = await import("../../services/nativeInvoiceAutomatorService.js");
+  evaluateUpdateCheckedRows_,
+  evaluateProcessInstantConfirmedJobs_,
+} = await import("./helpers/legacyGridAutomatorEvaluators.mjs");
+const {
+  computeExpenseTransactionBreakdownEdits_,
+  computePushOutgoingsGridEdits_,
+  computePullOutgoingsNotesGrid_,
+  syncExpenseTransactionBreakdownDirect,
+} = await import("../../services/nativeOutgoingsSyncService.js");
 const {
   updateNativeSingleMonthPL,
   pullNativeAccountingInvoices,
@@ -45,10 +45,6 @@ const {
   reconcileSpreadsheetBridgeRows_,
   pullNativeCrmDeals,
 } = await import("../../services/nativeCrmPullService.js");
-const {
-  evaluateUpdateCheckedRows_,
-  evaluateProcessInstantConfirmedJobs_,
-} = await import("../../services/nativeCrmAutomatorService.js");
 
 function makeKeyInfoTab(clientName = "Client Cat5") {
   const vals = Array.from({ length: 40 }, () => new Array(30).fill(""));

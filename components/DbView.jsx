@@ -2517,36 +2517,6 @@ export default function DbView({
     });
   };
 
-  const handleClearPausedMirrors = () => {
-    if (
-      typeof window !== "undefined" &&
-      !window.confirm(
-        "Clear stale historical rows from the 14 paused write-only SQL mirror tables across Supabase? Live workbook grids, client data, and alert memory are unaffected."
-      )
-    ) {
-      return;
-    }
-    runTrackedOperation("clear_paused_mirrors", "Clearing paused SQL mirror tables...", async () => {
-      const res = await fetch("/api/pma/master-engine", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "clear_paused_mirrors",
-          clientName: activeClientName,
-          automationCommanderSheetId,
-        }),
-      });
-      const data = await res.json();
-      if (!data.success) throw new Error(data.error || "Could not clear paused SQL mirror tables.");
-      if (data.status) setStage2Data(data.status);
-      const s = data.summary || {};
-      return {
-        type: "success",
-        text: `Cleared ${Number(s.totalDeleted || 0).toLocaleString()} historical row(s) across the 14 paused SQL mirror tables.`,
-      };
-    });
-  };
-
   const handleSetClockEnabled = (enabled) => {
     const schedLabel = formatCronScheduleLabel(stage2Data?.clockStatus?.schedule).adjective;
     runTrackedOperation(
@@ -2728,8 +2698,8 @@ export default function DbView({
         String(selectedClient || "").trim().toUpperCase()
     ) || null;
   const activeClientName = activeClientObj?.client_name || selectedClient || "APPTEST";
-  const activeClientMode = activeClientObj?.master_mode || "sheet";
-  const activeClientPortalMode = activeClientObj?.client_mode || "sheet";
+  const activeClientMode = activeClientObj?.master_mode || "supabase";
+  const activeClientPortalMode = activeClientObj?.client_mode || "supabase";
   const activeSheetBridgeMode = activeClientObj?.sheetBridgeMode || "off";
   const activeSheetBridgeState = activeClientObj?.sheetBridgeState || null;
   const hasRealMasterSheet = activeClientObj ? activeClientObj.hasRealMasterSheet !== false : true;
@@ -2753,16 +2723,16 @@ export default function DbView({
   const reconMonthTabs = sortReconMonthTabsDescending(stage2Data?.availableTabs?.recon || []);
   const hasReconVirtualTabs = reconMonthTabs.length > 0;
 
-  const supabaseEngineClientsCount = allClients.filter((c) => c.master_mode === "supabase").length;
-  const supabasePortalClientsCount = allClients.filter((c) => c.client_mode === "supabase").length;
+  const supabaseEngineClientsCount = allClients.filter((c) => (c.master_mode || "supabase") === "supabase").length;
+  const supabasePortalClientsCount = allClients.filter((c) => (c.client_mode || "supabase") === "supabase").length;
   const migratedClientsCount = allClients.filter(
     (c) => (c.masterTabCount || 0) + (c.reconTabCount || 0) + (c.clientTabCount || 0) > 0
   ).length;
   const bridgedLiveClientsCount = allClients.filter(
-    (c) => c.client_mode === "supabase" && (c.sheetBridgeMode === "live" || c.sheetBridgeMode === "dry_run")
+    (c) => (c.client_mode || "supabase") === "supabase" && (c.sheetBridgeMode === "live" || c.sheetBridgeMode === "dry_run")
   ).length;
   const bridgeErrorClientsCount = allClients.filter(
-    (c) => c.client_mode === "supabase" && c.sheetBridgeMode && c.sheetBridgeMode !== "off" && c.sheetBridgeState?.lastError
+    (c) => (c.client_mode || "supabase") === "supabase" && c.sheetBridgeMode && c.sheetBridgeMode !== "off" && c.sheetBridgeState?.lastError
   ).length;
 
   const getEffectiveClientStatus = (c) =>
@@ -2772,14 +2742,7 @@ export default function DbView({
 
   const activeOverviewClients = allClients.filter((c) => !isArchivedOrSuspendedClient(c));
   const hiddenArchivedSuspendedCount = allClients.length - activeOverviewClients.length;
-  const activeMigratedOverviewClients = activeOverviewClients.filter(
-    (c) =>
-      c.master_mode === "supabase" ||
-      c.client_mode === "supabase" ||
-      (c.masterTabCount || 0) + (c.reconTabCount || 0) + (c.clientTabCount || 0) > 0 ||
-      String(c.client_name || "").trim().toUpperCase() ===
-      String(activeClientName || "").trim().toUpperCase()
-  );
+  const activeMigratedOverviewClients = activeOverviewClients;
 
   const visibleOverviewClients =
     overviewClientFilter === "all"
@@ -2984,7 +2947,7 @@ export default function DbView({
               }}
             >
               {allClients.map((c) => {
-                const modeTag = c.master_mode === "supabase" ? "Supabase engine" : "Google Sheets";
+                const modeTag = "Supabase engine";
                 const tabsCount = (c.masterTabCount || 0) + (c.reconTabCount || 0);
                 const migTag = tabsCount > 0 ? ` · ${tabsCount} tabs` : "";
                 return (
@@ -3437,26 +3400,6 @@ export default function DbView({
                     ? `Backfilling (${activeClientName})...`
                     : `Backfill SQL mirror tables (${activeClientName})`}
                 </span>
-              </button>
-              <button
-                type="button"
-                disabled={!s2Ready || isBusy}
-                onClick={handleClearPausedMirrors}
-                style={{
-                  ...actionBtnBase,
-                  background:
-                    activeOp?.key === "clear_paused_mirrors"
-                      ? "#fef2f2"
-                      : !s2Ready
-                        ? "#f3f4f6"
-                        : "#fff5f5",
-                  borderColor: activeOp?.key === "clear_paused_mirrors" ? "#f87171" : "#fecaca",
-                  color: !s2Ready ? "#9ca3af" : "#b91c1c",
-                  cursor: !s2Ready ? "not-allowed" : isBusy ? "wait" : "pointer",
-                }}
-              >
-                {activeOp?.key === "clear_paused_mirrors" && <Spinner size={11} color="#b91c1c" style={{ marginRight: 0 }} />}
-                <span>{activeOp?.key === "clear_paused_mirrors" ? "Clearing..." : "Clear paused SQL mirror tables"}</span>
               </button>
             </div>
           </div>

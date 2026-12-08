@@ -538,12 +538,9 @@ async function resolveClientRowAndSiblings_({
 
   if (sbCtx?.clientId && (sbCtx.masterReadMode === "relational" || sbCtx.stage1ReadMode === "pure_entity" || cleanExpUuid || cleanAcctDcId) && supabase) {
     try {
-      const cfgRes = await supabase
-        .from("pulse_master_sync_configs")
-        .select("master_key_info_grid")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle();
-      accountingTool = String(cfgRes?.data?.master_key_info_grid?.[3]?.[16] || "").trim();
+      const { loadTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+      const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+      accountingTool = String(tki?.accounting_tool || "").trim();
     } catch { }
 
     let resolvedExpId = cleanExpId;

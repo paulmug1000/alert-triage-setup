@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 
-const { NativeGridTab } = await import("../../services/nativeGridWorkspace.js");
+const { NativeGridTab } = await import("./helpers/nativeGridWorkspace.mjs");
 const {
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
@@ -16,13 +16,11 @@ const {
   evaluateUpdateStaleUnsentInvoices_,
   evaluateUpdateOverdueInvoicesInConfirmed_,
   evaluatePushInvDetailsToConfirmed_,
-} = await import("../../services/nativeInvoiceAutomatorService.js");
-const {
   runExpenseSheetAudit_,
   evaluateUpdateStaleExpensesInConfirmed_,
   evaluateUpdateOverdueExpensesInOutgoings_,
   evaluatePushExpDetails_,
-} = await import("../../services/nativeExpenseAutomatorService.js");
+} = await import("./helpers/legacyGridAutomatorEvaluators.mjs");
 const {
   extractStaleAlertSlotKey_,
   calendarDaysElapsedUk_,

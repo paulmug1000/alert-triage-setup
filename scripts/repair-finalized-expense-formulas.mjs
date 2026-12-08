@@ -136,7 +136,7 @@ try {
   for (const clientName of targetClients) {
     const { data: cl, error: clErr } = await sb
       .from("clients")
-      .select("id, client_name, client_sheet_id, master_sheet_id, phase9_calc_mode")
+      .select("id, client_name, client_sheet_id, master_sheet_id")
       .eq("client_name", clientName)
       .limit(1)
       .maybeSingle();
@@ -242,7 +242,7 @@ try {
       }
     }
 
-    console.log(`=== ${cl.client_name} (${cl.phase9_calc_mode}) ===`);
+    console.log(`=== ${cl.client_name} (pure_relational) ===`);
     if (patches.length === 0) {
       console.log("  No finalized expense formula/scalar mismatches found.\n");
       continue;

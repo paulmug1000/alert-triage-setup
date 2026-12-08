@@ -4,16 +4,18 @@ import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 
 resetOfflineHarness();
 
-const { NativeGridTab } = await import("../../services/nativeGridWorkspace.js");
+const { NativeGridTab } = await import("./helpers/nativeGridWorkspace.mjs");
 const {
   scoreClientMatch_,
   normalizeClientMatchText_,
   selectBestSlotCandidate_,
   findSlotWithTolerance_,
+} = await import("../../services/nativeInvoiceAutomatorService.js");
+const {
   evaluatePushInvDetailsToConfirmed_,
   evaluateAuditInvoiceGaps_,
   runOverflowInvoiceRematchLoop_,
-} = await import("../../services/nativeInvoiceAutomatorService.js");
+} = await import("./helpers/legacyGridAutomatorEvaluators.mjs");
 const {
   buildBaseRawMasterTabsFromBundle,
   buildMasterComparisonSeedGridsFromBundle,

@@ -699,7 +699,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
   if (!client) return null;
 
   const [clientsRes, setupRes, controlsRes] = await Promise.all([
-    client.from("clients").select("id, client_name, status, phase9_calc_mode, master_compute_mode, metadata"),
+    client.from("clients").select("id, client_name, status, metadata"),
     client.from("client_setup_state").select("client_name, setup_status"),
     (async () => {
       try {
@@ -1101,15 +1101,10 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         }
 
         // Check #10 (Post-Stage-4E): Verify pure_relational tenants have hydrated relational core tables
-        const calcMode = String(c?.phase9_calc_mode || c?.metadata?.phase9_calc_mode || "").trim().toLowerCase();
-        if (calcMode === "pure_relational" && !isTestWatchdogClient_(cName)) {
-          const isNativeMaster =
-            String(c?.master_compute_mode || c?.metadata?.master_compute_mode || "").trim().toLowerCase() === "native";
+        if (!isTestWatchdogClient_(cName)) {
           const [tkiRes, discRes] = await Promise.all([
             client.from("tenant_key_info").select("client_id").eq("client_id", c.id).maybeSingle(),
-            isNativeMaster
-              ? client.from("pulse_discrepancies").select("domain").eq("client_id", c.id).eq("side", "meta").limit(5)
-              : Promise.resolve({ data: [] }),
+            client.from("pulse_discrepancies").select("domain").eq("client_id", c.id).eq("side", "meta").limit(5),
           ]);
           const stmtTypes = new Set(stmtRows.map((r) => String(r.statement_type || "").toLowerCase()));
           if (!tkiRes?.error && !tkiRes?.data) {
@@ -1127,22 +1122,13 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
           if (vatRows.length === 0) {
             wipedFormulaIssues.push({ clientName: cName, tab: "VAT", kind: "unhydrated_relational_table" });
           }
-          if (isNativeMaster && !discRes?.error && (!Array.isArray(discRes?.data) || discRes.data.length === 0)) {
+          if (!discRes?.error && (!Array.isArray(discRes?.data) || discRes.data.length === 0)) {
             wipedFormulaIssues.push({ clientName: cName, tab: "Discrepancies", kind: "unhydrated_relational_table" });
           }
         }
     } catch (_) { }
 
-    // Master sync configs (`master_key_info_grid`)
-    try {
-      const { data: mcfgRows } = await client
-        .from("pulse_master_sync_configs")
-        .select("client_id, master_key_info_grid")
-        .eq("client_id", c.id);
-      for (const mcfg of mcfgRows || []) {
-        scanGridForCriticalErrors(cName, "MasterKeyInfo", mcfg.master_key_info_grid);
-      }
-    } catch (_) { }
+    // Relational KeyInfo presence check (`master_key_info_grid` retired)
   }
 
   const nextValue = {
@@ -1270,7 +1256,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
         .from("sync_schedules")
         .select("client_name, automation_enabled, inv_freq, crm_freq, exp_freq, last_inv_run, last_crm_run, last_exp_run, flags")
       : Promise.resolve({ data: [] }),
-    sb ? sb.from("pulse_master_sync_configs").select("client_name, data_chg_alert_grid") : Promise.resolve({ data: [] }),
+    sb ? sb.from("tenant_key_info").select("client_name, automation_config") : Promise.resolve({ data: [] }),
     sb
       ? sb
         .from("pulse_execution_logs")
@@ -1306,10 +1292,10 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     bridgeStateByClient.set(key, c?.metadata?.sheet_bridge_state || null);
   }
 
-  const dcaByName = new Map();
+  const tkiFreqsByName = new Map();
   for (const row of masterCfgRes?.data || []) {
-    if (row?.client_name && Array.isArray(row.data_chg_alert_grid) && row.data_chg_alert_grid.length > 0) {
-      dcaByName.set(String(row.client_name).trim().toLowerCase(), row.data_chg_alert_grid);
+    if (row?.client_name && row.automation_config?.frequencies && typeof row.automation_config.frequencies === "object") {
+      tkiFreqsByName.set(String(row.client_name).trim().toLowerCase(), row.automation_config.frequencies);
     }
   }
 
@@ -1443,11 +1429,11 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
         s?.flags?.auto_paused_seqs && typeof s.flags.auto_paused_seqs === "object"
           ? s.flags.auto_paused_seqs
           : {};
-      const dcaGrid = dcaByName.get(key) || null;
+      const tkiFreqs = tkiFreqsByName.get(key) || null;
       const pairs = [
-        ["invoice", "Invoices", String(dcaGrid?.[1]?.[24] ?? "").trim() || s.inv_freq, s.last_inv_run],
-        ["crm", "CRM", String(dcaGrid?.[2]?.[24] ?? "").trim() || s.crm_freq, s.last_crm_run],
-        ["expense", "Expenses", String(dcaGrid?.[3]?.[24] ?? "").trim() || s.exp_freq, s.last_exp_run],
+        ["invoice", "Invoices", String(tkiFreqs?.invoices ?? "").trim() || s.inv_freq, s.last_inv_run],
+        ["crm", "CRM", String(tkiFreqs?.crm ?? "").trim() || s.crm_freq, s.last_crm_run],
+        ["expense", "Expenses", String(tkiFreqs?.expenses ?? "").trim() || s.exp_freq, s.last_exp_run],
       ];
       for (const [seqKey, label, freqVal, lastIso] of pairs) {
         const pausedInfo = autoPausedMap?.[seqKey];

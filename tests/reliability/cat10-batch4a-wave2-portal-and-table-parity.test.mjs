@@ -192,17 +192,16 @@ test("Cat10.2 (C3, C4, C5, H3, H4): savePortalJobDirect CRM guard, cross-tab str
   f.tables.clients[0].metadata.relational_jobs_state.tabHeaders.Confirmed = makeJobCostingHeaders(false);
   f.tables.clients[0].metadata.relational_jobs_state.tabHeaders.Pipeline = makeJobCostingHeaders(true);
   f.tables.tenant_key_info[0].job_costing_style = "JobCosting";
-  f.tables.pulse_financial_configs[0].client_key_info_grid[7][16] = "HubSpot";
-  f.tables.pulse_financial_configs[0].client_key_info_grid[8][16] = "Pipeline";
-
-  const dcaGrid = Array.from({ length: 110 }, () => []);
-  dcaGrid[51] = ["", 45]; // DataChgAlert!B52 = 45 days defaultDaysToPay
+  f.tables.tenant_key_info[0].crm_tool = "HubSpot";
+  f.tables.tenant_key_info[0].crm_drives = "Pipeline";
+  f.tables.tenant_key_info[0].automation_config = {
+    ...(f.tables.tenant_key_info[0].automation_config || {}),
+    invoices: { ...(f.tables.tenant_key_info[0].automation_config?.invoices || {}), defaultDaysToPay: "45" },
+  };
   f.tables.pulse_master_sync_configs = [
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      data_chg_alert_grid: dcaGrid,
-      master_key_info_grid: [],
     },
   ];
 

@@ -1293,26 +1293,13 @@ export async function refreshAccountingCatalogSource({
 
     let keyInfoGrid = [];
     let dcaGrid = [];
-    if (sb && supaCtx?.masterComputeMode === "native" && supaCtx?.clientId) {
-      const { data: cfg } = await sb
-        .from("pulse_master_sync_configs")
-        .select("master_key_info_grid, data_chg_alert_grid")
-        .eq("client_id", supaCtx.clientId)
-        .maybeSingle();
-      if (Array.isArray(cfg?.master_key_info_grid) && cfg.master_key_info_grid.length > 0) {
-        keyInfoGrid = cfg.master_key_info_grid;
-      }
-      if (Array.isArray(cfg?.data_chg_alert_grid) && cfg.data_chg_alert_grid.length > 0) {
-        dcaGrid = cfg.data_chg_alert_grid;
-      }
-    }
-    if (sb && supaCtx?.clientId && (keyInfoGrid.length === 0 || dcaGrid.length === 0)) {
-      const { loadMasterContextTabFromConfig } = await import("./nativeMasterComparisonService.js");
-      if (keyInfoGrid.length === 0) {
-        keyInfoGrid = (await loadMasterContextTabFromConfig(supaCtx, "KeyInfo")) || [];
-      }
-      if (dcaGrid.length === 0) {
-        dcaGrid = (await loadMasterContextTabFromConfig(supaCtx, "DataChgAlert")) || [];
+    if (sb && supaCtx?.clientId) {
+      const { loadTenantKeyInfo, patchMasterGridsFromTenantKeyInfo } = await import("./tenantKeyInfoService.js");
+      const tki = await loadTenantKeyInfo(supaCtx.clientId, { supabase: sb }).catch(() => null);
+      if (tki) {
+        const patched = patchMasterGridsFromTenantKeyInfo(tki, {});
+        keyInfoGrid = patched?.masterKeyInfoGrid || [];
+        dcaGrid = patched?.dataChgAlertGrid || [];
       }
     }
 

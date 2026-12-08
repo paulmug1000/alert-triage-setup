@@ -20,8 +20,10 @@
  */
 
 import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
+import { acquireSequenceLock, releaseSequenceLock } from "./sequenceLockService.js";
 import { auditInvoiceGapsOnRepo } from "./pureInvoiceAutomatorService.js";
 import { auditAllOutgoingsGapsOnRepo } from "./pureExpenseAutomatorService.js";
+import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
 import {
   buildCanonicalJobTabHeaderRow,
   buildPhase8PlacedJobsList_,
@@ -2482,8 +2484,7 @@ export async function runPureCrmSequenceDirect(
 
   let masterBundle = repo.masterBundle;
   const cfg = masterBundle?.config || {};
-  const keyInfoGrid = cloneGrid_(cfg.master_key_info_grid || []);
-  const alertGrid = cloneGrid_(cfg.data_chg_alert_grid || []);
+  const { keyInfoGrid, alertGrid, tki } = resolvePureAutomatorConfig(repo, { domain: "crm" });
   const kiAcc = makeGridAdapter_(keyInfoGrid);
   const alertAcc = makeGridAdapter_(alertGrid);
 
@@ -2507,11 +2508,11 @@ export async function runPureCrmSequenceDirect(
     userEmail === "system@cron" ||
     String(userEmail).startsWith("System (");
 
-  // Lock DataChgAlert!H4 = "YES", I4 = nowDate
+  // Lock sequence_locks.crm in sync_schedules.flags
   alertAcc.setCell(4, 8, "YES");
   alertAcc.setCell(4, 9, nowDate);
-  if (!dryRun) {
-    await syncMasterContextGridsToConfig(ctx, { DataChgAlert: alertGrid }).catch(() => {});
+  if (!dryRun && ctx?.clientId) {
+    await acquireSequenceLock(ctx, "crm", nowDate).catch(() => { });
   }
 
   let workingCrmCompGrid = cloneGrid_(buildMasterComparisonSeedGridsFromBundle(masterBundle).CRMComp || []);
@@ -2577,6 +2578,7 @@ export async function runPureCrmSequenceDirect(
         : await pullNativeCrmDeals(ctx, {
             persistToDb: !dryRun,
             skipComparisonRecompute: true,
+            tki: tki || repo.tenantKeyInfo || null,
             keyInfoOverride: keyInfoGrid,
             existingGridOverride: prePullDataFromCrmGrid,
             ...(overrideProps ? { scriptPropsOverride: overrideProps } : {}),
@@ -2639,12 +2641,6 @@ export async function runPureCrmSequenceDirect(
         invalidateClientRelationalMasterCache(ctx.clientName);
         masterBundle = await preloadClientRelationalMasterBundle(ctx, { source: "db", tables: ["crmDeals"] });
         repo.masterBundle = masterBundle;
-        const refreshedAlertGrid = masterBundle?.config?.data_chg_alert_grid;
-        if (Array.isArray(refreshedAlertGrid) && refreshedAlertGrid.length > 0) {
-          for (let r = 0; r < refreshedAlertGrid.length; r++) {
-            alertGrid[r] = [...refreshedAlertGrid[r]];
-          }
-        }
       }
 
       const freshDataFromCrmGrid = Array.isArray(pullRes?.nextGrid)
@@ -2670,9 +2666,10 @@ export async function runPureCrmSequenceDirect(
       }
 
       const postPullScriptProps = masterBundle?.config?.script_properties || cfg.script_properties || {};
-      const closedMonthsMeta = await loadClientClosedMonthsMeta(ctx, { keyInfoGrid }).catch(() => null);
+      const closedMonthsMeta = await loadClientClosedMonthsMeta(ctx, { tki: tki || repo.tenantKeyInfo || null, keyInfoGrid }).catch(() => null);
       const crmSanitizerContext = {
         ...extractCrmSanitizerTenantConfig({
+          tki: tki || repo.tenantKeyInfo || null,
           keyInfoGrid,
           dataChgAlertGrid: alertGrid,
           todaySerial: todaySerialLondon(nowDate),
@@ -3092,8 +3089,10 @@ export async function runPureCrmSequenceDirect(
     alertAcc.setCell(4, 8, "NO");                 // H4
 
     if (!dryRun) {
+      if (ctx?.clientId) {
+        await releaseSequenceLock(ctx, "crm", nowDate).catch(() => { });
+      }
       await syncMasterContextGridsToConfig(ctx, {
-        DataChgAlert: alertGrid,
         CRMList: workingCrmListGrid,
         CRMComp: workingCrmCompGrid,
       }).catch(() => {});
@@ -3131,5 +3130,6 @@ export async function runPureCrmSequenceDirect(
     dcaGrid: alertGrid,
     keyInfoGrid,
     crmListGrid: workingCrmListGrid,
+    tki: tki || repo.tenantKeyInfo || null,
   };
 }

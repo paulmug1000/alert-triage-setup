@@ -1181,22 +1181,22 @@ export async function applyCategoryMappings({ clientName, masterSheetId, mapping
   const unwrappedId = unwrapSheetId(String(masterSheetId).trim());
   const cleanMasterId = extractSheetIdFromUrl(unwrappedId) || unwrappedId;
 
-  // Strip empty/duplicate values and truncate to max slice lengths
-  const cleanSlice = (arr, maxLen) => {
+  // Strip empty/duplicate values with pure-relational 500-item bound per bucket
+  const cleanSlice = (arr, maxLen = 500) => {
     const list = Array.isArray(arr) ? arr.map(v => String(v || "").trim()).filter(Boolean) : [];
     return list.slice(0, maxLen);
   };
 
   const payloadMappings = {
-    revenue: cleanSlice(mappings.revenue, 16),
-    cosStaffCosts: cleanSlice(mappings.cosStaffCosts, 10),
-    nonCosStaffCosts: cleanSlice(mappings.nonCosStaffCosts, 9),
-    corporationTax: cleanSlice(mappings.corporationTax, 3),
-    depreciation: cleanSlice(mappings.depreciation, 3),
-    otherCostOfSale: cleanSlice(mappings.otherCostOfSale, 20),
-    nonOperatingIncome: cleanSlice(mappings.nonOperatingIncome, 13),
-    nonOperatingExpenses: cleanSlice(mappings.nonOperatingExpenses, 10),
-    ignore: cleanSlice(mappings.ignore, 53)
+    revenue: cleanSlice(mappings.revenue, 500),
+    cosStaffCosts: cleanSlice(mappings.cosStaffCosts, 500),
+    nonCosStaffCosts: cleanSlice(mappings.nonCosStaffCosts, 500),
+    corporationTax: cleanSlice(mappings.corporationTax, 500),
+    depreciation: cleanSlice(mappings.depreciation, 500),
+    otherCostOfSale: cleanSlice(mappings.otherCostOfSale, 500),
+    nonOperatingIncome: cleanSlice(mappings.nonOperatingIncome, 500),
+    nonOperatingExpenses: cleanSlice(mappings.nonOperatingExpenses, 500),
+    ignore: cleanSlice(mappings.ignore, 500)
   };
 
   await saveClientSettings({

@@ -511,18 +511,11 @@ export async function createClientSnapshot({
 
   await ensureBackupBucket_(sb);
 
-  let clientResp = await sb
+  const clientResp = await sb
     .from("clients")
-    .select("id, client_name, normalized_key, status, master_mode, client_mode, client_compute_mode, master_compute_mode, connector_pull_mode, sync_orchestrator_mode, grid_storage_retired, metadata")
+    .select("id, client_name, normalized_key, status, metadata")
     .ilike("client_name", escapeIlikeExact(cleanClient))
     .maybeSingle();
-  if (clientResp.error && /grid_storage_retired|sync_orchestrator_mode|42703/i.test(String(clientResp.error.message || ""))) {
-    clientResp = await sb
-      .from("clients")
-      .select("id, client_name, normalized_key, status, master_mode, client_mode, client_compute_mode, master_compute_mode, connector_pull_mode, metadata")
-      .ilike("client_name", escapeIlikeExact(cleanClient))
-      .maybeSingle();
-  }
   const [{ data: clientRow }, { data: keyInfoRow }] = [
     clientResp,
     await sb
@@ -533,12 +526,7 @@ export async function createClientSnapshot({
   ];
 
   const canonicalName = clientRow?.client_name || keyInfoRow?.client_name || cleanClient;
-  const isNativeClient =
-    Boolean(clientRow?.id) &&
-    (Boolean(clientRow?.grid_storage_retired) ||
-      (String(clientRow?.client_compute_mode || clientRow?.metadata?.client_compute_mode || "").toLowerCase() === "native" &&
-        String(clientRow?.master_compute_mode || clientRow?.metadata?.master_compute_mode || "").toLowerCase() === "native" &&
-        String(clientRow?.sync_orchestrator_mode || clientRow?.metadata?.sync_orchestrator_mode || "").toLowerCase() === "native"));
+  const isNativeClient = Boolean(clientRow?.id);
 
   const nowIso = new Date().toISOString();
   const snapshotId = `snap_${Date.now()}_${randomUUID().slice(0, 8)}`;
@@ -853,7 +841,7 @@ export async function restoreClientSnapshot({
 
   const { data: cfgRow } = await sb
     .from("clients")
-    .select("id, client_name, grid_storage_retired, client_sheet_id, master_sheet_id, metadata")
+    .select("id, client_name, client_sheet_id, master_sheet_id, metadata")
     .ilike("client_name", escapeIlikeExact(targetClientName))
     .maybeSingle();
 
@@ -1402,16 +1390,14 @@ export async function runDailyAutoBackupSweep({
     for (let from = 0; ; from += 1000) {
       const { data: cPage, error: cErr } = await sb
         .from("clients")
-        .select("id, client_name, status, client_mode, master_mode, metadata")
+        .select("id, client_name, status, metadata")
         .order("id", { ascending: true })
         .range(from, from + 999);
       if (cErr || !Array.isArray(cPage) || cPage.length === 0) break;
       for (const c of cPage) {
         const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
         if (st === "archived" || !c.client_name) continue;
-        if (c.client_mode === "supabase" || c.master_mode === "supabase") {
-          activeSupaNames.push(String(c.client_name).trim());
-        }
+        activeSupaNames.push(String(c.client_name).trim());
       }
       if (cPage.length < 1000) break;
     }

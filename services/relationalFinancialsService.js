@@ -31,6 +31,7 @@ import {
   buildPortalPerformanceFromGrids,
 } from "./portalDataService.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
+import { loadTenantKeyInfo, projectTenantKeyInfoToClientKeyInfoGrid } from "./tenantKeyInfoService.js";
 
 export const PHASE5_FINANCIAL_TABS = [
   "Calcs",
@@ -40,7 +41,6 @@ export const PHASE5_FINANCIAL_TABS = [
   "GPbyPL",
   "VAT",
   "Cash",
-  "ErrorCheck",
   "KeyInfo",
 ];
 
@@ -236,9 +236,7 @@ export function parseClientFinancialsFromTabRecords({
   const cashflowRows = [];
   const tabMeta = {};
   const formulaBlueprints = {};
-  let clientKeyInfoGrid = [];
   let clientKeyInfoNotes = {};
-  let errorCheckGrid = [];
 
   for (const tabName of PHASE5_FINANCIAL_TABS) {
     const rec = tabRecordsByTab[tabName];
@@ -410,19 +408,14 @@ export function parseClientFinancialsFromTabRecords({
         });
       }
     } else if (tabName === "KeyInfo") {
-      clientKeyInfoGrid = vGrid;
       clientKeyInfoNotes = cleanNotes;
-    } else if (tabName === "ErrorCheck") {
-      errorCheckGrid = vGrid;
     }
   }
 
   const configRow = {
     client_id: clientId,
     client_name: clientName,
-    client_key_info_grid: clientKeyInfoGrid,
     client_key_info_notes: clientKeyInfoNotes,
-    error_check_grid: errorCheckGrid,
     tab_meta: tabMeta,
     formula_blueprints: formulaBlueprints,
     updated_at: nowIso,
@@ -509,11 +502,12 @@ export function reconstructRelationalFinancialTabFromBundle(
       }
     }
   } else if (tabName === "KeyInfo") {
-    valuesGrid = clone2D_(cfg.client_key_info_grid || []);
-    while (valuesGrid.length < rowCount) valuesGrid.push([]);
-  } else if (tabName === "ErrorCheck") {
-    valuesGrid = clone2D_(cfg.error_check_grid || []);
-    while (valuesGrid.length < rowCount) valuesGrid.push([]);
+    if (bundle.tenantKeyInfo) {
+      valuesGrid = projectTenantKeyInfoToClientKeyInfoGrid(bundle.tenantKeyInfo);
+    } else {
+      valuesGrid = [];
+      while (valuesGrid.length < rowCount) valuesGrid.push([]);
+    }
   }
 
   const notesGrid = cleanNotesObject_(
@@ -572,7 +566,6 @@ export async function checkPhase5FinancialsSchemaStatus({ forceRefresh = false }
   }
   try {
     const checks = await Promise.all([
-      supabase.from("clients").select("financials_mode, financials_read_mode").limit(1),
       supabase.from("pulse_job_monthly_rollups").select("id, month_index, raw_row").limit(1),
       supabase.from("pulse_year0_lines").select("id, row_index, raw_row").limit(1),
       supabase.from("pulse_financial_statements").select("id, statement_type, row_index, raw_row").limit(1),
@@ -1136,16 +1129,17 @@ export async function preloadClientRelationalFinancialsBundle(
 
     const supabase = getSupabaseAdmin();
     const cfgSelect = includeFormulas
-      ? "client_id, client_name, client_key_info_grid, client_key_info_notes, error_check_grid, tab_meta, formula_blueprints, updated_at"
-      : "client_id, client_name, client_key_info_grid, client_key_info_notes, error_check_grid, tab_meta, updated_at";
+      ? "client_id, client_name, client_key_info_notes, tab_meta, formula_blueprints, updated_at"
+      : "client_id, client_name, client_key_info_notes, tab_meta, updated_at";
 
-    const [rollupRows, year0Rows, statementRows, vatRows, cashflowRows, cfgRes] = await Promise.all([
+    const [rollupRows, year0Rows, statementRows, vatRows, cashflowRows, cfgRes, tenantKeyInfo] = await Promise.all([
       fetchAllRowsByClientId_(supabase, "pulse_job_monthly_rollups", ctx.clientId, "month_index"),
       fetchAllRowsByClientId_(supabase, "pulse_year0_lines", ctx.clientId, "row_index"),
       fetchAllRowsByClientId_(supabase, "pulse_financial_statements", ctx.clientId, "row_index"),
       fetchAllRowsByClientId_(supabase, "pulse_vat_schedules", ctx.clientId, "row_index"),
       fetchAllRowsByClientId_(supabase, "pulse_cashflow_lines", ctx.clientId, "row_index"),
       supabase.from("pulse_financial_configs").select(cfgSelect).eq("client_id", ctx.clientId).maybeSingle(),
+      loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null),
     ]);
     if (cfgRes.error) throw new Error(`pulse_financial_configs query failed: ${cfgRes.error.message}`);
 
@@ -1166,12 +1160,11 @@ export async function preloadClientRelationalFinancialsBundle(
       statementRowsByType,
       vatRows,
       cashflowRows,
+      tenantKeyInfo,
       config: cfgRes.data || {
         client_id: ctx.clientId,
         client_name: ctx.clientName,
-        client_key_info_grid: [],
         client_key_info_notes: {},
-        error_check_grid: [],
         tab_meta: {},
         formula_blueprints: {},
       },
@@ -1212,43 +1205,28 @@ export async function setClientFinancialsMode(clientName, mode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: fErr } = await supabase
     .from("clients")
-    .select("id, client_name, grid_storage_retired, metadata")
+    .select("id, client_name, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (fErr || !cl) throw new Error(fErr?.message || `Client "${clientName}" not found.`);
-  if (cl.grid_storage_retired && cleanMode !== "relational") {
+  if (cleanMode !== "relational") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'relational' financials_mode.`
+      `Client "${clientName}" cannot be downgraded from 'relational' financials_mode.`
     );
   }
 
-  let latestMeta = cl.metadata || {};
-  if (cleanMode === "relational" && !cl.grid_storage_retired) {
-    await backfillClientFinancials(clientName);
-    const { data: refreshedClient, error: refreshErr } = await supabase
-      .from("clients")
-      .select("metadata")
-      .eq("id", cl.id)
-      .single();
-    if (refreshErr) {
-      throw new Error(`Failed to reload client metadata after financials backfill: ${refreshErr.message}`);
-    }
-    if (refreshedClient?.metadata && typeof refreshedClient.metadata === "object") {
-      latestMeta = refreshedClient.metadata;
-    }
-  }
-
+  const latestMeta = cl.metadata || {};
   const nextMeta = { ...latestMeta, financials_mode: cleanMode };
   const { data: upd, error: uErr } = await supabase
     .from("clients")
-    .update({ financials_mode: cleanMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id)
-    .select("id, client_name, financials_mode, financials_read_mode")
+    .select("id, client_name, metadata")
     .single();
   if (uErr) throw new Error(`Failed updating financials_mode: ${uErr.message}`);
   invalidateMasterEngineCache(clientName, "client", null, { invalidateSheetContext: true });
   invalidateClientRelationalFinancialsCache(clientName);
-  return upd;
+  return { ...upd, financials_mode: cleanMode, financials_read_mode: "relational" };
 }
 
 export async function setClientFinancialsReadMode(clientName, mode) {
@@ -1263,33 +1241,27 @@ export async function setClientFinancialsReadMode(clientName, mode) {
   const supabase = getSupabaseAdmin();
   const { data: cl, error: fErr } = await supabase
     .from("clients")
-    .select("id, client_name, financials_mode, grid_storage_retired, metadata")
+    .select("id, client_name, metadata")
     .eq("client_name", clientName)
     .maybeSingle();
   if (fErr || !cl) throw new Error(fErr?.message || `Client "${clientName}" not found.`);
-  if (cl.grid_storage_retired && cleanMode !== "relational") {
+  if (cleanMode !== "relational") {
     throw new Error(
-      `Client "${clientName}" has retired grid storage and cannot be downgraded from 'relational' financials_read_mode.`
-    );
-  }
-
-  if (cleanMode === "relational" && cl.financials_mode !== "relational") {
-    throw new Error(
-      `Switch ${clientName} to relational financial calculation mode before enabling direct SQL reads.`
+      `Client "${clientName}" cannot be downgraded from 'relational' financials_read_mode.`
     );
   }
 
   const nextMeta = { ...(cl.metadata || {}), financials_read_mode: cleanMode };
   const { data: upd, error: uErr } = await supabase
     .from("clients")
-    .update({ financials_read_mode: cleanMode, metadata: nextMeta })
+    .update({ metadata: nextMeta })
     .eq("id", cl.id)
-    .select("id, client_name, financials_mode, financials_read_mode")
+    .select("id, client_name, metadata")
     .single();
   if (uErr) throw new Error(`Failed updating financials_read_mode: ${uErr.message}`);
   invalidateMasterEngineCache(clientName, "client", null, { invalidateSheetContext: true });
   invalidateClientRelationalFinancialsCache(clientName);
-  return upd;
+  return { ...upd, financials_mode: "relational", financials_read_mode: cleanMode };
 }
 
 // ============================================================================
@@ -1389,25 +1361,14 @@ export async function verifyRelationalFinancialsParity({
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase5FinancialsSchemaStatus();
-  const cols = schema.schemaReady
-    ? "id, client_name, status, financials_mode, client_compute_mode, metadata"
-    : "id, client_name, status, metadata";
+  const cols = "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
-  let { data: clients, error } = await query;
-  if (error && String(error.message || "").includes("client_compute_mode")) {
-    let fbQuery = supabase
-      .from("clients")
-      .select(schema.schemaReady ? "id, client_name, status, financials_mode, metadata" : "id, client_name, status, metadata")
-      .order("client_name");
-    if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
-    ({ data: clients, error } = await fbQuery);
-  }
+  const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const targetClients = (clients || []).filter((cl) => {
     if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
-    if (onlyFinancialsEnabled && cl.financials_mode !== "relational") return false;
     return true;
   });
 
@@ -1419,17 +1380,14 @@ export async function verifyRelationalFinancialsParity({
         (source === "db" ||
           (source === "auto" && Boolean(cl.metadata?.relational_financials_state?.lastBackfilledAt)));
 
-      const useNativeRef = String(cl.client_compute_mode || cl.metadata?.client_compute_mode || "grid_gas") === "native";
       const [bundle, tabRecordsByTab] = await Promise.all([
         preloadClientRelationalFinancialsBundle(ctx, {
           source: canUseDb ? "db" : "in_memory",
           includeFormulas: false,
         }),
-        useNativeRef
-          ? import("./sheetBridge/sheetBridgeProjector.js").then(({ projectRelationalTabsForBridge }) =>
-            projectRelationalTabsForBridge(ctx, PHASE5_FINANCIAL_TABS)
-          )
-          : loadExpandedPhase5TabRecords_(supabase, cl.client_name, { valuesOnly: true }),
+        import("./sheetBridge/sheetBridgeProjector.js").then(({ projectRelationalTabsForBridge }) =>
+          projectRelationalTabsForBridge(ctx, PHASE5_FINANCIAL_TABS)
+        ),
       ]);
 
       let totalMismatchCount = 0;
@@ -1485,7 +1443,7 @@ export async function verifyRelationalFinancialsParity({
       return {
         clientName: cl.client_name,
         source: bundle?.source || "unknown",
-        financialsMode: cl.financials_mode || "grid",
+        financialsMode: "relational",
         tabsChecked,
         rollupMonthsCount: bundle?.rollupRows?.length || 0,
         year0LinesCount: bundle?.year0Rows?.length || 0,
@@ -1531,24 +1489,10 @@ export async function verifyRelationalFinancialsReadParity({
   if (!supabase) throw new Error("Supabase is not configured.");
 
   const schema = await checkPhase5FinancialsSchemaStatus();
-  const cols = schema.schemaReady
-    ? "id, client_name, status, financials_mode, financials_read_mode, client_compute_mode, metadata"
-    : "id, client_name, status, metadata";
+  const cols = "id, client_name, status, metadata";
   let query = supabase.from("clients").select(cols).order("client_name");
   if (clientName) query = query.eq("client_name", clientName);
-  let { data: clients, error } = await query;
-  if (error && String(error.message || "").includes("client_compute_mode")) {
-    let fbQuery = supabase
-      .from("clients")
-      .select(
-        schema.schemaReady
-          ? "id, client_name, status, financials_mode, financials_read_mode, metadata"
-          : "id, client_name, status, metadata"
-      )
-      .order("client_name");
-    if (clientName) fbQuery = fbQuery.eq("client_name", clientName);
-    ({ data: clients, error } = await fbQuery);
-  }
+  const { data: clients, error } = await query;
   if (error) throw new Error(`Failed loading clients: ${error.message}`);
 
   const checkRanges = [
@@ -1564,7 +1508,6 @@ export async function verifyRelationalFinancialsReadParity({
 
   const targetClients = (clients || []).filter((cl) => {
     if (onlyActive && !clientName && !isActiveClientRow(cl)) return false;
-    if (onlyReadEnabled && cl.financials_read_mode !== "relational") return false;
     return true;
   });
 
@@ -1576,17 +1519,14 @@ export async function verifyRelationalFinancialsReadParity({
         (source === "db" ||
           (source === "auto" && Boolean(cl.metadata?.relational_financials_state?.lastBackfilledAt)));
 
-      const useNativeRef = String(cl.client_compute_mode || cl.metadata?.client_compute_mode || "grid_gas") === "native";
       const [bundle, tabRecordsByTab] = await Promise.all([
         preloadClientRelationalFinancialsBundle(ctx, {
           source: canUseDb ? "db" : "in_memory",
           includeFormulas: false,
         }),
-        useNativeRef
-          ? import("./sheetBridge/sheetBridgeProjector.js").then(({ projectRelationalTabsForBridge }) =>
-            projectRelationalTabsForBridge(ctx, PHASE5_FINANCIAL_TABS)
-          )
-          : loadExpandedPhase5TabRecords_(supabase, cl.client_name, { valuesOnly: true }),
+        import("./sheetBridge/sheetBridgeProjector.js").then(({ projectRelationalTabsForBridge }) =>
+          projectRelationalTabsForBridge(ctx, PHASE5_FINANCIAL_TABS)
+        ),
       ]);
 
       let mismatchCount = 0;
@@ -1707,8 +1647,8 @@ export async function verifyRelationalFinancialsReadParity({
       return {
         clientName: cl.client_name,
         source: bundle?.source || "unknown",
-        financialsMode: cl.financials_mode || "grid",
-        financialsReadMode: cl.financials_read_mode || "grid",
+        financialsMode: "relational",
+        financialsReadMode: "relational",
         tabsChecked: Object.keys(reconByTab).length,
         statementLinesCount: bundle?.statementRows?.length || 0,
         cashflowLinesCount: bundle?.cashflowRows?.length || 0,

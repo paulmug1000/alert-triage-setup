@@ -161,7 +161,7 @@ export async function isSupabaseControlPlaneActive() {
  * Sets the active Control Plane source ('sheets' | 'supabase') across memory, Redis, and Supabase.
  */
 export function shouldDualWriteLegacyControlPlaneSheets() {
-  return process.env.PULSE_DUAL_WRITE_LEGACY_SHEETS === "true";
+  return false;
 }
 
 export async function setControlPlaneSource(mode, updatedBy = "Admin") {

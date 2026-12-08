@@ -584,7 +584,7 @@ export async function getYear0SetupData({ clientName, masterSheetId }) {
       loadTenantKeyInfo(sbCtx.clientId),
       supabase
         .from("pulse_master_sync_configs")
-        .select("master_year0_data_grid, master_year0_formulas_grid, year0_pl_headers, master_key_info_grid")
+        .select("master_year0_data_grid, master_year0_formulas_grid, year0_pl_headers")
         .eq("client_id", sbCtx.clientId)
         .maybeSingle(),
       supabase
@@ -604,15 +604,14 @@ export async function getYear0SetupData({ clientName, masterSheetId }) {
     auth = authRes;
     const syncCfg = syncRes?.error ? null : syncRes?.data || null;
     const y0Rows = y0Res?.error ? [] : y0Res?.data || [];
-    const mki = Array.isArray(syncCfg?.master_key_info_grid) ? syncCfg.master_key_info_grid : [];
-    rawB2 = tki?.fy_start_date || mki[1]?.[1] || "";
-    revOrInc = String(tki?.revenue_or_income_mode || mki[14]?.[1] || "Revenue").trim() || "Revenue";
-    splitDelivery = String(tki?.use_gross_profit_method || mki[15]?.[1] || "Yes").trim().toLowerCase() !== "no";
-    currency = String(tki?.primary_currency || mki[16]?.[1] || "GBP").trim() || "GBP";
-    basis = String(tki?.accounting_basis || mki[7]?.[3] || "Accrual").trim() || "Accrual";
+    rawB2 = tki?.fy_start_date || "";
+    revOrInc = String(tki?.revenue_or_income_mode || "Revenue").trim() || "Revenue";
+    splitDelivery = String(tki?.use_gross_profit_method || "Yes").trim().toLowerCase() !== "no";
+    currency = String(tki?.primary_currency || "GBP").trim() || "GBP";
+    basis = String(tki?.accounting_basis || "Accrual").trim() || "Accrual";
     clientSheetId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
-    rawSym = String(tki?.currency_symbol || mki[3]?.[3] || "").trim();
-    thousandsSeparatorRaw = String(tki?.thousands_separator || mki[4]?.[3] || "").trim();
+    rawSym = String(tki?.currency_symbol || "").trim();
+    thousandsSeparatorRaw = String(tki?.thousands_separator || "").trim();
     thresholds = kpiColourRulesTo18SlotArray(tki?.kpi_colour_rules || DEFAULT_KPI_COLOUR_RULES);
     hasYear0PL =
       (Array.isArray(y0PlRes?.data) && y0PlRes.data.length > 0) ||
@@ -863,7 +862,7 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
       loadTenantKeyInfo(sbCtx.clientId),
       supabase
         .from("pulse_master_sync_configs")
-        .select("master_key_info_grid, master_year0_data_grid")
+        .select("master_year0_data_grid")
         .eq("client_id", sbCtx.clientId)
         .maybeSingle(),
       supabase
@@ -874,7 +873,7 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
     ]);
 
     const syncCfg = syncRes?.error ? null : syncRes?.data || null;
-    const rawB2 = tki?.fy_start_date || syncCfg?.master_key_info_grid?.[1]?.[1];
+    const rawB2 = tki?.fy_start_date || null;
     const monthColumns = buildYear0MonthColumns(rawB2);
     if (monthColumns.length !== 12) {
       throw new Error("A valid start date is required in company settings before pulling Year 0 figures.");
@@ -910,13 +909,12 @@ export async function pullYear0PL({ clientName, masterSheetId }) {
       selectColsLegacy: "id, sheet_row_num",
     });
 
-    const { masterKeyInfoGrid: patchedKeyInfo } = patchMasterGridsFromTenantKeyInfo(tki || {}, {
-      masterKeyInfoGrid: syncCfg?.master_key_info_grid || [],
-    });
+    const { masterKeyInfoGrid: patchedKeyInfo } = patchMasterGridsFromTenantKeyInfo(tki || {}, {});
     const y0Rows = y0Res?.error ? [] : y0Res?.data || [];
     const year0Grid = buildYear0FullGridFromRelational_(syncCfg?.master_year0_data_grid || [], y0Rows);
     evaluateYear0Data({
       KeyInfo: patchedKeyInfo,
+      tenantKeyInfo: tki || null,
       Year0Data: year0Grid,
       Year0PLFromApp: matrix,
     });
@@ -1321,15 +1319,6 @@ export async function detectYear0Dividends({ clientName, masterSheetId }) {
   if (usePureRel) {
     const tki = await loadTenantKeyInfo(sbCtx.clientId);
     rawB2 = tki?.fy_start_date || null;
-    if (!rawB2 && isSupabaseConfigured()) {
-      const supabase = getSupabaseAdmin();
-      const { data: syncCfg } = await supabase
-        .from("pulse_master_sync_configs")
-        .select("master_key_info_grid")
-        .eq("client_id", sbCtx.clientId)
-        .maybeSingle();
-      rawB2 = syncCfg?.master_key_info_grid?.[1]?.[1] || null;
-    }
   } else {
     const sheets = await getSheetsClient();
     const keyResp = await withRetry(() =>
@@ -1397,7 +1386,7 @@ export async function saveYear0Adjustments({
       loadTenantKeyInfo(sbCtx.clientId),
       supabase
         .from("pulse_master_sync_configs")
-        .select("master_key_info_grid, master_year0_data_grid, master_year0_formulas_grid, year0_pl_headers")
+        .select("master_year0_data_grid, master_year0_formulas_grid, year0_pl_headers")
         .eq("client_id", sbCtx.clientId)
         .maybeSingle(),
       supabase
@@ -1435,9 +1424,7 @@ export async function saveYear0Adjustments({
       }
     }
 
-    const { masterKeyInfoGrid: patchedKeyInfo } = patchMasterGridsFromTenantKeyInfo(tki || {}, {
-      masterKeyInfoGrid: syncCfg?.master_key_info_grid || [],
-    });
+    const { masterKeyInfoGrid: patchedKeyInfo } = patchMasterGridsFromTenantKeyInfo(tki || {}, {});
     const y0PlGrid = projectPLLinesToGrid({
       headers: syncCfg?.year0_pl_headers || [],
       records: y0PlRows,
@@ -1446,6 +1433,7 @@ export async function saveYear0Adjustments({
 
     evaluateYear0Data({
       KeyInfo: patchedKeyInfo,
+      tenantKeyInfo: tki || null,
       Year0Data: year0Grid,
       Year0PLFromApp: y0PlGrid,
     });

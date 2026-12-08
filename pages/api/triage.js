@@ -1744,7 +1744,7 @@ export default async function handler(req, res) {
           await Promise.all([
             sb
               .from("clients")
-              .select("client_name, normalized_key, master_mode, metadata, client_sheet_id, master_sheet_id")
+              .select("client_name, normalized_key, metadata, client_sheet_id, master_sheet_id")
               .range(0, 4999),
             sb.from("client_setup_state").select("client_name, setup_status").range(0, 4999),
             getSupabaseClockStatusAndSyncConfig().catch(() => null),
@@ -1764,13 +1764,8 @@ export default async function handler(req, res) {
             .filter((s) => String(s.setup_status || "").trim().toUpperCase() === "IN_PROGRESS")
             .map((s) => String(s.client_name || "").trim().toLowerCase())
         );
-        // Include both Supabase-mode clients and setup-mode clients so legacy GAS commander skips them
-        const list = (Array.isArray(allClients) ? allClients : []).filter(
-          (r) =>
-            r.master_mode === "supabase" ||
-            r?.metadata?.setupMode === true ||
-            setupInProgressSet.has(String(r.client_name || "").trim().toLowerCase())
-        );
+        // All active clients are Supabase-mode in Phase 11
+        const list = Array.isArray(allClients) ? allClients : [];
         return res.status(200).json({
           success: true,
           clients: list.map((r) => String(r.client_name || "").trim()).filter(Boolean),

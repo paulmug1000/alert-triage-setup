@@ -2079,22 +2079,17 @@ export async function loadAccountingCatalogDirect({
   if (!sbCtx?.clientId) throw new Error("Missing resolved Supabase client context.");
   const cleanLookback = ALLOWED_LOOKBACK_MONTHS.has(Number(lookbackMonths)) ? Number(lookbackMonths) : 3;
 
-  const [relBundle, tki, masterBundle] = await Promise.all([
+  const [relBundle, tki] = await Promise.all([
     preloadClientRelationalJobsBundle(sbCtx, { includeConfirmed: true, includePipeline: false }),
     loadTenantKeyInfo(sbCtx.clientId).catch(() => null),
-    preloadClientRelationalMasterBundle(sbCtx, { source: "db", tabs: ["KeyInfo"] }).catch(() => null),
   ]);
 
-  let kiGrid = masterBundle?.config?.master_key_info_grid || [];
-  if (tki) {
-    kiGrid = patchMasterGridsFromTenantKeyInfo(tki, { masterKeyInfoGrid: kiGrid }).masterKeyInfoGrid;
-  }
   const accountingTool =
+    normalizeStr_(tki?.accounting_tool) ||
     normalizeStr_(tki?.accounting_system) ||
-    normalizeStr_(kiGrid?.[3]?.[16]) ||
     "None";
-  const revFocus = normalizeStr_(tki?.revenue_or_income_mode || kiGrid?.[14]?.[1]) || "Revenue";
-  const rawDcMode = normalizeStr_(tki?.direct_costs_mode || kiGrid?.[7]?.[3]) || "Contractors";
+  const revFocus = normalizeStr_(tki?.revenue_or_income_mode) || "Revenue";
+  const rawDcMode = normalizeStr_(tki?.direct_costs_mode) || "Contractors";
   const directCostsMode =
     revFocus.toLowerCase() === "income"
       ? "Pass-through"
@@ -2447,20 +2442,12 @@ export async function loadAccountingCatalogDirect({
     const dirRes = domainEval?.domainRes;
     const jnlSeed = loaded?.seedTabs?.JnlAppList || [];
     const jnlHeaders = (jnlSeed[2] || []).slice(78, 93);
-    const contractorsList = (tki?.accounting_category_mappings?.contractors || [])
+    const effContractorsList = (Array.isArray(tki?.contractor_categories) ? tki.contractor_categories : [])
       .map((s) => normalizeStr_(s))
       .filter(Boolean);
-    const passThroughList = (tki?.accounting_category_mappings?.passThrough || [])
+    const effPassThroughList = (Array.isArray(tki?.passthrough_categories) ? tki.passthrough_categories : [])
       .map((s) => normalizeStr_(s))
       .filter(Boolean);
-    const effContractorsList =
-      contractorsList.length > 0
-        ? contractorsList
-        : (kiGrid.slice(3, 22).map((r) => normalizeStr_(r?.[45])).filter(Boolean));
-    const effPassThroughList =
-      passThroughList.length > 0
-        ? passThroughList
-        : (kiGrid.slice(23, 40).map((r) => normalizeStr_(r?.[45])).filter(Boolean));
 
     // Build Outgoings contractor App-ID map directly from SQL `pulse_outgoing_items` + `pulse_contractor_entries`
     const outgoingsByAppId = new Map();

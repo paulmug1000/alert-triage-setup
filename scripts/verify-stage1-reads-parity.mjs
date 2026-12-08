@@ -157,7 +157,7 @@ async function run() {
 
     const { data: clients, error } = await supabase
       .from("clients")
-      .select("id, client_name, status, jobs_mode, client_sheet_id, master_sheet_id, metadata")
+      .select("id, client_name, status, client_sheet_id, master_sheet_id, metadata")
       .order("client_name", { ascending: true });
     if (error) throw new Error(error.message);
 

@@ -307,15 +307,13 @@ test("Stage4B.2: seedNewClientTemplatesToSupabase seeds pure-relational SQL tabl
           client_name: clientName,
           normalized_key: normalizedKey,
           status: "live",
-          client_mode: "supabase",
-          master_mode: "supabase",
           client_sheet_id: "sb-client-stage4b-onboard",
           master_sheet_id: "sb-master-stage4b-onboard",
           recon_sheet_id: "sb-recon-stage4b-onboard",
           metadata: {},
         },
       ],
-      system_config: systemConfigRows,
+      system_config: [],
     },
     supabaseOptions: { strictSchema: true },
   });
@@ -343,9 +341,8 @@ test("Stage4B.2: seedNewClientTemplatesToSupabase seeds pure-relational SQL tabl
   assert.equal(h.supabase.__getRows("pulse_master_comparisons").length, 0);
 
   const clientRow = h.supabase.__getRows("clients").find((c) => c.id === clientId);
-  assert.equal(clientRow.phase9_calc_mode, "pure_relational");
-  assert.equal(clientRow.bridge_codec_mode, "direct_sql");
-  assert.equal(clientRow.grid_storage_retired, true);
+  assert.ok(clientRow, "clients row exists");
+  assert.equal(clientRow.metadata.bridge_codec_mode, "direct_sql");
   assert.equal(clientRow.metadata.stage1_read_mode, "pure_entity");
   assert.equal(clientRow.metadata.stage2_write_mode, "pure_entity");
   assert.equal(clientRow.metadata.stage3_automator_mode, "pure_entity");
@@ -456,8 +453,6 @@ test("Stage4E.2: post-Stage-4E parity monitor entityInputs, live SQL checkAndNot
       {
         client_id: clientId,
         client_name: clientName,
-        master_key_info_grid: [],
-        data_chg_alert_grid: [[], [], [], []],
         inv_app_list_meta: {
           headerRows: [emptyInvHeader0, invHeaderRow],
           dashHeaderRows: [[], invHeaderRow],

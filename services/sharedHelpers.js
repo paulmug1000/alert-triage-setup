@@ -4,6 +4,8 @@ import { canonicalizeInvoiceStatus, canonicalizeExpenseStatus } from "../utils/h
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { recomputeCrmComparisonInSupabase } from "./masterSyncEngine.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
+import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
+import { readRelationalSequenceLocksForClient } from "./automators/sequenceLockService.js";
 
 function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
@@ -44,27 +46,25 @@ export async function getToleranceValues(sheets, masterSheetId, { clientName = "
     if (sbCtx?.clientId && sbCtx.masterMode === "supabase" && isSupabaseConfigured()) {
       const supabase = getSupabaseAdmin();
       if (supabase) {
-        const { data: cfg } = await supabase
-          .from("pulse_master_sync_configs")
-          .select("data_chg_alert_grid, master_key_info_grid")
-          .eq("client_id", sbCtx.clientId)
-          .maybeSingle();
-        const dca = Array.isArray(cfg?.data_chg_alert_grid) ? cfg.data_chg_alert_grid : [];
-        const ki = Array.isArray(cfg?.master_key_info_grid) ? cfg.master_key_info_grid : [];
-        if (dca.length > 0) {
-          const b52Val = parseInt(dca[51]?.[1], 10);
-          const b51Val = parseInt(dca[50]?.[1], 10);
-          const b106Val = parseInt(dca[105]?.[1], 10);
-          const retainerDurationMode = String(ki[17]?.[5] || "Raw date rounding").trim() || "Raw date rounding";
+        const tki = await loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null);
+        if (tki) {
+          const inv = tki.automation_config?.invoices || {};
+          const exp = tki.automation_config?.expenses || {};
+          const adj = tki.date_adjustment_rules || {};
+          const b52Val = parseInt(inv.defaultDaysToPay, 10);
+          const b51Val = parseInt(inv.defaultRetainerInvoiceDate, 10);
+          const b106Val = parseInt(exp.defaultRetainerExpenseDate, 10);
+          const invTol = Number(inv.monthTolerance);
+          const expTol = Number(exp.monthTolerance);
           const relResult = {
-            invoiceMonthsTolerance: dca[38]?.[5] || 2,
-            expenseMonthsTolerance: dca[110]?.[9] || 1,
+            invoiceMonthsTolerance: Number.isFinite(invTol) ? invTol : (inv.monthTolerance || 2),
+            expenseMonthsTolerance: Number.isFinite(expTol) ? expTol : (exp.monthTolerance || 1),
             defaultDaysToPay: !isNaN(b52Val) && b52Val >= 0 && b52Val <= 365 ? b52Val : 30,
-            invoiceLogicMode: String(dca[49]?.[1] || "50-50").trim(),
+            invoiceLogicMode: String(inv.defaultProjectInvoiceDetails || "50-50").trim(),
             retainerInvoiceDay: !isNaN(b51Val) && b51Val > 0 ? b51Val : 28,
-            expenseLogicMode: String(dca[104]?.[1] || "100 at start").trim(),
+            expenseLogicMode: String(exp.defaultDirectCostDetails || "100 at start").trim(),
             retainerExpenseDay: !isNaN(b106Val) && b106Val > 0 ? b106Val : 28,
-            retainerDurationMode,
+            retainerDurationMode: String(adj.retainerDur || "Raw date rounding").trim() || "Raw date rounding",
           };
           if (cacheKey) {
             memoryCache.set(cacheKey, relResult, 300);
@@ -293,6 +293,17 @@ export async function checkAllGASLocks(sheets, masterSheetId, cachedData = null)
   const result = { invoice: { locked: false }, expense: { locked: false }, crm: { locked: false } };
   if (!masterSheetId) return result;
   try {
+    if (cachedData === null || cachedData === undefined) {
+      const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId }).catch(() => null);
+      if (sbCtx?.clientId && sbCtx.masterMode === "supabase") {
+        const relLocks = await readRelationalSequenceLocksForClient(sbCtx);
+        return {
+          invoice: relLocks.invoice || { locked: false },
+          expense: relLocks.expense || { locked: false },
+          crm: relLocks.crm || { locked: false },
+        };
+      }
+    }
     let row = [];
     if (cachedData) {
       row = Array.isArray(cachedData[0]) ? cachedData[0] : (Array.isArray(cachedData) ? cachedData : []);

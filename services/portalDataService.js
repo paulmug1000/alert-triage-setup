@@ -186,14 +186,14 @@ async function getCachedPortalFeatureFlags(cleanClientId, clientName = "") {
     if (cleanStr.startsWith("sb-client-")) {
       const { data: normRows } = await supabase
         .from("clients")
-        .select("id, client_name, version_in_use, webapp_version")
+        .select("id, client_name, version_in_use")
         .eq("normalized_key", cleanStr.slice("sb-client-".length))
         .limit(1);
       clientRow = normRows?.[0] || null;
     } else {
       const { data: idRows } = await supabase
         .from("clients")
-        .select("id, client_name, version_in_use, webapp_version")
+        .select("id, client_name, version_in_use")
         .eq("client_sheet_id", cleanStr)
         .limit(1);
       clientRow = idRows?.[0] || null;
@@ -202,7 +202,7 @@ async function getCachedPortalFeatureFlags(cleanClientId, clientName = "") {
     if (!clientRow && trimmedName) {
       const { data: nameRows } = await supabase
         .from("clients")
-        .select("id, client_name, version_in_use, webapp_version")
+        .select("id, client_name, version_in_use")
         .eq("client_name", trimmedName)
         .limit(1);
       clientRow = nameRows?.[0] || null;
@@ -224,7 +224,6 @@ async function getCachedPortalFeatureFlags(cleanClientId, clientName = "") {
       version:
         (flags && typeof flags === "object" && flags.version) ||
         clientRow?.version_in_use ||
-        clientRow?.webapp_version ||
         "",
     };
     memoryCache.set(cacheKey, result, PORTAL_L1_TTL_SECS);

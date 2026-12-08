@@ -944,7 +944,6 @@ test("Cat16.S3: Accounting/CRM suggestions & CRM pipeline match run purely on re
       pl_headers: ["Account", "Apr 2026", "May 2026"],
       crm_raw_headers: ["Company", "Deal Name", "Amount", "Stage"],
       crm_list_config: { headerRows: [["Company", "Deal Name", "Amount", "Stage"]], rowCount: 3 },
-      master_key_info_grid: [],
     },
   ];
   f.tables.crm_deals_raw = [
@@ -1026,7 +1025,6 @@ test("Cat16.S4: year0SetupService, starterPlService & initialInvoicesService exe
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      master_key_info_grid: [["KeyInfo"], ["2025-04-01"]],
       master_year0_data_grid: Array.from({ length: 100 }, () => new Array(85).fill("")),
       master_year0_formulas_grid: [],
       master_starter_pl_grid: [],
@@ -1118,11 +1116,9 @@ test("Cat16.S4: year0SetupService, starterPlService & initialInvoicesService exe
   assert.equal(cosMapRes.success, true);
   const tkiAfterMap = h.supabase.__getRows("tenant_key_info")[0];
   assert.ok((tkiAfterMap.accounting_category_mappings?.revenue || []).includes("4100 Software Sales"));
-  const syncAfterMap = h.supabase.__getRows("pulse_master_sync_configs")[0];
-  assert.equal(
-    syncAfterMap?.master_key_info_grid?.[58]?.[52],
-    "Hosting",
-    "assignStarterPlCategoryMapping must patch pulse_master_sync_configs.master_key_info_grid[58][52] (BA59)"
+  assert.ok(
+    (tkiAfterMap.accounting_category_mappings?.otherCostOfSale || []).includes("Hosting"),
+    "assignStarterPlCategoryMapping must persist otherCostOfSale to tenant_key_info.accounting_category_mappings"
   );
 
   const pushRes = await pushStarterPlSetup({

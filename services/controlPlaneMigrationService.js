@@ -343,7 +343,7 @@ export async function syncControlPlaneToSupabase({ sheets, automationCommanderSh
 
   const { data: existingDbClients } = await sb
     .from("clients")
-    .select("normalized_key, status, metadata, master_mode, client_mode, reports_folder_id, client_sheet_id, master_sheet_id, recon_sheet_id, client_sheet_url, master_sheet_url, recon_sheet_url");
+    .select("normalized_key, status, metadata, reports_folder_id, client_sheet_id, master_sheet_id, recon_sheet_id, client_sheet_url");
   const existingClientsByKey = new Map(
     (existingDbClients || []).filter(c => c.normalized_key).map(c => [c.normalized_key, c])
   );
@@ -354,7 +354,7 @@ export async function syncControlPlaneToSupabase({ sheets, automationCommanderSh
   const clientsByKey = new Map();
   const schedulesToUpsert = [];
 
-  trackerRows.forEach((row, idx) => {
+  trackerRows.forEach((row) => {
     const clientName = String(row[0] || "").trim();
     if (!clientName) return;
     const normKey = normalizeKey(clientName);
@@ -375,29 +375,18 @@ export async function syncControlPlaneToSupabase({ sheets, automationCommanderSh
       version_in_use: String(row[1] || "").trim(),
       service_type: String(row[5] || "").trim(),
       client_sheet_url: clientUrl || prev?.client_sheet_url || "",
-      master_sheet_url: masterUrl || prev?.master_sheet_url || "",
-      recon_sheet_url: reconUrl || prev?.recon_sheet_url || "",
       client_sheet_id: extractSheetIdFromUrl(clientUrl) || prev?.client_sheet_id || "",
       master_sheet_id: extractSheetIdFromUrl(masterUrl) || prev?.master_sheet_id || "",
       recon_sheet_id: extractSheetIdFromUrl(reconUrl) || prev?.recon_sheet_id || "",
-      web_app_url: String(row[14] || "").trim(),
       short_code: String(row[15] || "").trim() || null,
       client_script_id: String(row[17] || "").trim(),
-      master_script_id: String(row[18] || "").trim(),
-      recon_script_id: String(row[19] || "").trim(),
-      webapp_version: String(row[20] || "").trim(),
-      master_deployment_url: String(row[22] || "").trim(),
-      backup_sheet_url: String(row[24] || "").trim(),
       reports_folder_id: reportsFolderId || prev?.reports_folder_id || "",
-      tracker_row_index: idx + 5,
       status: prev?.status || (inAutoUpdates ? "live" : "archived"),
       metadata: prev?.metadata || (inAutoUpdates ? {} : { statusOverride: "suspended" }),
-      master_mode: prev?.master_mode || "sheet",
-      client_mode: prev?.client_mode || "sheet",
     });
   });
 
-  autoRows.forEach((row, idx) => {
+  autoRows.forEach((row) => {
     const clientName = String(row[0] || "").trim();
     if (!clientName) return;
     const normKey = normalizeKey(clientName);
@@ -407,27 +396,20 @@ export async function syncControlPlaneToSupabase({ sheets, automationCommanderSh
     const reconUrl = String(row[9] || "").trim();
     const clientUrl = String(row[11] || "").trim();
     const masterUrl = String(row[12] || "").trim();
-    const webAppUrl = String(row[13] || "").trim();
 
     const existing = clientsByKey.get(normKey) || {
       client_name: clientName,
       normalized_key: normKey,
       status: prev?.status || "live",
       metadata: prev?.metadata || {},
-      master_mode: prev?.master_mode || "sheet",
-      client_mode: prev?.client_mode || "sheet",
     };
 
     clientsByKey.set(normKey, {
       ...existing,
       client_sheet_url: existing.client_sheet_url || clientUrl,
-      master_sheet_url: existing.master_sheet_url || masterUrl,
-      recon_sheet_url: existing.recon_sheet_url || reconUrl,
       client_sheet_id: existing.client_sheet_id || extractSheetIdFromUrl(clientUrl) || "",
       master_sheet_id: existing.master_sheet_id || extractSheetIdFromUrl(masterUrl) || "",
       recon_sheet_id: existing.recon_sheet_id || extractSheetIdFromUrl(reconUrl) || "",
-      web_app_url: existing.web_app_url || webAppUrl,
-      auto_updates_row_index: idx + 3,
     });
 
     schedulesToUpsert.push({

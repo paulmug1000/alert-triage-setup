@@ -105,10 +105,9 @@ function extractDriveResourceIdLocal_(urlOrId) {
 
 /**
  * Loads the unified EoM Reporting Control state from Supabase `public.system_config`
- * (`key = 'eom_reporting_control_state'`). If not yet seeded in Supabase, performs a one-time
- * automatic migration from the legacy Reporting Control & Client Version Tracker spreadsheets.
+ * (`key = 'eom_reporting_control_state'`). Control-plane Google Sheet seed fallbacks were retired in Phase 11 Stage 1.
  */
-export async function getEomReportingControlState(sheets) {
+export async function getEomReportingControlState(_sheets) {
   const sb = getSupabaseAdmin();
   if (sb) {
     try {
@@ -125,7 +124,6 @@ export async function getEomReportingControlState(sheets) {
     }
   }
 
-  // One-time seed from legacy Reporting Control & Client Version Tracker spreadsheets
   const state = {
     seededAt: new Date().toISOString(),
     systemWebAppUrl: process.env.REPORTING_WEBAPP_URL || DEFAULT_REPORTING_WEBAPP_URL,
@@ -134,159 +132,6 @@ export async function getEomReportingControlState(sheets) {
     reportsLogByClient: {},
     narrativeDrafts: {},
   };
-
-  if (sheets) {
-    try {
-      const trackerResp = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: CLIENT_VERSION_TRACKER_SHEET_ID,
-          range: "Clients!A2:BA100",
-          valueRenderOption: "FORMATTED_VALUE",
-        })
-      );
-      (trackerResp.data.values || []).forEach((row) => {
-        const cName = String(row[0] || "").trim();
-        const folder = String(row[52] || "").trim();
-        if (cName && folder) {
-          state.configsByClient[cName] = {
-            ...(state.configsByClient[cName] || {}),
-            folderUrl: folder,
-          };
-        }
-      });
-    } catch (_) { }
-
-    try {
-      const batchResp = await withRetry(() =>
-        sheets.spreadsheets.values.batchGet({
-          spreadsheetId: REPORTING_CONTROL_SHEET_ID,
-          ranges: [
-            "EomReportingConfig!A2:I500",
-            "ChartRefs!A1:C100",
-            "ReportsLog!A1:Z100",
-            "RepControl!A5:BZ100",
-            "EomNarrativeDrafts!A2:F500",
-          ],
-          valueRenderOption: "FORMATTED_VALUE",
-        })
-      );
-
-      const configRows = batchResp.data.valueRanges?.[0]?.values || [];
-      const chartRefsRows = batchResp.data.valueRanges?.[1]?.values || [];
-      const logRows = batchResp.data.valueRanges?.[2]?.values || [];
-      const repRows = batchResp.data.valueRanges?.[3]?.values || [];
-      const draftRows = batchResp.data.valueRanges?.[4]?.values || [];
-
-      configRows.forEach((r) => {
-        const cName = String(r[0] || "").trim();
-        if (!cName) return;
-        if (cName === "__SYSTEM__") {
-          if (r[5]) state.systemWebAppUrl = String(r[5]).trim();
-          return;
-        }
-        let overheadFinalisedByMonth = {};
-        if (r[7]) {
-          try {
-            const parsed = JSON.parse(String(r[7]));
-            if (parsed && typeof parsed === "object") overheadFinalisedByMonth = parsed;
-          } catch (_) { }
-        }
-        let narrativeStatusByMonth = {};
-        if (r[8]) {
-          try {
-            const parsed = JSON.parse(String(r[8]));
-            if (parsed && typeof parsed === "object") narrativeStatusByMonth = parsed;
-          } catch (_) { }
-        }
-        const prev = state.configsByClient[cName] || {};
-        state.configsByClient[cName] = {
-          ...prev,
-          emailTo: r[1] || prev.emailTo || "",
-          emailSubj: r[2] || prev.emailSubj || "",
-          emailBody: r[3] || prev.emailBody || "",
-          folderUrl: r[4] || prev.folderUrl || "",
-          webAppUrl: r[5] || prev.webAppUrl || "",
-          updatedAt: r[6] || prev.updatedAt || "",
-          overheadFinalisedByMonth,
-          narrativeStatusByMonth,
-        };
-      });
-
-      repRows.forEach((r) => {
-        const cName = String(r[0] || "").trim();
-        if (!cName || cName === "Client") return;
-        const prev = state.configsByClient[cName] || {};
-        const repFolder = String(r[32] || "").trim();
-        const repRecon = extractSheetIdFromUrl(r[34]) || "";
-        const repEmailTo = String(r[66] || "").trim();
-        const repEmailSubj = String(r[67] || "").trim();
-        const repEmailBody = String(r[68] || "").trim();
-        state.configsByClient[cName] = {
-          ...prev,
-          folderUrl: prev.folderUrl || repFolder || "",
-          reconSheetId: prev.reconSheetId || repRecon || "",
-          emailTo: prev.emailTo || repEmailTo || "",
-          emailSubj: prev.emailSubj || repEmailSubj || "",
-          emailBody: prev.emailBody || repEmailBody || "",
-        };
-      });
-
-      const parsedRefs = [];
-      chartRefsRows.forEach((r) => {
-        const code = String(r[0] || "").trim();
-        const range = String(r[1] || "").trim();
-        const label = String(r[2] || "").trim();
-        if (!code || !range || code === "Chart code" || code === "Speaker notes code") return;
-        parsedRefs.push({ code, range, label: label || code.replace(/^\[|\]$/g, "") });
-      });
-      if (parsedRefs.length > 0) {
-        state.chartRefs = parsedRefs;
-      }
-
-      const headerRow = logRows[0] || [];
-      const colMonthKeys = headerRow.map((h, i) => (i === 0 ? "" : parseHeaderToMonthKey_(h)));
-      for (let r = 1; r < logRows.length; r++) {
-        const row = logRows[r] || [];
-        const cName = String(row[0] || "").trim();
-        if (!cName) continue;
-        state.reportsLogByClient[cName] = [];
-        for (let c = 1; c < row.length; c++) {
-          const url = String(row[c] || "").trim();
-          const mKey = colMonthKeys[c];
-          if (url && mKey) {
-            state.reportsLogByClient[cName].push({
-              month: mKey,
-              reportUrl: url,
-              reportName: `${cName} Management Report (${headerRow[c] || mKey})`,
-              createdAt: "",
-            });
-          }
-        }
-      }
-
-      draftRows.forEach((r) => {
-        const cName = String(r[0] || "").trim();
-        const mKey = String(r[1] || "").trim();
-        if (!cName || !mKey) return;
-        let draftsBySlide = {};
-        if (r[4]) {
-          try {
-            draftsBySlide = JSON.parse(String(r[4])) || {};
-          } catch (_) { }
-        }
-        state.narrativeDrafts[`${cName.toLowerCase()}::${mKey}`] = {
-          clientName: cName,
-          reportMonthKey: mKey,
-          presentationId: r[2] || "",
-          status: r[3] || "drafted",
-          draftsBySlide,
-          updatedAt: r[5] || "",
-        };
-      });
-    } catch (seedErr) {
-      console.warn("[getEomReportingControlState] Seed note:", seedErr.message);
-    }
-  }
 
   await saveEomReportingControlState(state);
   return state;

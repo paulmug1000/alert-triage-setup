@@ -1,12 +1,7 @@
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
 import { parseFormattedNumericInput } from "../utils/helpers.js";
 import { redisClient, withRedisTimeout } from "./redisClient.js";
-import {
-  getSupabaseAdmin,
-  isSupabaseConfigured,
-  isSupabaseControlPlaneActive,
-  shouldDualWriteLegacyControlPlaneSheets,
-} from "./supabaseClient.js";
+import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
 import {
   wrapSheetId,
   unwrapSheetId,
@@ -35,70 +30,14 @@ export function getCanonicalAcSheetId() {
   return process.env.AUTOMATION_COMMANDER_SHEET_ID || DEFAULT_AC_SHEET_ID;
 }
 
-let usersTabVerified = false;
-
-/**
- * Ensure the "Users" tab exists on Automation Commander spreadsheet.
- * If not present, creates it with proper schema and seeds an initial Admin user.
- */
-export async function ensureUsersTab(sheets) {
-  const acId = getCanonicalAcSheetId();
-  if (usersTabVerified) return;
-
-  try {
-    const meta = await sheets.spreadsheets.get({
-      spreadsheetId: acId,
-      fields: "sheets.properties.title"
-    });
-    const exists = meta.data.sheets?.some(s => s.properties?.title === USERS_TAB);
-
-    if (!exists) {
-      console.log(`📋 Creating "${USERS_TAB}" tab on Automation Commander...`);
-      await sheets.spreadsheets.batchUpdate({
-        spreadsheetId: acId,
-        requestBody: {
-          requests: [
-            {
-              addSheet: {
-                properties: {
-                  title: USERS_TAB,
-                  gridProperties: { rowCount: 500, columnCount: 10, frozenRowCount: 1 }
-                }
-              }
-            }
-          ]
-        }
-      });
-
-      // Write headers and initial Admin row
-      await sheets.spreadsheets.values.update({
-        spreadsheetId: acId,
-        range: `${USERS_TAB}!A1:H2`,
-        valueInputOption: "RAW",
-        requestBody: {
-          values: [
-            ["Email", "Full Name", "Role", "Assigned Clients", "Status", "Created At", "Last Login At", "Daily Alerts Email"],
-            ["paul@gothrive.uk", "Paul", "Admin", "*", "Active", new Date().toISOString(), "", "Yes"]
-          ]
-        }
-      });
-      console.log(`✅ "${USERS_TAB}" tab created and seeded with initial Admin user.`);
-    }
-    usersTabVerified = true;
-  } catch (err) {
-    console.warn(`⚠️ ensureUsersTab error:`, err.message);
-  }
-}
-
 let _usersMemoryCache = null;
 let _usersCachedAt = 0;
 let _inFlightGetAllUsers = null;
 
 /**
- * Get all users from the Users sheet (cached in Redis for 5 minutes and in-memory for 15 seconds)
+ * Get all users from Supabase public.users (cached in Redis for 5 minutes and in-memory for 15 seconds)
  */
 export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, bypassCache = false) {
-  const acId = getCanonicalAcSheetId();
   const now = Date.now();
 
   if (!bypassCache && _usersMemoryCache && (now - _usersCachedAt < 15000)) {
@@ -126,7 +65,6 @@ export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, by
       }
     }
 
-    // Try Supabase users table when active
     if (await isSupabaseControlPlaneActive()) {
       try {
         const sb = getSupabaseAdmin();
@@ -141,7 +79,7 @@ export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, by
             const assignedArr = Array.isArray(r.assigned_clients) ? r.assigned_clients : [];
             const assignedClients = (role === "Admin" && assignedArr.includes("*"))
               ? "*"
-              : assignedArr.filter(c => c && c !== "*");
+              : assignedArr.filter(c => Boolean(c) && c !== "*");
             return {
               rowIndex: r.sheet_row_index || idx + 2,
               email,
@@ -167,78 +105,11 @@ export async function getAllUsers(sheets, _ignoredAcId = DEFAULT_AC_SHEET_ID, by
           return users;
         }
       } catch (sbErr) {
-        console.warn("⚠️ Supabase getAllUsers fallback to sheet:", sbErr.message);
+        console.warn("⚠️ Supabase getAllUsers error:", sbErr.message);
       }
     }
 
-    const activeSheets = sheets || (await getSheetsClient());
-    await ensureUsersTab(activeSheets);
-
-    try {
-      const resp = await withRetry(() => activeSheets.spreadsheets.values.get({
-        spreadsheetId: acId,
-        range: `${USERS_TAB}!A2:H500`
-      }));
-
-      const rows = resp.data.values || [];
-      const users = rows
-        .map((row, idx) => {
-          if (!row || !row[0] || String(row[0]).trim().length === 0) return null;
-          const email = String(row[0] || "").toLowerCase().trim();
-          const name = String(row[1] || "").trim();
-          const roleRaw = String(row[2] || "").trim();
-          const roleLower = roleRaw.toLowerCase();
-          let role = "ClientUser";
-          if (roleLower === "admin") {
-            role = "Admin";
-          } else if (roleLower.includes("senior")) {
-            role = "Senior (Restricted)";
-          } else if (roleLower === "clientmanager" || roleLower === "client manager" || roleLower === "manager") {
-            role = "ClientManager";
-          } else if (roleLower === "clientuser" || roleLower === "client user" || roleLower === "client") {
-            role = "ClientUser";
-          }
-
-          const assignedRaw = String(row[3] || "").trim();
-          const assignedClients = (role === "Admin" && assignedRaw === "*") ? "*" : assignedRaw.split(",").map(c => c.trim()).filter((c) => Boolean(c) && c !== "*");
-          const status = String(row[4] || "").trim().toLowerCase() === "suspended" ? "Suspended" : "Active";
-          const createdAt = row[5] || "";
-          const lastLoginAt = row[6] || "";
-          const dailyAlertsEmail = String(row[7] || "").trim().toLowerCase() === "no" ? "No" : "Yes";
-
-          return {
-            rowIndex: idx + 2, // 1-indexed spreadsheet row matching A2:H500 offset
-            email,
-            name: name || email.split("@")[0],
-            role,
-            isAdmin: role === "Admin",
-            isSenior: role === "Senior (Restricted)",
-            isClientUser: role === "ClientUser",
-            assignedClients,
-            status,
-            createdAt,
-            lastLoginAt,
-            dailyAlertsEmail
-          };
-        })
-        .filter(Boolean);
-
-      _usersMemoryCache = users;
-      _usersCachedAt = loadNow;
-      // Save to Redis
-      try {
-        if (redisClient?.isOpen) {
-          await withRedisTimeout(() => redisClient.set(REDIS_USERS_KEY, JSON.stringify(users), { EX: REDIS_USERS_TTL_SECS }), 2000, "users_set");
-        }
-      } catch (e) {
-        console.warn("⚠️ Redis set users cache error:", e.message);
-      }
-
-      return users;
-    } catch (err) {
-      console.error("❌ Error fetching users from database:", err.message);
-      return [];
-    }
+    return [];
   };
 
   if (bypassCache) {
@@ -285,28 +156,6 @@ export async function updateUserLastLogin(email, sheets, _ignoredAcId = DEFAULT_
       }
     }
 
-    const supaActive = await isSupabaseControlPlaneActive();
-    if (!supaActive || shouldDualWriteLegacyControlPlaneSheets()) {
-      const acId = getCanonicalAcSheetId();
-      const user = await getUserByEmail(email, sheets, acId, true);
-      if (user && user.rowIndex && sheets) {
-        const updateSheet = () =>
-          withRetry(() => sheets.spreadsheets.values.update({
-            spreadsheetId: acId,
-            range: `${USERS_TAB}!G${user.rowIndex}`,
-            valueInputOption: "RAW",
-            requestBody: {
-              values: [[nowIso]]
-            }
-          }));
-        if (supaActive) {
-          updateSheet().catch(() => { });
-        } else {
-          await updateSheet();
-        }
-      }
-    }
-
     // Invalidate caches
     _usersMemoryCache = null;
     try {
@@ -341,22 +190,6 @@ export async function updateUserDailyAlertsEmail(email, dailyAlertsEmail, sheets
         }
       } catch (sbErr) {
         console.warn("⚠️ Supabase updateUserDailyAlertsEmail warning:", sbErr.message);
-      }
-    }
-    if (user.rowIndex && sheets && (!supaActive || shouldDualWriteLegacyControlPlaneSheets())) {
-      const updateSheet = () =>
-        withRetry(() => sheets.spreadsheets.values.update({
-          spreadsheetId: acId,
-          range: `${USERS_TAB}!H${user.rowIndex}`,
-          valueInputOption: "RAW",
-          requestBody: {
-            values: [[val]]
-          }
-        }));
-      if (supaActive) {
-        updateSheet().catch(() => { });
-      } else {
-        await updateSheet();
       }
     }
 
@@ -460,22 +293,14 @@ async function refreshAutoUpdatesSheetMappings(sheets, { force = false } = {}) {
         const sb = getSupabaseAdmin();
         const { data: clients, error } = await sb
           .from("clients")
-          .select("client_name, normalized_key, client_sheet_id, master_sheet_id, recon_sheet_id, client_mode, master_mode, metadata");
+          .select("client_name, normalized_key, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
         if (!error && Array.isArray(clients) && clients.length > 0) {
           for (const c of clients) {
             const cName = String(c.client_name || "").trim();
             const normKey = String(c.normalized_key || normalizeClientKeyForLookup(cName)).trim();
-            const rId =
-              String(c.recon_sheet_id || "").trim() ||
-              ((c.metadata?.reconMode === "supabase" || c.master_mode === "supabase") && normKey
-                ? `sb-recon-${normKey}`
-                : "");
-            const cId =
-              String(c.client_sheet_id || "").trim() ||
-              (c.client_mode === "supabase" && normKey ? `sb-client-${normKey}` : "");
-            const mId =
-              String(c.master_sheet_id || "").trim() ||
-              (c.master_mode === "supabase" && normKey ? `sb-master-${normKey}` : "");
+            const rId = String(c.recon_sheet_id || "").trim() || (normKey ? `sb-recon-${normKey}` : "");
+            const cId = String(c.client_sheet_id || "").trim() || (normKey ? `sb-client-${normKey}` : "");
+            const mId = String(c.master_sheet_id || "").trim() || (normKey ? `sb-master-${normKey}` : "");
             if (rId && cName) clientSheetIdToNameCache.set(rId, cName);
             if (cId && cName) {
               clientSheetIdToNameCache.set(cId, cName);
@@ -488,13 +313,9 @@ async function refreshAutoUpdatesSheetMappings(sheets, { force = false } = {}) {
               clientNameToMasterIdCache.set(normalizeClientKeyForLookup(cName), mId);
             }
             if (cName && normKey) {
-              if (c.client_mode === "supabase") {
-                clientSheetIdToNameCache.set(`sb-client-${normKey}`, cName);
-              }
-              if (c.master_mode === "supabase") {
-                clientSheetIdToNameCache.set(`sb-master-${normKey}`, cName);
-                clientSheetIdToNameCache.set(`sb-recon-${normKey}`, cName);
-              }
+              clientSheetIdToNameCache.set(`sb-client-${normKey}`, cName);
+              clientSheetIdToNameCache.set(`sb-master-${normKey}`, cName);
+              clientSheetIdToNameCache.set(`sb-recon-${normKey}`, cName);
             }
           }
           _sheetMappingsCachedAt = Date.now();
@@ -503,37 +324,6 @@ async function refreshAutoUpdatesSheetMappings(sheets, { force = false } = {}) {
       } catch (_) { }
     }
 
-    if (!sheets) return;
-    const acId = getCanonicalAcSheetId();
-    const resp = await withRetry(() =>
-      sheets.spreadsheets.values.get({
-        spreadsheetId: acId,
-        range: "AutoUpdates!A2:N500"
-      })
-    );
-    const rows = resp.data.values || [];
-    for (const r of rows) {
-      const cName = String(r[0] || "").trim();
-      const reconUrl = String(r[9] || "").trim();
-      const clientUrl = String(r[11] || "").trim();
-      const masterUrl = String(r[12] || "").trim();
-      const rId = extractSheetIdFromUrl(reconUrl) || reconUrl;
-      const cId = extractSheetIdFromUrl(clientUrl) || clientUrl;
-      const mId = extractSheetIdFromUrl(masterUrl) || masterUrl;
-      if (rId && cName) {
-        clientSheetIdToNameCache.set(rId, cName);
-      }
-      if (cId && cName) {
-        clientSheetIdToNameCache.set(cId, cName);
-        clientNameToClientIdCache.set(cName.toLowerCase(), cId);
-        clientNameToClientIdCache.set(normalizeClientKeyForLookup(cName), cId);
-      }
-      if (mId && cName) {
-        clientSheetIdToNameCache.set(mId, cName);
-        clientNameToMasterIdCache.set(cName.toLowerCase(), mId);
-        clientNameToMasterIdCache.set(normalizeClientKeyForLookup(cName), mId);
-      }
-    }
     _sheetMappingsCachedAt = Date.now();
   })();
 
@@ -1097,62 +887,6 @@ export async function createOrUpdateUser(sheets, {
     }
   }
 
-  const mirrorToSheet = async () => {
-    try {
-      await ensureUsersTab(sheets);
-      const resp = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: acId,
-          range: `${USERS_TAB}!A2:H500`,
-          _allowRetiredControlPlaneRead: true,
-        })
-      );
-      const rows = resp.data.values || [];
-      const rowIdx = rows.findIndex(r => String(r[0] || "").toLowerCase().trim() === normalizedEmail);
-      const rowValues = [
-        normalizedEmail,
-        cleanName,
-        normalizedRole,
-        sanitizeFormulaInput(sheetAssignedStr),
-        normalizedStatus,
-        createdAt,
-        lastLoginAt || "",
-        normalizedDailyEmail,
-      ];
-      if (rowIdx !== -1) {
-        const sheetRow = rowIdx + 2;
-        await withRetry(() =>
-          sheets.spreadsheets.values.update({
-            spreadsheetId: acId,
-            range: `${USERS_TAB}!A${sheetRow}:H${sheetRow}`,
-            valueInputOption: "RAW",
-            requestBody: { values: [rowValues] },
-          })
-        );
-      } else {
-        await withRetry(() =>
-          sheets.spreadsheets.values.append({
-            spreadsheetId: acId,
-            range: `${USERS_TAB}!A:H`,
-            valueInputOption: "RAW",
-            requestBody: { values: [rowValues] },
-          })
-        );
-      }
-    } catch (sheetErr) {
-      console.warn("⚠️ Users tab background mirror warning:", sheetErr.message);
-    }
-  };
-
-  const supaActive = await isSupabaseControlPlaneActive();
-  if ((!supaActive || shouldDualWriteLegacyControlPlaneSheets()) && sheets) {
-    if (supaActive) {
-      mirrorToSheet().catch(() => { });
-    } else {
-      await mirrorToSheet();
-    }
-  }
-
   const prevClients = Array.isArray(existingUser?.assignedClients) ? [...existingUser.assignedClients].sort().join(",") : String(existingUser?.assignedClients || "");
   const nextClients = normalizedRole === "Admin" ? "*" : [...clientList].sort().join(",");
   const shouldBumpRevokedAt =
@@ -1206,40 +940,6 @@ export async function deleteUserByEmail(sheets, { email, actorEmail }) {
         .delete()
         .eq("email", normalizedEmail);
       if (sbErr) throw new Error(`Supabase user delete failed: ${sbErr.message}`);
-    }
-  }
-
-  const mirrorDeleteToSheet = async () => {
-    try {
-      const resp = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: acId,
-          range: `${USERS_TAB}!A2:H500`,
-          _allowRetiredControlPlaneRead: true,
-        })
-      );
-      const rows = resp.data.values || [];
-      const rowIdx = rows.findIndex(r => String(r[0] || "").toLowerCase().trim() === normalizedEmail);
-      if (rowIdx !== -1) {
-        const sheetRow = rowIdx + 2;
-        await withRetry(() =>
-          sheets.spreadsheets.values.clear({
-            spreadsheetId: acId,
-            range: `${USERS_TAB}!A${sheetRow}:H${sheetRow}`,
-          })
-        );
-      }
-    } catch (sheetErr) {
-      console.warn("⚠️ Users tab background delete warning:", sheetErr.message);
-    }
-  };
-
-  const supaActive = await isSupabaseControlPlaneActive();
-  if ((!supaActive || shouldDualWriteLegacyControlPlaneSheets()) && sheets) {
-    if (supaActive) {
-      mirrorDeleteToSheet().catch(() => { });
-    } else {
-      await mirrorDeleteToSheet();
     }
   }
 

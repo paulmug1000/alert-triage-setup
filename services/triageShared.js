@@ -865,13 +865,13 @@ export async function readAutoUpdatesClientRows_(sheets, automationCommanderShee
 
   if (supaControlPlane && sb) {
     try {
-      const [{ data: dbClients, error: cErr }, { data: schedRows }, { data: nativeSyncCfgRows }, { data: setupStateRows }] = await Promise.all([
+      const [{ data: dbClients, error: cErr }, { data: schedRows }, { data: tkiRows }, { data: setupStateRows }] = await Promise.all([
         sb
           .from("clients")
-          .select("client_name, normalized_key, status, metadata, client_mode, master_mode, master_compute_mode, client_sheet_id, master_sheet_id, client_sheet_url, master_sheet_url, web_app_url, master_deployment_url, client_script_id, auto_updates_row_index")
+          .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url, client_script_id")
           .order("client_name", { ascending: true }),
         sb.from("sync_schedules").select("*"),
-        sb.from("pulse_master_sync_configs").select("client_name, data_chg_alert_grid"),
+        sb.from("tenant_key_info").select("client_name, automation_config"),
         sb.from("client_setup_state").select("client_name, setup_status"),
       ]);
       if (!cErr && Array.isArray(dbClients) && dbClients.length > 0) {
@@ -879,10 +879,10 @@ export async function readAutoUpdatesClientRows_(sheets, automationCommanderShee
         for (const s of (schedRows || [])) {
           if (s.client_name) schedByClient.set(String(s.client_name).trim().toLowerCase(), s);
         }
-        const nativeDcaByClient = new Map();
-        for (const n of (nativeSyncCfgRows || [])) {
-          if (n.client_name && Array.isArray(n.data_chg_alert_grid) && n.data_chg_alert_grid.length > 0) {
-            nativeDcaByClient.set(String(n.client_name).trim().toLowerCase(), n.data_chg_alert_grid);
+        const tkiFreqsByClient = new Map();
+        for (const n of (tkiRows || [])) {
+          if (n.client_name && n.automation_config?.frequencies && typeof n.automation_config.frequencies === "object") {
+            tkiFreqsByClient.set(String(n.client_name).trim().toLowerCase(), n.automation_config.frequencies);
           }
         }
         const setupByClient = new Map();
@@ -901,27 +901,27 @@ export async function readAutoUpdatesClientRows_(sheets, automationCommanderShee
           const normKey = String(
             c.normalized_key || clientName.toLowerCase().replace(/[^a-z0-9_-]/g, "_")
           ).trim();
-          const clientSheetUrl = c.client_sheet_url || (c.client_sheet_id ? `https://docs.google.com/spreadsheets/d/${c.client_sheet_id}` : "");
-          const masterSheetUrl = c.master_sheet_url || (c.master_sheet_id ? `https://docs.google.com/spreadsheets/d/${c.master_sheet_id}` : "");
+          const clientSheetUrl = c.client_sheet_url || (c.client_sheet_id && !String(c.client_sheet_id).startsWith("sb-") ? `https://docs.google.com/spreadsheets/d/${c.client_sheet_id}` : "");
+          const masterSheetUrl = c.master_sheet_id && !String(c.master_sheet_id).startsWith("sb-") ? `https://docs.google.com/spreadsheets/d/${c.master_sheet_id}` : "";
           const clientId =
             extractSheetIdFromUrl(clientSheetUrl || c.client_sheet_id) ||
             String(c.client_sheet_id || "").trim() ||
-            (c.client_mode === "supabase" && normKey ? `sb-client-${normKey}` : "");
+            (normKey ? `sb-client-${normKey}` : "");
           const masterId =
-            extractSheetIdFromUrl(masterSheetUrl || c.master_sheet_id) ||
+            extractSheetIdFromUrl(c.master_sheet_id) ||
             String(c.master_sheet_id || "").trim() ||
-            (c.master_mode === "supabase" && normKey ? `sb-master-${normKey}` : "");
+            (normKey ? `sb-master-${normKey}` : "");
 
           if (!clientName || !clientId || !masterId) continue;
 
           const cKey = clientName.toLowerCase();
           const sched = schedByClient.get(cKey) || {};
-          const dcaGrid = nativeDcaByClient.get(cKey) || null;
+          const freqs = tkiFreqsByClient.get(cKey) || null;
 
-          const invFreq = (dcaGrid ? String(dcaGrid[1]?.[24] ?? "").trim() : "") || String(sched.inv_freq || "").trim();
-          const crmFreq = (dcaGrid ? String(dcaGrid[2]?.[24] ?? "").trim() : "") || String(sched.crm_freq || "").trim();
-          const expFreq = (dcaGrid ? String(dcaGrid[3]?.[24] ?? "").trim() : "") || String(sched.exp_freq || "").trim();
-          const webAppUrl = String(c.master_deployment_url || c.web_app_url || "").trim();
+          const invFreq = (freqs ? String(freqs.invoices ?? "").trim() : "") || String(sched.inv_freq || "").trim();
+          const crmFreq = (freqs ? String(freqs.crm ?? "").trim() : "") || String(sched.crm_freq || "").trim();
+          const expFreq = (freqs ? String(freqs.expenses ?? "").trim() : "") || String(sched.exp_freq || "").trim();
+          const webAppUrl = String(c.metadata?.webAppUrl || "").trim();
 
           const rowIndex = rows.length;
           const syntheticRow = new Array(36).fill("");
@@ -940,11 +940,11 @@ export async function readAutoUpdatesClientRows_(sheets, automationCommanderShee
 
           clientRows.push({
             rowIndex,
-            sheetRowNum: Number(c.auto_updates_row_index) || (rowIndex + 3),
+            sheetRowNum: rowIndex + 3,
             clientName,
             clientSheetId: clientId,
             masterSheetId: masterId,
-            masterMode: String(c.master_mode || "sheet").toLowerCase(),
+            masterMode: "supabase",
             clientSheetUrl: String(clientSheetUrl),
             masterSheetUrl: String(masterSheetUrl),
             scriptId: String(c.client_script_id || "").trim(),

@@ -3692,20 +3692,20 @@ export async function handleClassifyPLCategory(sheets, {
     const supabase = getSupabaseAdmin();
     if (supabase) {
       const SECTION_TO_ACC_MAP = {
-        revenue: { key: "revenue", maxSlots: 16, label: "Revenue" },
-        cos_staff: { key: "cosStaffCosts", maxSlots: 10, label: "CoS staff costs" },
-        non_cos_staff: { key: "nonCosStaffCosts", maxSlots: 9, label: "Non-CoS staff costs" },
-        corporation_tax: { key: "corporationTax", maxSlots: 3, label: "Corporation tax" },
-        depreciation: { key: "depreciation", maxSlots: 3, label: "Depreciation" },
-        delivery_expense: { key: "otherCostOfSale", maxSlots: 20, label: "Other costs of sale" },
-        non_operating_income: { key: "nonOperatingIncome", maxSlots: 13, label: "Non-operating income" },
-        non_operating_expense: { key: "nonOperatingExpenses", maxSlots: 10, label: "Non-operating expenses" },
-        ignore: { key: "ignore", maxSlots: 53, label: "Ignore" },
+        revenue: { key: "revenue", maxSlots: 500, label: "Revenue" },
+        cos_staff: { key: "cosStaffCosts", maxSlots: 500, label: "CoS staff costs" },
+        non_cos_staff: { key: "nonCosStaffCosts", maxSlots: 500, label: "Non-CoS staff costs" },
+        corporation_tax: { key: "corporationTax", maxSlots: 500, label: "Corporation tax" },
+        depreciation: { key: "depreciation", maxSlots: 500, label: "Depreciation" },
+        delivery_expense: { key: "otherCostOfSale", maxSlots: 500, label: "Other costs of sale" },
+        non_operating_income: { key: "nonOperatingIncome", maxSlots: 500, label: "Non-operating income" },
+        non_operating_expense: { key: "nonOperatingExpenses", maxSlots: 500, label: "Non-operating expenses" },
+        ignore: { key: "ignore", maxSlots: 500, label: "Ignore" },
       };
 
       const tPrefetchStart = Date.now();
       const [
-        { loadTenantKeyInfo, upsertTenantKeyInfo, patchMasterGridsFromTenantKeyInfo },
+        { loadTenantKeyInfo, upsertTenantKeyInfo },
         { preloadClientRelationalMasterBundle, buildBaseRawMasterTabsFromBundle },
         { saveConnectorConfigPatch },
         { invalidateClientNativeMasterCompCache, computeAndPersistNativeMasterComparisons, loadPersistedOrEvaluateMasterComparisonTab },
@@ -3729,7 +3729,7 @@ export async function handleClassifyPLCategory(sheets, {
         loadTenantKeyInfo(supaCtx.clientId, { supabase }),
         supabase
           .from("pulse_master_sync_configs")
-          .select("pl_comp_meta, accounting_coa_categories, master_key_info_grid, data_chg_alert_grid")
+          .select("pl_comp_meta, accounting_coa_categories")
           .eq("client_id", supaCtx.clientId)
           .maybeSingle(),
         needsOutgoingsProvision
@@ -3785,12 +3785,12 @@ export async function handleClassifyPLCategory(sheets, {
         );
         if (!alreadyInContractors) {
           const emptyIdx = existingContractors.findIndex((v) => !String(v || "").trim());
-          if (emptyIdx !== -1 && emptyIdx < 19) {
+          if (emptyIdx !== -1 && emptyIdx < 500) {
             existingContractors[emptyIdx] = contractorEntry;
-          } else if (existingContractors.length < 19) {
+          } else if (existingContractors.length < 500) {
             existingContractors.push(contractorEntry);
           } else {
-            throw new Error("No empty slots available in KeyInfo!AT4:AT22 for Contractors.");
+            throw new Error("Maximum contractor category mappings limit (500) reached.");
           }
           tkiPatch.contractor_categories = existingContractors;
         }
@@ -3844,16 +3844,6 @@ export async function handleClassifyPLCategory(sheets, {
       const cfgPatch = {};
       if (seedCleared) {
         cfgPatch.pl_comp_meta = { ...prevMeta, seedColsAtoE: nextSeed };
-      }
-      if (Object.keys(tkiPatch).length > 0 && supaCtx.phase9CalcMode !== "pure_relational" && Array.isArray(syncCfg?.master_key_info_grid)) {
-        const updatedTki = { ...(tki || {}), ...tkiPatch };
-        const patched = patchMasterGridsFromTenantKeyInfo(updatedTki, {
-          masterKeyInfoGrid: syncCfg.master_key_info_grid,
-          dataChgAlertGrid: syncCfg.data_chg_alert_grid || [],
-        });
-        if (Array.isArray(patched?.masterKeyInfoGrid)) {
-          cfgPatch.master_key_info_grid = patched.masterKeyInfoGrid;
-        }
       }
       await Promise.all([
         Object.keys(tkiPatch).length > 0 ? upsertTenantKeyInfo(supaCtx, tkiPatch, { supabase }) : Promise.resolve(),

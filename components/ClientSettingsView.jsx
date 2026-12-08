@@ -5095,13 +5095,13 @@ export default function ClientSettingsView({
                       <div style={{ background: "#FFFFFF", padding: "14px", borderRadius: "8px", border: "1px solid #E2E8F0", minWidth: 0, width: "100%", boxSizing: "border-box" }}>
                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", minWidth: 0, gap: "6px" }}>
                           <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            Contractors (max 19)
+                            Contractors
                           </label>
                           {renderCellRef("KeyInfo!AT4:AT22")}
                         </div>
                         {renderProgressiveDropdowns({
                           items: settings.accounting?.contractorsManual,
-                          max: 19,
+                          max: 500,
                           options: settings.accounting?.chartOfAccounts || [],
                           emptyOptionText: "-- Select contractor account --",
                           onChange: (next) => updateSettingsField(prev => ({ ...prev, accounting: { ...prev.accounting, contractorsManual: next } }))
@@ -5112,13 +5112,13 @@ export default function ClientSettingsView({
                         <div style={{ background: "#FFFFFF", padding: "14px", borderRadius: "8px", border: "1px solid #E2E8F0", minWidth: 0, width: "100%", boxSizing: "border-box" }}>
                           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "8px", minWidth: 0, gap: "6px" }}>
                             <label style={{ fontSize: "12px", fontWeight: "700", color: "#1E293B", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                              Other pass-through (max 17)
+                              Other pass-through
                             </label>
                             {renderCellRef("KeyInfo!AT24:AT40")}
                           </div>
                           {renderProgressiveDropdowns({
                             items: settings.accounting?.passThroughManual,
-                            max: 17,
+                            max: 500,
                             options: settings.accounting?.chartOfAccounts || [],
                             emptyOptionText: "-- Select pass-through account --",
                             onChange: (next) => updateSettingsField(prev => ({ ...prev, accounting: { ...prev.accounting, passThroughManual: next } }))
@@ -5187,15 +5187,15 @@ export default function ClientSettingsView({
 
                     <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))", gap: "14px", width: "100%", minWidth: 0, boxSizing: "border-box" }}>
                       {[
-                        { key: "revenue", label: "Revenue", max: 16, cell: "KeyInfo!BA2:BA17" },
-                        { key: "cosStaffCosts", label: "COS staff costs", max: 10, cell: "KeyInfo!BA19:BA28", noteKey: "accounting.cosStaffCosts" },
-                        { key: "nonCosStaffCosts", label: "Non-COS staff costs", max: 9, cell: "KeyInfo!BA35:BA43" },
-                        { key: "corporationTax", label: "Corporation tax", max: 3, cell: "KeyInfo!BA50:BA52" },
-                        { key: "depreciation", label: "Depreciation", max: 3, cell: "KeyInfo!BA54:BA56", noteKey: "accounting.depreciation" },
-                        { key: "otherCostOfSale", label: "Other costs of sale", max: 20, cell: "KeyInfo!BA59:BA78" },
-                        { key: "nonOperatingIncome", label: "Non-operating income", max: 13, cell: "KeyInfo!BA81:BA93" },
-                        { key: "nonOperatingExpenses", label: "Non-operating expenses", max: 10, cell: "KeyInfo!BA101:BA110" },
-                        { key: "ignore", label: "Ignore / exclude", max: 53, cell: "KeyInfo!BA128:BA180" }
+                        { key: "revenue", label: "Revenue", max: 500, cell: "KeyInfo!BA2:BA17" },
+                        { key: "cosStaffCosts", label: "CoS staff costs", max: 500, cell: "KeyInfo!BA19:BA28", noteKey: "accounting.cosStaffCosts" },
+                        { key: "nonCosStaffCosts", label: "Non-CoS staff costs", max: 500, cell: "KeyInfo!BA35:BA43" },
+                        { key: "corporationTax", label: "Corporation tax", max: 500, cell: "KeyInfo!BA50:BA52" },
+                        { key: "depreciation", label: "Depreciation", max: 500, cell: "KeyInfo!BA54:BA56", noteKey: "accounting.depreciation" },
+                        { key: "otherCostOfSale", label: "Other costs of sale", max: 500, cell: "KeyInfo!BA59:BA78" },
+                        { key: "nonOperatingIncome", label: "Non-operating income", max: 500, cell: "KeyInfo!BA81:BA93" },
+                        { key: "nonOperatingExpenses", label: "Non-operating expenses", max: 500, cell: "KeyInfo!BA101:BA110" },
+                        { key: "ignore", label: "Ignore / exclude", max: 500, cell: "KeyInfo!BA128:BA180" }
                       ].map(group => {
                         return (
                           <div key={group.key} style={{ background: "#F8FAFC", padding: "12px 14px", borderRadius: "8px", border: "1px solid #E2E8F0", minWidth: 0, width: "100%", boxSizing: "border-box" }}>
@@ -6517,13 +6517,13 @@ export default function ClientSettingsView({
                     {/* Client-specific lead sources */}
                     <div style={{ marginBottom: "20px" }}>
                       <div style={{ fontSize: "12px", fontWeight: "600", color: "#334155", marginBottom: "6px", display: "flex", alignItems: "center", gap: "5px" }}>
-                        <span>Client-specific lead sources (max 10)</span>
+                        <span>Client-specific lead sources</span>
                         {renderAdminNote("jobs.leadSources")}
                       </div>
                       {renderCellRef("KeyInfo!G63:G72")}
                       {renderProgressiveInputs({
                         items: settings.jobs?.leadSources,
-                        max: 10,
+                        max: 500,
                         placeholderPrefix: "Source",
                         labelPrefix: "Lead source",
                         onChange: (next) => updateSettingsField(prev => ({ ...prev, jobs: { ...prev.jobs, leadSources: next } }))

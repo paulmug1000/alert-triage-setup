@@ -9,7 +9,7 @@ import {
 } from "./alertMemory.js";
 import { createHash } from "crypto";
 import { logPmaActivity } from "./pmaLogger.js";
-import { isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets, getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { isSupabaseControlPlaneActive, getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { getSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, canAccessPma, canViewSalariesAndDividends, DEFAULT_AC_SHEET_ID } from "./userPermissions.js";
 import { matchesClientName, ADMIN_ONLY_ALERT_TYPES, toSheetDateFormat, KNOWN_PROACTIVE_ALERT_TYPES, isPlaceholderInvoice, isPlaceholderExpense } from "../utils/helpers.js";
@@ -1361,25 +1361,6 @@ export async function handleRecordDecision(req, res, sheets) {
   }
   const canRemoveClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
   try {
-    const timestamp = new Date().toISOString();
-    const alertAmount = alert.summary?.amount || alert.data?.amount || alert.data?.revenue || "";
-    const logRow = [
-      timestamp,
-      sanitizeFormulaInput(String(alert.type || alert.flagType || "")),
-      sanitizeFormulaInput(`${alert.sheetName}-${alert.rowNumber}`),
-      sanitizeFormulaInput(String(alert.clientName || "")),
-      sanitizeFormulaInput(String(alertAmount)),
-      sanitizeFormulaInput(JSON.stringify(decision.claudeRecommendation || {})),
-      sanitizeFormulaInput(String(decision.action || "")),
-      sanitizeFormulaInput(String(decision.notes || "")),
-    ];
-    if (!(await isSupabaseControlPlaneActive()) || shouldDualWriteLegacyControlPlaneSheets()) {
-      await sheets.spreadsheets.values.append({
-        spreadsheetId: automationCommanderSheetId, range: "TriageLog!A:H", valueInputOption: "USER_ENTERED",
-        requestBody: { values: [logRow] },
-      });
-    }
-
     if (decision.action === "ACCEPTED") {
       try {
         await ensureAlertMemoryTab(sheets, automationCommanderSheetId);

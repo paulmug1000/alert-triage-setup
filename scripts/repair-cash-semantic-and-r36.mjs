@@ -87,7 +87,7 @@ async function run() {
   const allClients = await fetchPaginatedRows_(
     supabase,
     "clients",
-    "id, client_name, status, client_sheet_id, master_sheet_id, phase9_calc_mode, metadata",
+    "id, client_name, status, client_sheet_id, master_sheet_id, metadata",
     null
   );
 
@@ -266,13 +266,11 @@ async function run() {
         if (insErr) throw new Error(`Failed inserting missing Row 36 rows for ${c.client_name}: ${insErr.message}`);
       }
 
-      if (String(c.phase9_calc_mode || c.metadata?.phase9_mode || "").toLowerCase() === "pure_relational") {
-        await recalculateClientPureRelational({
-          clientId: c.id,
-          clientName: c.client_name,
-          persist: true,
-        });
-      }
+      await recalculateClientPureRelational({
+        clientId: c.id,
+        clientName: c.client_name,
+        persist: true,
+      });
       await invalidatePmaClientCache(c.client_sheet_id, c.master_sheet_id, ["cash", "views", "dashboard"]).catch(() => { });
       console.log(`   ✅ Applied repairs & recalculated ${c.client_name}`);
     }

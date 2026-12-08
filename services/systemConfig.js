@@ -881,33 +881,11 @@ export async function handleGetActiveAgentRun(req, res) {
  * Master Google Sheets are retiring in favour of Supabase Masters; rotate global secrets in Vercel once retired.
  */
 export async function handleSyncAllMasterScriptSecrets(req, res, _sheets) {
-  const clientFilter = req.body?.clientFilter ? String(req.body.clientFilter).trim().toLowerCase() : null;
-  let validatedTargetCount = 0;
-
-  try {
-    if (isSupabaseConfigured() && (await isSupabaseControlPlaneActive())) {
-      const sb = getSupabaseAdmin();
-      const { data: sbClients } = await sb
-        .from("clients")
-        .select("client_name, master_mode, web_app_url, master_deployment_url");
-      for (const c of sbClients || []) {
-        const clientName = String(c?.client_name || "").trim();
-        if (!clientName) continue;
-        if (String(c?.master_mode || "").trim().toLowerCase() === "supabase") continue;
-        if (clientFilter && !clientName.toLowerCase().includes(clientFilter)) continue;
-        const webAppUrl = String(c.master_deployment_url || c.web_app_url || "").trim();
-        if (isValidGoogleScriptUrl(webAppUrl)) validatedTargetCount++;
-      }
-    }
-  } catch (err) {
-    console.warn("[sync_all_master_script_secrets] Target count lookup note:", err.message);
-  }
-
   return res.status(410).json({
     success: false,
     decommissioned: true,
-    validatedTargetCount,
-    error: "Global secret broadcasting via sync_script_secrets has been disabled. Legacy Master Google Sheets are retiring in favour of Supabase Masters; rotate shared secrets in Vercel once retirement completes."
+    validatedTargetCount: 0,
+    error: "Global secret broadcasting via sync_script_secrets has been disabled. Legacy Master Google Sheets are retired in favour of Supabase Masters."
   });
 }
 

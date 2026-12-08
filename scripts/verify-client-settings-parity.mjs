@@ -66,7 +66,7 @@ async function main() {
 
   const { data: clients, error } = await sb
     .from("clients")
-    .select("id, client_name, normalized_key, master_sheet_id, client_sheet_id, master_mode, client_mode, phase9_calc_mode, financials_read_mode, status, metadata")
+    .select("id, client_name, normalized_key, master_sheet_id, client_sheet_id, status, metadata")
     .order("client_name", { ascending: true });
 
   if (error) {
@@ -78,7 +78,7 @@ async function main() {
   const activeClients = (clients || []).filter((row) => {
     if (!isActiveClientRow(row)) return false;
     if (targetFilter && String(row.client_name || "").trim().toLowerCase() !== targetFilter) return false;
-    const mId = String(row.master_sheet_id || "").trim() || (row.master_mode === "supabase" && row.normalized_key ? `sb-master-${row.normalized_key}` : "");
+    const mId = String(row.master_sheet_id || "").trim() || (row.normalized_key ? `sb-master-${row.normalized_key}` : "");
     return Boolean(mId);
   });
 
@@ -91,10 +91,10 @@ async function main() {
     const name = row.client_name;
     const masterSheetId =
       String(row.master_sheet_id || "").trim() ||
-      (row.master_mode === "supabase" && row.normalized_key ? `sb-master-${row.normalized_key}` : "");
+      (row.normalized_key ? `sb-master-${row.normalized_key}` : "");
     const clientSheetId =
       String(row.client_sheet_id || "").trim() ||
-      (row.client_mode === "supabase" && row.normalized_key ? `sb-client-${row.normalized_key}` : "");
+      (row.normalized_key ? `sb-client-${row.normalized_key}` : "");
     try {
       const [gridRes, relRes] = await Promise.all([
         getClientSettings({

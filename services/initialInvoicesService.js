@@ -1338,7 +1338,7 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
       loadTenantKeyInfo(sbCtx.clientId),
       supabase
         .from("pulse_master_sync_configs")
-        .select("inv_app_list_meta, master_key_info_grid")
+        .select("inv_app_list_meta")
         .eq("client_id", sbCtx.clientId)
         .maybeSingle(),
       getToleranceValues(null, effectiveMasterId, {
@@ -1348,16 +1348,16 @@ export async function importAndAnalyseInitialInvoices({ clientName, masterSheetI
     ]);
 
     const syncCfg = syncRes?.error ? null : syncRes?.data || null;
-    startDate = parseYear0Date(tki?.fy_start_date || syncCfg?.master_key_info_grid?.[1]?.[1]);
+    startDate = parseYear0Date(tki?.fy_start_date);
     if (!startDate) {
       throw new Error("A valid start date is required in company settings before importing invoices.");
     }
-    currency = String(tki?.primary_currency || syncCfg?.master_key_info_grid?.[16]?.[1] || "GBP").trim() || "GBP";
+    currency = String(tki?.primary_currency || "GBP").trim() || "GBP";
     cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
     if (!cleanClientId) {
       throw new Error("Client workspace sheet ID is not configured in settings.");
     }
-    importMode = resolveImportMode(tki?.invoice_method || syncCfg?.master_key_info_grid?.[7]?.[5]);
+    importMode = resolveImportMode(tki?.invoice_method);
     invFormatRule = resolveInvFormatRule(syncCfg?.inv_app_list_meta?.headerRows?.[0]?.[5]);
     tolerance = { ...(tki?.tolerance_rules || {}), ...(tolRes || {}) };
     confirmedMeta = await readConfirmedMetadataRelational_(sbCtx, tki);
@@ -1561,12 +1561,12 @@ export async function createInitialRetainerJobs({
       loadTenantKeyInfo(sbCtx.clientId),
       supabase
         .from("pulse_master_sync_configs")
-        .select("inv_app_list_meta, master_key_info_grid")
+        .select("inv_app_list_meta")
         .eq("client_id", sbCtx.clientId)
         .maybeSingle(),
     ]);
     const syncCfg = syncRes?.error ? null : syncRes?.data || null;
-    const startDate = parseYear0Date(tki?.fy_start_date || syncCfg?.master_key_info_grid?.[1]?.[1]);
+    const startDate = parseYear0Date(tki?.fy_start_date);
     const cleanClientId = sbCtx.clientSheetId || (sbCtx.normalizedKey ? `sb-client-${sbCtx.normalizedKey}` : "");
     if (!cleanClientId) throw new Error("Client workspace sheet ID is not configured.");
     const invFormatRule = resolveInvFormatRule(syncCfg?.inv_app_list_meta?.headerRows?.[0]?.[5]);

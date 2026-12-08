@@ -41,6 +41,8 @@ const {
   extractDigestAlertSummary,
   classifyDigestAlertCategory,
 } = await import("../../services/dailyAlertsNotifier.js");
+const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
 
 const AC_SHEET_ID = "offline-ac-sheet";
 const CLIENT_NAME = "Incredibble";
@@ -740,43 +742,54 @@ test("Batch 1 Fix 1.6: preloadClientRelationalProactiveBundle selects child_row_
   assert.equal(bundle.confirmedJobsByRow.get(12)?.id, "job-pin-1");
 });
 
-test("Batch 1 Fix 1.7: readCRMCompAlerts returns null when CRM live lock active and throws on Sheet read failure", async () => {
-  // 1) Active CRM live lock in DataChgAlert!B4:I4 (H4 = YES, I4 = fresh ISO) -> returns null
+test("Batch 1 Fix 1.7: readCRMCompAlerts returns null when CRM live lock active and throws on transient read failure", async () => {
+  const fixClientId = "00000000-0000-4000-8000-000000000107";
+  // 1) Active CRM live lock in sync_schedules.flags.sequence_locks.crm -> returns null (0 Sheets calls)
   {
-    const b4i4 = Array(8).fill("");
-    b4i4[6] = "YES";
-    b4i4[7] = new Date().toISOString();
+    const freshTs = new Date().toISOString();
 
     const { rawSheets } = resetOfflineHarness({
-      supabaseSeed: makeBaseSupabaseSeed(),
-      sheetsBooks: {
-        [MASTER_SHEET_ID]: {
-          KeyInfo: {
-            sheetId: 30,
-            values: [
-              ...Array(7).fill([]),
-              [...Array(16).fill(""), "HubSpot"],
-              [...Array(16).fill(""), "PipeAndConf"],
-            ],
+      supabaseSeed: {
+        ...makeBaseSupabaseSeed({
+          tenant_key_info: [
+            {
+              client_id: fixClientId,
+              client_name: CLIENT_NAME,
+              crm_tool: "HubSpot",
+              crm_drives: "PipeAndConf",
+            },
+          ],
+          pulse_master_sync_configs: [
+            {
+              client_id: fixClientId,
+              client_name: CLIENT_NAME,
+            },
+          ],
+          sync_schedules: [
+            {
+              client_id: fixClientId,
+              client_name: CLIENT_NAME,
+              flags: {
+                sequence_locks: {
+                  crm: { locked: true, locked_at: freshTs },
+                },
+              },
+            },
+          ],
+        }),
+        clients: [
+          {
+            ...makeBaseSupabaseSeed().clients[0],
+            id: fixClientId,
           },
-          DataChgAlert: {
-            sheetId: 31,
-            values: [
-              [],
-              [],
-              [],
-              ["", ...b4i4],
-            ],
-          },
-          CRMComp: {
-            sheetId: 32,
-            values: [[], ["", "Pipeline"]],
-          },
-        },
+        ],
       },
+      sheetsBooks: makeEmptyAcBook(),
       redisOpen: true,
       controlPlaneSource: "supabase",
     });
+    invalidateTenantKeyInfoCache();
+    invalidateSheetContextCache();
 
     const lockResult = await readCRMCompAlerts(
       rawSheets,
@@ -786,15 +799,65 @@ test("Batch 1 Fix 1.7: readCRMCompAlerts returns null when CRM live lock active 
       MASTER_SHEET_ID
     );
     assert.equal(lockResult, null, "active CRM lock must return null rather than []");
+    assert.equal(rawSheets.__calls.length, 0);
   }
 
-  // 2) Sheets transient read failure -> rejects (does NOT swallow as [])
+  // 2a) Relational transient read failure -> rejects (does NOT swallow as [])
+  {
+    const { rawSheets, supabase } = resetOfflineHarness({
+      supabaseSeed: {
+        ...makeBaseSupabaseSeed({
+          tenant_key_info: [
+            {
+              client_id: fixClientId,
+              client_name: CLIENT_NAME,
+              crm_tool: "HubSpot",
+              crm_drives: "PipeAndConf",
+            },
+          ],
+          pulse_master_sync_configs: [
+            {
+              client_id: fixClientId,
+              client_name: CLIENT_NAME,
+              data_chg_alert_grid: [[], [], [], []],
+            },
+          ],
+        }),
+        clients: [
+          {
+            ...makeBaseSupabaseSeed().clients[0],
+            id: fixClientId,
+          },
+        ],
+      },
+      sheetsBooks: makeEmptyAcBook(),
+      redisOpen: true,
+      controlPlaneSource: "supabase",
+    });
+    invalidateTenantKeyInfoCache();
+    invalidateSheetContextCache();
+
+    supabase.__failNext({
+      table: "pulse_discrepancies",
+      op: "select",
+      error: new Error("Supabase 503 transient failure"),
+    });
+
+    await assert.rejects(
+      () => readCRMCompAlerts(rawSheets, MASTER_SHEET_ID, "Pipeline", ["crmCopiedConfChecked"], MASTER_SHEET_ID),
+      /Supabase 503 transient failure/
+    );
+  }
+
+  // 2b) Unmapped fallback transient Sheets read failure -> rejects (does NOT swallow as [])
   resetOfflineHarness({
-    supabaseSeed: makeBaseSupabaseSeed(),
+    supabaseSeed: { ...makeBaseSupabaseSeed(), clients: [] },
     sheetsBooks: {},
     redisOpen: true,
     controlPlaneSource: "supabase",
   });
+  invalidateTenantKeyInfoCache();
+  invalidateSheetContextCache();
 
   const failingSheets = {
     spreadsheets: {
@@ -810,7 +873,7 @@ test("Batch 1 Fix 1.7: readCRMCompAlerts returns null when CRM live lock active 
   };
 
   await assert.rejects(
-    () => readCRMCompAlerts(failingSheets, MASTER_SHEET_ID, "Pipeline", ["crmCopiedConfChecked"], MASTER_SHEET_ID),
+    () => readCRMCompAlerts(failingSheets, "unmapped-sheet-id", "Pipeline", ["crmCopiedConfChecked"], "unmapped-sheet-id"),
     /Sheets 503 transient failure/
   );
 });

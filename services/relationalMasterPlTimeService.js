@@ -160,11 +160,9 @@ async function resolveCtxAndKeyInfo_(ctxOrClientName, { masterBundle = null, tki
     tki !== null
       ? tki
       : await loadTenantKeyInfo(ctx.clientId, { supabase }).catch(() => null);
-  let keyInfoGrid = clone2D_(masterBundle?.config?.master_key_info_grid || []);
+  let keyInfoGrid = [];
   if (resolvedTki) {
-    keyInfoGrid = patchMasterGridsFromTenantKeyInfo(resolvedTki, {
-      masterKeyInfoGrid: keyInfoGrid,
-    }).masterKeyInfoGrid;
+    keyInfoGrid = patchMasterGridsFromTenantKeyInfo(resolvedTki, {}).masterKeyInfoGrid;
   }
   return { ctx, supabase, resolvedTki, keyInfoGrid };
 }
@@ -284,12 +282,16 @@ export async function evaluateRelationalPLCompDirect(
       source: "db",
       tabs: ["PLFromApp", "Year0PLFromApp"],
     }));
-  const { ctx, supabase, keyInfoGrid } = await resolveCtxAndKeyInfo_(ctxOrClientName, {
+  const { ctx, supabase, resolvedTki, keyInfoGrid } = await resolveCtxAndKeyInfo_(ctxOrClientName, {
     masterBundle: bundleMaster,
     tki,
   });
   const cfg = bundleMaster?.config || {};
   const ki = clone2D_(Array.isArray(keyInfoGridOverride) ? keyInfoGridOverride : keyInfoGrid);
+  const tkiAccMap =
+    !Array.isArray(keyInfoGridOverride) && resolvedTki?.accounting_category_mappings && typeof resolvedTki.accounting_category_mappings === "object"
+      ? resolvedTki.accounting_category_mappings
+      : null;
 
   let plAdds = Array.isArray(reconPlAddsGrid) && reconPlAddsGrid.length > 0 ? clone2D_(reconPlAddsGrid) : null;
   if (!plAdds && supabase) {
@@ -396,11 +398,20 @@ export async function evaluateRelationalPLCompDirect(
     }
   }
 
-  // E89+ unmapped PLFromApp categories
+  // E89+ unmapped PLFromApp categories (also exclude ALL overflow categories in tki.accounting_category_mappings beyond fixed KeyInfo!BA bands)
   const usedBSet = new Set();
   for (let r0 = 0; r0 < plComp.length; r0++) {
     const bVal = getCell(plComp, r0, 1);
     if (!isBlankCell(bVal)) usedBSet.add(String(bVal).trim().toLowerCase());
+  }
+  if (tkiAccMap && usesKeyInfoBAMapping) {
+    for (const arr of Object.values(tkiAccMap)) {
+      if (!Array.isArray(arr)) continue;
+      for (const c of arr) {
+        const s = String(c ?? "").trim();
+        if (s) usedBSet.add(s.toLowerCase());
+      }
+    }
   }
   const unmappedCats = [];
   for (let r0 = 0; r0 < plFromApp.length; r0++) {
@@ -414,24 +425,40 @@ export async function evaluateRelationalPLCompDirect(
     setCell(plComp, r0, 4, unmappedCats[r0 - 88] ?? "");
   }
 
+  const extraSumForBucket = (bucketKey, slotCap, colOffset = 0, useAdds = false) => {
+    const out = [0, 0, 0, 0, 0, 0];
+    if (!tkiAccMap || !usesKeyInfoBAMapping) return out;
+    const list = Array.isArray(tkiAccMap[bucketKey]) ? tkiAccMap[bucketKey] : [];
+    for (let idx = slotCap; idx < list.length; idx++) {
+      const cat = String(list[idx] ?? "").trim();
+      if (!cat) continue;
+      for (let m = 0; m < 6; m++) {
+        const hdr = getCell(plComp, 0, 5 + m);
+        const fVal = useAdds ? lookupMatrix(plAdds, cat, hdr) : lookupMatrix(plFromApp, cat, hdr);
+        out[m] += toNumOrZero(fVal);
+      }
+    }
+    return out;
+  };
+
   const simpleBlocks = isFourBlockStaff
     ? [
-      [2, 4, 5],
-      [6, 8, 9],
-      [10, 12, 13],
-      [14, 20, 21],
-      [22, 24, 25],
-      [52, 61, 62],
-      [65, 74, 75],
+      [2, 4, 5, null, 0],
+      [6, 8, 9, null, 0],
+      [10, 12, 13, null, 0],
+      [14, 20, 21, "nonCosStaffCosts", 7],
+      [22, 24, 25, "corporationTax", 3],
+      [52, 61, 62, "nonOperatingIncome", 10],
+      [65, 74, 75, "nonOperatingExpenses", 10],
     ]
     : [
-      [2, 11, 12],
-      [13, 20, 21],
-      [22, 24, 25],
-      [52, 61, 62],
-      [65, 74, 75],
+      [2, 11, 12, "cosStaffCosts", 10],
+      [13, 20, 21, "nonCosStaffCosts", 8],
+      [22, 24, 25, "corporationTax", 3],
+      [52, 61, 62, "nonOperatingIncome", 10],
+      [65, 74, 75, "nonOperatingExpenses", 10],
     ];
-  for (const [s1, e1, sum1] of simpleBlocks) {
+  for (const [s1, e1, sum1, bucketKey, slotCap] of simpleBlocks) {
     const sums = [0, 0, 0, 0, 0, 0];
     for (let r1 = s1; r1 <= e1; r1++) {
       const cat = getCell(plComp, r1 - 1, 1);
@@ -441,6 +468,10 @@ export async function evaluateRelationalPLCompDirect(
         setCell(plComp, r1 - 1, 5 + m, v);
         sums[m] += toNumOrZero(v);
       }
+    }
+    if (bucketKey) {
+      const extraSums = extraSumForBucket(bucketKey, slotCap, 0, false);
+      for (let m = 0; m < 6; m++) sums[m] += extraSums[m];
     }
     for (let m = 0; m < 6; m++) {
       setCell(plComp, sum1 - 1, 5 + m, sums[m]);
@@ -463,14 +494,18 @@ export async function evaluateRelationalPLCompDirect(
   for (let r1 = 26; r1 <= 28; r1++) evaluateDualRow(r1 - 1, 1);
   const a28Mode = getCell(plComp, 27, 0);
   const a29Fallback = getCell(plComp, 28, 0);
+  const depExtraF = extraSumForBucket("depreciation", 3, 0, false);
+  const depExtraM = extraSumForBucket("depreciation", 3, 0, true);
   for (const colStart of [5, 12, 19]) {
     for (let m = 0; m < 6; m++) {
       const c0 = colStart + m;
       if (gsEq(a28Mode, "As-Is")) {
+        const extra = colStart === 5 ? depExtraF[m] : colStart === 12 ? depExtraM[m] : (depExtraF[m] + depExtraM[m]);
         const s =
           toNumOrZero(getCell(plComp, 25, c0)) +
           toNumOrZero(getCell(plComp, 26, c0)) +
-          toNumOrZero(getCell(plComp, 27, c0));
+          toNumOrZero(getCell(plComp, 27, c0)) +
+          extra;
         setCell(plComp, 28, c0, s);
       } else {
         setCell(plComp, 28, c0, a29Fallback);
@@ -479,10 +514,13 @@ export async function evaluateRelationalPLCompDirect(
   }
 
   for (let r1 = 30; r1 <= 49; r1++) evaluateDualRow(r1 - 1, 1);
+  const cosExtraF = extraSumForBucket("otherCostOfSale", 20, 0, false);
+  const cosExtraM = extraSumForBucket("otherCostOfSale", 20, 0, true);
   for (const colStart of [5, 12, 19]) {
     for (let m = 0; m < 6; m++) {
       const c0 = colStart + m;
-      let s = 0;
+      const extra = colStart === 5 ? cosExtraF[m] : colStart === 12 ? cosExtraM[m] : (cosExtraF[m] + cosExtraM[m]);
+      let s = extra;
       for (let r1 = 30; r1 <= 49; r1++) s += toNumOrZero(getCell(plComp, r1 - 1, c0));
       setCell(plComp, 49, c0, s);
     }

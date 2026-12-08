@@ -61,16 +61,17 @@ const { createTriageJobDirect, applyTriageCellUpdatesDirect } = await import("..
 const { hydrateLiveReconPeriodGrid } = await import("../../services/relationalReconLiveService.js");
 const { pullAndBuildStarterPlData } = await import("../../services/starterPlService.js");
 const { pullNativeProfitAndLoss, fetchNativeSingleMonthPLReport } = await import("../../services/nativeAccountingPullService.js");
-const { NativeGridTab } = await import("../../services/nativeGridWorkspace.js");
-const { runRetainerInvoiceFixDirect, detectCollapsedInvoiceInputs_ } = await import(
+const { NativeGridTab } = await import("./helpers/nativeGridWorkspace.mjs");
+const { runRetainerInvoiceFixDirect } = await import(
   "../../services/nativeInvoiceAutomatorService.js"
 );
 const { guardNativeCrmRowCountSwing, pullNativeCrmDeals } = await import("../../services/nativeCrmPullService.js");
 const {
+  detectCollapsedInvoiceInputs_,
   evaluateUpdateCheckedRows_,
   evaluateUpdateCheckedRowsRight_,
   evaluateProcessInstantConfirmedJobs_,
-} = await import("../../services/nativeCrmAutomatorService.js");
+} = await import("./helpers/legacyGridAutomatorEvaluators.mjs");
 const { updateGoogleSlidesPresentationNative } = await import("../../services/mgmtRepEngine.js");
 const { writeTimeDataToSheet_, handleProcessTimeDocument } = await import("../../services/importTools.js");
 const { saveIntegrationTokens } = await import("../../services/vaultService.js");
@@ -1154,9 +1155,14 @@ test("Cat23B.27 (B2-M3): nativeCrmAutomatorService coerces numeric text-column D
     valuesGrid: [["Client", "Job Name", "Deal ID", "Stage"], ["Client A", "Job A", 123456789, "Confirmed"]],
   });
 
-  const automatorSrc = fs.readFileSync(path.join(SERVICES_DIR, "nativeCrmAutomatorService.js"), "utf8");
+  const automatorSrc = fs.readFileSync(
+    path.resolve(SERVICES_DIR, "../tests/reliability/helpers/legacyGridAutomatorEvaluators.mjs"),
+    "utf8"
+  );
+  const pureCrmSrc = fs.readFileSync(path.join(SERVICES_DIR, "automators/pureCrmAutomatorService.js"), "utf8");
   const stringCoercions = automatorSrc.match(/isCrmTextCol && typeof .* === "number"\s*\?/g) || [];
-  assert.ok(stringCoercions.length >= 4, `Expected >= 4 numeric->string coercions in nativeCrmAutomatorService.js, got ${stringCoercions.length}`);
+  assert.ok(stringCoercions.length >= 4, `Expected >= 4 numeric->string coercions in legacyGridAutomatorEvaluators.mjs, got ${stringCoercions.length}`);
+  assert.ok((pureCrmSrc.match(/isTextCol:\s*isCrmTextCol/g) || []).length >= 3, "pureCrmAutomatorService.js must preserve isTextCol: isCrmTextCol");
   assert.equal(typeof evaluateUpdateCheckedRows_, "function");
   assert.equal(typeof evaluateUpdateCheckedRowsRight_, "function");
   assert.equal(typeof evaluateProcessInstantConfirmedJobs_, "function");

@@ -11,7 +11,10 @@ import {
 const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
 const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
-const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+const {
+  extractTypedKeyInfoFromGrids,
+  invalidateTenantKeyInfoCache,
+} = await import("../../services/tenantKeyInfoService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
 const { invalidateSystemHealthCache, getSystemHealthSummary, detectClientDuplicateJobsAndCrmBurst, extractExecLogSubsystems_, isExecFailureRecoveredBySubsequentRuns_ } = await import(
@@ -514,7 +517,6 @@ test("Cat36.3: pre-commit content-duplicate and automated spike circuit breakers
     likelihood_pct: 0.75,
   }));
   f.tables.pulse_client_tab_blueprints = [];
-  f.tables.clients[0].sheet_bridge_mode = "off";
   f.tables.clients[0].metadata = {
     ...(f.tables.clients[0].metadata || {}),
     stage1_read_mode: "pure_entity",
@@ -522,12 +524,18 @@ test("Cat36.3: pre-commit content-duplicate and automated spike circuit breakers
     stage3_automator_mode: "pure_entity",
     sheet_bridge_mode: "off",
   };
+  f.tables.tenant_key_info[0] = extractTypedKeyInfoFromGrids({
+    clientId: f.clientId,
+    clientName: f.clientName,
+    normalizedKey: f.tables.tenant_key_info[0].normalized_key,
+    masterKeyInfoGrid: kiGrid,
+    dataChgAlertGrid: dcaGrid,
+    existingTenantKeyInfo: f.tables.tenant_key_info[0],
+  });
   f.tables.pulse_master_sync_configs = [
     {
       client_id: f.clientId,
       client_name: f.clientName,
-      master_key_info_grid: kiGrid,
-      data_chg_alert_grid: dcaGrid,
       crm_raw_headers: crmRawHeaders,
       crm_list_config: { headerRows: crmList.slice(0, 3) },
       crm_comp_controls: { headerRows: crmComp.slice(0, 5) },

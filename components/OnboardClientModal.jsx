@@ -5,14 +5,12 @@ import { toSafeExternalHref, buildConnectionEmailContent } from "../utils/helper
 
 export default function OnboardClientModal({ isOpen, onClose, onClientCreated, onGoToChecklist }) {
   const [clientName, setClientName] = useState("");
-  const [clientMode, setClientMode] = useState(""); // '' | 'supabase' | 'sheet'
-  const [masterMode, setMasterMode] = useState(""); // '' | 'supabase' | 'sheet'
+  const [createClientGoogleSheet, setCreateClientGoogleSheet] = useState(true);
   const [accountingTool, setAccountingTool] = useState("None");
   const [crmTool, setCrmTool] = useState("None");
   const [crmDrives, setCrmDrives] = useState("NA");
 
-  const needsDriveFolder = clientMode === "sheet" || masterMode === "sheet";
-  const bothSelected = Boolean(clientMode && masterMode);
+  const needsDriveFolder = createClientGoogleSheet;
 
   // Folder mode: 'create' | 'existing'
   const [folderMode, setFolderMode] = useState("create");
@@ -73,8 +71,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
   useEffect(() => {
     if (!isOpen) {
       setClientName("");
-      setClientMode("");
-      setMasterMode("");
+      setCreateClientGoogleSheet(true);
       setAccountingTool("None");
       setCrmTool("None");
       setCrmDrives("NA");
@@ -134,11 +131,6 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
       return;
     }
 
-    if (!clientMode || !masterMode) {
-      setError("Please choose where both the client sheet and master sheet should be provisioned.");
-      return;
-    }
-
     const effectiveExistingFolder =
       needsDriveFolder && folderMode === "existing"
         ? (manualFolderInput.trim() || selectedFolder?.id || "")
@@ -152,11 +144,11 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
     setLoading(true);
     setError(null);
     if (!needsDriveFolder) {
-      setCurrentStep("Seeding virtual client and master workbooks in Supabase...");
+      setCurrentStep("Provisioning relational workspace in Pulse...");
     } else if (folderMode === "existing") {
-      setCurrentStep("Provisioning required sheets in existing Google Drive folder...");
+      setCurrentStep("Provisioning workspace and paired Client Google Sheet in existing Drive folder...");
     } else {
-      setCurrentStep("Creating client folder in Google Drive and provisioning required sheets...");
+      setCurrentStep("Creating client folder in Google Drive and provisioning paired Client Google Sheet...");
     }
 
     try {
@@ -165,8 +157,7 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName: clientName.trim(),
-          clientMode,
-          masterMode,
+          createClientGoogleSheet,
           accountingTool,
           crmTool,
           crmDrives,
@@ -533,13 +524,12 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
                   ✓ {createdData.clientName} is ready
                 </p>
                 <p style={{ margin: 0, color: "#047857", fontSize: "12px", lineHeight: "1.5" }}>
-                  Client sheet provisioned in{" "}
-                  <b>{createdData.clientMode === "supabase" ? "Supabase" : "Google Sheets"}</b>
-                  {" · "}
-                  Master sheet provisioned in{" "}
-                  <b>{createdData.masterMode === "supabase" ? "Supabase" : "Google Sheets"}</b>.
+                  Provisioned directly in Pulse PostgreSQL
+                  {createdData.hasRealClientSheet
+                    ? " with a paired Google Sheet bridge."
+                    : " (relational-only mode)."}
                   {createdData.requestConnections
-                    ? " Setup mode and Request tool connections have been enabled automatically."
+                    ? " Setup mode and request tool connections have been enabled automatically."
                     : " The client is now in setup mode."}
                 </p>
               </div>
@@ -760,100 +750,51 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
                 />
               </div>
 
-              {/* 2. Provisioning Locations: Client & Master */}
+              {/* 2. Paired Client Google Sheet Option */}
               <div style={{ marginBottom: "16px", padding: "14px", borderRadius: "10px", background: "#F8FAFC", border: "1px solid #E2E8F0" }}>
                 <div style={{ fontSize: "13px", fontWeight: "700", color: "#0F172A", marginBottom: "4px" }}>
-                  Where should the sheets be provisioned? <span style={{ color: "#DC2626" }}>*</span>
+                  Paired client Google Sheet
                 </div>
                 <p style={{ margin: "0 0 12px", fontSize: "12px", color: "#64748B" }}>
-                  Choose Supabase or Google Sheets for each layer. You can change this later in the DB screen if Google Sheets exist.
+                  All Pulse calculations, settings, and integrations live natively in Pulse. Optionally create a paired Client Google Sheet synced via the two-way bridge.
                 </p>
 
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
-                  {/* Client sheet location */}
-                  <div>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: "700", color: "#334155", marginBottom: "6px" }}>
-                      Client sheet
-                    </label>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }}>
-                      <button
-                        type="button"
-                        onClick={() => setClientMode("supabase")}
-                        style={{
-                          padding: "8px 10px",
-                          borderRadius: "7px",
-                          border: clientMode === "supabase" ? "2px solid #166534" : "1px solid #CBD5E1",
-                          background: clientMode === "supabase" ? "#ECFDF5" : "#FFFFFF",
-                          color: clientMode === "supabase" ? "#166534" : "#475569",
-                          fontSize: "12px",
-                          fontWeight: "700",
-                          cursor: "pointer"
-                        }}
-                      >
-                        Supabase
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setClientMode("sheet")}
-                        style={{
-                          padding: "8px 10px",
-                          borderRadius: "7px",
-                          border: clientMode === "sheet" ? "2px solid #023f98" : "1px solid #CBD5E1",
-                          background: clientMode === "sheet" ? "#EFF6FF" : "#FFFFFF",
-                          color: clientMode === "sheet" ? "#023f98" : "#475569",
-                          fontSize: "12px",
-                          fontWeight: "700",
-                          cursor: "pointer"
-                        }}
-                      >
-                        Google Sheets
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Master sheet location */}
-                  <div>
-                    <label style={{ display: "block", fontSize: "12px", fontWeight: "700", color: "#334155", marginBottom: "6px" }}>
-                      Master sheet
-                    </label>
-                    <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "6px" }}>
-                      <button
-                        type="button"
-                        onClick={() => setMasterMode("supabase")}
-                        style={{
-                          padding: "8px 10px",
-                          borderRadius: "7px",
-                          border: masterMode === "supabase" ? "2px solid #166534" : "1px solid #CBD5E1",
-                          background: masterMode === "supabase" ? "#ECFDF5" : "#FFFFFF",
-                          color: masterMode === "supabase" ? "#166534" : "#475569",
-                          fontSize: "12px",
-                          fontWeight: "700",
-                          cursor: "pointer"
-                        }}
-                      >
-                        Supabase
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setMasterMode("sheet")}
-                        style={{
-                          padding: "8px 10px",
-                          borderRadius: "7px",
-                          border: masterMode === "sheet" ? "2px solid #023f98" : "1px solid #CBD5E1",
-                          background: masterMode === "sheet" ? "#EFF6FF" : "#FFFFFF",
-                          color: masterMode === "sheet" ? "#023f98" : "#475569",
-                          fontSize: "12px",
-                          fontWeight: "700",
-                          cursor: "pointer"
-                        }}
-                      >
-                        Google Sheets
-                      </button>
-                    </div>
-                  </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setCreateClientGoogleSheet(true)}
+                    style={{
+                      padding: "9px 12px",
+                      borderRadius: "7px",
+                      border: createClientGoogleSheet ? "2px solid #023f98" : "1px solid #CBD5E1",
+                      background: createClientGoogleSheet ? "#EFF6FF" : "#FFFFFF",
+                      color: createClientGoogleSheet ? "#023f98" : "#475569",
+                      fontSize: "12px",
+                      fontWeight: "700",
+                      cursor: "pointer"
+                    }}
+                  >
+                    Create paired Google Sheet
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCreateClientGoogleSheet(false)}
+                    style={{
+                      padding: "9px 12px",
+                      borderRadius: "7px",
+                      border: !createClientGoogleSheet ? "2px solid #166534" : "1px solid #CBD5E1",
+                      background: !createClientGoogleSheet ? "#ECFDF5" : "#FFFFFF",
+                      color: !createClientGoogleSheet ? "#166534" : "#475569",
+                      fontSize: "12px",
+                      fontWeight: "700",
+                      cursor: "pointer"
+                    }}
+                  >
+                    Pulse app only (no Google Sheet)
+                  </button>
                 </div>
 
-                {bothSelected && !needsDriveFolder && (
+                {!createClientGoogleSheet && (
                   <div
                     style={{
                       marginTop: "12px",
@@ -865,23 +806,19 @@ export default function OnboardClientModal({ isOpen, onClose, onClientCreated, o
                       color: "#065F46"
                     }}
                   >
-                    Both Client and Master engines will be provisioned directly in Supabase. No Google Drive folder or Google Sheets will be created.
+                    Provisioned purely in Pulse with zero Google Drive folders or spreadsheets created. You can attach a paired Google Sheet later if needed.
                   </div>
                 )}
               </div>
 
-              {/* 3. Client Google Drive Folder Option (ONLY shown when at least one sheet is Google Sheets) */}
+              {/* 3. Client Google Drive Folder Option (ONLY shown when paired Client Google Sheet is enabled) */}
               {needsDriveFolder && (
                 <div style={{ marginBottom: "16px" }}>
                   <label style={{ display: "block", fontSize: "12px", fontWeight: "700", color: "#334155", marginBottom: "4px" }}>
                     Client Google Drive folder <span style={{ color: "#DC2626" }}>*</span>
                   </label>
                   <p style={{ margin: "0 0 8px", fontSize: "11.5px", color: "#64748B" }}>
-                    {clientMode === "sheet" && masterMode === "sheet"
-                      ? "Client, Master, Recon, and Backup spreadsheets will be created in this folder."
-                      : clientMode === "sheet"
-                        ? "Only the Client dashboard spreadsheet will be created in this folder (Master & Recon will be provisioned in Supabase)."
-                        : "Master, Recon, and Backup spreadsheets will be created in this folder (Client portal will be provisioned in Supabase)."}
+                    Only the paired Client spreadsheet will be created in this folder.
                   </p>
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", marginBottom: "10px" }}>
                     <button

@@ -47,33 +47,21 @@ async function resolveClientBankBalanceMeta_(sb, cleanName) {
   const safeName = String(cleanName || "").trim();
   if (!sb || !safeName) return null;
   try {
-    let { data, error } = await sb
+    const { data, error } = await sb
       .from("clients")
-      .select("id, client_name, inputs_mode, inputs_read_mode, phase9_calc_mode, grid_storage_retired, metadata")
+      .select("id, client_name, metadata")
       .ilike("client_name", escapeIlikeLocal_(safeName))
       .limit(1)
       .maybeSingle();
-    if (error && (String(error.message || "").includes("inputs_read_mode") || String(error.message || "").includes("phase9_calc_mode") || String(error.message || "").includes("grid_storage_retired"))) {
-      ({ data, error } = await sb
-        .from("clients")
-        .select("id, client_name, metadata")
-        .ilike("client_name", escapeIlikeLocal_(safeName))
-        .limit(1)
-        .maybeSingle());
-    }
     if (error || !data?.id) return null;
-    const inputsMode = String(data.inputs_mode || data.metadata?.inputs_mode || "grid").trim().toLowerCase();
-    const inputsReadMode = String(data.inputs_read_mode || data.metadata?.inputs_read_mode || "grid").trim().toLowerCase();
-    const phase9CalcMode = String(data.phase9_calc_mode || data.metadata?.phase9CalcMode || "legacy").trim().toLowerCase();
-    const gridStorageRetired = Boolean(data.grid_storage_retired ?? data.metadata?.gridStorageRetired);
     return {
       id: data.id,
       client_name: data.client_name || safeName,
-      inputsMode: inputsMode === "relational" ? "relational" : "grid",
-      inputsReadMode: inputsReadMode === "relational" ? "relational" : "grid",
-      phase9CalcMode,
-      gridStorageRetired,
-      isPureRelational: phase9CalcMode === "pure_relational" || gridStorageRetired,
+      inputsMode: "relational",
+      inputsReadMode: "relational",
+      phase9CalcMode: "pure_relational",
+      gridStorageRetired: true,
+      isPureRelational: true,
     };
   } catch {
     return null;

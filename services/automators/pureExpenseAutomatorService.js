@@ -23,6 +23,8 @@
  */
 
 import { loadPureAutomatorRepo, syncProjectChildRowExtraFields } from "./relationalAutomatorRepo.js";
+import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
+import { acquireSequenceLock, releaseSequenceLock } from "./sequenceLockService.js";
 import { buildMasterComparisonSeedGridsFromBundle } from "../relationalMasterService.js";
 import {
   evaluateRelationalDirDomain,
@@ -330,17 +332,6 @@ export function auditAllOutgoingsGapsOnRepo(
   let strictGapCount = 0;
   const logDetails = [];
   const touchedItemIds = new Set();
-
-  const ki = makeMatrixAccessor_(keyInfoGrid);
-  if (isCellEmptyStr_(ki.getCell("X28"))) {
-    return {
-      count: 0,
-      strictCount: 0,
-      logs: ["Error: Audit Expense Gaps - Configuration Error: KeyInfo X28 is empty."],
-      hasError: true,
-      error: "KeyInfo!X28 is empty",
-    };
-  }
 
   // PART 1: OUTGOINGS ITEMS AUDIT (Contractors, Other expenses, Row 111 Making up CoS)
   {
@@ -1220,13 +1211,20 @@ function createNewPlaceholderExpenseObj_(repo, job, { amount, receivedDate, desc
 function updateStaleExpensesInConfirmedOnRepo_(repo, { alertGrid = [], keyInfoGrid = [], nowDate = new Date(), pushDays = DEFAULT_STALE_PUSH_DAYS } = {}) {
   const effectivePushDays = parseStalePushDays(pushDays, DEFAULT_STALE_PUSH_DAYS);
   if (effectivePushDays <= 0) return { count: 0, logs: [] };
-  const ki = makeMatrixAccessor_(keyInfoGrid);
-  if (isCellEmptyStr_(ki.getCell("X28"))) {
-    return { count: 0, logs: ["Error: Overdue Expenses - KeyInfo!X28 is empty."], hasError: true, error: "KeyInfo!X28 is empty" };
-  }
-
-  const dca = makeMatrixAccessor_(alertGrid);
-  const updateOverdueDaysEnabled = String(dca.getCell("B47")).trim().toLowerCase() === "yes";
+  const { alertGrid: resolvedAlertGrid } = resolvePureAutomatorConfig(repo, {
+    keyInfoGrid,
+    alertGrid,
+    domain: "expenses",
+  });
+  const dca = makeMatrixAccessor_(resolvedAlertGrid);
+  const updateOverdueDaysEnabled =
+    String(
+      repo?.tenantKeyInfo?.automation_config?.invoices?.updateDaysToPayNewMonth ??
+        dca.getCell("B47") ??
+        ""
+    )
+      .trim()
+      .toLowerCase() === "yes";
 
   const today = new Date(nowDate);
   today.setHours(0, 0, 0, 0);
@@ -1296,11 +1294,6 @@ function updateStaleExpensesInConfirmedOnRepo_(repo, { alertGrid = [], keyInfoGr
 }
 
 function updateOverdueExpensesInOutgoingsOnRepo_(repo, { keyInfoGrid = [], nowDate = new Date() } = {}) {
-  const ki = makeMatrixAccessor_(keyInfoGrid);
-  if (isCellEmptyStr_(ki.getCell("X28"))) {
-    return { count: 0, logs: ["Error: Overdue Expenses - KeyInfo!X28 is empty."], hasError: true, error: "KeyInfo!X28 is empty" };
-  }
-
   const today = new Date(nowDate);
   const currentMonthStart = new Date(today.getFullYear(), today.getMonth(), 1);
   const currentPayDay = 28;
@@ -1498,11 +1491,6 @@ function buildJnlLookupMaps_(repo) {
 }
 
 function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new Date() } = {}) {
-  const ki = makeMatrixAccessor_(keyInfoGrid);
-  if (isCellEmptyStr_(ki.getCell("X28"))) {
-    return { count: 0, logs: ["Error: Part-Paid Expenses - KeyInfo!X28 is empty."], hasError: true, error: "KeyInfo!X28 is empty" };
-  }
-
   const { partPaidMap, fullyPaidMap } = buildJnlLookupMaps_(repo);
   if (partPaidMap.size === 0 && fullyPaidMap.size === 0) {
     return { count: 0, logs: ["No part-paid or newly resolved expenses found in JnlsFromApp."] };
@@ -2337,19 +2325,19 @@ function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpda
 
 function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate = new Date(), autoTick = true, useExistingManualTicks = false } = {}) {
   const logs = [];
-  const ki = makeMatrixAccessor_(keyInfoGrid);
-  if (isCellEmptyStr_(ki.getCell("X28"))) {
-    return { count: 0, createdCount: 0, processedExpenseIds: [], logs: ["Error: Expense Matching - KeyInfo!X28 is empty."], hasError: true, error: "KeyInfo!X28 is empty" };
-  }
-
-  const dca = makeMatrixAccessor_(alertGrid);
+  const { keyInfoGrid: resolvedKi, alertGrid: resolvedAlertGrid } = resolvePureAutomatorConfig(repo, {
+    keyInfoGrid,
+    alertGrid,
+    domain: "expenses",
+  });
+  const dca = makeMatrixAccessor_(resolvedAlertGrid);
   const missingCostMode = String(dca.getCell("H111") || "None").trim();
   const monthTolerance = parseInt(dca.getCell("J111"), 10) || 0;
   const lookbackVal = dca.getCell("B101");
 
   const dirEval = evaluateDirCompAndAutoTick_(repo, {
-    alertGrid,
-    keyInfoGrid,
+    alertGrid: resolvedAlertGrid,
+    keyInfoGrid: resolvedKi,
     lookbackVal,
     autoTick,
     useExistingManualTicks,
@@ -2555,46 +2543,34 @@ async function resolveExpCtxAndGrids_(ctx) {
     includeOutgoings: true,
     includeMasterTables: ["directCosts"],
   });
-  const keyInfoGrid = repo.masterBundle?.config?.master_key_info_grid || repo.tenantKeyInfo?.master_key_info_grid || [];
-  const alertGrid = (repo.masterBundle?.config?.data_chg_alert_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
-  const stalePushDays = parseStalePushDays(repo.tenantKeyInfo?.automation_config?.expenses?.stalePushDays, DEFAULT_STALE_PUSH_DAYS);
-  return { repo, keyInfoGrid, alertGrid, stalePushDays };
+  return resolvePureAutomatorConfig(repo, { domain: "expenses" });
 }
 
 export async function runPurePushExpDetailsDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, alertGrid } = repoOverride
-    ? {
-        repo: repoOverride,
-        keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [],
-        alertGrid: (repoOverride.masterBundle?.config?.data_chg_alert_grid || []).map((r) => [...r]),
-      }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "expenses" })
     : await resolveExpCtxAndGrids_(ctx);
 
   const res = pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, autoTick: false, useExistingManualTicks: true });
-  await repo.commit({ comparisonDomains: ["dir"], masterConfigGridPatches: dryRun ? null : { DataChgAlert: alertGrid }, dryRun });
+  await repo.commit({ comparisonDomains: ["dir"], dryRun });
   return res;
 }
 
 export async function runPureAuditAllOutgoingsGapsDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, alertGrid, stalePushDays } = repoOverride
-    ? {
-        repo: repoOverride,
-        keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [],
-        alertGrid: (repoOverride.masterBundle?.config?.data_chg_alert_grid || []).map((r) => [...r]),
-        stalePushDays: DEFAULT_STALE_PUSH_DAYS,
-      }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "expenses" })
     : await resolveExpCtxAndGrids_(ctx);
 
   const dca = makeMatrixAccessor_(alertGrid);
   const res = auditAllOutgoingsGapsOnRepo(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays });
   dca.setCell("BD2", res.strictCount || 0);
-  await repo.commit({ comparisonDomains: ["dir"], masterConfigGridPatches: dryRun ? null : { DataChgAlert: alertGrid }, dryRun });
+  await repo.commit({ comparisonDomains: ["dir"], dryRun });
   return res;
 }
 
 export async function runPureUpdatePartPaidExpensesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid } = repoOverride
-    ? { repo: repoOverride, keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [] }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "expenses" })
     : await resolveExpCtxAndGrids_(ctx);
 
   const res = processPartPaidExpensesOnRepo_(repo, { keyInfoGrid, nowDate });
@@ -2604,12 +2580,7 @@ export async function runPureUpdatePartPaidExpensesDirect(ctx, { sheets = null, 
 
 export async function runPureRollForwardStaleConfirmedExpensesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid, alertGrid, stalePushDays } = repoOverride
-    ? {
-        repo: repoOverride,
-        keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [],
-        alertGrid: (repoOverride.masterBundle?.config?.data_chg_alert_grid || []).map((r) => [...r]),
-        stalePushDays: DEFAULT_STALE_PUSH_DAYS,
-      }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "expenses" })
     : await resolveExpCtxAndGrids_(ctx);
 
   const res = updateStaleExpensesInConfirmedOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, pushDays: stalePushDays });
@@ -2619,7 +2590,7 @@ export async function runPureRollForwardStaleConfirmedExpensesDirect(ctx, { shee
 
 export async function runPureRollForwardOverdueOutgoingsExpensesDirect(ctx, { sheets = null, dryRun = false, nowDate = new Date(), repoOverride = null } = {}) {
   const { repo, keyInfoGrid } = repoOverride
-    ? { repo: repoOverride, keyInfoGrid: repoOverride.masterBundle?.config?.master_key_info_grid || [] }
+    ? resolvePureAutomatorConfig(repoOverride, { domain: "expenses" })
     : await resolveExpCtxAndGrids_(ctx);
 
   const res = updateOverdueExpensesInOutgoingsOnRepo_(repo, { keyInfoGrid, nowDate });
@@ -2653,16 +2624,18 @@ export async function runPureExpenseSequenceDirect(
       includeMasterTables: ["directCosts"],
     }));
 
-  const keyInfoGrid = repo.masterBundle?.config?.master_key_info_grid || repo.tenantKeyInfo?.master_key_info_grid || [];
-  const alertGrid = (repo.masterBundle?.config?.data_chg_alert_grid || []).map((r) => (Array.isArray(r) ? [...r] : []));
+  const {
+    keyInfoGrid,
+    alertGrid,
+    stalePushDays: staleExpensePushDays,
+  } = resolvePureAutomatorConfig(repo, { domain: "expenses" });
   const dca = makeMatrixAccessor_(alertGrid);
-  const staleExpensePushDays = parseStalePushDays(
-    repo.tenantKeyInfo?.automation_config?.expenses?.stalePushDays,
-    DEFAULT_STALE_PUSH_DAYS
-  );
 
   dca.setCell("F4", "YES");
   dca.setCell("G4", nowDate);
+  if (!evalOnly && !dryRun && ctx?.clientId) {
+    await acquireSequenceLock(ctx, "expense", nowDate).catch(() => { });
+  }
 
   let updateCount = 0;
   let isSuccess = true;
@@ -2741,15 +2714,8 @@ export async function runPureExpenseSequenceDirect(
               includeOutgoings: true,
               includeMasterTables: ["directCosts"],
             });
-            const refreshedAlertGrid = repo.masterBundle?.config?.data_chg_alert_grid;
-            if (Array.isArray(refreshedAlertGrid) && refreshedAlertGrid.length > 0) {
-              alertGrid.length = 0;
-              for (let r = 0; r < refreshedAlertGrid.length; r++) {
-                alertGrid.push(Array.isArray(refreshedAlertGrid[r]) ? [...refreshedAlertGrid[r]] : []);
-              }
-              dca.setCell("F4", "YES");
-              dca.setCell("G4", nowDate);
-            }
+            dca.setCell("F4", "YES");
+            dca.setCell("G4", nowDate);
           }
         }
       } catch (pullErr) {
@@ -2875,28 +2841,33 @@ export async function runPureExpenseSequenceDirect(
   dca.setCell("F4", "NO");
 
   if (!evalOnly) {
-    await repo.commit({
-      forceRecompute: hadPreReloadEntityMutations,
-      dirtyBridgeTabs: hadPreReloadOutgoingsMutation ? ["Outgoings"] : [],
-      comparisonDomains: ["dir"],
-      masterConfigGridPatches: dryRun
-        ? null
-        : {
-            DataChgAlert: alertGrid,
-            ...(b102DirCompSeed ? { DirComp: b102DirCompSeed } : {}),
-          },
-      automationLogs: dryRun
-        ? []
-        : [
-            {
-              timestamp: nowDate.toISOString(),
-              category: "EXPENSES",
-              summary: summaryText,
-              details: logs.join("\n\n"),
+    try {
+      await repo.commit({
+        forceRecompute: hadPreReloadEntityMutations,
+        dirtyBridgeTabs: hadPreReloadOutgoingsMutation ? ["Outgoings"] : [],
+        comparisonDomains: ["dir"],
+        masterConfigGridPatches: dryRun
+          ? null
+          : {
+              ...(b102DirCompSeed ? { DirComp: b102DirCompSeed } : {}),
             },
-          ],
-      dryRun,
-    });
+        automationLogs: dryRun
+          ? []
+          : [
+              {
+                timestamp: nowDate.toISOString(),
+                category: "EXPENSES",
+                summary: summaryText,
+                details: logs.join("\n\n"),
+              },
+            ],
+        dryRun,
+      });
+    } finally {
+      if (!dryRun && ctx?.clientId) {
+        await releaseSequenceLock(ctx, "expense", nowDate).catch(() => { });
+      }
+    }
 
     if (!dryRun) {
       await invalidatePmaClientCache(ctx.clientSheetId, ctx.masterSheetId, ["jobs", "outgoings", "cash", "views"]).catch(() => {});
@@ -2940,5 +2911,6 @@ export async function runPureExpenseSequenceDirect(
     error: firstError || "",
     dcaGrid: alertGrid,
     keyInfoGrid,
+    tki: repo.tenantKeyInfo || null,
   };
 }

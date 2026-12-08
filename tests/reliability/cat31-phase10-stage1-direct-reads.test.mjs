@@ -376,11 +376,22 @@ test("S1.3 Pure relational PLComp, TimeComp & Master Outgoings match masterFormu
   ];
 
   const extraTables = {
-    tenant_key_info: [],
+    tenant_key_info: [
+      {
+        client_id: fixture.clientId,
+        client_name: fixture.clientName,
+        normalized_key: "pure_rel_phase9_tenant",
+        fy_start_date: "2026-04-01",
+        hours_per_workday: 7.5,
+        accounting_category_mappings: {
+          cosStaffCosts: ["Sales"],
+          otherCostOfSale: ["Software"],
+        },
+      },
+    ],
     pulse_master_sync_configs: [
       {
         ...baseCfg,
-        master_key_info_grid: kiGrid,
         pl_headers: plHeaders,
         year0_pl_headers: ["Account"],
         pl_comp_meta: {

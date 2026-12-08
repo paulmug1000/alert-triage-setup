@@ -4,7 +4,6 @@ import {
   getSupabaseAdmin,
   isSupabaseConfigured,
   isSupabaseControlPlaneActive,
-  shouldDualWriteLegacyControlPlaneSheets,
 } from "./supabaseClient.js";
 import { memoryCache, invalidatePmaClientCache } from "./cacheService.js";
 import {
@@ -12,7 +11,6 @@ import {
   sanitizeBreakdownAccounts,
   buildRow36FormulaFromAccounts,
 } from "./cashBankBreakdownService.js";
-import { seedEomControlPlaneFromSheets } from "./controlPlaneMigrationService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { getSessionUser } from "./authService.js";
 import { isUserAuthorizedForClient, getCanonicalAcSheetId, verifyUserAuthorizedForSheet, isReadOnlySession } from "./userPermissions.js";
@@ -63,8 +61,7 @@ import {
 } from "./eomToolsCore.js";
 
 export async function handleEomGetOverviewBootstrap(req, res, sheets) {
-  const { automationCommanderSheetId, monthKey } = req.body;
-  if (!automationCommanderSheetId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  const { automationCommanderSheetId = "default", monthKey } = req.body || {};
   const now = new Date();
   const effectiveMonthKey = monthKey || `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
   const sessionUser = getSessionUser(req);
@@ -277,31 +274,17 @@ export async function handleEomGetTemplates(req, res, sheets) {
 }
 
 export async function handleEomGetExcludedClients(req, res, sheets) {
-  const { automationCommanderSheetId } = req.body;
-  if (!automationCommanderSheetId) return res.status(400).json({ success: false, error: "Missing automationCommanderSheetId" });
+  const { automationCommanderSheetId = "default" } = req.body || {};
   const sessionUser = getSessionUser(req);
   const canSeeClient = (cName) => req.isSystemAuthorized || !sessionUser || sessionUser.isAdmin || isUserAuthorizedForClient(sessionUser, cName);
   try {
     const sbState = await getEomSupabaseState_(sheets, automationCommanderSheetId, []);
-    if (sbState) {
-      const clients = (sbState.globalPayload.excludedClients || [])
-        .filter((c) => c.clientName && canSeeClient(c.clientName))
-        .map((c) => ({
-          clientName: c.clientName,
-          excluded: Boolean(c.excluded),
-          sortOrder: c.sortOrder !== undefined && c.sortOrder !== "" && c.sortOrder !== null ? Number(c.sortOrder) : null,
-        }));
-      return res.status(200).json({ success: true, clients });
-    }
-
-    await ensureEomTabs_(sheets, automationCommanderSheetId);
-    const resp = await withRetry(() => sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "EomExcludedClients!A2:C1000" }));
-    const clients = (resp.data.values || [])
-      .filter(r => r[0])
-      .filter(r => canSeeClient(r[0]))
-      .map(r => ({
-        clientName: r[0], excluded: r[1] === "TRUE" || r[1] === true,
-        sortOrder: r[2] !== undefined && r[2] !== "" ? Number(r[2]) : null,
+    const clients = ((sbState?.globalPayload?.excludedClients) || [])
+      .filter((c) => c.clientName && canSeeClient(c.clientName))
+      .map((c) => ({
+        clientName: c.clientName,
+        excluded: Boolean(c.excluded),
+        sortOrder: c.sortOrder !== undefined && c.sortOrder !== "" && c.sortOrder !== null ? Number(c.sortOrder) : null,
       }));
     return res.status(200).json({ success: true, clients });
   } catch (err) {
@@ -310,29 +293,10 @@ export async function handleEomGetExcludedClients(req, res, sheets) {
 }
 
 export async function handleEomToggleClientExcluded(req, res, sheets) {
-  const { automationCommanderSheetId, clientName: exClientName, excluded } = req.body;
-  if (!automationCommanderSheetId || !exClientName) return res.status(400).json({ success: false, error: "Missing required fields" });
+  const { automationCommanderSheetId = "default", clientName: exClientName, excluded } = req.body || {};
+  if (!exClientName) return res.status(400).json({ success: false, error: "Missing required fields" });
   const sessionUser = getSessionUser(req);
   try {
-    const mirrorSheets = async () => {
-      await ensureEomTabs_(sheets, automationCommanderSheetId);
-      const resp = await sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "EomExcludedClients!A2:C1000" });
-      const rows = resp.data.values || [];
-      const rowIdx = rows.findIndex(r => r[0] === exClientName);
-
-      if (rowIdx === -1) {
-        await sheets.spreadsheets.values.append({
-          spreadsheetId: automationCommanderSheetId, range: "EomExcludedClients!A:C", valueInputOption: "RAW",
-          requestBody: { values: [[exClientName, excluded, ""]] },
-        });
-      } else {
-        await sheets.spreadsheets.values.update({
-          spreadsheetId: automationCommanderSheetId, range: `EomExcludedClients!B${rowIdx + 2}`,
-          valueInputOption: "RAW", requestBody: { values: [[excluded]] },
-        });
-      }
-    };
-
     const updatedSb = await mutateEomGlobalPayload_(sheets, automationCommanderSheetId, (gp) => {
       const idx = gp.excludedClients.findIndex((c) => c.clientName === exClientName);
       if (idx === -1) {
@@ -343,12 +307,9 @@ export async function handleEomToggleClientExcluded(req, res, sheets) {
       return gp;
     }, sessionUser?.email || "System");
 
-    if (updatedSb) {
-      scheduleSheetMirrorBg_(mirrorSheets);
-      return res.status(200).json({ success: true });
+    if (!updatedSb) {
+      return res.status(500).json({ success: false, error: "Supabase EoM control plane unavailable." });
     }
-
-    await mirrorSheets();
     return res.status(200).json({ success: true });
   } catch (err) {
     return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
@@ -356,41 +317,10 @@ export async function handleEomToggleClientExcluded(req, res, sheets) {
 }
 
 export async function handleEomReorderClients(req, res, sheets) {
-  const { automationCommanderSheetId, orderedClientNames } = req.body;
-  if (!automationCommanderSheetId || !Array.isArray(orderedClientNames) || orderedClientNames.length === 0) return res.status(400).json({ success: false, error: "Missing orderedClientNames" });
+  const { automationCommanderSheetId = "default", orderedClientNames } = req.body || {};
+  if (!Array.isArray(orderedClientNames) || orderedClientNames.length === 0) return res.status(400).json({ success: false, error: "Missing orderedClientNames" });
   const sessionUser = getSessionUser(req);
   try {
-    const mirrorSheets = async () => {
-      await ensureEomTabs_(sheets, automationCommanderSheetId);
-      const resp = await sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "EomExcludedClients!A2:C1000" });
-      const rows = resp.data.values || [];
-      const rowIdxByClient = {};
-      rows.forEach((r, i) => { if (r[0]) rowIdxByClient[r[0]] = i; });
-
-      const writes = [];
-      const newRows = [];
-      orderedClientNames.forEach((clientName, index) => {
-        const sortOrder = (index + 1) * 10;
-        if (clientName in rowIdxByClient) {
-          const sheetRow = rowIdxByClient[clientName] + 2;
-          writes.push({ range: `EomExcludedClients!C${sheetRow}`, values: [[sortOrder]] });
-        } else {
-          newRows.push([clientName, false, sortOrder]);
-        }
-      });
-      if (writes.length > 0) {
-        await sheets.spreadsheets.values.batchUpdate({
-          spreadsheetId: automationCommanderSheetId, requestBody: { valueInputOption: "RAW", data: writes },
-        });
-      }
-      if (newRows.length > 0) {
-        await sheets.spreadsheets.values.append({
-          spreadsheetId: automationCommanderSheetId, range: "EomExcludedClients!A:C", valueInputOption: "RAW",
-          requestBody: { values: newRows },
-        });
-      }
-    };
-
     const updatedSb = await mutateEomGlobalPayload_(sheets, automationCommanderSheetId, (gp) => {
       const idxByClient = {};
       gp.excludedClients.forEach((c, i) => { if (c.clientName) idxByClient[c.clientName] = i; });
@@ -406,12 +336,9 @@ export async function handleEomReorderClients(req, res, sheets) {
       return gp;
     }, sessionUser?.email || "System");
 
-    if (updatedSb) {
-      scheduleSheetMirrorBg_(mirrorSheets);
-      return res.status(200).json({ success: true });
+    if (!updatedSb) {
+      return res.status(500).json({ success: false, error: "Supabase EoM control plane unavailable." });
     }
-
-    await mirrorSheets();
     return res.status(200).json({ success: true });
   } catch (err) {
     return res.status(500).json({ success: false, error: eomErrorMsg_(req, err) });
@@ -1231,37 +1158,22 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
     let clients = [];
 
     if (supaControlPlane && sb) {
-      let { data: dbClients, error: dbClErr } = await sb
+      const { data: dbClients } = await sb
         .from("clients")
-        .select("client_name, status, metadata, client_sheet_id, client_sheet_url, client_mode, phase9_calc_mode")
+        .select("client_name, status, metadata, client_sheet_id, client_sheet_url")
         .order("client_name", { ascending: true });
-      if (dbClErr && /phase9_calc_mode/i.test(String(dbClErr.message || ""))) {
-        ({ data: dbClients } = await sb
-          .from("clients")
-          .select("client_name, status, metadata, client_sheet_id, client_sheet_url, client_mode")
-          .order("client_name", { ascending: true }));
-      }
       clients = (dbClients || [])
         .filter((c) => {
           const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
-          return c.client_name && st !== "inactive" && st !== "archived" && st !== "suspended" && (c.client_sheet_id || c.client_sheet_url || c.client_mode === "supabase");
+          return c.client_name && st !== "inactive" && st !== "archived" && st !== "suspended";
         })
         .map((c) => ({
           clientName: String(c.client_name).trim(),
           clientSheetUrl: c.client_sheet_url || c.client_sheet_id || "",
-          clientMode: String(c.client_mode || "sheet").trim().toLowerCase(),
-          isPureRelational: String(c.phase9_calc_mode || c.metadata?.phase9_calc_mode || "").trim().toLowerCase() === "pure_relational",
+          clientMode: "supabase",
+          isPureRelational: true,
         }))
         .filter((c) => isSysAdmin || isUserAuthorizedForClient(sessionUser, c.clientName));
-    }
-
-    if (clients.length === 0 && sheets && automationCommanderSheetId) {
-      const clientResp = await sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "AutoUpdates!A2:N500" });
-      clients = (clientResp.data.values || [])
-        .map(r => ({ clientName: String(r[0] || "").trim(), clientSheetUrl: r[11], clientMode: "sheet", isPureRelational: false }))
-        .filter(c => c.clientName && c.clientSheetUrl)
-        .filter(c => c.clientName.toLowerCase() !== "client" && c.clientName.toLowerCase() !== "client name")
-        .filter(c => isSysAdmin || isUserAuthorizedForClient(sessionUser, c.clientName));
     }
 
     const loadedAt = new Date().toISOString();
@@ -1270,7 +1182,6 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
     const failedClients = [];
 
     const supaBankNamesByClient = new Map();
-    const supaKiByClient = new Map();
     const supaNames = clients.filter((c) => c.clientMode === "supabase").map((c) => c.clientName);
     if (supaNames.length > 0 && sb) {
       try {
@@ -1287,18 +1198,6 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
               : [];
           supaBankNamesByClient.set(row.client_name, names);
         }
-        const missingTkiNames = supaNames.filter((n) => !supaBankNamesByClient.has(n));
-        if (missingTkiNames.length > 0) {
-          const { data: finCfgRows } = await sb
-            .from("pulse_financial_configs")
-            .select("client_name, client_key_info_grid")
-            .in("client_name", missingTkiNames);
-          for (const cfg of finCfgRows || []) {
-            if (cfg.client_name && Array.isArray(cfg.client_key_info_grid) && cfg.client_key_info_grid.length > 0) {
-              supaKiByClient.set(cfg.client_name, cfg.client_key_info_grid);
-            }
-          }
-        }
       } catch (kiErr) {
         console.warn("handleEomLoadBankAccounts batch Supabase read warning:", kiErr.message);
       }
@@ -1309,19 +1208,10 @@ export async function handleEomLoadBankAccounts(req, res, sheets) {
         let accountNames = [];
         if (supaBankNamesByClient.has(c.clientName)) {
           accountNames = supaBankNamesByClient.get(c.clientName) || [];
-        } else {
-          const cachedGrid = supaKiByClient.get(c.clientName);
-          if (Array.isArray(cachedGrid)) {
-            accountNames = cachedGrid
-              .slice(11, 21)
-              .map(r => String(r?.[7] || "").trim())
-              .filter(Boolean);
-          }
-          if (accountNames.length === 0 && !c.isPureRelational && sheets && c.clientSheetUrl) {
-            const clientSheetId = extractSheetIdFromUrl(c.clientSheetUrl) || String(c.clientSheetUrl).trim();
-            const resp = await sheets.spreadsheets.values.get({ spreadsheetId: clientSheetId, range: "KeyInfo!H12:H21" });
-            accountNames = (resp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
-          }
+        } else if (!c.isPureRelational && sheets && c.clientSheetUrl) {
+          const clientSheetId = extractSheetIdFromUrl(c.clientSheetUrl) || String(c.clientSheetUrl).trim();
+          const resp = await sheets.spreadsheets.values.get({ spreadsheetId: clientSheetId, range: "KeyInfo!H12:H21" });
+          accountNames = (resp.data.values || []).map(r => String(r[0] || "").trim()).filter(Boolean);
         }
         newMap[c.clientName] = accountNames;
         accountNames.forEach(name => newRows.push([c.clientName, name, loadedAt]));
@@ -1410,7 +1300,7 @@ export async function handleEomGetBankAccounts(req, res, sheets) {
       try {
         const { data: dbClients } = await sb
           .from("clients")
-          .select("client_name, status, metadata, client_mode")
+          .select("client_name, status, metadata")
           .order("client_name", { ascending: true });
         const supaNames = [];
         for (const c of dbClients || []) {
@@ -1418,8 +1308,6 @@ export async function handleEomGetBankAccounts(req, res, sheets) {
           if (!cName) continue;
           const st = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
           if (st === "inactive" || st === "archived" || st === "suspended") continue;
-          const mode = String(c?.client_mode || "sheet").trim().toLowerCase();
-          if (mode !== "supabase") continue;
           if (!canSeeClient(cName)) continue;
           supaClientSet.add(cName.toLowerCase());
           supaNames.push(cName);
@@ -2599,16 +2487,10 @@ export const EOM_SEED_DATA = {
 };
 
 export async function handleEomSeedFromChecklist(req, res, sheets) {
-  const { automationCommanderSheetId } = req.body;
-  if (!automationCommanderSheetId) return res.status(400).json({ success: false, error: "Missing required fields" });
+  const { automationCommanderSheetId = "default" } = req.body || {};
   const sessionUser = getSessionUser(req);
   const updatedBy = sessionUser?.email || "System";
   try {
-    const supaActive = isSupabaseConfigured() && (await isSupabaseControlPlaneActive());
-    if (!supaActive || shouldDualWriteLegacyControlPlaneSheets()) {
-      await ensureEomTabs_(sheets, automationCommanderSheetId);
-    }
-
     const routedClients = await loadAllClientRoutingRows_(sheets, automationCommanderSheetId);
     const liveClients = routedClients
       .map(c => String(c.clientName || "").trim())
@@ -2631,24 +2513,17 @@ export async function handleEomSeedFromChecklist(req, res, sheets) {
       if (full) shortToFull[s] = full; else unmatched.add(s);
     });
 
-    const sbState = supaActive ? await getEomSupabaseState_(sheets, automationCommanderSheetId, []) : null;
+    const sbState = await getEomSupabaseState_(sheets, automationCommanderSheetId, []);
     const existingTemplateByName = {};
-    if (sbState) {
-      (sbState.globalPayload.templates || []).forEach(t => { if (t?.templateId && t?.name) existingTemplateByName[t.name] = t.templateId; });
-    } else if (sheets) {
-      const existingTemplatesResp = await sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "EomTemplates!A2:F1000" });
-      (existingTemplatesResp.data.values || []).forEach(r => { if (r[0]) existingTemplateByName[r[1]] = r[0]; });
-    }
+    (sbState?.globalPayload?.templates || []).forEach(t => { if (t?.templateId && t?.name) existingTemplateByName[t.name] = t.templateId; });
 
     const nowIso = new Date().toISOString();
-    const newTemplateRows = [];
     const newTemplateObjs = [];
     const templateIdByName = { ...existingTemplateByName };
     for (const t of EOM_SEED_DATA.templates) {
       if (templateIdByName[t.name]) continue;
       const newId = `tmpl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const linkedFunction = t.linkedFunction || (t.name.toLowerCase().includes("salaries") ? "salaries" : "");
-      newTemplateRows.push([newId, t.name, "", linkedFunction, true, nowIso]);
       newTemplateObjs.push({
         templateId: newId,
         name: t.name,
@@ -2668,28 +2543,14 @@ export async function handleEomSeedFromChecklist(req, res, sheets) {
         return gp;
       }, updatedBy);
     }
-    if ((!supaActive || shouldDualWriteLegacyControlPlaneSheets()) && sheets && newTemplateRows.length > 0) {
-      await sheets.spreadsheets.values.append({
-        spreadsheetId: automationCommanderSheetId, range: "EomTemplates!A:F", valueInputOption: "RAW",
-        requestBody: { values: newTemplateRows },
-      });
-    }
 
     const existingTaskKeys = new Set();
-    if (sbState) {
-      Object.entries(sbState.definitionsByClient || {}).forEach(([cName, list]) => {
-        (list || []).forEach(t => {
-          if (t?.taskId) existingTaskKeys.add(`${cName}|||${t.templateId || ""}|||${t.taskName || t.name || ""}`);
-        });
+    Object.entries(sbState?.definitionsByClient || {}).forEach(([cName, list]) => {
+      (list || []).forEach(t => {
+        if (t?.taskId) existingTaskKeys.add(`${cName}|||${t.templateId || ""}|||${t.taskName || t.name || ""}`);
       });
-    } else if (sheets) {
-      const existingTasksResp = await sheets.spreadsheets.values.get({ spreadsheetId: automationCommanderSheetId, range: "EomClientTasks!A2:G5000" });
-      (existingTasksResp.data.values || []).forEach(r => {
-        if (r[0]) existingTaskKeys.add(`${r[1]}|||${r[2] || ""}|||${r[3] || ""}`);
-      });
-    }
+    });
 
-    const newTaskRows = [];
     const newTasksByClient = {};
     let assignmentsCreated = 0;
     const orderCounter = {};
@@ -2708,7 +2569,6 @@ export async function handleEomSeedFromChecklist(req, res, sheets) {
         if (existingTaskKeys.has(key)) continue;
         const newId = `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const sortOrder = nextOrder(fullName);
-        newTaskRows.push([newId, fullName, templateId, "", originalText, true, nowIso, sortOrder]);
         pushClientTaskObj(fullName, {
           taskId: newId,
           clientName: fullName,
@@ -2731,7 +2591,6 @@ export async function handleEomSeedFromChecklist(req, res, sheets) {
         if (existingTaskKeys.has(key)) continue;
         const newId = `task_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         const sortOrder = nextOrder(fullName);
-        newTaskRows.push([newId, fullName, "", taskName, "", true, nowIso, sortOrder]);
         pushClientTaskObj(fullName, {
           taskId: newId,
           clientName: fullName,
@@ -2752,26 +2611,10 @@ export async function handleEomSeedFromChecklist(req, res, sheets) {
         await mutateEomClientDefinitions_(sheets, automationCommanderSheetId, cName, (list) => [...list, ...taskObjs], updatedBy);
       }
     }
-    if ((!supaActive || shouldDualWriteLegacyControlPlaneSheets()) && sheets && newTaskRows.length > 0) {
-      await sheets.spreadsheets.values.append({
-        spreadsheetId: automationCommanderSheetId, range: "EomClientTasks!A:H", valueInputOption: "RAW",
-        requestBody: { values: newTaskRows },
-      });
-    }
-
-    if (!sbState && isSupabaseConfigured()) {
-      const sb = getSupabaseAdmin();
-      if (sb && sheets) {
-        await seedEomControlPlaneFromSheets(sheets, automationCommanderSheetId, sb, "seed_from_checklist").catch((e) => {
-          console.warn("[eom_seed_from_checklist] Supabase re-seed failed:", e?.message || e);
-        });
-        invalidateEomMemoryCache_();
-      }
-    }
 
     return res.status(200).json({
       success: true,
-      templatesCreated: newTemplateRows.length,
+      templatesCreated: newTemplateObjs.length,
       assignmentsCreated,
       matchedClients: Object.keys(shortToFull).length,
       unmatchedClients: Array.from(unmatched),

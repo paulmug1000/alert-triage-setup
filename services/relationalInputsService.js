@@ -3009,6 +3009,16 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       new Set(desiredBudget.map((b) => Number(b.sheet_row_num))),
       g.formulas_grid
     );
+    const prevBudRollups = existingNbSnapshot?.budget_rollups || fallbackRollupsSnapshot?._budgetRollups || null;
+    if (Array.isArray(prevBudRollups?.salaryIncreaseRules) && prevBudRollups.salaryIncreaseRules.length > 0) {
+      budRollups.salaryIncreaseRules = prevBudRollups.salaryIncreaseRules;
+    }
+    if (prevBudRollups?._salaryRuleCells && typeof prevBudRollups._salaryRuleCells === "object") {
+      budRollups._salaryRuleCells = prevBudRollups._salaryRuleCells;
+    }
+    if (prevBudRollups?._prevSalaryRuleCells && typeof prevBudRollups._prevSalaryRuleCells === "object") {
+      budRollups._prevSalaryRuleCells = prevBudRollups._prevSalaryRuleCells;
+    }
     const budLookups = buildClientHeaderYmLookups({
       rollups: { ...fallbackRollupsSnapshot, _budgetRollups: budRollups },
     });

@@ -658,10 +658,12 @@ export function SalaryIncreasesModal({
 
   if (!isOpen) return null;
 
-  const resetForm = () => {
+  const resetForm = ({ keepScopeAndEmployee = false } = {}) => {
     setEditingRuleId(null);
-    setScope("all");
-    setSelectedEmpKey(activeEmployees[0] ? String(activeEmployees[0].sheetRow) : "");
+    if (!keepScopeAndEmployee) {
+      setScope("all");
+      setSelectedEmpKey(activeEmployees[0] ? String(activeEmployees[0].sheetRow) : "");
+    }
     setAdjustmentType("pct");
     setAmountInput("3");
     setEffectiveDate("");
@@ -669,6 +671,12 @@ export function SalaryIncreasesModal({
     setExcludedKeys(new Set());
     setError("");
   };
+
+  const hasUnsavedDraft = Boolean(
+    editingRuleId ||
+      String(effectiveDate || "").trim() !== "" ||
+      String(label || "").trim() !== ""
+  );
 
   const startEditRule = (rule) => {
     setEditingRuleId(rule.id);
@@ -696,25 +704,20 @@ export function SalaryIncreasesModal({
     setError("");
   };
 
-  const handleAddOrUpdateRule = () => {
-    setError("");
+  const buildValidatedRuleFromForm = () => {
     const numVal = parseFloat(String(amountInput || "").replace(/[£$€%,\s]/g, ""));
     if (!Number.isFinite(numVal)) {
-      setError("Please enter a valid numeric amount.");
-      return;
+      return { error: "Please enter a valid numeric amount." };
     }
     if (adjustmentType === "pct" && (numVal < -100 || numVal > 500)) {
-      setError("Percentage increase must be between -100% and 500%.");
-      return;
+      return { error: "Percentage increase must be between -100% and 500%." };
     }
     if (adjustmentType === "target_salary" && numVal < 0) {
-      setError("Target equivalent salary cannot be negative.");
-      return;
+      return { error: "Target equivalent salary cannot be negative." };
     }
     const effSerial = parseBudgetDateToSerial(effectiveDate);
     if (effSerial === null) {
-      setError("Please select an effective date.");
-      return;
+      return { error: "Please select an effective date." };
     }
     const formattedDate = formatBudgetDateDMmmYy(effSerial);
 
@@ -722,8 +725,7 @@ export function SalaryIncreasesModal({
     if (scope === "employee") {
       emp = activeEmployees.find((e) => String(e.sheetRow) === String(selectedEmpKey));
       if (!emp) {
-        setError("Please select an employee.");
-        return;
+        return { error: "Please select an employee." };
       }
     }
 
@@ -738,32 +740,56 @@ export function SalaryIncreasesModal({
       }
     }
 
-    const ruleObj = {
-      id: editingRuleId || `inc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      scope,
-      employeeId: scope === "employee" ? emp.employeeId || null : null,
-      sheetRow: scope === "employee" ? emp.sheetRow : null,
-      employeeName: scope === "employee" ? emp.name : "",
-      excludedEmployeeIds,
-      excludedSheetRows,
-      adjustmentType: scope === "all" && adjustmentType === "target_salary" ? "pct" : adjustmentType,
-      value: Math.round(numVal * 100) / 100,
-      effectiveDate: formattedDate,
-      label: label.trim(),
-      enabled: true,
-      createdAt: editingRuleId
-        ? localRules.find((r) => r.id === editingRuleId)?.createdAt || new Date().toISOString()
-        : new Date().toISOString(),
+    return {
+      rule: {
+        id: editingRuleId || `inc_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        scope,
+        employeeId: scope === "employee" ? emp.employeeId || null : null,
+        sheetRow: scope === "employee" ? emp.sheetRow : null,
+        employeeName: scope === "employee" ? emp.name : "",
+        excludedEmployeeIds,
+        excludedSheetRows,
+        adjustmentType: scope === "all" && adjustmentType === "target_salary" ? "pct" : adjustmentType,
+        value: Math.round(numVal * 100) / 100,
+        effectiveDate: formattedDate,
+        label: label.trim(),
+        enabled: true,
+        createdAt: editingRuleId
+          ? localRules.find((r) => r.id === editingRuleId)?.createdAt || new Date().toISOString()
+          : new Date().toISOString(),
+      },
     };
+  };
+
+  const handleAddOrUpdateRule = () => {
+    setError("");
+    const { rule, error: err } = buildValidatedRuleFromForm();
+    if (err) {
+      setError(err);
+      return;
+    }
 
     setLocalRules((prev) =>
-      editingRuleId ? prev.map((r) => (r.id === editingRuleId ? ruleObj : r)) : [...prev, ruleObj]
+      editingRuleId ? prev.map((r) => (r.id === editingRuleId ? rule : r)) : [...prev, rule]
     );
-    resetForm();
+    resetForm({ keepScopeAndEmployee: true });
   };
 
   const handleSaveRules = async () => {
     if (!selectedClient || saving) return;
+    let rulesToSave = localRules;
+    if (hasUnsavedDraft) {
+      const { rule, error: err } = buildValidatedRuleFromForm();
+      if (err) {
+        setError(err);
+        return;
+      }
+      rulesToSave = editingRuleId
+        ? localRules.map((r) => (r.id === editingRuleId ? rule : r))
+        : [...localRules, rule];
+      setLocalRules(rulesToSave);
+      resetForm({ keepScopeAndEmployee: true });
+    }
     setSaving(true);
     setError("");
     try {
@@ -775,7 +801,7 @@ export function SalaryIncreasesModal({
           clientName: selectedClient.clientName,
           clientSheetId: selectedClient.clientSheetId,
           masterSheetId: selectedClient.masterSheetId,
-          rules: localRules,
+          rules: rulesToSave,
         }),
       });
       const data = await res.json();
@@ -1150,10 +1176,15 @@ export function SalaryIncreasesModal({
             borderTop: "1px solid #e2e8f0",
             background: "#f8fafc",
             display: "flex",
-            justifyContent: "flex-end",
-            gap: "10px",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "12px",
           }}
         >
+          <span style={{ fontSize: "12px", color: hasUnsavedDraft ? "#4338ca" : "#64748b", fontWeight: hasUnsavedDraft ? 600 : 400 }}>
+            {hasUnsavedDraft ? "Unsaved rule in the form will be included when you save." : ""}
+          </span>
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
           <button
             type="button"
             disabled={saving}
@@ -1192,6 +1223,7 @@ export function SalaryIncreasesModal({
             {saving && <Spinner size={13} color="#ffffff" />}
             <span>Save and recalculate budget</span>
           </button>
+          </div>
         </div>
       </div>
     </div>

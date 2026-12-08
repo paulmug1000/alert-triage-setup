@@ -879,6 +879,7 @@ export function PullPrevFyActualsModal({
                               <input
                                 type="text"
                                 value={c.inputVal}
+                                onFocus={(e) => e.target.select()}
                                 onChange={(e) => {
                                   const val = e.target.value;
                                   setManualAmounts((prev) => ({ ...prev, [c.name]: val }));

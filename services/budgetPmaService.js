@@ -402,6 +402,16 @@ export async function saveBudgetBatch({
         !valToWrite.trim().startsWith("=")
       ) {
         valToWrite = toSheetDateFormat(valToWrite.trim()) || valToWrite.trim();
+      } else if (
+        section === "salary" &&
+        cIdx === 1 &&
+        typeof valToWrite === "string" &&
+        !valToWrite.trim().startsWith("=")
+      ) {
+        const cleanedNum = valToWrite.replace(/[£$€,\s]/g, "").trim();
+        if (cleanedNum !== "" && /^[+-]?\d+(?:\.\d+)?$/.test(cleanedNum) && Number.isFinite(Number(cleanedNum))) {
+          valToWrite = Number(cleanedNum) === 0 ? 0 : Number(cleanedNum);
+        }
       }
 
       applyNormalizedCellWrite_(st.rawScalars, st.customFormulas, String(cIdx), "Budget", r0, cIdx, valToWrite);
@@ -431,8 +441,18 @@ export async function saveBudgetBatch({
         }
       }
     } else {
-      applyNormalizedCellWrite_(st.monthlyValues, st.customFormulas, String(cIdx), "Budget", r0, cIdx, u.value);
-      if (section === "salary" && !String(u.value || "").trim().startsWith("=")) {
+      let valToWrite = u.value;
+      const rawTrim = typeof valToWrite === "string" ? valToWrite.trim() : "";
+      if (section === "expense" && (valToWrite === "" || valToWrite === null || valToWrite === undefined || rawTrim === "")) {
+        valToWrite = 0;
+      } else if (typeof valToWrite === "string" && !rawTrim.startsWith("=")) {
+        const cleanedNum = rawTrim.replace(/[£$€,\s]/g, "").trim();
+        if (cleanedNum !== "" && /^[+-]?\d+(?:\.\d+)?$/.test(cleanedNum) && Number.isFinite(Number(cleanedNum))) {
+          valToWrite = Number(cleanedNum) === 0 ? 0 : Number(cleanedNum);
+        }
+      }
+      applyNormalizedCellWrite_(st.monthlyValues, st.customFormulas, String(cIdx), "Budget", r0, cIdx, valToWrite);
+      if (section === "salary" && !String(valToWrite || "").trim().startsWith("=")) {
         st.customFormulas[`fg:${cIdx}`] = "";
       } else if (section === "salary") {
         delete st.customFormulas[`fg:${cIdx}`];

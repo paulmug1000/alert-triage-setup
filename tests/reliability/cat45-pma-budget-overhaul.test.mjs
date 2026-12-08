@@ -373,6 +373,27 @@ test("Cat45-5: Security, test anchors, and UI invariants on pages/api/pma/budget
       viewSrc.includes("Total other expenses"),
     "BudgetView must use formatCleanFyLabel and render total rows for salaries, contractors, and expenses"
   );
+  assert.ok(
+    viewSrc.includes("formatDisplay={formatMoney}") &&
+      viewSrc.includes("selectAllOnFocus") &&
+      viewSrc.includes("e.currentTarget.value") &&
+      viewSrc.includes("effectiveVal"),
+    "BudgetView must format Contractors/Expenses with currency symbols, auto-select on focus, and coerce empty expense commits to 0"
+  );
+  assert.ok(
+    svcSrc.includes('section === "expense"') && svcSrc.includes("cleanedNum"),
+    "budgetPmaService must coerce empty expense cells to 0 and numeric leading-zero strings cleanly"
+  );
+  const salModSrc = readRel("components/budget/BudgetSalaryModals.jsx");
+  assert.ok(
+    salModSrc.includes("hasUnsavedDraft") && salModSrc.includes("buildValidatedRuleFromForm"),
+    "SalaryIncreasesModal must auto-include valid unsaved form draft rules on save"
+  );
+  const relInSrc = readRel("services/relationalInputsService.js");
+  assert.ok(
+    relInSrc.includes("prevBudRollups?.salaryIncreaseRules"),
+    "relationalInputsService must preserve salaryIncreaseRules across extractBudgetRollups_ rebuilds"
+  );
 });
 
 test("Cat45-6: computeBudgetDefaultFyIndex defaults to NEXT FY from month 6 onwards", () => {

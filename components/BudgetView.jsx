@@ -260,9 +260,10 @@ export default function BudgetView({
   const [addingContractor, setAddingContractor] = useState(false);
 
   // Cell In-Place Editing & Batched Save State
-  const [editingCell, setEditingCell] = useState(null); // { sheetRow, colIdx, editValue }
+  const [editingCell, setEditingCell] = useState(null); // { sheetRow, colIdx, editValue, selectAllOnFocus }
   const [savingKey, setSavingKey] = useState(null); // `${sheetRow}_${colIdx}`
   const committingRef = useRef(false);
+  const cancellingEditRef = useRef(false);
   const mutationSeqRef = useRef(0);
   const inFlightSavesRef = useRef(0);
   const pendingUpdatesRef = useRef(new Map());
@@ -1020,7 +1021,12 @@ export default function BudgetView({
   // ───────────────────────────────────────────────────────────────────────────
   const formatOptimisticDisplayVal = useCallback(
     (sheetRow, colIdx, newValue) => {
-      if (newValue === "" || newValue === null || newValue === undefined) return "";
+      if (newValue === "" || newValue === null || newValue === undefined) {
+        if (sheetRow >= 149 && sheetRow <= 251 && colIdx >= 6) {
+          return formatMoney(0);
+        }
+        return "";
+      }
       const strVal = String(newValue).trim();
       if (strVal.startsWith("=")) return strVal;
       if (colIdx >= 6) {
@@ -1263,11 +1269,13 @@ export default function BudgetView({
   const handleUpdateCell = async (sheetRow, colIdx, newValue, confirmFormulaOverride = false) => {
     if (!isAdmin || !selectedClient) return;
     const isExpenseMonthCell = sheetRow >= 149 && sheetRow <= 251 && colIdx >= 6;
+    const effectiveVal =
+      isExpenseMonthCell && String(newValue ?? "").trim() === "" ? 0 : newValue;
     if (isExpenseMonthCell && !confirmFormulaOverride) {
       const oldRaw = budgetData?.matrix?.[sheetRow - 1]?.[colIdx]?.v ?? "";
       const oldNum = parseNum(oldRaw);
-      const nextNum = parseNum(newValue);
-      const strNext = String(newValue ?? "").trim();
+      const nextNum = parseNum(effectiveVal);
+      const strNext = String(effectiveVal ?? "").trim();
       if (strNext.startsWith("=") || Math.abs(oldNum - nextNum) > 0.004 || String(oldRaw).trim() !== strNext) {
         setExpHistory((prev) => ({
           undoStack: [
@@ -1282,7 +1290,7 @@ export default function BudgetView({
       }
     }
     await queueBatchSave(
-      [{ sheetRow, colIdx, value: newValue }],
+      [{ sheetRow, colIdx, value: effectiveVal }],
       [],
       { immediate: !isExpenseMonthCell || confirmFormulaOverride }
     );
@@ -1416,33 +1424,59 @@ export default function BudgetView({
     if (colIdx === 4 || (sheetRow === 142 && colIdx === 1)) {
       initialEditVal = String(cellValue ?? "").replace(/%/g, "").trim();
     } else if (colIdx >= 6 || (sheetRow >= 58 && sheetRow <= 112 && colIdx === 1)) {
-      initialEditVal = String(cellValue ?? "").replace(/[£,$\s]/g, "").trim();
+      initialEditVal = String(cellValue ?? "").replace(/[£$€,\s]/g, "").trim();
     }
 
     return {
       isEditable,
       isEditing,
       isSaving,
+      selectAllOnFocus: isEditing ? editingCell?.selectAllOnFocus !== false : true,
       editValue: isEditing ? editingCell.editValue : initialEditVal,
       onChangeEditValue: (val) =>
         setEditingCell((prev) => (prev ? { ...prev, editValue: val } : null)),
-      onCommitEdit: async (overrideVal) => {
-        if (committingRef.current) return;
+      onCommitEdit: async (overrideVal, { moveDirection = null } = {}) => {
+        if (cancellingEditRef.current || committingRef.current) return;
         committingRef.current = true;
         const cur = editingCell;
         setEditingCell(null);
         setTimeout(() => {
           committingRef.current = false;
-        }, 100);
+        }, 80);
         if (!cur && overrideVal === undefined) return;
+
+        if (moveDirection && sheetRow >= 149 && sheetRow <= 251 && colIdx >= 6) {
+          const mIdx = fyCols.indexOf(colIdx);
+          const rowPos = filteredExpenseRows.findIndex((r) => r.sheetRow === sheetRow);
+          if (mIdx !== -1 && rowPos !== -1) {
+            if (moveDirection === "next") {
+              if (mIdx < fyCols.length - 1) setSelectedExpCell({ sheetRow, colIdx: fyCols[mIdx + 1] });
+              else if (rowPos < filteredExpenseRows.length - 1) {
+                setSelectedExpCell({ sheetRow: filteredExpenseRows[rowPos + 1].sheetRow, colIdx: fyCols[0] });
+              }
+            } else if (moveDirection === "prev") {
+              if (mIdx > 0) setSelectedExpCell({ sheetRow, colIdx: fyCols[mIdx - 1] });
+              else if (rowPos > 0) {
+                setSelectedExpCell({ sheetRow: filteredExpenseRows[rowPos - 1].sheetRow, colIdx: fyCols[fyCols.length - 1] });
+              }
+            }
+          }
+        }
 
         const rawVal = overrideVal !== undefined ? overrideVal : cur ? cur.editValue : "";
         await handleUpdateCell(sheetRow, colIdx, rawVal);
       },
       onStartEdit: () => {
-        setEditingCell({ sheetRow, colIdx, editValue: initialEditVal });
+        cancellingEditRef.current = false;
+        setEditingCell({ sheetRow, colIdx, editValue: initialEditVal, selectAllOnFocus: true });
       },
-      onCancelEdit: () => setEditingCell(null),
+      onCancelEdit: () => {
+        cancellingEditRef.current = true;
+        setEditingCell(null);
+        setTimeout(() => {
+          cancellingEditRef.current = false;
+        }, 120);
+      },
     };
   };
 
@@ -1925,7 +1959,12 @@ export default function BudgetView({
       }
       if (e.key === "Enter" || e.key === "F2") {
         e.preventDefault();
-        setEditingCell({ sheetRow, colIdx, editValue: String(curVal || "") });
+        const rawCell = matrix[sheetRow - 1]?.[colIdx]?.v;
+        const initStr =
+          rawCell !== undefined && rawCell !== null && String(rawCell).trim() !== ""
+            ? String(rawCell).replace(/[£$€,\s]/g, "").trim()
+            : "0";
+        setEditingCell({ sheetRow, colIdx, editValue: initStr, selectAllOnFocus: true });
         return;
       }
       if (e.key === "Delete" || e.key === "Backspace") {
@@ -1935,7 +1974,7 @@ export default function BudgetView({
       }
       if (/^[0-9.-]$/.test(e.key) && !mod && !e.altKey) {
         e.preventDefault();
-        setEditingCell({ sheetRow, colIdx, editValue: e.key });
+        setEditingCell({ sheetRow, colIdx, editValue: e.key, selectAllOnFocus: false });
         return;
       }
 
@@ -2988,6 +3027,8 @@ export default function BudgetView({
                               value={equivDisplay}
                               align="right"
                               isCurrency={true}
+                              formatDisplay={formatMoney2}
+                              isSysAdmin={isSysAdmin}
                               editableOpts={getEditableOpts(sheetRow, 1, equivRaw)}
                               note={row[1]?.note || ""}
                               onNoteClick={() =>
@@ -3212,6 +3253,8 @@ export default function BudgetView({
                                 value={displayDiv}
                                 align="right"
                                 isCurrency={true}
+                                formatDisplay={formatMoney2}
+                                isSysAdmin={isSysAdmin}
                                 editableOpts={opts}
                                 note={cell?.note || ""}
                                 onNoteClick={() =>
@@ -3699,6 +3742,8 @@ export default function BudgetView({
                                 value={cell?.v}
                                 align="right"
                                 isCurrency={true}
+                                formatDisplay={formatMoney}
+                                isSysAdmin={isSysAdmin}
                                 editableOpts={opts}
                                 note={cell?.note || ""}
                                 onNoteClick={() =>
@@ -4258,6 +4303,8 @@ export default function BudgetView({
                                   value={cell?.v}
                                   align="right"
                                   isCurrency={true}
+                                  formatDisplay={formatMoney}
+                                  isSysAdmin={isSysAdmin}
                                   editableOpts={opts}
                                   note={cell?.note || ""}
                                   isSelected={isSel}
@@ -5094,11 +5141,20 @@ function EditableBudgetCell({
           type="text"
           value={editValue}
           autoFocus
+          onFocus={(e) => e.target.select()}
           onChange={(e) => onChangeEditValue(e.target.value)}
-          onBlur={() => onCommitEdit()}
+          onBlur={(e) => onCommitEdit(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === "Escape") onCancelEdit();
-            if (e.key === "Enter") onCommitEdit();
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              onCancelEdit();
+            }
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              onCommitEdit(e.currentTarget.value);
+            }
           }}
           style={{
             width: "100%",
@@ -5154,6 +5210,9 @@ function EditableBudgetCell({
 function EditableGridCell({
   value,
   align = "left",
+  isCurrency = false,
+  formatDisplay = null,
+  isSysAdmin = false,
   editableOpts,
   note = "",
   onNoteClick,
@@ -5164,6 +5223,40 @@ function EditableGridCell({
   onMouseEnterCell,
   fillHandleProps = null,
 }) {
+  const inputRef = useRef(null);
+  const isEditingCell = Boolean(editableOpts?.isEditable && editableOpts?.isEditing);
+  const selectAllOnFocus = editableOpts?.selectAllOnFocus !== false;
+
+  useEffect(() => {
+    if (!isEditingCell || !inputRef.current) return;
+    const el = inputRef.current;
+    el.focus();
+    if (selectAllOnFocus) {
+      el.select();
+    } else {
+      const len = el.value.length;
+      try {
+        el.setSelectionRange(len, len);
+      } catch { }
+    }
+  }, [isEditingCell, selectAllOnFocus]);
+
+  const displayValue = (() => {
+    if (value === null || value === undefined || String(value).trim() === "") return "";
+    const str = String(value).trim();
+    if (str.startsWith("=")) {
+      return isSysAdmin
+        ? str
+        : isCurrency && typeof formatDisplay === "function"
+          ? formatDisplay(parseNum(str))
+          : str;
+    }
+    if (isCurrency && typeof formatDisplay === "function") {
+      return formatDisplay(parseNum(str));
+    }
+    return value;
+  })();
+
   if (!editableOpts || !editableOpts.isEditable) {
     return (
       <td
@@ -5174,9 +5267,10 @@ function EditableGridCell({
           fontSize: "12px",
           borderRight: "1px solid #f1f5f9",
           whiteSpace: "nowrap",
+          fontVariantNumeric: isCurrency ? "tabular-nums" : undefined,
         }}
       >
-        {value ?? ""}
+        {displayValue}
         <CellNoteIndicator note={note} onClick={onNoteClick} />
       </td>
     );
@@ -5196,14 +5290,26 @@ function EditableGridCell({
     return (
       <td style={{ position: "relative", padding: "2px", textAlign: align, background: "#eff6ff" }}>
         <input
+          ref={inputRef}
           type="text"
           value={editValue}
           autoFocus
           onChange={(e) => onChangeEditValue(e.target.value)}
-          onBlur={() => onCommitEdit()}
+          onBlur={(e) => onCommitEdit(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === "Escape") onCancelEdit();
-            if (e.key === "Enter") onCommitEdit();
+            if (e.key === "Escape") {
+              e.preventDefault();
+              e.stopPropagation();
+              onCancelEdit();
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              onCommitEdit(e.currentTarget.value);
+            } else if (e.key === "Tab" && onSelectCell) {
+              e.preventDefault();
+              e.stopPropagation();
+              onCommitEdit(e.currentTarget.value, { moveDirection: e.shiftKey ? "prev" : "next" });
+            }
           }}
           style={{
             width: "100%",
@@ -5224,7 +5330,7 @@ function EditableGridCell({
     ? "#dbeafe"
     : isSelected
       ? "#eff6ff"
-      : value
+      : displayValue !== ""
         ? "transparent"
         : "#fafafa";
 
@@ -5260,11 +5366,12 @@ function EditableGridCell({
         outlineOffset: "-2px",
         cursor: "pointer",
         whiteSpace: "nowrap",
+        fontVariantNumeric: isCurrency ? "tabular-nums" : undefined,
         background: defaultBg,
         transition: "background 0.1s ease",
       }}
     >
-      {value ?? ""}
+      {displayValue}
       <CellNoteIndicator note={note} onClick={onNoteClick} showAddOnHover={Boolean(editableOpts?.isEditable)} />
       {fillHandleProps && (
         <span

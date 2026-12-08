@@ -201,7 +201,32 @@ export default function BudgetVarianceView({
     return effectiveRowIdx;
   };
 
+  const findTypedBudRow = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
+    const typedRows = data?.years?.[selectedYearIdx]?.rows;
+    if (!Array.isArray(typedRows) || typedRows.length === 0) return null;
+    const matchesRow = (r) => {
+      const l = cleanStr(r?.label);
+      if (!l) return false;
+      if (excludeTerms.some((term) => l.includes(cleanStr(term)))) return false;
+      if (!fallbackLabel) return Number(r?.rowIndex) === rawRowIdx + 1;
+      if (l.includes(cleanStr(fallbackLabel))) return true;
+      if (cleanStr(fallbackLabel) === "total costs of sale" && l.includes("total cost of sales")) return true;
+      return false;
+    };
+    const exactByIdx = typedRows.find((r) => Number(r?.rowIndex) === rawRowIdx + 1);
+    if (exactByIdx && (!fallbackLabel || matchesRow(exactByIdx))) return exactByIdx;
+    if (fallbackLabel) return typedRows.find((r) => matchesRow(r)) || null;
+    return null;
+  };
+
   const getBud = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
+    const typedRow = findTypedBudRow(rawRowIdx, fallbackLabel, excludeTerms);
+    if (typedRow) {
+      return Array.from({ length: 12 }, (_, m) => {
+        const val = parseFloat(typedRow.mathValues?.[m]);
+        return !isNaN(val) ? val : universalParseMoney(typedRow.values?.[m], thousandsSeparator);
+      });
+    }
     const effectiveRowIdx = resolveBudRowIdx(rawRowIdx, fallbackLabel, excludeTerms);
     const targetRow = rawVals[effectiveRowIdx];
     if (!targetRow) return new Array(12).fill(0);
@@ -268,6 +293,24 @@ export default function BudgetVarianceView({
         return (mv === undefined || mv === "" || mv === "—") && actStaffNonDel.monthlyMath?.[m] == null;
       }))
     );
+    const hasTypedRows = Array.isArray(data?.years?.[selectedYearIdx]?.rows) && data.years[selectedYearIdx].rows.length > 0;
+    const isTypedBudRowBlank = (rawRowIdx, fallbackLabel) => {
+      if (!hasTypedRows) return null;
+      const tr = findTypedBudRow(rawRowIdx, fallbackLabel);
+      if (!tr) return true;
+      for (let m = 0; m < 12; m++) {
+        const rawCell = String(tr.values?.[m] ?? "").trim();
+        const mathCell = tr.mathValues?.[m];
+        const hasMath = typeof mathCell === "number" ? Number.isFinite(mathCell) : false;
+        if ((rawCell !== "" && rawCell !== "—") || hasMath) return false;
+      }
+      return true;
+    };
+    const typedDelBlank = isTypedBudRowBlank(28, "staff costs - delivery");
+    const typedNonDelBlank = isTypedBudRowBlank(39, "staff costs - non-delivery");
+    if (typedDelBlank !== null || typedNonDelBlank !== null) {
+      return actMasked || (Boolean(typedDelBlank ?? true) && Boolean(typedNonDelBlank ?? true));
+    }
     const budDelIdx = resolveBudRowIdx(28, "staff costs - delivery");
     const budNonDelIdx = resolveBudRowIdx(39, "staff costs - non-delivery");
     const isBudRowBlank = (idx) => {

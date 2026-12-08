@@ -10,11 +10,12 @@ const { runPureRelationalCalculation, loadPureRelationalInputs } = await import(
 );
 const { resetOfflineHarness } = await import("./helpers/offline-harness.mjs");
 const {
-  buildHorizonStatementTab,
-  buildHorizonBudgetTab,
-  buildHorizonCashTab,
-  buildHorizonKeyDataOverlay,
-} = await import("../../services/portalHorizonAdapter.js");
+  projectRollingModelToContinuousSeries,
+  buildPortalHomeAndPerformanceFromSeries,
+  buildPortalCashPayloadFromSeries,
+  buildPortalBudgetPayloadFromSeries,
+  extendPortalKeyDataFromSeries,
+} = await import("../../services/metricSeriesService.js");
 const {
   computeRoleHireMonthlyCost,
   compileScenarioEffectiveAdjsByYear,
@@ -26,12 +27,8 @@ const {
   listClientScenarios,
   saveClientScenario,
 } = await import("../../services/portalScenariosService.js");
-const { buildPortalPerformanceFromGrids, buildPortalPayloadFromGrids } = await import(
-  "../../services/portalDataService.js"
-);
-const { sliceFinancialTabValues } = await import("../../services/relationalFinancialViewHelper.js");
 
-test("Cat34 (1): portalHorizonAdapter extends Dashboard, Budget, Cash & keyData across 6 FYs cleanly", async () => {
+test("Cat34 (1): metricSeriesService projects Dashboard, Budget, Cash & keyData across 6 FYs cleanly", async () => {
   const fixture = buildPureRelationalPhase9TenantFixture();
   const harness = resetOfflineHarness({
     supabaseSeed: fixture.tables,
@@ -51,59 +48,33 @@ test("Cat34 (1): portalHorizonAdapter extends Dashboard, Budget, Cash & keyData 
     result,
     inputs: baseInputs,
   };
+  const series = projectRollingModelToContinuousSeries(rolling);
 
-  assert.equal(rolling.fyCount, 6);
+  assert.equal(series.fyCount, 6);
   const fy1Short = `FY${String(result.fyCalendar.months[11].ym).slice(2, 4)}`;
   const fy6Short = `FY${String(result.fyCalendar.months[71].ym).slice(2, 4)}`;
 
-  const dashTab = buildHorizonStatementTab(rolling, "dashboard", { values: [["Dashboard"]], notes: {} });
-  assert.equal(dashTab.values[0].length, 6 + 6 * 15);
-  assert.equal(dashTab.values[0][19], `${fy1Short} total`);
-  assert.equal(dashTab.values[0][6 + 5 * 15 + 13], `${fy6Short} total`);
-
-  const dashDisp = sliceFinancialTabValues(dashTab, "Dashboard", {
-    startRow0: 0,
-    endRow0: 33,
-    startCol0: 0,
-    endCol0: 6 + 6 * 15 - 1,
-    formatted: true,
-  });
-  const dashMath = sliceFinancialTabValues(dashTab, "Dashboard", {
-    startRow0: 0,
-    endRow0: 33,
-    startCol0: 0,
-    endCol0: 6 + 6 * 15 - 1,
-    formatted: false,
-  });
-
-  const perf = buildPortalPerformanceFromGrids({
+  const { payload: home, performanceData: perf } = buildPortalHomeAndPerformanceFromSeries({
+    series,
     keyInfoData: [[""], ["", "Horizon Test"]],
-    dashDisp,
-    dashMath,
-    year0Disp: [],
-    year0Math: [],
+    clientName: "Horizon Test",
   });
   assert.equal(perf.years.length, 7); // Year 0 + 6 forecast FYs
   assert.equal(perf.years[1].fyLabel, fy1Short);
   assert.equal(perf.years[6].fyLabel, fy6Short);
-
-  const home = buildPortalPayloadFromGrids({
-    keyInfoData: [[""], ["", "Horizon Test"]],
-    dashDisp,
-    dashMath,
-    year0Disp: [],
-    year0Math: [],
-    clientName: "Horizon Test",
-  });
   assert.equal(home.fyCount, 6);
   assert.equal(home.glanceTimeline.length, 84); // 12 + 6*12
 
-  const budTab = buildHorizonBudgetTab(rolling, { values: [["Budget"]], notes: {} });
-  assert.equal(budTab.values[0].length, 6 + 6 * 15);
-  assert.equal(budTab.values[0][6 + 5 * 15 + 13], `${fy6Short} total`);
+  const bud = buildPortalBudgetPayloadFromSeries({
+    series,
+    kiCtx: { revenueFocus: "Revenue", directCostsMode: "Contractors", currencySymbol: "£", thousandsSeparator: "," },
+  });
+  assert.equal(bud.fyCount, 6);
+  assert.equal(bud.years.length, 6);
+  assert.equal(bud.years[5].fyTotalLabel, `${fy6Short} total`);
 
-  const cashTab = buildHorizonCashTab(rolling, { values: [["Cashflow"]], notes: {} });
-  assert.equal(cashTab.values[0].length, 1 + 6 * 12);
+  const cash = buildPortalCashPayloadFromSeries({ series });
+  assert.equal(cash.allMonths.length, 6 * 12);
 
   const baseKeyData = {
     currencySymbol: "£",
@@ -123,7 +94,7 @@ test("Cat34 (1): portalHorizonAdapter extends Dashboard, Budget, Cash & keyData 
     nbtofind: { headers: {}, allocations: {}, totalTargets: {}, directCosts: {}, totalDirectCosts: {} },
   };
 
-  const seniorKeyData = buildHorizonKeyDataOverlay(rolling, baseKeyData, { isSenior: true });
+  const seniorKeyData = extendPortalKeyDataFromSeries(series, baseKeyData, { isSenior: true });
   assert.equal(seniorKeyData.horizon.fyCount, 6);
   assert.deepEqual(seniorKeyData.outgoingsMeta.salariesDel, []);
   assert.deepEqual(seniorKeyData.outgoingsMeta.salariesNonDel, []);
@@ -386,7 +357,7 @@ test("Cat34 (4): Static security & UI contracts on /api/portal/scenarios and Adm
   assert.match(cardSrc, /Horizon and Google Sheet 3-year window/);
 });
 
-test("Cat34 (5): buildHorizonKeyDataOverlay defaults Key Data currentYear to CURRENT FY (not NEXT FY)", async () => {
+test("Cat34 (5): extendPortalKeyDataFromSeries defaults Key Data currentYear to CURRENT FY (not NEXT FY)", async () => {
   const fixture = buildPureRelationalPhase9TenantFixture();
   const harness = resetOfflineHarness({
     supabaseSeed: fixture.tables,
@@ -406,6 +377,7 @@ test("Cat34 (5): buildHorizonKeyDataOverlay defaults Key Data currentYear to CUR
     result,
     inputs: baseInputs,
   };
+  const series = projectRollingModelToContinuousSeries(rolling);
   const baseKeyData = {
     currencySymbol: "£",
     thousandsSeparator: ",",
@@ -433,27 +405,27 @@ test("Cat34 (5): buildHorizonKeyDataOverlay defaults Key Data currentYear to CUR
   const mFy2 = result.fyCalendar.months[12].ym;
   const mFy3 = result.fyCalendar.months[24].ym;
 
-  const kdFy1 = buildHorizonKeyDataOverlay(rolling, baseKeyData, { now: ymToUtcDate(mFy1) });
-  assert.equal(kdFy1._horizonV, 3);
+  const kdFy1 = extendPortalKeyDataFromSeries(series, baseKeyData, { now: ymToUtcDate(mFy1) });
+  assert.equal(kdFy1._horizonV, 4);
   assert.equal(kdFy1.outgoings.currentYear, 1);
   assert.equal(kdFy1.nbtofind.currentYear, 1);
   assert.deepEqual(kdFy1.nbtofind.monthlyAllocations, kdFy1.nbtofind.allocations[1]);
 
-  const kdFy2 = buildHorizonKeyDataOverlay(rolling, baseKeyData, { now: ymToUtcDate(mFy2) });
+  const kdFy2 = extendPortalKeyDataFromSeries(series, baseKeyData, { now: ymToUtcDate(mFy2) });
   assert.equal(kdFy2.outgoings.currentYear, 2);
   assert.equal(kdFy2.nbtofind.currentYear, 2);
   assert.deepEqual(kdFy2.nbtofind.monthlyAllocations, kdFy2.nbtofind.allocations[2]);
 
-  const kdFy3 = buildHorizonKeyDataOverlay(rolling, baseKeyData, { now: ymToUtcDate(mFy3) });
+  const kdFy3 = extendPortalKeyDataFromSeries(series, baseKeyData, { now: ymToUtcDate(mFy3) });
   assert.equal(kdFy3.outgoings.currentYear, 3);
   assert.equal(kdFy3.nbtofind.currentYear, 3);
   assert.deepEqual(kdFy3.nbtofind.monthlyAllocations, kdFy3.nbtofind.allocations[3]);
 
-  const kdBefore = buildHorizonKeyDataOverlay(rolling, baseKeyData, { now: new Date(Date.UTC(2015, 0, 15)) });
+  const kdBefore = extendPortalKeyDataFromSeries(series, baseKeyData, { now: new Date(Date.UTC(2015, 0, 15)) });
   assert.equal(kdBefore.outgoings.currentYear, 1);
   assert.equal(kdBefore.nbtofind.currentYear, 1);
 
-  const kdAfter = buildHorizonKeyDataOverlay(rolling, baseKeyData, { now: new Date(Date.UTC(2045, 0, 15)) });
+  const kdAfter = extendPortalKeyDataFromSeries(series, baseKeyData, { now: new Date(Date.UTC(2045, 0, 15)) });
   assert.equal(kdAfter.outgoings.currentYear, 6);
   assert.equal(kdAfter.nbtofind.currentYear, 6);
 });

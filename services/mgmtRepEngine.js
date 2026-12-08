@@ -1526,9 +1526,9 @@ export async function computeNativeMgmtRepForClient({
       setCell(mRow, 24, budFmt);
 
       // Compute Var £ (Col Z = 26) and Var % (Col AA = 27) where applicable
-      const isPipelineOrNbRow = dRow === 5 || dRow === 6 || dRow === 7 || dRow === 8;
+      const isNoVarRow = dRow === 4 || dRow === 5 || dRow === 6 || dRow === 7 || dRow === 8;
 
-      if (isMarginPctRow || isPipelineOrNbRow) {
+      if (isMarginPctRow || isNoVarRow) {
         setCell(mRow, 26, "");
         setCell(mRow, 27, "");
         continue;
@@ -1885,11 +1885,16 @@ export async function computeNativeMgmtRepForClient({
           setCell(mRow, 20, "0%");
         } else {
           setCell(mRow, 17, formatCurrencyGBP(ytdBudSum));
-          const isExpenseRow = (dRow >= 12 && dRow <= 16) || (dRow >= 23 && dRow <= 26);
-          const varGbp = isExpenseRow ? ytdBudSum - ytdActSum : ytdActSum - ytdBudSum;
-          const varPct = ytdBudSum !== 0 ? varGbp / ytdBudSum : 0;
-          setCell(mRow, 19, formatCurrencyGBP(varGbp));
-          setCell(mRow, 20, ytdBudSum !== 0 ? formatPercentWhole(varPct) : "0%");
+          if (dRow === 4) {
+            setCell(mRow, 19, "");
+            setCell(mRow, 20, "");
+          } else {
+            const isExpenseRow = (dRow >= 12 && dRow <= 16) || (dRow >= 23 && dRow <= 26);
+            const varGbp = isExpenseRow ? ytdBudSum - ytdActSum : ytdActSum - ytdBudSum;
+            const varPct = ytdBudSum !== 0 ? varGbp / ytdBudSum : 0;
+            setCell(mRow, 19, formatCurrencyGBP(varGbp));
+            setCell(mRow, 20, ytdBudSum !== 0 ? formatPercentWhole(varPct) : "0%");
+          }
         }
       }
     }

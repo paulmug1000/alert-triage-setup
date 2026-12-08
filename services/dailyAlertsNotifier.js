@@ -1613,23 +1613,81 @@ async function runFullActiveClientsParityCheck_({
   const phase6dReady = Boolean(phase6dSchema?.schemaReady);
   const phase7aReady = Boolean(phase7aSchema?.schemaReady);
 
-  // Refresh TODAY()-dependent stored client financials (Dashboard/Cash/VAT/Year0Data) on UTC date rollover
+  // Refresh TODAY()-dependent stored client financials (Pipeline status / horizon rollovers)
   if (sb && phase5FinReady && phase6Ready) {
     try {
       const finClientIds = activeClients.map((c) => c.id);
       if (finClientIds.length > 0) {
-        const { data: finUpdatedRows } = await sb
-          .from("pulse_financial_statements")
-          .select("client_id, updated_at")
-          .in("client_id", finClientIds)
-          .eq("statement_type", "dashboard")
-          .eq("row_index", 1);
-        const todayUtcPrefix = new Date().toISOString().slice(0, 10);
-        const dateRolledFinClients = selectDateRolledClientFinancials({
-          activeClients,
-          finUpdatedRows: finUpdatedRows || [],
-          todayUtcPrefix,
-        });
+        const { checkStage5SchemaStatus } = await import("./stage5SchemaStatus.js");
+        const stage5Status = await checkStage5SchemaStatus({ supabase: sb }).catch(() => ({ stage5Ready: false }));
+        let dateRolledFinClients = [];
+
+        if (stage5Status?.stage5Ready) {
+          const { computeClientCalendarBucket } = await import("./calcEngine/pureRelationalCalcEngine.js");
+          const [dagRes, tkiRes] = await Promise.all([
+            sb
+              .from("pulse_calc_dag_states")
+              .select("client_id, pipeline_date_bucket, horizon_fy_idx")
+              .in("client_id", finClientIds)
+              .eq("scenario_id", "base"),
+            sb
+              .from("tenant_key_info")
+              .select("client_id, fy_start_date, date_adjustment_rules")
+              .in("client_id", finClientIds),
+          ]);
+          const pipeJobs = [];
+          const PAGE_SIZE = 1000;
+          let from = 0;
+          while (true) {
+            const { data: page, error: jobErr } = await sb
+              .from("pulse_jobs")
+              .select("client_id, tab_type, copied_to_confirmed, likelihood_pct, start_date")
+              .in("client_id", finClientIds)
+              .eq("tab_type", "pipeline")
+              .order("id", { ascending: true })
+              .range(from, from + PAGE_SIZE - 1);
+            if (jobErr) throw jobErr;
+            if (!page || page.length === 0) break;
+            pipeJobs.push(...page);
+            if (page.length < PAGE_SIZE) break;
+            from += PAGE_SIZE;
+          }
+          const dagByClient = new Map((dagRes?.data || []).map((r) => [r.client_id, r]));
+          const tkiByClient = new Map((tkiRes?.data || []).map((r) => [r.client_id, r]));
+          const jobsByClient = new Map();
+          for (const j of pipeJobs) {
+            if (!jobsByClient.has(j.client_id)) jobsByClient.set(j.client_id, []);
+            jobsByClient.get(j.client_id).push(j);
+          }
+          for (const cl of activeClients) {
+            const dag = dagByClient.get(cl.id);
+            const calBucket = computeClientCalendarBucket({
+              tenantKeyInfo: tkiByClient.get(cl.id) || {},
+              jobs: jobsByClient.get(cl.id) || [],
+            });
+            const horizonChanged = !dag || Number(dag.horizon_fy_idx || 0) !== Number(calBucket.horizonFyIdx || 0);
+            const pipelineBucketChanged =
+              calBucket.hasPastEligiblePipelineJob &&
+              String(dag?.pipeline_date_bucket || "") !== String(calBucket.pipelineDateBucket || "");
+            if (horizonChanged || pipelineBucketChanged) {
+              dateRolledFinClients.push(cl);
+            }
+          }
+        } else {
+          const { data: finUpdatedRows } = await sb
+            .from("pulse_financial_statements")
+            .select("client_id, updated_at")
+            .in("client_id", finClientIds)
+            .eq("statement_type", "dashboard")
+            .eq("row_index", 1);
+          const todayUtcPrefix = new Date().toISOString().slice(0, 10);
+          dateRolledFinClients = selectDateRolledClientFinancials({
+            activeClients,
+            finUpdatedRows: finUpdatedRows || [],
+            todayUtcPrefix,
+          });
+        }
+
         if (dateRolledFinClients.length > 0) {
           const { recomputeClientFinancialsForDateRollover } = await import("./masterEngineService.js");
           const FIN_CONCURRENCY = 4;

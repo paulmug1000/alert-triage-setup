@@ -402,6 +402,34 @@ function computeScenarioBlock_({
   return { adjRev, adjCos, adjGp, adjGpm, adjOp, adjOpm, adjPrePsOp, adjPsTot, adjPsDel, adjMakingUpCos };
 }
 
+function resolveActiveProductLineCodes_(tenantKeyInfo = {}, calcsRollups = [], gpByPlMeta = null) {
+  const configured = Array.isArray(tenantKeyInfo?.product_lines) ? tenantKeyInfo.product_lines : [];
+  let maxN = Math.max(4, configured.filter((s) => String(s || "").trim() !== "").length);
+  const scanPlKeys = (obj) => {
+    if (!obj || typeof obj !== "object") return;
+    for (const k of Object.keys(obj)) {
+      const m = /^PL([1-9]\d*)$/i.exec(String(k || ""));
+      if (m) maxN = Math.max(maxN, Number(m[1]));
+    }
+  };
+  for (const c of calcsRollups || []) {
+    if (!c?.plBreakdowns) continue;
+    scanPlKeys(c.plBreakdowns.confirmed);
+    scanPlKeys(c.plBreakdowns.pipeline);
+    break;
+  }
+  if (gpByPlMeta?.allocByPl) scanPlKeys(gpByPlMeta.allocByPl);
+  const codes = [];
+  const labelsByPl = {};
+  for (let i = 1; i <= maxN; i++) {
+    const code = `PL${i}`;
+    codes.push(code);
+    const rawLbl = String(configured[i - 1] || "").trim();
+    labelsByPl[code] = rawLbl ? (/^PL\d+\s*-/i.test(rawLbl) ? rawLbl : `${code} - ${rawLbl}`) : code;
+  }
+  return { codes, labelsByPl };
+}
+
 export function computeDashboard({
   performanceResult,
   calcsRollups = [],
@@ -524,6 +552,44 @@ export function computeDashboard({
     for (let idx = 0; idx < 4; idx++) {
       const pctRow = plStarts[idx] + 5;
       rows[`R${pctRow}`][m] = plGrand === 0 ? "" : plTotals[idx] / plGrand;
+    }
+  }
+
+  // Continuous unlimited Product Line breakdowns (PL1..PLN) for Portal & pure-relational time-series
+  const { codes: allPlCodes, labelsByPl: dashPlLabels } = resolveActiveProductLineCodes_(tenantKeyInfo, calcsRollups);
+  const dashPlMonthly = {};
+  for (const pl of allPlCodes) {
+    dashPlMonthly[pl] = {
+      confirmedRetainer: zerosN(totalMonths),
+      pipelineRetainer: zerosN(totalMonths),
+      confirmedProject: zerosN(totalMonths),
+      pipelineProject: zerosN(totalMonths),
+      totalSales: zerosN(totalMonths),
+      sharePct: blanksN(totalMonths),
+    };
+  }
+  for (let m = 0; m < totalMonths; m++) {
+    const c = calcsRollups[m] || {};
+    let grandAll = 0;
+    const totByPl = {};
+    for (const pl of allPlCodes) {
+      const cfPl = c.plBreakdowns?.confirmed?.[pl] || {};
+      const ppPl = c.plBreakdowns?.pipeline?.[pl] || {};
+      const retConf = isIncome ? toNumOrZero(cfPl.retainerIncome) : toNumOrZero(cfPl.retainerRevenue);
+      const retPipe = isIncome ? toNumOrZero(ppPl.retainerIncome) : toNumOrZero(ppPl.retainerRevenue);
+      const projConf = isIncome ? toNumOrZero(cfPl.projectIncome) : toNumOrZero(cfPl.projectRevenue);
+      const projPipe = isIncome ? toNumOrZero(ppPl.projectIncome) : toNumOrZero(ppPl.projectRevenue);
+      const tot = retConf + retPipe + projConf + projPipe;
+      dashPlMonthly[pl].confirmedRetainer[m] = retConf;
+      dashPlMonthly[pl].pipelineRetainer[m] = retPipe;
+      dashPlMonthly[pl].confirmedProject[m] = projConf;
+      dashPlMonthly[pl].pipelineProject[m] = projPipe;
+      dashPlMonthly[pl].totalSales[m] = tot;
+      totByPl[pl] = tot;
+      grandAll += tot;
+    }
+    for (const pl of allPlCodes) {
+      dashPlMonthly[pl].sharePct[m] = grandAll === 0 ? "" : totByPl[pl] / grandAll;
     }
   }
 
@@ -734,7 +800,45 @@ export function computeDashboard({
     return fyObj;
   });
 
-  return { rows, fyTotals, quarters: { q63, q65, q67, q69, q71, q73, q75, q93, q94, q95 } };
+  const dashPlFyTotals = Array.from({ length: fyCount }, (_, fy) => {
+    const s = fy * 12;
+    const e = s + 12;
+    let grand = 0;
+    const outFy = {};
+    for (const pl of allPlCodes) {
+      const pm = dashPlMonthly[pl];
+      const cRet = sumRange36(pm.confirmedRetainer, s, e);
+      const pRet = sumRange36(pm.pipelineRetainer, s, e);
+      const cProj = sumRange36(pm.confirmedProject, s, e);
+      const pProj = sumRange36(pm.pipelineProject, s, e);
+      const tot = sumRange36(pm.totalSales, s, e);
+      outFy[pl] = {
+        confirmedRetainer: cRet,
+        pipelineRetainer: pRet,
+        confirmedProject: cProj,
+        pipelineProject: pProj,
+        totalSales: tot,
+        sharePct: "",
+      };
+      grand += tot;
+    }
+    for (const pl of allPlCodes) {
+      outFy[pl].sharePct = grand === 0 ? "" : outFy[pl].totalSales / grand;
+    }
+    return outFy;
+  });
+
+  return {
+    rows,
+    fyTotals,
+    quarters: { q63, q65, q67, q69, q71, q73, q75, q93, q94, q95 },
+    byProductLine: {
+      productLines: allPlCodes,
+      labelsByPl: dashPlLabels,
+      monthly: dashPlMonthly,
+      fyTotals: dashPlFyTotals,
+    },
+  };
 }
 
 // ============================================================================
@@ -879,7 +983,164 @@ export function computeGpByPl({
     return fyObj;
   });
 
-  return { rows, fyTotals };
+  // Unlimited PL1..PLN GP-by-Product-Line series (supports custom allocations in gpByPlMeta.allocByPl)
+  const { codes: allGpPls, labelsByPl: gpLabelsByPl } = resolveActiveProductLineCodes_(tenantKeyInfo, calcsRollups, gpByPlMeta);
+  const allocByPlMeta = gpByPlMeta?.allocByPl && typeof gpByPlMeta.allocByPl === "object" ? gpByPlMeta.allocByPl : {};
+  const plAllocs = {};
+  for (let idx = 0; idx < allGpPls.length; idx++) {
+    const pl = allGpPls[idx];
+    const customAlloc = allocByPlMeta[pl] || {};
+    plAllocs[pl] = {
+      sal: idx < 4 && !customAlloc.sal ? salAlloc[idx] : normalizeN_(customAlloc.sal, totalMonths, 0).map(toNumOrZero),
+      div: idx < 4 && !customAlloc.div ? divAlloc[idx] : normalizeN_(customAlloc.div, totalMonths, 0).map(toNumOrZero),
+      contr: idx < 4 && !customAlloc.contr ? contrAlloc[idx] : normalizeN_(customAlloc.contr, totalMonths, 0).map(toNumOrZero),
+      exp: idx < 4 && !customAlloc.exp ? expAlloc[idx] : normalizeN_(customAlloc.exp, totalMonths, 0).map(toNumOrZero),
+    };
+  }
+  const metricsByPl = {};
+  for (const pl of allGpPls) {
+    metricsByPl[pl] = {
+      salAlloc: plAllocs[pl].sal,
+      divAlloc: plAllocs[pl].div,
+      contrAlloc: plAllocs[pl].contr,
+      staffAlloc: zerosN(totalMonths),
+      expAlloc: plAllocs[pl].exp,
+      retainerRevenue: zerosN(totalMonths),
+      projectRevenue: zerosN(totalMonths),
+      totalRevenue: zerosN(totalMonths),
+      retainerIncome: zerosN(totalMonths),
+      projectIncome: zerosN(totalMonths),
+      totalIncome: zerosN(totalMonths),
+      directCostsShare: zerosN(totalMonths),
+      retainerSales: zerosN(totalMonths),
+      projectSales: zerosN(totalMonths),
+      totalSales: zerosN(totalMonths),
+      deliveryStaff: zerosN(totalMonths),
+      deliveryExpenses: zerosN(totalMonths),
+      directCosts: isIncome ? blanksN(totalMonths) : zerosN(totalMonths),
+      totalCos: zerosN(totalMonths),
+      grossProfit: zerosN(totalMonths),
+      gpMargin: blanksN(totalMonths),
+    };
+  }
+  const poolTotals = {
+    R5: rows.R5,
+    R12: rows.R12,
+    R19: rows.R19,
+    R26: rows.R26,
+    R33: rows.R33,
+    unallocSal: zerosN(totalMonths),
+    unallocDiv: zerosN(totalMonths),
+    unallocContr: zerosN(totalMonths),
+    unallocStaff: zerosN(totalMonths),
+    unallocExp: zerosN(totalMonths),
+  };
+  for (let m = 0; m < totalMonths; m++) {
+    const c = calcsRollups[m] || {};
+    let sumSal = 0;
+    let sumDiv = 0;
+    let sumContr = 0;
+    let sumExp = 0;
+    for (const pl of allGpPls) {
+      const a = plAllocs[pl];
+      const st = a.sal[m] + a.div[m] + a.contr[m];
+      metricsByPl[pl].staffAlloc[m] = st;
+      sumSal += a.sal[m];
+      sumDiv += a.div[m];
+      sumContr += a.contr[m];
+      sumExp += a.exp[m];
+    }
+    const uSal = rows.R5[m] - sumSal;
+    const uDiv = rows.R12[m] - sumDiv;
+    const uContr = rows.R19[m] - sumContr;
+    const uStaff = rows.R26[m] - (sumSal + sumDiv + sumContr);
+    const uExp = rows.R33[m] - sumExp;
+    poolTotals.unallocSal[m] = uSal;
+    poolTotals.unallocDiv[m] = uDiv;
+    poolTotals.unallocContr[m] = uContr;
+    poolTotals.unallocStaff[m] = uStaff;
+    poolTotals.unallocExp[m] = uExp;
+
+    for (let idx = 0; idx < allGpPls.length; idx++) {
+      const pl = allGpPls[idx];
+      const mp = metricsByPl[pl];
+      const cfPl = c.plBreakdowns?.confirmed?.[pl] || {};
+      const retRev = toNumOrZero(cfPl.retainerRevenue);
+      const projRev = toNumOrZero(cfPl.projectRevenue);
+      const totRev = retRev + projRev;
+      const retInc = toNumOrZero(cfPl.retainerIncome);
+      const projInc = toNumOrZero(cfPl.projectIncome);
+      const totInc = retInc + projInc;
+      const dcShare = totRev - totInc;
+
+      mp.retainerRevenue[m] = retRev;
+      mp.projectRevenue[m] = projRev;
+      mp.totalRevenue[m] = totRev;
+      mp.retainerIncome[m] = retInc;
+      mp.projectIncome[m] = projInc;
+      mp.totalIncome[m] = totInc;
+      mp.directCostsShare[m] = dcShare;
+
+      const rRet = isIncome ? retInc : retRev;
+      const rProj = isIncome ? projInc : projRev;
+      const rTot = rRet + rProj;
+      const rStaff = idx === 0 ? mp.staffAlloc[m] + uStaff : mp.staffAlloc[m];
+      const rExp = idx === 0 ? mp.expAlloc[m] + uExp : mp.expAlloc[m];
+      const rDc = isIncome ? "" : dcShare;
+      const rCos = rStaff + rExp + toNumOrZero(rDc);
+      const rGp = rTot - rCos;
+      const rGpm = rTot === 0 ? "" : rGp / rTot;
+
+      mp.retainerSales[m] = rRet;
+      mp.projectSales[m] = rProj;
+      mp.totalSales[m] = rTot;
+      mp.deliveryStaff[m] = rStaff;
+      mp.deliveryExpenses[m] = rExp;
+      mp.directCosts[m] = rDc;
+      mp.totalCos[m] = rCos;
+      mp.grossProfit[m] = rGp;
+      mp.gpMargin[m] = rGpm;
+    }
+  }
+  const gpPlFyTotals = Array.from({ length: fyCount }, (_, fy) => {
+    const s = fy * 12;
+    const e = s + 12;
+    const fyRes = {};
+    for (const pl of allGpPls) {
+      const mp = metricsByPl[pl];
+      const totSales = sumRange36(mp.totalSales, s, e);
+      const gp = sumRange36(mp.grossProfit, s, e);
+      fyRes[pl] = {
+        salAlloc: sumRange36(mp.salAlloc, s, e),
+        divAlloc: sumRange36(mp.divAlloc, s, e),
+        contrAlloc: sumRange36(mp.contrAlloc, s, e),
+        staffAlloc: sumRange36(mp.staffAlloc, s, e),
+        expAlloc: sumRange36(mp.expAlloc, s, e),
+        retainerSales: sumRange36(mp.retainerSales, s, e),
+        projectSales: sumRange36(mp.projectSales, s, e),
+        totalSales: totSales,
+        deliveryStaff: sumRange36(mp.deliveryStaff, s, e),
+        deliveryExpenses: sumRange36(mp.deliveryExpenses, s, e),
+        directCosts: isIncome ? "" : sumRange36(mp.directCosts, s, e),
+        totalCos: sumRange36(mp.totalCos, s, e),
+        grossProfit: gp,
+        gpMargin: totSales === 0 ? "" : gp / totSales,
+      };
+    }
+    return fyRes;
+  });
+
+  return {
+    rows,
+    fyTotals,
+    byProductLine: {
+      productLines: allGpPls,
+      labelsByPl: gpLabelsByPl,
+      poolTotals,
+      metricsByPl,
+      fyTotals: gpPlFyTotals,
+    },
+  };
 }
 
 // ============================================================================
@@ -1090,6 +1351,7 @@ export function computeCash({
   tenantKeyInfo = {},
   fyCalendar,
   reconGrids = null,
+  windowOffsetMonths = 0,
 } = {}) {
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
@@ -1117,7 +1379,7 @@ export function computeCash({
     if (/^\d{4}-\d{2}$/.test(ym)) {
       mIdx = ymToMonthIdx.has(ym) ? ymToMonthIdx.get(ym) : -1;
     } else if (Number.isInteger(Number(adj.sheet_col_idx)) && Number(adj.sheet_col_idx) >= 1 && Number(adj.sheet_col_idx) <= 36) {
-      mIdx = Number(adj.sheet_col_idx) - 1;
+      mIdx = (Number(windowOffsetMonths) || 0) + (Number(adj.sheet_col_idx) - 1);
     }
     if (mIdx < 0 || mIdx >= totalMonths) continue;
     adjMap.set(`${rn}:${mIdx}`, adj);

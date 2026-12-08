@@ -1192,6 +1192,54 @@ test("Cat15.5: KeyInfo hydration precedence, Setup Process Template zero-Sheets 
   f.tables.tenant_key_info[0].payroll_tax_tables = {};
   f.tables.tenant_key_info[0].vat_payment_scheme = "Cash";
   f.tables.tenant_key_info[0].fy_start_date = "45748";
+  f.tables.pulse_outgoing_items.push(
+    {
+      id: makeSyntheticUuid(95051),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      section: "system",
+      sort_order: 225,
+      sheet_row_num: 225,
+      name: "Recharged expenses (forecast)",
+      vat_applicable: "Yes",
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: 1,
+      is_hidden: false,
+      is_system_row: true,
+      monthly_amounts: {},
+      monthly_ym_amounts: {},
+      fy_totals: {},
+      raw_scalars: { "0": "Recharged expenses (forecast)", "4": 1 },
+      custom_formulas: { "4": "=E226" },
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+    },
+    {
+      id: makeSyntheticUuid(95052),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      section: "system",
+      sort_order: 226,
+      sheet_row_num: 226,
+      name: "Recharged expenses recovery",
+      vat_applicable: "No",
+      invoice_timing: "Curr",
+      payment_timing: "Curr",
+      delivery_pct: 1,
+      is_hidden: false,
+      is_system_row: true,
+      monthly_amounts: {},
+      monthly_ym_amounts: {},
+      fy_totals: {},
+      raw_scalars: { "0": "Recharged expenses recovery", "4": 1 },
+      custom_formulas: { "4": '=IF(KeyInfo!$D$21="", 1, KeyInfo!$D$21)' },
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+    }
+  );
   const h = makeStrictHarness(f);
 
   const hydratedTki = await loadTenantKeyInfo(f.clientId, { bypassCache: true });
@@ -1244,6 +1292,16 @@ test("Cat15.5: KeyInfo hydration precedence, Setup Process Template zero-Sheets 
   const tkiAfter = await loadTenantKeyInfo(f.clientId, { bypassCache: true });
   assert.equal(tkiAfter.vat_payment_scheme, "Accrual");
   assert.equal(tkiAfter.recharged_expenses_delivery_pct, 0);
+
+  const outRowsAfter = h.supabase.__getRows("pulse_outgoing_items");
+  const r225After = outRowsAfter.find((r) => Number(r.sheet_row_num) === 225);
+  const r226After = outRowsAfter.find((r) => Number(r.sheet_row_num) === 226);
+  assert.equal(r225After?.delivery_pct, 0);
+  assert.equal(r225After?.raw_scalars?.["4"], 0);
+  assert.equal(r225After?.custom_formulas?.["4"], "=E226");
+  assert.equal(r226After?.delivery_pct, 0);
+  assert.equal(r226After?.raw_scalars?.["4"], 0);
+  assert.equal(r226After?.custom_formulas?.["4"], '=IF(KeyInfo!$D$21="", 1, KeyInfo!$D$21)');
 
   assert.equal(h.rawSheets.__calls.length, 0);
 });

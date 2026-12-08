@@ -181,6 +181,39 @@ function parsePlHeaderMonthKey_(rawHdr) {
 }
 
 /**
+ * Returns true when `needle` (normalized to >=4 alphanumeric/space chars)
+ * appears in `haystack` as a whole-word / phrase token rather than inside
+ * another word (e.g. "rent" will NOT match "rental"). Zero dynamic regexes (ReDoS-safe).
+ */
+export function hasWholeWordPhraseMatch_(haystack, needle) {
+  const normNeedle = String(needle || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (normNeedle.length < 4) return false;
+  const normHaystack = String(haystack || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  if (normHaystack.length < 4) return false;
+  return ` ${normHaystack} `.includes(` ${normNeedle} `);
+}
+
+/**
+ * Matches journal transactions for VAT setting detection:
+ * prefers exact normalized nominal account matches before falling back to
+ * whole-word phrase matches on account name or description.
+ */
+export function matchJournalTransactionsForCategory_(rows, normClean, getAcc, getDesc) {
+  if (!Array.isArray(rows) || !normClean) return [];
+  const exactTxns = rows.filter((r) => {
+    const acc = String(getAcc(r) || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+    return Boolean(acc) && acc === normClean;
+  });
+  if (exactTxns.length > 0) return exactTxns;
+  if (normClean.length < 4) return [];
+  return rows.filter((r) => {
+    const acc = String(getAcc(r) || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+    const desc = String(getDesc(r) || "").toLowerCase();
+    return hasWholeWordPhraseMatch_(acc, normClean) || hasWholeWordPhraseMatch_(desc, normClean);
+  });
+}
+
+/**
  * Detects the enclosing section for an account name in PLFromApp!A:A
  * (e.g. Cost of sales / Operating expenses / Revenue / Other income / Other expenses)
  */
@@ -196,6 +229,7 @@ export function detectPLSectionForAccount(plRows, targetName) {
   let currentRawSection = "";
   let currentSectionType = "";
   let currentSuggestedChoice = "delivery_expense";
+  let fallbackMatch = null;
 
   for (let i = 0; i < plRows.length; i++) {
     const rawVal = String(plRows[i]?.[0] || "").trim();
@@ -234,18 +268,31 @@ export function detectPLSectionForAccount(plRows, targetName) {
       continue;
     }
 
-    // Check if this row matches the target account
+    // Check if this row matches the target account (exact match wins over any earlier fallback)
     const normRow = rawVal.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-    if (lower === rawTarget || normRow === cleanTarget || (cleanTarget.length >= 4 && normRow.includes(cleanTarget)) || (normRow.length >= 4 && cleanTarget.includes(normRow))) {
-      if (currentRawSection) {
-        return {
-          rawSection: currentRawSection,
-          sectionType: currentSectionType,
-          suggestedClassification: isTargetOtherExpenses ? "non_delivery_expense" : currentSuggestedChoice
-        };
-      }
+    if (!currentRawSection) continue;
+
+    if (lower === rawTarget || (cleanTarget && normRow === cleanTarget)) {
+      return {
+        rawSection: currentRawSection,
+        sectionType: currentSectionType,
+        suggestedClassification: isTargetOtherExpenses ? "non_delivery_expense" : currentSuggestedChoice
+      };
+    }
+
+    if (
+      !fallbackMatch &&
+      (hasWholeWordPhraseMatch_(normRow, cleanTarget) || hasWholeWordPhraseMatch_(cleanTarget, normRow))
+    ) {
+      fallbackMatch = {
+        rawSection: currentRawSection,
+        sectionType: currentSectionType,
+        suggestedClassification: isTargetOtherExpenses ? "non_delivery_expense" : currentSuggestedChoice
+      };
     }
   }
+
+  if (fallbackMatch) return fallbackMatch;
 
   if (isTargetOtherExpenses) {
     return {

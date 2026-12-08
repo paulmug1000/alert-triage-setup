@@ -2948,7 +2948,11 @@ export async function promoteClientThroughPhase7And8(clientName, { triggeredBy =
     if (!tki?.fy_start_date) {
       return { skipped: true, reason: "tenant_key_info.fy_start_date not yet configured" };
     }
-    return recalculateClientPureRelational(cleanName, { persist: true });
+    return recalculateClientPureRelational({
+      clientId: tki.client_id,
+      clientName: cleanName,
+      persist: true,
+    });
   });
 
   _sheetContextCache.expiresAt = 0;

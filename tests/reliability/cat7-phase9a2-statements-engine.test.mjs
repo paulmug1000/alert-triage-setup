@@ -443,6 +443,104 @@ test("Stage 9A-2 parity fixes: plain-object raw_scalars, R226 R250 exclusion, Da
   assert.equal(y0Static.rows.R57[0], 480);
 });
 
+test("Outgoings recharged_expenses_delivery_pct (KeyInfo!D21) routes R225/R226 across R227 (CoS) and R228 (Overheads)", () => {
+  const fyCalendar = computeFyCalendar(utcYmdToSerial(2025, 4, 1));
+  const calcs = makeDummyCalcs(fyCalendar, { confRev: 50000, pipeRev: 0, confDc: 0, pipeDc: 0 });
+  const outgoingItems = [
+    {
+      sheet_row_num: 126,
+      section: "expense",
+      name: "Delivery Expense",
+      delivery_pct: 1,
+      monthly_amounts: { "6": 1000, "7": 1000 },
+    },
+    {
+      sheet_row_num: 127,
+      section: "expense",
+      name: "Overhead Expense",
+      delivery_pct: 0,
+      monthly_amounts: { "6": 2500, "7": 2500 },
+    },
+  ];
+  const rech = new Array(36).fill(0);
+  rech[0] = -500; // Actual month (m=0)
+  rech[1] = -500; // Forecast month with blank R300 (m=1)
+  const actualFlags = new Array(36).fill("Forecast");
+  actualFlags[0] = "Actual";
+
+  const runScenario = (tkiOverrides = {}) => {
+    const tki = makeBaseTenantKeyInfo(tkiOverrides);
+    const sal = computeSalariesRollups({ employees: [], tenantKeyInfo: tki, fyCalendar });
+    const nb = computeNbToFind({ calcsRollups: calcs, tenantKeyInfo: tki, fyCalendar });
+    const outg = computeOutgoingsRollups({
+      outgoingItems,
+      salariesResult: sal,
+      calcsRollups: calcs,
+      nbToFindResult: nb,
+      rechargedByMonth: rech,
+      actualMonthFlags: actualFlags,
+      tenantKeyInfo: tki,
+      fyCalendar,
+    });
+    const perf = computePerformance({
+      calcsRollups: calcs,
+      nbToFindResult: nb,
+      outgoingsResult: outg,
+      tenantKeyInfo: tki,
+      fyCalendar,
+      perfMeta: { actualMonthFlags: actualFlags },
+    });
+    const dash = computeDashboard({
+      performanceResult: perf,
+      calcsRollups: calcs,
+      outgoingsResult: outg,
+      tenantKeyInfo: tki,
+    });
+    return { outg, perf, dash };
+  };
+
+  // 1. 0% (Overheads): R225/R226 reduce R228 (Overheads), leaving R227 (Delivery) untouched
+  const zeroPct = runScenario({ recharged_expenses_delivery_pct: 0 });
+  assert.equal(zeroPct.outg.rechargedDelPct, 0);
+  assert.equal(zeroPct.outg.R225[0], 0);
+  assert.equal(zeroPct.outg.R226[0], -500);
+  assert.equal(zeroPct.outg.R227[0], 1000);
+  assert.equal(zeroPct.outg.R228[0], 2000);
+  assert.equal(zeroPct.perf.rows.R30[0], 1000);
+  assert.equal(zeroPct.perf.rows.R41[0], 2000);
+  assert.equal(zeroPct.dash.rows.R13[0], 1000);
+  assert.equal(zeroPct.dash.rows.R24[0], 2000);
+  // Forecast month with blank R300: R225 (+500) + R226 (-500) = 0 -> neither R227 nor R228 altered
+  assert.equal(zeroPct.outg.R225[1], 500);
+  assert.equal(zeroPct.outg.R226[1], -500);
+  assert.equal(zeroPct.outg.R227[1], 1000);
+  assert.equal(zeroPct.outg.R228[1], 2500);
+
+  // 2. 100% and blank/null/omitted default to 1 (Cost of sales)
+  for (const override of [
+    { recharged_expenses_delivery_pct: 1 },
+    { recharged_expenses_delivery_pct: "" },
+    { recharged_expenses_delivery_pct: null },
+    {},
+  ]) {
+    const res = runScenario(override);
+    assert.equal(res.outg.rechargedDelPct, 1);
+    assert.equal(res.outg.R227[0], 500);
+    assert.equal(res.outg.R228[0], 2500);
+  }
+
+  // 3. Fractional (50%) splits R225/R226 evenly across R227 and R228
+  const halfPct = runScenario({ recharged_expenses_delivery_pct: 0.5 });
+  assert.equal(halfPct.outg.rechargedDelPct, 0.5);
+  assert.equal(halfPct.outg.R227[0], 750);
+  assert.equal(halfPct.outg.R228[0], 2250);
+
+  // 4. use_gross_profit_method = "No" with 0% still sums all expenses + R225 + R226 into R227
+  const noGp = runScenario({ recharged_expenses_delivery_pct: 0, use_gross_profit_method: "No" });
+  assert.equal(noGp.outg.R227[0], 3000);
+  assert.equal(noGp.outg.R228[0], "");
+});
+
 test("Stage 9A-2 calcEngine modules never import 2D grid evaluators or blueprint loaders", () => {
   for (const rel of [
     "services/calcEngine/jobVectors.js",

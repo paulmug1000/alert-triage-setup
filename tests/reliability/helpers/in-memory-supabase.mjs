@@ -411,9 +411,13 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
         ];
         if (state.payload && typeof state.payload === "object") {
           const items = Array.isArray(state.payload) ? state.payload : [state.payload];
+          const payloadCols = new Set();
           for (const it of items) {
-            if (it && typeof it === "object") checkCols.push(...Object.keys(it));
+            if (it && typeof it === "object") {
+              for (const k of Object.keys(it)) payloadCols.add(k);
+            }
           }
+          for (const k of payloadCols) checkCols.push(k);
         }
         const colErr = validateStrictColumns(checkCols, allowedCols, state.table, state.op);
         if (colErr) {
@@ -582,23 +586,44 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           }
         }
         const upserted = [];
+        const existingIndexByKey = conflictCols.length > 0 ? new Map() : null;
+        const existingIndexById = conflictCols.length === 0 ? new Map() : null;
+        if (existingIndexByKey) {
+          for (let ri = 0; ri < rows.length; ri++) {
+            const r = rows[ri];
+            if (!r) continue;
+            if (conflictCols.every((c) => r[c] !== undefined)) {
+              existingIndexByKey.set(JSON.stringify(conflictCols.map((c) => r[c])), ri);
+            }
+          }
+        } else if (existingIndexById) {
+          for (let ri = 0; ri < rows.length; ri++) {
+            const r = rows[ri];
+            if (r?.id !== undefined) existingIndexById.set(r.id, ri);
+          }
+        }
         for (const item of items) {
           if (!item || typeof item !== "object") continue;
           const incoming = clone(item);
           let existingIdx = -1;
+          let conflictKey = null;
           if (conflictCols.length > 0) {
-            existingIdx = rows.findIndex((r) =>
-              conflictCols.every((c) => r?.[c] !== undefined && r[c] === incoming[c])
-            );
+            if (conflictCols.every((c) => incoming[c] !== undefined)) {
+              conflictKey = JSON.stringify(conflictCols.map((c) => incoming[c]));
+              existingIdx = existingIndexByKey.has(conflictKey) ? existingIndexByKey.get(conflictKey) : -1;
+            }
           } else if (incoming.id !== undefined) {
-            existingIdx = rows.findIndex((r) => r?.id === incoming.id);
+            existingIdx = existingIndexById.has(incoming.id) ? existingIndexById.get(incoming.id) : -1;
           }
           if (existingIdx !== -1) {
             rows[existingIdx] = { ...rows[existingIdx], ...incoming };
             upserted.push(rows[existingIdx]);
           } else {
             if (incoming.id === undefined) incoming.id = crypto.randomUUID();
+            const nextIdx = rows.length;
             rows.push(incoming);
+            if (existingIndexByKey && conflictKey !== null) existingIndexByKey.set(conflictKey, nextIdx);
+            if (existingIndexById && incoming.id !== undefined) existingIndexById.set(incoming.id, nextIdx);
             upserted.push(incoming);
           }
         }

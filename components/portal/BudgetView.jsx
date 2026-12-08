@@ -98,7 +98,37 @@ export default function BudgetView({
     return effectiveRowIdx;
   };
 
+  const findTypedBudgetRow = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
+    const typedRows = data?.years?.[selectedYearIdx]?.rows;
+    if (!Array.isArray(typedRows) || typedRows.length === 0) return null;
+    const matchesTyped = (r) => {
+      const lbl = cleanStr(r?.label);
+      if (!lbl) return false;
+      if (excludeTerms.some((term) => lbl.includes(cleanStr(term)))) return false;
+      if (!fallbackLabel) return Number(r?.rowIndex) === rawRowIdx + 1;
+      if (lbl.includes(cleanStr(fallbackLabel))) return true;
+      if (cleanStr(fallbackLabel) === "total costs of sale" && lbl.includes("total cost of sales")) return true;
+      return false;
+    };
+    const exactByRowIdx = typedRows.find((r) => Number(r?.rowIndex) === rawRowIdx + 1);
+    if (exactByRowIdx && (!fallbackLabel || matchesTyped(exactByRowIdx))) return exactByRowIdx;
+    if (fallbackLabel) {
+      return typedRows.find((r) => matchesTyped(r)) || null;
+    }
+    return null;
+  };
+
   const isBudgetRowMasked = (rawRowIdx, fallbackLabel = "") => {
+    const typedRow = findTypedBudgetRow(rawRowIdx, fallbackLabel);
+    if (typedRow) {
+      for (let m = 0; m < 12; m++) {
+        const rawCell = String(typedRow.values?.[m] ?? "").trim();
+        const mathCell = typedRow.mathValues?.[m];
+        const hasMath = typeof mathCell === "number" ? Number.isFinite(mathCell) : false;
+        if ((rawCell !== "" && rawCell !== "—") || hasMath) return false;
+      }
+      return true;
+    }
     const idx = resolveRowIndex(rawRowIdx, fallbackLabel);
     const r = rawVals[idx];
     if (!r) return Boolean(isSenior);
@@ -112,6 +142,19 @@ export default function BudgetView({
   };
 
   const getRowData = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
+    const typedRow = findTypedBudgetRow(rawRowIdx, fallbackLabel, excludeTerms);
+    if (typedRow) {
+      const row = [];
+      let total = 0;
+      for (let m = 0; m < 12; m++) {
+        let val = parseFloat(typedRow.mathValues?.[m]);
+        if (isNaN(val)) val = parseMoney(typedRow.values?.[m], thousandsSeparator);
+        row.push(val);
+        total += val;
+      }
+      row.push(total);
+      return row;
+    }
     const effectiveRowIdx = resolveRowIndex(rawRowIdx, fallbackLabel, excludeTerms);
     if (effectiveRowIdx === null || !rawVals[effectiveRowIdx]) return new Array(13).fill(0);
     const row = [];

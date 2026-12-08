@@ -312,6 +312,7 @@ export function computeSalariesRollups({
   tenantKeyInfo = {},
   fyCalendar,
   summaryOverrides = null,
+  windowOffsetMonths = 0,
 } = {}) {
   const getSummaryOverride_ = (mIdx, ym, fieldKey) => {
     if (!summaryOverrides || typeof summaryOverrides !== "object") return null;
@@ -379,7 +380,8 @@ export function computeSalariesRollups({
       const eff = {};
 
       for (const f of SAL_FIELDS) {
-        const colIdx = 11 + m * 7 + f.colOffset;
+        const bm = m - (Number(windowOffsetMonths) || 0);
+        const colIdx = bm >= 0 && bm < 36 ? 11 + bm * 7 + f.colOffset : -1;
         const ov = resolveEmployeeOverrideValue_(ctx.emp, ctx, mInfo.ym, colIdx, f.key);
         const val = ov !== null ? ov : fc[f.key];
         eff[f.key] = val;

@@ -1,4 +1,5 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
+import { matchJournalTransactionsForCategory_ } from "./plQuarantineService.js";
 import { colLetterToNum } from "./sheetsClient.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
@@ -4712,11 +4713,12 @@ export async function provisionPlCategoryInOutgoingsDirect({
     : sbCtx;
 
   if (Array.isArray(prefetched?.jnlsRows)) {
-    const matchingTxns = prefetched.jnlsRows.filter((r) => {
-      const acc = String(r[6] || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
-      const desc = String(r[1] || "").toLowerCase();
-      return acc === normClean || acc.includes(normClean) || desc.includes(normClean);
-    });
+    const matchingTxns = matchJournalTransactionsForCategory_(
+      prefetched.jnlsRows,
+      normClean,
+      (r) => r?.[6],
+      (r) => r?.[1]
+    );
     if (matchingTxns.length > 0) {
       const hasVat = matchingTxns.some((r) => Math.abs(parseFloat(String(r[3] || "0").replace(/[£$€,\s]/g, "")) || 0) > 0.001);
       vatSetting = hasVat ? "Yes" : "No";
@@ -4729,11 +4731,12 @@ export async function provisionPlCategoryInOutgoingsDirect({
         .eq("client_id", sbCtx.clientId)
         .order("id", { ascending: true })
     );
-    const matchingTxns = (jnls || []).filter((r) => {
-      const acc = String(r.account_name || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
-      const desc = String(r.description || "").toLowerCase();
-      return acc === normClean || acc.includes(normClean) || desc.includes(normClean);
-    });
+    const matchingTxns = matchJournalTransactionsForCategory_(
+      jnls || [],
+      normClean,
+      (r) => r?.account_name,
+      (r) => r?.description
+    );
     if (matchingTxns.length > 0) {
       const hasVat = matchingTxns.some((r) => Math.abs(Number(r.vat_amount) || 0) > 0.001);
       vatSetting = hasVat ? "Yes" : "No";

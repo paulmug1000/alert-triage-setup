@@ -8,9 +8,9 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { formatGridForDisplay } from "./utils/sheetValueUtils.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import {
-  getPortalRollingHorizon,
-  buildHorizonStatementTab,
-} from "./portalHorizonAdapter.js";
+  loadClientContinuousMetricSeries,
+  buildPortalHomeAndPerformanceFromSeries,
+} from "./metricSeriesService.js";
 import {
   canUseRelationalFinancialViewReads,
   loadRelationalFinancialGrids,
@@ -923,21 +923,27 @@ export async function fetchAndBuildPortalHomeAndPerformance(
     let year0Disp = [];
     let year0Math = [];
     let usedRel = false;
+    let loadedSeries = null;
+    let fallbackDashTab = null;
+    let fallbackYear0Tab = null;
 
     if (useRelReads && sbCtx?.clientId) {
-      const [{ bundle, tabs }, rolling] = await Promise.all([
+      const [{ bundle, tabs }, series] = await Promise.all([
         loadRelationalFinancialGrids(sbCtx, ["Dashboard", "Year0Data", "KeyInfo"]),
-        (isGridRetired || forceMode !== "grid") ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
+        (isGridRetired || forceMode !== "grid") ? loadClientContinuousMetricSeries(sbCtx).catch(() => null) : Promise.resolve(null),
       ]);
-      if (tabs.Dashboard && tabs.Year0Data) {
-        const dashTab = rolling ? buildHorizonStatementTab(rolling, "dashboard", tabs.Dashboard) : tabs.Dashboard;
-        const dashEndCol0 = rolling ? 6 + rolling.fyCount * 15 - 1 : 49;
+      if (series || (tabs.Dashboard && tabs.Year0Data)) {
         const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
         usedRel = true;
-        dashDisp = sliceFinancialTabValues(dashTab, "Dashboard", { startRow0: 0, endRow0: 33, startCol0: 0, endCol0: dashEndCol0, formatted: true });
-        dashMath = sliceFinancialTabValues(dashTab, "Dashboard", { startRow0: 0, endRow0: 33, startCol0: 0, endCol0: dashEndCol0, formatted: false });
-        year0Disp = sliceFinancialTabValues(tabs.Year0Data, "Year0Data", { startRow0: 0, endRow0: 33, startCol0: 6, endCol0: 19, formatted: true });
-        year0Math = sliceFinancialTabValues(tabs.Year0Data, "Year0Data", { startRow0: 0, endRow0: 33, startCol0: 6, endCol0: 19, formatted: false });
+        loadedSeries = series;
+        fallbackDashTab = tabs.Dashboard || null;
+        fallbackYear0Tab = tabs.Year0Data || null;
+        if (!loadedSeries) {
+          dashDisp = sliceFinancialTabValues(tabs.Dashboard, "Dashboard", { startRow0: 0, endRow0: 33, startCol0: 0, endCol0: 49, formatted: true });
+          dashMath = sliceFinancialTabValues(tabs.Dashboard, "Dashboard", { startRow0: 0, endRow0: 33, startCol0: 0, endCol0: 49, formatted: false });
+          year0Disp = sliceFinancialTabValues(tabs.Year0Data, "Year0Data", { startRow0: 0, endRow0: 33, startCol0: 6, endCol0: 19, formatted: true });
+          year0Math = sliceFinancialTabValues(tabs.Year0Data, "Year0Data", { startRow0: 0, endRow0: 33, startCol0: 6, endCol0: 19, formatted: false });
+        }
         if (tabs.KeyInfo) {
           keyInfoData = sliceFinancialTabValues(tabs.KeyInfo, "KeyInfo", { startRow0: 0, endRow0: 20, startCol0: 0, endCol0: 9, formatted: true });
           keyInfoRulesAndFlags = sliceFinancialTabValues(tabs.KeyInfo, "KeyInfo", { startRow0: 122, endRow0: 147, startCol0: 1, endCol0: 1, formatted: true });
@@ -1056,26 +1062,42 @@ export async function fetchAndBuildPortalHomeAndPerformance(
       ),
     };
 
-    const payload = buildPortalPayloadFromGrids({
-      keyInfoData,
-      dashDisp,
-      dashMath,
-      year0Disp,
-      year0Math,
-      thresholdsRaw,
-      featureFlags,
-      clientName,
-    });
+    const builtFromSeries = loadedSeries
+      ? buildPortalHomeAndPerformanceFromSeries({
+          series: loadedSeries,
+          keyInfoData,
+          thresholdsRaw,
+          featureFlags,
+          clientName,
+          fallbackDashTab,
+          fallbackYear0Tab,
+        })
+      : null;
 
-    const performanceData = buildPortalPerformanceFromGrids({
-      keyInfoData,
-      dashDisp,
-      dashMath,
-      year0Disp,
-      year0Math,
-      thresholdsRaw,
-      featureFlags,
-    });
+    const payload =
+      builtFromSeries?.payload ||
+      buildPortalPayloadFromGrids({
+        keyInfoData,
+        dashDisp,
+        dashMath,
+        year0Disp,
+        year0Math,
+        thresholdsRaw,
+        featureFlags,
+        clientName,
+      });
+
+    const performanceData =
+      builtFromSeries?.performanceData ||
+      buildPortalPerformanceFromGrids({
+        keyInfoData,
+        dashDisp,
+        dashMath,
+        year0Disp,
+        year0Math,
+        thresholdsRaw,
+        featureFlags,
+      });
 
     if (saveToCache) {
       savePortalHomeToCaches_(cleanClientId, payload, performanceData);

@@ -7,7 +7,10 @@ import { formatMoney as formatPortalMoney } from "../../../services/deepDiveHelp
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
-import { getPortalRollingHorizon, buildHorizonCashTab } from "../../../services/portalHorizonAdapter.js";
+import {
+  loadClientContinuousMetricSeries,
+  buildPortalCashPayloadFromSeries,
+} from "../../../services/metricSeriesService.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -146,29 +149,33 @@ export async function buildPortalCashPayload({
   let b146Val = "";
   let b10Val = "";
   let usedRel = false;
-  let horizonFyCount = 3;
+  const horizonFyCount = 3;
 
   if (useRel && sbCtx?.clientId) {
-    const [{ bundle, tabs }, rolling] = await Promise.all([
+    const [{ bundle, tabs }, series] = await Promise.all([
       loadRelationalFinancialGrids(sbCtx, ["Cash"], {
         includeCashAdjustments: true,
       }),
-      (sbCtx?.gridStorageRetired === true || forceMode !== "grid") ? getPortalRollingHorizon(sbCtx).catch(() => null) : Promise.resolve(null),
+      (sbCtx?.gridStorageRetired === true || forceMode !== "grid") ? loadClientContinuousMetricSeries(sbCtx).catch(() => null) : Promise.resolve(null),
     ]);
-    if (tabs.Cash || rolling || isPureRel) {
+    if (series || tabs.Cash || isPureRel) {
+      const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
+      if (series) {
+        return buildPortalCashPayloadFromSeries({
+          series,
+          kiCtx,
+          fallbackCashTab: tabs.Cash || null,
+        });
+      }
       usedRel = true;
-      const cashTab = rolling ? buildHorizonCashTab(rolling, tabs.Cash) : tabs.Cash;
-      if (rolling?.fyCount) horizonFyCount = rolling.fyCount;
-      const cashEndCol0 = rolling ? Math.max(51, rolling.fyCount * 12) : 51;
-      rawRows = cashTab
-        ? buildFinancialSheetRowData(cashTab, "Cash", {
+      rawRows = tabs.Cash
+        ? buildFinancialSheetRowData(tabs.Cash, "Cash", {
             startRow0: 0,
             endRow0: 79,
             startCol0: 0,
-            endCol0: cashEndCol0,
+            endCol0: 51,
           })
         : [];
-      const kiCtx = await loadRelationalKeyInfoContext(sbCtx, { preloadedFinBundle: bundle });
       b146Val = String(kiCtx?.portalFeatureFlags?.showCashflowChart || "yes").trim().toLowerCase();
       b10Val = String(kiCtx?.taxPaymentMethod || "").trim().toLowerCase();
     }

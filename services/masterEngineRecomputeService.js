@@ -44,6 +44,38 @@ import {
   mapClientTabsToMasterCompDomains as mapClientTabsToMasterCompDomains_,
 } from "./relationalDomainTables.js";
 
+export function mapUpdatedClientTabsToDirtyDomains_(tabs = []) {
+  if (!Array.isArray(tabs) || tabs.length === 0) return null;
+  const NON_CALC_TABS = new Set(["Report", "DataForReport", "Sessions", "AppLog", "Welcome"]);
+  const TAB_TO_DOMAIN = {
+    Cash: "cash",
+    Year0Data: "year0",
+    VAT: "vat",
+    GPbyPL: "gp_by_pl",
+    Dashboard: "dashboard",
+    Performance: "performance",
+    Budget: "budget",
+    NBtoFind: "nb_to_find",
+    Salaries: "salaries",
+    Outgoings: "outgoings",
+    OutgNotes: "outgoings",
+    Confirmed: "confirmed",
+    ConfCalcs: "confirmed",
+    Delivered: "confirmed",
+    Pipeline: "pipeline",
+    PipeCalcs: "pipeline",
+  };
+  const domains = new Set();
+  for (const rawTab of tabs) {
+    const t = String(rawTab || "").trim();
+    if (!t || NON_CALC_TABS.has(t)) continue;
+    const mapped = TAB_TO_DOMAIN[t];
+    if (!mapped) return null; // KeyInfo or unknown tab triggers full DAG pass
+    domains.add(mapped);
+  }
+  return domains.size > 0 ? [...domains] : null;
+}
+
 export function isNonFormulaKeyInfoOnlyUpdates_(updatesList) {
   if (!Array.isArray(updatesList) || updatesList.length === 0) return false;
   return updatesList.every((u) => {
@@ -2056,6 +2088,7 @@ export async function commitDirectRelationalProjectionToEngine_(
       clientId: ctx.clientId,
       clientName: ctx.clientName,
       persist: true,
+      dirtyDomains: mapUpdatedClientTabsToDirtyDomains_(tabs),
     });
   }
   await import("./cacheService.js")
@@ -2289,16 +2322,20 @@ export async function recomputeClientFinancialsForDateRollover(
     await computeAndPersistNativeMasterComparisons(ctx, { source: "db" }).catch(() => { });
   }
 
-  // Stamp `dashboard` row 1 updated_at so non-mutating days do not re-trigger hourly rollovers
+  // Stamp `dashboard` row 1 updated_at only pre-0042 (`!stage5Ready`) so non-mutating days do not re-trigger rollovers
   const sb = getSupabaseAdmin();
   if (sb && ctx.clientId) {
     try {
-      await sb
-        .from("pulse_financial_statements")
-        .update({ updated_at: new Date().toISOString() })
-        .eq("client_id", ctx.clientId)
-        .eq("statement_type", "dashboard")
-        .eq("row_index", 1);
+      const { checkStage5SchemaStatus } = await import("./stage5SchemaStatus.js");
+      const st5 = await checkStage5SchemaStatus({ supabase: sb }).catch(() => ({ stage5Ready: false }));
+      if (!st5?.stage5Ready) {
+        await sb
+          .from("pulse_financial_statements")
+          .update({ updated_at: new Date().toISOString() })
+          .eq("client_id", ctx.clientId)
+          .eq("statement_type", "dashboard")
+          .eq("row_index", 1);
+      }
     } catch (_) { }
   }
 
@@ -2531,6 +2568,7 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
     clientId: ctx.clientId,
     clientName: ctx.clientName,
     persist: true,
+    dirtyDomains: mapUpdatedClientTabsToDirtyDomains_(allUpdatedTabs),
   });
   invalidateMasterEngineCache(ctx.clientName, "client");
   await import("./cacheService.js")

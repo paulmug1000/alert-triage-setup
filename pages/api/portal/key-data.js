@@ -7,7 +7,7 @@ import { parseMoney, formatMoney } from "../../../services/deepDiveHelper.js";
 import { isPlaceholderExpense, isJobCostingStyle, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { getClients } from "../../../services/workspaces.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
-import { getPortalRollingHorizon, buildHorizonKeyDataOverlay } from "../../../services/portalHorizonAdapter.js";
+import { loadClientContinuousMetricSeries, extendPortalKeyDataFromSeries } from "../../../services/metricSeriesService.js";
 import {
   getClientRelationalJobsLookup,
   preloadClientRelationalJobsBundle,
@@ -1839,9 +1839,9 @@ export async function buildPortalKeyDataPayload({
   };
 
   if ((useRelationalInputReads || useRelFinReads) && sbCtx?.clientId && (isGridRetired || (forceInputMode !== "grid" && forceFinMode !== "grid"))) {
-    const rolling = await getPortalRollingHorizon(sbCtx).catch(() => null);
-    if (rolling) {
-      return buildHorizonKeyDataOverlay(rolling, keyDataPayload, {
+    const series = await loadClientContinuousMetricSeries(sbCtx, { includeInputs: true }).catch(() => null);
+    if (series) {
+      return extendPortalKeyDataFromSeries(series, keyDataPayload, {
         currencySymbol,
         thousandsSeparator,
         isSenior: false,

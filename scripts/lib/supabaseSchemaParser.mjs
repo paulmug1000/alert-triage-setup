@@ -35,6 +35,8 @@ export const HIGH_VOLUME_TABLES = new Set([
   "pulse_outgoing_period_transactions",
   "pulse_external_crm_rows",
   "pulse_bank_recon_breakdowns",
+  "pulse_metric_series",
+  "pulse_job_period_recognitions",
   "accounting_invoices",
   "accounting_direct_costs",
   "bank_recon_items",
@@ -43,6 +45,7 @@ export const HIGH_VOLUME_TABLES = new Set([
 
 export const WIDE_JSONB_TABLES = new Set([
   "pulse_master_sync_configs",
+  "pulse_calc_dag_states",
 ]);
 
 function stripSqlComments(sql) {

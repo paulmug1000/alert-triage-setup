@@ -1513,6 +1513,19 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
   f.tables.tenant_key_info[0].fy_start_date = "2026-01-01";
   f.tables.pulse_client_tab_blueprints = [];
 
+  const baseBud = f.tables.pulse_budget_items[0];
+  f.tables.pulse_budget_items.push({
+    ...baseBud,
+    id: makeSyntheticUuid(18099),
+    section: "revenue",
+    sort_order: 5,
+    sheet_row_num: 5,
+    name: "Confirmed revenue",
+    monthly_values: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [String(6 + i), 30000])),
+    fy_totals: { "1": 360000 },
+    raw_scalars: { "0": "Confirmed revenue" },
+  });
+
   const baseDash = f.tables.pulse_financial_statements.find((s) => s.statement_type === "dashboard" && s.row_index === 15);
   const mkDashZeroNb = (rowIdx, label, val) => ({
     ...baseDash,
@@ -1533,6 +1546,7 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
     ],
   });
   f.tables.pulse_financial_statements.push(
+    mkDashZeroNb(4, "Confirmed revenue", 10000),
     mkDashZeroNb(5, "Pipeline revenue", 0),
     mkDashZeroNb(6, "New business to find revenue", 0),
     mkDashZeroNb(9, "Total revenue", 10000),
@@ -1582,6 +1596,25 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
   assert.equal(resHidden.mgmtGrid[647][14], "", "FYForecast clears New business to find FY total");
   assert.equal(resHidden.mgmtGrid[647][33], "", "NextFYForecast clears New business to find label");
   assert.equal(resHidden.mgmtGrid[647][47], "", "NextFYForecast clears New business to find FY total");
+
+  // Confirmed revenue (dRow === 4): BusinessPerformance, CurrMonth, and PerfYTD keep Budget/Budget total
+  // populated but omit Var £ and Var %; FYForecast still computes Var £ and Var %.
+  assert.equal(resHidden.mgmtGrid[108][20], "Confirmed revenue");
+  assert.equal(resHidden.mgmtGrid[108][21], "£10,000");
+  assert.equal(resHidden.mgmtGrid[108][23], "£30,000");
+  assert.equal(resHidden.mgmtGrid[108][25], "", "BusinessPerformance Confirmed revenue omits Var £");
+  assert.equal(resHidden.mgmtGrid[108][26], "", "BusinessPerformance Confirmed revenue omits Var %");
+  assert.equal(resHidden.mgmtGrid[504][20], "Confirmed revenue");
+  assert.equal(resHidden.mgmtGrid[504][23], "£30,000");
+  assert.equal(resHidden.mgmtGrid[504][25], "", "CurrMonth Confirmed revenue omits Var £");
+  assert.equal(resHidden.mgmtGrid[504][26], "", "CurrMonth Confirmed revenue omits Var %");
+  assert.equal(resHidden.mgmtGrid[546][0], "Confirmed revenue");
+  assert.equal(resHidden.mgmtGrid[546][16], "£330,000", "PerfYTD Confirmed revenue keeps Budget total");
+  assert.equal(resHidden.mgmtGrid[546][18], "", "PerfYTD Confirmed revenue omits Var £");
+  assert.equal(resHidden.mgmtGrid[546][19], "", "PerfYTD Confirmed revenue omits Var %");
+  assert.equal(resHidden.mgmtGrid[645][0], "Confirmed revenue");
+  assert.equal(resHidden.mgmtGrid[645][18], "-£240,000", "FYForecast Confirmed revenue keeps Var £");
+  assert.equal(resHidden.mgmtGrid[645][19], "-67%", "FYForecast Confirmed revenue keeps Var %");
 
   // Also test Income mode label ("New business to find income") when all zero -> cleared identically
   const nbRowObj = f.tables.pulse_financial_statements.find((s) => s.statement_type === "dashboard" && s.row_index === 6);
@@ -1644,6 +1677,11 @@ test("Cat18.7: Performance tables hide & collapse New business to find row (1pt 
       `${tbl.code} marks collapsed r5 cells with fontSize=1 and empty text`
     );
   }
+  // Confirmed revenue Var cells stay base grey #f3f3f3 (no red/green CF fill) when blank
+  assert.equal(hiddenStyled[0].rows[3][5].bg, "#f3f3f3", "BP Confirmed revenue Var £ keeps neutral fill");
+  assert.equal(hiddenStyled[0].rows[3][6].bg, "#f3f3f3", "BP Confirmed revenue Var % keeps neutral fill");
+  assert.equal(hiddenStyled[1].rows[3][18].bg, "#f3f3f3", "PerfYTD Confirmed revenue Var £ keeps neutral fill");
+  assert.equal(hiddenStyled[1].rows[3][19].bg, "#f3f3f3", "PerfYTD Confirmed revenue Var % keeps neutral fill");
 
   // 3. Google Slides Option 2 collapse (minRowHeight=12700 + insert/updateTextStyle(1pt)/delete across ALL cols) & reversibility
   const h2 = makeStrictHarness(f);

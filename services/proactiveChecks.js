@@ -27,6 +27,7 @@ import { pushOutgoingsAndExpenseBreakdownNative } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
 import {
   detectPLSectionForAccount,
+  matchJournalTransactionsForCategory_,
   withClientPlClassifyWriteLock,
   acquireCoalescedPlOutgoingsSyncSlot,
   releaseCoalescedPlOutgoingsSyncSlot,
@@ -3102,10 +3103,12 @@ export function computeOutgoingsPLRowValues_(categoryName, targetSheetRow, plApp
 
   if (Array.isArray(plAppRows) && plAppRows.length > 0) {
     const plAppHeaders = plAppRows[0] || [];
-    const plAppCatRow = plAppRows.find(r => {
-      const name = String(r[0] || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
-      return name === normClean || name.includes(normClean) || normClean.includes(name);
-    });
+    const plAppCatRow = normClean
+      ? plAppRows.slice(1).find(r => {
+          const name = String(r?.[0] || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+          return Boolean(name) && name === normClean;
+        })
+      : null;
 
     if (plAppCatRow) {
       for (let c = 1; c < plAppHeaders.length; c++) {
@@ -3120,11 +3123,13 @@ export function computeOutgoingsPLRowValues_(categoryName, targetSheetRow, plApp
 
   if (Array.isArray(plCompRows) && plCompRows.length > 0) {
     const plCompHeaders = plCompRows[0] || [];
-    const plCompCatRow = plCompRows.find(r => {
-      const bVal = String(r[1] || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
-      const eVal = String(r[4] || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
-      return bVal === normClean || eVal === normClean || bVal.includes(normClean) || eVal.includes(normClean);
-    });
+    const plCompCatRow = normClean
+      ? plCompRows.slice(1).find(r => {
+          const bVal = String(r?.[1] || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+          const eVal = String(r?.[4] || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+          return (Boolean(bVal) && bVal === normClean) || (Boolean(eVal) && eVal === normClean);
+        })
+      : null;
 
     if (plCompCatRow) {
       // Pass 1: Standard PLFromApp columns (F..K => indices 5..10)
@@ -3445,11 +3450,12 @@ export async function ensureCategoryInOutgoings_(sheets, clientSheetId, category
   let vatSetting = "Yes";
   if (masterSheetId && Array.isArray(jnlsRows)) {
     try {
-      const matchingTxns = jnlsRows.filter(r => {
-        const acc = String(r[6] || "").replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
-        const desc = String(r[1] || "").toLowerCase();
-        return acc === normClean || acc.includes(normClean) || desc.includes(normClean);
-      });
+      const matchingTxns = matchJournalTransactionsForCategory_(
+        jnlsRows,
+        normClean,
+        (r) => r?.[6],
+        (r) => r?.[1]
+      );
 
       if (matchingTxns.length > 0) {
         const hasVat = matchingTxns.some(r => {

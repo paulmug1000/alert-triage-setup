@@ -38,7 +38,12 @@ const { invalidateClientYmLookupsCache } = await import("../../services/relation
 const {
   extractQuarantinedPLCategoriesWithAmounts,
   mergePlUpdatesIntoPlFromAppGrid,
+  detectPLSectionForAccount,
+  matchJournalTransactionsForCategory_,
 } = await import("../../services/plQuarantineService.js");
+const {
+  computeOutgoingsPLRowValues_,
+} = await import("../../services/proactiveChecks.js");
 const {
   computeExpenseTransactionBreakdownEdits_,
   computePushOutgoingsGridEdits_,
@@ -594,4 +599,93 @@ test("Cat39.7: syncExpenseTransactionBreakdownPureEntity preserves concurrently 
     res.quarantinedCategories.map((c) => c.cleanName),
     ["New Travel"]
   );
+});
+
+test("Cat39.8: computeOutgoingsPLRowValues_ uses exact normalized account matching and never copies substring-overlapping categories", () => {
+  // Outgoings header cols: 0..5 = metadata, 6 = July 2026, 7 = November 2026
+  const outHeaders = ["Category", "VAT", "Type", "Freq", "Del%", "Sort", "July 2026", "November 2026"];
+  const templateRow = Array(10).fill("");
+
+  // Case A: blank row + earlier "Office space rental - cost of sale" + later exact "469 - Rent"
+  const plAppWithBoth = [
+    ["Description", "July 2026", "November 2026"],
+    ["", 999, 999],
+    ["Office space rental - cost of sale", 1075, 290],
+    ["469 - Rent", 0, 86],
+  ];
+  const plCompWithBoth = [
+    ["", "Account", "", "", "Combined", "July 2026", "November 2026"],
+    ["", "Office space rental - cost of sale", "", "", "Office space rental - cost of sale", 1075, 290],
+    ["", "Rent", "", "", "469 - Rent", 0, 86],
+  ];
+  const resExact = computeOutgoingsPLRowValues_("Rent", 155, plAppWithBoth, plCompWithBoth, outHeaders, templateRow);
+  assert.ok(resExact);
+  // rowValues[0] corresponds to col 6 (July 2026), rowValues[1] corresponds to col 7 (November 2026)
+  assert.equal(resExact.rowValues[0], "", "July 2026 must stay blank (0/absent for Rent), never 1075 or 999");
+  assert.equal(resExact.rowValues[1], 86, "November 2026 must match exact Rent (86), never 290");
+
+  // Case B: "Rent" does NOT exist yet in PLFromApp or PLComp — only "Office space rental - cost of sale" & blank row exist
+  const plAppOnlyRental = [
+    ["Description", "July 2026", "November 2026"],
+    ["", 999, 999],
+    ["Office space rental - cost of sale", 1075, 290],
+  ];
+  const plCompOnlyRental = [
+    ["", "Account", "", "", "Combined", "July 2026", "November 2026"],
+    ["", "Office space rental - cost of sale", "", "", "Office space rental - cost of sale", 1075, 290],
+  ];
+  const resNoRent = computeOutgoingsPLRowValues_("Rent", 155, plAppOnlyRental, plCompOnlyRental, outHeaders, templateRow);
+  assert.ok(resNoRent);
+  assert.equal(resNoRent.rowValues[0], "", "Absent Rent must never copy 1075 from Office space rental");
+  assert.equal(resNoRent.rowValues[1], "", "Absent Rent must never copy 290 from Office space rental");
+  assert.equal(resNoRent.decimalColIndices.length, 0);
+});
+
+test("Cat39.9: detectPLSectionForAccount prefers exact matches over earlier Cost of Sales substring hits and blocks partial-word matches", () => {
+  // Case A: Cost of Sales has "Office space rental - cost of sale" before Operating Expenses "469 - Rent"
+  const plWithBoth = [
+    ["Less Cost of Sales"],
+    ["Office space rental - cost of sale"],
+    ["Less Operating Expenses"],
+    ["469 - Rent"],
+  ];
+  const resA = detectPLSectionForAccount(plWithBoth, "Rent");
+  assert.equal(resA?.sectionType, "Operating expenses (Overheads)");
+  assert.equal(resA?.suggestedClassification, "non_delivery_expense");
+
+  // Case B: Only "Office space rental - cost of sale" exists ("rental" must NOT partial-word match "rent")
+  const plOnlyRental = [
+    ["Less Cost of Sales"],
+    ["Office space rental - cost of sale"],
+    ["Less Operating Expenses"],
+    ["Insurance"],
+  ];
+  const resB = detectPLSectionForAccount(plOnlyRental, "Rent");
+  assert.notEqual(resB?.sectionType, "Cost of sales (Direct costs)");
+
+  // Case C: Whole-word fallback works when only "Rent and Rates" exists
+  const plWholeWord = [
+    ["Less Cost of Sales"],
+    ["310 - Hosting"],
+    ["Less Operating Expenses"],
+    ["Rent and Rates"],
+  ];
+  const resC = detectPLSectionForAccount(plWholeWord, "Rent");
+  assert.equal(resC?.sectionType, "Operating expenses (Overheads)");
+  assert.equal(resC?.suggestedClassification, "non_delivery_expense");
+});
+
+test("Cat39.10: matchJournalTransactionsForCategory_ prefers exact account match and blocks partial-word false positives", () => {
+  const rows = [
+    { account: "Office space rental - cost of sale", desc: "Holborn rental", vat: 20 },
+    { account: "469 - Rent", desc: "Growth Perspective", vat: 0 },
+  ];
+  const exactRent = matchJournalTransactionsForCategory_(rows, "rent", (r) => r.account, (r) => r.desc);
+  assert.equal(exactRent.length, 1);
+  assert.equal(exactRent[0].vat, 0, "Exact Rent VAT=0 must not be polluted by Office space rental VAT=20");
+
+  // Absent Rent must NOT partial-word match "rental" in account or description
+  const onlyRentalRows = [{ account: "Office space rental - cost of sale", desc: "Holborn rental", vat: 20 }];
+  const noRentMatch = matchJournalTransactionsForCategory_(onlyRentalRows, "rent", (r) => r.account, (r) => r.desc);
+  assert.equal(noRentMatch.length, 0);
 });

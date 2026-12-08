@@ -1180,6 +1180,9 @@ export function buildPureRelationalPhase9TenantFixture({
     pulse_external_crm_rows: [],
     pulse_bank_recon_breakdowns: [],
     pulse_pl_adjustments: [],
+    pulse_metric_series: [],
+    pulse_job_period_recognitions: [],
+    pulse_calc_dag_states: [],
     pulse_sheet_bridge_layout_map: [],
     pulse_client_tab_blueprints: [], // CRITICAL: zero blueprints!
     bank_recon_periods: [

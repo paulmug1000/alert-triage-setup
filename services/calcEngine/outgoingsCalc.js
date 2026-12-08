@@ -260,8 +260,9 @@ function resolveSemanticTokensInExpr_(formulaStr, item, ym, { semanticCtx, visit
   });
 }
 
-function resolveMonthlyLineCell_(item, m, ym, { preferYm = true, semanticCtx = null, visited = null } = {}) {
-  const colIdx = colIdxForMonth36(m);
+function resolveMonthlyLineCell_(item, m, ym, { preferYm = true, semanticCtx = null, visited = null, windowOffsetMonths = 0 } = {}) {
+  const bm = m - (Number(windowOffsetMonths) || 0);
+  const colIdx = bm >= 0 && bm < 36 ? colIdxForMonth36(bm) : -1;
   const colStr = colIdx >= 0 ? String(colIdx) : "";
   const fYm = ym ? (getMapValSafe_(item?.field_formulas, ym) ?? getMapValSafe_(item?.field_formulas, `ym:${ym}`)) : undefined;
   const fCol = colStr ? getMapValSafe_(item?.custom_formulas, colStr) : undefined;
@@ -336,6 +337,7 @@ export function computeBudgetModel({
   budgetItems = [],
   tenantKeyInfo = {},
   fyCalendar,
+  windowOffsetMonths = 0,
 } = {}) {
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
@@ -359,7 +361,7 @@ export function computeBudgetModel({
     const rn = Number(it.sheet_row_num);
     if (Number.isInteger(rn) && rn > 0) itemsByRowNum.set(rn, it);
   }
-  const budgetSemanticCtx = { itemsById: budgetItemsById, monthIdxByYm, tenantKeyInfo };
+  const budgetSemanticCtx = { itemsById: budgetItemsById, monthIdxByYm, tenantKeyInfo, windowOffsetMonths };
 
   // Group salary, contractor, dividend, expense rows
   const revRows = [5, 6, 7, 8, 9];
@@ -411,7 +413,7 @@ export function computeBudgetModel({
     let r10 = 0;
     for (const rn of revRows) {
       const it = itemsByRowNum.get(rn);
-      const val = it ? resolveMonthlyLineCell_(it, m, ym).value : 0;
+      const val = it ? resolveMonthlyLineCell_(it, m, ym, { windowOffsetMonths }).value : 0;
       rows[`R${rn}`][m] = val;
       r10 += val;
     }
@@ -421,7 +423,7 @@ export function computeBudgetModel({
     let r18 = 0;
     for (const rn of dcRows) {
       const it = itemsByRowNum.get(rn);
-      const val = it ? resolveMonthlyLineCell_(it, m, ym).value : 0;
+      const val = it ? resolveMonthlyLineCell_(it, m, ym, { windowOffsetMonths }).value : 0;
       rows[`R${rn}`][m] = val;
       r18 += val;
     }
@@ -433,7 +435,7 @@ export function computeBudgetModel({
     rows.R23[m] = rows.R7[m] - rows.R15[m];
     for (const rn of incManualRows) {
       const it = itemsByRowNum.get(rn);
-      const cell = it ? resolveMonthlyLineCell_(it, m, ym) : { value: 0, isBlank: true };
+      const cell = it ? resolveMonthlyLineCell_(it, m, ym, { windowOffsetMonths }) : { value: 0, isBlank: true };
       rows[`R${rn}`][m] = cell.isBlank ? "" : cell.value;
     }
     const r26 = isIncome
@@ -446,7 +448,7 @@ export function computeBudgetModel({
     let r114 = 0;
     for (const sItem of salaryItems) {
       const delPct = toNumOrZero(sItem.delivery_pct);
-      const explicit = resolveMonthlyLineCell_(sItem, m, ym);
+      const explicit = resolveMonthlyLineCell_(sItem, m, ym, { windowOffsetMonths });
       let salVal = 0;
       let hasSalVal = false;
       if (!explicit.isBlank) {
@@ -483,7 +485,7 @@ export function computeBudgetModel({
     rows.R114[m] = r114;
 
     // Dividends R119
-    const r119 = divItem ? resolveMonthlyLineCell_(divItem, m, ym, { semanticCtx: budgetSemanticCtx }).value : 0;
+    const r119 = divItem ? resolveMonthlyLineCell_(divItem, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value : 0;
     rows.R119[m] = r119;
     const r121 = r119 * del119;
     const r122Val = r119 * (1 - del119);
@@ -495,7 +497,7 @@ export function computeBudgetModel({
     let expDel = 0;
     let expNonDel = 0;
     for (const eItem of expenseItems) {
-      const v = resolveMonthlyLineCell_(eItem, m, ym, { semanticCtx: budgetSemanticCtx }).value;
+      const v = resolveMonthlyLineCell_(eItem, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value;
       const d = toNumOrZero(eItem.delivery_pct);
       expSum += v;
       expDel += v * d;
@@ -518,13 +520,13 @@ export function computeBudgetModel({
     let c126Del = 0;
     let c126NonDel = 0;
     for (const cItem of contr126to141) {
-      const v = resolveMonthlyLineCell_(cItem, m, ym, { semanticCtx: budgetSemanticCtx }).value;
+      const v = resolveMonthlyLineCell_(cItem, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value;
       const d = toNumOrZero(cItem.delivery_pct);
       c126Sum += v;
       c126Del += v * d;
       c126NonDel += v * (1 - d);
     }
-    const r143Val = contrItem143 ? resolveMonthlyLineCell_(contrItem143, m, ym).value : 0;
+    const r143Val = contrItem143 ? resolveMonthlyLineCell_(contrItem143, m, ym, { windowOffsetMonths }).value : 0;
 
     let r142 = 0;
     let r259 = 0;
@@ -681,7 +683,8 @@ function translateNbFormulaToSemantic_(formulaStr, colLetter) {
 }
 
 function getNbCellVal_(row, ymField, legacyField, m, ym, fallback = "", formulaCtx = null) {
-  const colIdx = colIdxForMonth36(m);
+  const bm = m - (Number(formulaCtx?.windowOffsetMonths) || 0);
+  const colIdx = bm >= 0 && bm < 36 ? colIdxForMonth36(bm) : -1;
   const colStr = colIdx >= 0 ? String(colIdx) : "";
   const fYm = ym ? (getMapValSafe_(row?.field_formulas, `${ymField}:${ym}`) ?? getMapValSafe_(row?.field_formulas, ym)) : undefined;
   const fCol = colStr ? getMapValSafe_(row?.custom_formulas, `${legacyField}:${colStr}`) : undefined;
@@ -721,6 +724,7 @@ export function computeNbToFind({
   calcsRollups = [],
   tenantKeyInfo = {},
   fyCalendar,
+  windowOffsetMonths = 0,
 } = {}) {
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
@@ -743,7 +747,8 @@ export function computeNbToFind({
 
   for (let m = 0; m < totalMonths; m++) {
     const ym = months[m]?.ym || "";
-    const colIdx = colIdxForMonth36(m);
+    const bm = m - (Number(windowOffsetMonths) || 0);
+    const colIdx = bm >= 0 && bm < 36 ? colIdxForMonth36(bm) : -1;
     const colStr = colIdx >= 0 ? String(colIdx) : "";
     const c = calcsRollups[m] || {};
 
@@ -773,6 +778,7 @@ export function computeNbToFind({
     const totalTargetRaw = getNbCellVal_(nb, "ym_total_income_targets", "total_income_targets", m, ym, "", {
       row0: 9,
       metricResolver,
+      windowOffsetMonths,
     });
     resolvedTotalTarget = isBlankCell_(totalTargetRaw) ? 0 : toNumOrZero(totalTargetRaw);
 
@@ -780,6 +786,7 @@ export function computeNbToFind({
       getNbCellVal_(nb, "ym_manual_revenue_targets", "manual_revenue_targets", m, ym, 0, {
         row0: 2,
         metricResolver,
+        windowOffsetMonths,
       })
     );
     resolvedManualRev = manualRev;
@@ -788,11 +795,12 @@ export function computeNbToFind({
       getNbCellVal_(nb, "ym_manual_direct_costs", "manual_direct_costs", m, ym, 0, {
         row0: 4,
         metricResolver,
+        windowOffsetMonths,
       })
     );
     resolvedManualDc = manualDc;
 
-    const useNbRaw = String(getNbCellVal_(nb, "ym_use_nb_flags", "use_nb_flags", m, ym, "Yes") || "Yes").trim();
+    const useNbRaw = String(getNbCellVal_(nb, "ym_use_nb_flags", "use_nb_flags", m, ym, "Yes", { windowOffsetMonths }) || "Yes").trim();
 
     R3[m] = manualRev;
     R5[m] = manualDc;
@@ -846,6 +854,7 @@ export function computeOutgoingsRollups({
   tenantKeyInfo = {},
   fyCalendar,
   allowRunRateContinuation = false,
+  windowOffsetMonths = 0,
 } = {}) {
   const months = fyCalendar?.months || [];
   const totalMonths = months.length || 36;
@@ -887,7 +896,7 @@ export function computeOutgoingsRollups({
       else if (rn >= 125 && rn <= 224) expenses125_224.push(it);
     }
   }
-  const outgoingsSemanticCtx = { itemsById: outgoingsById, monthIdxByYm: outMonthIdxByYm, tenantKeyInfo };
+  const outgoingsSemanticCtx = { itemsById: outgoingsById, monthIdxByYm: outMonthIdxByYm, tenantKeyInfo, windowOffsetMonths };
 
   // Fallback by section when sheet_row_num wasn't set symmetrically (never let R117 override R118)
   if (!row118Item) {
@@ -905,6 +914,9 @@ export function computeOutgoingsRollups({
     !String(row111Item?.custom_formulas?.["4"] || "").trim().startsWith("=");
   const del111 = a112 === 0 ? 0 : (row111HasCustomDel ? toNumOrZero(row111Item.delivery_pct ?? 1) : 1);
   const del118 = row118Item ? toNumOrZero(row118Item.delivery_pct ?? 0.5) : 0.5;
+  const rechargedDelPct = isBlankCell_(tenantKeyInfo?.recharged_expenses_delivery_pct)
+    ? 1
+    : toNumOrZero(tenantKeyInfo.recharged_expenses_delivery_pct);
 
   // Pre-resolve every contractor (section='contractor' + R12..R110) and expense (section='expense' + R125..R224) monthly vector once
   const resolveListVectors = (list) =>
@@ -912,7 +924,7 @@ export function computeOutgoingsRollups({
       const vals = zerosN(totalMonths);
       const fyHasExplicit = new Array(fyCount).fill(false);
       for (let m = 0; m < totalMonths; m++) {
-        const cell = resolveMonthlyLineCell_(it, m, months[m]?.ym || "", { semanticCtx: outgoingsSemanticCtx });
+        const cell = resolveMonthlyLineCell_(it, m, months[m]?.ym || "", { semanticCtx: outgoingsSemanticCtx, windowOffsetMonths });
         vals[m] = cell.value;
         if (!cell.isBlank || cell.value !== 0) {
           const fyIdx = Math.floor(m / 12);
@@ -1004,6 +1016,7 @@ export function computeOutgoingsRollups({
     outgoingItems,
     tenantKeyInfo,
     fyCalendar,
+    windowOffsetMonths,
   });
 
   for (let m = 0; m < totalMonths; m++) {
@@ -1026,7 +1039,7 @@ export function computeOutgoingsRollups({
     const perfR18 = confDc + pipeDc + nb23;
     R9[m] = isIncome ? 0 : (isContrDC ? perfR18 : 0);
 
-    const r118 = row118Item ? resolveMonthlyLineCell_(row118Item, m, ym, { semanticCtx: outgoingsSemanticCtx }).value : 0;
+    const r118 = row118Item ? resolveMonthlyLineCell_(row118Item, m, ym, { semanticCtx: outgoingsSemanticCtx, windowOffsetMonths }).value : 0;
     R118[m] = r118;
     R120[m] = useGpNo ? r118 : r118 * del118;
     R121[m] = useGpNo ? "" : r118 * (1 - del118);
@@ -1048,8 +1061,8 @@ export function computeOutgoingsRollups({
       expDel += v * re.delPct;
       expNonDel += v * (1 - re.delPct);
     }
-    const r227 = useGpNo ? expSum + r225 + r226 : expDel + r225 + r226;
-    const r228 = useGpNo ? "" : expNonDel;
+    const r227 = useGpNo ? expSum + r225 + r226 : expDel + (r225 + r226) * rechargedDelPct;
+    const r228 = useGpNo ? "" : expNonDel + (r225 + r226) * (1 - rechargedDelPct);
     R227[m] = r227;
     R228[m] = r228;
 
@@ -1077,7 +1090,7 @@ export function computeOutgoingsRollups({
     }
 
     // Check Outgoings!G112:AX112 "ZERO" gate
-    const r112Cell = row112Item ? resolveMonthlyLineCell_(row112Item, m, ym).raw : "";
+    const r112Cell = row112Item ? resolveMonthlyLineCell_(row112Item, m, ym, { windowOffsetMonths }).raw : "";
     const isZeroFlag = String(r112Cell || "").trim().toUpperCase() === "ZERO";
     const makingUpActive = a112 !== 0 && !isZeroFlag;
 
@@ -1318,5 +1331,6 @@ export function computeOutgoingsRollups({
     exp125_226ForCash,
     a112,
     del118,
+    rechargedDelPct,
   };
 }

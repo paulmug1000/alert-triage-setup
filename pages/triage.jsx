@@ -5,6 +5,7 @@ import Spinner from "../components/Spinner";
 import { MonthViewSkeleton, PmaHomeSkeleton, PmaAlertsSkeleton, PmaActivitySkeleton, PmaTasksSkeleton, PmaInvoicesTableSkeleton, PmaJobsTableSkeleton, PmaOutgoingsTableSkeleton, PmaRetainersTableSkeleton, PmaSalariesSkeleton, PmaExpensesTableSkeleton, PmaNBToFindSkeleton, PmaVatSkeleton, PmaIntegrationsSkeleton, PmaSetupOverviewSkeleton, BudgetSkeleton } from "../components/Skeleton";
 import TruncatedCode from "../components/TruncatedCode";
 import NavShell from "../components/NavShell";
+import PmaQuickSumBar from "../components/PmaQuickSumBar";
 import PortalShell from "../components/portal/PortalShell";
 import ErrorBoundary from "../components/ErrorBoundary";
 import dynamic from "next/dynamic";
@@ -136,6 +137,7 @@ function TriageSystemContent({
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState("");
   const router = useRouter();
+  const pmaQuickSumScopeRef = useRef(null);
 
   const auth = useAuth(initialUser);
   const {
@@ -2039,10 +2041,11 @@ function TriageSystemContent({
         onClearManagedClient={() => navigateWithGuard(() => handleClearManagedClient())}
         onBeforeNavigateToPulse={(proceed) => navigateWithGuard(() => { fireOutgoingsPullIfPending(); proceed(); })}
       >
-        <ErrorBoundary title="This view encountered an unexpected error" onReset={() => setActiveNav("home")}>
-          {renderActiveView()}
-        </ErrorBoundary>
-        {alertAssignOverlay && (
+        <div ref={pmaQuickSumScopeRef} data-pma-quick-sum-scope="true">
+          <ErrorBoundary title="This view encountered an unexpected error" onReset={() => setActiveNav("home")}>
+            {renderActiveView()}
+          </ErrorBoundary>
+          {alertAssignOverlay && (
           <div
             className="pma-assign-overlay-backdrop"
             style={{
@@ -2274,6 +2277,11 @@ function TriageSystemContent({
             </div>
           </div>
         )}
+        </div>
+        <PmaQuickSumBar
+          scopeRef={pmaQuickSumScopeRef}
+          resetKey={`${activeNav}:${activeViewTab || ""}:${managedClient?.clientSheetId || editStickyClient?.clientSheetId || ""}`}
+        />
       </NavShell>
     </TriageProvider>
     </>

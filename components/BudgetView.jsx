@@ -2458,6 +2458,8 @@ export default function BudgetView({
 
           <div style={{ overflowX: "auto", width: "100%" }}>
             <table
+              data-sum-currency={currencySymbol}
+              data-sum-thousands={thousandsSeparator}
               style={{
                 width: "100%",
                 minWidth: "1040px",
@@ -2675,6 +2677,10 @@ export default function BudgetView({
                           return (
                             <td
                               key={mIdx}
+                              data-sum-key={`bud_pl:${selectedFyIdx}:${rIdx}:${mIdx}`}
+                              data-sum-value={r.isCurrency ? val : (val || 0) * 100}
+                              data-sum-unit={r.isCurrency ? undefined : "percent"}
+                              data-sum-decimals={r.isCurrency ? undefined : "1"}
                               style={{
                                 padding: "4.5px 4px",
                                 textAlign: "right",
@@ -2695,6 +2701,10 @@ export default function BudgetView({
                           return (
                             <td
                               key={mIdx}
+                              data-sum-key={`bud_pl:${selectedFyIdx}:${rIdx}:${mIdx}`}
+                              data-sum-value={(val || 0) * 100}
+                              data-sum-unit="percent"
+                              data-sum-decimals="1"
                               style={{
                                 padding: "1px 2px",
                                 background: "#ffffff",
@@ -2737,6 +2747,10 @@ export default function BudgetView({
                               isHighlighted={true}
                               align="right"
                               note={cellNote}
+                              sumProps={{
+                                "data-sum-key": `bud_pl:${selectedFyIdx}:${rIdx}:${mIdx}`,
+                                "data-sum-value": val,
+                              }}
                               onNoteClick={() =>
                                 handleOpenNoteModal(
                                   r.sheetRow,
@@ -2753,6 +2767,10 @@ export default function BudgetView({
                         return (
                           <td
                             key={mIdx}
+                            data-sum-key={`bud_pl:${selectedFyIdx}:${rIdx}:${mIdx}`}
+                            data-sum-value={r.isCurrency ? val : (val || 0) * 100}
+                            data-sum-unit={r.isCurrency ? undefined : "percent"}
+                            data-sum-decimals={r.isCurrency ? undefined : "1"}
                             style={{
                               padding: "4px 4px",
                               textAlign: "right",
@@ -2769,6 +2787,10 @@ export default function BudgetView({
 
                       {/* 13th Column: FY Total */}
                       <td
+                        data-sum-key={`bud_pl_tot:${selectedFyIdx}:${rIdx}`}
+                        data-sum-value={r.isCurrency ? r.data[12] : (r.data[12] || 0) * 100}
+                        data-sum-unit={r.isCurrency ? undefined : "percent"}
+                        data-sum-decimals={r.isCurrency ? undefined : "1"}
                         style={{
                           padding: "4.5px 12px",
                           textAlign: "right",
@@ -2924,6 +2946,9 @@ export default function BudgetView({
               <>
                 <div style={{ overflowX: "auto" }}>
                   <table
+                    data-sum-currency={currencySymbol}
+                    data-sum-thousands={thousandsSeparator}
+                    data-sum-decimals="2"
                     style={{
                       width: "100%",
                       borderCollapse: "collapse",
@@ -3031,6 +3056,15 @@ export default function BudgetView({
                               isSysAdmin={isSysAdmin}
                               editableOpts={getEditableOpts(sheetRow, 1, equivRaw)}
                               note={row[1]?.note || ""}
+                              sumProps={
+                                equivRaw !== "" && equivRaw !== null && equivRaw !== undefined
+                                  ? {
+                                      "data-sum-key": `bud_sal_eq:${selectedFyIdx}:${sheetRow}`,
+                                      "data-sum-value": parseNum(equivRaw),
+                                      "data-sum-decimals": "2",
+                                    }
+                                  : null
+                              }
                               onNoteClick={() =>
                                 handleOpenNoteModal(sheetRow, 1, `Cell note: ${name || "Employee"} (Salary)`, `Row ${sheetRow}, Col B`)
                               }
@@ -3110,6 +3144,8 @@ export default function BudgetView({
 
                             {/* Col F: Cost pm (2 decimal places) */}
                             <td
+                              data-sum-key={costPmDisplay ? `bud_sal_cpm:${selectedFyIdx}:${sheetRow}` : undefined}
+                              data-sum-value={costPmDisplay ? costPmVal : undefined}
                               style={{
                                 padding: "5px 8px",
                                 textAlign: "right",
@@ -3137,6 +3173,8 @@ export default function BudgetView({
                                 <td
                                   key={cIdx}
                                   title={tooltipTxt}
+                                  data-sum-key={cellDisplay ? `bud_sal:${selectedFyIdx}:${sheetRow}:${cIdx}` : undefined}
+                                  data-sum-value={cellDisplay ? numVal : undefined}
                                   style={{
                                     padding: "5px 6px",
                                     textAlign: "right",
@@ -3155,6 +3193,8 @@ export default function BudgetView({
 
                             {/* Live FY Total (2 decimal places) */}
                             <td
+                              data-sum-key={hasContent || (calcSalaryRow?.total || 0) > 0 ? `bud_sal_tot:${selectedFyIdx}:${sheetRow}` : undefined}
+                              data-sum-value={hasContent || (calcSalaryRow?.total || 0) > 0 ? (calcSalaryRow?.total || 0) : undefined}
                               style={{
                                 padding: "5px 8px",
                                 textAlign: "right",
@@ -3257,6 +3297,15 @@ export default function BudgetView({
                                 isSysAdmin={isSysAdmin}
                                 editableOpts={opts}
                                 note={cell?.note || ""}
+                                sumProps={
+                                  hasVal
+                                    ? {
+                                        "data-sum-key": `bud_div:${selectedFyIdx}:${cIdx}`,
+                                        "data-sum-value": parseNum(cell?.v),
+                                        "data-sum-decimals": "2",
+                                      }
+                                    : null
+                                }
                                 onNoteClick={() =>
                                   handleOpenNoteModal(
                                     119,
@@ -3270,6 +3319,8 @@ export default function BudgetView({
                           })}
 
                           <td
+                            data-sum-key={`bud_div_tot:${selectedFyIdx}`}
+                            data-sum-value={fyCols.reduce((s, cIdx) => s + parseNum(matrix[118][cIdx]?.v), 0)}
                             style={{
                               padding: "6px 8px",
                               textAlign: "right",
@@ -3310,18 +3361,28 @@ export default function BudgetView({
                             }}
                           >
                             <td style={{ padding: "8px 10px" }}>Total salaries &amp; staff costs</td>
-                            <td style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                            <td
+                              data-sum-key={`bud_sal_gtot_eq:${selectedFyIdx}`}
+                              data-sum-value={totEquiv}
+                              style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
+                            >
                               {formatMoney2(totEquiv)}
                             </td>
                             <td style={{ padding: "8px 6px" }} />
                             <td style={{ padding: "8px 6px" }} />
                             <td style={{ padding: "8px 6px" }} />
-                            <td style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                            <td
+                              data-sum-key={`bud_sal_gtot_cpm:${selectedFyIdx}`}
+                              data-sum-value={totCostPm}
+                              style={{ padding: "8px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}
+                            >
                               {formatMoney2(totCostPm)}
                             </td>
                             {totMonths.map((mv, mIdx) => (
                               <td
                                 key={fyCols[mIdx]}
+                                data-sum-key={`bud_sal_gtot:${selectedFyIdx}:${mIdx}`}
+                                data-sum-value={mv}
                                 style={{
                                   padding: "8px 6px",
                                   textAlign: "right",
@@ -3334,6 +3395,8 @@ export default function BudgetView({
                               </td>
                             ))}
                             <td
+                              data-sum-key={`bud_sal_gtot_fy:${selectedFyIdx}`}
+                              data-sum-value={grandTotal}
                               style={{
                                 padding: "8px 8px",
                                 textAlign: "right",
@@ -3653,6 +3716,8 @@ export default function BudgetView({
             {/* Content Table */}
             <div style={{ overflowX: "auto" }}>
               <table
+                data-sum-currency={currencySymbol}
+                data-sum-thousands={thousandsSeparator}
                 style={{
                   width: "100%",
                   borderCollapse: "collapse",
@@ -3746,6 +3811,14 @@ export default function BudgetView({
                                 isSysAdmin={isSysAdmin}
                                 editableOpts={opts}
                                 note={cell?.note || ""}
+                                sumProps={
+                                  cell?.v !== undefined && cell?.v !== null && cell?.v !== ""
+                                    ? {
+                                        "data-sum-key": `bud_con:${selectedFyIdx}:${sheetRow}:${cIdx}`,
+                                        "data-sum-value": parseNum(cell?.v),
+                                      }
+                                    : null
+                                }
                                 onNoteClick={() =>
                                   handleOpenNoteModal(
                                     sheetRow,
@@ -3759,22 +3832,27 @@ export default function BudgetView({
                           })}
 
                           {/* FY Total (live) */}
-                          <td
-                            style={{
-                              padding: "5px 8px",
-                              textAlign: "right",
-                              fontWeight: 700,
-                              background: "#f8fafc",
-                              borderLeft: "1px solid #e2e8f0",
-                              fontVariantNumeric: "tabular-nums",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {(() => {
-                              const liveContTotal = fyCols.reduce((s, cIdx) => s + parseNum(row[cIdx]?.v), 0);
-                              return hasContent || liveContTotal !== 0 ? formatMoney(liveContTotal) : "";
-                            })()}
-                          </td>
+                          {(() => {
+                            const liveContTotal = fyCols.reduce((s, cIdx) => s + parseNum(row[cIdx]?.v), 0);
+                            const showTot = hasContent || liveContTotal !== 0;
+                            return (
+                              <td
+                                data-sum-key={showTot ? `bud_con_tot:${selectedFyIdx}:${sheetRow}` : undefined}
+                                data-sum-value={showTot ? liveContTotal : undefined}
+                                style={{
+                                  padding: "5px 8px",
+                                  textAlign: "right",
+                                  fontWeight: 700,
+                                  background: "#f8fafc",
+                                  borderLeft: "1px solid #e2e8f0",
+                                  fontVariantNumeric: "tabular-nums",
+                                  whiteSpace: "nowrap",
+                                }}
+                              >
+                                {showTot ? formatMoney(liveContTotal) : ""}
+                              </td>
+                            );
+                          })()}
                         </tr>
                       );
                     })}
@@ -3807,6 +3885,8 @@ export default function BudgetView({
                         {fyCols.map((cIdx, mIdx) => (
                           <td
                             key={cIdx}
+                            data-sum-key={`bud_con_cos:${selectedFyIdx}:${mIdx}`}
+                            data-sum-value={computedModel?.makingUpCosVals?.[mIdx] ?? 0}
                             style={{
                               padding: "6px 6px",
                               textAlign: "right",
@@ -3820,6 +3900,8 @@ export default function BudgetView({
                         ))}
 
                         <td
+                          data-sum-key={`bud_con_cos_tot:${selectedFyIdx}`}
+                          data-sum-value={computedModel?.makingUpCosVals?.[12] ?? 0}
                           style={{
                             padding: "6px 8px",
                             textAlign: "right",
@@ -3854,6 +3936,8 @@ export default function BudgetView({
                           {totMonths.map((mv, mIdx) => (
                             <td
                               key={fyCols[mIdx]}
+                              data-sum-key={`bud_con_gtot:${selectedFyIdx}:${mIdx}`}
+                              data-sum-value={mv}
                               style={{
                                 padding: "8px 6px",
                                 textAlign: "right",
@@ -3866,6 +3950,8 @@ export default function BudgetView({
                             </td>
                           ))}
                           <td
+                            data-sum-key={`bud_con_gtot_fy:${selectedFyIdx}`}
+                            data-sum-value={grandTotal}
                             style={{
                               padding: "8px 8px",
                               textAlign: "right",
@@ -4164,6 +4250,8 @@ export default function BudgetView({
             {/* Content Table */}
             <div style={{ overflowX: "auto" }}>
               <table
+                data-sum-currency={currencySymbol}
+                data-sum-thousands={thousandsSeparator}
                 style={{
                   width: "100%",
                   borderCollapse: "collapse",
@@ -4308,6 +4396,14 @@ export default function BudgetView({
                                   editableOpts={opts}
                                   note={cell?.note || ""}
                                   isSelected={isSel}
+                                  sumProps={
+                                    cell?.v !== undefined && cell?.v !== null && cell?.v !== ""
+                                      ? {
+                                          "data-sum-key": `bud_exp:${selectedFyIdx}:${sheetRow}:${cIdx}`,
+                                          "data-sum-value": parseNum(cell?.v),
+                                        }
+                                      : null
+                                  }
                                   isInFillRange={isFillTarget}
                                   onSelectCell={() => {
                                     setSelectedExpCell({ sheetRow, colIdx: cIdx });
@@ -4371,6 +4467,8 @@ export default function BudgetView({
 
                             {/* Live FY Total */}
                             <td
+                              data-sum-key={hasContent || liveRowTotal !== 0 ? `bud_exp_tot:${selectedFyIdx}:${sheetRow}` : undefined}
+                              data-sum-value={hasContent || liveRowTotal !== 0 ? liveRowTotal : undefined}
                               style={{
                                 padding: "5px 8px",
                                 textAlign: "right",
@@ -4413,6 +4511,8 @@ export default function BudgetView({
                             {totMonths.map((mv, mIdx) => (
                               <td
                                 key={fyCols[mIdx]}
+                                data-sum-key={`bud_exp_gtot:${selectedFyIdx}:${mIdx}`}
+                                data-sum-value={mv}
                                 style={{
                                   padding: "8px 6px",
                                   textAlign: "right",
@@ -4425,6 +4525,8 @@ export default function BudgetView({
                               </td>
                             ))}
                             <td
+                              data-sum-key={`bud_exp_gtot_fy:${selectedFyIdx}`}
+                              data-sum-value={grandTotal}
                               style={{
                                 padding: "8px 8px",
                                 textAlign: "right",
@@ -5106,10 +5208,12 @@ function EditableBudgetCell({
   align = "right",
   note = "",
   onNoteClick,
+  sumProps = null,
 }) {
   if (!editableOpts || !editableOpts.isEditable) {
     return (
       <td
+        {...(sumProps || {})}
         style={{
           position: "relative",
           padding: "4px 4px",
@@ -5174,6 +5278,7 @@ function EditableBudgetCell({
 
   return (
     <td
+      {...(sumProps || {})}
       onClick={onStartEdit}
       title="Click to edit amount"
       style={{
@@ -5222,6 +5327,7 @@ function EditableGridCell({
   onContextMenu,
   onMouseEnterCell,
   fillHandleProps = null,
+  sumProps = null,
 }) {
   const inputRef = useRef(null);
   const isEditingCell = Boolean(editableOpts?.isEditable && editableOpts?.isEditing);
@@ -5260,6 +5366,7 @@ function EditableGridCell({
   if (!editableOpts || !editableOpts.isEditable) {
     return (
       <td
+        {...(sumProps || {})}
         style={{
           position: "relative",
           padding: "5px 8px",
@@ -5336,6 +5443,7 @@ function EditableGridCell({
 
   return (
     <td
+      {...(sumProps || {})}
       onClick={() => {
         if (onSelectCell) {
           if (isSelected) onStartEdit();
@@ -5375,6 +5483,7 @@ function EditableGridCell({
       <CellNoteIndicator note={note} onClick={onNoteClick} showAddOnHover={Boolean(editableOpts?.isEditable)} />
       {fillHandleProps && (
         <span
+          data-pma-sum-ignore="true"
           {...fillHandleProps}
           title="Drag across months or categories to fill"
           style={{

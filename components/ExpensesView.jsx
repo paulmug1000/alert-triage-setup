@@ -2318,11 +2318,14 @@ export default function ExpensesView({
             setCellNoteValue(m.note || "");
           };
 
+          const cellNum = parseMoney(m.value, thousandsSeparator);
           return (
             <td
               key={m.colLetter}
               data-exp-row-idx={rowIdx}
               data-exp-month-idx={monthIdx}
+              data-sum-key={`exp:${currentFy.id}:${exp.sheetRow}:${m.colLetter}`}
+              data-sum-value={cellNum}
               onMouseDown={() => {
                 dragOriginWasMonthCellRef.current = true;
               }}
@@ -2419,6 +2422,7 @@ export default function ExpensesView({
               {/* Bottom-right Drag Fill Handle on Active Cell */}
               {isActive && isAdmin && !isSystemRow && rowIdx !== undefined && (
                 <div
+                  data-pma-sum-ignore="true"
                   onClick={(e) => e.stopPropagation()}
                   onMouseDown={(e) => handleDragFillMouseDown(e, exp, m, rowIdx, monthIdx)}
                   style={{
@@ -2452,7 +2456,11 @@ export default function ExpensesView({
         })}
 
         {/* FY Total */}
-        <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 800, color: "#0047AB", background: "#f8fafc" }}>
+        <td
+          data-sum-key={`exp_tot:${currentFy.id}:${exp.sheetRow}`}
+          data-sum-value={parseMoney(fyTotal, thousandsSeparator)}
+          style={{ padding: "8px 12px", textAlign: "right", fontWeight: 800, color: "#0047AB", background: "#f8fafc" }}
+        >
           {fyTotal}
         </td>
       </tr>
@@ -3212,7 +3220,11 @@ export default function ExpensesView({
             }}
           >
             <div ref={tableScrollRef} style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right", userSelect: dragRange ? "none" : undefined }}>
+              <table
+                data-sum-currency={currencySymbol}
+                data-sum-thousands={thousandsSeparator}
+                style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right", userSelect: dragRange ? "none" : undefined }}
+              >
                 <thead>
                   <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
                     <th style={{ padding: "8px 10px", textAlign: "center", width: "40px", color: "#475569" }}>Move</th>
@@ -3471,6 +3483,8 @@ export default function ExpensesView({
                           return (
                             <td
                               key={"tot_del_" + idx}
+                              data-sum-key={`exp_del:${currentFy.id}:${idx}`}
+                              data-sum-value={parsedTot}
                               onClick={(e) => {
                                 if (!canViewTotalBreakdown) return;
                                 setContextMenu(null);
@@ -3502,7 +3516,11 @@ export default function ExpensesView({
                             </td>
                           );
                         })}
-                        <td style={{ padding: "7px 12px", fontWeight: 700, background: "#f8fafc", color: "#166534" }}>
+                        <td
+                          data-sum-key={`exp_del_tot:${currentFy.id}`}
+                          data-sum-value={parseMoney(currentTotals.delivery.total, thousandsSeparator)}
+                          style={{ padding: "7px 12px", fontWeight: 700, background: "#f8fafc", color: "#166534" }}
+                        >
                           {currentTotals.delivery.total}
                         </td>
                       </tr>
@@ -3540,6 +3558,8 @@ export default function ExpensesView({
                           return (
                             <td
                               key={"tot_nondel_" + idx}
+                              data-sum-key={`exp_nondel:${currentFy.id}:${idx}`}
+                              data-sum-value={parsedTot}
                               onClick={(e) => {
                                 if (!canViewTotalBreakdown) return;
                                 setContextMenu(null);
@@ -3571,7 +3591,11 @@ export default function ExpensesView({
                             </td>
                           );
                         })}
-                        <td style={{ padding: "7px 12px", fontWeight: 700, background: "#f8fafc", color: "#334155" }}>
+                        <td
+                          data-sum-key={`exp_nondel_tot:${currentFy.id}`}
+                          data-sum-value={parseMoney(currentTotals.nonDelivery.total, thousandsSeparator)}
+                          style={{ padding: "7px 12px", fontWeight: 700, background: "#f8fafc", color: "#334155" }}
+                        >
                           {currentTotals.nonDelivery.total}
                         </td>
                       </tr>

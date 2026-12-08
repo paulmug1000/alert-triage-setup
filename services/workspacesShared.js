@@ -44,6 +44,7 @@ import {
   assertSetupClientSheetBinding,
   unwrapSheetId,
 } from "./userPermissions.js";
+import { isSysAdminUser } from "./sheetTokenService.js";
 import { getSessionUser } from "./authService.js";
 import { redisClient } from "./redisClient.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "./supabaseClient.js";
@@ -395,6 +396,28 @@ export async function handleGetAllClients(req, res, sheets) {
 
   try {
     const { clientsArray, clientsObj } = await getAllClients(sheets, sessionUser, bypassCache, automationCommanderSheetId);
+    if (!isSysAdminUser(sessionUser)) {
+      const stripNonAdminSheetRefs = (entry) => {
+        if (!entry || typeof entry !== "object") return entry;
+        const {
+          clientSheetId: _csid,
+          masterSheetId: _msid,
+          reconSheetId: _rsid,
+          sheetId: _sid,
+          clientUrl: _cu,
+          masterUrl: _mu,
+          reconUrl: _ru,
+          ...rest
+        } = entry;
+        return rest;
+      };
+      const cleanArray = Array.isArray(clientsArray) ? clientsArray.map(stripNonAdminSheetRefs) : [];
+      const cleanObj = {};
+      for (const [k, v] of Object.entries(clientsObj || {})) {
+        cleanObj[k] = stripNonAdminSheetRefs(v);
+      }
+      return res.status(200).json({ success: true, clients: cleanArray, clientsMap: cleanObj });
+    }
     return res.status(200).json({ success: true, clients: clientsArray, clientsMap: clientsObj });
   } catch (err) {
     console.error("❌ get_all_clients error:", err);

@@ -994,9 +994,14 @@ export default function NBToFindView({
             !loading &&
             (isHovered || (isDraggingThisRow && colIdx === dragState.startIdx));
 
+          const parsedNum = parseNbAmount(m.value, thousandsSeparator);
+          const hasNum = !Number.isNaN(parsedNum);
+
           return (
             <td
               key={monthKey}
+              data-sum-key={hasNum ? `nb:${currentFy.id}:${rowNum}:${monthKey}` : undefined}
+              data-sum-value={hasNum ? parsedNum : undefined}
               onClick={() => {
                 if (suppressClickRef.current) return;
                 if (isAdmin) {
@@ -1070,6 +1075,7 @@ export default function NBToFindView({
               {isDragTarget ? (dragState.previewDisplay || "-") : (m.value || "-")}
               {showHandle && (
                 <div
+                  data-pma-sum-ignore="true"
                   onMouseDown={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -1108,9 +1114,20 @@ export default function NBToFindView({
             </td>
           );
         })}
-        <td style={{ padding: "9px 14px", fontWeight: 800, color: totalColor, background: totalBg }}>
-          {totalFallback !== null ? (fyRow.total || totalFallback) : fyRow.total}
-        </td>
+        {(() => {
+          const totDisplay = totalFallback !== null ? (fyRow.total || totalFallback) : fyRow.total;
+          const totNum = parseNbAmount(totDisplay, thousandsSeparator);
+          const hasTot = !Number.isNaN(totNum);
+          return (
+            <td
+              data-sum-key={hasTot ? `nb_tot:${currentFy.id}:${rowNum}` : undefined}
+              data-sum-value={hasTot ? totNum : undefined}
+              style={{ padding: "9px 14px", fontWeight: 800, color: totalColor, background: totalBg }}
+            >
+              {totDisplay}
+            </td>
+          );
+        })()}
       </tr>
     );
   };
@@ -1798,7 +1815,11 @@ export default function NBToFindView({
             }}
           >
             <div style={{ overflowX: "auto" }}>
-              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right" }}>
+              <table
+                data-sum-currency={currencySymbol}
+                data-sum-thousands={thousandsSeparator}
+                style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right" }}
+              >
                 <thead>
                   <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
                     <th style={{ padding: "10px 14px", textAlign: "left", fontWeight: 700, color: "#475569", minWidth: "250px" }}>
@@ -1851,12 +1872,25 @@ export default function NBToFindView({
                           )}
                         </div>
                       </td>
-                      {fyRow12.months.map((m, idx) => (
-                        <td key={getNbMonthKey(m, idx)} style={{ padding: "9px 10px", color: "#334155", fontWeight: 500 }}>
-                          {m.value || "-"}
-                        </td>
-                      ))}
-                      <td style={{ padding: "9px 14px", fontWeight: 700, color: "#334155", background: "#f8fafc" }}>
+                      {fyRow12.months.map((m, idx) => {
+                        const mk = getNbMonthKey(m, idx);
+                        const num = parseNbAmount(m.value, thousandsSeparator);
+                        return (
+                          <td
+                            key={mk}
+                            data-sum-key={!Number.isNaN(num) ? `nb:${currentFy.id}:12:${mk}` : undefined}
+                            data-sum-value={!Number.isNaN(num) ? num : undefined}
+                            style={{ padding: "9px 10px", color: "#334155", fontWeight: 500 }}
+                          >
+                            {m.value || "-"}
+                          </td>
+                        );
+                      })}
+                      <td
+                        data-sum-key={!Number.isNaN(parseNbAmount(fyRow12.total, thousandsSeparator)) ? `nb_tot:${currentFy.id}:12` : undefined}
+                        data-sum-value={!Number.isNaN(parseNbAmount(fyRow12.total, thousandsSeparator)) ? parseNbAmount(fyRow12.total, thousandsSeparator) : undefined}
+                        style={{ padding: "9px 14px", fontWeight: 700, color: "#334155", background: "#f8fafc" }}
+                      >
                         {fyRow12.total}
                       </td>
                     </tr>
@@ -1868,12 +1902,25 @@ export default function NBToFindView({
                       <td style={{ padding: "9px 14px", textAlign: "left", fontWeight: 600 }}>
                         <span>{fyRow14.label}</span>
                       </td>
-                      {fyRow14.months.map((m, idx) => (
-                        <td key={getNbMonthKey(m, idx)} style={{ padding: "9px 10px", color: "#334155", fontWeight: 500 }}>
-                          {m.value || "-"}
-                        </td>
-                      ))}
-                      <td style={{ padding: "9px 14px", fontWeight: 700, color: "#334155", background: "#f1f5f9" }}>
+                      {fyRow14.months.map((m, idx) => {
+                        const mk = getNbMonthKey(m, idx);
+                        const num = parseNbAmount(m.value, thousandsSeparator);
+                        return (
+                          <td
+                            key={mk}
+                            data-sum-key={!Number.isNaN(num) ? `nb:${currentFy.id}:14:${mk}` : undefined}
+                            data-sum-value={!Number.isNaN(num) ? num : undefined}
+                            style={{ padding: "9px 10px", color: "#334155", fontWeight: 500 }}
+                          >
+                            {m.value || "-"}
+                          </td>
+                        );
+                      })}
+                      <td
+                        data-sum-key={!Number.isNaN(parseNbAmount(fyRow14.total, thousandsSeparator)) ? `nb_tot:${currentFy.id}:14` : undefined}
+                        data-sum-value={!Number.isNaN(parseNbAmount(fyRow14.total, thousandsSeparator)) ? parseNbAmount(fyRow14.total, thousandsSeparator) : undefined}
+                        style={{ padding: "9px 14px", fontWeight: 700, color: "#334155", background: "#f1f5f9" }}
+                      >
                         {fyRow14.total}
                       </td>
                     </tr>
@@ -1919,12 +1966,26 @@ export default function NBToFindView({
                           <span>{fyRow18.label}</span>
                         </div>
                       </td>
-                      {fyRow18.months.map((m, idx) => (
-                        <td key={getNbMonthKey(m, idx)} style={{ padding: "10px 10px", fontWeight: 700, color: "#15803d", fontSize: "13px" }}>
-                          {m.value || `${currencySymbol}0`}
-                        </td>
-                      ))}
-                      <td style={{ padding: "10px 14px", fontWeight: 800, color: "#166534", background: "#dcfce7", fontSize: "14px" }}>
+                      {fyRow18.months.map((m, idx) => {
+                        const mk = getNbMonthKey(m, idx);
+                        const disp = m.value || `${currencySymbol}0`;
+                        const num = parseNbAmount(disp, thousandsSeparator);
+                        return (
+                          <td
+                            key={mk}
+                            data-sum-key={!Number.isNaN(num) ? `nb:${currentFy.id}:18:${mk}` : undefined}
+                            data-sum-value={!Number.isNaN(num) ? num : undefined}
+                            style={{ padding: "10px 10px", fontWeight: 700, color: "#15803d", fontSize: "13px" }}
+                          >
+                            {disp}
+                          </td>
+                        );
+                      })}
+                      <td
+                        data-sum-key={!Number.isNaN(parseNbAmount(fyRow18.total || `${currencySymbol}0`, thousandsSeparator)) ? `nb_tot:${currentFy.id}:18` : undefined}
+                        data-sum-value={!Number.isNaN(parseNbAmount(fyRow18.total || `${currencySymbol}0`, thousandsSeparator)) ? parseNbAmount(fyRow18.total || `${currencySymbol}0`, thousandsSeparator) : undefined}
+                        style={{ padding: "10px 14px", fontWeight: 800, color: "#166534", background: "#dcfce7", fontSize: "14px" }}
+                      >
                         {fyRow18.total}
                       </td>
                     </tr>
@@ -1936,12 +1997,26 @@ export default function NBToFindView({
                       <td style={{ padding: "8px 14px", textAlign: "left", fontWeight: 600 }}>
                         {fyRow23.label}
                       </td>
-                      {fyRow23.months.map((m, idx) => (
-                        <td key={getNbMonthKey(m, idx)} style={{ padding: "8px 10px", fontWeight: 600 }}>
-                          {m.value || `${currencySymbol}0`}
-                        </td>
-                      ))}
-                      <td style={{ padding: "8px 14px", fontWeight: 700, color: "#991b1b", background: "#fee2e2" }}>
+                      {fyRow23.months.map((m, idx) => {
+                        const mk = getNbMonthKey(m, idx);
+                        const disp = m.value || `${currencySymbol}0`;
+                        const num = parseNbAmount(disp, thousandsSeparator);
+                        return (
+                          <td
+                            key={mk}
+                            data-sum-key={!Number.isNaN(num) ? `nb:${currentFy.id}:23:${mk}` : undefined}
+                            data-sum-value={!Number.isNaN(num) ? num : undefined}
+                            style={{ padding: "8px 10px", fontWeight: 600 }}
+                          >
+                            {disp}
+                          </td>
+                        );
+                      })}
+                      <td
+                        data-sum-key={!Number.isNaN(parseNbAmount(fyRow23.total || `${currencySymbol}0`, thousandsSeparator)) ? `nb_tot:${currentFy.id}:23` : undefined}
+                        data-sum-value={!Number.isNaN(parseNbAmount(fyRow23.total || `${currencySymbol}0`, thousandsSeparator)) ? parseNbAmount(fyRow23.total || `${currencySymbol}0`, thousandsSeparator) : undefined}
+                        style={{ padding: "8px 14px", fontWeight: 700, color: "#991b1b", background: "#fee2e2" }}
+                      >
                         {fyRow23.total}
                       </td>
                     </tr>

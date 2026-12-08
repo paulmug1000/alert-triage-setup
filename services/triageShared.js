@@ -1375,6 +1375,30 @@ export async function handleGetPrecomputed(req, res, sheets) {
 
     const tCm = 0;
 
+    const clientUuidByLower = new Map();
+    if (await isSupabaseControlPlaneActive().catch(() => false)) {
+      const sb = getSupabaseAdmin();
+      if (sb) {
+        const { data: sbClients } = await sb
+          .from("clients")
+          .select("id, client_name")
+          .limit(500);
+        for (const row of sbClients || []) {
+          const lower = String(row?.client_name || "").trim().toLowerCase();
+          if (lower && row?.id) clientUuidByLower.set(lower, row.id);
+        }
+      }
+    }
+
+    const enrichAlertPulseClientId = (a) => {
+      if (!a || typeof a !== "object") return a;
+      const lower = String(a.clientName || "").trim().toLowerCase();
+      const uuid = a.pulseClientId || clientUuidByLower.get(lower) || null;
+      return uuid ? { ...a, pulseClientId: uuid } : a;
+    };
+    scopedAlerts = scopedAlerts.map(enrichAlertPulseClientId);
+    scopedNoAction = scopedNoAction.map(enrichAlertPulseClientId);
+
     const clientsWithUpdatedCounts = clientsSource.map(c => {
       const counts = alertCountsByClientAndFlag[c.clientName] || {};
       const updatedFlags = { ...(c.flags || {}) };
@@ -1386,8 +1410,13 @@ export async function handleGetPrecomputed(req, res, sheets) {
           updatedFlags[flagKey] = false;
         }
       }
+      const lower = String(c.clientName || "").trim().toLowerCase();
+      const resolvedUuid = c.clientId && !c.clientId.startsWith("sb-") && c.clientId.includes("-")
+        ? c.clientId
+        : (clientUuidByLower.get(lower) || c.clientId || null);
       return {
         ...c,
+        ...(resolvedUuid ? { clientId: resolvedUuid } : {}),
         hasClientManager: cmMap.hasManager(c.clientName),
         flags: updatedFlags,
         alertCounts: counts,
@@ -1445,9 +1474,14 @@ export async function handleGetPrecomputed(req, res, sheets) {
       noActionCount: scopedNoAction.length,
       proactiveAlerts: scopedProactive,
       clientsWithFlags: clientsWithUpdatedCounts.map(c => ({
+        ...(c.clientId ? { clientId: c.clientId } : {}),
         clientName: c.clientName,
-        clientSheetId: c.clientSheetId,
-        masterSheetId: c.masterSheetId,
+        ...(isAdminSession
+          ? {
+              clientSheetId: c.clientSheetId,
+              masterSheetId: c.masterSheetId,
+            }
+          : {}),
         hasClientManager: c.hasClientManager || false,
         flags: c.flags,
         alertCounts: c.alertCounts || {},

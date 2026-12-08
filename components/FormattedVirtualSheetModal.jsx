@@ -1163,6 +1163,7 @@ export default function FormattedVirtualSheetModal({
     <div
       role="dialog"
       aria-modal="true"
+      data-pma-sum-ignore="true"
       onClick={onClose}
       style={{
         position: "fixed",

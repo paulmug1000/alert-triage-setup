@@ -393,6 +393,7 @@ export default function CashEditView({
           updated[`t1_opening_balance_${c}`] = {
             ...updated[`t1_opening_balance_${c}`],
             formattedValue: formatMoney(openingBal),
+            numericValue: openingBal,
           };
         }
       }
@@ -411,6 +412,7 @@ export default function CashEditView({
         updated[`t1_net_cash_movement_${c}`] = {
           ...updated[`t1_net_cash_movement_${c}`],
           formattedValue: formatMoney(netMovement),
+          numericValue: netMovement,
         };
       }
 
@@ -420,6 +422,7 @@ export default function CashEditView({
         updated[`t1_closing_balance_${c}`] = {
           ...updated[`t1_closing_balance_${c}`],
           formattedValue: formatMoney(closingBal),
+          numericValue: closingBal,
         };
       }
 
@@ -431,11 +434,13 @@ export default function CashEditView({
           updated[`t1_difference_${c}`] = {
             ...updated[`t1_difference_${c}`],
             formattedValue: formatMoney(diff),
+            numericValue: diff,
           };
         } else {
           updated[`t1_difference_${c}`] = {
             ...updated[`t1_difference_${c}`],
             formattedValue: "",
+            numericValue: null,
           };
         }
       }
@@ -443,14 +448,14 @@ export default function CashEditView({
       // Table 2 Linkage: Opening balance for Table 2
       if (updated[`t2_opening_balance_${c}`]) {
         if (c === 1) {
-          updated[`t2_opening_balance_${c}`] = { ...updated[`t2_opening_balance_${c}`], formattedValue: formatMoney(openingBal) };
+          updated[`t2_opening_balance_${c}`] = { ...updated[`t2_opening_balance_${c}`], formattedValue: formatMoney(openingBal), numericValue: openingBal };
         } else {
           const prevActualTable2 = updated[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${c - 1}`]?.formattedValue;
           const prevClosingTable2 = parseNum(updated[`t2_closing_balance_${c - 1}`]?.formattedValue);
           const t2Opening = (prevActualTable2 && String(prevActualTable2).trim() !== "")
             ? parseNum(prevActualTable2)
             : prevClosingTable2;
-          updated[`t2_opening_balance_${c}`] = { ...updated[`t2_opening_balance_${c}`], formattedValue: formatMoney(t2Opening) };
+          updated[`t2_opening_balance_${c}`] = { ...updated[`t2_opening_balance_${c}`], formattedValue: formatMoney(t2Opening), numericValue: t2Opening };
         }
       }
 
@@ -460,6 +465,7 @@ export default function CashEditView({
           updated[`${destKey}_${c}`] = {
             ...updated[`${destKey}_${c}`],
             formattedValue: updated[`${srcKey}_${c}`].formattedValue,
+            numericValue: updated[`${srcKey}_${c}`].numericValue ?? parseNum(updated[`${srcKey}_${c}`].formattedValue),
           };
         }
       });
@@ -473,11 +479,11 @@ export default function CashEditView({
         }
       }
       if (updated[`t2_net_cash_movement_${c}`]) {
-        updated[`t2_net_cash_movement_${c}`] = { ...updated[`t2_net_cash_movement_${c}`], formattedValue: formatMoney(t2Net) };
+        updated[`t2_net_cash_movement_${c}`] = { ...updated[`t2_net_cash_movement_${c}`], formattedValue: formatMoney(t2Net), numericValue: t2Net };
       }
       if (updated[`t2_closing_balance_${c}`]) {
         const t2Open = parseNum(updated[`t2_opening_balance_${c}`]?.formattedValue);
-        updated[`t2_closing_balance_${c}`] = { ...updated[`t2_closing_balance_${c}`], formattedValue: formatMoney(t2Open + t2Net) };
+        updated[`t2_closing_balance_${c}`] = { ...updated[`t2_closing_balance_${c}`], formattedValue: formatMoney(t2Open + t2Net), numericValue: t2Open + t2Net };
       }
 
       const prevActualForPink = c > 1 ? updated[`${CASH_ACTUAL_CLOSING_ROW_KEY}_${c - 1}`]?.formattedValue : "";
@@ -672,6 +678,7 @@ export default function CashEditView({
         colIdx,
         formattedValue: updatedVal,
         note: updatedNote,
+        ...(value !== undefined && isEditable ? { numericValue: parseNum(value) } : {}),
         ...(resolvedRowKey === CASH_ACTUAL_CLOSING_ROW_KEY && value !== undefined
           ? { numericValue: parseNum(value), bankBreakdown: null }
           : {}),
@@ -1449,6 +1456,8 @@ export default function CashEditView({
           }}
         >
           <table
+            data-sum-currency={currencySymbol}
+            data-sum-thousands={cashData?.thousandsSeparator || (currencySymbol === "€" ? "." : ",")}
             style={{
               borderCollapse: "separate",
               borderSpacing: 0,
@@ -2070,11 +2079,20 @@ function CashRow({
 
         const isBoldCell = Boolean(cellData.isBold || isRowBold || isClosingBalRow || isNetCashRow || isOpeningBalRow || isActualClosingRow);
         const hasBreakdown = Boolean(isActualClosingRow && cellData.bankBreakdown?.accounts?.length > 0);
+        const hasNumericValue =
+          (typeof cellData.numericValue === "number" && !Number.isNaN(cellData.numericValue)) ||
+          Boolean(cellData.formattedValue && String(cellData.formattedValue).trim() !== "");
+        const exactSumNum =
+          typeof cellData.numericValue === "number" && !Number.isNaN(cellData.numericValue)
+            ? cellData.numericValue
+            : parseNum(cellData.formattedValue);
 
         return (
           <td
             key={m.colIdx}
             data-cash-col-idx={m.colIdx}
+            data-sum-key={hasNumericValue && !isEditing ? `cash:${resolvedRowKey}:${m.colIdx}` : undefined}
+            data-sum-value={hasNumericValue && !isEditing ? exactSumNum : undefined}
             onClick={() => onCellClick(resolvedRowKey, m.colIdx)}
             onDoubleClick={() => onCellDoubleClick(resolvedRowKey, m.colIdx)}
             onMouseEnter={isActualClosingRow && onActualClosingHover ? (e) => onActualClosingHover(e, m, cellData) : undefined}
@@ -2158,6 +2176,7 @@ function CashRow({
             {/* Bottom-right Drag Fill Handle on Active Editable Cell */}
             {isActive && !isEditing && isEditable && !isActualClosingRow && (
               <div
+                data-pma-sum-ignore="true"
                 onMouseDown={(e) => onDragStart(e, resolvedRowKey, m.colIdx)}
                 style={{
                   position: "absolute",

@@ -250,6 +250,7 @@ export default function EditableSheetEditor({
 
   return (
     <div
+      data-pma-sum-ignore="true"
       style={{
         position: "fixed",
         top: 0,

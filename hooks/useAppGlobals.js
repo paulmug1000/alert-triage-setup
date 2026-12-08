@@ -3,9 +3,9 @@ import { createPmaClientCacheStore } from "../utils/pmaClientCacheStore";
 
 const AppGlobalsContext = createContext(null);
 
+const UUID_KEY_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function AppGlobalsProvider({ children }) {
-  const AUTOMATION_COMMANDER_SHEET_ID = "default";
-  const [automationCommanderSheetId] = useState(AUTOMATION_COMMANDER_SHEET_ID);
   const [user, setUser] = useState(() =>
     typeof window !== "undefined" ? (window.__PULSE_SESSION_USER__ || null) : null
   );
@@ -14,21 +14,12 @@ export function AppGlobalsProvider({ children }) {
   const [allClientsMap, setAllClientsMap] = useState(() => {
     if (typeof window !== "undefined") {
       try {
-        const sessionUser = window.__PULSE_SESSION_USER__;
-        const isSysAdmin = Boolean(
-          !sessionUser?.isReadOnly &&
-          (sessionUser?.isAdmin || sessionUser?.role === "Admin")
-        );
         const stored = localStorage.getItem("pulse_cached_all_clients");
         if (stored) {
           const list = JSON.parse(stored);
           if (Array.isArray(list) && list.length > 0) {
-            const hasLegacyRawId = Boolean(sessionUser) && !isSysAdmin && list.some(
-              (c) =>
-                (c?.clientSheetId && !String(c.clientSheetId).startsWith("ws_")) ||
-                (c?.masterSheetId && !String(c.masterSheetId).startsWith("ws_"))
-            );
-            if (hasLegacyRawId) {
+            const missingUuid = list.some((c) => !c?.clientId || !UUID_KEY_RE.test(String(c.clientId).trim()));
+            if (missingUuid) {
               localStorage.removeItem("pulse_cached_all_clients");
               return {};
             }
@@ -47,21 +38,10 @@ export function AppGlobalsProvider({ children }) {
   const [managedClient, setManagedClientState] = useState(() => {
     if (typeof window !== "undefined") {
       try {
-        const sessionUser = window.__PULSE_SESSION_USER__;
-        const isSysAdmin = Boolean(
-          !sessionUser?.isReadOnly &&
-          (sessionUser?.isAdmin || sessionUser?.role === "Admin")
-        );
         const stored = localStorage.getItem("pma_managed_client");
         if (!stored) return null;
         const parsed = JSON.parse(stored);
-        if (
-          Boolean(sessionUser) &&
-          !isSysAdmin &&
-          parsed &&
-          ((parsed.clientSheetId && !String(parsed.clientSheetId).startsWith("ws_")) ||
-            (parsed.masterSheetId && !String(parsed.masterSheetId).startsWith("ws_")))
-        ) {
+        if (!parsed || !parsed.clientId || !UUID_KEY_RE.test(String(parsed.clientId).trim())) {
           localStorage.removeItem("pma_managed_client");
           return null;
         }
@@ -95,15 +75,14 @@ export function AppGlobalsProvider({ children }) {
     }
   }, []);
 
-  // Keep managedClient sheet IDs and directCostsMode in sync with allClientsMap
+  // Keep managedClient UUID and directCostsMode in sync with allClientsMap
   useEffect(() => {
     if (managedClient?.clientName && allClientsMap) {
       const targetName = managedClient.clientName.toLowerCase();
       const match = allClientsMap[managedClient.clientName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === targetName);
       if (
         match &&
-        (match.clientSheetId !== managedClient.clientSheetId ||
-          match.masterSheetId !== managedClient.masterSheetId ||
+        (match.clientId !== managedClient.clientId ||
           (match.directCostsMode && match.directCostsMode !== managedClient.directCostsMode))
       ) {
         setManagedClientState(prev => {
@@ -115,7 +94,7 @@ export function AppGlobalsProvider({ children }) {
         });
       }
     }
-  }, [allClientsMap, managedClient?.clientName, managedClient?.clientSheetId, managedClient?.masterSheetId, managedClient?.directCostsMode]);
+  }, [allClientsMap, managedClient?.clientName, managedClient?.clientId, managedClient?.directCostsMode]);
 
   // Optimistic assignment cache TTL: 15 minutes max to avoid permanent alert suppression
   const ASSIGNED_APP_ID_TTL_MS = 15 * 60 * 1000;
@@ -162,7 +141,7 @@ export function AppGlobalsProvider({ children }) {
     if (p.startsWith("/pulse") || p.startsWith("/portal")) return;
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "get_assigned_expenses", automationCommanderSheetId })
+      body: JSON.stringify({ action: "get_assigned_expenses" })
     })
       .then(r => r.json())
       .then(d => {
@@ -173,7 +152,7 @@ export function AppGlobalsProvider({ children }) {
         }
       })
       .catch(e => console.error("get_assigned_expenses error:", e));
-  }, [automationCommanderSheetId]);
+  }, []);
 
   const addAssignedAppId = (id, clientName) => {
     if (id === null || id === undefined || id === "") return;
@@ -224,7 +203,7 @@ export function AppGlobalsProvider({ children }) {
       });
       fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "mark_expense_assigned", automationCommanderSheetId, clientName: cKey, appId: cleanId })
+        body: JSON.stringify({ action: "mark_expense_assigned", clientName: cKey, appId: cleanId })
       })
         .catch(e => console.error("mark_expense_assigned error:", e));
     }
@@ -310,7 +289,6 @@ export function AppGlobalsProvider({ children }) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "remove_assigned_expense",
-            automationCommanderSheetId,
             clientName: cKey,
             appIds: cleanIdList,
           }),
@@ -342,7 +320,6 @@ export function AppGlobalsProvider({ children }) {
         body: JSON.stringify({
           action: "debug_triage_state",
           clientName: debugClientName.trim() || undefined,
-          automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -373,9 +350,23 @@ export function AppGlobalsProvider({ children }) {
     managedClientRef.current = managedClient;
   }, [managedClient]);
 
-  const cleanSheetId = useCallback((idOrUrl) => {
-    if (!idOrUrl) return "";
-    const str = String(idOrUrl).trim();
+  const resolveClientCacheKey = useCallback((clientOrId) => {
+    if (!clientOrId) return "";
+    if (typeof clientOrId === "object") {
+      if (clientOrId.clientId) return String(clientOrId.clientId).trim();
+      const lower = String(clientOrId.clientName || clientOrId.name || "").trim().toLowerCase();
+      if (lower && allClientsMapRef.current) {
+        for (const c of Object.values(allClientsMapRef.current)) {
+          if (c?.clientId && String(c.clientName || "").trim().toLowerCase() === lower) {
+            return String(c.clientId).trim();
+          }
+        }
+      }
+      return "";
+    }
+    const str = String(clientOrId).trim();
+    if (!str) return "";
+    if (UUID_KEY_RE.test(str)) return str;
     const match = str.match(/\/d\/([a-zA-Z0-9-_]+)/);
     return match ? match[1] : str;
   }, []);
@@ -384,21 +375,22 @@ export function AppGlobalsProvider({ children }) {
     return clientCacheStoreRef.current.getEpoch();
   }, []);
 
-  const getCachedClientData = useCallback((clientSheetId, dataType, maxAgeMs = 600000) => {
-    if (!clientSheetId || !dataType) return null;
-    const cleanId = cleanSheetId(clientSheetId);
-    return clientCacheStoreRef.current.get(cleanId, dataType, maxAgeMs);
-  }, [cleanSheetId]);
+  const getCachedClientData = useCallback((targetClientId, dataType, maxAgeMs = 600000) => {
+    if (!targetClientId || !dataType) return null;
+    const cleanId = resolveClientCacheKey(targetClientId);
+    return cleanId ? clientCacheStoreRef.current.get(cleanId, dataType, maxAgeMs) : null;
+  }, [resolveClientCacheKey]);
 
-  const setCachedClientData = useCallback((clientSheetId, dataType, data, fetchEpoch = null) => {
-    if (!clientSheetId || !dataType || data === undefined) return;
-    const cleanId = cleanSheetId(clientSheetId);
-    clientCacheStoreRef.current.set(cleanId, dataType, data, fetchEpoch);
-  }, [cleanSheetId]);
+  const setCachedClientData = useCallback((targetClientId, dataType, data, fetchEpoch = null) => {
+    if (!targetClientId || !dataType || data === undefined) return;
+    const cleanId = resolveClientCacheKey(targetClientId);
+    if (cleanId) clientCacheStoreRef.current.set(cleanId, dataType, data, fetchEpoch);
+  }, [resolveClientCacheKey]);
 
-  const invalidateCachedClientData = useCallback((clientSheetId, dataType = null) => {
-    if (!clientSheetId) return;
-    const cleanId = cleanSheetId(clientSheetId);
+  const invalidateCachedClientData = useCallback((targetClientId, dataType = null) => {
+    if (!targetClientId) return;
+    const cleanId = resolveClientCacheKey(targetClientId);
+    if (!cleanId) return;
     clientCacheStoreRef.current.invalidate(cleanId, dataType);
 
     const targetTypes = !dataType
@@ -407,19 +399,19 @@ export function AppGlobalsProvider({ children }) {
 
     if (queueRef.current.length > 0) {
       queueRef.current = queueRef.current.filter((task) => {
-        const match = task.clientSheetId === cleanId && (!targetTypes || targetTypes.has(task.dataType));
+        const match = task.clientId === cleanId && (!targetTypes || targetTypes.has(task.dataType));
         if (match) queuedTaskMapRef.current.delete(task.key);
         return !match;
       });
     }
 
     for (const [key, meta] of inFlightMetaRef.current.entries()) {
-      if (meta?.clientSheetId === cleanId && (!targetTypes || targetTypes.has(meta.dataType))) {
+      if (meta?.clientId === cleanId && (!targetTypes || targetTypes.has(meta.dataType))) {
         inFlightPrefetchesRef.current.delete(key);
         inFlightMetaRef.current.delete(key);
       }
     }
-  }, [cleanSheetId]);
+  }, [resolveClientCacheKey]);
 
   // ── SEQUENTIAL BACKGROUND QUEUE RUNNER ─────────────────────────────────────
   const runNextQueueTask = useCallback(async () => {
@@ -455,13 +447,13 @@ export function AppGlobalsProvider({ children }) {
       queuedTaskMapRef.current.delete(task.key);
 
       // Verify task still belongs to current active client
-      if (task.clientSheetId !== activeClientIdRef.current) {
+      if (task.clientId !== activeClientIdRef.current) {
         return;
       }
 
       // If data is already cached and fresh, skip it
       if (task.dataType) {
-        const cached = getCachedClientData(task.clientSheetId, task.dataType);
+        const cached = getCachedClientData(task.clientId, task.dataType);
         if (cached && !cached.isStale) {
           return;
         }
@@ -479,7 +471,7 @@ export function AppGlobalsProvider({ children }) {
         }
       })();
 
-      inFlightMetaRef.current.set(task.key, { clientSheetId: task.clientSheetId, dataType: task.dataType });
+      inFlightMetaRef.current.set(task.key, { clientId: task.clientId, dataType: task.dataType });
       inFlightPrefetchesRef.current.set(task.key, promise);
       await promise;
     } finally {
@@ -534,7 +526,7 @@ export function AppGlobalsProvider({ children }) {
         }
       })();
 
-      inFlightMetaRef.current.set(key, { clientSheetId: queuedTask.clientSheetId, dataType: queuedTask.dataType });
+      inFlightMetaRef.current.set(key, { clientId: queuedTask.clientId, dataType: queuedTask.dataType });
       inFlightPrefetchesRef.current.set(key, promise);
       return promise;
     }
@@ -575,9 +567,9 @@ export function AppGlobalsProvider({ children }) {
     return p;
   }, [scheduleNextQueueTask]);
 
-  const prioritizeFetch = useCallback(async (key, fetcher, clientSheetId = null, dataType = null) => {
-    if (clientSheetId && dataType) {
-      const cached = getCachedClientData(clientSheetId, dataType);
+  const prioritizeFetch = useCallback(async (key, fetcher, targetClientId = null, dataType = null) => {
+    if (targetClientId && dataType) {
+      const cached = getCachedClientData(targetClientId, dataType);
       if (cached && !cached.isStale) return cached.data;
     }
     const inFlight = getInFlightPrefetch(key);
@@ -603,26 +595,25 @@ export function AppGlobalsProvider({ children }) {
 
   // ── BACKGROUND PRELOADER (SEQUENTIAL & PACED) ──────────────────────────────
   const preloadClientData = useCallback((client) => {
-    if (!client?.clientSheetId) return;
-    const cleanClientId = cleanSheetId(client.clientSheetId);
-    const cleanMasterId = client.masterSheetId ? cleanSheetId(client.masterSheetId) : null;
-    const clientName = client.clientName || "";
+    const cid = resolveClientCacheKey(client);
+    if (!cid) return;
+    const clientName = client?.clientName || "";
 
     // Set active client and reset any previous client's queue
-    activeClientIdRef.current = cleanClientId;
+    activeClientIdRef.current = cid;
     if (queueTimerRef.current) clearTimeout(queueTimerRef.current);
     queueRef.current = [];
     queuedTaskMapRef.current.clear();
 
     const enqueue = (key, priority, dataType, fetcher) => {
-      const cached = getCachedClientData(cleanClientId, dataType);
+      const cached = getCachedClientData(cid, dataType);
       if (cached && !cached.isStale) return;
       if (inFlightPrefetchesRef.current.has(key)) return;
 
       const task = {
         key,
         priority,
-        clientSheetId: cleanClientId,
+        clientId: cid,
         dataType,
         fetcher
       };
@@ -631,13 +622,13 @@ export function AppGlobalsProvider({ children }) {
     };
 
     // ── PRIORITY 1 & 2: Core screens (Jobs, Contractors, Invoices, Retainers)
-    const jobsKey = `jobs_${cleanClientId}`;
+    const jobsKey = `jobs_${cid}`;
     const jobsFetcher = async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_all_client_jobs", clientSheetId: cleanClientId, tabName: "All" })
+        body: JSON.stringify({ action: "get_all_client_jobs", clientId: cid, clientName, tabName: "All" })
       });
       const rawText = await res.text();
       let d;
@@ -649,224 +640,218 @@ export function AppGlobalsProvider({ children }) {
       if (!res.ok || d?.success === false) {
         throw new Error(d?.error || `Failed to load jobs (HTTP ${res.status}).`);
       }
-      if (d.success) setCachedClientData(cleanClientId, "jobs_All", d, fetchEpoch);
+      if (d.success) setCachedClientData(cid, "jobs_All", d, fetchEpoch);
       return d;
     };
     enqueue(jobsKey, 1, "jobs_All", jobsFetcher);
 
-    enqueue(`outgoings_${cleanClientId}`, 2, "outgoings", async () => {
+    enqueue(`outgoings_${cid}`, 2, "outgoings", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_outgoings", clientSheetId: cleanClientId })
+        body: JSON.stringify({ action: "get_outgoings", clientId: cid, clientName })
       });
       const d = await res.json();
-      if (d.success) setCachedClientData(cleanClientId, "outgoings", d, fetchEpoch);
+      if (d.success) setCachedClientData(cid, "outgoings", d, fetchEpoch);
       return d;
     });
 
-    if (cleanMasterId) {
-      enqueue(`outgoings_inbox_${cleanMasterId}`, 2, "outgoings_inbox", async () => {
-        const fetchEpoch = getCacheEpoch();
-        const res = await fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_outgoings_inbox", clientSheetId: cleanClientId, masterSheetId: cleanMasterId })
-        });
-        const d = await res.json();
-        if (d.success) setCachedClientData(cleanClientId, "outgoings_inbox", d, fetchEpoch);
-        return d;
-      });
-    }
-
-    enqueue(`direct_costs_jobs_${cleanClientId}`, 2, "direct_costs_jobs_active", async () => {
+    enqueue(`outgoings_inbox_${cid}`, 2, "outgoings_inbox", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_direct_costs_jobs", clientSheetId: cleanClientId, showAll: false })
+        body: JSON.stringify({ action: "get_outgoings_inbox", clientId: cid, clientName })
       });
       const d = await res.json();
-      if (d.success) setCachedClientData(cleanClientId, "direct_costs_jobs_active", d, fetchEpoch);
+      if (d.success) setCachedClientData(cid, "outgoings_inbox", d, fetchEpoch);
       return d;
     });
 
-    enqueue(`inv_jobs_${cleanClientId}`, 2, "invoice_jobs_active", async () => {
+    enqueue(`direct_costs_jobs_${cid}`, 2, "direct_costs_jobs_active", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_invoice_jobs", clientSheetId: cleanClientId, showAll: false })
+        body: JSON.stringify({ action: "get_direct_costs_jobs", clientId: cid, clientName, showAll: false })
       });
       const d = await res.json();
-      if (d.success) setCachedClientData(cleanClientId, "invoice_jobs_active", d, fetchEpoch);
+      if (d.success) setCachedClientData(cid, "direct_costs_jobs_active", d, fetchEpoch);
       return d;
     });
 
-    if (cleanMasterId) {
-      enqueue(`inv_inbox_${cleanMasterId}`, 2, "invoices_inbox", async () => {
-        const fetchEpoch = getCacheEpoch();
-        const res = await fetch("/api/triage", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_invoices_inbox", clientSheetId: cleanClientId, masterSheetId: cleanMasterId })
-        });
-        const d = await res.json();
-        if (d.success) setCachedClientData(cleanClientId, "invoices_inbox", d, fetchEpoch);
-        return d;
-      });
-    }
-
-    enqueue(`retainer_jobs_${cleanClientId}`, 2, "retainer_jobs", async () => {
+    enqueue(`inv_jobs_${cid}`, 2, "invoice_jobs_active", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_retainer_jobs", clientSheetId: cleanClientId })
+        body: JSON.stringify({ action: "get_invoice_jobs", clientId: cid, clientName, showAll: false })
       });
       const d = await res.json();
-      if (d.success) setCachedClientData(cleanClientId, "retainer_jobs", d, fetchEpoch);
+      if (d.success) setCachedClientData(cid, "invoice_jobs_active", d, fetchEpoch);
+      return d;
+    });
+
+    enqueue(`inv_inbox_${cid}`, 2, "invoices_inbox", async () => {
+      const fetchEpoch = getCacheEpoch();
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "get_invoices_inbox", clientId: cid, clientName })
+      });
+      const d = await res.json();
+      if (d.success) setCachedClientData(cid, "invoices_inbox", d, fetchEpoch);
+      return d;
+    });
+
+    enqueue(`retainer_jobs_${cid}`, 2, "retainer_jobs", async () => {
+      const fetchEpoch = getCacheEpoch();
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "get_retainer_jobs", clientId: cid, clientName })
+      });
+      const d = await res.json();
+      if (d.success) setCachedClientData(cid, "retainer_jobs", d, fetchEpoch);
       return d;
     });
 
     // ── PRIORITY 3: Pulse Views (Payload, Performance, Key Data, Cashflow, Budget Overview)
-    enqueue(`portal_payload_${cleanClientId}`, 3, "portal_payload", async () => {
+    enqueue(`portal_payload_${cid}`, 3, "portal_payload", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
-        `/api/portal/payload?clientSheetId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(clientName)}`
+        `/api/portal/payload?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
       );
       const d = await res.json();
       if (d.success && d.payload) {
-        setCachedClientData(cleanClientId, "portal_payload", d.payload, fetchEpoch);
+        setCachedClientData(cid, "portal_payload", d.payload, fetchEpoch);
         if (d.performanceData) {
-          setCachedClientData(cleanClientId, "portal_perf", d.performanceData, fetchEpoch);
+          setCachedClientData(cid, "portal_perf", d.performanceData, fetchEpoch);
         }
       }
       return d;
     });
 
-    enqueue(`portal_perf_${cleanClientId}`, 3, "portal_perf", async () => {
+    enqueue(`portal_perf_${cid}`, 3, "portal_perf", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
-        `/api/portal/performance?clientSheetId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(clientName)}`
+        `/api/portal/performance?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
       );
       const d = await res.json();
-      if (d.success && d.data) setCachedClientData(cleanClientId, "portal_perf", d.data, fetchEpoch);
+      if (d.success && d.data) setCachedClientData(cid, "portal_perf", d.data, fetchEpoch);
       return d;
     });
 
-    enqueue(`portal_key_${cleanClientId}`, 3, "portal_key_data", async () => {
+    enqueue(`portal_key_${cid}`, 3, "portal_key_data", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
-        `/api/portal/key-data?clientSheetId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(clientName)}`
+        `/api/portal/key-data?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
       );
       const d = await res.json();
-      if (d.success && d.data) setCachedClientData(cleanClientId, "portal_key_data", d.data, fetchEpoch);
+      if (d.success && d.data) setCachedClientData(cid, "portal_key_data", d.data, fetchEpoch);
       return d;
     });
 
-    enqueue(`portal_cash_${cleanClientId}`, 3, "portal_cash", async () => {
+    enqueue(`portal_cash_${cid}`, 3, "portal_cash", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
-        `/api/portal/cash?clientSheetId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(clientName)}`
+        `/api/portal/cash?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
       );
       const d = await res.json();
-      if (d.success && d.data) setCachedClientData(cleanClientId, "portal_cash", d.data, fetchEpoch);
+      if (d.success && d.data) setCachedClientData(cid, "portal_cash", d.data, fetchEpoch);
       return d;
     });
 
-    enqueue(`portal_budget_${cleanClientId}`, 3, "portal_budget", async () => {
+    enqueue(`portal_budget_${cid}`, 3, "portal_budget", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
-        `/api/portal/budget?clientSheetId=${encodeURIComponent(cleanClientId)}&clientName=${encodeURIComponent(clientName)}`
+        `/api/portal/budget?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
       );
       const d = await res.json();
-      if (d.success && d.data) setCachedClientData(cleanClientId, "portal_budget", d.data, fetchEpoch);
+      if (d.success && d.data) setCachedClientData(cid, "portal_budget", d.data, fetchEpoch);
       return d;
     });
 
     // ── PRIORITY 4: Deep Edit Screens (Salaries, Expenses, New Business to Find, Budget, Cash)
-    if (cleanMasterId) {
-      enqueue(`salaries_${cleanClientId}`, 4, "salaries", async () => {
-        const fetchEpoch = getCacheEpoch();
-        const res = await fetch(
-          `/api/pma/salaries?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(cleanMasterId)}&clientSheetId=${encodeURIComponent(cleanClientId)}`
-        );
-        const d = await res.json();
-        if (d.success) setCachedClientData(cleanClientId, "salaries", d, fetchEpoch);
-        return d;
-      });
-    }
-
-    enqueue(`expenses_${cleanClientId}`, 4, "expenses", async () => {
+    enqueue(`salaries_${cid}`, 4, "salaries", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
-        `/api/pma/expenses?clientName=${encodeURIComponent(clientName)}&clientSheetId=${encodeURIComponent(cleanClientId)}`
+        `/api/pma/salaries?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
       );
       const d = await res.json();
-      if (d.success) setCachedClientData(cleanClientId, "expenses", d, fetchEpoch);
+      if (d.success) setCachedClientData(cid, "salaries", d, fetchEpoch);
       return d;
     });
 
-    enqueue(`nbtofind_${cleanClientId}`, 4, "nbtofind", async () => {
+    enqueue(`expenses_${cid}`, 4, "expenses", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
-        `/api/pma/nbtofind?clientName=${encodeURIComponent(clientName)}&clientSheetId=${encodeURIComponent(cleanClientId)}`
+        `/api/pma/expenses?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
       );
       const d = await res.json();
-      if (d.success) setCachedClientData(cleanClientId, "nbtofind", d, fetchEpoch);
+      if (d.success) setCachedClientData(cid, "expenses", d, fetchEpoch);
       return d;
     });
 
-    enqueue(`budget_${cleanClientId}`, 4, "budget", async () => {
+    enqueue(`nbtofind_${cid}`, 4, "nbtofind", async () => {
+      const fetchEpoch = getCacheEpoch();
+      const res = await fetch(
+        `/api/pma/nbtofind?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
+      );
+      const d = await res.json();
+      if (d.success) setCachedClientData(cid, "nbtofind", d, fetchEpoch);
+      return d;
+    });
+
+    enqueue(`budget_${cid}`, 4, "budget", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "get_client_view_data",
-          clientSheetId: cleanClientId,
-          masterSheetId: cleanMasterId || undefined,
+          clientId: cid,
           clientName: clientName || undefined,
           tab: "budget",
         }),
       });
       const d = await res.json();
-      if (d.success) setCachedClientData(cleanClientId, "budget", d, fetchEpoch);
+      if (d.success) setCachedClientData(cid, "budget", d, fetchEpoch);
       return d;
     });
 
-    enqueue(`cash_${cleanClientId}`, 4, "cash", async () => {
+    enqueue(`cash_${cid}`, 4, "cash", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
-        `/api/pma/cash?clientName=${encodeURIComponent(clientName)}&clientSheetId=${encodeURIComponent(cleanClientId)}`
+        `/api/pma/cash?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
       );
       const d = await res.json();
-      if (d.success) setCachedClientData(cleanClientId, "cash", d, fetchEpoch);
+      if (d.success) setCachedClientData(cid, "cash", d, fetchEpoch);
       return d;
     });
 
-    enqueue(`vat_${cleanClientId}`, 4, "vat", async () => {
+    enqueue(`vat_${cid}`, 4, "vat", async () => {
       const fetchEpoch = getCacheEpoch();
       const res = await fetch(
-        `/api/pma/vat?clientName=${encodeURIComponent(clientName)}&clientSheetId=${encodeURIComponent(cleanClientId)}`
+        `/api/pma/vat?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(clientName)}`
       );
       const d = await res.json();
-      if (d.success) setCachedClientData(cleanClientId, "vat", d, fetchEpoch);
+      if (d.success) setCachedClientData(cid, "vat", d, fetchEpoch);
       return d;
     });
 
     // Start sequential processing loop after initial PMA page load has settled (1.8s)
     // so PMA Home Page alert counts and active user requests get 100% uncontested priority.
     scheduleNextQueueTask(1800);
-  }, [cleanSheetId, getCacheEpoch, getCachedClientData, setCachedClientData, scheduleNextQueueTask]);
+  }, [resolveClientCacheKey, getCacheEpoch, getCachedClientData, setCachedClientData, scheduleNextQueueTask]);
 
   // Automatically trigger background preloading whenever managedClient changes
   const prevManagedClientIdRef = useRef(null);
   useEffect(() => {
-    if (managedClient?.clientSheetId) {
-      prevManagedClientIdRef.current = managedClient.clientSheetId;
+    const cid = resolveClientCacheKey(managedClient);
+    if (cid) {
+      prevManagedClientIdRef.current = cid;
       preloadClientData(managedClient);
     } else if (prevManagedClientIdRef.current) {
       prevManagedClientIdRef.current = null;
@@ -875,11 +860,10 @@ export function AppGlobalsProvider({ children }) {
       queueRef.current = [];
       queuedTaskMapRef.current.clear();
     }
-  }, [managedClient, preloadClientData]);
+  }, [managedClient, resolveClientCacheKey, preloadClientData]);
 
   const value = {
     user, setUser,
-    automationCommanderSheetId,
     assignedAppIds, setAssignedAppIds,
     assignedByClient, setAssignedByClient,
     addAssignedAppId,
@@ -901,7 +885,8 @@ export function AppGlobalsProvider({ children }) {
     getInFlightPrefetch,
     safeFetchOnce,
     prioritizeFetch,
-    cleanSheetId
+    resolveClientCacheKey,
+    cleanSheetId: resolveClientCacheKey
   };
 
   return (

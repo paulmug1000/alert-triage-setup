@@ -1,6 +1,7 @@
 import { useState } from "react";
 
-export function useIgnoredAlerts(automationCommanderSheetId, setAcceptError) {
+export function useIgnoredAlerts(setAcceptError) {
+  const onError = typeof setAcceptError === "function" ? setAcceptError : (() => {});
   const [ignoredAlerts, setIgnoredAlerts] = useState([]);
   const [isLoadingIgnored, setIsLoadingIgnored] = useState(false);
   const [isUnignoring, setIsUnignoring] = useState(null);
@@ -8,26 +9,25 @@ export function useIgnoredAlerts(automationCommanderSheetId, setAcceptError) {
   const loadIgnoredAlerts = async () => {
     try {
       setIsLoadingIgnored(true);
-      setAcceptError("");
+      onError("");
 
       const response = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "get_ignored_alerts",
-          automationCommanderSheetId,
         }),
       });
 
       const data = await response.json();
       if (!data.success) {
-        setAcceptError(`Failed to load ignored alerts: ${data.error || "Unknown error"}`);
+        onError(`Failed to load ignored alerts: ${data.error || "Unknown error"}`);
         return;
       }
 
       setIgnoredAlerts(data.ignoredAlerts || []);
     } catch (err) {
-      setAcceptError(`Error: ${err.message}`);
+      onError(`Error: ${err.message}`);
     } finally {
       setIsLoadingIgnored(false);
     }
@@ -36,7 +36,7 @@ export function useIgnoredAlerts(automationCommanderSheetId, setAcceptError) {
   const unignoreAlert = async (fingerprintHash) => {
     try {
       setIsUnignoring(fingerprintHash);
-      setAcceptError("");
+      onError("");
 
       const response = await fetch("/api/triage", {
         method: "POST",
@@ -44,13 +44,12 @@ export function useIgnoredAlerts(automationCommanderSheetId, setAcceptError) {
         body: JSON.stringify({
           action: "unignore_alert",
           fingerprintHash,
-          automationCommanderSheetId,
         }),
       });
 
       const data = await response.json();
       if (!data.success) {
-        setAcceptError(`Failed to un-ignore alert: ${data.error || "Unknown error"}`);
+        onError(`Failed to un-ignore alert: ${data.error || "Unknown error"}`);
         return;
       }
 

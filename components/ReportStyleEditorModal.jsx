@@ -689,6 +689,7 @@ export default function ReportStyleEditorModal({
 
   return (
     <div
+      data-pma-sum-ignore="true"
       onMouseDown={(e) => {
         backdropMouseDownRef.current = e.target === e.currentTarget;
       }}

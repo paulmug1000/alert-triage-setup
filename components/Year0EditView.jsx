@@ -702,6 +702,8 @@ export default function Year0EditView({
       {monthlyArr.map((val, idx) => (
         <td
           key={idx}
+          data-sum-key={`y0_big:${label}:${idx}`}
+          data-sum-value={val}
           style={{
             padding: "4.5px 4px",
             textAlign: "right",
@@ -716,6 +718,8 @@ export default function Year0EditView({
         </td>
       ))}
       <td
+        data-sum-key={`y0_big_tot:${label}`}
+        data-sum-value={totalVal}
         style={{
           padding: "4.5px 12px",
           textAlign: "right",
@@ -760,6 +764,10 @@ export default function Year0EditView({
         return (
           <td
             key={idx}
+            data-sum-key={`y0_mgn:${label}:${idx}`}
+            data-sum-value={(val || 0) * 100}
+            data-sum-unit="percent"
+            data-sum-decimals="1"
             style={{
               padding: "1px 2px",
               background: "#ffffff",
@@ -789,6 +797,10 @@ export default function Year0EditView({
         );
       })}
       <td
+        data-sum-key={`y0_mgn_tot:${label}`}
+        data-sum-value={(totalVal || 0) * 100}
+        data-sum-unit="percent"
+        data-sum-decimals="1"
         style={{
           padding: "2px 12px",
           textAlign: "right",
@@ -848,6 +860,8 @@ export default function Year0EditView({
       {monthlyArr.map((val, idx) => (
         <td
           key={idx}
+          data-sum-key={`y0_base:${label}:${idx}`}
+          data-sum-value={val}
           style={{
             padding: "4.5px 4px",
             textAlign: "right",
@@ -861,6 +875,8 @@ export default function Year0EditView({
         </td>
       ))}
       <td
+        data-sum-key={`y0_base_tot:${label}`}
+        data-sum-value={totalVal}
         style={{
           padding: "4.5px 12px",
           textAlign: "right",
@@ -909,6 +925,8 @@ export default function Year0EditView({
       {monthlyArr.map((v, idx) => (
         <td
           key={idx}
+          data-sum-key={`y0_sub:${key}:${idx}`}
+          data-sum-value={v}
           style={{
             padding: "4px 4px",
             textAlign: "right",
@@ -922,6 +940,8 @@ export default function Year0EditView({
         </td>
       ))}
       <td
+        data-sum-key={`y0_sub_tot:${key}`}
+        data-sum-value={totalVal}
         style={{
           padding: "4px 12px",
           textAlign: "right",
@@ -988,34 +1008,44 @@ export default function Year0EditView({
           {leftExtra}
         </div>
       </td>
-      {computed.months.map((m, idx) => (
-        <td key={idx} style={{ padding: "4px 2px", textAlign: "right", verticalAlign: "middle" }}>
-          <input
-            type="text"
-            inputMode="decimal"
-            disabled={isReadOnly}
-            value={values[idx] ?? ""}
-            onChange={(e) => onChange(idx, e.target.value)}
-            placeholder="0"
-            aria-label={`${label} ${m.shortLabel}`}
-            style={{
-              width: "100%",
-              boxSizing: "border-box",
-              padding: "4px 4px",
-              fontSize: "11.5px",
-              textAlign: "right",
-              borderRadius: "5px",
-              border: "1px solid #cbd5e1",
-              background: isReadOnly ? "#f1f5f9" : "#ffffff",
-              color: "#0f172a",
-              fontWeight: values[idx] ? 600 : 400,
-              fontVariantNumeric: "tabular-nums",
-              outline: "none",
-            }}
-          />
-        </td>
-      ))}
+      {computed.months.map((m, idx) => {
+        const inpNum = parseYear0InputsToNumbers([values[idx] ?? ""])[0] || 0;
+        return (
+          <td
+            key={idx}
+            data-sum-key={`y0_inp:${label}:${idx}`}
+            data-sum-value={inpNum}
+            style={{ padding: "4px 2px", textAlign: "right", verticalAlign: "middle" }}
+          >
+            <input
+              type="text"
+              inputMode="decimal"
+              disabled={isReadOnly}
+              value={values[idx] ?? ""}
+              onChange={(e) => onChange(idx, e.target.value)}
+              placeholder="0"
+              aria-label={`${label} ${m.shortLabel}`}
+              style={{
+                width: "100%",
+                boxSizing: "border-box",
+                padding: "4px 4px",
+                fontSize: "11.5px",
+                textAlign: "right",
+                borderRadius: "5px",
+                border: "1px solid #cbd5e1",
+                background: isReadOnly ? "#f1f5f9" : "#ffffff",
+                color: "#0f172a",
+                fontWeight: values[idx] ? 600 : 400,
+                fontVariantNumeric: "tabular-nums",
+                outline: "none",
+              }}
+            />
+          </td>
+        );
+      })}
       <td
+        data-sum-key={`y0_inp_tot:${label}`}
+        data-sum-value={totalValue}
         style={{
           padding: "6px 12px",
           textAlign: "right",
@@ -1468,6 +1498,8 @@ export default function Year0EditView({
 
             <div style={{ overflowX: "auto", width: "100%" }}>
               <table
+                data-sum-currency={currencySymbol}
+                data-sum-thousands={thousandsSeparator}
                 style={{
                   width: "100%",
                   minWidth: "1080px",
@@ -1614,6 +1646,8 @@ export default function Year0EditView({
                         {computed.cosTotal.map((val, idx) => (
                           <td
                             key={idx}
+                            data-sum-key={`y0_cos_tot:${idx}`}
+                            data-sum-value={val}
                             style={{
                               padding: "4.5px 4px",
                               textAlign: "right",
@@ -1628,6 +1662,8 @@ export default function Year0EditView({
                           </td>
                         ))}
                         <td
+                          data-sum-key="y0_cos_tot_fy"
+                          data-sum-value={computed.totals.cosTotal}
                           style={{
                             padding: "4.5px 12px",
                             textAlign: "right",

@@ -3,7 +3,7 @@ import { useTasks as useBaseTasks } from '../hooks/useTasks';
 
 const TaskContext = createContext();
 
-export function TaskProvider({ children, automationCommanderSheetId, managedClient }) {
+export function TaskProvider({ children, managedClient }) {
   const taskState = useBaseTasks();
   const inFlightLoadRef = useRef(null);
   const inFlightCountRef = useRef(null);
@@ -38,7 +38,6 @@ export function TaskProvider({ children, automationCommanderSheetId, managedClie
   }, []);
 
   const refreshTaskCount = useCallback(async (bypassCache = false) => {
-    if (!automationCommanderSheetId) return;
     if (!bypassCache && inFlightLoadRef.current) {
       return inFlightLoadRef.current;
     }
@@ -55,8 +54,8 @@ export function TaskProvider({ children, automationCommanderSheetId, managedClie
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "get_tasks",
-            automationCommanderSheetId,
             filter: "active",
+            ...(managedClient?.clientId ? { clientId: managedClient.clientId } : {}),
             clientName: managedClient?.clientName || "",
             bypassCache,
             countsOnly: true
@@ -75,7 +74,7 @@ export function TaskProvider({ children, automationCommanderSheetId, managedClie
     })();
     inFlightCountRef.current = p;
     return p;
-  }, [automationCommanderSheetId, managedClient?.clientName, applyCountsFromResponse_]);
+  }, [managedClient?.clientId, managedClient?.clientName, applyCountsFromResponse_]);
 
   const {
     tasksFilter,
@@ -85,7 +84,7 @@ export function TaskProvider({ children, automationCommanderSheetId, managedClie
   } = taskState;
 
   const loadTasks = useCallback(async (filter = "active", bypassCache = false) => {
-    const reqKey = `${automationCommanderSheetId || ""}:${filter || "active"}:${managedClient?.clientName || ""}`;
+    const reqKey = `${filter || "active"}:${managedClient?.clientId || managedClient?.clientName || ""}`;
     if (!bypassCache && inFlightLoadRef.current && inFlightLoadRef.current._reqKey === reqKey) {
       return inFlightLoadRef.current;
     }
@@ -98,8 +97,8 @@ export function TaskProvider({ children, automationCommanderSheetId, managedClie
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "get_tasks",
-            automationCommanderSheetId,
             filter,
+            ...(managedClient?.clientId ? { clientId: managedClient.clientId } : {}),
             clientName: managedClient?.clientName || "",
             bypassCache
           }),
@@ -125,20 +124,18 @@ export function TaskProvider({ children, automationCommanderSheetId, managedClie
     p._reqKey = reqKey;
     inFlightLoadRef.current = p;
     return p;
-  }, [automationCommanderSheetId, managedClient?.clientName, setTasks, setTasksLoading, setTaskActionError, applyCountsFromResponse_]);
+  }, [managedClient?.clientId, managedClient?.clientName, setTasks, setTasksLoading, setTaskActionError, applyCountsFromResponse_]);
 
   useEffect(() => {
-    if (automationCommanderSheetId) {
-      loadTasks(tasksFilter || "active", false);
-    }
-  }, [automationCommanderSheetId, managedClient?.clientName, loadTasks, tasksFilter]);
+    loadTasks(tasksFilter || "active", false);
+  }, [managedClient?.clientId, managedClient?.clientName, loadTasks, tasksFilter]);
 
   useEffect(() => {
     const interval = setInterval(() => {
       refreshTaskCount(false);
     }, 5 * 60 * 1000);
     return () => clearInterval(interval);
-  }, [automationCommanderSheetId, refreshTaskCount]);
+  }, [refreshTaskCount]);
 
   const value = {
     ...taskState,

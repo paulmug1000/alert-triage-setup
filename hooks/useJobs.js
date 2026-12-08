@@ -2,24 +2,25 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { useAppGlobals } from "./useAppGlobals";
 
 export function useJobs(initialClient = null) {
-  const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce, resolveClientCacheKey } = useAppGlobals();
 
   const [jobsClient, setJobsClient] = useState(initialClient);
   const latestJobsReqIdRef = useRef(0);
   const [jobsTab, setJobsTab] = useState("All");
   const [jobsSortBy, setJobsSortBy] = useState("startDateDesc");
+  const getClientKey = (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim());
   const [jobsData, setJobsData] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       if (cached?.data?.jobs) return cached.data.jobs;
     }
     return null;
   });
   const [jobsLoading, setJobsLoading] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       return !cached?.data?.jobs;
     }
     return false;
@@ -29,9 +30,9 @@ export function useJobs(initialClient = null) {
   const [jobsEditSplit, setJobsEditSplit] = useState(null);
   const [hasAccountingIntegration, setHasAccountingIntegration] = useState(() => {
     if (initialClient?.hasAccountingIntegration !== undefined) return Boolean(initialClient.hasAccountingIntegration);
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       if (cached?.data?.hasAccountingIntegration !== undefined) return Boolean(cached.data.hasAccountingIntegration);
     }
     return false;
@@ -44,25 +45,25 @@ export function useJobs(initialClient = null) {
   }, [jobsClient]);
 
   const [productLines, setProductLines] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       if (cached?.data?.productLines) return cached.data.productLines;
     }
     return [];
   });
   const [leadSources, setLeadSources] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       if (cached?.data?.leadSources) return cached.data.leadSources;
     }
     return [];
   });
   const [existingClients, setExistingClients] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       if (cached?.data?.existingClients) return cached.data.existingClients;
     }
     return [];
@@ -76,43 +77,43 @@ export function useJobs(initialClient = null) {
     return "NA";
   });
   const [clientMode, setClientMode] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       if (cached?.data?.clientMode) return cached.data.clientMode;
     }
     return "sheet";
   });
   const [splitEnabled, setSplitEnabled] = useState(() => {
     if (initialClient?.splitEnabled !== undefined) return Boolean(initialClient.splitEnabled);
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       if (cached?.data?.splitEnabled !== undefined) return Boolean(cached.data.splitEnabled);
     }
     return false;
   });
   const [externalSheetLinkingEnabled, setExternalSheetLinkingEnabled] = useState(() => {
     if (initialClient?.externalSheetLinkingEnabled !== undefined) return Boolean(initialClient.externalSheetLinkingEnabled);
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       if (cached?.data?.externalSheetLinkingEnabled !== undefined) return Boolean(cached.data.externalSheetLinkingEnabled);
     }
     return false;
   });
   const [jobsLastUpdatedAt, setJobsLastUpdatedAt] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       if (cached?.data?.jobs) return cached.timestamp || Date.now();
     }
     return null;
   });
   const [noEndDateRetainerMonths, setNoEndDateRetainerMonths] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "jobs_All");
+    const cid = getClientKey(initialClient);
+    if (cid) {
+      const cached = getCachedClientData(cid, "jobs_All");
       if (typeof cached?.data?.noEndDateRetainerMonths === "number") return cached.data.noEndDateRetainerMonths;
     }
     return 18;
@@ -125,7 +126,8 @@ export function useJobs(initialClient = null) {
   }, [jobsClient]);
 
   const loadJobsData = useCallback(async (client, tabName = "All", bypassCache = false, silent = false) => {
-    if (!client?.clientSheetId) return;
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(client) : String(client?.clientId || "").trim();
+    if (!cid) return;
     const reqId = ++latestJobsReqIdRef.current;
 
     if (client.hasAccountingIntegration !== undefined) {
@@ -136,10 +138,9 @@ export function useJobs(initialClient = null) {
     }
 
     const cacheKey = `jobs_${tabName}`;
-    const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : String(client.clientSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
 
     // 1. Check in-memory PMA Client Cache (0ms instant render)
-    const cached = !bypassCache ? getCachedClientData(client.clientSheetId, cacheKey) : null;
+    const cached = !bypassCache ? getCachedClientData(cid, cacheKey) : null;
     if (cached?.data?.jobs) {
       setJobsLoadError(null);
       setJobsData(cached.data.jobs);
@@ -166,12 +167,12 @@ export function useJobs(initialClient = null) {
 
     // 2. Await in-flight background prefetch if currently running
     if (!bypassCache && tabName === "All" && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`jobs_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`jobs_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
           if (latestJobsReqIdRef.current !== reqId) return;
-          const fresh = getCachedClientData(client.clientSheetId, cacheKey);
+          const fresh = getCachedClientData(cid, cacheKey);
           if (fresh?.data?.jobs) {
             setJobsData(fresh.data.jobs);
             if (fresh.data.productLines) setProductLines(fresh.data.productLines);
@@ -203,7 +204,13 @@ export function useJobs(initialClient = null) {
       const doFetch = async () => {
         const res = await fetch("/api/triage", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_all_client_jobs", clientSheetId: client.clientSheetId, tabName, bypassCache }),
+          body: JSON.stringify({
+            action: "get_all_client_jobs",
+            clientId: cid,
+            clientName: client?.clientName || "",
+            tabName,
+            bypassCache,
+          }),
         });
         const rawText = await res.text();
         let d;
@@ -216,12 +223,12 @@ export function useJobs(initialClient = null) {
           throw new Error(d?.error || `Failed to load jobs (HTTP ${res.status}).`);
         }
         if (d.success) {
-          setCachedClientData(client.clientSheetId, cacheKey, d, fetchEpoch);
+          setCachedClientData(cid, cacheKey, d, fetchEpoch);
         }
         return d;
       };
       const data = (!bypassCache && tabName === "All" && typeof safeFetchOnce === "function")
-        ? await safeFetchOnce(`jobs_${cleanId}`, doFetch, true)
+        ? await safeFetchOnce(`jobs_${cid}`, doFetch, true)
         : await doFetch();
       if (latestJobsReqIdRef.current !== reqId) return;
       if (data?.success) {
@@ -240,7 +247,7 @@ export function useJobs(initialClient = null) {
         if (data.externalSheetLinkingEnabled !== undefined) setExternalSheetLinkingEnabled(Boolean(data.externalSheetLinkingEnabled));
         else setExternalSheetLinkingEnabled(false);
         setJobsLastUpdatedAt(Date.now());
-        setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
+        setCachedClientData(cid, cacheKey, data, fetchEpoch);
       }
     } catch (e) {
       if (latestJobsReqIdRef.current !== reqId) return;
@@ -249,7 +256,7 @@ export function useJobs(initialClient = null) {
     } finally {
       if (latestJobsReqIdRef.current === reqId) setJobsLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce]);
+  }, [resolveClientCacheKey, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, safeFetchOnce]);
 
   return {
     jobsClient, setJobsClient,

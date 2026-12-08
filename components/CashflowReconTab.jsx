@@ -4386,7 +4386,7 @@ export default function CashflowReconTab({
                                           border: "1px solid #e2e8f0",
                                           overflow: "hidden"
                                         }}>
-                                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px" }}>
+                                          <table data-sum-currency="£" data-sum-thousands="," data-sum-decimals="2" style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px" }}>
                                             <thead>
                                               <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #e2e8f0" }}>
                                                 <th style={{ textAlign: "left", padding: "6px 12px", fontWeight: "600", color: "#475569" }}>Element</th>
@@ -4413,19 +4413,23 @@ export default function CashflowReconTab({
                                                       <div>{item.label}</div>
                                                       {item.subLabel && <div style={{ fontSize: "10px", color: "#94a3b8" }}>{item.subLabel}</div>}
                                                     </td>
-                                                    <td style={{ padding: "7px 12px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#1e293b" }}>
+                                                    <td data-sum-key={`recon_sal:${item.key}:pulse`} data-sum-value={item.pulse} style={{ padding: "7px 12px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#1e293b" }}>
                                                       {formatGBP(item.pulse)}
                                                     </td>
-                                                    <td style={{ padding: "7px 12px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#1e293b" }}>
+                                                    <td data-sum-key={`recon_sal:${item.key}:tx`} data-sum-value={item.tx} style={{ padding: "7px 12px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#1e293b" }}>
                                                       {formatGBP(item.tx)}
                                                     </td>
-                                                    <td style={{
-                                                      padding: "7px 12px",
-                                                      textAlign: "right",
-                                                      fontVariantNumeric: "tabular-nums",
-                                                      fontWeight: "600",
-                                                      color: isMatch || isZeroBoth ? "#16a34a" : (item.diff < 0 ? "#dc2626" : "#2563eb")
-                                                    }}>
+                                                    <td
+                                                      data-sum-key={`recon_sal:${item.key}:diff`}
+                                                      data-sum-value={item.diff}
+                                                      style={{
+                                                        padding: "7px 12px",
+                                                        textAlign: "right",
+                                                        fontVariantNumeric: "tabular-nums",
+                                                        fontWeight: "600",
+                                                        color: isMatch || isZeroBoth ? "#16a34a" : (item.diff < 0 ? "#dc2626" : "#2563eb")
+                                                      }}
+                                                    >
                                                       {formatGBP(item.diff)}
                                                     </td>
                                                     <td style={{ padding: "7px 12px", textAlign: "center" }}>
@@ -4485,7 +4489,7 @@ export default function CashflowReconTab({
 
                                           {staffBreakdownOpen && (
                                             <div style={{ background: "#ffffff", borderRadius: "6px", border: "1px solid #e2e8f0", overflow: "hidden", marginBottom: "12px" }}>
-                                              <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px" }}>
+                                              <table data-sum-currency="£" data-sum-thousands="," data-sum-decimals="2" style={{ width: "100%", borderCollapse: "collapse", fontSize: "11px" }}>
                                                 <thead>
                                                   <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
                                                     <th style={{ textAlign: "left", padding: "6px 10px", fontWeight: "600", color: "#475569" }}>Staff member</th>
@@ -4507,21 +4511,27 @@ export default function CashflowReconTab({
                                                           )}
                                                         </td>
                                                         <td
+                                                          data-sum-key={`recon_staff:${idx}:exp`}
+                                                          data-sum-value={s.expectedNet}
                                                           style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155" }}
                                                           title={`Gross: £${s.gross.toFixed(2)} - PAYE: £${s.paye.toFixed(2)} - Ee NICs: £${s.eeNics.toFixed(2)} - Pension: £${s.eePension.toFixed(2)} - Student Loan: £${s.studLoan.toFixed(2)}`}
                                                         >
                                                           {formatGBP(s.expectedNet)}
                                                         </td>
-                                                        <td style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155" }}>
+                                                        <td data-sum-key={`recon_staff:${idx}:bank`} data-sum-value={s.bankPaid} style={{ padding: "6px 10px", textAlign: "right", fontVariantNumeric: "tabular-nums", color: "#334155" }}>
                                                           {formatGBP(s.bankPaid)}
                                                         </td>
-                                                        <td style={{
-                                                          padding: "6px 10px",
-                                                          textAlign: "right",
-                                                          fontVariantNumeric: "tabular-nums",
-                                                          fontWeight: "600",
-                                                          color: isMatch ? "#16a34a" : (s.diff < 0 ? "#dc2626" : "#2563eb")
-                                                        }}>
+                                                        <td
+                                                          data-sum-key={`recon_staff:${idx}:diff`}
+                                                          data-sum-value={s.diff}
+                                                          style={{
+                                                            padding: "6px 10px",
+                                                            textAlign: "right",
+                                                            fontVariantNumeric: "tabular-nums",
+                                                            fontWeight: "600",
+                                                            color: isMatch ? "#16a34a" : (s.diff < 0 ? "#dc2626" : "#2563eb")
+                                                          }}
+                                                        >
                                                           {formatGBP(s.diff)}
                                                         </td>
                                                         <td style={{ padding: "6px 10px", textAlign: "center" }}>

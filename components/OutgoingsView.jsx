@@ -4502,6 +4502,7 @@ export default function OutgoingsView({
                             {/* Bottom-right Drag Fill Handle on Active Cell */}
                             {isActive && canEditContractors && (
                               <div
+                                data-pma-sum-ignore="true"
                                 onMouseDown={(e) => handleContractorDragFillMouseDown(e, contractor, m, rowIdx, monthIdx)}
                                 style={{
                                   position: "absolute",

@@ -25,6 +25,7 @@ export default function CellNoteIndicator({
 
   return (
     <div
+      data-pma-sum-ignore="true"
       onMouseEnter={() => setIsHovered(true)}
       onMouseLeave={() => setIsHovered(false)}
       onClick={(e) => {

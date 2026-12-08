@@ -2,7 +2,8 @@ import { useState, useRef, useCallback, useEffect } from "react";
 import { useAppGlobals } from "./useAppGlobals";
 
 export function useInvoices(assignedAppIds, initialClient = null) {
-  const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const getClientKey = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
 
   const [invoicesClient, setInvoicesClient] = useState(initialClient);
   const latestInboxReqIdRef = useRef(0);
@@ -24,9 +25,9 @@ export function useInvoices(assignedAppIds, initialClient = null) {
   }, [assignedAppIds, invoicesClient, initialClient]);
 
   const [invoicesInbox, setInvoicesInbox] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "invoices_inbox");
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "invoices_inbox");
       if (cached?.data?.inbox) {
         const cName = initialClient.clientName ? String(initialClient.clientName).trim().toLowerCase() : "";
         return (cached.data.inbox || []).filter(inv => {
@@ -47,9 +48,9 @@ export function useInvoices(assignedAppIds, initialClient = null) {
   });
   const [invoicesInboxLoading, setInvoicesInboxLoading] = useState(() => {
     if (initialClient) {
-      if (!initialClient.clientSheetId) return true;
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "invoices_inbox");
+      const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+      if (!cid) return true;
+      const cached = getCachedClientData(cid, "invoices_inbox");
       return !cached?.data?.inbox;
     }
     return false;
@@ -63,17 +64,17 @@ export function useInvoices(assignedAppIds, initialClient = null) {
   };
 
   const [invoicesJobs, setInvoicesJobs] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "invoice_jobs_active");
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "invoice_jobs_active");
       if (cached?.data?.jobs) return cached.data.jobs;
     }
     return null;
   });
   const [invoicesJobsLoading, setInvoicesJobsLoading] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "invoice_jobs_active");
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "invoice_jobs_active");
       return !cached?.data?.jobs;
     }
     return false;
@@ -83,9 +84,9 @@ export function useInvoices(assignedAppIds, initialClient = null) {
   const [invoicesEditSlot, setInvoicesEditSlot] = useState(null);
   const [invoicesNewJob, setInvoicesNewJob] = useState(null);
   const [hasAccountingIntegration, setHasAccountingIntegration] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "invoice_jobs_active");
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "invoice_jobs_active");
       if (cached?.data?.hasAccountingIntegration !== undefined) return Boolean(cached.data.hasAccountingIntegration);
       if (initialClient.hasAccountingIntegration !== undefined) return Boolean(initialClient.hasAccountingIntegration);
     }
@@ -99,12 +100,12 @@ export function useInvoices(assignedAppIds, initialClient = null) {
   }, [invoicesClient]);
 
   const loadInvoicesInbox = useCallback(async (client, bypassCache = false, silent = false, backgroundRefresh = false) => {
-    if (!client?.clientSheetId) return;
+    const cid = getClientKey(client);
+    if (!cid) return;
     const reqId = ++latestInboxReqIdRef.current;
     const cacheKey = "invoices_inbox";
-    const cleanMasterId = client.masterSheetId ? (cleanSheetId ? cleanSheetId(client.masterSheetId) : String(client.masterSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1")) : null;
 
-    const cached = (!bypassCache && (!silent || backgroundRefresh)) ? getCachedClientData(client.clientSheetId, cacheKey) : null;
+    const cached = (!bypassCache && (!silent || backgroundRefresh)) ? getCachedClientData(cid, cacheKey) : null;
     if (cached?.data?.inbox) {
       const pruned = (cached.data.inbox || []).filter(inv => !isInvoiceAssigned(inv.invoiceNo, client));
       setInvoicesInbox(pruned);
@@ -114,13 +115,13 @@ export function useInvoices(assignedAppIds, initialClient = null) {
       setInvoicesInboxLoading(true);
     }
 
-    if (!bypassCache && !silent && cleanMasterId && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`inv_inbox_${cleanMasterId}`);
+    if (!bypassCache && !silent && typeof getInFlightPrefetch === "function") {
+      const inFlight = getInFlightPrefetch(`inv_inbox_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
           if (latestInboxReqIdRef.current !== reqId) return;
-          const fresh = getCachedClientData(client.clientSheetId, cacheKey);
+          const fresh = getCachedClientData(cid, cacheKey);
           if (fresh?.data?.inbox) {
             setInvoicesInbox((fresh.data.inbox || []).filter(inv => !isInvoiceAssigned(inv.invoiceNo, client)));
             setInvoicesInboxLoading(false);
@@ -135,12 +136,12 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     try {
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_invoices_inbox", clientSheetId: client.clientSheetId, masterSheetId: client.masterSheetId, bypassCache: requestBypassCache }),
+        body: JSON.stringify({ action: "get_invoices_inbox", clientId: cid, clientName: client?.clientName || "", bypassCache: requestBypassCache }),
       });
       const data = await res.json();
       if (latestInboxReqIdRef.current !== reqId) return;
       if (data.success) {
-        setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
+        setCachedClientData(cid, cacheKey, data, fetchEpoch);
         const pruned = (data.inbox || []).filter(inv => !isInvoiceAssigned(inv.invoiceNo, client));
         setInvoicesInbox(pruned);
       }
@@ -150,10 +151,11 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     } finally {
       if (!silent && latestInboxReqIdRef.current === reqId) setInvoicesInboxLoading(false);
     }
-  }, [isInvoiceAssigned, cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
+  }, [isInvoiceAssigned, getClientKey, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 
   const loadInvoicesJobs = useCallback(async (client, showAll, silent = false, bypassCache = false) => {
-    if (!client?.clientSheetId) return;
+    const cid = getClientKey(client);
+    if (!cid) return;
     const reqId = ++latestJobsReqIdRef.current;
 
     if (client.hasAccountingIntegration !== undefined) {
@@ -161,9 +163,8 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     }
 
     const cacheKey = showAll ? "invoice_jobs_all" : "invoice_jobs_active";
-    const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : String(client.clientSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
 
-    const cached = (!bypassCache && !silent) ? getCachedClientData(client.clientSheetId, cacheKey) : null;
+    const cached = (!bypassCache && !silent) ? getCachedClientData(cid, cacheKey) : null;
     if (cached?.data?.jobs) {
       setInvoicesJobs(cached.data.jobs);
       if (cached.data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(cached.data.hasAccountingIntegration));
@@ -175,12 +176,12 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     }
 
     if (!bypassCache && !showAll && !silent && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`inv_jobs_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`inv_jobs_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
           if (latestJobsReqIdRef.current !== reqId) return;
-          const fresh = getCachedClientData(client.clientSheetId, cacheKey);
+          const fresh = getCachedClientData(cid, cacheKey);
           if (fresh?.data?.jobs) {
             setInvoicesJobs(fresh.data.jobs);
             if (fresh.data.hasAccountingIntegration !== undefined) setHasAccountingIntegration(Boolean(fresh.data.hasAccountingIntegration));
@@ -196,12 +197,12 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     try {
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_invoice_jobs", clientSheetId: client.clientSheetId, showAll: !!showAll, bypassCache }),
+        body: JSON.stringify({ action: "get_invoice_jobs", clientId: cid, clientName: client?.clientName || "", showAll: !!showAll, bypassCache }),
       });
       const data = await res.json();
       if (latestJobsReqIdRef.current !== reqId) return;
       if (data.success) {
-        setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
+        setCachedClientData(cid, cacheKey, data, fetchEpoch);
         setInvoicesJobs(data.jobs);
         if (data.hasAccountingIntegration !== undefined) {
           setHasAccountingIntegration(Boolean(data.hasAccountingIntegration));
@@ -215,7 +216,7 @@ export function useInvoices(assignedAppIds, initialClient = null) {
     } finally {
       if (!silent && latestJobsReqIdRef.current === reqId) setInvoicesJobsLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
+  }, [getClientKey, getCachedClientData, setCachedClientData, getCacheEpoch, getInFlightPrefetch]);
 
   return {
     invoicesClient, setInvoicesClient,

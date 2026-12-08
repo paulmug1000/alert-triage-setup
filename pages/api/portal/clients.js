@@ -1,6 +1,7 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
 import { getCanonicalAcSheetId, matchesClientName, isPulseOnlyUser, canAccessPma, installSheetIdBoundary } from "../../../services/userPermissions.js";
+import { isSysAdminUser } from "../../../services/sheetTokenService.js";
 import { getClientSetupStatusForPortal } from "../../../services/setupService.js";
 import { getSupabaseAdmin, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { memoryCache } from "../../../services/cacheService.js";
@@ -226,15 +227,16 @@ export default async function handler(req, res) {
     }
 
     const staffCanAccessPma = canAccessPma(sessionUser);
-    const hideMasterId = isPulseOnlyUser(sessionUser);
+    const sysAdmin = isSysAdminUser(sessionUser);
+    const hideSheetIds = !sysAdmin || isPulseOnlyUser(sessionUser);
     const safeClients = authorizedClients.map((c, idx) => {
       const { _metaSetupMode, _metaPulseLive, ...cleanClient } = c;
       const rawSetupMode = Boolean(setupFlags[idx]?.setupMode);
       const pulseLive = setupFlags[idx] ? Boolean(setupFlags[idx].pulseLive) : !rawSetupMode;
       const setupMode = staffCanAccessPma ? rawSetupMode : (rawSetupMode && !pulseLive);
       const setupStatus = setupStatuses[idx] || null;
-      return hideMasterId
-        ? { clientId: cleanClient.clientId, clientName: cleanClient.clientName, clientSheetId: cleanClient.clientSheetId, setupMode, pulseLive, ...(setupStatus ? { setupStatus } : {}) }
+      return hideSheetIds
+        ? { clientId: cleanClient.clientId, clientName: cleanClient.clientName, setupMode, pulseLive, ...(setupStatus ? { setupStatus } : {}) }
         : { ...cleanClient, setupMode, pulseLive, ...(setupStatus ? { setupStatus } : {}) };
     });
 

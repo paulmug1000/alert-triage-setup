@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-export function useOverview(automationCommanderSheetId) {
+export function useOverview() {
   const [overviewData, setOverviewData] = useState([]);
   const [overviewLoading, setOverviewLoading] = useState(false);
 
@@ -10,7 +10,7 @@ export function useOverview(automationCommanderSheetId) {
       const response = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_overview", automationCommanderSheetId }),
+        body: JSON.stringify({ action: "get_overview" }),
       });
       const data = await response.json();
       if (data.success) setOverviewData(data.clients || []);

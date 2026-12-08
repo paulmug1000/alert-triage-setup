@@ -1,3 +1,12 @@
+/**
+ * Legacy Sheet ID Opaque Token Service (`ws_...`)
+ *
+ * DEPRECATION NOTICE (Phase 11 Stage 7C):
+ * All core Pulse Portal and PMA views/APIs have cut over to PostgreSQL `clients.id`
+ * UUIDs (`clientId`). `ws_...` tokens remain ONLY as backwards-compatible /
+ * defense-in-depth middleware for Admin-only Sheet Bridge routes (`Rule 17`) and
+ * should NOT be introduced into new routes or React components.
+ */
 import crypto from "crypto";
 
 const ALGORITHM = "aes-256-gcm";

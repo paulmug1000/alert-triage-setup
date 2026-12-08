@@ -231,29 +231,36 @@ export async function logPrecomputeRun(sheets, automationCommanderSheetId, { cli
 export async function readPrecomputeLog(sheets, automationCommanderSheetId, limit = 20) {
   try {
     await ensurePrecomputeLogTab(sheets, automationCommanderSheetId);
-    const resp = await sheets.spreadsheets.values.get({
-      spreadsheetId: automationCommanderSheetId,
-      range: `${PRECOMPUTE_LOG_TAB}!A:G`,
-    });
+    const resp = await withRetry(() =>
+      sheets.spreadsheets.values.get({
+        spreadsheetId: automationCommanderSheetId,
+        range: `${PRECOMPUTE_LOG_TAB}!A:G`,
+      })
+    );
     const rows = resp.data.values || [];
     if (rows.length < 2) return [];
-    return rows.slice(1).map(row => {
-      let isOldFormat = false;
-      try { if (row[5] && (row[5].startsWith("[") || row[5].startsWith("{"))) isOldFormat = true; } catch (e) { }
+    const safeLimit = Math.max(1, Math.min(500, parseInt(limit, 10) || 20));
+    return rows
+      .slice(1)
+      .slice(-safeLimit)
+      .reverse()
+      .map(row => {
+        let isOldFormat = false;
+        try { if (row[5] && (row[5].startsWith("[") || row[5].startsWith("{"))) isOldFormat = true; } catch (e) { }
 
-      let clientDetail = [];
-      try { clientDetail = JSON.parse(isOldFormat ? (row[5] || "[]") : (row[6] || "[]")); } catch (e) { }
+        let clientDetail = [];
+        try { clientDetail = JSON.parse(isOldFormat ? (row[5] || "[]") : (row[6] || "[]")); } catch (e) { }
 
-      return {
-        runAt: row[0] || "",
-        clientsWithFlags: parseInt(row[1]) || 0,
-        totalAlerts: parseInt(row[2]) || 0,
-        noActionCount: parseInt(row[3]) || 0,
-        analysisCount: parseInt(row[4]) || 0,
-        proactiveCount: isOldFormat ? 0 : (parseInt(row[5]) || 0),
-        clientDetail,
-      };
-    }).reverse().slice(0, limit);
+        return {
+          runAt: row[0] || "",
+          clientsWithFlags: parseInt(row[1]) || 0,
+          totalAlerts: parseInt(row[2]) || 0,
+          noActionCount: parseInt(row[3]) || 0,
+          analysisCount: parseInt(row[4]) || 0,
+          proactiveCount: isOldFormat ? 0 : (parseInt(row[5]) || 0),
+          clientDetail,
+        };
+      });
   } catch (err) {
     console.log(`⚠️ Could not read ${PRECOMPUTE_LOG_TAB}: ${err.message}`);
     return [];

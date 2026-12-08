@@ -64,6 +64,15 @@ const GLOBAL_STYLES = `
       padding: 16px 16px 48px !important;
     }
   }
+  body.pma-quick-sum-dragging,
+  body.pma-quick-sum-dragging * {
+    user-select: none !important;
+    -webkit-user-select: none !important;
+  }
+  td[data-pma-sum-selected="true"] {
+    background-image: linear-gradient(rgba(37, 99, 235, 0.16), rgba(37, 99, 235, 0.16)) !important;
+    box-shadow: inset 0 0 0 1.5px #2563eb !important;
+  }
 
   /* Top Navigation Bar */
   .pma-topbar {

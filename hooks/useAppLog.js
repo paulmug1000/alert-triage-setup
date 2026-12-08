@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-export function useAppLog(automationCommanderSheetId) {
+export function useAppLog() {
   const [appLogData, setAppLogData] = useState([]);
   const [appLogLoading, setAppLogLoading] = useState(false);
   const [appLogLoadedAt, setAppLogLoadedAt] = useState(0);
@@ -11,7 +11,7 @@ export function useAppLog(automationCommanderSheetId) {
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_app_log", automationCommanderSheetId }),
+        body: JSON.stringify({ action: "get_app_log" }),
       });
       const data = await res.json();
       if (data.success) {

@@ -1654,7 +1654,11 @@ export default function SalariesView({
         <td style={{ position: "relative", padding: "5px 5px", color: "#475569", whiteSpace: "normal", wordBreak: "break-word", lineHeight: 1.25, maxWidth: "105px", minWidth: "68px" }}>
           {emp.role || "-"}
         </td>
-        <td style={{ position: "relative", padding: "5px 4px", textAlign: "right", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap" }}>
+        <td
+          data-sum-key={emp.fteSalary ? `sal_emp_fte:${getEmpKey(emp, emp.index)}` : undefined}
+          data-sum-value={emp.fteSalary ? parseNum(emp.fteSalary) : undefined}
+          style={{ position: "relative", padding: "5px 4px", textAlign: "right", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap" }}
+        >
           {emp.fteSalary ? formatCurrency(emp.fteSalary) : "-"}
         </td>
         <td style={{ position: "relative", padding: "5px 3px", textAlign: "center", color: "#475569", whiteSpace: "nowrap" }}>
@@ -2032,7 +2036,11 @@ export default function SalariesView({
 
               {/* Employees Table Container */}
               <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "680px", flex: 1 }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "left" }}>
+                <table
+                  data-sum-currency={monthCurrencySym}
+                  data-sum-thousands={monthCurrencySym === "€" ? "." : ","}
+                  style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "left" }}
+                >
                   <thead>
                     <tr style={{ background: "#f1f5f9", position: "sticky", top: 0, zIndex: 10, borderBottom: "1px solid #cbd5e1" }}>
                       <th style={{ padding: "6px 4px", fontWeight: 700, color: "#475569", width: "24px" }}>#</th>
@@ -2833,7 +2841,12 @@ export default function SalariesView({
 
               {/* Amounts Table Container */}
               <div style={{ overflowX: "auto", overflowY: "auto", maxHeight: "420px" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right" }}>
+                <table
+                  data-sum-currency={monthCurrencySym}
+                  data-sum-thousands={monthCurrencySym === "€" ? "." : ","}
+                  data-sum-decimals="2"
+                  style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right" }}
+                >
                   <thead>
                     <tr style={{ background: "#f1f5f9", position: "sticky", top: 0, zIndex: 10, borderBottom: "1px solid #cbd5e1" }}>
                       <th style={{ padding: "8px 10px", textAlign: "left", fontWeight: 700, color: "#475569" }}>Employee</th>
@@ -2913,16 +2926,16 @@ export default function SalariesView({
                                   </span>
                                 )}
                               </td>
-                              <td style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap" }}>
+                              <td data-sum-key={`sal_mm:${rowKey}:salary`} data-sum-value={parseNum(ea.salary)} style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap" }}>
                                 {ea.salary}
                               </td>
-                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.eeNic}</td>
-                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.erNic}</td>
-                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.studentLoan}</td>
-                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.eePension}</td>
-                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.erPension}</td>
-                              <td style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.paye}</td>
-                              <td style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                              <td data-sum-key={`sal_mm:${rowKey}:eeNic`} data-sum-value={parseNum(ea.eeNic)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.eeNic}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:erNic`} data-sum-value={parseNum(ea.erNic)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.erNic}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:studentLoan`} data-sum-value={parseNum(ea.studentLoan)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.studentLoan}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:eePension`} data-sum-value={parseNum(ea.eePension)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.eePension}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:erPension`} data-sum-value={parseNum(ea.erPension)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.erPension}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:paye`} data-sum-value={parseNum(ea.paye)} style={{ padding: "6px 8px", color: "#475569", whiteSpace: "nowrap" }}>{ea.paye}</td>
+                              <td data-sum-key={`sal_mm:${rowKey}:netPayment`} data-sum-value={parseNum(ea.netPayment)} style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                                 {ea.netPayment}
                               </td>
                               <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
@@ -2980,14 +2993,14 @@ export default function SalariesView({
                                       </td>
                                       {item.hasAmounts ? (
                                         <>
-                                          <td style={{ padding: "4px 8px", color: "#1e293b", fontWeight: 600, whiteSpace: "nowrap" }}>{item.salary}</td>
-                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.eeNic}</td>
-                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.erNic}</td>
-                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.studentLoan}</td>
-                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.eePension}</td>
-                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.erPension}</td>
-                                          <td style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.paye}</td>
-                                          <td style={{ padding: "4px 8px", color: "#1e293b", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:salary`} data-sum-value={parseNum(item.salary)} style={{ padding: "4px 8px", color: "#1e293b", fontWeight: 600, whiteSpace: "nowrap" }}>{item.salary}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:eeNic`} data-sum-value={parseNum(item.eeNic)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.eeNic}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:erNic`} data-sum-value={parseNum(item.erNic)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.erNic}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:studentLoan`} data-sum-value={parseNum(item.studentLoan)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.studentLoan}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:eePension`} data-sum-value={parseNum(item.eePension)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.eePension}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:erPension`} data-sum-value={parseNum(item.erPension)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.erPension}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:paye`} data-sum-value={parseNum(item.paye)} style={{ padding: "4px 8px", color: "#64748b", whiteSpace: "nowrap" }}>{item.paye}</td>
+                                          <td data-sum-key={`sal_sub:${rowKey}:${item.monthIndex}:netPayment`} data-sum-value={parseNum(item.netPayment)} style={{ padding: "4px 8px", color: "#1e293b", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                                             {item.netPayment}
                                           </td>
                                           <td style={{ padding: "4px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
@@ -3091,6 +3104,8 @@ export default function SalariesView({
                               {ea.name}
                             </td>
                             <td
+                              data-sum-key={`sal_1m:${rowKey}:salary`}
+                              data-sum-value={parseNum(ea.salary)}
                               onClick={() => {
                                 if (canEditActualRow && !savingActuals) {
                                   openEditActualsModal(rowKey, 0);
@@ -3166,6 +3181,8 @@ export default function SalariesView({
                               return (
                                 <td
                                   key={fIdx}
+                                  data-sum-key={`sal_1m:${rowKey}:f_${fIdx}`}
+                                  data-sum-value={parseNum(fVal)}
                                   onClick={() => {
                                     if (canEditActualRow && !savingActuals) {
                                       openEditActualsModal(rowKey, fIdx);
@@ -3195,7 +3212,11 @@ export default function SalariesView({
                                 </td>
                               );
                             })}
-                            <td style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                            <td
+                              data-sum-key={`sal_1m:${rowKey}:netPayment`}
+                              data-sum-value={parseNum(empNetPayment)}
+                              style={{ padding: "6px 8px", color: "#0f172a", fontWeight: 600, whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}
+                            >
                               {empNetPayment}
                             </td>
                             <td style={{ padding: "6px 8px", textAlign: "center", whiteSpace: "nowrap" }}>
@@ -3295,11 +3316,11 @@ export default function SalariesView({
                     <tr style={{ fontWeight: 700, color: "#0f172a" }}>
                       <td style={{ padding: "8px 10px", textAlign: "left" }}>Total (all)</td>
                       {displayedPeriod?.colTotals?.all.map((val, idx) => (
-                        <td key={"tot_all_" + idx} style={{ padding: "8px 8px" }}>
+                        <td key={"tot_all_" + idx} data-sum-key={`sal_tot:all:${idx}`} data-sum-value={parseNum(val)} style={{ padding: "8px 8px" }}>
                           {val}
                         </td>
                       ))}
-                      <td style={{ padding: "8px 8px", color: "#a21caf", background: "#fdf4ff", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                      <td data-sum-key="sal_tot:all:net" data-sum-value={parseNum(getTotalNetPayment("all"))} style={{ padding: "8px 8px", color: "#a21caf", background: "#fdf4ff", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                         {getTotalNetPayment("all")}
                       </td>
                       <td></td>
@@ -3308,11 +3329,11 @@ export default function SalariesView({
                     <tr style={{ color: "#166534", fontWeight: 600 }}>
                       <td style={{ padding: "6px 10px", textAlign: "left" }}>Total (delivery)</td>
                       {displayedPeriod?.colTotals?.delivery.map((val, idx) => (
-                        <td key={"tot_del_" + idx} style={{ padding: "6px 8px" }}>
+                        <td key={"tot_del_" + idx} data-sum-key={`sal_tot:del:${idx}`} data-sum-value={parseNum(val)} style={{ padding: "6px 8px" }}>
                           {val}
                         </td>
                       ))}
-                      <td style={{ padding: "6px 8px", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                      <td data-sum-key="sal_tot:del:net" data-sum-value={parseNum(getTotalNetPayment("delivery"))} style={{ padding: "6px 8px", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                         {getTotalNetPayment("delivery")}
                       </td>
                       <td></td>
@@ -3321,11 +3342,11 @@ export default function SalariesView({
                     <tr style={{ color: "#475569", fontWeight: 600 }}>
                       <td style={{ padding: "6px 10px", textAlign: "left" }}>Total (non-delivery)</td>
                       {displayedPeriod?.colTotals?.nonDelivery.map((val, idx) => (
-                        <td key={"tot_nondel_" + idx} style={{ padding: "6px 8px" }}>
+                        <td key={"tot_nondel_" + idx} data-sum-key={`sal_tot:nondel:${idx}`} data-sum-value={parseNum(val)} style={{ padding: "6px 8px" }}>
                           {val}
                         </td>
                       ))}
-                      <td style={{ padding: "6px 8px", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
+                      <td data-sum-key="sal_tot:nondel:net" data-sum-value={parseNum(getTotalNetPayment("nonDelivery"))} style={{ padding: "6px 8px", whiteSpace: "nowrap", borderLeft: "1px solid #e2e8f0" }}>
                         {getTotalNetPayment("nonDelivery")}
                       </td>
                       <td></td>
@@ -3669,7 +3690,10 @@ export default function SalariesView({
 
               {/* Full Financial Year Table */}
               <div style={{ overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right" }}>
+                <table
+                  data-sum-currency={detectDividendCurrencySymbol(salariesData?.dividends)}
+                  style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right" }}
+                >
                   <thead>
                     <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
                       <th style={{ padding: "9px 12px", textAlign: "left", fontWeight: 700, color: "#475569", minWidth: "220px" }}>
@@ -3769,6 +3793,8 @@ export default function SalariesView({
                             return (
                               <td
                                 key={mk}
+                                data-sum-key={`div:${currentFy.id}:${sheetRow}:${mk}`}
+                                data-sum-value={parseNum(m.value)}
                                 onClick={() => {
                                   if (suppressDividendClickRef.current) return;
                                   if (canEditDividends) {
@@ -3839,6 +3865,7 @@ export default function SalariesView({
                                 {isDragTarget ? dividendDragState.sourceValue : m.value}
                                 {showHandle && (
                                   <div
+                                    data-pma-sum-ignore="true"
                                     onMouseDown={(e) => {
                                       e.preventDefault();
                                       e.stopPropagation();
@@ -3872,6 +3899,8 @@ export default function SalariesView({
                             );
                           })}
                           <td
+                            data-sum-key={`div_tot:${currentFy.id}:${sheetRow}`}
+                            data-sum-value={parseNum(row.total)}
                             style={{
                               padding: "9px 12px",
                               fontWeight: 800,
@@ -3885,6 +3914,8 @@ export default function SalariesView({
                           </td>
                           {isMultiMonth && dividendsSelected && (
                             <td
+                              data-sum-key={`div_sel:${currentFy.id}:${sheetRow}`}
+                              data-sum-value={parseNum(sheetRow === 119 ? dividendsSelected.row119Total : dividendsSelected.row118Total)}
                               style={{
                                 padding: "9px 12px",
                                 fontWeight: 800,
@@ -3933,17 +3964,25 @@ export default function SalariesView({
                         return (
                           <td
                             key={"del_div_" + idx}
+                            data-sum-key={`div_del:${currentFy.id}:${idx}`}
+                            data-sum-value={parseNum(m.value)}
                             style={{ padding: "6px 10px", background: isDivMonthSelected ? "#eff6ff" : "#f8fafc" }}
                           >
                             {m.value}
                           </td>
                         );
                       })}
-                      <td style={{ padding: "6px 12px", fontWeight: 700, background: "#f8fafc", color: "#334155" }}>
+                      <td
+                        data-sum-key={`div_del_tot:${currentFy.id}`}
+                        data-sum-value={parseNum(currentFy.totalsDelivery.total)}
+                        style={{ padding: "6px 12px", fontWeight: 700, background: "#f8fafc", color: "#334155" }}
+                      >
                         {currentFy.totalsDelivery.total}
                       </td>
                       {isMultiMonth && dividendsSelected && (
                         <td
+                          data-sum-key={`div_del_sel:${currentFy.id}`}
+                          data-sum-value={parseNum(dividendsSelected.deliveryTotal)}
                           style={{
                             padding: "6px 12px",
                             fontWeight: 700,
@@ -3979,17 +4018,25 @@ export default function SalariesView({
                         return (
                           <td
                             key={"nondel_div_" + idx}
+                            data-sum-key={`div_nondel:${currentFy.id}:${idx}`}
+                            data-sum-value={parseNum(m.value)}
                             style={{ padding: "6px 10px", background: isDivMonthSelected ? "#eff6ff" : "#f8fafc" }}
                           >
                             {m.value}
                           </td>
                         );
                       })}
-                      <td style={{ padding: "6px 12px", fontWeight: 700, background: "#f8fafc", color: "#334155" }}>
+                      <td
+                        data-sum-key={`div_nondel_tot:${currentFy.id}`}
+                        data-sum-value={parseNum(currentFy.totalsNonDelivery.total)}
+                        style={{ padding: "6px 12px", fontWeight: 700, background: "#f8fafc", color: "#334155" }}
+                      >
                         {currentFy.totalsNonDelivery.total}
                       </td>
                       {isMultiMonth && dividendsSelected && (
                         <td
+                          data-sum-key={`div_nondel_sel:${currentFy.id}`}
+                          data-sum-value={parseNum(dividendsSelected.nonDeliveryTotal)}
                           style={{
                             padding: "6px 12px",
                             fontWeight: 700,

@@ -35,6 +35,7 @@ import {
   handleSyncAllMasterScriptSecrets, handleResolveCrmSyncBlock, handleResolveCrmDataCorrection
 } from "../../services/systemConfig";
 import {
+  getAllClients,
   handleGetAllClients, handleGetAssignedExpenses, handleMarkExpenseAssigned,
   handlePruneAssignedExpenses, handleRemoveAssignedExpense, handleGetOutgoingsInbox, handleGetInvoicesInbox, handleGetInvoiceDetails, handleGetExpenseDetails,
   handleCreateOutgoingsVendor, handleUpdateOutgoingsVendor, handleGetOutgoings, handleGetDirectCostsJobs,
@@ -397,6 +398,7 @@ export default async function handler(req, res) {
         const scopeList = PMA_MUTATION_SCOPES[action];
         const rawCId = req.body?.clientSheetId || req.body?.payrollClientSheetId || "";
         const rawMId = req.body?.masterSheetId || req.body?.timeMasterSheetId || "";
+        const fallbackClientUuid = isUuidString(String(req.body?.clientId || "").trim()) ? String(req.body.clientId).trim() : "";
         const fallbackClientName = req.body?.clientName || "";
         let invPromise;
         if (rawCId || rawMId) {
@@ -404,9 +406,11 @@ export default async function handler(req, res) {
           invPromise = invalidatePmaClientCache(rawCId, rawMId, scopeList).catch((err) => {
             console.warn(`[PMA Invalidation] Error for ${action}:`, err?.message);
           });
-        } else if (fallbackClientName) {
+        } else if (fallbackClientUuid || fallbackClientName) {
           invPromise = (async () => {
-            const supaCtx = await resolveSupabaseSheetContext({ clientName: fallbackClientName }).catch(() => null);
+            const supaCtx = await resolveSupabaseSheetContext(
+              fallbackClientUuid ? { clientId: fallbackClientUuid } : { clientName: fallbackClientName }
+            ).catch(() => null);
             if (supaCtx && (supaCtx.clientSheetId || supaCtx.masterSheetId)) {
               await invalidatePmaClientCache(supaCtx.clientSheetId || "", supaCtx.masterSheetId || "", scopeList);
             }
@@ -718,7 +722,7 @@ export default async function handler(req, res) {
           b.timeMasterSheetId, q.timeMasterSheetId,
           b.sheetId, q.sheetId,
           b.clientId, q.clientId,
-          b.alert?.masterSheetId, b.alert?.masterId, b.alert?.reconId, b.alert?.clientSheetId, b.alert?.clientId
+          b.alert?.masterSheetId, b.alert?.masterId, b.alert?.reconId, b.alert?.clientSheetId, b.alert?.clientId, b.alert?.pulseClientId, b.alert?.clientUuid
         ].filter(Boolean);
 
         if (targetSheetIds.length > 0 || (targetClientClaim && !sessionUser.isAdmin)) {
@@ -733,21 +737,93 @@ export default async function handler(req, res) {
           }
         }
 
-        const reqClientUuid = String(b.clientId || q.clientId || "").trim();
-        if (reqClientUuid && isUuidString(reqClientUuid)) {
-          const byId = await resolveClientById(reqClientUuid, sheets).catch(() => null);
-          if (byId?.clientName) {
-            if (req.body && typeof req.body === "object") {
-              if (!req.body.clientName) req.body.clientName = byId.clientName;
-              if (!req.body.clientSheetId && byId.clientSheetId) req.body.clientSheetId = byId.clientSheetId;
-              if (!req.body.masterSheetId && byId.masterSheetId) req.body.masterSheetId = byId.masterSheetId;
-              if (!req.body.reconSheetId && byId.reconSheetId) req.body.reconSheetId = byId.reconSheetId;
+        const metaCacheByUuid = new Map();
+        const metaCacheByName = new Map();
+        let allClientsListCache = null;
+
+        const resolveClientMetaForHydration_ = async (rawUuid, rawName) => {
+          const cleanUuid = String(rawUuid || "").trim();
+          const cleanName = String(rawName || "").trim();
+          if (cleanUuid && isUuidString(cleanUuid)) {
+            if (metaCacheByUuid.has(cleanUuid)) return metaCacheByUuid.get(cleanUuid);
+            const resolved = await resolveClientById(cleanUuid, sheets).catch(() => null);
+            if (resolved) {
+              metaCacheByUuid.set(cleanUuid, resolved);
+              if (resolved.clientName) metaCacheByName.set(resolved.clientName.toLowerCase(), resolved);
             }
-            if (req.query && typeof req.query === "object") {
-              if (!req.query.clientName) req.query.clientName = byId.clientName;
-              if (!req.query.clientSheetId && byId.clientSheetId) req.query.clientSheetId = byId.clientSheetId;
-              if (!req.query.masterSheetId && byId.masterSheetId) req.query.masterSheetId = byId.masterSheetId;
-              if (!req.query.reconSheetId && byId.reconSheetId) req.query.reconSheetId = byId.reconSheetId;
+            return resolved;
+          }
+          if (cleanName && cleanName.toUpperCase() !== "ALL" && cleanName !== "Admin") {
+            const lower = cleanName.toLowerCase();
+            if (metaCacheByName.has(lower)) return metaCacheByName.get(lower);
+            const supaCtx = await resolveSupabaseSheetContext({ clientName: cleanName }).catch(() => null);
+            if (supaCtx?.clientId && (supaCtx.clientSheetId || supaCtx.masterSheetId)) {
+              const resolved = {
+                clientId: supaCtx.clientId,
+                clientName: supaCtx.clientName || cleanName,
+                clientSheetId: supaCtx.clientSheetId || "",
+                masterSheetId: supaCtx.masterSheetId || "",
+                reconSheetId: supaCtx.reconSheetId || "",
+              };
+              metaCacheByName.set(lower, resolved);
+              metaCacheByUuid.set(supaCtx.clientId, resolved);
+              return resolved;
+            }
+            if (!allClientsListCache) {
+              const resClients = await getAllClients(sheets, sessionUser, false, automationCommanderSheetId).catch(() => null);
+              allClientsListCache = Array.isArray(resClients?.clientsArray) ? resClients.clientsArray : [];
+            }
+            const found = allClientsListCache.find((c) => matchesClientName(c.clientName, cleanName)) || null;
+            if (found) {
+              metaCacheByName.set(lower, found);
+              if (found.clientId && isUuidString(found.clientId)) metaCacheByUuid.set(found.clientId, found);
+            }
+            return found;
+          }
+          return null;
+        };
+
+        const hydrateTopLevelTarget_ = (target, meta) => {
+          if (!target || typeof target !== "object" || !meta) return;
+          if (!target.clientId && meta.clientId && isUuidString(meta.clientId)) target.clientId = meta.clientId;
+          if (!target.clientName && meta.clientName) target.clientName = meta.clientName;
+          if (!target.clientSheetId && meta.clientSheetId) target.clientSheetId = meta.clientSheetId;
+          if (!target.masterSheetId && meta.masterSheetId) target.masterSheetId = meta.masterSheetId;
+          if (!target.masterId && meta.masterSheetId) target.masterId = meta.masterSheetId;
+          if (!target.reconSheetId && meta.reconSheetId) target.reconSheetId = meta.reconSheetId;
+          if (!target.reconId && meta.reconSheetId) target.reconId = meta.reconSheetId;
+          if (!target.sheetId && meta.clientSheetId) target.sheetId = meta.clientSheetId;
+          if (!target.payrollClientSheetId && meta.clientSheetId) target.payrollClientSheetId = meta.clientSheetId;
+          if (!target.timeMasterSheetId && meta.masterSheetId) target.timeMasterSheetId = meta.masterSheetId;
+        };
+
+        const reqClientUuid = String(b.clientId || q.clientId || "").trim();
+        const topMeta = (reqClientUuid && isUuidString(reqClientUuid))
+          ? await resolveClientMetaForHydration_(reqClientUuid, rawClientClaim)
+          : ((!b.clientSheetId && !q.clientSheetId && !b.masterSheetId && !q.masterSheetId && rawClientClaim)
+              ? await resolveClientMetaForHydration_("", rawClientClaim)
+              : null);
+        if (topMeta) {
+          hydrateTopLevelTarget_(req.body, topMeta);
+          hydrateTopLevelTarget_(req.query, topMeta);
+        }
+
+        if (b.alert && typeof b.alert === "object") {
+          const al = b.alert;
+          const alertUuidCandidate = String(
+            al.pulseClientId || al.clientUuid || (isUuidString(al.clientId) ? al.clientId : "") || reqClientUuid || ""
+          ).trim();
+          const alertMeta = await resolveClientMetaForHydration_(alertUuidCandidate, al.clientName || rawClientClaim);
+          if (alertMeta) {
+            if (!al.clientName && alertMeta.clientName) al.clientName = alertMeta.clientName;
+            if (!al.clientSheetId && alertMeta.clientSheetId) al.clientSheetId = alertMeta.clientSheetId;
+            if (!al.masterSheetId && alertMeta.masterSheetId) al.masterSheetId = alertMeta.masterSheetId;
+            if (!al.masterId && alertMeta.masterSheetId) al.masterId = alertMeta.masterSheetId;
+            if (!al.reconSheetId && alertMeta.reconSheetId) al.reconSheetId = alertMeta.reconSheetId;
+            if (!al.reconId && alertMeta.reconSheetId) al.reconId = alertMeta.reconSheetId;
+            if (!al.pulseClientId && alertMeta.clientId && isUuidString(alertMeta.clientId)) al.pulseClientId = alertMeta.clientId;
+            if ((!al.clientId || isUuidString(al.clientId)) && alertMeta.clientSheetId) {
+              al.clientId = alertMeta.clientSheetId;
             }
           }
         }
@@ -758,7 +834,7 @@ export default async function handler(req, res) {
           }
           for (const item of b.alerts) {
             if (!item) continue;
-            const itemSheets = [item.clientSheetId, item.masterSheetId, item.masterId, item.reconId, item.clientId].filter(Boolean);
+            const itemSheets = [item.clientSheetId, item.masterSheetId, item.masterId, item.reconId, item.clientId, item.pulseClientId, item.clientUuid].filter(Boolean);
             if (!sessionUser.isAdmin || itemSheets.length > 0) {
               const itemAllowed = await checkTriageClientAuth(
                 sheets,
@@ -768,6 +844,19 @@ export default async function handler(req, res) {
               );
               if (!itemAllowed) {
                 return res.status(403).json({ success: false, error: "Forbidden: Access denied to one or more client alerts in batch." });
+              }
+            }
+            const itemUuid = String(item.pulseClientId || item.clientUuid || (isUuidString(item.clientId) ? item.clientId : "") || "").trim();
+            if (itemUuid || (item.clientName && (!item.clientSheetId || !item.masterSheetId))) {
+              const itemMeta = await resolveClientMetaForHydration_(itemUuid, item.clientName || targetClientClaim);
+              if (itemMeta) {
+                if (!item.clientName && itemMeta.clientName) item.clientName = itemMeta.clientName;
+                if (!item.clientSheetId && itemMeta.clientSheetId) item.clientSheetId = itemMeta.clientSheetId;
+                if (!item.masterSheetId && itemMeta.masterSheetId) item.masterSheetId = itemMeta.masterSheetId;
+                if (!item.masterId && itemMeta.masterSheetId) item.masterId = itemMeta.masterSheetId;
+                if (!item.reconId && itemMeta.reconSheetId) item.reconId = itemMeta.reconSheetId;
+                if (!item.pulseClientId && itemMeta.clientId && isUuidString(itemMeta.clientId)) item.pulseClientId = itemMeta.clientId;
+                if ((!item.clientId || isUuidString(item.clientId)) && itemMeta.clientSheetId) item.clientId = itemMeta.clientSheetId;
               }
             }
           }
@@ -813,6 +902,8 @@ export default async function handler(req, res) {
               item.reconSheetId,
               item.reconId,
               item.clientId,
+              item.pulseClientId,
+              item.clientUuid,
             ].filter(Boolean);
             if (cSheets.length > 0 || (item.clientName && !sessionUser.isAdmin)) {
               const cAllowed = await checkTriageClientAuth(
@@ -824,6 +915,11 @@ export default async function handler(req, res) {
               if (!cAllowed) {
                 return res.status(403).json({ success: false, error: "Forbidden: Access denied to one or more clients in batch." });
               }
+            }
+            const cUuid = String(item.pulseClientId || item.clientUuid || (isUuidString(item.clientId) ? item.clientId : "") || "").trim();
+            if (cUuid || (item.clientName && (!item.clientSheetId || !item.masterSheetId))) {
+              const cMeta = await resolveClientMetaForHydration_(cUuid, item.clientName);
+              if (cMeta) hydrateTopLevelTarget_(item, cMeta);
             }
           }
         }

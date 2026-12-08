@@ -386,7 +386,12 @@ export default function VATView({
 
         {/* Responsive monthly matrix table */}
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}>
+          <table
+            data-sum-currency={currencySymbol}
+            data-sum-thousands={thousandsSeparator}
+            data-sum-decimals="2"
+            style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}
+          >
             {renderTableColGroup()}
             <thead>
               <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
@@ -479,6 +484,8 @@ export default function VATView({
                       return (
                         <td
                           key={m.colIdx ?? mIdx}
+                          data-sum-key={!m.isError ? `vat:${section.key}:${currentFy.id}:${row.sheetRow || rIdx}:${m.colIdx ?? mIdx}` : undefined}
+                          data-sum-value={!m.isError ? m.value : undefined}
                           style={{
                             padding: "8px 4px",
                             fontSize: "11px",
@@ -500,6 +507,8 @@ export default function VATView({
                     })}
 
                     <td
+                      data-sum-key={!fyRow.isError ? `vat_tot:${section.key}:${currentFy.id}:${row.sheetRow || rIdx}` : undefined}
+                      data-sum-value={!fyRow.isError ? fyRow.total : undefined}
                       style={{
                         padding: "8px 8px",
                         fontSize: "11.5px",
@@ -562,6 +571,8 @@ export default function VATView({
                       key={grp.key}
                       colSpan={grp.colSpan}
                       title={tooltipText}
+                      data-sum-key={`vat_ret:${section.key}:${currentFy.id}:${grp.key}`}
+                      data-sum-value={grp.total}
                       style={{
                         padding: "8px 4px",
                         textAlign: "center",
@@ -603,6 +614,8 @@ export default function VATView({
                 })}
 
                 <td
+                  data-sum-key={returnTotals.fyReturnSum !== null ? `vat_ret_fy:${section.key}:${currentFy.id}` : undefined}
+                  data-sum-value={returnTotals.fyReturnSum !== null ? returnTotals.fyReturnSum : undefined}
                   title={
                     returnTotals.isFullyAlignedFy
                       ? `Sum of ${currentFy.label} VAT returns`
@@ -800,7 +813,12 @@ export default function VATView({
 
         {/* Monthly matrix table */}
         <div style={{ overflowX: "auto" }}>
-          <table style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}>
+          <table
+            data-sum-currency={currencySymbol}
+            data-sum-thousands={thousandsSeparator}
+            data-sum-decimals="2"
+            style={{ width: "100%", minWidth: "1040px", tableLayout: "fixed", borderCollapse: "collapse", fontSize: "11.5px", textAlign: "right" }}
+          >
             {renderTableColGroup()}
             <thead>
               <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
@@ -923,6 +941,10 @@ export default function VATView({
                       return (
                         <td
                           key={m.colIdx ?? mIdx}
+                          data-sum-key={!m.isError ? `ct:${section.key}:${fyId}:${row.sheetRow || rIdx}:${m.colIdx ?? mIdx}` : undefined}
+                          data-sum-value={!m.isError ? (isPercent ? m.value * 100 : m.value) : undefined}
+                          data-sum-unit={!m.isError && isPercent ? "percent" : undefined}
+                          data-sum-decimals={!m.isError && isPercent ? "1" : undefined}
                           style={{
                             padding: "8px 4px",
                             fontSize: "11px",
@@ -951,6 +973,10 @@ export default function VATView({
                     })}
 
                     <td
+                      data-sum-key={!fyRow.isError ? `ct_tot:${section.key}:${fyId}:${row.sheetRow || rIdx}` : undefined}
+                      data-sum-value={!fyRow.isError ? (isPercent ? fyRow.total * 100 : fyRow.total) : undefined}
+                      data-sum-unit={!fyRow.isError && isPercent ? "percent" : undefined}
+                      data-sum-decimals={!fyRow.isError && isPercent ? "1" : undefined}
                       style={{
                         padding: "8px 8px",
                         fontSize: "11.5px",

@@ -347,7 +347,15 @@ function normalizeLegacyConfigSeedForStage6_(rawSeed = {}) {
     if (!cid) return null;
     let rec = tkiByClientId.get(cid);
     if (!rec) {
-      rec = { client_id: cid, client_name: clientName || "", accounting_coa_categories: [], connector_state: {} };
+      const effName = String(clientName || "").trim();
+      const normKey = effName ? effName.toLowerCase().replace(/[^a-z0-9_-]/g, "_") : cid;
+      rec = {
+        client_id: cid,
+        client_name: effName || cid,
+        normalized_key: normKey || cid,
+        accounting_coa_categories: [],
+        connector_state: {},
+      };
       tkiRows.push(rec);
       tkiByClientId.set(cid, rec);
     }

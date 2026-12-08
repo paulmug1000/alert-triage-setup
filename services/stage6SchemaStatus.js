@@ -419,12 +419,23 @@ export async function patchTenantConnectorConfig(
         .eq("client_id", resolved.clientId);
       if (updErr) throw new Error(`tenant_key_info connector update failed: ${updErr.message}`);
     } else {
+      const { data: clientRow } = await sb
+        .from("clients")
+        .select("client_name, normalized_key")
+        .eq("id", resolved.clientId)
+        .maybeSingle();
+      const effClientName = String(clientRow?.client_name || resolved.clientName || resolved.clientId).trim();
+      const effNormalizedKey =
+        String(clientRow?.normalized_key || "").trim() ||
+        effClientName.toLowerCase().replace(/[^a-z0-9_-]/g, "_") ||
+        resolved.clientId;
       const { error: insErr } = await sb
         .from("tenant_key_info")
         .upsert(
           {
             client_id: resolved.clientId,
-            client_name: resolved.clientName,
+            client_name: effClientName,
+            normalized_key: effNormalizedKey,
             accounting_coa_categories: nextCoa,
             connector_state: prevState,
             updated_at: nowIso,

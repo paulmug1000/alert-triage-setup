@@ -260,6 +260,11 @@ test("Cat44.3: stage6SchemaStatus adapter performs lossless JSONB round-trips on
     clientId: makeSyntheticUuid(44003),
     clientName: "Stage6 Schema Adapter Co",
   });
+  // Start with no tenant_key_info or legacy config rows so patchTenantConnectorConfig exercises its insert fallback
+  f.tables.tenant_key_info = [];
+  delete f.tables.pulse_master_sync_configs;
+  delete f.tables.pulse_financial_configs;
+  delete f.tables.pulse_recon_configs;
 
   const { supabase } = resetOfflineHarness({
     supabaseSeed: f.tables,
@@ -278,6 +283,16 @@ test("Cat44.3: stage6SchemaStatus adapter performs lossless JSONB round-trips on
       time_comp_controls: { e2OnOff: true },
     },
     { supabase, clientName: f.clientName }
+  );
+  const { data: insertedTki } = await supabase
+    .from("tenant_key_info")
+    .select("client_name, normalized_key")
+    .eq("client_id", f.clientId)
+    .maybeSingle();
+  assert.equal(insertedTki?.client_name, f.clientName);
+  assert.ok(
+    typeof insertedTki?.normalized_key === "string" && insertedTki.normalized_key.length > 0,
+    "Insert fallback populates non-null normalized_key"
   );
   // Second patch merges script_properties without clobbering sibling keys
   await patchTenantConnectorConfig(

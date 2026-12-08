@@ -53,10 +53,29 @@ DECLARE
   v_tv JSONB;
   v_recon_meta JSONB;
 BEGIN
-  -- Ensure every tenant has a base `tenant_key_info` row
-  INSERT INTO public.tenant_key_info (client_id, client_name)
-  SELECT c.id, COALESCE(c.client_name, '')
+  -- Ensure every tenant has a base `tenant_key_info` row with required `client_name` and `normalized_key`
+  INSERT INTO public.tenant_key_info (client_id, client_name, normalized_key)
+  SELECT
+    c.id,
+    BTRIM(c.client_name),
+    COALESCE(
+      NULLIF(BTRIM(c.normalized_key), ''),
+      NULLIF(REGEXP_REPLACE(LOWER(BTRIM(COALESCE(c.client_name, ''))), '[^a-z0-9_-]', '_', 'g'), ''),
+      c.id::TEXT
+    )
   FROM public.clients c
+  WHERE COALESCE(BTRIM(c.client_name), '') <> ''
+    AND NOT EXISTS (
+      SELECT 1
+      FROM public.tenant_key_info t
+      WHERE t.client_id = c.id
+         OR t.client_name = BTRIM(c.client_name)
+         OR t.normalized_key = COALESCE(
+              NULLIF(BTRIM(c.normalized_key), ''),
+              NULLIF(REGEXP_REPLACE(LOWER(BTRIM(COALESCE(c.client_name, ''))), '[^a-z0-9_-]', '_', 'g'), ''),
+              c.id::TEXT
+            )
+    )
   ON CONFLICT (client_id) DO NOTHING;
 
   SELECT EXISTS (
@@ -87,16 +106,18 @@ BEGIN
     END;
 
     FOR msc_rec IN EXECUTE
-      'SELECT client_id, client_name,
-              inv_headers, rev_headers, jnl_headers, pl_headers, year0_pl_headers,
-              crm_raw_headers, time_data_headers, time_projects_headers,
-              inv_app_list_meta, jnl_app_list_meta,
-              inv_comp_controls, dir_comp_controls, crm_list_config, crm_comp_controls,
-              pl_comp_meta, time_comp_controls,
-              accounting_coa_categories, script_properties,
-              master_year0_data_grid, master_year0_formulas_grid,
-              master_starter_pl_grid, master_mgmt_rep_grid
-       FROM public.pulse_master_sync_configs'
+      'SELECT m.client_id, m.client_name,
+              m.inv_headers, m.rev_headers, m.jnl_headers, m.pl_headers, m.year0_pl_headers,
+              m.crm_raw_headers, m.time_data_headers, m.time_projects_headers,
+              m.inv_app_list_meta, m.jnl_app_list_meta,
+              m.inv_comp_controls, m.dir_comp_controls, m.crm_list_config, m.crm_comp_controls,
+              m.pl_comp_meta, m.time_comp_controls,
+              m.accounting_coa_categories, m.script_properties,
+              m.master_year0_data_grid, m.master_year0_formulas_grid,
+              m.master_starter_pl_grid, m.master_mgmt_rep_grid
+       FROM public.pulse_master_sync_configs m
+       WHERE m.client_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM public.clients c WHERE c.id = m.client_id)'
     LOOP
       v_y0_forms := NULL;
       IF msc_rec.master_year0_formulas_grid IS NOT NULL
@@ -146,10 +167,10 @@ BEGIN
          AND jsonb_typeof(msc_rec.master_starter_pl_grid) = 'array'
          AND jsonb_array_length(msc_rec.master_starter_pl_grid) > 81
          AND jsonb_typeof(msc_rec.master_starter_pl_grid->81) = 'array' THEN
-        SELECT jsonb_agg(COALESCE(elem, '""'::jsonb))
+        SELECT jsonb_agg(COALESCE(elem, '""'::jsonb) ORDER BY idx)
         INTO v_hist_months
         FROM (
-          SELECT (msc_rec.master_starter_pl_grid->81)->idx AS elem
+          SELECT idx, (msc_rec.master_starter_pl_grid->81)->idx AS elem
           FROM generate_series(16, 27) AS idx
         ) sub;
       END IF;
@@ -186,7 +207,7 @@ BEGIN
           FROM generate_series(6, 17) AS i;
 
           v_tot_txt := BTRIM(COALESCE(v_row->>19, ''));
-          IF v_tot_txt ~ '^[-+]?\d+(\.\d+)?$' THEN
+          IF v_tot_txt ~ '^[-+]?\d{1,15}(\.\d+)?$' THEN
             v_tot_num := v_tot_txt::NUMERIC;
           ELSE
             v_tot_num := NULL;
@@ -244,7 +265,7 @@ BEGIN
       END IF;
     END LOOP;
 
-    IF v_eom_val IS NOT NULL AND v_cfg_map <> COALESCE(v_eom_val->'configsByClient', '{}'::jsonb) THEN
+    IF v_eom_val IS NOT NULL AND jsonb_typeof(v_eom_val) = 'object' AND v_cfg_map <> COALESCE(v_eom_val->'configsByClient', '{}'::jsonb) THEN
       UPDATE public.system_config
       SET
         value = v_eom_val || jsonb_build_object('configsByClient', v_cfg_map),
@@ -256,7 +277,10 @@ BEGIN
   -- 2B. Migrate `pulse_financial_configs` (`tab_meta` notes/formulas, `client_key_info_notes`)
   IF has_fc THEN
     FOR fc_rec IN EXECUTE
-      'SELECT client_id, client_key_info_notes, tab_meta FROM public.pulse_financial_configs'
+      'SELECT f.client_id, f.client_key_info_notes, f.tab_meta
+       FROM public.pulse_financial_configs f
+       WHERE f.client_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM public.clients c WHERE c.id = f.client_id)'
     LOOP
       v_fin_tab_meta := '{}'::jsonb;
       IF fc_rec.tab_meta IS NOT NULL AND jsonb_typeof(fc_rec.tab_meta) = 'object' THEN
@@ -294,7 +318,10 @@ BEGIN
   -- 2C. Migrate `pulse_recon_configs` (`template_meta`, `data_grid`, `tab_list`)
   IF has_rc THEN
     FOR rc_rec IN EXECUTE
-      'SELECT client_id, data_grid, template_meta, tab_list FROM public.pulse_recon_configs'
+      'SELECT r.client_id, r.data_grid, r.template_meta, r.tab_list
+       FROM public.pulse_recon_configs r
+       WHERE r.client_id IS NOT NULL
+         AND EXISTS (SELECT 1 FROM public.clients c WHERE c.id = r.client_id)'
     LOOP
       v_recon_meta := jsonb_strip_nulls(jsonb_build_object(
         'template_meta', CASE WHEN rc_rec.template_meta IS NOT NULL AND rc_rec.template_meta <> '{}'::jsonb THEN rc_rec.template_meta ELSE NULL END,

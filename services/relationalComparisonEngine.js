@@ -4241,7 +4241,7 @@ async function replaceDomainDiscrepanciesRows_(supabase, clientId, domain, crmMo
 
 export async function computeAndPersistRelationalDiscrepancies(
   ctxOrClientName,
-  { domains = ["inv", "dir", "crm"], crmModes = ["Pipeline", "Confirmed"], source = "db" } = {}
+  { domains = ["inv", "dir", "crm"], crmModes = ["Pipeline", "Confirmed"], source = "db", skipClientMetadataUpdate = false } = {}
 ) {
   const ctx =
     ctxOrClientName && typeof ctxOrClientName === "object" && ctxOrClientName.clientId
@@ -4267,6 +4267,7 @@ export async function computeAndPersistRelationalDiscrepancies(
     const loaded = await loadDomainContextData_(ctx, domainSet, source);
 
     const summaryStats = {};
+    const writeTasks = [];
 
     if (domainSet.has("inv")) {
       const invRes = evaluateRelationalInvDomain({
@@ -4282,7 +4283,7 @@ export async function computeAndPersistRelationalDiscrepancies(
         entityInputs: loaded.entityInputs || null,
       });
       const rowsToWrite = buildDiscrepancyDomainWriteRows_(invRes, computedAt);
-      await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "inv", "", rowsToWrite);
+      writeTasks.push(replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "inv", "", rowsToWrite));
       summaryStats.inv = invRes.meta.app_snapshot;
     }
 
@@ -4302,13 +4303,16 @@ export async function computeAndPersistRelationalDiscrepancies(
         entityInputs: loaded.entityInputs || null,
       });
       const rowsToWrite = buildDiscrepancyDomainWriteRows_(dirRes, computedAt);
-      await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "dir", "", rowsToWrite);
+      writeTasks.push(replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "dir", "", rowsToWrite));
       summaryStats.dir = dirRes.meta.app_snapshot;
     }
 
     if (domainSet.has("crm")) {
+      const seenCrmModes = new Set();
       for (const modeLabel of crmModes) {
         const cleanMode = gsEq(modeLabel, "Confirmed") ? "Confirmed" : "Pipeline";
+        if (seenCrmModes.has(cleanMode)) continue;
+        seenCrmModes.add(cleanMode);
         const crmRes = evaluateRelationalCrmDomain({
           clientId: ctx.clientId,
           clientName: ctx.clientName,
@@ -4325,38 +4329,50 @@ export async function computeAndPersistRelationalDiscrepancies(
           entityInputs: loaded.entityInputs || null,
         });
         const rowsToWrite = buildDiscrepancyDomainWriteRows_(crmRes, computedAt);
-        await replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "crm", cleanMode, rowsToWrite);
+        writeTasks.push(replaceDomainDiscrepanciesRows_(supabase, ctx.clientId, "crm", cleanMode, rowsToWrite));
         summaryStats[`crm_${cleanMode.toLowerCase()}`] = crmRes.meta.app_snapshot;
       }
     }
 
-    // Stamp client metadata state
-    const { data: clRow } = await supabase
-      .from("clients")
-      .select("metadata")
-      .eq("id", ctx.clientId)
-      .maybeSingle();
-    const prevMeta = clRow?.metadata && typeof clRow.metadata === "object" ? clRow.metadata : {};
-    const prev7a = prevMeta.phase7a_discrepancies_state && typeof prevMeta.phase7a_discrepancies_state === "object"
-      ? prevMeta.phase7a_discrepancies_state
-      : {};
-    await supabase
-      .from("clients")
-      .update({
-        metadata: {
-          ...prevMeta,
-          phase7a_discrepancies_state: {
-            ...prev7a,
-            lastComputedAt: computedAt,
-            domains: [...domainSet],
-            stats: { ...(prev7a.stats || {}), ...summaryStats },
+    if (writeTasks.length > 0) {
+      await Promise.all(writeTasks);
+    }
+
+    const phase7aStatePatch = {
+      lastComputedAt: computedAt,
+      domains: [...domainSet],
+      stats: summaryStats,
+    };
+
+    if (!skipClientMetadataUpdate) {
+      // Stamp client metadata state
+      const { data: clRow } = await supabase
+        .from("clients")
+        .select("metadata")
+        .eq("id", ctx.clientId)
+        .maybeSingle();
+      const prevMeta = clRow?.metadata && typeof clRow.metadata === "object" ? clRow.metadata : {};
+      const prev7a = prevMeta.phase7a_discrepancies_state && typeof prevMeta.phase7a_discrepancies_state === "object"
+        ? prevMeta.phase7a_discrepancies_state
+        : {};
+      await supabase
+        .from("clients")
+        .update({
+          metadata: {
+            ...prevMeta,
+            phase7a_discrepancies_state: {
+              ...prev7a,
+              lastComputedAt: computedAt,
+              domains: phase7aStatePatch.domains,
+              stats: { ...(prev7a.stats || {}), ...summaryStats },
+            },
           },
-        },
-      })
-      .eq("id", ctx.clientId);
+        })
+        .eq("id", ctx.clientId);
+    }
 
     invalidateClientRelationalDiscrepanciesCache(ctx.clientName);
-    return { success: true, computedAt, clientName: ctx.clientName, stats: summaryStats };
+    return { success: true, computedAt, clientName: ctx.clientName, stats: summaryStats, phase7aStatePatch };
   });
 }
 

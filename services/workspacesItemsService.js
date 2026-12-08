@@ -3306,11 +3306,13 @@ export async function handleUpdateInvoiceSlot(req, res, sheets) {
           message: directInvRes.message || "Invoice reference was not found on the Confirmed tab. It appears to have already been removed.",
         });
       }
-      await invalidatePmaClientCache(
-        sheetIdClean,
-        masterSheetId || directInvRes.masterSheetId,
-        ["jobs", "invoices", "retainers", "cash"]
-      ).catch(() => { });
+      if (!directInvRes.didInvalidateCache) {
+        await invalidatePmaClientCache(
+          sheetIdClean,
+          masterSheetId || directInvRes.masterSheetId,
+          ["jobs", "invoices", "retainers", "cash"]
+        ).catch(() => { });
+      }
       const tenantClient = directInvRes.clientName || req.body.clientName || "";
       if (targetTab === "Confirmed" && directInvRes.deletedSlotRef && !isPlaceholderInvoice(directInvRes.deletedSlotRef)) {
         const prevNorm = String(directInvRes.deletedSlotRef).trim().replace(/^#/, "").toLowerCase();

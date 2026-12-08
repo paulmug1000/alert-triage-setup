@@ -18,6 +18,29 @@ import { invalidatePrecomputedMemoryCache, getExcludedClientNamesSet, writePreco
 export { writePrecomputedCache };
 
 export const PRECOMPUTED_KEY = "triage_precomputed";
+export const TRIAGE_SESSION_TTL_SECONDS = 3600;
+const MAX_SESSION_PRUNE_KEYS = 50;
+
+/**
+ * Persists a `triage_alerts:*` session entry with a short bounded TTL so interactive
+ * sessions never silently retain megabytes of Redis state for 7 days. Background
+ * sweeps set `preserveRemaining: true` so idle sessions are never revived or extended.
+ */
+export async function writeTriageSessionWithCappedTtl_(
+  key,
+  payloadStr,
+  { maxTtl = TRIAGE_SESSION_TTL_SECONDS, preserveRemaining = false } = {}
+) {
+  if (!redisClient?.isOpen || !key) return;
+  if (preserveRemaining && typeof redisClient.ttl === "function") {
+    const rem = await redisClient.ttl(key).catch(() => -1);
+    if (rem === -2) return;
+    const ex = rem > 0 ? Math.min(Math.max(rem, 60), maxTtl) : maxTtl;
+    await redisClient.set(key, payloadStr, { EX: ex });
+    return;
+  }
+  await redisClient.set(key, payloadStr, { EX: maxTtl });
+}
 
 /**
  * Schedules non-critical background work via Vercel waitUntil with a short macrotask yield
@@ -165,7 +188,7 @@ export async function handleGetAlerts(req, res) {
         }
         if (staleTargetIds.length > 0) {
           applyAlertRemovalToTriageData(parsedSession, staleTargetIds);
-          redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsedSession), { EX: 86400 * 7 }).catch(() => { });
+          redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsedSession), { EX: TRIAGE_SESSION_TTL_SECONDS }).catch(() => { });
         }
       } catch (_) { }
     }
@@ -191,7 +214,7 @@ export async function handleGetAlerts(req, res) {
         }
         if (staleProactiveKeys.length > 0) {
           applyAlertRemovalToTriageData(parsedSession, staleProactiveKeys);
-          redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsedSession), { EX: 86400 * 7 }).catch(() => { });
+          redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsedSession), { EX: TRIAGE_SESSION_TTL_SECONDS }).catch(() => { });
         }
       }
     } catch (recErr) {
@@ -457,7 +480,7 @@ export async function restoreAlertToCacheAndSession(alert, category, sessionId) 
       if (sessionData) {
         const parsed = JSON.parse(sessionData);
         restoreAlertToTriageData(parsed, alert, category);
-        await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: 86400 * 7 });
+        await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: TRIAGE_SESSION_TTL_SECONDS });
       }
     }
     if (redisClient?.isOpen) {
@@ -736,12 +759,15 @@ function extractMemoryExpenseId_(r) {
   return { payloadTx, snapObj };
 }
 
-async function pruneSessionTriageCaches_(targetAlertIds, { activeSessionId = null, clientName = "", collectFn = null } = {}) {
-  if (!redisClient?.isOpen) return;
+async function pruneSessionTriageCaches_(targetAlertIds, { activeSessionId = null, clientName = "" } = {}) {
+  if (!redisClient?.isOpen || !targetAlertIds || targetAlertIds.size === 0) return;
   try {
     const activeKey = activeSessionId ? `triage_alerts:${activeSessionId}` : "";
     const allSessionKeys = await scanRedisKeys("triage_alerts:*");
-    const otherKeys = allSessionKeys.filter((k) => k && k !== activeKey);
+    const otherKeys = allSessionKeys
+      .filter((k) => k && k !== activeKey)
+      .slice(0, MAX_SESSION_PRUNE_KEYS);
+    const allowedCheck = clientName ? (c) => matchesClientName(c, clientName) : null;
     for (let i = 0; i < otherKeys.length; i += 10) {
       const chunk = otherKeys.slice(i, i + 10);
       await Promise.all(
@@ -750,12 +776,11 @@ async function pruneSessionTriageCaches_(targetAlertIds, { activeSessionId = nul
             const sData = await redisClient.get(sKey);
             if (!sData) return;
             const parsed = JSON.parse(sData);
-            if (typeof collectFn === "function") collectFn(parsed);
-            if (!targetAlertIds || targetAlertIds.size === 0) return;
-            const allowedCheck = clientName ? (c) => matchesClientName(c, clientName) : null;
             const { removedCount } = applyAlertRemovalToTriageData(parsed, targetAlertIds, allowedCheck);
             if (removedCount > 0) {
-              await redisClient.set(sKey, JSON.stringify(parsed), { EX: 86400 * 7 });
+              await writeTriageSessionWithCappedTtl_(sKey, JSON.stringify(parsed), {
+                preserveRemaining: true,
+              });
             }
           } catch { }
         })
@@ -880,7 +905,7 @@ export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
             if (targetAlertIds.size > 0) {
               const { removedCount } = applyAlertRemovalToTriageData(sess, targetAlertIds);
               if (removedCount > 0) {
-                await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(sess), { EX: 86400 * 7 });
+                await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(sess), { EX: TRIAGE_SESSION_TTL_SECONDS });
               }
             }
           }
@@ -899,11 +924,15 @@ export async function resolveAssignedAlertsInMemoryAndCache(sheets, {
           return removedCount > 0;
         },
       });
-      await pruneSessionTriageCaches_(targetAlertIds, {
-        activeSessionId: sessionId,
-        clientName,
-        collectFn: collectMatchingAlertIdsFromData,
-      });
+      if (targetAlertIds.size > 0) {
+        const idsSnapshot = new Set(targetAlertIds);
+        scheduleWaitUntil_(() =>
+          pruneSessionTriageCaches_(idsSnapshot, {
+            activeSessionId: sessionId,
+            clientName,
+          })
+        );
+      }
     }
   } catch (err) {
     console.warn("resolveAssignedAlertsInMemoryAndCache error:", err.message);
@@ -1000,7 +1029,8 @@ export async function reconcileResolvedDiscrepancyAlertsInMemoryAndCache(sheets,
           targetIds: targetAlertIds,
           canRemoveClient: (c) => matchesClientName(c, clientName),
         });
-        await pruneSessionTriageCaches_(targetAlertIds, { clientName });
+        const idsSnapshot = new Set(targetAlertIds);
+        scheduleWaitUntil_(() => pruneSessionTriageCaches_(idsSnapshot, { clientName }));
       }
     }
   } catch (err) {
@@ -1022,7 +1052,7 @@ export async function handleRemoveAlert(req, res) {
     const parsed = JSON.parse(sessionData);
 
     const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIds, allowedClientCheck);
-    await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: 86400 * 7 });
+    await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: TRIAGE_SESSION_TTL_SECONDS });
     invalidatePrecomputedMemoryCache();
 
     prunePrecomputedInBackground_({
@@ -1120,7 +1150,7 @@ export async function handleResolveNoActionFlag(req, res, sheets) {
     const key = `${clientName}___${resolvedId}`;
     if (!parsed.resolvedNoActionFlags.includes(key)) parsed.resolvedNoActionFlags.push(key);
     applyAlertRemovalToTriageData(parsed, targetIds, canRemoveFlagClient);
-    await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: 86400 * 7 });
+    await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: TRIAGE_SESSION_TTL_SECONDS });
     invalidatePrecomputedMemoryCache();
 
     prunePrecomputedInBackground_({
@@ -1245,7 +1275,7 @@ export async function handleBulkResolveNoActionFlags(req, res, sheets) {
         }
       }
 
-      await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: 86400 * 7 });
+      await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: TRIAGE_SESSION_TTL_SECONDS });
     }
 
     if (clearedFlagKeys.length > 0 || flagTargetIds.length > 0) {
@@ -1403,7 +1433,7 @@ export async function handleRecordDecision(req, res, sheets) {
           if (sRaw) {
             const sData = JSON.parse(sRaw);
             applyAlertRemovalToTriageData(sData, targetIds, canRemoveClient);
-            await redisClient?.set(`triage_alerts:${req.body.sessionId}`, JSON.stringify(sData), { EX: 86400 * 7 });
+            await redisClient?.set(`triage_alerts:${req.body.sessionId}`, JSON.stringify(sData), { EX: TRIAGE_SESSION_TTL_SECONDS });
           }
         }
         invalidatePrecomputedMemoryCache();
@@ -1502,7 +1532,7 @@ export async function handleBulkIgnoreAlerts(req, res, sheets) {
             const parsed = JSON.parse(sessionData);
             const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIdsToRemove, canRemoveClient);
             if (removedCount > 0) {
-              await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: 86400 * 7 });
+              await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: TRIAGE_SESSION_TTL_SECONDS });
             }
           }
         } catch (e) { }
@@ -1654,7 +1684,7 @@ async function removeResolvedProactiveFromCaches_({ sessionId, targetIds, canRem
         const parsed = JSON.parse(sessionData);
         const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIds, canRemoveClient);
         if (removedCount > 0) {
-          await redisClient.set(activeSessionRedisKey, JSON.stringify(parsed), { EX: 86400 * 7 });
+          await redisClient.set(activeSessionRedisKey, JSON.stringify(parsed), { EX: TRIAGE_SESSION_TTL_SECONDS });
         }
       }
     } catch (e) { }
@@ -1677,7 +1707,9 @@ async function removeResolvedProactiveFromCaches_({ sessionId, targetIds, canRem
 
       try {
         const allSessionKeys = await scanRedisKeys("triage_alerts:*");
-        const otherKeys = allSessionKeys.filter((sKey) => sKey && sKey !== activeSessionRedisKey);
+        const otherKeys = allSessionKeys
+          .filter((sKey) => sKey && sKey !== activeSessionRedisKey)
+          .slice(0, MAX_SESSION_PRUNE_KEYS);
         for (let i = 0; i < otherKeys.length; i += 10) {
           const chunk = otherKeys.slice(i, i + 10);
           await Promise.all(
@@ -1688,7 +1720,9 @@ async function removeResolvedProactiveFromCaches_({ sessionId, targetIds, canRem
                 const parsed = JSON.parse(sData);
                 const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIds, canRemoveClient);
                 if (removedCount > 0) {
-                  await redisClient.set(sKey, JSON.stringify(parsed), { EX: 86400 * 7 });
+                  await writeTriageSessionWithCappedTtl_(sKey, JSON.stringify(parsed), {
+                    preserveRemaining: true,
+                  });
                 }
               } catch (_) { }
             })

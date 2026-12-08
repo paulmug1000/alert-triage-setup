@@ -2163,7 +2163,52 @@ export async function saveBaselineRecord_(
   throw new Error(`pulse_sheet_bridge_baselines table is unavailable for "${ctx.clientName}".`);
 }
 
-async function updateClientBridgeState_(supabase, clientName, patchState = {}, newLogEntry = null, overrideMode = undefined) {
+/**
+ * Bounds arbitrary diff field values (`from` / `to`) stored inside `sheet_bridge_state.recentLogs`
+ * so wide cells (e.g. JSON blobs or long formula strings) never bloat `clients.metadata`.
+ */
+export function truncateBridgeLogValue_(val, maxLen = 160) {
+  if (val === null || val === undefined || typeof val === "number" || typeof val === "boolean") {
+    return val;
+  }
+  const str = typeof val === "string" ? val : JSON.stringify(val);
+  if (typeof str !== "string") return val;
+  if (str.length <= maxLen) return str;
+  const keep = Math.max(20, maxLen - 20);
+  return `${str.slice(0, keep)}… [${str.length} chars]`;
+}
+
+/**
+ * Sanitizes both new and historical `sheet_bridge_state.recentLogs` entries so oversized
+ * `sampleDiffs` / `readableRows` strings self-heal automatically on the next bridge write.
+ */
+export function sanitizeBridgeLogEntry_(entry) {
+  if (!entry || typeof entry !== "object") return entry;
+  const next = { ...entry };
+  if (Array.isArray(entry.sampleDiffs)) {
+    next.sampleDiffs = entry.sampleDiffs.slice(0, 20).map((d) => {
+      if (!d || typeof d !== "object") return d;
+      return {
+        ...d,
+        from: truncateBridgeLogValue_(d.from, 160),
+        to: truncateBridgeLogValue_(d.to, 160),
+      };
+    });
+  }
+  if (Array.isArray(entry.readableRows)) {
+    next.readableRows = entry.readableRows.slice(0, 12).map((row) => {
+      if (!row || typeof row !== "object") return row;
+      return {
+        ...row,
+        ...(row.rowLabel !== undefined ? { rowLabel: truncateBridgeLogValue_(row.rowLabel, 160) } : {}),
+        ...(row.changesText !== undefined ? { changesText: truncateBridgeLogValue_(row.changesText, 240) } : {}),
+      };
+    });
+  }
+  return next;
+}
+
+export async function updateClientBridgeState_(supabase, clientName, patchState = {}, newLogEntry = null, overrideMode = undefined) {
   if (!supabase || !clientName) return null;
   const { data: curRow } = await supabase
     .from("clients")
@@ -2178,9 +2223,12 @@ async function updateClientBridgeState_(supabase, clientName, patchState = {}, n
       ? { ...curMeta.sheet_bridge_state }
       : {};
 
-  let nextLogs = Array.isArray(curState.recentLogs) ? [...curState.recentLogs] : [];
+  const existingLogs = (Array.isArray(curState.recentLogs) ? curState.recentLogs : [])
+    .slice(0, RECENT_LOG_LIMIT)
+    .map((entry) => sanitizeBridgeLogEntry_(entry));
+  let nextLogs = existingLogs;
   if (newLogEntry) {
-    nextLogs = [newLogEntry, ...nextLogs].slice(0, RECENT_LOG_LIMIT);
+    nextLogs = [sanitizeBridgeLogEntry_(newLogEntry), ...existingLogs].slice(0, RECENT_LOG_LIMIT);
   }
 
   const nextState = {
@@ -3034,6 +3082,16 @@ export async function ensureClientSheetBridgeFreshOnRead(
     }
     if (now - (_lastReadCheckByClient.get(key) || 0) < throttleMs) {
       return null;
+    }
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(250).catch(() => { });
+    }
+    if (redisClient?.isOpen) {
+      const rawEditTs = await redisClient.get(`pulse:client_last_edit:${key}`).catch(() => null);
+      const redisEditMs = Number(rawEditTs) || 0;
+      if (redisEditMs > 0 && now - redisEditMs < 12000) {
+        return null;
+      }
     }
   }
   _lastReadCheckByClient.set(key, now);
@@ -4660,8 +4718,20 @@ export async function checkAndSyncClientSheetBridge(
       }
 
       const sampleDiffs = [
-        ...allInboundDiffs.slice(0, 10).map((d) => ({ direction: "in", tab: d.tabName, cell: d.cellA1, from: d.from, to: d.to })),
-        ...allOutboundDiffs.slice(0, 15).map((d) => ({ direction: "out", tab: d.tabName, cell: d.cellA1, from: d.from, to: d.to })),
+        ...allInboundDiffs.slice(0, 10).map((d) => ({
+          direction: "in",
+          tab: d.tabName,
+          cell: d.cellA1,
+          from: truncateBridgeLogValue_(d.from, 160),
+          to: truncateBridgeLogValue_(d.to, 160),
+        })),
+        ...allOutboundDiffs.slice(0, 15).map((d) => ({
+          direction: "out",
+          tab: d.tabName,
+          cell: d.cellA1,
+          from: truncateBridgeLogValue_(d.from, 160),
+          to: truncateBridgeLogValue_(d.to, 160),
+        })),
       ].slice(0, 20);
 
       const inReadable = buildHumanReadableBridgeRows(allInboundDiffs, tabGridsMap, "Sheet → Supabase", 10);
@@ -5467,8 +5537,8 @@ export async function pushSupabaseClientToSheet(clientName) {
       direction: "out",
       tab: d.tabName,
       cell: d.cellA1,
-      from: d.from,
-      to: d.to,
+      from: truncateBridgeLogValue_(d.from, 160),
+      to: truncateBridgeLogValue_(d.to, 160),
     }));
 
     await updateClientBridgeState_(

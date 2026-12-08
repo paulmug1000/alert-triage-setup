@@ -1615,7 +1615,9 @@ export async function handleUpdateJobField(req, res, sheets) {
       const valStr = displayLogVal !== "" && displayLogVal !== null && displayLogVal !== undefined
         ? ` to "${displayLogVal}"`
         : " (cleared)";
-      await invalidatePmaClientCache(sheetIdClean, req.body.masterSheetId, ["jobs", "invoices", "outgoings", "retainers", "cash"]).catch(() => { });
+      if (!directFieldRes.didInvalidateCache) {
+        await invalidatePmaClientCache(sheetIdClean, req.body.masterSheetId, ["jobs", "invoices", "outgoings", "retainers", "cash"]).catch(() => { });
+      }
       waitUntil(
         logPmaActivity(sheets, {
           automationCommanderSheetId: req.body.automationCommanderSheetId,
@@ -2167,7 +2169,9 @@ export async function handleUpdateJobFields(req, res, sheets) {
       const resolvedJobName = directFieldsRes.effectiveJobName || jobName || "";
       const jobIdentifier = resolvedEndClient && resolvedJobName ? `"${resolvedEndClient} - ${resolvedJobName}"` : `Row ${rowNum}`;
       const fieldSummary = updates.map(u => u.fieldName || u.colLetter).join(", ");
-      await invalidatePmaClientCache(sheetIdClean, req.body.masterSheetId, ["jobs", "invoices", "outgoings", "retainers", "cash"]).catch(() => { });
+      if (!directFieldRes.didInvalidateCache) {
+        await invalidatePmaClientCache(sheetIdClean, req.body.masterSheetId, ["jobs", "invoices", "outgoings", "retainers", "cash"]).catch(() => { });
+      }
       if (tabName === "Confirmed" && resolvedClient && hasInvoices && Array.isArray(directFieldsRes.removedInvoiceNos) && directFieldsRes.removedInvoiceNos.length > 0) {
         await reopenUnassignedAlertsInMemory(sheets, {
           acSheetId: req.body.automationCommanderSheetId,

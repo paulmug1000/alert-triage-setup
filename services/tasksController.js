@@ -11,7 +11,7 @@ import { logPmaActivity } from "./pmaLogger";
 import { getSessionUser } from "./authService";
 import { matchesClientName, isUserAuthorizedForClient, canViewSalariesAndDividends } from "./userPermissions";
 import { ADMIN_ONLY_ALERT_TYPES, KNOWN_PROACTIVE_ALERT_TYPES } from "../utils/helpers";
-import { restoreAlertToCacheAndSession, applyAlertRemovalToTriageData, PRECOMPUTED_KEY, prunePrecomputedInBackground_ } from "./alertState";
+import { restoreAlertToCacheAndSession, applyAlertRemovalToTriageData, PRECOMPUTED_KEY, prunePrecomputedInBackground_, TRIAGE_SESSION_TTL_SECONDS } from "./alertState";
 import { invalidatePrecomputedMemoryCache } from "./triageEngine";
 
 function isTaskRestrictedForUser_(alertType, taskMeta, sessionUser) {
@@ -91,7 +91,7 @@ async function pruneTaskAlertsFromRedisCaches_({ sessionId, targetIds, canRemove
         const parsed = JSON.parse(sessionData);
         const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIds, canRemoveClient);
         if (removedCount > 0) {
-          await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: 86400 * 7 });
+          await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: TRIAGE_SESSION_TTL_SECONDS });
         }
       }
     } catch (e) { }

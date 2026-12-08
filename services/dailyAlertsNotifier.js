@@ -1690,8 +1690,11 @@ async function runFullActiveClientsParityCheck_({
 
         if (dateRolledFinClients.length > 0) {
           const { recomputeClientFinancialsForDateRollover } = await import("./masterEngineService.js");
-          const FIN_CONCURRENCY = 4;
+          const FIN_CONCURRENCY = 1;
           for (let i = 0; i < dateRolledFinClients.length; i += FIN_CONCURRENCY) {
+            if (i > 0) {
+              await new Promise((r) => setTimeout(r, 150));
+            }
             const batch = dateRolledFinClients.slice(i, i + FIN_CONCURRENCY);
             await Promise.all(
               batch.map((cl) =>
@@ -1732,7 +1735,7 @@ async function runFullActiveClientsParityCheck_({
           phase7aReady,
         });
         if (dateRolledClients.length > 0) {
-          const CONCURRENCY = 3;
+          const CONCURRENCY = 2;
           for (let i = 0; i < dateRolledClients.length; i += CONCURRENCY) {
             const batch = dateRolledClients.slice(i, i + CONCURRENCY);
             await Promise.all(

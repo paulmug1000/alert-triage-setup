@@ -815,6 +815,7 @@ export async function computeAndPersistNativeMasterComparisons(
           domains: phase7aRequestedDomains,
           ...(requestedCrmMode ? { crmModes: [requestedCrmMode] } : {}),
           source,
+          skipClientMetadataUpdate: true,
         });
       }
       if (non7aRequestedDomains.length === 0) {
@@ -849,11 +850,25 @@ export async function computeAndPersistNativeMasterComparisons(
             ...(phase7aRequestedDomains.includes("dir") ? { dirDiscrepancyCount: summary7a.dirDiscrepancyCount } : {}),
             ...(phase7aRequestedDomains.includes("crm") ? { crmDiscrepancyCount: summary7a.crmDiscrepancyCount } : {}),
           };
+          const phase7aPatch = phase7aRes?.phase7aStatePatch;
+          const prev7a =
+            prevMeta.phase7a_discrepancies_state && typeof prevMeta.phase7a_discrepancies_state === "object"
+              ? prevMeta.phase7a_discrepancies_state
+              : {};
+          const next7a = phase7aPatch
+            ? {
+                ...prev7a,
+                lastComputedAt: phase7aPatch.lastComputedAt,
+                domains: phase7aPatch.domains,
+                stats: { ...(prev7a.stats || {}), ...phase7aPatch.stats },
+              }
+            : prevMeta.phase7a_discrepancies_state;
           const { error: metaUpdErr } = await supabase
             .from("clients")
             .update({
               metadata: {
                 ...prevMeta,
+                ...(next7a ? { phase7a_discrepancies_state: next7a } : {}),
                 native_master_comp_state: nextState,
               },
             })
@@ -1061,11 +1076,25 @@ export async function computeAndPersistNativeMasterComparisons(
         dirDiscrepancyCount: summary.dirDiscrepancyCount,
         crmDiscrepancyCount: summary.crmDiscrepancyCount,
       };
+      const phase7aPatch = phase7aRes?.phase7aStatePatch;
+      const prev7a =
+        prevMeta.phase7a_discrepancies_state && typeof prevMeta.phase7a_discrepancies_state === "object"
+          ? prevMeta.phase7a_discrepancies_state
+          : {};
+      const next7a = phase7aPatch
+        ? {
+            ...prev7a,
+            lastComputedAt: phase7aPatch.lastComputedAt,
+            domains: phase7aPatch.domains,
+            stats: { ...(prev7a.stats || {}), ...phase7aPatch.stats },
+          }
+        : prevMeta.phase7a_discrepancies_state;
       const { error: metaUpdErr } = await supabase
         .from("clients")
         .update({
           metadata: {
             ...prevMeta,
+            ...(next7a ? { phase7a_discrepancies_state: next7a } : {}),
             native_master_comp_state: nextState,
           },
         })

@@ -860,6 +860,7 @@ export async function savePortalJobDirect({
   job,
   canEnterFormulas = false,
   isAdmin = false,
+  deferComparisonRecompute = false,
 }) {
   if (!clientSheetId || !job) return { handled: false };
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
@@ -1146,6 +1147,7 @@ export async function savePortalJobDirect({
         error: varRes.error || "Failed to create variable retainer",
       };
     }
+    let didInvalidateCache = false;
     if (isSheetChange && sourceJob?.id) {
       if (varRes.createdJobIds?.[0]) {
         await relinkPulseNotesJobIdDirect_(supabase, sbCtx, sourceJob.id, varRes.targetActualJobId || varRes.createdJobIds[0]);
@@ -1154,7 +1156,10 @@ export async function savePortalJobDirect({
       await supabase.from("pulse_jobs").delete().eq("id", sourceJob.id).eq("client_id", sbCtx.clientId);
       await cleanupOrphanFixedSeriesIfUnusedDirect_(supabase, sbCtx, oldSeriesId);
       await repackClientBridgeLayoutMap(sbCtx, { tabNames: [expectedSourceTab], recompute: false, forceForOffBridge: true });
-      await commitDirectRelationalProjectionToEngine_(sbCtx, [expectedSourceTab]);
+      const commitRes = await commitDirectRelationalProjectionToEngine_(sbCtx, [expectedSourceTab], {
+        deferComparisonRecompute,
+      });
+      didInvalidateCache = Boolean(commitRes?.didInvalidateCache);
     }
     return {
       handled: true,
@@ -1172,6 +1177,7 @@ export async function savePortalJobDirect({
       addedAt: new Date().toISOString(),
       addedSource: addedMetaOverride?.source || "manual",
       dateConfirmed: job.dateConfirmed ? toSheetDateFormat(job.dateConfirmed) : toSheetDateFormat(new Date()),
+      ...(didInvalidateCache ? { didInvalidateCache: true } : {}),
     };
   }
 
@@ -1828,7 +1834,9 @@ export async function savePortalJobDirect({
           forceForOffBridge: true,
         });
       }
-      await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"]);
+      await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"], {
+        deferComparisonRecompute,
+      });
     } else {
       if (isSheetChange || totalChildRowsNeeded !== existingChildCount) {
         await repackClientBridgeLayoutMap(sbCtx, {
@@ -1839,7 +1847,9 @@ export async function savePortalJobDirect({
       } else {
         await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: "Confirmed", jobId: savedJobId, repackSlots: false });
       }
-      await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"]);
+      await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, "Confirmed"] : ["Confirmed"], {
+        deferComparisonRecompute,
+      });
     }
   } else if (willSyncPortalRetainerSchedule) {
     let portalScheduleRes = null;
@@ -1909,7 +1919,9 @@ export async function savePortalJobDirect({
     } else {
       await syncJobBridgeLayoutAfterDirectWrite(supabase, sbCtx, { tabName: sheetName, jobId: savedJobId, repackSlots: false });
     }
-    await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, sheetName] : [sheetName]);
+    await commitDirectRelationalProjectionToEngine_(sbCtx, isSheetChange ? [expectedSourceTab, sheetName] : [sheetName], {
+      deferComparisonRecompute,
+    });
   }
 
   // Re-fetch authoritative sheet_row_num in case repack moved it
@@ -1965,6 +1977,7 @@ export async function savePortalJobDirect({
     addedAt: addedMetaOverride?.at || persistRes.savedJob?.extra_fields?._addedMeta?.at || null,
     addedSource: addedMetaOverride?.source || persistRes.savedJob?.extra_fields?._addedMeta?.source || "",
     dateConfirmed: persistRes.savedJob?.date_confirmed || "",
+    didInvalidateCache: true,
   };
 }
 

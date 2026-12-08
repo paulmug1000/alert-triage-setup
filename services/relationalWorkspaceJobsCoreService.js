@@ -701,6 +701,7 @@ export async function updateJobFieldDirect({
     resolvedEndClient: reconcRes.job?.customer_name || job.customer_name || "",
     resolvedJobName: reconcRes.job?.job_name || job.job_name || "",
     normalizedVal: safeValue,
+    didInvalidateCache: true,
     ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
   };
 }
@@ -1279,6 +1280,7 @@ export async function updateJobFieldsDirect({
         resolvedClient: sbCtx.clientName,
         effectiveClient,
         effectiveJobName,
+        didInvalidateCache: true,
         ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
       };
     }
@@ -1329,6 +1331,7 @@ export async function updateJobFieldsDirect({
         resolvedClient: sbCtx.clientName,
         effectiveClient,
         effectiveJobName,
+        didInvalidateCache: true,
         ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
       };
     }
@@ -1513,6 +1516,7 @@ export async function updateJobFieldsDirect({
     resolvedClient: sbCtx.clientName,
     effectiveClient: reconcRes.job?.customer_name || effectiveClient,
     effectiveJobName: reconcRes.job?.job_name || effectiveJobName,
+    didInvalidateCache: true,
     ...(crmOverrideUsed ? { crmOverrideUsed: true } : {}),
   };
 }
@@ -3747,6 +3751,7 @@ export async function updateInvoiceSlotDirect({
     masterSheetId: sbCtx.masterSheetId,
     endClient: reconcRes.job.customer_name || "",
     jobName: reconcRes.job.job_name || "",
+    didInvalidateCache: true,
   };
 }
 
@@ -4046,5 +4051,6 @@ export async function updateExpenseSlotDirect({
     masterSheetId: sbCtx.masterSheetId,
     endClient: reconcRes.job.customer_name || "",
     jobName: reconcRes.job.job_name || "",
+    didInvalidateCache: true,
   };
 }

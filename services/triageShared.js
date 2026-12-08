@@ -28,6 +28,8 @@ import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { loadClientAutomationLogGrid } from "./nativeSyncOrchestratorService.js";
 
+export const TRIAGE_SESSION_TTL_SECONDS = 3600;
+
 export function hasNonZeroMoney_(val) {
   if (val === undefined || val === null || val === "") return false;
   if (typeof val === "number") return Math.abs(val) > 0.001;
@@ -1427,7 +1429,7 @@ export async function handleGetPrecomputed(req, res, sheets) {
           proactiveAlerts: scopedProactive,
           clientsWithFlags: clientsWithUpdatedCounts,
         }),
-        { EX: 3600 }
+        { EX: TRIAGE_SESSION_TTL_SECONDS }
       ).catch(e => console.error("Error saving triage session to Redis:", e));
     }
     const systemHealth = isAdminSession ? await getSystemHealthSummary().catch(() => null) : null;

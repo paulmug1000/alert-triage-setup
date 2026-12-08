@@ -24,6 +24,7 @@ import {
 import {
   computeClientRollingHorizonModel,
   computeClientCalendarBucket,
+  fetchPaginatedMetricSeriesByScopes,
 } from "./calcEngine/pureRelationalCalcEngine.js";
 import { toNumOrZero } from "./calcEngine/outgoingsCalc.js";
 import { CANONICAL_STATEMENT_SKELETONS } from "./calcEngine/canonicalStatementSkeletonsData.js";
@@ -796,26 +797,16 @@ export async function loadClientContinuousMetricSeries(
             Number(dagRow.fy_count) > fyCalendar.fyCount
               ? computeFyCalendar(tki.fy_start_date, { fyCount: Number(dagRow.fy_count) })
               : fyCalendar;
-          const [coreSeriesRows, gpSeriesRows, cashAdjustments, outgoingItems, vatPeriodActuals, outgoingPeriodTransactions] =
+          const [seriesRows, cashAdjustments, outgoingItems, vatPeriodActuals, outgoingPeriodTransactions] =
             await Promise.all([
-              fetchPaginatedRowsByClientId_(
-                supabase,
-                "pulse_metric_series",
-                clientId,
-                "id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value",
-                (q) =>
-                  q
-                    .eq("scenario_id", scenarioId)
-                    .in("statement_scope", ["dashboard", "year0", "nb_to_find", "performance", "budget", "cashflow"])
-              ),
-              fetchPaginatedRowsByClientId_(
-                supabase,
-                "pulse_metric_series",
-                clientId,
-                "id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value",
-                (q) =>
-                  q.eq("scenario_id", scenarioId).eq("statement_scope", "gp_by_pl").neq("product_line_key", "")
-              ),
+              fetchPaginatedMetricSeriesByScopes(supabase, clientId, {
+                scenarioId,
+                scopes: ["dashboard", "year0", "nb_to_find", "performance", "budget", "cashflow", "gp_by_pl"],
+                selectCols:
+                  "id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value",
+                concurrency: 8,
+                extraFilterFn: (q, scope) => (scope === "gp_by_pl" ? q.neq("product_line_key", "") : q),
+              }),
               fetchPaginatedRowsByClientId_(
                 supabase,
                 "pulse_cash_adjustments",
@@ -847,7 +838,6 @@ export async function loadClientContinuousMetricSeries(
                   ).catch(() => [])
                 : Promise.resolve([]),
             ]);
-          const seriesRows = [...coreSeriesRows, ...gpSeriesRows];
 
           const series = reconstructSeriesFromSql_({
             dagRow,

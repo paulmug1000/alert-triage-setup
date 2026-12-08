@@ -36,7 +36,7 @@ import {
   sanitizeOutgNotesVal_,
 } from "./workspaces.js";
 import { provisionRetainerScheduleInBackground } from "./retainers.js";
-import { applyAlertRemovalToTriageData, prunePrecomputedInBackground_, scheduleWaitUntil_, reopenUnassignedAlertsInMemory } from "./alertState.js";
+import { applyAlertRemovalToTriageData, prunePrecomputedInBackground_, scheduleWaitUntil_, reopenUnassignedAlertsInMemory, TRIAGE_SESSION_TTL_SECONDS } from "./alertState.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { redisClient } from "./redisClient.js";
@@ -1260,7 +1260,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           if (sRaw) {
             const sData = JSON.parse(sRaw);
             applyAlertRemovalToTriageData(sData, targetIds, canRemoveClient);
-            await redisClient?.set(`triage_alerts:${req.body.sessionId}`, JSON.stringify(sData), { EX: 86400 * 7 });
+            await redisClient?.set(`triage_alerts:${req.body.sessionId}`, JSON.stringify(sData), { EX: TRIAGE_SESSION_TTL_SECONDS });
           }
         }
         invalidatePrecomputedMemoryCache();

@@ -45,6 +45,8 @@ export {
   flushImmediateAndScheduleBackgroundClientRecomputes,
   deriveVirtualSheetRowGroups_,
   getLastClientEditTimestamp,
+  clearLastClientEditTimestamp,
+  markClientRecentDirectEdit,
   commitDirectRelationalProjectionToEngine_,
   recomputeClientFormulasForBridge,
   recomputeClientFinancialsForDateRollover,

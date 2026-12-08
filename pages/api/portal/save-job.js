@@ -686,6 +686,7 @@ export default async function handler(req, res) {
       job,
       canEnterFormulas: canEnterFormulasDirect,
       isAdmin: isPortalAdmin,
+      deferComparisonRecompute: true,
     });
     if (directSaveRes?.handled) {
       if (!directSaveRes.success) {
@@ -696,11 +697,13 @@ export default async function handler(req, res) {
         });
       }
       didFlushImmediate = true;
-      await invalidatePmaClientCache(
-        clientSheetId,
-        directSaveRes.masterSheetId || null,
-        ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
-      ).catch(() => { });
+      if (!directSaveRes.didInvalidateCache) {
+        await invalidatePmaClientCache(
+          clientSheetId,
+          directSaveRes.masterSheetId || null,
+          ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
+        ).catch(() => { });
+      }
       const jobNameLog = job.jobName || "Untitled Job";
       logPulseActivity(sheets, {
         clientName: directSaveRes.clientName || verifiedClientName || clientName || "Client",
@@ -720,7 +723,7 @@ export default async function handler(req, res) {
         },
         user: sessionUser.name || sessionUser.email,
       }).catch((logErr) => console.warn("⚠️ Failed to log job activity:", logErr.message));
-      const { handled: _h, statusCode: _s, clientName: _cn, masterSheetId: _m, isNewJob: _inj, ...savePayload } = directSaveRes;
+      const { handled: _h, statusCode: _s, clientName: _cn, masterSheetId: _m, isNewJob: _inj, didInvalidateCache: _dic, ...savePayload } = directSaveRes;
       return res.status(200).json(savePayload);
     }
 

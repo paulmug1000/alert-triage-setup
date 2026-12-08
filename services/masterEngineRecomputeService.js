@@ -1,6 +1,7 @@
 // Split module from masterEngineService.js (masterEngineRecomputeService.js)
 import { waitUntil } from "@vercel/functions";
 import { getSupabaseAdmin } from "./supabaseClient.js";
+import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import {
   parseA1Range,
   PHASE4_MASTER_TAB_SET_,
@@ -1190,6 +1191,35 @@ export function getLastClientEditTimestamp(clientName) {
   return _lastClientEditTimestampMap.get(String(clientName).trim().toLowerCase()) || 0;
 }
 
+export function clearLastClientEditTimestamp(clientName) {
+  if (!clientName) {
+    _lastClientEditTimestampMap.clear();
+    return;
+  }
+  _lastClientEditTimestampMap.delete(String(clientName).trim().toLowerCase());
+}
+
+/**
+ * Stamps both the in-process timestamp map and a short-lived Redis key (`15s`)
+ * so a subsequent read on another serverless instance knows a direct DB edit
+ * just occurred and skips synchronous Google Drive freshness probes.
+ */
+export async function markClientRecentDirectEdit(clientName) {
+  const key = String(clientName || "").trim().toLowerCase();
+  if (!key) return;
+  const redisKeySlug = key.replace(/[^a-z0-9_-]/g, "_");
+  const now = Date.now();
+  _lastClientEditTimestampMap.set(key, now);
+  try {
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(200).catch(() => {});
+    }
+    if (redisClient?.isOpen) {
+      await redisClient.set(`pulse:client_last_edit:${redisKeySlug}`, String(now), { EX: 15 }).catch(() => {});
+    }
+  } catch { }
+}
+
 export async function syncPhase2RelationalJobsIfEnabled_(ctx, tabNames = [], preloadedGrids = null, { throwOnError = false } = {}) {
   if (!ctx || ctx.jobsMode !== "relational") return;
   const mapped = [];
@@ -1554,6 +1584,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     skipPrimaryRelationalInputsSync = false,
     skipJobCustomFormulaSync = false,
     skipComparisonRecompute = false,
+    deferComparisonRecompute = false,
   } = {}
 ) {
   if (!ctx?.clientName) return null;
@@ -1572,9 +1603,10 @@ export async function commitDirectRelationalProjectionToEngine_(
   if (!ctx.clientId) {
     return { grids: {}, inputsBundle: null };
   }
-  await Promise.all(
-    tabs.map((t) => bumpCrossInstanceTabRevision_(ctx.clientName, "client", t))
-  ).catch(() => []);
+  await Promise.all([
+    markClientRecentDirectEdit(ctx.clientName),
+    ...tabs.map((t) => bumpCrossInstanceTabRevision_(ctx.clientName, "client", t)),
+  ]).catch(() => []);
   if (
     Array.isArray(structuralRequests) &&
     structuralRequests.length > 0 &&
@@ -1640,15 +1672,26 @@ export async function commitDirectRelationalProjectionToEngine_(
   ) {
     const compDomains = mapClientTabsToMasterCompDomains_(tabs);
     if (compDomains === null || (Array.isArray(compDomains) && compDomains.length > 0)) {
-      try {
-        const { computeAndPersistNativeMasterComparisons } =
-          nativeCompMod || (await import("./nativeMasterComparisonService.js"));
-        await computeAndPersistNativeMasterComparisons(ctx, {
-          source: "db",
-          ...(compDomains ? { domains: compDomains } : {}),
-        });
-      } catch (compErr) {
-        console.warn(`[masterEngineService] Direct comparison refresh warning (${ctx.clientName}):`, compErr?.message);
+      const runCompTask_ = async () => {
+        try {
+          const { computeAndPersistNativeMasterComparisons } =
+            nativeCompMod || (await import("./nativeMasterComparisonService.js"));
+          await computeAndPersistNativeMasterComparisons(ctx, {
+            source: "db",
+            ...(compDomains ? { domains: compDomains } : {}),
+          });
+        } catch (compErr) {
+          console.warn(`[masterEngineService] Direct comparison refresh warning (${ctx.clientName}):`, compErr?.message);
+        }
+      };
+      if (deferComparisonRecompute && typeof waitUntil === "function") {
+        try {
+          waitUntil(runCompTask_());
+        } catch {
+          await runCompTask_();
+        }
+      } else {
+        await runCompTask_();
       }
     }
   }
@@ -1667,6 +1710,7 @@ export async function commitDirectRelationalProjectionToEngine_(
     inputsBundle: { outgoingItems: p9Res?.inputs?.outgoingItems || [] },
     phase9CalcMode: "pure_relational",
     counts: p9Res?.counts || null,
+    didInvalidateCache: true,
   };
 }
 
@@ -1841,7 +1885,10 @@ export async function recomputeClientFinancialsForDateRollover(
   }
   const clientKey = String(ctx.clientName || "").toLowerCase();
   const suppressedCtx = { ...ctx, sheetRole: "client", _suppressBridgeOutbound: true };
-  const passRes = await executeClientFormulaRecomputePass_(suppressedCtx, clientKey, ["KeyInfo"], null);
+  const passRes = await executeClientFormulaRecomputePass_(suppressedCtx, clientKey, ["KeyInfo"], null, {
+    readConcurrency: 4,
+    writeConcurrency: 2,
+  });
 
   if (!skipMasterCompRefresh && (ctx.masterComputeMode === "native" || ctx.masterComputeMode === "shadow")) {
     const {
@@ -1903,6 +1950,8 @@ async function executeClientFormulaRecomputePass_(ctx, clientKey, allUpdatedTabs
     clientName: ctx.clientName,
     persist: true,
     dirtyDomains: mapUpdatedClientTabsToDirtyDomains_(allUpdatedTabs),
+    ...(Number.isFinite(Number(options?.readConcurrency)) ? { readConcurrency: Number(options.readConcurrency) } : {}),
+    ...(Number.isFinite(Number(options?.writeConcurrency)) ? { writeConcurrency: Number(options.writeConcurrency) } : {}),
   });
   invalidateMasterEngineCache(ctx.clientName, "client");
   await import("./cacheService.js")

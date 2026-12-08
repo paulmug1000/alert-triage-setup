@@ -268,6 +268,131 @@ async function fetchPaginatedByClientId_(supabase, table, clientId, selectCols =
   return out;
 }
 
+/**
+ * Fetches `pulse_metric_series` rows across multiple scopes in parallel using the
+ * `uq_pulse_metric_series_key` B-tree index order `(metric_key, product_line_key, period_ym)`
+ * to avoid unindexed UUID sorting and multi-second sequential pagination.
+ */
+export async function fetchPaginatedMetricSeriesByScopes(
+  supabase,
+  clientId,
+  {
+    scenarioId = "base",
+    scopes = [],
+    selectCols = "id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value",
+    concurrency = 8,
+    extraFilterFn = null,
+  } = {}
+) {
+  const cleanScopes = [...new Set((Array.isArray(scopes) ? scopes : [scopes]).filter(Boolean))];
+  if (!supabase || !clientId || cleanScopes.length === 0) return [];
+
+  const PAGE_SIZE = 1000;
+  const fetchScopePage_ = async (scope, from) => {
+    // bounded-select-ok: paginated via .range() using uq_pulse_metric_series_key index order
+    let pq = supabase
+      .from("pulse_metric_series")
+      .select(selectCols)
+      .eq("client_id", clientId)
+      .eq("scenario_id", scenarioId)
+      .eq("statement_scope", scope);
+    if (typeof extraFilterFn === "function") pq = extraFilterFn(pq, scope);
+    pq = pq
+      .order("metric_key", { ascending: true })
+      .order("product_line_key", { ascending: true })
+      .order("period_ym", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    const { data, error } = await pq;
+    if (error) throw new Error(`pulse_metric_series query failed: ${error.message}`);
+    return Array.isArray(data) ? data : [];
+  };
+
+  const countResults = await Promise.all(
+    cleanScopes.map(async (scope) => {
+      // bounded-select-ok: head count query
+      let cq = supabase
+        .from("pulse_metric_series")
+        .select("id", { count: "exact", head: true })
+        .eq("client_id", clientId)
+        .eq("scenario_id", scenarioId)
+        .eq("statement_scope", scope);
+      if (typeof extraFilterFn === "function") cq = extraFilterFn(cq, scope);
+      const { count, error } = await cq;
+      if (error) throw new Error(`pulse_metric_series count failed: ${error.message}`);
+      return { scope, count };
+    })
+  );
+
+  const scopeBuckets = new Map();
+  const tasks = [];
+  for (const { scope, count } of countResults) {
+    if (count === null || count === undefined) {
+      tasks.push(async () => {
+        const seqRows = [];
+        for (let from = 0; ; from += PAGE_SIZE) {
+          const page = await fetchScopePage_(scope, from);
+          if (page.length === 0) break;
+          seqRows.push(...page);
+          if (page.length < PAGE_SIZE) break;
+        }
+        scopeBuckets.set(scope, [seqRows]);
+      });
+      continue;
+    }
+    const numericCount = Number(count) || 0;
+    if (numericCount <= 0) {
+      scopeBuckets.set(scope, []);
+      continue;
+    }
+    const pageCount = Math.ceil(numericCount / PAGE_SIZE);
+    const pages = new Array(pageCount);
+    scopeBuckets.set(scope, pages);
+    for (let pageIdx = 0; pageIdx < pageCount; pageIdx++) {
+      tasks.push(async () => {
+        const rows = await fetchScopePage_(scope, pageIdx * PAGE_SIZE);
+        pages[pageIdx] = rows;
+        if (pageIdx === pageCount - 1 && rows.length === PAGE_SIZE) {
+          for (let from = pageCount * PAGE_SIZE; ; from += PAGE_SIZE) {
+            const tail = await fetchScopePage_(scope, from);
+            if (tail.length === 0) break;
+            pages.push(tail);
+            if (tail.length < PAGE_SIZE) break;
+          }
+        }
+      });
+    }
+  }
+
+  if (tasks.length > 0) {
+    const workerCount = Math.max(1, Math.min(Math.max(1, Number(concurrency) || 8), tasks.length));
+    let nextIdx = 0;
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (nextIdx < tasks.length) {
+        const current = nextIdx++;
+        await tasks[current]();
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  const out = [];
+  const seenIds = new Set();
+  for (const scope of cleanScopes) {
+    const pages = scopeBuckets.get(scope) || [];
+    for (const page of pages) {
+      if (!Array.isArray(page)) continue;
+      for (const row of page) {
+        if (row?.id !== undefined && row?.id !== null) {
+          if (seenIds.has(row.id)) continue;
+          seenIds.add(row.id);
+        }
+        out.push(row);
+      }
+    }
+  }
+  return out;
+}
+
 function extractNFromStmtRow_(row, fyCount = 3, windowOffsetMonths = 0) {
   const count = Math.max(3, Number(fyCount) || 3);
   const totalMonths = count * 12;
@@ -1598,10 +1723,10 @@ export function runPureRelationalCalculation(inputs, options = {}) {
 // PERSISTENCE BUILDERS (Normalized SQL Tables)
 // ============================================================================
 
-async function upsertInChunks_(supabase, table, rows, onConflict) {
+async function upsertInChunks_(supabase, table, rows, onConflict, { concurrency = 4 } = {}) {
   if (!Array.isArray(rows) || rows.length === 0) return;
   const CHUNK_SIZE = 500;
-  const CONCURRENCY = 4;
+  const CONCURRENCY = Math.max(1, Number(concurrency) || 4);
   const chunks = [];
   for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
     chunks.push(rows.slice(i, i + CHUNK_SIZE));
@@ -2254,6 +2379,8 @@ async function persistStage5ContinuousArtifacts_({
   result,
   closure,
   nowIso,
+  readConcurrency = 8,
+  writeConcurrency = 4,
 }) {
   const scopes = new Set();
   if (closure.isFull || closure.runCalcs) scopes.add("calcs");
@@ -2276,17 +2403,52 @@ async function persistStage5ContinuousArtifacts_({
     nowIso,
   });
 
-  // Diff existing `pulse_metric_series` in touched scopes so localized edits only touch deltas
+  const needJobRecs = Boolean(closure.isFull || closure.runCalcs);
+  const recDedup = new Map();
+  if (needJobRecs) {
+    const computedRecs = computeJobPeriodRecognitions({
+      confirmedVectors: result.confirmedVectors,
+      pipelineVectors: result.pipelineVectors,
+      confirmedJobs: inputs.jobs,
+      confirmedInvoices: inputs.invoices,
+      tenantKeyInfo: result.tenantKeyInfo,
+      fyCalendar: result.fyCalendar,
+    });
+    for (const r of computedRecs) {
+      if (!r?.job_id || !r?.period_ym) continue;
+      recDedup.set(`${r.job_id}::${r.period_ym}`, {
+        client_id: clientId,
+        client_name: clientName,
+        scenario_id: scenarioId,
+        ...r,
+        metadata: {},
+        updated_at: nowIso,
+      });
+    }
+  }
+
+  // Diff existing `pulse_metric_series` & `pulse_job_period_recognitions` in parallel so localized edits only touch deltas
   const scopeList = [...scopes];
-  const existingSeries = scopeList.length > 0
-    ? await fetchPaginatedByClientId_(
-        supabase,
-        "pulse_metric_series",
-        clientId,
-        "id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value",
-        (q) => q.eq("scenario_id", scenarioId).in("statement_scope", scopeList)
-      )
-    : [];
+  const [existingSeries, existingRecs] = await Promise.all([
+    scopeList.length > 0
+      ? fetchPaginatedMetricSeriesByScopes(supabase, clientId, {
+          scenarioId,
+          scopes: scopeList,
+          selectCols:
+            "id, statement_scope, metric_key, product_line_key, period_ym, row_index, line_label, numeric_value, text_value",
+          concurrency: readConcurrency,
+        })
+      : Promise.resolve([]),
+    needJobRecs
+      ? fetchPaginatedByClientId_(
+          supabase,
+          "pulse_job_period_recognitions",
+          clientId,
+          "id, job_id, period_ym, tab_type, product_line_key, is_retainer, recognised_revenue, recognised_net_income, recognised_direct_cost, unweighted_revenue, booked_revenue, booked_income, recharged_amount, invoiced_raised, invoiced_cash, expense_cash, output_vat_invoiced, input_vat_cost_rec, output_vat_cash_in, input_vat_cost_paid",
+          (q) => q.eq("scenario_id", scenarioId)
+        )
+      : Promise.resolve([]),
+  ]);
 
   const desiredByKey = new Map();
   for (const row of desiredSeries) {
@@ -2328,36 +2490,9 @@ async function persistStage5ContinuousArtifacts_({
     }
   }
 
-  let jobRecUpserts = [];
+  const jobRecUpserts = [];
   const staleJobRecIds = [];
-  if (closure.isFull || closure.runCalcs) {
-    const computedRecs = computeJobPeriodRecognitions({
-      confirmedVectors: result.confirmedVectors,
-      pipelineVectors: result.pipelineVectors,
-      confirmedJobs: inputs.jobs,
-      confirmedInvoices: inputs.invoices,
-      tenantKeyInfo: result.tenantKeyInfo,
-      fyCalendar: result.fyCalendar,
-    });
-    const recDedup = new Map();
-    for (const r of computedRecs) {
-      if (!r?.job_id || !r?.period_ym) continue;
-      recDedup.set(`${r.job_id}::${r.period_ym}`, {
-        client_id: clientId,
-        client_name: clientName,
-        scenario_id: scenarioId,
-        ...r,
-        metadata: {},
-        updated_at: nowIso,
-      });
-    }
-    const existingRecs = await fetchPaginatedByClientId_(
-      supabase,
-      "pulse_job_period_recognitions",
-      clientId,
-      "id, job_id, period_ym, tab_type, product_line_key, is_retainer, recognised_revenue, recognised_net_income, recognised_direct_cost, unweighted_revenue, booked_revenue, booked_income, recharged_amount, invoiced_raised, invoiced_cash, expense_cash, output_vat_invoiced, input_vat_cost_rec, output_vat_cash_in, input_vat_cost_paid",
-      (q) => q.eq("scenario_id", scenarioId)
-    );
+  if (needJobRecs) {
     const existingRecMap = new Map();
     for (const ex of existingRecs) {
       const k = `${ex.job_id}::${ex.period_ym}`;
@@ -2430,17 +2565,21 @@ async function persistStage5ContinuousArtifacts_({
       supabase,
       "pulse_metric_series",
       seriesUpserts,
-      "client_id,scenario_id,statement_scope,metric_key,product_line_key,period_ym"
+      "client_id,scenario_id,statement_scope,metric_key,product_line_key,period_ym",
+      { concurrency: writeConcurrency }
     ),
     deleteIdsInChunks_(supabase, "pulse_metric_series", clientId, staleSeriesIds),
     upsertInChunks_(
       supabase,
       "pulse_job_period_recognitions",
       jobRecUpserts,
-      "client_id,scenario_id,job_id,period_ym"
+      "client_id,scenario_id,job_id,period_ym",
+      { concurrency: writeConcurrency }
     ),
     deleteIdsInChunks_(supabase, "pulse_job_period_recognitions", clientId, staleJobRecIds),
-    upsertInChunks_(supabase, "pulse_calc_dag_states", [dagPayload], "client_id,scenario_id"),
+    upsertInChunks_(supabase, "pulse_calc_dag_states", [dagPayload], "client_id,scenario_id", {
+      concurrency: writeConcurrency,
+    }),
   ]);
 
   return {
@@ -2468,6 +2607,8 @@ export async function recalculateClientPureRelational({
   fyCount = null,
   forwardYearsAfterCurrent = 4,
   dirtyDomains = null,
+  readConcurrency = 8,
+  writeConcurrency = 4,
 } = {}) {
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase admin client unavailable.");
@@ -3320,6 +3461,8 @@ export async function recalculateClientPureRelational({
         result,
         closure,
         nowIso,
+        readConcurrency,
+        writeConcurrency,
       })
     : Promise.resolve({
         metricSeriesUpserted: 0,
@@ -3330,11 +3473,21 @@ export async function recalculateClientPureRelational({
       });
 
   const [, , , , , stage5Stats] = await Promise.all([
-    upsertInChunks_(supabase, "pulse_job_monthly_rollups", rollupUpserts, "client_id,month_index"),
-    upsertInChunks_(supabase, "pulse_financial_statements", stmtUpserts, "client_id,statement_type,row_index"),
-    upsertInChunks_(supabase, "pulse_vat_schedules", vatUpserts, "client_id,row_index"),
-    upsertInChunks_(supabase, "pulse_cashflow_lines", cashUpserts, "client_id,row_index"),
-    upsertInChunks_(supabase, "pulse_year0_lines", year0Upserts, "client_id,row_index"),
+    upsertInChunks_(supabase, "pulse_job_monthly_rollups", rollupUpserts, "client_id,month_index", {
+      concurrency: writeConcurrency,
+    }),
+    upsertInChunks_(supabase, "pulse_financial_statements", stmtUpserts, "client_id,statement_type,row_index", {
+      concurrency: writeConcurrency,
+    }),
+    upsertInChunks_(supabase, "pulse_vat_schedules", vatUpserts, "client_id,row_index", {
+      concurrency: writeConcurrency,
+    }),
+    upsertInChunks_(supabase, "pulse_cashflow_lines", cashUpserts, "client_id,row_index", {
+      concurrency: writeConcurrency,
+    }),
+    upsertInChunks_(supabase, "pulse_year0_lines", year0Upserts, "client_id,row_index", {
+      concurrency: writeConcurrency,
+    }),
     stage5StatsPromise,
   ]);
 

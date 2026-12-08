@@ -6,7 +6,7 @@ import { formatTextForSheetUserEntered } from "../utils/helpers.js";
 import { getClientWebAppUrl, getAllClients } from "./workspaces.js";
 import { redisClient, scanRedisKeys } from "./redisClient.js";
 import { ensureAlertMemoryTab, queryAlertMemoryTargeted, updateAlertMemoryRowsBatch, appendAlertMemoryRow, updateHandledAlertHashesBatch, invalidateAlertMemoryCache } from "./alertMemory.js";
-import { applyAlertRemovalToTriageData, PRECOMPUTED_KEY, scheduleWaitUntil_, writePrecomputedCache } from "./alertState.js";
+import { applyAlertRemovalToTriageData, PRECOMPUTED_KEY, scheduleWaitUntil_, writePrecomputedCache, TRIAGE_SESSION_TTL_SECONDS, writeTriageSessionWithCappedTtl_ } from "./alertState.js";
 import { invalidatePrecomputedMemoryCache } from "./triageEngine.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -3962,7 +3962,7 @@ export async function handleClassifyPLCategory(sheets, {
               const parsed = JSON.parse(callerSessionRaw);
               const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIds);
               if (removedCount > 0) {
-                await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: 86400 * 7 });
+                await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: TRIAGE_SESSION_TTL_SECONDS });
               }
             } catch (sErr) {
               console.warn("Could not prune classified category from session:", sErr.message);
@@ -4007,7 +4007,7 @@ export async function handleClassifyPLCategory(sheets, {
           } catch (_) { }
           try {
             const allSessionKeys = await scanRedisKeys("triage_alerts:*");
-            const otherKeys = allSessionKeys.filter((sk) => sk && sk !== `triage_alerts:${sessionId}`);
+            const otherKeys = allSessionKeys.filter((sk) => sk && sk !== `triage_alerts:${sessionId}`).slice(0, 50);
             for (let i = 0; i < otherKeys.length; i += 10) {
               await Promise.all(
                 otherKeys.slice(i, i + 10).map(async (sk) => {
@@ -4016,7 +4016,11 @@ export async function handleClassifyPLCategory(sheets, {
                     if (sData) {
                       const parsed = JSON.parse(sData);
                       const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIds);
-                      if (removedCount > 0) await redisClient.set(sk, JSON.stringify(parsed), { EX: 86400 * 7 });
+                      if (removedCount > 0) {
+                        await writeTriageSessionWithCappedTtl_(sk, JSON.stringify(parsed), {
+                          preserveRemaining: true,
+                        });
+                      }
                     }
                   } catch (_) { }
                 })
@@ -4359,7 +4363,7 @@ export async function handleClassifyPLCategory(sheets, {
         const parsed = JSON.parse(callerSessionRaw);
         const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIds);
         if (removedCount > 0) {
-          await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: 86400 * 7 });
+          await redisClient.set(`triage_alerts:${sessionId}`, JSON.stringify(parsed), { EX: TRIAGE_SESSION_TTL_SECONDS });
         }
       } catch (sErr) {
         console.warn("Could not prune classified category from session:", sErr.message);
@@ -4429,7 +4433,7 @@ export async function handleClassifyPLCategory(sheets, {
 
       try {
         const allSessionKeys = await scanRedisKeys("triage_alerts:*");
-        const otherKeys = allSessionKeys.filter((sk) => sk && sk !== `triage_alerts:${sessionId}`);
+        const otherKeys = allSessionKeys.filter((sk) => sk && sk !== `triage_alerts:${sessionId}`).slice(0, 50);
         for (let i = 0; i < otherKeys.length; i += 10) {
           const chunk = otherKeys.slice(i, i + 10);
           await Promise.all(
@@ -4440,7 +4444,9 @@ export async function handleClassifyPLCategory(sheets, {
                   const parsed = JSON.parse(sData);
                   const { removedCount } = applyAlertRemovalToTriageData(parsed, targetIds);
                   if (removedCount > 0) {
-                    await redisClient.set(sk, JSON.stringify(parsed), { EX: 86400 * 7 });
+                    await writeTriageSessionWithCappedTtl_(sk, JSON.stringify(parsed), {
+                      preserveRemaining: true,
+                    });
                   }
                 }
               } catch (_) { }

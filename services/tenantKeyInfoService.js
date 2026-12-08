@@ -16,10 +16,9 @@
  * ============================================================================
  */
 
-import fs from "fs";
 import path from "path";
-import { fileURLToPath } from "url";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
+import { CLIENT_KEY_INFO_STATIC_TEMPLATE } from "./sheetBridge/clientKeyInfoStaticTemplateData.js";
 import {
   DEFAULT_STALE_PUSH_DAYS,
   parseStalePushDays,
@@ -1967,22 +1966,8 @@ function applySharedKeyInfoCellsToGrid_(grid, tki, derived, { resetKpiToParent =
   applyPayrollTaxTablesToKeyInfoGrid_(grid, tki.payroll_tax_tables);
 }
 
-let _cachedStaticClientKeyInfoTpl = null;
 export function getStaticClientKeyInfoTemplate() {
-  if (_cachedStaticClientKeyInfoTpl) return _cachedStaticClientKeyInfoTpl;
-  const dir = path.dirname(fileURLToPath(import.meta.url));
-  const candidates = [
-    path.join(dir, "sheetBridge", "clientKeyInfoStaticTemplate.json"),
-    path.join(process.cwd(), "services", "sheetBridge", "clientKeyInfoStaticTemplate.json"),
-  ];
-  for (const p of candidates) {
-    if (fs.existsSync(p)) {
-      _cachedStaticClientKeyInfoTpl = JSON.parse(fs.readFileSync(p, "utf8"));
-      return _cachedStaticClientKeyInfoTpl;
-    }
-  }
-  _cachedStaticClientKeyInfoTpl = { values_grid: [], formulas_grid: [] };
-  return _cachedStaticClientKeyInfoTpl;
+  return CLIENT_KEY_INFO_STATIC_TEMPLATE || { values_grid: [], formulas_grid: [] };
 }
 
 /**

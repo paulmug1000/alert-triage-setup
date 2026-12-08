@@ -1878,12 +1878,10 @@ export async function getServerSideProps(context) {
   const [
     { getSsrLiveSessionUser, getSsrInitialPortalData, canSsrUserAccessPma },
     { redisClient, ensureRedisConnected },
-    { getClientSetupStatusForPortal },
     { isUserAuthorizedForClient, maskResponseSheetIdsForUser },
   ] = await Promise.all([
     import("../../services/ssrSession"),
     import("../../services/redisClient"),
-    import("../../services/setupService"),
     import("../../services/userPermissions"),
   ]);
   const sessionUser = await getSsrLiveSessionUser(context.req, context.res);
@@ -1933,6 +1931,7 @@ export async function getServerSideProps(context) {
           isPreview
         );
         if (needsSsrHoldingCheck) {
+          const { getClientSetupStatusForPortal } = await import("../../services/setupService");
           const rawSetupStatus = await getClientSetupStatusForPortal({
             clientName: parsedSetup?.clientName || candidateClientName,
             masterSheetId: parsedSetup?.masterSheetId || "",

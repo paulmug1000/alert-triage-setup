@@ -9,11 +9,7 @@
  * ============================================================================
  */
 
-import fs from "node:fs";
-
-const SKELETONS = JSON.parse(
-  fs.readFileSync(new URL("./canonicalStatementSkeletons.json", import.meta.url), "utf8")
-);
+import { CANONICAL_STATEMENT_SKELETONS as SKELETONS } from "./canonicalStatementSkeletonsData.js";
 
 function buildBlankRowArray_(len, label = "") {
   const arr = new Array(len).fill("");

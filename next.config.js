@@ -13,6 +13,17 @@ const nextConfig = {
       "/api/triage": [
         "./assets/fonts/**/*",
         "./services/mgmtRepTemplateStyles.json",
+        "./services/mgmtRepTemplateLabels.json",
+      ],
+      "/api/cron": [
+        "./assets/fonts/**/*",
+        "./services/mgmtRepTemplateStyles.json",
+        "./services/mgmtRepTemplateLabels.json",
+      ],
+      "/api/pma/master-engine": [
+        "./assets/fonts/**/*",
+        "./services/mgmtRepTemplateStyles.json",
+        "./services/mgmtRepTemplateLabels.json",
       ],
     },
   },

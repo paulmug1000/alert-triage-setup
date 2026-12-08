@@ -37,7 +37,9 @@ const {
   loadTenantKeyInfo,
   extractTypedKeyInfoFromGrids,
   projectTenantKeyInfoToClientKeyInfoGrid,
+  getStaticClientKeyInfoTemplate,
 } = await import("../../services/tenantKeyInfoService.js");
+const { buildCanonicalStatementSkeletonRows } = await import("../../services/calcEngine/canonicalStatementSkeletons.js");
 const { invalidateClientRelationalFinancialsCache } = await import("../../services/relationalFinancialsService.js");
 const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { invalidateClientNativeMasterCompCache } = await import("../../services/nativeMasterComparisonService.js");
@@ -67,6 +69,36 @@ function clearCachesAndMemory() {
 test("Cat40.1: Stage 1 & 2 schema pruning invariants (0038 & 0039) reject retired tables/columns & pass static guards", async () => {
   const staticRes = runStaticStageGuards({ quiet: true });
   assert.equal(staticRes.violations.length, 0, `Expected static guards OK, got ${JSON.stringify(staticRes.violations)}`);
+
+  // Webpack RelativeURL regression guard: never call fs.readFileSync(new URL(...)) inside bundled code
+  const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const appRoot = path.resolve(__dirname, "..", "..");
+  for (const subDir of ["services", "pages", "components", "utils", "config"]) {
+    const rootDir = path.join(appRoot, subDir);
+    if (!fs.existsSync(rootDir)) continue;
+    const stack = [rootDir];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+        const full = path.join(cur, entry.name);
+        if (entry.isDirectory()) stack.push(full);
+        else if (/\.(js|jsx|mjs)$/.test(entry.name)) {
+          const content = fs.readFileSync(full, "utf8");
+          assert.equal(
+            /readFileSync\s*\(\s*new URL\s*\(/.test(content),
+            false,
+            `Webpack RelativeURL crash hazard: remove fs.readFileSync(new URL(...)) in ${path.relative(appRoot, full)}`
+          );
+        }
+      }
+    }
+  }
+
+  // Static pure-ESM template builders return populated data with 0 filesystem/URL reads
+  const perfSkeletonRows = buildCanonicalStatementSkeletonRows({ statementType: "performance" });
+  assert.ok(Array.isArray(perfSkeletonRows) && perfSkeletonRows.length > 10, "Canonical performance skeleton rows loaded");
+  const staticKiTpl = getStaticClientKeyInfoTemplate();
+  assert.ok(Array.isArray(staticKiTpl?.values_grid) && staticKiTpl.values_grid.length > 50, "Static KeyInfo template loaded");
 
   const f = buildPureRelationalPhase9TenantFixture();
   clearCachesAndMemory();

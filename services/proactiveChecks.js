@@ -25,7 +25,13 @@ import {
 import { getEomPayrollRunTargetMonthsForClient_ } from "./eomTools.js";
 import { pushOutgoingsAndExpenseBreakdownNative } from "./masterSyncEngine.js";
 import { loadRelationalDiscrepancies } from "./relationalComparisonEngine.js";
-import { detectPLSectionForAccount } from "./plQuarantineService.js";
+import {
+  detectPLSectionForAccount,
+  withClientPlClassifyWriteLock,
+  acquireCoalescedPlOutgoingsSyncSlot,
+  releaseCoalescedPlOutgoingsSyncSlot,
+  consumeCoalescedPlOutgoingsSyncRerun,
+} from "./plQuarantineService.js";
 export { detectPLSectionForAccount };
 import {
   isDirectRelationalWriteEnabled,
@@ -3537,18 +3543,31 @@ async function runCoalescedOutgoingsBreakdownSync_(clientName) {
     _queuedOutgoingsClassifySync.add(clientKey);
     return;
   }
+  const slot = await acquireCoalescedPlOutgoingsSyncSlot(clientName);
+  if (!slot.acquired) {
+    return;
+  }
   const runPromise = (async () => {
-    do {
-      _queuedOutgoingsClassifySync.delete(clientKey);
-      try {
-        await pushOutgoingsAndExpenseBreakdownNative(null, clientName);
-      } catch (err) {
-        console.warn("⚠️ Native combined Outgoings & ExpenseBreakdown sync error:", err?.message || err);
+    try {
+      do {
+        _queuedOutgoingsClassifySync.delete(clientKey);
+        try {
+          await pushOutgoingsAndExpenseBreakdownNative(null, clientName);
+        } catch (err) {
+          console.warn("⚠️ Native combined Outgoings & ExpenseBreakdown sync error:", err?.message || err);
+        }
+        try {
+          await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName);
+        } catch (_) { }
+      } while (
+        _queuedOutgoingsClassifySync.delete(clientKey) ||
+        (slot.distributed && (await consumeCoalescedPlOutgoingsSyncRerun(clientName)))
+      );
+    } finally {
+      if (slot.distributed) {
+        await releaseCoalescedPlOutgoingsSyncSlot(clientName, slot.token);
       }
-      try {
-        await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName);
-      } catch (_) { }
-    } while (_queuedOutgoingsClassifySync.delete(clientKey));
+    }
   })();
   _inFlightOutgoingsClassifySync.set(clientKey, runPromise);
   try {
@@ -3719,19 +3738,11 @@ export async function handleClassifyPLCategory(sheets, {
       ]);
 
       const [
-        tki,
-        syncCfgRes,
         plPrefetch,
         supabaseActive,
         prefetchedMemoryRows,
         callerSessionRaw,
       ] = await Promise.all([
-        loadTenantKeyInfo(supaCtx.clientId, { supabase }),
-        supabase
-          .from("pulse_master_sync_configs")
-          .select("pl_comp_meta, accounting_coa_categories")
-          .eq("client_id", supaCtx.clientId)
-          .maybeSingle(),
         needsOutgoingsProvision
           ? Promise.all([
             preloadClientRelationalMasterBundle(supaCtx, { source: "db", tabs: ["PLFromApp"] })
@@ -3755,105 +3766,131 @@ export async function handleClassifyPLCategory(sheets, {
           ? redisClient.get(`triage_alerts:${sessionId}`).catch(() => null)
           : Promise.resolve(null),
       ]);
-      if (syncCfgRes?.error) {
-        throw new Error(`Failed loading pulse_master_sync_configs: ${syncCfgRes.error.message}`);
-      }
       timings.prefetchMs = Date.now() - tPrefetchStart;
-
-      const syncCfg = syncCfgRes?.data || {};
-      const tkiPatch = {};
-      if (needsContractorKeyInfo) {
-        const coaList = (
-          Array.isArray(tki?.chart_of_accounts) && tki.chart_of_accounts.length > 0
-            ? tki.chart_of_accounts
-            : Array.isArray(syncCfg.accounting_coa_categories)
-              ? syncCfg.accounting_coa_categories
-              : []
-        ).map((v) => String(v || "").trim()).filter(Boolean);
-
-        let contractorEntry = coaList.find((item) => {
-          const itemClean = item.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
-          return itemClean === cleanName.toLowerCase() || item.toLowerCase() === categoryName.toLowerCase();
-        });
-        if (!contractorEntry) {
-          contractorEntry = coaList.find((item) => item.toLowerCase().includes(cleanName.toLowerCase())) || categoryName;
-        }
-
-        const existingContractors = Array.isArray(tki?.contractor_categories) ? [...tki.contractor_categories] : [];
-        const alreadyInContractors = existingContractors.some(
-          (v) => String(v || "").trim().toLowerCase() === String(contractorEntry || "").trim().toLowerCase()
-        );
-        if (!alreadyInContractors) {
-          const emptyIdx = existingContractors.findIndex((v) => !String(v || "").trim());
-          if (emptyIdx !== -1 && emptyIdx < 500) {
-            existingContractors[emptyIdx] = contractorEntry;
-          } else if (existingContractors.length < 500) {
-            existingContractors.push(contractorEntry);
-          } else {
-            throw new Error("Maximum contractor category mappings limit (500) reached.");
-          }
-          tkiPatch.contractor_categories = existingContractors;
-        }
-      } else if (needsSectionKeyInfo) {
-        const secCfg = SECTION_TO_ACC_MAP[classification];
-        const existingAccMap =
-          tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
-            ? { ...tki.accounting_category_mappings }
-            : {};
-        const secList = Array.isArray(existingAccMap[secCfg.key]) ? [...existingAccMap[secCfg.key]] : [];
-        const alreadyInSection = secList.some(
-          (v) => String(v || "").trim().toLowerCase() === cleanName.toLowerCase()
-        );
-        if (!alreadyInSection) {
-          const emptyIdx = secList.findIndex((v) => !String(v || "").trim());
-          if (emptyIdx !== -1 && emptyIdx < secCfg.maxSlots) {
-            secList[emptyIdx] = cleanName;
-          } else if (secList.length < secCfg.maxSlots) {
-            secList.push(cleanName);
-          } else {
-            throw new Error(`No available slots in KeyInfo section "${secCfg.label}".`);
-          }
-          existingAccMap[secCfg.key] = secList;
-          tkiPatch.accounting_category_mappings = existingAccMap;
-        }
-      }
-
-      const existingPlCats = Array.isArray(tki?.pl_categories) ? [...tki.pl_categories] : [];
-      const alreadyInPlCats = existingPlCats.some(
-        (v) => String(v || "").trim().toLowerCase() === cleanName.toLowerCase()
-      );
-      if (!alreadyInPlCats && cleanName) {
-        existingPlCats.push(cleanName);
-        tkiPatch.pl_categories = existingPlCats;
-      }
-
-      // Remove classified category from PLComp quarantine (`pl_comp_meta.seedColsAtoE` rows 180..229)
-      const prevMeta = syncCfg?.pl_comp_meta && typeof syncCfg.pl_comp_meta === "object" ? syncCfg.pl_comp_meta : {};
-      const nextSeed = Array.isArray(prevMeta.seedColsAtoE)
-        ? prevMeta.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []))
-        : [];
-      let seedCleared = false;
-      for (let r0 = 179; r0 < Math.min(nextSeed.length, 229); r0++) {
-        const val = String(nextSeed[r0]?.[1] || "").trim();
-        const valClean = val.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
-        if (val && (valClean === cleanName.toLowerCase() || val.toLowerCase() === categoryName.toLowerCase())) {
-          nextSeed[r0][1] = "";
-          seedCleared = true;
-        }
-      }
-      const cfgPatch = {};
-      if (seedCleared) {
-        cfgPatch.pl_comp_meta = { ...prevMeta, seedColsAtoE: nextSeed };
-      }
-      await Promise.all([
-        Object.keys(tkiPatch).length > 0 ? upsertTenantKeyInfo(supaCtx, tkiPatch, { supabase }) : Promise.resolve(),
-        Object.keys(cfgPatch).length > 0 ? saveConnectorConfigPatch(supaCtx, cfgPatch) : Promise.resolve(),
-      ]);
 
       const [plAppRows, plCompRows] = plPrefetch;
       const outgoingsPrefetchedRel = needsOutgoingsProvision
         ? { plAppRows: plAppRows || [], plCompRows: plCompRows || [] }
         : null;
+
+      const tWriteStart = Date.now();
+      await withClientPlClassifyWriteLock(supaCtx.clientName || clientName, async () => {
+        const [tki, syncCfgRes] = await Promise.all([
+          loadTenantKeyInfo(supaCtx.clientId, { supabase, bypassCache: true }),
+          supabase
+            .from("pulse_master_sync_configs")
+            .select("pl_comp_meta, accounting_coa_categories")
+            .eq("client_id", supaCtx.clientId)
+            .maybeSingle(),
+        ]);
+        if (syncCfgRes?.error) {
+          throw new Error(`Failed loading pulse_master_sync_configs: ${syncCfgRes.error.message}`);
+        }
+
+        const syncCfg = syncCfgRes?.data || {};
+        const tkiPatch = {};
+        if (needsContractorKeyInfo) {
+          const coaList = (
+            Array.isArray(tki?.chart_of_accounts) && tki.chart_of_accounts.length > 0
+              ? tki.chart_of_accounts
+              : Array.isArray(syncCfg.accounting_coa_categories)
+                ? syncCfg.accounting_coa_categories
+                : []
+          ).map((v) => String(v || "").trim()).filter(Boolean);
+
+          let contractorEntry = coaList.find((item) => {
+            const itemClean = item.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+            return itemClean === cleanName.toLowerCase() || item.toLowerCase() === categoryName.toLowerCase();
+          });
+          if (!contractorEntry) {
+            contractorEntry = coaList.find((item) => item.toLowerCase().includes(cleanName.toLowerCase())) || categoryName;
+          }
+
+          const existingContractors = Array.isArray(tki?.contractor_categories) ? [...tki.contractor_categories] : [];
+          const alreadyInContractors = existingContractors.some(
+            (v) => String(v || "").trim().toLowerCase() === String(contractorEntry || "").trim().toLowerCase()
+          );
+          if (!alreadyInContractors) {
+            const emptyIdx = existingContractors.findIndex((v) => !String(v || "").trim());
+            if (emptyIdx !== -1 && emptyIdx < 500) {
+              existingContractors[emptyIdx] = contractorEntry;
+            } else if (existingContractors.length < 500) {
+              existingContractors.push(contractorEntry);
+            } else {
+              throw new Error("Maximum contractor category mappings limit (500) reached.");
+            }
+            tkiPatch.contractor_categories = existingContractors;
+          }
+        } else if (needsSectionKeyInfo) {
+          const secCfg = SECTION_TO_ACC_MAP[classification];
+          const existingAccMap =
+            tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
+              ? { ...tki.accounting_category_mappings }
+              : {};
+          const secList = Array.isArray(existingAccMap[secCfg.key]) ? [...existingAccMap[secCfg.key]] : [];
+          const alreadyInSection = secList.some(
+            (v) => String(v || "").trim().toLowerCase() === cleanName.toLowerCase()
+          );
+          if (!alreadyInSection) {
+            const emptyIdx = secList.findIndex((v) => !String(v || "").trim());
+            if (emptyIdx !== -1 && emptyIdx < secCfg.maxSlots) {
+              secList[emptyIdx] = cleanName;
+            } else if (secList.length < secCfg.maxSlots) {
+              secList.push(cleanName);
+            } else {
+              throw new Error(`No available slots in KeyInfo section "${secCfg.label}".`);
+            }
+            existingAccMap[secCfg.key] = secList;
+            tkiPatch.accounting_category_mappings = existingAccMap;
+          }
+        }
+
+        const existingPlCats = Array.isArray(tki?.pl_categories) ? [...tki.pl_categories] : [];
+        const alreadyInPlCats = existingPlCats.some(
+          (v) => String(v || "").trim().toLowerCase() === cleanName.toLowerCase()
+        );
+        if (!alreadyInPlCats && cleanName) {
+          existingPlCats.push(cleanName);
+          tkiPatch.pl_categories = existingPlCats;
+        }
+
+        // Remove classified category from PLComp quarantine (`pl_comp_meta.seedColsAtoE` rows 180..229)
+        const prevMeta = syncCfg?.pl_comp_meta && typeof syncCfg.pl_comp_meta === "object" ? syncCfg.pl_comp_meta : {};
+        const nextSeed = Array.isArray(prevMeta.seedColsAtoE)
+          ? prevMeta.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []))
+          : [];
+        let seedCleared = false;
+        for (let r0 = 179; r0 < Math.min(nextSeed.length, 229); r0++) {
+          const val = String(nextSeed[r0]?.[1] || "").trim();
+          const valClean = val.replace(/^\d+\s*[-–]\s*/, "").trim().toLowerCase();
+          if (val && (valClean === cleanName.toLowerCase() || val.toLowerCase() === categoryName.toLowerCase())) {
+            nextSeed[r0][1] = "";
+            seedCleared = true;
+          }
+        }
+        const cfgPatch = {};
+        if (seedCleared) {
+          cfgPatch.pl_comp_meta = { ...prevMeta, seedColsAtoE: nextSeed };
+        }
+        await Promise.all([
+          Object.keys(tkiPatch).length > 0 ? upsertTenantKeyInfo(supaCtx, tkiPatch, { supabase }) : Promise.resolve(),
+          Object.keys(cfgPatch).length > 0 ? saveConnectorConfigPatch(supaCtx, cfgPatch) : Promise.resolve(),
+        ]);
+
+        if (needsOutgoingsProvision) {
+          await ensureCategoryInOutgoings_(
+            null,
+            targetClientSheetId || supaCtx.clientSheetId || `rel:${supaCtx.clientId}`,
+            cleanName,
+            classification === "delivery_expense",
+            masterSheetId,
+            { clientName: supaCtx.clientName, prefetched: outgoingsPrefetchedRel, skipComparisonRecompute: true }
+          );
+        }
+
+        invalidateClientNativeMasterCompCache(supaCtx.clientName);
+        await computeAndPersistNativeMasterComparisons(supaCtx, { domains: ["pl"], source: "db" }).catch(() => { });
+      });
 
       const memoryRows = Array.isArray(prefetchedMemoryRows) ? prefetchedMemoryRows : [];
       const matchingRows = memoryRows.filter((r) =>
@@ -3871,18 +3908,7 @@ export async function handleClassifyPLCategory(sheets, {
       }
 
       const nowStr = new Date().toLocaleString("en-GB", { timeZone: "Europe/London" });
-      const tWriteStart = Date.now();
       await Promise.all([
-        needsOutgoingsProvision
-          ? ensureCategoryInOutgoings_(
-            null,
-            targetClientSheetId || supaCtx.clientSheetId || `rel:${supaCtx.clientId}`,
-            cleanName,
-            classification === "delivery_expense",
-            masterSheetId,
-            { clientName: supaCtx.clientName, prefetched: outgoingsPrefetchedRel, skipComparisonRecompute: true }
-          )
-          : Promise.resolve(),
         (acId && supabaseActive)
           ? (async () => {
             try {
@@ -3955,8 +3981,6 @@ export async function handleClassifyPLCategory(sheets, {
         }),
       ]);
 
-      invalidateClientNativeMasterCompCache(supaCtx.clientName);
-      await computeAndPersistNativeMasterComparisons(supaCtx, { domains: ["pl"], source: "db" }).catch(() => { });
       timings.writeMs = Date.now() - tWriteStart;
       invalidatePrecomputedMemoryCache();
 

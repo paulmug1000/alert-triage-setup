@@ -12,8 +12,10 @@
  * ============================================================================
  */
 
+import { randomUUID } from "node:crypto";
 import { serialToYMD } from "./utils/sheetPrimitives.js";
 import { withRetry } from "./sheetsClient.js";
+import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import {
   preloadClientRelationalMasterBundle,
   buildBaseRawMasterTabsFromBundle,
@@ -582,4 +584,140 @@ export async function loadQuarantinedPLCategoriesForClient({
     console.warn(`[plQuarantineService] Failed loading quarantined categories for ${clientName || "client"}:`, err?.message || err);
     return [];
   }
+}
+
+const _inProcessClassifyLockQueues = new Map();
+
+function normalizeLockClientKey_(clientName) {
+  return String(clientName || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]/g, "_");
+}
+
+/**
+ * Serializes category classification and quarantine metadata read-modify-writes
+ * per client across both the current Node process and distributed serverless
+ * instances (via Redis NX lock when available).
+ */
+export async function withClientPlClassifyWriteLock(
+  clientName,
+  fn,
+  { ttlSecs = 20, maxWaitMs = 15000 } = {}
+) {
+  const clientKey = normalizeLockClientKey_(clientName);
+  if (!clientKey) return await fn();
+
+  const runSerializedInProcess = async () => {
+    const prev = _inProcessClassifyLockQueues.get(clientKey) || Promise.resolve();
+    let releaseQueue;
+    const gate = new Promise((resolve) => {
+      releaseQueue = resolve;
+    });
+    const nextChain = prev.then(() => gate, () => gate);
+    _inProcessClassifyLockQueues.set(clientKey, nextChain);
+    await prev.catch(() => {});
+
+    try {
+      const redisReady = await ensureRedisConnected(300).catch(() => false);
+      if (!redisReady || !redisClient?.isOpen) {
+        return await fn();
+      }
+
+      const lockKey = `pulse:pl_classify_write_lock:${clientKey}`;
+      const token = randomUUID();
+      const deadline = Date.now() + maxWaitMs;
+      let acquired = false;
+
+      while (Date.now() <= deadline) {
+        try {
+          const res = await redisClient.set(lockKey, token, { NX: true, EX: ttlSecs });
+          if (res === "OK") {
+            acquired = true;
+            break;
+          }
+        } catch {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 90 + Math.floor(Math.random() * 50)));
+      }
+
+      if (!acquired) {
+        console.warn(`[plQuarantineService] Proceeding without Redis write lock after timeout for "${clientName}".`);
+      }
+
+      try {
+        return await fn();
+      } finally {
+        if (acquired && redisClient?.isOpen) {
+          try {
+            const cur = await redisClient.get(lockKey);
+            if (cur === token) {
+              await redisClient.del(lockKey);
+            }
+          } catch { }
+        }
+      }
+    } finally {
+      releaseQueue();
+      if (_inProcessClassifyLockQueues.get(clientKey) === nextChain) {
+        _inProcessClassifyLockQueues.delete(clientKey);
+      }
+    }
+  };
+
+  return runSerializedInProcess();
+}
+
+export async function acquireCoalescedPlOutgoingsSyncSlot(clientName, { ttlSecs = 90 } = {}) {
+  const clientKey = normalizeLockClientKey_(clientName);
+  if (!clientKey) return { acquired: true, token: null, distributed: false };
+
+  const redisReady = await ensureRedisConnected(300).catch(() => false);
+  if (!redisReady || !redisClient?.isOpen) {
+    return { acquired: true, token: null, distributed: false };
+  }
+
+  const lockKey = `pulse:pl_classify_sync_lock:${clientKey}`;
+  const rerunKey = `pulse:pl_classify_sync_rerun:${clientKey}`;
+  const token = randomUUID();
+
+  try {
+    const res = await redisClient.set(lockKey, token, { NX: true, EX: ttlSecs });
+    if (res === "OK") {
+      return { acquired: true, token, distributed: true };
+    }
+    await redisClient.set(rerunKey, "1", { EX: 180 }).catch(() => {});
+    return { acquired: false, token: null, distributed: true };
+  } catch {
+    return { acquired: true, token: null, distributed: false };
+  }
+}
+
+export async function releaseCoalescedPlOutgoingsSyncSlot(clientName, token) {
+  if (!token || !redisClient?.isOpen) return;
+  const clientKey = normalizeLockClientKey_(clientName);
+  if (!clientKey) return;
+  const lockKey = `pulse:pl_classify_sync_lock:${clientKey}`;
+  try {
+    const cur = await redisClient.get(lockKey);
+    if (cur === token) {
+      await redisClient.del(lockKey);
+    }
+  } catch { }
+}
+
+export async function consumeCoalescedPlOutgoingsSyncRerun(clientName) {
+  if (!redisClient?.isOpen) return false;
+  const clientKey = normalizeLockClientKey_(clientName);
+  if (!clientKey) return false;
+  const rerunKey = `pulse:pl_classify_sync_rerun:${clientKey}`;
+  try {
+    const flag = await redisClient.get(rerunKey);
+    if (flag) {
+      await redisClient.del(rerunKey);
+      return true;
+    }
+  } catch { }
+  return false;
 }

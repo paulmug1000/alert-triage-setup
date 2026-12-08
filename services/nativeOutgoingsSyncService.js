@@ -448,22 +448,19 @@ export function computePushOutgoingsGridEdits_({
       return { success: false, error: "Error: Invalid expense data range calculated." };
     }
   } else {
+    let maxRowBeforeSystem = overheadsBounds.end;
     for (let i = overheadsBounds.start + 2; i < overheadsBounds.end; i++) {
       const lbl = String(targetDataA[i] || "").trim().toLowerCase();
       if (lbl.includes("depreciation")) {
         depreciationTargetRow = i + 1;
-        break;
+      }
+      if (lbl === "recharged expenses (forecast)" || lbl === "recharged expenses recovery") {
+        maxRowBeforeSystem = Math.min(maxRowBeforeSystem, i);
       }
     }
+    depreciationTargetRow = Math.min(depreciationTargetRow, maxRowBeforeSystem);
     if (expenseRange) {
-      let maxExpEnd = Math.max(expenseRange.start, depreciationTargetRow);
-      for (let i = overheadsBounds.start + 2; i < overheadsBounds.end; i++) {
-        const lbl = String(targetDataA[i] || "").trim().toLowerCase();
-        if (lbl === "recharged expenses (forecast)" || lbl === "recharged expenses recovery") {
-          maxExpEnd = Math.min(maxExpEnd, i);
-        }
-      }
-      expenseRange.end = Math.min(expenseRange.end, Math.max(maxExpEnd, depreciationTargetRow));
+      expenseRange.end = Math.min(overheadsBounds.end - 1, maxRowBeforeSystem);
       expenseRange.height = Math.max(0, expenseRange.end - expenseRange.start + 1);
     }
   }
@@ -553,9 +550,10 @@ export function computePushOutgoingsGridEdits_({
           mainVals[idx][0] = safeVal;
         } else {
           const blankIdx = targetCatsOverhead.indexOf("");
-          const canPlace = includeUnreconciled
-            ? blankIdx !== -1 && blankIdx < depreciationTargetRow - expenseRange.start
-            : blankIdx !== -1 && expenseRange.start + blankIdx !== depreciationTargetRow;
+          const canPlace =
+            blankIdx !== -1 &&
+            expenseRange.start + blankIdx !== depreciationTargetRow &&
+            (!includeUnreconciled || blankIdx < depreciationTargetRow - expenseRange.start || depreciationTargetRow < expenseRange.start);
           if (canPlace) {
             targetCatsOverhead[blankIdx] = cat;
             mainVals[blankIdx][0] = safeVal;
@@ -1546,22 +1544,30 @@ export async function computeExpenseTransactionBreakdownEdits_({
   }
 
   let depreciationTargetRow = -1;
+  let rechargedStartRow = -1;
+  let expenseScanEndRow = -1;
   if (otherExpStartRow !== -1 && otherExpEndRow !== -1) {
     for (let r = otherExpStartRow; r < otherExpEndRow; r++) {
       const catName = String(nextOutgoingsValues[r - 1]?.[0] || "").trim().toLowerCase();
+      if (r === 225 || r === 226 || catName === "recharged expenses (forecast)" || catName === "recharged expenses recovery") {
+        rechargedStartRow = rechargedStartRow === -1 ? r : Math.min(rechargedStartRow, r);
+        continue;
+      }
       if (catName.includes("depreciation")) {
         depreciationTargetRow = r;
-        break;
       }
     }
     if (depreciationTargetRow === -1) {
       depreciationTargetRow = Math.min(224, otherExpEndRow - 3);
     }
+    const rechargedLimit = rechargedStartRow !== -1 ? rechargedStartRow - 1 : Math.min(224, otherExpEndRow - 1);
+    expenseScanEndRow = Math.max(depreciationTargetRow - 1, rechargedLimit);
   }
 
   const clearedInvalidRows = [];
-  if (otherExpStartRow !== -1 && depreciationTargetRow !== -1) {
-    for (let r = otherExpStartRow; r < depreciationTargetRow; r++) {
+  if (otherExpStartRow !== -1 && expenseScanEndRow !== -1) {
+    for (let r = otherExpStartRow; r <= expenseScanEndRow; r++) {
+      if (r === depreciationTargetRow || r === 225 || r === 226) continue;
       const rowNum = r;
       const name = String(nextOutgoingsValues[r - 1]?.[0] || "").trim();
       const lower = name.toLowerCase();
@@ -1598,8 +1604,8 @@ export async function computeExpenseTransactionBreakdownEdits_({
   const dataStartRow = Math.max(126, otherExpStartRow + 2);
   const outgoingsCategoryRows = [];
   const knownNormCats = new Set();
-  if (otherExpStartRow !== -1 && otherExpEndRow !== -1) {
-    for (let r = dataStartRow; r < depreciationTargetRow; r++) {
+  if (otherExpStartRow !== -1 && otherExpEndRow !== -1 && expenseScanEndRow !== -1) {
+    for (let r = dataStartRow; r <= expenseScanEndRow; r++) {
       const catName = String(nextOutgoingsValues[r - 1]?.[0] || "").trim();
       const lowerCat = catName.toLowerCase();
       const isInvalid =
@@ -1614,9 +1620,15 @@ export async function computeExpenseTransactionBreakdownEdits_({
         lowerCat.startsWith("===");
       if (!isInvalid) {
         const isDep = lowerCat.includes("depreciation") || r === depreciationTargetRow;
-        if (isDep) depreciationTargetRow = r;
         const norm = catName.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
-        knownNormCats.add(norm);
+        const isRechargedSystem = r === 225 || r === 226 || lowerCat.startsWith("recharged expenses");
+        if (!isRechargedSystem) {
+          knownNormCats.add(norm);
+        }
+        // Avoid double-counting depreciation onto legacy mid-list rows when a canonical depreciation row exists below them
+        if (isDep && r !== depreciationTargetRow) {
+          continue;
+        }
         outgoingsCategoryRows.push({
           rowIdx: r - 1,
           rowNum: r,
@@ -1974,6 +1986,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
   const clearedUnfinalizedCols = [];
   const plUpdates = [];
   const addedCategoryRows = [];
+  const dirtyCategoryRowNumsSet = new Set();
 
   let categoryRangeStartRow = outgoingsCategoryRows.length > 0 ? outgoingsCategoryRows[0].rowNum : -1;
   let categoryRangeEndRow = outgoingsCategoryRows.length > 0 ? outgoingsCategoryRows[outgoingsCategoryRows.length - 1].rowNum : -1;
@@ -2266,9 +2279,9 @@ export async function computeExpenseTransactionBreakdownEdits_({
         const meta = validCategoriesMap.get(norm) || extraUnreconCategoriesMap.get(norm);
         if (!meta) continue;
         let freeRowNum = -1;
-        if (otherExpStartRow !== -1 && depreciationTargetRow !== -1) {
-          for (let r = dataStartRow; r < depreciationTargetRow; r++) {
-            if (r === 225 || r === 226) continue;
+        if (otherExpStartRow !== -1 && expenseScanEndRow !== -1) {
+          for (let r = dataStartRow; r <= expenseScanEndRow; r++) {
+            if (r === depreciationTargetRow || r === 225 || r === 226) continue;
             if (String(nextOutgoingsValues[r - 1]?.[0] || "").trim() === "") {
               freeRowNum = r;
               break;
@@ -2379,6 +2392,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
       if (Math.abs(curCatVal - targetVal) > 0.01) {
         nextOutgoingsValues[cat.rowIdx][c] = targetVal;
         categoriesDirty = true;
+        dirtyCategoryRowNumsSet.add(cat.rowNum);
         if (isPlAuthoritative && !isSystemRecharged) {
           overwrittenFormulaRows.add(cat.rowIdx);
         }
@@ -2400,6 +2414,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
       } else if (isPlAuthoritative && !isSystemRecharged && hasExistingFormula) {
         nextOutgoingsValues[cat.rowIdx][c] = targetVal;
         categoriesDirty = true;
+        dirtyCategoryRowNumsSet.add(cat.rowNum);
         overwrittenFormulaRows.add(cat.rowIdx);
       }
     }
@@ -2520,6 +2535,7 @@ export async function computeExpenseTransactionBreakdownEdits_({
     changedMonthColumns,
     clearedUnfinalizedCols,
     addedCategoryRows,
+    dirtyCategoryRowNums: [...dirtyCategoryRowNumsSet].sort((a, b) => a - b),
     reconCr1Updates,
     plUpdates,
     quarantined,

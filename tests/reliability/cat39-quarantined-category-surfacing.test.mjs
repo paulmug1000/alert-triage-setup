@@ -39,8 +39,12 @@ const {
   extractQuarantinedPLCategoriesWithAmounts,
   mergePlUpdatesIntoPlFromAppGrid,
 } = await import("../../services/plQuarantineService.js");
-const { computeExpenseTransactionBreakdownEdits_ } = await import("../../services/nativeOutgoingsSyncService.js");
+const {
+  computeExpenseTransactionBreakdownEdits_,
+  computePushOutgoingsGridEdits_,
+} = await import("../../services/nativeOutgoingsSyncService.js");
 const { syncExpenseTransactionBreakdownPureEntity } = await import("../../services/automators/pureOutgoingsAutomatorService.js");
+const { getSupabaseAdmin } = await import("../../services/supabaseClient.js");
 
 function makeExcelSerial(year, month1, day) {
   const utc = Date.UTC(year, month1 - 1, day);
@@ -306,4 +310,288 @@ test("Cat39.4: syncExpenseTransactionBreakdownPureEntity returns pre-existing an
   assert.ok(existing, "Pre-existing quarantined category must also be returned");
   assert.equal(existing.targetMonthAmount, 320);
   assert.equal(existing.hasTargetMonthAmount, true);
+});
+
+test("Cat39.5: computeExpenseTransactionBreakdownEdits_ handles mid-list Depreciation Expense without hiding or re-quarantining categories below it", async () => {
+  const outgoingsValues = Array.from({ length: 310 }, () => Array(50).fill(""));
+  outgoingsValues[0][6] = "Nov 26";
+  outgoingsValues[123][0] = "Other expenses";
+  outgoingsValues[125][0] = "Advertising & Marketing";
+  outgoingsValues[149][0] = "Depreciation Expense"; // row 150 mid-list legacy row
+  outgoingsValues[151][0] = "Direct expenses"; // row 152 below mid-list depreciation
+  outgoingsValues[154][0] = "Rent"; // row 155 below mid-list depreciation
+  outgoingsValues[223][0] = "Depreciation expense"; // row 224 canonical bottom row
+  outgoingsValues[224][0] = "Recharged expenses (forecast)";
+  outgoingsValues[225][0] = "Recharged expenses recovery";
+  outgoingsValues[226][0] = "Total other expenses";
+
+  const plCompGrid = Array.from({ length: 240 }, () => Array(25).fill(""));
+  plCompGrid[0][5] = "Nov 26";
+  plCompGrid[19][5] = "Overhead";
+  plCompGrid[86][5] = true;
+  plCompGrid[88][4] = "Advertising & Marketing";
+  plCompGrid[88][5] = 100;
+  plCompGrid[89][4] = "Direct expenses";
+  plCompGrid[89][5] = 450;
+  plCompGrid[90][4] = "Rent";
+  plCompGrid[90][5] = 290;
+  // Depreciation total row in Col E
+  plCompGrid[95][4] = "Depreciation total";
+  plCompGrid[95][5] = 175;
+
+  const plFromAppGrid = [
+    ["Description", "November 2026"],
+    ["Advertising & Marketing", 100],
+    ["Direct expenses", 450],
+    ["Rent", 290],
+    ["Depreciation Expense", 175],
+  ];
+
+  const reconTabsMap = {
+    "2611": (() => {
+      const g = Array.from({ length: 5 }, () => Array(100).fill(""));
+      g[1][95] = true;
+      return g;
+    })(),
+  };
+
+  const res = await computeExpenseTransactionBreakdownEdits_({
+    outgoingsValues,
+    plCompGrid,
+    plFromAppGrid,
+    keyInfoGrid: Array.from({ length: 60 }, () => Array(55).fill("")),
+    reconTabsMap,
+    expenseRows: [],
+    storedFingerprints: {},
+    nowDate: new Date("2026-11-30T12:00:00Z"),
+    allowQuarantine: true,
+  });
+
+  assert.equal(res.success, true);
+  assert.equal(res.quarantined.length, 0, "Categories below mid-list Depreciation Expense must NOT be quarantined");
+  assert.equal(res.nextOutgoingsValues[151][6], 450, "Row 152 (Direct expenses) updated with P&L actual");
+  assert.equal(res.nextOutgoingsValues[154][6], 290, "Row 155 (Rent) updated with P&L actual");
+  assert.equal(res.nextOutgoingsValues[223][6], 175, "Canonical row 224 receives depreciation");
+  assert.equal(res.nextOutgoingsValues[149][6], "", "Mid-list row 150 must not double-count depreciation");
+  assert.ok(res.dirtyCategoryRowNums.includes(152));
+  assert.ok(res.dirtyCategoryRowNums.includes(155));
+  assert.ok(res.dirtyCategoryRowNums.includes(224));
+  assert.ok(!res.dirtyCategoryRowNums.includes(156), "Untouched blank row 156 must not be marked dirty");
+});
+
+test("Cat39.6: computePushOutgoingsGridEdits_ updates categories below mid-list Depreciation Expense in both modes without false no-blank-rows warnings", () => {
+  const makeOutgoings = () => {
+    const g = Array.from({ length: 240 }, () => Array(50).fill(""));
+    g[0][6] = "Nov 26";
+    g[123][0] = "Other expenses";
+    g[125][0] = "Advertising & Marketing";
+    g[149][0] = "Depreciation Expense";
+    g[154][0] = "Rent";
+    g[223][0] = "Depreciation expense";
+    g[224][0] = "Recharged expenses (forecast)";
+    g[225][0] = "Recharged expenses recovery";
+    g[226][0] = "Total other expenses";
+    return g;
+  };
+
+  const plCompGrid = Array.from({ length: 120 }, () => Array(26).fill(""));
+  plCompGrid[0][5] = "Nov 26";
+  plCompGrid[0][19] = "Nov 26";
+  plCompGrid[86][5] = true;
+  plCompGrid[86][19] = true;
+  plCompGrid[88][4] = "Advertising & Marketing";
+  plCompGrid[88][5] = 100;
+  plCompGrid[88][19] = 100;
+  plCompGrid[89][4] = "Rent";
+  plCompGrid[89][5] = 290;
+  plCompGrid[89][19] = 290;
+  plCompGrid[90][4] = "Subscriptions";
+  plCompGrid[90][5] = 55;
+  plCompGrid[90][19] = 55;
+  plCompGrid[95][4] = "Depreciation total";
+  plCompGrid[95][5] = 0;
+  plCompGrid[95][19] = 0;
+
+  for (const includeUnreconciled of [false, true]) {
+    const res = computePushOutgoingsGridEdits_({
+      plCompGrid,
+      outgoingsValues: makeOutgoings(),
+      includeUnreconciled,
+    });
+    assert.equal(res.success, true);
+    assert.equal(res.warnings.length, 0, `No blank-row warnings expected when includeUnreconciled=${includeUnreconciled}`);
+    assert.equal(res.nextValues[154][6], 290, "Existing Rent row 155 updated in place");
+    assert.equal(res.nextValues[126][0], "Subscriptions", "New category placed cleanly in first available blank row");
+    assert.equal(res.nextValues[126][6], 55);
+  }
+});
+
+test("Cat39.7: syncExpenseTransactionBreakdownPureEntity preserves concurrently classified Outgoings rows and never resurrects cleared quarantine slots", async () => {
+  invalidateSheetContextCache();
+  invalidateTenantKeyInfoCache();
+  invalidateClientRelationalFinancialsCache();
+  invalidateClientRelationalMasterCache();
+  invalidateClientNativeMasterCompCache();
+  invalidateClientYmLookupsCache();
+
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const tables = JSON.parse(JSON.stringify(fixture.tables));
+  tables.clients = (tables.clients || []).map((c) => ({
+    ...c,
+    sheet_bridge_mode: "off",
+    stage3_automator_mode: "pure_entity",
+    metadata: {
+      ...(c.metadata || {}),
+      stage1_read_mode: "pure_entity",
+      stage2_write_mode: "pure_entity",
+      stage3_automator_mode: "pure_entity",
+      sheet_bridge_mode: "off",
+    },
+  }));
+
+  const seedColsAtoE = Array.from({ length: 235 }, () => ["", "", "", "", ""]);
+  seedColsAtoE[179][1] = "Charitable And Political Donations";
+
+  tables.pulse_master_sync_configs = [
+    {
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      pl_headers: ["Description", "November 2026"],
+      pl_comp_meta: { seedColsAtoE },
+      master_key_info_grid: Array.from({ length: 185 }, () => Array(55).fill("")),
+      script_properties: {},
+    },
+  ];
+  tables.accounting_pl_lines = [
+    {
+      id: "00000000-0000-4000-8000-000000390101",
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      source_tab: "PLFromApp",
+      sheet_row_num: 2,
+      row_kind: "section",
+      account_name: "Operating expenses",
+      raw_row: ["Operating expenses", ""],
+      monthly_amounts: {},
+    },
+    {
+      id: "00000000-0000-4000-8000-000000390102",
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      source_tab: "PLFromApp",
+      sheet_row_num: 3,
+      row_kind: "line",
+      account_name: "Rent",
+      raw_row: ["Rent", 290],
+      monthly_amounts: { "November 2026": 290 },
+    },
+  ];
+
+  // Seed Outgoings with mid-list Depreciation Expense (row 150), Rent (row 155), and canonical Depreciation (row 224)
+  const makeOutRow = (idSuffix, rowNum, name) => ({
+    id: `00000000-0000-4000-8000-00000039${String(idSuffix).padStart(4, "0")}`,
+    client_id: fixture.clientId,
+    client_name: fixture.clientName,
+    section: "expense",
+    sort_order: rowNum,
+    sheet_row_num: rowNum,
+    name,
+    vat_applicable: "Yes",
+    invoice_timing: "Curr",
+    payment_timing: "Curr",
+    delivery_pct: 0,
+    is_hidden: false,
+    is_system_row: false,
+    monthly_amounts: {},
+    monthly_ym_amounts: {},
+    fy_totals: {},
+    raw_scalars: name ? { "0": name, "1": "Yes", "2": "Curr", "3": "Curr", "4": 0 } : {},
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+    semantic_formulas: {},
+  });
+
+  tables.pulse_outgoing_items = [
+    makeOutRow(126, 126, "Advertising & Marketing"),
+    makeOutRow(150, 150, "Depreciation Expense"),
+    makeOutRow(155, 155, "Rent"),
+    makeOutRow(156, 156, ""), // Blank at start of sync
+    makeOutRow(224, 224, "Depreciation expense"),
+  ];
+
+  const harness = resetOfflineHarness({
+    supabaseSeed: tables,
+    supabaseOptions: { strictSchema: true },
+    sheetsBooks: {},
+    sheetsOptions: { emulateUserEnteredCoercion: true },
+  });
+
+  const ctx = await resolveSupabaseSheetContext({ clientName: fixture.clientName });
+  const plCompGridOverride = Array.from({ length: 235 }, () => Array(25).fill(""));
+  plCompGridOverride[19][5] = "Overhead";
+  plCompGridOverride[88][4] = "Rent";
+  plCompGridOverride[179][1] = "Charitable And Political Donations";
+
+  let concurrentFired = false;
+  const res = await syncExpenseTransactionBreakdownPureEntity(ctx, {
+    dryRun: false,
+    skipBankAutoRecon: true,
+    skipComparisonRecompute: true,
+    targetMonthKey: "2026-11",
+    plCompGridOverride,
+    nowDate: new Date("2026-11-30T12:00:00Z"),
+    fetchSingleMonthPlFnOverride: async (_from, _to, _y, _m, mKey) => {
+      if (mKey !== "2026-11") return null;
+      if (!concurrentFired) {
+        concurrentFired = true;
+        // Simulate concurrent classification of "Charitable And Political Donations" into row 156 while sync is in flight
+        const sb = getSupabaseAdmin();
+        await sb
+          .from("pulse_outgoing_items")
+          .update({
+            name: "Charitable And Political Donations",
+            raw_scalars: { "0": "Charitable And Political Donations", "1": "Yes", "2": "Curr", "3": "Curr", "4": 0 },
+          })
+          .eq("client_id", fixture.clientId)
+          .eq("sheet_row_num", 156);
+
+        const nextConcurrentSeed = Array.from({ length: 235 }, () => ["", "", "", "", ""]);
+        await sb
+          .from("pulse_master_sync_configs")
+          .update({ pl_comp_meta: { seedColsAtoE: nextConcurrentSeed } })
+          .eq("client_id", fixture.clientId);
+      }
+      return {
+        categories: new Map([
+          ["rent", { originalTitle: "Rent", amount: 290 }],
+          ["charitable and political donations", { originalTitle: "Charitable And Political Donations", amount: 145 }],
+          ["new travel", { originalTitle: "910 - New Travel", amount: 88 }],
+        ]),
+        depreciation: 0,
+      };
+    },
+  });
+
+  assert.equal(res.success, true);
+
+  // 1. Row 156 must NOT be wiped back to ""
+  const outRows = harness.supabase.__getRows("pulse_outgoing_items");
+  const row156 = outRows.find((r) => r.sheet_row_num === 156);
+  assert.equal(row156?.name, "Charitable And Political Donations", "Concurrently classified row 156 must survive background sync");
+
+  // 2. Only "New Travel" should be in pl_comp_meta quarantine (Rent not re-quarantined, Charitable not resurrected)
+  const cfgRows = harness.supabase.__getRows("pulse_master_sync_configs");
+  const finalSeed = cfgRows[0]?.pl_comp_meta?.seedColsAtoE || [];
+  const quarantinedVals = [];
+  for (let r0 = 179; r0 <= 228 && r0 < finalSeed.length; r0++) {
+    const v = String(finalSeed[r0]?.[1] || "").trim();
+    if (v) quarantinedVals.push(v);
+  }
+  assert.deepEqual(quarantinedVals, ["New Travel"]);
+  assert.deepEqual(
+    res.quarantinedCategories.map((c) => c.cleanName),
+    ["New Travel"]
+  );
 });

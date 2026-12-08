@@ -18,6 +18,8 @@
 
 import { loadPureAutomatorRepo } from "./relationalAutomatorRepo.js";
 import { resolvePureAutomatorConfig } from "./pureAutomatorConfigHelpers.js";
+import { getSupabaseAdmin } from "../supabaseClient.js";
+import { loadTenantKeyInfo } from "../tenantKeyInfoService.js";
 import { evaluateRelationalPLCompDirect } from "../relationalMasterPlTimeService.js";
 import { buildBaseRawMasterTabsFromBundle } from "../relationalMasterService.js";
 import {
@@ -51,6 +53,7 @@ import {
 import {
   extractQuarantinedPLCategoriesWithAmounts,
   mergePlUpdatesIntoPlFromAppGrid,
+  withClientPlClassifyWriteLock,
 } from "../plQuarantineService.js";
 
 if (typeof window !== "undefined") {
@@ -365,6 +368,8 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
     });
     if (!existing && !hasMeta && !hasMonthly) continue;
     if (!existing && !nameStr && !hasMonthly) continue;
+    const existingNameStr = String(existing?.name ?? "").trim();
+    if (!nameStr && !hasMonthly && (!existing || !existingNameStr)) continue;
 
     const derivedSection =
       rowNum === 118 || rowNum === 119
@@ -932,6 +937,10 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     }
   }
 
+  const touchedExpenseRows = new Set([
+    ...(evalRes.dirtyCategoryRowNums || []),
+    ...((evalRes.addedCategoryRows || []).map((a) => a.rowNum)),
+  ]);
   const hasOutgMut =
     (evalRes.clearedInvalidRows?.length || 0) > 0 ||
     (evalRes.clearedUnfinalizedCols?.length || 0) > 0 ||
@@ -957,29 +966,127 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       nextValues: evalRes.nextOutgoingsValues,
       nextFormulas,
       itemsByRowNum,
+      unpinnedItemIds,
+      touchedRows1: [...touchedExpenseRows],
       clearedRows1: evalRes.clearedInvalidRows || [],
       upsertNonOpRollupRows: [...rollupRowsToSync],
     });
   }
 
+  let persistedFreshSeed = null;
+  let filteredAutoLogEntries = evalRes.autoLogEntries || [];
+
   if (!dryRun && !repoOverride) {
     if (evalRes.quarantined.length > 0) {
       await refreshNativeChartOfAccountsDirect(ctx, { persistToDb: true, tki: repo.tenantKeyInfo, keyInfoOverride: keyInfoGrid }).catch(() => {});
-      const prevMeta = repo.masterBundle?.config?.pl_comp_meta || {};
-      const nextSeed = Array.isArray(prevMeta.seedColsAtoE)
-        ? prevMeta.seedColsAtoE.map((r) => [...(r || [])])
-        : [];
-      for (const qItem of evalRes.quarantined) {
-        const r0 = qItem.targetRow1 - 1;
-        while (nextSeed.length <= r0) nextSeed.push([]);
-        while (nextSeed[r0].length <= 1) nextSeed[r0].push("");
-        nextSeed[r0][1] = qItem.safeTitle;
-      }
-      await saveConnectorConfigPatch(ctx, {
-        pl_comp_meta: { ...prevMeta, seedColsAtoE: nextSeed },
-      }).catch(() => {});
-      invalidateClientNativeMasterCompCache(ctx.clientName);
-      await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"], source: "db" }).catch(() => {});
+      const supabase = getSupabaseAdmin();
+      const addedNormsSet = new Set();
+      await withClientPlClassifyWriteLock(ctx.clientName, async () => {
+        let freshPrevMeta = repo.masterBundle?.config?.pl_comp_meta || {};
+        let freshTki = repo.tenantKeyInfo || null;
+        let freshOutRows = [];
+
+        if (supabase && ctx.clientId) {
+          const [cfgRes, tkiRes, outRes] = await Promise.all([
+            supabase
+              .from("pulse_master_sync_configs")
+              .select("pl_comp_meta")
+              .eq("client_id", ctx.clientId)
+              .maybeSingle(),
+            loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase }).catch(() => null),
+            supabase
+              .from("pulse_outgoing_items")
+              .select("name, sheet_row_num")
+              .eq("client_id", ctx.clientId)
+              .gte("sheet_row_num", 126)
+              .lte("sheet_row_num", 224)
+              .limit(200),
+          ]);
+          if (cfgRes?.data?.pl_comp_meta && typeof cfgRes.data.pl_comp_meta === "object") {
+            freshPrevMeta = cfgRes.data.pl_comp_meta;
+          }
+          if (tkiRes) freshTki = tkiRes;
+          if (Array.isArray(outRes?.data)) freshOutRows = outRes.data;
+        }
+
+        const freshKnownNormSet = new Set();
+        const addFreshKnown = (raw) => {
+          const s = String(raw || "").trim();
+          if (!s) return;
+          freshKnownNormSet.add(s.toLowerCase());
+          freshKnownNormSet.add(s.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim());
+        };
+        for (const r of freshOutRows) {
+          addFreshKnown(r?.name);
+        }
+        if (freshTki && typeof freshTki === "object") {
+          for (const c of freshTki.contractor_categories || []) addFreshKnown(c);
+          for (const p of freshTki.passthrough_categories || []) addFreshKnown(p);
+          const accMap = freshTki.accounting_category_mappings;
+          if (accMap && typeof accMap === "object") {
+            for (const arr of Object.values(accMap)) {
+              if (Array.isArray(arr)) {
+                for (const item of arr) addFreshKnown(item);
+              }
+            }
+          }
+        }
+
+        const nextSeed = Array.isArray(freshPrevMeta.seedColsAtoE)
+          ? freshPrevMeta.seedColsAtoE.map((r) => [...(r || [])])
+          : [];
+        const existingQuarantinedNorms = new Set();
+        for (let r0 = 179; r0 <= 228 && r0 < nextSeed.length; r0++) {
+          const v = String(nextSeed[r0]?.[1] || "").trim();
+          if (v && v.toLowerCase() !== "extra ignore") {
+            existingQuarantinedNorms.add(v.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim());
+          }
+        }
+
+        const genuinelyUnmapped = evalRes.quarantined.filter((qItem) => {
+          const n1 = String(qItem.safeTitle || "").replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+          const n2 = String(qItem.rawTitle || "").toLowerCase().trim();
+          return (n1 && !freshKnownNormSet.has(n1)) && (!n2 || !freshKnownNormSet.has(n2));
+        });
+
+        let seedMutated = false;
+        for (const qItem of genuinelyUnmapped) {
+          const qNorm = String(qItem.safeTitle || qItem.rawTitle || "").replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+          if (!qNorm || existingQuarantinedNorms.has(qNorm)) continue;
+
+          let freeSlot = -1;
+          for (let r0 = 179; r0 <= 228; r0++) {
+            const cur = String(nextSeed[r0]?.[1] || "").trim();
+            if (!cur) {
+              freeSlot = r0;
+              break;
+            }
+          }
+          if (freeSlot === -1) continue;
+          while (nextSeed.length <= freeSlot) nextSeed.push([]);
+          while (nextSeed[freeSlot].length <= 1) nextSeed[freeSlot].push("");
+          nextSeed[freeSlot][1] = qItem.safeTitle;
+          existingQuarantinedNorms.add(qNorm);
+          addedNormsSet.add(qNorm);
+          seedMutated = true;
+        }
+
+        persistedFreshSeed = nextSeed;
+        if (seedMutated) {
+          await saveConnectorConfigPatch(ctx, {
+            pl_comp_meta: { ...freshPrevMeta, seedColsAtoE: nextSeed },
+          }).catch(() => {});
+          invalidateClientNativeMasterCompCache(ctx.clientName);
+          await computeAndPersistNativeMasterComparisons(ctx, { domains: ["pl"], source: "db" }).catch(() => {});
+        }
+      });
+
+      filteredAutoLogEntries = (evalRes.autoLogEntries || []).filter((entry) => {
+        const m = String(entry?.summary || "").match(/New P&L Category Quarantined:\s*"([^"]+)"/i);
+        if (!m) return true;
+        const norm = m[1].replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
+        return addedNormsSet.has(norm);
+      });
     }
 
     await persistConnectorScriptProperties(ctx, {
@@ -988,7 +1095,7 @@ export async function syncExpenseTransactionBreakdownPureEntity(
 
     const tsStr = formatGasDate(new Date(), "Europe/London", "dd-MMM-yy HH:mm");
     const nowSerial = dateToSerial(new Date());
-    const automationLogs = (evalRes.autoLogEntries || []).map((entry) => ({
+    const automationLogs = filteredAutoLogEntries.map((entry) => ({
       rawTimestampCell: nowSerial,
       timestampDisplay: tsStr,
       category: entry.category || "EXPENSES",
@@ -1007,21 +1114,27 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   }
 
   const prevMetaForExtract = repo.masterBundle?.config?.pl_comp_meta || {};
-  const effectiveSeed = Array.isArray(prevMetaForExtract.seedColsAtoE)
-    ? prevMetaForExtract.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []))
-    : [];
-  const effectivePlComp = Array.isArray(plCompGrid)
-    ? plCompGrid.map((r) => (Array.isArray(r) ? [...r] : []))
-    : [];
-  for (const qItem of evalRes.quarantined || []) {
-    const r0 = qItem.targetRow1 - 1;
-    while (effectiveSeed.length <= r0) effectiveSeed.push([]);
-    while (effectiveSeed[r0].length <= 1) effectiveSeed[r0].push("");
-    effectiveSeed[r0][1] = qItem.safeTitle;
-    if (effectivePlComp.length > 179 || evalRes.quarantined.length > 0) {
-      while (effectivePlComp.length <= r0) effectivePlComp.push([]);
-      while (effectivePlComp[r0].length <= 1) effectivePlComp[r0].push("");
-      effectivePlComp[r0][1] = qItem.safeTitle;
+  const effectiveSeed = persistedFreshSeed
+    ? persistedFreshSeed.map((r) => (Array.isArray(r) ? [...r] : []))
+    : Array.isArray(prevMetaForExtract.seedColsAtoE)
+      ? prevMetaForExtract.seedColsAtoE.map((r) => (Array.isArray(r) ? [...r] : []))
+      : [];
+  const effectivePlComp = persistedFreshSeed
+    ? null
+    : Array.isArray(plCompGrid)
+      ? plCompGrid.map((r) => (Array.isArray(r) ? [...r] : []))
+      : [];
+  if (!persistedFreshSeed) {
+    for (const qItem of evalRes.quarantined || []) {
+      const r0 = qItem.targetRow1 - 1;
+      while (effectiveSeed.length <= r0) effectiveSeed.push([]);
+      while (effectiveSeed[r0].length <= 1) effectiveSeed[r0].push("");
+      effectiveSeed[r0][1] = qItem.safeTitle;
+      if (effectivePlComp && (effectivePlComp.length > 179 || evalRes.quarantined.length > 0)) {
+        while (effectivePlComp.length <= r0) effectivePlComp.push([]);
+        while (effectivePlComp[r0].length <= 1) effectivePlComp[r0].push("");
+        effectivePlComp[r0][1] = qItem.safeTitle;
+      }
     }
   }
   const effectivePlFromApp =

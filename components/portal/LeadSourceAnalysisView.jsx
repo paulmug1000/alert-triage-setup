@@ -1015,6 +1015,12 @@ function StackedMonthlyChart({
   );
 }
 
+const PIE_WIDTH = 760;
+const PIE_HEIGHT = 430;
+const PIE_CX = PIE_WIDTH / 2;
+const PIE_CY = PIE_HEIGHT / 2;
+const PIE_RADIUS = 132;
+
 function SourcePieChart({
   viewData,
   metricLabel,
@@ -1026,15 +1032,15 @@ function SourcePieChart({
   onLeaveHover,
   onClickSource,
 }) {
-  const pieItems = viewData?.pieItems || [];
+  const pieItems = useMemo(() => viewData?.pieItems || [], [viewData?.pieItems]);
   const grandTotal = viewData?.grandTotal || 0;
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
 
-  const width = 760;
-  const height = 430;
-  const cx = width / 2;
-  const cy = height / 2;
-  const radius = 132;
+  const width = PIE_WIDTH;
+  const height = PIE_HEIGHT;
+  const cx = PIE_CX;
+  const cy = PIE_CY;
+  const radius = PIE_RADIUS;
 
   const slices = useMemo(() => {
     let angle = -Math.PI / 2;
@@ -1056,14 +1062,14 @@ function SourcePieChart({
     const botPad = 18;
     const step = 38;
     const minY = topPad + 16;
-    const maxY = height - botPad - 16;
+    const maxY = PIE_HEIGHT - botPad - 16;
     const maxPerSide = Math.max(1, Math.floor((maxY - minY) / step) + 1);
 
     for (const s of slices) {
       const cosM = Math.cos(s.midAngle);
       const sinM = Math.sin(s.midAngle);
-      const anchorX = cx + radius * 0.86 * cosM;
-      const anchorY = cy + radius * 0.86 * sinM;
+      const anchorX = PIE_CX + PIE_RADIUS * 0.86 * cosM;
+      const anchorY = PIE_CY + PIE_RADIUS * 0.86 * sinM;
       const item = { ...s, anchorX, anchorY, targetY: Math.max(minY, Math.min(maxY, anchorY)) };
       if (cosM >= 0) right.push(item);
       else left.push(item);

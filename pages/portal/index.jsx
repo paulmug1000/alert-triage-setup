@@ -916,7 +916,7 @@ export default function PortalPage({
         document.removeEventListener("visibilitychange", handleVisibilityChange);
       }
     };
-  }, [selectedClient, activeView, user, setupStatus?.setupMode, setupStatus?.pulseLive, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget]);
+  }, [selectedClient, activeView, user, setupStatus?.setupMode, setupStatus?.pulseLive, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget, fetchLeadSourceAnalysis]);
 
   // Clear one-shot PMA -> Pulse handoff once mounted, and clear skeleton epoch once payload renders
   useEffect(() => {

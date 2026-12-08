@@ -1979,7 +1979,7 @@ test("Cat18.9: Overheads fallback checks active non-delivery rows when overheadC
     mkOutgoing(18904, 129, "640 - Dormant Zero", 0, 0), // Actual = 0 & Budget = 0 -> unchecked
     mkOutgoing(18905, 130, "510 - Delivery Full", 1, 800, 1), // Delivery = 100% -> unchecked
     mkOutgoing(18906, 131, "520 - Delivery Half", 0.5, 400, 0.5), // Delivery = 50% -> unchecked
-    mkOutgoing(18907, 132, "Recharged expenses", 0, 150, null), // Recharged expenses w/ blank Col E -> delivery -> unchecked
+    mkOutgoing(18907, 132, "Recharged expenses", null, 150, null), // Recharged expenses w/ blank Col E -> delivery -> unchecked
     mkOutgoing(18908, 227, "Total other expenses - delivery", 0, 1350, "", true), // Total row -> unchecked
     mkOutgoing(18909, 228, "Total other expenses - non-del", 0, 750, "", true), // Total row -> unchecked
   ];

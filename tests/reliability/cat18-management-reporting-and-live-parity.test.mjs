@@ -44,6 +44,7 @@ const {
 } = await import("../../services/mgmtRepEngine.js");
 const {
   renderMgmtRepChartsFromGrid,
+  buildMgmtRepChartIdMapFromGrid,
   renderSparklineSvg,
   renderPie3DSvg,
   renderRevenueTrendLineSvg,
@@ -1864,7 +1865,9 @@ test("Cat18.8: Dense 3D pie chart callouts clamp strictly inside canvas bounds, 
     { label: "Ymw Ltd", value: 16000 },
   ];
 
-  const denseSvg = renderPie3DSvg({ items: denseItems, width: 880, height: 540, labelColor: "#1a1a1a" });
+  const denseSvg = renderPie3DSvg({ items: denseItems, width: 880, height: 540 });
+  assert.ok(denseSvg.includes('fill="#0b5394"'), "Pie callout labels default to blue (#0b5394)");
+  assert.equal(denseSvg.includes('fill="#1a1a1a"'), false, "Pie callout labels do not use black (#1a1a1a)");
   const textYs = [...denseSvg.matchAll(/<text[^>]*\sy="([^"]+)"/g)].map((m) => Number(m[1]));
   assert.ok(textYs.length > 0, "Renders text elements");
   for (const y of textYs) {
@@ -1916,6 +1919,24 @@ test("Cat18.8: Dense 3D pie chart callouts clamp strictly inside canvas bounds, 
   });
   assert.equal(sparseSvg.includes("…"), false, "Sparse pie chart wraps long labels cleanly without truncation");
   assert.ok(sparseSvg.includes("Extra") && sparseSvg.includes("Words"), "Sparse pie chart preserves complete long label words");
+
+  // All Management Report pie charts (YTD breakdown, Bookings/Pipeline 12m, 6m, 3m, 1m by source) use #0b5394 labels
+  const pieGrid = Array.from({ length: 2450 }, () => []);
+  pieGrid[1450] = ["Month Client", "", "", 10000, "", "", "YTD Client", "", "", 25000];
+  pieGrid[1962] = ["", "Jan 26"];
+  pieGrid[1963] = ["Inbound", 5000, "", "", "", "", "", "", "", "", "", "", "", 5000];
+  pieGrid[2056] = ["", "Jan 26", "", "", "", "", "", "", "", "Source 3m", "Jan 26", "", "", "", "", "Source 1m", "Jan 26"];
+  pieGrid[2057] = ["Inbound 6m", 5000, "", "", "", "", "", 5000, "", "Inbound 3m", 4000, "", "", 4000, "", "Inbound 1m", 3000, 3000];
+  pieGrid[2268] = ["", "Jan 26"];
+  pieGrid[2269] = ["Referral", 6000, "", "", "", "", "", "", "", "", "", "", "", 6000];
+  pieGrid[2362] = ["", "Jan 26", "", "", "", "", "", "", "", "Source 3m", "Jan 26", "", "", "", "", "Source 1m", "Jan 26"];
+  pieGrid[2363] = ["Referral 6m", 6000, "", "", "", "", "", 6000, "", "Referral 3m", 4500, "", "", 4500, "", "Referral 1m", 3500, 3500];
+  const allChartsMap = buildMgmtRepChartIdMapFromGrid(pieGrid);
+  for (const pieId of [937912976, 2003233270, 1829375263, 1403245524, 1757937705, 612915003]) {
+    const svg = allChartsMap.get(pieId)?.svg || "";
+    assert.ok(svg.includes('fill="#0b5394"'), `Pie chart ${pieId} uses blue (#0b5394) label text`);
+    assert.equal(svg.includes('fill="#1a1a1a"'), false, `Pie chart ${pieId} does not use black (#1a1a1a) label text`);
+  }
 });
 
 test("Cat18.9: Overheads fallback checks active non-delivery rows when overheadCheckedCategories is absent, and cropped Slides charts preserve viewBox & aspect ratio across updates (0 Sheets calls)", async () => {

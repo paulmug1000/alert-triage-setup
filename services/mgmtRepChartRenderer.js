@@ -292,11 +292,11 @@ export function renderPie3DSvg({
   items = [], // [{ label, value, color? }]
   width = 880,
   height = 540,
-  labelColor = "#1a1a1a",
+  labelColor = "#0b5394",
 }) {
   width = safeSvgDim(width, 880);
   height = safeSvgDim(height, 540);
-  labelColor = sanitizeSvgColor(labelColor, "#1a1a1a");
+  labelColor = sanitizeSvgColor(labelColor, "#0b5394");
   const valid = items
     .map((it, idx) => ({
       label: normalizeReportLabel(it.label),
@@ -1186,7 +1186,7 @@ export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
   }
   const chartYtdRevenuePie = renderPie3DSvg({
     items: ytdClientItems,
-    labelColor: "#1a1a1a",
+    labelColor: "#0b5394",
   });
 
   // 4. Slide 9: YTD revenue breakdown by client Stacked Column (A1679:M1709)
@@ -1295,7 +1295,7 @@ export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
   });
   const chartBookingsBySource = renderPie3DSvg({
     items: bookingsPieItems,
-    labelColor: "#1a1a1a",
+    labelColor: "#0b5394",
   });
 
   // 9. Slide 16 & 17: Pipeline additions per month & by source (12m: A2269:N2310)
@@ -1329,7 +1329,7 @@ export function renderMgmtRepChartsFromGrid(mgmtGrid = []) {
   });
   const chartPipelineBySource = renderPie3DSvg({
     items: pipelinePieItems,
-    labelColor: "#1a1a1a",
+    labelColor: "#0b5394",
   });
 
   return [
@@ -1505,7 +1505,7 @@ export function buildMgmtRepChartIdMapFromGrid(mgmtGrid = []) {
       if (tot > 0) pieItems.push({ label: name, value: tot, color });
     }
     return {
-      pieSvg: renderPie3DSvg({ items: pieItems, labelColor: "#1a1a1a" }),
+      pieSvg: renderPie3DSvg({ items: pieItems, labelColor: "#0b5394" }),
       colSvg: renderStackedColumnSvg({ categories: months, series, showAxisCurrency: false, showZeroBarTotals: true }),
     };
   };

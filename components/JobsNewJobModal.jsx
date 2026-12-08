@@ -133,15 +133,14 @@ export default function JobsNewJobModal({
   useEffect(() => {
     let isMounted = true;
     const fetchDefaultDays = async () => {
-      if (!jobsClient?.clientSheetId && !jobsClient?.masterSheetId) return;
+      if (!jobsClient?.clientId) return;
       try {
         const res = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "get_default_days_to_pay",
-            clientSheetId: jobsClient?.clientSheetId,
-            masterSheetId: jobsClient?.masterSheetId,
+            clientId: jobsClient.clientId,
             clientName: jobsClient?.clientName || jobsClient?.name || "",
           }),
         });
@@ -537,8 +536,7 @@ export default function JobsNewJobModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "add_new_job",
-          clientSheetId: jobsClient?.clientSheetId,
-          masterSheetId: jobsClient?.masterSheetId,
+          clientId: jobsClient?.clientId || "",
           clientName: jobsClient?.clientName || jobsClient?.name || "",
           tabName: status,
           jobData: {

@@ -25,7 +25,6 @@ import { useTriage } from "../contexts/TriageContext";
 export default function TasksView({
   styles,
   allClientsMap,
-  automationCommanderSheetId,
   isAccepting,
   setIsAccepting,
   refreshTriage,
@@ -170,7 +169,7 @@ export default function TasksView({
         const res = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "analyze_alert", alert: alertObj, automationCommanderSheetId }),
+          body: JSON.stringify({ action: "analyze_alert", alert: alertObj }),
         });
         const data = await res.json();
         if (data.success && data.options) setTaskDetailOptions(data.options);
@@ -193,7 +192,6 @@ export default function TasksView({
           action: "add_task_note",
           fingerprintHash: selectedTask.fingerprintHash,
           noteText: taskNoteInput.trim(),
-          automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -223,7 +221,6 @@ export default function TasksView({
           action: "snooze_task",
           fingerprintHash: targetHash,
           snoozedUntil,
-          automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -248,7 +245,7 @@ export default function TasksView({
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "resolve_task", fingerprintHash, automationCommanderSheetId }),
+        body: JSON.stringify({ action: "resolve_task", fingerprintHash }),
       });
       const data = await res.json();
       if (data.success) {
@@ -274,7 +271,6 @@ export default function TasksView({
         body: JSON.stringify({
           action: "revert_task_to_alert",
           fingerprintHash,
-          automationCommanderSheetId,
           sessionId: triageSessionId || undefined
         }),
       });
@@ -401,16 +397,14 @@ export default function TasksView({
     try {
       const alertObj = JSON.parse(task.alertDataJSON || "{}");
       const clientInfo = (allClientsMap && (allClientsMap[task.clientName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === task.clientName?.toLowerCase()))) || {};
-      const acId = automationCommanderSheetId || "default";
+      const resolvedClientId = clientInfo.clientId || alertObj.pulseClientId || alertObj.clientId || "";
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "analyze_noaction_flag",
           flagType: task.alertType || alertObj.flagType || alertObj.alertType || alertObj.type,
-          clientSheetId: clientInfo.clientSheetId || alertObj.clientSheetId || alertObj.clientId,
-          masterSheetId: clientInfo.masterSheetId || alertObj.masterSheetId || alertObj.clientId,
-          automationCommanderSheetId: acId,
+          ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
           clientName: task.clientName || alertObj.clientName,
           targetLine: alertObj.detail || alertObj.summary?.summary || task.alertSummary,
         }),
@@ -447,7 +441,6 @@ export default function TasksView({
           option,
           ...(extraOptions?.updateJobRevenue ? { updateJobRevenue: true } : {}),
           ...(extraOptions?.keepJobRevenue ? { keepJobRevenue: true } : {}),
-          automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -462,18 +455,19 @@ export default function TasksView({
               (c) => String(c?.clientName || "").trim().toLowerCase() === lowerTarget
             ) || null;
         }
-        const candidateSheetIds = new Set(
+        const candidateCacheKeys = new Set(
           [
-            alertObj?.clientSheetId,
+            alertObj?.pulseClientId,
             alertObj?.clientId,
-            mapClient?.clientSheetId,
-            managedClient?.clientSheetId,
+            mapClient?.clientId,
+            managedClient?.clientId,
+            targetName,
           ]
             .map((s) => String(s || "").trim())
             .filter(Boolean)
         );
-        for (const sid of candidateSheetIds) {
-          invalidateCachedClientData(sid);
+        for (const ck of candidateCacheKeys) {
+          invalidateCachedClientData(ck);
         }
       }
       await resolveTask(targetHash);
@@ -541,7 +535,6 @@ export default function TasksView({
         body: JSON.stringify({
           action: "resolve_task",
           fingerprintHashes: hashes,
-          automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -579,7 +572,6 @@ export default function TasksView({
           action: "snooze_task",
           fingerprintHashes: Array.from(selectedTaskHashes),
           snoozedUntil,
-          automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -612,7 +604,6 @@ export default function TasksView({
           action: "snooze_task",
           fingerprintHashes: Array.from(selectedTaskHashes),
           unsnooze: true,
-          automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -1368,7 +1359,7 @@ export default function TasksView({
                 try {
                   const res = await fetch("/api/triage", {
                     method: "POST", headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ action: "snooze_task", fingerprintHash: targetHash, unsnooze: true, automationCommanderSheetId }),
+                    body: JSON.stringify({ action: "snooze_task", fingerprintHash: targetHash, unsnooze: true }),
                   });
                   const data = await res.json().catch(() => ({}));
                   if (!res.ok || !data?.success) {

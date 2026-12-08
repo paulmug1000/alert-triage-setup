@@ -792,6 +792,7 @@ export default async function handler(req, res) {
           if (!target.masterId && meta.masterSheetId) target.masterId = meta.masterSheetId;
           if (!target.reconSheetId && meta.reconSheetId) target.reconSheetId = meta.reconSheetId;
           if (!target.reconId && meta.reconSheetId) target.reconId = meta.reconSheetId;
+          if (!target.reconSheetUrl && meta.reconSheetId && !String(meta.reconSheetId).startsWith("sb-")) target.reconSheetUrl = `https://docs.google.com/spreadsheets/d/${meta.reconSheetId}`;
           if (!target.sheetId && meta.clientSheetId) target.sheetId = meta.clientSheetId;
           if (!target.payrollClientSheetId && meta.clientSheetId) target.payrollClientSheetId = meta.clientSheetId;
           if (!target.timeMasterSheetId && meta.masterSheetId) target.timeMasterSheetId = meta.masterSheetId;

@@ -44,7 +44,6 @@ function getRoleDisplayLabel(role) {
 }
 
 export default function UserManagementCard({
-  automationCommanderSheetId,
   currentUserEmail = "",
   defaultClientFilter = "",
   onUsersUpdated,
@@ -81,7 +80,6 @@ export default function UserManagementCard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "list_users",
-          automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -100,7 +98,7 @@ export default function UserManagementCard({
     } finally {
       setLoading(false);
     }
-  }, [automationCommanderSheetId]);
+  }, []);
 
   useEffect(() => {
     loadUsers();
@@ -164,7 +162,6 @@ export default function UserManagementCard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save_user",
-          automationCommanderSheetId,
           userPayload: {
             email: formEmail.trim().toLowerCase(),
             name: formName.trim(),
@@ -207,7 +204,6 @@ export default function UserManagementCard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save_user",
-          automationCommanderSheetId,
           userPayload: {
             email: u.email,
             name: u.name,
@@ -246,7 +242,6 @@ export default function UserManagementCard({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "delete_user",
-          automationCommanderSheetId,
           email,
         }),
       });

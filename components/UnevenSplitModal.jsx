@@ -237,8 +237,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_job_fields",
-          clientSheetId: client?.clientSheetId,
-          masterSheetId: client?.masterSheetId || "",
+          clientId: client?.clientId || "",
           clientName: client?.clientName || client?.name || "",
           tabName,
           rowNum: jobRow.rowNum,

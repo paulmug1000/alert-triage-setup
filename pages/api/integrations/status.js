@@ -20,22 +20,26 @@ import { sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { redisClient } from "../../../services/redisClient.js";
 
-async function getExcludedClientNamesSet_() {
+async function getClientDirectoryMeta_() {
   const excluded = new Set();
+  const idByName = new Map();
   try {
     const sb = getSupabaseAdmin();
-    if (!sb) return excluded;
+    if (!sb) return { excluded, idByName };
     const { data: statusRows } = await sb
       .from("clients")
-      .select("client_name, status, metadata");
+      .select("id, client_name, status, metadata");
     for (const c of (statusRows || [])) {
+      const lowerName = String(c?.client_name || "").trim().toLowerCase();
+      if (!lowerName) continue;
+      if (c.id) idByName.set(lowerName, c.id);
       const eff = String(c?.metadata?.statusOverride || c?.status || "live").trim().toLowerCase();
-      if (c.client_name && (eff === "inactive" || eff === "archived" || eff === "suspended")) {
-        excluded.add(String(c.client_name).trim().toLowerCase());
+      if (eff === "inactive" || eff === "archived" || eff === "suspended") {
+        excluded.add(lowerName);
       }
     }
   } catch (_) { }
-  return excluded;
+  return { excluded, idByName };
 }
 
 let _allIntegrationsStatusCache = null;
@@ -96,10 +100,14 @@ export default async function handler(req, res) {
       }
 
       if (cachedData) {
-        const excludedClientNamesSet = await getExcludedClientNamesSet_();
-        let scopedClients = (cachedData.allClients || []).filter(
-          c => !excludedClientNamesSet.has(String(c?.clientName || "").trim().toLowerCase())
-        );
+        const { excluded: excludedClientNamesSet, idByName } = await getClientDirectoryMeta_();
+        let scopedClients = (cachedData.allClients || [])
+          .filter(c => !excludedClientNamesSet.has(String(c?.clientName || "").trim().toLowerCase()))
+          .map(c => {
+            const lowerName = String(c?.clientName || "").trim().toLowerCase();
+            const resolvedId = c.clientId || idByName.get(lowerName) || "";
+            return resolvedId && c.clientId !== resolvedId ? { ...c, clientId: resolvedId } : c;
+          });
         if (!sessionUser.isAdmin) {
           const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
           scopedClients = scopedClients
@@ -108,6 +116,8 @@ export default async function handler(req, res) {
               const copy = { ...c };
               delete copy.autoUpdatesRow;
               delete copy.rowNumber;
+              delete copy.clientSheetId;
+              delete copy.masterSheetId;
               if (copy.integrations?.xero) {
                 const { availableTenants: _at, suggestedTenant: _st, metadata: xMeta, ...xRest } = copy.integrations.xero;
                 copy.integrations = {
@@ -220,7 +230,7 @@ export default async function handler(req, res) {
     }
 
     try {
-      const excludedClientNamesSet = await getExcludedClientNamesSet_();
+      const { excluded: excludedClientNamesSet } = await getClientDirectoryMeta_();
       let clients = [];
 
       const sb = getSupabaseAdmin();
@@ -304,6 +314,7 @@ export default async function handler(req, res) {
           const accAuto = (healthPriority[expAuto.status] || 0) > (healthPriority[invAuto.status] || 0) ? expAuto : invAuto;
 
           clients.push({
+            clientId: sc?.id || "",
             clientName: cName,
             clientSheetId: resolvedClientSheetId,
             masterSheetId: resolvedMasterSheetId,
@@ -380,6 +391,7 @@ export default async function handler(req, res) {
             }
 
             return {
+              clientId: c.clientId || "",
               clientName: c.clientName,
               clientSheetId: c.clientSheetId,
               masterSheetId: c.masterSheetId,
@@ -406,6 +418,7 @@ export default async function handler(req, res) {
               integrations[tool] = { connected: false, tool };
             }
             return {
+              clientId: c.clientId || "",
               clientName: c.clientName,
               clientSheetId: c.clientSheetId,
               masterSheetId: c.masterSheetId,
@@ -481,6 +494,8 @@ export default async function handler(req, res) {
           const copy = { ...c };
           delete copy.autoUpdatesRow;
           delete copy.rowNumber;
+          delete copy.clientSheetId;
+          delete copy.masterSheetId;
           if (typeof copy.error === "string") {
             copy.error = "Failed to load configuration.";
           }
@@ -539,8 +554,8 @@ export default async function handler(req, res) {
   }
 
   // Mode 2: Single Client Status (backwards compatible)
-  if (!clientKey && !masterSheetId && !clientName) {
-    return res.status(400).json({ error: "Missing clientKey, clientName, or masterSheetId parameter." });
+  if (!clientKey && !masterSheetId && !clientName && !reqClientId) {
+    return res.status(400).json({ error: "Missing clientId, clientKey, clientName, or masterSheetId parameter." });
   }
 
   const isAdvisorKey = ["advisor", "advisor account", "central advisor", "central advisor account"].includes(String(clientKey || "").trim().toLowerCase());
@@ -562,7 +577,8 @@ export default async function handler(req, res) {
     } catch (_) { }
   }
 
-  if (!isAdvisorLookup && (reqClientId || masterSheetId)) {
+  let resolvedClientId = reqClientId || "";
+  if (!isAdvisorLookup && (reqClientId || masterSheetId || targetClient)) {
     const sheets = await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientId: reqClientId,
@@ -573,6 +589,7 @@ export default async function handler(req, res) {
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ error: bindAuth.error || "Access denied to this client." });
     }
+    resolvedClientId = bindAuth.clientId || resolvedClientId;
     targetClient = bindAuth.clientName || targetClient;
     masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
     if (!clientName && targetClient) clientName = targetClient;
@@ -638,6 +655,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
+      ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
       integrations: statuses,
       sharedXero
     });

@@ -16,8 +16,8 @@ const SECTIONS = [
 ];
 
 export default function CategoryMappingSuggestionModal({
+  clientId = "",
   clientName,
-  masterSheetId,
   isOpen,
   onClose,
   onApplied,
@@ -68,7 +68,7 @@ export default function CategoryMappingSuggestionModal({
       ignore: [],
       overheads: []
     });
-  }, [isOpen, clientName, masterSheetId]);
+  }, [isOpen, clientId, clientName]);
 
   const handlePullPl = async () => {
     if (!clientName) return;
@@ -76,15 +76,15 @@ export default function CategoryMappingSuggestionModal({
     setFeedback(null);
 
     try {
-      if (masterSheetId) {
+      if (clientId || clientName) {
         setLoadingMessage("Pulling P&L report...");
         const pullRes = await fetch("/api/client-settings", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "pull_fresh_pl",
+            ...(clientId ? { clientId } : {}),
             clientName,
-            masterSheetId
           })
         });
         const pullData = await pullRes.json().catch(() => ({}));
@@ -95,7 +95,7 @@ export default function CategoryMappingSuggestionModal({
 
       setLoadingMessage("Analysing chart of accounts and classifying categories...");
       const res = await fetch(
-        `/api/setup/suggest-category-mappings?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(masterSheetId || "")}`
+        `/api/setup/suggest-category-mappings?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`
       );
       const result = await res.json();
       if (!res.ok || !result.success) {
@@ -166,8 +166,8 @@ export default function CategoryMappingSuggestionModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           mappings
         })
       });

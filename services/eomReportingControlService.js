@@ -232,6 +232,7 @@ export async function handleEomGetReportingData(req, res, sheets) {
         (c.masterMode === "supabase" && normKey ? `sb-master-${normKey}` : "");
 
       return {
+        clientId: c.clientId || c.id || "",
         clientName: name,
         clientSheetId: synthesizedClientId,
         masterSheetId: synthesizedMasterId,

@@ -25,8 +25,7 @@ export default function ConvertVariableRetainerModal({
   tabName = "Confirmed",
   draft = {},
   clientName = "",
-  clientSheetId = "",
-  masterSheetId = "",
+  clientId = "",
   eligibility = null,
   isAdmin = true,
   onClose,
@@ -139,8 +138,7 @@ export default function ConvertVariableRetainerModal({
     try {
       const payload = {
         action: "convert_job_to_variable_retainer",
-        clientSheetId,
-        masterSheetId,
+        clientId,
         clientName,
         tabName: isPipeline ? "Pipeline" : "Confirmed",
         rowNum: parentRow.rowNum || job?.parentRowNum || job?.rowNum,

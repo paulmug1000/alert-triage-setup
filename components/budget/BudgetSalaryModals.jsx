@@ -40,8 +40,7 @@ export function PullEmployeesModal({
       body: JSON.stringify({
         action: "preview_pull_employees",
         clientName: selectedClient.clientName,
-        clientSheetId: selectedClient.clientSheetId,
-        masterSheetId: selectedClient.masterSheetId,
+        clientId: selectedClient.clientId,
         selectedFyIdx,
       }),
     })
@@ -128,8 +127,7 @@ export function PullEmployeesModal({
         body: JSON.stringify({
           action: "apply_pull_employees",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
-          masterSheetId: selectedClient.masterSheetId,
+          clientId: selectedClient.clientId,
           updates,
           additions,
           removeSheetRows,
@@ -799,8 +797,7 @@ export function SalaryIncreasesModal({
         body: JSON.stringify({
           action: "save_salary_increase_rules",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
-          masterSheetId: selectedClient.masterSheetId,
+          clientId: selectedClient.clientId,
           rules: rulesToSave,
         }),
       });

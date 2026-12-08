@@ -1,8 +1,9 @@
 import { useState, useRef, useCallback } from "react";
 import { useAppGlobals } from "./useAppGlobals";
 
-export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, automationCommanderSheetId, initialClient = null) {
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getCacheEpoch, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, initialClient = null) {
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getCacheEpoch, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const getClientKey = (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim());
 
   const hasValidContractors = (cData) =>
     Boolean(
@@ -12,18 +13,18 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
     );
 
   const [outgoingsData, setOutgoingsData] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "outgoings");
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "outgoings");
       if (hasValidContractors(cached?.data)) return cached.data;
     }
     return null;
   });
   const [outgoingsLoading, setOutgoingsLoading] = useState(() => {
     if (initialClient) {
-      if (!initialClient.clientSheetId) return true;
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "outgoings");
+      const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+      if (!cid) return true;
+      const cached = getCachedClientData(cid, "outgoings");
       return !hasValidContractors(cached?.data);
     }
     return false;
@@ -63,9 +64,9 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
   };
 
   const [outgoingsInbox, setOutgoingsInbox] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "outgoings_inbox");
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "outgoings_inbox");
       if (cached?.data?.inbox) {
         const serverAssigned = assignedByClient?.[initialClient.clientName] || new Set();
         const currentAssigned = new Set([...(assignedAppIds || []), ...serverAssigned]);
@@ -76,9 +77,9 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
   });
   const [outgoingsInboxLoading, setOutgoingsInboxLoading] = useState(() => {
     if (initialClient) {
-      if (!initialClient.clientSheetId) return true;
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "outgoings_inbox");
+      const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+      if (!cid) return true;
+      const cached = getCachedClientData(cid, "outgoings_inbox");
       return !cached?.data?.inbox;
     }
     return false;
@@ -105,9 +106,9 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
     return "contractors";
   });
   const [directCostsJobs, setDirectCostsJobs] = useState(() => {
-    if (initialClient?.clientSheetId) {
-      const cleanId = cleanSheetId ? cleanSheetId(initialClient.clientSheetId) : initialClient.clientSheetId;
-      const cached = getCachedClientData(cleanId, "direct_costs_jobs_active");
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(initialClient) : String(initialClient?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "direct_costs_jobs_active");
       if (cached?.data?.jobs) return cached.data.jobs;
     }
     return null;
@@ -119,14 +120,16 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
 
   const loadOutgoings = async (client, bypassCache = false, silent = false, backgroundRefreshInbox = false) => {
     if (!client) return;
-    if (outgoingsClient?.clientSheetId !== client.clientSheetId) {
+    const cid = getClientKey(client);
+    const prevCid = getClientKey(outgoingsClient);
+    if (prevCid !== cid) {
       setOutgoingsData(null);
       setOutgoingsInbox([]);
       setDirectCostsJobs(null);
     }
     setOutgoingsClient(client);
     if (!silent) setOutgoingsError("");
-    if (!client.clientSheetId) {
+    if (!cid) {
       if (!silent) {
         setOutgoingsLoading(true);
         setOutgoingsInboxLoading(true);
@@ -137,26 +140,23 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
     const gridReqId = ++latestOutgoingsGridReqIdRef.current;
     const inboxReqId = ++latestOutgoingsInboxReqIdRef.current;
 
-    const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : String(client.clientSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
-    const cleanMasterId = client.masterSheetId ? (cleanSheetId ? cleanSheetId(client.masterSheetId) : String(client.masterSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1")) : null;
-
-    if (bypassCache && client?.clientSheetId) {
+    if (bypassCache) {
       if (typeof invalidateCachedClientData === "function") {
-        invalidateCachedClientData(client.clientSheetId, "outgoings");
-        invalidateCachedClientData(client.clientSheetId, "outgoings_inbox");
+        invalidateCachedClientData(cid, "outgoings");
+        invalidateCachedClientData(cid, "outgoings_inbox");
       }
     }
 
     // Check client cache for grid & inbox (0ms instant render)
-    const cachedGrid = (!bypassCache && !silent) ? getCachedClientData(client.clientSheetId, "outgoings") : null;
-    const cachedInbox = (!bypassCache && (!silent || backgroundRefreshInbox)) ? getCachedClientData(client.clientSheetId, "outgoings_inbox") : null;
+    const cachedGrid = (!bypassCache && !silent) ? getCachedClientData(cid, "outgoings") : null;
+    const cachedInbox = (!bypassCache && (!silent || backgroundRefreshInbox)) ? getCachedClientData(cid, "outgoings_inbox") : null;
 
     const hasGridCached = hasValidContractors(cachedGrid?.data);
     const hasInboxCached = Boolean(cachedInbox?.data?.inbox);
 
     if (hasGridCached) {
       setOutgoingsData({
-        clientSheetId: client.clientSheetId,
+        clientId: cid,
         contractors: cachedGrid.data.contractors,
         months: cachedGrid.data.months,
         directCostsMode: cachedGrid.data.directCostsMode || cachedInbox?.data?.directCostsMode || client?.directCostsMode || "Contractors",
@@ -191,19 +191,19 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
           ...gridData,
           contractors: fresh,
         };
-        setCachedClientData(client.clientSheetId, "outgoings", cachedPayload, fetchEpoch);
+        setCachedClientData(cid, "outgoings", cachedPayload, fetchEpoch);
         setOutgoingsData(prev => ({
-          clientSheetId: client.clientSheetId,
+          clientId: cid,
           contractors: fresh,
           months: gridData.months,
           directCostsMode:
             gridData.directCostsMode ||
-            (prev?.clientSheetId === client.clientSheetId ? prev?.directCostsMode : null) ||
+            (prev?.clientId === cid ? prev?.directCostsMode : null) ||
             client?.directCostsMode ||
             "Contractors",
           makingUpCos:
             gridData.makingUpCos ||
-            (prev?.clientSheetId === client.clientSheetId ? prev?.makingUpCos : null) ||
+            (prev?.clientId === cid ? prev?.makingUpCos : null) ||
             null,
         }));
         if (!silent) {
@@ -218,7 +218,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
 
     const applyInboxData = (inboxData, fetchEpoch = null) => {
       if (!inboxData?.success) return;
-      setCachedClientData(client.clientSheetId, "outgoings_inbox", inboxData, fetchEpoch);
+      setCachedClientData(cid, "outgoings_inbox", inboxData, fetchEpoch);
       if (inboxData.directCostsMode) {
         setOutgoingsData(prev => prev ? { ...prev, directCostsMode: prev.directCostsMode || inboxData.directCostsMode } : prev);
       }
@@ -289,7 +289,6 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "prune_assigned_expenses",
-            automationCommanderSheetId,
             clientName: client.clientName,
             validAppIds: [...new Set([...allInboxIds, ...activeLocalAssignedIds])],
           }),
@@ -309,11 +308,11 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
       if (!needGridFetch) return;
       try {
         if (!bypassCache && typeof getInFlightPrefetch === "function") {
-          const inFlightGrid = getInFlightPrefetch(`outgoings_${cleanId}`);
+          const inFlightGrid = getInFlightPrefetch(`outgoings_${cid}`);
           if (inFlightGrid) {
             await inFlightGrid.catch(() => null);
             if (latestOutgoingsGridReqIdRef.current !== gridReqId) return;
-            const freshGrid = getCachedClientData(client.clientSheetId, "outgoings");
+            const freshGrid = getCachedClientData(cid, "outgoings");
             if (hasValidContractors(freshGrid?.data)) {
               applyGridData(freshGrid.data);
               return;
@@ -324,7 +323,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
         const gridRes = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_outgoings", clientSheetId: client.clientSheetId, bypassCache }),
+          body: JSON.stringify({ action: "get_outgoings", clientId: cid, clientName: client?.clientName || "", bypassCache }),
         });
         const gridData = await gridRes.json().catch(() => ({ success: false, error: `Server returned status ${gridRes.status}` }));
         if (latestOutgoingsGridReqIdRef.current !== gridReqId) return;
@@ -343,12 +342,12 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
     const runInboxTask = async () => {
       if (!needInboxFetch) return;
       try {
-        if (!bypassCache && cleanMasterId && typeof getInFlightPrefetch === "function") {
-          const inFlightInbox = getInFlightPrefetch(`outgoings_inbox_${cleanMasterId}`);
+        if (!bypassCache && typeof getInFlightPrefetch === "function") {
+          const inFlightInbox = getInFlightPrefetch(`outgoings_inbox_${cid}`);
           if (inFlightInbox) {
             await inFlightInbox.catch(() => null);
             if (latestOutgoingsInboxReqIdRef.current !== inboxReqId) return;
-            const freshInbox = getCachedClientData(client.clientSheetId, "outgoings_inbox");
+            const freshInbox = getCachedClientData(cid, "outgoings_inbox");
             if (freshInbox?.data?.inbox) {
               applyInboxData(freshInbox.data);
               return;
@@ -360,7 +359,7 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
         const inboxRes = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_outgoings_inbox", clientSheetId: client.clientSheetId, masterSheetId: client.masterSheetId, bypassCache: requestInboxBypass }),
+          body: JSON.stringify({ action: "get_outgoings_inbox", clientId: cid, clientName: client?.clientName || "", bypassCache: requestInboxBypass }),
         });
         const inboxData = await inboxRes.json().catch(() => ({ success: false, error: `Server returned status ${inboxRes.status}` }));
         if (latestOutgoingsInboxReqIdRef.current !== inboxReqId) return;
@@ -379,11 +378,11 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
   };
 
   const loadDirectCostsJobs = async (client, showAll, bypassCache = false, silent = false) => {
-    if (!client?.clientSheetId) return;
+    const cid = getClientKey(client);
+    if (!cid) return;
     const reqId = ++latestDirectCostsJobsReqIdRef.current;
     const cacheKey = showAll ? "direct_costs_jobs_all" : "direct_costs_jobs_active";
-    const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : String(client.clientSheetId).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
-    const cached = (!bypassCache && !silent) ? getCachedClientData(client.clientSheetId, cacheKey) : null;
+    const cached = (!bypassCache && !silent) ? getCachedClientData(cid, cacheKey) : null;
     if (cached?.data?.jobs) {
       setDirectCostsJobs(cached.data.jobs);
       if (!silent) setDirectCostsLoading(false);
@@ -393,12 +392,12 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
     }
 
     if (!bypassCache && !silent && !showAll && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`direct_costs_jobs_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`direct_costs_jobs_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
           if (latestDirectCostsJobsReqIdRef.current !== reqId) return;
-          const fresh = getCachedClientData(client.clientSheetId, cacheKey);
+          const fresh = getCachedClientData(cid, cacheKey);
           if (fresh?.data?.jobs) {
             setDirectCostsJobs(fresh.data.jobs);
             setDirectCostsLoading(false);
@@ -412,12 +411,12 @@ export function useOutgoings(assignedAppIds, assignedByClient, setAssignedByClie
     try {
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_direct_costs_jobs", clientSheetId: client.clientSheetId, showAll: !!showAll, bypassCache }),
+        body: JSON.stringify({ action: "get_direct_costs_jobs", clientId: cid, clientName: client?.clientName || "", showAll: !!showAll, bypassCache }),
       });
       const data = await res.json();
       if (latestDirectCostsJobsReqIdRef.current !== reqId) return;
       if (data.success) {
-        setCachedClientData(client.clientSheetId, cacheKey, data, fetchEpoch);
+        setCachedClientData(cid, cacheKey, data, fetchEpoch);
         setDirectCostsJobs(data.jobs);
       }
     } catch (e) {

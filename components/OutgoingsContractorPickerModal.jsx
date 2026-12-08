@@ -8,7 +8,7 @@ import OutgoingsNewVendorModal from "./OutgoingsNewVendorModal";
 export default function OutgoingsContractorPickerModal({
   isOpen,
   onClose,
-  clientSheetId,
+  clientId,
   clientName,
   expense,
   onSelectCell,
@@ -22,10 +22,10 @@ export default function OutgoingsContractorPickerModal({
   const [monthWindowOffset, setMonthWindowOffset] = useState(0);
   const [replacePrompt, setReplacePrompt] = useState(null);
   const [showNewVendorModal, setShowNewVendorModal] = useState(false);
-  const prevClientSheetIdRef = useRef(clientSheetId);
+  const prevClientIdRef = useRef(clientId);
 
   const fetchOutgoings = useCallback(async (bypassCache = false) => {
-    if (!clientSheetId) return;
+    if (!clientId) return;
     setLoading(true);
     setError(null);
     try {
@@ -34,15 +34,15 @@ export default function OutgoingsContractorPickerModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "get_outgoings",
-          clientSheetId,
+          clientId,
           bypassCache
         })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) throw new Error(data?.error || "Failed to load Outgoings data");
 
-      const isSameClient = prevClientSheetIdRef.current === clientSheetId;
-      prevClientSheetIdRef.current = clientSheetId;
+      const isSameClient = prevClientIdRef.current === clientId;
+      prevClientIdRef.current = clientId;
       setContractors(prev => {
         const fresh = data.contractors || [];
         const merged = [...fresh];
@@ -84,10 +84,10 @@ export default function OutgoingsContractorPickerModal({
     } finally {
       setLoading(false);
     }
-  }, [clientSheetId, expense, isAdmin]);
+  }, [clientId, expense, isAdmin]);
 
   useEffect(() => {
-    if (!isOpen || !clientSheetId) {
+    if (!isOpen || !clientId) {
       setContractors([]);
       setMonths([]);
       setError(null);
@@ -97,14 +97,14 @@ export default function OutgoingsContractorPickerModal({
       return;
     }
 
-    if (prevClientSheetIdRef.current !== clientSheetId) {
+    if (prevClientIdRef.current !== clientId) {
       setContractors([]);
       setMonths([]);
       setReplacePrompt(null);
       setShowNewVendorModal(false);
     }
     fetchOutgoings(false);
-  }, [isOpen, clientSheetId, fetchOutgoings]);
+  }, [isOpen, clientId, fetchOutgoings]);
 
   // Close on Escape
   useEffect(() => {
@@ -819,7 +819,7 @@ export default function OutgoingsContractorPickerModal({
         {showNewVendorModal && (
           <OutgoingsNewVendorModal
             newVendorData={{ exp: expense }}
-            outgoingsClient={{ clientSheetId, clientName }}
+            outgoingsClient={{ clientId, clientName }}
             onClose={() => setShowNewVendorModal(false)}
             onCreated={async (newVendor) => {
               if (newVendor?.name) {

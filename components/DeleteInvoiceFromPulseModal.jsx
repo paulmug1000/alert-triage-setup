@@ -5,7 +5,6 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 export default function DeleteInvoiceFromPulseModal({
   isOpen,
   target,
-  automationCommanderSheetId,
   sessionId,
   isAdmin = false,
   onClose,
@@ -17,33 +16,24 @@ export default function DeleteInvoiceFromPulseModal({
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
 
-  const resolvedClientSheetId = useMemo(() => {
-    if (target?.clientSheetId) return target.clientSheetId;
-    if (target?.clientInfo?.clientSheetId) return target.clientInfo.clientSheetId;
+  const resolvedClientId = useMemo(() => {
+    if (target?.clientId) return target.clientId;
+    if (target?.pulseClientId) return target.pulseClientId;
+    if (target?.clientInfo?.clientId) return target.clientInfo.clientId;
+    if (target?.alert?.pulseClientId) return target.alert.pulseClientId;
     const cName = target?.clientName || target?.alert?.clientName;
     if (cName && allClientsMap) {
       const match = allClientsMap[cName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === cName.toLowerCase());
-      if (match?.clientSheetId) return match.clientSheetId;
-    }
-    return null;
-  }, [target, allClientsMap]);
-
-  const resolvedMasterSheetId = useMemo(() => {
-    if (target?.masterSheetId) return target.masterSheetId;
-    if (target?.clientInfo?.masterSheetId) return target.clientInfo.masterSheetId;
-    const cName = target?.clientName || target?.alert?.clientName;
-    if (cName && allClientsMap) {
-      const match = allClientsMap[cName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === cName.toLowerCase());
-      if (match?.masterSheetId) return match.masterSheetId;
+      if (match?.clientId) return match.clientId;
     }
     return null;
   }, [target, allClientsMap]);
 
   const { alert, clientName, confirmedRow, slotNum, invoiceRef, jobName, endClientName, projectCode, amount, sentDate } = target || {};
 
-  // Live check on open: scan the spreadsheet live to verify where the invoiceRef actually lives right now
+  // Live check on open: scan live data to verify where the invoiceRef actually lives right now
   useEffect(() => {
-    if (!isOpen || !target || !resolvedClientSheetId || !invoiceRef) {
+    if (!isOpen || !target || !resolvedClientId || !invoiceRef) {
       setVerifying(false);
       return;
     }
@@ -60,7 +50,7 @@ export default function DeleteInvoiceFromPulseModal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "verify_invoice_slot",
-            clientSheetId: resolvedClientSheetId,
+            clientId: resolvedClientId,
             rowNum: confirmedRow,
             slotNum: slotNum,
             invoiceRef: invoiceRef,
@@ -89,7 +79,7 @@ export default function DeleteInvoiceFromPulseModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, target, resolvedClientSheetId, invoiceRef, confirmedRow, slotNum]);
+  }, [isOpen, target, resolvedClientId, invoiceRef, confirmedRow, slotNum]);
 
   if (!isOpen || !target) return null;
 
@@ -106,10 +96,10 @@ export default function DeleteInvoiceFromPulseModal({
     setError("");
 
     try {
-      // 1. If invoice was found on the sheet, clear the live slot on the Confirmed tab
+      // 1. If invoice was found, clear the live slot on Confirmed jobs
       if (!isInvoiceAlreadyGone) {
-        if (!resolvedClientSheetId) {
-          throw new Error(isAdmin ? "Unable to find client spreadsheet ID for this client." : "Unable to find client configuration in Pulse.");
+        if (!resolvedClientId) {
+          throw new Error("Unable to find client configuration in Pulse.");
         }
 
         const updateRes = await fetch("/api/triage", {
@@ -117,8 +107,7 @@ export default function DeleteInvoiceFromPulseModal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "update_invoice_slot",
-            clientSheetId: resolvedClientSheetId,
-            masterSheetId: resolvedMasterSheetId || "",
+            clientId: resolvedClientId,
             clientName: clientName || "",
             tabName: "Confirmed",
             rowNum: effectiveRowNum,
@@ -129,7 +118,6 @@ export default function DeleteInvoiceFromPulseModal({
             jobClient: effectiveClient || "",
             jobName: effectiveJob || "",
             deleteSlot: true,
-            automationCommanderSheetId: automationCommanderSheetId || ""
           })
         });
 
@@ -141,14 +129,13 @@ export default function DeleteInvoiceFromPulseModal({
 
       // 2. Resolve the proactive alert in AlertMemory & Redis before updating UI state
       const alertKey = alert?.alertKey;
-      if (alertKey && automationCommanderSheetId) {
+      if (alertKey) {
         try {
           await fetch("/api/triage", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "resolve_proactive_alert",
-              automationCommanderSheetId,
               alertKey,
               rowIndex: alert?.rowIndex,
               alertData: alert,

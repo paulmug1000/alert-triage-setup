@@ -61,7 +61,7 @@ export default function Year0EditView({
   });
 
   const getCacheId = useCallback(
-    (client) => client?.masterSheetId || client?.clientSheetId || client?.clientName || "",
+    (client) => client?.clientId || client?.clientName || "",
     []
   );
 
@@ -212,8 +212,7 @@ export default function Year0EditView({
 
       try {
         const params = new URLSearchParams({ clientName: client.clientName });
-        if (client.masterSheetId) params.set("masterSheetId", client.masterSheetId);
-        if (client.clientSheetId) params.set("clientSheetId", client.clientSheetId);
+        if (client.clientId) params.set("clientId", client.clientId);
 
         const res = await fetch(`/api/setup/year0?${params.toString()}`);
         const json = await res.json();
@@ -263,8 +262,7 @@ export default function Year0EditView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId,
-          clientSheetId: selectedClient.clientSheetId,
+          ...(selectedClient.clientId ? { clientId: selectedClient.clientId } : {}),
           action: "detect_dividends",
         }),
       });
@@ -410,8 +408,7 @@ export default function Year0EditView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId,
-          clientSheetId: selectedClient.clientSheetId,
+          ...(selectedClient.clientId ? { clientId: selectedClient.clientId } : {}),
           action: "pull_year0_pl",
         }),
       });
@@ -450,8 +447,7 @@ export default function Year0EditView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId,
-          clientSheetId: selectedClient.clientSheetId,
+          ...(selectedClient.clientId ? { clientId: selectedClient.clientId } : {}),
           action: "save_year0_adjustments",
           deliveryPct: pctNum,
           monthlyDividends,

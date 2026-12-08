@@ -64,8 +64,7 @@ function formatTaskMetadataSummary(rawMeta) {
 
 export default function OnboardingChecklistView({
   clientName,
-  masterSheetId,
-  clientSheetId,
+  clientId = "",
   user,
   onOpenSheetEditor,
   onGoToBudget,
@@ -262,7 +261,7 @@ export default function OnboardingChecklistView({
     if (!clientName) return;
     setLoading(true);
     try {
-      const res = await fetch(`/api/setup/checklist?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(masterSheetId || "")}`);
+      const res = await fetch(`/api/setup/checklist?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`);
       const data = await res.json();
       if (data.success) {
         setChecklist(data);
@@ -305,7 +304,7 @@ export default function OnboardingChecklistView({
     } finally {
       setLoading(false);
     }
-  }, [clientName, masterSheetId, isUserAdmin]);
+  }, [clientId, clientName, isUserAdmin]);
 
   useEffect(() => {
     loadChecklist();
@@ -356,7 +355,7 @@ export default function OnboardingChecklistView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          masterSheetId: masterSheetId || "",
+          ...(effectiveClientId ? { clientId: effectiveClientId } : {}),
           taskId: task.id,
           isCompleted: newStatus,
           ...(task.metadata ? { metadata: task.metadata } : {})
@@ -384,7 +383,7 @@ export default function OnboardingChecklistView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          masterSheetId: masterSheetId || "",
+          ...(effectiveClientId ? { clientId: effectiveClientId } : {}),
           taskId,
           isCompleted: true
         })
@@ -406,8 +405,9 @@ export default function OnboardingChecklistView({
   const effectiveMasterMode = checklist?.masterMode || "sheet";
   const showClientScriptInput = effectiveClientMode === "sheet";
   const showMasterScriptInputs = effectiveMasterMode === "sheet";
-  const effectiveClientSheetId = checklist?.clientSheetId || clientSheetId;
-  const effectiveMasterSheetId = checklist?.masterSheetId || masterSheetId;
+  const effectiveClientId = checklist?.clientId || clientId || "";
+  const effectiveClientSheetId = checklist?.clientSheetId || "";
+  const effectiveMasterSheetId = checklist?.masterSheetId || "";
 
   // Save Script IDs
   const handleSaveScriptIds = async (e) => {
@@ -470,7 +470,7 @@ export default function OnboardingChecklistView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          masterSheetId,
+          ...(effectiveClientId ? { clientId: effectiveClientId } : {}),
           deploymentUrl: deploymentUrl.trim()
         })
       });
@@ -499,7 +499,7 @@ export default function OnboardingChecklistView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          masterSheetId,
+          ...(effectiveClientId ? { clientId: effectiveClientId } : {}),
           setupMode: true,
           pulseLive: true,
           requestConnections: false,
@@ -583,7 +583,7 @@ export default function OnboardingChecklistView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          masterSheetId: masterSheetId || "",
+          ...(effectiveClientId ? { clientId: effectiveClientId } : {}),
           taskId: task.id,
           isCompleted: nextIsCompleted,
           metadata: nextMetadataStr,
@@ -671,7 +671,7 @@ export default function OnboardingChecklistView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          masterSheetId: effectiveMasterSheetId || "",
+          ...(effectiveClientId ? { clientId: effectiveClientId } : {}),
           setupMode: checklist?.setupMode ?? true,
           pulseLive: checklist?.pulseLive ?? false,
           requestConnections: checklist?.config?.requestConnections ?? false,
@@ -719,7 +719,7 @@ export default function OnboardingChecklistView({
         body: JSON.stringify({
           action: "send_connection_email",
           clientName,
-          masterSheetId: effectiveMasterSheetId || "",
+          ...(effectiveClientId ? { clientId: effectiveClientId } : {}),
           toEmail: cleanTo,
           subject: inviteEmailSubject.trim(),
           body: inviteEmailBody.trim(),
@@ -756,7 +756,7 @@ export default function OnboardingChecklistView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          masterSheetId,
+          ...(effectiveClientId ? { clientId: effectiveClientId } : {}),
           setupMode: false,
           pulseLive: true,
           requestConnections: false,
@@ -1186,7 +1186,7 @@ export default function OnboardingChecklistView({
                 {isUserAdmin ? "Master sheet KeyInfo settings form" : "Core financial settings"}
               </span>
               <KeyInfoSettingsForm
-                masterSheetId={effectiveMasterSheetId}
+                clientId={effectiveClientId}
                 clientName={clientName}
                 isAdmin={isUserAdmin}
                 onSaved={() => {
@@ -1203,7 +1203,7 @@ export default function OnboardingChecklistView({
         {task.id === "p3_chart_of_accounts" && (
           <ManualCategoryTrackingPanel
             clientName={clientName}
-            masterSheetId={effectiveMasterSheetId}
+            clientId={effectiveClientId}
             isAdmin={isUserAdmin}
             onSaved={() => {
               handleAutoCompleteTask("p3_chart_of_accounts");
@@ -1585,8 +1585,7 @@ export default function OnboardingChecklistView({
         {task.id === "p4_datachg_flags" && (
           <SetupAutomationFlagsPanel
             clientName={clientName}
-            masterSheetId={effectiveMasterSheetId}
-            clientSheetId={checklist?.clientSheetId || clientSheetId || ""}
+            clientId={effectiveClientId}
             isAdmin={isUserAdmin}
             onSaved={() => {
               handleAutoCompleteTask("p4_datachg_flags");
@@ -2108,7 +2107,7 @@ export default function OnboardingChecklistView({
       {/* Suggestion Modals */}
       <AccountingSettingsSuggestionModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isAdmin={isUserAdmin}
         isOpen={showAccountingModal}
         onClose={() => setShowAccountingModal(false)}
@@ -2120,7 +2119,7 @@ export default function OnboardingChecklistView({
 
       <CategoryMappingSuggestionModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isAdmin={isUserAdmin}
         isOpen={showCategoryModal}
         onClose={() => setShowCategoryModal(false)}
@@ -2132,7 +2131,7 @@ export default function OnboardingChecklistView({
 
       <CrmMappingSuggestionModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isAdmin={isUserAdmin}
         isOpen={showCrmModal}
         onClose={() => setShowCrmModal(false)}
@@ -2144,7 +2143,7 @@ export default function OnboardingChecklistView({
 
       <MatchCrmPipelineModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isAdmin={isUserAdmin}
         isOpen={showCrmMatchModal}
         onClose={() => setShowCrmMatchModal(false)}
@@ -2159,7 +2158,7 @@ export default function OnboardingChecklistView({
 
       <Year0SetupModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isOpen={showYear0Modal}
         onClose={() => setShowYear0Modal(false)}
         onCompleted={() => {
@@ -2170,7 +2169,7 @@ export default function OnboardingChecklistView({
 
       <InitialInvoiceSetupModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isOpen={showInitialInvoicesModal}
         onClose={() => setShowInitialInvoicesModal(false)}
         onCompleted={() => {
@@ -2182,7 +2181,7 @@ export default function OnboardingChecklistView({
 
       <StarterPlModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isAdmin={isUserAdmin}
         isOpen={showStarterPlModal}
         onClose={() => setShowStarterPlModal(false)}
@@ -2195,7 +2194,7 @@ export default function OnboardingChecklistView({
 
       <CreateBudgetModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isAdmin={isUserAdmin}
         isOpen={showCreateBudgetModal}
         onClose={() => setShowCreateBudgetModal(false)}
@@ -2208,7 +2207,7 @@ export default function OnboardingChecklistView({
 
       <SelectBankAccountsModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isAdmin={isUserAdmin}
         isOpen={showSelectBankAccountsModal}
         onClose={() => setShowSelectBankAccountsModal(false)}
@@ -2221,7 +2220,7 @@ export default function OnboardingChecklistView({
 
       <CashOpeningModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isAdmin={isUserAdmin}
         isOpen={showCashOpeningModal}
         onClose={() => setShowCashOpeningModal(false)}
@@ -2234,7 +2233,7 @@ export default function OnboardingChecklistView({
 
       <InitialTaxPaymentsModal
         clientName={clientName}
-        masterSheetId={effectiveMasterSheetId}
+        clientId={effectiveClientId}
         isAdmin={isUserAdmin}
         isOpen={showInitialTaxModal}
         onClose={() => setShowInitialTaxModal(false)}

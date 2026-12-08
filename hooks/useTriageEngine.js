@@ -13,7 +13,6 @@ import {
 } from "../utils/helpers";
 
 export function useTriageEngine({
-  automationCommanderSheetId,
   screen,
   setScreen,
   activeNav,
@@ -197,7 +196,7 @@ export function useTriageEngine({
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "check_existing_task", alert, automationCommanderSheetId }),
+        body: JSON.stringify({ action: "check_existing_task", alert }),
       });
       const data = await res.json();
       if (data.success && data.found) setExistingTaskBanner(data.task);
@@ -287,7 +286,7 @@ export function useTriageEngine({
         statusResp = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_refresh_status", automationCommanderSheetId }),
+          body: JSON.stringify({ action: "get_refresh_status" }),
         });
       } catch (netErr) {
         console.warn("Refresh polling network blip:", netErr.message);
@@ -311,7 +310,7 @@ export function useTriageEngine({
         const preResp = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_precomputed", automationCommanderSheetId, bustCache: true }),
+          body: JSON.stringify({ action: "get_precomputed", bustCache: true }),
         });
         const preData = await preResp.json();
         if (isMountedRef.current) {
@@ -347,7 +346,7 @@ export function useTriageEngine({
     if (isMountedRef.current && !isBg && !completedCleanly) {
       throw new Error("Alert refresh timed out before completing. Please try again in a moment.");
     }
-  }, [automationCommanderSheetId, applyPrecomputedData]);
+  }, [applyPrecomputedData]);
 
   const refreshTriage = async (forceProactive = false) => {
     const isForced = forceProactive === true;
@@ -364,7 +363,6 @@ export function useTriageEngine({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "trigger_refresh",
-            automationCommanderSheetId,
             forceProactive: isForced,
           }),
         });
@@ -412,12 +410,12 @@ export function useTriageEngine({
         fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_refresh_status", automationCommanderSheetId }),
+          body: JSON.stringify({ action: "get_refresh_status" }),
         }).then(r => r.json()).catch(() => null),
         fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "get_precomputed", automationCommanderSheetId }),
+          body: JSON.stringify({ action: "get_precomputed" }),
         }).then(r => r.json()).catch(() => null),
       ]);
 
@@ -495,7 +493,7 @@ export function useTriageEngine({
       const preResponse = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_precomputed", automationCommanderSheetId, bustCache: !isBg }),
+        body: JSON.stringify({ action: "get_precomputed", bustCache: !isBg }),
       });
       const preData = await preResponse.json();
       if (preData?.systemHealth && isMountedRef.current) {
@@ -580,16 +578,13 @@ export function useTriageEngine({
         ...mapMatch,
         ...flagsMatch,
         ...client,
-        clientSheetId: client.clientSheetId || flagsMatch.clientSheetId || mapMatch.clientSheetId || "",
-        masterSheetId: client.masterSheetId || flagsMatch.masterSheetId || mapMatch.masterSheetId || "",
+        clientId: client.clientId || flagsMatch.clientId || mapMatch.clientId || "",
       };
       setSelectedClient(enrichedClient);
       setCurrentClientAlertIndex(0);
       setAcceptError("");
 
-      console.log(`Selected client: ${enrichedClient.clientName}`);
-      console.log(`  masterSheetId: ${enrichedClient.masterSheetId}`);
-      console.log(`  clientSheetId: ${enrichedClient.clientSheetId}`);
+      console.log(`Selected client: ${enrichedClient.clientName} (${enrichedClient.clientId || "no-uuid"})`);
 
       console.log(`  Fetching alerts from Redis (sessionId: ${sessionId})`);
       const response = await fetch(`/api/triage?action=get_alerts&sessionId=${sessionId}`);
@@ -629,7 +624,9 @@ export function useTriageEngine({
       });
 
       const filteredNoAction = (data.noActionAlerts || []).filter(
-        na => (na.clientName && na.clientName === client.clientName) || na.clientId === client.masterSheetId
+        na =>
+          (na.clientName && na.clientName === client.clientName) ||
+          (client.clientId && na.pulseClientId === client.clientId)
       );
 
       const scopedProactive = data.proactiveAlerts ? scopeProactive(data.proactiveAlerts) : null;
@@ -818,7 +815,6 @@ export function useTriageEngine({
         body: JSON.stringify({
           action: "analyze_alert",
           alert,
-          automationCommanderSheetId,
           forceFresh: Boolean(opts.forceFresh || alert._staleForceFresh || needsLiveRecheckForUnconfirmed || hasStaleOrIncompleteCache),
         }),
       });
@@ -896,18 +892,17 @@ export function useTriageEngine({
             (c) => String(c?.clientName || "").trim().toLowerCase() === lowerTarget
           ) || null;
       }
-      const candidateSheetIds = new Set(
+      const candidateClientIds = new Set(
         [
-          selectedClient?.clientSheetId,
-          alert?.clientSheetId,
-          alert?.clientId,
-          mapClient?.clientSheetId,
+          selectedClient?.clientId,
+          alert?.pulseClientId,
+          mapClient?.clientId,
         ]
           .map((s) => String(s || "").trim())
           .filter(Boolean)
       );
-      for (const sid of candidateSheetIds) {
-        invalidateCachedClientData(sid);
+      for (const cid of candidateClientIds) {
+        invalidateCachedClientData(cid);
       }
     };
     try {
@@ -927,7 +922,6 @@ export function useTriageEngine({
           mode: mode || option.outgoingsData?.mode || undefined,
           ...(extraOptions?.updateJobRevenue ? { updateJobRevenue: true } : {}),
           ...(extraOptions?.keepJobRevenue ? { keepJobRevenue: true } : {}),
-          automationCommanderSheetId,
         }),
       });
 
@@ -954,7 +948,7 @@ export function useTriageEngine({
       invalidateClientBrowserCaches_();
 
       if (data.partialSplit) {
-        if (automationCommanderSheetId) {
+        {
           try {
             const refreshResp = await fetch("/api/triage", {
               method: "POST",
@@ -962,7 +956,6 @@ export function useTriageEngine({
               body: JSON.stringify({
                 action: "analyze_alert",
                 alert: { ...alert, options: null },
-                automationCommanderSheetId,
                 forceRefresh: true,
               }),
             });
@@ -1305,10 +1298,8 @@ export function useTriageEngine({
       (clientsWithFlags || []).find(c => c.clientName === clientName) ||
       selectedClient || {};
 
-    const clientSheetId = clientInfo.clientSheetId || selectedClient?.clientSheetId || na.clientSheetId || na.clientId;
-    const masterSheetId = clientInfo.masterSheetId || selectedClient?.masterSheetId || na.masterSheetId || na.clientId;
+    const targetClientId = clientInfo.clientId || selectedClient?.clientId || na.pulseClientId || undefined;
     const targetLine = na.flagDetail || na.detail || na.alertSummary;
-    const acId = automationCommanderSheetId || "default";
 
     try {
       const resp = await fetch("/api/triage", {
@@ -1317,9 +1308,7 @@ export function useTriageEngine({
         body: JSON.stringify({
           action: "analyze_noaction_flag",
           flagType: na.flagType || na.alertType,
-          clientSheetId,
-          masterSheetId,
-          automationCommanderSheetId: acId,
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
           targetLine,
         }),
@@ -1347,7 +1336,6 @@ export function useTriageEngine({
           alert,
           ignoreReason,
           sessionId,
-          automationCommanderSheetId,
         }),
       });
 
@@ -1434,7 +1422,7 @@ export function useTriageEngine({
       const response = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_proactive_alerts", automationCommanderSheetId }),
+        body: JSON.stringify({ action: "get_proactive_alerts" }),
       });
       const data = await response.json();
       if (data.success) {
@@ -1466,7 +1454,7 @@ export function useTriageEngine({
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "get_system_health", automationCommanderSheetId, bustCache }),
+        body: JSON.stringify({ action: "get_system_health", bustCache }),
       });
       const data = await res.json();
       if (latestSystemHealthReqIdRef.current !== reqId) return null;
@@ -1481,7 +1469,7 @@ export function useTriageEngine({
       if (isMountedRef.current && latestSystemHealthReqIdRef.current === reqId) setCheckingSystemHealth(false);
     }
     return null;
-  }, [isAdminUser, automationCommanderSheetId]);
+  }, [isAdminUser]);
 
   useEffect(() => {
     if (!isAdminUser) return undefined;

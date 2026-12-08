@@ -61,8 +61,8 @@ const MAPPING_SECTION_OPTIONS = [
 ];
 
 export default function StarterPlModal({
+  clientId = "",
   clientName,
-  masterSheetId,
   isAdmin = false,
   isOpen,
   onClose,
@@ -211,8 +211,8 @@ export default function StarterPlModal({
         signal: controller.signal,
         body: JSON.stringify({
           action: "pull_and_analyse",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
         }),
       });
       const json = await res.json();
@@ -264,7 +264,7 @@ export default function StarterPlModal({
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, clientName, masterSheetId]);
+  }, [isOpen, clientId, clientName]);
 
   const currency = data?.currency || "GBP";
   const outgoingsMonths = useMemo(() => data?.outgoingsMonths || [], [data]);
@@ -387,8 +387,8 @@ export default function StarterPlModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "assign_category_mapping",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           categoryName,
           targetSection,
         }),
@@ -787,8 +787,8 @@ export default function StarterPlModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "push_to_outgoings",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           checkedMonthKeys,
           outgoingsMonths,
           expenseItems,

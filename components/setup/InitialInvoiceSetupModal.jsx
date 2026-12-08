@@ -22,8 +22,8 @@ function getDefaultProjectDateRangeIso(sendDateIso) {
 }
 
 export default function InitialInvoiceSetupModal({
+  clientId = "",
   clientName,
-  masterSheetId,
   isOpen,
   onClose,
   onCompleted,
@@ -65,7 +65,7 @@ export default function InitialInvoiceSetupModal({
     setStartDateOverrides({});
     setEndDateOverrides({});
     setFinalSummary(null);
-  }, [isOpen, clientName, masterSheetId]);
+  }, [isOpen, clientId, clientName]);
 
   const handleImportAndAnalyse = async () => {
     setLoading(true);
@@ -75,8 +75,8 @@ export default function InitialInvoiceSetupModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           action: "import_and_analyse",
         }),
       });
@@ -136,8 +136,8 @@ export default function InitialInvoiceSetupModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           action: "create_retainers",
           retainers: selectedList,
         }),
@@ -199,8 +199,8 @@ export default function InitialInvoiceSetupModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           action: "create_remaining_jobs",
           invoices: selectedList,
         }),

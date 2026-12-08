@@ -49,10 +49,8 @@ function getSectionBadgeStyle(sectionType) {
 
 export default function UnmappedPlCategoriesBanner({
   categories = [],
+  clientId = "",
   clientName = "",
-  masterSheetId = "",
-  clientSheetId = "",
-  automationCommanderSheetId = "",
   targetMonthLabel = "",
   highlightedMonthKeys = [],
   isReadOnly = false,
@@ -144,13 +142,11 @@ export default function UnmappedPlCategoriesBanner({
     try {
       const body = {
         action: "classify_pl_category",
+        ...(clientId ? { clientId } : {}),
         clientName,
         categoryName: cat.categoryName,
         classification,
-        automationCommanderSheetId,
       };
-      if (masterSheetId) body.masterSheetId = masterSheetId;
-      if (clientSheetId) body.clientSheetId = clientSheetId;
       if (cat.alertKey) body.alertKey = cat.alertKey;
 
       const resp = await fetch("/api/triage", {

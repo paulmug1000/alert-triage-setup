@@ -5,7 +5,7 @@ import DateInput from "./DateInput";
 import { validateDateRange } from "../utils/helpers";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 
-export default function CreateRetainerModal({ clientName: agencyClientName, clientSheetId, masterSheetId, onClose, onCreated }) {
+export default function CreateRetainerModal({ clientName: agencyClientName, clientId, onClose, onCreated }) {
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = React.useRef(null);
   const [endClientName, setEndClientName] = React.useState("");
@@ -67,7 +67,7 @@ export default function CreateRetainerModal({ clientName: agencyClientName, clie
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "create_retainer_job",
-          clientSheetId, masterSheetId,
+          clientId,
           clientName: agencyClientName || "",
           client: endClientName.trim(), jobName: jobName.trim(),
           monthlyRevenue: revenue, monthlyDirectCosts: directCosts, vat,

@@ -79,7 +79,6 @@ function buildSettlementVarianceClause(items = [], mappedItemType = "") {
 export default function CashflowReconTab({
   allOutgoingsClients = [],
   eomMonthKey = "",
-  automationCommanderSheetId = "",
   initialClient = "",
   onClearInitialClient,
   onTaskMarkedDone,
@@ -178,14 +177,13 @@ export default function CashflowReconTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_cash_cell_note",
-          clientSheetId: currentClientInfo.clientSheetId,
+          clientId: currentClientInfo.clientId,
           cashTabSheetId: reconData.cashTabSheetId,
           rowKey: targetAdjKey,
           ...(targetAdjRow ? { sheetRow: targetAdjRow } : {}),
           colIdx: targetCol.colIdx,
           note: reconData.generatedSalariesNote,
-          clientName: selectedClient,
-          automationCommanderSheetId
+          clientName: selectedClient
         })
       });
       const res = await resp.json();
@@ -251,14 +249,13 @@ export default function CashflowReconTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_cash_cell_note",
-          clientSheetId: currentClientInfo.clientSheetId,
+          clientId: currentClientInfo.clientId,
           cashTabSheetId: reconData.cashTabSheetId,
           rowKey: adjKey,
           ...(adjRow.sheetRow ? { sheetRow: adjRow.sheetRow } : {}),
           colIdx: adjCell.colIdx,
           note: finalNote,
-          clientName: selectedClient,
-          automationCommanderSheetId
+          clientName: selectedClient
         })
       });
       const res = await resp.json();
@@ -285,7 +282,7 @@ export default function CashflowReconTab({
   const handleToggleReconciledComplete = async () => {
     if (isReadOnly) return;
     const tabName = reconData?.reconTabName || reconData?.tabName;
-    if (!currentClientInfo?.reconSheetId || !tabName || updatingReconStatus) return;
+    if (!currentClientInfo?.clientId || !tabName || updatingReconStatus) return;
     const nextVal = !reconData?.isReconciledComplete;
     setUpdatingReconStatus(true);
 
@@ -306,13 +303,10 @@ export default function CashflowReconTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "set_recon_month_ready",
-          reconSheetId: currentClientInfo.reconSheetId,
           tabName,
           isComplete: nextVal,
           clientName: selectedClient,
-          clientSheetId: currentClientInfo?.clientSheetId,
-          masterSheetId: currentClientInfo?.masterSheetId,
-          automationCommanderSheetId
+          clientId: currentClientInfo?.clientId
         })
       });
       const data = await resp.json();
@@ -346,10 +340,8 @@ export default function CashflowReconTab({
         body: JSON.stringify({
           action: "sync_client_expense_breakdown",
           clientName: selectedClient,
-          clientSheetId: currentClientInfo?.clientSheetId,
-          masterSheetId: currentClientInfo?.masterSheetId,
-          targetMonthKey: reconData?.targetMonthKey || "",
-          automationCommanderSheetId
+          clientId: currentClientInfo?.clientId,
+          targetMonthKey: reconData?.targetMonthKey || ""
         })
       });
 
@@ -456,7 +448,7 @@ export default function CashflowReconTab({
   const loadData = useCallback(async (clientNameToLoad, { silent = false } = {}) => {
     const targetName = clientNameToLoad || selectedClient;
     const clientObj = (allOutgoingsClients || []).find(c => c.clientName === targetName);
-    if (!clientObj || !clientObj.clientSheetId) {
+    if (!clientObj || !clientObj.clientId) {
       setReconData(null);
       return;
     }
@@ -484,12 +476,8 @@ export default function CashflowReconTab({
         body: JSON.stringify({
           action: "get_cashflow_recon_data",
           clientName: targetName,
-          clientSheetId: clientObj.clientSheetId,
-          ...(clientObj.masterSheetId ? { masterSheetId: clientObj.masterSheetId } : {}),
-          reconSheetUrl: clientObj.reconSheetUrl,
-          reconSheetId: clientObj.reconSheetId,
-          eomMonthKey: effectiveMonthKey,
-          automationCommanderSheetId
+          clientId: clientObj.clientId,
+          eomMonthKey: effectiveMonthKey
         })
       });
       const data = await resp.json();
@@ -511,7 +499,7 @@ export default function CashflowReconTab({
         }
       }
     }
-  }, [selectedClient, allOutgoingsClients, effectiveMonthKey, automationCommanderSheetId]);
+  }, [selectedClient, allOutgoingsClients, effectiveMonthKey]);
 
   useEffect(() => {
     setLiveSignedActuals(null);
@@ -928,14 +916,13 @@ export default function CashflowReconTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "toggle_cash_cell_resolved",
-          clientSheetId: currentClientInfo.clientSheetId,
+          clientId: currentClientInfo.clientId,
           cashTabSheetId: reconData.cashTabSheetId,
           rowKey: cellRowKey,
           ...(cell.sheetRow ? { sheetRow: cell.sheetRow } : {}),
           colIdx: cell.colIdx,
           resolved: targetState,
-          clientName: selectedClient,
-          automationCommanderSheetId
+          clientName: selectedClient
         })
       });
       const res = await resp.json();
@@ -1226,14 +1213,13 @@ export default function CashflowReconTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_cash_adjustment",
-          clientSheetId: currentClientInfo.clientSheetId,
+          clientId: currentClientInfo.clientId,
           rowKey: targetEdit.rowKey,
           ...(targetEdit.sheetRow ? { sheetRow: targetEdit.sheetRow } : {}),
           ...(targetEdit.colLetter ? { colLetter: targetEdit.colLetter } : {}),
           colIdx: targetEdit.colIdx,
           value: cleanVal,
           clientName: selectedClient,
-          automationCommanderSheetId,
           ...(noteChanged && reconData?.cashTabSheetId !== undefined && reconData?.cashTabSheetId !== null
             ? { note: finalNote, cashTabSheetId: reconData.cashTabSheetId, colIdx: targetEdit.colIdx }
             : {}),
@@ -1557,15 +1543,14 @@ export default function CashflowReconTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "batch_match_cashflow_actuals",
-          clientSheetId: currentClientInfo.clientSheetId,
+          clientId: currentClientInfo.clientId,
           cashTabSheetId: reconData.cashTabSheetId,
           colIdx,
           ...(colLetter ? { colLetter } : {}),
           adjustments,
           resolvedRows,
           resolvedRowKeys,
-          clientName: selectedClient,
-          automationCommanderSheetId
+          clientName: selectedClient
         })
       });
 
@@ -1721,7 +1706,7 @@ export default function CashflowReconTab({
         []
       );
       if (autoReconSyncTimerRef.current) clearTimeout(autoReconSyncTimerRef.current);
-      const capturedClientSheetId = currentClientInfo.clientSheetId;
+      const capturedClientId = currentClientInfo.clientId;
       const capturedCashTabSheetId = reconData.cashTabSheetId;
       const capturedClientName = selectedClient;
       const capturedExpectedKey = activeClientMonthKeyRef.current;
@@ -1733,15 +1718,14 @@ export default function CashflowReconTab({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "batch_match_cashflow_actuals",
-              clientSheetId: capturedClientSheetId,
+              clientId: capturedClientId,
               cashTabSheetId: capturedCashTabSheetId,
               colIdx,
               ...(colLetter ? { colLetter } : {}),
               adjustments: updatesToApply,
               resolvedRows: [],
               resolvedRowKeys: [],
-              clientName: capturedClientName,
-              automationCommanderSheetId
+              clientName: capturedClientName
             })
           });
         } catch (err) {
@@ -1749,7 +1733,7 @@ export default function CashflowReconTab({
         }
       }, 800);
     }
-  }, [liveSignedActuals, reconData?.rows, reconData?.cashTabSheetId, targetCol, currentClientInfo, isCombinedTransferMode, combinedTransferTxVal, applyOptimisticCellUpdates, selectedClient, automationCommanderSheetId]);
+  }, [liveSignedActuals, reconData?.rows, reconData?.cashTabSheetId, targetCol, currentClientInfo, isCombinedTransferMode, combinedTransferTxVal, applyOptimisticCellUpdates, selectedClient]);
 
   const executeApplyReconFormula = async (targetRow, colLetter, formula, note = undefined, colIdx = undefined, targetRowKey = null, formulaSpec = null) => {
     if (isReadOnly || !currentClientInfo) return;
@@ -1772,15 +1756,14 @@ export default function CashflowReconTab({
 
       const payload = {
         action: "update_cash_adjustment",
-        clientSheetId: currentClientInfo.clientSheetId,
+        clientId: currentClientInfo.clientId,
         rowKey: resolvedRowKey,
         ...(targetRow ? { sheetRow: targetRow } : {}),
         ...(colLetter ? { colLetter } : {}),
         ...(resolvedColIdx !== undefined ? { colIdx: resolvedColIdx } : {}),
         ...(cleanFormula !== undefined ? { value: cleanFormula } : {}),
         ...(formulaSpec ? { formulaSpec } : {}),
-        clientName: selectedClient,
-        automationCommanderSheetId
+        clientName: selectedClient
       };
       if (note !== undefined && reconData?.cashTabSheetId !== undefined && resolvedColIdx !== undefined) {
         payload.note = note;
@@ -1871,14 +1854,13 @@ export default function CashflowReconTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_cash_cell_note",
-          clientSheetId: currentClientInfo.clientSheetId,
+          clientId: currentClientInfo.clientId,
           cashTabSheetId: reconData.cashTabSheetId,
           rowKey: modalRowKey,
           ...(noteModal.sheetRow ? { sheetRow: noteModal.sheetRow } : {}),
           colIdx: noteModal.colIdx,
           note: finalNote,
-          clientName: selectedClient,
-          automationCommanderSheetId
+          clientName: selectedClient
         })
       });
       const res = await resp.json();
@@ -2184,7 +2166,7 @@ export default function CashflowReconTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "apply_cash_future_offset",
-          clientSheetId: currentClientInfo.clientSheetId,
+          clientId: currentClientInfo.clientId,
           cashTabSheetId: reconData.cashTabSheetId,
           rowKey: adjRowKey,
           ...(m.adjSheetRow ? { sheetRow: m.adjSheetRow } : {}),
@@ -2198,8 +2180,7 @@ export default function CashflowReconTab({
           nextValue: nextValueToWrite,
           ...(nextValueSpec ? { nextValueSpec } : {}),
           nextNote: nextNoteCombined,
-          clientName: selectedClient,
-          automationCommanderSheetId
+          clientName: selectedClient
         })
       });
       const res = await resp.json();
@@ -2954,9 +2935,7 @@ export default function CashflowReconTab({
           bannerId="cashflow-unmapped-categories-banner"
           categories={quarantinedCategories}
           clientName={selectedClient}
-          masterSheetId={currentClientInfo?.masterSheetId || ""}
-          clientSheetId={currentClientInfo?.clientSheetId || ""}
-          automationCommanderSheetId={automationCommanderSheetId}
+          clientId={currentClientInfo?.clientId || ""}
           targetMonthLabel={reconData?.targetMonthLabel || ""}
           highlightedMonthKeys={reconData?.targetMonthKey ? [reconData.targetMonthKey] : []}
           isReadOnly={isReadOnly}
@@ -3038,7 +3017,6 @@ export default function CashflowReconTab({
             clientInfo={currentClientInfo}
             eomMonthKey={eomMonthKey}
             effectiveMonthKey={effectiveMonthKey}
-            automationCommanderSheetId={automationCommanderSheetId}
             onRefresh={() => loadData(selectedClient, { silent: Boolean(reconData) })}
             onTabCreated={(tab) => {
               setReconData(prev => prev ? ({ ...prev, hasTargetTab: true, reconError: null }) : prev);

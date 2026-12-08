@@ -68,8 +68,6 @@ export default function AssignAccountingItemsModal({
   surface = "portal", // "portal" | "pma"
   clientName = "",
   clientId = "",
-  clientSheetId = "",
-  masterSheetId = "",
   targetJob = null,
   currencySymbol = "£",
   prefetchedCatalog = null,
@@ -115,8 +113,6 @@ export default function AssignAccountingItemsModal({
       setViewingInvoiceDetails({
         invoiceNo: item.invoiceNo,
         clientId,
-        clientSheetId,
-        masterSheetId,
         clientName,
         surface,
         initialLineItems: Array.isArray(item.lineItems) ? item.lineItems : [],
@@ -132,7 +128,7 @@ export default function AssignAccountingItemsModal({
         },
       });
     },
-    [clientId, clientSheetId, masterSheetId, clientName, surface, targetJob?.jobName]
+    [clientId, clientName, surface, targetJob?.jobName]
   );
 
   const openExpenseDetails = useCallback(
@@ -143,8 +139,6 @@ export default function AssignAccountingItemsModal({
         reference: item.reference || "",
         description: item.displayDescription || item.description || "",
         clientId,
-        clientSheetId,
-        masterSheetId,
         clientName,
         surface,
         fallbackSummary: {
@@ -162,7 +156,7 @@ export default function AssignAccountingItemsModal({
         },
       });
     },
-    [clientId, clientSheetId, masterSheetId, clientName, surface, targetJob?.jobName]
+    [clientId, clientName, surface, targetJob?.jobName]
   );
 
   const mountedRef = useRef(true);
@@ -196,7 +190,6 @@ export default function AssignAccountingItemsModal({
           body: JSON.stringify({
             action,
             ...(clientId ? { clientId } : {}),
-            ...(clientSheetId ? { clientSheetId } : {}),
             clientName,
             itemType,
             ...extra,
@@ -217,8 +210,6 @@ export default function AssignAccountingItemsModal({
         body: JSON.stringify({
           action: triageAction,
           ...(clientId ? { clientId } : {}),
-          clientSheetId,
-          masterSheetId,
           clientName,
           itemType,
           ...extra,
@@ -230,7 +221,7 @@ export default function AssignAccountingItemsModal({
       }
       return data;
     },
-    [surface, clientId, clientSheetId, masterSheetId, clientName, itemType]
+    [surface, clientId, clientName, itemType]
   );
 
   const callMutationEndpoint = useCallback(
@@ -242,7 +233,6 @@ export default function AssignAccountingItemsModal({
           body: JSON.stringify({
             action,
             ...(clientId ? { clientId } : {}),
-            ...(clientSheetId ? { clientSheetId } : {}),
             clientName,
             itemType,
             targetJob: targetJobPayload,
@@ -263,8 +253,6 @@ export default function AssignAccountingItemsModal({
         body: JSON.stringify({
           action: triageAction,
           ...(clientId ? { clientId } : {}),
-          clientSheetId,
-          masterSheetId,
           clientName,
           itemType,
           targetJob: targetJobPayload,
@@ -277,7 +265,7 @@ export default function AssignAccountingItemsModal({
       }
       return data;
     },
-    [surface, clientId, clientSheetId, masterSheetId, clientName, itemType, targetJobPayload]
+    [surface, clientId, clientName, itemType, targetJobPayload]
   );
 
   const mergeCatalogPreservingSelections = useCallback(
@@ -311,7 +299,7 @@ export default function AssignAccountingItemsModal({
 
   const fetchCatalog = useCallback(
     async (months, { showSpinner = true } = {}) => {
-      if ((!clientId && !clientSheetId) || !targetJobPayload) return null;
+      if (!clientId || !targetJobPayload) return null;
       if (showSpinner) setLoading(true);
       setLoadError("");
       try {
@@ -331,12 +319,12 @@ export default function AssignAccountingItemsModal({
         if (mountedRef.current && showSpinner) setLoading(false);
       }
     },
-    [clientId, clientSheetId, targetJobPayload, callCatalogEndpoint, mergeCatalogPreservingSelections, isAdmin]
+    [clientId, targetJobPayload, callCatalogEndpoint, mergeCatalogPreservingSelections, isAdmin]
   );
 
   const runBackgroundSync = useCallback(
     async (months, force = false) => {
-      if ((!clientId && !clientSheetId) || !targetJobPayload) return;
+      if (!clientId || !targetJobPayload) return;
       setSyncStatus(force ? "pulling" : "checking");
       setSyncErrorMsg("");
       try {
@@ -360,7 +348,7 @@ export default function AssignAccountingItemsModal({
         setSyncErrorMsg(isAdmin ? msg : sanitizeSpreadsheetTerms(msg));
       }
     },
-    [clientId, clientSheetId, targetJobPayload, callCatalogEndpoint, fetchCatalog, isAdmin]
+    [clientId, targetJobPayload, callCatalogEndpoint, fetchCatalog, isAdmin]
   );
 
   // Reset modal state on open
@@ -546,8 +534,8 @@ export default function AssignAccountingItemsModal({
       if (!mountedRef.current) return;
       if (isInvoice && pendingStats.unassignKeys.length > 0) {
         if (removeAssignedAppId) removeAssignedAppId(pendingStats.unassignKeys, clientName);
-        if (clientSheetId && invalidateCachedClientData) {
-          invalidateCachedClientData(clientSheetId, "invoices_inbox");
+        if (clientId && invalidateCachedClientData) {
+          invalidateCachedClientData(clientId, "invoices_inbox");
         }
       }
       onCompleted?.(res);

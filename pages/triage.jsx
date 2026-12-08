@@ -97,7 +97,7 @@ function TriageSystemWithGlobals({
 }) {
   const appGlobals = useAppGlobals();
   return (
-    <TaskProvider automationCommanderSheetId={appGlobals.automationCommanderSheetId} managedClient={appGlobals.managedClient}>
+    <TaskProvider managedClient={appGlobals.managedClient}>
       <TriageSystemContent
         onBack={onBack}
         appGlobals={appGlobals}
@@ -123,7 +123,7 @@ function TriageSystemContent({
   initialQuery = null,
 }) {
   const {
-    automationCommanderSheetId, assignedAppIds, setAssignedAppIds,
+    assignedAppIds, setAssignedAppIds,
     assignedByClient, setAssignedByClient, addAssignedAppId,
     outgoingsPullPendingRef, allClientsMap, setAllClientsMap,
     showDebugPanel, setShowDebugPanel, debugClientName, setDebugClientName,
@@ -406,7 +406,7 @@ function TriageSystemContent({
     if (!client) return null;
     const targetName = String(client.clientName || client.name || "").trim().toLowerCase();
     const matchOutgoings = (allOutgoingsClients || []).find(
-      c => String(c.clientName || "").trim().toLowerCase() === targetName && c.clientSheetId
+      c => String(c.clientName || "").trim().toLowerCase() === targetName && c.clientId
     );
     const matchFlags = (triageEngine.clientsWithFlags || []).find(
       c => String(c.clientName || "").trim().toLowerCase() === targetName
@@ -418,8 +418,7 @@ function TriageSystemContent({
       ...(matchFlags || {}),
       ...(matchOutgoings || {}),
       ...client,
-      clientSheetId: client.clientSheetId || matchOutgoings?.clientSheetId || matchFlags?.clientSheetId || matchMap?.clientSheetId || "",
-      masterSheetId: client.masterSheetId || matchOutgoings?.masterSheetId || matchFlags?.masterSheetId || matchMap?.masterSheetId || "",
+      clientId: client.clientId || matchOutgoings?.clientId || matchFlags?.clientId || matchMap?.clientId || "",
       clientName: client.clientName || matchOutgoings?.clientName || matchFlags?.clientName || matchMap?.clientName || client.name || "",
     };
   };
@@ -453,7 +452,7 @@ function TriageSystemContent({
   } = useTasks();
 
   const triageEngine = useTriageEngine({
-    automationCommanderSheetId, screen, setScreen, activeNav, assignedAppIds,
+    screen, setScreen, activeNav, assignedAppIds,
     assignedByClient, addAssignedAppId, existingTaskBanner, setExistingTaskBanner, allClientsMap, isLoading, setIsLoading,
     error, setError, setBulkMode: () => { }, setBulkSelected: () => { },
     user,
@@ -705,7 +704,7 @@ function TriageSystemContent({
     }
   }, [activeNav, isAuthenticated, authChecking, isPulseOnly, sessionId, isLoading, reloadFromCache]);
 
-  const { overviewData, setOverviewData, overviewLoading, setOverviewLoading, loadOverview } = useOverview(automationCommanderSheetId);
+  const { overviewData, setOverviewData, overviewLoading, setOverviewLoading, loadOverview } = useOverview();
 
   const [allOutgoingsClients, setAllOutgoingsClients] = useState(() => {
     if (Array.isArray(initialClients) && initialClients.length > 0) {
@@ -736,15 +735,14 @@ function TriageSystemContent({
           const fromMap = allClientsMap[c.clientName];
           if (
             fromMap &&
-            ((!c.clientSheetId && fromMap.clientSheetId) ||
+            ((!c.clientId && fromMap.clientId) ||
               (fromMap.directCostsMode && fromMap.directCostsMode !== c.directCostsMode))
           ) {
             changed = true;
             return {
               ...fromMap,
               ...c,
-              clientSheetId: c.clientSheetId || fromMap.clientSheetId,
-              masterSheetId: c.masterSheetId || fromMap.masterSheetId,
+              clientId: c.clientId || fromMap.clientId,
               directCostsMode: fromMap.directCostsMode || c.directCostsMode,
             };
           }
@@ -758,28 +756,28 @@ function TriageSystemContent({
   useEffect(() => {
     if (activeNav === "alerts" && selectedClient && typeof appGlobals?.preloadClientData === "function") {
       const resolved = resolveFullClient(selectedClient);
-      if (resolved?.clientSheetId) {
+      if (resolved?.clientId) {
         appGlobals.preloadClientData(resolved);
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeNav, selectedClient?.clientName, selectedClient?.clientSheetId, allOutgoingsClients?.length]);
+  }, [activeNav, selectedClient?.clientName, selectedClient?.clientId, allOutgoingsClients?.length]);
 
   // When a user chooses a client on any Edit screen, preload the rest of that client's data in the background
   // (matching the behavior of Manage mode)
   const lastPreloadedEditClientKeyRef = React.useRef("");
   const allClientsMapCount = Object.keys(allClientsMap || {}).length;
   useEffect(() => {
-    if (!editStickyClient?.clientName && !editStickyClient?.clientSheetId) {
+    if (!editStickyClient?.clientName && !editStickyClient?.clientId) {
       lastPreloadedEditClientKeyRef.current = "";
       return;
     }
     const resolved = resolveFullClient(editStickyClient);
-    if (!resolved?.clientSheetId) return;
-    const key = `${resolved.clientSheetId}::${resolved.masterSheetId || ""}`;
+    if (!resolved?.clientId) return;
+    const key = String(resolved.clientId);
     if (lastPreloadedEditClientKeyRef.current === key) return;
     lastPreloadedEditClientKeyRef.current = key;
-    if (managedClient?.clientSheetId !== resolved.clientSheetId) {
+    if (managedClient?.clientId !== resolved.clientId) {
       preloadClientData?.(resolved);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -787,7 +785,7 @@ function TriageSystemContent({
     editStickyClient,
     allOutgoingsClients?.length,
     allClientsMapCount,
-    managedClient?.clientSheetId,
+    managedClient?.clientId,
     preloadClientData
   ]);
 
@@ -819,11 +817,11 @@ function TriageSystemContent({
   useEffect(() => {
     if (isSingleClientUser && singleClient?.clientName) {
       const isDifferentClient = !managedClient || managedClient.clientName?.toLowerCase() !== singleClient.clientName?.toLowerCase();
-      const needsSheetId = !managedClient?.clientSheetId && Boolean(singleClient.clientSheetId);
-      if (isDifferentClient || needsSheetId) {
+      const needsUuid = !managedClient?.clientId && Boolean(singleClient.clientId);
+      if (isDifferentClient || needsUuid) {
         setManagedClient(singleClient);
       }
-      if (singleClient.clientSheetId) {
+      if (singleClient.clientId) {
         preloadClientData?.(singleClient);
       }
     }
@@ -839,7 +837,7 @@ function TriageSystemContent({
     }
   };
 
-  const { ignoredAlerts, isLoadingIgnored, isUnignoring, loadIgnoredAlerts, unignoreAlert } = useIgnoredAlerts(automationCommanderSheetId, setAcceptError);
+  const { ignoredAlerts, isLoadingIgnored, isUnignoring, loadIgnoredAlerts, unignoreAlert } = useIgnoredAlerts(setAcceptError);
 
   const openCreateTaskModal = (alert, isProactive = false, isInfo = false) => {
     setTaskModalAlert(alert);
@@ -857,17 +855,22 @@ function TriageSystemContent({
     const pending = outgoingsPullPendingRef.current;
     if (!pending) return;
     outgoingsPullPendingRef.current = null;
-    let clientSheetId = typeof pending === "object" ? (pending.clientSheetId || "") : "";
-    let masterSheetId = typeof pending === "object" ? (pending.masterSheetId || "") : pending;
-    if (!clientSheetId && masterSheetId) {
-      const match = (allOutgoingsClients || []).find(c => c.masterSheetId === masterSheetId) ||
-        Object.values(allClientsMap || {}).find(c => c.masterSheetId === masterSheetId);
-      if (match) clientSheetId = match.clientSheetId || "";
-    }
-    if (!clientSheetId || !masterSheetId) return;
+    const pendingObj = typeof pending === "object" ? pending : { clientName: "", clientId: "" };
+    const matched =
+      (pendingObj.clientId && (allOutgoingsClients || []).find(c => c.clientId === pendingObj.clientId)) ||
+      (pendingObj.clientName && (allOutgoingsClients || []).find(c => c.clientName === pendingObj.clientName)) ||
+      (pendingObj.clientName && allClientsMap?.[pendingObj.clientName]) ||
+      null;
+    const targetClientId = pendingObj.clientId || matched?.clientId || "";
+    const targetClientName = pendingObj.clientName || matched?.clientName || "";
+    if (!targetClientId && !targetClientName) return;
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "fire_outgoings_pull", clientSheetId, masterSheetId }),
+      body: JSON.stringify({
+        action: "fire_outgoings_pull",
+        ...(targetClientId ? { clientId: targetClientId } : {}),
+        ...(targetClientName ? { clientName: targetClientName } : {}),
+      }),
     }).catch(e => console.error("fireOutgoingsPull error:", e));
   };
 
@@ -898,11 +901,10 @@ function TriageSystemContent({
     if (!force && clientsLoadedRef.current) return;
     if (clientsLoadingRef.current) return;
     clientsLoadingRef.current = true;
-    const acId = automationCommanderSheetId || "default";
     fetch("/api/triage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "get_all_clients", automationCommanderSheetId: acId }),
+      body: JSON.stringify({ action: "get_all_clients" }),
     })
       .then(r => r.json())
       .then(data => {
@@ -917,7 +919,7 @@ function TriageSystemContent({
           if (data.clients.length === 1 && !isAdmin) {
             const sc = data.clients[0];
             setManagedClient(sc);
-            if (sc.clientSheetId) {
+            if (sc.clientId) {
               preloadClientData?.(sc);
             }
           }
@@ -941,7 +943,7 @@ function TriageSystemContent({
       .finally(() => {
         clientsLoadingRef.current = false;
       });
-  }, [automationCommanderSheetId, setAllClientsMap, isAdmin, setManagedClient, preloadClientData]);
+  }, [setAllClientsMap, isAdmin, setManagedClient, preloadClientData]);
 
   const prevUserEmailRef = useRef(Array.isArray(initialClients) && initialClients.length > 0 ? (user?.email || null) : null);
   useEffect(() => {
@@ -1517,7 +1519,6 @@ function TriageSystemContent({
             isUnignoring={isUnignoring}
             unignoreAlert={unignoreAlert}
             setScreen={setScreen}
-            automationCommanderSheetId={automationCommanderSheetId}
           />
         );
       }
@@ -1796,7 +1797,6 @@ function TriageSystemContent({
     if (activeNav === "tools") {
       return (
         <ToolsView
-          automationCommanderSheetId={automationCommanderSheetId}
           allOutgoingsClients={allOutgoingsClients}
           allClientsLoaded={allClientsLoaded}
           styles={styles}
@@ -1866,7 +1866,6 @@ function TriageSystemContent({
     if (activeNav === "settings") {
       return (
         <SettingsView
-          automationCommanderSheetId={automationCommanderSheetId}
           allOutgoingsClients={allOutgoingsClients}
           getFlagName={getFlagName}
           withModal={withModal}
@@ -1898,7 +1897,6 @@ function TriageSystemContent({
     if (activeNav === "db" && isAdmin) {
       return (
         <DbView
-          automationCommanderSheetId={automationCommanderSheetId}
           isAdmin={isAdmin}
           user={user}
           managedClient={managedClient}
@@ -1929,7 +1927,6 @@ function TriageSystemContent({
     if (activeNav === "activity" || activeNav === "appLog") {
       return (
         <ActivityView
-          automationCommanderSheetId={automationCommanderSheetId}
           allOutgoingsClients={allOutgoingsClients}
           styles={styles}
           isAdmin={isAdmin}
@@ -1946,7 +1943,6 @@ function TriageSystemContent({
         <TasksView
           styles={styles}
           allClientsMap={allClientsMap}
-          automationCommanderSheetId={automationCommanderSheetId}
           isAccepting={isAccepting}
           setIsAccepting={setIsAccepting}
           refreshTriage={refreshTriage}
@@ -2280,7 +2276,7 @@ function TriageSystemContent({
         </div>
         <PmaQuickSumBar
           scopeRef={pmaQuickSumScopeRef}
-          resetKey={`${activeNav}:${activeViewTab || ""}:${managedClient?.clientSheetId || editStickyClient?.clientSheetId || ""}`}
+          resetKey={`${activeNav}:${activeViewTab || ""}:${managedClient?.clientId || editStickyClient?.clientId || ""}`}
         />
       </NavShell>
     </TriageProvider>

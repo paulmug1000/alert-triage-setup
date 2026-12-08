@@ -1570,14 +1570,20 @@ export async function getAllClientsSetupOverview(sheets, sessionUser, allOutgoin
     const progressPercent = overview ? overview.progressPercent : (setupMode ? 15 : 100);
     const completedTasks = overview ? overview.completedTasks : (setupMode ? 5 : 34);
 
+    const isAdminSession = Boolean(sessionUser?.isAdmin);
     results.push({
+      clientId: cMeta?.id || c.clientId || "",
       clientName: c.clientName,
-      masterSheetId: c.masterSheetId || "",
-      clientSheetId: c.clientSheetId || "",
-      clientUrl: c.clientUrl || overview?.clientSheetUrl || "",
-      masterUrl: c.masterUrl || overview?.masterSheetUrl || "",
-      reconUrl: c.reconUrl || overview?.reconSheetUrl || "",
-      driveFolderUrl: overview?.driveFolderUrl || "",
+      ...(isAdminSession
+        ? {
+            masterSheetId: c.masterSheetId || "",
+            clientSheetId: c.clientSheetId || "",
+            clientUrl: c.clientUrl || overview?.clientSheetUrl || "",
+            masterUrl: c.masterUrl || overview?.masterSheetUrl || "",
+            reconUrl: c.reconUrl || overview?.reconSheetUrl || "",
+            driveFolderUrl: overview?.driveFolderUrl || "",
+          }
+        : {}),
       setupMode,
       pulseLive,
       status,

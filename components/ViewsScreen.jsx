@@ -35,7 +35,11 @@ export default function ViewsScreen({
 }) {
   const { user } = useAuth();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!user?.isReadOnly && !!(user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const getClientId = useCallback(
+    (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
+    [resolveClientCacheKey]
+  );
 
   const [selectedClient, setSelectedClient] = useState(() => {
     const target = managedClient || initialClient;
@@ -52,7 +56,7 @@ export default function ViewsScreen({
   };
   const activeTabLabel = TABS.find((t) => t.id === activeTab)?.label || "Client views";
 
-  // Data Caches by clientSheetId
+  // Data Caches by clientId
   const [payloadCache, setPayloadCache] = useState({});
   const [perfCache, setPerfCache] = useState({});
   const [cashCache, setCashCache] = useState({});
@@ -112,9 +116,8 @@ export default function ViewsScreen({
 
   // --- API DATA FETCHERS ---
   const fetchPayload = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client?.clientSheetId) return;
-    const cid = client.clientSheetId;
-    const cleanId = cleanSheetId ? cleanSheetId(cid) : String(cid).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
+    const cid = getClientId(client);
+    if (!cid) return;
 
     const cached = !bypassCache ? (cacheRef.current.payload[cid] || getCachedClientData(cid, "portal_payload")?.data) : null;
     if (cached) {
@@ -130,7 +133,7 @@ export default function ViewsScreen({
     }
 
     if (!bypassCache && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`portal_payload_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`portal_payload_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
@@ -146,7 +149,7 @@ export default function ViewsScreen({
     }
 
     try {
-      const url = `/api/portal/payload?clientSheetId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/payload?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       const data = await res.json();
       if (data.success && data.payload) {
@@ -161,12 +164,11 @@ export default function ViewsScreen({
     } finally {
       if (!silent) setLoadingPayload(false);
     }
-  }, [getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   const fetchPerformance = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client?.clientSheetId) return;
-    const cid = client.clientSheetId;
-    const cleanId = cleanSheetId ? cleanSheetId(cid) : String(cid).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
+    const cid = getClientId(client);
+    if (!cid) return;
 
     const cached = !bypassCache ? (cacheRef.current.perf[cid] || getCachedClientData(cid, "portal_perf")?.data) : null;
     if (cached) {
@@ -182,7 +184,7 @@ export default function ViewsScreen({
     }
 
     if (!bypassCache && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`portal_perf_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`portal_perf_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
@@ -198,7 +200,7 @@ export default function ViewsScreen({
     }
 
     try {
-      const url = `/api/portal/performance?clientSheetId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/performance?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       const data = await res.json();
       if (data.success && data.data) {
@@ -215,12 +217,11 @@ export default function ViewsScreen({
     } finally {
       if (!silent) setLoadingPerf(false);
     }
-  }, [getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   const fetchCashflow = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client?.clientSheetId) return;
-    const cid = client.clientSheetId;
-    const cleanId = cleanSheetId ? cleanSheetId(cid) : String(cid).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
+    const cid = getClientId(client);
+    if (!cid) return;
 
     const cached = !bypassCache ? (cacheRef.current.cash[cid] || getCachedClientData(cid, "portal_cash")?.data) : null;
     if (cached) {
@@ -236,7 +237,7 @@ export default function ViewsScreen({
     }
 
     if (!bypassCache && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`portal_cash_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`portal_cash_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
@@ -252,7 +253,7 @@ export default function ViewsScreen({
     }
 
     try {
-      const url = `/api/portal/cash?clientSheetId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/cash?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       const data = await res.json();
       if (data.success && data.data) {
@@ -269,12 +270,11 @@ export default function ViewsScreen({
     } finally {
       if (!silent) setLoadingCash(false);
     }
-  }, [getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   const fetchKeyData = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client?.clientSheetId) return;
-    const cid = client.clientSheetId;
-    const cleanId = cleanSheetId ? cleanSheetId(cid) : String(cid).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
+    const cid = getClientId(client);
+    if (!cid) return;
 
     const cached = !bypassCache ? (cacheRef.current.keyData[cid] || getCachedClientData(cid, "portal_key_data")?.data) : null;
     if (cached) {
@@ -290,7 +290,7 @@ export default function ViewsScreen({
     }
 
     if (!bypassCache && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`portal_key_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`portal_key_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
@@ -306,7 +306,7 @@ export default function ViewsScreen({
     }
 
     try {
-      const url = `/api/portal/key-data?clientSheetId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/key-data?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       const data = await res.json();
       if (data.success && data.data) {
@@ -323,12 +323,11 @@ export default function ViewsScreen({
     } finally {
       if (!silent) setLoadingKeyData(false);
     }
-  }, [getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   const fetchBudget = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client?.clientSheetId) return;
-    const cid = client.clientSheetId;
-    const cleanId = cleanSheetId ? cleanSheetId(cid) : String(cid).replace(/.*\/d\/([a-zA-Z0-9-_]+).*/, "$1");
+    const cid = getClientId(client);
+    if (!cid) return;
 
     const cached = !bypassCache ? (cacheRef.current.budget[cid] || getCachedClientData(cid, "portal_budget")?.data) : null;
     if (cached) {
@@ -344,7 +343,7 @@ export default function ViewsScreen({
     }
 
     if (!bypassCache && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`portal_budget_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`portal_budget_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
@@ -359,7 +358,7 @@ export default function ViewsScreen({
       }
     }
     try {
-      const url = `/api/portal/budget?clientSheetId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/budget?clientId=${encodeURIComponent(cid)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true&_t=${Date.now()}` : ""}`;
       const res = await fetch(url);
       const data = await res.json();
       if (data.success && data.data) {
@@ -376,11 +375,11 @@ export default function ViewsScreen({
     } finally {
       if (!silent) setLoadingBudget(false);
     }
-  }, [getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   // Load needed data based on active tab and selected client
   useEffect(() => {
-    if (!selectedClient?.clientSheetId) return;
+    if (!getClientId(selectedClient)) return;
 
     // Always fetch payload for currency symbol & settings
     fetchPayload(selectedClient);
@@ -400,7 +399,7 @@ export default function ViewsScreen({
     ) {
       fetchKeyData(selectedClient);
     }
-  }, [selectedClient, activeTab, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget]);
+  }, [selectedClient, activeTab, getClientId, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget]);
 
   const handleRefreshCurrentView = useCallback(async (tabOverride, { silent = false } = {}) => {
     if (!selectedClient) return;
@@ -429,13 +428,13 @@ export default function ViewsScreen({
   }, [selectedClient, activeTab, fetchPayload, fetchPerformance, fetchCashflow, fetchKeyData, fetchBudget]);
 
   useFocusRevalidate({
-    enabled: Boolean(selectedClient?.clientSheetId),
-    resetKey: `${selectedClient?.clientSheetId || ""}_${activeTab}`,
+    enabled: Boolean(getClientId(selectedClient)),
+    resetKey: `${getClientId(selectedClient)}_${activeTab}`,
     canRevalidate: () => !isRefreshing && !loadingPayload && !loadingPerf && !loadingCash && !loadingKeyData && !loadingBudget,
     onRevalidate: () => handleRefreshCurrentView(activeTab, { silent: true }),
   });
 
-  const cid = selectedClient?.clientSheetId;
+  const cid = getClientId(selectedClient);
   const payload = cid ? (payloadCache[cid] || getCachedClientData(cid, "portal_payload")?.data) : null;
   const perfData = cid ? (perfCache[cid] || getCachedClientData(cid, "portal_perf")?.data) : null;
   const cashData = cid ? (cashCache[cid] || getCachedClientData(cid, "portal_cash")?.data) : null;
@@ -552,7 +551,7 @@ export default function ViewsScreen({
           <div className="pma-views-content-inner">
             {activeTab === "fyPerformance" && (
               <PerformanceFYView
-                key={selectedClient.clientSheetId || "fyPerformance"}
+                key={cid || "fyPerformance"}
                 clientName={selectedClient.clientName || "Client"}
                 data={perfData}
                 keyData={keyData}
@@ -567,7 +566,7 @@ export default function ViewsScreen({
 
             {activeTab === "cashflow" && (
               <CashflowView
-                key={selectedClient.clientSheetId || "cashflow"}
+                key={cid || "cashflow"}
                 clientName={selectedClient.clientName || "Client"}
                 data={cashData}
                 keyData={keyData}
@@ -582,10 +581,10 @@ export default function ViewsScreen({
 
             {activeTab === "contractors" && (
               <PortalOutgoingsView
-                key={`${selectedClient.clientSheetId}_contractors`}
+                key={`${cid}_contractors`}
                 category="contractors"
                 clientName={selectedClient.clientName || "Client"}
-                clientSheetId={selectedClient.clientSheetId}
+                clientId={cid}
                 data={keyData}
                 currencySymbol={currencySymbol}
                 thousandsSeparator={thousandsSeparator}
@@ -599,10 +598,10 @@ export default function ViewsScreen({
 
             {activeTab === "expenses" && (
               <PortalOutgoingsView
-                key={`${selectedClient.clientSheetId}_expenses`}
+                key={`${cid}_expenses`}
                 category="expenses"
                 clientName={selectedClient.clientName || "Client"}
-                clientSheetId={selectedClient.clientSheetId}
+                clientId={cid}
                 data={keyData}
                 currencySymbol={currencySymbol}
                 thousandsSeparator={thousandsSeparator}
@@ -616,7 +615,7 @@ export default function ViewsScreen({
 
             {activeTab === "budgetOverview" && (
               <BudgetView
-                key={selectedClient.clientSheetId || "budgetOverview"}
+                key={cid || "budgetOverview"}
                 clientName={selectedClient.clientName || "Client"}
                 data={budgetData}
                 allFYData={perfData}
@@ -631,9 +630,9 @@ export default function ViewsScreen({
 
             {activeTab === "salaries" && (
               <PortalSalariesView
-                key={selectedClient.clientSheetId || "salaries"}
+                key={cid || "salaries"}
                 clientName={selectedClient.clientName || "Client"}
-                clientSheetId={selectedClient.clientSheetId}
+                clientId={cid}
                 data={keyData}
                 currencySymbol={currencySymbol}
                 thousandsSeparator={thousandsSeparator}
@@ -646,10 +645,10 @@ export default function ViewsScreen({
 
             {activeTab === "dividends" && (
               <PortalOutgoingsView
-                key={`${selectedClient.clientSheetId}_dividends`}
+                key={`${cid}_dividends`}
                 category="dividends"
                 clientName={selectedClient.clientName || "Client"}
-                clientSheetId={selectedClient.clientSheetId}
+                clientId={cid}
                 data={keyData}
                 currencySymbol={currencySymbol}
                 thousandsSeparator={thousandsSeparator}
@@ -663,9 +662,9 @@ export default function ViewsScreen({
 
             {activeTab === "nbToFind" && (
               <PortalNBToFindView
-                key={selectedClient.clientSheetId || "nbToFind"}
+                key={cid || "nbToFind"}
                 clientName={selectedClient.clientName || "Client"}
-                clientSheetId={selectedClient.clientSheetId}
+                clientId={cid}
                 data={keyData}
                 currencySymbol={currencySymbol}
                 thousandsSeparator={thousandsSeparator}

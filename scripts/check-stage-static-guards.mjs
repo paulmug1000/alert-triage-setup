@@ -919,6 +919,78 @@ export function scanStage7bPortalBoundaries(appRoot) {
   return violations;
 }
 
+export const STAGE7C_ADMIN_SHEET_BRIDGE_ALLOWLIST = new Set([
+  "components/AdminSheetWindowCard.jsx",
+  "components/AdminWorkbookInspectorModal.jsx",
+  "components/AdminRelationalInspectorModal.jsx",
+  "components/AdminSettingNoteTooltip.jsx",
+  "components/AllStagesParitySuite.jsx",
+  "components/ClientRegistryCard.jsx",
+  "components/ClientSheetModal.jsx",
+  "components/DbView.jsx",
+  "components/DbViewCoreSections.jsx",
+  "components/DbViewNativeAndPhase8Sections.jsx",
+  "components/EditableSheetEditor.jsx",
+  "components/FormattedVirtualSheetModal.jsx",
+  "components/MasterComparisonSheetModal.jsx",
+  "components/OnboardClientModal.jsx",
+  "components/OnboardingChecklistView.jsx",
+  "components/ReconSheetModal.jsx",
+  "components/SupabaseBackupManagerPanel.jsx",
+  "components/TimeCompSheetModal.jsx",
+]);
+
+const STAGE7C_FORBIDDEN_ID_RE = /\b(clientSheetId|masterSheetId|reconSheetId|automationCommanderSheetId|cleanSheetId)\b/;
+const STAGE7C_FORBIDDEN_TOKEN_RE = /["'`]ws_/;
+
+export function scanStage7cPmaBoundaries(appRoot) {
+  const violations = [];
+  const targetFiles = [
+    path.join(appRoot, "pages", "triage.jsx"),
+    path.join(appRoot, "pages", "alerts.jsx"),
+    path.join(appRoot, "contexts", "TaskContext.js"),
+    ...walkFiles(path.join(appRoot, "pages", "PMA"), [".js", ".jsx"]),
+    ...walkFiles(path.join(appRoot, "hooks"), [".js", ".jsx"]),
+    ...walkFiles(path.join(appRoot, "components"), [".js", ".jsx"]).filter((absPath) => {
+      const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+      if (relPath.startsWith("components/portal/")) return false;
+      return !STAGE7C_ADMIN_SHEET_BRIDGE_ALLOWLIST.has(relPath);
+    }),
+  ].filter((absPath) => fs.existsSync(absPath));
+
+  for (const absPath of targetFiles) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    const codeOnly = stripJsCommentsPreserveLines(src);
+    const lines = codeOnly.split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i++) {
+      let line = lines[i];
+      if (relPath === "components/IntegrationsView.jsx") {
+        line = line.replaceAll('urlParams.delete("masterSheetId")', "");
+      }
+      const idMatch = line.match(STAGE7C_FORBIDDEN_ID_RE);
+      if (idMatch) {
+        violations.push({
+          rule: "STAGE7C_PMA_SHEET_ID_OR_TOKEN",
+          file: relPath,
+          line: i + 1,
+          message: `Stage 7C PMA UUID file "${relPath}" must not reference "${idMatch[1]}".`,
+        });
+      }
+      if (STAGE7C_FORBIDDEN_TOKEN_RE.test(line)) {
+        violations.push({
+          rule: "STAGE7C_PMA_SHEET_ID_OR_TOKEN",
+          file: relPath,
+          line: i + 1,
+          message: `Stage 7C PMA UUID file "${relPath}" must not reference "ws_" sheet token literals.`,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
 export function runStaticStageGuards() {
   const appRoot = resolveAppRoot();
   const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
@@ -940,6 +1012,7 @@ export function runStaticStageGuards() {
   violations.push(...scanStage3AutomatorBoundaries(appRoot));
   violations.push(...scanStage6VirtualGridBoundaries(appRoot));
   violations.push(...scanStage7bPortalBoundaries(appRoot));
+  violations.push(...scanStage7cPmaBoundaries(appRoot));
   violations.push(...validateConnectorContextCfgRowColumns(appRoot));
 
   for (const absPath of serviceAndApiFiles) {

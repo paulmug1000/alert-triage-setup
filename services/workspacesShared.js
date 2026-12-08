@@ -385,6 +385,23 @@ export async function getClients(sessionUser = { isAdmin: true }, bypassCache = 
   return clientsArray || [];
 }
 
+export function stripNonAdminSheetRefs(entry) {
+  if (!entry || typeof entry !== "object") return entry;
+  const {
+    clientSheetId: _csid,
+    masterSheetId: _msid,
+    reconSheetId: _rsid,
+    reconSheetUrl: _rurl,
+    scriptId: _scid,
+    sheetId: _sid,
+    clientUrl: _cu,
+    masterUrl: _mu,
+    reconUrl: _ru,
+    ...rest
+  } = entry;
+  return rest;
+}
+
 export async function handleGetAllClients(req, res, sheets) {
   const automationCommanderSheetId = process.env.AUTOMATION_COMMANDER_SHEET_ID || DEFAULT_AC_SHEET_ID;
   const { bypassCache } = req.body || {};
@@ -397,20 +414,6 @@ export async function handleGetAllClients(req, res, sheets) {
   try {
     const { clientsArray, clientsObj } = await getAllClients(sheets, sessionUser, bypassCache, automationCommanderSheetId);
     if (!isSysAdminUser(sessionUser)) {
-      const stripNonAdminSheetRefs = (entry) => {
-        if (!entry || typeof entry !== "object") return entry;
-        const {
-          clientSheetId: _csid,
-          masterSheetId: _msid,
-          reconSheetId: _rsid,
-          sheetId: _sid,
-          clientUrl: _cu,
-          masterUrl: _mu,
-          reconUrl: _ru,
-          ...rest
-        } = entry;
-        return rest;
-      };
       const cleanArray = Array.isArray(clientsArray) ? clientsArray.map(stripNonAdminSheetRefs) : [];
       const cleanObj = {};
       for (const [k, v] of Object.entries(clientsObj || {})) {

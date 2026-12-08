@@ -7,10 +7,8 @@ export default function RetainerAlertResolutionModal({
   resolutionType,
   alertMeta,
   alertKey,
-  automationCommanderSheetId,
   sessionId,
-  clientSheetId,
-  masterSheetId,
+  clientId,
   clientName,
   isAdmin: propIsAdmin,
   onClose,
@@ -22,14 +20,10 @@ export default function RetainerAlertResolutionModal({
     : Boolean(user?.isAdmin || user?.role === "Admin");
 
   const effectiveClientName = clientName || alertMeta?.clientName || "";
-  const resolvedClientSheetId = clientSheetId
-    || alertMeta?.clientSheetId
-    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.clientSheetId)
-    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.clientSheetId);
-  const resolvedMasterSheetId = masterSheetId
-    || alertMeta?.masterSheetId
-    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.masterSheetId)
-    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.masterSheetId);
+  const resolvedClientId = clientId
+    || alertMeta?.pulseClientId
+    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.clientId)
+    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.clientId);
 
   const [loading, setLoading] = useState(true);
   const [preview, setPreview] = useState(null);
@@ -38,8 +32,8 @@ export default function RetainerAlertResolutionModal({
   const [retryKey, setRetryKey] = useState(0);
 
   const fetchPreview = useCallback(async () => {
-    if (!resolvedClientSheetId) {
-      setError(isAdmin ? "Could not find the client's spreadsheet ID. Please ensure the client sheet is configured." : "Could not find client configuration in Pulse.");
+    if (!resolvedClientId) {
+      setError("Could not find client configuration in Pulse.");
       setLoading(false);
       return;
     }
@@ -59,8 +53,7 @@ export default function RetainerAlertResolutionModal({
         signal: controller.signal,
         body: JSON.stringify({
           action: "compute_retainer_alert_resolution",
-          clientSheetId: resolvedClientSheetId,
-          masterSheetId: resolvedMasterSheetId,
+          clientId: resolvedClientId,
           clientName: effectiveClientName,
           client: alertMeta?.endClientName,
           jobName: alertMeta?.jobName,
@@ -97,8 +90,7 @@ export default function RetainerAlertResolutionModal({
       setLoading(false);
     }
   }, [
-    resolvedClientSheetId,
-    resolvedMasterSheetId,
+    resolvedClientId,
     effectiveClientName,
     alertMeta?.endClientName,
     alertMeta?.jobName,
@@ -133,9 +125,7 @@ export default function RetainerAlertResolutionModal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "change_retainer_end_date",
-            clientSheetId: resolvedClientSheetId,
-            masterSheetId: resolvedMasterSheetId,
-            automationCommanderSheetId,
+            clientId: resolvedClientId,
             clientName: effectiveClientName,
             client: alertMeta?.endClientName,
             jobName: alertMeta?.jobName,
@@ -152,9 +142,7 @@ export default function RetainerAlertResolutionModal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "change_retainer_monthly_amount",
-            clientSheetId: resolvedClientSheetId,
-            masterSheetId: resolvedMasterSheetId,
-            automationCommanderSheetId,
+            clientId: resolvedClientId,
             clientName: effectiveClientName,
             client: alertMeta?.endClientName,
             jobName: alertMeta?.jobName,
@@ -181,14 +169,13 @@ export default function RetainerAlertResolutionModal({
         return;
       }
       
-      if (alertKey && automationCommanderSheetId) {
+      if (alertKey) {
         try {
           await fetch("/api/triage", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "resolve_proactive_alert",
-              automationCommanderSheetId,
               alertKey,
               rowIndex: alertMeta?.rowIndex,
               alertData: alertMeta,

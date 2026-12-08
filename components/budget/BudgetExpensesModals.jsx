@@ -152,8 +152,7 @@ export function PullCurrentExpensesModal({
       body: JSON.stringify({
         action: "preview_pull_expenses",
         clientName: selectedClient.clientName,
-        clientSheetId: selectedClient.clientSheetId,
-        masterSheetId: selectedClient.masterSheetId,
+        clientId: selectedClient.clientId,
         selectedFyIdx,
       }),
     })
@@ -216,8 +215,7 @@ export function PullCurrentExpensesModal({
         body: JSON.stringify({
           action: "apply_pull_expenses",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
-          masterSheetId: selectedClient.masterSheetId,
+          clientId: selectedClient.clientId,
           selectedFyIdx,
           overwriteMode,
           updateDeliveryPct,
@@ -574,8 +572,7 @@ export function PullPrevFyActualsModal({
       body: JSON.stringify({
         action: "preview_pull_prev_fy_expenses",
         clientName: selectedClient.clientName,
-        clientSheetId: selectedClient.clientSheetId,
-        masterSheetId: selectedClient.masterSheetId,
+        clientId: selectedClient.clientId,
         selectedFyIdx,
       }),
     })
@@ -641,8 +638,7 @@ export function PullPrevFyActualsModal({
         body: JSON.stringify({
           action: "apply_pull_expenses",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
-          masterSheetId: selectedClient.masterSheetId,
+          clientId: selectedClient.clientId,
           selectedFyIdx,
           overwriteMode,
           updateDeliveryPct: false,

@@ -38,7 +38,8 @@ export default function NBToFindView({
   const { user } = useAuth();
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const getClientId = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
 
   // Client Selection State (synchronous initial selection from managedClient or initialClient to eliminate flash)
   const [selectedClient, setSelectedClient] = useState(() => {
@@ -60,8 +61,9 @@ export default function NBToFindView({
   // Data State (instant initialization from memory cache if preloaded)
   const [nbData, setNbData] = useState(() => {
     const target = managedClient || (typeof initialClient === "object" ? initialClient : null);
-    if (target?.clientSheetId) {
-      const cached = getCachedClientData(target.clientSheetId, "nbtofind");
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(target) : String(target?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "nbtofind");
       if (cached?.data) return cached.data;
     }
     return null;
@@ -114,9 +116,7 @@ export default function NBToFindView({
   const saveRowMonthlyBatchRef = useRef(null);
   const fetchReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
-  activeClientIdRef.current = selectedClient?.clientSheetId
-    ? (cleanSheetId ? cleanSheetId(selectedClient.clientSheetId) : selectedClient.clientSheetId)
-    : "";
+  activeClientIdRef.current = getClientId(selectedClient);
 
   const [savingAction, setSavingAction] = useState(null);
 
@@ -168,12 +168,12 @@ export default function NBToFindView({
 
   // Fetch NBtoFind Data with caching
   const fetchNBData = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client || !client.clientSheetId) return;
-    const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+    const cid = getClientId(client);
+    if (!client || !cid) return;
     const reqSeq = ++fetchReqSeqRef.current;
-    const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cleanId;
+    const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cid;
 
-    const cached = !bypassCache ? getCachedClientData(client.clientSheetId, "nbtofind") : null;
+    const cached = !bypassCache ? getCachedClientData(cid, "nbtofind") : null;
     if (cached?.data) {
       if (isStale()) return;
       setNbData(cached.data);
@@ -188,12 +188,12 @@ export default function NBToFindView({
     }
 
     if (!bypassCache && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`nbtofind_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`nbtofind_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
           if (isStale()) return;
-          const fresh = getCachedClientData(client.clientSheetId, "nbtofind");
+          const fresh = getCachedClientData(cid, "nbtofind");
           if (fresh?.data) {
             setNbData(fresh.data);
             setSelectedFyIdx(fresh.data.defaultFyIndex ?? 0);
@@ -211,8 +211,8 @@ export default function NBToFindView({
     if (!silent) setError(null);
     try {
       const res = await fetch(
-        `/api/pma/nbtofind?clientName=${encodeURIComponent(client.clientName)}&clientSheetId=${encodeURIComponent(
-          client.clientSheetId
+        `/api/pma/nbtofind?clientName=${encodeURIComponent(client.clientName)}&clientId=${encodeURIComponent(
+          cid
         )}${bypassCache ? "&bypassCache=true" : ""}`
       );
       const data = await res.json();
@@ -227,7 +227,7 @@ export default function NBToFindView({
       setTargetsSetting(data.settings?.useTargets || "No");
       setBudgetSetting(data.settings?.useBudgetForIncomeTargets || "No");
       setDirectCostsPct(data.settings?.directCostsPercentage || "0%");
-      setCachedClientData(client.clientSheetId, "nbtofind", data);
+      setCachedClientData(cid, "nbtofind", data);
     } catch (err) {
       if (isStale()) return;
       console.error("Failed to fetch NBtoFind:", err);
@@ -235,7 +235,7 @@ export default function NBToFindView({
     } finally {
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   useEffect(() => {
     if (selectedClient) {
@@ -247,8 +247,8 @@ export default function NBToFindView({
   }, [selectedClient, fetchNBData]);
 
   useFocusRevalidate({
-    enabled: Boolean(selectedClient?.clientSheetId),
-    resetKey: selectedClient?.clientSheetId || "",
+    enabled: Boolean(selectedClient?.clientId),
+    resetKey: selectedClient?.clientId || "",
     canRevalidate: () =>
       !loading &&
       !saving &&
@@ -258,7 +258,7 @@ export default function NBToFindView({
       !setYearModal.isOpen &&
       !dragState,
     onRevalidate: () => {
-      if (selectedClient?.clientSheetId) {
+      if (selectedClient?.clientId) {
         fetchNBData(selectedClient, true, true);
       }
     },
@@ -270,7 +270,7 @@ export default function NBToFindView({
     setDragState(null);
     setHoveredCell(null);
     setSetYearModal((prev) => (prev.isOpen ? { ...prev, isOpen: false } : prev));
-  }, [selectedFyIdx, selectedClient?.clientSheetId]);
+  }, [selectedFyIdx, selectedClient?.clientId]);
 
   // Clear saved-cell highlight timer on unmount
   useEffect(() => {
@@ -331,7 +331,7 @@ export default function NBToFindView({
         body: JSON.stringify({
           action: "save_settings",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           useTargets: newTargets !== undefined ? newTargets : targetsSetting,
           useBudgetForIncomeTargets: newBudget !== undefined ? newBudget : budgetSetting,
           directCostsPercentage: newDirectPct !== undefined ? newDirectPct : directCostsPct,
@@ -400,7 +400,7 @@ export default function NBToFindView({
         body: JSON.stringify({
           action: "save_monthly_values",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           sheetRow: 25,
           fieldKey: "use_nb_flags",
           monthlyValues: {
@@ -476,7 +476,7 @@ export default function NBToFindView({
         body: JSON.stringify({
           action: "save_monthly_values",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           sheetRow: editingTargetsRow,
           fieldKey: nbFieldKeyForRow(editingTargetsRow),
           monthlyValues: semanticTargetInputs,
@@ -548,7 +548,7 @@ export default function NBToFindView({
         body: JSON.stringify({
           action: "save_monthly_values",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           sheetRow: editingSingleCell.rowNum,
           fieldKey: nbFieldKeyForRow(editingSingleCell.rowNum),
           monthlyValues: {
@@ -665,7 +665,7 @@ export default function NBToFindView({
         body: JSON.stringify({
           action: "save_monthly_values",
           clientName: clientSnapshot.clientName,
-          clientSheetId: clientSnapshot.clientSheetId,
+          clientId: getClientId(clientSnapshot),
           sheetRow: rowNum,
           fieldKey: nbFieldKeyForRow(rowNum),
           monthlyValues,
@@ -732,7 +732,7 @@ export default function NBToFindView({
       setSaving(false);
       setSavingAction(null);
     }
-  }, [selectedClient, isAdmin, currencySymbol, thousandsSeparator, fetchNBData]);
+  }, [selectedClient, getClientId, isAdmin, currencySymbol, thousandsSeparator, fetchNBData]);
   saveRowMonthlyBatchRef.current = saveRowMonthlyBatch;
 
   // Drag-fill mousemove (vertical-drift tolerant), Escape cancel & mouseup commit

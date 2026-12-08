@@ -8,7 +8,6 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 export default function PushOutgoingsTab({
   allOutgoingsClients = [],
   eomMonthKey = "",
-  automationCommanderSheetId = "",
   initialClient = "",
   onClearInitialClient,
   onTaskMarkedDone,
@@ -79,7 +78,6 @@ export default function PushOutgoingsTab({
           action: "eom_get_plcomp_data",
           clientName: target,
           workMonthKey: eomMonthKey,
-          automationCommanderSheetId
         })
       });
       const data = await resp.json().catch(() => ({}));
@@ -111,7 +109,7 @@ export default function PushOutgoingsTab({
     } finally {
       setLoading(false);
     }
-  }, [automationCommanderSheetId, selectedClient, isAdmin, eomMonthKey]);
+  }, [selectedClient, isAdmin, eomMonthKey]);
 
   useEffect(() => {
     setShowPushHeldWarnModal(false);
@@ -189,7 +187,6 @@ export default function PushOutgoingsTab({
         body: JSON.stringify({
           action: "eom_pull_fresh_pl",
           clientName: selectedClient,
-          automationCommanderSheetId
         })
       });
       const data = await resp.json().catch(() => ({}));
@@ -245,7 +242,6 @@ export default function PushOutgoingsTab({
           clientName: selectedClient,
           selectedMonths: selectedCols,
           includeUnreconciled,
-          automationCommanderSheetId,
           workMonthKey: eomMonthKey
         })
       });
@@ -576,10 +572,8 @@ export default function PushOutgoingsTab({
         <UnmappedPlCategoriesBanner
           bannerId="push-outgoings-unmapped-categories-banner"
           categories={quarantinedCategories}
+          clientId={currentClientInfo?.clientId || ""}
           clientName={selectedClient}
-          masterSheetId={currentClientInfo?.masterSheetId || ""}
-          clientSheetId={currentClientInfo?.clientSheetId || ""}
-          automationCommanderSheetId={automationCommanderSheetId}
           highlightedMonthKeys={highlightedMonthKeys}
           isReadOnly={isReadOnly}
           isAdmin={isAdmin}

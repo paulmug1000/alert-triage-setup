@@ -62,8 +62,6 @@ export default function GoogleSheetLinkModal({
   client,
   clientId,
   clientName,
-  masterSheetId,
-  clientSheetId,
   currentConfig,
   onSuccess,
   isClientView = false,
@@ -73,8 +71,6 @@ export default function GoogleSheetLinkModal({
 }) {
   const resolvedClientId = client?.clientId || clientId || "";
   const resolvedClientName = client?.clientName || clientName || "";
-  const resolvedMasterSheetId = client?.masterSheetId || masterSheetId || "";
-  const resolvedClientSheetId = client?.clientSheetId || clientSheetId || "";
 
   const initialUrl =
     currentConfig?.metadata?.url ||
@@ -227,7 +223,6 @@ export default function GoogleSheetLinkModal({
           body: JSON.stringify({
             ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
             clientKey: resolvedClientName,
-            masterSheetId: resolvedMasterSheetId || ""
           })
         }),
         loadGooglePickerApi()
@@ -306,7 +301,7 @@ export default function GoogleSheetLinkModal({
     } finally {
       setOpeningPicker(false);
     }
-  }, [resolvedClientId, resolvedClientName, resolvedMasterSheetId, isClientView, handleInspect]);
+  }, [resolvedClientId, resolvedClientName, isClientView, handleInspect]);
 
   // Preload Google Picker script in background when modal opens and user is connected
   useEffect(() => {
@@ -364,7 +359,6 @@ export default function GoogleSheetLinkModal({
         body: JSON.stringify({
           ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
           clientKey: resolvedClientName,
-          masterSheetId: resolvedMasterSheetId,
           url: url.trim(),
           spreadsheetTitle: selectedSheetTitle || inspectionData?.title || "",
           tabName: selectedTab,
@@ -428,7 +422,6 @@ export default function GoogleSheetLinkModal({
         body: JSON.stringify({
           ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
           clientKey: resolvedClientName,
-          masterSheetId: resolvedMasterSheetId,
           url: url.trim(),
           spreadsheetTitle: selectedSheetTitle || inspectData.title || "",
           tabName: defaultTab,
@@ -456,8 +449,6 @@ export default function GoogleSheetLinkModal({
       ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
       clientKey: resolvedClientName,
       clientName: resolvedClientName,
-      masterSheetId: resolvedMasterSheetId || "",
-      clientSheetId: resolvedClientSheetId || "",
       redirectBack
     });
     window.location.href = `/api/integrations/google-sheet/connect?${q.toString()}`;

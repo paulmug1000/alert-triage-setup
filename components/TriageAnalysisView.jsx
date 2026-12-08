@@ -43,7 +43,7 @@ export default function TriageAnalysisView({
     navigateAlertByDelta
   } = useTriage();
 
-  const { allClientsMap, automationCommanderSheetId, addAssignedAppId, invalidateCachedClientData } = useAppGlobals();
+  const { allClientsMap, addAssignedAppId, invalidateCachedClientData } = useAppGlobals();
 
   // Modals & Placement State
   const [exploreJobsOpen, setExploreJobsOpen] = useState(false);
@@ -85,13 +85,14 @@ export default function TriageAnalysisView({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [revenueMatchPromptModal, isAccepting]);
 
+  const alert = clientAlerts[currentClientAlertIndex];
   let clientInfo = (clientsWithFlags || []).find(c => c.clientName === selectedClient?.clientName);
-  if (!clientInfo?.clientSheetId && !clientInfo?.masterSheetId) {
+  if (!clientInfo?.clientId) {
     clientInfo = allClientsMap[selectedClient?.clientName] || selectedClient || {};
   }
-  const targetClientSheetId = clientInfo?.clientSheetId || clientInfo?.sheetId || selectedClient?.clientSheetId || "";
-
-  const alert = clientAlerts[currentClientAlertIndex];
+  const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+  const targetClientName = selectedClient?.clientName || clientInfo?.clientName || alert?.clientName || "";
+  const hasTargetClient = Boolean(targetClientId || targetClientName);
   const alertFlags = alert?.data?.flags || [];
   const isExpenseType = alert?.type === "expense" || alert?.flagType === "expenseDashboardDiscr" || alert?.flagType === "contractorsDashboardDiscr" || alert?.flagType === "passThroughDashboardDiscr" || alert?.sheetName === "DirComp";
   const isInvoiceType = alert?.type === "invoice" || alert?.flagType === "invoiceDashboardDiscr" || alert?.sheetName === "InvComp";
@@ -102,8 +103,8 @@ export default function TriageAnalysisView({
     const uniqueId = targetAlert.fingerprintHash || `${targetAlert.flagType || targetAlert.type}-${targetAlert.sheetName}-${targetAlert.rowNumber}`;
 
     setProcessedAlerts(new Set([...processedAlerts, uniqueId]));
-    if (targetClientSheetId) {
-      invalidateCachedClientData?.(targetClientSheetId);
+    if (targetClientId || targetClientName) {
+      invalidateCachedClientData?.(targetClientId || targetClientName);
     }
 
     if (sessionId) {
@@ -114,30 +115,27 @@ export default function TriageAnalysisView({
       }).catch(() => { });
     }
 
-    if (automationCommanderSheetId) {
-      fetch("/api/triage", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "record_decision",
-          alert: targetAlert,
-          decision: {
-            action: "ACCEPTED",
-            notes: description || "Placed from alert triage"
-          },
-          automationCommanderSheetId
-        })
-      }).catch(() => { });
-    }
+    fetch("/api/triage", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "record_decision",
+        alert: targetAlert,
+        decision: {
+          action: "ACCEPTED",
+          notes: description || "Placed from alert triage"
+        }
+      })
+    }).catch(() => { });
 
-    if (selectedClient?.masterSheetId) {
+    if (targetClientId || targetClientName) {
       fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "fire_outgoings_pull",
-          clientSheetId: targetClientSheetId,
-          masterSheetId: selectedClient.masterSheetId
+          ...(targetClientId ? { clientId: targetClientId } : {}),
+          ...(targetClientName ? { clientName: targetClientName } : {})
         })
       }).catch(() => { });
     }
@@ -173,7 +171,7 @@ export default function TriageAnalysisView({
     setClientAlerts(updatedAlerts);
 
     // Trigger immediate background regeneration of precomputed options for invalidated sibling alerts (max concurrency 2)
-    if (siblingAlertsToRegenerate.length > 0 && automationCommanderSheetId) {
+    if (siblingAlertsToRegenerate.length > 0) {
       const queue = [...siblingAlertsToRegenerate];
       const workerCount = Math.min(2, queue.length);
       Promise.all(
@@ -188,7 +186,6 @@ export default function TriageAnalysisView({
                 body: JSON.stringify({
                   action: "analyze_alert",
                   alert: sibAlert,
-                  automationCommanderSheetId,
                   forceFresh: true,
                 }),
               });
@@ -393,13 +390,12 @@ export default function TriageAnalysisView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_outgoing_note",
-          clientSheetId: targetClientSheetId,
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName: selectedClient?.clientName || "",
           contractorName: contractor.name,
           sheetRow,
           colLetter,
           blocks: updatedBlocks,
-          automationCommanderSheetId
         })
       });
       const data = await res.json();
@@ -429,7 +425,8 @@ export default function TriageAnalysisView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "check_outgoings_cell",
-          clientSheetId: targetClientSheetId,
+          ...(targetClientId ? { clientId: targetClientId } : {}),
+          clientName: targetClientName,
           categoryName: option.outgoingsData.categoryName,
           expenseMonth: option.outgoingsData.expenseMonth,
           expenseDate: option.outgoingsData.recDate || alert.summary?.date || "",
@@ -466,7 +463,7 @@ export default function TriageAnalysisView({
   };
 
   const executeConfirmedPlacement = async (modalConfirmData = null) => {
-    if (!placementPrompt || !targetClientSheetId) return;
+    if (!placementPrompt || !hasTargetClient) return;
     setIsSavingPlacement(true);
     setAcceptError("");
 
@@ -484,9 +481,8 @@ export default function TriageAnalysisView({
           body: JSON.stringify({
             action: "update_invoice_slot",
             fromTriage: true,
-            clientSheetId: targetClientSheetId,
-            masterSheetId: clientInfo?.masterSheetId || selectedClient?.masterSheetId || "",
-            clientName: selectedClient?.clientName || "",
+            ...(targetClientId ? { clientId: targetClientId } : {}),
+            clientName: selectedClient?.clientName || targetClientName,
             tabName: placementPrompt.tabName || "Confirmed",
             rowNum: placementPrompt.rowNum,
             slotNum: placementPrompt.slotNum,
@@ -534,8 +530,8 @@ export default function TriageAnalysisView({
           body: JSON.stringify({
             action: "update_expense_slot",
             fromTriage: true,
-            clientSheetId: targetClientSheetId,
-            clientName: selectedClient?.clientName || "",
+            ...(targetClientId ? { clientId: targetClientId } : {}),
+            clientName: selectedClient?.clientName || targetClientName,
             tabName: placementPrompt.tabName || "Confirmed",
             rowNum: placementPrompt.rowNum,
             slotNum: placementPrompt.slotNum,
@@ -583,13 +579,12 @@ export default function TriageAnalysisView({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "update_outgoing_note",
-            clientSheetId: targetClientSheetId,
-            clientName: selectedClient?.clientName || "",
+            ...(targetClientId ? { clientId: targetClientId } : {}),
+            clientName: selectedClient?.clientName || targetClientName,
             contractorName: placementPrompt.contractorName,
             sheetRow: placementPrompt.sheetRow,
             colLetter: placementPrompt.colLetter,
             blocks: updatedBlocks,
-            automationCommanderSheetId
           })
         });
         const data = await res.json();
@@ -607,7 +602,7 @@ export default function TriageAnalysisView({
   };
 
   const executeConfirmedJobCreation = async () => {
-    if (!confirmJobModal || !targetClientSheetId) return;
+    if (!confirmJobModal || !hasTargetClient) return;
     const isRetainerModal = String(confirmJobModal.projectRetainer || "").toLowerCase() === "retainer";
     const dateCheck = validateDateRange(confirmJobModal.startDate, confirmJobModal.endDate, {
       allowNoEndDate: isRetainerModal && isNoEndDateSentinel(confirmJobModal.endDate),
@@ -627,8 +622,8 @@ export default function TriageAnalysisView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "add_new_job",
-          clientSheetId: targetClientSheetId,
-          clientName: selectedClient?.clientName || "",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
+          clientName: selectedClient?.clientName || targetClientName,
           tabName: confirmJobModal.tabName || "Confirmed",
           jobData: {
             client: confirmJobModal.client.trim(),
@@ -777,7 +772,6 @@ export default function TriageAnalysisView({
                         fingerprintHash: alert.fingerprintHash || undefined,
                         rowNumber: alert.rowNumber,
                         sheetName: alert.sheetName,
-                        automationCommanderSheetId,
                       }),
                     });
                     const bustData = await bustRes.json();
@@ -881,8 +875,7 @@ export default function TriageAnalysisView({
                             expenseId: alert.summary.transactionId || alert.summary.appId || "",
                             reference: alert.summary.reference || "",
                             description: alert.summary.description || "",
-                            masterSheetId: clientInfo?.masterSheetId || selectedClient?.masterSheetId || "",
-                            clientSheetId: targetClientSheetId,
+                            ...(targetClientId ? { clientId: targetClientId } : {}),
                             clientName: selectedClient?.clientName || clientInfo?.clientName || "",
                             fallbackSummary: {
                               description: alert.summary.description || "",
@@ -932,8 +925,7 @@ export default function TriageAnalysisView({
                         onClick={() => {
                           setViewingInvoiceDetails({
                             invoiceNo: alert.summary.invoiceNo,
-                            masterSheetId: clientInfo?.masterSheetId || selectedClient?.masterSheetId || "",
-                            clientSheetId: targetClientSheetId,
+                            ...(targetClientId ? { clientId: targetClientId } : {}),
                             clientName: selectedClient?.clientName || clientInfo?.clientName || "",
                             initialLineItems: Array.isArray(alert.summary?.lineItems)
                               ? alert.summary.lineItems
@@ -1541,7 +1533,7 @@ export default function TriageAnalysisView({
                       className="triage-btn"
                       onClick={() => {
                         setViewingJobTarget({
-                          clientSheetId: targetClientSheetId,
+                          ...(targetClientId ? { clientId: targetClientId } : {}),
                           clientName: displayClient || selectedClient?.clientName,
                           jobName: displayJob,
                           projectCode: displayCode || "",
@@ -1707,7 +1699,7 @@ export default function TriageAnalysisView({
                             className="triage-btn"
                             onClick={() => {
                               setViewingJobTarget({
-                                clientSheetId: targetClientSheetId,
+                                ...(targetClientId ? { clientId: targetClientId } : {}),
                                 clientName: displayClient || selectedClient?.clientName,
                                 jobName: displayJob,
                                 projectCode: displayCode || "",
@@ -2025,7 +2017,7 @@ export default function TriageAnalysisView({
                                             type="button"
                                             className="triage-btn"
                                             onClick={() => setViewingJobTarget({
-                                              clientSheetId: targetClientSheetId,
+                                              ...(targetClientId ? { clientId: targetClientId } : {}),
                                               clientName: alloc.clientName || selectedClient?.clientName,
                                               jobName: alloc.jobName,
                                               projectCode: alloc.projectCode || "",
@@ -2141,7 +2133,7 @@ export default function TriageAnalysisView({
                                 onPlaceSlot={(job, slotNum, slot, rowNum, createNewRow, customLabel) => handleInitiatePlaceOnJob(job, slotNum, slot, rowNum, createNewRow, customLabel)}
                                 onViewJob={(job) => {
                                   setViewingJobTarget({
-                                    clientSheetId: targetClientSheetId,
+                                    ...(targetClientId ? { clientId: targetClientId } : {}),
                                     clientName: job.client || selectedClient?.clientName,
                                     jobName: job.jobName,
                                     rowNum: job.rows?.[0]?.rowNum || job.rowNum,
@@ -2192,7 +2184,7 @@ export default function TriageAnalysisView({
                                     alertSummary={alert.summary}
                                     onViewJob={(job) => {
                                       setViewingJobTarget({
-                                        clientSheetId: targetClientSheetId,
+                                        ...(targetClientId ? { clientId: targetClientId } : {}),
                                         clientName: job.client || selectedClient?.clientName,
                                         jobName: job.jobName,
                                         projectCode: job.projectCode || fbDetails.projectCode || "",
@@ -2245,13 +2237,13 @@ export default function TriageAnalysisView({
 
                             const canViewJob = Boolean(
                               !isOutgoings &&
-                              targetClientSheetId &&
+                              hasTargetClient &&
                               (targetRowNum || targetJobName)
                             );
 
                             const canViewExpense = Boolean(
                               isOutgoings &&
-                              targetClientSheetId &&
+                              hasTargetClient &&
                               (option.jobRow || targetJobName)
                             );
 
@@ -2338,7 +2330,7 @@ export default function TriageAnalysisView({
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           setViewingJobTarget({
-                                            clientSheetId: targetClientSheetId,
+                                            ...(targetClientId ? { clientId: targetClientId } : {}),
                                             clientName: targetClientName,
                                             jobName: targetJobName,
                                             rowNum: targetRowNum,
@@ -2373,7 +2365,7 @@ export default function TriageAnalysisView({
                                         onClick={(e) => {
                                           e.stopPropagation();
                                           setViewingOutgoingsTarget({
-                                            clientSheetId: targetClientSheetId,
+                                            ...(targetClientId ? { clientId: targetClientId } : {}),
                                             clientName: targetClientName,
                                             contractor: targetJobName,
                                             rowNum: option.jobRow,
@@ -2716,7 +2708,7 @@ export default function TriageAnalysisView({
               try {
                 const res = await fetch("/api/triage", {
                   method: "POST", headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ action: "analyze_alert", alert, automationCommanderSheetId, forceFresh: true }),
+                  body: JSON.stringify({ action: "analyze_alert", alert, forceFresh: true }),
                 });
                 const d = await res.json();
                 if (d.success) {
@@ -2782,7 +2774,7 @@ export default function TriageAnalysisView({
                   try {
                     const res = await fetch("/api/triage", {
                       method: "POST", headers: { "Content-Type": "application/json" },
-                      body: JSON.stringify({ action: "analyze_alert_ai", alert, automationCommanderSheetId }),
+                      body: JSON.stringify({ action: "analyze_alert_ai", alert }),
                     });
                     const d = await res.json();
                     if (d.success) {
@@ -2838,7 +2830,6 @@ export default function TriageAnalysisView({
                             newCachedOptionsJSON: claudeAnalysis,
                             newAlertData: JSON.stringify(alert),
                             unsnooze: false,
-                            automationCommanderSheetId,
                           }),
                         });
                         setExistingTaskBanner(prev => ({ ...prev, dataChanged: false }));
@@ -2864,7 +2855,6 @@ export default function TriageAnalysisView({
                               newCachedOptionsJSON: claudeAnalysis,
                               newAlertData: JSON.stringify(alert),
                               unsnooze: true,
-                              automationCommanderSheetId,
                             }),
                           });
                           setExistingTaskBanner(prev => ({ ...prev, dataChanged: false, isSnoozed: false }));
@@ -2922,7 +2912,7 @@ export default function TriageAnalysisView({
           <ExploreJobsModal
             isOpen={exploreJobsOpen}
             onClose={() => setExploreJobsOpen(false)}
-            clientSheetId={targetClientSheetId}
+            clientId={targetClientId}
             clientName={selectedClient?.clientName}
             mode={isExpenseType ? "expense" : "invoice"}
             alertItem={alert}
@@ -2931,7 +2921,7 @@ export default function TriageAnalysisView({
             }}
             onViewJob={(job) => {
               setViewingJobTarget({
-                clientSheetId: targetClientSheetId,
+                ...(targetClientId ? { clientId: targetClientId } : {}),
                 clientName: job.client || selectedClient?.clientName,
                 jobName: job.jobName,
                 rowNum: job.rowNum,
@@ -2963,11 +2953,9 @@ export default function TriageAnalysisView({
               }
             }}
             invoicesClient={{
-              clientSheetId: targetClientSheetId,
+              clientId: targetClientId,
               clientName: selectedClient?.clientName || clientInfo?.clientName || alert?.clientName || "",
-              masterSheetId: clientInfo?.masterSheetId || selectedClient?.masterSheetId || alert?.masterSheetId || "",
               defaultDaysToPay: clientInfo?.defaultDaysToPay || selectedClient?.defaultDaysToPay || undefined,
-              automationCommanderSheetId,
             }}
             onClose={() => setCreateNewJobOpen(false)}
             onMarkPullPending={() => { }}
@@ -2987,7 +2975,7 @@ export default function TriageAnalysisView({
           <OutgoingsContractorPickerModal
             isOpen={outgoingsPickerOpen}
             onClose={() => setOutgoingsPickerOpen(false)}
-            clientSheetId={targetClientSheetId}
+            clientId={targetClientId}
             clientName={selectedClient?.clientName}
             expense={{
               vendor: alert?.summary?.description || alert?.summary?.reference || alert?.data?.accounting?.[1] || "",
@@ -3542,8 +3530,8 @@ export default function TriageAnalysisView({
               const target = viewingJobTarget;
               setViewingJobTarget(null);
               if (saved === true) {
-                const sheetId = target?.clientSheetId || target?.client?.clientSheetId || targetClientSheetId;
-                if (sheetId) invalidateCachedClientData?.(sheetId);
+                const cacheKey = target?.clientId || target?.client?.clientId || targetClientId || target?.clientName || targetClientName;
+                if (cacheKey) invalidateCachedClientData?.(cacheKey);
               }
             }}
             isAdmin={isAdmin}
@@ -3559,8 +3547,8 @@ export default function TriageAnalysisView({
               const target = viewingOutgoingsTarget;
               setViewingOutgoingsTarget(null);
               if (saved === true) {
-                const sheetId = target?.clientSheetId || target?.client?.clientSheetId || targetClientSheetId;
-                if (sheetId) invalidateCachedClientData?.(sheetId);
+                const cacheKey = target?.clientId || target?.client?.clientId || targetClientId || target?.clientName || targetClientName;
+                if (cacheKey) invalidateCachedClientData?.(cacheKey);
               }
             }}
             onDeleted={(deletedTarget) => {

@@ -8,7 +8,7 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 export default function RetainerChangeSendDatesModal({
   isOpen,
   target,
-  automationCommanderSheetId,
+  clientId = "",
   onClose,
   onUpdated
 }) {
@@ -26,14 +26,13 @@ export default function RetainerChangeSendDatesModal({
   if (!isOpen || !target) return null;
 
   const effectiveClientName = target.clientName || target.alert?.clientName || "";
-  const resolvedClientSheetId = target.clientSheetId
-    || target.client?.clientSheetId
-    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.clientSheetId)
-    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.clientSheetId);
-  const resolvedMasterSheetId = target.masterSheetId
-    || target.client?.masterSheetId
-    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.masterSheetId)
-    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.masterSheetId);
+  const resolvedClientId = clientId
+    || target.clientId
+    || target.pulseClientId
+    || target.client?.clientId
+    || target.alert?.pulseClientId
+    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.clientId)
+    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.clientId);
 
   const jobName = target.jobName || target.alert?.jobName || target.alert?.metadata?.jobName || "";
   const endClientName = target.endClientName || target.client || target.alert?.endClientName || target.alert?.metadata?.endClientName || "";
@@ -46,8 +45,8 @@ export default function RetainerChangeSendDatesModal({
   };
 
   const handleSave = async () => {
-    if (!resolvedClientSheetId) {
-      setError(isAdmin ? "Could not find client spreadsheet ID." : "Could not find client configuration in Pulse.");
+    if (!resolvedClientId) {
+      setError("Could not find client configuration in Pulse.");
       return;
     }
     const finalDay = sendDay === "custom" ? parseInt(customDay, 10) : (sendDay === "end" ? "end" : parseInt(sendDay, 10));
@@ -65,9 +64,7 @@ export default function RetainerChangeSendDatesModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "change_retainer_send_dates",
-          clientSheetId: resolvedClientSheetId,
-          masterSheetId: resolvedMasterSheetId,
-          automationCommanderSheetId: automationCommanderSheetId || "",
+          clientId: resolvedClientId,
           clientName: effectiveClientName,
           client: endClientName,
           jobName,

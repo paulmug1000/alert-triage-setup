@@ -8,7 +8,7 @@ import { isPlaceholderInvoice, isDraftInvoice, toSheetDateFormat, getStatusPill 
 export default function ExploreJobsModal({
   isOpen,
   onClose,
-  clientSheetId,
+  clientId,
   clientName,
   mode = "invoice", // "invoice" | "expense"
   alertItem,
@@ -23,7 +23,7 @@ export default function ExploreJobsModal({
   const [viewingExpenseDetails, setViewingExpenseDetails] = useState(null);
 
   useEffect(() => {
-    if (!isOpen || !clientSheetId) {
+    if (!isOpen || !clientId) {
       setJobs([]);
       setError(null);
       setSearchQuery("");
@@ -40,7 +40,7 @@ export default function ExploreJobsModal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "get_all_client_jobs",
-            clientSheetId,
+            clientId,
             tabName: "Confirmed"
           })
         });
@@ -61,7 +61,7 @@ export default function ExploreJobsModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, clientSheetId]);
+  }, [isOpen, clientId]);
 
   // Close on Escape
   useEffect(() => {
@@ -267,7 +267,7 @@ export default function ExploreJobsModal({
                       expenseId: expRef || "",
                       reference: String(summary.reference || alertItem?.reference || "").trim(),
                       description: itemDesc || "",
-                      clientSheetId,
+                      clientId,
                       clientName,
                       surface: "pma",
                       fallbackSummary: {
@@ -417,7 +417,7 @@ export default function ExploreJobsModal({
               onViewJob={(j) => {
                 if (onViewJob) {
                   onViewJob({
-                    clientSheetId,
+                    clientId,
                     clientName: j.client || clientName,
                     jobName: j.jobName,
                     rowNum: j.rows?.[0]?.rowNum || j.rowNum,

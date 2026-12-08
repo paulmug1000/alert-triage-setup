@@ -34,7 +34,6 @@ function normalizeClientName(val) {
 export default function RevenueCheckTab({
   allOutgoingsClients = [],
   eomMonthKey = "",
-  automationCommanderSheetId = "",
   initialClient = "",
   onClearInitialClient,
   onTaskMarkedDone,

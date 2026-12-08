@@ -38,7 +38,6 @@ import { SYSTEM_VERSION, getSystemCopyright } from "../config/version";
 export const PMA_VERSION = SYSTEM_VERSION;
 
 export default function SettingsView({
-  automationCommanderSheetId,
   allOutgoingsClients,
   getFlagName,
   isAdmin = false,
@@ -114,7 +113,7 @@ export default function SettingsView({
     buildOptionsLogLoaded, setBuildOptionsLogLoaded, buildOptionsLogExpanded, setBuildOptionsLogExpanded,
     loadSweepSchedule, saveSweepFrequency, loadFlagSweepLog, toggleFlagSweepLogDetail,
     loadPrecomputeLog, loadBuildOptionsLog, togglePrecomputeLogDetail, toggleBuildOptionsLogDetail
-  } = useSettings(automationCommanderSheetId);
+  } = useSettings();
 
   const [diagClientName, setDiagClientName] = useState("");
   const [diagLoading, setDiagLoading] = useState(false);
@@ -130,7 +129,7 @@ export default function SettingsView({
   const [expandedLogId, setExpandedLogId] = useState(null);
 
   const loadSecurityLogs = useCallback(async () => {
-    if (!effectiveIsAdmin || !automationCommanderSheetId) return;
+    if (!effectiveIsAdmin) return;
     setSecurityLogsLoading(true);
     try {
       const res = await fetch("/api/triage", {
@@ -138,7 +137,6 @@ export default function SettingsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "get_security_audit_log",
-          automationCommanderSheetId
         })
       });
       const d = await res.json();
@@ -151,7 +149,7 @@ export default function SettingsView({
     } finally {
       setSecurityLogsLoading(false);
     }
-  }, [effectiveIsAdmin, automationCommanderSheetId]);
+  }, [effectiveIsAdmin]);
 
   const getSecurityBadgeStyle = (action = "") => {
     const act = String(action).toUpperCase();
@@ -169,7 +167,7 @@ export default function SettingsView({
   };
 
   const prefLoadedRef = useRef(false);
-  const systemAdminInitRef = useRef("");
+  const systemAdminInitRef = useRef(false);
 
   // Initialize user preferences when viewing system or notifications settings (not client settings)
   useEffect(() => {
@@ -183,7 +181,7 @@ export default function SettingsView({
     fetch("/api/triage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "get_user_preferences", automationCommanderSheetId })
+      body: JSON.stringify({ action: "get_user_preferences" })
     })
       .then(r => r.json())
       .then(d => {
@@ -197,7 +195,7 @@ export default function SettingsView({
       });
 
     return () => { isMounted = false; };
-  }, [automationCommanderSheetId, settingsMode]);
+  }, [settingsMode]);
 
   // Handle immediate save of daily digest email preference
   const handleDailyAlertsEmailChange = async (e) => {
@@ -212,7 +210,6 @@ export default function SettingsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_user_preference",
-          automationCommanderSheetId,
           dailyAlertsEmail: val
         })
       });
@@ -234,15 +231,15 @@ export default function SettingsView({
 
   // Initialize admin data only when viewing PMA system settings (Admin only)
   useEffect(() => {
-    if (settingsMode !== "system" || !automationCommanderSheetId || !effectiveIsAdmin) {
+    if (settingsMode !== "system" || !effectiveIsAdmin) {
       setSettingsLoading(false);
       return;
     }
 
-    if (systemAdminInitRef.current === automationCommanderSheetId) {
+    if (systemAdminInitRef.current) {
       return;
     }
-    systemAdminInitRef.current = automationCommanderSheetId;
+    systemAdminInitRef.current = true;
 
     setSettingsLoading(true);
     if (!sweepScheduleLoaded) loadSweepSchedule();
@@ -253,7 +250,7 @@ export default function SettingsView({
 
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "get_claude_settings", automationCommanderSheetId })
+      body: JSON.stringify({ action: "get_claude_settings" })
     })
       .then(r => r.json()).then(d => {
         if (d.success) {
@@ -266,7 +263,7 @@ export default function SettingsView({
       .catch(e => console.error("get_claude_settings error:", e))
       .finally(() => setSettingsLoading(false));
   }, [
-    settingsMode, automationCommanderSheetId, effectiveIsAdmin,
+    settingsMode, effectiveIsAdmin,
     buildOptionsLogLoaded, flagSweepLogLoaded,
     loadBuildOptionsLog, loadFlagSweepLog, loadPrecomputeLog,
     loadSweepSchedule, precomputeLogLoaded, setSettingsData,
@@ -281,7 +278,7 @@ export default function SettingsView({
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "save_claude_settings", automationCommanderSheetId,
+          action: "save_claude_settings",
           hourlyLimit: settingsEditHourly, dailyLimit: settingsEditDaily, anomalyThreshold: settingsEditAnomaly
         })
       });
@@ -465,7 +462,6 @@ export default function SettingsView({
 
           {effectiveIsAdmin && (
             <ClientRegistryCard
-              automationCommanderSheetId={automationCommanderSheetId}
               onClientsChanged={onClientsChanged}
             />
           )}
@@ -515,7 +511,6 @@ export default function SettingsView({
           {effectiveIsAdmin && (
             <>
               <UserManagementCard
-                automationCommanderSheetId={automationCommanderSheetId}
                 currentUserEmail={user?.email || ""}
               />
 
@@ -1263,8 +1258,9 @@ export default function SettingsView({
                             const res = await fetch("/api/triage", {
                               method: "POST", headers: { "Content-Type": "application/json" },
                               body: JSON.stringify({
-                                action: "debug_compare_triage", automationCommanderSheetId,
-                                clientSheetId: client.clientSheetId, masterSheetId: client.masterSheetId, clientName: client.clientName,
+                                action: "debug_compare_triage",
+                                ...(client.clientId ? { clientId: client.clientId } : {}),
+                                clientName: client.clientName,
                                 clientFlags: client.flags || {}
                               })
                             });

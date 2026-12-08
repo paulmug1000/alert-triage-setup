@@ -23,8 +23,8 @@ function formatMoney(val, currency = "GBP") {
 }
 
 export default function CashOpeningModal({
+  clientId = "",
   clientName,
-  masterSheetId,
   isAdmin = false,
   isOpen,
   onClose,
@@ -81,8 +81,8 @@ export default function CashOpeningModal({
         signal: controller.signal,
         body: JSON.stringify({
           action: "detect_balances",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
         }),
       });
       const json = await res.json();
@@ -123,7 +123,7 @@ export default function CashOpeningModal({
       if (abortRef.current) abortRef.current.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, clientName, masterSheetId]);
+  }, [isOpen, clientId, clientName]);
 
   const handleToggleAccount = (entryIdx, accountId) => {
     setEntries((prev) =>
@@ -176,8 +176,8 @@ export default function CashOpeningModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save_balances",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           updates,
         }),
       });

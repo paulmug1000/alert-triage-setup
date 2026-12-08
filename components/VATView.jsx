@@ -34,7 +34,8 @@ export default function VATView({
     !user?.isReadOnly &&
     (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager")
   );
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const getClientId = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
 
   const [selectedClient, setSelectedClient] = useState(() => {
     if (managedClient) {
@@ -55,8 +56,9 @@ export default function VATView({
 
   const [vatData, setVatData] = useState(() => {
     const target = managedClient || (typeof initialClient === "object" ? initialClient : null);
-    if (target?.clientSheetId) {
-      const cached = getCachedClientData(target.clientSheetId, "vat");
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(target) : String(target?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "vat");
       if (isCompleteTaxesPayload_(cached?.data)) return cached.data;
     }
     return null;
@@ -72,9 +74,7 @@ export default function VATView({
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
   const fetchReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
-  activeClientIdRef.current = selectedClient?.clientSheetId
-    ? (cleanSheetId ? cleanSheetId(selectedClient.clientSheetId) : selectedClient.clientSheetId)
-    : "";
+  activeClientIdRef.current = getClientId(selectedClient);
 
   // Sync client selection from managedClient or initialClient
   useEffect(() => {
@@ -130,12 +130,12 @@ export default function VATView({
   };
 
   const fetchVatData = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client || !client.clientSheetId) return;
-    const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+    const cid = getClientId(client);
+    if (!client || !cid) return;
     const reqSeq = ++fetchReqSeqRef.current;
-    const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cleanId;
+    const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cid;
 
-    const cached = !bypassCache ? getCachedClientData(client.clientSheetId, "vat") : null;
+    const cached = !bypassCache ? getCachedClientData(cid, "vat") : null;
     if (isCompleteTaxesPayload_(cached?.data)) {
       if (isStale()) return;
       setVatData(cached.data);
@@ -149,12 +149,12 @@ export default function VATView({
     }
 
     if (!bypassCache && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`vat_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`vat_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
           if (isStale()) return;
-          const fresh = getCachedClientData(client.clientSheetId, "vat");
+          const fresh = getCachedClientData(cid, "vat");
           if (isCompleteTaxesPayload_(fresh?.data)) {
             setVatData(fresh.data);
             if (!silent) {
@@ -171,8 +171,8 @@ export default function VATView({
     if (!silent) setError(null);
     try {
       const res = await fetch(
-        `/api/pma/vat?clientName=${encodeURIComponent(client.clientName || "")}&clientSheetId=${encodeURIComponent(
-          client.clientSheetId
+        `/api/pma/vat?clientName=${encodeURIComponent(client.clientName || "")}&clientId=${encodeURIComponent(
+          cid
         )}${bypassCache ? "&bypassCache=true" : ""}`
       );
       const data = await res.json();
@@ -184,7 +184,7 @@ export default function VATView({
       if (!silent) {
         setSelectedFyIdx(data.defaultFyIndex ?? 0);
       }
-      setCachedClientData(client.clientSheetId, "vat", data);
+      setCachedClientData(cid, "vat", data);
     } catch (err) {
       if (isStale()) return;
       console.error("Failed to fetch taxes data:", err);
@@ -192,7 +192,7 @@ export default function VATView({
     } finally {
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   useEffect(() => {
     if (selectedClient) {
@@ -204,11 +204,11 @@ export default function VATView({
   }, [selectedClient, fetchVatData]);
 
   useFocusRevalidate({
-    enabled: Boolean(selectedClient?.clientSheetId),
-    resetKey: selectedClient?.clientSheetId || "",
+    enabled: Boolean(selectedClient?.clientId),
+    resetKey: selectedClient?.clientId || "",
     canRevalidate: () => !loading && !savingSection,
     onRevalidate: () => {
-      if (selectedClient?.clientSheetId) {
+      if (selectedClient?.clientId) {
         fetchVatData(selectedClient, true, true);
       }
     },
@@ -256,7 +256,8 @@ export default function VATView({
   }, [currentFy]);
 
   const handleSaveCorpTaxRate = async (section, confirmFormulaOverride = false) => {
-    if (!selectedClient?.clientSheetId || !currentFy?.id || !canEditCorpTax) return;
+    const cid = getClientId(selectedClient);
+    if (!cid || !currentFy?.id || !canEditCorpTax) return;
     const isConfirmedOverride = confirmFormulaOverride === true;
     const fyId = currentFy.id;
     const draftKey = `${section.key}_${fyId}`;
@@ -284,7 +285,7 @@ export default function VATView({
         body: JSON.stringify({
           action: "update_corp_tax_rate",
           clientName: selectedClient.clientName || "",
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: cid,
           section: section.key,
           fyId,
           fyLabel: currentFy.label,
@@ -306,7 +307,7 @@ export default function VATView({
       }
       if (resData.data) {
         setVatData(resData.data);
-        setCachedClientData(selectedClient.clientSheetId, "vat", resData.data);
+        setCachedClientData(cid, "vat", resData.data);
       }
       setSaveFeedback((prev) => ({
         ...prev,

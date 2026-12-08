@@ -6,9 +6,8 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTriage } from "../contexts/TriageContext";
 
 export default function IgnoredAlertsView({ styles }) {
-  const { automationCommanderSheetId } = useAppGlobals();
   const { acceptError, setAcceptError, setScreen } = useTriage();
-  const { ignoredAlerts, isLoadingIgnored, isUnignoring, unignoreAlert, loadIgnoredAlerts } = useIgnoredAlerts(automationCommanderSheetId, setAcceptError);
+  const { ignoredAlerts, isLoadingIgnored, isUnignoring, unignoreAlert, loadIgnoredAlerts } = useIgnoredAlerts(undefined, setAcceptError);
   const [isFixingHashes, setIsFixingHashes] = useState(false);
 
   useEffect(() => {
@@ -95,7 +94,7 @@ export default function IgnoredAlertsView({ styles }) {
               try {
                 setAcceptError("");
                 const r = await fetch("/api/triage", { method: "POST", headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ action: "rehash_ignored_alerts", automationCommanderSheetId }) });
+                  body: JSON.stringify({ action: "rehash_ignored_alerts" }) });
                 const d = await r.json();
                 if (d.success) {
                   setAcceptError(`✓ Rehashed: ${d.updated} of ${d.total} ignored alerts updated. Click Refresh to reload.`);

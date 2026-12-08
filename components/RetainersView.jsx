@@ -161,19 +161,19 @@ export default function RetainersView({
   useEffect(() => {
     if (managedClient) {
       const currentName = managedClient.clientName?.toLowerCase();
-      const hasFullClient = Boolean(retainersClient?.clientSheetId);
-      const clientWithSheet = (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientSheetId) || (managedClient.clientSheetId ? managedClient : null);
-      if (prevManagedClientRef.current !== currentName || (!hasFullClient && clientWithSheet)) {
+      const hasFullClient = Boolean(retainersClient?.clientId);
+      const clientWithId = (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientId) || (managedClient.clientId ? managedClient : null);
+      if (prevManagedClientRef.current !== currentName || (!hasFullClient && clientWithId)) {
         prevManagedClientRef.current = currentName;
-        const clientObj = clientWithSheet || (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName) || managedClient;
+        const clientObj = clientWithId || (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName) || managedClient;
         setRetainersClient(clientObj);
-        if (clientObj?.clientSheetId) {
+        if (clientObj?.clientId) {
           loadRetainersJobs(clientObj);
         } else {
           setRetainersJobsLoading(true);
         }
       }
-    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!retainersClient?.clientSheetId && initialClient?.clientSheetId))) {
+    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!retainersClient?.clientId && initialClient?.clientId))) {
       prevInitialClientRef.current = initialClient;
       const initName = (typeof initialClient === "string" ? initialClient : initialClient?.clientName)?.trim()?.toLowerCase();
       const matched = initName
@@ -184,7 +184,7 @@ export default function RetainersView({
         : initialClient;
       const clientObj = matched || fallbackObj;
       setRetainersClient(clientObj);
-      if (clientObj?.clientSheetId) {
+      if (clientObj?.clientId) {
         loadRetainersJobs(clientObj);
       } else if (clientObj) {
         setRetainersJobsLoading(true);
@@ -195,13 +195,13 @@ export default function RetainersView({
       setRetainersJobs(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [managedClient, initialClient, allOutgoingsClients, retainersClient?.clientSheetId]);
+  }, [managedClient, initialClient, allOutgoingsClients, retainersClient?.clientId]);
 
   const noRetClient = !retainersClient && !managedClient;
 
   useFocusRevalidate({
-    enabled: Boolean(retainersClient?.clientSheetId),
-    resetKey: retainersClient?.clientSheetId || "",
+    enabled: Boolean(retainersClient?.clientId),
+    resetKey: retainersClient?.clientId || "",
     canRevalidate: () =>
       !retainersJobsLoading &&
       !showCreateRetainerModal &&
@@ -209,7 +209,7 @@ export default function RetainersView({
       !invoicesEditSlot &&
       !directCostsEditSlot,
     onRevalidate: () => {
-      if (retainersClient?.clientSheetId) {
+      if (retainersClient?.clientId) {
         loadRetainersJobs(retainersClient, true, true);
       }
     },
@@ -222,12 +222,11 @@ export default function RetainersView({
           key={retainersEditJob.parentRowNum}
           job={retainersEditJob}
           clientName={retainersClient?.clientName}
-          clientSheetId={retainersClient?.clientSheetId}
-          masterSheetId={retainersClient?.masterSheetId}
+          clientId={retainersClient?.clientId}
           onClose={() => setRetainersEditJob(null)}
           onRenamedInPlace={(newJobName) => {
-            if (retainersClient?.clientSheetId) {
-              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            if (retainersClient?.clientId) {
+              invalidateCachedClientData?.(retainersClient.clientId);
             }
             setRetainersJobs(prev => prev && prev.map(j => j.parentRowNum !== retainersEditJob.parentRowNum ? j : {
               ...j, jobName: newJobName,
@@ -235,8 +234,8 @@ export default function RetainersView({
             }));
           }}
           onNeedsReload={() => {
-            if (retainersClient?.clientSheetId) {
-              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            if (retainersClient?.clientId) {
+              invalidateCachedClientData?.(retainersClient.clientId);
             }
             loadRetainersJobs(retainersClient, true);
           }}
@@ -245,12 +244,11 @@ export default function RetainersView({
       {showCreateRetainerModal && (
         <CreateRetainerModal
           clientName={retainersClient?.clientName}
-          clientSheetId={retainersClient?.clientSheetId}
-          masterSheetId={retainersClient?.masterSheetId}
+          clientId={retainersClient?.clientId}
           onClose={() => setShowCreateRetainerModal(false)}
           onCreated={(resData) => {
-            if (retainersClient?.clientSheetId) {
-              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            if (retainersClient?.clientId) {
+              invalidateCachedClientData?.(retainersClient.clientId);
             }
             loadRetainersJobs(retainersClient, true);
             if (resData?.backgroundProvisioning) {
@@ -267,14 +265,14 @@ export default function RetainersView({
           availableJobs={retainersJobs}
           onClose={() => setInvoicesEditSlot(null)}
           onInvoiceMoved={() => {
-            if (retainersClient?.clientSheetId) {
-              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            if (retainersClient?.clientId) {
+              invalidateCachedClientData?.(retainersClient.clientId);
             }
             loadRetainersJobs(retainersClient, true);
           }}
           onUpdateInvoiceJobs={(rNum, sNum, newData, resData) => {
-            if (retainersClient?.clientSheetId) {
-              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            if (retainersClient?.clientId) {
+              invalidateCachedClientData?.(retainersClient.clientId);
             }
             if (invoicesEditSlot?.createNewRow) {
               loadRetainersJobs(retainersClient, true);
@@ -325,20 +323,20 @@ export default function RetainersView({
           client={retainersClient}
           onClose={() => setDirectCostsEditSlot(null)}
           onExpenseMoved={() => {
-            if (retainersClient?.clientSheetId) {
-              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            if (retainersClient?.clientId) {
+              invalidateCachedClientData?.(retainersClient.clientId);
             }
             loadRetainersJobs(retainersClient, true);
           }}
           onExpenseDeleted={() => {
-            if (retainersClient?.clientSheetId) {
-              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            if (retainersClient?.clientId) {
+              invalidateCachedClientData?.(retainersClient.clientId);
             }
             loadRetainersJobs(retainersClient, true);
           }}
           onUpdateJobs={() => {
-            if (retainersClient?.clientSheetId) {
-              invalidateCachedClientData?.(retainersClient.clientSheetId);
+            if (retainersClient?.clientId) {
+              invalidateCachedClientData?.(retainersClient.clientId);
             }
             loadRetainersJobs(retainersClient, true);
           }}
@@ -444,14 +442,14 @@ export default function RetainersView({
           onSelectClient={(c) => {
             const targetName = String(c?.clientName || c?.name || "").trim().toLowerCase();
             const fullC =
-              (allOutgoingsClients || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientSheetId) ||
+              (allOutgoingsClients || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientId) ||
               c;
             prevInitialClientRef.current = fullC;
             setRetainersClient(fullC);
             setRetainersJobs(null);
             setRetainersJobsLoading(true);
             onSelectClient?.(fullC);
-            if (fullC.clientSheetId) {
+            if (fullC.clientId) {
               loadRetainersJobs(fullC);
             }
           }}

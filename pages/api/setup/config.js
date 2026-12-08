@@ -40,6 +40,7 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
     }
 
+    let resolvedClientId = reqClientId;
     try {
       const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
       const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
@@ -51,6 +52,7 @@ export default async function handler(req, res) {
       if (!bindAuth.authorized) {
         return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
       }
+      resolvedClientId = bindAuth.clientId || resolvedClientId;
       clientName = bindAuth.clientName || clientName;
       masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
     } catch (_) {
@@ -59,9 +61,12 @@ export default async function handler(req, res) {
 
     try {
       const rawConfig = await getClientSetupConfig({ clientName, masterSheetId });
-      let config = rawConfig;
-      if (!sessionUser.isAdmin && rawConfig && typeof rawConfig === "object") {
-        config = { ...rawConfig };
+      let config = rawConfig && typeof rawConfig === "object"
+        ? { ...rawConfig, clientId: resolvedClientId || rawConfig.clientId || "" }
+        : rawConfig;
+      if (!sessionUser.isAdmin && config && typeof config === "object") {
+        delete config.masterSheetId;
+        delete config.clientSheetId;
         if (config.integrations?.xero) {
           config.integrations = { ...config.integrations, xero: { ...config.integrations.xero } };
           delete config.integrations.xero.availableTenants;
@@ -111,6 +116,7 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
     }
 
+    let resolvedPostClientId = String(reqClientId || "").trim();
     try {
       const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
       const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
@@ -122,6 +128,7 @@ export default async function handler(req, res) {
       if (!bindAuth.authorized) {
         return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to modify this client." });
       }
+      resolvedPostClientId = bindAuth.clientId || resolvedPostClientId;
       clientName = bindAuth.clientName || clientName;
       masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
     } catch (_) {
@@ -140,9 +147,12 @@ export default async function handler(req, res) {
         crmDrives,
         updatedBy: sessionUser.name || sessionUser.email
       });
-      let updatedConfig = rawUpdatedConfig;
-      if (!sessionUser.isAdmin && rawUpdatedConfig && typeof rawUpdatedConfig === "object") {
-        updatedConfig = { ...rawUpdatedConfig };
+      let updatedConfig = rawUpdatedConfig && typeof rawUpdatedConfig === "object"
+        ? { ...rawUpdatedConfig, clientId: resolvedPostClientId || rawUpdatedConfig.clientId || "" }
+        : rawUpdatedConfig;
+      if (!sessionUser.isAdmin && updatedConfig && typeof updatedConfig === "object") {
+        delete updatedConfig.masterSheetId;
+        delete updatedConfig.clientSheetId;
         if (updatedConfig.integrations?.xero) {
           updatedConfig.integrations = { ...updatedConfig.integrations, xero: { ...updatedConfig.integrations.xero } };
           delete updatedConfig.integrations.xero.availableTenants;

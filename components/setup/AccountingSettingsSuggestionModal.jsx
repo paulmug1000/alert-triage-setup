@@ -12,8 +12,8 @@ const PAYE_CYCLE_OPTIONS = ["Monthly", "Quarterly"];
 const CURRENCY_OPTIONS = ["GBP", "EUR", "USD"];
 
 export default function AccountingSettingsSuggestionModal({
+  clientId = "",
   clientName,
-  masterSheetId,
   isOpen,
   onClose,
   onApplied,
@@ -49,7 +49,7 @@ export default function AccountingSettingsSuggestionModal({
     let isMounted = true;
     setLoading(true);
 
-    fetch(`/api/setup/suggest-accounting-settings?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(masterSheetId || "")}`)
+    fetch(`/api/setup/suggest-accounting-settings?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`)
       .then(res => res.json())
       .then(result => {
         if (!isMounted) return;
@@ -78,7 +78,7 @@ export default function AccountingSettingsSuggestionModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, clientName, masterSheetId]);
+  }, [isOpen, clientId, clientName]);
 
   if (!isOpen) return null;
 
@@ -91,8 +91,8 @@ export default function AccountingSettingsSuggestionModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           settings: {
             startDate,
             vatQuarters,

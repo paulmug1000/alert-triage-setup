@@ -192,14 +192,14 @@ export default function DirectCostsEditModal({
 
   // If availableJobs wasn't passed, load all confirmed jobs for this client on demand
   useEffect(() => {
-    if (movingExpense && (!jobsList || jobsList.length === 0) && client?.clientSheetId) {
+    if (movingExpense && (!jobsList || jobsList.length === 0) && client?.clientId) {
       setLoadingJobs(true);
       fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "get_direct_costs_jobs",
-          clientSheetId: client.clientSheetId,
+          clientId: client.clientId,
           showAll: true,
         }),
       })
@@ -232,8 +232,7 @@ export default function DirectCostsEditModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_expense_slot",
-          clientSheetId: client?.clientSheetId,
-          masterSheetId: client?.masterSheetId || "",
+          clientId: client?.clientId || "",
           clientName: client?.clientName || client?.name || "",
           tabName: effectiveTabName,
           rowNum,
@@ -260,8 +259,8 @@ export default function DirectCostsEditModal({
         alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         return;
       }
-      if (client?.masterSheetId && typeof onMarkPullPending === "function") {
-        onMarkPullPending(client.masterSheetId);
+      if (client?.clientId && typeof onMarkPullPending === "function") {
+        onMarkPullPending(client.clientId);
       }
       onUpdateJobs?.(rowNum, slotNum, {
         description: isLocked ? (slot.description || description) : description,
@@ -294,8 +293,7 @@ export default function DirectCostsEditModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_expense_slot",
-          clientSheetId: client?.clientSheetId,
-          masterSheetId: client?.masterSheetId || "",
+          clientId: client?.clientId || "",
           clientName: targetClientName,
           tabName: effectiveTabName,
           rowNum,
@@ -318,11 +316,11 @@ export default function DirectCostsEditModal({
       if (isSyncedReal && removeAssignedAppId) {
         removeAssignedAppId(deletedTxId, targetClientName);
       }
-      if (client?.clientSheetId && invalidateCachedClientData) {
-        invalidateCachedClientData(client.clientSheetId, "outgoings_inbox");
+      if (client?.clientId && invalidateCachedClientData) {
+        invalidateCachedClientData(client.clientId, "outgoings_inbox");
       }
-      if (client?.masterSheetId && typeof onMarkPullPending === "function") {
-        onMarkPullPending(client.masterSheetId);
+      if (client?.clientId && typeof onMarkPullPending === "function") {
+        onMarkPullPending(client.clientId);
       }
       if (data.alreadyDeleted) {
         alert(data.message || "This expense had already changed or been removed. Refreshing job details.");
@@ -380,8 +378,7 @@ export default function DirectCostsEditModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "move_expense_to_job",
-          clientSheetId: client?.clientSheetId,
-          masterSheetId: client?.masterSheetId || "",
+          clientId: client?.clientId || "",
           clientName: client?.clientName || client?.name || "",
           tabName: effectiveTabName,
           sourceRowNum: rowNum,
@@ -419,8 +416,8 @@ export default function DirectCostsEditModal({
         return;
       }
 
-      if (client?.masterSheetId && typeof onMarkPullPending === "function") {
-        onMarkPullPending(client.masterSheetId);
+      if (client?.clientId && typeof onMarkPullPending === "function") {
+        onMarkPullPending(client.clientId);
       }
 
       if (onExpenseMoved) {
@@ -707,8 +704,7 @@ export default function DirectCostsEditModal({
             <ExpenseDetailsContent
               expenseId={detailExpenseId}
               description={description}
-              masterSheetId={client?.masterSheetId || job?.masterSheetId}
-              clientSheetId={client?.clientSheetId || job?.clientSheetId}
+              clientId={client?.clientId || job?.clientId || ""}
               clientName={client?.clientName || client?.name || ""}
               fallbackSummary={{
                 client: jobClient,

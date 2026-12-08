@@ -226,7 +226,7 @@ test("FE-M-M1..M8 & FE-M-L1..L5: Wave 5 PMA Modals & Triage contracts hold", () 
   assert.match(settings, /setDailyAlertsEmail\(prevVal\)/);
 
   const picker = readRel("components/OutgoingsContractorPickerModal.jsx");
-  assert.match(picker, /prevClientSheetIdRef/);
+  assert.match(picker, /prevClientIdRef/);
   assert.match(picker, /setReplacePrompt\(null\)/);
   assert.match(picker, /setShowNewVendorModal\(false\)/);
 

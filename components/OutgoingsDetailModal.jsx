@@ -39,11 +39,9 @@ export default function OutgoingsDetailModal({
 
   const resolvedClientInfo = useMemo(() => {
     let client = (target?.client && typeof target.client === "object") ? { ...target.client } : {};
-    let clientSheetId =
-      target?.clientSheetId ||
-      client?.clientSheetId ||
-      client?.sheetId ||
-      client?.client_sheet_id ||
+    let clientId =
+      target?.clientId ||
+      client?.clientId ||
       null;
 
     const candidateNames = [
@@ -52,35 +50,32 @@ export default function OutgoingsDetailModal({
       client?.name
     ].filter(Boolean);
 
-    if (!clientSheetId && allClientsMap && Object.keys(allClientsMap).length > 0) {
+    if (!clientId && allClientsMap && Object.keys(allClientsMap).length > 0) {
       for (const name of candidateNames) {
         const trimmed = String(name).trim();
         if (allClientsMap[trimmed]) {
           const matched = allClientsMap[trimmed];
-          clientSheetId = matched.clientSheetId || matched.sheetId || null;
-          client = { ...(matched || {}), ...(client || {}), clientSheetId, clientName: trimmed };
+          clientId = matched.clientId || null;
+          client = { ...(matched || {}), ...(client || {}), clientId, clientName: trimmed };
           break;
         }
         const lower = trimmed.toLowerCase();
         const foundKey = Object.keys(allClientsMap).find((k) => k.toLowerCase() === lower);
         if (foundKey && allClientsMap[foundKey]) {
           const matched = allClientsMap[foundKey];
-          clientSheetId = matched.clientSheetId || matched.sheetId || null;
-          client = { ...(matched || {}), ...(client || {}), clientSheetId, clientName: foundKey };
+          clientId = matched.clientId || null;
+          client = { ...(matched || {}), ...(client || {}), clientId, clientName: foundKey };
           break;
         }
       }
-    } else if (clientSheetId) {
-      client.clientSheetId = clientSheetId;
+    } else if (clientId) {
+      client.clientId = clientId;
       if (!client.clientName && target?.clientName) {
         client.clientName = target.clientName;
       }
-      if (!client.masterSheetId && target?.clientName && allClientsMap?.[target.clientName]) {
-        client.masterSheetId = allClientsMap[target.clientName].masterSheetId;
-      }
     }
 
-    return { client, clientSheetId };
+    return { client, clientId };
   }, [target, allClientsMap]);
 
   useEffect(() => {
@@ -139,9 +134,9 @@ export default function OutgoingsDetailModal({
     setResolvedSheetRow(row);
   }, [isOpen, target]);
 
-  // Hydrate cell information (column letter, existing note blocks, dates) from Outgoings sheet
+  // Hydrate cell information (column letter, existing note blocks, dates) from Outgoings data
   useEffect(() => {
-    if (!isOpen || !target || !resolvedClientInfo.clientSheetId) return;
+    if (!isOpen || !target || !resolvedClientInfo.clientId) return;
 
     let cancelled = false;
 
@@ -193,7 +188,7 @@ export default function OutgoingsDetailModal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "get_outgoings",
-            clientSheetId: resolvedClientInfo.clientSheetId,
+            clientId: resolvedClientInfo.clientId,
             bypassCache: true
           })
         });
@@ -348,7 +343,7 @@ export default function OutgoingsDetailModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, target, resolvedClientInfo.clientSheetId]);
+  }, [isOpen, target, resolvedClientInfo.clientId]);
 
   // Handle Escape key
   useEffect(() => {
@@ -374,7 +369,7 @@ export default function OutgoingsDetailModal({
 
   const effectiveAppId = String(appIdVal || target.appId || "").trim();
   const canViewDetails = Boolean(effectiveAppId && !isPlaceholderExpense(effectiveAppId));
-  const canSave = Boolean(resolvedClientInfo.clientSheetId && colLetter && sheetRow);
+  const canSave = Boolean(resolvedClientInfo.clientId && colLetter && sheetRow);
 
   const handleSaveOutgoings = async () => {
     if (!canSave) return;
@@ -430,10 +425,9 @@ export default function OutgoingsDetailModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_outgoing_note",
-          clientSheetId: resolvedClientInfo.clientSheetId,
+          clientId: resolvedClientInfo.clientId,
           clientName: resolvedClientInfo.client?.clientName || target.client?.clientName || target.clientName || "",
           contractorName: target.contractor || description,
-          masterSheetId: resolvedClientInfo.client?.masterSheetId || target.client?.masterSheetId || "",
           cellRef: `${colLetter}${sheetRow}`,
           colLetter,
           sheetRow,
@@ -489,10 +483,9 @@ export default function OutgoingsDetailModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_outgoing_note",
-          clientSheetId: resolvedClientInfo.clientSheetId,
+          clientId: resolvedClientInfo.clientId,
           clientName: resolvedClientInfo.client?.clientName || target.client?.clientName || target.clientName || "",
           contractorName: target.contractor || description,
-          masterSheetId: resolvedClientInfo.client?.masterSheetId || target.client?.masterSheetId || "",
           cellRef: `${colLetter}${sheetRow}`,
           colLetter,
           sheetRow,
@@ -661,8 +654,7 @@ export default function OutgoingsDetailModal({
           <ExpenseDetailsContent
             expenseId={effectiveAppId}
             description={description}
-            masterSheetId={resolvedClientInfo.client?.masterSheetId || target.client?.masterSheetId || ""}
-            clientSheetId={resolvedClientInfo.clientSheetId || ""}
+            clientId={resolvedClientInfo.clientId || ""}
             clientName={resolvedClientInfo.client?.clientName || target.client?.clientName || target.clientName || ""}
             fallbackSummary={{
               supplierName: target.contractor || "",

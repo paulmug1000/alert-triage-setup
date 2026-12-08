@@ -124,7 +124,7 @@ export default function InvoicesView({
   const auth = useAuth();
   const isAdmin = propIsAdmin !== undefined ? propIsAdmin : (!auth.user?.isReadOnly && !!(auth.user?.isAdmin || auth.user?.role === "Admin"));
 
-  const { automationCommanderSheetId, allClientsMap, assignedAppIds, setAssignedAppIds, outgoingsPullPendingRef, addAssignedAppId, invalidateCachedClientData } = useAppGlobals();
+  const { allClientsMap, assignedAppIds, setAssignedAppIds, outgoingsPullPendingRef, addAssignedAppId, invalidateCachedClientData } = useAppGlobals();
   const [viewingInvoiceDetails, setViewingInvoiceDetails] = useState(null);
   const { clientsWithFlags, setClientsWithFlags, setClientAlerts, sessionId } = useTriage();
 
@@ -197,17 +197,17 @@ export default function InvoicesView({
   useEffect(() => {
     if (managedClient) {
       const currentName = managedClient.clientName?.toLowerCase();
-      const hasFullClient = Boolean(invoicesClient?.clientSheetId && invoicesJobs);
-      const clientWithSheet =
-        (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientSheetId) ||
-        (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientSheetId) ||
-        (managedClient.clientSheetId ? managedClient : null);
-      if (prevManagedClientRef.current !== currentName || (!hasFullClient && clientWithSheet)) {
-        const clientObj = clientWithSheet || (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName) || managedClient;
+      const hasFullClient = Boolean(invoicesClient?.clientId && invoicesJobs);
+      const clientWithId =
+        (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientId) ||
+        (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientId) ||
+        (managedClient.clientId ? managedClient : null);
+      if (prevManagedClientRef.current !== currentName || (!hasFullClient && clientWithId)) {
+        const clientObj = clientWithId || (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName) || managedClient;
         setInvoicesClient(clientObj);
-        if (clientObj?.clientSheetId) {
+        if (clientObj?.clientId) {
           prevManagedClientRef.current = currentName;
-          const triggerKey = `${currentName}::${clientObj.clientSheetId}::${clientObj.masterSheetId || ""}`;
+          const triggerKey = `${currentName}::${clientObj.clientId}`;
           if (lastTriggeredClientKeyRef.current !== triggerKey) {
             lastTriggeredClientKeyRef.current = triggerKey;
             loadInvoicesInbox(clientObj, false, false, Boolean(isModalOverlay));
@@ -216,17 +216,17 @@ export default function InvoicesView({
           }
         }
       }
-    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!invoicesClient?.clientSheetId && initialClient?.clientSheetId))) {
+    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!invoicesClient?.clientId && initialClient?.clientId))) {
       const initName = (typeof initialClient === "string" ? initialClient : initialClient?.clientName)?.trim()?.toLowerCase();
       const matched = initName
-        ? (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === initName && c.clientSheetId) ||
-          (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === initName && c.clientSheetId)
+        ? (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === initName && c.clientId) ||
+          (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === initName && c.clientId)
         : null;
       const clientObj = matched || (typeof initialClient === "object" ? initialClient : (initName ? { clientName: initialClient.trim() } : null));
       setInvoicesClient(clientObj);
-      if (clientObj?.clientSheetId) {
+      if (clientObj?.clientId) {
         prevInitialClientRef.current = initialClient;
-        const triggerKey = `${initName}::${clientObj.clientSheetId}::${clientObj.masterSheetId || ""}`;
+        const triggerKey = `${initName}::${clientObj.clientId}`;
         if (lastTriggeredClientKeyRef.current !== triggerKey) {
           lastTriggeredClientKeyRef.current = triggerKey;
           loadInvoicesInbox(clientObj, false, false, Boolean(isModalOverlay));
@@ -242,7 +242,7 @@ export default function InvoicesView({
       setInvoicesJobs(null);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [managedClient, initialClient, allOutgoingsClients, clientsWithFlags, invoicesClient?.clientSheetId, invoicesJobs]);
+  }, [managedClient, initialClient, allOutgoingsClients, clientsWithFlags, invoicesClient?.clientId, invoicesJobs]);
 
   const viewMode = "modern";
   const [invoicesSubTab, setInvoicesSubTab] = useState(() => {
@@ -280,7 +280,7 @@ export default function InvoicesView({
     setInvoicesPlacing(null);
     setPlacementToast(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [invoicesClient?.clientSheetId]);
+  }, [invoicesClient?.clientId]);
 
   useEffect(() => {
     if (!placementToast) return;
@@ -333,8 +333,8 @@ export default function InvoicesView({
   };
 
   useFocusRevalidate({
-    enabled: Boolean(invoicesClient?.clientSheetId),
-    resetKey: `${invoicesClient?.clientSheetId || ""}_${invoicesShowAll ? "all" : "active"}`,
+    enabled: Boolean(invoicesClient?.clientId),
+    resetKey: `${invoicesClient?.clientId || ""}_${invoicesShowAll ? "all" : "active"}`,
     canRevalidate: () =>
       !invoicesJobsLoading &&
       !invoicesInboxLoading &&
@@ -346,7 +346,7 @@ export default function InvoicesView({
       !placeholderChoicePrompt &&
       !selectedJobForDetail,
     onRevalidate: () => {
-      if (invoicesClient?.clientSheetId) {
+      if (invoicesClient?.clientId) {
         loadInvoicesInbox(invoicesClient, true, true);
         loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
       }
@@ -664,19 +664,14 @@ export default function InvoicesView({
     setPlaceModalError("");
     setInvoicesSavingCell(savingKey);
 
-    const effectiveClientSheetId = invoicesClient?.clientSheetId ||
-      managedClient?.clientSheetId ||
-      initialClient?.clientSheetId ||
-      allClientsMap?.[invoicesClient?.clientName]?.clientSheetId ||
-      Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === (invoicesClient?.clientName || "").toLowerCase())?.clientSheetId;
-    const effectiveMasterSheetId = invoicesClient?.masterSheetId ||
-      managedClient?.masterSheetId ||
-      initialClient?.masterSheetId ||
-      allClientsMap?.[invoicesClient?.clientName]?.masterSheetId ||
-      Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === (invoicesClient?.clientName || "").toLowerCase())?.masterSheetId;
+    const effectiveClientId = invoicesClient?.clientId ||
+      managedClient?.clientId ||
+      initialClient?.clientId ||
+      allClientsMap?.[invoicesClient?.clientName]?.clientId ||
+      Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === (invoicesClient?.clientName || "").toLowerCase())?.clientId;
 
-    if (!effectiveClientSheetId) {
-      setPlaceModalError(isAdmin ? "Could not determine client spreadsheet for placing this invoice." : "Could not determine client workspace for placing this invoice.");
+    if (!effectiveClientId) {
+      setPlaceModalError("Could not determine client workspace for placing this invoice.");
       setInvoicesSavingCell(null);
       return;
     }
@@ -687,13 +682,12 @@ export default function InvoicesView({
     const isRetainerJob = String(job?.rows?.[0]?.projectRetainer || "").toLowerCase().includes("retainer");
 
     try {
+      const resolvedTenantName = invoicesClient?.clientName || invoicesClient?.name || managedClient?.clientName || "";
       const payload = {
         action: "assign_invoice_to_job",
         sessionId,
-        automationCommanderSheetId,
-        clientSheetId: effectiveClientSheetId,
-        clientName: invoicesClient?.clientName || invoicesClient?.name || managedClient?.clientName || "",
-        masterSheetId: effectiveMasterSheetId || "",
+        clientId: effectiveClientId,
+        clientName: resolvedTenantName,
         createNewRow: !!isNewRow,
         jobLastRow: isNewRow ? jobLastRow : undefined,
         rowNum: !isNewRow ? rowNum : undefined,
@@ -771,8 +765,8 @@ export default function InvoicesView({
         return { ...c, alertCounts: updatedCounts, flags: updatedFlags };
       }));
 
-      if (effectiveMasterSheetId) {
-        outgoingsPullPendingRef.current = effectiveMasterSheetId;
+      if (effectiveClientId) {
+        outgoingsPullPendingRef.current = { clientId: effectiveClientId, clientName: resolvedTenantName };
       }
 
       const placedEntries = Array.isArray(data.placed) && data.placed.length > 0
@@ -968,8 +962,8 @@ export default function InvoicesView({
       });
 
       // Invalidate cross-screen caches and run background silent sync
-      if (invoicesClient?.clientSheetId) {
-        invalidateCachedClientData?.(invoicesClient.clientSheetId);
+      if (invoicesClient?.clientId) {
+        invalidateCachedClientData?.(invoicesClient.clientId);
       }
       loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
     } catch (e) {
@@ -1069,16 +1063,20 @@ export default function InvoicesView({
           isAdmin={isAdmin}
           hasAccountingIntegration={hasAccountingIntegration}
           onClose={() => setInvoicesEditSlot(null)}
-          onMarkPullPending={(masterId) => outgoingsPullPendingRef.current = masterId}
+          onMarkPullPending={(pending) => {
+            outgoingsPullPendingRef.current = (pending && typeof pending === "object")
+              ? pending
+              : { clientId: pending || invoicesClient?.clientId || "", clientName: invoicesClient?.clientName || "" };
+          }}
           onInvoiceMoved={async () => {
-            if (invoicesClient?.clientSheetId) {
-              invalidateCachedClientData?.(invoicesClient.clientSheetId);
+            if (invoicesClient?.clientId) {
+              invalidateCachedClientData?.(invoicesClient.clientId);
             }
             await loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
           }}
           onInvoiceDeleted={() => {
-            if (invoicesClient?.clientSheetId) {
-              invalidateCachedClientData?.(invoicesClient.clientSheetId);
+            if (invoicesClient?.clientId) {
+              invalidateCachedClientData?.(invoicesClient.clientId);
               loadInvoicesInbox(invoicesClient, true, true);
               loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
             }
@@ -1176,8 +1174,8 @@ export default function InvoicesView({
           isAdmin={isAdmin}
           onClose={(saved) => {
             setSelectedJobForDetail(null);
-            if (saved && invoicesClient?.clientSheetId) {
-              invalidateCachedClientData?.(invoicesClient.clientSheetId);
+            if (saved && invoicesClient?.clientId) {
+              invalidateCachedClientData?.(invoicesClient.clientId);
               loadInvoicesInbox(invoicesClient, true, true);
               loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
             }
@@ -1246,13 +1244,17 @@ export default function InvoicesView({
               });
             }
             if (!info?.autoClosed) {
-              if (invoicesClient?.clientSheetId) {
-                invalidateCachedClientData?.(invoicesClient.clientSheetId);
+              if (invoicesClient?.clientId) {
+                invalidateCachedClientData?.(invoicesClient.clientId);
               }
               loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
             }
           }}
-          onMarkPullPending={(masterId) => (outgoingsPullPendingRef.current = masterId)}
+          onMarkPullPending={(pending) => {
+            outgoingsPullPendingRef.current = (pending && typeof pending === "object")
+              ? pending
+              : { clientId: pending || invoicesClient?.clientId || "", clientName: invoicesClient?.clientName || "" };
+          }}
         />
       )}
       {invoicesNewJob && (
@@ -1370,8 +1372,8 @@ export default function InvoicesView({
                 message: `Created job "${targetDesc}" and placed invoice #${invRef} (£${invAmt.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})`,
               });
             }
-            if (invoicesClient?.clientSheetId) {
-              invalidateCachedClientData?.(invoicesClient.clientSheetId);
+            if (invoicesClient?.clientId) {
+              invalidateCachedClientData?.(invoicesClient.clientId);
             }
             loadInvoicesJobs(invoicesClient, invoicesShowAll, true, true);
           }}
@@ -1548,8 +1550,8 @@ export default function InvoicesView({
             onSelectClient={(c) => {
               const targetName = String(c?.clientName || c?.name || "").trim().toLowerCase();
               const fullC =
-                (allOutgoingsClients || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientSheetId) ||
-                (clientsWithFlags || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientSheetId) ||
+                (allOutgoingsClients || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientId) ||
+                (clientsWithFlags || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientId) ||
                 c;
               prevInitialClientRef.current = fullC;
               setInvoicesClient(fullC);
@@ -1558,7 +1560,7 @@ export default function InvoicesView({
               setInvoicesJobsLoading(true);
               onSelectClient?.(fullC);
               setInvoicesShowAll(false);
-              if (fullC.clientSheetId) {
+              if (fullC.clientId) {
                 loadInvoicesInbox(fullC);
                 loadInvoicesJobs(fullC, false);
               }
@@ -2179,8 +2181,7 @@ export default function InvoicesView({
                                                         jobUuid: mrJob.jobUuid || jr.jobUuid || null,
                                                         rowNum: jr.rowNum,
                                                         tabName: "Confirmed",
-                                                        clientSheetId: invoicesClient?.clientSheetId,
-                                                        masterSheetId: invoicesClient?.masterSheetId,
+                                                        clientId: invoicesClient?.clientId,
                                                         clientName: invoicesClient?.clientName,
                                                         crmTool: invoicesClient?.crmTool,
                                                         crmDrives: invoicesClient?.crmDrives
@@ -2478,8 +2479,7 @@ export default function InvoicesView({
                                                     jobUuid: job.jobUuid || jr.jobUuid || null,
                                                     rowNum: jr.rowNum,
                                                     tabName: "Confirmed",
-                                                    clientSheetId: invoicesClient?.clientSheetId,
-                                                    masterSheetId: invoicesClient?.masterSheetId,
+                                                    clientId: invoicesClient?.clientId,
                                                     clientName: invoicesClient?.clientName,
                                                     crmTool: invoicesClient?.crmTool,
                                                     crmDrives: invoicesClient?.crmDrives
@@ -3083,8 +3083,7 @@ export default function InvoicesView({
                                             jobUuid: job.jobUuid || jr0?.jobUuid || null,
                                             rowNum: jr0?.rowNum,
                                             tabName: "Confirmed",
-                                            clientSheetId: invoicesClient?.clientSheetId,
-                                            masterSheetId: invoicesClient?.masterSheetId,
+                                            clientId: invoicesClient?.clientId,
                                             clientName: invoicesClient?.clientName,
                                             crmTool: invoicesClient?.crmTool,
                                             crmDrives: invoicesClient?.crmDrives,

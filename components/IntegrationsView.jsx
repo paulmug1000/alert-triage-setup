@@ -207,7 +207,7 @@ export default function IntegrationsView({
       const status = urlParams.get("status");
       const modalParam = urlParams.get("modal");
       const clientParam = urlParams.get("client");
-      const masterSheetIdParam = urlParams.get("masterSheetId");
+      const clientIdParam = urlParams.get("clientId");
       const errorMsg = urlParams.get("message") || urlParams.get("error");
       const tenant = urlParams.get("tenant") || urlParams.get("company") || urlParams.get("workspace") || urlParams.get("site") || urlParams.get("org") || urlParams.get("portal") || urlParams.get("account");
       const returnedUrl = urlParams.get("url") || "";
@@ -230,8 +230,8 @@ export default function IntegrationsView({
 
             // Immediately open modal with verified connected state from OAuth return
             const immediateClient = {
+              clientId: clientIdParam || "",
               clientName: clientParam,
-              masterSheetId: masterSheetIdParam || "",
               connectedAccount: accountEmail,
               autoOpenPicker: isPickerReturn,
               integrations: {
@@ -256,7 +256,10 @@ export default function IntegrationsView({
 
             // Sync with backend status and merge latest sheet config
             fetchAllStatus(true, true).then((clientsList) => {
-              const matched = (clientsList || []).find((c) => String(c.clientName || "").toLowerCase().trim() === target);
+              const matched = (clientsList || []).find((c) =>
+                (clientIdParam && c.clientId === clientIdParam) ||
+                String(c.clientName || "").toLowerCase().trim() === target
+              );
               if (matched) {
                 const mergedClient = {
                   ...matched,
@@ -307,6 +310,7 @@ export default function IntegrationsView({
         urlParams.delete("message");
         urlParams.delete("error");
         urlParams.delete("client");
+        urlParams.delete("clientId");
         urlParams.delete("masterSheetId");
         const newSearch = urlParams.toString();
         const newUrl = window.location.pathname + (newSearch ? `?${newSearch}` : "");
@@ -368,10 +372,9 @@ export default function IntegrationsView({
   const handleConnectXero = (client, mode = "advisor") => {
     setRedirectingKey(`${client.clientName}_xero`);
     const params = new URLSearchParams({
+      ...(client.clientId ? { clientId: client.clientId } : {}),
       clientKey: client.clientName,
       clientName: client.clientName,
-      masterSheetId: client.masterSheetId || "",
-      clientSheetId: client.clientSheetId || "",
       mode,
       redirectBack: `/pma?nav=integrations&client=${encodeURIComponent(client.clientName)}`
     });
@@ -398,8 +401,9 @@ export default function IntegrationsView({
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
+              ...(client.clientId ? { clientId: client.clientId } : {}),
               clientKey: client.clientName,
-              masterSheetId: client.masterSheetId
+              clientName: client.clientName
             })
           });
           const data = await res.json();
@@ -438,8 +442,9 @@ export default function IntegrationsView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(client.clientId ? { clientId: client.clientId } : {}),
           clientKey: client.clientName,
-          masterSheetId: client.masterSheetId,
+          clientName: client.clientName,
           tool: "xero",
           tenantId: tid,
           tenantName: targetName
@@ -465,10 +470,9 @@ export default function IntegrationsView({
   const handleConnectQB = (client) => {
     setRedirectingKey(`${client.clientName}_quickbooks`);
     const params = new URLSearchParams({
+      ...(client.clientId ? { clientId: client.clientId } : {}),
       clientKey: client.clientName,
       clientName: client.clientName,
-      masterSheetId: client.masterSheetId || "",
-      clientSheetId: client.clientSheetId || "",
       redirectBack: `/pma?nav=integrations&client=${encodeURIComponent(client.clientName)}`
     });
     window.location.href = `/api/integrations/quickbooks/connect?${params.toString()}`;
@@ -487,8 +491,9 @@ export default function IntegrationsView({
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
+              ...(client.clientId ? { clientId: client.clientId } : {}),
               clientKey: client.clientName,
-              masterSheetId: client.masterSheetId
+              clientName: client.clientName
             })
           });
           const data = await res.json();
@@ -521,10 +526,9 @@ export default function IntegrationsView({
     }
     setRedirectingKey(`${client.clientName}_${toolKey}`);
     const params = new URLSearchParams({
+      ...(client.clientId ? { clientId: client.clientId } : {}),
       clientKey: client.clientName,
       clientName: client.clientName,
-      masterSheetId: client.masterSheetId || "",
-      clientSheetId: client.clientSheetId || "",
       redirectBack: `/pma?nav=integrations&client=${encodeURIComponent(client.clientName)}`
     });
     window.location.href = `/api/integrations/${toolKey}/connect?${params.toString()}`;
@@ -555,8 +559,9 @@ export default function IntegrationsView({
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
+              ...(client.clientId ? { clientId: client.clientId } : {}),
               clientKey: client.clientName,
-              masterSheetId: client.masterSheetId
+              clientName: client.clientName
             })
           });
           const data = await res.json();
@@ -588,8 +593,8 @@ export default function IntegrationsView({
         clientKey: client.clientName,
         verify: "true"
       });
-      if (client.masterSheetId) {
-        q.set("spreadsheetId", client.masterSheetId);
+      if (client.clientId) {
+        q.set("clientId", client.clientId);
       }
       const res = await fetch(`/api/integrations/token?${q.toString()}`);
       const rawText = await res.text();
@@ -618,8 +623,8 @@ export default function IntegrationsView({
     setSourceResultsMap((m) => ({ ...m, [testKey]: null }));
     try {
       const q = new URLSearchParams({
+        ...(client.clientId ? { clientId: client.clientId } : {}),
         clientKey: client.clientName,
-        masterSheetId: client.masterSheetId || "",
         tool: toolName || "",
         category: String(category).toLowerCase()
       });
@@ -681,7 +686,7 @@ export default function IntegrationsView({
                 clientKey: client.clientName,
                 verify: "true"
               });
-              if (client.masterSheetId) q.set("spreadsheetId", client.masterSheetId);
+              if (client.clientId) q.set("clientId", client.clientId);
               const res = await fetch(`/api/integrations/token?${q.toString()}`);
               const data = await res.json();
               setBrokerResultsMap((m) => ({ ...m, [testKey]: data }));
@@ -735,8 +740,8 @@ export default function IntegrationsView({
       const matchName = c.clientName?.toLowerCase().includes(term);
       const matchAcc = c.accountingTool?.toLowerCase().includes(term);
       const matchCrm = c.crmTool?.toLowerCase().includes(term);
-      const matchSheet = c.masterSheetId?.toLowerCase().includes(term);
-      return matchName || matchAcc || matchCrm || matchSheet;
+      const matchId = c.clientId?.toLowerCase().includes(term);
+      return matchName || matchAcc || matchCrm || matchId;
     });
   }, [clientsData, searchTerm, managedClient]);
 
@@ -1214,9 +1219,9 @@ export default function IntegrationsView({
                         </span>
                       )}
 
-                      {isAdmin && client.masterSheetId && (
+                      {isAdmin && client.clientId && (
                         <span
-                          title={`Master Sheet ID: ${client.masterSheetId}`}
+                          title={`Client ID: ${client.clientId}`}
                           style={{
                             fontSize: "10.5px",
                             fontFamily: "monospace",
@@ -1227,7 +1232,7 @@ export default function IntegrationsView({
                             border: "1px solid #e2e8f0"
                           }}
                         >
-                          {client.masterSheetId.slice(0, 5)}...{client.masterSheetId.slice(-4)}
+                          {client.clientId.slice(0, 8)}
                         </span>
                       )}
                     </div>
@@ -1535,9 +1540,8 @@ export default function IntegrationsView({
           isOpen={Boolean(googleSheetModalClient)}
           onClose={() => setGoogleSheetModalClient(null)}
           client={googleSheetModalClient}
+          clientId={googleSheetModalClient.clientId || ""}
           clientName={googleSheetModalClient.clientName}
-          masterSheetId={googleSheetModalClient.masterSheetId}
-          clientSheetId={googleSheetModalClient.clientSheetId}
           currentConfig={googleSheetModalClient.integrations?.googlesheet}
           connectedAccount={googleSheetModalClient.connectedAccount || ""}
           autoOpenPicker={Boolean(googleSheetModalClient.autoOpenPicker)}
@@ -1558,9 +1562,8 @@ export default function IntegrationsView({
           isOpen={Boolean(excelModalClient)}
           onClose={() => setExcelModalClient(null)}
           client={excelModalClient}
+          pulseClientId={excelModalClient.clientId || ""}
           clientName={excelModalClient.clientName}
-          masterSheetId={excelModalClient.masterSheetId}
-          clientSheetId={excelModalClient.clientSheetId}
           currentConfig={excelModalClient.integrations?.excel}
           redirectBack="/pma?nav=integrations"
           onSuccess={async () => {

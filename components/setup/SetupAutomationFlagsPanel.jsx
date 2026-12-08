@@ -3,9 +3,8 @@ import Spinner from "../Spinner";
 import AutomationSettingsPanel from "../AutomationSettingsPanel";
 
 export default function SetupAutomationFlagsPanel({
+  clientId = "",
   clientName,
-  masterSheetId,
-  clientSheetId,
   isAdmin = false,
   onSaved,
 }) {
@@ -15,15 +14,14 @@ export default function SetupAutomationFlagsPanel({
   const [automation, setAutomation] = useState(null);
 
   useEffect(() => {
-    if (!isAdmin || !clientName || !masterSheetId) return;
+    if (!isAdmin || (!clientName && !clientId)) return;
     let active = true;
     setLoading(true);
     setFeedback(null);
 
     const qs = new URLSearchParams({
       clientName,
-      masterSheetId,
-      clientSheetId: clientSheetId || "",
+      ...(clientId ? { clientId } : {}),
       bypassCache: "true",
     });
 
@@ -49,7 +47,7 @@ export default function SetupAutomationFlagsPanel({
     return () => {
       active = false;
     };
-  }, [clientName, masterSheetId, clientSheetId, isAdmin]);
+  }, [clientId, clientName, isAdmin]);
 
   if (!isAdmin) {
     return (
@@ -60,7 +58,7 @@ export default function SetupAutomationFlagsPanel({
   }
 
   const handleSave = async () => {
-    if (!automation || !clientName || !masterSheetId) return;
+    if (!automation || (!clientName && !clientId)) return;
     setSaving(true);
     setFeedback(null);
     try {
@@ -68,9 +66,8 @@ export default function SetupAutomationFlagsPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
-          clientSheetId: clientSheetId || "",
           settings: { automation },
         }),
       });

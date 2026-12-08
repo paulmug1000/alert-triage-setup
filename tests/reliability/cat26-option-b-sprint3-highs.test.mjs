@@ -236,7 +236,7 @@ test("FE-W-H1..H5: JobsView move check, retry-loop guards, recon error card, Out
   const outView = readRel("components/OutgoingsView.jsx");
   assert.ok(outView.includes("const prevInbox = outgoingsInbox"), "OutgoingsView snapshots inbox for rollback");
   assert.ok(outView.includes("setOutgoingsInbox(prevInbox)"), "OutgoingsView rolls back inbox on placement error");
-  assert.ok(!outView.includes("client.clientSheetId)") || outView.includes("targetClientSheetId"), "updateCellsBatch uses targetClientSheetId instead of undefined client");
+  assert.ok(!outView.includes("client.clientSheetId)") && (outView.includes("targetClientId") || outView.includes("targetClientSheetId")), "updateCellsBatch uses targetClientId instead of undefined client");
 
   const triage = readRel("pages/triage.jsx");
   assert.ok(triage.includes("resolveFullClient({ clientName: clientName.trim() })"), "handleNavBudget resolves full client object");

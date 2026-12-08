@@ -323,7 +323,7 @@ export default function OutgoingsView({
   const isAdmin = propIsAdmin || (!auth.user?.isReadOnly && !!(auth.user?.isAdmin || auth.user?.role === "Admin"));
 
   const {
-    automationCommanderSheetId, assignedAppIds, assignedByClient,
+    assignedAppIds, assignedByClient,
     setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, addAssignedAppId, removeAssignedAppId,
     invalidateCachedClientData,
   } = useAppGlobals();
@@ -468,7 +468,7 @@ export default function OutgoingsView({
     directCostsSavingCell, setDirectCostsSavingCell,
     outgoingsError,
     loadOutgoings, loadDirectCostsJobs
-  } = useOutgoings(assignedAppIds, assignedByClient, setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, automationCommanderSheetId, managedClient || initialClient);
+  } = useOutgoings(assignedAppIds, assignedByClient, setAssignedByClient, setAssignedAppIds, outgoingsPullPendingRef, managedClient || initialClient);
 
   const prevInitialClientRef = React.useRef(null);
   const prevManagedClientRef = React.useRef(null);
@@ -477,32 +477,32 @@ export default function OutgoingsView({
   useEffect(() => {
     if (managedClient) {
       const currentName = managedClient.clientName?.toLowerCase();
-      const hasFullClient = Boolean(outgoingsClient?.clientSheetId && outgoingsData);
-      const clientWithSheet =
-        (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientSheetId) ||
-        (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientSheetId) ||
-        (managedClient.clientSheetId ? managedClient : null);
-      if (prevManagedClientRef.current !== currentName || (!hasFullClient && clientWithSheet)) {
-        const clientObj = clientWithSheet || (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName) || managedClient;
-        if (clientObj?.clientSheetId) {
+      const hasFullClient = Boolean(outgoingsClient?.clientId && outgoingsData);
+      const clientWithId =
+        (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientId) ||
+        (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientId) ||
+        (managedClient.clientId ? managedClient : null);
+      if (prevManagedClientRef.current !== currentName || (!hasFullClient && clientWithId)) {
+        const clientObj = clientWithId || (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName) || managedClient;
+        if (clientObj?.clientId) {
           prevManagedClientRef.current = currentName;
-          const triggerKey = `${currentName}::${clientObj.clientSheetId}::${clientObj.masterSheetId || ""}`;
+          const triggerKey = `${currentName}::${clientObj.clientId}`;
           if (lastTriggeredClientKeyRef.current !== triggerKey) {
             lastTriggeredClientKeyRef.current = triggerKey;
             loadOutgoings(clientObj, false, false, Boolean(isModalOverlay));
           }
         }
       }
-    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!outgoingsClient?.clientSheetId && initialClient?.clientSheetId))) {
+    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!outgoingsClient?.clientId && initialClient?.clientId))) {
       const initName = (typeof initialClient === "string" ? initialClient : initialClient?.clientName)?.trim()?.toLowerCase();
       const matched = initName
-        ? (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === initName && c.clientSheetId) ||
-          (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === initName && c.clientSheetId)
+        ? (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === initName && c.clientId) ||
+          (clientsWithFlags || []).find(c => c.clientName?.toLowerCase() === initName && c.clientId)
         : null;
       const clientObj = matched || (typeof initialClient === "object" ? initialClient : (initName ? { clientName: initialClient.trim() } : null));
-      if (clientObj?.clientSheetId) {
+      if (clientObj?.clientId) {
         prevInitialClientRef.current = initialClient;
-        const triggerKey = `${initName}::${clientObj.clientSheetId}::${clientObj.masterSheetId || ""}`;
+        const triggerKey = `${initName}::${clientObj.clientId}`;
         if (lastTriggeredClientKeyRef.current !== triggerKey) {
           lastTriggeredClientKeyRef.current = triggerKey;
           loadOutgoings(clientObj, false, false, Boolean(isModalOverlay));
@@ -519,7 +519,7 @@ export default function OutgoingsView({
       if (typeof clearInboxSelection === "function") clearInboxSelection();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [managedClient, initialClient, allOutgoingsClients, clientsWithFlags, outgoingsClient?.clientSheetId, outgoingsData]);
+  }, [managedClient, initialClient, allOutgoingsClients, clientsWithFlags, outgoingsClient?.clientId, outgoingsData]);
 
   const effectiveClientObj = outgoingsClient || (managedClient?.clientName ? (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === managedClient.clientName.toLowerCase()) || managedClient : null) || initialClient;
   const resolvedClientForVendor = React.useMemo(() => {
@@ -530,12 +530,11 @@ export default function OutgoingsView({
     return {
       ...(fromAll || {}),
       ...base,
-      clientSheetId: base.clientSheetId || fromAll?.clientSheetId || "",
-      masterSheetId: base.masterSheetId || fromAll?.masterSheetId || "",
+      clientId: base.clientId || fromAll?.clientId || "",
       clientName: base.clientName || fromAll?.clientName || base.name || "",
     };
   }, [effectiveClientObj, outgoingsClient, managedClient, initialClient, allOutgoingsClients]);
-  const effectiveSheetId = outgoingsClient?.clientSheetId || managedClient?.clientSheetId || (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === (outgoingsClient?.clientName || managedClient?.clientName)?.toLowerCase())?.clientSheetId;
+  const effectiveClientId = outgoingsClient?.clientId || managedClient?.clientId || (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === (outgoingsClient?.clientName || managedClient?.clientName)?.toLowerCase())?.clientId;
   const effectiveClientName = outgoingsClient?.clientName || managedClient?.clientName || "";
   const clientDirectCostsMode = outgoingsData?.directCostsMode || effectiveClientObj?.directCostsMode || "Contractors";
   const isPassThroughClient = clientDirectCostsMode === "Pass-through";
@@ -809,11 +808,11 @@ export default function OutgoingsView({
   ]);
 
   useEffect(() => {
-    if (outgoingsClient?.clientSheetId && !directCostsJobs && !directCostsLoading && (effectiveSubTab === "directCosts" || outgoingsData)) {
+    if (outgoingsClient?.clientId && !directCostsJobs && !directCostsLoading && (effectiveSubTab === "directCosts" || outgoingsData)) {
       loadDirectCostsJobs(outgoingsClient, directCostsShowAll);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [effectiveSubTab, outgoingsClient?.clientSheetId, outgoingsData, directCostsJobs, directCostsLoading, directCostsShowAll, loadDirectCostsJobs]);
+  }, [effectiveSubTab, outgoingsClient?.clientId, outgoingsData, directCostsJobs, directCostsLoading, directCostsShowAll, loadDirectCostsJobs]);
 
   const toggleInboxSelection = (exp) => {
     const next = new Set(selectedInboxAppIds);
@@ -862,10 +861,8 @@ export default function OutgoingsView({
         body: JSON.stringify({
           action: "assign_expense_to_job",
           sessionId,
-          automationCommanderSheetId,
-          clientSheetId: outgoingsClient?.clientSheetId,
+          clientId: outgoingsClient?.clientId || "",
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
-          masterSheetId: outgoingsClient?.masterSheetId || "",
           createNewRow: !!createNewRow,
           rowNum: !createNewRow ? rowNum : undefined,
           slotNum: !createNewRow ? slotNum : undefined,
@@ -892,8 +889,8 @@ export default function OutgoingsView({
       setOutgoingsPlacing(null);
       outgoingsPlacingRef.current = null;
 
-      if (outgoingsClient?.masterSheetId) {
-        outgoingsPullPendingRef.current = { clientSheetId: outgoingsClient.clientSheetId, masterSheetId: outgoingsClient.masterSheetId };
+      if (outgoingsClient?.clientId) {
+        outgoingsPullPendingRef.current = { clientId: outgoingsClient.clientId, clientName: outgoingsClient.clientName };
       }
       if (data.placed && Array.isArray(data.placed)) {
         const placeholderUpdates = Array.isArray(data.placeholderAdjustment?.slotUpdates)
@@ -918,9 +915,9 @@ export default function OutgoingsView({
             : `Placed ${toPlace.length} direct costs on ${targetDesc}`,
         });
         const clientToReload = effectiveClientObj || outgoingsClient;
-        if (clientToReload?.clientSheetId && typeof invalidateCachedClientData === "function") {
-          invalidateCachedClientData(clientToReload.clientSheetId, "direct_costs_jobs_active");
-          invalidateCachedClientData(clientToReload.clientSheetId, "direct_costs_jobs_all");
+        if (clientToReload?.clientId && typeof invalidateCachedClientData === "function") {
+          invalidateCachedClientData(clientToReload.clientId, "direct_costs_jobs_active");
+          invalidateCachedClientData(clientToReload.clientId, "direct_costs_jobs_all");
         }
         if (clientToReload) {
           loadDirectCostsJobs(clientToReload, directCostsShowAll, true);
@@ -1053,11 +1050,9 @@ export default function OutgoingsView({
         body: JSON.stringify({
           action: "update_outgoing_note",
           sessionId,
-          automationCommanderSheetId,
-          clientSheetId: outgoingsClient?.clientSheetId,
+          clientId: outgoingsClient?.clientId || "",
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
           contractorName: contractor?.name || "",
-          masterSheetId: outgoingsClient?.masterSheetId || "",
           sheetRow: contractor.sheetRow,
           colLetter,
           blocks: newBlocks,
@@ -1068,7 +1063,7 @@ export default function OutgoingsView({
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || (isAdmin ? `Failed to update cell (HTTP ${res.status})` : `Failed to update amount (HTTP ${res.status})`));
       }
-      invalidateCachedClientData(outgoingsClient?.clientSheetId, "outgoings");
+      invalidateCachedClientData(outgoingsClient?.clientId, "outgoings");
       if (data.updatedCosCell) {
         setOutgoingsData(prev => {
           if (!prev?.makingUpCos) return prev;
@@ -1088,8 +1083,8 @@ export default function OutgoingsView({
           };
         });
       }
-      if (outgoingsClient?.masterSheetId) {
-        outgoingsPullPendingRef.current = { clientSheetId: outgoingsClient.clientSheetId, masterSheetId: outgoingsClient.masterSheetId };
+      if (outgoingsClient?.clientId) {
+        outgoingsPullPendingRef.current = { clientId: outgoingsClient.clientId, clientName: outgoingsClient.clientName };
       }
       return true;
     } catch (e) {
@@ -1106,7 +1101,7 @@ export default function OutgoingsView({
 
   const updateCellsBatch = async (contractor, cellUpdates = []) => {
     if (!contractor || !Array.isArray(cellUpdates) || cellUpdates.length === 0) return true;
-    const targetClientSheetId = outgoingsClient?.clientSheetId;
+    const targetClientId = outgoingsClient?.clientId;
     const prevContractors = outgoingsData?.contractors;
     const normalized = cellUpdates.map(u => {
       const existingTopNote = contractor.cells?.[u.colLetter]?.topNote || "";
@@ -1143,10 +1138,8 @@ export default function OutgoingsView({
         body: JSON.stringify({
           action: "update_outgoing_notes_batch",
           sessionId,
-          automationCommanderSheetId,
-          clientSheetId: outgoingsClient?.clientSheetId,
+          clientId: targetClientId || "",
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
-          masterSheetId: outgoingsClient?.masterSheetId || "",
           updates: normalized.map(u => ({
             sheetRow: contractor.sheetRow,
             colLetter: u.colLetter,
@@ -1160,8 +1153,8 @@ export default function OutgoingsView({
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || (isAdmin ? `Failed to update contractor cells (HTTP ${res.status})` : `Failed to update contractor amounts (HTTP ${res.status})`));
       }
-      invalidateCachedClientData(targetClientSheetId, "outgoings");
-      if (data.updatedCosCells && Object.keys(data.updatedCosCells).length > 0 && outgoingsClientRef.current?.clientSheetId === targetClientSheetId) {
+      invalidateCachedClientData(targetClientId, "outgoings");
+      if (data.updatedCosCells && Object.keys(data.updatedCosCells).length > 0 && outgoingsClientRef.current?.clientId === targetClientId) {
         setOutgoingsData(prev => {
           if (!prev?.makingUpCos) return prev;
           const nextCells = { ...prev.makingUpCos.cells };
@@ -1181,8 +1174,8 @@ export default function OutgoingsView({
           };
         });
       }
-      if (outgoingsClient?.masterSheetId) {
-        outgoingsPullPendingRef.current = { clientSheetId: outgoingsClient.clientSheetId, masterSheetId: outgoingsClient.masterSheetId };
+      if (outgoingsClient?.clientId) {
+        outgoingsPullPendingRef.current = { clientId: outgoingsClient.clientId, clientName: outgoingsClient.clientName };
       }
       return true;
     } catch (e) {
@@ -1279,9 +1272,8 @@ export default function OutgoingsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "set_making_up_cos_zero",
-          clientSheetId: outgoingsClient?.clientSheetId,
+          clientId: outgoingsClient?.clientId || "",
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
-          automationCommanderSheetId,
           colLetter,
           zero: newZeroState,
         }),
@@ -1310,8 +1302,8 @@ export default function OutgoingsView({
             }
           };
         });
-        if (typeof invalidateCachedClientData === "function" && outgoingsClient?.clientSheetId) {
-          invalidateCachedClientData(outgoingsClient.clientSheetId, "outgoings");
+        if (typeof invalidateCachedClientData === "function" && outgoingsClient?.clientId) {
+          invalidateCachedClientData(outgoingsClient.clientId, "outgoings");
         }
       } else {
         console.error("Failed to update Making up Cos:", data?.error);
@@ -1356,9 +1348,8 @@ export default function OutgoingsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "set_making_up_cos_target",
-          clientSheetId: outgoingsClient?.clientSheetId,
+          clientId: outgoingsClient?.clientId || "",
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
-          automationCommanderSheetId,
           targetPct: cleanNum,
         }),
       });
@@ -1368,8 +1359,8 @@ export default function OutgoingsView({
           ...prev,
           makingUpCos: data.makingUpCos,
         }));
-        if (typeof invalidateCachedClientData === "function" && outgoingsClient?.clientSheetId) {
-          invalidateCachedClientData(outgoingsClient.clientSheetId, "outgoings");
+        if (typeof invalidateCachedClientData === "function" && outgoingsClient?.clientId) {
+          invalidateCachedClientData(outgoingsClient.clientId, "outgoings");
         }
       } else {
         console.error("Failed to save Making up CoS target:", data?.error);
@@ -1483,7 +1474,7 @@ export default function OutgoingsView({
     );
     observer.observe(el);
     return () => observer.disconnect();
-  }, [noClient, displayedInbox.length, effectiveSubTab, outgoingsClient?.clientSheetId]);
+  }, [noClient, displayedInbox.length, effectiveSubTab, outgoingsClient?.clientId]);
 
   // Close grid shortcuts popover on outside click, Escape, scroll, or resize
   useEffect(() => {
@@ -1561,7 +1552,7 @@ export default function OutgoingsView({
       clearTimeout(contractorSaveTimeoutRef.current);
       contractorSaveTimeoutRef.current = null;
     }
-  }, [outgoingsClient?.clientSheetId]);
+  }, [outgoingsClient?.clientId]);
 
   useEffect(() => {
     return () => {
@@ -1583,7 +1574,7 @@ export default function OutgoingsView({
 
   const triggerContractorBatchSave = useCallback(async () => {
     const client = outgoingsClientRef.current;
-    if (!client?.clientSheetId) return;
+    if (!client?.clientId) return;
 
     const entries = Array.from(pendingContractorUpdatesRef.current.entries());
     if (entries.length === 0) return;
@@ -1596,10 +1587,8 @@ export default function OutgoingsView({
         body: JSON.stringify({
           action: "update_outgoing_notes_batch",
           sessionId,
-          automationCommanderSheetId,
-          clientSheetId: client.clientSheetId,
+          clientId: client.clientId,
           clientName: client.clientName || client.name || "",
-          masterSheetId: client.masterSheetId || "",
           updates: entries.map(([, v]) => v),
         }),
       });
@@ -1607,7 +1596,7 @@ export default function OutgoingsView({
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || (isAdmin ? `Failed to update contractor cells (HTTP ${res.status})` : `Failed to update contractor amounts (HTTP ${res.status})`));
       }
-      invalidateCachedClientData(client.clientSheetId, "outgoings");
+      invalidateCachedClientData(client.clientId, "outgoings");
 
       entries.forEach(([k, sentItem]) => {
         if (pendingContractorUpdatesRef.current.get(k) === sentItem) {
@@ -1615,7 +1604,7 @@ export default function OutgoingsView({
         }
       });
 
-      if (data.updatedCosCells && Object.keys(data.updatedCosCells).length > 0 && outgoingsClientRef.current?.clientSheetId === client.clientSheetId) {
+      if (data.updatedCosCells && Object.keys(data.updatedCosCells).length > 0 && outgoingsClientRef.current?.clientId === client.clientId) {
         setOutgoingsData(prev => {
           if (!prev?.makingUpCos) return prev;
           const nextCells = { ...prev.makingUpCos.cells };
@@ -1636,11 +1625,11 @@ export default function OutgoingsView({
         });
       }
 
-      if (client.masterSheetId) {
-        outgoingsPullPendingRef.current = { clientSheetId: client.clientSheetId, masterSheetId: client.masterSheetId };
+      if (client.clientId) {
+        outgoingsPullPendingRef.current = { clientId: client.clientId, clientName: client.clientName };
       }
       if (typeof invalidateCachedClientData === "function") {
-        invalidateCachedClientData(client.clientSheetId, "outgoings");
+        invalidateCachedClientData(client.clientId, "outgoings");
       }
 
       if (pendingContractorUpdatesRef.current.size > 0) {
@@ -1659,7 +1648,7 @@ export default function OutgoingsView({
         message: err?.message || "Failed to save contractor changes. Click Retry save to try again.",
       });
     }
-  }, [sessionId, automationCommanderSheetId, outgoingsPullPendingRef, invalidateCachedClientData, setOutgoingsData, isAdmin]);
+  }, [sessionId, outgoingsPullPendingRef, invalidateCachedClientData, setOutgoingsData, isAdmin]);
 
   const queueContractorBatchSave = useCallback((updates = [], immediate = false) => {
     if (!updates.length) return;
@@ -2445,8 +2434,8 @@ export default function OutgoingsView({
   };
 
   useFocusRevalidate({
-    enabled: Boolean(outgoingsClient?.clientSheetId),
-    resetKey: `${outgoingsClient?.clientSheetId || ""}_${effectiveSubTab}_${directCostsShowAll ? "all" : "active"}`,
+    enabled: Boolean(outgoingsClient?.clientId),
+    resetKey: `${outgoingsClient?.clientId || ""}_${effectiveSubTab}_${directCostsShowAll ? "all" : "active"}`,
     canRevalidate: () =>
       !outgoingsLoading &&
       !outgoingsInboxLoading &&
@@ -2475,7 +2464,7 @@ export default function OutgoingsView({
       !viewingExpenseDetails,
     onRevalidate: () => {
       const client = outgoingsClientRef.current;
-      if (!client?.clientSheetId) return;
+      if (!client?.clientId) return;
       loadOutgoings(client, true, true);
       if (effectiveSubTab === "directCosts") {
         loadDirectCostsJobs(client, directCostsShowAll, true, true);
@@ -2542,13 +2531,17 @@ export default function OutgoingsView({
           availableJobs={directCostsShowAll ? (directCostsJobs || []) : undefined}
           isAdmin={isAdmin}
           onClose={() => setDirectCostsEditSlot(null)}
-          onMarkPullPending={(masterId) => outgoingsPullPendingRef.current = masterId}
+          onMarkPullPending={(pending) => {
+            outgoingsPullPendingRef.current = (pending && typeof pending === "object")
+              ? pending
+              : { clientId: pending || effectiveClientId || "", clientName: effectiveClientName || "" };
+          }}
           onExpenseMoved={async () => {
-            if (effectiveSheetId) invalidateCachedClientData?.(effectiveSheetId);
+            if (effectiveClientId) invalidateCachedClientData?.(effectiveClientId);
             await loadDirectCostsJobs(effectiveClientObj, directCostsShowAll, true);
           }}
           onExpenseDeleted={async () => {
-            if (effectiveSheetId) invalidateCachedClientData?.(effectiveSheetId);
+            if (effectiveClientId) invalidateCachedClientData?.(effectiveClientId);
             await Promise.all([
               loadDirectCostsJobs(effectiveClientObj, directCostsShowAll, true),
               loadOutgoings(effectiveClientObj, true),
@@ -2582,8 +2575,8 @@ export default function OutgoingsView({
           isAdmin={isAdmin}
           onClose={(saved) => {
             setSelectedJobForDetail(null);
-            if (saved && effectiveSheetId) {
-              invalidateCachedClientData?.(effectiveSheetId);
+            if (saved && effectiveClientId) {
+              invalidateCachedClientData?.(effectiveClientId);
               loadDirectCostsJobs(effectiveClientObj, directCostsShowAll, true);
               loadOutgoings(effectiveClientObj, true);
             }
@@ -2638,14 +2631,18 @@ export default function OutgoingsView({
               });
             }
             if (!info?.autoClosed) {
-              if (effectiveSheetId) {
-                invalidateCachedClientData?.(effectiveSheetId);
+              if (effectiveClientId) {
+                invalidateCachedClientData?.(effectiveClientId);
               }
               loadDirectCostsJobs(effectiveClientObj, directCostsShowAll, true);
               loadOutgoings(effectiveClientObj, true);
             }
           }}
-          onMarkPullPending={(masterId) => (outgoingsPullPendingRef.current = masterId)}
+          onMarkPullPending={(pending) => {
+            outgoingsPullPendingRef.current = (pending && typeof pending === "object")
+              ? pending
+              : { clientId: pending || effectiveClientId || "", clientName: effectiveClientName || "" };
+          }}
         />
       )}
       {outgoingsEstimate && (
@@ -2677,9 +2674,9 @@ export default function OutgoingsView({
               setContractorSearch(newVendor.name);
             }
             const clientToReload = resolvedClientForVendor || effectiveClientObj || outgoingsClient;
-            if (clientToReload?.clientSheetId && typeof invalidateCachedClientData === "function") {
-              invalidateCachedClientData(clientToReload.clientSheetId, "outgoings");
-              invalidateCachedClientData(clientToReload.clientSheetId, "outgoings_inbox");
+            if (clientToReload?.clientId && typeof invalidateCachedClientData === "function") {
+              invalidateCachedClientData(clientToReload.clientId, "outgoings");
+              invalidateCachedClientData(clientToReload.clientId, "outgoings_inbox");
             }
             if (clientToReload) {
               loadOutgoings(clientToReload, true);
@@ -2714,8 +2711,8 @@ export default function OutgoingsView({
               });
             }
             const clientToReload = resolvedClientForVendor || effectiveClientObj || outgoingsClient;
-            if (clientToReload?.clientSheetId && typeof invalidateCachedClientData === "function") {
-              invalidateCachedClientData(clientToReload.clientSheetId, "outgoings");
+            if (clientToReload?.clientId && typeof invalidateCachedClientData === "function") {
+              invalidateCachedClientData(clientToReload.clientId, "outgoings");
             }
           }}
         />
@@ -3329,8 +3326,8 @@ export default function OutgoingsView({
             onSelectClient={(c) => {
               const targetName = String(c?.clientName || c?.name || "").trim().toLowerCase();
               const fullC =
-                (allOutgoingsClients || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientSheetId) ||
-                (clientsWithFlags || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientSheetId) ||
+                (allOutgoingsClients || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientId) ||
+                (clientsWithFlags || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientId) ||
                 c;
               prevInitialClientRef.current = fullC;
               setOutgoingsClient(fullC);
@@ -3339,7 +3336,7 @@ export default function OutgoingsView({
               setOutgoingsLoading(true);
               setOutgoingsInboxLoading(true);
               onSelectClient?.(fullC);
-              if (fullC.clientSheetId) {
+              if (fullC.clientId) {
                 loadOutgoings(fullC);
               }
             }}
@@ -3563,7 +3560,7 @@ export default function OutgoingsView({
             <button
               type="button"
               onClick={() => {
-                if (effectiveClientObj?.clientSheetId) {
+                if (effectiveClientObj?.clientId) {
                   loadOutgoings(effectiveClientObj, true);
                 }
               }}
@@ -5130,8 +5127,7 @@ export default function OutgoingsView({
                                                   jobUuid: mrJob.jobUuid || jr.jobUuid || null,
                                                   rowNum: jr.rowNum,
                                                   tabName: "Confirmed",
-                                                  clientSheetId: effectiveSheetId,
-                                                  masterSheetId: effectiveClientObj?.masterSheetId,
+                                                  clientId: effectiveClientId,
                                                   clientName: effectiveClientName,
                                                   crmTool: effectiveClientObj?.crmTool,
                                                   crmDrives: effectiveClientObj?.crmDrives
@@ -5366,8 +5362,7 @@ export default function OutgoingsView({
                                           jobUuid: job.jobUuid || jr.jobUuid || null,
                                           rowNum: jr.rowNum,
                                           tabName: "Confirmed",
-                                          clientSheetId: effectiveSheetId,
-                                          masterSheetId: effectiveClientObj?.masterSheetId,
+                                          clientId: effectiveClientId,
                                           clientName: effectiveClientName,
                                           crmTool: effectiveClientObj?.crmTool,
                                           crmDrives: effectiveClientObj?.crmDrives

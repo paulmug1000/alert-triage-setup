@@ -2,8 +2,8 @@ import React, { useState, useEffect } from "react";
 import Spinner from "../Spinner";
 
 export default function CrmMappingSuggestionModal({
+  clientId = "",
   clientName,
-  masterSheetId,
   isOpen,
   onClose,
   onApplied,
@@ -44,7 +44,7 @@ export default function CrmMappingSuggestionModal({
     let isMounted = true;
     setLoading(true);
 
-    fetch(`/api/setup/suggest-crm-mappings?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(masterSheetId || "")}`)
+    fetch(`/api/setup/suggest-crm-mappings?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`)
       .then(res => res.json())
       .then(result => {
         if (!isMounted) return;
@@ -76,7 +76,7 @@ export default function CrmMappingSuggestionModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, clientName, masterSheetId]);
+  }, [isOpen, clientId, clientName]);
 
   if (!isOpen) return null;
 
@@ -101,8 +101,8 @@ export default function CrmMappingSuggestionModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           fieldMappings,
           jobDefinitions: {
             confirmedLikelihood,

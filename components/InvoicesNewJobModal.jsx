@@ -103,16 +103,14 @@ export default function InvoicesNewJobModal({
     }
     let isMounted = true;
     const fetchDefaultDays = async () => {
-      if (!invoicesClient?.clientId && !invoicesClient?.clientSheetId && !invoicesClient?.masterSheetId) return;
+      if (!invoicesClient?.clientId) return;
       try {
         const res = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "get_default_days_to_pay",
-            ...(invoicesClient?.clientId ? { clientId: invoicesClient.clientId } : {}),
-            clientSheetId: invoicesClient?.clientSheetId,
-            masterSheetId: invoicesClient?.masterSheetId,
+            clientId: invoicesClient.clientId,
             clientName: invoicesClient?.clientName || invoicesClient?.name || "",
           }),
         });
@@ -171,8 +169,6 @@ export default function InvoicesNewJobModal({
         body: JSON.stringify({
           ...(surface === "portal" ? {} : { action: "create_job_from_invoice" }),
           ...(invoicesClient?.clientId ? { clientId: invoicesClient.clientId } : {}),
-          clientSheetId: invoicesClient?.clientSheetId,
-          masterSheetId: invoicesClient?.masterSheetId,
           clientName: invoicesClient?.clientName || invoicesClient?.name || "",
           jobName: jobName.trim(), projectCode: projectCode.trim(),
           revenue: parseFloat(revenue) || 0, directCosts: parseFloat(directCosts) || 0,
@@ -187,7 +183,6 @@ export default function InvoicesNewJobModal({
             ofWhichRechgd: hasRechargedExpenses && rechNum > 0 ? rechNum : "",
             costMonth: hasRechargedExpenses && rechNum > 0 ? String(costMonth || "").trim() : "",
           },
-          automationCommanderSheetId: invoicesClient?.automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -198,8 +193,8 @@ export default function InvoicesNewJobModal({
         return;
       }
 
-      if (invoicesClient?.masterSheetId) {
-        onMarkPullPending(invoicesClient.masterSheetId);
+      if (invoicesClient?.clientId) {
+        onMarkPullPending(invoicesClient.clientId);
       }
 
       const createdJobSummary = {

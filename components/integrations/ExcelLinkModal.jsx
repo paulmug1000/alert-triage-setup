@@ -6,8 +6,6 @@ export default function ExcelLinkModal({
   client,
   pulseClientId,
   clientName,
-  masterSheetId,
-  clientSheetId,
   currentConfig,
   onSuccess,
   isClientView = false,
@@ -17,10 +15,8 @@ export default function ExcelLinkModal({
 }) {
   const resolvedPulseClientId = client?.clientId || pulseClientId || "";
   const resolvedClientName = client?.clientName || clientName || "";
-  const resolvedMasterSheetId = client?.masterSheetId || masterSheetId || "";
-  const resolvedClientSheetId = client?.clientSheetId || clientSheetId || "";
   const pendingUrlStorageScope = String(
-    resolvedClientName || resolvedPulseClientId || resolvedMasterSheetId || resolvedClientSheetId || ""
+    resolvedClientName || resolvedPulseClientId || ""
   )
     .trim()
     .toLowerCase();
@@ -240,7 +236,6 @@ export default function ExcelLinkModal({
         body: JSON.stringify({
           ...(resolvedPulseClientId ? { pulseClientId: resolvedPulseClientId } : {}),
           clientKey: resolvedClientName,
-          masterSheetId: resolvedMasterSheetId,
           url: excelUrl.trim() || undefined,
           driveId: inspectData.driveId || driveId.trim(),
           fileId: inspectData.fileId || fileId.trim(),
@@ -311,7 +306,6 @@ export default function ExcelLinkModal({
         body: JSON.stringify({
           ...(resolvedPulseClientId ? { pulseClientId: resolvedPulseClientId } : {}),
           clientKey: resolvedClientName,
-          masterSheetId: resolvedMasterSheetId,
           url: excelUrl.trim() || undefined,
           driveId: driveId.trim() || undefined,
           fileId: fileId.trim() || undefined,
@@ -378,8 +372,6 @@ export default function ExcelLinkModal({
       ...(resolvedPulseClientId ? { pulseClientId: resolvedPulseClientId } : {}),
       clientKey: resolvedClientName,
       clientName: resolvedClientName,
-      masterSheetId: resolvedMasterSheetId || "",
-      clientSheetId: resolvedClientSheetId || "",
       url: excelUrl.trim(),
       redirectBack
     });

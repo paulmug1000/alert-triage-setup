@@ -85,7 +85,7 @@ test("FE-W-C6: useOutgoings clears tenant state on client switch and avoids cros
   const src = readRel("hooks/useOutgoings.js");
   assert.ok(src.includes("setOutgoingsInbox([])"), "Must clear outgoingsInbox on client switch");
   assert.ok(src.includes("setDirectCostsJobs(null)"), "Must clear directCostsJobs on client switch");
-  assert.ok(src.includes("clientSheetId: client.clientSheetId"), "Must stamp clientSheetId on outgoingsData");
+  assert.ok(src.includes("clientId: cid"), "Must stamp clientId on outgoingsData");
   assert.ok(!/prev\?\.contractors/.test(src), "Must never merge prev.contractors across tenants");
   const applyIdx = src.indexOf("applyGridData");
   const applySlice = src.slice(applyIdx, applyIdx + 2500);

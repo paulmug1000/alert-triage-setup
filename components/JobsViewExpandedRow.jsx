@@ -169,8 +169,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                             body: JSON.stringify({
                                                               action: "unlink",
                                                               clientName: jobsClient?.clientName || "",
-                                                              clientSheetId: jobsClient?.clientSheetId || "",
-                                                              masterSheetId: jobsClient?.masterSheetId || "",
+                                                              clientId: jobsClient?.clientId || "",
                                                               jobUuid: varLinkedUuids[0] || job.jobUuid || parentRow.jobUuid || null,
                                                               jobUuids: varLinkedUuids,
                                                               tabName,
@@ -185,8 +184,8 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                             return;
                                                           }
                                                           setExternalLinkToggleByKey((prev) => ({ ...prev, [jobKey]: false }));
-                                                          if (jobsClient?.masterSheetId) {
-                                                            outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+                                                          if (jobsClient?.clientId) {
+                                                            outgoingsPullPendingRef.current = { clientId: jobsClient.clientId, clientName: jobsClient.clientName };
                                                           }
                                                           invalidateClientJobCaches();
                                                           await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
@@ -545,8 +544,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                               jobUuid: mr.jobUuid || null,
                                                               rowNum: mr.rowNum,
                                                               tabName: "Confirmed",
-                                                              clientSheetId: jobsClient?.clientSheetId,
-                                                              masterSheetId: jobsClient?.masterSheetId,
+                                                              clientId: jobsClient?.clientId,
                                                               clientName: jobsClient?.clientName,
                                                               crmTool: jobsClient?.crmTool,
                                                               crmDrives: jobsClient?.crmDrives,
@@ -1000,8 +998,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                                 body: JSON.stringify({
                                                                   action: "unlink",
                                                                   clientName: jobsClient?.clientName || "",
-                                                                  clientSheetId: jobsClient?.clientSheetId || "",
-                                                                  masterSheetId: jobsClient?.masterSheetId || "",
+                                                                  clientId: jobsClient?.clientId || "",
                                                                   jobUuid: job.jobUuid || parentRow.jobUuid || null,
                                                                   tabName,
                                                                   rowNum: parentRow.rowNum || job.rowNum,
@@ -1015,8 +1012,8 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                                 return;
                                                               }
                                                               setExternalLinkToggleByKey((prev) => ({ ...prev, [jobKey]: false }));
-                                                              if (jobsClient?.masterSheetId) {
-                                                                outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+                                                              if (jobsClient?.clientId) {
+                                                                outgoingsPullPendingRef.current = { clientId: jobsClient.clientId, clientName: jobsClient.clientName };
                                                               }
                                                               invalidateClientJobCaches();
                                                               await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);

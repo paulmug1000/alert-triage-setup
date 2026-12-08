@@ -333,7 +333,11 @@ export default function SalariesView({
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
   const canEditDividends = Boolean(!user?.isReadOnly && isAdmin);
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const getClientId = useCallback(
+    (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
+    [resolveClientCacheKey]
+  );
 
   // Client Selection State (synchronous initial selection from managedClient or initialClient to eliminate flash)
   const [selectedClient, setSelectedClient] = useState(() => {
@@ -354,8 +358,9 @@ export default function SalariesView({
   // Salaries & Dividends Data (instant initialization from memory cache if preloaded)
   const [salariesData, setSalariesData] = useState(() => {
     const target = managedClient || (typeof initialClient === "object" ? initialClient : null);
-    if (target?.clientSheetId) {
-      const cached = getCachedClientData(target.clientSheetId, "salaries");
+    const targetKey = resolveClientCacheKey ? resolveClientCacheKey(target) : String(target?.clientId || "").trim();
+    if (targetKey) {
+      const cached = getCachedClientData(targetKey, "salaries");
       if (cached?.data) return cached.data;
     }
     return null;
@@ -407,7 +412,7 @@ export default function SalariesView({
   const saveDividendsBatchRef = useRef(null);
   const dividendRowRefs = useRef({});
   const salariesDataRef = useRef(salariesData);
-  const selectedClientKeyRef = useRef(selectedClient?.clientSheetId || "");
+  const selectedClientKeyRef = useRef(getClientId(selectedClient));
   const fetchSalariesSeqRef = useRef(0);
   const dividendSaveSeqRef = useRef(0);
   const activeDividendSavesRef = useRef(0);
@@ -421,8 +426,9 @@ export default function SalariesView({
     salariesDataRef.current = salariesData;
   }, [salariesData]);
 
+  const selectedClientKey = getClientId(selectedClient);
   useEffect(() => {
-    selectedClientKeyRef.current = selectedClient?.clientSheetId || "";
+    selectedClientKeyRef.current = selectedClientKey;
     activeDividendSavesRef.current = 0;
     pendingDividendCountByKeyRef.current.clear();
     lastFailedDividendActionRef.current = null;
@@ -446,7 +452,7 @@ export default function SalariesView({
     setPickerDraftEmpty(false);
     setLastClickedMonthIdx(null);
     setExpandedEmpKeys(new Set());
-  }, [selectedClient?.clientSheetId]);
+  }, [selectedClientKey]);
 
   const isActualsModalOpen = Boolean(editingActuals);
   const actualsFocusTarget = editingActuals?.focusTarget || null;
@@ -557,11 +563,11 @@ export default function SalariesView({
 
   // Fetch Salaries Data with in-memory caching
   const fetchSalaries = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client || !client.masterSheetId || !client.clientSheetId) return;
-    const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+    const cleanId = getClientId(client);
+    if (!client || !cleanId) return;
     const reqSeq = ++fetchSalariesSeqRef.current;
 
-    const cached = !bypassCache ? getCachedClientData(client.clientSheetId, "salaries") : null;
+    const cached = !bypassCache ? getCachedClientData(cleanId, "salaries") : null;
     if (cached?.data) {
       salariesDataRef.current = cached.data;
       setSalariesData(cached.data);
@@ -582,7 +588,7 @@ export default function SalariesView({
         try {
           await inFlight;
           if (reqSeq !== fetchSalariesSeqRef.current) return;
-          const fresh = getCachedClientData(client.clientSheetId, "salaries");
+          const fresh = getCachedClientData(cleanId, "salaries");
           if (fresh?.data) {
             salariesDataRef.current = fresh.data;
             setSalariesData(fresh.data);
@@ -601,9 +607,9 @@ export default function SalariesView({
     if (!silent) setError(null);
     try {
       const res = await fetch(
-        `/api/pma/salaries?clientName=${encodeURIComponent(client.clientName)}&masterSheetId=${encodeURIComponent(
-          client.masterSheetId
-        )}&clientSheetId=${encodeURIComponent(client.clientSheetId)}${bypassCache ? "&bypassCache=true" : ""}`
+        `/api/pma/salaries?clientName=${encodeURIComponent(client.clientName)}&clientId=${encodeURIComponent(
+          cleanId
+        )}${bypassCache ? "&bypassCache=true" : ""}`
       );
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -619,7 +625,7 @@ export default function SalariesView({
         setExpandedEmpKeys(new Set());
         setDividendPctInput(data.dividends?.fyConfigs?.[data.dividends?.defaultFyIndex ?? 0]?.row118?.deliveryPct || "0%");
       }
-      setCachedClientData(client.clientSheetId, "salaries", data);
+      setCachedClientData(cleanId, "salaries", data);
     } catch (err) {
       console.error("Failed to fetch salaries:", err);
       if (!silent && reqSeq === fetchSalariesSeqRef.current) {
@@ -628,7 +634,7 @@ export default function SalariesView({
     } finally {
       if (!silent && reqSeq === fetchSalariesSeqRef.current) setLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   useEffect(() => {
     if (selectedClient) {
@@ -640,8 +646,8 @@ export default function SalariesView({
   }, [selectedClient, fetchSalaries]);
 
   useFocusRevalidate({
-    enabled: Boolean(selectedClient?.clientSheetId && selectedClient?.masterSheetId),
-    resetKey: selectedClient?.clientSheetId || "",
+    enabled: Boolean(getClientId(selectedClient)),
+    resetKey: getClientId(selectedClient),
     canRevalidate: () =>
       !loading &&
       !saving &&
@@ -658,7 +664,7 @@ export default function SalariesView({
       !dividendDragState &&
       !periodPickerOpen,
     onRevalidate: () => {
-      if (selectedClient?.clientSheetId && selectedClient?.masterSheetId) {
+      if (getClientId(selectedClient)) {
         fetchSalaries(selectedClient, true, true);
       }
     },
@@ -682,8 +688,7 @@ export default function SalariesView({
         body: JSON.stringify({
           action: "save_employee",
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           sheetRow: updatedEmp.sheetRow ?? null,
           employeeUuid: updatedEmp.employeeUuid || null,
           employeeData: {
@@ -746,7 +751,7 @@ export default function SalariesView({
     if (!clientSnapshot) return;
     const isConfirmedOverride = confirmFormulaOverride === true;
     const nextPct = typeof pctOverride === "string" || typeof pctOverride === "number" ? pctOverride : dividendPctInput;
-    const clientKeyAtStart = clientSnapshot.clientSheetId || "";
+    const clientKeyAtStart = getClientId(clientSnapshot);
     const curData = salariesDataRef.current;
     const prevDividends = curData?.dividends || null;
     const row118Uuid =
@@ -765,7 +770,7 @@ export default function SalariesView({
     if (optimisticData && optimisticData !== curData) {
       salariesDataRef.current = optimisticData;
       setSalariesData(optimisticData);
-      setCachedClientData(clientSnapshot.clientSheetId, "salaries", optimisticData);
+      setCachedClientData(clientKeyAtStart, "salaries", optimisticData);
     }
 
     setEditingDividendPct(false);
@@ -783,8 +788,7 @@ export default function SalariesView({
         body: JSON.stringify({
           action: "save_dividends",
           clientName: clientSnapshot.clientName,
-          masterSheetId: clientSnapshot.masterSheetId,
-          clientSheetId: clientSnapshot.clientSheetId,
+          clientId: clientKeyAtStart,
           sheetRow: 118,
           ...(row118Uuid ? { outgoingItemUuid: row118Uuid } : {}),
           deliveryPct: nextPct,
@@ -818,7 +822,7 @@ export default function SalariesView({
             const nextData = { ...base, dividends: data.dividends };
             salariesDataRef.current = nextData;
             setSalariesData(nextData);
-            setCachedClientData(clientSnapshot.clientSheetId, "salaries", nextData);
+            setCachedClientData(clientKeyAtStart, "salaries", nextData);
           }
         } else {
           fetchSalaries(clientSnapshot, true, true);
@@ -843,7 +847,7 @@ export default function SalariesView({
           const rolledBack = { ...base, dividends: prevDividends };
           salariesDataRef.current = rolledBack;
           setSalariesData(rolledBack);
-          setCachedClientData(clientSnapshot.clientSheetId, "salaries", rolledBack);
+          setCachedClientData(clientKeyAtStart, "salaries", rolledBack);
         }
       }
       if (err?.requiresFormulaOverride) {
@@ -872,7 +876,7 @@ export default function SalariesView({
     const clientSnapshot = selectedClient;
     if (!clientSnapshot || !monthlyAmounts || Object.keys(monthlyAmounts).length === 0) return;
     const isConfirmedOverride = confirmFormulaOverride === true;
-    const clientKeyAtStart = clientSnapshot.clientSheetId || "";
+    const clientKeyAtStart = getClientId(clientSnapshot);
     const curData = salariesDataRef.current;
     const prevDividends = curData?.dividends || null;
     const rowProp = targetRow === 119 ? "row119" : "row118";
@@ -912,7 +916,7 @@ export default function SalariesView({
     if (optimisticData && optimisticData !== curData) {
       salariesDataRef.current = optimisticData;
       setSalariesData(optimisticData);
-      setCachedClientData(clientSnapshot.clientSheetId, "salaries", optimisticData);
+      setCachedClientData(clientKeyAtStart, "salaries", optimisticData);
     }
 
     setEditingDividendMonth(null);
@@ -929,8 +933,7 @@ export default function SalariesView({
         body: JSON.stringify({
           action: "save_dividends",
           clientName: clientSnapshot.clientName,
-          masterSheetId: clientSnapshot.masterSheetId,
-          clientSheetId: clientSnapshot.clientSheetId,
+          clientId: clientKeyAtStart,
           sheetRow: targetRow,
           ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
           monthlyAmounts: semanticMonthlyAmounts,
@@ -974,7 +977,7 @@ export default function SalariesView({
             const nextData = { ...base, dividends: data.dividends };
             salariesDataRef.current = nextData;
             setSalariesData(nextData);
-            setCachedClientData(clientSnapshot.clientSheetId, "salaries", nextData);
+            setCachedClientData(clientKeyAtStart, "salaries", nextData);
           }
         } else {
           fetchSalaries(clientSnapshot, true, true);
@@ -1010,7 +1013,7 @@ export default function SalariesView({
           const rolledBack = { ...base, dividends: prevDividends };
           salariesDataRef.current = rolledBack;
           setSalariesData(rolledBack);
-          setCachedClientData(clientSnapshot.clientSheetId, "salaries", rolledBack);
+          setCachedClientData(clientKeyAtStart, "salaries", rolledBack);
         }
       }
       if (err?.requiresFormulaOverride) {
@@ -1321,8 +1324,7 @@ export default function SalariesView({
         body: JSON.stringify({
           action: "save_amount_override",
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           ...(ea.sheetRow ? { sheetRow: ea.sheetRow } : {}),
           ...(ea.employeeUuid ? { employeeUuid: ea.employeeUuid } : {}),
           ...(currentMonth.colStartLetter ? { colLetterStart: currentMonth.colStartLetter } : {}),
@@ -1385,8 +1387,7 @@ export default function SalariesView({
         body: JSON.stringify({
           action: "save_forecast_override",
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           sheetRow: emp.sheetRow ?? 4 + Number(emp.employeeIndex ?? 0),
           ...(emp.employeeUuid ? { employeeUuid: emp.employeeUuid } : {}),
           employeeName: emp.name || "",
@@ -1437,8 +1438,7 @@ export default function SalariesView({
         body: JSON.stringify({
           action: "save_forecast_override",
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           sheetRow: ea.sheetRow ?? 4 + Number(ea.employeeIndex ?? 0),
           ...(ea.employeeUuid ? { employeeUuid: ea.employeeUuid } : {}),
           employeeName: ea.name || "",
@@ -1569,8 +1569,7 @@ export default function SalariesView({
         body: JSON.stringify({
           action: "save_actuals_batch",
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           ...(editingActuals.isoMonth ? { monthKey: editingActuals.isoMonth } : {}),
           ...(editingActuals.colStartLetter ? { colLetterStart: editingActuals.colStartLetter } : {}),
           monthLabel: editingActuals.monthLabel,

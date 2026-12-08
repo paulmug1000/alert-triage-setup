@@ -40,9 +40,8 @@ export function ExternalSheetSyncIcon({ size = 13, status = "unlinked", title = 
 export default function ExternalSheetLinkModal({
   isOpen,
   onClose,
+  clientId = "",
   clientName,
-  clientSheetId,
-  masterSheetId,
   jobUuid,
   tabName = "Confirmed",
   rowNum,
@@ -112,9 +111,8 @@ export default function ExternalSheetLinkModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "inspect",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          clientSheetId,
-          masterSheetId,
           spreadsheetUrl: urlToUse,
         }),
       });
@@ -153,9 +151,8 @@ export default function ExternalSheetLinkModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "preview",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          clientSheetId,
-          masterSheetId,
           spreadsheetUrl,
           sheetName,
           cellRef,
@@ -183,9 +180,8 @@ export default function ExternalSheetLinkModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "link",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          clientSheetId,
-          masterSheetId,
           jobUuid,
           tabName,
           rowNum,
@@ -219,9 +215,8 @@ export default function ExternalSheetLinkModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "sync_now",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          clientSheetId,
-          masterSheetId,
           jobUuid,
           tabName,
           rowNum,
@@ -266,9 +261,8 @@ export default function ExternalSheetLinkModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "unlink",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          clientSheetId,
-          masterSheetId,
           jobUuid,
           tabName,
           rowNum,

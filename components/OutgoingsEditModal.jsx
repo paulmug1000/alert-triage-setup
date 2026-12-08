@@ -517,8 +517,7 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
             expenseId={viewingDetailsBlock.appId}
             reference={viewingDetailsBlock.reference || ""}
             description={viewingDetailsBlock.description || ""}
-            masterSheetId={resolvedClient?.masterSheetId || ""}
-            clientSheetId={resolvedClient?.clientSheetId || ""}
+            clientId={resolvedClient?.clientId || ""}
             clientName={resolvedClient?.clientName || resolvedClient?.name || ""}
             fallbackSummary={{
               supplierName: contractor?.name || "",

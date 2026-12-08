@@ -17,7 +17,7 @@ function deriveVatMonthsFromQuarters(vatQuarters) {
   return "Jan, Apr, Jul, Oct";
 }
 
-export default function KeyInfoSettingsForm({ masterSheetId, clientName, onSaved, isAdmin = false }) {
+export default function KeyInfoSettingsForm({ clientId, clientName, onSaved, isAdmin = false }) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState(null);
@@ -42,11 +42,15 @@ export default function KeyInfoSettingsForm({ masterSheetId, clientName, onSaved
   const [expensesFrequency, setExpensesFrequency] = useState("");
 
   useEffect(() => {
-    if (!masterSheetId) return;
+    if (!clientId && !clientName) return;
     let isMounted = true;
     setLoading(true);
 
-    fetch(`/api/setup/keyinfo?masterSheetId=${encodeURIComponent(masterSheetId)}&clientName=${encodeURIComponent(clientName || "")}`)
+    const qs = new URLSearchParams({
+      ...(clientId ? { clientId } : {}),
+      clientName: clientName || "",
+    });
+    fetch(`/api/setup/keyinfo?${qs.toString()}`)
       .then((res) => res.json())
       .then((data) => {
         if (!isMounted) return;
@@ -87,11 +91,11 @@ export default function KeyInfoSettingsForm({ masterSheetId, clientName, onSaved
     return () => {
       isMounted = false;
     };
-  }, [masterSheetId, clientName]);
+  }, [clientId, clientName]);
 
   const handleSave = async (e) => {
     e?.preventDefault();
-    if (!masterSheetId) return;
+    if (!clientId && !clientName) return;
     setSaving(true);
     setFeedback(null);
 
@@ -100,7 +104,7 @@ export default function KeyInfoSettingsForm({ masterSheetId, clientName, onSaved
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          masterSheetId,
+          ...(clientId ? { clientId } : {}),
           clientName,
           settings: {
             startDate,

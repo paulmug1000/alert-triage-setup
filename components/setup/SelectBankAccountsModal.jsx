@@ -25,8 +25,8 @@ function formatAccountRef(acc) {
 }
 
 export default function SelectBankAccountsModal({
+  clientId = "",
   clientName,
-  masterSheetId,
   isAdmin = false,
   isOpen,
   onClose,
@@ -82,8 +82,8 @@ export default function SelectBankAccountsModal({
         signal: controller.signal,
         body: JSON.stringify({
           action: "load_bank_accounts",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
         }),
       });
       const json = await res.json();
@@ -117,7 +117,7 @@ export default function SelectBankAccountsModal({
       if (abortRef.current) abortRef.current.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, clientName, masterSheetId]);
+  }, [isOpen, clientId, clientName]);
 
   const accounts = useMemo(() => data?.accounts || [], [data]);
   const filteredAccounts = useMemo(() => {
@@ -173,8 +173,8 @@ export default function SelectBankAccountsModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save_bank_accounts",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           cashAccounts,
           nonCashAccounts,
         }),

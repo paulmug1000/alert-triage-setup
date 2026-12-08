@@ -49,7 +49,6 @@ function FlagIcon({ active = false }) {
 }
 
 export default function ReportingTab({
-  automationCommanderSheetId = "",
   eomMonthKey = "",
   isAdmin = false,
   styles = {}
@@ -172,7 +171,6 @@ export default function ReportingTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "eom_get_reporting_data",
-          automationCommanderSheetId,
           eomMonthKey,
           reportMonthKey: selectedReportMonthKey
         })
@@ -195,7 +193,7 @@ export default function ReportingTab({
     } finally {
       setLoading(false);
     }
-  }, [automationCommanderSheetId, eomMonthKey, selectedReportMonthKey]);
+  }, [eomMonthKey, selectedReportMonthKey]);
 
   useEffect(() => {
     loadReportingData(false);
@@ -511,7 +509,6 @@ export default function ReportingTab({
                 eomMonthKey,
                 reportMonthKey: selectedReportMonthKey,
                 webAppUrlOverride: systemWebAppUrl,
-                automationCommanderSheetId
               })
             });
             const data = await resp.json();
@@ -571,7 +568,6 @@ export default function ReportingTab({
               eomMonthKey,
               reportMonthKey: selectedReportMonthKey,
               webAppUrlOverride: systemWebAppUrl,
-              automationCommanderSheetId
             })
           });
           const prepData = await prepResp.json();
@@ -645,7 +641,6 @@ export default function ReportingTab({
               eomMonthKey,
               reportMonthKey: selectedReportMonthKey,
               webAppUrlOverride: systemWebAppUrl,
-              automationCommanderSheetId
             })
           });
           const batch1Data = await batch1Resp.json();
@@ -716,7 +711,6 @@ export default function ReportingTab({
                 eomMonthKey,
                 reportMonthKey: selectedReportMonthKey,
                 webAppUrlOverride: systemWebAppUrl,
-                automationCommanderSheetId
               })
             });
             const batch2Data = await batch2Resp.json();
@@ -776,7 +770,6 @@ export default function ReportingTab({
               clientResults: [finalClientRes],
               eomMonthKey,
               reportMonthKey: selectedReportMonthKey,
-              automationCommanderSheetId
             })
           });
           const finData = await finResp.json();
@@ -906,7 +899,6 @@ export default function ReportingTab({
           emailTo: emailForm.to,
           emailSubj: emailForm.subj,
           emailBody: emailForm.body,
-          automationCommanderSheetId
         })
       });
       const data = await resp.json();
@@ -1021,8 +1013,7 @@ export default function ReportingTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "eom_get_overhead_expenses",
-          masterSheetId: client.masterSheetId || client.masterSheetUrl,
-          clientSheetId: client.clientSheetId || client.clientSheetUrl || "",
+          ...(client.clientId ? { clientId: client.clientId } : {}),
           clientName: client.clientName,
           reportMonthKey: selectedReportMonthKey
         })
@@ -1154,14 +1145,12 @@ export default function ReportingTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "eom_add_zero_budget_category",
-          masterSheetId: overheadModalClient.masterSheetId || overheadModalClient.masterSheetUrl,
-          clientSheetId: overheadModalClient.clientSheetId || overheadModalClient.clientSheetUrl || "",
+          ...(overheadModalClient.clientId ? { clientId: overheadModalClient.clientId } : {}),
           clientName: overheadModalClient.clientName,
           reportMonthKey: selectedReportMonthKey,
           categories: list,
           checkboxOverrides,
           checkedCategoriesByName,
-          automationCommanderSheetId
         })
       });
       const data = await resp.json();
@@ -1201,13 +1190,11 @@ export default function ReportingTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "eom_confirm_overhead_expenses",
-          masterSheetId: overheadModalClient.masterSheetId || overheadModalClient.masterSheetUrl,
-          clientSheetId: overheadModalClient.clientSheetId || overheadModalClient.clientSheetUrl || "",
+          ...(overheadModalClient.clientId ? { clientId: overheadModalClient.clientId } : {}),
           clientName: overheadModalClient.clientName,
           reportMonthKey: selectedReportMonthKey,
           checkboxOverrides,
           checkedCategoriesByName,
-          automationCommanderSheetId
         })
       });
       const data = await resp.json();
@@ -1289,7 +1276,7 @@ export default function ReportingTab({
           clientName: client.clientName,
           reportMonthKey: selectedReportMonthKey,
           folderUrl: client.folderUrl || "",
-          masterSheetId: client.masterSheetId || client.masterSheetUrl || "",
+          ...(client.clientId ? { clientId: client.clientId } : {}),
           forceRefresh: Boolean(forceRefresh)
         })
       });
@@ -1442,7 +1429,6 @@ export default function ReportingTab({
           slides: prepareSlidesForGenerationPayload_(narrativeWorkbench.slides, slideNumber),
           snapshotContext: narrativeWorkbench.snapshotContext,
           overheadMismatchWarning: narrativeWorkbench.overheadMismatchWarning,
-          automationCommanderSheetId
         })
       });
       const data = await parseJsonResponseSafely_(resp);
@@ -1528,7 +1514,6 @@ export default function ReportingTab({
             slides: prepareSlidesForGenerationPayload_(workingSlides, slide.slideNumber),
             snapshotContext: narrativeWorkbench.snapshotContext,
             overheadMismatchWarning: narrativeWorkbench.overheadMismatchWarning,
-            automationCommanderSheetId
           })
         });
         const data = await parseJsonResponseSafely_(resp);
@@ -1665,7 +1650,6 @@ export default function ReportingTab({
           folderUrl: narrativeWorkbench.folderUrl || narrativeModalClient.folderUrl || "",
           webAppUrl: narrativeModalClient.webAppUrl || systemWebAppUrl || "",
           totalNarrativeSlides: (narrativeWorkbench.slides || []).length,
-          automationCommanderSheetId,
           slideUpdates: slidesToPush.map(s => ({
             slideNumber: s.slideNumber,
             pageId: s.pageId || "",
@@ -1741,9 +1725,8 @@ export default function ReportingTab({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "eom_preview_mgmt_report",
+          ...(client.clientId ? { clientId: client.clientId } : {}),
           clientName: client.clientName,
-          clientSheetId: client.clientSheetId || "",
-          masterSheetId: client.masterSheetId,
           reportMonthKey: selectedReportMonthKey,
           reportUrl: activeReportEntry?.reportUrl || ""
         })
@@ -2470,7 +2453,7 @@ export default function ReportingTab({
                             <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                               <button
                                 type="button"
-                                disabled={!client.masterSheetId && !client.masterSheetUrl}
+                                disabled={!client.clientId && !client.clientName}
                                 onClick={() => openOverheadModal(client)}
                                 style={{
                                   background: "#f8fafc",
@@ -2479,8 +2462,8 @@ export default function ReportingTab({
                                   padding: "4px 10px",
                                   fontSize: "12px",
                                   fontWeight: 600,
-                                  color: (!client.masterSheetId && !client.masterSheetUrl) ? "#94a3b8" : "#334155",
-                                  cursor: (!client.masterSheetId && !client.masterSheetUrl) ? "not-allowed" : "pointer",
+                                  color: (!client.clientId && !client.clientName) ? "#94a3b8" : "#334155",
+                                  cursor: (!client.clientId && !client.clientName) ? "not-allowed" : "pointer",
                                   display: "inline-flex",
                                   alignItems: "center",
                                   gap: "4px"
@@ -2606,7 +2589,7 @@ export default function ReportingTab({
                       {/* Quick Links */}
                       <td style={{ padding: "12px 16px" }}>
                         <div style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "12px", flexWrap: "wrap" }}>
-                          {client.masterSheetId && (
+                          {Boolean(client.clientId || client.clientName) && (
                             <button
                               type="button"
                               onClick={() => openReportPreviewModal(client)}
@@ -5549,7 +5532,6 @@ export default function ReportingTab({
       <ReportStyleEditorModal
         isOpen={showStyleEditorModal}
         onClose={() => setShowStyleEditorModal(false)}
-        automationCommanderSheetId={automationCommanderSheetId}
       />
     </div>
   );

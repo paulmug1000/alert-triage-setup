@@ -3,8 +3,8 @@ import Spinner from "../Spinner";
 import { formatCurrency } from "../../utils/helpers";
 
 export default function MatchCrmPipelineModal({
+  clientId = "",
   clientName,
-  masterSheetId,
   isOpen,
   onClose,
   onApplied,
@@ -39,7 +39,7 @@ export default function MatchCrmPipelineModal({
     setFeedback(null);
     try {
       const res = await fetch(
-        `/api/setup/match-crm-pipeline?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(masterSheetId || "")}`
+        `/api/setup/match-crm-pipeline?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`
       );
       const data = await res.json();
       if (seq !== loadScanSeqRef.current) return;
@@ -53,7 +53,7 @@ export default function MatchCrmPipelineModal({
     } finally {
       if (seq === loadScanSeqRef.current) setLoading(false);
     }
-  }, [clientName, masterSheetId, hydrateScan]);
+  }, [clientId, clientName, hydrateScan]);
 
   useEffect(() => {
     loadScanSeqRef.current++;
@@ -65,7 +65,7 @@ export default function MatchCrmPipelineModal({
     } else {
       setLoading(false);
     }
-  }, [isOpen, clientName, masterSheetId, loadScan]);
+  }, [isOpen, clientId, clientName, loadScan]);
 
   if (!isOpen) return null;
 
@@ -76,7 +76,7 @@ export default function MatchCrmPipelineModal({
       const res = await fetch("/api/setup/match-crm-pipeline", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "pull_and_scan", clientName, masterSheetId }),
+        body: JSON.stringify({ action: "pull_and_scan", ...(clientId ? { clientId } : {}), clientName }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -129,8 +129,8 @@ export default function MatchCrmPipelineModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "apply",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           matches: selectedList,
         }),
       });

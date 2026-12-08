@@ -59,8 +59,6 @@ function formatInvoiceTypeLabel(rawType) {
 export function InvoiceDetailsContent({
   invoiceNo,
   clientId = "",
-  masterSheetId,
-  clientSheetId,
   clientName,
   fallbackSummary = null,
   initialLineItems = null,
@@ -81,7 +79,6 @@ export function InvoiceDetailsContent({
     const cName = String(clientName || fallbackSummary?.tenantClientName || "").trim();
     const cNameLower = cName.toLowerCase();
     const directClientId = String(clientId || "").trim();
-    const directClientSheetId = String(clientSheetId || "").trim();
     let matchedKey = "";
     let matchedClient = null;
     if (allClientsMap && typeof allClientsMap === "object") {
@@ -102,27 +99,20 @@ export function InvoiceDetailsContent({
             matchedClient = v;
             break;
           }
-          if (directClientSheetId && (v.clientSheetId === directClientSheetId || v.sheetId === directClientSheetId)) {
-            matchedKey = v.clientName || k;
-            matchedClient = v;
-            break;
-          }
         }
       }
     }
     return {
       clientId: directClientId || matchedClient?.clientId || "",
       clientName: cName || matchedClient?.clientName || matchedKey || "",
-      masterSheetId: masterSheetId || matchedClient?.masterSheetId || "",
-      clientSheetId: directClientSheetId || matchedClient?.clientSheetId || matchedClient?.sheetId || "",
     };
-  }, [clientId, clientName, fallbackSummary?.tenantClientName, allClientsMap, masterSheetId, clientSheetId]);
+  }, [clientId, clientName, fallbackSummary?.tenantClientName, allClientsMap]);
 
   const cleanInvNo = useMemo(() => String(invoiceNo || "").replace(/^#/, "").trim(), [invoiceNo]);
   const isPortalSurface = surface === "portal";
   const hasLookupContext = isPortalSurface
-    ? Boolean(cleanInvNo && (resolvedIds.clientId || resolvedIds.clientSheetId))
-    : Boolean(cleanInvNo && (resolvedIds.clientId || resolvedIds.masterSheetId || resolvedIds.clientSheetId || resolvedIds.clientName));
+    ? Boolean(cleanInvNo && resolvedIds.clientId)
+    : Boolean(cleanInvNo && (resolvedIds.clientId || resolvedIds.clientName));
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -144,15 +134,12 @@ export function InvoiceDetailsContent({
     const payload = isPortalSurface
       ? {
           ...(resolvedIds.clientId ? { clientId: resolvedIds.clientId } : {}),
-          clientSheetId: resolvedIds.clientSheetId || undefined,
           clientName: resolvedIds.clientName || undefined,
           invoiceNo: cleanInvNo,
         }
       : {
           action: "get_invoice_details",
           ...(resolvedIds.clientId ? { clientId: resolvedIds.clientId } : {}),
-          masterSheetId: resolvedIds.masterSheetId || undefined,
-          clientSheetId: resolvedIds.clientSheetId || undefined,
           clientName: resolvedIds.clientName || undefined,
           invoiceNo: cleanInvNo,
         };
@@ -186,7 +173,7 @@ export function InvoiceDetailsContent({
     return () => {
       active = false;
     };
-  }, [hasLookupContext, isPortalSurface, cleanInvNo, resolvedIds.clientId, resolvedIds.masterSheetId, resolvedIds.clientSheetId, resolvedIds.clientName, isAdmin]);
+  }, [hasLookupContext, isPortalSurface, cleanInvNo, resolvedIds.clientId, resolvedIds.clientName, isAdmin]);
 
   const detail = result?.detail || null;
   const foundInAccounting = Boolean(result?.foundInAccounting && detail);
@@ -719,8 +706,6 @@ export default function InvoiceDetailsModal({
         <InvoiceDetailsContent
           invoiceNo={invNo}
           clientId={target.clientId || invoicesClient?.clientId}
-          masterSheetId={target.masterSheetId || invoicesClient?.masterSheetId}
-          clientSheetId={target.clientSheetId || invoicesClient?.clientSheetId}
           clientName={target.clientName || invoicesClient?.clientName || invoicesClient?.name}
           fallbackSummary={target.fallbackSummary}
           initialLineItems={target.initialLineItems}

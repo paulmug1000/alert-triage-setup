@@ -653,7 +653,6 @@ export default function CashflowWorkbenchView({
   clientInfo,
   eomMonthKey,
   effectiveMonthKey,
-  automationCommanderSheetId,
   onRefresh,
   onTabCreated,
   isAdmin = false,
@@ -727,7 +726,7 @@ export default function CashflowWorkbenchView({
   const [isFinishingGuided, setIsFinishingGuided] = useState(false);
 
   const handleUpdateDa1Platform = async (newPlatform) => {
-    if (isReadOnly || !clientInfo?.reconSheetId || !reconData?.reconTabName) return;
+    if (isReadOnly || !clientInfo?.clientId || !reconData?.reconTabName) return;
     setUpdatingDa1(true);
     try {
       const resp = await fetch("/api/triage", {
@@ -735,7 +734,7 @@ export default function CashflowWorkbenchView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "set_recon_da1_platform",
-          reconSheetId: clientInfo.reconSheetId,
+          clientId: clientInfo.clientId,
           tabName: reconData.reconTabName,
           platform: newPlatform,
           clientName: selectedClient
@@ -771,7 +770,7 @@ export default function CashflowWorkbenchView({
   const [applyingSalariesNote, setApplyingSalariesNote] = useState(false);
 
   const handleApplySalariesNote = async () => {
-    if (isReadOnly || !reconData?.generatedSalariesNote || !clientInfo?.clientSheetId) return;
+    if (isReadOnly || !reconData?.generatedSalariesNote || !clientInfo?.clientId) return;
     const salariesRowObj = (reconData?.rows || []).find(r => r.mappedItemType === "salaries");
     const targetAdjRow = salariesRowObj?.targetAdjustmentRow || 9;
     if (!targetCol) return;
@@ -783,13 +782,12 @@ export default function CashflowWorkbenchView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_cash_cell_note",
-          clientSheetId: clientInfo.clientSheetId,
+          clientId: clientInfo.clientId,
           cashTabSheetId: reconData.cashTabSheetId,
           sheetRow: targetAdjRow,
           colIdx: targetCol.colIdx,
           note: reconData.generatedSalariesNote,
-          clientName: selectedClient,
-          automationCommanderSheetId
+          clientName: selectedClient
         })
       });
       const res = await resp.json();
@@ -860,7 +858,7 @@ export default function CashflowWorkbenchView({
 
   const handleCreateTab = useCallback(async () => {
     if (isReadOnly) return;
-    if (!clientInfo?.reconSheetId && !clientInfo?.reconSheetUrl) {
+    if (!clientInfo?.clientId) {
       setTabError("No reconciliation configuration found for this client.");
       return;
     }
@@ -873,8 +871,7 @@ export default function CashflowWorkbenchView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "ensure_recon_tab",
-          reconSheetId: clientInfo.reconSheetId,
-          reconSheetUrl: clientInfo.reconSheetUrl,
+          clientId: clientInfo.clientId,
           tabName,
           targetMonthKey: reconData?.targetMonthKey || effectiveMonthKey,
           targetDateInput: reconData?.targetMonthKey ? `${reconData.targetMonthKey}-01` : (effectiveMonthKey ? `${effectiveMonthKey}-01` : new Date().toISOString()),
@@ -1076,7 +1073,7 @@ export default function CashflowWorkbenchView({
   // Background Auto-Save to Recon Sheet (Do not save during Guided Setup unless explicitly forced upon completion)
   const triggerAutoSync = useCallback((txnsToSave, unreconToSave, options = {}) => {
     if (isGuidedSetupOpen && !options.force) return Promise.resolve();
-    if (!clientInfo?.reconSheetId || !tabName) return Promise.resolve();
+    if (!clientInfo?.clientId || !tabName) return Promise.resolve();
     return enqueueReconWrite(async () => {
       try {
         // 1. Sync bank transactions (Filter to only reconciled bank transactions)
@@ -1087,7 +1084,7 @@ export default function CashflowWorkbenchView({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "sync_recon_bank_transactions",
-              reconSheetId: clientInfo.reconSheetId,
+              clientId: clientInfo.clientId,
               tabName,
               transactions: reconciledOnly,
               clientName: selectedClient
@@ -1109,7 +1106,7 @@ export default function CashflowWorkbenchView({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "sync_recon_unreconciled_items",
-              reconSheetId: clientInfo.reconSheetId,
+              clientId: clientInfo.clientId,
               tabName,
               unreconciledItems: unreconToSave,
               clientName: selectedClient
@@ -1136,7 +1133,7 @@ export default function CashflowWorkbenchView({
   // Dismiss "new" transaction highlights on Recon Sheet (resets background to white)
   const handleDismissAllNew = async (silent = false) => {
     if (isReadOnly) return;
-    if (!clientInfo?.reconSheetId || !tabName || dismissingNew) return;
+    if (!clientInfo?.clientId || !tabName || dismissingNew) return;
     if (newTxnsCount === 0) {
       if (!silent) setApiMsg("No new transactions to dismiss");
       return;
@@ -1148,10 +1145,9 @@ export default function CashflowWorkbenchView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "dismiss_new_bank_transactions",
-          reconSheetId: clientInfo.reconSheetId,
+          clientId: clientInfo.clientId,
           tabName,
-          clientName: selectedClient,
-          automationCommanderSheetId
+          clientName: selectedClient
         })
       });
       setBankTxns(prev => prev.map(t => ({ ...t, isNew: false })));
@@ -1649,8 +1645,8 @@ export default function CashflowWorkbenchView({
 
   // 2. Fetch API Transactions (Xero / QuickBooks)
   const handleFetchApiTxns = async () => {
-    if (!clientInfo?.masterSheetId) {
-      const errMsg = isAdmin ? "Missing Master Sheet ID for client." : "Client configuration is incomplete.";
+    if (!clientInfo?.clientId) {
+      const errMsg = "Client configuration is incomplete.";
       setCustomModal({
         title: "Configuration missing",
         message: errMsg,
@@ -1667,8 +1663,7 @@ export default function CashflowWorkbenchView({
         body: JSON.stringify({
           action: "fetch_api_bank_transactions",
           clientName: selectedClient,
-          masterSheetId: clientInfo.masterSheetId,
-          reconSheetId: clientInfo.reconSheetId,
+          clientId: clientInfo.clientId,
           monthKey: reconData?.targetMonthKey || effectiveMonthKey
         })
       });
@@ -1768,10 +1763,10 @@ export default function CashflowWorkbenchView({
   // 2b. Intelligent Delta Update for Bank Transactions
   const handleUpdateBankTransactions = async () => {
     if (isReadOnly) return;
-    if (!clientInfo?.masterSheetId) {
+    if (!clientInfo?.clientId) {
       setCustomModal({
         title: "Configuration missing",
-        message: isAdmin ? "Missing Master Sheet ID for client." : "Client configuration is incomplete.",
+        message: "Client configuration is incomplete.",
         type: "error"
       });
       return;
@@ -1785,8 +1780,7 @@ export default function CashflowWorkbenchView({
         body: JSON.stringify({
           action: "fetch_api_bank_transactions",
           clientName: selectedClient,
-          masterSheetId: clientInfo.masterSheetId,
-          reconSheetId: clientInfo.reconSheetId,
+          clientId: clientInfo.clientId,
           monthKey: reconData?.targetMonthKey || effectiveMonthKey
         })
       });
@@ -1963,7 +1957,7 @@ export default function CashflowWorkbenchView({
     if (isGuidedSetupOpen) return;
 
     // If transaction has an active rowNum in the Recon sheet and wasn't an unreconciled P&L reset, update single row with identity check
-    if (tx.rowNum && clientInfo?.reconSheetId && tabName && tx.isReconciled !== false) {
+    if (tx.rowNum && clientInfo?.clientId && tabName && tx.isReconciled !== false) {
       await enqueueReconWrite(async () => {
         try {
           const resp = await fetch("/api/triage", {
@@ -1971,13 +1965,12 @@ export default function CashflowWorkbenchView({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "update_recon_transaction_category",
-              reconSheetId: clientInfo.reconSheetId,
+              clientId: clientInfo.clientId,
               tabName,
               rowNum: tx.rowNum,
               category: newCategory,
               expectedTx,
-              clientName: selectedClient,
-              automationCommanderSheetId
+              clientName: selectedClient
             })
           });
           const resData = await resp.json().catch(() => null);
@@ -2115,7 +2108,7 @@ export default function CashflowWorkbenchView({
         body: JSON.stringify({
           action: "recategorise_all_transactions",
           clientName: selectedClient,
-          reconSheetId: clientInfo?.reconSheetId,
+          clientId: clientInfo?.clientId,
           transactions: bankTxns
         })
       });
@@ -2179,8 +2172,7 @@ export default function CashflowWorkbenchView({
           rows,
           monthKey: reconData?.targetMonthKey || effectiveMonthKey,
           clientName: selectedClient,
-          reconSheetId: clientInfo?.reconSheetId,
-          clientSheetId: clientInfo?.clientSheetId,
+          clientId: clientInfo?.clientId,
           plAccountOptions: reconData?.plAccountOptions || [],
           existingTransactions: bankTxns,
           knownContractors: reconData?.contractorsBreakdown?.pulseContractors || [],
@@ -2228,8 +2220,7 @@ export default function CashflowWorkbenchView({
           rawText: pasteRawText,
           monthKey: reconData?.targetMonthKey || effectiveMonthKey,
           clientName: selectedClient,
-          reconSheetId: clientInfo?.reconSheetId,
-          clientSheetId: clientInfo?.clientSheetId,
+          clientId: clientInfo?.clientId,
           plAccountOptions: reconData?.plAccountOptions || [],
           existingTransactions: bankTxns,
           knownContractors: reconData?.contractorsBreakdown?.pulseContractors || [],
@@ -2438,7 +2429,7 @@ export default function CashflowWorkbenchView({
 
   // Manual fallback sync if needed
   const handleSyncToRecon = async () => {
-    if (isReadOnly || !clientInfo?.reconSheetId || !tabName) return;
+    if (isReadOnly || !clientInfo?.clientId || !tabName) return;
     setSyncing(true);
     try {
       await triggerAutoSync(bankTxns, unreconItems);

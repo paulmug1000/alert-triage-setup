@@ -2,10 +2,8 @@ import React, { useEffect } from "react";
 import Spinner from "./Spinner";
 import { useAppLog } from "../hooks/useAppLog";
 
-export default function AppLogView({
-  automationCommanderSheetId
-}) {
-  const { appLogData, appLogLoading, appLogLoadedAt, loadAppLog } = useAppLog(automationCommanderSheetId);
+export default function AppLogView() {
+  const { appLogData, appLogLoading, appLogLoadedAt, loadAppLog } = useAppLog();
 
   // Auto-refresh App Log every 15 minutes while on the App Log screen
   useEffect(() => {

@@ -282,14 +282,12 @@ export default function JobDetailModal({
     return { ...(allClientsMap || {}), ...(internalClientsMap || {}) };
   }, [allClientsMap, internalClientsMap]);
 
-  // Helper to find clientSheetId and client object across target properties and activeClientsMap
+  // Helper to find clientId and client object across target properties and activeClientsMap
   const resolvedClientInfo = useMemo(() => {
     let client = (target?.client && typeof target.client === "object") ? { ...target.client } : {};
-    let clientSheetId =
-      target?.clientSheetId ||
-      client?.clientSheetId ||
-      client?.sheetId ||
-      client?.client_sheet_id ||
+    let clientId =
+      target?.clientId ||
+      client?.clientId ||
       null;
 
     const candidateNames = [
@@ -322,10 +320,10 @@ export default function JobDetailModal({
         if (matched) break;
       }
 
-      if (!matched && clientSheetId) {
+      if (!matched && clientId) {
         for (const [k, v] of Object.entries(activeClientsMap)) {
           if (!v || typeof v !== "object") continue;
-          if (v.clientSheetId === clientSheetId || v.sheetId === clientSheetId) {
+          if (v.clientId === clientId) {
             matched = v;
             matchedKeyName = v.clientName || k;
             break;
@@ -334,43 +332,30 @@ export default function JobDetailModal({
       }
 
       if (matched) {
-        // Guard: If clientSheetId was erroneously populated with the Master Sheet ID, correct it to the actual Client Sheet ID
-        if (matched.masterSheetId && clientSheetId === matched.masterSheetId && matched.clientSheetId) {
-          clientSheetId = matched.clientSheetId;
-        }
-        if (!clientSheetId) {
-          clientSheetId = matched.clientSheetId || matched.sheetId || null;
+        if (!clientId) {
+          clientId = matched.clientId || null;
         }
         const cleanClientObj = Object.fromEntries(
           Object.entries(client || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")
         );
-        const resolvedMasterSheetId =
-          cleanClientObj.masterSheetId ||
-          target?.masterSheetId ||
-          matched.masterSheetId ||
-          "";
         client = {
           ...matched,
           ...cleanClientObj,
-          clientSheetId,
-          masterSheetId: resolvedMasterSheetId,
+          clientId,
           clientName: cleanClientObj.clientName || matchedKeyName || matched.clientName || "",
           splitEnabled: client?.splitEnabled !== undefined ? client.splitEnabled : matched?.splitEnabled,
         };
       }
     }
 
-    if (!matched && (clientSheetId || target?.masterSheetId)) {
-      if (clientSheetId) client.clientSheetId = clientSheetId;
-      if (!client.masterSheetId && target?.masterSheetId) {
-        client.masterSheetId = target.masterSheetId;
-      }
+    if (!matched && clientId) {
+      client.clientId = clientId;
       if (!client.clientName && target?.clientName) {
         client.clientName = target.clientName;
       }
     }
 
-    return { client, clientSheetId };
+    return { client, clientId };
   }, [target, activeClientsMap]);
 
   useEffect(() => {
@@ -414,10 +399,10 @@ export default function JobDetailModal({
     }
 
     let isMounted = true;
-    let { clientSheetId } = resolvedClientInfo;
+    let { clientId } = resolvedClientInfo;
     const initialTargetTab = (target?.tabName === "Confirmed" || target?.tabName === "Pipeline") ? target.tabName : "All";
     const targetKey = JSON.stringify({
-      sheetId: clientSheetId || "",
+      clientId: clientId || "",
       tabName: target?.tabName || "",
       jobUuid: target?.jobUuid || "",
       rowNum: target?.rowNum || "",
@@ -437,7 +422,7 @@ export default function JobDetailModal({
       loadedTargetKeyRef.current === targetKey
     );
 
-    const executeFetch = async (sheetId, queryTab = initialTargetTab) => {
+    const executeFetch = async (resolvedClientId, queryTab = initialTargetTab) => {
       if (!isSilentRefresh) {
         setLoading(true);
         setError(null);
@@ -455,7 +440,7 @@ export default function JobDetailModal({
           signal: controller.signal,
           body: JSON.stringify({
             action: "get_all_client_jobs",
-            clientSheetId: sheetId,
+            clientId: resolvedClientId,
             tabName: queryTab,
             bypassCache: reloadTrigger > 0
           })
@@ -482,7 +467,7 @@ export default function JobDetailModal({
             setJob(found);
           } else if (queryTab !== "All") {
             // Fallback: If not found in the specific target tab, query "All" tabs
-            await executeFetch(sheetId, "All");
+            await executeFetch(resolvedClientId, "All");
             return;
           } else {
             if (isSilentRefresh) {
@@ -529,15 +514,15 @@ export default function JobDetailModal({
     };
 
     const resolveAndFetch = async () => {
-      if (clientSheetId) {
-        await executeFetch(clientSheetId);
+      if (clientId) {
+        await executeFetch(clientId);
         return;
       }
 
-      // If clientSheetId wasn't in activeClientsMap and activeClientsMap is empty, try fetching all clients dynamically
+      // If clientId wasn't in activeClientsMap and activeClientsMap is empty, try fetching all clients dynamically
       if (!activeClientsMap || Object.keys(activeClientsMap).length === 0) {
         if (!isSilentRefresh) setLoading(true);
-        let dynamicSheetId = null;
+        let dynamicClientId = null;
         try {
           const clientsRes = await fetch("/api/triage", {
             method: "POST",
@@ -558,22 +543,22 @@ export default function JobDetailModal({
               const trimmed = String(name).trim();
               if (clientsData.clientsMap[trimmed]) {
                 const matched = clientsData.clientsMap[trimmed];
-                dynamicSheetId = matched.clientSheetId || matched.sheetId || null;
+                dynamicClientId = matched.clientId || null;
                 break;
               }
               const lower = trimmed.toLowerCase();
               const foundKey = Object.keys(clientsData.clientsMap).find((k) => k.toLowerCase() === lower);
               if (foundKey && clientsData.clientsMap[foundKey]) {
                 const matched = clientsData.clientsMap[foundKey];
-                dynamicSheetId = matched.clientSheetId || matched.sheetId || null;
+                dynamicClientId = matched.clientId || null;
                 break;
               }
             }
           }
         } catch (_) { }
 
-        if (dynamicSheetId) {
-          await executeFetch(dynamicSheetId);
+        if (dynamicClientId) {
+          await executeFetch(dynamicClientId);
           return;
         }
       }
@@ -1273,15 +1258,15 @@ export default function JobDetailModal({
 
   const handleSaveCellNote = async (newNote) => {
     if (isReadOnly) return;
-    const { clientSheetId, client } = resolvedClientInfo;
-    if (!cellNoteModalConfig || !clientSheetId) return;
+    const { clientId, client } = resolvedClientInfo;
+    if (!cellNoteModalConfig || !clientId) return;
     const { tabName: noteTab, sheetRow, colLetter, onSaveSuccess } = cellNoteModalConfig;
     const res = await fetch("/api/triage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "update_cell_note",
-        clientSheetId,
+        clientId,
         clientName: client?.clientName || target?.clientName || "",
         tab: noteTab,
         sheetRow,
@@ -1303,8 +1288,8 @@ export default function JobDetailModal({
   const handleSaveJob = async (confirmFormulaOverride = false) => {
     const isConfirmedOverride = confirmFormulaOverride === true;
     if (isJobLocked && !(isConfirmed && !isReadOnly)) return;
-    const { clientSheetId, client } = resolvedClientInfo;
-    if (!job || !isDirty || !clientSheetId) return;
+    const { clientId, client } = resolvedClientInfo;
+    if (!job || !isDirty || !clientId) return;
 
     const parentRowNum = parentRow.rowNum;
     if (draftEdits.startDate !== undefined || draftEdits.endDate !== undefined) {
@@ -1408,8 +1393,7 @@ export default function JobDetailModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_job_fields",
-          clientSheetId,
-          masterSheetId: client?.masterSheetId || resolvedClientInfo?.masterSheetId || target?.masterSheetId || "",
+          clientId,
           clientName: client?.clientName || target?.clientName || "",
           tabName,
           rowNum: parentRowNum,
@@ -1883,7 +1867,7 @@ export default function JobDetailModal({
         <RetainerChangeSendDatesModal
           isOpen={Boolean(retainerChangeSendDates)}
           target={retainerChangeSendDates}
-          automationCommanderSheetId={resolvedClientInfo?.client?.automationCommanderSheetId || target?.automationCommanderSheetId}
+          clientId={resolvedClientInfo?.clientId || ""}
           onClose={() => setRetainerChangeSendDates(null)}
           onUpdated={async (data) => {
             hasSavedChangesRef.current = true;
@@ -2711,8 +2695,7 @@ export default function JobDetailModal({
                             endClientName: clientVal,
                             jobName: jobNameVal,
                             confirmedRow: parentRow?.rowNum,
-                            clientSheetId: resolvedClientInfo?.clientSheetId,
-                            masterSheetId: resolvedClientInfo?.client?.masterSheetId || target?.masterSheetId,
+                            clientId: resolvedClientInfo?.clientId,
                             clientName: resolvedClientInfo?.clientName || target?.clientName
                           })}
                           style={{
@@ -3020,8 +3003,7 @@ export default function JobDetailModal({
                                           body: JSON.stringify({
                                             action: "unlink",
                                             clientName: resolvedClientInfo.client?.clientName || target?.clientName || "",
-                                            clientSheetId: resolvedClientInfo.clientSheetId || "",
-                                            masterSheetId: resolvedClientInfo.client?.masterSheetId || "",
+                                            clientId: resolvedClientInfo.clientId || "",
                                             jobUuid: job?.jobUuid || parentRow?.jobUuid || null,
                                             tabName,
                                             rowNum: parentRow?.rowNum,
@@ -4456,8 +4438,7 @@ export default function JobDetailModal({
           surface="pma"
           isAdmin={isAdmin}
           clientName={resolvedClientInfo?.client?.clientName || target?.clientName || ""}
-          clientSheetId={resolvedClientInfo?.clientSheetId || ""}
-          masterSheetId={resolvedClientInfo?.client?.masterSheetId || ""}
+          clientId={resolvedClientInfo?.clientId || ""}
           targetJob={{
             client: clientVal || job.client || "",
             jobName: jobNameVal || job.jobName || "",
@@ -4476,8 +4457,8 @@ export default function JobDetailModal({
           }}
           onCompleted={() => {
             hasSavedChangesRef.current = true;
-            if (resolvedClientInfo?.client?.masterSheetId && typeof onMarkPullPending === "function") {
-              onMarkPullPending(resolvedClientInfo.client.masterSheetId);
+            if (resolvedClientInfo?.clientId && typeof onMarkPullPending === "function") {
+              onMarkPullPending(resolvedClientInfo.clientId);
             }
             if (typeof onJobSaved === "function") onJobSaved({ rowNum: parentRow?.rowNum, subModalSaved: true });
             if (typeof onSaved === "function") onSaved({ rowNum: parentRow?.rowNum, subModalSaved: true });
@@ -4502,8 +4483,7 @@ export default function JobDetailModal({
           isOpen={Boolean(extLinkModalField)}
           onClose={() => setExtLinkModalField(null)}
           clientName={resolvedClientInfo.client?.clientName || target?.clientName || ""}
-          clientSheetId={resolvedClientInfo.clientSheetId || ""}
-          masterSheetId={resolvedClientInfo.client?.masterSheetId || ""}
+          clientId={resolvedClientInfo.clientId || ""}
           jobUuid={job?.jobUuid || parentRow?.jobUuid || null}
           tabName={tabName}
           rowNum={parentRow?.rowNum}
@@ -4526,7 +4506,7 @@ export default function JobDetailModal({
         />
       )}
 
-      {showConvertVarModal && job && resolvedClientInfo?.clientSheetId && (() => {
+      {showConvertVarModal && job && resolvedClientInfo?.clientId && (() => {
         const slotDataForVar = extractJobRawSlotsForEligibility(job);
         const varConvertEligibility = evaluateVariableRetainerConversionEligibility({
           isVariableRetainer: false,
@@ -4555,16 +4535,15 @@ export default function JobDetailModal({
             tabName={tabName}
             draft={draftEdits}
             clientName={resolvedClientInfo?.client?.clientName || target?.clientName || ""}
-            clientSheetId={resolvedClientInfo?.clientSheetId || ""}
-            masterSheetId={resolvedClientInfo?.client?.masterSheetId || target?.masterSheetId || ""}
+            clientId={resolvedClientInfo?.clientId || ""}
             eligibility={varConvertEligibility}
             isAdmin={isAdmin}
             onClose={() => setShowConvertVarModal(false)}
             onConverted={() => {
               hasSavedChangesRef.current = true;
               setDraftEdits({});
-              if (typeof onMarkPullPending === "function" && resolvedClientInfo?.client?.masterSheetId) {
-                onMarkPullPending(resolvedClientInfo.client.masterSheetId);
+              if (typeof onMarkPullPending === "function" && resolvedClientInfo?.clientId) {
+                onMarkPullPending(resolvedClientInfo.clientId);
               }
               if (typeof onJobSaved === "function") onJobSaved({ rowNum: parentRow?.rowNum, convertedVariableRetainer: true });
               if (typeof onSaved === "function") onSaved({ rowNum: parentRow?.rowNum, convertedVariableRetainer: true });

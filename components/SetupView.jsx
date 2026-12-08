@@ -137,9 +137,9 @@ export default function SetupView({
     return (
       allOutgoingsClients.find(
         (c) => c.clientName.toLowerCase() === (selectedClientName || "").toLowerCase()
-      ) || (selectedClientName ? { clientName: selectedClientName, masterSheetId: config?.masterSheetId || "" } : null)
+      ) || (selectedClientName ? { clientName: selectedClientName, clientId: config?.clientId || "" } : null)
     );
-  }, [allOutgoingsClients, selectedClientName, config?.masterSheetId]);
+  }, [allOutgoingsClients, selectedClientName, config?.clientId]);
 
   // Load client setup config
   const loadConfig = useCallback(async (client) => {
@@ -148,7 +148,7 @@ export default function SetupView({
     setFeedback(null);
     try {
       const res = await fetch(
-        `/api/setup/config?clientName=${encodeURIComponent(client.clientName)}&masterSheetId=${encodeURIComponent(client.masterSheetId || "")}`
+        `/api/setup/config?clientName=${encodeURIComponent(client.clientName)}${client.clientId ? `&clientId=${encodeURIComponent(client.clientId)}` : ""}`
       );
       const data = await res.json();
       if (data.success && data.config) {
@@ -219,8 +219,8 @@ export default function SetupView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          clientId: selectedClient.clientId || config?.clientId || "",
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId || config?.masterSheetId || "",
           setupMode: newVal,
           pulseLive: !newVal,
           requestConnections,
@@ -266,8 +266,8 @@ export default function SetupView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          clientId: selectedClient.clientId || config?.clientId || "",
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId || config?.masterSheetId || "",
           setupMode,
           pulseLive,
           requestConnections: newVal,
@@ -311,8 +311,8 @@ export default function SetupView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          clientId: selectedClient.clientId || config?.clientId || "",
           clientName: selectedClient.clientName,
-          masterSheetId: selectedClient.masterSheetId || config?.masterSheetId || "",
           setupMode,
           pulseLive,
           requestConnections,
@@ -1075,9 +1075,8 @@ export default function SetupView({
                CLIENT IS IN SETUP MODE: DISPLAY 5-PHASE ONBOARDING CHECKLIST
             ==================================================================== */
             <OnboardingChecklistView
+              clientId={selectedClient?.clientId || config?.clientId || ""}
               clientName={selectedClient?.clientName || selectedClientName}
-              masterSheetId={selectedClient?.masterSheetId || config?.masterSheetId}
-              clientSheetId={selectedClient?.clientSheetId || config?.clientSheetId}
               user={user}
               onOpenSheetEditor={(editor) => setActiveSheetEditor(editor)}
               onGoToBudget={onGoToBudget}
@@ -1344,9 +1343,8 @@ export default function SetupView({
                   {showChecklistHistory && (
                     <div style={{ marginTop: "18px", borderTop: "1px solid #E2E8F0", paddingTop: "18px" }}>
                       <OnboardingChecklistView
+                        clientId={selectedClient?.clientId || config?.clientId || ""}
                         clientName={selectedClient?.clientName || selectedClientName}
-                        masterSheetId={selectedClient?.masterSheetId || config?.masterSheetId}
-                        clientSheetId={selectedClient?.clientSheetId || config?.clientSheetId}
                         user={user}
                         onOpenSheetEditor={(editor) => setActiveSheetEditor(editor)}
                         onGoToBudget={onGoToBudget}

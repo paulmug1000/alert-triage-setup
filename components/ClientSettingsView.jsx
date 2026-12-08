@@ -1253,7 +1253,7 @@ export default function ClientSettingsView({
   // Lazily fetch heavy CRM raw rows & preview job tables when opening CRM or Jobs sections
   const fetchCrmPreview = useCallback(async (bypassCache = false) => {
     const client = activeClientObjRef.current;
-    if (!client?.clientName || !client?.masterSheetId) return;
+    if (!client?.clientName || !client?.clientId) return;
 
     const targetClientName = client.clientName;
     setCrmPreviewLoading(true);
@@ -1262,7 +1262,7 @@ export default function ClientSettingsView({
     try {
       const q = new URLSearchParams({
         clientName: targetClientName,
-        masterSheetId: client.masterSheetId,
+        clientId: client.clientId,
         mode: "crm_preview",
         bypassCache: bypassCache ? "true" : "false"
       });
@@ -1308,7 +1308,7 @@ export default function ClientSettingsView({
   // Fetch settings from API
   const fetchSettings = useCallback(async (bypassCache = false) => {
     const client = activeClientObjRef.current;
-    if (!client?.clientName || !client?.masterSheetId) {
+    if (!client?.clientName || !client?.clientId) {
       setSettings(null);
       return;
     }
@@ -1335,8 +1335,7 @@ export default function ClientSettingsView({
     try {
       const q = new URLSearchParams({
         clientName: targetClientName,
-        masterSheetId: client.masterSheetId,
-        clientSheetId: client.clientSheetId || "",
+        clientId: client.clientId,
         bypassCache: bypassCache ? "true" : "false"
       });
 
@@ -1379,15 +1378,15 @@ export default function ClientSettingsView({
     }
 
     const client = activeClientObjRef.current;
-    if (!client?.masterSheetId) {
-      return; // Wait until client metadata with masterSheetId is ready
+    if (!client?.clientId) {
+      return; // Wait until client metadata with clientId is ready
     }
 
     if (loadedClientRef.current !== selectedClientName) {
       loadedClientRef.current = selectedClientName;
       fetchSettings(false);
     }
-  }, [selectedClientName, activeClientObj?.masterSheetId, fetchSettings]);
+  }, [selectedClientName, activeClientObj?.clientId, fetchSettings]);
 
   // Trigger on-demand CRM preview fetch when navigating to CRM or Jobs section
   useEffect(() => {
@@ -1461,8 +1460,7 @@ export default function ClientSettingsView({
 
       const payload = {
         clientName: activeClientObj.clientName,
-        masterSheetId: activeClientObj.masterSheetId,
-        clientSheetId: activeClientObj.clientSheetId || "",
+        clientId: activeClientObj.clientId,
         settings: settingsToSave,
         resetKpiToParent: Boolean(options.resetKpiToParent)
       };
@@ -1695,7 +1693,7 @@ export default function ClientSettingsView({
     try {
       const q = new URLSearchParams({
         clientName: activeClientObj.clientName,
-        masterSheetId: activeClientObj.masterSheetId || "",
+        clientId: activeClientObj.clientId || "",
         tool: settings?.accounting?.toolInUse || ""
       });
 
@@ -1925,7 +1923,7 @@ export default function ClientSettingsView({
   };
 
   const handlePullCrmData = async () => {
-    if (!settings || !activeClientObj?.masterSheetId) return;
+    if (!settings || !activeClientObj?.clientId) return;
     setPullingCrm(true);
     setCrmTestSuccessMsg("");
     setCrmTestErrorMsg("");
@@ -1937,7 +1935,7 @@ export default function ClientSettingsView({
         body: JSON.stringify({
           action: "pull_crm_data",
           clientName: selectedClientName,
-          masterSheetId: activeClientObj.masterSheetId
+          clientId: activeClientObj.clientId
         })
       });
 
@@ -1979,7 +1977,7 @@ export default function ClientSettingsView({
   };
 
   const handleTestCrmMappings = async () => {
-    if (!settings || !activeClientObj?.masterSheetId) return;
+    if (!settings || !activeClientObj?.clientId) return;
     setTestingCrm(true);
     setCrmTestSuccessMsg("");
     setCrmTestErrorMsg("");
@@ -1992,8 +1990,7 @@ export default function ClientSettingsView({
         body: JSON.stringify({
           action: "test_crm_mappings",
           clientName: selectedClientName,
-          masterSheetId: activeClientObj.masterSheetId,
-          clientSheetId: activeClientObj.clientSheetId || "",
+          clientId: activeClientObj.clientId,
           settings: cleanSettings
         })
       });
@@ -2059,8 +2056,8 @@ export default function ClientSettingsView({
         addCandidate(row[8]);
       });
 
-      // 3. If masterSheetId is present, also fetch directly from CRMList!I4:I in the sheet
-      if (activeClientObj?.masterSheetId) {
+      // 3. If clientId is present, also fetch remote CRMList!I4:I statuses
+      if (activeClientObj?.clientId) {
         try {
           const res = await fetch("/api/client-settings", {
             method: "POST",
@@ -2068,7 +2065,7 @@ export default function ClientSettingsView({
             body: JSON.stringify({
               action: "fetch_crm_statuses",
               clientName: selectedClientName,
-              masterSheetId: activeClientObj.masterSheetId,
+              clientId: activeClientObj.clientId,
               settings: stripReadOnlySettingsForSnapshot(settings)
             })
           });
@@ -2249,7 +2246,7 @@ export default function ClientSettingsView({
 
       knownCrmProductLines.forEach(item => addCandidate(item));
 
-      if (activeClientObj?.masterSheetId) {
+      if (activeClientObj?.clientId) {
         try {
           const res = await fetch("/api/client-settings", {
             method: "POST",
@@ -2257,7 +2254,7 @@ export default function ClientSettingsView({
             body: JSON.stringify({
               action: "fetch_crm_product_lines",
               clientName: selectedClientName,
-              masterSheetId: activeClientObj.masterSheetId,
+              clientId: activeClientObj.clientId,
               settings: stripReadOnlySettingsForSnapshot(settings)
             })
           });
@@ -2344,7 +2341,7 @@ export default function ClientSettingsView({
 
       knownCrmLeadSources.forEach(item => addCandidate(item));
 
-      if (activeClientObj?.masterSheetId) {
+      if (activeClientObj?.clientId) {
         try {
           const res = await fetch("/api/client-settings", {
             method: "POST",
@@ -2352,7 +2349,7 @@ export default function ClientSettingsView({
             body: JSON.stringify({
               action: "fetch_crm_lead_sources",
               clientName: selectedClientName,
-              masterSheetId: activeClientObj.masterSheetId,
+              clientId: activeClientObj.clientId,
               settings: stripReadOnlySettingsForSnapshot(settings)
             })
           });
@@ -2418,7 +2415,7 @@ export default function ClientSettingsView({
   };
 
   const handleFetchChartOfAccounts = async () => {
-    if (!activeClientObj?.masterSheetId) return;
+    if (!activeClientObj?.clientId) return;
     setFetchingCoa(true);
     setCoaMsg("");
     setCoaError("");
@@ -2430,7 +2427,7 @@ export default function ClientSettingsView({
         body: JSON.stringify({
           action: "refresh_chart_of_accounts",
           clientName: selectedClientName,
-          masterSheetId: activeClientObj.masterSheetId,
+          clientId: activeClientObj.clientId,
           settings: stripReadOnlySettingsForSnapshot(settings)
         })
       });
@@ -2463,7 +2460,7 @@ export default function ClientSettingsView({
   };
 
   const handlePullFreshPL = async () => {
-    if (!activeClientObj?.masterSheetId) return;
+    if (!activeClientObj?.clientId) return;
     setPullingPl(true);
     setPlMsg("");
     setPlError("");
@@ -2475,7 +2472,7 @@ export default function ClientSettingsView({
         body: JSON.stringify({
           action: "pull_fresh_pl",
           clientName: selectedClientName,
-          masterSheetId: activeClientObj.masterSheetId,
+          clientId: activeClientObj.clientId,
           settings: stripReadOnlySettingsForSnapshot(settings)
         })
       });
@@ -4130,10 +4127,10 @@ export default function ClientSettingsView({
                     <AdminSheetWindowCard
                       user={user}
                       clientName={selectedClientName}
-                      clientSheetId={
+                      clientId={
                         (managedClient?.clientName === selectedClientName
                           ? managedClient
-                          : allClients.find((c) => c.clientName === selectedClientName))?.clientSheetId || ""
+                          : allClients.find((c) => c.clientName === selectedClientName))?.clientId || ""
                       }
                     />
                   )}

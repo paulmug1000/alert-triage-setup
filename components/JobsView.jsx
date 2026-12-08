@@ -110,8 +110,8 @@ export default function JobsView({
   } = useJobs(managedClient || initialClient);
 
   const invalidateClientJobCaches = useCallback((clientObj = jobsClient) => {
-    if (clientObj?.clientSheetId && typeof invalidateCachedClientData === "function") {
-      invalidateCachedClientData(clientObj.clientSheetId);
+    if (clientObj?.clientId && typeof invalidateCachedClientData === "function") {
+      invalidateCachedClientData(clientObj.clientId);
     }
   }, [jobsClient, invalidateCachedClientData]);
 
@@ -175,17 +175,17 @@ export default function JobsView({
   useEffect(() => {
     if (managedClient) {
       const currentName = managedClient.clientName?.toLowerCase();
-      const hasFullClient = Boolean(jobsClient?.clientSheetId);
-      const clientWithSheet = (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientSheetId) || (managedClient.clientSheetId ? managedClient : null);
-      if (prevManagedClientRef.current !== currentName || (!hasFullClient && clientWithSheet)) {
+      const hasFullClient = Boolean(jobsClient?.clientId);
+      const clientWithId = (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName && c.clientId) || (managedClient.clientId ? managedClient : null);
+      if (prevManagedClientRef.current !== currentName || (!hasFullClient && clientWithId)) {
         prevManagedClientRef.current = currentName;
-        const clientObj = clientWithSheet || (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName) || managedClient;
+        const clientObj = clientWithId || (allOutgoingsClients || []).find(c => c.clientName?.toLowerCase() === currentName) || managedClient;
         setJobsClient(clientObj);
-        if (clientObj?.clientSheetId) {
+        if (clientObj?.clientId) {
           loadJobsData(clientObj, "All");
         }
       }
-    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!jobsClient?.clientSheetId && initialClient?.clientSheetId))) {
+    } else if (initialClient && (initialClient !== prevInitialClientRef.current || (!jobsClient?.clientId && initialClient?.clientId))) {
       prevInitialClientRef.current = initialClient;
       const initName = (typeof initialClient === "string" ? initialClient : initialClient?.clientName)?.trim()?.toLowerCase();
       const matched = initName
@@ -196,7 +196,7 @@ export default function JobsView({
         : initialClient;
       const clientObj = matched || fallbackObj;
       setJobsClient(clientObj);
-      if (clientObj?.clientSheetId) {
+      if (clientObj?.clientId) {
         loadJobsData(clientObj, "All");
       }
     } else if (prevManagedClientRef.current) {
@@ -210,7 +210,7 @@ export default function JobsView({
       recentlyDeletedJobRowsRef.current.clear();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [managedClient, initialClient, allOutgoingsClients, jobsClient?.clientSheetId]);
+  }, [managedClient, initialClient, allOutgoingsClients, jobsClient?.clientId]);
 
   const handlePullJobsFromSheet = async () => {
     if (!isSysAdmin || !jobsClient?.clientName || pullingFromSheet) return;
@@ -220,7 +220,7 @@ export default function JobsView({
       const res = await fetch("/api/pma/master-engine", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "seed_client_sheet", clientName: jobsClient.clientName }),
+        body: JSON.stringify({ action: "seed_client_sheet", clientId: jobsClient.clientId, clientName: jobsClient.clientName }),
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -271,23 +271,23 @@ export default function JobsView({
   pullingFromSheetRef.current = pullingFromSheet;
   const jobsClientRef = useRef(jobsClient);
   jobsClientRef.current = jobsClient;
-  const jobsClientSheetId = jobsClient?.clientSheetId || "";
+  const jobsClientId = jobsClient?.clientId || "";
 
   useEffect(() => {
     setUnlockedCrmJobKeys(new Set());
     setCrmUnlockPrompt(null);
-  }, [jobsClientSheetId]);
+  }, [jobsClientId]);
 
   // Silently revalidate jobs when user returns to the tab/window after >30s
   // with no active edits or in-flight saves.
   useEffect(() => {
-    if (!jobsClientSheetId) return undefined;
+    if (!jobsClientId) return undefined;
     const handleFocusOrVisible = () => {
       if (typeof document !== "undefined" && document.visibilityState && document.visibilityState !== "visible") {
         return;
       }
       const activeClient = jobsClientRef.current;
-      if (!activeClient?.clientSheetId) return;
+      if (!activeClient?.clientId) return;
       if (jobsLoadingRef.current || pullingFromSheetRef.current) return;
       if (savingJobKeysRef.current && savingJobKeysRef.current.size > 0) return;
       if (Object.keys(draftEditsRef.current || {}).length > 0) return;
@@ -302,7 +302,7 @@ export default function JobsView({
       window.removeEventListener("focus", handleFocusOrVisible);
       document.removeEventListener("visibilitychange", handleFocusOrVisible);
     };
-  }, [jobsClientSheetId, effectiveViewMode, jobsTab, loadJobsData]);
+  }, [jobsClientId, effectiveViewMode, jobsTab, loadJobsData]);
   const [confirmingJobKeys, setConfirmingJobKeys] = useState(() => new Set());
   const [markingAlreadyConfirmedKeys, setMarkingAlreadyConfirmedKeys] = useState(() => new Set());
   const [deletingJobKeys, setDeletingJobKeys] = useState(() => new Set());
@@ -424,14 +424,14 @@ export default function JobsView({
   };
 
   const handleSaveCellNote = async (newNote) => {
-    if (isReadOnlyUser || !cellNoteModalConfig || !jobsClient?.clientSheetId) return;
+    if (isReadOnlyUser || !cellNoteModalConfig || !jobsClient?.clientId) return;
     const { tabName, sheetRow, colLetter, onSaveSuccess } = cellNoteModalConfig;
     const res = await fetch("/api/triage", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "update_cell_note",
-        clientSheetId: jobsClient.clientSheetId,
+        clientId: jobsClient.clientId,
         clientName: jobsClient.clientName || "",
         tab: tabName,
         sheetRow,
@@ -882,7 +882,7 @@ export default function JobsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_job_fields",
-          clientSheetId: jobsClient?.clientSheetId,
+          clientId: jobsClient?.clientId || "",
           clientName: jobsClient?.clientName || jobsClient?.name || "",
           tabName,
           rowNum: parentRowNum,
@@ -913,7 +913,7 @@ export default function JobsView({
     const isConfirmedOverride = options?.confirmFormulaOverride === true;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
-    if (!parentRow || !jobsClient?.clientSheetId) return;
+    if (!parentRow || !jobsClient?.clientId) return;
 
     const isCrm = isCrmDeal(job, crmTool, crmDrives);
     const isUnlocked = isJobCrmUnlocked(job);
@@ -939,7 +939,7 @@ export default function JobsView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          clientSheetId: jobsClient.clientSheetId,
+          clientId: jobsClient.clientId,
           clientName: jobsClient.clientName || jobsClient.name || "",
           pipelineRow: pipelineRowNum,
           ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
@@ -1031,7 +1031,7 @@ export default function JobsView({
     const isConfirmedOverride = options?.confirmFormulaOverride === true;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
-    if (!parentRow || !jobsClient?.clientSheetId) return;
+    if (!parentRow || !jobsClient?.clientId) return;
 
     const isCrm = isCrmDeal(job, crmTool, crmDrives);
     const isUnlocked = isJobCrmUnlocked(job);
@@ -1062,7 +1062,7 @@ export default function JobsView({
       const targetLikelihood = rawTargetLikelihood ? normalizeLikelihoodInput(rawTargetLikelihood) : "";
 
       const payload = {
-        clientSheetId: jobsClient.clientSheetId,
+        clientId: jobsClient.clientId,
         clientName: jobsClient.clientName || jobsClient.name || "",
         confirmedRow: confirmedRowNum,
         ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
@@ -1154,7 +1154,7 @@ export default function JobsView({
     if (isReadOnlyUser) return;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
-    if (!parentRow || !jobsClient?.clientSheetId) return;
+    if (!parentRow || !jobsClient?.clientId) return;
 
     const isCrm = isCrmDeal(job, crmTool, crmDrives);
     const isUnlocked = isJobCrmUnlocked(job);
@@ -1205,7 +1205,7 @@ export default function JobsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "mark_pipeline_already_confirmed",
-          clientSheetId: jobsClient.clientSheetId,
+          clientId: jobsClient.clientId,
           clientName: jobsClient.clientName || jobsClient.name || "",
           jobName: currentDraft.jobName || parentRow.jobName || job.jobName,
           endClientName: currentDraft.client || parentRow.client || job.client,
@@ -1265,7 +1265,7 @@ export default function JobsView({
 
   // Delete a job entirely by clearing the relevant cells on the row
   const handleDeleteJobDirect = async (job) => {
-    if (isReadOnlyUser || !job || !jobsClient?.clientSheetId) return;
+    if (isReadOnlyUser || !job || !jobsClient?.clientId) return;
     const jobKey = getJobKey(job);
     const parentRow = job?.rows?.[0];
     const rowNums = (job.rows && job.rows.length > 0)
@@ -1294,7 +1294,7 @@ export default function JobsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "delete_direct_job",
-          clientSheetId: jobsClient.clientSheetId,
+          clientId: jobsClient.clientId,
           clientName: jobsClient.clientName || jobsClient.name || "",
           tabName,
           rowNums,
@@ -1350,8 +1350,8 @@ export default function JobsView({
             return next;
           });
         }
-        if (jobsClient?.masterSheetId) {
-          outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+        if (jobsClient?.clientId) {
+          outgoingsPullPendingRef.current = { clientId: jobsClient.clientId, clientName: jobsClient.clientName };
         }
       }
 
@@ -1387,8 +1387,7 @@ export default function JobsView({
           body: JSON.stringify({
             action: "move_invoice_to_job",
             clientName: jobsClient.clientName || "",
-            clientSheetId: jobsClient.clientSheetId,
-            masterSheetId: jobsClient.masterSheetId || "",
+            clientId: jobsClient.clientId,
             tabName: sourceTab,
             sourceRowNum: inv.rowNum,
             sourceSlotNum: inv.slotNum,
@@ -1765,8 +1764,7 @@ export default function JobsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_job_fields",
-          clientSheetId: jobsClient.clientSheetId,
-          masterSheetId: jobsClient.masterSheetId || "",
+          clientId: jobsClient.clientId,
           clientName: jobsClient.clientName || jobsClient.name || "",
           tabName,
           rowNum: parentRowNum,
@@ -2257,7 +2255,7 @@ export default function JobsView({
   // Reset progressive render window when filter, tab, client, or search changes
   useEffect(() => {
     setVisibleJobsCount(80);
-  }, [searchQuery, searchScope, sortByRelevance, filterType, jobsTab, effectiveViewMode, jobsClientSheetId]);
+  }, [searchQuery, searchScope, sortByRelevance, filterType, jobsTab, effectiveViewMode, jobsClientId]);
 
   const visibleJobs = useMemo(() => {
     if (processedJobs.length <= visibleJobsCount) return processedJobs;
@@ -2487,14 +2485,14 @@ export default function JobsView({
             onSelectClient={(c) => {
               const targetName = String(c?.clientName || c?.name || "").trim().toLowerCase();
               const fullC =
-                (allOutgoingsClients || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientSheetId) ||
+                (allOutgoingsClients || []).find(item => String(item.clientName || "").trim().toLowerCase() === targetName && item.clientId) ||
                 c;
               prevInitialClientRef.current = fullC;
               setJobsClient(fullC);
               setJobsData(null);
               setJobsLoading(true);
               onSelectClient?.(fullC);
-              if (fullC.clientSheetId) {
+              if (fullC.clientId) {
                 loadJobsData(fullC, "All");
               }
             }}

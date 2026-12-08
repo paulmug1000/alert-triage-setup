@@ -4,7 +4,6 @@ let _toolsScriptsPromise = null;
 const MAX_TOOLS_FILE_BYTES = 15 * 1024 * 1024;
 
 export function useTools({
-  automationCommanderSheetId,
   allOutgoingsClients,
   eomMonthKey,
   setEomStatusOverrides
@@ -54,7 +53,7 @@ export function useTools({
       const action = toolType === "time" ? "identify_time_client" : "identify_payroll_client";
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, uploadId, fileName, automationCommanderSheetId })
+        body: JSON.stringify({ action, uploadId, fileName })
       });
       const d = await res.json();
       if (!d.success) {
@@ -69,7 +68,7 @@ export function useTools({
     } catch (err) {
       updateToolsFile(id, { detectStatus: "ambiguous", ambiguousInfo: { error: err.message, employeeNames: [], candidateScores: [] } });
     }
-  }, [automationCommanderSheetId, updateToolsFile]);
+  }, [updateToolsFile]);
 
   const CHUNK_SIZE = 3000000;
 
@@ -219,11 +218,6 @@ export function useTools({
     if (!client || !target.uploadId) return;
     const isTime = target.toolType === "time";
 
-    if (isTime && !client.masterSheetId) {
-      updateToolsFile(id, { processStatus: "error", processMsg: "This client is missing time tracking configuration in Pulse." });
-      return;
-    }
-
     updateToolsFile(id, {
       processStatus: "processing",
       pendingConfirm: null,
@@ -232,9 +226,13 @@ export function useTools({
 
     try {
       const action = isTime ? "process_time_document" : "process_payroll_document";
-      const body = isTime
-        ? { action, masterSheetId: client.masterSheetId, clientName: target.client, uploadId: target.uploadId, confirmedMonth: confirmedMonth || undefined, automationCommanderSheetId }
-        : { action, clientSheetId: client.clientSheetId, clientName: target.client, uploadId: target.uploadId, confirmedMonth: confirmedMonth || undefined, automationCommanderSheetId };
+      const body = {
+        action,
+        ...(client.clientId ? { clientId: client.clientId } : {}),
+        clientName: target.client,
+        uploadId: target.uploadId,
+        confirmedMonth: confirmedMonth || undefined,
+      };
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -263,7 +261,7 @@ export function useTools({
         fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "eom_get_month_status", monthKey: eomMonthKey, automationCommanderSheetId }),
+          body: JSON.stringify({ action: "eom_get_month_status", monthKey: eomMonthKey }),
         })
           .then(r => r.json())
           .then(statusD => {
@@ -274,7 +272,7 @@ export function useTools({
     } catch (err) {
       updateToolsFile(id, { processStatus: "error", processMsg: err.message });
     }
-  }, [allOutgoingsClients, automationCommanderSheetId, eomMonthKey, setEomStatusOverrides, updateToolsFile]);
+  }, [allOutgoingsClients, eomMonthKey, setEomStatusOverrides, updateToolsFile]);
 
   useEffect(() => {
     if (!toolsBatchRunning) return;
@@ -296,7 +294,7 @@ export function useTools({
     const targetFile = (toolsFiles || []).find(f => f.id === fileId);
     if (!targetFile || !targetFile.result) return;
     const client = (allOutgoingsClients || []).find(c => c.clientName === targetFile.client);
-    if (!client?.clientSheetId) return;
+    if (!client?.clientId) return;
 
     const currentBlocking = targetFile.result.blockingForecastEmployees || [];
     const remainingAfter = currentBlocking.filter(b => b.sheetRow !== emp.sheetRow);
@@ -307,8 +305,7 @@ export function useTools({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "resolve_payroll_import_forecast",
-        clientSheetId: client.clientSheetId,
-        masterSheetId: client.masterSheetId,
+        clientId: client.clientId,
         clientName: targetFile.client,
         sheetRow: emp.sheetRow,
         colStartLetter: emp.colStartLetter || targetFile.result.startCol,
@@ -316,7 +313,6 @@ export function useTools({
         resolutionAction,
         newStartDate,
         completeTask,
-        automationCommanderSheetId,
       }),
     });
     const d = await res.json();
@@ -353,7 +349,7 @@ export function useTools({
       fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "eom_get_month_status", monthKey: eomMonthKey, automationCommanderSheetId }),
+        body: JSON.stringify({ action: "eom_get_month_status", monthKey: eomMonthKey }),
       })
         .then(r => r.json())
         .then(statusD => {
@@ -363,7 +359,7 @@ export function useTools({
     }
 
     return d;
-  }, [allOutgoingsClients, automationCommanderSheetId, eomMonthKey, setEomStatusOverrides, toolsFiles]);
+  }, [allOutgoingsClients, eomMonthKey, setEomStatusOverrides, toolsFiles]);
 
   const toolsFileStats = useCallback((toolType) => {
     const files = (toolsFiles || []).filter(f => (f.toolType || "payroll") === toolType);

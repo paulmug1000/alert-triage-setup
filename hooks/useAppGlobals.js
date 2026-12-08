@@ -885,8 +885,7 @@ export function AppGlobalsProvider({ children }) {
     getInFlightPrefetch,
     safeFetchOnce,
     prioritizeFetch,
-    resolveClientCacheKey,
-    cleanSheetId: resolveClientCacheKey
+    resolveClientCacheKey
   };
 
   return (

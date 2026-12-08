@@ -69,8 +69,6 @@ export default function OutgoingsEditVendorModal({
         body: JSON.stringify({
           ...(surface === "portal" ? {} : { action: "update_outgoings_vendor" }),
           ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
-          ...(outgoingsClient?.clientSheetId ? { clientSheetId: outgoingsClient.clientSheetId } : {}),
-          ...(outgoingsClient?.masterSheetId ? { masterSheetId: outgoingsClient.masterSheetId } : {}),
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
           ...(contractor.sheetRow ? { sheetRow: contractor.sheetRow } : {}),
           ...(resolvedItemUuid ? { outgoingItemUuid: resolvedItemUuid } : {}),

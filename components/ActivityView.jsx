@@ -60,7 +60,6 @@ function CardScrollContainer({ children, hasEvents }) {
 }
 
 export default function ActivityView({
-  automationCommanderSheetId,
   allOutgoingsClients = [],
   styles,
   isAdmin = false,
@@ -81,7 +80,7 @@ export default function ActivityView({
     expandedEvents,
     toggleExpand,
     loadActivity
-  } = useActivity(automationCommanderSheetId, allOutgoingsClients);
+  } = useActivity(allOutgoingsClients);
 
   // Auto-filter by managedClient when in manage mode
   useEffect(() => {
@@ -324,8 +323,12 @@ export default function ActivityView({
             {(() => {
               const hiddenKeys = effectiveIsAdmin
                 ? ["raw", "pmaAction", "pmaUser", "pmaTimestamp", "changes"]
-                : ["raw", "pmaAction", "pmaUser", "pmaTimestamp", "changes", "sheetRow", "colLetter", "tabName", "clientSheetId", "masterSheetId", "cellCoord", "rowNum", "slotNum", "targetCol", "targetRow", "formula", "parentRowNum", "confirmedRow", "pipelineRow", "outgoingsRow", "sheet", "tab", "masterRow", "clientRow", "sourceRow", "reconTab"];
-              const entries = details ? Object.entries(details).filter(([k]) => !hiddenKeys.includes(k)) : [];
+                : ["raw", "pmaAction", "pmaUser", "pmaTimestamp", "changes", "sheetRow", "colLetter", "tabName", "cellCoord", "rowNum", "slotNum", "targetCol", "targetRow", "formula", "parentRowNum", "confirmedRow", "pipelineRow", "outgoingsRow", "sheet", "tab", "masterRow", "clientRow", "sourceRow", "reconTab"];
+              const entries = details
+                ? Object.entries(details).filter(
+                  ([k]) => !hiddenKeys.includes(k) && (effectiveIsAdmin || (!k.toLowerCase().includes("sheetid") && !k.toLowerCase().includes("sheeturl")))
+                )
+                : [];
               if (entries.length === 0) return null;
               return (
                 <div style={{

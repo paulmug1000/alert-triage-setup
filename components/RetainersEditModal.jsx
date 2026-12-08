@@ -56,7 +56,7 @@ function isoToSheetDate(iso) {
   return `${d}-${months[m - 1]}-${y}`;
 }
 
-export default function RetainersEditModal({ job, clientName, clientSheetId, masterSheetId, onClose, onRenamedInPlace, onNeedsReload }) {
+export default function RetainersEditModal({ job, clientName, clientId, onClose, onRenamedInPlace, onNeedsReload }) {
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = React.useRef(null);
   const auth = useAuth();
@@ -187,8 +187,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "delete_retainer",
-          clientSheetId,
-          masterSheetId,
+          clientId,
           parentRowNum: job.parentRowNum || job.rows?.[0]?.rowNum,
           ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
           ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
@@ -253,7 +252,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           body: JSON.stringify({
             action: "rename_retainer_job",
             clientName: clientName || "",
-            clientSheetId, oldClient: job.client, oldJobName: activeJobName, newJobName: jobName.trim(),
+            clientId, oldClient: job.client, oldJobName: activeJobName, newJobName: jobName.trim(),
             parentRowNum: job.parentRowNum,
             ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
             ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
@@ -273,7 +272,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           body: JSON.stringify({
             action: "change_retainer_start_date",
             clientName: clientName || "",
-            clientSheetId, masterSheetId,
+            clientId,
             client: job.client, jobName: latestJobName, parentRowNum: job.parentRowNum,
             ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
             ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
@@ -297,7 +296,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           body: JSON.stringify({
             action: "change_retainer_end_date",
             clientName: clientName || "",
-            clientSheetId, masterSheetId,
+            clientId,
             client: job.client, jobName: latestJobName, parentRowNum: job.parentRowNum,
             ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
             ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
@@ -316,7 +315,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           body: JSON.stringify({
             action: "change_retainer_monthly_amount",
             clientName: clientName || "",
-            clientSheetId, client: job.client, jobName: latestJobName, parentRowNum: job.parentRowNum,
+            clientId, client: job.client, jobName: latestJobName, parentRowNum: job.parentRowNum,
             ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
             ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
             changeWholeRetainer: true,
@@ -359,7 +358,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
         body: JSON.stringify({
           action: "change_retainer_monthly_amount",
           clientName: clientName || "",
-          clientSheetId, client: job.client, jobName: job.jobName, parentRowNum: job.parentRowNum,
+          clientId, client: job.client, jobName: job.jobName, parentRowNum: job.parentRowNum,
           ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
           ...(job.retainerSeriesId ? { retainerSeriesId: job.retainerSeriesId } : {}),
           changeMonth: mo - 1, changeYear: yr, newMonthlyAmount: parsedAmount,
@@ -404,7 +403,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
           body: JSON.stringify({
             action: "rename_retainer_job",
             clientName: clientName || "",
-            clientSheetId,
+            clientId,
             oldClient: job.client,
             oldJobName: activeJobName,
             newJobName: jobName.trim(),
@@ -434,8 +433,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
         body: JSON.stringify({
           action: "update_variable_retainer_base",
           clientName: clientName || "",
-          clientSheetId,
-          masterSheetId,
+          clientId,
           client: job.client,
           seriesName: latestSeriesName,
           ...(job.jobUuid ? { jobUuid: job.jobUuid } : {}),
@@ -483,8 +481,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
         body: JSON.stringify({
           action: "update_variable_retainer_month",
           clientName: clientName || "",
-          clientSheetId,
-          masterSheetId,
+          clientId,
           rowNum: mr.rowNum,
           ...(mr.jobUuid || job.jobUuid ? { jobUuid: mr.jobUuid || job.jobUuid } : {}),
           ...(mr.retainerSeriesId || job.retainerSeriesId ? { retainerSeriesId: mr.retainerSeriesId || job.retainerSeriesId } : {}),
@@ -1068,8 +1065,7 @@ export default function RetainersEditModal({ job, clientName, clientSheetId, mas
             job={job}
             tabName="Confirmed"
             clientName={clientName || ""}
-            clientSheetId={clientSheetId || ""}
-            masterSheetId={masterSheetId || ""}
+            clientId={clientId || ""}
             eligibility={varConvertEligibility}
             isAdmin={isSysAdmin}
             onClose={() => setShowConvertVarModal(false)}

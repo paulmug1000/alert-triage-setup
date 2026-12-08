@@ -8,10 +8,8 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers";
 export default function RetainerSplitInvoiceModal({
   alertMeta,
   alertKey,
-  automationCommanderSheetId,
   sessionId,
-  clientSheetId,
-  masterSheetId,
+  clientId,
   clientName,
   isAdmin: propIsAdmin,
   onClose,
@@ -23,14 +21,10 @@ export default function RetainerSplitInvoiceModal({
     : Boolean(user?.isAdmin || user?.role === "Admin");
 
   const effectiveClientName = clientName || alertMeta?.clientName || "";
-  const resolvedClientSheetId = clientSheetId
-    || alertMeta?.clientSheetId
-    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.clientSheetId)
-    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.clientSheetId);
-  const resolvedMasterSheetId = masterSheetId
-    || alertMeta?.masterSheetId
-    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.masterSheetId)
-    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.masterSheetId);
+  const resolvedClientId = clientId
+    || alertMeta?.pulseClientId
+    || (effectiveClientName && allClientsMap?.[effectiveClientName]?.clientId)
+    || (effectiveClientName && Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === effectiveClientName.toLowerCase())?.clientId);
   const mobileViewport = useMobileVisualViewport(true);
   const bodyRef = useRef(null);
 
@@ -43,8 +37,8 @@ export default function RetainerSplitInvoiceModal({
   const [retryKey, setRetryKey] = useState(0);
 
   const fetchPreview = useCallback(async () => {
-    if (!resolvedClientSheetId) {
-      setError(isAdmin ? "Could not find the client's spreadsheet ID. Please ensure the client sheet is configured." : "Could not find client configuration in Pulse.");
+    if (!resolvedClientId) {
+      setError("Could not find client configuration in Pulse.");
       setLoading(false);
       return;
     }
@@ -64,8 +58,7 @@ export default function RetainerSplitInvoiceModal({
         signal: controller.signal,
         body: JSON.stringify({
           action: "compute_retainer_split_invoice_preview",
-          clientSheetId: resolvedClientSheetId,
-          masterSheetId: resolvedMasterSheetId,
+          clientId: resolvedClientId,
           clientName: effectiveClientName,
           client: alertMeta?.endClientName,
           jobName: alertMeta?.jobName,
@@ -105,8 +98,7 @@ export default function RetainerSplitInvoiceModal({
       setLoading(false);
     }
   }, [
-    resolvedClientSheetId,
-    resolvedMasterSheetId,
+    resolvedClientId,
     effectiveClientName,
     alertMeta?.endClientName,
     alertMeta?.jobName,
@@ -141,9 +133,7 @@ export default function RetainerSplitInvoiceModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "apply_retainer_split_invoice",
-          clientSheetId: resolvedClientSheetId,
-          masterSheetId: resolvedMasterSheetId,
-          automationCommanderSheetId,
+          clientId: resolvedClientId,
           clientName: effectiveClientName,
           client: alertMeta?.endClientName,
           jobName: alertMeta?.jobName,
@@ -175,14 +165,13 @@ export default function RetainerSplitInvoiceModal({
         return;
       }
 
-      if (alertKey && automationCommanderSheetId) {
+      if (alertKey) {
         try {
           await fetch("/api/triage", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "resolve_proactive_alert",
-              automationCommanderSheetId,
               alertKey,
               rowIndex: alertMeta?.rowIndex,
               alertData: alertMeta,

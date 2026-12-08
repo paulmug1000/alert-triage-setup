@@ -130,11 +130,10 @@ export default function AlertSelectionView({
     const cleanNo = String(invoiceNo || "").replace(/^#/, "").trim();
     if (!cleanNo) return;
     const cInfo = getClientInfoForAlert(alertObj);
-    const m = alertObj?.metadata || {};
+    const resolvedClientId = cInfo?.clientId || selectedClient?.clientId || alertObj?.pulseClientId || alertObj?.clientId || "";
     setViewingInvoiceDetails({
       invoiceNo: cleanNo,
-      masterSheetId: cInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alertObj?.masterSheetId || "",
-      clientSheetId: cInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alertObj?.clientSheetId || "",
+      ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
       clientName: alertObj?.clientName || cInfo?.clientName || selectedClient?.clientName || "",
       initialLineItems: Array.isArray(initialLineItems) ? initialLineItems : [],
       fallbackSummary,
@@ -146,20 +145,20 @@ export default function AlertSelectionView({
     const cleanRef = String(fallbackSummary?.reference || "").trim();
     if (!cleanId && !cleanRef) return;
     const cInfo = getClientInfoForAlert(alertObj);
-    const m = alertObj?.metadata || {};
     setViewingExpenseDetails({
       expenseId: cleanId,
       reference: cleanRef,
       description: fallbackSummary?.description || "",
-      masterSheetId: cInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alertObj?.masterSheetId || "",
-      clientSheetId: cInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alertObj?.clientSheetId || "",
+      ...(cInfo?.clientId || selectedClient?.clientId || alertObj?.pulseClientId || alertObj?.clientId
+        ? { clientId: cInfo?.clientId || selectedClient?.clientId || alertObj?.pulseClientId || alertObj?.clientId }
+        : {}),
       clientName: alertObj?.clientName || cInfo?.clientName || selectedClient?.clientName || "",
       fallbackSummary,
     });
   };
 
   const { setNavTaskCount, setSnoozedTaskCount, refreshTaskCount } = useTasks();
-  const { allClientsMap, automationCommanderSheetId, invalidateCachedClientData } = useAppGlobals();
+  const { allClientsMap, invalidateCachedClientData } = useAppGlobals();
 
   const {
     selectedClient, clientAlerts, setClientAlerts, clientNoActionAlerts, proactiveAlerts,
@@ -204,10 +203,11 @@ export default function AlertSelectionView({
       : null;
 
     const sources = [fromSelected, fromMap, fromAllClients, fromManaged, fromFlags, alertObj, alertObj?.metadata];
-    const resolvedClientSheetId = sources.find(s => s?.clientSheetId)?.clientSheetId || "";
-    const resolvedMasterSheetId = sources.find(s => s?.masterSheetId)?.masterSheetId || "";
+    const resolvedClientId = sources.find(s => s?.pulseClientId || s?.clientId)?.pulseClientId
+      || sources.find(s => s?.clientId)?.clientId
+      || "";
 
-    if (!fromFlags && !fromMap && !fromAllClients && !fromSelected && !fromManaged && !resolvedClientSheetId && !resolvedMasterSheetId && !cName) {
+    if (!fromFlags && !fromMap && !fromAllClients && !fromSelected && !fromManaged && !resolvedClientId && !cName) {
       return null;
     }
 
@@ -218,8 +218,7 @@ export default function AlertSelectionView({
       ...(fromManaged || {}),
       ...(fromSelected || {}),
       clientName: cName || fromSelected?.clientName || fromMap?.clientName || fromAllClients?.clientName || fromFlags?.clientName || "",
-      ...(resolvedClientSheetId ? { clientSheetId: resolvedClientSheetId } : {}),
-      ...(resolvedMasterSheetId ? { masterSheetId: resolvedMasterSheetId } : {}),
+      ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
     };
   };
   const {
@@ -269,9 +268,11 @@ export default function AlertSelectionView({
         action: "acknowledge_proactive_alert",
         alertKey,
         rowIndex,
+        ...(alertData?.pulseClientId || alertData?.clientId || selectedClient?.clientId
+          ? { clientId: alertData?.pulseClientId || alertData?.clientId || selectedClient?.clientId }
+          : {}),
         clientName: alertData?.clientName || selectedClient?.clientName,
         sessionId,
-        automationCommanderSheetId,
         alertData,
       }),
     }).then(async res => {
@@ -365,10 +366,9 @@ export default function AlertSelectionView({
     const m = alert.metadata || {};
     const mergedClientInfo = getClientInfoForAlert(alert, cName);
     const resolvedClientName = cName || alert.clientName || mergedClientInfo?.clientName || selectedClient?.clientName || "";
-    const resolvedClientSheetId = clientInfo?.clientSheetId || mergedClientInfo?.clientSheetId || alert.clientSheetId || m.clientSheetId || "";
-    const resolvedMasterSheetId = clientInfo?.masterSheetId || mergedClientInfo?.masterSheetId || alert.masterSheetId || m.masterSheetId || "";
-    if (!resolvedClientSheetId && !resolvedClientName) {
-      setAcceptError(isAdmin ? "Could not find client spreadsheet ID for this job." : "Could not find client configuration in Pulse.");
+    const resolvedClientId = clientInfo?.clientId || mergedClientInfo?.clientId || alert.pulseClientId || alert.clientId || selectedClient?.clientId || "";
+    if (!resolvedClientId && !resolvedClientName) {
+      setAcceptError(isAdmin ? "Could not find client configuration for this job." : "Could not find client configuration in Pulse.");
       return;
     }
     setTidyingAlertKey(alertKey);
@@ -379,15 +379,13 @@ export default function AlertSelectionView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "tidy_job_layout",
-          clientSheetId: resolvedClientSheetId,
-          masterSheetId: resolvedMasterSheetId,
+          ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
           clientName: resolvedClientName,
           tabName: "Confirmed",
           confirmedRow: m.confirmedRow || alert.confirmedRow,
           jobUuid: m.jobUuid || alert.jobUuid || undefined,
           endClientName: m.endClientName || alert.endClientName || "",
           jobName: m.jobName || alert.jobName || "",
-          automationCommanderSheetId: automationCommanderSheetId || "",
         }),
       });
       const data = await res.json();
@@ -395,17 +393,17 @@ export default function AlertSelectionView({
         throw new Error(data.error || "Failed to tidy sheet layout.");
       }
 
-      if (alert.alertKey && automationCommanderSheetId) {
+      if (alert.alertKey) {
         await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "resolve_proactive_alert",
-            automationCommanderSheetId,
             alertKey: alert.alertKey,
             rowIndex: alert.rowIndex,
             alertData: alert,
-            clientName: cName || alert.clientName || "",
+            ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
+            clientName: resolvedClientName,
             sessionId: sessionId || "",
             resolution: "Tidied sheet layout",
           }),
@@ -429,8 +427,7 @@ export default function AlertSelectionView({
     const categoryName = getCleanPLCategoryName(alert);
     const clientName = alert.clientName || selectedClient?.clientName;
     const clientInfo = getClientInfoForAlert(alert, clientName);
-    const targetMasterSheetId = alert.metadata?.masterSheetId || clientInfo?.masterSheetId || selectedClient?.masterSheetId;
-    const targetClientSheetId = alert.metadata?.clientSheetId || clientInfo?.clientSheetId || selectedClient?.clientSheetId;
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
     setApplyingClassification(prev => ({ ...prev, [alertKey]: true }));
     setClassificationMsg(prev => ({ ...prev, [alertKey]: "" }));
     try {
@@ -439,12 +436,10 @@ export default function AlertSelectionView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "classify_pl_category",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
           categoryName,
           classification,
-          automationCommanderSheetId,
-          masterSheetId: targetMasterSheetId,
-          clientSheetId: targetClientSheetId,
           sessionId,
           alertKey,
           fingerprintHash: alert.fingerprintHash
@@ -503,17 +498,15 @@ export default function AlertSelectionView({
     try {
       const clientName = alert.clientName || selectedClient?.clientName;
       const clientInfo = getClientInfoForAlert(alert, clientName);
-      const targetClientSheetId = m.clientSheetId || clientInfo?.clientSheetId || selectedClient?.clientSheetId;
-      const targetMasterSheetId = m.masterSheetId || clientInfo?.masterSheetId || selectedClient?.masterSheetId;
+      const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
 
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_part_paid_date",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
-          clientSheetId: targetClientSheetId,
-          masterSheetId: targetMasterSheetId,
           itemType: m.itemType || alert.itemType || "invoice",
           rowNumber: m.confirmedRow || alert.confirmedRow,
           slot: m.slot || alert.slot,
@@ -580,8 +573,7 @@ export default function AlertSelectionView({
     if (!alertKey || !clientName || !projectCode || !rawFingerprint) return;
 
     const clientInfo = getClientInfoForAlert(alert, clientName);
-    const targetClientSheetId = m.clientSheetId || clientInfo?.clientSheetId || selectedClient?.clientSheetId || "";
-    const targetMasterSheetId = m.masterSheetId || clientInfo?.masterSheetId || selectedClient?.masterSheetId || "";
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
     const mode = payload.mode || "use_alternative_dates";
 
     setResolvingCrmCorrection(prev => ({ ...prev, [alertKey]: mode }));
@@ -593,16 +585,14 @@ export default function AlertSelectionView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "resolve_crm_data_correction",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
-          clientSheetId: targetClientSheetId,
-          masterSheetId: targetMasterSheetId,
           projectCode,
           rawFingerprint,
           stage: m.stage || alert.stage || "Pipeline",
           alertKey: alert.alertKey,
           rowIndex: alert.rowIndex,
           sessionId,
-          automationCommanderSheetId,
           ...payload,
         }),
       });
@@ -654,8 +644,7 @@ export default function AlertSelectionView({
     if (!alertKey || !clientName) return;
 
     const clientInfo = getClientInfoForAlert(alert, clientName);
-    const targetClientSheetId = m.clientSheetId || clientInfo?.clientSheetId || selectedClient?.clientSheetId || "";
-    const targetMasterSheetId = m.masterSheetId || clientInfo?.masterSheetId || selectedClient?.masterSheetId || "";
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
 
     setResolvingCrmBlock(prev => ({ ...prev, [alertKey]: mode }));
     setCrmBlockFeedback(prev => ({ ...prev, [alertKey]: null }));
@@ -667,13 +656,11 @@ export default function AlertSelectionView({
         body: JSON.stringify({
           action: "resolve_crm_sync_block",
           mode,
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
-          clientSheetId: targetClientSheetId,
-          masterSheetId: targetMasterSheetId,
           alertKey: alert.alertKey,
           rowIndex: alert.rowIndex,
           sessionId,
-          automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -719,8 +706,7 @@ export default function AlertSelectionView({
     const chosenStartDate = salaryForecastStartDates[alertKey] ?? m.suggestedNextStartIso ?? alert.suggestedNextStartIso ?? "";
     const clientName = alert.clientName || selectedClient?.clientName;
     const clientInfo = getClientInfoForAlert(alert);
-    const targetClientSheetId = m.clientSheetId || clientInfo?.clientSheetId || selectedClient?.clientSheetId;
-    const targetMasterSheetId = m.masterSheetId || clientInfo?.masterSheetId || selectedClient?.masterSheetId;
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
 
     setResolvingSalaryForecast(prev => ({ ...prev, [alertKey]: true }));
     setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: "" }));
@@ -731,9 +717,8 @@ export default function AlertSelectionView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "resolve_salary_forecast_mismatch",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
-          clientSheetId: targetClientSheetId,
-          masterSheetId: targetMasterSheetId,
           sheetRow: m.sheetRow || alert.sheetRow,
           colStartLetter: m.colStartLetter || alert.colStartLetter,
           monthLabel: m.monthLabel || alert.monthLabel,
@@ -746,14 +731,14 @@ export default function AlertSelectionView({
         throw new Error(data.error || "Failed to update salary forecast item");
       }
 
-      if (automationCommanderSheetId && alertKey) {
+      if (alertKey) {
         fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "resolve_proactive_alert",
-            automationCommanderSheetId,
             alertKey,
+            ...(targetClientId ? { clientId: targetClientId } : {}),
             clientName,
             sessionId,
             alertData: alert,
@@ -808,8 +793,10 @@ export default function AlertSelectionView({
   const markPipelineCopied = async (alert) => {
     const md = alert.metadata || {};
     const clientInfo = getClientInfoForAlert(alert);
-    if (!md.pipelineRow || !clientInfo?.clientSheetId) {
-      console.error("Cannot mark pipeline copied: missing pipelineRow or clientSheetId");
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
+    const targetClientName = clientInfo?.clientName || alert?.clientName || selectedClient?.clientName || "";
+    if (!md.pipelineRow || (!targetClientId && !targetClientName)) {
+      console.error("Cannot mark pipeline copied: missing pipelineRow or client identity");
       return;
     }
     const overlapKey = alert.alertKey || alert.rowIndex || md.pipelineRow;
@@ -817,7 +804,12 @@ export default function AlertSelectionView({
     try {
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "mark_pipeline_copied", clientSheetId: clientInfo.clientSheetId, pipelineRow: md.pipelineRow }),
+        body: JSON.stringify({
+          action: "mark_pipeline_copied",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
+          clientName: targetClientName,
+          pipelineRow: md.pipelineRow,
+        }),
       });
       const data = await res.json();
       if (!data.success) {
@@ -826,11 +818,18 @@ export default function AlertSelectionView({
       }
       console.log(`✅ Marked Pipeline row ${md.pipelineRow} as copied to confirmed`);
 
-      if (alert.alertKey && automationCommanderSheetId) {
+      if (alert.alertKey) {
         try {
           await fetch("/api/triage", {
             method: "POST", headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ action: "resolve_proactive_alert", automationCommanderSheetId, alertKey: alert.alertKey, clientName: selectedClient?.clientName, sessionId, resolution: "Marked \"Copied to confirmed?\" = Yes in Pipeline" }),
+            body: JSON.stringify({
+              action: "resolve_proactive_alert",
+              alertKey: alert.alertKey,
+              ...(targetClientId ? { clientId: targetClientId } : {}),
+              clientName: selectedClient?.clientName,
+              sessionId,
+              resolution: "Marked \"Copied to confirmed?\" = Yes in Pipeline"
+            }),
           });
         } catch (resolveErr) { console.error("Failed to mark alert resolved:", resolveErr); }
       }
@@ -931,7 +930,7 @@ export default function AlertSelectionView({
       if (sessionId && selectedClient) {
         fetch("/api/triage", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "resolve_noaction_flag", sessionId, clientName: selectedClient.clientName, flagType: na.flagType, fingerprintHash: na.fingerprintHash || alertId, automationCommanderSheetId }),
+          body: JSON.stringify({ action: "resolve_noaction_flag", sessionId, ...(selectedClient.clientId ? { clientId: selectedClient.clientId } : {}), clientName: selectedClient.clientName, flagType: na.flagType, fingerprintHash: na.fingerprintHash || alertId }),
         }).catch(() => { });
 
         if (isLastOfType) {
@@ -1042,7 +1041,7 @@ export default function AlertSelectionView({
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "bulk_ignore_alerts", alerts, ignoreReason: bulkIgnoreReason, sessionId, automationCommanderSheetId }),
+        body: JSON.stringify({ action: "bulk_ignore_alerts", alerts, ignoreReason: bulkIgnoreReason, sessionId }),
       });
       const data = await res.json();
       if (!data.success) { setAcceptError(data.error || "Bulk ignore failed"); return; }
@@ -1112,7 +1111,7 @@ export default function AlertSelectionView({
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "bulk_create_tasks", alerts, taskNote: bulkTaskNote, snoozedUntil, sessionId, automationCommanderSheetId }),
+        body: JSON.stringify({ action: "bulk_create_tasks", alerts, taskNote: bulkTaskNote, snoozedUntil, sessionId }),
       });
       const data = await res.json();
       if (!data.success) { setAcceptError(data.error || "Bulk task creation failed"); return; }
@@ -1234,7 +1233,6 @@ export default function AlertSelectionView({
             flags: flagItems,
             clearedFlagKeys: Array.from(typesToClear),
             preserveTaskStatus: true,
-            automationCommanderSheetId,
           }),
         }).catch(err => console.error("Failed to bulk resolve flags:", err));
       }
@@ -1280,7 +1278,6 @@ export default function AlertSelectionView({
             taskNote: infoBulkTaskNote,
             snoozedUntil,
             sessionId,
-            automationCommanderSheetId,
             isProactive: false,
             isInfo: true,
           }),
@@ -1338,7 +1335,6 @@ export default function AlertSelectionView({
             flags: flagItems,
             clearedFlagKeys: Array.from(typesToClear),
             preserveTaskStatus: true,
-            automationCommanderSheetId,
           }),
         }).catch(err => console.error("Failed to bulk resolve flags:", err));
       }
@@ -1383,7 +1379,7 @@ export default function AlertSelectionView({
 
       fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "bulk_acknowledge_proactive_alerts", alertKeys, alerts, clientName: selectedClient?.clientName, automationCommanderSheetId, sessionId }),
+        body: JSON.stringify({ action: "bulk_acknowledge_proactive_alerts", alertKeys, alerts, ...(selectedClient?.clientId ? { clientId: selectedClient.clientId } : {}), clientName: selectedClient?.clientName, sessionId }),
       }).then(res => res.json()).catch(err => console.error("Failed to bulk acknowledge proactive alerts:", err));
 
       await new Promise(r => setTimeout(r, 320));
@@ -1447,7 +1443,6 @@ export default function AlertSelectionView({
             taskNote: proactiveBulkTaskNote,
             snoozedUntil,
             sessionId,
-            automationCommanderSheetId,
             isProactive: true,
             proactiveAlertKey: alert.alertKey,
           }),
@@ -2021,7 +2016,6 @@ export default function AlertSelectionView({
           <NonAdminAlertListView
             styles={styles}
             sessionId={sessionId}
-            automationCommanderSheetId={automationCommanderSheetId}
             groupedAlerts={groupedAlerts}
             groupedInfoAlerts={groupedInfoAlerts}
             groupedProactiveAlerts={groupedProactiveAlerts}
@@ -2738,8 +2732,7 @@ export default function AlertSelectionView({
                                                 <>
                                                   <button className="triage-btn" onClick={() => {
                                                     const clientInfo = getClientInfoForAlert(alert);
-                                                    const targetClientSheetId = clientInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alert.clientSheetId;
-                                                    const targetMasterSheetId = clientInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alert.masterSheetId;
+                                                    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                                     const targetClientName = alert.clientName || selectedClient?.clientName || "";
                                                     setRetainerAlertResolution({
                                                       resolutionType: "changeAmount",
@@ -2757,14 +2750,12 @@ export default function AlertSelectionView({
                                                         clientName: targetClientName
                                                       },
                                                       alertKey: alert.alertKey,
-                                                      clientSheetId: targetClientSheetId,
-                                                      masterSheetId: targetMasterSheetId
+                                                      ...(targetClientId ? { clientId: targetClientId } : {})
                                                     });
                                                   }} style={{ padding: "6px 12px", background: "#7c3aed", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>Change retainer amount</button>
                                                   <button className="triage-btn" onClick={() => {
                                                     const clientInfo = getClientInfoForAlert(alert);
-                                                    const targetClientSheetId = clientInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alert.clientSheetId;
-                                                    const targetMasterSheetId = clientInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alert.masterSheetId;
+                                                    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                                     const targetClientName = alert.clientName || selectedClient?.clientName || "";
                                                     setRetainerSplitInvoice({
                                                       alertMeta: {
@@ -2781,16 +2772,14 @@ export default function AlertSelectionView({
                                                         clientName: targetClientName
                                                       },
                                                       alertKey: alert.alertKey,
-                                                      clientSheetId: targetClientSheetId,
-                                                      masterSheetId: targetMasterSheetId
+                                                      ...(targetClientId ? { clientId: targetClientId } : {})
                                                     });
                                                   }} style={{ padding: "6px 12px", background: "#0891b2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>Split invoice</button>
                                                 </>
                                               ) : (
                                                 <button className="triage-btn" onClick={() => {
                                                   const clientInfo = getClientInfoForAlert(alert);
-                                                  const targetClientSheetId = clientInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alert.clientSheetId;
-                                                  const targetMasterSheetId = clientInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alert.masterSheetId;
+                                                  const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                                   const targetClientName = alert.clientName || selectedClient?.clientName || "";
                                                   setRetainerAlertResolution({
                                                     resolutionType: "end",
@@ -2804,8 +2793,7 @@ export default function AlertSelectionView({
                                                       clientName: targetClientName
                                                     },
                                                     alertKey: alert.alertKey,
-                                                    clientSheetId: targetClientSheetId,
-                                                    masterSheetId: targetMasterSheetId
+                                                    ...(targetClientId ? { clientId: targetClientId } : {})
                                                   });
                                                 }} style={{ padding: "6px 12px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>End retainer</button>
                                               )}
@@ -2813,8 +2801,7 @@ export default function AlertSelectionView({
                                                 className="triage-btn"
                                                 onClick={() => {
                                                   const clientInfo = getClientInfoForAlert(alert);
-                                                  const targetClientSheetId = clientInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alert.clientSheetId;
-                                                  const targetMasterSheetId = clientInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alert.masterSheetId;
+                                                  const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                                   const targetClientName = alert.clientName || selectedClient?.clientName || "";
                                                   setRetainerChangeSendDates({
                                                     alert,
@@ -2830,8 +2817,7 @@ export default function AlertSelectionView({
                                                     endClientName,
                                                     jobName,
                                                     confirmedRow,
-                                                    clientSheetId: targetClientSheetId,
-                                                    masterSheetId: targetMasterSheetId
+                                                    ...(targetClientId ? { clientId: targetClientId } : {})
                                                   });
                                                 }}
                                                 style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}
@@ -3861,8 +3847,7 @@ export default function AlertSelectionView({
                                                       alert,
                                                       clientInfo,
                                                       clientName: cName,
-                                                      clientSheetId: clientInfo?.clientSheetId || alert.clientSheetId,
-                                                      masterSheetId: clientInfo?.masterSheetId || alert.masterSheetId,
+                                                      clientId: clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "",
                                                       confirmedRow: rowNum ? Number(rowNum) : null,
                                                       slotNum: slotNum ? Number(slotNum) : null,
                                                       invoiceRef: invoiceRef ? String(invoiceRef).trim() : "",
@@ -3890,8 +3875,7 @@ export default function AlertSelectionView({
                                                       alert,
                                                       clientInfo,
                                                       clientName: cName,
-                                                      clientSheetId: clientInfo?.clientSheetId || alert.clientSheetId,
-                                                      masterSheetId: clientInfo?.masterSheetId || alert.masterSheetId,
+                                                      clientId: clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "",
                                                       confirmedRow: rowNum ? Number(rowNum) : null,
                                                       slotNum: slotNum ? Number(slotNum) : null,
                                                       expRef: expRef ? String(expRef).trim() : "",
@@ -4184,10 +4168,8 @@ export default function AlertSelectionView({
           resolutionType={retainerAlertResolution.resolutionType}
           alertMeta={retainerAlertResolution.alertMeta}
           alertKey={retainerAlertResolution.alertKey}
-          automationCommanderSheetId={automationCommanderSheetId}
           sessionId={sessionId}
-          clientSheetId={retainerAlertResolution.clientSheetId || selectedClient?.clientSheetId}
-          masterSheetId={retainerAlertResolution.masterSheetId || selectedClient?.masterSheetId}
+          clientId={retainerAlertResolution.clientId || selectedClient?.clientId || ""}
           clientName={retainerAlertResolution.alertMeta?.clientName || selectedClient?.clientName}
           isAdmin={isAdmin}
           onClose={() => setRetainerAlertResolution(null)}
@@ -4198,10 +4180,8 @@ export default function AlertSelectionView({
         <RetainerSplitInvoiceModal
           alertMeta={retainerSplitInvoice.alertMeta}
           alertKey={retainerSplitInvoice.alertKey}
-          automationCommanderSheetId={automationCommanderSheetId}
           sessionId={sessionId}
-          clientSheetId={retainerSplitInvoice.clientSheetId || selectedClient?.clientSheetId}
-          masterSheetId={retainerSplitInvoice.masterSheetId || selectedClient?.masterSheetId}
+          clientId={retainerSplitInvoice.clientId || selectedClient?.clientId || ""}
           clientName={retainerSplitInvoice.alertMeta?.clientName || selectedClient?.clientName}
           isAdmin={isAdmin}
           onClose={() => setRetainerSplitInvoice(null)}
@@ -4213,24 +4193,24 @@ export default function AlertSelectionView({
         <RetainerChangeSendDatesModal
           isOpen={Boolean(retainerChangeSendDates)}
           target={retainerChangeSendDates}
-          automationCommanderSheetId={automationCommanderSheetId}
           onClose={() => setRetainerChangeSendDates(null)}
           onUpdated={async (result) => {
             const activeTarget = retainerChangeSendDates;
             const activeAlert = activeTarget?.alert;
             if (activeAlert?.alertType === "retainer_invoice" && result?.movedIntoFuture) {
-              if (activeAlert.alertKey && automationCommanderSheetId) {
+              if (activeAlert.alertKey) {
                 try {
                   const resolutionText = result.updatedExpectedDate
                     ? `Changed expected retainer send date to ${result.updatedExpectedDate} (moved into the future)`
                     : "Changed expected retainer send dates into the future";
+                  const targetId = activeTarget.clientId || activeAlert.pulseClientId || activeAlert.clientId || selectedClient?.clientId || "";
                   await fetch("/api/triage", {
                     method: "POST",
                     headers: { "Content-Type": "application/json" },
                     body: JSON.stringify({
                       action: "resolve_proactive_alert",
-                      automationCommanderSheetId,
                       alertKey: activeAlert.alertKey,
+                      ...(targetId ? { clientId: targetId } : {}),
                       clientName: activeTarget.clientName || activeAlert.clientName || selectedClient?.clientName,
                       sessionId,
                       alertData: activeAlert,
@@ -4260,8 +4240,8 @@ export default function AlertSelectionView({
             setViewingJobTarget(null);
             if (saved === true && target) {
               const cName = target.clientName || target.client?.clientName || selectedClient?.clientName;
-              const sheetId = target.clientSheetId || target.client?.clientSheetId || selectedClient?.clientSheetId || (cName && allClientsMap?.[cName]?.clientSheetId) || "";
-              if (sheetId) invalidateCachedClientData?.(sheetId);
+              const cacheKey = target.clientId || target.client?.clientId || selectedClient?.clientId || (cName && allClientsMap?.[cName]?.clientId) || cName || "";
+              if (cacheKey) invalidateCachedClientData?.(cacheKey);
             }
           }}
         />
@@ -4276,8 +4256,8 @@ export default function AlertSelectionView({
             setViewingOutgoingsTarget(null);
             if (saved === true && target) {
               const cName = target.clientName || target.client?.clientName || selectedClient?.clientName;
-              const sheetId = target.clientSheetId || target.client?.clientSheetId || selectedClient?.clientSheetId || (cName && allClientsMap?.[cName]?.clientSheetId) || "";
-              if (sheetId) invalidateCachedClientData?.(sheetId);
+              const cacheKey = target.clientId || target.client?.clientId || selectedClient?.clientId || (cName && allClientsMap?.[cName]?.clientId) || cName || "";
+              if (cacheKey) invalidateCachedClientData?.(cacheKey);
             }
           }}
           onDeleted={handleOutgoingsDeleted}
@@ -4309,7 +4289,6 @@ export default function AlertSelectionView({
         <DeleteInvoiceFromPulseModal
           isOpen={Boolean(deleteInvoiceTarget)}
           target={deleteInvoiceTarget}
-          automationCommanderSheetId={automationCommanderSheetId}
           sessionId={sessionId}
           isAdmin={isAdmin}
           onClose={() => setDeleteInvoiceTarget(null)}
@@ -4324,7 +4303,6 @@ export default function AlertSelectionView({
         <DeleteExpenseFromPulseModal
           isOpen={Boolean(deleteExpenseTarget)}
           target={deleteExpenseTarget}
-          automationCommanderSheetId={automationCommanderSheetId}
           sessionId={sessionId}
           isAdmin={isAdmin}
           onClose={() => setDeleteExpenseTarget(null)}

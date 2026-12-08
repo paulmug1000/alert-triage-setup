@@ -182,14 +182,14 @@ export default function InvoicesEditModal({
 
   // If availableJobs wasn't passed, load confirmed jobs for this client on demand
   useEffect(() => {
-    if (movingInvoice && (!jobsList || jobsList.length === 0) && invoicesClient?.clientSheetId) {
+    if (movingInvoice && (!jobsList || jobsList.length === 0) && invoicesClient?.clientId) {
       setLoadingJobs(true);
       fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "get_invoice_jobs",
-          clientSheetId: invoicesClient.clientSheetId,
+          clientId: invoicesClient.clientId,
           showAll: true
         })
       })
@@ -272,7 +272,7 @@ export default function InvoicesEditModal({
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_invoice_slot",
-          clientSheetId: invoicesClient?.clientSheetId,
+          clientId: invoicesClient?.clientId || "",
           clientName: invoicesClient?.clientName || invoicesClient?.name || "",
           tabName: tabName || editSlot.tabName || "Confirmed",
           rowNum, slotNum,
@@ -302,8 +302,8 @@ export default function InvoicesEditModal({
         alert(isAdmin ? rawErr : sanitizeSpreadsheetTerms(rawErr));
         return;
       }
-      if (invoicesClient?.masterSheetId) {
-        onMarkPullPending(invoicesClient.masterSheetId);
+      if (invoicesClient?.clientId) {
+        onMarkPullPending(invoicesClient.clientId);
       }
       onUpdateInvoiceJobs(rowNum, slotNum, {
         ref: invoiceNo,
@@ -439,8 +439,8 @@ export default function InvoicesEditModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "move_invoice_to_job",
-          clientSheetId: invoicesClient?.clientSheetId,
-          masterSheetId: invoicesClient?.masterSheetId || "",
+          clientId: invoicesClient?.clientId || "",
+          clientName: invoicesClient?.clientName || invoicesClient?.name || "",
           tabName: tabName || editSlot.tabName || "Confirmed",
           sourceRowNum: rowNum,
           sourceSlotNum: slotNum,
@@ -479,8 +479,8 @@ export default function InvoicesEditModal({
         return;
       }
 
-      if (invoicesClient?.masterSheetId) {
-        onMarkPullPending(invoicesClient.masterSheetId);
+      if (invoicesClient?.clientId) {
+        onMarkPullPending(invoicesClient.clientId);
       }
 
       if (onInvoiceMoved) {
@@ -570,8 +570,7 @@ export default function InvoicesEditModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_invoice_slot",
-          clientSheetId: invoicesClient?.clientSheetId,
-          masterSheetId: invoicesClient?.masterSheetId,
+          clientId: invoicesClient?.clientId || "",
           clientName: targetClientName,
           tabName: tabName || editSlot.tabName || "Confirmed",
           rowNum,
@@ -594,11 +593,11 @@ export default function InvoicesEditModal({
       if (deletedSlotRef && removeAssignedAppId) {
         removeAssignedAppId(deletedSlotRef, targetClientName);
       }
-      if (invoicesClient?.clientSheetId && invalidateCachedClientData) {
-        invalidateCachedClientData(invoicesClient.clientSheetId, "invoices_inbox");
+      if (invoicesClient?.clientId && invalidateCachedClientData) {
+        invalidateCachedClientData(invoicesClient.clientId, "invoices_inbox");
       }
-      if (invoicesClient?.masterSheetId && typeof onMarkPullPending === "function") {
-        onMarkPullPending(invoicesClient.masterSheetId);
+      if (invoicesClient?.clientId && typeof onMarkPullPending === "function") {
+        onMarkPullPending(invoicesClient.clientId);
       }
       if (resData.alreadyDeleted) {
         alert(resData.message || "This invoice had already changed or been removed. Refreshing job details.");
@@ -897,8 +896,7 @@ export default function InvoicesEditModal({
           <div>
             <InvoiceDetailsContent
               invoiceNo={displayDetailInvoiceNo}
-              masterSheetId={invoicesClient?.masterSheetId || job?.masterSheetId}
-              clientSheetId={invoicesClient?.clientSheetId || job?.clientSheetId}
+              clientId={invoicesClient?.clientId || job?.clientId || ""}
               clientName={invoicesClient?.clientName || invoicesClient?.name || ""}
               fallbackSummary={{
                 client: jobClient,

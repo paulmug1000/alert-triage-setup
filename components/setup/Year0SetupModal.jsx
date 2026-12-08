@@ -20,7 +20,7 @@ function formatMoney(val, currency = "GBP") {
 
 export default function Year0SetupModal({
   clientName,
-  masterSheetId,
+  clientId = "",
   isOpen,
   onClose,
   onCompleted,
@@ -62,7 +62,7 @@ export default function Year0SetupModal({
   };
 
   useEffect(() => {
-    const scopeKey = `${clientName || ""}::${masterSheetId || ""}`;
+    const scopeKey = `${clientName || ""}::${clientId || ""}`;
     loadedScopeRef.current = "";
     setData(null);
     setFeedback(null);
@@ -82,7 +82,7 @@ export default function Year0SetupModal({
     setLoading(true);
 
     const params = new URLSearchParams({ clientName });
-    if (masterSheetId) params.set("masterSheetId", masterSheetId);
+    if (clientId) params.set("clientId", clientId);
 
     fetch(`/api/setup/year0?${params.toString()}`)
       .then((r) => r.json())
@@ -105,7 +105,7 @@ export default function Year0SetupModal({
     return () => {
       active = false;
     };
-  }, [isOpen, clientName, masterSheetId]);
+  }, [isOpen, clientName, clientId]);
 
   const handlePullYear0PL = async () => {
     setPulling(true);
@@ -116,7 +116,7 @@ export default function Year0SetupModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          masterSheetId,
+          clientId,
           action: "pull_year0_pl",
         }),
       });
@@ -155,7 +155,7 @@ export default function Year0SetupModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          masterSheetId,
+          clientId,
           action: "detect_dividends",
         }),
       });
@@ -176,7 +176,7 @@ export default function Year0SetupModal({
   };
 
   useEffect(() => {
-    const scopeKey = `${clientName || ""}::${masterSheetId || ""}`;
+    const scopeKey = `${clientName || ""}::${clientId || ""}`;
     if (
       !isOpen ||
       loading ||
@@ -190,7 +190,7 @@ export default function Year0SetupModal({
     }
     handleDetectDividends();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, loading, clientName, masterSheetId, data?.hasYear0PL, data?.accountingTool]);
+  }, [isOpen, loading, clientName, clientId, data?.hasYear0PL, data?.accountingTool]);
 
   const handleSave = async () => {
     setSaving(true);
@@ -209,7 +209,7 @@ export default function Year0SetupModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          masterSheetId,
+          clientId,
           action: "save_year0_adjustments",
           deliveryPct: pctNum,
           monthlyDividends,

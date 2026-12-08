@@ -5,7 +5,6 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 export default function DeleteExpenseFromPulseModal({
   isOpen,
   target,
-  automationCommanderSheetId,
   sessionId,
   isAdmin = false,
   onClose,
@@ -17,24 +16,15 @@ export default function DeleteExpenseFromPulseModal({
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState("");
 
-  const resolvedClientSheetId = useMemo(() => {
-    if (target?.clientSheetId) return target.clientSheetId;
-    if (target?.clientInfo?.clientSheetId) return target.clientInfo.clientSheetId;
+  const resolvedClientId = useMemo(() => {
+    if (target?.clientId) return target.clientId;
+    if (target?.pulseClientId) return target.pulseClientId;
+    if (target?.clientInfo?.clientId) return target.clientInfo.clientId;
+    if (target?.alert?.pulseClientId) return target.alert.pulseClientId;
     const cName = target?.clientName || target?.alert?.clientName;
     if (cName && allClientsMap) {
       const match = allClientsMap[cName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === cName.toLowerCase());
-      if (match?.clientSheetId) return match.clientSheetId;
-    }
-    return null;
-  }, [target, allClientsMap]);
-
-  const resolvedMasterSheetId = useMemo(() => {
-    if (target?.masterSheetId) return target.masterSheetId;
-    if (target?.clientInfo?.masterSheetId) return target.clientInfo.masterSheetId;
-    const cName = target?.clientName || target?.alert?.clientName;
-    if (cName && allClientsMap) {
-      const match = allClientsMap[cName] || Object.values(allClientsMap).find(c => c.clientName?.toLowerCase() === cName.toLowerCase());
-      if (match?.masterSheetId) return match.masterSheetId;
+      if (match?.clientId) return match.clientId;
     }
     return null;
   }, [target, allClientsMap]);
@@ -53,7 +43,7 @@ export default function DeleteExpenseFromPulseModal({
   } = target || {};
 
   useEffect(() => {
-    if (!isOpen || !target || !resolvedClientSheetId || !expRef) {
+    if (!isOpen || !target || !resolvedClientId || !expRef) {
       setVerifying(false);
       return;
     }
@@ -70,7 +60,7 @@ export default function DeleteExpenseFromPulseModal({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "verify_expense_in_pulse",
-            clientSheetId: resolvedClientSheetId,
+            clientId: resolvedClientId,
             expRef,
             rowNum: confirmedRow || null,
             slotNum: slotNum || null,
@@ -105,7 +95,7 @@ export default function DeleteExpenseFromPulseModal({
     return () => {
       isMounted = false;
     };
-  }, [isOpen, target, resolvedClientSheetId, expRef, confirmedRow, slotNum, endClientName, jobName]);
+  }, [isOpen, target, resolvedClientId, expRef, confirmedRow, slotNum, endClientName, jobName]);
 
   if (!isOpen || !target) return null;
 
@@ -132,8 +122,8 @@ export default function DeleteExpenseFromPulseModal({
 
     try {
       if (!isAlreadyGone) {
-        if (!resolvedClientSheetId) {
-          throw new Error(isAdmin ? "Unable to find client spreadsheet ID for this client." : "Unable to find client configuration in Pulse.");
+        if (!resolvedClientId) {
+          throw new Error("Unable to find client configuration in Pulse.");
         }
 
         if (locationType === "confirmed") {
@@ -142,8 +132,7 @@ export default function DeleteExpenseFromPulseModal({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "update_expense_slot",
-              clientSheetId: resolvedClientSheetId,
-              masterSheetId: resolvedMasterSheetId || "",
+              clientId: resolvedClientId,
               clientName: clientName || "",
               tabName: "Confirmed",
               rowNum: effectiveRowNum,
@@ -153,7 +142,6 @@ export default function DeleteExpenseFromPulseModal({
               deleteSlot: true,
               jobClient: effectiveClient || "",
               jobName: effectiveJob || "",
-              automationCommanderSheetId: automationCommanderSheetId || "",
             }),
           });
           const updateData = await updateRes.json();
@@ -166,14 +154,13 @@ export default function DeleteExpenseFromPulseModal({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "update_outgoing_note",
-              clientSheetId: resolvedClientSheetId,
+              clientId: resolvedClientId,
               clientName: clientName || "",
               contractorName: effectiveCategory,
               sheetRow: liveCheck.sheetRow,
               colLetter: liveCheck.colLetter,
               blocks: liveCheck.remainingBlocks || [],
               topNote: liveCheck.topNote ?? "",
-              automationCommanderSheetId: automationCommanderSheetId || "",
             }),
           });
           const updateData = await updateRes.json();
@@ -182,13 +169,13 @@ export default function DeleteExpenseFromPulseModal({
           }
         }
 
-        if (resolvedMasterSheetId) {
+        if (resolvedClientId) {
           fetch("/api/triage", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "fire_outgoings_pull",
-              masterSheetId: resolvedMasterSheetId,
+              clientId: resolvedClientId,
               clientName: clientName || effectiveClient || "",
             }),
           }).catch(() => {});
@@ -196,13 +183,12 @@ export default function DeleteExpenseFromPulseModal({
       }
 
       const alertKey = alert?.alertKey;
-      if (alertKey && automationCommanderSheetId) {
+      if (alertKey) {
         await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "resolve_proactive_alert",
-            automationCommanderSheetId,
             alertKey,
             rowIndex: alert?.rowIndex,
             alertData: alert,

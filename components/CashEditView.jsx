@@ -85,7 +85,11 @@ export default function CashEditView({
   const { user } = useAuth();
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const getClientId = useCallback(
+    (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
+    [resolveClientCacheKey]
+  );
 
   // Selected Client State
   const [selectedClient, setSelectedClient] = useState(() => {
@@ -118,7 +122,7 @@ export default function CashEditView({
   const pendingClientRef = useRef(null);
   const loadReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
-  activeClientIdRef.current = selectedClient?.clientSheetId ? cleanSheetId(selectedClient.clientSheetId) : "";
+  activeClientIdRef.current = getClientId(selectedClient);
   const readOnly = !isAdmin;
 
   // Undo / Redo History
@@ -210,8 +214,8 @@ export default function CashEditView({
 
   // Fetch Cash Data (with Global Preload Cache Integration)
   const loadCashData = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client?.clientSheetId) return;
-    const cleanId = cleanSheetId(client.clientSheetId);
+    const cleanId = getClientId(client);
+    if (!cleanId) return;
     const reqSeq = ++loadReqSeqRef.current;
     const isStale = () => loadReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cleanId;
 
@@ -250,7 +254,7 @@ export default function CashEditView({
     }
 
     try {
-      const url = `/api/pma/cash?clientSheetId=${encodeURIComponent(cleanId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? "&bypassCache=true" : ""}`;
+      const url = `/api/pma/cash?clientId=${encodeURIComponent(cleanId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? "&bypassCache=true" : ""}`;
       const res = await fetch(url);
       const json = await res.json();
       if (isStale()) return;
@@ -272,7 +276,7 @@ export default function CashEditView({
     } finally {
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   // Initialize Matrix and Rows from API payload
   const initDataState = (payload, preserveViewState = false) => {
@@ -318,14 +322,14 @@ export default function CashEditView({
   };
 
   useEffect(() => {
-    if (selectedClient?.clientSheetId) {
+    if (getClientId(selectedClient)) {
       loadCashData(selectedClient, false);
     }
-  }, [selectedClient, loadCashData]);
+  }, [selectedClient, getClientId, loadCashData]);
 
   useFocusRevalidate({
-    enabled: Boolean(selectedClient?.clientSheetId),
-    resetKey: selectedClient?.clientSheetId || "",
+    enabled: Boolean(getClientId(selectedClient)),
+    resetKey: getClientId(selectedClient),
     canRevalidate: () =>
       !loading &&
       saveStatus !== "saving" &&
@@ -336,7 +340,7 @@ export default function CashEditView({
       !bankModal.isOpen &&
       !isDraggingRef.current,
     onRevalidate: () => {
-      if (selectedClient?.clientSheetId) {
+      if (getClientId(selectedClient)) {
         loadCashData(selectedClient, true, true);
       }
     },
@@ -513,9 +517,9 @@ export default function CashEditView({
   // AUTO-SAVE DISPATCHER (DEBOUNCED BATCHING)
   // ─────────────────────────────────────────────────────────────────────────────
   const flushBatchSave = useCallback(async ({ targetClient, updates, cellNotes, confirmFormulaOverride = false } = {}) => {
-    if (!isAdmin || !targetClient?.clientSheetId) return;
+    const targetCleanId = getClientId(targetClient);
+    if (!isAdmin || !targetCleanId) return;
     if ((!updates || updates.length === 0) && (!cellNotes || cellNotes.length === 0)) return;
-    const targetCleanId = cleanSheetId(targetClient.clientSheetId);
     const isConfirmedOverride = confirmFormulaOverride === true;
     if (activeClientIdRef.current === targetCleanId) {
       setSaveStatus("saving");
@@ -528,7 +532,7 @@ export default function CashEditView({
         body: JSON.stringify({
           action: "save_batch",
           clientName: targetClient.clientName,
-          clientSheetId: targetClient.clientSheetId,
+          clientId: targetCleanId,
           updates,
           cellNotes,
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
@@ -563,11 +567,11 @@ export default function CashEditView({
         setSaveStatus("error");
       }
     }
-  }, [isAdmin, cleanSheetId, invalidateCachedClientData]);
+  }, [isAdmin, getClientId, invalidateCachedClientData]);
 
   const triggerBatchSave = useCallback(async ({ confirmFormulaOverride = false } = {}) => {
     const targetClient = pendingClientRef.current || selectedClient;
-    if (!isAdmin || !targetClient?.clientSheetId) return;
+    if (!isAdmin || !getClientId(targetClient)) return;
     const updates = Array.from(pendingUpdatesRef.current.values());
     const cellNotes = Array.from(pendingNotesRef.current.values());
     if (updates.length === 0 && cellNotes.length === 0) return;
@@ -576,10 +580,10 @@ export default function CashEditView({
     pendingNotesRef.current.clear();
     pendingClientRef.current = null;
     await flushBatchSave({ targetClient, updates, cellNotes, confirmFormulaOverride });
-  }, [isAdmin, selectedClient, flushBatchSave]);
+  }, [isAdmin, selectedClient, getClientId, flushBatchSave]);
 
   const queueSave = useCallback((cellUpdates = [], noteUpdates = []) => {
-    if (!isAdmin || !selectedClient?.clientSheetId) return;
+    if (!isAdmin || !getClientId(selectedClient)) return;
     pendingClientRef.current = selectedClient;
     cellUpdates.forEach((up) => {
       const k = `${up.rowKey || cashRowNumToKey(up.sheetRow)}_${up.colIdx}`;
@@ -595,7 +599,7 @@ export default function CashEditView({
     saveTimeoutRef.current = setTimeout(() => {
       triggerBatchSave();
     }, 600);
-  }, [isAdmin, selectedClient, triggerBatchSave]);
+  }, [isAdmin, selectedClient, getClientId, triggerBatchSave]);
 
   // Flush or clear any pending edits when switching clients or unmounting so edits never cross clients
   useEffect(() => {
@@ -612,11 +616,11 @@ export default function CashEditView({
       pendingUpdatesMap.clear();
       pendingNotesMap.clear();
       pendingClientRef.current = null;
-      if (outgoingClient?.clientSheetId && (updates.length > 0 || cellNotes.length > 0)) {
+      if (getClientId(outgoingClient) && (updates.length > 0 || cellNotes.length > 0)) {
         void flushBatchSave({ targetClient: outgoingClient, updates, cellNotes });
       }
     };
-  }, [selectedClient?.clientSheetId, flushBatchSave]);
+  }, [selectedClient?.clientId, getClientId, flushBatchSave]);
 
   // ─────────────────────────────────────────────────────────────────────────────
   // APPLY CELL VALUE CHANGES (WITH UNDO HISTORY & SIMULATION)
@@ -793,7 +797,8 @@ export default function CashEditView({
   }, [isAdmin, user?.isReadOnly, cashData, matrix, isSysAdmin]);
 
   const handleSaveBankBreakdown = async (accounts) => {
-    if (!selectedClient?.clientSheetId || !bankModal.monthKey) return;
+    const cleanId = getClientId(selectedClient);
+    if (!cleanId || !bankModal.monthKey) return;
     setBankModalSaving(true);
     setBankModalError(null);
     try {
@@ -803,7 +808,7 @@ export default function CashEditView({
         body: JSON.stringify({
           action: "save_bank_breakdown",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: cleanId,
           monthKey: bankModal.monthKey,
           accounts,
         }),
@@ -839,7 +844,6 @@ export default function CashEditView({
       setMatrix(nextMatrix);
 
       if (cashData) {
-        const cleanId = cleanSheetId(selectedClient.clientSheetId);
         const updatedCashData = {
           ...cashData,
           table1Rows: (cashData.table1Rows || []).map((r) =>
@@ -877,7 +881,8 @@ export default function CashEditView({
   };
 
   const handleClearBankBreakdown = async () => {
-    if (!selectedClient?.clientSheetId || !bankModal.monthKey) return;
+    const cleanId = getClientId(selectedClient);
+    if (!cleanId || !bankModal.monthKey) return;
     setBankModalSaving(true);
     setBankModalError(null);
     try {
@@ -887,7 +892,7 @@ export default function CashEditView({
         body: JSON.stringify({
           action: "save_bank_breakdown",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: cleanId,
           monthKey: bankModal.monthKey,
           clear: true,
         }),
@@ -922,7 +927,6 @@ export default function CashEditView({
       setMatrix(nextMatrix);
 
       if (cashData) {
-        const cleanId = cleanSheetId(selectedClient.clientSheetId);
         const updatedCashData = {
           ...cashData,
           table1Rows: (cashData.table1Rows || []).map((r) =>

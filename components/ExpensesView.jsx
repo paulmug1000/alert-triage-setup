@@ -334,7 +334,8 @@ export default function ExpensesView({
   const { user } = useAuth();
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const getClientId = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
 
   // Client State (synchronous initial selection from managedClient or initialClient to eliminate flash)
   const [selectedClient, setSelectedClient] = useState(() => {
@@ -356,8 +357,9 @@ export default function ExpensesView({
   // Data State (instant initialization from memory cache if preloaded)
   const [expensesData, setExpensesData] = useState(() => {
     const target = managedClient || (typeof initialClient === "object" ? initialClient : null);
-    if (target?.clientSheetId) {
-      const cached = getCachedClientData(target.clientSheetId, "expenses");
+    const cid = resolveClientCacheKey ? resolveClientCacheKey(target) : String(target?.clientId || "").trim();
+    if (cid) {
+      const cached = getCachedClientData(cid, "expenses");
       if (cached?.data) return cached.data;
     }
     return null;
@@ -419,9 +421,7 @@ export default function ExpensesView({
   const saveTimeoutRef = useRef(null);
   const fetchReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
-  activeClientIdRef.current = selectedClient?.clientSheetId
-    ? (cleanSheetId ? cleanSheetId(selectedClient.clientSheetId) : selectedClient.clientSheetId)
-    : "";
+  activeClientIdRef.current = getClientId(selectedClient);
   const tableScrollRef = useRef(null);
 
   // Quick Inline/Modal Amount Editing
@@ -508,7 +508,7 @@ export default function ExpensesView({
       clearTimeout(saveTimeoutRef.current);
       saveTimeoutRef.current = null;
     }
-  }, [selectedClient?.clientSheetId]);
+  }, [selectedClient?.clientId]);
 
   useEffect(() => {
     return () => {
@@ -518,12 +518,12 @@ export default function ExpensesView({
 
   // Fetch Expenses Data with caching
   const fetchExpenses = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client || !client.clientSheetId) return;
-    const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
+    const cid = getClientId(client);
+    if (!client || !cid) return;
     const reqSeq = ++fetchReqSeqRef.current;
-    const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cleanId;
+    const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cid;
 
-    const cached = !bypassCache ? getCachedClientData(client.clientSheetId, "expenses") : null;
+    const cached = !bypassCache ? getCachedClientData(cid, "expenses") : null;
     if (cached?.data) {
       if (isStale()) return;
       setExpensesData(cached.data);
@@ -537,12 +537,12 @@ export default function ExpensesView({
     }
 
     if (!bypassCache && typeof getInFlightPrefetch === "function") {
-      const inFlight = getInFlightPrefetch(`expenses_${cleanId}`);
+      const inFlight = getInFlightPrefetch(`expenses_${cid}`);
       if (inFlight) {
         try {
           await inFlight;
           if (isStale()) return;
-          const fresh = getCachedClientData(client.clientSheetId, "expenses");
+          const fresh = getCachedClientData(cid, "expenses");
           if (fresh?.data) {
             setExpensesData(fresh.data);
             if (!silent) {
@@ -559,8 +559,8 @@ export default function ExpensesView({
     if (!silent) setError(null);
     try {
       const res = await fetch(
-        `/api/pma/expenses?clientName=${encodeURIComponent(client.clientName)}&clientSheetId=${encodeURIComponent(
-          client.clientSheetId
+        `/api/pma/expenses?clientName=${encodeURIComponent(client.clientName)}&clientId=${encodeURIComponent(
+          cid
         )}${bypassCache ? "&bypassCache=true" : ""}`
       );
       const data = await res.json();
@@ -576,7 +576,7 @@ export default function ExpensesView({
       if (!silent) {
         setSelectedFyIdx(data.defaultFyIndex ?? 0);
       }
-      setCachedClientData(client.clientSheetId, "expenses", data);
+      setCachedClientData(cid, "expenses", data);
     } catch (err) {
       if (isStale()) return;
       console.error("Failed to fetch expenses:", err);
@@ -586,7 +586,7 @@ export default function ExpensesView({
     } finally {
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   useEffect(() => {
     if (selectedClient) {
@@ -598,8 +598,8 @@ export default function ExpensesView({
   }, [selectedClient, fetchExpenses]);
 
   useFocusRevalidate({
-    enabled: Boolean(selectedClient?.clientSheetId),
-    resetKey: selectedClient?.clientSheetId || "",
+    enabled: Boolean(selectedClient?.clientId),
+    resetKey: selectedClient?.clientId || "",
     canRevalidate: () =>
       !loading &&
       !saving &&
@@ -611,7 +611,7 @@ export default function ExpensesView({
       !copyModal.isOpen &&
       !newExpName.trim(),
     onRevalidate: () => {
-      if (selectedClient?.clientSheetId) {
+      if (selectedClient?.clientId) {
         fetchExpenses(selectedClient, true, true);
       }
     },
@@ -680,44 +680,46 @@ export default function ExpensesView({
 
   const loadBudgetExpenses = useCallback(async (forceRefresh = false) => {
     const client = selectedClientRef.current;
-    if (!client?.clientSheetId) return null;
-    if (!forceRefresh && budgetExpensesData && budgetFetchedForClientRef.current === client.clientSheetId) {
+    const cid = getClientId(client);
+    if (!cid) return null;
+    if (!forceRefresh && budgetExpensesData && budgetFetchedForClientRef.current === cid) {
       return budgetExpensesData;
     }
     setBudgetLoading(true);
     setBudgetError(null);
-    budgetFetchedForClientRef.current = client.clientSheetId;
+    budgetFetchedForClientRef.current = cid;
     try {
       const res = await fetch(
-        `/api/pma/expenses?clientName=${encodeURIComponent(client.clientName)}&clientSheetId=${encodeURIComponent(
-          client.clientSheetId
+        `/api/pma/expenses?clientName=${encodeURIComponent(client.clientName)}&clientId=${encodeURIComponent(
+          cid
         )}&mode=budget${forceRefresh ? "&bypassCache=true" : ""}`
       );
       const data = await res.json();
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load budget expenses");
       }
-      if (selectedClientRef.current?.clientSheetId === client.clientSheetId) {
+      if (getClientId(selectedClientRef.current) === cid) {
         setBudgetExpensesData(data);
       }
       return data;
     } catch (err) {
       console.error("Failed to fetch budget expenses:", err);
-      if (selectedClientRef.current?.clientSheetId === client.clientSheetId) {
+      if (getClientId(selectedClientRef.current) === cid) {
         setBudgetError(err.message || "Failed to load budget expenses");
       }
       return null;
     } finally {
-      if (selectedClientRef.current?.clientSheetId === client.clientSheetId) {
+      if (getClientId(selectedClientRef.current) === cid) {
         setBudgetLoading(false);
       }
     }
-  }, [budgetExpensesData]);
+  }, [budgetExpensesData, getClientId]);
 
   // ── BATCH SAVE ENGINE (DEBOUNCED OR IMMEDIATE) ─────────────────────────────
   const triggerBatchSave = useCallback(async ({ confirmFormulaOverride = false } = {}) => {
     const client = selectedClientRef.current;
-    if (!client?.clientSheetId) return;
+    const cid = getClientId(client);
+    if (!cid) return;
 
     const BATCH_CHUNK_LIMIT = 1200;
     const updateEntries = Array.from(pendingUpdatesRef.current.entries()).slice(0, BATCH_CHUNK_LIMIT);
@@ -735,7 +737,7 @@ export default function ExpensesView({
         body: JSON.stringify({
           action: "save_batch",
           clientName: client.clientName,
-          clientSheetId: client.clientSheetId,
+          clientId: cid,
           updates: updateEntries.map(([, v]) => v),
           cellNotes: noteEntries.map(([, v]) => v),
           ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
@@ -755,8 +757,7 @@ export default function ExpensesView({
         throw new Error(data.error || "Failed to save expense changes");
       }
 
-      const savedCleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
-      const isSameActiveClient = activeClientIdRef.current === savedCleanId;
+      const isSameActiveClient = activeClientIdRef.current === cid;
       // Only clear entries that haven't been superseded while the request was in flight
       if (isSameActiveClient) {
         updateEntries.forEach(([k, sentItem]) => {
@@ -782,13 +783,12 @@ export default function ExpensesView({
       }
     } catch (err) {
       console.error("Batch save error:", err);
-      const errCleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
-      if (activeClientIdRef.current === errCleanId) {
+      if (activeClientIdRef.current === cid) {
         setSaveStatus("error");
         setError(err.message || "Failed to save expense changes");
       }
     }
-  }, [fetchExpenses, cleanSheetId]);
+  }, [fetchExpenses, getClientId]);
 
   const queueBatchSave = useCallback((cellUpdates = [], noteUpdates = [], immediate = false) => {
     cellUpdates.forEach((up) => {
@@ -1567,10 +1567,11 @@ export default function ExpensesView({
 
   // Preload Budget expense figures in background when viewing an empty FY
   useEffect(() => {
-    if (!currentFyIsEmpty || !selectedClient?.clientSheetId) return;
-    if (budgetFetchedForClientRef.current === selectedClient.clientSheetId) return;
+    const cid = getClientId(selectedClient);
+    if (!currentFyIsEmpty || !cid) return;
+    if (budgetFetchedForClientRef.current === cid) return;
     loadBudgetExpenses();
-  }, [currentFyIsEmpty, selectedClient?.clientSheetId, loadBudgetExpenses]);
+  }, [currentFyIsEmpty, selectedClient, getClientId, loadBudgetExpenses]);
 
   // Compute monthly totals per FY for dropdown labels & smart defaults
   const fyMonthTotals = useMemo(() => {
@@ -1897,7 +1898,7 @@ export default function ExpensesView({
         body: JSON.stringify({
           action: "save_metadata",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           sheetRow: exp.sheetRow,
           ...(exp.outgoingItemUuid ? { outgoingItemUuid: exp.outgoingItemUuid } : {}),
           category: exp.category,
@@ -1940,7 +1941,7 @@ export default function ExpensesView({
         body: JSON.stringify({
           action: "toggle_delivery",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           sheetRow: exp.sheetRow,
           ...(exp.outgoingItemUuid ? { outgoingItemUuid: exp.outgoingItemUuid } : {}),
           targetDelivery: targetIsDelivery,
@@ -1988,7 +1989,7 @@ export default function ExpensesView({
         body: JSON.stringify({
           action: "save_metadata",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           sheetRow: editingCategory.sheetRow,
           ...(editingCategory.outgoingItemUuid ? { outgoingItemUuid: editingCategory.outgoingItemUuid } : {}),
           category: categoryNameInput,
@@ -2055,7 +2056,7 @@ export default function ExpensesView({
         body: JSON.stringify({
           action: "add_expense",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
+          clientId: getClientId(selectedClient),
           category: newExpName.trim(),
           vat: newExpVat,
           deliveryPct: newExpDelivery,
@@ -2906,7 +2907,7 @@ export default function ExpensesView({
           </div>
 
           {/* Empty-FY Quick-Start Banner */}
-          {currentFyIsEmpty && !dismissedEmptyBannerKeys[`${selectedClient?.clientSheetId}_${currentFy.id}`] && (
+          {currentFyIsEmpty && !dismissedEmptyBannerKeys[`${selectedClient?.clientId || selectedClient?.clientName}_${currentFy.id}`] && (
             <div
               style={{
                 display: "flex",
@@ -3047,7 +3048,7 @@ export default function ExpensesView({
                   onClick={() =>
                     setDismissedEmptyBannerKeys((prev) => ({
                       ...prev,
-                      [`${selectedClient?.clientSheetId}_${currentFy.id}`]: true,
+                      [`${selectedClient?.clientId || selectedClient?.clientName}_${currentFy.id}`]: true,
                     }))
                   }
                   style={{

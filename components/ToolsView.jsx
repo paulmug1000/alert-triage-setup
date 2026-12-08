@@ -85,7 +85,6 @@ export default function ToolsView({
   activeSubView,
   onSelectSubView
 }) {
-  const { automationCommanderSheetId } = useAppGlobals();
   const { sessionId, computeAlertCheckCount, isLoading, startTriage } = useTriage();
   const auth = useAuth();
   const isAdmin = isAdminProp !== undefined ? isAdminProp : (!auth?.user?.isReadOnly && !!(auth?.user?.isAdmin || auth?.user?.role === "Admin"));
@@ -167,7 +166,7 @@ export default function ToolsView({
     }
   }, [eomSubView, isAdmin, setEomSubView]);
 
-  const [eomNbExcludeModal, setEomNbExcludeModal] = useState(null); // { taskId, clientName, clientSheetId }
+  const [eomNbExcludeModal, setEomNbExcludeModal] = useState(null); // { taskId, clientName, clientId }
   const [eomNbExcludeMode, setEomNbExcludeMode] = useState("target"); // "target" | "both"
   const [eomCashAutofetching, setEomCashAutofetching] = useState(false);
   const [eomCashAutofetchResults, setEomCashAutofetchResults] = useState({});
@@ -203,7 +202,6 @@ export default function ToolsView({
     resolvePayrollForecastEmployee,
     toolsFileStats
   } = useTools({
-    automationCommanderSheetId,
     allOutgoingsClients,
     eomMonthKey,
     setEomStatusOverrides
@@ -235,7 +233,7 @@ export default function ToolsView({
 
   useEffect(() => {
     let cancelled = false;
-    const bootstrapKey = `${automationCommanderSheetId || "default"}::${eomMonthKey || ""}`;
+    const bootstrapKey = `default::${eomMonthKey || ""}`;
     const cached = _eomBootstrapCacheByMonth.get(bootstrapKey);
 
     if (cached) {
@@ -256,7 +254,6 @@ export default function ToolsView({
       body: JSON.stringify({
         action: "eom_get_overview_bootstrap",
         monthKey: eomMonthKey,
-        automationCommanderSheetId,
       }),
     })
       .then((r) => r.json())
@@ -296,7 +293,6 @@ export default function ToolsView({
       cancelled = true;
     };
   }, [
-    automationCommanderSheetId,
     eomMonthKey,
     setEomAllTasks,
     setEomClientSettings,
@@ -308,9 +304,9 @@ export default function ToolsView({
   ]);
 
   useEffect(() => {
-    if (!automationCommanderSheetId || eomStatusLoading) return;
+    if (eomStatusLoading) return;
     if (eomClientSettings === null || eomTemplates === null || eomDefaultTasks === null) return;
-    const bootstrapKey = `${automationCommanderSheetId}::${eomMonthKey || ""}`;
+    const bootstrapKey = `default::${eomMonthKey || ""}`;
     _eomBootstrapCacheByMonth.set(bootstrapKey, {
       tasks: eomAllTasks || [],
       statusOverrides: eomStatusOverrides || [],
@@ -320,7 +316,6 @@ export default function ToolsView({
       cachedAt: Date.now(),
     });
   }, [
-    automationCommanderSheetId,
     eomAllTasks,
     eomClientSettings,
     eomDefaultTasks,
@@ -341,7 +336,7 @@ export default function ToolsView({
       const resp = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "eom_get_bank_accounts", automationCommanderSheetId }),
+        body: JSON.stringify({ action: "eom_get_bank_accounts" }),
       });
       const d = await resp.json().catch(() => ({}));
       if (d.success) {
@@ -375,7 +370,6 @@ export default function ToolsView({
       if (showLoading) setEomBankAccountsLoading(false);
     }
   }, [
-    automationCommanderSheetId,
     setEomBankAccountDetailsByClient,
     setEomBankAccountsByClient,
     setEomBankAccountsLoadResult,
@@ -404,13 +398,13 @@ export default function ToolsView({
     setEomCashProgressLoading(true);
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_get_cash_balance_progress", monthKey: eomCashMonthKey, automationCommanderSheetId })
+      body: JSON.stringify({ action: "eom_get_cash_balance_progress", monthKey: eomCashMonthKey })
     })
       .then(r => r.json())
       .then(d => { if (d.success) setEomCashCompletedClients(d.completedClients || []); })
       .catch(e => console.error("eom_get_cash_balance_progress error:", e))
       .finally(() => setEomCashProgressLoading(false));
-  }, [automationCommanderSheetId, eomCashMonthKey, eomCashPendingClient, eomSubView, setEomCashCompletedClients, setEomCashProgressLoading]);
+  }, [eomCashMonthKey, eomCashPendingClient, eomSubView, setEomCashCompletedClients, setEomCashProgressLoading]);
 
   // Cash client effect moved below useCallback definitions
 
@@ -439,7 +433,7 @@ export default function ToolsView({
     });
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_toggle_client_excluded", clientName, excluded, automationCommanderSheetId })
+      body: JSON.stringify({ action: "eom_toggle_client_excluded", clientName, excluded })
     })
       .catch(e => console.error("eom_toggle_client_excluded error:", e));
   };
@@ -464,7 +458,7 @@ export default function ToolsView({
 
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_reorder_clients", orderedClientNames: reordered, automationCommanderSheetId })
+      body: JSON.stringify({ action: "eom_reorder_clients", orderedClientNames: reordered })
     })
       .catch(e => console.error("eom_reorder_clients error:", e));
   };
@@ -475,12 +469,12 @@ export default function ToolsView({
     return Promise.all([
       fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "eom_get_client_tasks", automationCommanderSheetId })
+        body: JSON.stringify({ action: "eom_get_client_tasks" })
       }).then(r => r.json()),
       eomDefaultTasks === null
         ? fetch("/api/triage", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "eom_get_default_tasks", automationCommanderSheetId })
+          body: JSON.stringify({ action: "eom_get_default_tasks" })
         }).then(r => r.json())
         : Promise.resolve(null)
     ])
@@ -497,7 +491,7 @@ export default function ToolsView({
     setEomTemplatesError("");
     return fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_get_templates", automationCommanderSheetId })
+      body: JSON.stringify({ action: "eom_get_templates" })
     })
       .then(r => r.json())
       .then(d => {
@@ -505,7 +499,7 @@ export default function ToolsView({
         else setEomTemplatesError(d.error || "Failed to load templates");
       })
       .catch(e => setEomTemplatesError(e.message));
-  }, [automationCommanderSheetId, setEomTemplates, setEomTemplatesError]);
+  }, [setEomTemplates, setEomTemplatesError]);
 
   const reloadEomTemplateManager = useCallback(() => {
     setEomManagerLoading(true);
@@ -513,11 +507,11 @@ export default function ToolsView({
     Promise.all([
       fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "eom_get_templates", automationCommanderSheetId })
+        body: JSON.stringify({ action: "eom_get_templates" })
       }).then(r => r.json()),
       fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "eom_get_client_tasks", automationCommanderSheetId })
+        body: JSON.stringify({ action: "eom_get_client_tasks" })
       }).then(r => r.json()),
     ])
       .then(([templatesD, tasksD]) => {
@@ -527,7 +521,7 @@ export default function ToolsView({
       })
       .catch(e => setEomManagerError(e.message))
       .finally(() => setEomManagerLoading(false));
-  }, [automationCommanderSheetId, setEomManagerClientTasks, setEomManagerError, setEomManagerLoading, setEomManagerTemplates]);
+  }, [setEomManagerClientTasks, setEomManagerError, setEomManagerLoading, setEomManagerTemplates]);
 
   const handleLoadBankAccounts = () => {
     fetchLiveBankAccounts({ showLoading: true });
@@ -558,7 +552,7 @@ export default function ToolsView({
   const fetchSingleClientCashBalance = useCallback(async (clientName, monthKey, { force = false } = {}) => {
     if (!clientName || !monthKey || isReadOnly) return;
     const clientObj = (allOutgoingsClients || []).find((c) => c.clientName === clientName);
-    if (!clientObj || (!clientObj.masterSheetId && !clientObj.clientSheetId)) return;
+    if (!clientObj || (!clientObj.clientId && !clientObj.clientName)) return;
     const reqKey = `${monthKey}::${clientName}`;
     if (!force && (eomCashAutofetchResults?.[clientName]?.monthKey === monthKey || eomCashInFlightRef.current.has(reqKey))) {
       return;
@@ -573,11 +567,9 @@ export default function ToolsView({
           action: "eom_autofetch_cash_balances",
           monthKey,
           clients: [{
+            ...(clientObj.clientId ? { clientId: clientObj.clientId } : {}),
             clientName: clientObj.clientName,
-            masterSheetId: clientObj.masterSheetId || "",
-            clientSheetId: clientObj.clientSheetId || "",
           }],
-          automationCommanderSheetId,
         }),
       });
       const d = await resp.json().catch(() => ({}));
@@ -620,7 +612,7 @@ export default function ToolsView({
         return next;
       });
     }
-  }, [allOutgoingsClients, automationCommanderSheetId, eomCashAutofetchResults, isReadOnly]);
+  }, [allOutgoingsClients, eomCashAutofetchResults, isReadOnly]);
 
   const handleAutofetchCashBalances = async () => {
     if (!eomCashEligibleClients.length || !eomCashMonthKey) return;
@@ -634,11 +626,9 @@ export default function ToolsView({
           action: "eom_autofetch_cash_balances",
           monthKey: eomCashMonthKey,
           clients: eomCashEligibleClients.map((c) => ({
+            ...(c.clientId ? { clientId: c.clientId } : {}),
             clientName: c.clientName,
-            masterSheetId: c.masterSheetId || "",
-            clientSheetId: c.clientSheetId || "",
           })),
-          automationCommanderSheetId,
         }),
       });
       const d = await resp.json().catch(() => ({}));
@@ -682,12 +672,11 @@ export default function ToolsView({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "eom_save_cash_balance",
-            clientSheetId: client.clientSheetId,
+            ...(client.clientId ? { clientId: client.clientId } : {}),
             clientName: client.clientName,
             monthKey: eomCashMonthKey,
             amounts,
             bankBreakdown,
-            automationCommanderSheetId,
           }),
         });
         const d = await r.json().catch(() => ({}));
@@ -805,8 +794,9 @@ export default function ToolsView({
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        action: "eom_save_cash_balance", clientSheetId: client.clientSheetId,
-        clientName: eomCashEntryClient, monthKey: eomCashMonthKey, amounts, bankBreakdown, automationCommanderSheetId
+        action: "eom_save_cash_balance",
+        ...(client.clientId ? { clientId: client.clientId } : {}),
+        clientName: eomCashEntryClient, monthKey: eomCashMonthKey, amounts, bankBreakdown
       })
     })
       .then(r => r.json())
@@ -843,7 +833,12 @@ export default function ToolsView({
     setEomBackupRunning(taskId);
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_create_dashboard_backup", clientSheetId: client.clientSheetId, clientName: targetClientName, workMonthKey: eomMonthKey, automationCommanderSheetId })
+      body: JSON.stringify({
+        action: "eom_create_dashboard_backup",
+        ...(client.clientId ? { clientId: client.clientId } : {}),
+        clientName: targetClientName,
+        workMonthKey: eomMonthKey
+      })
     })
       .then(r => r.json())
       .then(d => {
@@ -900,10 +895,9 @@ export default function ToolsView({
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "eom_mark_month_actual",
-        clientSheetId: client.clientSheetId,
+        ...(client.clientId ? { clientId: client.clientId } : {}),
         clientName: targetClientName,
         workMonthKey: eomMonthKey,
-        automationCommanderSheetId,
         ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
       })
     })
@@ -938,13 +932,13 @@ export default function ToolsView({
     setEomNbExcludeModal({
       taskId,
       clientName: targetClientName,
-      clientSheetId: client.clientSheetId,
+      clientId: client.clientId || "",
     });
   };
 
   const handleConfirmNbExclude = () => {
     if (!eomNbExcludeModal) return;
-    const { taskId, clientName, clientSheetId } = eomNbExcludeModal;
+    const { taskId, clientName, clientId } = eomNbExcludeModal;
     setEomNbExcludeRunning(true);
     setEomNbExcludeError("");
 
@@ -953,11 +947,10 @@ export default function ToolsView({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "eom_mark_nb_exclude",
-        clientSheetId,
+        ...(clientId ? { clientId } : {}),
         clientName,
         workMonthKey: eomMonthKey,
         mode: eomNbExcludeMode,
-        automationCommanderSheetId
       })
     })
       .then(r => r.json())
@@ -998,7 +991,7 @@ export default function ToolsView({
       if (updates.length > 0) {
         fetch("/api/triage", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "eom_update_task_status_batch", updates, automationCommanderSheetId })
+          body: JSON.stringify({ action: "eom_update_task_status_batch", updates })
         })
           .then(r => r.json())
           .then(d => {
@@ -1032,7 +1025,7 @@ export default function ToolsView({
           action: "eom_save_client_task", clientName: eomDetailClient,
           templateId: eomAddTaskMode === "template" && !customNameToSave ? templateId : undefined,
           taskName: customNameToSave,
-          clientNotes: eomNewTaskNotes.trim(), automationCommanderSheetId
+          clientNotes: eomNewTaskNotes.trim()
         })
       })
         .then(r => r.json())
@@ -1054,7 +1047,7 @@ export default function ToolsView({
     if (eomAddTaskMode === "template" && eomCreatingNewTemplate) {
       fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "eom_save_template", name: eomNewTemplateName.trim(), automationCommanderSheetId })
+        body: JSON.stringify({ action: "eom_save_template", name: eomNewTemplateName.trim() })
       })
         .then(r => r.json())
         .then(d => { if (d.success) finishAdd(d.templateId); else setEomAddTaskSaving(false); })
@@ -1073,7 +1066,7 @@ export default function ToolsView({
       body: JSON.stringify({
         action: "eom_save_client_task", taskId: task.taskId, clientName: targetClientName,
         templateId: task.templateId || undefined, taskName: task.templateId ? undefined : task.name,
-        clientNotes: eomNotesDraft, active: true, automationCommanderSheetId
+        clientNotes: eomNotesDraft, active: true
       })
     })
       .then(r => r.json())
@@ -1092,7 +1085,7 @@ export default function ToolsView({
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "eom_save_client_task", taskId: task.taskId, clientName: targetClientName,
-        taskName: eomNameDraft.trim(), clientNotes: task.clientNotes, active: true, automationCommanderSheetId
+        taskName: eomNameDraft.trim(), clientNotes: task.clientNotes, active: true
       })
     })
       .then(r => r.json())
@@ -1120,7 +1113,7 @@ export default function ToolsView({
     try {
       await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action: "eom_update_task_notelet", clientName, taskId, monthKey: eomMonthKey, notelet: newText, automationCommanderSheetId })
+        body: JSON.stringify({ action: "eom_update_task_notelet", clientName, taskId, monthKey: eomMonthKey, notelet: newText })
       });
     } catch (e) { console.error(e); }
     finally {
@@ -1136,7 +1129,7 @@ export default function ToolsView({
       body: JSON.stringify({
         action: "eom_save_client_task", taskId: task.taskId, clientName: eomDetailClient,
         templateId: task.templateId || undefined, taskName: task.templateId ? undefined : task.name,
-        clientNotes: task.clientNotes, active: !task.active, automationCommanderSheetId
+        clientNotes: task.clientNotes, active: !task.active
       })
     })
       .then(r => r.json())
@@ -1170,7 +1163,7 @@ export default function ToolsView({
 
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_reorder_tasks", clientName: targetClientName, orderedTaskIds, automationCommanderSheetId })
+      body: JSON.stringify({ action: "eom_reorder_tasks", clientName: targetClientName, orderedTaskIds })
     })
       .catch(e => console.error("eom_reorder_tasks error:", e));
   };
@@ -1196,7 +1189,7 @@ export default function ToolsView({
 
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_reorder_templates", orderedTemplateIds, automationCommanderSheetId })
+      body: JSON.stringify({ action: "eom_reorder_templates", orderedTemplateIds })
     })
       .catch(e => console.error("eom_reorder_templates error:", e));
   };
@@ -1209,7 +1202,7 @@ export default function ToolsView({
       body: JSON.stringify({
         action: "eom_save_template", templateId, name: eomTemplateDraft.name.trim(),
         defaultNotes: eomTemplateDraft.defaultNotes.trim(), linkedFunction: eomTemplateDraft.linkedFunction,
-        active: eomTemplateDraft.active, alertCategories: eomTemplateDraft.alertCategories || "", automationCommanderSheetId
+        active: eomTemplateDraft.active, alertCategories: eomTemplateDraft.alertCategories || ""
       })
     })
       .then(r => r.json())
@@ -1232,7 +1225,7 @@ export default function ToolsView({
       body: JSON.stringify({
         action: "eom_save_template", name: eomNewTplName.trim(),
         defaultNotes: eomNewTplNotes.trim(), linkedFunction: eomNewTplLinkedFunction,
-        alertCategories: eomNewTplAlertCategories, automationCommanderSheetId
+        alertCategories: eomNewTplAlertCategories
       })
     })
       .then(r => r.json())
@@ -1252,7 +1245,7 @@ export default function ToolsView({
     setEomDefaultTasksError("");
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_get_default_tasks", automationCommanderSheetId })
+      body: JSON.stringify({ action: "eom_get_default_tasks" })
     })
       .then(r => r.json())
       .then(d => {
@@ -1269,7 +1262,6 @@ export default function ToolsView({
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "eom_save_default_task",
-        automationCommanderSheetId,
         defaultTaskId,
         templateId: eomDefaultTaskDraft.templateId || "",
         taskName: eomDefaultTaskDraft.taskName || "",
@@ -1297,7 +1289,6 @@ export default function ToolsView({
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "eom_delete_default_task",
-        automationCommanderSheetId,
         defaultTaskId
       })
     })
@@ -1320,7 +1311,6 @@ export default function ToolsView({
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "eom_save_default_task",
-        automationCommanderSheetId,
         templateId: isTemplate ? eomNewDefaultTaskTemplateId : "",
         taskName: isTemplate ? "" : eomNewDefaultTaskName.trim(),
         defaultNotes: eomNewDefaultTaskNotes.trim(),
@@ -1347,7 +1337,7 @@ export default function ToolsView({
     setEomDefaultTasksLoading(true);
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_seed_default_tasks", automationCommanderSheetId })
+      body: JSON.stringify({ action: "eom_seed_default_tasks" })
     })
       .then(r => r.json())
       .then(d => {
@@ -1374,7 +1364,7 @@ export default function ToolsView({
 
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_reorder_default_tasks", orderedDefaultTaskIds, automationCommanderSheetId })
+      body: JSON.stringify({ action: "eom_reorder_default_tasks", orderedDefaultTaskIds })
     })
       .catch(e => console.error("eom_reorder_default_tasks error:", e));
   };
@@ -1384,7 +1374,7 @@ export default function ToolsView({
     setEomClientTasksLoading(true);
     fetch("/api/triage", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "eom_apply_default_tasks", clientName, automationCommanderSheetId })
+      body: JSON.stringify({ action: "eom_apply_default_tasks", clientName })
     })
       .then(r => r.json())
       .then(d => {
@@ -3710,7 +3700,6 @@ export default function ToolsView({
         <CashflowReconTab
           allOutgoingsClients={allOutgoingsClients}
           eomMonthKey={eomMonthKey}
-          automationCommanderSheetId={automationCommanderSheetId}
           initialClient={eomCashflowReconClient}
           onClearInitialClient={() => setEomCashflowReconClient("")}
           onTaskMarkedDone={handleCashflowReconTaskDone}
@@ -3726,7 +3715,6 @@ export default function ToolsView({
         <PushOutgoingsTab
           allOutgoingsClients={allOutgoingsClients}
           eomMonthKey={eomMonthKey}
-          automationCommanderSheetId={automationCommanderSheetId}
           initialClient={eomPushOutgoingsClient}
           onClearInitialClient={() => setEomPushOutgoingsClient("")}
           onTaskMarkedDone={handlePushOutgoingsTaskDone}
@@ -3742,7 +3730,6 @@ export default function ToolsView({
         <RevenueCheckTab
           allOutgoingsClients={allOutgoingsClients}
           eomMonthKey={eomMonthKey}
-          automationCommanderSheetId={automationCommanderSheetId}
           initialClient={eomRevenueCheckClient}
           onClearInitialClient={() => setEomRevenueCheckClient("")}
           onTaskMarkedDone={handleRevenueCheckTaskDone}
@@ -3756,7 +3743,6 @@ export default function ToolsView({
 
       {eomSubView === "reporting" && isAdmin && (
         <ReportingTab
-          automationCommanderSheetId={automationCommanderSheetId}
           eomMonthKey={eomMonthKey}
           isAdmin={isAdmin}
           styles={styles}

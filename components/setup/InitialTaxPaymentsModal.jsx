@@ -24,8 +24,8 @@ function formatMoney(val, currency = "GBP", decimals = 2) {
 }
 
 export default function InitialTaxPaymentsModal({
+  clientId = "",
   clientName,
-  masterSheetId,
   isAdmin = false,
   isOpen,
   onClose,
@@ -60,7 +60,7 @@ export default function InitialTaxPaymentsModal({
   };
 
   const loadTaxEstimates = async () => {
-    if (!clientName || !masterSheetId) return;
+    if (!clientName && !clientId) return;
     if (abortRef.current) abortRef.current.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -75,8 +75,8 @@ export default function InitialTaxPaymentsModal({
         signal: controller.signal,
         body: JSON.stringify({
           action: "load_initial_tax",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
         }),
       });
       const json = await res.json();
@@ -101,7 +101,7 @@ export default function InitialTaxPaymentsModal({
     setFeedback(null);
     setCorpTaxAmount("0");
     setVatAmountsByKey({});
-    if (isOpen && clientName && masterSheetId) {
+    if (isOpen && (clientName || clientId)) {
       loadTaxEstimates();
     } else {
       setLoading(false);
@@ -110,7 +110,7 @@ export default function InitialTaxPaymentsModal({
       if (abortRef.current) abortRef.current.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, clientName, masterSheetId]);
+  }, [isOpen, clientId, clientName]);
 
   const liveTieredCorpTax = useMemo(() => {
     const taxableProfit = data?.corpTax?.year0?.taxableProfit ?? 0;
@@ -139,8 +139,8 @@ export default function InitialTaxPaymentsModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save_initial_tax",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           corpTaxAmount: parseNum(corpTaxAmount),
           vatSlots: vatSlotsPayload,
         }),

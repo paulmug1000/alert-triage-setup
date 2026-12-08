@@ -69,7 +69,7 @@ export default function ClientSelectionView({
   const {
     allClientsMap, assignedByClient, assignedAppIds, showDebugPanel, setShowDebugPanel,
     debugClientName, setDebugClientName, runDebug, debugLoading, setDebugLoading,
-    automationCommanderSheetId, setDebugResult, debugResult
+    setDebugResult, debugResult
   } = useAppGlobals();
   const ACTIONABLE_FLAG_KEYS = [
     "invoiceDashboardDiscr", "contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr",
@@ -160,7 +160,7 @@ export default function ClientSelectionView({
           try {
             const res = await fetch("/api/triage", {
               method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "cleanup_alert_memory", automationCommanderSheetId })
+              body: JSON.stringify({ action: "cleanup_alert_memory" })
             });
             setDebugResult(await res.json());
           } catch (e) { setDebugResult({ error: e.message }); }
@@ -175,7 +175,7 @@ export default function ClientSelectionView({
           try {
             const res = await fetch("/api/triage", {
               method: "POST", headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ action: "rehash_alert_memory", automationCommanderSheetId })
+              body: JSON.stringify({ action: "rehash_alert_memory" })
             });
             setDebugResult(await res.json());
           } catch (e) { setDebugResult({ error: e.message }); }
@@ -360,10 +360,10 @@ export default function ClientSelectionView({
                 ...authorizedClientsWithFlags,
                 ...proactiveOnlyNames.map(name => {
                   let info = allClientsMap[name];
-                  if (!info?.clientSheetId) {
+                  if (!info?.clientId && !info?.clientName) {
                     info = Object.values(allClientsMap || {}).find(c => c.clientName?.toLowerCase() === name.toLowerCase()) || {};
                   }
-                  return { clientName: name, masterSheetId: info.masterSheetId, clientSheetId: info.clientSheetId, flags: {}, alertCounts: {} };
+                  return { clientName: name, ...(info?.clientId ? { clientId: info.clientId } : {}), flags: {}, alertCounts: {} };
                 }),
               ].filter(c => isUserAuthorizedForClient(currentUser, c.clientName));
               return combinedClientList;

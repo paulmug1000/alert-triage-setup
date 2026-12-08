@@ -13,11 +13,12 @@ import { assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "
 import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { getClientChecklistState, updateClientChecklistTask } from "../../../services/setupService.js";
-import { sanitizeSpreadsheetTerms, assertTrustedOrigin } from "../../../utils/helpers.js";
-
+import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 function redactNestedConfigForUser_(cfg) {
   if (!cfg || typeof cfg !== "object") return cfg;
   const out = { ...cfg };
+  delete out.masterSheetId;
+  delete out.clientSheetId;
   if (out.integrations && typeof out.integrations === "object") {
     out.integrations = { ...out.integrations };
     if (out.integrations.xero && typeof out.integrations.xero === "object") {
@@ -91,44 +92,6 @@ function sanitizeChecklistStateForUser(state, sessionUser) {
   }
   const progressPercent = totalTasks > 0 ? Math.round((completedCount / totalTasks) * 100) : 0;
 
-function redactNestedConfigForUser_(cfg) {
-  if (!cfg || typeof cfg !== "object") return cfg;
-  const out = { ...cfg };
-  if (out.integrations && typeof out.integrations === "object") {
-    out.integrations = { ...out.integrations };
-    if (out.integrations.xero && typeof out.integrations.xero === "object") {
-      const { availableTenants: _at, suggestedTenant: _st, metadata: xMeta, ...xRest } = out.integrations.xero;
-      const cleanXMeta = xMeta && typeof xMeta === "object" ? { ...xMeta } : xMeta;
-      if (cleanXMeta && typeof cleanXMeta === "object") {
-        delete cleanXMeta.availableTenants;
-        delete cleanXMeta.suggestedTenant;
-      }
-      out.integrations.xero = { ...xRest, ...(cleanXMeta !== undefined ? { metadata: cleanXMeta } : {}) };
-    }
-  }
-  if (out.accountingStatus && typeof out.accountingStatus === "object") {
-    const { availableTenants: _at2, suggestedTenant: _st2, metadata: aMeta, ...aRest } = out.accountingStatus;
-    const cleanAMeta = aMeta && typeof aMeta === "object" ? { ...aMeta } : aMeta;
-    if (cleanAMeta && typeof cleanAMeta === "object") {
-      delete cleanAMeta.availableTenants;
-      delete cleanAMeta.suggestedTenant;
-      delete cleanAMeta.azureTenantId;
-      delete cleanAMeta.azureClientId;
-    }
-    out.accountingStatus = { ...aRest, ...(cleanAMeta !== undefined ? { metadata: cleanAMeta } : {}) };
-  }
-  if (out.crmStatus && typeof out.crmStatus === "object") {
-    const { metadata: cMeta, ...cRest } = out.crmStatus;
-    const cleanCMeta = cMeta && typeof cMeta === "object" ? { ...cMeta } : cMeta;
-    if (cleanCMeta && typeof cleanCMeta === "object") {
-      delete cleanCMeta.azureTenantId;
-      delete cleanCMeta.azureClientId;
-    }
-    out.crmStatus = { ...cRest, ...(cleanCMeta !== undefined ? { metadata: cleanCMeta } : {}) };
-  }
-  return out;
-}
-
   const {
     availableTenants: _availableTenants,
     scriptIds: _scriptIds,
@@ -138,6 +101,9 @@ function redactNestedConfigForUser_(cfg) {
     hasRealClientSheet: _hasRealClientSheet,
     hasRealMasterSheet: _hasRealMasterSheet,
     hasRealReconSheet: _hasRealReconSheet,
+    masterSheetId: _masterSheetId,
+    clientSheetId: _clientSheetId,
+    reconSheetId: _reconSheetId,
     config: rawConfig,
     ...safeState
   } = state;
@@ -187,12 +153,17 @@ export default async function handler(req, res) {
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
+    const resolvedClientId = bindAuth.clientId || reqClientId || "";
     clientName = bindAuth.clientName || clientName;
     masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
 
     try {
       const state = await getClientChecklistState(sheets, clientName, masterSheetId);
-      return res.status(200).json({ success: true, ...sanitizeChecklistStateForUser(state, sessionUser) });
+      return res.status(200).json({
+        success: true,
+        ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
+        ...sanitizeChecklistStateForUser(state, sessionUser)
+      });
     } catch (err) {
       console.error("GET /api/setup/checklist error:", err);
       return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : "Request failed." });
@@ -222,6 +193,7 @@ export default async function handler(req, res) {
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
+    const resolvedPostClientId = bindAuth.clientId || reqClientId || "";
     clientName = bindAuth.clientName || clientName;
     masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
 
@@ -233,7 +205,11 @@ export default async function handler(req, res) {
         metadata: metadata || "",
         userEmail: sessionUser.email
       });
-      return res.status(200).json({ success: true, ...sanitizeChecklistStateForUser(updatedState, sessionUser) });
+      return res.status(200).json({
+        success: true,
+        ...(resolvedPostClientId ? { clientId: resolvedPostClientId } : {}),
+        ...sanitizeChecklistStateForUser(updatedState, sessionUser)
+      });
     } catch (err) {
       console.error("POST /api/setup/checklist error:", err);
       return res.status(500).json({ success: false, error: sessionUser?.isAdmin ? err.message : "Request failed." });

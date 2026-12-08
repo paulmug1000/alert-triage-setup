@@ -83,7 +83,7 @@ function prepareCompactActivitySnapshot(data, targetClient) {
   };
 }
 
-export function useActivity(automationCommanderSheetId, allOutgoingsClients) {
+export function useActivity(allOutgoingsClients) {
   // 1. Synchronous 0ms load from localStorage on very first mount
   const [activityData, setActivityData] = useState(() => {
     if (typeof window === "undefined") return { clients: {}, allEvents: [], cachedAt: null };
@@ -115,8 +115,6 @@ export function useActivity(automationCommanderSheetId, allOutgoingsClients) {
   selectedClientRef.current = selectedClient;
   const includeRoutineRef = useRef(includeRoutine);
   includeRoutineRef.current = includeRoutine;
-  const automationCommanderSheetIdRef = useRef(automationCommanderSheetId);
-  automationCommanderSheetIdRef.current = automationCommanderSheetId;
   const allOutgoingsClientsRef = useRef(allOutgoingsClients);
   allOutgoingsClientsRef.current = allOutgoingsClients;
   const latestActivityReqIdRef = useRef(0);
@@ -154,7 +152,6 @@ export function useActivity(automationCommanderSheetId, allOutgoingsClients) {
       const reqId = ++latestActivityReqIdRef.current;
       const currentSelectedClient = selectedClientRef.current;
       const currentIncludeRoutine = includeRoutineRef.current;
-      const currentSheetId = automationCommanderSheetIdRef.current;
       const currentClients = allOutgoingsClientsRef.current;
       const currentData = activityDataRef.current;
 
@@ -174,14 +171,12 @@ export function useActivity(automationCommanderSheetId, allOutgoingsClients) {
 
         const payload = {
           action: "get_activity",
-          automationCommanderSheetId: currentSheetId,
           clientName: targetClient,
           includeRoutine: targetRoutine,
           forceRefresh: isForce,
           clients: (currentClients || []).map(c => ({
+            ...(c.clientId ? { clientId: c.clientId } : {}),
             clientName: c.clientName,
-            clientSheetId: c.clientSheetId,
-            masterSheetId: c.masterSheetId
           }))
         };
 

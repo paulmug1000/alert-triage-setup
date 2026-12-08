@@ -47,8 +47,7 @@ export default function OutgoingsNewVendorModal({ newVendorData = {}, outgoingsC
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "create_outgoings_vendor",
-          clientSheetId: outgoingsClient?.clientSheetId,
-          masterSheetId: outgoingsClient?.masterSheetId,
+          clientId: outgoingsClient?.clientId || "",
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
           vendorName: vendorName.trim(),
           vatFlag, invTiming, payTiming, deliveryPct: parsedPct,

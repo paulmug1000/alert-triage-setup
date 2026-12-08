@@ -79,8 +79,8 @@ function ProgressiveCategoryDropdowns({
 }
 
 export default function ManualCategoryTrackingPanel({
+  clientId = "",
   clientName,
-  masterSheetId,
   isAdmin = false,
   onSaved
 }) {
@@ -94,14 +94,14 @@ export default function ManualCategoryTrackingPanel({
   const [feedback, setFeedback] = useState(null);
 
   const loadSettings = useCallback(async () => {
-    if (!clientName || !masterSheetId) {
+    if (!clientName && !clientId) {
       setLoading(false);
       return;
     }
     setLoading(true);
     try {
       const res = await fetch(
-        `/api/client-settings?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(masterSheetId)}`
+        `/api/client-settings?clientName=${encodeURIComponent(clientName)}${clientId ? `&clientId=${encodeURIComponent(clientId)}` : ""}`
       );
       const data = await res.json();
       if (!res.ok || !data.success) {
@@ -121,14 +121,14 @@ export default function ManualCategoryTrackingPanel({
     } finally {
       setLoading(false);
     }
-  }, [clientName, masterSheetId]);
+  }, [clientId, clientName]);
 
   useEffect(() => {
     loadSettings();
   }, [loadSettings]);
 
   const handlePullChartOfAccounts = async () => {
-    if (!clientName || !masterSheetId) return;
+    if (!clientName && !clientId) return;
     setPulling(true);
     setFeedback(null);
 
@@ -138,8 +138,8 @@ export default function ManualCategoryTrackingPanel({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "refresh_chart_of_accounts",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId
         })
       });
       const data = await res.json();
@@ -168,7 +168,7 @@ export default function ManualCategoryTrackingPanel({
   };
 
   const handleSave = async () => {
-    if (!clientName || !masterSheetId) return;
+    if (!clientName && !clientId) return;
     setSaving(true);
     setFeedback(null);
 
@@ -184,8 +184,8 @@ export default function ManualCategoryTrackingPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           settings: {
             accounting: accountingPayload
           }

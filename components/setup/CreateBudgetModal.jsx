@@ -27,8 +27,8 @@ function formatMoney(val, currency = "GBP", decimals = 0) {
 }
 
 export default function CreateBudgetModal({
+  clientId = "",
   clientName,
-  masterSheetId,
   isAdmin = false,
   isOpen,
   onClose,
@@ -104,8 +104,8 @@ export default function CreateBudgetModal({
         signal: controller.signal,
         body: JSON.stringify({
           action: "load_seeded_budget",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
         }),
       });
       const json = await res.json();
@@ -144,7 +144,7 @@ export default function CreateBudgetModal({
       if (abortRef.current) abortRef.current.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, clientName, masterSheetId]);
+  }, [isOpen, clientId, clientName]);
 
   const currency = data?.currency || "GBP";
   const fy1Months = useMemo(() => data?.fy1Months || [], [data]);
@@ -303,8 +303,8 @@ export default function CreateBudgetModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "save_budget",
+          ...(clientId ? { clientId } : {}),
           clientName,
-          masterSheetId,
           fy1Months,
           historicalMonthKeys: data.historicalMonthKeys || [],
           revenueRows,

@@ -996,8 +996,7 @@ export function JobsViewBottomModals({ ctx }) {
           surface="pma"
           isAdmin={isAdmin}
           clientName={jobsClient.clientName || ""}
-          clientSheetId={jobsClient.clientSheetId || ""}
-          masterSheetId={jobsClient.masterSheetId || ""}
+          clientId={jobsClient.clientId || ""}
           targetJob={(() => {
             const j = assignModalConfig.job;
             const pRow = j?.rows?.[0] || j || {};
@@ -1020,8 +1019,8 @@ export function JobsViewBottomModals({ ctx }) {
             };
           })()}
           onCompleted={() => {
-            if (jobsClient?.masterSheetId) {
-              outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+            if (jobsClient?.clientId) {
+              outgoingsPullPendingRef.current = { clientId: jobsClient.clientId, clientName: jobsClient.clientName };
             }
             invalidateClientJobCaches();
             loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
@@ -1032,16 +1031,15 @@ export function JobsViewBottomModals({ ctx }) {
         <RetainersEditModal
           job={retainersEditJob}
           clientName={jobsClient.clientName || ""}
-          clientSheetId={jobsClient.clientSheetId || ""}
-          masterSheetId={jobsClient.masterSheetId || ""}
+          clientId={jobsClient.clientId || ""}
           onClose={() => setRetainersEditJob(null)}
           onRenamedInPlace={() => {
             invalidateClientJobCaches();
             setRetainersEditJob(null);
           }}
           onNeedsReload={() => {
-            if (jobsClient?.masterSheetId) {
-              outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+            if (jobsClient?.clientId) {
+              outgoingsPullPendingRef.current = { clientId: jobsClient.clientId, clientName: jobsClient.clientName };
             }
             invalidateClientJobCaches();
             loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
@@ -1053,8 +1051,7 @@ export function JobsViewBottomModals({ ctx }) {
           isOpen={Boolean(extLinkModalTarget)}
           onClose={() => setExtLinkModalTarget(null)}
           clientName={jobsClient.clientName || ""}
-          clientSheetId={jobsClient.clientSheetId || ""}
-          masterSheetId={jobsClient.masterSheetId || ""}
+          clientId={jobsClient.clientId || ""}
           jobUuid={extLinkModalTarget.jobUuid || null}
           tabName={extLinkModalTarget.tabName || "Confirmed"}
           rowNum={extLinkModalTarget.rowNum}
@@ -1077,8 +1074,8 @@ export function JobsViewBottomModals({ ctx }) {
                 return next;
               });
             }
-            if (jobsClient?.masterSheetId) {
-              outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+            if (jobsClient?.clientId) {
+              outgoingsPullPendingRef.current = { clientId: jobsClient.clientId, clientName: jobsClient.clientName };
             }
             invalidateClientJobCaches();
             loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);
@@ -1091,8 +1088,7 @@ export function JobsViewBottomModals({ ctx }) {
           tabName={convertVarRetainerTarget.tabName}
           draft={convertVarRetainerTarget.draft}
           clientName={jobsClient.clientName || ""}
-          clientSheetId={jobsClient.clientSheetId || ""}
-          masterSheetId={jobsClient.masterSheetId || ""}
+          clientId={jobsClient.clientId || ""}
           eligibility={convertVarRetainerTarget.eligibility}
           isAdmin={isSysAdmin}
           onClose={() => setConvertVarRetainerTarget(null)}
@@ -1105,8 +1101,8 @@ export function JobsViewBottomModals({ ctx }) {
                 return next;
               });
             }
-            if (jobsClient?.masterSheetId) {
-              outgoingsPullPendingRef.current = jobsClient.masterSheetId;
+            if (jobsClient?.clientId) {
+              outgoingsPullPendingRef.current = { clientId: jobsClient.clientId, clientName: jobsClient.clientName };
             }
             invalidateClientJobCaches();
             await loadJobsData(jobsClient, effectiveViewMode === "legacy" ? (jobsTab || "Confirmed") : "All", true);

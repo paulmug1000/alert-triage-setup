@@ -188,7 +188,11 @@ export default function BudgetView({
     if (user.isSenior || String(user.role || "").toLowerCase().includes("senior")) return false;
     return true;
   }, [user]);
-  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, cleanSheetId } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const getClientId = useCallback(
+    (c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()),
+    [resolveClientCacheKey]
+  );
 
   // Client State (synchronous initial selection from managedClient or initialClient to eliminate flash)
   const [selectedClient, setSelectedClient] = useState(() => {
@@ -210,16 +214,18 @@ export default function BudgetView({
   // Data State (instant initialization from memory cache if preloaded)
   const [budgetData, setBudgetData] = useState(() => {
     const target = managedClient || (typeof initialClient === "object" ? initialClient : null);
-    if (target?.clientSheetId) {
-      const cached = getCachedClientData(target.clientSheetId, "budget");
+    const targetKey = resolveClientCacheKey ? resolveClientCacheKey(target) : String(target?.clientId || "").trim();
+    if (targetKey) {
+      const cached = getCachedClientData(targetKey, "budget");
       if (cached?.data) return cached.data;
     }
     return null;
   });
   const [keyData, setKeyData] = useState(() => {
     const target = managedClient || (typeof initialClient === "object" ? initialClient : null);
-    if (target?.clientSheetId) {
-      const cached = getCachedClientData(target.clientSheetId, "portal_key_data");
+    const targetKey = resolveClientCacheKey ? resolveClientCacheKey(target) : String(target?.clientId || "").trim();
+    if (targetKey) {
+      const cached = getCachedClientData(targetKey, "portal_key_data");
       if (cached?.data) return cached.data;
     }
     return null;
@@ -415,9 +421,7 @@ export default function BudgetView({
   const activeClientIdRef = useRef("");
   const selectedClientRef = useRef(selectedClient);
   selectedClientRef.current = selectedClient;
-  activeClientIdRef.current = selectedClient?.clientSheetId
-    ? (cleanSheetId ? cleanSheetId(selectedClient.clientSheetId) : selectedClient.clientSheetId)
-    : (selectedClient?.masterSheetId || "");
+  activeClientIdRef.current = getClientId(selectedClient);
 
   useEffect(() => {
     if (saveTimeoutRef.current) {
@@ -434,13 +438,13 @@ export default function BudgetView({
     setExpCellCtxMenu(null);
     setExpHistory({ undoStack: [], redoStack: [] });
     setCosTargetError("");
-  }, [selectedClient?.clientSheetId, selectedClient?.masterSheetId]);
+  }, [selectedClient?.clientId]);
 
   // Fetch Budget Data & Key Data with caching
   const fetchBudgetData = useCallback(async (client, bypassCache = false, silent = false) => {
-    if (!client || (!client.clientSheetId && !client.masterSheetId)) return;
-    const cleanId = cleanSheetId ? cleanSheetId(client.clientSheetId) : client.clientSheetId;
-    const expectedKey = cleanId || client.masterSheetId || "";
+    const cleanId = getClientId(client);
+    if (!client || !cleanId) return;
+    const expectedKey = cleanId;
     const reqSeq = ++fetchReqSeqRef.current;
     const seqAtStart = mutationSeqRef.current;
     const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== expectedKey;
@@ -450,7 +454,7 @@ export default function BudgetView({
       pendingNotesRef.current.size > 0 ||
       inFlightSavesRef.current > 0;
 
-    const cached = (!bypassCache && !silent) ? getCachedClientData(client.clientSheetId, "budget") : null;
+    const cached = (!bypassCache && !silent) ? getCachedClientData(cleanId, "budget") : null;
     if (cached?.data) {
       if (isStale()) return;
       setBudgetData(cached.data);
@@ -471,7 +475,7 @@ export default function BudgetView({
         try {
           await inFlight;
           if (isStale()) return;
-          const fresh = getCachedClientData(client.clientSheetId, "budget");
+          const fresh = getCachedClientData(cleanId, "budget");
           if (fresh?.data) {
             setBudgetData(fresh.data);
             if (fresh.data.fyConfigs?.length) {
@@ -494,15 +498,14 @@ export default function BudgetView({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "get_client_view_data",
-            clientSheetId: client.clientSheetId,
-            masterSheetId: client.masterSheetId,
+            clientId: cleanId,
             clientName: client.clientName,
             tab: "budget",
             bypassCache,
           }),
         }),
         fetch(
-          `/api/portal/key-data?clientSheetId=${encodeURIComponent(client.clientSheetId || "")}&clientName=${encodeURIComponent(
+          `/api/portal/key-data?clientId=${encodeURIComponent(cleanId)}&clientName=${encodeURIComponent(
             client.clientName || ""
           )}${bypassCache ? "&bypassCache=true" : ""}`
         ).catch(() => null),
@@ -522,14 +525,14 @@ export default function BudgetView({
           setSelectedFyIdx(data.defaultFyIndex);
         }
       }
-      setCachedClientData(client.clientSheetId, "budget", data);
+      setCachedClientData(cleanId, "budget", data);
 
       if (keyRes && keyRes.ok) {
         const kData = await keyRes.json();
         if (isStale()) return;
         if (kData.success && kData.data) {
           setKeyData(kData.data);
-          setCachedClientData(client.clientSheetId, "portal_key_data", kData.data);
+          setCachedClientData(cleanId, "portal_key_data", kData.data);
         }
       }
     } catch (err) {
@@ -539,7 +542,7 @@ export default function BudgetView({
     } finally {
       if (!silent && !isStale()) setLoading(false);
     }
-  }, [cleanSheetId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
+  }, [getClientId, getCachedClientData, setCachedClientData, getInFlightPrefetch]);
 
   useEffect(() => {
     if (selectedClient) {
@@ -551,8 +554,8 @@ export default function BudgetView({
   }, [selectedClient, fetchBudgetData]);
 
   useFocusRevalidate({
-    enabled: Boolean(selectedClient && (selectedClient.clientSheetId || selectedClient.masterSheetId)),
-    resetKey: selectedClient?.clientSheetId || selectedClient?.masterSheetId || "",
+    enabled: Boolean(getClientId(selectedClient)),
+    resetKey: getClientId(selectedClient),
     canRevalidate: () =>
       !loading &&
       !savingKey &&
@@ -1100,13 +1103,14 @@ export default function BudgetView({
           matrix: newMatrix,
           ...(nextMeta ? { budgetItemMetaByRow: nextMeta } : {}),
         };
-        if (targetClient?.clientSheetId) {
-          setCachedClientData(targetClient.clientSheetId, "budget", nextData);
+        const targetKey = getClientId(targetClient);
+        if (targetKey) {
+          setCachedClientData(targetKey, "budget", nextData);
         }
         return nextData;
       });
     },
-    [formatOptimisticDisplayVal, setCachedClientData]
+    [formatOptimisticDisplayVal, getClientId, setCachedClientData]
   );
 
   const flushPendingSaves = useCallback(
@@ -1127,9 +1131,7 @@ export default function BudgetView({
       }
       if (updatesToSend.length === 0 && notesToSend.length === 0) return;
 
-      const targetKey = cleanSheetId
-        ? cleanSheetId(targetClient.clientSheetId)
-        : targetClient.clientSheetId || targetClient.masterSheetId || "";
+      const targetKey = getClientId(targetClient);
       const seqAtSend = mutationSeqRef.current;
       inFlightSavesRef.current += 1;
       setSaveStatus("saving");
@@ -1142,8 +1144,7 @@ export default function BudgetView({
           body: JSON.stringify({
             action: "save_batch",
             clientName: targetClient.clientName,
-            clientSheetId: targetClient.clientSheetId,
-            masterSheetId: targetClient.masterSheetId,
+            clientId: targetKey,
             updates: updatesToSend,
             cellNotes: notesToSend,
             ...(confirmFormulaOverride ? { confirmFormulaOverride: true } : {}),
@@ -1185,8 +1186,8 @@ export default function BudgetView({
               ...(Array.isArray(data.salaryIncreaseRules) ? { salaryIncreaseRules: data.salaryIncreaseRules } : {}),
               ...(data.budgetItemMetaByRow ? { budgetItemMetaByRow: data.budgetItemMetaByRow } : {}),
             };
-            if (targetClient.clientSheetId) {
-              setCachedClientData(targetClient.clientSheetId, "budget", merged);
+            if (targetKey) {
+              setCachedClientData(targetKey, "budget", merged);
             }
             return merged;
           });
@@ -1230,7 +1231,7 @@ export default function BudgetView({
         }
       }
     },
-    [cleanSheetId, fetchBudgetData, invalidateCachedClientData, isAdmin, isSysAdmin, setCachedClientData]
+    [getClientId, fetchBudgetData, invalidateCachedClientData, isAdmin, isSysAdmin, setCachedClientData]
   );
 
   const queueBatchSave = useCallback(
@@ -1329,7 +1330,7 @@ export default function BudgetView({
   const handleSpreadRow = async (sheetRow, annualValStr, confirmFormulaOverride = false) => {
     if (!isAdmin || !selectedClient || !sheetRow) return;
     const targetClient = selectedClient;
-    const targetKey = cleanSheetId ? cleanSheetId(targetClient.clientSheetId) : (targetClient.clientSheetId || targetClient.masterSheetId || "");
+    const targetKey = getClientId(targetClient);
     const isConfirmedOverride = confirmFormulaOverride === true;
     const cleanNum = parseNum(annualValStr);
     const monthlyVal = Math.round(cleanNum / 12);
@@ -1352,8 +1353,7 @@ export default function BudgetView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "spread_view_row",
-          clientSheetId: selectedClient.clientSheetId,
-          masterSheetId: selectedClient.masterSheetId,
+          clientId: targetKey,
           sheetRow,
           startColLetter,
           endColLetter,
@@ -1695,8 +1695,9 @@ export default function BudgetView({
           ...(Array.isArray(data?.salaryIncreaseRules) ? { salaryIncreaseRules: data.salaryIncreaseRules } : {}),
           ...(data?.budgetItemMetaByRow ? { budgetItemMetaByRow: data.budgetItemMetaByRow } : {}),
         };
-        if (targetClient?.clientSheetId) {
-          setCachedClientData(targetClient.clientSheetId, "budget", nextData);
+        const targetKey = getClientId(targetClient);
+        if (targetKey) {
+          setCachedClientData(targetKey, "budget", nextData);
         }
         return nextData;
       });
@@ -1705,7 +1706,7 @@ export default function BudgetView({
         setTimeout(() => setSaveSuccessMsg(""), 3500);
       }
     },
-    [setCachedClientData]
+    [getClientId, setCachedClientData]
   );
 
   const handleAddExpenseCategory = async (e) => {
@@ -1725,8 +1726,7 @@ export default function BudgetView({
         body: JSON.stringify({
           action: "add_expense_category",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
-          masterSheetId: selectedClient.masterSheetId,
+          clientId: getClientId(selectedClient),
           category: cat,
           deliveryPct: `${clampedPct}%`,
         }),
@@ -1764,8 +1764,7 @@ export default function BudgetView({
         body: JSON.stringify({
           action: "add_salary_employee",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
-          masterSheetId: selectedClient.masterSheetId,
+          clientId: getClientId(selectedClient),
           name: empName,
           equivSalary: newEmpSalary,
           startDate: newEmpStartDate,
@@ -1802,8 +1801,7 @@ export default function BudgetView({
         body: JSON.stringify({
           action: "delete_salary_employee",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
-          masterSheetId: selectedClient.masterSheetId,
+          clientId: getClientId(selectedClient),
           sheetRow: deleteEmpPrompt.sheetRow,
         }),
       });
@@ -1839,8 +1837,7 @@ export default function BudgetView({
         body: JSON.stringify({
           action: "add_contractor",
           clientName: selectedClient.clientName,
-          clientSheetId: selectedClient.clientSheetId,
-          masterSheetId: selectedClient.masterSheetId,
+          clientId: getClientId(selectedClient),
           name: cName,
           deliveryPct: `${clampedPct}%`,
         }),

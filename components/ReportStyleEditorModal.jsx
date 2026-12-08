@@ -103,7 +103,6 @@ function describeCfRule(cf) {
 export default function ReportStyleEditorModal({
   isOpen,
   onClose,
-  automationCommanderSheetId = "",
 }) {
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -170,7 +169,6 @@ export default function ReportStyleEditorModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "eom_get_template_styles",
-          automationCommanderSheetId,
         }),
       });
       const data = await resp.json();
@@ -197,7 +195,7 @@ export default function ReportStyleEditorModal({
     } finally {
       setLoading(false);
     }
-  }, [automationCommanderSheetId, applySelectedCells, updateAnchor]);
+  }, [applySelectedCells, updateAnchor]);
 
   useEffect(() => {
     if (isOpen) {
@@ -631,7 +629,6 @@ export default function ReportStyleEditorModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "eom_save_template_styles",
-          automationCommanderSheetId,
           blocks,
         }),
       });
@@ -666,7 +663,6 @@ export default function ReportStyleEditorModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "eom_reset_template_styles",
-          automationCommanderSheetId,
         }),
       });
       const data = await resp.json();

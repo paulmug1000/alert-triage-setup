@@ -32,7 +32,6 @@ const KNOWN_PROACTIVE_TYPES = new Set([
 export default function NonAdminAlertListView({
   styles,
   sessionId,
-  automationCommanderSheetId,
   groupedAlerts,
   groupedInfoAlerts,
   groupedProactiveAlerts,
@@ -98,8 +97,7 @@ export default function NonAdminAlertListView({
     if (!alertKey || !clientName || !projectCode || !rawFingerprint) return;
 
     const clientInfo = getClientInfoForAlert(alert, clientName);
-    const targetClientSheetId = m.clientSheetId || clientInfo?.clientSheetId || selectedClient?.clientSheetId || "";
-    const targetMasterSheetId = m.masterSheetId || clientInfo?.masterSheetId || selectedClient?.masterSheetId || "";
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
     const mode = payload.mode || "use_alternative_dates";
 
     setResolvingCrmCorrection(prev => ({ ...prev, [alertKey]: mode }));
@@ -111,16 +109,14 @@ export default function NonAdminAlertListView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "resolve_crm_data_correction",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
-          clientSheetId: targetClientSheetId,
-          masterSheetId: targetMasterSheetId,
           projectCode,
           rawFingerprint,
           stage: m.stage || alert.stage || "Pipeline",
           alertKey: alert.alertKey,
           rowIndex: alert.rowIndex,
           sessionId,
-          automationCommanderSheetId,
           ...payload,
         }),
       });
@@ -168,8 +164,7 @@ export default function NonAdminAlertListView({
     if (!alertKey || !clientName) return;
 
     const clientInfo = getClientInfoForAlert(alert, clientName);
-    const targetClientSheetId = m.clientSheetId || clientInfo?.clientSheetId || selectedClient?.clientSheetId || "";
-    const targetMasterSheetId = m.masterSheetId || clientInfo?.masterSheetId || selectedClient?.masterSheetId || "";
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
 
     setResolvingCrmBlock(prev => ({ ...prev, [alertKey]: mode }));
     setCrmBlockFeedback(prev => ({ ...prev, [alertKey]: null }));
@@ -181,13 +176,11 @@ export default function NonAdminAlertListView({
         body: JSON.stringify({
           action: "resolve_crm_sync_block",
           mode,
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
-          clientSheetId: targetClientSheetId,
-          masterSheetId: targetMasterSheetId,
           alertKey: alert.alertKey,
           rowIndex: alert.rowIndex,
           sessionId,
-          automationCommanderSheetId,
         }),
       });
       const data = await res.json();
@@ -248,10 +241,11 @@ export default function NonAdminAlertListView({
       : null;
 
     const sources = [fromSelected, fromMap, fromAllClients, fromManaged, fromFlags, alertObj, alertObj?.metadata];
-    const resolvedClientSheetId = sources.find(s => s?.clientSheetId)?.clientSheetId || "";
-    const resolvedMasterSheetId = sources.find(s => s?.masterSheetId)?.masterSheetId || "";
+    const resolvedClientId = sources.find(s => s?.pulseClientId || s?.clientId)?.pulseClientId
+      || sources.find(s => s?.clientId)?.clientId
+      || "";
 
-    if (!fromFlags && !fromMap && !fromAllClients && !fromSelected && !fromManaged && !resolvedClientSheetId && !resolvedMasterSheetId && !cName) {
+    if (!fromFlags && !fromMap && !fromAllClients && !fromSelected && !fromManaged && !resolvedClientId && !cName) {
       return null;
     }
 
@@ -262,8 +256,7 @@ export default function NonAdminAlertListView({
       ...(fromManaged || {}),
       ...(fromSelected || {}),
       clientName: cName || fromSelected?.clientName || fromMap?.clientName || fromAllClients?.clientName || fromFlags?.clientName || "",
-      ...(resolvedClientSheetId ? { clientSheetId: resolvedClientSheetId } : {}),
-      ...(resolvedMasterSheetId ? { masterSheetId: resolvedMasterSheetId } : {}),
+      ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
     };
   };
 
@@ -272,8 +265,8 @@ export default function NonAdminAlertListView({
     const classification = selectedClassifications[alertKey] || alert.metadata?.suggestedClassification || alert.suggestedClassification || "delivery_expense";
     const categoryName = getCleanPLCategoryName(alert);
     const clientName = alert.clientName || selectedClient?.clientName;
-    const targetMasterSheetId = alert.metadata?.masterSheetId || selectedClient?.masterSheetId;
-    const targetClientSheetId = alert.metadata?.clientSheetId || selectedClient?.clientSheetId;
+    const clientInfo = getClientInfoForAlert(alert, clientName);
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
     setApplyingClassification(prev => ({ ...prev, [alertKey]: true }));
     setClassificationMsg(prev => ({ ...prev, [alertKey]: "" }));
     try {
@@ -282,12 +275,10 @@ export default function NonAdminAlertListView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "classify_pl_category",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
           categoryName,
           classification,
-          automationCommanderSheetId,
-          masterSheetId: targetMasterSheetId,
-          clientSheetId: targetClientSheetId,
           sessionId,
           alertKey,
           fingerprintHash: alert.fingerprintHash
@@ -324,17 +315,15 @@ export default function NonAdminAlertListView({
     try {
       const clientName = alert.clientName || selectedClient?.clientName;
       const clientInfo = getClientInfoForAlert(alert, clientName);
-      const targetClientSheetId = m.clientSheetId || clientInfo?.clientSheetId || selectedClient?.clientSheetId;
-      const targetMasterSheetId = m.masterSheetId || clientInfo?.masterSheetId || selectedClient?.masterSheetId;
+      const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
 
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "update_part_paid_date",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
-          clientSheetId: targetClientSheetId,
-          masterSheetId: targetMasterSheetId,
           itemType: m.itemType || alert.itemType || "invoice",
           rowNumber: m.confirmedRow || alert.confirmedRow,
           slot: m.slot || alert.slot,
@@ -370,8 +359,7 @@ export default function NonAdminAlertListView({
     const chosenStartDate = salaryForecastStartDates[alertKey] ?? m.suggestedNextStartIso ?? alert.suggestedNextStartIso ?? "";
     const clientName = alert.clientName || selectedClient?.clientName;
     const clientInfo = getClientInfoForAlert(alert);
-    const targetClientSheetId = m.clientSheetId || clientInfo?.clientSheetId || selectedClient?.clientSheetId;
-    const targetMasterSheetId = m.masterSheetId || clientInfo?.masterSheetId || selectedClient?.masterSheetId;
+    const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert?.pulseClientId || alert?.clientId || "";
 
     setResolvingSalaryForecast(prev => ({ ...prev, [alertKey]: true }));
     setSalaryForecastMsg(prev => ({ ...prev, [alertKey]: "" }));
@@ -382,9 +370,8 @@ export default function NonAdminAlertListView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "resolve_salary_forecast_mismatch",
+          ...(targetClientId ? { clientId: targetClientId } : {}),
           clientName,
-          clientSheetId: targetClientSheetId,
-          masterSheetId: targetMasterSheetId,
           sheetRow: m.sheetRow || alert.sheetRow,
           colStartLetter: m.colStartLetter || alert.colStartLetter,
           monthLabel: m.monthLabel || alert.monthLabel,
@@ -933,8 +920,7 @@ export default function NonAdminAlertListView({
                                     <>
                                       <button className="triage-btn" onClick={() => {
                                         const clientInfo = getClientInfoForAlert(alert);
-                                        const targetClientSheetId = clientInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alert.clientSheetId;
-                                        const targetMasterSheetId = clientInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alert.masterSheetId;
+                                        const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                         const targetClientName = alert.clientName || selectedClient?.clientName || "";
                                         setRetainerAlertResolution({
                                           resolutionType: "changeAmount",
@@ -952,14 +938,12 @@ export default function NonAdminAlertListView({
                                             clientName: targetClientName
                                           },
                                           alertKey: alert.alertKey,
-                                          clientSheetId: targetClientSheetId,
-                                          masterSheetId: targetMasterSheetId
+                                          ...(targetClientId ? { clientId: targetClientId } : {})
                                         });
                                       }} style={{ padding: "6px 12px", background: "#1976d2", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>Change retainer amount</button>
                                       <button className="triage-btn" onClick={() => {
                                         const clientInfo = getClientInfoForAlert(alert);
-                                        const targetClientSheetId = clientInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alert.clientSheetId;
-                                        const targetMasterSheetId = clientInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alert.masterSheetId;
+                                        const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                         const targetClientName = alert.clientName || selectedClient?.clientName || "";
                                         setRetainerSplitInvoice({
                                           alertMeta: {
@@ -976,16 +960,14 @@ export default function NonAdminAlertListView({
                                             clientName: targetClientName
                                           },
                                           alertKey: alert.alertKey,
-                                          clientSheetId: targetClientSheetId,
-                                          masterSheetId: targetMasterSheetId
+                                          ...(targetClientId ? { clientId: targetClientId } : {})
                                         });
                                       }} style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>Split invoice</button>
                                     </>
                                   ) : (
                                     <button className="triage-btn" onClick={() => {
                                       const clientInfo = getClientInfoForAlert(alert);
-                                      const targetClientSheetId = clientInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alert.clientSheetId;
-                                      const targetMasterSheetId = clientInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alert.masterSheetId;
+                                      const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                       const targetClientName = alert.clientName || selectedClient?.clientName || "";
                                       setRetainerAlertResolution({
                                         resolutionType: "end",
@@ -999,8 +981,7 @@ export default function NonAdminAlertListView({
                                           clientName: targetClientName
                                         },
                                         alertKey: alert.alertKey,
-                                        clientSheetId: targetClientSheetId,
-                                        masterSheetId: targetMasterSheetId
+                                        ...(targetClientId ? { clientId: targetClientId } : {})
                                       });
                                     }} style={{ padding: "6px 12px", background: "#dc2626", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}>End retainer</button>
                                   )}
@@ -1009,8 +990,7 @@ export default function NonAdminAlertListView({
                                       className="triage-btn"
                                       onClick={() => {
                                         const clientInfo = getClientInfoForAlert(alert);
-                                        const targetClientSheetId = clientInfo?.clientSheetId || selectedClient?.clientSheetId || m.clientSheetId || alert.clientSheetId;
-                                        const targetMasterSheetId = clientInfo?.masterSheetId || selectedClient?.masterSheetId || m.masterSheetId || alert.masterSheetId;
+                                        const targetClientId = clientInfo?.clientId || selectedClient?.clientId || alert.pulseClientId || alert.clientId || "";
                                         const targetClientName = alert.clientName || selectedClient?.clientName || "";
                                         setRetainerChangeSendDates({
                                           alert,
@@ -1025,8 +1005,7 @@ export default function NonAdminAlertListView({
                                           endClientName,
                                           jobName,
                                           confirmedRow: m.confirmedRow || alert.confirmedRow,
-                                          clientSheetId: targetClientSheetId,
-                                          masterSheetId: targetMasterSheetId
+                                          ...(targetClientId ? { clientId: targetClientId } : {})
                                         });
                                       }}
                                       style={{ padding: "6px 12px", background: "#0284c7", color: "#fff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "12px", fontWeight: "600" }}
@@ -2014,8 +1993,7 @@ export default function NonAdminAlertListView({
                                           alert,
                                           clientInfo,
                                           clientName: cName,
-                                          clientSheetId: clientInfo?.clientSheetId || alert.clientSheetId,
-                                          masterSheetId: clientInfo?.masterSheetId || alert.masterSheetId,
+                                          clientId: clientInfo?.clientId || alert.pulseClientId || alert.clientId || "",
                                           confirmedRow: rowNum ? Number(rowNum) : null,
                                           slotNum: slotNum ? Number(slotNum) : null,
                                           invoiceRef: invoiceRef ? String(invoiceRef).trim() : "",
@@ -2043,8 +2021,7 @@ export default function NonAdminAlertListView({
                                           alert,
                                           clientInfo,
                                           clientName: cName,
-                                          clientSheetId: clientInfo?.clientSheetId || alert.clientSheetId,
-                                          masterSheetId: clientInfo?.masterSheetId || alert.masterSheetId,
+                                          clientId: clientInfo?.clientId || alert.pulseClientId || alert.clientId || "",
                                           confirmedRow: rowNum ? Number(rowNum) : null,
                                           slotNum: slotNum ? Number(slotNum) : null,
                                           expRef: expRef ? String(expRef).trim() : "",

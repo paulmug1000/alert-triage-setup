@@ -24,7 +24,7 @@ export default function CreateTaskModal() {
     setCurrentClientAlertIndex, markProactiveAlertDismissed
   } = useTriage();
 
-  const { automationCommanderSheetId, user } = useAppGlobals();
+  const { user } = useAppGlobals();
   const isAdmin = Boolean(user?.isAdmin || user?.role === "Admin");
   const cleanText = (txt) => (isAdmin ? txt : stripRowInfo(txt));
 
@@ -45,8 +45,15 @@ export default function CreateTaskModal() {
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          action: "create_task", alert: taskModalAlert, taskNote: taskModalNote, snoozedUntil, sessionId, automationCommanderSheetId,
-          isProactive: taskModalIsProactive, proactiveAlertKey: taskModalIsProactive ? taskModalAlert.alertKey : undefined,
+          action: "create_task",
+          alert: taskModalAlert,
+          taskNote: taskModalNote,
+          snoozedUntil,
+          sessionId,
+          clientId: taskModalAlert?.pulseClientId || taskModalAlert?.clientId || selectedClient?.clientId || "",
+          clientName: taskModalAlert?.clientName || selectedClient?.clientName || "",
+          isProactive: taskModalIsProactive,
+          proactiveAlertKey: taskModalIsProactive ? taskModalAlert.alertKey : undefined,
           isInfo,
         }),
       });
@@ -57,7 +64,7 @@ export default function CreateTaskModal() {
       if (snoozedUntil && data.fingerprintHash && !data.snoozedHandled) {
         await fetch("/api/triage", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "snooze_task", fingerprintHash: data.fingerprintHash, snoozedUntil, automationCommanderSheetId }),
+          body: JSON.stringify({ action: "snooze_task", fingerprintHash: data.fingerprintHash, snoozedUntil }),
         }).catch(() => {});
       }
 
@@ -97,11 +104,11 @@ export default function CreateTaskModal() {
             body: JSON.stringify({
               action: "resolve_noaction_flag",
               sessionId,
+              clientId: selectedClient.clientId || "",
               clientName: selectedClient.clientName,
               flagType: na.flagType,
               fingerprintHash: na.fingerprintHash,
               preserveTaskStatus: true,
-              automationCommanderSheetId,
             }),
           }).catch(() => {});
 

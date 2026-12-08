@@ -8,7 +8,7 @@ import React, { useState, useEffect, useCallback } from "react";
  * Strictly hidden for non-admin sessions (`AGENTS.md` Rule 13) and uses
  * sentence case only (`AGENTS.md` Rule 11).
  */
-export default function AdminSheetWindowCard({ user, clientName, clientSheetId = "" }) {
+export default function AdminSheetWindowCard({ user, clientName, clientId = "", clientSheetId = "" }) {
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -23,6 +23,7 @@ export default function AdminSheetWindowCard({ user, clientName, clientSheetId =
     setError("");
     try {
       const qs = new URLSearchParams({ clientName: String(clientName) });
+      if (clientId) qs.set("clientId", String(clientId));
       if (clientSheetId) qs.set("clientSheetId", String(clientSheetId));
       const res = await fetch(`/api/pma/horizon?${qs.toString()}`);
       const json = await res.json();
@@ -37,7 +38,7 @@ export default function AdminSheetWindowCard({ user, clientName, clientSheetId =
     } finally {
       setLoading(false);
     }
-  }, [isSysAdmin, clientName, clientSheetId]);
+  }, [isSysAdmin, clientName, clientId, clientSheetId]);
 
   useEffect(() => {
     setPreview(null);
@@ -58,7 +59,8 @@ export default function AdminSheetWindowCard({ user, clientName, clientSheetId =
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          clientSheetId,
+          ...(clientId ? { clientId } : {}),
+          ...(clientSheetId ? { clientSheetId } : {}),
           action: "preview_rollover",
           deltaYears,
           dryRun: true,
@@ -89,7 +91,8 @@ export default function AdminSheetWindowCard({ user, clientName, clientSheetId =
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           clientName,
-          clientSheetId,
+          ...(clientId ? { clientId } : {}),
+          ...(clientSheetId ? { clientSheetId } : {}),
           action: "execute_rollover",
           deltaYears: preview.deltaYears,
           dryRun: false,

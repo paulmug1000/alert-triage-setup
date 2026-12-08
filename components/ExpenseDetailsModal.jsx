@@ -307,8 +307,6 @@ export function ExpenseDetailsContent({
   reference = "",
   description = "",
   clientId = "",
-  masterSheetId,
-  clientSheetId,
   clientName,
   fallbackSummary = null,
   surface = "pma",
@@ -328,7 +326,6 @@ export function ExpenseDetailsContent({
     const cName = String(clientName || fallbackSummary?.tenantClientName || "").trim();
     const cNameLower = cName.toLowerCase();
     const directClientId = String(clientId || "").trim();
-    const directClientSheetId = String(clientSheetId || "").trim();
     let matchedKey = "";
     let matchedClient = null;
     if (allClientsMap && typeof allClientsMap === "object") {
@@ -349,21 +346,14 @@ export function ExpenseDetailsContent({
             matchedClient = v;
             break;
           }
-          if (directClientSheetId && (v.clientSheetId === directClientSheetId || v.sheetId === directClientSheetId)) {
-            matchedKey = v.clientName || k;
-            matchedClient = v;
-            break;
-          }
         }
       }
     }
     return {
       clientId: directClientId || matchedClient?.clientId || "",
       clientName: cName || matchedClient?.clientName || matchedKey || "",
-      masterSheetId: masterSheetId || matchedClient?.masterSheetId || "",
-      clientSheetId: directClientSheetId || matchedClient?.clientSheetId || matchedClient?.sheetId || "",
     };
-  }, [clientId, clientName, fallbackSummary?.tenantClientName, allClientsMap, masterSheetId, clientSheetId]);
+  }, [clientId, clientName, fallbackSummary?.tenantClientName, allClientsMap]);
 
   const cleanExpId = useMemo(() => String(expenseId || "").replace(/^#/, "").trim(), [expenseId]);
   const cleanRef = useMemo(() => String(reference || fallbackSummary?.reference || "").trim(), [reference, fallbackSummary?.reference]);
@@ -371,8 +361,8 @@ export function ExpenseDetailsContent({
 
   const isPortalSurface = surface === "portal";
   const hasLookupContext = isPortalSurface
-    ? Boolean((cleanExpId || cleanRef) && (resolvedIds.clientId || resolvedIds.clientSheetId))
-    : Boolean((cleanExpId || cleanRef) && (resolvedIds.clientId || resolvedIds.masterSheetId || resolvedIds.clientSheetId || resolvedIds.clientName));
+    ? Boolean((cleanExpId || cleanRef) && resolvedIds.clientId)
+    : Boolean((cleanExpId || cleanRef) && (resolvedIds.clientId || resolvedIds.clientName));
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -431,8 +421,6 @@ export function ExpenseDetailsContent({
     const payload = isPortalSurface
       ? {
         ...(resolvedIds.clientId ? { clientId: resolvedIds.clientId } : {}),
-        clientSheetId: resolvedIds.clientSheetId || undefined,
-        masterSheetId: resolvedIds.masterSheetId || undefined,
         clientName: resolvedIds.clientName || undefined,
         expenseId: cleanExpId || undefined,
         reference: cleanRef || undefined,
@@ -441,8 +429,6 @@ export function ExpenseDetailsContent({
       : {
         action: "get_expense_details",
         ...(resolvedIds.clientId ? { clientId: resolvedIds.clientId } : {}),
-        masterSheetId: resolvedIds.masterSheetId || undefined,
-        clientSheetId: resolvedIds.clientSheetId || undefined,
         clientName: resolvedIds.clientName || undefined,
         expenseId: cleanExpId || undefined,
         reference: cleanRef || undefined,
@@ -485,8 +471,6 @@ export function ExpenseDetailsContent({
     cleanRef,
     cleanDesc,
     resolvedIds.clientId,
-    resolvedIds.masterSheetId,
-    resolvedIds.clientSheetId,
     resolvedIds.clientName,
     isAdmin,
     revokeAllBlobs,
@@ -507,8 +491,6 @@ export function ExpenseDetailsContent({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             ...(resolvedIds.clientId ? { clientId: resolvedIds.clientId } : {}),
-            clientSheetId: resolvedIds.clientSheetId || undefined,
-            masterSheetId: resolvedIds.masterSheetId || undefined,
             clientName: resolvedIds.clientName || undefined,
             expenseId: detail.externalId,
             attachmentId: att.attachmentId,
@@ -552,7 +534,7 @@ export function ExpenseDetailsContent({
         setAttBusyId("");
       }
     },
-    [detail?.externalId, isPortalSurface, resolvedIds.clientId, resolvedIds.clientSheetId, resolvedIds.masterSheetId, resolvedIds.clientName, isAdmin, triggerDownloadUrl]
+    [detail?.externalId, isPortalSurface, resolvedIds.clientId, resolvedIds.clientName, isAdmin, triggerDownloadUrl]
   );
 
   const displayCurrency = String(detail?.currencyCode || fallbackSummary?.currencyCode || "GBP").toUpperCase();
@@ -1522,8 +1504,6 @@ export default function ExpenseDetailsModal({
           reference={ref}
           description={desc}
           clientId={target.clientId || expensesClient?.clientId}
-          masterSheetId={target.masterSheetId || expensesClient?.masterSheetId}
-          clientSheetId={target.clientSheetId || expensesClient?.clientSheetId}
           clientName={target.clientName || expensesClient?.clientName || expensesClient?.name}
           fallbackSummary={target.fallbackSummary}
           surface={effectiveSurface}

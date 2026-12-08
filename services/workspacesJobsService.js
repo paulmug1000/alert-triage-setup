@@ -2169,7 +2169,7 @@ export async function handleUpdateJobFields(req, res, sheets) {
       const resolvedJobName = directFieldsRes.effectiveJobName || jobName || "";
       const jobIdentifier = resolvedEndClient && resolvedJobName ? `"${resolvedEndClient} - ${resolvedJobName}"` : `Row ${rowNum}`;
       const fieldSummary = updates.map(u => u.fieldName || u.colLetter).join(", ");
-      if (!directFieldRes.didInvalidateCache) {
+      if (!directFieldsRes.didInvalidateCache) {
         await invalidatePmaClientCache(sheetIdClean, req.body.masterSheetId, ["jobs", "invoices", "outgoings", "retainers", "cash"]).catch(() => { });
       }
       if (tabName === "Confirmed" && resolvedClient && hasInvoices && Array.isArray(directFieldsRes.removedInvoiceNos) && directFieldsRes.removedInvoiceNos.length > 0) {

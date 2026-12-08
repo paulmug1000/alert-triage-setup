@@ -2869,7 +2869,7 @@ test("Cat17.14: pure_relational inbound Sheet Bridge round-trips all tabs withou
   clearAllCaches();
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
+  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "KeyInfo", "OutgNotes"];
   const initialRecs = await projectRelationalTabsForBridge(ctx, initialTabs, {
     includeNotes: true,
   });
@@ -3018,7 +3018,7 @@ test("Cat17.14: pure_relational inbound Sheet Bridge round-trips all tabs withou
   assert.equal(aliceAfter?.fte_salary, 66000);
 
   const budAfter = h.supabase.__getRows("pulse_budget_items").find((b) => Number(b.sheet_row_num) === 150);
-  assert.equal(budAfter?.monthly_values?.["6"], 900);
+  assert.equal(budAfter?.monthly_values?.["6"], undefined, "Outbound-only Budget ignores inbound Sheet edits");
 
   const nbAfter = h.supabase.__getRows("pulse_nb_to_find")[0];
   assert.equal(nbAfter?.manual_revenue_targets?.["6"], 12500);
@@ -3055,6 +3055,12 @@ test("Cat17.14: pure_relational inbound Sheet Bridge round-trips all tabs withou
   assert.equal(finalOutgSheet?.values?.[14]?.[28], 225, "Sheet Outgoings!AC15 preserved");
   assert.equal(finalOutgSheet?.values?.[15]?.[28], 660, "Sheet Outgoings!AC16 preserved");
   assert.equal(finalOutgSheet?.notes?.["14:28"], nextTobyNote, "Sheet Outgoings!AC15 note preserved");
+  const finalBudSheet = h.rawSheets.__getBook(f.clientSheetId)?.sheets?.find((s) => s.properties.title === "Budget");
+  assert.equal(
+    finalBudSheet?.values?.[149]?.[6] ?? "",
+    "",
+    "Outbound-only Budget heals accidental Sheet edit back to Supabase"
+  );
 });
 
 test("Cat17.15: checkAndSyncClientSheetBridge read-after-write baseline guard aborts baseline update when relational persistence fails", async () => {
@@ -3111,7 +3117,7 @@ test("Cat17.15: checkAndSyncClientSheetBridge read-after-write baseline guard ab
   clearAllCaches();
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
+  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "KeyInfo", "OutgNotes"];
   const initialRecs = await projectRelationalTabsForBridge(ctx, initialTabs, {
     includeNotes: true,
   });

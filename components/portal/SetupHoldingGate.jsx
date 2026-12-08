@@ -7,8 +7,7 @@ import ExcelLinkModal from "../integrations/ExcelLinkModal";
 
 export default function SetupHoldingGate({
   clientName,
-  masterSheetId,
-  clientSheetId,
+  clientId = "",
   clients = [],
   onSelectClient = null,
   user,
@@ -105,9 +104,13 @@ export default function SetupHoldingGate({
   }, [setupStatus]);
 
   const refreshSetupStatus = useCallback(async () => {
-    if (!clientName) return null;
+    if (!clientName && !clientId) return null;
     try {
-      const res = await fetch(`/api/setup/status?clientName=${encodeURIComponent(clientName)}&masterSheetId=${encodeURIComponent(masterSheetId || "")}`);
+      const qs = new URLSearchParams({
+        ...(clientId ? { clientId } : {}),
+        ...(clientName ? { clientName } : {}),
+      });
+      const res = await fetch(`/api/setup/status?${qs.toString()}`);
       const data = await res.json();
       if (data.success && data.status) {
         setLiveSetupStatus(data.status);
@@ -117,7 +120,7 @@ export default function SetupHoldingGate({
       // non-fatal
     }
     return null;
-  }, [clientName, masterSheetId]);
+  }, [clientId, clientName]);
 
   const computeRedirectBack = useCallback(() => {
     if (typeof window === "undefined") {
@@ -249,8 +252,7 @@ export default function SetupHoldingGate({
       mode: "dedicated",
       redirectBack: computeRedirectBack()
     });
-    if (masterSheetId) q.set("masterSheetId", masterSheetId);
-    if (clientSheetId) q.set("clientSheetId", clientSheetId);
+    if (clientId) q.set("clientId", clientId);
     window.location.href = `/api/integrations/${encodeURIComponent(provider)}/connect?${q.toString()}`;
   };
 
@@ -1029,8 +1031,7 @@ export default function SetupHoldingGate({
               setGoogleSheetAutoOpenPicker(false);
             }}
             clientName={clientName}
-            masterSheetId={masterSheetId}
-            clientSheetId={clientSheetId}
+            clientId={clientId}
             connectedAccount={googleSheetConnectedAccount}
             autoOpenPicker={googleSheetAutoOpenPicker}
             redirectBack={computeRedirectBack()}
@@ -1057,8 +1058,7 @@ export default function SetupHoldingGate({
             isOpen={excelModalOpen}
             onClose={() => setExcelModalOpen(false)}
             clientName={clientName}
-            masterSheetId={masterSheetId}
-            clientSheetId={clientSheetId}
+            pulseClientId={clientId}
             redirectBack={computeRedirectBack()}
             isClientView={true}
             onSuccess={async () => {

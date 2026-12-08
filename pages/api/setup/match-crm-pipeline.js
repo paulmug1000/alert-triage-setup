@@ -96,18 +96,17 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
-  const clientName = String(req.method === "GET" ? req.query?.clientName : req.body?.clientName || "").trim();
-  const masterSheetId = String(req.method === "GET" ? req.query?.masterSheetId : req.body?.masterSheetId || "").trim();
-  if (!clientName) {
-    return res.status(400).json({ success: false, error: "Missing required clientName parameter." });
+  const reqClientId = String(req.method === "GET" ? req.query?.clientId : req.body?.clientId || "").trim();
+  let clientName = String(req.method === "GET" ? req.query?.clientName : req.body?.clientName || "").trim();
+  let masterSheetId = String(req.method === "GET" ? req.query?.masterSheetId : req.body?.masterSheetId || "").trim();
+  if (!reqClientId && !clientName) {
+    return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
   }
 
-  if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
-    return res.status(403).json({ success: false, error: "Access denied to this client." });
-  }
-  if (masterSheetId) {
+  if (reqClientId || masterSheetId) {
     const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const binding = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
       clientName,
       masterSheetId,
       sheets,
@@ -115,6 +114,10 @@ export default async function handler(req, res) {
     if (!binding.authorized) {
       return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
     }
+    clientName = binding.clientName || clientName;
+    masterSheetId = masterSheetId || binding.masterSheetId || "";
+  } else if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
+    return res.status(403).json({ success: false, error: "Access denied to this client." });
   }
 
   if (req.method === "GET") {

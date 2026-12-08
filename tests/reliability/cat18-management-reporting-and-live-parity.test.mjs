@@ -169,7 +169,7 @@ test("Cat18.2: clientSheetBridgeService outbound pass self-heals drifted OutgNot
   clearAllCaches();
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
+  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "KeyInfo", "OutgNotes"];
   const recs = await projectRelationalTabsForBridge(ctx, initialTabs, { includeNotes: true });
 
   const baselineTabs = {};

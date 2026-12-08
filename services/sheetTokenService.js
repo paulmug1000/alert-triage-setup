@@ -5,6 +5,11 @@ const IV_LENGTH = 12;
 const TAG_LENGTH = 16;
 const TOKEN_PREFIX = "ws_";
 const DEFAULT_AC_ID = "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
+export const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuidString(val) {
+  return typeof val === "string" && UUID_REGEX.test(val.trim());
+}
 
 const SHEET_ID_KEYS = new Set([
   "clientSheetId",
@@ -191,9 +196,9 @@ export function unwrapRequestSheetIds(obj, seen = new WeakSet(), rawSheetRefs = 
         if (t.startsWith(TOKEN_PREFIX)) {
           obj[i] = unwrapSheetId(t);
         } else if (rawSheetRefs && parentIsSheetIdList && t.length > 0 && t !== "default") {
-          const looksLikeConditional = !CONDITIONAL_SHEET_ID_KEYS.has(parentKey) ||
-            /^[a-zA-Z0-9-_]{22,}$/.test(t) ||
-            /^sb-(?:client|master|recon)-[a-z0-9_-]+$/i.test(t);
+          const looksLikeConditional =
+            !CONDITIONAL_SHEET_ID_KEYS.has(parentKey) ||
+            (!isUuidString(t) && (/^[a-zA-Z0-9-_]{22,}$/.test(t) || /^sb-(?:client|master|recon)-[a-z0-9_-]+$/i.test(t)));
           if (looksLikeConditional) {
             rawSheetRefs.push({ target: obj, key: i, fieldName: parentKey });
           }
@@ -223,6 +228,7 @@ export function unwrapRequestSheetIds(obj, seen = new WeakSet(), rawSheetRefs = 
         !isExternalExemptKey(key) &&
         rawSheetRefs &&
         CONDITIONAL_SHEET_ID_KEYS.has(key) &&
+        !isUuidString(t) &&
         (/^[a-zA-Z0-9-_]{22,}$/.test(t) || /^sb-(?:client|master|recon)-[a-z0-9_-]+$/i.test(t))
       ) {
         rawSheetRefs.push({ target: obj, key, fieldName: key });
@@ -275,9 +281,11 @@ export function maskResponseSheetIdsForUser(data, sessionUser, seen = new WeakMa
     for (let i = 0; i < data.length; i++) {
       const elem = data[i];
       if (typeof elem === "string" && parentIsSheetIdList && elem.trim().length > 0) {
-        const shouldWrap = !CONDITIONAL_SHEET_ID_KEYS.has(parentKey) ||
-          /^[a-zA-Z0-9-_]{22,}$/.test(elem.trim()) ||
-          /^sb-(?:client|master|recon)-[a-z0-9_-]+$/i.test(elem.trim());
+        const trimmedElem = elem.trim();
+        const shouldWrap =
+          !CONDITIONAL_SHEET_ID_KEYS.has(parentKey) ||
+          (!isUuidString(trimmedElem) &&
+            (/^[a-zA-Z0-9-_]{22,}$/.test(trimmedElem) || /^sb-(?:client|master|recon)-[a-z0-9_-]+$/i.test(trimmedElem)));
         outArr[i] = shouldWrap ? wrapSheetId(elem) : elem;
       } else {
         outArr[i] = maskResponseSheetIdsForUser(elem, sessionUser, seen, { allowExternalGoogleSheetIds, parentKey });
@@ -315,7 +323,12 @@ export function maskResponseSheetIdsForUser(data, sessionUser, seen = new WeakMa
     }
 
     if (!isExternalExemptKey(key) && CONDITIONAL_SHEET_ID_KEYS.has(key)) {
-      if (typeof val === "string" && (/^[a-zA-Z0-9-_]{22,}$/.test(val.trim()) || /^sb-(?:client|master|recon)-[a-z0-9_-]+$/i.test(val.trim()))) {
+      const trimmedVal = typeof val === "string" ? val.trim() : "";
+      if (
+        trimmedVal &&
+        !isUuidString(trimmedVal) &&
+        (/^[a-zA-Z0-9-_]{22,}$/.test(trimmedVal) || /^sb-(?:client|master|recon)-[a-z0-9_-]+$/i.test(trimmedVal))
+      ) {
         outObj[key] = wrapSheetId(val);
       } else {
         outObj[key] = val;

@@ -101,12 +101,11 @@ export const BRIDGE_BIDIRECTIONAL_TABS = [
   "Pipeline",
   "Outgoings",
   "Salaries",
-  "Budget",
   "NBtoFind",
   "Cash",
   "Performance",
 ];
-export const BRIDGE_OUTBOUND_ONLY_TABS = ["KeyInfo", "Delivered"];
+export const BRIDGE_OUTBOUND_ONLY_TABS = ["KeyInfo", "Delivered", "Budget"];
 export const BRIDGE_ALL_SYNCED_TABS = [...BRIDGE_BIDIRECTIONAL_TABS, ...BRIDGE_OUTBOUND_ONLY_TABS];
 export const BRIDGE_NOTE_TABS = new Set([
   "Confirmed",
@@ -786,7 +785,7 @@ export function isCellInEditableBridgePosition(tabName, row0, col0, options = {}
     return false;
   }
 
-  if (BRIDGE_BIDIRECTIONAL_TAB_SET.has(tabName) && row0 <= 0) {
+  if ((BRIDGE_BIDIRECTIONAL_TAB_SET.has(tabName) || tabName === "Budget") && row0 <= 0) {
     return false;
   }
 
@@ -1495,11 +1494,20 @@ export function computeThreeWayTabMerge({
         (isSheetFormula || !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts))
       );
 
+      const isOutboundBudgetDriftHeal =
+        tabName === "Budget" &&
+        isEditablePos &&
+        !isPureFormulaRecalcDrift &&
+        !isHarmlessBudgetSalaryTemplateFormula &&
+        !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts) &&
+        (!isSheetFormula || isSupaFormula || isAuthorizedFormulaOverride);
+
       const outChanged =
         isCoercedSheetArtifact ||
         isSheetTextCurrencyArtifact ||
         extNeedsSheetUpdate ||
         isBudgetSalaryRuleFormulaHeal ||
+        isOutboundBudgetDriftHeal ||
         isAuthorizedFormulaOverride ||
         (!isPureFormulaRecalcDrift &&
           !unpulledHumanSheetEdit &&
@@ -1512,6 +1520,7 @@ export function computeThreeWayTabMerge({
             !didSupaOverrideEditableFormula
           ) &&
           (!areBridgeCellsEquivalent(supaVal, baseVal, eqOpts) ||
+            isOutboundBudgetDriftHeal ||
             (effectiveForceHeal && !areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts))));
 
       if (inChanged && outChanged) {
@@ -1668,10 +1677,12 @@ export function computeThreeWayTabMerge({
         isMigCoord && (rawBaseNote === "" || (sN === "" && uN !== ""))
           ? ""
           : rawBaseNote;
-      const unpulledNoteEdit = !allowInbound && sN !== bN && uN === bN;
+      const unpulledNoteEdit =
+        !allowInbound && !BRIDGE_OUTBOUND_ONLY_SET.has(tabName) && sN !== bN && uN === bN;
       const inNoteChanged = !isOutboundOnly && sN !== bN;
       const outNoteChanged =
-        !unpulledNoteEdit && (effectiveForceHeal ? uN !== bN || uN !== sN : uN !== bN);
+        !unpulledNoteEdit &&
+        (effectiveForceHeal || tabName === "Budget" ? uN !== bN || uN !== sN : uN !== bN);
       const cellA1 = `${colIdx0ToLetter(coords.c0)}${coords.r0 + 1}`;
 
       if (inNoteChanged && outNoteChanged) {
@@ -2691,7 +2702,15 @@ export async function recordBridgeStructuralRequests(clientName, requests = [], 
     const tabName =
       meta?.tab_name ||
       (req.repeatCell?.range && (srcSheetId === "__CASH_FALLBACK__" || srcSheetId === 0) ? "Cash" : null);
-    if (!tabName || (!BRIDGE_BIDIRECTIONAL_TAB_SET.has(tabName) && tabName !== "OutgNotes" && tabName !== "Cash")) continue;
+    if (
+      !tabName ||
+      (!BRIDGE_BIDIRECTIONAL_TAB_SET.has(tabName) &&
+        !BRIDGE_OUTBOUND_ONLY_SET.has(tabName) &&
+        tabName !== "OutgNotes" &&
+        tabName !== "Cash")
+    ) {
+      continue;
+    }
     structuralOps.push({
       opId: `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
       tabName,

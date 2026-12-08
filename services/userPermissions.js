@@ -9,6 +9,8 @@ import {
   maskResponseSheetIdsForUser,
   installSheetIdBoundary,
   isSysAdminUser,
+  isUuidString,
+  UUID_REGEX,
 } from "./sheetTokenService.js";
 
 export {
@@ -18,6 +20,8 @@ export {
   maskResponseSheetIdsForUser,
   installSheetIdBoundary,
   isSysAdminUser,
+  isUuidString,
+  UUID_REGEX,
 };
 
 export const USERS_TAB = "Users";
@@ -228,6 +232,8 @@ export function matchesClientName(assignedIdentifier, actualClientName) {
 const clientSheetIdToNameCache = new Map();
 const clientNameToMasterIdCache = new Map();
 const clientNameToClientIdCache = new Map();
+const clientIdToEntryCache = new Map();
+const clientNameToEntryCache = new Map();
 let _sheetMappingsCachedAt = 0;
 let _inFlightSheetMappings = null;
 
@@ -236,6 +242,8 @@ export function clearUserPermissionsClientMappingCache() {
   clientSheetIdToNameCache.clear();
   clientNameToMasterIdCache.clear();
   clientNameToClientIdCache.clear();
+  clientIdToEntryCache.clear();
+  clientNameToEntryCache.clear();
 }
 
 function normalizeClientKeyForLookup(str) {
@@ -258,11 +266,25 @@ async function refreshAutoUpdatesSheetMappings(sheets, { force = false } = {}) {
         const cachedContexts = await getAllCachedSupabaseSheetContexts().catch(() => []);
         if (Array.isArray(cachedContexts) && cachedContexts.length > 0) {
           for (const ctx of cachedContexts) {
+            const clientUuid = String(ctx.clientId || "").trim().toLowerCase();
             const cName = String(ctx.clientName || "").trim();
             const normKey = String(ctx.normalizedKey || normalizeClientKeyForLookup(cName)).trim();
             const rId = String(ctx.reconSheetId || "").trim();
             const cId = String(ctx.clientSheetId || "").trim();
             const mId = String(ctx.masterSheetId || "").trim();
+            const entry = {
+              clientId: ctx.clientId || "",
+              clientName: cName,
+              normalizedKey: normKey,
+              clientSheetId: cId,
+              masterSheetId: mId,
+              reconSheetId: rId,
+            };
+            if (clientUuid && cName) clientIdToEntryCache.set(clientUuid, entry);
+            if (cName) {
+              clientNameToEntryCache.set(cName.toLowerCase(), entry);
+              if (normKey) clientNameToEntryCache.set(normKey.toLowerCase(), entry);
+            }
             if (rId && cName) clientSheetIdToNameCache.set(rId, cName);
             if (cId && cName) {
               clientSheetIdToNameCache.set(cId, cName);
@@ -293,14 +315,28 @@ async function refreshAutoUpdatesSheetMappings(sheets, { force = false } = {}) {
         const sb = getSupabaseAdmin();
         const { data: clients, error } = await sb
           .from("clients")
-          .select("client_name, normalized_key, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
+          .select("id, client_name, normalized_key, client_sheet_id, master_sheet_id, recon_sheet_id, metadata");
         if (!error && Array.isArray(clients) && clients.length > 0) {
           for (const c of clients) {
+            const clientUuid = String(c.id || "").trim().toLowerCase();
             const cName = String(c.client_name || "").trim();
             const normKey = String(c.normalized_key || normalizeClientKeyForLookup(cName)).trim();
             const rId = String(c.recon_sheet_id || "").trim() || (normKey ? `sb-recon-${normKey}` : "");
             const cId = String(c.client_sheet_id || "").trim() || (normKey ? `sb-client-${normKey}` : "");
             const mId = String(c.master_sheet_id || "").trim() || (normKey ? `sb-master-${normKey}` : "");
+            const entry = {
+              clientId: c.id || "",
+              clientName: cName,
+              normalizedKey: normKey,
+              clientSheetId: cId,
+              masterSheetId: mId,
+              reconSheetId: rId,
+            };
+            if (clientUuid && cName) clientIdToEntryCache.set(clientUuid, entry);
+            if (cName) {
+              clientNameToEntryCache.set(cName.toLowerCase(), entry);
+              if (normKey) clientNameToEntryCache.set(normKey.toLowerCase(), entry);
+            }
             if (rId && cName) clientSheetIdToNameCache.set(rId, cName);
             if (cId && cName) {
               clientSheetIdToNameCache.set(cId, cName);
@@ -395,6 +431,226 @@ export async function resolveMasterSheetIdByClientName(sheets, clientNameOrKey) 
 }
 
 /**
+ * Resolves a canonical tenant record by client UUID (`public.clients.id`).
+ */
+export async function resolveClientById(clientId, sheets = null) {
+  if (!isUuidString(clientId)) return null;
+  const key = String(clientId).trim().toLowerCase();
+  if (clientIdToEntryCache.has(key)) return clientIdToEntryCache.get(key);
+  try {
+    await refreshAutoUpdatesSheetMappings(sheets, { force: true });
+    if (clientIdToEntryCache.has(key)) return clientIdToEntryCache.get(key);
+  } catch (err) {
+    console.warn("⚠️ Error resolving client by clientId:", err.message);
+  }
+  return null;
+}
+
+/**
+ * Resolves a canonical tenant record by client name or normalized key.
+ */
+export async function resolveClientRecordByName(clientNameOrKey, sheets = null) {
+  if (!clientNameOrKey) return null;
+  const rawLower = String(clientNameOrKey).trim().toLowerCase();
+  const normKey = normalizeClientKeyForLookup(clientNameOrKey);
+  if (clientNameToEntryCache.has(rawLower)) return clientNameToEntryCache.get(rawLower);
+  if (clientNameToEntryCache.has(normKey)) return clientNameToEntryCache.get(normKey);
+  try {
+    await refreshAutoUpdatesSheetMappings(sheets, { force: true });
+    if (clientNameToEntryCache.has(rawLower)) return clientNameToEntryCache.get(rawLower);
+    if (clientNameToEntryCache.has(normKey)) return clientNameToEntryCache.get(normKey);
+  } catch (err) {
+    console.warn("⚠️ Error resolving client record by name:", err.message);
+  }
+  return null;
+}
+
+async function resolveLiveEffectiveUser_(sessionUser, sheets = null) {
+  let effectiveUser = sessionUser;
+  const recentlyVerified =
+    sessionUser?._liveVerifiedAt && Date.now() - sessionUser._liveVerifiedAt < 5000;
+  if (sessionUser?.email && !recentlyVerified) {
+    try {
+      const users = await getAllUsers(sheets, getCanonicalAcSheetId());
+      if (Array.isArray(users) && users.length > 0) {
+        const normEmail = String(sessionUser.email).toLowerCase().trim();
+        const liveUser = users.find((u) => u.email === normEmail);
+        if (!liveUser || liveUser.status === "Suspended") {
+          return { suspendedOrMissing: true, user: null };
+        }
+        const isReadOnly = isReadOnlySession(sessionUser);
+        effectiveUser = {
+          ...sessionUser,
+          name: liveUser.name || sessionUser.name,
+          role: liveUser.role,
+          isAdmin: liveUser.role === "Admin" && !isReadOnly,
+          isSenior: liveUser.role === "Senior (Restricted)" || String(liveUser.role || "").toLowerCase().includes("senior"),
+          isClientUser: liveUser.role === "ClientUser",
+          assignedClients: (liveUser.role === "Admin" && !isReadOnly && liveUser.assignedClients === "*")
+            ? "*"
+            : (Array.isArray(liveUser.assignedClients) ? liveUser.assignedClients : []),
+        };
+      }
+    } catch (_) { }
+  }
+  return { suspendedOrMissing: false, user: effectiveUser };
+}
+
+/**
+ * Canonical Phase 11 Stage 7A fail-closed tenant authorization resolver.
+ * Accepts UUID `clientId` and/or legacy sheet IDs (`clientSheetId`, `masterSheetId`, `reconSheetId`)
+ * plus optional `clientName`, cross-binds every supplied identifier for BOTH admins and non-admins,
+ * and returns `{ authorized, clientId, clientName, normalizedKey, clientSheetId, masterSheetId, reconSheetId }`.
+ */
+export async function resolveAuthorizedApiTenant(
+  sessionUser,
+  {
+    clientId = "",
+    clientSheetId = "",
+    masterSheetId = "",
+    reconSheetId = "",
+    clientName = "",
+    sheets = null,
+    requireTenant = true,
+  } = {}
+) {
+  if (!sessionUser) {
+    return { authorized: false, status: 401, error: "Unauthorized: Active session required" };
+  }
+
+  const liveRes = await resolveLiveEffectiveUser_(sessionUser, sheets);
+  if (liveRes.suspendedOrMissing) {
+    return { authorized: false, status: 401, error: "Unauthorized: Account is suspended or no longer active" };
+  }
+  const effectiveUser = liveRes.user;
+  const isFullAdmin = Boolean(
+    effectiveUser.isAdmin && !effectiveUser.isReadOnly && effectiveUser.authProvider !== "EmailOTP"
+  );
+
+  const rawClientId = String(clientId || "").trim();
+  const rawNameClaim = String(clientName || "").trim();
+  const resolvedEntries = [];
+
+  if (rawClientId) {
+    if (
+      rawClientId === "__INVALID_WS_TOKEN__" ||
+      rawClientId === "__RAW_SHEET_ID_FORBIDDEN__" ||
+      !isUuidString(rawClientId)
+    ) {
+      return { authorized: false, status: 403, error: "Forbidden: Invalid workspace identifier" };
+    }
+    const byId = await resolveClientById(rawClientId, sheets);
+    if (!byId || !byId.clientName) {
+      return { authorized: false, status: 403, error: "Forbidden: Unrecognized workspace" };
+    }
+    resolvedEntries.push(byId);
+  }
+
+  const rawSheetCandidates = [clientSheetId, masterSheetId, reconSheetId]
+    .map((s) => String(s || "").trim())
+    .filter(Boolean);
+
+  for (const rawId of rawSheetCandidates) {
+    const cleanId = unwrapSheetId(extractSheetIdFromUrl(rawId) || rawId);
+    if (!cleanId || cleanId === "__INVALID_WS_TOKEN__" || cleanId === "__RAW_SHEET_ID_FORBIDDEN__") {
+      return { authorized: false, status: 403, error: "Forbidden: Invalid workspace token" };
+    }
+    if (isFullAdmin && (cleanId === "__SHARED__" || cleanId === getCanonicalAcSheetId())) {
+      continue;
+    }
+    const resolvedClientName = await resolveClientNameBySheetId(sheets, cleanId);
+    if (!resolvedClientName) {
+      return { authorized: false, status: 403, error: "Forbidden: Unrecognized or unmapped client spreadsheet" };
+    }
+    const entry = (await resolveClientRecordByName(resolvedClientName, sheets)) || {
+      clientId: "",
+      clientName: resolvedClientName,
+      normalizedKey: normalizeClientKeyForLookup(resolvedClientName),
+      clientSheetId: "",
+      masterSheetId: "",
+      reconSheetId: "",
+    };
+    resolvedEntries.push(entry);
+  }
+
+  let authoritativeEntry = resolvedEntries[0] || null;
+  for (let i = 1; i < resolvedEntries.length; i++) {
+    const e = resolvedEntries[i];
+    if (!matchesClientName(authoritativeEntry.clientName, e.clientName)) {
+      return { authorized: false, status: 403, error: "Forbidden: Client identifier mismatch for requested workspace" };
+    }
+    if (!authoritativeEntry.clientId && e.clientId) {
+      authoritativeEntry = e;
+    }
+  }
+
+  if (authoritativeEntry && rawNameClaim && (rawNameClaim !== "Admin" || !isFullAdmin)) {
+    if (!matchesClientName(rawNameClaim, authoritativeEntry.clientName)) {
+      return { authorized: false, status: 403, error: "Forbidden: Client identifier mismatch for requested workspace" };
+    }
+  }
+
+  if (!authoritativeEntry) {
+    if (rawNameClaim) {
+      const byName = await resolveClientRecordByName(rawNameClaim, sheets);
+      if (byName) {
+        authoritativeEntry = byName;
+      } else if (isFullAdmin && !requireTenant) {
+        return {
+          authorized: true,
+          clientId: "",
+          clientName: rawNameClaim,
+          normalizedKey: normalizeClientKeyForLookup(rawNameClaim),
+          clientSheetId: "",
+          masterSheetId: "",
+          reconSheetId: "",
+        };
+      } else if (isFullAdmin) {
+        authoritativeEntry = {
+          clientId: "",
+          clientName: rawNameClaim,
+          normalizedKey: normalizeClientKeyForLookup(rawNameClaim),
+          clientSheetId: "",
+          masterSheetId: "",
+          reconSheetId: "",
+        };
+      } else {
+        return { authorized: false, status: 403, error: "Forbidden: Unrecognized workspace" };
+      }
+    } else if (!requireTenant && isFullAdmin) {
+      return {
+        authorized: true,
+        clientId: "",
+        clientName: "Admin",
+        normalizedKey: "admin",
+        clientSheetId: "",
+        masterSheetId: "",
+        reconSheetId: "",
+      };
+    } else {
+      return { authorized: false, status: 400, error: "clientId is required" };
+    }
+  }
+
+  if (!isFullAdmin) {
+    const isAuthorized = isUserAuthorizedForClient(effectiveUser, authoritativeEntry.clientName);
+    if (!isAuthorized) {
+      return { authorized: false, status: 403, error: "Forbidden: Not authorized for this client" };
+    }
+  }
+
+  return {
+    authorized: true,
+    clientId: authoritativeEntry.clientId || "",
+    clientName: authoritativeEntry.clientName,
+    normalizedKey: authoritativeEntry.normalizedKey || normalizeClientKeyForLookup(authoritativeEntry.clientName),
+    clientSheetId: authoritativeEntry.clientSheetId || "",
+    masterSheetId: authoritativeEntry.masterSheetId || "",
+    reconSheetId: authoritativeEntry.reconSheetId || "",
+  };
+}
+
+/**
  * Universal Fail-Closed Authorization Guard for spreadsheet operations.
  * Binds sheetId to verified tenant identity and enforces role/client permissions.
  */
@@ -450,6 +706,13 @@ export async function verifyUserAuthorizedForSheet(arg1, arg2, arg3, arg4, _igno
     effectiveUser.isAdmin && !effectiveUser.isReadOnly && effectiveUser.authProvider !== "EmailOTP"
   );
   const rawSuppliedSheetId = sheetId;
+  if (isUuidString(rawSuppliedSheetId)) {
+    return await resolveAuthorizedApiTenant(effectiveUser, {
+      clientId: rawSuppliedSheetId,
+      clientName: clientNameClaim,
+      sheets,
+    });
+  }
   sheetId = unwrapSheetId(sheetId);
   if (
     rawSuppliedSheetId &&
@@ -464,7 +727,15 @@ export async function verifyUserAuthorizedForSheet(arg1, arg2, arg3, arg4, _igno
   }
   if (!sheetId) {
     if (isFullAdmin && clientNameClaim) {
-      return { authorized: true, clientName: clientNameClaim };
+      const rec = await resolveClientRecordByName(clientNameClaim, sheets);
+      return {
+        authorized: true,
+        clientId: rec?.clientId || "",
+        clientName: rec?.clientName || clientNameClaim,
+        clientSheetId: rec?.clientSheetId || "",
+        masterSheetId: rec?.masterSheetId || "",
+        reconSheetId: rec?.reconSheetId || "",
+      };
     }
     return { authorized: false, status: 400, error: "Missing sheet ID" };
   }
@@ -493,16 +764,24 @@ export async function verifyUserAuthorizedForSheet(arg1, arg2, arg3, arg4, _igno
     }
   }
 
-  return { authorized: true, clientName: resolvedClient };
+  const entry = await resolveClientRecordByName(resolvedClient, sheets);
+  return {
+    authorized: true,
+    clientId: entry?.clientId || "",
+    clientName: resolvedClient,
+    clientSheetId: entry?.clientSheetId || "",
+    masterSheetId: entry?.masterSheetId || "",
+    reconSheetId: entry?.reconSheetId || "",
+  };
 }
 
 /**
  * Verifies workspace sheet binding for Setup endpoints across BOTH non-admins and admins,
- * ensuring supplied `masterSheetId` / `clientSheetId` genuinely belong to `clientName`.
+ * ensuring supplied `clientId` / `masterSheetId` / `clientSheetId` genuinely belong to `clientName`.
  */
 export async function assertSetupClientSheetBinding(
   sessionUser,
-  { clientName = "", masterSheetId = "", clientSheetId = "", sheets = null } = {}
+  { clientId = "", clientName = "", masterSheetId = "", clientSheetId = "", sheets = null } = {}
 ) {
   if (!sessionUser) {
     return { authorized: false, status: 401, error: "Unauthorized: Active session required" };
@@ -525,6 +804,30 @@ export async function assertSetupClientSheetBinding(
   }
 
   let boundClient = clientName || "";
+  let resolvedEntry = null;
+  const rawClientId = String(clientId || "").trim();
+  if (rawClientId) {
+    if (
+      rawClientId === "__INVALID_WS_TOKEN__" ||
+      rawClientId === "__RAW_SHEET_ID_FORBIDDEN__" ||
+      !isUuidString(rawClientId)
+    ) {
+      return { authorized: false, status: 403, error: "Forbidden: Invalid or unauthorized workspace reference" };
+    }
+    const byId = await resolveClientById(rawClientId, activeSheets);
+    if (!byId || !byId.clientName) {
+      return { authorized: false, status: 403, error: "Forbidden: Unrecognized workspace" };
+    }
+    if (!isSysAdmin && !isUserAuthorizedForClient(sessionUser, byId.clientName)) {
+      return { authorized: false, status: 403, error: "Access denied to this client." };
+    }
+    if (boundClient && !matchesClientName(boundClient, byId.clientName)) {
+      return { authorized: false, status: 403, error: "Forbidden: Client identifier mismatch for workspace" };
+    }
+    boundClient = byId.clientName;
+    resolvedEntry = byId;
+  }
+
   const rawIds = [masterSheetId, clientSheetId].filter(Boolean);
   const cleanIds = [];
   for (const rawId of rawIds) {
@@ -583,7 +886,18 @@ export async function assertSetupClientSheetBinding(
     }
   }
 
-  return { authorized: true, clientName: boundClient };
+  if (!resolvedEntry && boundClient) {
+    resolvedEntry = await resolveClientRecordByName(boundClient, activeSheets);
+  }
+
+  return {
+    authorized: true,
+    clientId: resolvedEntry?.clientId || rawClientId || "",
+    clientName: boundClient,
+    clientSheetId: resolvedEntry?.clientSheetId || "",
+    masterSheetId: resolvedEntry?.masterSheetId || "",
+    reconSheetId: resolvedEntry?.reconSheetId || "",
+  };
 }
 
 /**

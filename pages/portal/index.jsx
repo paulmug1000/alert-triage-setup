@@ -153,11 +153,11 @@ export default function PortalPage({
   const baseSsrClient = initialSetupClient || initialSelectedClient || initialUser?.initialSetupClient || null;
   const ssrActiveClient =
     baseSsrClient &&
-      !baseSsrClient.clientSheetId &&
-      navHandoff?.client?.clientSheetId &&
+      !baseSsrClient.clientId &&
+      navHandoff?.client?.clientId &&
       String(baseSsrClient.clientName || "").trim().toLowerCase() ===
       String(navHandoff.client.clientName || "").trim().toLowerCase()
-      ? { ...navHandoff.client, ...baseSsrClient, clientSheetId: navHandoff.client.clientSheetId }
+      ? { ...navHandoff.client, ...baseSsrClient, clientId: navHandoff.client.clientId }
       : baseSsrClient || navHandoff?.client || null;
 
   const [clients, setClients] = useState(() => {
@@ -171,7 +171,7 @@ export default function PortalPage({
   const [clientsLoaded, setClientsLoaded] = useState(() => Boolean(Array.isArray(initialClients) && initialClients.length > 0));
   const clientsFetchedRef = useRef(Boolean(Array.isArray(initialClients) && initialClients.length > 0));
   const lastLoggedClientRef = useRef(null);
-  const activeClientSheetIdRef = useRef(ssrActiveClient?.clientSheetId || null);
+  const activeClientIdRef = useRef(ssrActiveClient?.clientId || null);
   const [activeView, setActiveView] = useState("month");
 
   // Setup Mode & Tool Connection State
@@ -239,9 +239,9 @@ export default function PortalPage({
     }
   }, [router.query, isAdminOrManager]);
 
-  // Keep activeClientSheetIdRef in sync with selectedClient
+  // Keep activeClientIdRef in sync with selectedClient
   useEffect(() => {
-    activeClientSheetIdRef.current = selectedClient?.clientSheetId || null;
+    activeClientIdRef.current = selectedClient?.clientId || null;
   }, [selectedClient]);
 
   // View state from URL query + browser Back/Forward (popstate) sync
@@ -294,7 +294,7 @@ export default function PortalPage({
     resetScroll();
     const rafId = window.requestAnimationFrame(resetScroll);
     return () => window.cancelAnimationFrame(rafId);
-  }, [activeView, selectedClient?.clientSheetId]);
+  }, [activeView, selectedClient?.clientId]);
 
   // Month View live payload state (hydrated from SSR when available)
   const [payload, setPayload] = useState(() => initialPayload || null);
@@ -303,8 +303,8 @@ export default function PortalPage({
 
   // Performance Views data state (FY, YTD, Breakdowns - hydrated from SSR when available)
   const [performanceData, setPerformanceData] = useState(() =>
-    initialPerformanceData && ssrActiveClient?.clientSheetId
-      ? { ...initialPerformanceData, clientSheetId: ssrActiveClient.clientSheetId }
+    initialPerformanceData && ssrActiveClient?.clientId
+      ? { ...initialPerformanceData, clientId: ssrActiveClient.clientId }
       : initialPerformanceData || null
   );
   const [loadingPerformance, setLoadingPerformance] = useState(false);
@@ -331,17 +331,17 @@ export default function PortalPage({
   const [leadSourceError, setLeadSourceError] = useState(null);
 
   const inFlightPayloadRef = useRef(false);
-  const inFlightPerfSheetIdRef = useRef(null);
-  const inFlightCashSheetIdRef = useRef(null);
-  const inFlightKeyDataSheetIdRef = useRef(null);
+  const inFlightPerfClientIdRef = useRef(null);
+  const inFlightCashClientIdRef = useRef(null);
+  const inFlightKeyDataClientIdRef = useRef(null);
   const keyDataLoadingVisibleRef = useRef(false);
   const keyDataReqSeqRef = useRef(0);
-  const inFlightBudgetSheetIdRef = useRef(null);
-  const inFlightLeadSourceSheetIdRef = useRef(null);
+  const inFlightBudgetClientIdRef = useRef(null);
+  const inFlightLeadSourceClientIdRef = useRef(null);
 
   const fetchPayload = useCallback(async (client, bypassCache = false, isSilent = false) => {
-    if (!client || !client.clientSheetId) return;
-    if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+    if (!client || !client.clientId) return;
+    if (client.clientId !== activeClientIdRef.current) return;
     inFlightPayloadRef.current = true;
     if (!isSilent) {
       setLoadingPayload(true);
@@ -350,7 +350,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
     try {
-      const url = `/api/portal/payload?clientSheetId=${encodeURIComponent(client.clientSheetId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/payload?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -359,24 +359,24 @@ export default function PortalPage({
         if (!res.ok) throw new Error(`Server returned error (${res.status})`);
         throw jsonErr;
       }
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       if (data.success && data.payload) {
         setPayload(data.payload);
         if (data.performanceData) {
-          setPerformanceData({ ...data.performanceData, clientSheetId: client.clientSheetId });
+          setPerformanceData({ ...data.performanceData, clientId: client.clientId });
         }
       } else if (!isSilent) {
         throw new Error(data.error || "Failed to load client data");
       }
     } catch (err) {
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       console.error("Payload fetch error:", err);
       if (!isSilent) {
         setPayloadError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load dashboard data"));
       }
     } finally {
       clearTimeout(timeoutId);
-      if (client.clientSheetId === activeClientSheetIdRef.current) {
+      if (client.clientId === activeClientIdRef.current) {
         inFlightPayloadRef.current = false;
         if (!isSilent) {
           setLoadingPayload(false);
@@ -400,14 +400,14 @@ export default function PortalPage({
     loadingBudget,
   };
 
-  const lastFetchedPayloadSheetIdRef = useRef(
-    initialPayload && ssrActiveClient?.clientSheetId ? ssrActiveClient.clientSheetId : null
+  const lastFetchedPayloadClientIdRef = useRef(
+    initialPayload && ssrActiveClient?.clientId ? ssrActiveClient.clientId : null
   );
   const ssrSilentRevalidatedRef = useRef(false);
   useEffect(() => {
-    const sheetId = selectedClient?.clientSheetId || null;
-    if (!sheetId) {
-      lastFetchedPayloadSheetIdRef.current = null;
+    const activeCid = selectedClient?.clientId || null;
+    if (!activeCid) {
+      lastFetchedPayloadClientIdRef.current = null;
       return;
     }
     // Skip dashboard payload fetch for ClientUser when client is in setup holding gate (setupMode && !pulseLive)
@@ -421,14 +421,14 @@ export default function PortalPage({
     if (isClientOnly && blockedBySetupGate) {
       return;
     }
-    if (lastFetchedPayloadSheetIdRef.current !== sheetId) {
-      lastFetchedPayloadSheetIdRef.current = sheetId;
+    if (lastFetchedPayloadClientIdRef.current !== activeCid) {
+      lastFetchedPayloadClientIdRef.current = activeCid;
       inFlightPayloadRef.current = false;
-      inFlightPerfSheetIdRef.current = null;
-      inFlightCashSheetIdRef.current = null;
-      inFlightKeyDataSheetIdRef.current = null;
-      inFlightBudgetSheetIdRef.current = null;
-      inFlightLeadSourceSheetIdRef.current = null;
+      inFlightPerfClientIdRef.current = null;
+      inFlightCashClientIdRef.current = null;
+      inFlightKeyDataClientIdRef.current = null;
+      inFlightBudgetClientIdRef.current = null;
+      inFlightLeadSourceClientIdRef.current = null;
       keyDataLoadingVisibleRef.current = false;
       setPayload(null);
       setPayloadError(null);
@@ -453,10 +453,10 @@ export default function PortalPage({
   }, [selectedClient, fetchPayload, user, setupStatus?.setupMode, setupStatus?.pulseLive, initialPayload, performanceData]);
 
   const fetchPerformance = useCallback(async (client, bypassCache = false, isSilent = false) => {
-    if (!client || !client.clientSheetId) return;
-    if (client.clientSheetId !== activeClientSheetIdRef.current) return;
-    if (!bypassCache && inFlightPerfSheetIdRef.current === client.clientSheetId) return;
-    inFlightPerfSheetIdRef.current = client.clientSheetId;
+    if (!client || !client.clientId) return;
+    if (client.clientId !== activeClientIdRef.current) return;
+    if (!bypassCache && inFlightPerfClientIdRef.current === client.clientId) return;
+    inFlightPerfClientIdRef.current = client.clientId;
     if (!isSilent) {
       setLoadingPerformance(true);
       setPerfError(null);
@@ -464,7 +464,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
     try {
-      const url = `/api/portal/performance?clientSheetId=${encodeURIComponent(client.clientSheetId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/performance?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -473,24 +473,24 @@ export default function PortalPage({
         if (!res.ok) throw new Error(`Server returned error (${res.status})`);
         throw jsonErr;
       }
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       if (data.success && data.data) {
-        setPerformanceData({ ...data.data, clientSheetId: client.clientSheetId });
+        setPerformanceData({ ...data.data, clientId: client.clientId });
       } else if (!isSilent) {
         throw new Error(data.error || "Failed to load performance data");
       }
     } catch (err) {
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       console.error("Performance fetch error:", err);
       if (!isSilent) {
         setPerfError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load performance data"));
       }
     } finally {
       clearTimeout(timeoutId);
-      if (inFlightPerfSheetIdRef.current === client.clientSheetId) {
-        inFlightPerfSheetIdRef.current = null;
+      if (inFlightPerfClientIdRef.current === client.clientId) {
+        inFlightPerfClientIdRef.current = null;
       }
-      if (!isSilent && client.clientSheetId === activeClientSheetIdRef.current) {
+      if (!isSilent && client.clientId === activeClientIdRef.current) {
         setLoadingPerformance(false);
       }
     }
@@ -498,11 +498,11 @@ export default function PortalPage({
 
   // Fetch performance data when switching to a performance view or budget view (for actuals), or home view (if payload didn't bundle it)
   useEffect(() => {
-    if (["dashboard", "ytd", "perfBreakdown", "scenarios", "viewBudget", "budgetVariance"].includes(activeView) && selectedClient?.clientSheetId) {
+    if (["dashboard", "ytd", "perfBreakdown", "scenarios", "viewBudget", "budgetVariance"].includes(activeView) && selectedClient?.clientId) {
       if (!performanceData && !loadingPerformance && !perfError) {
         fetchPerformance(selectedClient, false);
       }
-    } else if (activeView === "month" && selectedClient?.clientSheetId) {
+    } else if (activeView === "month" && selectedClient?.clientId) {
       if (payload && !loadingPayload && !inFlightPayloadRef.current && !performanceData && !loadingPerformance && !perfError) {
         const timer = setTimeout(() => {
           if (!inFlightPayloadRef.current && !dataStateRef.current.performanceData && !dataStateRef.current.loadingPerformance) {
@@ -515,10 +515,10 @@ export default function PortalPage({
   }, [activeView, selectedClient, payload, loadingPayload, performanceData, loadingPerformance, perfError, fetchPerformance]);
 
   const fetchCashflow = useCallback(async (client, bypassCache = false, isSilent = false) => {
-    if (!client || !client.clientSheetId) return;
-    if (client.clientSheetId !== activeClientSheetIdRef.current) return;
-    if (!bypassCache && inFlightCashSheetIdRef.current === client.clientSheetId) return;
-    inFlightCashSheetIdRef.current = client.clientSheetId;
+    if (!client || !client.clientId) return;
+    if (client.clientId !== activeClientIdRef.current) return;
+    if (!bypassCache && inFlightCashClientIdRef.current === client.clientId) return;
+    inFlightCashClientIdRef.current = client.clientId;
     if (!isSilent) {
       setLoadingCashflow(true);
       setCashError(null);
@@ -526,7 +526,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
     try {
-      const url = `/api/portal/cash?clientSheetId=${encodeURIComponent(client.clientSheetId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/cash?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -535,24 +535,24 @@ export default function PortalPage({
         if (!res.ok) throw new Error(`Server returned error (${res.status})`);
         throw jsonErr;
       }
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       if (data.success && data.data) {
         setCashflowData(data.data);
       } else if (!isSilent) {
         throw new Error(data.error || "Failed to load cashflow data");
       }
     } catch (err) {
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       console.error("Cashflow fetch error:", err);
       if (!isSilent) {
         setCashError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load cashflow data"));
       }
     } finally {
       clearTimeout(timeoutId);
-      if (inFlightCashSheetIdRef.current === client.clientSheetId) {
-        inFlightCashSheetIdRef.current = null;
+      if (inFlightCashClientIdRef.current === client.clientId) {
+        inFlightCashClientIdRef.current = null;
       }
-      if (!isSilent && client.clientSheetId === activeClientSheetIdRef.current) {
+      if (!isSilent && client.clientId === activeClientIdRef.current) {
         setLoadingCashflow(false);
       }
     }
@@ -560,7 +560,7 @@ export default function PortalPage({
 
   // Fetch cashflow data when switching to a cash or scenarios view
   useEffect(() => {
-    if (["cash", "cashBreakdown", "scenarios"].includes(activeView) && selectedClient?.clientSheetId) {
+    if (["cash", "cashBreakdown", "scenarios"].includes(activeView) && selectedClient?.clientId) {
       if (!cashflowData && !loadingCashflow && !cashError) {
         fetchCashflow(selectedClient, false);
       }
@@ -568,9 +568,9 @@ export default function PortalPage({
   }, [activeView, selectedClient, cashflowData, loadingCashflow, cashError, fetchCashflow]);
 
   const fetchKeyData = useCallback(async (client, bypassCache = false, isSilent = false) => {
-    if (!client || !client.clientSheetId) return;
-    if (client.clientSheetId !== activeClientSheetIdRef.current) return;
-    if (!bypassCache && inFlightKeyDataSheetIdRef.current === client.clientSheetId) {
+    if (!client || !client.clientId) return;
+    if (client.clientId !== activeClientIdRef.current) return;
+    if (!bypassCache && inFlightKeyDataClientIdRef.current === client.clientId) {
       if (!isSilent) {
         keyDataLoadingVisibleRef.current = true;
         setLoadingKeyData(true);
@@ -579,7 +579,7 @@ export default function PortalPage({
       return;
     }
     const reqSeq = ++keyDataReqSeqRef.current;
-    inFlightKeyDataSheetIdRef.current = client.clientSheetId;
+    inFlightKeyDataClientIdRef.current = client.clientId;
     keyDataLoadingVisibleRef.current = !isSilent;
     if (!isSilent) {
       setLoadingKeyData(true);
@@ -588,7 +588,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 20000);
     try {
-      const url = `/api/portal/key-data?clientSheetId=${encodeURIComponent(client.clientSheetId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/key-data?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -597,7 +597,7 @@ export default function PortalPage({
         if (!res.ok) throw new Error(`Server returned error (${res.status})`);
         throw jsonErr;
       }
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       if (reqSeq !== keyDataReqSeqRef.current) return;
       if (data.success && data.data) {
         setKeyData(data.data);
@@ -605,7 +605,7 @@ export default function PortalPage({
         throw new Error(data.error || "Failed to load key data");
       }
     } catch (err) {
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       if (reqSeq !== keyDataReqSeqRef.current) return;
       console.error("Key data fetch error:", err);
       if (!isSilent || keyDataLoadingVisibleRef.current) {
@@ -614,8 +614,8 @@ export default function PortalPage({
     } finally {
       clearTimeout(timeoutId);
       if (reqSeq === keyDataReqSeqRef.current) {
-        if (inFlightKeyDataSheetIdRef.current === client.clientSheetId) {
-          inFlightKeyDataSheetIdRef.current = null;
+        if (inFlightKeyDataClientIdRef.current === client.clientId) {
+          inFlightKeyDataClientIdRef.current = null;
         }
         const wasVisible = !isSilent || keyDataLoadingVisibleRef.current;
         keyDataLoadingVisibleRef.current = false;
@@ -630,7 +630,7 @@ export default function PortalPage({
   useEffect(() => {
     if (
       ["jobs", "contractors", "expenses", "salaries", "dividends", "nbtofind", "cashBreakdown", "scenarios", "perfBreakdown"].includes(activeView) &&
-      selectedClient?.clientSheetId
+      selectedClient?.clientId
     ) {
       if (!keyData && !loadingKeyData && !keyDataError) {
         fetchKeyData(selectedClient, false);
@@ -681,10 +681,10 @@ export default function PortalPage({
   };
 
   const fetchBudget = useCallback(async (client, bypassCache = false, isSilent = false) => {
-    if (!client || !client.clientSheetId) return;
-    if (client.clientSheetId !== activeClientSheetIdRef.current) return;
-    if (!bypassCache && inFlightBudgetSheetIdRef.current === client.clientSheetId) return;
-    inFlightBudgetSheetIdRef.current = client.clientSheetId;
+    if (!client || !client.clientId) return;
+    if (client.clientId !== activeClientIdRef.current) return;
+    if (!bypassCache && inFlightBudgetClientIdRef.current === client.clientId) return;
+    inFlightBudgetClientIdRef.current = client.clientId;
     if (!isSilent) {
       setLoadingBudget(true);
       setBudgetError(null);
@@ -692,7 +692,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
     try {
-      const url = `/api/portal/budget?clientSheetId=${encodeURIComponent(client.clientSheetId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/budget?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -701,7 +701,7 @@ export default function PortalPage({
         if (!res.ok) throw new Error(`Server returned error (${res.status})`);
         throw jsonErr;
       }
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       if (data.success && data.data) {
         setBudgetData(data.data);
       } else if (data.success && data.hasBudget === false) {
@@ -710,17 +710,17 @@ export default function PortalPage({
         throw new Error(data.error || "Failed to load budget data");
       }
     } catch (err) {
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       console.error("Budget fetch error:", err);
       if (!isSilent) {
         setBudgetError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load budget data"));
       }
     } finally {
       clearTimeout(timeoutId);
-      if (inFlightBudgetSheetIdRef.current === client.clientSheetId) {
-        inFlightBudgetSheetIdRef.current = null;
+      if (inFlightBudgetClientIdRef.current === client.clientId) {
+        inFlightBudgetClientIdRef.current = null;
       }
-      if (!isSilent && client.clientSheetId === activeClientSheetIdRef.current) {
+      if (!isSilent && client.clientId === activeClientIdRef.current) {
         setLoadingBudget(false);
       }
     }
@@ -728,7 +728,7 @@ export default function PortalPage({
 
   // Fetch budget when switching to viewBudget or budgetVariance
   useEffect(() => {
-    if (["viewBudget", "budgetVariance"].includes(activeView) && selectedClient?.clientSheetId) {
+    if (["viewBudget", "budgetVariance"].includes(activeView) && selectedClient?.clientId) {
       if (!budgetData && !loadingBudget && !budgetError) {
         fetchBudget(selectedClient, false);
       }
@@ -737,17 +737,17 @@ export default function PortalPage({
 
   // For Scenarios, we ensure both performance and key data are loaded
   useEffect(() => {
-    if (activeView === "scenarios" && selectedClient?.clientSheetId) {
+    if (activeView === "scenarios" && selectedClient?.clientId) {
       if (!performanceData && !loadingPerformance && !perfError) fetchPerformance(selectedClient, false);
       if (!keyData && !loadingKeyData && !keyDataError) fetchKeyData(selectedClient, false);
     }
   }, [activeView, selectedClient, performanceData, loadingPerformance, perfError, keyData, loadingKeyData, keyDataError, fetchPerformance, fetchKeyData]);
 
   const fetchLeadSourceAnalysis = useCallback(async (client, bypassCache = false, isSilent = false) => {
-    if (!client || !client.clientSheetId) return;
-    if (client.clientSheetId !== activeClientSheetIdRef.current) return;
-    if (!bypassCache && inFlightLeadSourceSheetIdRef.current === client.clientSheetId) return;
-    inFlightLeadSourceSheetIdRef.current = client.clientSheetId;
+    if (!client || !client.clientId) return;
+    if (client.clientId !== activeClientIdRef.current) return;
+    if (!bypassCache && inFlightLeadSourceClientIdRef.current === client.clientId) return;
+    inFlightLeadSourceClientIdRef.current = client.clientId;
     if (!isSilent) {
       setLoadingLeadSource(true);
       setLeadSourceError(null);
@@ -755,7 +755,7 @@ export default function PortalPage({
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 15000);
     try {
-      const url = `/api/portal/lead-source-analysis?clientSheetId=${encodeURIComponent(client.clientSheetId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
+      const url = `/api/portal/lead-source-analysis?clientId=${encodeURIComponent(client.clientId)}&clientName=${encodeURIComponent(client.clientName || "")}${bypassCache ? `&bypassCache=true${isSilent ? "&autoRefresh=true" : ""}&_t=${Date.now()}` : ""}`;
       const res = await fetch(url, { signal: controller.signal });
       let data = null;
       try {
@@ -764,24 +764,24 @@ export default function PortalPage({
         if (!res.ok) throw new Error(`Server returned error (${res.status})`);
         throw jsonErr;
       }
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       if (data.success && data.data) {
         setLeadSourceData(data.data);
       } else if (!isSilent) {
         throw new Error(data.error || "Failed to load bookings & pipeline analysis");
       }
     } catch (err) {
-      if (client.clientSheetId !== activeClientSheetIdRef.current) return;
+      if (client.clientId !== activeClientIdRef.current) return;
       console.error("Lead source analysis fetch error:", err);
       if (!isSilent) {
         setLeadSourceError(err.name === "AbortError" ? "Request timed out" : (err.message || "Failed to load bookings & pipeline analysis"));
       }
     } finally {
       clearTimeout(timeoutId);
-      if (inFlightLeadSourceSheetIdRef.current === client.clientSheetId) {
-        inFlightLeadSourceSheetIdRef.current = null;
+      if (inFlightLeadSourceClientIdRef.current === client.clientId) {
+        inFlightLeadSourceClientIdRef.current = null;
       }
-      if (!isSilent && client.clientSheetId === activeClientSheetIdRef.current) {
+      if (!isSilent && client.clientId === activeClientIdRef.current) {
         setLoadingLeadSource(false);
       }
     }
@@ -789,7 +789,7 @@ export default function PortalPage({
 
   useEffect(() => {
     const canShowLeadSource = payload ? Boolean(payload.clientInfo?.hasLeadSourceAnalysis ?? payload.hasLeadSourceAnalysis) : false;
-    if (activeView === "leadSourceAnalysis" && canShowLeadSource && selectedClient?.clientSheetId) {
+    if (activeView === "leadSourceAnalysis" && canShowLeadSource && selectedClient?.clientId) {
       if (!leadSourceData && !loadingLeadSource && !leadSourceError) {
         fetchLeadSourceAnalysis(selectedClient, false);
       }
@@ -799,13 +799,13 @@ export default function PortalPage({
   // Background preloading queue: ONLY after the Pulse Home Page (payload + performanceData) has 100% finished
   // loading, preload secondary sections promptly so switching views is instant without contesting Home paint.
   const hasHomeFullyLoaded = Boolean(payload && performanceData && !loadingPayload && !loadingPerformance);
-  const currentClientSheetId = selectedClient?.clientSheetId || null;
+  const currentClientId = selectedClient?.clientId || null;
   useEffect(() => {
-    if (!hasHomeFullyLoaded || !currentClientSheetId) return;
+    if (!hasHomeFullyLoaded || !currentClientId) return;
 
     const t2 = setTimeout(() => {
       const s = dataStateRef.current;
-      if (s.selectedClient?.clientSheetId !== currentClientSheetId) return;
+      if (s.selectedClient?.clientId !== currentClientId) return;
       if (!s.keyData && !s.loadingKeyData) {
         fetchKeyData(s.selectedClient, false, true);
       }
@@ -813,7 +813,7 @@ export default function PortalPage({
 
     const t3 = setTimeout(() => {
       const s = dataStateRef.current;
-      if (s.selectedClient?.clientSheetId !== currentClientSheetId) return;
+      if (s.selectedClient?.clientId !== currentClientId) return;
       const clientHasCash = Boolean(s.payload?.clientInfo?.hasCash ?? s.payload?.hasCash);
       if (clientHasCash && !s.cashflowData && !s.loadingCashflow) {
         fetchCashflow(s.selectedClient, false, true);
@@ -822,7 +822,7 @@ export default function PortalPage({
 
     const t4 = setTimeout(() => {
       const s = dataStateRef.current;
-      if (s.selectedClient?.clientSheetId !== currentClientSheetId) return;
+      if (s.selectedClient?.clientId !== currentClientId) return;
       const clientHasBudget = Boolean(s.payload?.clientInfo?.hasBudget ?? s.payload?.hasBudget);
       if (clientHasBudget && !s.budgetData && !s.loadingBudget) {
         fetchBudget(s.selectedClient, false, true);
@@ -834,7 +834,7 @@ export default function PortalPage({
       clearTimeout(t3);
       clearTimeout(t4);
     };
-  }, [hasHomeFullyLoaded, currentClientSheetId, fetchKeyData, fetchCashflow, fetchBudget]);
+  }, [hasHomeFullyLoaded, currentClientId, fetchKeyData, fetchCashflow, fetchBudget]);
 
   const handleRefreshBudget = () => {
     if (selectedClient) {
@@ -848,7 +848,7 @@ export default function PortalPage({
   // Pauses background polling when browser tab is hidden/minimized and refreshes immediately on refocus
   const lastAutoRefreshAtRef = useRef(Date.now());
   useEffect(() => {
-    if (!selectedClient?.clientSheetId) return;
+    if (!selectedClient?.clientId) return;
     const isClientOnly = Boolean(
       user && !(!user.isReadOnly && (user.isAdmin || user.role === "Admin" || user.role === "ClientManager"))
     );
@@ -945,8 +945,7 @@ export default function PortalPage({
       if (!Array.isArray(parsed) || parsed.length === 0) return;
       const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
       const filtered = parsed.filter((c) => {
-        if (!c?.clientName || !c?.clientSheetId) return false;
-        if (!isSysAdmin && !String(c.clientSheetId).startsWith("ws_")) return false;
+        if (!c?.clientName || !c?.clientId) return false;
         if (user?.isAdmin) return true;
         return (
           Array.isArray(user?.assignedClients) &&
@@ -975,13 +974,7 @@ export default function PortalPage({
       const savedObj = localStorage.getItem(scopedObjKey) || localStorage.getItem("pulse_portal_active_client_obj");
       if (savedObj) {
         const parsed = JSON.parse(savedObj);
-        if (parsed?.clientSheetId) {
-          const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-          if (!isSysAdmin && !String(parsed.clientSheetId).startsWith("ws_")) {
-            localStorage.removeItem(scopedObjKey);
-            localStorage.removeItem("pulse_portal_active_client_obj");
-            return;
-          }
+        if (parsed?.clientId) {
           // Verify the logged-in user is permitted to access this cached client
           const isAuthorizedForCached = Boolean(
             user?.isAdmin ||
@@ -997,7 +990,7 @@ export default function PortalPage({
             !queryClient ||
             String(parsed.clientName || "").trim().toLowerCase() === String(queryClient).trim().toLowerCase();
           if (matchesQuery) {
-            activeClientSheetIdRef.current = parsed.clientSheetId;
+            activeClientIdRef.current = parsed.clientId;
             if (parsed.setupStatus) {
               setSetupStatus((prev) => prev || parsed.setupStatus);
             }
@@ -1013,8 +1006,7 @@ export default function PortalPage({
                 const nextPulseLive = !nextSetupMode || Boolean(curr.pulseLive ?? parsed.pulseLive);
                 const nextSetupStatus = curr.setupStatus || parsed.setupStatus || null;
                 if (
-                  curr.clientSheetId === parsed.clientSheetId &&
-                  (curr.masterSheetId || "") === (parsed.masterSheetId || "") &&
+                  curr.clientId === parsed.clientId &&
                   Boolean(curr.setupMode) === nextSetupMode &&
                   Boolean(curr.pulseLive) === nextPulseLive &&
                   curr.setupStatus === nextSetupStatus
@@ -1024,14 +1016,13 @@ export default function PortalPage({
                 return {
                   ...parsed,
                   ...curr,
-                  clientSheetId: curr.clientSheetId || parsed.clientSheetId,
-                  masterSheetId: curr.masterSheetId || parsed.masterSheetId,
+                  clientId: curr.clientId || parsed.clientId,
                   setupMode: nextSetupMode,
                   pulseLive: nextPulseLive,
                   setupStatus: nextSetupStatus
                 };
               }
-              if (curr.clientSheetId !== parsed.clientSheetId) {
+              if (curr.clientId !== parsed.clientId) {
                 return parsed;
               }
               return curr;
@@ -1052,7 +1043,7 @@ export default function PortalPage({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         clientName: client.clientName,
-        clientSheetId: client.clientSheetId,
+        clientId: client.clientId,
         action: "PORTAL_ENTERED"
       })
     }).catch(() => { });
@@ -1111,10 +1102,10 @@ export default function PortalPage({
                 );
               }
               // Priority 2: Match currently selected client (e.g. from fast restore or SSR setup hydration)
-              if (!initial && (currentSelected?.clientSheetId || currentSelected?.clientName)) {
+              if (!initial && (currentSelected?.clientId || currentSelected?.clientName)) {
                 initial = data.clients.find(
                   (c) =>
-                    (currentSelected.clientSheetId && c.clientSheetId === currentSelected.clientSheetId) ||
+                    (currentSelected.clientId && c.clientId === currentSelected.clientId) ||
                     c.clientName?.toLowerCase() === currentSelected.clientName?.toLowerCase()
                 );
               }
@@ -1146,10 +1137,9 @@ export default function PortalPage({
             if (
               curr &&
               initial &&
-              curr.clientSheetId === initial.clientSheetId &&
+              curr.clientId === initial.clientId &&
               Boolean(curr.setupMode) === Boolean(initial.setupMode) &&
               Boolean(curr.pulseLive) === Boolean(initial.pulseLive) &&
-              (curr.masterSheetId || "") === (initial.masterSheetId || "") &&
               !initial.setupStatus
             ) {
               return curr;
@@ -1181,10 +1171,10 @@ export default function PortalPage({
   }, [isAuthenticated, router.query.client, router.query.choose, user, logWorkspaceAccess]);
 
   const handleSelectClient = useCallback((client) => {
-    if (client?.clientSheetId && client.clientSheetId === selectedClient?.clientSheetId) {
+    if (client?.clientId && client.clientId === selectedClient?.clientId) {
       return;
     }
-    activeClientSheetIdRef.current = client?.clientSheetId || null;
+    activeClientIdRef.current = client?.clientId || null;
     if (client?.setupStatus) {
       setSetupStatus(client.setupStatus);
     } else if (!client?.setupMode || client?.pulseLive) {
@@ -1207,7 +1197,7 @@ export default function PortalPage({
     setLoadingCashflow(false);
     setCashError(null);
 
-    inFlightKeyDataSheetIdRef.current = null;
+    inFlightKeyDataClientIdRef.current = null;
     keyDataLoadingVisibleRef.current = false;
     setKeyData(null);
     setLoadingKeyData(false);
@@ -1217,7 +1207,7 @@ export default function PortalPage({
     setLoadingBudget(false);
     setBudgetError(null);
 
-    inFlightLeadSourceSheetIdRef.current = null;
+    inFlightLeadSourceClientIdRef.current = null;
     setLeadSourceData(null);
     setLoadingLeadSource(false);
     setLeadSourceError(null);
@@ -1270,7 +1260,7 @@ export default function PortalPage({
     }
     lastConsumedQueryClientRef.current = normQueryClient;
     const target = clients.find((c) => c.clientName.toLowerCase() === normQueryClient);
-    if (target && target.clientSheetId !== selectedClientRef.current?.clientSheetId) {
+    if (target && target.clientId !== selectedClientRef.current?.clientId) {
       handleSelectClient(target);
     }
   }, [clientsLoaded, router.query.client, clients, handleSelectClient]);
@@ -1289,7 +1279,7 @@ export default function PortalPage({
   }, [clientsLoaded, router.query.client, router.query.choose]);
 
   const handleLogout = async () => {
-    activeClientSheetIdRef.current = null;
+    activeClientIdRef.current = null;
     clientsFetchedRef.current = false;
     lastLoggedClientRef.current = null;
     setClientsLoaded(false);
@@ -1303,7 +1293,7 @@ export default function PortalPage({
     setCashflowData(null);
     setLoadingCashflow(false);
     setCashError(null);
-    inFlightKeyDataSheetIdRef.current = null;
+    inFlightKeyDataClientIdRef.current = null;
     keyDataLoadingVisibleRef.current = false;
     setKeyData(null);
     setLoadingKeyData(false);
@@ -1311,7 +1301,7 @@ export default function PortalPage({
     setBudgetData(null);
     setLoadingBudget(false);
     setBudgetError(null);
-    inFlightLeadSourceSheetIdRef.current = null;
+    inFlightLeadSourceClientIdRef.current = null;
     setLeadSourceData(null);
     setLoadingLeadSource(false);
     setLeadSourceError(null);
@@ -1332,7 +1322,7 @@ export default function PortalPage({
     if (!selectedClient?.clientName) return null;
     try {
       const res = await fetch(
-        `/api/setup/status?clientName=${encodeURIComponent(selectedClient.clientName)}&masterSheetId=${encodeURIComponent(selectedClient.masterSheetId || "")}&clientSheetId=${encodeURIComponent(selectedClient.clientSheetId || "")}`
+        `/api/setup/status?clientId=${encodeURIComponent(selectedClient.clientId || "")}&clientName=${encodeURIComponent(selectedClient.clientName)}`
       );
       const d = await res.json();
       if (d.success && d.status) {
@@ -1343,7 +1333,7 @@ export default function PortalPage({
       console.error("Setup status refresh note:", e);
     }
     return null;
-  }, [selectedClient?.clientName, selectedClient?.masterSheetId, selectedClient?.clientSheetId]);
+  }, [selectedClient?.clientName, selectedClient?.clientId]);
 
   useEffect(() => {
     if (oauthEvent?.status === "success" && selectedClient?.clientName) {
@@ -1387,11 +1377,10 @@ export default function PortalPage({
 
     let isMounted = true;
     const targetClientName = selectedClient.clientName;
-    const targetMasterSheetId = selectedClient.masterSheetId || "";
-    const targetClientSheetId = selectedClient.clientSheetId || "";
+    const targetClientId = selectedClient.clientId || "";
 
     const fetchSetupStatus = () => {
-      fetch(`/api/setup/status?clientName=${encodeURIComponent(targetClientName)}&masterSheetId=${encodeURIComponent(targetMasterSheetId)}&clientSheetId=${encodeURIComponent(targetClientSheetId)}`)
+      fetch(`/api/setup/status?clientId=${encodeURIComponent(targetClientId)}&clientName=${encodeURIComponent(targetClientName)}`)
         .then(r => r.json())
         .then(d => {
           if (isMounted && d.success && d.status) {
@@ -1417,7 +1406,7 @@ export default function PortalPage({
 
     fetchSetupStatus();
     return () => { isMounted = false; };
-  }, [selectedClient?.clientName, selectedClient?.masterSheetId, selectedClient?.clientSheetId, selectedClient?.setupMode, selectedClient?.pulseLive, selectedClient?.setupStatus, isPreviewSetup]);
+  }, [selectedClient?.clientName, selectedClient?.clientId, selectedClient?.setupMode, selectedClient?.pulseLive, selectedClient?.setupStatus, isPreviewSetup]);
 
   const hasBudget = payload ? Boolean(payload.clientInfo?.hasBudget ?? payload.hasBudget) : true;
   const hasCash = payload ? Boolean(payload.clientInfo?.hasCash ?? payload.hasCash) : true;
@@ -1523,8 +1512,7 @@ export default function PortalPage({
     return (
       <SetupHoldingGate
         clientName={selectedClient.clientName}
-        masterSheetId={selectedClient.masterSheetId}
-        clientSheetId={selectedClient.clientSheetId}
+        clientId={selectedClient.clientId}
         clients={clients}
         onSelectClient={handleSelectClient}
         user={user}
@@ -1562,8 +1550,7 @@ export default function PortalPage({
     return (
       <SetupHoldingGate
         clientName={selectedClient.clientName}
-        masterSheetId={selectedClient.masterSheetId}
-        clientSheetId={selectedClient.clientSheetId}
+        clientId={selectedClient.clientId}
         clients={clients}
         onSelectClient={handleSelectClient}
         user={user}
@@ -1580,8 +1567,7 @@ export default function PortalPage({
     return (
       <SetupHoldingGate
         clientName={selectedClient.clientName}
-        masterSheetId={selectedClient.masterSheetId}
-        clientSheetId={selectedClient.clientSheetId}
+        clientId={selectedClient.clientId}
         clients={clients}
         onSelectClient={handleSelectClient}
         user={user}
@@ -1607,7 +1593,7 @@ export default function PortalPage({
 
       <PulseNotesProvider
         clientName={resolvedHeaderClientName}
-        clientSheetId={selectedClient?.clientSheetId || ""}
+        clientId={selectedClient?.clientId || ""}
         user={user}
         isReadOnly={isReadOnly}
         onNavigateToView={handleSelectView}
@@ -1637,11 +1623,10 @@ export default function PortalPage({
         onPreviewSetup={isAdminOrManager ? () => setIsPreviewSetup(true) : null}
         onRefreshSetupStatus={refreshSetupStatus}
         oauthEvent={oauthEvent}
-        masterSheetId={selectedClient?.masterSheetId}
-        clientSheetId={selectedClient?.clientSheetId}
+        clientId={selectedClient?.clientId}
       >
         <ErrorBoundary
-          key={`${selectedClient?.clientSheetId || "none"}:${activeView}`}
+          key={`${selectedClient?.clientId || "none"}:${activeView}`}
           fallbackTitle="Unable to display this view"
           isAdmin={Boolean(user?.isAdmin)}
           onReset={() => handleSelectView("month")}
@@ -1650,8 +1635,7 @@ export default function PortalPage({
           {activeView === "month" && (
             <MonthView
               clientName={resolvedHeaderClientName || "Client"}
-              clientSheetId={selectedClient?.clientSheetId}
-              masterSheetId={selectedClient?.masterSheetId}
+              clientId={selectedClient?.clientId}
               payload={payload}
               keyData={keyData}
               performanceData={performanceData}
@@ -1672,7 +1656,7 @@ export default function PortalPage({
             <>
               {activeView === "dashboard" && (
                 <PerformanceFYView
-                  key={selectedClient?.clientSheetId || "dashboard"}
+                  key={selectedClient?.clientId || "dashboard"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={performanceData}
                   keyData={keyData}
@@ -1687,7 +1671,7 @@ export default function PortalPage({
 
               {activeView === "ytd" && (
                 <PerformanceYTDView
-                  key={selectedClient?.clientSheetId || "ytd"}
+                  key={selectedClient?.clientId || "ytd"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={performanceData}
                   keyData={keyData}
@@ -1702,7 +1686,7 @@ export default function PortalPage({
 
               {activeView === "perfBreakdown" && (
                 <PerformanceBreakdownView
-                  key={selectedClient?.clientSheetId || "perfBreakdown"}
+                  key={selectedClient?.clientId || "perfBreakdown"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={performanceData}
                   keyData={keyData}
@@ -1717,7 +1701,7 @@ export default function PortalPage({
 
               {activeView === "cash" && hasCash && (
                 <CashflowView
-                  key={selectedClient?.clientSheetId || "cash"}
+                  key={selectedClient?.clientId || "cash"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={cashflowData}
                   keyData={keyData}
@@ -1732,7 +1716,7 @@ export default function PortalPage({
 
               {activeView === "cashBreakdown" && hasCash && (
                 <CashflowBreakdownView
-                  key={selectedClient?.clientSheetId || "cashBreakdown"}
+                  key={selectedClient?.clientId || "cashBreakdown"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={cashflowData}
                   keyData={keyData}
@@ -1747,9 +1731,9 @@ export default function PortalPage({
 
               {activeView === "jobs" && (
                 <PortalJobsView
-                  key={selectedClient?.clientSheetId || "jobs"}
+                  key={selectedClient?.clientId || "jobs"}
                   clientName={selectedClient?.clientName || "Client"}
-                  clientSheetId={selectedClient?.clientSheetId}
+                  clientId={selectedClient?.clientId}
                   data={keyData}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
@@ -1763,10 +1747,10 @@ export default function PortalPage({
 
               {activeView === "contractors" && (
                 <PortalOutgoingsView
-                  key={`${selectedClient?.clientSheetId || "client"}_contractors`}
+                  key={`${selectedClient?.clientId || "client"}_contractors`}
                   category="contractors"
                   clientName={selectedClient?.clientName || "Client"}
-                  clientSheetId={selectedClient?.clientSheetId}
+                  clientId={selectedClient?.clientId}
                   data={keyData}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
@@ -1780,10 +1764,10 @@ export default function PortalPage({
 
               {activeView === "expenses" && (
                 <PortalOutgoingsView
-                  key={`${selectedClient?.clientSheetId || "client"}_expenses`}
+                  key={`${selectedClient?.clientId || "client"}_expenses`}
                   category="expenses"
                   clientName={selectedClient?.clientName || "Client"}
-                  clientSheetId={selectedClient?.clientSheetId}
+                  clientId={selectedClient?.clientId}
                   data={keyData}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
@@ -1797,10 +1781,10 @@ export default function PortalPage({
 
               {activeView === "dividends" && !isSeniorRestricted && (
                 <PortalOutgoingsView
-                  key={`${selectedClient?.clientSheetId || "client"}_dividends`}
+                  key={`${selectedClient?.clientId || "client"}_dividends`}
                   category="dividends"
                   clientName={selectedClient?.clientName || "Client"}
-                  clientSheetId={selectedClient?.clientSheetId}
+                  clientId={selectedClient?.clientId}
                   data={keyData}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
@@ -1814,9 +1798,9 @@ export default function PortalPage({
 
               {activeView === "salaries" && !isSeniorRestricted && (
                 <PortalSalariesView
-                  key={selectedClient?.clientSheetId || "salaries"}
+                  key={selectedClient?.clientId || "salaries"}
                   clientName={selectedClient?.clientName || "Client"}
-                  clientSheetId={selectedClient?.clientSheetId}
+                  clientId={selectedClient?.clientId}
                   data={keyData}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
@@ -1829,9 +1813,9 @@ export default function PortalPage({
 
               {activeView === "nbtofind" && (
                 <PortalNBToFindView
-                  key={selectedClient?.clientSheetId || "nbtofind"}
+                  key={selectedClient?.clientId || "nbtofind"}
                   clientName={selectedClient?.clientName || "Client"}
-                  clientSheetId={selectedClient?.clientSheetId}
+                  clientId={selectedClient?.clientId}
                   data={keyData}
                   currencySymbol={currencySymbol}
                   thousandsSeparator={thousandsSeparator}
@@ -1844,7 +1828,7 @@ export default function PortalPage({
 
               {activeView === "viewBudget" && hasBudget && (
                 <BudgetView
-                  key={selectedClient?.clientSheetId || "viewBudget"}
+                  key={selectedClient?.clientId || "viewBudget"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={budgetData}
                   allFYData={performanceData}
@@ -1860,7 +1844,7 @@ export default function PortalPage({
 
               {activeView === "budgetVariance" && hasBudget && (
                 <BudgetVarianceView
-                  key={selectedClient?.clientSheetId || "budgetVariance"}
+                  key={selectedClient?.clientId || "budgetVariance"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={budgetData}
                   allFYData={performanceData}
@@ -1876,9 +1860,9 @@ export default function PortalPage({
 
               {activeView === "scenarios" && (
                 <ScenariosView
-                  key={selectedClient?.clientSheetId || "scenarios"}
+                  key={selectedClient?.clientId || "scenarios"}
                   clientName={selectedClient?.clientName || "Client"}
-                  clientSheetId={selectedClient?.clientSheetId || ""}
+                  clientId={selectedClient?.clientId || ""}
                   performanceData={performanceData}
                   keyData={keyData}
                   cashData={cashflowData}
@@ -1902,7 +1886,7 @@ export default function PortalPage({
 
               {activeView === "leadSourceAnalysis" && hasLeadSourceAnalysis && (
                 <LeadSourceAnalysisView
-                  key={selectedClient?.clientSheetId || "leadSourceAnalysis"}
+                  key={selectedClient?.clientId || "leadSourceAnalysis"}
                   clientName={selectedClient?.clientName || "Client"}
                   data={leadSourceData}
                   currencySymbol={currencySymbol}
@@ -2045,8 +2029,6 @@ export async function getServerSideProps(context) {
           const { getClientSetupStatusForPortal } = await import("../../services/setupService");
           const rawSetupStatus = await getClientSetupStatusForPortal({
             clientName: parsedSetup?.clientName || candidateClientName,
-            masterSheetId: parsedSetup?.masterSheetId || "",
-            clientSheetId: ssrPortalData.initialSelectedClient?.clientSheetId || ""
           });
           const staffCanAccessPma = canSsrUserAccessPma(sessionUser);
           if (!staffCanAccessPma && rawSetupStatus?.pulseLive === true) {

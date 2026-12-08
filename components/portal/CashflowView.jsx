@@ -79,11 +79,11 @@ export default function CashflowView({
     return universalFormatMoney(val, 0, currencySymbol, thousandsSeparator);
   };
 
-  // Helper to find matching rows by explicit rowIndex or label pattern
-  const findMatchingRows = (rows, labelPatterns, rowIndices = []) => {
+  // Helper to find matching rows by semantic metricKey or label pattern
+  const findMatchingRows = (rows, labelPatterns, metricKeys = []) => {
     let matching = [];
-    if (rowIndices && rowIndices.length > 0) {
-      matching = rows.filter((r) => rowIndices.includes(r.rowIndex));
+    if (metricKeys && metricKeys.length > 0) {
+      matching = rows.filter((r) => r?.metricKey && metricKeys.includes(r.metricKey));
     }
     if (matching.length === 0) {
       matching = rows.filter((r) => {
@@ -101,8 +101,8 @@ export default function CashflowView({
   };
 
   // Helper to extract or sum values across matching rows (formatted for table, or raw 2dp for popovers)
-  const getValues = (rows, labelPatterns, rowIndices = []) => {
-    const matching = findMatchingRows(rows, labelPatterns, rowIndices);
+  const getValues = (rows, labelPatterns, metricKeys = []) => {
+    const matching = findMatchingRows(rows, labelPatterns, metricKeys);
     if (matching.length === 0) return Array(rollingMonths.length).fill(`${currencySymbol}0`);
 
     return rollingMonths.map((_, mIdx) => {
@@ -114,8 +114,8 @@ export default function CashflowView({
     });
   };
 
-  const getRawValues = (rows, labelPatterns, rowIndices = []) => {
-    const matching = findMatchingRows(rows, labelPatterns, rowIndices);
+  const getRawValues = (rows, labelPatterns, metricKeys = []) => {
+    const matching = findMatchingRows(rows, labelPatterns, metricKeys);
     if (matching.length === 0) return Array(rollingMonths.length).fill(0);
 
     return rollingMonths.map((_, mIdx) => {
@@ -129,24 +129,24 @@ export default function CashflowView({
   };
 
   // Helper to extract adjustment note for a category
-  const getAdjustmentNote = (rows, mIdx, rowIndices = []) => {
+  const getAdjustmentNote = (rows, mIdx, metricKeys = [], labelPatterns = []) => {
     // Check adjustment rows first (reversed order)
-    const reversed = [...rowIndices].reverse();
-    for (const rIdx of reversed) {
-      const r = rows.find((row) => row.rowIndex === rIdx);
+    const reversed = [...metricKeys].reverse();
+    for (const mKey of reversed) {
+      const r = rows.find((row) => row?.metricKey === mKey);
       const note = r?.rollingNotes?.[mIdx];
       if (note && note.trim()) return note.trim();
     }
-    // If in inclRows and no note found on row 49, fall back to exclRows row 7 (since =B7 formula doesn't copy cell notes)
+    if (reversed.length === 0 || !rows.some((row) => row?.metricKey && metricKeys.includes(row.metricKey))) {
+      for (const r of findMatchingRows(rows, labelPatterns, []).slice().reverse()) {
+        const note = r?.rollingNotes?.[mIdx];
+        if (note && note.trim()) return note.trim();
+      }
+    }
+    // If in inclRows and no note found, fall back to exclRows (since = formula doesn't copy cell notes)
     if (rows === inclRows) {
-      const exclIndices = rowIndices.map((rIdx) => {
-        if (rIdx === 47) return 6;
-        if (rIdx === 49) return 7;
-        if (rIdx >= 50 && rIdx <= 72) return rIdx - 42;
-        return rIdx;
-      }).reverse();
-      for (const rIdx of exclIndices) {
-        const r = exclRows.find((row) => row.rowIndex === rIdx);
+      for (const mKey of reversed) {
+        const r = exclRows.find((row) => row?.metricKey === mKey);
         const note = r?.rollingNotes?.[mIdx];
         if (note && note.trim()) return note.trim();
       }
@@ -155,22 +155,23 @@ export default function CashflowView({
   };
 
   // Helper to extract base forecast line(s) + manual adjustment amount for flat cash rows
-  const getFlatRowBreakdown = (rows, mIdx, baseDefs = [], adjRowIndices = []) => {
+  const getFlatRowBreakdown = (rows, mIdx, baseDefs = [], adjMetricKeys = []) => {
     const readRaw = (r) => {
       const raw = r?.rollingRawValues?.[mIdx];
       return typeof raw === "number" && Number.isFinite(raw) ? raw : parseMoney(r?.rollingValues?.[mIdx]);
     };
     const baseItems = [];
-    baseDefs.forEach(({ rowIndex, label }) => {
-      const r = rows.find((row) => row.rowIndex === rowIndex);
+    baseDefs.forEach(({ metricKey, label }) => {
+      const r = rows.find((row) => row?.metricKey === metricKey) ||
+        findMatchingRows(rows, [label], [])[0];
       const val = readRaw(r);
       if (Math.abs(val) > 0.01) {
         baseItems.push({ title: label, amount: Math.round(val * 100) / 100 });
       }
     });
     let adjTotal = 0;
-    adjRowIndices.forEach((rIdx) => {
-      const r = rows.find((row) => row.rowIndex === rIdx);
+    adjMetricKeys.forEach((mKey) => {
+      const r = rows.find((row) => row?.metricKey === mKey);
       adjTotal += readRaw(r);
     });
     return { baseItems, adjTotal: Math.round(adjTotal * 100) / 100 };
@@ -247,18 +248,20 @@ export default function CashflowView({
     downloadCsv(`Pulse_Cashflow_Forecast_${dateStr}.csv`, exportRows);
   };
 
-  // Row data definitions matching WebApp.html exactly
-  const exclOpening = getValues(exclRows, ["opening balance"], [4]);
-  const exclNet = getValues(exclRows, ["net cash movement"], [32]);
-  const rawExclClosing = getValues(exclRows, ["closing balance"], [34]);
+  // Row data definitions matching canonical semantic cash metrics
+  const exclOpening = getValues(exclRows, ["opening balance"], ["opening_balance"]);
+  const exclNet = getValues(exclRows, ["net cash movement"], ["net_cash_movement"]);
+  const rawExclClosing = getValues(exclRows, ["closing balance"], ["closing_balance"]);
 
-  const inclOpening = getValues(inclRows, ["opening balance"], [45]);
-  const inclNet = getValues(inclRows, ["net cash movement"], [74]);
-  const rawInclClosing = getValues(inclRows, ["closing balance"], [76]);
+  const inclOpening = getValues(inclRows, ["opening balance"], ["opening_balance"]);
+  const inclNet = getValues(inclRows, ["net cash movement"], ["net_cash_movement"]);
+  const rawInclClosing = getValues(inclRows, ["closing balance"], ["closing_balance"]);
 
   // Actual closing balance check for the first month (previous calendar month)
-  // Per business rule: if actual closing balance exists in Row 36 for month 0, it overrides the calculated closing balance for month 0
-  const actualClosingRow = exclRows.find((r) => r.rowIndex === 36 || (r.label || "").toLowerCase().includes("actual closing"));
+  // Per business rule: if actual closing balance exists for month 0, it overrides the calculated closing balance for month 0
+  const actualClosingRow = exclRows.find(
+    (r) => r?.metricKey === "actual_closing_balance" || (r.label || "").toLowerCase().includes("actual closing")
+  );
   const actual0Raw = actualClosingRow?.rollingValues?.[0];
   const hasActualClosingForLatest = Boolean(
     actual0Raw && actual0Raw !== "—" && Math.abs(parseMoney(actual0Raw)) > 0.01
@@ -279,26 +282,28 @@ export default function CashflowView({
     keyData?.outgoingsMeta?.directCostsMode === "Pass-through";
   const directCostsLabel = isPassThrough ? "Pass-through costs" : "Direct costs";
 
-  const makeDetail = (rows, label, labelPatterns, rowIndices, ddType, flatSpec = null) => ({
+  const makeDetail = (rows, label, labelPatterns, metricKeys, ddType, flatSpec = null) => ({
     label,
-    values: getValues(rows, labelPatterns, rowIndices),
-    rawValues: getRawValues(rows, labelPatterns, rowIndices),
-    getNote: (mIdx) => getAdjustmentNote(rows, mIdx, rowIndices),
+    values: getValues(rows, labelPatterns, metricKeys),
+    rawValues: getRawValues(rows, labelPatterns, metricKeys),
+    getNote: (mIdx) => getAdjustmentNote(rows, mIdx, metricKeys, labelPatterns),
     ...(flatSpec
-      ? { getBreakdown: (mIdx) => getFlatRowBreakdown(rows, mIdx, flatSpec.baseDefs, flatSpec.adjRowIndices) }
+      ? { getBreakdown: (mIdx) => getFlatRowBreakdown(rows, mIdx, flatSpec.baseDefs, flatSpec.adjMetricKeys) }
       : {}),
     ddType,
   });
 
   const exclDetails = [
-    makeDetail(exclRows, "Confirmed cash incoming", ["confirmed cash incoming", "cash incoming adjustment", "incoming cash adjustment"], [6, 7], "cashConfInflow"),
+    makeDetail(exclRows, "Confirmed cash incoming", ["confirmed cash incoming", "cash incoming adjustment", "incoming cash adjustment"], ["confirmed_cash_incoming", "cash_incoming_adjustment"], "cashConfInflow"),
     makeDetail(
       exclRows,
       "Salaries",
       isSenior
         ? ["salaries outgoing", "salaries adjustment", "dividends as salary outgoing", "dividends as salary adjustment"]
         : ["salaries outgoing", "salaries adjustment"],
-      isSenior ? [8, 9, 10, 11] : [8, 9],
+      isSenior
+        ? ["salaries_outgoing", "salaries_adjustment", "dividends_outgoing", "dividends_adjustment"]
+        : ["salaries_outgoing", "salaries_adjustment"],
       "cashSalaries"
     ),
     ...(!isSenior
@@ -307,59 +312,64 @@ export default function CashflowView({
             exclRows,
             "Dividends as salary",
             ["dividends as salary outgoing", "dividends as salary adjustment"],
-            [10, 11],
+            ["dividends_outgoing", "dividends_adjustment"],
             "cashDividends",
-            { baseDefs: [{ rowIndex: 10, label: "Dividends as salary" }], adjRowIndices: [11] }
+            { baseDefs: [{ metricKey: "dividends_outgoing", label: "Dividends as salary" }], adjMetricKeys: ["dividends_adjustment"] }
           ),
         ]
       : []),
-    makeDetail(exclRows, "Contractors", ["contractors outgoing", "contractors adjustment"], [12, 13], "conCash_excl"),
-    makeDetail(exclRows, directCostsLabel, ["direct costs outgoing", "direct costs adjustment", "pass-through costs outgoing", "pass-through costs adjustment"], [14, 15], "dirCash_excl"),
-    makeDetail(exclRows, "Other expenses", ["other expenses outgoing", "other expenses adjustment"], [16, 17], "cashOutgoings"),
+    makeDetail(exclRows, "Contractors", ["contractors outgoing", "contractors adjustment"], ["contractors_outgoing", "contractors_adjustment"], "conCash_excl"),
+    makeDetail(exclRows, directCostsLabel, ["direct costs outgoing", "direct costs adjustment", "pass-through costs outgoing", "pass-through costs adjustment"], ["direct_costs_outgoing", "direct_costs_adjustment"], "dirCash_excl"),
+    makeDetail(exclRows, "Other expenses", ["other expenses outgoing", "other expenses adjustment"], ["other_expenses_outgoing", "other_expenses_adjustment"], "cashOutgoings"),
     makeDetail(
       exclRows,
       "Tax payments",
       ["corporation tax", "vat"],
-      [19, 20, 21, 22],
+      ["corp_tax", "corp_tax_adjustment", "vat", "vat_adjustment"],
       "cashTaxes",
-      { baseDefs: [{ rowIndex: 19, label: "Corporation tax" }, { rowIndex: 21, label: "VAT" }], adjRowIndices: [20, 22] }
+      {
+        baseDefs: [{ metricKey: "corp_tax", label: "Corporation tax" }, { metricKey: "vat", label: "VAT" }],
+        adjMetricKeys: ["corp_tax_adjustment", "vat_adjustment"],
+      }
     ),
     makeDetail(
       exclRows,
       "Non-operating income",
       ["non-operating income"],
-      [24, 25],
+      ["non_op_income", "non_op_income_adjustment"],
       "nonOpIncCash",
-      { baseDefs: [{ rowIndex: 24, label: "Non-operating income" }], adjRowIndices: [25] }
+      { baseDefs: [{ metricKey: "non_op_income", label: "Non-operating income" }], adjMetricKeys: ["non_op_income_adjustment"] }
     ),
     makeDetail(
       exclRows,
       "Non-operating expenses",
       ["non-operating expenses"],
-      [26, 27],
+      ["non_op_expenses", "non_op_expenses_adjustment"],
       "nonOpExpCash",
-      { baseDefs: [{ rowIndex: 26, label: "Non-operating expenses" }], adjRowIndices: [27] }
+      { baseDefs: [{ metricKey: "non_op_expenses", label: "Non-operating expenses" }], adjMetricKeys: ["non_op_expenses_adjustment"] }
     ),
     makeDetail(
       exclRows,
       "Other cash movements",
       ["other cash movements", "other adjustments"],
-      [29, 30],
+      ["other_cash_movements", "other_cash_adjustments"],
       "otherMoveCash",
-      { baseDefs: [{ rowIndex: 29, label: "Other cash movements" }], adjRowIndices: [30] }
+      { baseDefs: [{ metricKey: "other_cash_movements", label: "Other cash movements" }], adjMetricKeys: ["other_cash_adjustments"] }
     ),
   ];
 
   const inclDetails = [
-    makeDetail(inclRows, "Confirmed cash incoming", ["confirmed cash incoming", "cash incoming adjustment", "incoming cash adjustment"], [47, 49], "cashConfInflow"),
-    makeDetail(inclRows, "Pipeline cash incoming", ["pipeline cash incoming"], [48], "cashPipeInflow"),
+    makeDetail(inclRows, "Confirmed cash incoming", ["confirmed cash incoming", "cash incoming adjustment", "incoming cash adjustment"], ["confirmed_cash_incoming", "cash_incoming_adjustment"], "cashConfInflow"),
+    makeDetail(inclRows, "Pipeline cash incoming", ["pipeline cash incoming"], ["pipeline_cash_incoming"], "cashPipeInflow"),
     makeDetail(
       inclRows,
       "Salaries",
       isSenior
         ? ["salaries outgoing", "salaries adjustment", "dividends as salary outgoing", "dividends as salary adjustment"]
         : ["salaries outgoing", "salaries adjustment"],
-      isSenior ? [50, 51, 52, 53] : [50, 51],
+      isSenior
+        ? ["salaries_outgoing", "salaries_adjustment", "dividends_outgoing", "dividends_adjustment"]
+        : ["salaries_outgoing", "salaries_adjustment"],
       "cashSalaries"
     ),
     ...(!isSenior
@@ -368,46 +378,49 @@ export default function CashflowView({
             inclRows,
             "Dividends as salary",
             ["dividends as salary outgoing", "dividends as salary adjustment"],
-            [52, 53],
+            ["dividends_outgoing", "dividends_adjustment"],
             "cashDividends",
-            { baseDefs: [{ rowIndex: 52, label: "Dividends as salary" }], adjRowIndices: [53] }
+            { baseDefs: [{ metricKey: "dividends_outgoing", label: "Dividends as salary" }], adjMetricKeys: ["dividends_adjustment"] }
           ),
         ]
       : []),
-    makeDetail(inclRows, "Contractors", ["contractors outgoing", "contractors adjustment"], [54, 55], "cashContractors"),
-    makeDetail(inclRows, directCostsLabel, ["direct costs outgoing", "direct costs adjustment", "pass-through costs outgoing", "pass-through costs adjustment"], [56, 57], "cashDirCosts"),
-    makeDetail(inclRows, "Other expenses", ["other expenses outgoing", "other expenses adjustment"], [58, 59], "cashOutgoings"),
+    makeDetail(inclRows, "Contractors", ["contractors outgoing", "contractors adjustment"], ["contractors_outgoing", "contractors_adjustment"], "cashContractors"),
+    makeDetail(inclRows, directCostsLabel, ["direct costs outgoing", "direct costs adjustment", "pass-through costs outgoing", "pass-through costs adjustment"], ["direct_costs_outgoing", "direct_costs_adjustment"], "cashDirCosts"),
+    makeDetail(inclRows, "Other expenses", ["other expenses outgoing", "other expenses adjustment"], ["other_expenses_outgoing", "other_expenses_adjustment"], "cashOutgoings"),
     makeDetail(
       inclRows,
       "Tax payments",
       ["corporation tax", "vat"],
-      [61, 62, 63, 64],
+      ["corp_tax", "corp_tax_adjustment", "vat", "vat_adjustment"],
       "cashTaxes",
-      { baseDefs: [{ rowIndex: 61, label: "Corporation tax" }, { rowIndex: 63, label: "VAT" }], adjRowIndices: [62, 64] }
+      {
+        baseDefs: [{ metricKey: "corp_tax", label: "Corporation tax" }, { metricKey: "vat", label: "VAT" }],
+        adjMetricKeys: ["corp_tax_adjustment", "vat_adjustment"],
+      }
     ),
     makeDetail(
       inclRows,
       "Non-operating income",
       ["non-operating income"],
-      [66, 67],
+      ["non_op_income", "non_op_income_adjustment"],
       "nonOpIncCash",
-      { baseDefs: [{ rowIndex: 66, label: "Non-operating income" }], adjRowIndices: [67] }
+      { baseDefs: [{ metricKey: "non_op_income", label: "Non-operating income" }], adjMetricKeys: ["non_op_income_adjustment"] }
     ),
     makeDetail(
       inclRows,
       "Non-operating expenses",
       ["non-operating expenses"],
-      [68, 69],
+      ["non_op_expenses", "non_op_expenses_adjustment"],
       "nonOpExpCash",
-      { baseDefs: [{ rowIndex: 68, label: "Non-operating expenses" }], adjRowIndices: [69] }
+      { baseDefs: [{ metricKey: "non_op_expenses", label: "Non-operating expenses" }], adjMetricKeys: ["non_op_expenses_adjustment"] }
     ),
     makeDetail(
       inclRows,
       "Other cash movements",
       ["other cash movements", "other adjustments"],
-      [71, 72],
+      ["other_cash_movements", "other_cash_adjustments"],
       "otherMoveCash",
-      { baseDefs: [{ rowIndex: 71, label: "Other cash movements" }], adjRowIndices: [72] }
+      { baseDefs: [{ metricKey: "other_cash_movements", label: "Other cash movements" }], adjMetricKeys: ["other_cash_adjustments"] }
     ),
   ];
 

@@ -46,7 +46,9 @@ import {
   isUserAuthorizedForClient,
   matchesClientName,
   canAccessPma,
-  isReadOnlySession
+  isReadOnlySession,
+  resolveClientById,
+  isUuidString,
 } from "../../../services/userPermissions.js";
 
 export default async function handler(req, res) {
@@ -91,13 +93,29 @@ export default async function handler(req, res) {
 
   // 2. Parse Target Integration & Client Identifier (after ws_ token boundary unwrapping)
   const tool = String(req.query.tool || req.body?.tool || "xero").trim().toLowerCase();
+  const reqClientId = String(req.query.clientId || req.body?.clientId || "").trim();
   const rawSpreadsheetId = req.query.spreadsheetId || req.query.sheetId || req.body?.spreadsheetId || req.body?.sheetId || "";
-  const spreadsheetId = rawSpreadsheetId ? (extractSheetIdFromUrl(String(rawSpreadsheetId).trim()) || String(rawSpreadsheetId).trim()) : "";
-  const clientKey = String(req.query.clientKey || req.query.clientName || req.body?.clientKey || req.body?.clientName || "").trim();
+  let spreadsheetId = rawSpreadsheetId ? (extractSheetIdFromUrl(String(rawSpreadsheetId).trim()) || String(rawSpreadsheetId).trim()) : "";
+  let clientKey = String(req.query.clientKey || req.query.clientName || req.body?.clientKey || req.body?.clientName || "").trim();
   const shouldVerify = req.query.verify === "true" || req.query.test === "true" || req.body?.verify === true;
 
+  if (reqClientId) {
+    if (!isUuidString(reqClientId)) {
+      return res.status(403).json({ success: false, error: "Forbidden: Invalid workspace identifier." });
+    }
+    const byId = await resolveClientById(reqClientId);
+    if (!byId || !byId.clientName) {
+      return res.status(403).json({ success: false, error: "Forbidden: Unrecognized workspace." });
+    }
+    if (clientKey && !matchesClientName(clientKey, byId.clientName)) {
+      return res.status(403).json({ success: false, error: "Forbidden: Client identifier mismatch for workspace." });
+    }
+    if (!clientKey) clientKey = byId.clientName;
+    if (!spreadsheetId && byId.masterSheetId) spreadsheetId = byId.masterSheetId;
+  }
+
   if (!spreadsheetId && !clientKey) {
-    return res.status(400).json({ success: false, error: "Missing spreadsheetId or clientKey parameter." });
+    return res.status(400).json({ success: false, error: "Missing clientId, spreadsheetId or clientKey parameter." });
   }
 
   let isAuthorized = false;

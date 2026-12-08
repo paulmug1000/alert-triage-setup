@@ -34,14 +34,16 @@ export default async function handler(req, res) {
   }
 
   if (req.method === "GET") {
-    const { clientName, masterSheetId } = req.query;
-    if (!clientName) {
-      return res.status(400).json({ success: false, error: "Missing required clientName parameter." });
+    const reqClientId = String(req.query.clientId || "").trim();
+    let { clientName = "", masterSheetId = "" } = req.query;
+    if (!reqClientId && !clientName) {
+      return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
     }
 
     try {
       const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
       const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+        clientId: reqClientId,
         clientName,
         masterSheetId: masterSheetId || "",
         sheets,
@@ -49,6 +51,8 @@ export default async function handler(req, res) {
       if (!bindAuth.authorized) {
         return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
       }
+      clientName = bindAuth.clientName || clientName;
+      masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
     } catch (_) {
       return res.status(403).json({ success: false, error: "Access denied to this client." });
     }
@@ -91,9 +95,10 @@ export default async function handler(req, res) {
     if (isReadOnlySession(sessionUser)) {
       return res.status(403).json({ success: false, error: "Read-only session cannot modify setup configuration." });
     }
-    const {
-      clientName,
-      masterSheetId,
+    let {
+      clientId: reqClientId = "",
+      clientName = "",
+      masterSheetId = "",
       setupMode,
       pulseLive,
       requestConnections,
@@ -102,13 +107,14 @@ export default async function handler(req, res) {
       crmDrives
     } = req.body || {};
 
-    if (!clientName) {
-      return res.status(400).json({ success: false, error: "Missing required clientName parameter." });
+    if (!String(reqClientId || "").trim() && !clientName) {
+      return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
     }
 
     try {
       const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
       const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+        clientId: reqClientId,
         clientName,
         masterSheetId: masterSheetId || "",
         sheets,
@@ -116,6 +122,8 @@ export default async function handler(req, res) {
       if (!bindAuth.authorized) {
         return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to modify this client." });
       }
+      clientName = bindAuth.clientName || clientName;
+      masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
     } catch (_) {
       return res.status(403).json({ success: false, error: "Access denied to modify this client." });
     }

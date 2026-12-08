@@ -49,12 +49,13 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many tenant updates. Please retry shortly." });
   }
 
-  const { clientKey, masterSheetId: rawMasterSheetId, tool = "xero", tenantId, tenantName } = req.body || {};
+  const { clientId: rawClientId = "", clientKey, masterSheetId: rawMasterSheetId, tool = "xero", tenantId, tenantName } = req.body || {};
+  const reqClientId = String(rawClientId || "").trim();
   const unwrappedMaster = rawMasterSheetId ? unwrapSheetId(String(rawMasterSheetId).trim()) : "";
-  const masterSheetId = unwrappedMaster ? (extractSheetIdFromUrl(unwrappedMaster) || unwrappedMaster) : "";
+  let masterSheetId = unwrappedMaster ? (extractSheetIdFromUrl(unwrappedMaster) || unwrappedMaster) : "";
 
-  if (!clientKey && !masterSheetId) {
-    return res.status(400).json({ success: false, error: "Missing clientKey or masterSheetId parameter." });
+  if (!reqClientId && !clientKey && !masterSheetId) {
+    return res.status(400).json({ success: false, error: "Missing clientId, clientKey or masterSheetId parameter." });
   }
 
   const cleanTenantId = String(tenantId || "").trim();
@@ -72,9 +73,10 @@ export default async function handler(req, res) {
       const sheets = await getSheetsClient();
       resolvedClientKey = (await resolveClientNameBySheetId(sheets, masterSheetId)) || "";
     }
-    if (sessionUser && masterSheetId) {
+    if (sessionUser && (reqClientId || masterSheetId)) {
       const sheets = await getSheetsClient();
       const bindCheck = await assertSetupClientSheetBinding(sessionUser, {
+        clientId: reqClientId,
         clientName: resolvedClientKey,
         masterSheetId,
         sheets,
@@ -83,6 +85,7 @@ export default async function handler(req, res) {
         return res.status(bindCheck.status || 403).json({ success: false, error: bindCheck.error || "Access denied to this client." });
       }
       if (bindCheck.clientName) resolvedClientKey = bindCheck.clientName;
+      if (!masterSheetId && bindCheck.masterSheetId) masterSheetId = bindCheck.masterSheetId;
     }
     if (sessionUser && !sessionUser.isAdmin && (!resolvedClientKey || !isUserAuthorizedForClient(sessionUser, resolvedClientKey))) {
       return res.status(403).json({ success: false, error: "Access denied to this client." });

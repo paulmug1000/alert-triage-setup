@@ -136,7 +136,7 @@ test("FE-P-M1..M6 & FE-P-L2: Wave 3 Pulse Portal contracts hold", () => {
   const portalIdx = readRel("pages/portal/index.jsx");
   assert.match(portalIdx, /blockedBySetupGate/);
   assert.match(portalIdx, /isEditingInput \|\| hasOpenDialog/);
-  assert.match(portalIdx, /key=\{selectedClient\?\.clientSheetId \|\| "dashboard"\}/);
+  assert.match(portalIdx, /key=\{selectedClient\?\.clientId \|\| "dashboard"\}/);
   assert.match(portalIdx, /hasCash && \(/);
   assert.match(portalIdx, /hasBudget && \(/);
 

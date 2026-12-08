@@ -1,9 +1,9 @@
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, isUserAuthorizedForClient } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
-import { installSheetIdBoundary, unwrapSheetId } from "../../../services/sheetTokenService.js";
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 
 export default async function handler(req, res) {
@@ -24,29 +24,28 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
   }
 
-  const { clientName, clientSheetId, action = "PORTAL_ENTERED" } = req.body || {};
+  const { clientId = "", clientName, clientSheetId, action = "PORTAL_ENTERED" } = req.body || {};
 
-  if (!clientName && !clientSheetId) {
-    return res.status(400).json({ success: false, error: "clientName or clientSheetId is required" });
+  if (!clientName && !clientSheetId && !clientId) {
+    return res.status(400).json({ success: false, error: "clientId or clientName is required" });
   }
 
   try {
     const sheets = await getSheetsClient();
-    const cleanSheetId = clientSheetId ? unwrapSheetId(clientSheetId) : "";
-
-    let targetClient = (clientName || "").trim();
-    if (cleanSheetId) {
-      const auth = await verifyUserAuthorizedForSheet(sessionUser, cleanSheetId, clientName, sheets);
-      if (!auth.authorized) {
-        return res.status(auth.status || 403).json({
-          success: false,
-          error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
-        });
-      }
-      targetClient = auth.clientName || targetClient;
-    } else if (!isUserAuthorizedForClient(sessionUser, targetClient)) {
-      return res.status(403).json({ success: false, error: "Forbidden: Not authorized for this client" });
+    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId,
+      clientSheetId,
+      clientName,
+      sheets,
+    });
+    if (!auth.authorized) {
+      return res.status(auth.status || 403).json({
+        success: false,
+        error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
+      });
     }
+    const targetClient = auth.clientName || String(clientName || "").trim();
+    const cleanSheetId = auth.clientSheetId || "";
     const liveGate = await assertClientPortalLive(sessionUser, targetClient, res);
     if (!liveGate.allowed) return;
     const clientIp = getTrustedClientIp(req);

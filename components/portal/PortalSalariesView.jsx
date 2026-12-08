@@ -157,7 +157,7 @@ function isDelPctValid(val) {
 
 export default function PortalSalariesView({
   clientName,
-  clientSheetId,
+  clientId,
   data,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,
@@ -188,8 +188,8 @@ export default function PortalSalariesView({
 
   // Edit mode states
   const [isEditing, setIsEditing] = useState(false);
-  const [editValues, setEditValues] = useState({}); // { [sheetRow]: string[] (9 cols) }
-  const [optimisticRows, setOptimisticRows] = useState({}); // { [sheetRow]: string[] }
+  const [editValues, setEditValues] = useState({}); // { [empKey]: string[] (9 cols) }
+  const [optimisticRows, setOptimisticRows] = useState({}); // { [empKey]: string[] }
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
   const { openNotes, openAllNotes, getEntitySummary } = usePulseNotes();
@@ -199,7 +199,7 @@ export default function PortalSalariesView({
     setOptimisticRows({});
   }, [salariesData]);
 
-  // Headers: 9 columns from sheet or standard defaults
+  // Headers: 9 columns from salaries payload or standard defaults
   const headers = useMemo(() => {
     if (salariesData?.headers && salariesData.headers.length >= 8) {
       return salariesData.headers.slice(0, 9);
@@ -217,71 +217,38 @@ export default function PortalSalariesView({
     ];
   }, [salariesData]);
 
-  // Parse all employees from rawRows with sheet row numbers
+  // Parse all employees from semantic staff records keyed by employeeUuid / id / name
   const allEmployees = useMemo(() => {
-    if (salariesData?.rawRows && salariesData.rawRows.length > 3) {
-      const list = [];
-      for (let idx = 3; idx < salariesData.rawRows.length; idx++) {
-        const r = salariesData.rawRows[idx];
-        if (!r) continue;
-        const name = String(r[0] || "").trim();
-        if (!name || name.toLowerCase() === "hide") continue;
+    if (Array.isArray(salariesData?.staff) && salariesData.staff.length > 0) {
+      return salariesData.staff
+        .filter((s) => {
+          const nm = String(s?.name || "").trim();
+          return nm && nm.toLowerCase() !== "hide";
+        })
+        .map((s, idx) => {
+          const empKey = String(s.employeeUuid || s.id || s.name || `emp-${idx}`);
+          const opt = optimisticRows[empKey];
+          const salaryNum = typeof s.fteSalary === "number" ? s.fteSalary : parseMoney(s.fteSalary, thousandsSeparator);
+          const normalizedSalary = formatMoney(salaryNum, 0, currencySymbol, thousandsSeparator);
 
-        const sheetRow = idx + 1;
-        const opt = optimisticRows[sheetRow];
-
-        const rawSalary = opt ? opt[2] : r[2];
-        const salaryNum = parseMoney(rawSalary, thousandsSeparator);
-        const normalizedSalary = formatMoney(salaryNum, 0, currencySymbol, thousandsSeparator);
-
-        const cells = [
-          opt ? opt[0] : String(r[0] || "").trim(),
-          opt ? opt[1] : String(r[1] || "").trim(),
-          normalizedSalary,
-          opt ? opt[3] : String(r[3] || "1.00").trim(),
-          opt ? opt[4] : formatToDMmmYy(r[4]),
-          opt ? opt[5] : formatToDMmmYy(r[5]),
-          opt ? opt[6] : String(r[6] || "0%").trim(),
-          opt ? opt[7] : String(r[7] || "No").trim(),
-          opt ? opt[8] : String(r[8] || "No").trim(),
-        ];
-
-        const isFormer = isFormerEmployee(cells[5]);
-
-        list.push({
-          sheetRow,
-          cells,
-          isFormer,
+          const cells = [
+            opt ? opt[0] : s.name || "",
+            opt ? opt[1] : s.role || "",
+            opt ? opt[2] : normalizedSalary,
+            opt ? opt[3] : String(s.fte || "1.00").trim(),
+            opt ? opt[4] : formatToDMmmYy(s.startDate),
+            opt ? opt[5] : formatToDMmmYy(s.endDate),
+            opt ? opt[6] : String(s.deliveryPct || "0%").trim(),
+            opt ? opt[7] : String(s.studentLoan || "No").trim(),
+            opt ? opt[8] : String(s.pension || s.pensionPct || "No").trim(),
+          ];
+          return {
+            empKey,
+            employeeUuid: s.employeeUuid || null,
+            cells,
+            isFormer: isFormerEmployee(cells[5]),
+          };
         });
-      }
-      return list;
-    }
-
-    // Fallback if staff list available
-    if (salariesData?.staff && salariesData.staff.length > 0) {
-      return salariesData.staff.map((s, idx) => {
-        const sheetRow = s.rowNumber || 4 + idx;
-        const opt = optimisticRows[sheetRow];
-        const salaryNum = typeof s.fteSalary === "number" ? s.fteSalary : parseMoney(s.fteSalary, thousandsSeparator);
-        const normalizedSalary = formatMoney(salaryNum, 0, currencySymbol, thousandsSeparator);
-
-        const cells = [
-          opt ? opt[0] : s.name || "",
-          opt ? opt[1] : s.role || "",
-          opt ? opt[2] : normalizedSalary,
-          opt ? opt[3] : s.fte || "1.00",
-          opt ? opt[4] : formatToDMmmYy(s.startDate),
-          opt ? opt[5] : formatToDMmmYy(s.endDate),
-          opt ? opt[6] : s.deliveryPct || "0%",
-          opt ? opt[7] : "No",
-          opt ? opt[8] : s.pensionPct || "No",
-        ];
-        return {
-          sheetRow,
-          cells,
-          isFormer: isFormerEmployee(cells[5]),
-        };
-      });
     }
 
     return [];
@@ -314,7 +281,7 @@ export default function PortalSalariesView({
       // Ensure St loan and Pension are Yes/No
       copy[7] = String(copy[7] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
       copy[8] = String(copy[8] || "").toLowerCase().startsWith("y") ? "Yes" : "No";
-      initial[emp.sheetRow] = copy;
+      initial[emp.empKey] = copy;
     });
     setEditValues(initial);
     setIsEditing(true);
@@ -327,14 +294,14 @@ export default function PortalSalariesView({
     setSaveError(null);
   };
 
-  const handleCellChange = (sheetRow, colIdx, val) => {
+  const handleCellChange = (empKey, colIdx, val) => {
     if (isReadOnly) return;
     setEditValues((prev) => {
-      const current = prev[sheetRow] ? [...prev[sheetRow]] : new Array(9).fill("");
+      const current = prev[empKey] ? [...prev[empKey]] : new Array(9).fill("");
       current[colIdx] = val;
       return {
         ...prev,
-        [sheetRow]: current,
+        [empKey]: current,
       };
     });
   };
@@ -347,7 +314,7 @@ export default function PortalSalariesView({
     try {
       // Validate all changed rows: Del % must be between 0 and 100
       for (const emp of allEmployees) {
-        const edits = editValues[emp.sheetRow];
+        const edits = editValues[emp.empKey];
         if (edits) {
           const delVal = edits[6];
           if (!isDelPctValid(delVal)) {
@@ -359,10 +326,10 @@ export default function PortalSalariesView({
         }
       }
 
-      const updates = [];
+      const entityWrites = [];
 
       allEmployees.forEach((emp) => {
-        const edits = editValues[emp.sheetRow];
+        const edits = editValues[emp.empKey];
         if (!edits) return;
 
         // Normalize Del % to have % suffix
@@ -391,22 +358,32 @@ export default function PortalSalariesView({
         );
 
         if (hasChanged) {
-          updates.push({
-            range: `Salaries!A${emp.sheetRow}:I${emp.sheetRow}`,
-            values: [preparedEdits],
+          entityWrites.push({
+            employeeUuid: emp.employeeUuid || null,
+            employeeData: {
+              name: preparedEdits[0],
+              role: preparedEdits[1],
+              fteSalary: preparedEdits[2],
+              fte: preparedEdits[3],
+              startDate: preparedEdits[4],
+              endDate: preparedEdits[5],
+              deliveryPct: preparedEdits[6],
+              studentLoan: preparedEdits[7],
+              pension: preparedEdits[8],
+            },
           });
         }
       });
 
-      if (updates.length > 0) {
+      if (entityWrites.length > 0) {
         const res = await fetch("/api/portal/save-table-data", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            clientSheetId,
+            clientId,
             clientName,
-            sheetName: "Salaries",
-            updates,
+            section: "salaries",
+            entityWrites,
           }),
         });
 
@@ -438,7 +415,7 @@ export default function PortalSalariesView({
 
     const header = headers || [];
     const rowsData = displayedEmployees.map((emp) => {
-      const currentCells = isEditing ? editValues[emp.sheetRow] || emp.cells : emp.cells;
+      const currentCells = isEditing ? editValues[emp.empKey] || emp.cells : emp.cells;
       return currentCells.map((c, cIdx) => {
         if (cIdx === 2) {
           const num = parseMoney(c, thousandsSeparator);
@@ -769,12 +746,12 @@ export default function PortalSalariesView({
                 </tr>
               ) : (
                 displayedEmployees.map((emp, rIdx) => {
-                  const currentCells = isEditing ? editValues[emp.sheetRow] || emp.cells : emp.cells;
+                  const currentCells = isEditing ? editValues[emp.empKey] || emp.cells : emp.cells;
                   const isFormer = emp.isFormer;
 
                   return (
                     <tr
-                      key={emp.sheetRow}
+                      key={emp.empKey}
                       className="pulse-note-row"
                       style={{
                         borderBottom: "1px solid #f1f5f9",
@@ -839,7 +816,7 @@ export default function PortalSalariesView({
                                   <DateInput
                                     outputFormat="sheet"
                                     value={cellVal || ""}
-                                    onChange={(e) => handleCellChange(emp.sheetRow, cIdx, e.target.value)}
+                                    onChange={(e) => handleCellChange(emp.empKey, cIdx, e.target.value)}
                                     title={cellVal ? formatToDMmmYy(cellVal) : "Select date"}
                                     style={{
                                       ...inlineInputStyle,
@@ -859,7 +836,7 @@ export default function PortalSalariesView({
                                 // St loan? & Pens? simple Yes/No drop-down boxes
                                 <select
                                   value={String(cellVal || "").toLowerCase().startsWith("y") ? "Yes" : "No"}
-                                  onChange={(e) => handleCellChange(emp.sheetRow, cIdx, e.target.value)}
+                                  onChange={(e) => handleCellChange(emp.empKey, cIdx, e.target.value)}
                                   style={{
                                     ...inlineInputStyle,
                                     padding: "3px 4px",
@@ -880,7 +857,7 @@ export default function PortalSalariesView({
                                       ? formatMoney(parseMoney(cellVal, thousandsSeparator), 0, currencySymbol, thousandsSeparator)
                                       : cellVal
                                   }
-                                  onChange={(e) => handleCellChange(emp.sheetRow, cIdx, e.target.value)}
+                                  onChange={(e) => handleCellChange(emp.empKey, cIdx, e.target.value)}
                                   placeholder={isDelCol ? "e.g. 100%" : ""}
                                   style={{
                                     ...inlineInputStyle,

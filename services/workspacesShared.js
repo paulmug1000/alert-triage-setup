@@ -134,18 +134,23 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
   let servedFromMemoryCache = false;
 
   if (!effectiveBypass && _allClientsMemoryCache && (now - _allClientsCachedAt < 600000)) {
-    clientsArray = _allClientsMemoryCache.clientsArray;
-    clientsObj = _allClientsMemoryCache.clientsObj;
-    servedFromMemoryCache = true;
+    const cachedArr = _allClientsMemoryCache.clientsArray;
+    if (Array.isArray(cachedArr) && cachedArr.every((c) => Boolean(c?.clientId))) {
+      clientsArray = cachedArr;
+      clientsObj = _allClientsMemoryCache.clientsObj;
+      servedFromMemoryCache = true;
+    }
   } else if (!effectiveBypass && redisClient?.isOpen) {
     try {
       const cached = await redisClient.get(cacheKey);
       if (cached) {
         const parsed = JSON.parse(cached);
-        clientsArray = parsed.clientsArray;
-        clientsObj = parsed.clientsObj;
-        _allClientsMemoryCache = { clientsArray, clientsObj };
-        _allClientsCachedAt = now;
+        if (Array.isArray(parsed?.clientsArray) && parsed.clientsArray.every((c) => Boolean(c?.clientId))) {
+          clientsArray = parsed.clientsArray;
+          clientsObj = parsed.clientsObj;
+          _allClientsMemoryCache = { clientsArray, clientsObj };
+          _allClientsCachedAt = now;
+        }
       }
     } catch (e) {
       console.warn("⚠️ Redis get all clients cache error:", e.message);
@@ -210,6 +215,7 @@ export async function getAllClients(sheets, sessionUser = { isAdmin: true }, byp
             const directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
             const hasAccountingIntegration = ["xero", "quickbooks", "qb"].some(t => String(accountingTool).toLowerCase().includes(t));
             const item = {
+              clientId: c.id,
               clientName,
               normalizedKey: normKey,
               clientSheetId,

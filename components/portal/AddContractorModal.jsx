@@ -4,7 +4,7 @@ import Spinner from "../Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
-export default function AddContractorModal({ clientSheetId, clientName, onClose, onSuccess }) {
+export default function AddContractorModal({ clientId, clientName, onClose, onSuccess }) {
   const [name, setName] = useState("");
   const [vat, setVat] = useState("Yes");
   const [invoiceTiming, setInvoiceTiming] = useState("Curr"); // 'Curr' | 'Next'
@@ -30,7 +30,7 @@ export default function AddContractorModal({ clientSheetId, clientName, onClose,
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          clientSheetId,
+          clientId,
           clientName,
           section: "contractor",
           name: name.trim(),

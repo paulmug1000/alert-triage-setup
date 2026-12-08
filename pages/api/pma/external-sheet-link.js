@@ -7,8 +7,8 @@
 
 import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
-import { verifyUserAuthorizedForSheet, isReadOnlySession } from "../../../services/userPermissions.js";
-import { installSheetIdBoundary, unwrapSheetId } from "../../../services/sheetTokenService.js";
+import { resolveAuthorizedApiTenant, isReadOnlySession } from "../../../services/userPermissions.js";
+import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import { logPmaActivity } from "../../../services/pmaLogger.js";
@@ -55,36 +55,31 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Invalid action." });
   }
 
+  const reqClientId = String(body.clientId || "").trim();
   const clientName = String(body.clientName || "").trim();
   const rawClientSheetId = String(body.clientSheetId || "").trim();
   const rawMasterSheetId = String(body.masterSheetId || "").trim();
-  const clientSheetId = rawClientSheetId ? unwrapSheetId(rawClientSheetId) : "";
-  const masterSheetId = rawMasterSheetId ? unwrapSheetId(rawMasterSheetId) : "";
-  if (clientSheetId === "__INVALID_WS_TOKEN__" || masterSheetId === "__INVALID_WS_TOKEN__") {
-    return res.status(400).json({ success: false, error: "Invalid workspace token." });
-  }
-  if (!clientSheetId && !clientName) {
+  if (!reqClientId && !rawClientSheetId && !clientName) {
     return res.status(400).json({ success: false, error: "Missing client identifier." });
   }
 
   const sheets = await getSheetsClient();
   const isSysAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
-  const bindAuth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId || masterSheetId, clientName, sheets);
+  const bindAuth = await resolveAuthorizedApiTenant(sessionUser, {
+    clientId: reqClientId,
+    clientSheetId: rawClientSheetId,
+    masterSheetId: rawMasterSheetId,
+    clientName,
+    sheets,
+  });
   if (!bindAuth.authorized) {
     return res.status(bindAuth.status || 403).json({
       success: false,
       error: isSysAdmin ? (bindAuth.error || "Forbidden: Access denied to this client.") : "Forbidden: Access denied to this client.",
     });
   }
-  if (masterSheetId && clientSheetId) {
-    const masterAuth = await verifyUserAuthorizedForSheet(sessionUser, masterSheetId, bindAuth.clientName || clientName, sheets);
-    if (!masterAuth.authorized) {
-      return res.status(masterAuth.status || 403).json({
-        success: false,
-        error: isSysAdmin ? (masterAuth.error || "Forbidden: Mismatched master workspace.") : "Forbidden: Mismatched workspace.",
-      });
-    }
-  }
+  const clientSheetId = bindAuth.clientSheetId;
+  const masterSheetId = bindAuth.masterSheetId;
 
   const resolvedClientName = bindAuth.clientName || clientName;
   const ctx = await resolveSupabaseSheetContext({

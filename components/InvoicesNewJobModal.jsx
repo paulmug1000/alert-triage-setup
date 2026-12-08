@@ -103,13 +103,14 @@ export default function InvoicesNewJobModal({
     }
     let isMounted = true;
     const fetchDefaultDays = async () => {
-      if (!invoicesClient?.clientSheetId && !invoicesClient?.masterSheetId) return;
+      if (!invoicesClient?.clientId && !invoicesClient?.clientSheetId && !invoicesClient?.masterSheetId) return;
       try {
         const res = await fetch("/api/triage", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "get_default_days_to_pay",
+            ...(invoicesClient?.clientId ? { clientId: invoicesClient.clientId } : {}),
             clientSheetId: invoicesClient?.clientSheetId,
             masterSheetId: invoicesClient?.masterSheetId,
             clientName: invoicesClient?.clientName || invoicesClient?.name || "",
@@ -169,6 +170,7 @@ export default function InvoicesNewJobModal({
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...(surface === "portal" ? {} : { action: "create_job_from_invoice" }),
+          ...(invoicesClient?.clientId ? { clientId: invoicesClient.clientId } : {}),
           clientSheetId: invoicesClient?.clientSheetId,
           masterSheetId: invoicesClient?.masterSheetId,
           clientName: invoicesClient?.clientName || invoicesClient?.name || "",

@@ -35,9 +35,9 @@ export default async function handler(req, res) {
 
   // 2. GET Request: Fetch Expenses
   if (req.method === "GET") {
-    let { clientName, clientSheetId, bypassCache } = req.query;
+    let { clientId = "", clientName, clientSheetId, bypassCache } = req.query;
 
-    if (!clientSheetId && clientName) {
+    if (!clientId && !clientSheetId && clientName) {
       try {
         const all = await getClients();
         const match = all.find((c) => c.clientName?.toLowerCase() === clientName.toLowerCase().trim());
@@ -47,15 +47,16 @@ export default async function handler(req, res) {
       }
     }
 
-    if (!clientSheetId) {
+    if (!clientId && !clientSheetId) {
       return res.status(400).json({
         success: false,
-        error: "Missing required clientSheetId parameter.",
+        error: "Missing required clientId or clientSheetId parameter.",
       });
     }
 
     const sheets = await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
       clientName,
       clientSheetId,
       sheets,
@@ -67,6 +68,13 @@ export default async function handler(req, res) {
       });
     }
     clientName = bindAuth.clientName || clientName;
+    clientSheetId = clientSheetId || bindAuth.clientSheetId;
+    if (!clientSheetId) {
+      return res.status(400).json({
+        success: false,
+        error: "Missing required clientSheetId parameter.",
+      });
+    }
 
     try {
       const mode = String(req.query.mode || "").trim().toLowerCase();
@@ -132,6 +140,7 @@ export default async function handler(req, res) {
     }
     let {
       action,
+      clientId = "",
       clientName,
       clientSheetId,
       sheetRow,
@@ -142,7 +151,7 @@ export default async function handler(req, res) {
       monthlyAmounts,
     } = req.body || {};
 
-    if (!clientSheetId && clientName) {
+    if (!clientId && !clientSheetId && clientName) {
       try {
         const all = await getClients();
         const match = all.find((c) => c.clientName?.toLowerCase() === clientName.toLowerCase().trim());
@@ -152,12 +161,13 @@ export default async function handler(req, res) {
       }
     }
 
-    if (!clientSheetId) {
-      return res.status(400).json({ success: false, error: "Missing required clientSheetId." });
+    if (!clientId && !clientSheetId) {
+      return res.status(400).json({ success: false, error: "Missing required clientId or clientSheetId." });
     }
 
     const sheets = await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
       clientName,
       clientSheetId,
       sheets,
@@ -169,6 +179,10 @@ export default async function handler(req, res) {
       });
     }
     clientName = bindAuth.clientName || clientName;
+    clientSheetId = clientSheetId || bindAuth.clientSheetId;
+    if (!clientSheetId) {
+      return res.status(400).json({ success: false, error: "Missing required clientSheetId." });
+    }
 
     try {
       const outgoingItemUuid = req.body?.outgoingItemUuid || null;

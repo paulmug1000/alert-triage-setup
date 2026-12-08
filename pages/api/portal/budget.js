@@ -1,10 +1,11 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
-import { getSheetsClient, withRetry, getSheetTitles, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, unwrapSheetId, canViewSalariesAndDividends } from "../../../services/userPermissions.js";
+import { getSheetsClient, withRetry, getSheetTitles } from "../../../services/sheetsClient.js";
+import { resolveAuthorizedApiTenant, canViewSalariesAndDividends } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { getBudgetLineSemanticMeta, BUDGET_PAYROLL_DIVIDEND_METRIC_KEYS } from "../../../utils/budgetRowKeys.js";
 import { hasNBToFindInBudget } from "../../../services/deepDiveHelper.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import {
@@ -299,8 +300,11 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       }
       const actualTotalVal = String(actualsDisp[r]?.[totalColIdx] || "£0").trim();
 
+      const budMeta = getBudgetLineSemanticMeta(r + 1, rowLabel);
       rows.push({
         rowIndex: r + 1,
+        metricKey: budMeta.metricKey,
+        sensitivity: budMeta.sensitivity,
         budgetItemUuid: budgetUuidByRow.get(r + 1) || null,
         label: rowLabel,
         values: rowValues,
@@ -360,26 +364,32 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
+  const rawClientId = String(req.query.clientId || req.body?.clientId || "").trim();
   const rawClientSheetId = String(req.query.clientSheetId || req.body?.clientSheetId || "").trim();
   const clientName = String(req.query.clientName || req.body?.clientName || "").trim();
   const bypassCache = req.query.bypassCache === "true" || req.body?.bypassCache === true;
   const isAutoRefresh = req.query.autoRefresh === "true" || req.body?.autoRefresh === true;
 
-  if (!rawClientSheetId) {
-    return res.status(400).json({ success: false, error: "clientSheetId is required" });
+  if (!rawClientId && !rawClientSheetId) {
+    return res.status(400).json({ success: false, error: "clientId is required" });
   }
 
-  const clientSheetId = unwrapSheetId(extractSheetIdFromUrl(rawClientSheetId) || rawClientSheetId);
-  if (!clientSheetId || clientSheetId === "__INVALID_WS_TOKEN__") {
-    return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
-  }
-
-  // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity (Supabase-first, zero-Sheets in pure_relational)
+  // Universal Fail-Closed Authorization Guard: binds clientId / sheetId to tenant identity
   let sheets = null;
-  let auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  let auth = await resolveAuthorizedApiTenant(sessionUser, {
+    clientId: rawClientId,
+    clientSheetId: rawClientSheetId,
+    clientName,
+    sheets,
+  });
   if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
     sheets = await getSheetsClient();
-    auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+    auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: rawClientId,
+      clientSheetId: rawClientSheetId,
+      clientName,
+      sheets,
+    });
   }
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
@@ -387,6 +397,7 @@ export default async function handler(req, res) {
       error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
     });
   }
+  const clientSheetId = auth.clientSheetId;
   const liveGate = await assertClientPortalLive(sessionUser, auth.clientName || clientName, res);
   if (!liveGate.allowed) return;
 
@@ -428,6 +439,12 @@ export default async function handler(req, res) {
 
     const SENSITIVE_BUDGET_RE =
       /dividend|director|salar|wages|remuneration|paye|\bnic\b|pension|payroll|net\s*pay|staff\s*cost|staff\s*ratio|retained\s*profit/i;
+    const isRestrictedBudgetRow = (r) =>
+      Boolean(
+        r?.sensitivity === "payroll_or_dividends" ||
+        BUDGET_PAYROLL_DIVIDEND_METRIC_KEYS.has(r?.metricKey) ||
+        SENSITIVE_BUDGET_RE.test(String(r?.label || ""))
+      );
     const isSenior = !canViewSalariesAndDividends(sessionUser);
     let responseData = result.data;
     if (!sessionUser?.isAdmin && responseData && typeof responseData === "object") {
@@ -438,7 +455,7 @@ export default async function handler(req, res) {
           responseData.years = responseData.years.map((yr) => ({
             ...yr,
             rows: Array.isArray(yr.rows)
-              ? yr.rows.filter((r) => !SENSITIVE_BUDGET_RE.test(String(r?.label || "")))
+              ? yr.rows.filter((r) => !isRestrictedBudgetRow(r))
               : yr.rows,
           }));
         }

@@ -49,14 +49,15 @@ export default async function handler(req, res) {
   const isSysAdmin = Boolean(sessionUser.isAdmin && !isReadOnlySession(sessionUser));
 
   if (req.method === "GET") {
-    let { clientName, clientSheetId } = req.query || {};
-    if (!clientSheetId && clientName) {
+    let { clientId = "", clientName, clientSheetId } = req.query || {};
+    if (!clientId && !clientSheetId && clientName) {
       try {
         const ctx = await resolveSupabaseSheetContext({ clientName });
         if (ctx?.clientSheetId) clientSheetId = ctx.clientSheetId;
       } catch { }
     }
     const binding = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
       clientName: clientName || "",
       clientSheetId: clientSheetId || "",
     });
@@ -101,9 +102,9 @@ export default async function handler(req, res) {
     }
 
     const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
-    let { clientName = "", clientSheetId = "", action = "preview_rollover", deltaYears = 1, dryRun = true } = body;
+    let { clientId = "", clientName = "", clientSheetId = "", action = "preview_rollover", deltaYears = 1, dryRun = true } = body;
 
-    if (!clientSheetId && clientName) {
+    if (!clientId && !clientSheetId && clientName) {
       try {
         const ctx = await resolveSupabaseSheetContext({ clientName });
         if (ctx?.clientSheetId) clientSheetId = ctx.clientSheetId;
@@ -111,6 +112,7 @@ export default async function handler(req, res) {
     }
 
     const binding = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
       clientName,
       clientSheetId,
     });

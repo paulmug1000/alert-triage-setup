@@ -528,7 +528,7 @@ test("Cat46: admin-only setting persistence & security boundaries", async () => 
   const portalEndpointSrc = fs.readFileSync(path.join(ROOT, "pages/api/portal/lead-source-analysis.js"), "utf8");
   assert.match(portalEndpointSrc, /resolveLiveSessionUser/);
   assert.match(portalEndpointSrc, /assertTrustedOrigin/);
-  assert.match(portalEndpointSrc, /verifyUserAuthorizedForSheet/);
+  assert.match(portalEndpointSrc, /resolveAuthorizedApiTenant|verifyUserAuthorizedForSheet/);
   assert.match(portalEndpointSrc, /assertClientPortalLive/);
   assert.match(portalEndpointSrc, /res\.status\(403\)/);
   assert.match(portalEndpointSrc, /schemaVersion === 2/);

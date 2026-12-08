@@ -2,7 +2,7 @@ import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
-import { getCanonicalAcSheetId } from "../../../services/userPermissions.js";
+import { getCanonicalAcSheetId, resolveClientById, isUuidString } from "../../../services/userPermissions.js";
 import { logPmaActivity } from "../../../services/pmaLogger.js";
 import { invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { checkAndNotifyClientParity } from "../../../services/dailyAlertsNotifier.js";
@@ -242,6 +242,22 @@ export default async function handler(req, res) {
   }
 
   try {
+    const reqClientId = String(req.query?.clientId || req.body?.clientId || "").trim();
+    if (reqClientId && isUuidString(reqClientId)) {
+      const byId = await resolveClientById(reqClientId).catch(() => null);
+      if (byId?.clientName) {
+        if (req.query && typeof req.query === "object") {
+          if (!req.query.clientName) req.query.clientName = byId.clientName;
+          if (!req.query.clientSheetId && byId.clientSheetId) req.query.clientSheetId = byId.clientSheetId;
+          if (!req.query.masterSheetId && byId.masterSheetId) req.query.masterSheetId = byId.masterSheetId;
+        }
+        if (req.body && typeof req.body === "object") {
+          if (!req.body.clientName) req.body.clientName = byId.clientName;
+          if (!req.body.clientSheetId && byId.clientSheetId) req.body.clientSheetId = byId.clientSheetId;
+          if (!req.body.masterSheetId && byId.masterSheetId) req.body.masterSheetId = byId.masterSheetId;
+        }
+      }
+    }
     if (req.method === "GET") {
       const targetClient = String(req.query?.clientName || "APPTEST").trim();
       const status = await getStage2Status(targetClient);

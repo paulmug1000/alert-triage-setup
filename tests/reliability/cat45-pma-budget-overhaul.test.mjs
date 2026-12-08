@@ -39,6 +39,16 @@ const { projectBudgetItemsToGrid, parseBudgetTabToItems } = await import(
 );
 const { healPoisonedSalaryRuleCellsForRow_ } = await import("../../services/budgetPmaService.js");
 const { buildClientHeaderYmLookups } = await import("../../services/phase8BridgeLayoutService.js");
+const {
+  BRIDGE_BIDIRECTIONAL_TABS,
+  BRIDGE_OUTBOUND_ONLY_TABS,
+  computeThreeWayTabMerge,
+} = await import("../../services/clientSheetBridgeService.js");
+const {
+  planOutboundTabProtectionRequests_,
+  PULSE_OUTBOUND_PROTECTION_PREFIX,
+  PULSE_SERVICE_ACCOUNT_EMAIL,
+} = await import("../../services/sheetBridge/sheetBridgeProtectionService.js");
 
 test("Cat45-1: budgetCalcHelper parses dates, formats d-Mmm-yy, rounds, and solves Making up CoS accurately", () => {
   assert.equal(formatBudgetDateDMmmYy("2026-04-01"), "1-Apr-26");
@@ -612,4 +622,125 @@ test("Cat45-7: salary rule Sheet Bridge formula projection, inbound guard, stack
     pmaSrc.includes("healPoisonedSalaryRuleCellsForRow_") && pmaSrc.includes("healedUpdates"),
     "budgetPmaService must self-heal previously poisoned rule overrides before recalculation"
   );
+});
+
+test("Cat45-8: Budget tab is outbound-only on Bridge, heals sheet drift outbound, and plans idempotent sheet protections", () => {
+  assert.ok(!BRIDGE_BIDIRECTIONAL_TABS.includes("Budget"), "Budget must not be bidirectional");
+  assert.deepEqual(
+    [...BRIDGE_OUTBOUND_ONLY_TABS].sort(),
+    ["Budget", "Delivered", "KeyInfo"],
+    "Outbound-only Bridge tabs must cover KeyInfo, Delivered, and Budget"
+  );
+
+  // 1) Accidental Sheet edit + note edit on Budget must NEVER sync inbound and must heal outbound to Supabase value
+  const baseGrid = Array.from({ length: 160 }, () => []);
+  const sheetGrid = Array.from({ length: 160 }, () => []);
+  const sheetForm = Array.from({ length: 160 }, () => []);
+  const supaGrid = Array.from({ length: 160 }, () => []);
+  const supaForm = Array.from({ length: 160 }, () => []);
+
+  baseGrid[150][6] = 500;
+  sheetGrid[150][6] = 99999; // accidental direct Sheet edit
+  supaGrid[150][6] = 500;
+
+  const mergeRes = computeThreeWayTabMerge({
+    tabName: "Budget",
+    baselineValues: baseGrid,
+    sheetValues: sheetGrid,
+    sheetFormulas: sheetForm,
+    supaValues: supaGrid,
+    supaFormulas: supaForm,
+    baselineNotes: {},
+    sheetNotes: { "150:6": "Accidental sheet note" },
+    supaNotes: {},
+    allowInbound: true,
+    directRelationalProjection: true,
+  });
+
+  assert.equal(mergeRes.inboundCellChanges.length, 0, "Outbound-only Budget ignores inbound cell edits");
+  assert.equal(mergeRes.inboundNoteChanges.length, 0, "Outbound-only Budget ignores inbound note edits");
+  assert.ok(
+    mergeRes.outboundCellChanges.some((c) => c.row0 === 150 && c.col0 === 6 && c.to === 500),
+    "Accidental Sheet value drift on Budget heals outbound back to Supabase value"
+  );
+  assert.ok(
+    mergeRes.outboundNoteChanges.some((n) => n.row0 === 150 && n.col0 === 6 && n.to === ""),
+    "Accidental Sheet note drift on Budget heals outbound back to Supabase"
+  );
+
+  // 2) Protection planner: existing hard protections on Budget & KeyInfo -> plans ONLY warningOnly overlays (idempotent)
+  const sheetsExistingHard = [
+    {
+      properties: { sheetId: 101, title: "Budget", gridProperties: { rowCount: 1139, columnCount: 67 } },
+      protectedRanges: [
+        {
+          protectedRangeId: 1,
+          warningOnly: false,
+          range: { sheetId: 101 },
+          editors: { users: [PULSE_SERVICE_ACCOUNT_EMAIL, "paul@gothrive.uk"] },
+        },
+      ],
+    },
+    {
+      properties: { sheetId: 102, title: "KeyInfo", gridProperties: { rowCount: 1012, columnCount: 52 } },
+      protectedRanges: [
+        {
+          protectedRangeId: 2,
+          warningOnly: false,
+          range: { sheetId: 102 },
+          editors: { users: [PULSE_SERVICE_ACCOUNT_EMAIL, "paul@gothrive.uk"] },
+        },
+      ],
+    },
+  ];
+
+  const planExisting = planOutboundTabProtectionRequests_(sheetsExistingHard);
+  assert.equal(planExisting.requests.length, 2, "Only missing warningOnly overlays planned for Budget and KeyInfo");
+  assert.ok(
+    planExisting.requests.every(
+      (r) =>
+        r.addProtectedRange.protectedRange.warningOnly === true &&
+        r.addProtectedRange.protectedRange.description.startsWith(PULSE_OUTBOUND_PROTECTION_PREFIX)
+    )
+  );
+
+  // Re-running after applying those warnings plans 0 requests
+  sheetsExistingHard[0].protectedRanges.push(planExisting.requests[0].addProtectedRange.protectedRange);
+  sheetsExistingHard[1].protectedRanges.push(planExisting.requests[1].addProtectedRange.protectedRange);
+  const planExistingAgain = planOutboundTabProtectionRequests_(sheetsExistingHard);
+  assert.equal(planExistingAgain.requests.length, 0, "Protection planner is 100% idempotent");
+
+  // 3) Delivered tab (BtB): plans hard sheet lock keeping A5 editable + warningOnly on D81, and is idempotent
+  const sheetsDelivered = [
+    {
+      properties: { sheetId: 201, title: "Delivered", gridProperties: { rowCount: 95, columnCount: 20 } },
+      protectedRanges: [],
+    },
+  ];
+  const planDel = planOutboundTabProtectionRequests_(sheetsDelivered);
+  assert.equal(planDel.requests.length, 2, "Delivered gets hard sheet lock (except A5) + warning on D81");
+  const hardDel = planDel.requests[0].addProtectedRange.protectedRange;
+  const warnDel = planDel.requests[1].addProtectedRange.protectedRange;
+  assert.equal(hardDel.warningOnly, false);
+  assert.deepEqual(hardDel.unprotectedRanges, [
+    { sheetId: 201, startRowIndex: 4, endRowIndex: 5, startColumnIndex: 0, endColumnIndex: 1 },
+  ]);
+  assert.equal(warnDel.warningOnly, true);
+  assert.deepEqual(warnDel.range, {
+    sheetId: 201,
+    startRowIndex: 80,
+    endRowIndex: 81,
+    startColumnIndex: 3,
+    endColumnIndex: 4,
+  });
+
+  sheetsDelivered[0].protectedRanges.push(hardDel, warnDel);
+  assert.equal(planOutboundTabProtectionRequests_(sheetsDelivered).requests.length, 0);
+
+  // 4) Completely unprotected Budget/KeyInfo adds both hard + warning protections
+  const planFresh = planOutboundTabProtectionRequests_([
+    { properties: { sheetId: 301, title: "Budget", gridProperties: { rowCount: 300, columnCount: 55 } }, protectedRanges: [] },
+    { properties: { sheetId: 302, title: "KeyInfo", gridProperties: { rowCount: 300, columnCount: 52 } }, protectedRanges: [] },
+  ]);
+  assert.equal(planFresh.requests.length, 4, "Unprotected Budget and KeyInfo each receive hard + warning protections");
 });

@@ -78,11 +78,11 @@ export default function BudgetView({
   const cleanStr = (s) => String(s || "").toLowerCase().replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
 
   // Year blocks: Year 1 = cols 6..17, Year 2 = 21..32, Year 3 = 36..47, Year 4+ = 6 + idx*15
-  const blkStart = 6 + selectedYearIdx * 15;
+  const yearMonthOffset = 6 + selectedYearIdx * 15;
   const maxYearIdx = Math.max(0, (data?.years?.length || 3) - 1);
 
-  const resolveRowIndex = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
-    let effectiveRowIdx = rawRowIdx;
+  const resolveLegacyRowPosition = (legacyIdx, fallbackLabel = "", excludeTerms = []) => {
+    let effectiveIdx = legacyIdx;
     const matchesRow = (r) => {
       const lbl = cleanStr(r?.[0]);
       if (!lbl) return false;
@@ -91,36 +91,40 @@ export default function BudgetView({
       if (cleanStr(fallbackLabel) === "total costs of sale" && lbl.includes("total cost of sales")) return true;
       return false;
     };
-    if (fallbackLabel && (!rawVals[rawRowIdx] || !matchesRow(rawVals[rawRowIdx]))) {
+    if (fallbackLabel && (!rawVals[legacyIdx] || !matchesRow(rawVals[legacyIdx]))) {
       const foundIdx = rawVals.findIndex((r) => matchesRow(r));
-      if (foundIdx !== -1) effectiveRowIdx = foundIdx;
+      if (foundIdx !== -1) effectiveIdx = foundIdx;
     }
-    return effectiveRowIdx;
+    return effectiveIdx;
   };
 
-  const findTypedBudgetRow = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
+  const findTypedBudgetRow = (metricKey, fallbackLabel = "", excludeTerms = []) => {
     const typedRows = data?.years?.[selectedYearIdx]?.rows;
     if (!Array.isArray(typedRows) || typedRows.length === 0) return null;
     const matchesTyped = (r) => {
       const lbl = cleanStr(r?.label);
       if (!lbl) return false;
       if (excludeTerms.some((term) => lbl.includes(cleanStr(term)))) return false;
-      if (!fallbackLabel) return Number(r?.rowIndex) === rawRowIdx + 1;
       if (lbl.includes(cleanStr(fallbackLabel))) return true;
       if (cleanStr(fallbackLabel) === "total costs of sale" && lbl.includes("total cost of sales")) return true;
       return false;
     };
-    const exactByRowIdx = typedRows.find((r) => Number(r?.rowIndex) === rawRowIdx + 1);
-    if (exactByRowIdx && (!fallbackLabel || matchesTyped(exactByRowIdx))) return exactByRowIdx;
+    if (metricKey) {
+      const exactByKey = typedRows.find((r) => r?.metricKey === metricKey);
+      if (exactByKey && (!fallbackLabel || matchesTyped(exactByKey) || exactByKey.metricKey === metricKey)) {
+        return exactByKey;
+      }
+    }
     if (fallbackLabel) {
       return typedRows.find((r) => matchesTyped(r)) || null;
     }
     return null;
   };
 
-  const isBudgetRowMasked = (rawRowIdx, fallbackLabel = "") => {
-    const typedRow = findTypedBudgetRow(rawRowIdx, fallbackLabel);
+  const isBudgetRowMasked = (metricKey, legacyIdx, fallbackLabel = "") => {
+    const typedRow = findTypedBudgetRow(metricKey, fallbackLabel);
     if (typedRow) {
+      if (typedRow.isRedacted) return true;
       for (let m = 0; m < 12; m++) {
         const rawCell = String(typedRow.values?.[m] ?? "").trim();
         const mathCell = typedRow.mathValues?.[m];
@@ -129,20 +133,20 @@ export default function BudgetView({
       }
       return true;
     }
-    const idx = resolveRowIndex(rawRowIdx, fallbackLabel);
+    const idx = resolveLegacyRowPosition(legacyIdx, fallbackLabel);
     const r = rawVals[idx];
     if (!r) return Boolean(isSenior);
     for (let m = 0; m < 12; m++) {
-      const rawCell = String(r?.[blkStart + m] ?? "").trim();
-      const mathCell = mathVals?.[idx]?.[blkStart + m];
+      const rawCell = String(r?.[yearMonthOffset + m] ?? "").trim();
+      const mathCell = mathVals?.[idx]?.[yearMonthOffset + m];
       const hasMath = typeof mathCell === "number" ? Number.isFinite(mathCell) : (String(mathCell ?? "").trim() !== "" && !isNaN(parseFloat(mathCell)));
       if ((rawCell !== "" && rawCell !== "—") || hasMath) return false;
     }
     return true;
   };
 
-  const getRowData = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
-    const typedRow = findTypedBudgetRow(rawRowIdx, fallbackLabel, excludeTerms);
+  const getRowData = (metricKey, legacyIdx, fallbackLabel = "", excludeTerms = []) => {
+    const typedRow = findTypedBudgetRow(metricKey, fallbackLabel, excludeTerms);
     if (typedRow) {
       const row = [];
       let total = 0;
@@ -155,14 +159,14 @@ export default function BudgetView({
       row.push(total);
       return row;
     }
-    const effectiveRowIdx = resolveRowIndex(rawRowIdx, fallbackLabel, excludeTerms);
-    if (effectiveRowIdx === null || !rawVals[effectiveRowIdx]) return new Array(13).fill(0);
+    const effectiveIdx = resolveLegacyRowPosition(legacyIdx, fallbackLabel, excludeTerms);
+    if (effectiveIdx === null || !rawVals[effectiveIdx]) return new Array(13).fill(0);
     const row = [];
     let total = 0;
     for (let m = 0; m < 12; m++) {
-      let val = parseFloat(mathVals?.[effectiveRowIdx]?.[blkStart + m]);
+      let val = parseFloat(mathVals?.[effectiveIdx]?.[yearMonthOffset + m]);
       if (isNaN(val)) {
-        val = parseMoney(rawVals?.[effectiveRowIdx]?.[blkStart + m], thousandsSeparator);
+        val = parseMoney(rawVals?.[effectiveIdx]?.[yearMonthOffset + m], thousandsSeparator);
       }
       row.push(val);
       total += val;
@@ -181,7 +185,9 @@ export default function BudgetView({
     return getMarginThresholdColor(label, numVal, allFYData?.thresholds || keyData?.thresholds || []);
   };
 
-  if (error && (!data || rawVals.length === 0)) {
+  const hasTypedBudget = Array.isArray(data?.years) && data.years.some((y) => Array.isArray(y?.rows) && y.rows.length > 0);
+
+  if (error && (!data || (!hasTypedBudget && rawVals.length === 0))) {
     return <PortalErrorCard title="Unable to load budget data" error={error} onRetry={onRefresh} />;
   }
 
@@ -208,33 +214,45 @@ export default function BudgetView({
     );
   }
 
-  if (!data || rawVals.length === 0) {
+  if (!data || (!hasTypedBudget && rawVals.length === 0)) {
     return <BudgetSkeleton />;
   }
 
-  // Row Extraction matching WebApp.html blueprint
-  const conf = getRowData(isRevMode ? 4 : 20);
-  const pipe = getRowData(isRevMode ? 5 : 21);
-  const nb = getRowData(isRevMode ? 6 : 22);
+  // Semantic row extraction matching relational & legacy budget metrics
+  const conf = getRowData(
+    isRevMode ? "confirmed_revenue" : "confirmed_income",
+    isRevMode ? 4 : 20,
+    isRevMode ? "confirmed revenue" : "confirmed income"
+  );
+  const pipe = getRowData(
+    isRevMode ? "pipeline_revenue" : "pipeline_income",
+    isRevMode ? 5 : 21,
+    isRevMode ? "pipeline revenue" : "pipeline income"
+  );
+  const nb = getRowData(
+    isRevMode ? "nb_to_find_revenue" : "nb_to_find_income",
+    isRevMode ? 6 : 22,
+    "new business to find"
+  );
 
   const hasPassThroughRow = isRevMode && directCostsMode === "Pass-through";
-  const staffDel = getRowData(28, "staff costs - delivery");
+  const staffDel = getRowData("staff_costs_delivery", 28, "staff costs - delivery");
   const dirCosts = hasPassThroughRow
-    ? getRowData(29, "pass-through costs")
+    ? getRowData("direct_costs_cos", 29, "pass-through costs")
     : new Array(13).fill(0);
-  const expDel = getRowData(hasPassThroughRow ? 30 : 29, "other expenses - delivery");
+  const expDel = getRowData("other_expenses_delivery", hasPassThroughRow ? 30 : 29, "other expenses - delivery");
 
-  const staffNonDel = getRowData(39, "staff costs - non-delivery");
-  const expNonDel = getRowData(40, "other expenses - non-delivery");
+  const staffNonDel = getRowData("staff_costs_non_delivery", 39, "staff costs - non-delivery");
+  const expNonDel = getRowData("other_expenses_non_delivery", 40, "other expenses - non-delivery");
 
-  const preTotalCoS = getRowData(32, "total costs of sale");
-  const preGp = getRowData(34, "gross profit", ["%", "margin"]);
-  const preTotalOverheads = getRowData(42, "total overheads");
-  const preOpProfit = getRowData(46, "operating profit", ["%", "margin"]);
+  const preTotalCoS = getRowData("total_cos", 32, "total costs of sale");
+  const preGp = getRowData("gross_profit", 34, "gross profit", ["%", "margin"]);
+  const preTotalOverheads = getRowData("total_overheads", 42, "total overheads");
+  const preOpProfit = getRowData("operating_profit", 46, "operating profit", ["%", "margin"]);
   const isStaffRedacted = Boolean(
     isSenior ||
-    (isBudgetRowMasked(28, "staff costs - delivery") &&
-      isBudgetRowMasked(39, "staff costs - non-delivery") &&
+    (isBudgetRowMasked("staff_costs_delivery", 28, "staff costs - delivery") &&
+      isBudgetRowMasked("staff_costs_non_delivery", 39, "staff costs - non-delivery") &&
       (preTotalCoS.some((v) => Math.abs(v) > 0) || preTotalOverheads.some((v) => Math.abs(v) > 0)))
   );
 
@@ -262,7 +280,10 @@ export default function BudgetView({
   // Month header labels
   const monthHeaders = [];
   for (let m = 0; m < 12; m++) {
-    const rawH = rawVals[0]?.[blkStart + m];
+    const rawH =
+      data?.years?.[selectedYearIdx]?.headerMonths?.[m] ||
+      allFYData?.years?.[selectedYearIdx + 1]?.headerMonths?.[m] ||
+      rawVals[0]?.[yearMonthOffset + m];
     monthHeaders.push(rawH || `M${m + 1}`);
   }
 

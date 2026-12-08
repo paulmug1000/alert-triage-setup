@@ -29,7 +29,7 @@ import { resolveLiveSessionUser, safeCompareSecret, getTrustedClientIp, checkRat
 import { unwrapSheetId } from "../../../services/sheetTokenService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
-import { resolveClientNameBySheetId, matchesClientName, isReadOnlySession } from "../../../services/userPermissions.js";
+import { resolveClientNameBySheetId, resolveClientById, isUuidString, matchesClientName, isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
 
 export const config = {
@@ -98,12 +98,32 @@ export default async function handler(req, res) {
     return { customClientId, customClientSecret };
   };
 
-  const { tool = "xero", spreadsheetId: rawSpreadsheetId, clientName, refreshToken, tenantId } = req.body || {};
+  const { tool = "xero", pulseClientId = "", spreadsheetId: rawSpreadsheetId, clientName, refreshToken, tenantId } = req.body || {};
+  const cleanPulseClientId = String(pulseClientId || "").trim();
+  let uuidResolvedEntry = null;
+  if (cleanPulseClientId) {
+    if (!isUuidString(cleanPulseClientId)) {
+      return res.status(403).json({
+        success: false,
+        error: isAdmin || isMasterSecretValid ? "Forbidden: Invalid pulseClientId." : "Unauthorized: Invalid credentials.",
+      });
+    }
+    uuidResolvedEntry = await resolveClientById(cleanPulseClientId);
+    if (!uuidResolvedEntry || !uuidResolvedEntry.clientName) {
+      return res.status(403).json({
+        success: false,
+        error: isAdmin || isMasterSecretValid ? "Forbidden: Unrecognized pulseClientId." : "Unauthorized: Invalid credentials.",
+      });
+    }
+  }
   const unwrappedSpreadsheetId = rawSpreadsheetId ? unwrapSheetId(String(rawSpreadsheetId).trim()) : "";
-  const spreadsheetId = unwrappedSpreadsheetId ? (extractSheetIdFromUrl(unwrappedSpreadsheetId) || unwrappedSpreadsheetId) : "";
+  const spreadsheetId =
+    (unwrappedSpreadsheetId ? (extractSheetIdFromUrl(unwrappedSpreadsheetId) || unwrappedSpreadsheetId) : "") ||
+    uuidResolvedEntry?.masterSheetId ||
+    "";
 
   if (!spreadsheetId) {
-    return res.status(400).json({ success: false, error: "Missing required spreadsheetId parameter." });
+    return res.status(400).json({ success: false, error: "Missing required pulseClientId or spreadsheetId parameter." });
   }
 
   let isAuthorized = isAdmin;
@@ -115,6 +135,12 @@ export default async function handler(req, res) {
     return res.status(isAuthorized || isMasterSecretValid ? 403 : 401).json({
       success: false,
       error: isAuthorized || isMasterSecretValid ? "Forbidden: Unrecognized spreadsheet ID." : "Unauthorized: Invalid credentials.",
+    });
+  }
+  if (uuidResolvedEntry && !matchesClientName(uuidResolvedEntry.clientName, resolvedSheetClient)) {
+    return res.status(isAuthorized || isMasterSecretValid ? 403 : 401).json({
+      success: false,
+      error: isAuthorized || isMasterSecretValid ? "Forbidden: pulseClientId does not match spreadsheet ID." : "Unauthorized: Invalid credentials.",
     });
   }
   if (clientName && !matchesClientName(clientName, resolvedSheetClient)) {

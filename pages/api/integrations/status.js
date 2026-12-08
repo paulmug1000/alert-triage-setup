@@ -13,7 +13,7 @@
 import { getIntegrationStatus, getSharedXeroGrant, INTEGRATIONS_STATUS_CACHE_KEY } from "../../../services/vaultService.js";
 import { hasXeroAttachmentScope } from "../../../services/xeroService.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
-import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, verifyUserAuthorizedForSheet, resolveClientNameBySheetId, canAccessPma, installSheetIdBoundary } from "../../../services/userPermissions.js";
+import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, assertSetupClientSheetBinding, resolveClientNameBySheetId, canAccessPma, installSheetIdBoundary } from "../../../services/userPermissions.js";
 import { getClientSetupConfig, revalidateClientsSetupInBackground } from "../../../services/setupService.js";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -57,7 +57,8 @@ export default async function handler(req, res) {
     return res.status(429).json({ error: "Too many requests. Please wait a moment and try again." });
   }
 
-  const { all, clientKey, clientName, masterSheetId, refresh, force } = req.query;
+  const reqClientId = String(req.query.clientId || "").trim();
+  let { all, clientKey, clientName, masterSheetId, refresh, force } = req.query;
   const forceRefresh = (refresh === "true" || force === "true") && Boolean(sessionUser.isAdmin);
 
   // Mode 1: All Clients Status (for the new Multi-Client Integrations page)
@@ -554,11 +555,27 @@ export default async function handler(req, res) {
   }
 
   let targetClient = isAdvisorLookup ? "advisor" : (clientName || clientKey);
-  if (!targetClient && masterSheetId) {
+  if (!targetClient && masterSheetId && !reqClientId) {
     try {
       const sheets = await getSheetsClient();
       targetClient = await resolveClientNameBySheetId(sheets, masterSheetId);
     } catch (_) { }
+  }
+
+  if (!isAdvisorLookup && (reqClientId || masterSheetId)) {
+    const sheets = await getSheetsClient();
+    const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
+      clientName: targetClient || "",
+      masterSheetId: masterSheetId || "",
+      sheets,
+    });
+    if (!bindAuth.authorized) {
+      return res.status(bindAuth.status || 403).json({ error: bindAuth.error || "Access denied to this client." });
+    }
+    targetClient = bindAuth.clientName || targetClient;
+    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+    if (!clientName && targetClient) clientName = targetClient;
   }
 
   if (!sessionUser.isAdmin) {
@@ -570,13 +587,6 @@ export default async function handler(req, res) {
     }
     if (clientKey && !isUserAuthorizedForClient(sessionUser, clientKey)) {
       return res.status(403).json({ error: "Access denied to this client." });
-    }
-  }
-  if (!isAdvisorLookup && masterSheetId) {
-    const sheets = await getSheetsClient();
-    const sheetAuth = await verifyUserAuthorizedForSheet(sessionUser, masterSheetId, targetClient || "", sheets);
-    if (!sheetAuth.authorized) {
-      return res.status(sheetAuth.status || 403).json({ error: sheetAuth.error || "Access denied to this client." });
     }
   }
 

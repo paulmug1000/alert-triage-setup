@@ -137,7 +137,7 @@ export default function PulseNotesDrawer({
   initialEntityType = "",
   focusNoteId = "",
   clientName = "",
-  clientSheetId = "",
+  clientId = "",
   user = null,
   isReadOnly = false,
   apiBase = "/api/portal/notes",
@@ -163,7 +163,7 @@ export default function PulseNotesDrawer({
         initialEntityType || "",
         initialFilter || "all",
         clientName,
-        clientSheetId || "",
+        clientId || "",
       ])
     : "";
 
@@ -172,11 +172,11 @@ export default function PulseNotesDrawer({
   const [showNewNoteComposer, setShowNewNoteComposer] = useState(false);
   const filter = userFilter.sessionKey === openSessionKey ? userFilter.value : initialFilter || "all";
 
-  const canFetch = Boolean(isOpen && clientName && (isStaffApi || clientSheetId));
+  const canFetch = Boolean(isOpen && clientName && (isStaffApi || clientId));
   const queryKey = canFetch
     ? JSON.stringify({
         clientName,
-        clientSheetId: clientSheetId || "",
+        clientId: clientId || "",
         apiBase,
         mode,
         entityKey: mode === "target" ? target?.entityKey || "" : "",
@@ -282,7 +282,7 @@ export default function PulseNotesDrawer({
       try {
         const qs = new URLSearchParams({
           clientName,
-          ...(clientSheetId ? { clientSheetId } : {}),
+          ...(clientId ? { clientId } : {}),
         });
         if (isStaffApi) {
           qs.set("mode", "entity");
@@ -323,7 +323,7 @@ export default function PulseNotesDrawer({
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
                 action: "mark_read",
-                clientSheetId,
+                clientId,
                 clientName,
                 noteIds: unreadIds,
               }),
@@ -351,7 +351,7 @@ export default function PulseNotesDrawer({
       queryKey,
       cacheKey,
       clientName,
-      clientSheetId,
+      clientId,
       isStaffApi,
       apiBase,
       mode,
@@ -414,7 +414,7 @@ export default function PulseNotesDrawer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "create",
-          clientSheetId,
+          clientId,
           clientName,
           scopeType: activeTarget.scopeType || "entity",
           entityType: activeTarget.entityType,
@@ -466,7 +466,7 @@ export default function PulseNotesDrawer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "reply",
-          clientSheetId,
+          clientId,
           clientName,
           noteId,
           body: text,
@@ -514,7 +514,7 @@ export default function PulseNotesDrawer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action,
-          clientSheetId,
+          clientId,
           clientName,
           noteId: note.id,
         }),
@@ -566,7 +566,7 @@ export default function PulseNotesDrawer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "edit",
-          clientSheetId,
+          clientId,
           clientName,
           noteId,
           body: trimmed,
@@ -604,7 +604,7 @@ export default function PulseNotesDrawer({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "delete",
-          clientSheetId,
+          clientId,
           clientName,
           noteId,
         }),

@@ -63,11 +63,13 @@ export default async function handler(req, res) {
   }
 
   // 3. Multi-tenant client & dual-sheet binding check (unconditional across admins and non-admins)
+  const reqClientId = String((req.method === "GET" ? req.query.clientId : req.body?.clientId) || "").trim();
   const targetClient = req.method === "GET" ? req.query.clientName : req.body?.clientName;
   const reqMasterSheetId = req.method === "GET" ? req.query.masterSheetId : req.body?.masterSheetId;
   const reqClientSheetId = req.method === "GET" ? req.query.clientSheetId : req.body?.clientSheetId;
   const sheetsForAuth = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
   const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+    clientId: reqClientId,
     clientName: targetClient || "",
     masterSheetId: reqMasterSheetId || "",
     clientSheetId: reqClientSheetId || "",
@@ -84,12 +86,15 @@ export default async function handler(req, res) {
 
   // 3. GET: Fetch settings or lazy CRM preview
   if (req.method === "GET") {
-    const { clientName, masterSheetId, clientSheetId, bypassCache, mode } = req.query;
+    const clientName = bindAuth.clientName || req.query.clientName || "";
+    const masterSheetId = req.query.masterSheetId || bindAuth.masterSheetId || "";
+    const clientSheetId = req.query.clientSheetId || bindAuth.clientSheetId || "";
+    const { bypassCache, mode } = req.query;
 
     if (!clientName || !masterSheetId) {
       return res.status(400).json({
         success: false,
-        error: "Missing required clientName or masterSheetId parameter."
+        error: "Missing required clientId, clientName or masterSheetId parameter."
       });
     }
 
@@ -165,18 +170,18 @@ export default async function handler(req, res) {
     }
 
     const {
-      clientName,
-      masterSheetId,
-      clientSheetId,
       settings,
       resetKpiToParent,
       action
     } = req.body;
+    const clientName = bindAuth.clientName || req.body?.clientName || "";
+    const masterSheetId = req.body?.masterSheetId || bindAuth.masterSheetId || "";
+    const clientSheetId = req.body?.clientSheetId || bindAuth.clientSheetId || "";
 
     if (!clientName || !masterSheetId || (!settings && !action)) {
       return res.status(400).json({
         success: false,
-        error: "Missing required clientName, masterSheetId, or settings payload."
+        error: "Missing required clientId, clientName, masterSheetId, or settings payload."
       });
     }
 

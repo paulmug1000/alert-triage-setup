@@ -8,7 +8,7 @@
  */
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
-import { isUserAuthorizedForClient, verifyUserAuthorizedForSheet, isReadOnlySession, resolveMasterSheetIdByClientName } from "../../../../services/userPermissions.js";
+import { isUserAuthorizedForClient, assertSetupClientSheetBinding, isReadOnlySession, resolveMasterSheetIdByClientName } from "../../../../services/userPermissions.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../../services/sheetsClient.js";
 import { assertExternalCrmSpreadsheet, linkGoogleSheetToClient } from "../../../../services/googleSheetService.js";
 import { updateClientChecklistTask } from "../../../../services/setupService.js";
@@ -39,34 +39,41 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Forbidden: Senior (Restricted) users cannot link integrations." });
   }
 
-  const { clientKey, masterSheetId, url, tabName, headerRowNum = 1, keyHeaders = "", spreadsheetTitle = "" } = req.body || {};
+  const { clientId: rawClientId = "", clientKey: rawClientKey = "", masterSheetId, url, tabName, headerRowNum = 1, keyHeaders = "", spreadsheetTitle = "" } = req.body || {};
+  const reqClientId = String(rawClientId || "").trim();
+  let clientKey = String(rawClientKey || "").trim();
 
-  if (!clientKey || !url) {
+  if ((!reqClientId && !clientKey) || !url) {
     return res.status(400).json({
       success: false,
-      error: "Missing required clientKey or url parameters"
+      error: "Missing required clientId/clientKey or url parameters"
     });
-  }
-
-  if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientKey)) {
-    return res.status(403).json({ success: false, error: "Access denied to this client." });
   }
 
   let resolvedMasterSheetId = masterSheetId || "";
   try {
     const sheets = await getSheetsClient();
+    const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
+      clientName: clientKey,
+      masterSheetId: resolvedMasterSheetId,
+      sheets,
+    });
+    if (!bindAuth.authorized) {
+      return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
+    }
+    clientKey = bindAuth.clientName || clientKey;
+    if (!sessionUser.isAdmin && (!clientKey || !isUserAuthorizedForClient(sessionUser, clientKey))) {
+      return res.status(403).json({ success: false, error: "Access denied to this client." });
+    }
     if (!resolvedMasterSheetId) {
-      resolvedMasterSheetId = await resolveMasterSheetIdByClientName(sheets, clientKey);
+      resolvedMasterSheetId = bindAuth.masterSheetId || (await resolveMasterSheetIdByClientName(sheets, clientKey));
     }
     if (!resolvedMasterSheetId) {
       return res.status(400).json({
         success: false,
         error: "Could not resolve master configuration for this client."
       });
-    }
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedMasterSheetId, clientKey, sheets);
-    if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
     }
   } catch (authErr) {
     return res.status(403).json({ success: false, error: "Failed to verify sheet authorization." });

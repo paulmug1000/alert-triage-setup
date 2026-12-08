@@ -1,13 +1,12 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry, colLetterToNum } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, isUuidString, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../services/cacheService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
-import { unwrapSheetId } from "../../../services/sheetTokenService.js";
 import { fetchOutgoingsReconciledColLetters } from "../../../services/expensesService.js";
 import { saveTableDataDirect } from "../../../services/relationalWorkspaceService.js";
 
@@ -45,14 +44,23 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
-  const { clientSheetId, clientName, sheetName, updates = [], entityWrites = [] } = req.body || {};
+  const {
+    clientId: reqClientId = "",
+    clientSheetId = "",
+    clientName,
+    sheetName,
+    section,
+    updates = [],
+    entityWrites = [],
+  } = req.body || {};
 
+  const effSectionName = sheetName || section || "";
   const hasUpdates = Array.isArray(updates) && updates.length > 0;
   const hasEntityWrites = Array.isArray(entityWrites) && entityWrites.length > 0;
-  if (!clientSheetId || !sheetName || (!hasUpdates && !hasEntityWrites)) {
+  if ((!String(reqClientId || "").trim() && !String(clientSheetId || "").trim()) || !effSectionName || (!hasUpdates && !hasEntityWrites)) {
     return res.status(400).json({
       success: false,
-      error: "clientSheetId, sheetName, and non-empty updates or entityWrites array are required",
+      error: "clientId, section, and non-empty updates or entityWrites array are required",
     });
   }
   if ((Array.isArray(updates) ? updates.length : 0) + (Array.isArray(entityWrites) ? entityWrites.length : 0) > 500) {
@@ -68,7 +76,7 @@ export default async function handler(req, res) {
     nbtofind: "NBtoFind",
     "nb to find": "NBtoFind",
   };
-  const canonicalSheetName = ALLOWED_SHEETS[String(sheetName || "").trim().toLowerCase()];
+  const canonicalSheetName = ALLOWED_SHEETS[String(effSectionName || "").trim().toLowerCase()];
   if (!canonicalSheetName) {
     return res.status(400).json({
       success: false,
@@ -78,13 +86,18 @@ export default async function handler(req, res) {
 
   let sheets = null;
   let verifiedClientName = "";
-  const cleanClientSheetId = unwrapSheetId(clientSheetId) || clientSheetId;
+  let cleanClientSheetId = "";
 
   try {
     sheets = await getSheetsClient();
 
-    // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+    // Universal Fail-Closed Authorization Guard: binds workspace identifier to tenant identity
+    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId,
+      clientName,
+      sheets,
+    });
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
@@ -92,12 +105,13 @@ export default async function handler(req, res) {
       });
     }
     verifiedClientName = auth.clientName;
+    cleanClientSheetId = auth.clientSheetId;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
 
     const isSenior = sessionUser.isSenior || sessionUser.role === "Senior (Restricted)" || String(sessionUser.role || "").toLowerCase().includes("senior");
     if (isSenior) {
-      const sLower = String(sheetName || "").toLowerCase();
+      const sLower = String(effSectionName || "").toLowerCase();
       if (sLower.includes("salar") || sLower.includes("divid")) {
         return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salaries or dividends" });
       }
@@ -266,71 +280,161 @@ export default async function handler(req, res) {
         })
       : { handled: true };
 
+    let entityWriteCount = 0;
     if (hasEntityWrites) {
-      if (canonicalSheetName !== "Outgoings") {
-        return res.status(400).json({ success: false, error: "entityWrites is only supported for Outgoings." });
-      }
-      const { saveExpenseAmountDirect, saveDividendsDataDirect } = await import(
-        "../../../services/relationalWorkspaceInputsService.js"
-      );
-      const { loadClientYmLookups_ } = await import("../../../services/relationalWorkspaceInputsService.js");
-      const { getSupabaseAdmin } = await import("../../../services/supabaseClient.js");
-      const sb = getSupabaseAdmin();
-      const ymLookups = sb ? await loadClientYmLookups_({ clientId: auth.clientId || null, clientName: verifiedClientName, clientSheetId: cleanClientSheetId }, sb).catch(() => null) : null;
-      const colToYm = ymLookups?.Outgoings?.colToYm;
-      const reconciledYms = new Set();
-      if (colToYm instanceof Map) {
-        for (const [cIdx, ym] of colToYm.entries()) {
-          if (reconciledColLetters.has(colIdxToLetter_(cIdx))) reconciledYms.add(ym);
-        }
-      }
-      for (const ew of entityWrites) {
-        const cleanUuid = String(ew?.outgoingItemUuid || "").trim();
-        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanUuid)) {
-          return res.status(400).json({ success: false, error: "Invalid outgoingItemUuid in entityWrites." });
-        }
-        const safeMonthly = {};
-        for (const [k, rawV] of Object.entries(ew?.monthlyYmValues || ew?.monthlyValues || {})) {
-          const cleanKey = String(k || "").trim();
-          if (!/^\d{4}-\d{2}$/.test(cleanKey)) continue;
-          if (!sessionUser.isAdmin && reconciledYms.has(cleanKey)) {
-            return res.status(403).json({ success: false, error: "Cannot modify expenses for a reconciled month." });
+      if (canonicalSheetName === "Outgoings") {
+        const {
+          saveExpenseAmountDirect,
+          saveDividendsDataDirect,
+          loadClientYmLookups_,
+        } = await import("../../../services/relationalWorkspaceInputsService.js");
+        const { getSupabaseAdmin } = await import("../../../services/supabaseClient.js");
+        const sb = getSupabaseAdmin();
+        const ymLookups = sb ? await loadClientYmLookups_({ clientId: auth.clientId || null, clientName: verifiedClientName, clientSheetId: cleanClientSheetId }, sb).catch(() => null) : null;
+        const colToYm = ymLookups?.Outgoings?.colToYm;
+        const reconciledYms = new Set();
+        if (colToYm instanceof Map) {
+          for (const [cIdx, ym] of colToYm.entries()) {
+            if (reconciledColLetters.has(colIdxToLetter_(cIdx))) reconciledYms.add(ym);
           }
-          safeMonthly[cleanKey] = sanitizeCell(rawV);
         }
-        if (isSenior && ew?.deliveryPct !== undefined) {
-          return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salaries or dividends." });
+        const submittedUuids = entityWrites.map((ew) => String(ew?.outgoingItemUuid || "").trim()).filter(Boolean);
+        for (const cleanUuid of submittedUuids) {
+          if (!isUuidString(cleanUuid)) {
+            return res.status(400).json({ success: false, error: "Invalid outgoingItemUuid in entityWrites." });
+          }
         }
-        if (ew?.isDividend || ew?.deliveryPct !== undefined) {
-          if (isSenior) {
+        if (isSenior && sb && submittedUuids.length > 0 && auth.clientId) {
+          const { data: itemSecs } = await sb
+            .from("pulse_outgoing_items")
+            .select("id, section")
+            .eq("client_id", auth.clientId)
+            .in("id", submittedUuids);
+          if ((itemSecs || []).some((it) => it?.section === "dividend" || it?.section === "salary")) {
             return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salaries or dividends." });
           }
-          await saveDividendsDataDirect({
-            clientSheetId: cleanClientSheetId,
-            clientName: verifiedClientName,
-            outgoingItemUuid: cleanUuid,
-            ...(ew.deliveryPct !== undefined ? { deliveryPct: sanitizeCell(ew.deliveryPct) } : {}),
-            ...(Object.keys(safeMonthly).length > 0 ? { monthlyAmounts: safeMonthly } : {}),
-            isSysAdmin: Boolean(sessionUser?.isAdmin),
-          });
-        } else if (Object.keys(safeMonthly).length > 0) {
-          await saveExpenseAmountDirect({
-            clientSheetId: cleanClientSheetId,
-            clientName: verifiedClientName,
-            outgoingItemUuid: cleanUuid,
-            monthlyAmounts: safeMonthly,
-            reconciledColLetters,
-            reconciledMonths: reconciledYms,
-            isSysAdmin: Boolean(sessionUser?.isAdmin),
-          });
         }
+        for (const ew of entityWrites) {
+          const cleanUuid = String(ew?.outgoingItemUuid || "").trim();
+          const safeMonthly = {};
+          for (const [k, rawV] of Object.entries(ew?.monthlyYmValues || ew?.monthlyValues || {})) {
+            const cleanKey = String(k || "").trim();
+            if (!/^\d{4}-\d{2}$/.test(cleanKey)) continue;
+            if (!sessionUser.isAdmin && reconciledYms.has(cleanKey)) {
+              return res.status(403).json({ success: false, error: "Cannot modify expenses for a reconciled month." });
+            }
+            safeMonthly[cleanKey] = sanitizeCell(rawV);
+          }
+          if (isSenior && (ew?.isDividend || ew?.deliveryPct !== undefined)) {
+            return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salaries or dividends." });
+          }
+          if (ew?.isDividend || ew?.deliveryPct !== undefined) {
+            await saveDividendsDataDirect({
+              clientSheetId: cleanClientSheetId,
+              clientName: verifiedClientName,
+              outgoingItemUuid: cleanUuid,
+              ...(ew.deliveryPct !== undefined ? { deliveryPct: sanitizeCell(ew.deliveryPct) } : {}),
+              ...(Object.keys(safeMonthly).length > 0 ? { monthlyAmounts: safeMonthly } : {}),
+              isSysAdmin: Boolean(sessionUser?.isAdmin),
+            });
+            entityWriteCount += Math.max(1, Object.keys(safeMonthly).length + (ew.deliveryPct !== undefined ? 1 : 0));
+          } else if (Object.keys(safeMonthly).length > 0) {
+            await saveExpenseAmountDirect({
+              clientSheetId: cleanClientSheetId,
+              clientName: verifiedClientName,
+              outgoingItemUuid: cleanUuid,
+              monthlyAmounts: safeMonthly,
+              reconciledColLetters,
+              reconciledMonths: reconciledYms,
+              isSysAdmin: Boolean(sessionUser?.isAdmin),
+            });
+            entityWriteCount += Object.keys(safeMonthly).length;
+          }
+        }
+      } else if (canonicalSheetName === "Salaries") {
+        const { saveEmployeeDataDirect } = await import("../../../services/relationalWorkspaceInputsService.js");
+        for (const ew of entityWrites) {
+          const empUuid = ew?.employeeUuid ? String(ew.employeeUuid).trim() : null;
+          if (empUuid && !isUuidString(empUuid)) {
+            return res.status(400).json({ success: false, error: "Invalid employeeUuid in entityWrites." });
+          }
+          const rawEmp = ew?.employeeData && typeof ew.employeeData === "object" ? ew.employeeData : ew;
+          const cleanEmp = {
+            name: sanitizeCell(rawEmp?.name ?? ""),
+            role: sanitizeCell(rawEmp?.role ?? ""),
+            fteSalary: sanitizeCell(rawEmp?.fteSalary ?? ""),
+            fte: sanitizeCell(rawEmp?.fte ?? ""),
+            startDate: sanitizeCell(rawEmp?.startDate ?? ""),
+            endDate: sanitizeCell(rawEmp?.endDate ?? ""),
+            deliveryPct: sanitizeCell(rawEmp?.deliveryPct ?? ""),
+            studentLoan: sanitizeCell(rawEmp?.studentLoan ?? rawEmp?.student_loan ?? "No"),
+            pension: sanitizeCell(rawEmp?.pension ?? "No"),
+            ...(rawEmp?.notes && typeof rawEmp.notes === "object" ? { notes: rawEmp.notes } : {}),
+          };
+          const empRes = await saveEmployeeDataDirect({
+            clientSheetId: cleanClientSheetId,
+            clientName: verifiedClientName,
+            employeeUuid: empUuid,
+            employeeData: cleanEmp,
+          });
+          if (!empRes?.handled) {
+            return res.status(400).json({ success: false, error: "Salaries entityWrites requires relational storage." });
+          }
+          entityWriteCount += 1;
+        }
+      } else if (canonicalSheetName === "NBtoFind") {
+        const { saveNBToFindMonthlyValues, saveNBToFindSettings } = await import("../../../services/nbToFindService.js");
+        for (const ew of entityWrites) {
+          if (ew?.settings && typeof ew.settings === "object") {
+            await saveNBToFindSettings({
+              clientName: verifiedClientName,
+              clientSheetId: cleanClientSheetId,
+              useTargets: ew.settings.useTargets,
+              useBudgetForIncomeTargets: ew.settings.useBudgetForIncomeTargets,
+              directCostsPercentage: ew.settings.directCostsPercentage,
+              userEmail: sessionUser.email || sessionUser.name,
+            });
+            entityWriteCount += 1;
+          } else if (ew?.settingKey) {
+            await saveNBToFindSettings({
+              clientName: verifiedClientName,
+              clientSheetId: cleanClientSheetId,
+              ...(ew.settingKey === "useTargets" ? { useTargets: ew.value } : {}),
+              ...(ew.settingKey === "useBudgetForIncomeTargets" ? { useBudgetForIncomeTargets: ew.value } : {}),
+              ...(ew.settingKey === "directCostsPercentage" ? { directCostsPercentage: ew.value } : {}),
+              userEmail: sessionUser.email || sessionUser.name,
+            });
+            entityWriteCount += 1;
+          } else if (ew?.fieldKey) {
+            const safeMonthly = {};
+            const sourceMap = ew?.monthlyValues || (ew?.periodYm ? { [ew.periodYm]: ew.value } : {});
+            for (const [ym, rawV] of Object.entries(sourceMap || {})) {
+              const cleanYm = String(ym || "").trim();
+              if (!/^\d{4}-\d{2}$/.test(cleanYm)) continue;
+              safeMonthly[cleanYm] = sanitizeCell(rawV);
+            }
+            if (Object.keys(safeMonthly).length > 0) {
+              await saveNBToFindMonthlyValues({
+                clientName: verifiedClientName,
+                clientSheetId: cleanClientSheetId,
+                fieldKey: String(ew.fieldKey).trim(),
+                monthlyValues: safeMonthly,
+                userEmail: sessionUser.email || sessionUser.name,
+                isSysAdmin: Boolean(sessionUser?.isAdmin),
+              });
+              entityWriteCount += Object.keys(safeMonthly).length;
+            }
+          }
+        }
+      } else {
+        return res.status(400).json({ success: false, error: "Unsupported section for entityWrites." });
       }
     }
 
     if (!directRes?.handled && hasUpdates) {
       await withRetry(() =>
         sheets.spreadsheets.values.batchUpdate({
-          spreadsheetId: clientSheetId,
+          spreadsheetId: cleanClientSheetId,
           _deferBackgroundRecompute: true,
           requestBody: {
             valueInputOption: "USER_ENTERED",
@@ -367,7 +471,7 @@ export default async function handler(req, res) {
     }
 
     // Log Activity asynchronously without blocking response
-    const sLower = String(sheetName || "").toLowerCase();
+    const sLower = String(effSectionName || "").toLowerCase();
     let category = "OUTGOINGS";
     let action = "OUTGOINGS_MODIFIED";
     if (sLower.includes("salar")) {
@@ -381,7 +485,8 @@ export default async function handler(req, res) {
       action = "NB_TO_FIND_MODIFIED";
     }
 
-    const summary = `Updated ${sheetName} (${data.length} cell${data.length > 1 ? "s" : ""} updated)`;
+    const totalUpdatedCount = data.length + entityWriteCount;
+    const summary = `Updated ${effSectionName} (${totalUpdatedCount} cell${totalUpdatedCount > 1 ? "s" : ""} updated)`;
 
     logPulseActivity(sheets, {
       clientName: verifiedClientName || clientName || "Client",
@@ -389,9 +494,9 @@ export default async function handler(req, res) {
       action,
       summary,
       details: {
-        sheetName,
+        sheetName: canonicalSheetName,
         clientName: verifiedClientName || clientName,
-        cellCount: data.length
+        cellCount: totalUpdatedCount,
       },
       user: sessionUser.name || sessionUser.email
     }).catch((logErr) => {
@@ -400,7 +505,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
-      updatedCount: data.length,
+      updatedCount: totalUpdatedCount,
     });
   } catch (err) {
     console.error("❌ /api/portal/save-table-data error:", err);

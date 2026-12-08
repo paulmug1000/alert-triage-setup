@@ -5,6 +5,8 @@ import {
   isReadOnlySession,
   isUserAuthorizedForClient,
   canViewSalariesAndDividends,
+  resolveClientById,
+  isUuidString,
 } from "../../../services/userPermissions.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import {
@@ -52,7 +54,21 @@ export default async function handler(req, res) {
 
     if (isGet) {
       const mode = String(req.query.mode || "list").toLowerCase();
-      const clientName = String(req.query.clientName || "").trim();
+      const rawClientId = String(req.query.clientId || "").trim();
+      let clientName = String(req.query.clientName || "").trim();
+      if (rawClientId) {
+        if (!isUuidString(rawClientId)) {
+          return res.status(403).json({ success: false, error: "Forbidden: Invalid workspace identifier" });
+        }
+        const byId = await resolveClientById(rawClientId);
+        if (!byId || !byId.clientName) {
+          return res.status(403).json({ success: false, error: "Forbidden: Unrecognized workspace" });
+        }
+        if (clientName && byId.clientName.toLowerCase() !== clientName.toLowerCase()) {
+          return res.status(403).json({ success: false, error: "Access denied to this client" });
+        }
+        clientName = byId.clientName;
+      }
 
       if (clientName && !isUserAuthorizedForClient(sessionUser, clientName)) {
         return res.status(403).json({ success: false, error: "Access denied to this client" });
@@ -128,7 +144,8 @@ export default async function handler(req, res) {
 
     if (action === "create") {
       const {
-        clientName,
+        clientId: rawClientId = "",
+        clientName: rawClientName = "",
         scopeType,
         entityType,
         entityKey,
@@ -137,6 +154,20 @@ export default async function handler(req, res) {
         contextMeta,
         body,
       } = req.body || {};
+      let clientName = String(rawClientName || "").trim();
+      if (rawClientId) {
+        if (!isUuidString(String(rawClientId).trim())) {
+          return res.status(403).json({ success: false, error: "Forbidden: Invalid workspace identifier" });
+        }
+        const byId = await resolveClientById(String(rawClientId).trim());
+        if (!byId || !byId.clientName) {
+          return res.status(403).json({ success: false, error: "Forbidden: Unrecognized workspace" });
+        }
+        if (clientName && byId.clientName.toLowerCase() !== clientName.toLowerCase()) {
+          return res.status(403).json({ success: false, error: "Access denied to this client" });
+        }
+        clientName = byId.clientName;
+      }
       if (!clientName || !isUserAuthorizedForClient(sessionUser, clientName)) {
         return res.status(403).json({ success: false, error: "Access denied to this client" });
       }

@@ -183,9 +183,9 @@ export default function BudgetVarianceView({
   const cleanStr = (s) => String(s || "").toLowerCase().replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
 
   // Budget metric getter
-  const blkStart = 6 + selectedYearIdx * 15;
-  const resolveBudRowIdx = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
-    let effectiveRowIdx = rawRowIdx;
+  const yearMonthOffset = 6 + selectedYearIdx * 15;
+  const resolveLegacyBudPosition = (legacyIdx, fallbackLabel = "", excludeTerms = []) => {
+    let effectiveIdx = legacyIdx;
     const matchesRow = (r) => {
       const l = cleanStr(r?.[0]);
       if (!l) return false;
@@ -194,47 +194,50 @@ export default function BudgetVarianceView({
       if (cleanStr(fallbackLabel) === "total costs of sale" && l.includes("total cost of sales")) return true;
       return false;
     };
-    if (fallbackLabel && (!rawVals[rawRowIdx] || !matchesRow(rawVals[rawRowIdx]))) {
+    if (fallbackLabel && (!rawVals[legacyIdx] || !matchesRow(rawVals[legacyIdx]))) {
       const foundIdx = rawVals.findIndex((r) => matchesRow(r));
-      if (foundIdx !== -1) effectiveRowIdx = foundIdx;
+      if (foundIdx !== -1) effectiveIdx = foundIdx;
     }
-    return effectiveRowIdx;
+    return effectiveIdx;
   };
 
-  const findTypedBudRow = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
+  const findTypedBudRow = (metricKey, fallbackLabel = "", excludeTerms = []) => {
     const typedRows = data?.years?.[selectedYearIdx]?.rows;
     if (!Array.isArray(typedRows) || typedRows.length === 0) return null;
     const matchesRow = (r) => {
       const l = cleanStr(r?.label);
       if (!l) return false;
       if (excludeTerms.some((term) => l.includes(cleanStr(term)))) return false;
-      if (!fallbackLabel) return Number(r?.rowIndex) === rawRowIdx + 1;
       if (l.includes(cleanStr(fallbackLabel))) return true;
       if (cleanStr(fallbackLabel) === "total costs of sale" && l.includes("total cost of sales")) return true;
       return false;
     };
-    const exactByIdx = typedRows.find((r) => Number(r?.rowIndex) === rawRowIdx + 1);
-    if (exactByIdx && (!fallbackLabel || matchesRow(exactByIdx))) return exactByIdx;
+    if (metricKey) {
+      const exactByKey = typedRows.find((r) => r?.metricKey === metricKey);
+      if (exactByKey && (!fallbackLabel || matchesRow(exactByKey) || exactByKey.metricKey === metricKey)) {
+        return exactByKey;
+      }
+    }
     if (fallbackLabel) return typedRows.find((r) => matchesRow(r)) || null;
     return null;
   };
 
-  const getBud = (rawRowIdx, fallbackLabel = "", excludeTerms = []) => {
-    const typedRow = findTypedBudRow(rawRowIdx, fallbackLabel, excludeTerms);
+  const getBud = (metricKey, legacyIdx, fallbackLabel = "", excludeTerms = []) => {
+    const typedRow = findTypedBudRow(metricKey, fallbackLabel, excludeTerms);
     if (typedRow) {
       return Array.from({ length: 12 }, (_, m) => {
         const val = parseFloat(typedRow.mathValues?.[m]);
         return !isNaN(val) ? val : universalParseMoney(typedRow.values?.[m], thousandsSeparator);
       });
     }
-    const effectiveRowIdx = resolveBudRowIdx(rawRowIdx, fallbackLabel, excludeTerms);
-    const targetRow = rawVals[effectiveRowIdx];
+    const effectiveIdx = resolveLegacyBudPosition(legacyIdx, fallbackLabel, excludeTerms);
+    const targetRow = rawVals[effectiveIdx];
     if (!targetRow) return new Array(12).fill(0);
     const row = [];
     for (let m = 0; m < 12; m++) {
-      let val = parseFloat(mathVals?.[effectiveRowIdx]?.[blkStart + m]);
+      let val = parseFloat(mathVals?.[effectiveIdx]?.[yearMonthOffset + m]);
       if (isNaN(val)) {
-        val = universalParseMoney(targetRow?.[blkStart + m], thousandsSeparator);
+        val = universalParseMoney(targetRow?.[yearMonthOffset + m], thousandsSeparator);
       }
       row.push(val);
     }
@@ -294,9 +297,9 @@ export default function BudgetVarianceView({
       }))
     );
     const hasTypedRows = Array.isArray(data?.years?.[selectedYearIdx]?.rows) && data.years[selectedYearIdx].rows.length > 0;
-    const isTypedBudRowBlank = (rawRowIdx, fallbackLabel) => {
+    const isTypedBudRowBlank = (metricKey, fallbackLabel) => {
       if (!hasTypedRows) return null;
-      const tr = findTypedBudRow(rawRowIdx, fallbackLabel);
+      const tr = findTypedBudRow(metricKey, fallbackLabel);
       if (!tr) return true;
       for (let m = 0; m < 12; m++) {
         const rawCell = String(tr.values?.[m] ?? "").trim();
@@ -306,19 +309,19 @@ export default function BudgetVarianceView({
       }
       return true;
     };
-    const typedDelBlank = isTypedBudRowBlank(28, "staff costs - delivery");
-    const typedNonDelBlank = isTypedBudRowBlank(39, "staff costs - non-delivery");
+    const typedDelBlank = isTypedBudRowBlank("staff_costs_delivery", "staff costs - delivery");
+    const typedNonDelBlank = isTypedBudRowBlank("staff_costs_non_delivery", "staff costs - non-delivery");
     if (typedDelBlank !== null || typedNonDelBlank !== null) {
       return actMasked || (Boolean(typedDelBlank ?? true) && Boolean(typedNonDelBlank ?? true));
     }
-    const budDelIdx = resolveBudRowIdx(28, "staff costs - delivery");
-    const budNonDelIdx = resolveBudRowIdx(39, "staff costs - non-delivery");
+    const budDelIdx = resolveLegacyBudPosition(28, "staff costs - delivery");
+    const budNonDelIdx = resolveLegacyBudPosition(39, "staff costs - non-delivery");
     const isBudRowBlank = (idx) => {
       const r = rawVals[idx];
       if (!r) return false;
       for (let m = 0; m < 12; m++) {
-        const rawCell = String(r?.[blkStart + m] ?? "").trim();
-        const mathCell = mathVals?.[idx]?.[blkStart + m];
+        const rawCell = String(r?.[yearMonthOffset + m] ?? "").trim();
+        const mathCell = mathVals?.[idx]?.[yearMonthOffset + m];
         const hasMath = typeof mathCell === "number" ? Number.isFinite(mathCell) : (String(mathCell ?? "").trim() !== "" && !isNaN(parseFloat(mathCell)));
         if ((rawCell !== "" && rawCell !== "—") || hasMath) return false;
       }
@@ -326,52 +329,52 @@ export default function BudgetVarianceView({
     };
     return actMasked || (isBudRowBlank(budDelIdx) && isBudRowBlank(budNonDelIdx));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isSenior, activeYear, rawVals, mathVals, blkStart]);
+  }, [isSenior, activeYear, rawVals, mathVals, yearMonthOffset]);
 
   const mapMetrics = (arrGet, isBud) => {
     const conf = isBud
-      ? getBud(isRevMode ? 4 : 20, isRevMode ? "confirmed revenue" : "confirmed income")
+      ? getBud(isRevMode ? "confirmed_revenue" : "confirmed_income", isRevMode ? 4 : 20, isRevMode ? "confirmed revenue" : "confirmed income")
       : getAct(isRevMode ? "confirmed revenue" : "confirmed income");
     const pipe = isBud
-      ? getBud(isRevMode ? 5 : 21, isRevMode ? "pipeline revenue" : "pipeline income")
+      ? getBud(isRevMode ? "pipeline_revenue" : "pipeline_income", isRevMode ? 5 : 21, isRevMode ? "pipeline revenue" : "pipeline income")
       : getAct(isRevMode ? "pipeline revenue" : "pipeline income");
     const nb = isBud
-      ? getBud(isRevMode ? 6 : 22, "new business to find")
+      ? getBud(isRevMode ? "nb_to_find_revenue" : "nb_to_find_income", isRevMode ? 6 : 22, "new business to find")
       : getAct("new business to find");
 
     const hasPassThroughRow = isRevMode && directCostsMode === "Pass-through";
     const staffDel = isBud
-      ? getBud(28, "staff costs - delivery")
+      ? getBud("staff_costs_delivery", 28, "staff costs - delivery")
       : getAct("staff costs - delivery");
     const dirCosts = hasPassThroughRow
-      ? (isBud ? getBud(29, "pass-through costs") : getAct("pass-through costs"))
+      ? (isBud ? getBud("direct_costs_cos", 29, "pass-through costs") : getAct("pass-through costs"))
       : new Array(12).fill(0);
     const expDel = isBud
-      ? getBud(hasPassThroughRow ? 30 : 29, "other expenses - delivery")
+      ? getBud("other_expenses_delivery", hasPassThroughRow ? 30 : 29, "other expenses - delivery")
       : getAct("other expenses - delivery");
 
     const staffNonDel = isBud
-      ? getBud(39, "staff costs - non-delivery")
+      ? getBud("staff_costs_non_delivery", 39, "staff costs - non-delivery")
       : getAct("staff costs - non-delivery");
     const expNonDel = isBud
-      ? getBud(40, "other expenses - non-delivery")
+      ? getBud("other_expenses_non_delivery", 40, "other expenses - non-delivery")
       : getAct("other expenses - non-delivery");
 
     const totalRev = conf.map((v, i) => v + pipe[i] + nb[i]);
     const totalCoS = isStaffRedacted
-      ? (isBud ? getBud(32, "total costs of sale") : getAct("total costs of sale"))
+      ? (isBud ? getBud("total_cos", 32, "total costs of sale") : getAct("total costs of sale"))
       : isRevMode
         ? staffDel.map((v, i) => v + dirCosts[i] + expDel[i])
         : staffDel.map((v, i) => v + expDel[i]);
     const gp = isStaffRedacted
-      ? (isBud ? getBud(34, "gross profit", ["%", "margin"]) : getAct("gross profit", ["%", "margin"]))
+      ? (isBud ? getBud("gross_profit", 34, "gross profit", ["%", "margin"]) : getAct("gross profit", ["%", "margin"]))
       : totalRev.map((v, i) => v - totalCoS[i]);
 
     const totalOverheads = isStaffRedacted
-      ? (isBud ? getBud(42, "total overheads") : getAct("total overheads"))
+      ? (isBud ? getBud("total_overheads", 42, "total overheads") : getAct("total overheads"))
       : staffNonDel.map((v, i) => v + expNonDel[i]);
     const opProfit = isStaffRedacted
-      ? (isBud ? getBud(46, "operating profit", ["%", "margin"]) : getAct("operating profit", ["%", "margin"]))
+      ? (isBud ? getBud("operating_profit", 46, "operating profit", ["%", "margin"]) : getAct("operating profit", ["%", "margin"]))
       : gp.map((v, i) => v - totalOverheads[i]);
 
     const gpMargin = totalRev.map((r, i) => (r ? gp[i] / r : 0));
@@ -446,7 +449,9 @@ export default function BudgetVarianceView({
     ];
   };
 
-  if (error && (!data || rawVals.length === 0)) {
+  const hasTypedBudget = Array.isArray(data?.years) && data.years.some((y) => Array.isArray(y?.rows) && y.rows.length > 0);
+
+  if (error && (!data || (!hasTypedBudget && rawVals.length === 0))) {
     return <PortalErrorCard title="Unable to load budget variance data" error={error} onRetry={onRefresh} />;
   }
 
@@ -459,7 +464,7 @@ export default function BudgetVarianceView({
     );
   }
 
-  if (!data || rawVals.length === 0) {
+  if (!data || (!hasTypedBudget && rawVals.length === 0)) {
     return <BudgetSkeleton />;
   }
 

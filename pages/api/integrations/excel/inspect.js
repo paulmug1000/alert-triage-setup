@@ -8,7 +8,7 @@
  */
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
-import { isUserAuthorizedForClient, isReadOnlySession } from "../../../../services/userPermissions.js";
+import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding } from "../../../../services/userPermissions.js";
 import { inspectExcelWorkbook, refreshExcelTokens } from "../../../../services/excelIntegrationService.js";
 import { getIntegrationTokens, refreshStoredIntegrationToken, isOAuthReconnectError } from "../../../../services/vaultService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
@@ -46,12 +46,26 @@ export default async function handler(req, res) {
     driveId,
     fileId,
     sheetName = "",
-    clientKey,
+    pulseClientId = "",
+    clientKey: rawClientKey = "",
     tenantId,
     clientId,
     clientSecret,
     headerRowNum
   } = req.body || {};
+
+  let clientKey = String(rawClientKey || "").trim();
+  const cleanPulseClientId = String(pulseClientId || "").trim();
+  if (cleanPulseClientId) {
+    const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: cleanPulseClientId,
+      clientName: clientKey,
+    });
+    if (!bindAuth.authorized) {
+      return res.status(bindAuth.status || 403).json({ success: false, error: "Access denied to this client." });
+    }
+    clientKey = bindAuth.clientName || clientKey;
+  }
 
   if (!sessionUser.isAdmin && (!clientKey || !isUserAuthorizedForClient(sessionUser, clientKey))) {
     return res.status(403).json({ success: false, error: "Access denied to this client." });

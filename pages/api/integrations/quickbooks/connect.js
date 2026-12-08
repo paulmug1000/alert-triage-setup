@@ -11,7 +11,7 @@
 import crypto from "crypto";
 import { buildQBAuthUrl } from "../../../../services/quickbooksService.js";
 import { getSheetsClient, extractSheetIdFromUrl } from "../../../../services/sheetsClient.js";
-import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, isReadOnlySession, verifyUserAuthorizedForSheet } from "../../../../services/userPermissions.js";
+import { DEFAULT_AC_SHEET_ID, matchesClientName, isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding } from "../../../../services/userPermissions.js";
 import { resolveLiveSessionUser, createSignedOAuthState, getTrustedClientIp, checkRateLimit, appendResponseCookies } from "../../../../services/authService.js";
 import { sanitizeRedirectUrl, resolveCanonicalOAuthHost, assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 import { resolveSupabaseSheetContext } from "../../../../services/masterEngineService.js";
@@ -40,10 +40,11 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: "Forbidden: Senior (Restricted) users cannot connect integrations." });
   }
 
-  const { clientKey, clientName, masterSheetId, clientSheetId, redirectBack } = req.method === "POST" ? req.body : req.query;
+  const { clientId: rawClientId = "", clientKey, clientName, masterSheetId, clientSheetId, redirectBack } = req.method === "POST" ? req.body : req.query;
+  const reqClientId = String(rawClientId || "").trim();
 
-  if (!clientKey && !masterSheetId && !clientName) {
-    return res.status(400).json({ error: "Missing required clientKey, clientName, or masterSheetId parameter." });
+  if (!reqClientId && !clientKey && !masterSheetId && !clientName) {
+    return res.status(400).json({ error: "Missing required clientId, clientKey, clientName, or masterSheetId parameter." });
   }
 
   if (clientKey && clientName && !matchesClientName(clientKey, clientName)) {
@@ -60,25 +61,30 @@ export default async function handler(req, res) {
     }
   }
   let resolvedClientName = targetName || "";
-  if (masterSheetId || clientSheetId) {
+  let resolvedClientUuid = "";
+  let resolvedMasterSheetId = masterSheetId || "";
+  let resolvedClientSheetId = clientSheetId || "";
+  if (reqClientId || masterSheetId || clientSheetId) {
     const sheets = await getSheetsClient();
-    if (masterSheetId) {
-      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, masterSheetId, resolvedClientName || "");
-      if (!sheetAuth.authorized) return res.status(403).json({ error: "Access denied to this client." });
-      if (!resolvedClientName && sheetAuth.clientName) resolvedClientName = sheetAuth.clientName;
+    const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
+      clientName: resolvedClientName,
+      masterSheetId: masterSheetId || "",
+      clientSheetId: clientSheetId || "",
+      sheets,
+    });
+    if (!bindAuth.authorized) {
+      return res.status(bindAuth.status || 403).json({ error: "Access denied to this client." });
     }
-    if (clientSheetId) {
-      const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, clientSheetId, resolvedClientName || "");
-      if (!sheetAuth.authorized) return res.status(403).json({ error: "Access denied to this client." });
-      if (!resolvedClientName && sheetAuth.clientName) resolvedClientName = sheetAuth.clientName;
-    }
+    resolvedClientName = bindAuth.clientName || resolvedClientName;
+    resolvedClientUuid = bindAuth.clientId || reqClientId || "";
+    resolvedMasterSheetId = resolvedMasterSheetId || bindAuth.masterSheetId || "";
+    resolvedClientSheetId = resolvedClientSheetId || bindAuth.clientSheetId || "";
   }
 
   const sanitizedRedirectBack = sanitizeRedirectUrl(redirectBack, "/pma");
 
   try {
-    let resolvedMasterSheetId = masterSheetId || "";
-    let resolvedClientSheetId = clientSheetId || "";
 
     if ((!resolvedMasterSheetId || !resolvedClientSheetId) && resolvedClientName) {
       try {
@@ -104,6 +110,7 @@ export default async function handler(req, res) {
     // State payload carrying client identification and return path
     const statePayload = {
       nonce,
+      ...(resolvedClientUuid ? { clientId: resolvedClientUuid } : {}),
       clientKey: clientKey || resolvedClientName,
       clientName: clientName || resolvedClientName,
       masterSheetId: resolvedMasterSheetId,

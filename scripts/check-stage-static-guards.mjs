@@ -876,6 +876,49 @@ function scanStage6VirtualGridBoundaries(appRoot) {
   return violations;
 }
 
+const STAGE7B_FORBIDDEN_PORTAL_TOKENS = [
+  "clientSheetId",
+  "masterSheetId",
+  "reconSheetId",
+  "automationCommanderSheetId",
+  "getContractorColLetter",
+  "colIdxToLetter",
+  "colLetter",
+  "colIndex",
+  "sheetRow",
+  "rowIndex",
+  "Outgoings!",
+  "Salaries!",
+  "NBtoFind!",
+];
+
+export function scanStage7bPortalBoundaries(appRoot) {
+  const violations = [];
+  const portalFiles = [
+    path.join(appRoot, "pages", "portal", "index.jsx"),
+    ...walkFiles(path.join(appRoot, "components", "portal"), [".js", ".jsx"]),
+    path.join(appRoot, "contexts", "PulseNotesContext.jsx"),
+  ].filter((absPath) => fs.existsSync(absPath));
+
+  for (const absPath of portalFiles) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    const codeOnly = stripJsCommentsPreserveLines(src);
+    for (const token of STAGE7B_FORBIDDEN_PORTAL_TOKENS) {
+      const idx = codeOnly.indexOf(token);
+      if (idx !== -1) {
+        violations.push({
+          rule: "STAGE7B_PORTAL_SHEET_COORDINATE_OR_ID",
+          file: relPath,
+          line: getLineNumber(src, idx),
+          message: `Stage 7B pure Portal file "${relPath}" must not reference "${token}".`,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
 export function runStaticStageGuards() {
   const appRoot = resolveAppRoot();
   const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
@@ -896,6 +939,7 @@ export function runStaticStageGuards() {
   violations.push(...validateFreshnessRegistry(appRoot, schema));
   violations.push(...scanStage3AutomatorBoundaries(appRoot));
   violations.push(...scanStage6VirtualGridBoundaries(appRoot));
+  violations.push(...scanStage7bPortalBoundaries(appRoot));
   violations.push(...validateConnectorContextCfgRowColumns(appRoot));
 
   for (const absPath of serviceAndApiFiles) {

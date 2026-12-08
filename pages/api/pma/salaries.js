@@ -33,9 +33,9 @@ export default async function handler(req, res) {
 
   // 2. GET Request: Fetch Salaries & Dividends
   if (req.method === "GET") {
-    let { clientName, masterSheetId, clientSheetId, bypassCache } = req.query;
+    let { clientId = "", clientName, masterSheetId, clientSheetId, bypassCache } = req.query;
 
-    if (!clientSheetId && clientName) {
+    if (!clientId && !clientSheetId && clientName) {
       try {
         const all = await getClients();
         const match = all.find((c) => c.clientName?.toLowerCase() === clientName.toLowerCase().trim());
@@ -48,14 +48,15 @@ export default async function handler(req, res) {
       }
     }
 
-    if (!clientSheetId && !masterSheetId) {
+    if (!clientId && !clientSheetId && !masterSheetId) {
       return res.status(400).json({
         success: false,
-        error: "Missing required clientSheetId parameter.",
+        error: "Missing required clientId or clientSheetId parameter.",
       });
     }
 
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
       clientName,
       masterSheetId,
       clientSheetId,
@@ -67,6 +68,8 @@ export default async function handler(req, res) {
       });
     }
     clientName = bindAuth.clientName || clientName;
+    clientSheetId = clientSheetId || bindAuth.clientSheetId;
+    masterSheetId = masterSheetId || bindAuth.masterSheetId;
 
     try {
       const data = await getSalariesData({
@@ -143,16 +146,17 @@ export default async function handler(req, res) {
     if (isReadOnlySession(sessionUser)) {
       return res.status(403).json({ success: false, error: "Read-only session cannot modify salaries." });
     }
-    let { action, clientName, masterSheetId, clientSheetId } = req.body || {};
+    let { action, clientId = "", clientName, masterSheetId, clientSheetId } = req.body || {};
 
-    if (!masterSheetId && !clientSheetId) {
+    if (!clientId && !masterSheetId && !clientSheetId) {
       return res.status(400).json({
         success: false,
-        error: "Missing required masterSheetId or clientSheetId parameter.",
+        error: "Missing required clientId, masterSheetId or clientSheetId parameter.",
       });
     }
 
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
       clientName,
       masterSheetId,
       clientSheetId,
@@ -164,6 +168,8 @@ export default async function handler(req, res) {
       });
     }
     clientName = bindAuth.clientName || clientName;
+    clientSheetId = clientSheetId || bindAuth.clientSheetId;
+    masterSheetId = masterSheetId || bindAuth.masterSheetId;
 
     try {
       if (action === "save_employee") {

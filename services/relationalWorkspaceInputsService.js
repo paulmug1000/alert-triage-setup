@@ -3059,7 +3059,7 @@ export function formatOutgoingsNoteBlocksLocal_(topNote, blocks = [], { blankLin
 export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, ymLookups, cellPayloads = [], headerRow = []) {
   const validPayloads = (cellPayloads || []).filter(
     (p) =>
-      OUTGOINGS_MONTHLY_COL_SET.has(p.colIdx) &&
+      (OUTGOINGS_MONTHLY_COL_SET.has(p.colIdx) || (Boolean(p.outgoingItemId) && /^\d{4}-\d{2}$/.test(String(p.periodYm || "")))) &&
       (Boolean(p.outgoingItemId) || (Number.isInteger(p.rowNum) && p.rowNum >= 13 && p.rowNum <= 111))
   );
   if (validPayloads.length === 0) return;
@@ -3092,7 +3092,7 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
   }
 
   for (const p of validPayloads) {
-    if (Number.isInteger(p.rowNum)) {
+    if (Number.isInteger(p.rowNum) && Number.isInteger(p.colIdx)) {
       const { error: delErr } = await supabase
         .from("pulse_contractor_entries")
         .delete()
@@ -3102,7 +3102,7 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
       if (delErr) throw new Error(`Failed clearing contractor entries row ${p.rowNum} col ${p.colIdx}: ${delErr.message}`);
     }
 
-    const resolvedPeriodYm = ymLookups?.Outgoings?.colToYm?.get(p.colIdx) || "";
+    const resolvedPeriodYm = String(p.periodYm || ymLookups?.Outgoings?.colToYm?.get(p.colIdx) || "").trim();
     if (p.outgoingItemId && resolvedPeriodYm) {
       const { error: delItemErr } = await supabase
         .from("pulse_contractor_entries")
@@ -3117,11 +3117,17 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
     if (!cleanNote.trim()) continue;
 
     const synthRowNum = Number.isInteger(p.rowNum) && p.rowNum >= 13 && p.rowNum <= 111 ? p.rowNum : 13;
+    const isInWindowCol = OUTGOINGS_MONTHLY_COL_SET.has(p.colIdx);
+    const synthColIdx = isInWindowCol ? p.colIdx : 6;
     const valuesGrid = [];
     const formulasGrid = [];
     valuesGrid[0] = Array.isArray(headerRow) && headerRow.length > 0 ? headerRow : buildOutgoingsHeaderRowFromLookups_(ymLookups);
+    if (!isInWindowCol && resolvedPeriodYm) {
+      valuesGrid[0] = [...valuesGrid[0]];
+      valuesGrid[0][synthColIdx] = resolvedPeriodYm;
+    }
     valuesGrid[synthRowNum - 1] = [];
-    valuesGrid[synthRowNum - 1][p.colIdx] = cleanNote;
+    valuesGrid[synthRowNum - 1][synthColIdx] = cleanNote;
 
     const rawEntries = parseOutgNotesTabToContractorEntries({
       clientId: sbCtx.clientId,
@@ -3130,11 +3136,13 @@ export async function syncOutgoingsContractorEntriesForCells_(supabase, sbCtx, y
       formulasGrid,
       outgoingItemByRow: new Map([[synthRowNum, { id: p.outgoingItemId || null }]]),
       accCostFkByExtId,
-      colToYm: ymLookups?.Outgoings?.colToYm || null,
+      colToYm: isInWindowCol ? (ymLookups?.Outgoings?.colToYm || null) : new Map([[synthColIdx, resolvedPeriodYm]]),
     });
-    const entries = rawEntries.map((ent) =>
-      Number.isInteger(p.rowNum) ? ent : { ...ent, sheet_row_num: null }
-    );
+    const entries = rawEntries.map((ent) => ({
+      ...ent,
+      ...(Number.isInteger(p.rowNum) ? {} : { sheet_row_num: null }),
+      ...(isInWindowCol ? {} : { sheet_col_idx: null, period_ym: resolvedPeriodYm }),
+    }));
     if (entries.length > 0) {
       const { error: insErr } = await supabase.from("pulse_contractor_entries").insert(entries);
       if (insErr) throw new Error(`Failed inserting contractor entries row ${p.rowNum} col ${p.colIdx}: ${insErr.message}`);
@@ -3281,13 +3289,18 @@ export async function getOutgoingsCellDirect({
     if (anchor?.entityUuid) resolvedUuid = anchor.entityUuid;
   }
 
-  const colIdx = resolveMonthlyColIdx_(periodYm || colLetter, ymLookups.Outgoings.ymToCol);
-  if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
+  const cleanPeriodYm = /^\d{4}-\d{2}$/.test(String(periodYm || "").trim()) ? String(periodYm).trim() : "";
+  const colIdx = resolveMonthlyColIdx_(cleanPeriodYm || colLetter, ymLookups.Outgoings.ymToCol);
+  const isOutOfWindowYm = Boolean(cleanPeriodYm && (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)));
+  const hasValidUuid = Boolean(resolvedUuid && UUID_REGEX.test(resolvedUuid));
+  if (isOutOfWindowYm && !hasValidUuid) {
     return { handled: false };
   }
-  const cleanColLetter = colIdxToLetter_(colIdx);
+  if (!isOutOfWindowYm && (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx))) {
+    return { handled: false };
+  }
+  const cleanColLetter = isOutOfWindowYm ? "" : colIdxToLetter_(colIdx);
 
-  const hasValidUuid = Boolean(resolvedUuid && UUID_REGEX.test(resolvedUuid));
   if (!hasValidUuid && (Number.isNaN(rowNum) || rowNum < 13 || rowNum > 238)) {
     return { handled: false };
   }
@@ -3304,9 +3317,13 @@ export async function getOutgoingsCellDirect({
   }
   const effSheetRow = Number.isInteger(rowNum) ? rowNum : null;
 
-  const noteStr = String(item?.cell_notes?.[String(colIdx)] || "");
+  const noteStr = isOutOfWindowYm
+    ? String(item?.field_notes?.[`note:${cleanPeriodYm}`] || item?.cell_notes?.[`ym:${cleanPeriodYm}`] || "")
+    : String(item?.cell_notes?.[String(colIdx)] || "");
   const itemMonthly = resolveSemanticMonthlyColMap_(item, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
-  const existingValue = parseNumericOrDefault_(itemMonthly?.[String(colIdx)], 0);
+  const existingValue = isOutOfWindowYm
+    ? parseNumericOrDefault_(item?.monthly_ym_amounts?.[cleanPeriodYm], 0)
+    : parseNumericOrDefault_(itemMonthly?.[String(colIdx)], 0);
   const { topNote, blocks } = parseOutgoingsNotePartsLocal_(noteStr);
 
   return {
@@ -3314,9 +3331,10 @@ export async function getOutgoingsCellDirect({
     sheetRow: effSheetRow,
     outgoingItemUuid: item?.id || null,
     contractorName: item?.name || "",
-    colIdx,
+    colIdx: isOutOfWindowYm ? null : colIdx,
     colLetter: cleanColLetter,
-    periodYm: ymLookups.Outgoings.colToYm.get(colIdx) || periodYm || "",
+    periodYm: isOutOfWindowYm ? cleanPeriodYm : (ymLookups.Outgoings.colToYm.get(colIdx) || cleanPeriodYm || ""),
+    outOfWindow: isOutOfWindowYm,
     noteStr,
     existingValue,
     topNote,
@@ -3505,12 +3523,14 @@ export async function updateOutgoingNoteDirect({
     }
   }
 
-  const colIdx = resolveMonthlyColIdx_(periodYm || effectiveColLetter, ymLookups.Outgoings.ymToCol);
-  if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx) || (!hasValidUuid && (Number.isNaN(rowNum) || rowNum < 13 || rowNum > 238))) {
+  const cleanPeriodYm = /^\d{4}-\d{2}$/.test(String(periodYm || "").trim()) ? String(periodYm).trim() : "";
+  const colIdx = resolveMonthlyColIdx_(cleanPeriodYm || effectiveColLetter, ymLookups.Outgoings.ymToCol);
+  const isOutOfWindowYm = Boolean(cleanPeriodYm && hasValidUuid && (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)));
+  if (!isOutOfWindowYm && (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx) || (!hasValidUuid && (Number.isNaN(rowNum) || rowNum < 13 || rowNum > 238)))) {
     return { handled: false };
   }
-  const cleanColLetter = colIdxToLetter_(colIdx);
-  const resolvedPeriodYm = ymLookups.Outgoings.colToYm.get(colIdx) || "";
+  const cleanColLetter = isOutOfWindowYm ? "" : colIdxToLetter_(colIdx);
+  const resolvedPeriodYm = isOutOfWindowYm ? cleanPeriodYm : (ymLookups.Outgoings.colToYm.get(colIdx) || cleanPeriodYm || "");
   const isPureEntityNote = resolveStage2WriteMode_(sbCtx) === "pure_entity";
 
   let [{ data: existing, error: fetchErr }, bpRes, { computeOutgoingsDefaultDates_ }] = await Promise.all([
@@ -3548,7 +3568,9 @@ export async function updateOutgoingNoteDirect({
   const headerRow = isPureEntityNote
     ? buildOutgoingsHeaderRowFromLookups_(ymLookups)
     : (Array.isArray(bp?.values_grid?.[0]) ? bp.values_grid[0] : []);
-  const existingNote = String(existing.cell_notes?.[String(colIdx)] || "");
+  const existingNote = isOutOfWindowYm
+    ? String(existing.field_notes?.[`note:${resolvedPeriodYm}`] || existing.cell_notes?.[`ym:${resolvedPeriodYm}`] || "")
+    : String(existing.cell_notes?.[String(colIdx)] || "");
   const prevNoteBlocks = existingNote ? (parseOutgoingsNotePartsLocal_(existingNote).blocks || []) : [];
   const prevAppIds = prevNoteBlocks
     .map((b) => String(b?.appId || b?.transactionId || "").trim())
@@ -3586,13 +3608,21 @@ export async function updateOutgoingNoteDirect({
     entityType: "outgoing_item",
     ymLookup: ymLookups.Outgoings,
   });
-  if (noteStr) notesMap[String(colIdx)] = noteStr;
-  else delete notesMap[String(colIdx)];
+  if (isOutOfWindowYm) {
+    if (noteStr) notesMap[`ym:${resolvedPeriodYm}`] = noteStr;
+    else delete notesMap[`ym:${resolvedPeriodYm}`];
+  } else {
+    if (noteStr) notesMap[String(colIdx)] = noteStr;
+    else delete notesMap[String(colIdx)];
+  }
 
   const monthlyMap = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+  const nextYmMap = existing.monthly_ym_amounts && typeof existing.monthly_ym_amounts === "object"
+    ? { ...existing.monthly_ym_amounts }
+    : {};
 
   if (blocks !== undefined) {
-    if (rowNum === 111) {
+    if (rowNum === 111 && !isOutOfWindowYm) {
       // Never overwrite Row 111 formula/amount; Row 112 holds ZERO override
       if (resolvedBlocks.length === 0) {
         const { data: row112 } = await supabase
@@ -3652,6 +3682,9 @@ export async function updateOutgoingNoteDirect({
           if (i112Err) throw new Error(`Failed inserting Making up CoS row 112 ZERO: ${i112Err.message}`);
         }
       }
+    } else if (isOutOfWindowYm) {
+      if (cellTotal) nextYmMap[resolvedPeriodYm] = cellTotal;
+      else delete nextYmMap[resolvedPeriodYm];
     } else {
       const r0Write = Number.isInteger(rowNum) ? rowNum - 1 : 12;
       applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", r0Write, colIdx, cellTotal || "");
@@ -3669,14 +3702,21 @@ export async function updateOutgoingNoteDirect({
     tabName: "Outgoings",
     colToYm: ymLookups.Outgoings.colToYm,
   });
+  const nextFieldNotes = { ...(split.fieldNotes || {}) };
+  if (isOutOfWindowYm) {
+    if (noteStr) nextFieldNotes[`note:${resolvedPeriodYm}`] = noteStr;
+    else delete nextFieldNotes[`note:${resolvedPeriodYm}`];
+  }
 
   const updPayload = {
     cell_notes: notesMap,
-    field_notes: split.fieldNotes,
+    field_notes: nextFieldNotes,
     ...(blocks !== undefined && rowNum !== 111
       ? {
         monthly_amounts: monthlyMap,
-        monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(existing.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
+        monthly_ym_amounts: isOutOfWindowYm
+          ? nextYmMap
+          : mergePreservedOutOfWindowYmMap_(existing.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
         custom_formulas: customFormulas,
         field_formulas: split.fieldFormulas,
       }
@@ -3695,7 +3735,7 @@ export async function updateOutgoingNoteDirect({
       supabase,
       sbCtx,
       ymLookups,
-      [{ outgoingItemId: existing.id, rowNum: Number.isInteger(rowNum) ? rowNum : null, colIdx, noteStr, customFormula: "" }],
+      [{ outgoingItemId: existing.id, rowNum: Number.isInteger(rowNum) ? rowNum : null, colIdx: isOutOfWindowYm ? null : colIdx, periodYm: resolvedPeriodYm, noteStr, customFormula: "" }],
       headerRow
     );
   }
@@ -3703,7 +3743,7 @@ export async function updateOutgoingNoteDirect({
   let updatedCosCell = null;
   let didRunCosProjection = false;
   let cosNoteChanged = false;
-  if ((Number.isInteger(rowNum) && rowNum >= 13 && rowNum <= 110) || existing.section === "contractor") {
+  if (!isOutOfWindowYm && ((Number.isInteger(rowNum) && rowNum >= 13 && rowNum <= 110) || existing.section === "contractor")) {
     const cosRes = await recomputeMakingUpCosNotesForCols_(supabase, sbCtx, ymLookups, [colIdx]);
     updatedCosCell = cosRes.updatedCosCells[cleanColLetter] || null;
     didRunCosProjection = true;
@@ -3711,9 +3751,9 @@ export async function updateOutgoingNoteDirect({
   }
 
   if (!didRunCosProjection || cosNoteChanged) {
-    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Outgoings", "OutgNotes"], {
-      notesChangedTabs: ["Outgoings"],
-      allowClearAllNotesTabs: !noteStr || cosNoteChanged ? ["Outgoings"] : [],
+    await commitDirectRelationalProjectionToEngine_(sbCtx, isOutOfWindowYm ? [] : ["Outgoings", "OutgNotes"], {
+      notesChangedTabs: isOutOfWindowYm ? [] : ["Outgoings"],
+      allowClearAllNotesTabs: !isOutOfWindowYm && (!noteStr || cosNoteChanged) ? ["Outgoings"] : [],
       skipPrimaryRelationalInputsSync: true,
     });
   } else {

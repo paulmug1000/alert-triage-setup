@@ -8,6 +8,7 @@ import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/u
 export default function OutgoingsEditVendorModal({
   contractor,
   outgoingsClient,
+  clientId = null,
   outgoingItemUuid = null,
   surface = "pma",
   isReadOnly = false,
@@ -57,6 +58,7 @@ export default function OutgoingsEditVendorModal({
     setSaving(true);
     setError("");
 
+    const resolvedClientId = clientId || outgoingsClient?.clientId || null;
     const resolvedItemUuid = outgoingItemUuid || contractor?.outgoingItemUuid || null;
     const targetEndpoint = surface === "portal" ? "/api/portal/update-outgoing-vendor" : "/api/triage";
 
@@ -66,10 +68,11 @@ export default function OutgoingsEditVendorModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...(surface === "portal" ? {} : { action: "update_outgoings_vendor" }),
-          clientSheetId: outgoingsClient?.clientSheetId,
-          masterSheetId: outgoingsClient?.masterSheetId,
+          ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
+          ...(outgoingsClient?.clientSheetId ? { clientSheetId: outgoingsClient.clientSheetId } : {}),
+          ...(outgoingsClient?.masterSheetId ? { masterSheetId: outgoingsClient.masterSheetId } : {}),
           clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
-          sheetRow: contractor.sheetRow,
+          ...(contractor.sheetRow ? { sheetRow: contractor.sheetRow } : {}),
           ...(resolvedItemUuid ? { outgoingItemUuid: resolvedItemUuid } : {}),
           vendorName: cleanName,
           vatFlag,
@@ -88,7 +91,7 @@ export default function OutgoingsEditVendorModal({
       }
 
       const updatedVendor = data.vendor || {
-        sheetRow: contractor.sheetRow,
+        ...(contractor.sheetRow ? { sheetRow: contractor.sheetRow } : {}),
         ...(resolvedItemUuid ? { outgoingItemUuid: resolvedItemUuid } : {}),
         name: cleanName,
         vatFlag,

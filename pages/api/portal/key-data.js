@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl, getSheetTitles } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, unwrapSheetId } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { parseMoney, formatMoney } from "../../../services/deepDiveHelper.js";
@@ -127,31 +127,33 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
+  const reqClientId = String(req.query.clientId || req.body?.clientId || "").trim();
   const rawClientSheetId = String(req.query.clientSheetId || req.body?.clientSheetId || "").trim();
   const clientName = String(req.query.clientName || req.body?.clientName || "").trim();
   const type = String(req.query.type || req.body?.type || "all").toLowerCase().trim();
   const bypassCache = (req.query.bypassCache === "true" || req.body?.bypassCache === true) && !sessionUser.isReadOnly;
   const isAutoRefresh = req.query.autoRefresh === "true" || req.body?.autoRefresh === true;
 
-  if (!rawClientSheetId) {
-    return res.status(400).json({ success: false, error: "clientSheetId is required" });
-  }
-
-  const clientSheetId = unwrapSheetId(extractSheetIdFromUrl(rawClientSheetId) || rawClientSheetId);
-  if (!clientSheetId || clientSheetId === "__INVALID_WS_TOKEN__") {
-    return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
+  if (!reqClientId && !rawClientSheetId) {
+    return res.status(400).json({ success: false, error: "clientId is required" });
   }
 
   const sheets = await getSheetsClient();
 
-  // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
-  const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  // Universal Fail-Closed Authorization Guard: binds workspace identifier to tenant identity
+  const auth = await resolveAuthorizedApiTenant(sessionUser, {
+    clientId: reqClientId,
+    clientSheetId: rawClientSheetId,
+    clientName,
+    sheets,
+  });
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
       success: false,
       error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
     });
   }
+  const clientSheetId = auth.clientSheetId;
   const liveGate = await assertClientPortalLive(sessionUser, auth.clientName || clientName, res);
   if (!liveGate.allowed) return;
 
@@ -324,6 +326,7 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
+      ...(auth.clientId ? { clientId: auth.clientId } : {}),
       fromCache: result.fromCache,
       fromMemory: result.fromMemory,
       fromRedis: result.fromRedis,
@@ -879,15 +882,19 @@ export async function buildPortalKeyDataPayload({
       const startDate = String(row[4] || "").trim();
       const endDate = String(row[5] || "").trim();
       const deliveryPct = String(row[6] || "").trim();
+      const studentLoan = String(row[7] || "No").trim();
+      const pension = String(row[8] || "No").trim();
       const pensionPct = String(row[7] || "").trim();
 
       const fteNum = parseFloat(String(fte)) || 1.0;
       const actualAnnualCost = Math.round(fteSalaryNum * fteNum);
       const isDelivery = deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0;
+      const employeeUuid = relInputsLookup?.employeesByRow?.get(r + 1)?.id || null;
 
       salariesList.push({
+        id: employeeUuid || `sal-${r + 1}`,
         rowNumber: r + 1,
-        employeeUuid: relInputsLookup?.employeesByRow?.get(r + 1)?.id || null,
+        employeeUuid,
         name,
         role,
         fteSalary,
@@ -899,7 +906,52 @@ export async function buildPortalKeyDataPayload({
         endDate,
         deliveryPct: deliveryPct || "0%",
         isDelivery,
+        studentLoan: studentLoan || "No",
+        pension: pension || "No",
         pensionPct: pensionPct || "0%",
+      });
+    }
+  }
+
+  // Append overflow (sheet_row_num = null) employees when running relational inputs
+  if (usedRelationalInputReads && Array.isArray(relInputsBundle?.employees)) {
+    const seenEmpIds = new Set(salariesList.map((s) => s.employeeUuid).filter(Boolean));
+    const overflowEmployees = relInputsBundle.employees
+      .filter((e) => e && (e.sheet_row_num === null || e.sheet_row_num === undefined) && !seenEmpIds.has(e.id))
+      .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+    for (const emp of overflowEmployees) {
+      const name = String(emp.name || "").trim();
+      if (!name) continue;
+      const fteSalaryNum = parseMoney(emp.fte_salary ?? emp.raw_scalars?.["2"] ?? 0);
+      const fteSalary = formatMoney(fteSalaryNum, 0, currencySymbol, thousandsSeparator);
+      const fte = String(emp.fte ?? emp.raw_scalars?.["3"] ?? "1.00").trim() || "1.00";
+      const deliveryNum = Number(emp.delivery_pct);
+      const deliveryPct = Number.isFinite(deliveryNum)
+        ? `${Math.round(deliveryNum * 100)}%`
+        : String(emp.raw_scalars?.["6"] || "0%").trim();
+      const fteNum = parseFloat(String(fte)) || 1.0;
+      const actualAnnualCost = Math.round(fteSalaryNum * fteNum);
+      const isDelivery = deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0;
+      const studentLoan = String(emp.student_loan ?? emp.raw_scalars?.["7"] ?? "No").trim() || "No";
+      const pension = String(emp.pension ?? emp.raw_scalars?.["8"] ?? "No").trim() || "No";
+      salariesList.push({
+        id: emp.id,
+        rowNumber: null,
+        employeeUuid: emp.id,
+        name,
+        role: String(emp.role || emp.raw_scalars?.["1"] || "").trim(),
+        fteSalary,
+        fteSalaryNum,
+        fte,
+        fteNum,
+        actualAnnualCost,
+        startDate: String(emp.start_date || emp.raw_scalars?.["4"] || "").trim(),
+        endDate: String(emp.end_date || emp.raw_scalars?.["5"] || "").trim(),
+        deliveryPct: deliveryPct || "0%",
+        isDelivery,
+        studentLoan,
+        pension,
+        pensionPct: studentLoan || "0%",
       });
     }
   }
@@ -913,6 +965,16 @@ export async function buildPortalKeyDataPayload({
   const outgoingsHeadersY1 = (outgoingsRows[0] || []).slice(6, 18).map((h) => String(h || "").trim());
   const outgoingsHeadersY2 = (outgoingsRows[0] || []).slice(21, 33).map((h) => String(h || "").trim());
   const outgoingsHeadersY3 = (outgoingsRows[0] || []).slice(36, 48).map((h) => String(h || "").trim());
+  const headerToYm_ = (lbl) => {
+    const dt = parseMonthYear(lbl);
+    if (!dt) return null;
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+  };
+  const outgoingsMonthYms = {
+    1: outgoingsHeadersY1.map(headerToYm_),
+    2: outgoingsHeadersY2.map(headerToYm_),
+    3: outgoingsHeadersY3.map(headerToYm_),
+  };
 
   const toNumericVal = (rawCell, fmtCell) => {
     if (typeof rawCell === "number" && Number.isFinite(rawCell)) return rawCell;
@@ -1253,22 +1315,84 @@ export async function buildPortalKeyDataPayload({
           }
         }
 
+        const rowUuid = relInputsLookup?.outgoingsByRow?.get(r + 1)?.id || null;
         contractorLockedMap[r + 1] = locked;
         contractorBlocksMap[r + 1] = blocksForContractor;
+        if (rowUuid) {
+          contractorLockedMap[rowUuid] = locked;
+          contractorBlocksMap[rowUuid] = blocksForContractor;
+        }
       }
     } catch (notesErr) {
       console.warn("⚠️ Failed to fetch OutgNotes from master sheet:", notesErr.message);
     }
   }
 
+  // Hydrate overflow (sheet_row_num = null) contractors' entries by outgoing_item_id + period_ym
+  if (usedRelationalInputReads && Array.isArray(relInputsBundle?.contractorEntries)) {
+    const ymToYrMonthIdx = new Map();
+    for (const yr of [1, 2, 3]) {
+      (outgoingsMonthYms[yr] || []).forEach((ym, idx) => {
+        if (ym) ymToYrMonthIdx.set(ym, { yr, idx });
+      });
+    }
+    const overflowContractorsById = new Map();
+    for (const c of contractorsList) {
+      if (c.outgoingItemUuid && (c.rowNumber === null || c.rowNumber === undefined)) {
+        overflowContractorsById.set(c.outgoingItemUuid, c);
+      }
+    }
+    for (const ent of relInputsBundle.contractorEntries) {
+      const c = ent?.outgoing_item_id ? overflowContractorsById.get(ent.outgoing_item_id) : null;
+      if (!c) continue;
+      const ym = String(ent.period_ym || "").trim();
+      const loc = ymToYrMonthIdx.get(ym);
+      if (!loc) continue;
+      if (!contractorLockedMap[c.outgoingItemUuid]) {
+        contractorLockedMap[c.outgoingItemUuid] = {
+          1: new Array(12).fill(false),
+          2: new Array(12).fill(false),
+          3: new Array(12).fill(false),
+        };
+      }
+      if (!contractorBlocksMap[c.outgoingItemUuid]) {
+        contractorBlocksMap[c.outgoingItemUuid] = {
+          1: Array.from({ length: 12 }, () => []),
+          2: Array.from({ length: 12 }, () => []),
+          3: Array.from({ length: 12 }, () => []),
+        };
+      }
+      const rawDesc = String(ent.description || "").trim();
+      const st = String(ent.status || "").trim();
+      const isActualOrPaid = !isPlaceholderExpense(ent.app_id, rawDesc, st) || st.toLowerCase() === "paid" || st.toLowerCase().includes("part-paid (paid)");
+      if (isActualOrPaid) {
+        contractorLockedMap[c.outgoingItemUuid][loc.yr][loc.idx] = true;
+      }
+      contractorBlocksMap[c.outgoingItemUuid][loc.yr][loc.idx].push({
+        appId: ent.app_id || "",
+        contractorEntryUuid: ent.id || null,
+        amount: Number(ent.amount) || 0,
+        status: st,
+        recDate: ent.rec_date || "",
+        payDate: ent.pay_date || "",
+        description: rawDesc,
+        vat: String(c.vat || "").toLowerCase() === "yes" ? "Yes" : "No",
+        periodYm: ym,
+      });
+    }
+  }
+
   // Attach lockedCells state to each contractor in contractorsList
   contractorsList.forEach((c) => {
-    c.lockedCells = contractorLockedMap[c.rowNumber] || {
+    const key = (c.outgoingItemUuid && contractorLockedMap[c.outgoingItemUuid])
+      ? c.outgoingItemUuid
+      : c.rowNumber;
+    c.lockedCells = contractorLockedMap[key] || {
       1: new Array(12).fill(false),
       2: new Array(12).fill(false),
       3: new Array(12).fill(false),
     };
-    c.monthlyBlocks = contractorBlocksMap[c.rowNumber] || {
+    c.monthlyBlocks = contractorBlocksMap[key] || {
       1: Array.from({ length: 12 }, () => []),
       2: Array.from({ length: 12 }, () => []),
       3: Array.from({ length: 12 }, () => []),
@@ -1625,6 +1749,11 @@ export async function buildPortalKeyDataPayload({
   const nbHeadersY1 = (nbtofindRows[0] || []).slice(6, 18).map((h) => String(h || "").trim());
   const nbHeadersY2 = (nbtofindRows[0] || []).slice(21, 33).map((h) => String(h || "").trim());
   const nbHeadersY3 = (nbtofindRows[0] || []).slice(36, 48).map((h) => String(h || "").trim());
+  const nbMonthYms = {
+    1: nbHeadersY1.map(headerToYm_),
+    2: nbHeadersY2.map(headerToYm_),
+    3: nbHeadersY3.map(headerToYm_),
+  };
 
   // Row 18: NB to find figure to use (1-indexed Row 18 is 0-indexed index 17)
   const nbTargetRow = nbtofindRows[17] || nbtofindRows.find((r) => String(r[0] || "").toLowerCase().includes("figure to use")) || [];
@@ -1751,6 +1880,7 @@ export async function buildPortalKeyDataPayload({
         2: outgoingsHeadersY2,
         3: outgoingsHeadersY3,
       },
+      monthYms: outgoingsMonthYms,
       currentYear: currentOutgoingsYear,
       fyLabels,
       contractors: contractorsList,
@@ -1771,6 +1901,7 @@ export async function buildPortalKeyDataPayload({
         2: nbHeadersY2,
         3: nbHeadersY3,
       },
+      monthYms: nbMonthYms,
       currentYear: currentOutgoingsYear,
       mode,
       directCostsMode,

@@ -1,9 +1,8 @@
 import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
-import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
+import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
-  verifyUserAuthorizedForSheet,
-  unwrapSheetId,
+  resolveAuthorizedApiTenant,
   isReadOnlySession,
   getCanonicalAcSheetId,
 } from "../../../services/userPermissions.js";
@@ -133,21 +132,24 @@ export default async function handler(req, res) {
 
   const {
     action = "status",
-    clientSheetId: rawClientSheetId,
+    clientId: reqClientId = "",
+    clientSheetId: rawClientSheetId = "",
     clientName,
     runId: requestedRunId,
     crmTool,
   } = req.body || {};
 
-  const unwrapped = unwrapSheetId(
-    extractSheetIdFromUrl(rawClientSheetId) || String(rawClientSheetId || "").trim()
-  );
-  if (!unwrapped || unwrapped === "__INVALID_WS_TOKEN__") {
-    return res.status(400).json({ success: false, error: "Valid clientSheetId is required" });
+  if (!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) {
+    return res.status(400).json({ success: false, error: "Valid clientId is required" });
   }
 
   const sheets = await getSheetsClient();
-  const auth = await verifyUserAuthorizedForSheet(sessionUser, unwrapped, clientName, sheets);
+  const auth = await resolveAuthorizedApiTenant(sessionUser, {
+    clientId: reqClientId,
+    clientSheetId: rawClientSheetId,
+    clientName,
+    sheets,
+  });
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
       success: false,
@@ -155,6 +157,7 @@ export default async function handler(req, res) {
     });
   }
 
+  const unwrapped = auth.clientSheetId;
   const verifiedClientName = auth.clientName;
   const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
   if (!liveGate.allowed) return;

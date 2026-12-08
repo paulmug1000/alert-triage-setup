@@ -4,7 +4,7 @@ import Spinner from "../Spinner";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../../hooks/useMobileVisualViewport";
 import { sanitizeSpreadsheetTerms } from "../../utils/helpers";
 
-export default function AddExpenseModal({ clientSheetId, clientName, onClose, onSuccess }) {
+export default function AddExpenseModal({ clientId, clientName, onClose, onSuccess }) {
   const [name, setName] = useState("");
   const [expenseType, setExpenseType] = useState("delivery"); // 'delivery' | 'non-delivery'
   const [vat, setVat] = useState("Yes");
@@ -28,7 +28,7 @@ export default function AddExpenseModal({ clientSheetId, clientName, onClose, on
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          clientSheetId,
+          clientId,
           clientName,
           section: "expense",
           name: name.trim(),

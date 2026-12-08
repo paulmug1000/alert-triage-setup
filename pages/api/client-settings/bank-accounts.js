@@ -52,33 +52,38 @@ export default async function handler(req, res) {
     });
   }
 
-  const { clientName, masterSheetId, tool } = req.query;
+  let { clientId = "", clientName = "", masterSheetId = "", tool } = req.query;
 
-  if (!clientName) {
+  if (!clientId && !clientName) {
     return res.status(400).json({
       success: false,
-      error: "Missing required clientName parameter."
+      error: "Missing required clientId or clientName parameter."
     });
   }
 
   // 3. Multi-tenant client authorization check
+  const sheets = (clientId || masterSheetId) && !(await isSupabaseControlPlaneActive()) ? await getSheetsClient() : null;
+  const binding = await assertSetupClientSheetBinding(sessionUser, {
+    clientId,
+    clientName,
+    masterSheetId,
+    sheets,
+  });
+  if (!binding.authorized) {
+    return res.status(binding.status || 403).json({
+      success: false,
+      error: sessionUser.isAdmin
+        ? (binding.error || "Forbidden: Access denied for this client.")
+        : "Forbidden: Access denied for this client."
+    });
+  }
+  clientName = binding.clientName || clientName;
+  masterSheetId = masterSheetId || binding.masterSheetId || "";
   if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
     return res.status(403).json({
       success: false,
       error: "Forbidden: Access denied to this client."
     });
-  }
-  if (masterSheetId) {
-    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
-    const binding = await assertSetupClientSheetBinding(sessionUser, { clientName, masterSheetId, sheets });
-    if (!binding.authorized) {
-      return res.status(binding.status || 403).json({
-        success: false,
-        error: sessionUser.isAdmin
-          ? (binding.error || "Forbidden: Access denied for this client.")
-          : "Forbidden: Access denied for this client."
-      });
-    }
   }
 
   try {

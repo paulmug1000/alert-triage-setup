@@ -4,6 +4,7 @@ export default function ExcelLinkModal({
   isOpen,
   onClose,
   client,
+  pulseClientId,
   clientName,
   masterSheetId,
   clientSheetId,
@@ -14,11 +15,12 @@ export default function ExcelLinkModal({
   initialError = null,
   initialUrl = ""
 }) {
+  const resolvedPulseClientId = client?.clientId || pulseClientId || "";
   const resolvedClientName = client?.clientName || clientName || "";
   const resolvedMasterSheetId = client?.masterSheetId || masterSheetId || "";
   const resolvedClientSheetId = client?.clientSheetId || clientSheetId || "";
   const pendingUrlStorageScope = String(
-    resolvedClientName || resolvedMasterSheetId || resolvedClientSheetId || ""
+    resolvedClientName || resolvedPulseClientId || resolvedMasterSheetId || resolvedClientSheetId || ""
   )
     .trim()
     .toLowerCase();
@@ -159,6 +161,7 @@ export default function ExcelLinkModal({
           fileId: fileId.trim() || undefined,
           sheetName: sheetToUse.trim(),
           headerRowNum: rowToUse || undefined,
+          ...(resolvedPulseClientId ? { pulseClientId: resolvedPulseClientId } : {}),
           clientKey: resolvedClientName
         })
       });
@@ -209,6 +212,7 @@ export default function ExcelLinkModal({
           url: excelUrl.trim() || undefined,
           driveId: driveId.trim() || undefined,
           fileId: fileId.trim() || undefined,
+          ...(resolvedPulseClientId ? { pulseClientId: resolvedPulseClientId } : {}),
           clientKey: resolvedClientName
         })
       });
@@ -234,6 +238,7 @@ export default function ExcelLinkModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(resolvedPulseClientId ? { pulseClientId: resolvedPulseClientId } : {}),
           clientKey: resolvedClientName,
           masterSheetId: resolvedMasterSheetId,
           url: excelUrl.trim() || undefined,
@@ -304,6 +309,7 @@ export default function ExcelLinkModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(resolvedPulseClientId ? { pulseClientId: resolvedPulseClientId } : {}),
           clientKey: resolvedClientName,
           masterSheetId: resolvedMasterSheetId,
           url: excelUrl.trim() || undefined,
@@ -369,6 +375,7 @@ export default function ExcelLinkModal({
       window.sessionStorage.setItem(pendingUrlStorageKey, excelUrl.trim());
     }
     const q = new URLSearchParams({
+      ...(resolvedPulseClientId ? { pulseClientId: resolvedPulseClientId } : {}),
       clientKey: resolvedClientName,
       clientName: resolvedClientName,
       masterSheetId: resolvedMasterSheetId || "",

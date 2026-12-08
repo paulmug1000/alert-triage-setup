@@ -1,9 +1,8 @@
 import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
-import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
+import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
-  verifyUserAuthorizedForSheet,
-  unwrapSheetId,
+  resolveAuthorizedApiTenant,
   isReadOnlySession,
   canViewSalariesAndDividends,
 } from "../../../services/userPermissions.js";
@@ -31,15 +30,11 @@ export default async function handler(req, res) {
     return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
   }
 
+  const reqClientId = String(req.query.clientId || req.body?.clientId || "").trim();
   const rawClientSheetId = String(req.query.clientSheetId || req.body?.clientSheetId || "").trim();
   const clientName = String(req.query.clientName || req.body?.clientName || "").trim();
-  if (!rawClientSheetId) {
-    return res.status(400).json({ success: false, error: "clientSheetId is required" });
-  }
-
-  const clientSheetId = unwrapSheetId(extractSheetIdFromUrl(rawClientSheetId) || rawClientSheetId);
-  if (!clientSheetId || clientSheetId === "__INVALID_WS_TOKEN__") {
-    return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
+  if (!reqClientId && !rawClientSheetId) {
+    return res.status(400).json({ success: false, error: "clientId is required" });
   }
 
   const isGet = req.method === "GET";
@@ -61,7 +56,12 @@ export default async function handler(req, res) {
   try {
     const [rl, initialAuth] = await Promise.all([
       checkRateLimit(rlBucket, sessionUser.email || getTrustedClientIp(req), rlMax, 60),
-      verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, null),
+      resolveAuthorizedApiTenant(sessionUser, {
+        clientId: reqClientId,
+        clientSheetId: rawClientSheetId,
+        clientName,
+        sheets: null,
+      }),
     ]);
     if (!rl.allowed) {
       return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
@@ -70,7 +70,12 @@ export default async function handler(req, res) {
     if (!auth.authorized && auth.status === 403) {
       const sheets = await getSheetsClient().catch(() => null);
       if (sheets) {
-        auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+        auth = await resolveAuthorizedApiTenant(sessionUser, {
+          clientId: reqClientId,
+          clientSheetId: rawClientSheetId,
+          clientName,
+          sheets,
+        });
       }
     }
     if (!auth.authorized) {

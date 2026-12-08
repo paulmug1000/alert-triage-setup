@@ -3593,6 +3593,11 @@ export function redactPortalPerformanceForUser(perfData, user) {
   if (!perfData || typeof perfData !== "object" || !isRestrictedPortalSalaryUser_(user)) {
     return perfData;
   }
+  const isRestrictedPerfRow = (row) =>
+    Boolean(
+      row?.sensitivity === "payroll_or_dividends" ||
+      PORTAL_SENSITIVE_SALARY_DIV_RE.test(String(row?.label || ""))
+    );
   const years = Array.isArray(perfData.years)
     ? perfData.years.map((yr) => {
       if (!yr || typeof yr !== "object" || !Array.isArray(yr.rows)) return yr;
@@ -3600,7 +3605,7 @@ export function redactPortalPerformanceForUser(perfData, user) {
         ...yr,
         rows: yr.rows.map((row) => {
           if (!row || typeof row !== "object") return row;
-          if (!PORTAL_SENSITIVE_SALARY_DIV_RE.test(String(row.label || ""))) return row;
+          if (!isRestrictedPerfRow(row)) return row;
           return {
             ...row,
             monthlyValues: Array.isArray(row.monthlyValues) ? row.monthlyValues.map(() => "—") : row.monthlyValues,

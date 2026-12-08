@@ -19,7 +19,8 @@ import { invalidateAllClientsRedisKeys } from "./cacheService.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive, shouldDualWriteLegacyControlPlaneSheets } from "./supabaseClient.js";
 import { isValidGoogleScriptUrl } from "../utils/helpers.js";
 import { getIntegrationStatus, INTEGRATIONS_STATUS_CACHE_KEY } from "./vaultService.js";
-import { getSheetsClient, getDriveClient, withRetry, extractSheetIdFromUrl, sanitizeFormulaInput, getServiceAccountPoolEmails } from "./sheetsClient.js";
+import { getSheetsClient, getDriveClient, withRetry, extractSheetIdFromUrl, sanitizeFormulaInput, getServiceAccountPoolEmails, getPrimaryRawGoogleClients } from "./sheetsClient.js";
+import { ensureOutboundOnlyTabProtections } from "./sheetBridge/sheetBridgeProtectionService.js";
 import { logPmaActivity, DEFAULT_AC_SHEET_ID } from "./pmaLogger.js";
 import { isUserAuthorizedForClient, isPulseOnlyUser, resolveMasterSheetIdByClientName, resolveClientSheetIdByClientName, unwrapSheetId } from "./userPermissions.js";
 import { clearAllClientsMemoryCache } from "./workspaces.js";
@@ -2835,6 +2836,13 @@ export async function provisionNewClientSystem({
         _bypassSupabaseVirtualSheet: true,
       })
     ).catch(e => console.warn("Client KeyInfo update note:", e.message));
+
+    try {
+      const { rawSheets } = getPrimaryRawGoogleClients();
+      await ensureOutboundOnlyTabProtections(rawSheets, clientCopy.data.id);
+    } catch (protErr) {
+      console.warn("Client outbound tab protection note:", protErr.message);
+    }
   }
 
   // 6-8. Control-plane Sheets enrollment retired in Phase 11 Stage 1 (Supabase clients table is authoritative).

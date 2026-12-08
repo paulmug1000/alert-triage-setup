@@ -31,14 +31,16 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
   }
 
-  const { clientName, masterSheetId, clientSheetId } = req.query;
-  if (!clientName) {
-    return res.status(400).json({ success: false, error: "Missing required clientName parameter." });
+  const reqClientId = String(req.query.clientId || "").trim();
+  let { clientName = "", masterSheetId = "", clientSheetId = "" } = req.query;
+  if (!reqClientId && !clientName) {
+    return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
   }
 
   try {
     const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
       clientName,
       masterSheetId: masterSheetId || "",
       clientSheetId: clientSheetId || "",
@@ -47,6 +49,9 @@ export default async function handler(req, res) {
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
+    clientName = bindAuth.clientName || clientName;
+    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+    clientSheetId = clientSheetId || bindAuth.clientSheetId || "";
   } catch (_) {
     return res.status(403).json({ success: false, error: "Access denied to this client." });
   }

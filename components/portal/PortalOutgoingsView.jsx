@@ -110,17 +110,8 @@ function buildInlineContractorBlocks(existingBlocks = [], newAmount, contractor,
   }];
 }
 
-function getContractorColLetter(year, mIdx) {
-  const colIndex = 6 + (Math.max(1, Number(year) || 1) - 1) * 15 + mIdx; // Year 1: 6..17, Year 2: 21..32, Year 3: 36..47, Year 4+: +15 cols each
-
-  let temp, letter = "";
-  let c = colIndex + 1;
-  while (c > 0) {
-    temp = (c - 1) % 26;
-    letter = String.fromCharCode(65 + temp) + letter;
-    c = Math.floor((c - temp - 1) / 26);
-  }
-  return letter;
+function getOutgoingItemKey(item, fallbackIdx = "") {
+  return String(item?.outgoingItemUuid || item?.id || item?.name || fallbackIdx);
 }
 
 const getContractorStatusPill = (status) => {
@@ -136,7 +127,7 @@ const getContractorStatusPill = (status) => {
 
 export default function PortalOutgoingsView({
   clientName,
-  clientSheetId,
+  clientId,
   category = "contractors", // 'contractors' | 'expenses' | 'dividends'
   data,
   currencySymbol: propCurrencySymbol,
@@ -162,15 +153,15 @@ export default function PortalOutgoingsView({
   };
   const [isEditing, setIsEditing] = useState(false);
   const [activePopover, setActivePopover] = useState(null);
-  const [editValues, setEditValues] = useState({}); // { [rowNumber]: string[] (12 months) }
-  const [editDeliveryPcts, setEditDeliveryPcts] = useState({}); // { [rowNumber]: string } (for Dividends)
+  const [editValues, setEditValues] = useState({}); // { [itemKey]: string[] (12 months) }
+  const [editDeliveryPcts, setEditDeliveryPcts] = useState({}); // { [itemKey]: string } (for Dividends)
   const [optimisticDeliveryPcts, setOptimisticDeliveryPcts] = useState({});
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState(null);
-  const [optimisticAllocs, setOptimisticAllocs] = useState({}); // { [year]: { [rowNumber]: string[] } }
-  const [optimisticBlocks, setOptimisticBlocks] = useState({}); // { [year]: { [rowNumber]: { [mIdx]: blocks[] } } }
-  const [activeContractorCell, setActiveContractorCell] = useState(null); // { rowNumber, mIdx }
-  const [inlineContractorEdit, setInlineContractorEdit] = useState(null); // { rowNumber, mIdx, contractor, monthLabel }
+  const [optimisticAllocs, setOptimisticAllocs] = useState({}); // { [year]: { [itemKey]: string[] } }
+  const [optimisticBlocks, setOptimisticBlocks] = useState({}); // { [year]: { [itemKey]: { [mIdx]: blocks[] } } }
+  const [activeContractorCell, setActiveContractorCell] = useState(null); // { itemKey, mIdx }
+  const [inlineContractorEdit, setInlineContractorEdit] = useState(null); // { itemKey, mIdx, contractor, monthLabel }
   const [inlineContractorValue, setInlineContractorValue] = useState("");
   const [savingInlineCellKey, setSavingInlineCellKey] = useState(null);
   const inlineContractorEditRef = useRef(null);
@@ -287,8 +278,6 @@ export default function PortalOutgoingsView({
       list = (outgoingsData.expenses || []).filter(
         (item) =>
           !item.isSystemRow &&
-          item.rowNumber !== 225 &&
-          item.rowNumber !== 226 &&
           !/^recharged expenses\s*\((forecast|recovery)\)$/i.test(String(item.name || "").trim()) &&
           String(item.name || "").trim().toLowerCase() !== "recharged expenses recovery"
       );
@@ -307,7 +296,8 @@ export default function PortalOutgoingsView({
 
     const combined = [...list, ...relevantLocal];
     return combined.map((it) => {
-      const update = localContractorUpdates[it.rowNumber];
+      const itemKey = getOutgoingItemKey(it);
+      const update = localContractorUpdates[itemKey] || localContractorUpdates[it.name];
       if (update) {
         return {
           ...it,
@@ -371,15 +361,16 @@ export default function PortalOutgoingsView({
     const initial = {};
     const initialDeliveryPcts = {};
 
-    itemsList.forEach((item) => {
-      const optAllocs = optimisticAllocs[selectedYear]?.[item.rowNumber];
+    itemsList.forEach((item, idx) => {
+      const itemKey = getOutgoingItemKey(item, idx);
+      const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
       const yearAlloc = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-      initial[item.rowNumber] = yearAlloc.slice(0, 12).map((val) => {
+      initial[itemKey] = yearAlloc.slice(0, 12).map((val) => {
         const num = parseMoney(val, thousandsSeparator);
         return formatMoney(num, 0, currencySymbol, thousandsSeparator);
       });
       if (category === "dividends") {
-        initialDeliveryPcts[item.rowNumber] = optimisticDeliveryPcts[item.rowNumber] || item.deliveryPct || "0%";
+        initialDeliveryPcts[itemKey] = optimisticDeliveryPcts[itemKey] || item.deliveryPct || "0%";
       }
     });
 
@@ -403,12 +394,12 @@ export default function PortalOutgoingsView({
     setSaveError(null);
   };
 
-  const handleCellChange = (rowNumber, mIdx, val) => {
+  const handleCellChange = (itemKey, mIdx, val) => {
     if (isReadOnly) return;
     if (category === "expenses" && outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]) {
       return;
     }
-    const targetItem = itemsList.find((it) => it.rowNumber === rowNumber);
+    const targetItem = itemsList.find((it, idx) => getOutgoingItemKey(it, idx) === itemKey);
     if (
       category === "contractors" &&
       (targetItem?.lockedCells?.[selectedYear]?.[mIdx] || (!isAdmin && outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]))
@@ -416,20 +407,20 @@ export default function PortalOutgoingsView({
       return;
     }
     setEditValues((prev) => {
-      const current = prev[rowNumber] ? [...prev[rowNumber]] : new Array(12).fill(`${currencySymbol}0`);
+      const current = prev[itemKey] ? [...prev[itemKey]] : new Array(12).fill(`${currencySymbol}0`);
       current[mIdx] = val;
       return {
         ...prev,
-        [rowNumber]: current,
+        [itemKey]: current,
       };
     });
   };
 
-  const handleDeliveryPctChange = (rowNumber, val) => {
+  const handleDeliveryPctChange = (itemKey, val) => {
     if (isReadOnly) return;
     setEditDeliveryPcts((prev) => ({
       ...prev,
-      [rowNumber]: val,
+      [itemKey]: val,
     }));
   };
 
@@ -440,13 +431,14 @@ export default function PortalOutgoingsView({
       (!isAdmin && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]));
     if (isLocked) return;
 
-    const optAllocs = optimisticAllocs[selectedYear]?.[contractor.rowNumber];
+    const itemKey = getOutgoingItemKey(contractor);
+    const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
     const origAllocs = optAllocs || contractor.allocations?.[selectedYear] || contractor.monthlyAllocations || [];
     const curVal = origAllocs[mIdx] !== undefined ? origAllocs[mIdx] : `${currencySymbol}0`;
     const curNum = Math.round(parseMoney(curVal, thousandsSeparator) * 100) / 100;
     const seedVal = initialText !== null ? String(initialText) : (curNum > 0 ? String(curNum) : "");
 
-    const nextEdit = { rowNumber: contractor.rowNumber, mIdx, contractor, monthLabel };
+    const nextEdit = { itemKey, mIdx, contractor, monthLabel };
     inlineEditCancelledRef.current = false;
     inlineContractorEditRef.current = nextEdit;
     inlineContractorValueRef.current = seedVal;
@@ -467,23 +459,22 @@ export default function PortalOutgoingsView({
     }
 
     const rawVal = String(inlineContractorValueRef.current ?? "").trim();
-    const { rowNumber, mIdx, contractor, monthLabel } = activeEdit;
+    const { itemKey, mIdx, contractor, monthLabel } = activeEdit;
     const isEmptyInput = rawVal === "";
     const hasDigit = /[0-9]/.test(rawVal);
 
     if (isEmptyInput || hasDigit) {
       const parsedNum = isEmptyInput ? 0 : Math.round(parseMoney(rawVal, thousandsSeparator) * 100) / 100;
-      const optAllocs = optimisticAllocs[selectedYear]?.[rowNumber];
+      const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
       const origAllocs = optAllocs || contractor.allocations?.[selectedYear] || contractor.monthlyAllocations || [];
       const prevRaw = origAllocs[mIdx] !== undefined ? origAllocs[mIdx] : `${currencySymbol}0`;
       const prevNum = Math.round(parseMoney(prevRaw, thousandsSeparator) * 100) / 100;
 
       if (parsedNum >= 0 && Math.abs(parsedNum - prevNum) >= 0.005) {
-        const colLetter = getContractorColLetter(selectedYear, mIdx);
-        const existingBlocks = optimisticBlocks[selectedYear]?.[rowNumber]?.[mIdx] ?? contractor.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
+        const existingBlocks = optimisticBlocks[selectedYear]?.[itemKey]?.[mIdx] ?? contractor.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
         const updatedBlocks = buildInlineContractorBlocks(existingBlocks, parsedNum, contractor, monthLabel);
-        const periodYm = resolveContractorPeriodYm(monthLabel);
-        const cellKey = `${rowNumber}-${mIdx}`;
+        const periodYm = outgoingsData?.monthYms?.[selectedYear]?.[mIdx] || resolveContractorPeriodYm(monthLabel);
+        const cellKey = `${itemKey}-${mIdx}`;
         setSavingInlineCellKey(cellKey);
         setSaveError(null);
         try {
@@ -491,13 +482,11 @@ export default function PortalOutgoingsView({
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
-              clientSheetId,
+              clientId,
               clientName,
               contractorName: contractor.name,
-              sheetRow: contractor.rowNumber,
               ...(contractor.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
               ...(periodYm ? { periodYm } : {}),
-              colLetter,
               blocks: updatedBlocks,
             }),
           });
@@ -509,28 +498,28 @@ export default function PortalOutgoingsView({
             ...prev,
             [selectedYear]: {
               ...(prev[selectedYear] || {}),
-              [rowNumber]: {
-                ...(prev[selectedYear]?.[rowNumber] || {}),
+              [itemKey]: {
+                ...(prev[selectedYear]?.[itemKey] || {}),
                 [mIdx]: updatedBlocks,
               },
             },
           }));
           setOptimisticAllocs((prev) => {
             const yrAllocs = prev[selectedYear] || {};
-            const curRowAllocs = [...(yrAllocs[rowNumber] || contractor.allocations?.[selectedYear] || contractor.monthlyAllocations || [])];
+            const curRowAllocs = [...(yrAllocs[itemKey] || contractor.allocations?.[selectedYear] || contractor.monthlyAllocations || [])];
             curRowAllocs[mIdx] = formatMoney(parsedNum, 0, currencySymbol, thousandsSeparator);
             return {
               ...prev,
               [selectedYear]: {
                 ...yrAllocs,
-                [rowNumber]: curRowAllocs,
+                [itemKey]: curRowAllocs,
               },
             };
           });
           if (onRefresh) onRefresh();
         } catch (err) {
           console.error("Inline contractor save error:", err);
-          setSaveError(err?.message || "Failed to update contractor expense.");
+          setSaveError(isAdmin ? (err?.message || "Failed to update contractor expense.") : sanitizeSpreadsheetTerms(err?.message || "Failed to update contractor expense."));
         } finally {
           setSavingInlineCellKey((prev) => (prev === cellKey ? null : prev));
         }
@@ -538,14 +527,14 @@ export default function PortalOutgoingsView({
     }
 
     if (navDir === "down") {
-      const curIdx = itemsList.findIndex((it) => it.rowNumber === rowNumber);
+      const curIdx = itemsList.findIndex((it, idx) => getOutgoingItemKey(it, idx) === itemKey);
       if (curIdx >= 0 && curIdx + 1 < itemsList.length) {
-        setActiveContractorCell({ rowNumber: itemsList[curIdx + 1].rowNumber, mIdx });
+        setActiveContractorCell({ itemKey: getOutgoingItemKey(itemsList[curIdx + 1], curIdx + 1), mIdx });
       }
     } else if (navDir === "right" && mIdx + 1 < monthHeaders.length) {
-      setActiveContractorCell({ rowNumber, mIdx: mIdx + 1 });
+      setActiveContractorCell({ itemKey, mIdx: mIdx + 1 });
     } else if (navDir === "left" && mIdx > 0) {
-      setActiveContractorCell({ rowNumber, mIdx: mIdx - 1 });
+      setActiveContractorCell({ itemKey, mIdx: mIdx - 1 });
     }
   }, [
     thousandsSeparator,
@@ -553,8 +542,10 @@ export default function PortalOutgoingsView({
     optimisticBlocks,
     selectedYear,
     currencySymbol,
-    clientSheetId,
+    clientId,
     clientName,
+    isAdmin,
+    outgoingsData?.monthYms,
     onRefresh,
     itemsList,
     monthHeaders.length,
@@ -575,7 +566,7 @@ export default function PortalOutgoingsView({
         setActiveContractorCell(null);
         return;
       }
-      const contractor = itemsList.find((it) => it.rowNumber === activeContractorCell.rowNumber);
+      const contractor = itemsList.find((it, idx) => getOutgoingItemKey(it, idx) === activeContractorCell.itemKey);
       if (!contractor) return;
       const mIdx = activeContractorCell.mIdx;
       const mLabel = monthHeaders[mIdx] || "";
@@ -614,10 +605,12 @@ export default function PortalOutgoingsView({
     try {
       if (category === "contractors") {
         const contractorUpdates = [];
-        for (const item of itemsList) {
-          const edits = editValues[item.rowNumber];
+        for (let i = 0; i < itemsList.length; i++) {
+          const item = itemsList[i];
+          const itemKey = getOutgoingItemKey(item, i);
+          const edits = editValues[itemKey];
           if (!edits) continue;
-          const optAllocs = optimisticAllocs[selectedYear]?.[item.rowNumber];
+          const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
           const origAlloc = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
           for (let mIdx = 0; mIdx < monthHeaders.length; mIdx++) {
             const isLocked =
@@ -633,14 +626,15 @@ export default function PortalOutgoingsView({
             if (newNum < 0 || Number.isNaN(newNum) || Math.abs(newNum - origNum) < 0.005) continue;
 
             const mLabel = monthHeaders[mIdx] || "";
-            const colLetter = getContractorColLetter(selectedYear, mIdx);
-            const existingBlocks = optimisticBlocks[selectedYear]?.[item.rowNumber]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
+            const periodYm = outgoingsData?.monthYms?.[selectedYear]?.[mIdx] || resolveContractorPeriodYm(mLabel);
+            const existingBlocks = optimisticBlocks[selectedYear]?.[itemKey]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
             const updatedBlocks = buildInlineContractorBlocks(existingBlocks, newNum, item, mLabel);
             contractorUpdates.push({
               item,
+              itemKey,
               mIdx,
               mLabel,
-              colLetter,
+              periodYm,
               updatedBlocks,
               newNum,
             });
@@ -649,18 +643,15 @@ export default function PortalOutgoingsView({
 
         if (contractorUpdates.length > 0) {
           for (const upd of contractorUpdates) {
-            const periodYm = resolveContractorPeriodYm(upd.mLabel);
             const res = await fetch("/api/portal/update-outgoing-note", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                clientSheetId,
+                clientId,
                 clientName,
                 contractorName: upd.item.name,
-                sheetRow: upd.item.rowNumber,
                 ...(upd.item.outgoingItemUuid ? { outgoingItemUuid: upd.item.outgoingItemUuid } : {}),
-                ...(periodYm ? { periodYm } : {}),
-                colLetter: upd.colLetter,
+                ...(upd.periodYm ? { periodYm: upd.periodYm } : {}),
                 blocks: upd.updatedBlocks,
               }),
             });
@@ -672,21 +663,21 @@ export default function PortalOutgoingsView({
               ...prev,
               [selectedYear]: {
                 ...(prev[selectedYear] || {}),
-                [upd.item.rowNumber]: {
-                  ...(prev[selectedYear]?.[upd.item.rowNumber] || {}),
+                [upd.itemKey]: {
+                  ...(prev[selectedYear]?.[upd.itemKey] || {}),
                   [upd.mIdx]: upd.updatedBlocks,
                 },
               },
             }));
             setOptimisticAllocs((prev) => {
               const yrAllocs = prev[selectedYear] || {};
-              const curRowAllocs = [...(yrAllocs[upd.item.rowNumber] || upd.item.allocations?.[selectedYear] || upd.item.monthlyAllocations || [])];
+              const curRowAllocs = [...(yrAllocs[upd.itemKey] || upd.item.allocations?.[selectedYear] || upd.item.monthlyAllocations || [])];
               curRowAllocs[upd.mIdx] = formatGBP(upd.newNum);
               return {
                 ...prev,
                 [selectedYear]: {
                   ...yrAllocs,
-                  [upd.item.rowNumber]: curRowAllocs,
+                  [upd.itemKey]: curRowAllocs,
                 },
               };
             });
@@ -698,9 +689,8 @@ export default function PortalOutgoingsView({
         return;
       }
 
-      const updates = [];
       const entityWrites = [];
-      const baseColIdx = selectedYear === 1 ? 6 : selectedYear === 2 ? 21 : 36;
+      const monthYmsForYr = outgoingsData?.monthYms?.[selectedYear] || [];
       const monthHeadersForYr = outgoingsData?.headers?.[selectedYear] || [];
       const resolvePortalHeaderYm = (hdr) => {
         const s = String(hdr || "").trim();
@@ -712,21 +702,10 @@ export default function PortalOutgoingsView({
         const yr = m[2].length === 2 ? 2000 + parseInt(m[2], 10) : parseInt(m[2], 10);
         return `${yr}-${String(mIdx + 1).padStart(2, "0")}`;
       };
-      const colIdxToLetter = (colIdx) => {
-        let temp = colIdx + 1;
-        let letter = "";
-        while (temp > 0) {
-          const rem = (temp - 1) % 26;
-          letter = String.fromCharCode(65 + rem) + letter;
-          temp = Math.floor((temp - 1) / 26);
-        }
-        return letter;
-      };
 
-      itemsList.forEach((item) => {
-        const edits = editValues[item.rowNumber] || (item.outgoingItemUuid ? editValues[item.outgoingItemUuid] : null);
-        const hasValidRow = Number.isInteger(Number(item.rowNumber)) && Number(item.rowNumber) > 0;
-        const useEntityWrite = Boolean(item.outgoingItemUuid && (!hasValidRow || selectedYear > 3));
+      itemsList.forEach((item, itemIdx) => {
+        const itemKey = getOutgoingItemKey(item, itemIdx);
+        const edits = editValues[itemKey];
         const ymChanges = {};
         if (edits) {
           const origAlloc = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
@@ -739,60 +718,45 @@ export default function PortalOutgoingsView({
             if (isLocked) return;
             const origVal = origAlloc[idx] !== undefined ? origAlloc[idx] : `${currencySymbol}0`;
             if (v !== origVal) {
-              if (useEntityWrite) {
-                const ym = resolvePortalHeaderYm(monthHeadersForYr[idx]);
-                if (ym) ymChanges[ym] = v;
-              } else {
-                const colLetter = colIdxToLetter(baseColIdx + idx);
-                updates.push({
-                  range: `Outgoings!${colLetter}${item.rowNumber}`,
-                  values: [[v]],
-                });
-              }
+              const ym = monthYmsForYr[idx] || resolvePortalHeaderYm(monthHeadersForYr[idx]);
+              if (ym) ymChanges[ym] = v;
             }
           });
         }
 
-        // For Dividends: Check if Delivery % (Col E) changed
+        // For Dividends: Check if Delivery % changed
         let changedPct = undefined;
         if (category === "dividends") {
-          const newPct = editDeliveryPcts[item.rowNumber] ?? (item.outgoingItemUuid ? editDeliveryPcts[item.outgoingItemUuid] : undefined);
-          const origPct = optimisticDeliveryPcts[item.rowNumber] || item.deliveryPct || "0%";
+          const newPct = editDeliveryPcts[itemKey];
+          const origPct = optimisticDeliveryPcts[itemKey] || item.deliveryPct || "0%";
           if (newPct !== undefined && newPct !== origPct) {
             let pctFormatted = String(newPct).trim();
             if (pctFormatted && !pctFormatted.endsWith("%") && !isNaN(Number(pctFormatted))) {
               pctFormatted = `${pctFormatted}%`;
             }
-            if (useEntityWrite) {
-              changedPct = pctFormatted;
-            } else {
-              updates.push({
-                range: `Outgoings!E${item.rowNumber}`,
-                values: [[pctFormatted]],
-              });
-            }
+            changedPct = pctFormatted;
           }
         }
 
-        if (useEntityWrite && (Object.keys(ymChanges).length > 0 || changedPct !== undefined)) {
+        if (item.outgoingItemUuid && (Object.keys(ymChanges).length > 0 || changedPct !== undefined)) {
           entityWrites.push({
             outgoingItemUuid: item.outgoingItemUuid,
             monthlyYmValues: ymChanges,
-            ...(changedPct !== undefined ? { deliveryPct: changedPct, isDividend: true } : {}),
+            ...(category === "dividends" ? { isDividend: true } : {}),
+            ...(changedPct !== undefined ? { deliveryPct: changedPct } : {}),
           });
         }
       });
 
-      if (updates.length > 0 || entityWrites.length > 0) {
+      if (entityWrites.length > 0) {
         const res = await fetch("/api/portal/save-table-data", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            clientSheetId,
+            clientId,
             clientName,
-            sheetName: "Outgoings",
-            updates,
-            ...(entityWrites.length > 0 ? { entityWrites } : {}),
+            section: "outgoings",
+            entityWrites,
           }),
         });
 
@@ -838,12 +802,15 @@ export default function PortalOutgoingsView({
         3: new Array(12).fill(`${currencySymbol}0`),
       },
     };
+    const newKey = getOutgoingItemKey(itemWithCategory);
     setLocalNewItems((prev) => [...prev, itemWithCategory]);
     // Initialize in editValues so user can immediately edit monthly values
-    setEditValues((prev) => ({
-      ...prev,
-      [newItem.rowNumber]: new Array(12).fill(`${currencySymbol}0`),
-    }));
+    if (newKey) {
+      setEditValues((prev) => ({
+        ...prev,
+        [newKey]: new Array(12).fill(`${currencySymbol}0`),
+      }));
+    }
   };
 
   const handleExpenseCreated = (newItem) => {
@@ -856,12 +823,15 @@ export default function PortalOutgoingsView({
         3: new Array(12).fill(`${currencySymbol}0`),
       },
     };
+    const newKey = getOutgoingItemKey(itemWithCategory);
     setLocalNewItems((prev) => [...prev, itemWithCategory]);
     // Initialize in editValues so user can immediately edit monthly values
-    setEditValues((prev) => ({
-      ...prev,
-      [newItem.rowNumber]: new Array(12).fill(`${currencySymbol}0`),
-    }));
+    if (newKey) {
+      setEditValues((prev) => ({
+        ...prev,
+        [newKey]: new Array(12).fill(`${currencySymbol}0`),
+      }));
+    }
   };
 
   const handleDownloadCSV = () => {
@@ -873,9 +843,10 @@ export default function PortalOutgoingsView({
       // Export Delivery expenses and Non-delivery expenses sections
       const header = ["Category", ...(monthHeaders || []), "Total"];
       const buildSectionRows = (list, sectionName) => {
-        const rows = list.map((item) => {
+        const rows = list.map((item, idx) => {
+          const itemKey = getOutgoingItemKey(item, idx);
           const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-          const currentAllocs = isEditing ? editValues[item.rowNumber] || origAllocs : origAllocs;
+          const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
           const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v), 0);
           return [
             item.name || "",
@@ -886,17 +857,19 @@ export default function PortalOutgoingsView({
 
         // Add section Total row
         const totalCols = monthHeaders.map((_, mIdx) => {
-          const colSum = list.reduce((sum, item) => {
+          const colSum = list.reduce((sum, item, idx) => {
+            const itemKey = getOutgoingItemKey(item, idx);
             const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-            const val = isEditing ? (editValues[item.rowNumber]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
+            const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
             return sum + parseMoney(val);
           }, 0);
           return formatGBP(colSum);
         });
 
-        const sectionGrandTotal = list.reduce((sum, item) => {
+        const sectionGrandTotal = list.reduce((sum, item, idx) => {
+          const itemKey = getOutgoingItemKey(item, idx);
           const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-          const cur = isEditing ? editValues[item.rowNumber] || origAllocs : origAllocs;
+          const cur = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
           return sum + cur.reduce((rSum, v) => rSum + parseMoney(v), 0);
         }, 0);
 
@@ -927,12 +900,13 @@ export default function PortalOutgoingsView({
       "Total",
     ];
 
-    const rowsData = itemsList.map((item) => {
+    const rowsData = itemsList.map((item, idx) => {
+      const itemKey = getOutgoingItemKey(item, idx);
       const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-      const currentAllocs = isEditing ? editValues[item.rowNumber] || origAllocs : origAllocs;
+      const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
       const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v), 0);
       const delPct = isDividends
-        ? (editDeliveryPcts[item.rowNumber] ?? optimisticDeliveryPcts[item.rowNumber] ?? item.deliveryPct ?? "0%")
+        ? (editDeliveryPcts[itemKey] ?? optimisticDeliveryPcts[itemKey] ?? item.deliveryPct ?? "0%")
         : null;
 
       return [
@@ -946,16 +920,18 @@ export default function PortalOutgoingsView({
     // Total row for contractors
     if (category === "contractors") {
       const totalCols = monthHeaders.map((_, mIdx) => {
-        const colSum = itemsList.reduce((sum, item) => {
+        const colSum = itemsList.reduce((sum, item, idx) => {
+          const itemKey = getOutgoingItemKey(item, idx);
           const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-          const val = isEditing ? (editValues[item.rowNumber]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
+          const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
           return sum + parseMoney(val);
         }, 0);
         return formatGBP(colSum);
       });
-      const grandTotal = itemsList.reduce((sum, item) => {
+      const grandTotal = itemsList.reduce((sum, item, idx) => {
+        const itemKey = getOutgoingItemKey(item, idx);
         const origAllocs = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-        const cur = isEditing ? editValues[item.rowNumber] || origAllocs : origAllocs;
+        const cur = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
         return sum + cur.reduce((rSum, v) => rSum + parseMoney(v), 0);
       }, 0);
 
@@ -976,10 +952,11 @@ export default function PortalOutgoingsView({
   // Helper component to render an outgoings table (supports top-left label, total row, and delivery % column)
   const renderTableSection = (tableItems, topLeftLabel = "", showTotalRow = false, showDeliveryPct = false) => {
     // Grand total across all rows in this table
-    const grandTotal = tableItems.reduce((sum, item) => {
-      const optAllocs = optimisticAllocs[selectedYear]?.[item.rowNumber];
+    const grandTotal = tableItems.reduce((sum, item, idx) => {
+      const itemKey = getOutgoingItemKey(item, idx);
+      const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
       const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-      const currentAllocs = isEditing ? editValues[item.rowNumber] || origAllocs : origAllocs;
+      const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
       const rowSum = currentAllocs.reduce((rSum, v) => rSum + parseMoney(v), 0);
       return sum + rowSum;
     }, 0);
@@ -1109,19 +1086,20 @@ export default function PortalOutgoingsView({
                 </tr>
               ) : (
                 tableItems.map((item, idx) => {
-                  const optAllocs = optimisticAllocs[selectedYear]?.[item.rowNumber];
+                  const itemKey = getOutgoingItemKey(item, idx);
+                  const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
                   const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-                  const currentAllocs = isEditing ? editValues[item.rowNumber] || origAllocs : origAllocs;
+                  const currentAllocs = isEditing ? editValues[itemKey] || origAllocs : origAllocs;
 
                   const liveTotal = currentAllocs.reduce((sum, v) => sum + parseMoney(v), 0);
 
                   const delPct = isEditing
-                    ? (editDeliveryPcts[item.rowNumber] ?? optimisticDeliveryPcts[item.rowNumber] ?? item.deliveryPct ?? "0%")
-                    : (optimisticDeliveryPcts[item.rowNumber] || item.deliveryPct || "0%");
+                    ? (editDeliveryPcts[itemKey] ?? optimisticDeliveryPcts[itemKey] ?? item.deliveryPct ?? "0%")
+                    : (optimisticDeliveryPcts[itemKey] || item.deliveryPct || "0%");
 
                   return (
                     <tr
-                      key={item.rowNumber || idx}
+                      key={itemKey || idx}
                       className="pulse-note-row"
                       style={{
                         borderBottom: "1px solid #f1f5f9",
@@ -1149,7 +1127,7 @@ export default function PortalOutgoingsView({
                           {category === "contractors" && (
                             <button
                               type="button"
-                              onClick={() => toggleRowExpand(item.rowNumber || idx)}
+                              onClick={() => toggleRowExpand(itemKey || idx)}
                               style={{
                                 background: "none",
                                 border: "none",
@@ -1163,16 +1141,15 @@ export default function PortalOutgoingsView({
                                 justifyContent: "center",
                                 borderRadius: "4px",
                               }}
-                              title={expandedRows.has(item.rowNumber || idx) ? "Collapse breakdown" : "Expand breakdown"}
+                              title={expandedRows.has(itemKey || idx) ? "Collapse breakdown" : "Expand breakdown"}
                             >
-                              {expandedRows.has(item.rowNumber || idx) ? "▼" : "▶"}
+                              {expandedRows.has(itemKey || idx) ? "▼" : "▶"}
                             </button>
                           )}
                           {category === "contractors" && !isReadOnly ? (
                             <span
                               onClick={() =>
                                 setEditingContractor({
-                                  sheetRow: item.rowNumber,
                                   outgoingItemUuid: item.outgoingItemUuid || null,
                                   name: item.name,
                                   vatFlag: item.vat || "Yes",
@@ -1239,7 +1216,7 @@ export default function PortalOutgoingsView({
                             <input
                               type="text"
                               value={delPct}
-                              onChange={(e) => handleDeliveryPctChange(item.rowNumber, e.target.value)}
+                              onChange={(e) => handleDeliveryPctChange(itemKey, e.target.value)}
                               placeholder="e.g. 50%"
                               style={{ ...inlineInputStyle, textAlign: "center" }}
                             />
@@ -1251,7 +1228,7 @@ export default function PortalOutgoingsView({
 
                       {/* 12 monthly columns */}
                       {monthHeaders.map((mLabel, mIdx) => {
-                        const isRowExpanded = category === "contractors" && !isEditing && expandedRows.has(item.rowNumber || idx);
+                        const isRowExpanded = category === "contractors" && !isEditing && expandedRows.has(itemKey || idx);
                         const isMonthLockedForNonAdmin = !isAdmin && Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx]);
                         const isCellLocked = category === "expenses"
                           ? Boolean(outgoingsData?.reconciledMonths?.[selectedYear]?.[mIdx])
@@ -1269,8 +1246,8 @@ export default function PortalOutgoingsView({
                           : "Contains synced or paid expenses. Only placeholder entries can be edited inline.";
 
                         if (category === "contractors" && isRowExpanded) {
-                          const monthBlocks = optimisticBlocks[selectedYear]?.[item.rowNumber]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
-                          const colLetter = getContractorColLetter(selectedYear, mIdx);
+                          const monthBlocks = optimisticBlocks[selectedYear]?.[itemKey]?.[mIdx] ?? item.monthlyBlocks?.[selectedYear]?.[mIdx] ?? [];
+                          const periodYm = outgoingsData?.monthYms?.[selectedYear]?.[mIdx] || resolveContractorPeriodYm(mLabel);
                           const cCellKey = buildCellNoteKey(item.name, mLabel);
                           const cCellSum = getEntitySummary(cCellKey);
 
@@ -1326,7 +1303,7 @@ export default function PortalOutgoingsView({
                                         setContractorModalConfig({
                                           item: b,
                                           contractor: item,
-                                          colLetter,
+                                          periodYm,
                                           monthLabel: mLabel,
                                           allBlocks: monthBlocks,
                                           selectedYear,
@@ -1381,7 +1358,7 @@ export default function PortalOutgoingsView({
                                       setContractorModalConfig({
                                         item: null,
                                         contractor: item,
-                                        colLetter,
+                                        periodYm,
                                         monthLabel: mLabel,
                                         allBlocks: monthBlocks,
                                         selectedYear,
@@ -1419,9 +1396,9 @@ export default function PortalOutgoingsView({
                         if (category === "contractors") {
                           const cCellKey = buildCellNoteKey(item.name, mLabel);
                           const cCellSum = getEntitySummary(cCellKey);
-                          const isActiveCell = !isEditing && activeContractorCell?.rowNumber === item.rowNumber && activeContractorCell?.mIdx === mIdx;
-                          const isInlineEditingCell = !isEditing && inlineContractorEdit?.rowNumber === item.rowNumber && inlineContractorEdit?.mIdx === mIdx;
-                          const isSavingThisCell = savingInlineCellKey === `${item.rowNumber}-${mIdx}`;
+                          const isActiveCell = !isEditing && activeContractorCell?.itemKey === itemKey && activeContractorCell?.mIdx === mIdx;
+                          const isInlineEditingCell = !isEditing && inlineContractorEdit?.itemKey === itemKey && inlineContractorEdit?.mIdx === mIdx;
+                          const isSavingThisCell = savingInlineCellKey === `${itemKey}-${mIdx}`;
 
                           return (
                             <td
@@ -1430,14 +1407,14 @@ export default function PortalOutgoingsView({
                               onClick={() => {
                                 if (isEditing || isInlineEditingCell) return;
                                 if (isReadOnly || isCellLocked) {
-                                  toggleRowExpand(item.rowNumber || idx);
+                                  toggleRowExpand(itemKey || idx);
                                   return;
                                 }
-                                setActiveContractorCell({ rowNumber: item.rowNumber, mIdx });
+                                setActiveContractorCell({ itemKey, mIdx });
                               }}
                               onDoubleClick={() => {
                                 if (isEditing || isReadOnly || isCellLocked) return;
-                                setActiveContractorCell({ rowNumber: item.rowNumber, mIdx });
+                                setActiveContractorCell({ itemKey, mIdx });
                                 startInlineContractorCellEdit(item, mIdx, mLabel, null);
                               }}
                               style={{
@@ -1489,7 +1466,7 @@ export default function PortalOutgoingsView({
                                 <input
                                   type="text"
                                   value={val}
-                                  onChange={(e) => handleCellChange(item.rowNumber, mIdx, e.target.value)}
+                                  onChange={(e) => handleCellChange(itemKey, mIdx, e.target.value)}
                                   style={inlineInputStyle}
                                 />
                               ) : isInlineEditingCell ? (
@@ -1631,7 +1608,7 @@ export default function PortalOutgoingsView({
                               <input
                                 type="text"
                                 value={val}
-                                onChange={(e) => handleCellChange(item.rowNumber, mIdx, e.target.value)}
+                                onChange={(e) => handleCellChange(itemKey, mIdx, e.target.value)}
                                 style={inlineInputStyle}
                               />
                             ) : (
@@ -1687,10 +1664,11 @@ export default function PortalOutgoingsView({
                   {showDeliveryPct && <td></td>}
 
                   {monthHeaders.map((_, mIdx) => {
-                    const colTotal = tableItems.reduce((sum, item) => {
-                      const optAllocs = optimisticAllocs[selectedYear]?.[item.rowNumber];
+                    const colTotal = tableItems.reduce((sum, item, idx) => {
+                      const itemKey = getOutgoingItemKey(item, idx);
+                      const optAllocs = optimisticAllocs[selectedYear]?.[itemKey];
                       const origAllocs = optAllocs || item.allocations?.[selectedYear] || item.monthlyAllocations || [];
-                      const val = isEditing ? (editValues[item.rowNumber]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
+                      const val = isEditing ? (editValues[itemKey]?.[mIdx] ?? origAllocs[mIdx]) : origAllocs[mIdx];
                       return sum + parseMoney(val);
                     }, 0);
 
@@ -2040,7 +2018,7 @@ export default function PortalOutgoingsView({
       {/* Add Contractor Modal */}
       {showAddContractorModal && (
         <AddContractorModal
-          clientSheetId={clientSheetId}
+          clientId={clientId}
           clientName={clientName}
           onClose={() => setShowAddContractorModal(false)}
           onSuccess={handleContractorCreated}
@@ -2050,7 +2028,7 @@ export default function PortalOutgoingsView({
       {/* Add Expense Modal */}
       {showAddExpenseModal && (
         <AddExpenseModal
-          clientSheetId={clientSheetId}
+          clientId={clientId}
           clientName={clientName}
           onClose={() => setShowAddExpenseModal(false)}
           onSuccess={handleExpenseCreated}
@@ -2063,10 +2041,10 @@ export default function PortalOutgoingsView({
           isOpen={true}
           item={contractorModalConfig.item}
           contractor={contractorModalConfig.contractor}
-          colLetter={contractorModalConfig.colLetter}
+          periodYm={contractorModalConfig.periodYm}
           monthLabel={contractorModalConfig.monthLabel}
           allBlocks={contractorModalConfig.allBlocks}
-          clientSheetId={clientSheetId}
+          clientId={clientId}
           clientName={clientName}
           isReadOnly={isReadOnly}
           isMonthLocked={Boolean(contractorModalConfig.isMonthLocked)}
@@ -2076,12 +2054,13 @@ export default function PortalOutgoingsView({
           onSaveSuccess={(updatedBlocks) => {
             const { contractor, selectedYear: sYr, mIdx } = contractorModalConfig;
             if (contractor) {
+              const contractorKey = getOutgoingItemKey(contractor);
               setOptimisticBlocks((prev) => ({
                 ...prev,
                 [sYr]: {
                   ...(prev[sYr] || {}),
-                  [contractor.rowNumber]: {
-                    ...(prev[sYr]?.[contractor.rowNumber] || {}),
+                  [contractorKey]: {
+                    ...(prev[sYr]?.[contractorKey] || {}),
                     [mIdx]: updatedBlocks,
                   },
                 },
@@ -2092,13 +2071,13 @@ export default function PortalOutgoingsView({
 
               setOptimisticAllocs((prev) => {
                 const yrAllocs = prev[sYr] || {};
-                const curRowAllocs = [...(yrAllocs[contractor.rowNumber] || contractor.allocations?.[sYr] || contractor.monthlyAllocations || [])];
+                const curRowAllocs = [...(yrAllocs[contractorKey] || contractor.allocations?.[sYr] || contractor.monthlyAllocations || [])];
                 curRowAllocs[mIdx] = formattedVal;
                 return {
                   ...prev,
                   [sYr]: {
                     ...yrAllocs,
-                    [contractor.rowNumber]: curRowAllocs,
+                    [contractorKey]: curRowAllocs,
                   },
                 };
               });
@@ -2113,19 +2092,21 @@ export default function PortalOutgoingsView({
           contractor={editingContractor}
           outgoingItemUuid={editingContractor.outgoingItemUuid || null}
           outgoingsClient={{
-            clientSheetId,
+            clientId,
             clientName,
-            masterSheetId: outgoingsData?.masterSheetId || "",
           }}
           surface="portal"
           isReadOnly={isReadOnly}
           onClose={() => setEditingContractor(null)}
           onUpdated={(updated) => {
             if (updated) {
-              setLocalContractorUpdates((prev) => ({
-                ...prev,
-                [updated.sheetRow]: updated,
-              }));
+              const updKey = getOutgoingItemKey(updated) || getOutgoingItemKey(editingContractor);
+              if (updKey) {
+                setLocalContractorUpdates((prev) => ({
+                  ...prev,
+                  [updKey]: updated,
+                }));
+              }
             }
             if (onRefresh) onRefresh();
           }}

@@ -1,11 +1,12 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, unwrapSheetId } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, unwrapSheetId } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { formatMoney as formatPortalMoney } from "../../../services/deepDiveHelper.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
+import { getCashLineSemanticMeta, CASH_PAYROLL_DIVIDEND_METRIC_KEYS } from "../../../utils/cashRowKeys.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import {
   loadClientContinuousMetricSeries,
@@ -40,17 +41,25 @@ function parseMonthYear(str) {
 
 /**
  * Redacts restricted salary and dividend details for Senior (Restricted) users while
- * merging their combined total onto the Salaries outgoing row.
+ * merging their combined total onto the Salaries outgoing row purely by semantic
+ * `metricKey` / `sensitivity` (never hardcoded spreadsheet row numbers).
  */
 export function sanitizeCashForUser(payload, isSeniorUser) {
   if (!isSeniorUser || !payload) return payload;
   const isRestrictedLabel = (lbl) =>
     /salar|divid|payroll|wages|director|remuneration|net\s*pay|pension|paye|\bnic\b/i.test(String(lbl || ""));
 
+  const isPayrollOrDividendRow = (r) =>
+    Boolean(
+      r?.sensitivity === "payroll_or_dividends" ||
+      CASH_PAYROLL_DIVIDEND_METRIC_KEYS.has(r?.metricKey) ||
+      isRestrictedLabel(r?.label)
+    );
+
   let detectedCurrency = "£";
   const sampleRows = [...(payload.excludingPipeline || []), ...(payload.includingPipeline || [])];
   for (const r of sampleRows) {
-    if (isRestrictedLabel(r?.label)) continue;
+    if (isPayrollOrDividendRow(r)) continue;
     const sampleVal = (r?.rollingValues || []).find((v) => /[£$€¥]/.test(String(v || "")));
     if (sampleVal) {
       const m = String(sampleVal).match(/([£$€¥])/);
@@ -61,17 +70,15 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
     }
   }
 
-  const mergeAndRedactSection = (rows, primaryRowIndex, mergeRowIndices) => {
+  const mergeAndRedactSection = (rows) => {
     if (!Array.isArray(rows)) return rows;
-    const mergeSet = new Set(mergeRowIndices);
-    const indexedMergeRows = rows.filter((r) => mergeSet.has(r?.rowIndex));
-    const rowsToMerge = indexedMergeRows.length > 0
-      ? indexedMergeRows
-      : rows.filter((r) => /salar|divid/i.test(String(r?.label || "")));
-
-    const targetRowIndex = rowsToMerge.some((r) => r?.rowIndex === primaryRowIndex)
-      ? primaryRowIndex
-      : rowsToMerge[0]?.rowIndex;
+    const rowsToMerge = rows.filter((r) => isPayrollOrDividendRow(r));
+    const primaryTarget =
+      rowsToMerge.find((r) => r?.metricKey === "salaries_outgoing") ||
+      rowsToMerge.find((r) => /^salaries\s*outgoing$/i.test(String(r?.label || "").trim())) ||
+      rowsToMerge.find((r) => /salar/i.test(String(r?.label || "")) && !/divid|adjust/i.test(String(r?.label || ""))) ||
+      rowsToMerge[0] ||
+      null;
 
     const sumNumericArrays = (fieldName) => {
       const maxLen = rowsToMerge.reduce((mx, r) => Math.max(mx, Array.isArray(r?.[fieldName]) ? r[fieldName].length : 0), 0);
@@ -91,7 +98,7 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
     const combinedAllVals = combinedAllRaw ? combinedAllRaw.map((n) => formatPortalMoney(n, 0, detectedCurrency, ",")) : null;
 
     return rows.map((r) => {
-      if (targetRowIndex !== undefined && r?.rowIndex === targetRowIndex && combinedRollingRaw && combinedAllRaw) {
+      if (primaryTarget && r === primaryTarget && combinedRollingRaw && combinedAllRaw) {
         return {
           ...r,
           label: "Salaries outgoing",
@@ -103,7 +110,7 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
           allNotes: Array.isArray(r.allNotes) ? r.allNotes.map(() => "") : r.allNotes,
         };
       }
-      if (mergeSet.has(r?.rowIndex) || isRestrictedLabel(r?.label)) {
+      if (isPayrollOrDividendRow(r)) {
         return {
           ...r,
           rollingValues: Array.isArray(r.rollingValues) ? r.rollingValues.map(() => "—") : r.rollingValues,
@@ -120,8 +127,8 @@ export function sanitizeCashForUser(payload, isSeniorUser) {
 
   return {
     ...payload,
-    excludingPipeline: mergeAndRedactSection(payload.excludingPipeline, 8, [8, 9, 10, 11]),
-    includingPipeline: mergeAndRedactSection(payload.includingPipeline, 50, [50, 51, 52, 53]),
+    excludingPipeline: mergeAndRedactSection(payload.excludingPipeline),
+    includingPipeline: mergeAndRedactSection(payload.includingPipeline),
   };
 }
 
@@ -308,8 +315,13 @@ export async function buildPortalCashPayload({
         return note !== undefined && note !== null ? String(note).trim() : "";
       });
 
+      const cashMeta = getCashLineSemanticMeta(r + 1, label);
       sectionRows.push({
         rowIndex: r + 1,
+        metricKey: cashMeta.metricKey,
+        categoryKey: cashMeta.categoryKey,
+        isAdjustment: cashMeta.isAdjustment,
+        sensitivity: cashMeta.sensitivity,
         label,
         rollingValues,
         rollingRawValues,
@@ -356,26 +368,32 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
+  const rawClientId = String(req.query.clientId || req.body?.clientId || "").trim();
   const rawClientSheetId = String(req.query.clientSheetId || req.body?.clientSheetId || "").trim();
   const clientName = String(req.query.clientName || req.body?.clientName || "").trim();
   const bypassCache = req.query.bypassCache === "true" || req.body?.bypassCache === true;
   const isAutoRefresh = req.query.autoRefresh === "true" || req.body?.autoRefresh === true;
 
-  if (!rawClientSheetId) {
-    return res.status(400).json({ success: false, error: "clientSheetId is required" });
+  if (!rawClientId && !rawClientSheetId) {
+    return res.status(400).json({ success: false, error: "clientId is required" });
   }
 
-  const clientSheetId = unwrapSheetId(extractSheetIdFromUrl(rawClientSheetId) || rawClientSheetId);
-  if (!clientSheetId || clientSheetId === "__INVALID_WS_TOKEN__") {
-    return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
-  }
-
-  // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity (Supabase-first, zero-Sheets in pure_relational)
+  // Universal Fail-Closed Authorization Guard: binds clientId / sheetId to tenant identity
   let sheets = null;
-  let auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+  let auth = await resolveAuthorizedApiTenant(sessionUser, {
+    clientId: rawClientId,
+    clientSheetId: rawClientSheetId,
+    clientName,
+    sheets,
+  });
   if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
     sheets = await getSheetsClient();
-    auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+    auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: rawClientId,
+      clientSheetId: rawClientSheetId,
+      clientName,
+      sheets,
+    });
   }
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
@@ -383,6 +401,7 @@ export default async function handler(req, res) {
       error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
     });
   }
+  const clientSheetId = auth.clientSheetId;
   const liveGate = await assertClientPortalLive(sessionUser, auth.clientName || clientName, res);
   if (!liveGate.allowed) return;
 

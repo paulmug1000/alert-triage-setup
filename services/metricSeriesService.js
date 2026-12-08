@@ -16,6 +16,8 @@
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { checkStage5SchemaStatus } from "./stage5SchemaStatus.js";
 import { normalizeOutgoingPeriodTransactionEntry } from "./stage3SchemaStatus.js";
+import { getCashLineSemanticMeta } from "../utils/cashRowKeys.js";
+import { getBudgetLineSemanticMeta } from "../utils/budgetRowKeys.js";
 import {
   computeFyCalendar,
   computeDualFyCalendars,
@@ -1523,8 +1525,13 @@ export function buildPortalCashPayloadFromSeries({
         allNotes.push(notesByKey[`${r0}:${m}`] || "");
       }
 
+      const cashMeta = getCashLineSemanticMeta(rNum, label);
       sectionRows.push({
         rowIndex: rNum,
+        metricKey: cashMeta.metricKey,
+        categoryKey: cashMeta.categoryKey,
+        isAdjustment: cashMeta.isAdjustment,
+        sensitivity: cashMeta.sensitivity,
         label,
         rollingValues: allValues.slice(windowStartIdx, windowEndIdx),
         rollingRawValues: allRawValues.slice(windowStartIdx, windowEndIdx),
@@ -1738,8 +1745,11 @@ export function buildPortalBudgetPayloadFromSeries({
         if (directCostsMode === "Pass-through") rowLabel = "Pass-through costs";
       }
 
+      const budMeta = getBudgetLineSemanticMeta(r0 + 1, rowLabel);
       rows.push({
         rowIndex: r0 + 1,
+        metricKey: budMeta.metricKey,
+        sensitivity: budMeta.sensitivity,
         budgetItemUuid: budgetUuidByRow.get(r0 + 1) || null,
         label: rowLabel,
         values: rowValues,
@@ -1847,6 +1857,7 @@ export function extendPortalKeyDataFromSeries(
 
   const horizonHeaders = {};
   const horizonFyLabels = {};
+  const horizonYms = {};
   for (let y = 1; y <= fyCount; y++) {
     const start = (y - 1) * 12;
     const labels12 = [];
@@ -1857,6 +1868,7 @@ export function extendPortalKeyDataFromSeries(
       labels12.push(formatYmShortLabel_(ym));
     }
     horizonHeaders[y] = labels12;
+    horizonYms[y] = yms12;
     horizonFyLabels[y] = deriveFyShortLabel_(yms12, y);
   }
 
@@ -1870,7 +1882,7 @@ export function extendPortalKeyDataFromSeries(
 
   const extendOutgoingsList = (list = []) =>
     (Array.isArray(list) ? list : []).map((entry) => {
-      const rn = Number(entry?.rowIndex);
+      const rn = Number(entry?.rowNumber ?? entry?.rowIndex);
       const itemRec =
         (entry?.outgoingItemUuid && itemsByUuid.get(entry.outgoingItemUuid)) ||
         (Number.isInteger(rn) ? itemsByRow.get(rn) : null);
@@ -2169,6 +2181,7 @@ export function extendPortalKeyDataFromSeries(
     outgoings: {
       ...prevOut,
       headers: nextOutHeaders,
+      monthYms: horizonYms,
       currentYear: currentOutgoingsYear,
       fyLabels: nextOutFyLabels,
       contractors: extendOutgoingsList(prevOut.contractors),
@@ -2182,6 +2195,7 @@ export function extendPortalKeyDataFromSeries(
     nbtofind: {
       ...prevNb,
       headers: nextNbHeaders,
+      monthYms: horizonYms,
       currentYear: currentOutgoingsYear,
       allocations: nextNbAlloc,
       monthlyAllocations: nextNbAlloc[currentOutgoingsYear] || prevNb.monthlyAllocations || [],

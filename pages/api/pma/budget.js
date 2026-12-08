@@ -114,8 +114,8 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Read-only session cannot modify Budget." });
   }
 
-  let { clientName = "", clientSheetId = "", masterSheetId = "" } = body;
-  if (!clientSheetId && !masterSheetId && clientName) {
+  let { clientId = "", clientName = "", clientSheetId = "", masterSheetId = "" } = body;
+  if (!clientId && !clientSheetId && !masterSheetId && clientName) {
     try {
       const all = await getClients();
       const match = (all || []).find((c) => c.clientName?.toLowerCase() === String(clientName).toLowerCase().trim());
@@ -126,12 +126,13 @@ export default async function handler(req, res) {
     } catch { }
   }
 
-  if (!clientSheetId && !masterSheetId) {
+  if (!clientId && !clientSheetId && !masterSheetId) {
     return res.status(400).json({ success: false, error: "Missing required workspace identifier." });
   }
 
   const sheets = await getSheetsClient().catch(() => null);
   const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+    clientId,
     clientName,
     clientSheetId,
     masterSheetId,
@@ -144,6 +145,8 @@ export default async function handler(req, res) {
     });
   }
   clientName = bindAuth.clientName || clientName;
+  clientSheetId = clientSheetId || bindAuth.clientSheetId;
+  masterSheetId = masterSheetId || bindAuth.masterSheetId;
 
   const salaryActions = new Set([
     "preview_pull_employees",

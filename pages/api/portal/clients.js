@@ -45,7 +45,7 @@ export default async function handler(req, res) {
           if (sb) {
             const { data: dbClients, error: sbErr } = await sb
               .from("clients")
-              .select("client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url")
+              .select("id, client_name, normalized_key, status, metadata, client_sheet_id, master_sheet_id, client_sheet_url")
               .order("client_name", { ascending: true });
             if (!sbErr && Array.isArray(dbClients) && dbClients.length > 0) {
               fresh = [];
@@ -69,6 +69,7 @@ export default async function handler(req, res) {
                 const metaSetupMode = Boolean(c?.metadata?.setupMode);
                 const metaPulseLive = !metaSetupMode || Boolean(c?.metadata?.pulseLive);
                 fresh.push({
+                  clientId: c.id,
                   clientName,
                   clientSheetId,
                   masterSheetId,
@@ -125,19 +126,25 @@ export default async function handler(req, res) {
 
     let usedCache = false;
     let allClients = !bypassCache ? memoryCache.get(cacheKey) : null;
-    if (allClients) {
+    if (Array.isArray(allClients) && allClients.every((c) => Boolean(c?.clientId))) {
       usedCache = true;
-    } else if (!bypassCache) {
-      await ensureRedisConnected(500);
-      if (redisClient?.isOpen) {
-        try {
-          const rawCached = await redisClient.get(cacheKey);
-          if (rawCached) {
-            allClients = JSON.parse(rawCached);
-            memoryCache.set(cacheKey, allClients, 300);
-            usedCache = true;
-          }
-        } catch (_) { }
+    } else {
+      allClients = null;
+      if (!bypassCache) {
+        await ensureRedisConnected(500);
+        if (redisClient?.isOpen) {
+          try {
+            const rawCached = await redisClient.get(cacheKey);
+            if (rawCached) {
+              const parsedCached = JSON.parse(rawCached);
+              if (Array.isArray(parsedCached) && parsedCached.every((c) => Boolean(c?.clientId))) {
+                allClients = parsedCached;
+                memoryCache.set(cacheKey, allClients, 300);
+                usedCache = true;
+              }
+            }
+          } catch (_) { }
+        }
       }
     }
 
@@ -227,7 +234,7 @@ export default async function handler(req, res) {
       const setupMode = staffCanAccessPma ? rawSetupMode : (rawSetupMode && !pulseLive);
       const setupStatus = setupStatuses[idx] || null;
       return hideMasterId
-        ? { clientName: cleanClient.clientName, clientSheetId: cleanClient.clientSheetId, setupMode, pulseLive, ...(setupStatus ? { setupStatus } : {}) }
+        ? { clientId: cleanClient.clientId, clientName: cleanClient.clientName, clientSheetId: cleanClient.clientSheetId, setupMode, pulseLive, ...(setupStatus ? { setupStatus } : {}) }
         : { ...cleanClient, setupMode, pulseLive, ...(setupStatus ? { setupStatus } : {}) };
     });
 

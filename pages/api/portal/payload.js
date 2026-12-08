@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
-import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, unwrapSheetId } from "../../../services/userPermissions.js";
+import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.js";
@@ -33,26 +33,32 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
+  const reqClientId = String(req.query.clientId || req.body?.clientId || "").trim();
   const rawClientSheetId = String(req.query.clientSheetId || req.body?.clientSheetId || "").trim();
   const clientName = String(req.query.clientName || req.body?.clientName || "").trim();
   const bypassCache = req.query.bypassCache === "true" || req.body?.bypassCache === true;
   const isAutoRefresh = req.query.autoRefresh === "true" || req.body?.autoRefresh === true;
 
-  if (!rawClientSheetId) {
-    return res.status(400).json({ success: false, error: "clientSheetId is required" });
-  }
-
-  const cleanClientId = unwrapSheetId(extractSheetIdFromUrl(rawClientSheetId) || rawClientSheetId);
-  if (!cleanClientId || cleanClientId === "__INVALID_WS_TOKEN__") {
-    return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
+  if (!reqClientId && !rawClientSheetId) {
+    return res.status(400).json({ success: false, error: "clientId is required" });
   }
 
   // Universal Fail-Closed Authorization Guard: Supabase-first, defer getSheetsClient() past cache hits
   let sheets = null;
-  let auth = await verifyUserAuthorizedForSheet(sessionUser, cleanClientId, clientName, sheets);
+  let auth = await resolveAuthorizedApiTenant(sessionUser, {
+    clientId: reqClientId,
+    clientSheetId: rawClientSheetId,
+    clientName,
+    sheets,
+  });
   if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
     sheets = await getSheetsClient();
-    auth = await verifyUserAuthorizedForSheet(sessionUser, cleanClientId, clientName, sheets);
+    auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId: rawClientSheetId,
+      clientName,
+      sheets,
+    });
   }
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
@@ -60,6 +66,7 @@ export default async function handler(req, res) {
       error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
     });
   }
+  const cleanClientId = auth.clientSheetId;
   const liveGate = await assertClientPortalLive(sessionUser, auth.clientName || clientName, res);
   if (!liveGate.allowed) return;
 
@@ -111,12 +118,19 @@ export default async function handler(req, res) {
 
     return res.status(200).json({
       success: true,
+      ...(auth.clientId ? { clientId: auth.clientId } : {}),
       fromCache: result.fromCache,
       fromMemory: result.fromMemory,
       fromRedis: result.fromRedis,
       staleRevalidating: result.staleRevalidating,
-      payload: safePayload,
-      ...(safePerformanceData ? { performanceData: safePerformanceData } : {}),
+      payload: safePayload && auth.clientId ? { ...safePayload, clientId: auth.clientId } : safePayload,
+      ...(safePerformanceData
+        ? {
+            performanceData: auth.clientId
+              ? { ...safePerformanceData, clientId: auth.clientId }
+              : safePerformanceData,
+          }
+        : {}),
       cachedAt: result.cachedAt,
     });
   } catch (err) {

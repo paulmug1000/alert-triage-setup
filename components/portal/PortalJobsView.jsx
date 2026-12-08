@@ -150,7 +150,7 @@ const parsePortalDateToTs = (dateVal) => {
 
 export default function PortalJobsView({
   clientName,
-  clientSheetId,
+  clientId,
   data,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,
@@ -261,7 +261,7 @@ export default function PortalJobsView({
   useEffect(() => {
     setCrmSyncState({ running: false, runId: null, startedAt: null, stageMessage: "", feedback: null });
     setCrmElapsedSec(0);
-    if (!canShowCrmSync || !clientSheetId) return;
+    if (!canShowCrmSync || !clientId) return;
 
     let cancelled = false;
     fetch("/api/portal/sync-crm", {
@@ -269,7 +269,7 @@ export default function PortalJobsView({
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         action: "status",
-        clientSheetId,
+        clientId,
         clientName,
         crmTool,
       }),
@@ -292,7 +292,7 @@ export default function PortalJobsView({
     return () => {
       cancelled = true;
     };
-  }, [canShowCrmSync, clientSheetId, clientName, crmTool, crmDisplayName]);
+  }, [canShowCrmSync, clientId, clientName, crmTool, crmDisplayName]);
 
   // Elapsed seconds counter while CRM sync is running
   useEffect(() => {
@@ -310,7 +310,7 @@ export default function PortalJobsView({
 
   // Poll live progress while CRM sync is active
   useEffect(() => {
-    if (!crmSyncState.running || !clientSheetId) return;
+    if (!crmSyncState.running || !clientId) return;
     let cancelled = false;
 
     const pollStatus = async () => {
@@ -320,7 +320,7 @@ export default function PortalJobsView({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             action: "status",
-            clientSheetId,
+            clientId,
             clientName,
             runId: crmSyncState.runId,
             crmTool,
@@ -361,7 +361,7 @@ export default function PortalJobsView({
       cancelled = true;
       clearInterval(intervalId);
     };
-  }, [crmSyncState.running, crmSyncState.runId, clientSheetId, clientName, crmTool, crmDisplayName]);
+  }, [crmSyncState.running, crmSyncState.runId, clientId, clientName, crmTool, crmDisplayName]);
 
   // Auto-clear non-error sync feedback after 4 seconds
   useEffect(() => {
@@ -373,7 +373,7 @@ export default function PortalJobsView({
   }, [crmSyncState.feedback]);
 
   const handleStartCrmSync = async () => {
-    if (isReadOnly || !canShowCrmSync || crmSyncState.running || !clientSheetId) return;
+    if (isReadOnly || !canShowCrmSync || crmSyncState.running || !clientId) return;
     setCrmSyncState({
       running: true,
       runId: null,
@@ -387,7 +387,7 @@ export default function PortalJobsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "start",
-          clientSheetId,
+          clientId,
           clientName,
           crmTool,
         }),
@@ -432,8 +432,10 @@ export default function PortalJobsView({
   }, [isEditingCrmDeal, editingJob?.type, editingJob?.tabName]);
   const crmLockedTooltip = isEditingCrmDeal ? "Locked - syncing with CRM data" : undefined;
 
+  const isPersistedEditingJob = Boolean(editingJob?.jobUuid || editingJob?.rowNumber);
+
   const existingVarConvertEligibility = useMemo(() => {
-    if (!editingJob?.rowNumber || editingJob?.isVariableRetainerSeries || editingJob?.originalIsVariableRetainer) {
+    if (!isPersistedEditingJob || editingJob?.isVariableRetainerSeries || editingJob?.originalIsVariableRetainer) {
       return null;
     }
     return evaluateVariableRetainerConversionEligibility({
@@ -450,10 +452,10 @@ export default function PortalJobsView({
       expenses: editingJob.directExpenses || [],
       isAdmin: false,
     });
-  }, [editingJob, isReadOnly, isEditingCrmDeal, isEditingCrmPipelineDeal]);
+  }, [editingJob, isPersistedEditingJob, isReadOnly, isEditingCrmDeal, isEditingCrmPipelineDeal]);
 
   const isConvertingExistingToVar = Boolean(
-    editingJob?.rowNumber &&
+    isPersistedEditingJob &&
     !editingJob?.isVariableRetainerSeries &&
     !editingJob?.originalIsVariableRetainer &&
     String(editingJob?.projectRetainer || "").toLowerCase() === "retainer" &&
@@ -507,7 +509,7 @@ export default function PortalJobsView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          clientSheetId,
+          clientId,
           clientName,
           job: {
             ...targetJob,
@@ -530,7 +532,7 @@ export default function PortalJobsView({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            clientSheetId,
+            clientId,
             clientName,
             job: {
               ...editingJob,
@@ -584,7 +586,7 @@ export default function PortalJobsView({
       editType !== "Confirmed" ||
       !hasAccounting ||
       isReadOnly ||
-      !clientSheetId
+      !clientId
     ) {
       return;
     }
@@ -605,7 +607,7 @@ export default function PortalJobsView({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           action: "get",
-          clientSheetId,
+          clientId,
           clientName,
           itemType: t,
           lookbackMonths: 3,
@@ -623,7 +625,7 @@ export default function PortalJobsView({
     return () => {
       cancelled = true;
     };
-  }, [editRowNumber, editJobUuid, editType, editJobName, editClient, editProjectCode, editProjectRetainer, editIsVariableRetainerSeries, editStartDate, editEndDate, hasAccounting, isReadOnly, clientSheetId, clientName]);
+  }, [editRowNumber, editJobUuid, editType, editJobName, editClient, editProjectCode, editProjectRetainer, editIsVariableRetainerSeries, editStartDate, editEndDate, hasAccounting, isReadOnly, clientId, clientName]);
 
   const parseDate = (dateVal) => {
     if (!dateVal) return null;
@@ -1656,7 +1658,7 @@ export default function PortalJobsView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          clientSheetId,
+          clientId,
           clientName,
           pipelineRow: editingJob.rowNumber,
           ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
@@ -1706,7 +1708,7 @@ export default function PortalJobsView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          clientSheetId,
+          clientId,
           clientName,
           confirmedRow: editingJob.rowNumber,
           ...(editingJob.jobUuid ? { jobUuid: editingJob.jobUuid } : {}),
@@ -1735,7 +1737,7 @@ export default function PortalJobsView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          clientSheetId,
+          clientId,
           clientName,
           tabName: targetJob.type || "Confirmed",
           rowNumber: targetJob.rowNumber,
@@ -1901,7 +1903,7 @@ export default function PortalJobsView({
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               action: "convert_job_to_variable_retainer",
-              clientSheetId,
+              clientId,
               clientName,
               tabName: originalTab,
               rowNumber: editingJob.rowNumber,
@@ -2131,7 +2133,7 @@ export default function PortalJobsView({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          clientSheetId,
+          clientId,
           clientName,
           job: jobToSave,
         }),
@@ -2163,7 +2165,7 @@ export default function PortalJobsView({
       const wasPipeEdit = String(editingJob.originalType || "").toLowerCase() === "pipeline";
       const wasConfEdit = String(editingJob.originalType || "").toLowerCase() === "confirmed";
       const isNewOrPromoted =
-        editingJob.id === "new" || !editingJob.rowNumber || (wasPipeEdit && isTargetConfirmedJob);
+        editingJob.id === "new" || !isPersistedEditingJob || (wasPipeEdit && isTargetConfirmedJob);
       savedJob.dateConfirmed =
         resData.dateConfirmed !== undefined
           ? resData.dateConfirmed
@@ -2172,7 +2174,7 @@ export default function PortalJobsView({
             : isNewOrPromoted
               ? toSheetDateFormat(new Date())
               : "";
-      if (editingJob.id === "new" || !editingJob.rowNumber) {
+      if (editingJob.id === "new" || !isPersistedEditingJob) {
         savedJob.addedAt = resData.addedAt || new Date().toISOString();
         savedJob.addedSource = resData.addedSource || editingJob._creationOrigin || "manual";
       } else if (wasPipeEdit && isTargetConfirmedJob) {
@@ -3113,7 +3115,7 @@ export default function PortalJobsView({
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
                 <h3 style={{ margin: 0, fontSize: "1.25rem", fontWeight: 700, color: "#0047AB" }}>
-                  {customModalHeading || (isReadOnly ? "View job" : (editingJob.rowNumber ? "Edit job" : "Add new job"))}
+                  {customModalHeading || (isReadOnly ? "View job" : (isPersistedEditingJob ? "Edit job" : "Add new job"))}
                 </h3>
                 {isReadOnly && (
                   <span
@@ -3132,7 +3134,7 @@ export default function PortalJobsView({
                 )}
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                {editingJob.rowNumber && (() => {
+                {isPersistedEditingJob && (() => {
                   const jKey = buildJobNoteKey(editingJob);
                   const jSum = getEntitySummary(jKey);
                   const pSum = getParentSummary(jKey);
@@ -3296,7 +3298,7 @@ export default function PortalJobsView({
                         <option value="Project">Project</option>
                         <option value="Retainer">Retainer</option>
                       </select>
-                      {editingJob.isVariableRetainerSeries || (editingJob.rowNumber && editingJob.originalIsVariableRetainer) ? (
+                      {editingJob.isVariableRetainerSeries || (isPersistedEditingJob && editingJob.originalIsVariableRetainer) ? (
                         <div style={{ marginTop: "6px" }}>
                           <span
                             style={{
@@ -3313,7 +3315,7 @@ export default function PortalJobsView({
                             Variable monthly amount
                           </span>
                         </div>
-                      ) : (!editingJob.rowNumber && editingJob.projectRetainer === "Retainer") ? (
+                      ) : (!isPersistedEditingJob && editingJob.projectRetainer === "Retainer") ? (
                         <label
                           style={{
                             display: "flex",
@@ -3336,7 +3338,7 @@ export default function PortalJobsView({
                           />
                           Variable monthly amount
                         </label>
-                      ) : (editingJob.rowNumber && editingJob.projectRetainer === "Retainer" && existingVarConvertEligibility) ? (
+                      ) : (isPersistedEditingJob && editingJob.projectRetainer === "Retainer" && existingVarConvertEligibility) ? (
                         <div style={{ marginTop: "6px" }}>
                           <label
                             title={existingVarConvertEligibility.eligible ? "Convert to a variable-rate retainer" : existingVarConvertEligibility.reason}
@@ -3580,7 +3582,7 @@ export default function PortalJobsView({
                   })()}
 
                   {/* Recharged expenses toggle (Confirmed jobs only) */}
-                  {editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(editingJob.rowNumber && editingJob.originalIsVariableRetainer) && (
+                  {editingJob.type === "Confirmed" && !editingJob.isVariableRetainerSeries && !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && (
                     <div
                       style={{
                         display: "flex",
@@ -3625,7 +3627,7 @@ export default function PortalJobsView({
                   {/* Row 3: Revenue | Direct Costs | VAT | Date Confirmed */}
                   {Boolean(editingJob.isJobCosting || isClientJobCosting) ? (() => {
                     const jcTotals = computeJobCostingTotals(editingJob);
-                    const rechActive = !isConvertingExistingToVar && !(editingJob.rowNumber && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob);
+                    const rechActive = !isConvertingExistingToVar && !(isPersistedEditingJob && editingJob.originalIsVariableRetainer) && isRechargedActiveForJob(editingJob);
                     const showRechRow = editingJob.type === "Confirmed" && rechActive;
                     const jcRevExtLinked = Boolean(editingJob?.externalSheetLinks?.revenue?.linked);
                     const jcRevLockedTitle = jcRevExtLinked ? "Synced with Google Sheet" : crmLockedTooltip;
@@ -3813,7 +3815,7 @@ export default function PortalJobsView({
                     <div className="modal-form-row modal-form-row-3" style={{ display: "grid", gridTemplateColumns: stdRechActive ? "2fr 2fr 2fr 2fr 1fr 2fr" : "2fr 2fr 1fr 2fr", gap: "0.75rem" }}>
                       <div title={stdRevTitle}>
                         <label style={formLabelStyle}>
-                          {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (editingJob.rowNumber && editingJob.originalIsVariableRetainer) ? "Base monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *"}
+                          {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (isPersistedEditingJob && editingJob.originalIsVariableRetainer) ? "Base monthly revenue (excl. VAT) *" : "Revenue (excl. VAT) *"}
                         </label>
                         <input
                           type="text"
@@ -3843,7 +3845,7 @@ export default function PortalJobsView({
                           </div>
                         ) : (
                           <div style={{ fontSize: "11px", color: "#64748b", marginTop: "3px" }}>
-                            {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (editingJob.rowNumber && editingJob.originalIsVariableRetainer)
+                            {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (isPersistedEditingJob && editingJob.originalIsVariableRetainer)
                               ? "Base monthly forecast for uninvoiced future months"
                               : "For retainers, enter the monthly amount"}
                           </div>
@@ -3877,7 +3879,7 @@ export default function PortalJobsView({
                       )}
                       <div title={stdDcTitle}>
                         <label style={formLabelStyle}>
-                          {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (editingJob.rowNumber && editingJob.originalIsVariableRetainer) ? "Base monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *"}
+                          {editingJob.isVariableRetainerSeries || isConvertingExistingToVar || (isPersistedEditingJob && editingJob.originalIsVariableRetainer) ? "Base monthly direct costs (excl. VAT) *" : "Direct costs (excl. VAT) *"}
                         </label>
                         <input
                           type="text"
@@ -4561,18 +4563,18 @@ export default function PortalJobsView({
                         {!isReadOnly && hasAccounting && editingJob.type === "Confirmed" && (
                           <button
                             type="button"
-                            onClick={() => editingJob.rowNumber && setAssignModalType("invoice")}
-                            disabled={!editingJob.rowNumber}
-                            title={!editingJob.rowNumber ? "Save this job first to assign invoices" : "Assign or reassign invoices from accounting"}
+                            onClick={() => isPersistedEditingJob && setAssignModalType("invoice")}
+                            disabled={!isPersistedEditingJob}
+                            title={!isPersistedEditingJob ? "Save this job first to assign invoices" : "Assign or reassign invoices from accounting"}
                             style={{
-                              background: editingJob.rowNumber ? "#eff6ff" : "#f1f5f9",
-                              border: `1px solid ${editingJob.rowNumber ? "#bfdbfe" : "#e2e8f0"}`,
-                              color: editingJob.rowNumber ? "#1d4ed8" : "#94a3b8",
+                              background: isPersistedEditingJob ? "#eff6ff" : "#f1f5f9",
+                              border: `1px solid ${isPersistedEditingJob ? "#bfdbfe" : "#e2e8f0"}`,
+                              color: isPersistedEditingJob ? "#1d4ed8" : "#94a3b8",
                               fontSize: "11px",
                               fontWeight: 700,
                               padding: "4px 10px",
                               borderRadius: "5px",
-                              cursor: editingJob.rowNumber ? "pointer" : "not-allowed",
+                              cursor: isPersistedEditingJob ? "pointer" : "not-allowed",
                             }}
                           >
                             Assign invoice
@@ -4660,7 +4662,7 @@ export default function PortalJobsView({
                                       onClick={() =>
                                         setViewingInvoiceDetails({
                                           invoiceNo: inv.ref,
-                                          clientSheetId,
+                                          clientId,
                                           clientName,
                                           surface: "portal",
                                           fallbackSummary: {
@@ -4690,7 +4692,7 @@ export default function PortalJobsView({
                                   )}
                                 </div>
                                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                                  {editingJob.rowNumber && (() => {
+                                  {isPersistedEditingJob && (() => {
                                     const compIdx = inv.receivedTranches?.[0]?.originalIndex ?? inv.balanceTranche?.originalIndex ?? 0;
                                     const matchedList = editingJobChildMatches.invoiceMatched.get(compIdx) || [];
                                     const directKey = buildInvoiceNoteKey(editingJob, inv, compIdx + 1);
@@ -5008,7 +5010,7 @@ export default function PortalJobsView({
                                     onClick={() =>
                                       setViewingInvoiceDetails({
                                         invoiceNo: inv.ref,
-                                        clientSheetId,
+                                        clientId,
                                         clientName,
                                         surface: "portal",
                                         fallbackSummary: {
@@ -5078,7 +5080,7 @@ export default function PortalJobsView({
                               </div>
 
                               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                {editingJob.rowNumber && (() => {
+                                {isPersistedEditingJob && (() => {
                                   const matchedList = editingJobChildMatches.invoiceMatched.get(idx) || [];
                                   const directKey = buildInvoiceNoteKey(editingJob, inv, idx + 1);
                                   const primaryMatchKey = matchedList[0]?.entityKey || directKey;
@@ -5599,18 +5601,18 @@ export default function PortalJobsView({
                         {!isReadOnly && hasAccounting && editingJob.type === "Confirmed" && (
                           <button
                             type="button"
-                            onClick={() => editingJob.rowNumber && setAssignModalType("directCost")}
-                            disabled={!editingJob.rowNumber}
-                            title={!editingJob.rowNumber ? "Save this job first to assign direct costs" : "Assign or reassign direct costs from accounting"}
+                            onClick={() => isPersistedEditingJob && setAssignModalType("directCost")}
+                            disabled={!isPersistedEditingJob}
+                            title={!isPersistedEditingJob ? "Save this job first to assign direct costs" : "Assign or reassign direct costs from accounting"}
                             style={{
-                              background: editingJob.rowNumber ? "#eff6ff" : "#f1f5f9",
-                              border: `1px solid ${editingJob.rowNumber ? "#bfdbfe" : "#e2e8f0"}`,
-                              color: editingJob.rowNumber ? "#1d4ed8" : "#94a3b8",
+                              background: isPersistedEditingJob ? "#eff6ff" : "#f1f5f9",
+                              border: `1px solid ${isPersistedEditingJob ? "#bfdbfe" : "#e2e8f0"}`,
+                              color: isPersistedEditingJob ? "#1d4ed8" : "#94a3b8",
                               fontSize: "11px",
                               fontWeight: 700,
                               padding: "4px 10px",
                               borderRadius: "5px",
-                              cursor: editingJob.rowNumber ? "pointer" : "not-allowed",
+                              cursor: isPersistedEditingJob ? "pointer" : "not-allowed",
                             }}
                           >
                             Assign direct cost
@@ -5704,7 +5706,7 @@ export default function PortalJobsView({
                                         setViewingExpenseDetails({
                                           expenseId: exp.appId || "",
                                           description: exp.desc || "",
-                                          clientSheetId,
+                                          clientId,
                                           clientName,
                                           surface: "portal",
                                           fallbackSummary: {
@@ -5733,7 +5735,7 @@ export default function PortalJobsView({
                                   )}
                                 </div>
                                 <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-                                  {editingJob.rowNumber && (() => {
+                                  {isPersistedEditingJob && (() => {
                                     const compIdx = exp.paidTranches?.[0]?.originalIndex ?? exp.balanceTranche?.originalIndex ?? 0;
                                     const matchedList = editingJobChildMatches.expenseMatched.get(compIdx) || [];
                                     const directKey = buildJobExpenseNoteKey(editingJob, exp, compIdx + 1);
@@ -6069,7 +6071,7 @@ export default function PortalJobsView({
                                       setViewingExpenseDetails({
                                         expenseId: exp.appId || "",
                                         description: exp.desc || "",
-                                        clientSheetId,
+                                        clientId,
                                         clientName,
                                         surface: "portal",
                                         fallbackSummary: {
@@ -6138,7 +6140,7 @@ export default function PortalJobsView({
                               </div>
 
                               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                                {editingJob.rowNumber && (() => {
+                                {isPersistedEditingJob && (() => {
                                   const matchedList = editingJobChildMatches.expenseMatched.get(idx) || [];
                                   const directKey = buildJobExpenseNoteKey(editingJob, exp, idx + 1);
                                   const primaryMatchKey = matchedList[0]?.entityKey || directKey;
@@ -6388,7 +6390,7 @@ export default function PortalJobsView({
             >
               {/* Left side: Confirm / Unconfirm, Duplicate, Renewal & Delete buttons on one horizontal row */}
               {(() => {
-                const isExistingEditable = Boolean(!isReadOnly && editingJob.rowNumber);
+                const isExistingEditable = Boolean(!isReadOnly && isPersistedEditingJob);
                 const jobTypeLower = String(editingJob.type || "").toLowerCase();
                 const showConfirmBtn = isExistingEditable && jobTypeLower === "pipeline" && !isEditingCrmPipelineDeal;
                 const showUnconfirmBtn = isExistingEditable && !editingJob.isVariableRetainerSeries && jobTypeLower === "confirmed";
@@ -7010,9 +7012,8 @@ export default function PortalJobsView({
             }
           }}
           invoicesClient={{
-            clientSheetId,
+            clientId,
             clientName,
-            masterSheetId: data?.masterSheetId,
             defaultDaysToPay: 30,
           }}
           surface="portal"
@@ -7029,7 +7030,7 @@ export default function PortalJobsView({
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
                   body: JSON.stringify({
-                    clientSheetId,
+                    clientId,
                     clientName,
                     job: {
                       ...editingJob,
@@ -7091,7 +7092,7 @@ export default function PortalJobsView({
             itemType={assignModalType}
             surface="portal"
             clientName={clientName}
-            clientSheetId={clientSheetId}
+            clientId={clientId}
             currencySymbol={currencySymbol}
             prefetchedCatalog={prefetchedCatalogByType[assignModalType] || null}
             onCatalogUpdated={(type, nextCatalog) =>

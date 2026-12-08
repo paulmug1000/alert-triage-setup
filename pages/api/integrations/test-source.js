@@ -11,7 +11,7 @@
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../services/authService.js";
 import { getSheetsClient, extractSheetIdFromUrl, withRetry } from "../../../services/sheetsClient.js";
 import { getIntegrationTokens, refreshStoredIntegrationToken, isOAuthReconnectError } from "../../../services/vaultService.js";
-import { verifyUserAuthorizedForSheet, isReadOnlySession } from "../../../services/userPermissions.js";
+import { assertSetupClientSheetBinding, isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertExternalCrmSpreadsheet, inspectGoogleSpreadsheet, refreshGoogleSheetTokens } from "../../../services/googleSheetService.js";
 import { assertSafeGraphId, refreshExcelTokens } from "../../../services/excelIntegrationService.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
@@ -48,21 +48,29 @@ export default async function handler(req, res) {
 
   installSheetIdBoundary(req, res, sessionUser);
 
-  const { clientKey, masterSheetId, tool = "", category = "crm" } = req.method === "POST" ? req.body : req.query;
+  const { clientId: rawClientId = "", clientKey = "", masterSheetId: rawMasterSheetId = "", tool = "", category = "crm" } = req.method === "POST" ? req.body : req.query;
+  const reqClientId = String(rawClientId || "").trim();
 
-  if (!masterSheetId) {
-    return res.status(400).json({ success: false, error: "Missing masterSheetId parameter" });
+  if (!reqClientId && !rawMasterSheetId) {
+    return res.status(400).json({ success: false, error: "Missing clientId or masterSheetId parameter" });
   }
 
   const sheets = await getSheetsClient();
   let authorizedClientName = clientKey || "";
+  let masterSheetId = rawMasterSheetId || "";
 
   try {
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, masterSheetId, clientKey, sheets);
+    const auth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
+      clientName: clientKey,
+      masterSheetId,
+      sheets,
+    });
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({ success: false, error: auth.error });
     }
     if (auth.clientName) authorizedClientName = auth.clientName;
+    if (!masterSheetId && auth.masterSheetId) masterSheetId = auth.masterSheetId;
   } catch (authErr) {
     return res.status(403).json({ success: false, error: "Access denied to this sheet." });
   }

@@ -24,8 +24,7 @@ export default function PortalShell({
   onPreviewSetup = null,
   onRefreshSetupStatus = null,
   oauthEvent = null,
-  masterSheetId = "",
-  clientSheetId = "",
+  clientId = "",
   children
 }) {
   const router = useRouter();
@@ -1067,8 +1066,7 @@ export default function PortalShell({
                                     clientKey: clientName || "",
                                     redirectBack: computeRedirectBack()
                                   });
-                                  if (masterSheetId) q.set("masterSheetId", masterSheetId);
-                                  if (clientSheetId) q.set("clientSheetId", clientSheetId);
+                                  if (clientId) q.set("clientId", clientId);
                                   if ((t.tool === "excel" || t.tool === "googlesheet") && t.hasLinkedSpreadsheet) {
                                     q.set("reconnectOnly", "1");
                                   }
@@ -1444,8 +1442,7 @@ export default function PortalShell({
             setGoogleSheetAutoOpenPicker(false);
           }}
           clientName={clientName}
-          masterSheetId={masterSheetId}
-          clientSheetId={clientSheetId}
+          clientId={clientId}
           connectedAccount={googleSheetConnectedAccount}
           autoOpenPicker={googleSheetAutoOpenPicker}
           redirectBack={computeRedirectBack()}
@@ -1466,8 +1463,7 @@ export default function PortalShell({
           isOpen={excelModalOpen}
           onClose={() => setExcelModalOpen(false)}
           clientName={clientName}
-          masterSheetId={masterSheetId}
-          clientSheetId={clientSheetId}
+          pulseClientId={clientId}
           redirectBack={computeRedirectBack()}
           isClientView={true}
           initialError={oauthEvent?.tool === "excel" && oauthEvent?.status === "error" ? oauthEvent.message : null}

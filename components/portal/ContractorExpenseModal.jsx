@@ -57,10 +57,10 @@ export default function ContractorExpenseModal({
   isOpen,
   item = null, // null for new, or existing item object
   contractor,
-  colLetter,
+  periodYm = "",
   monthLabel,
   allBlocks = [],
-  clientSheetId,
+  clientId,
   clientName,
   isReadOnly = false,
   isMonthLocked = false,
@@ -133,6 +133,8 @@ export default function ContractorExpenseModal({
   const isSameBlock = (b) => (item?.appId ? b.appId === item.appId : b === item);
 
   const resolvedPeriodYm = (() => {
+    const propYm = String(periodYm || "").trim();
+    if (/^\d{4}-\d{2}$/.test(propYm)) return propYm;
     const raw = String(monthLabel || "").trim();
     if (/^\d{4}-\d{2}$/.test(raw)) return raw;
     const m = raw.match(/([a-zA-Z]{3})[\s'\-]*(\d{2,4})/);
@@ -206,13 +208,11 @@ export default function ContractorExpenseModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          clientSheetId,
+          clientId,
           clientName,
           contractorName: contractor.name,
-          sheetRow: contractor.rowNumber || contractor.sheetRow,
           ...(contractor.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
           ...(resolvedPeriodYm ? { periodYm: resolvedPeriodYm } : {}),
-          colLetter,
           blocks: updatedBlocks,
         }),
       });
@@ -223,7 +223,7 @@ export default function ContractorExpenseModal({
       }
 
       if (onSaveSuccess) {
-        onSaveSuccess(updatedBlocks, colLetter);
+        onSaveSuccess(updatedBlocks);
       }
       onClose();
     } catch (err) {
@@ -247,13 +247,11 @@ export default function ContractorExpenseModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          clientSheetId,
+          clientId,
           clientName,
           contractorName: contractor.name,
-          sheetRow: contractor.rowNumber || contractor.sheetRow,
           ...(contractor.outgoingItemUuid ? { outgoingItemUuid: contractor.outgoingItemUuid } : {}),
           ...(resolvedPeriodYm ? { periodYm: resolvedPeriodYm } : {}),
-          colLetter,
           blocks: updatedBlocks,
         }),
       });
@@ -264,7 +262,7 @@ export default function ContractorExpenseModal({
       }
 
       if (onSaveSuccess) {
-        onSaveSuccess(updatedBlocks, colLetter);
+        onSaveSuccess(updatedBlocks);
       }
       onClose();
     } catch (err) {
@@ -428,7 +426,7 @@ export default function ContractorExpenseModal({
             <ExpenseDetailsContent
               expenseId={currentAppId}
               description={description}
-              clientSheetId={clientSheetId}
+              clientId={clientId}
               clientName={clientName}
               fallbackSummary={{
                 supplierName: contractor?.name || "",

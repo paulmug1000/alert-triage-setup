@@ -306,6 +306,7 @@ export function ExpenseDetailsContent({
   expenseId,
   reference = "",
   description = "",
+  clientId = "",
   masterSheetId,
   clientSheetId,
   clientName,
@@ -326,6 +327,7 @@ export function ExpenseDetailsContent({
   const resolvedIds = useMemo(() => {
     const cName = String(clientName || fallbackSummary?.tenantClientName || "").trim();
     const cNameLower = cName.toLowerCase();
+    const directClientId = String(clientId || "").trim();
     const directClientSheetId = String(clientSheetId || "").trim();
     let matchedKey = "";
     let matchedClient = null;
@@ -342,6 +344,11 @@ export function ExpenseDetailsContent({
             matchedClient = v;
             break;
           }
+          if (directClientId && v.clientId === directClientId) {
+            matchedKey = v.clientName || k;
+            matchedClient = v;
+            break;
+          }
           if (directClientSheetId && (v.clientSheetId === directClientSheetId || v.sheetId === directClientSheetId)) {
             matchedKey = v.clientName || k;
             matchedClient = v;
@@ -351,11 +358,12 @@ export function ExpenseDetailsContent({
       }
     }
     return {
+      clientId: directClientId || matchedClient?.clientId || "",
       clientName: cName || matchedClient?.clientName || matchedKey || "",
       masterSheetId: masterSheetId || matchedClient?.masterSheetId || "",
       clientSheetId: directClientSheetId || matchedClient?.clientSheetId || matchedClient?.sheetId || "",
     };
-  }, [clientName, fallbackSummary?.tenantClientName, allClientsMap, masterSheetId, clientSheetId]);
+  }, [clientId, clientName, fallbackSummary?.tenantClientName, allClientsMap, masterSheetId, clientSheetId]);
 
   const cleanExpId = useMemo(() => String(expenseId || "").replace(/^#/, "").trim(), [expenseId]);
   const cleanRef = useMemo(() => String(reference || fallbackSummary?.reference || "").trim(), [reference, fallbackSummary?.reference]);
@@ -363,8 +371,8 @@ export function ExpenseDetailsContent({
 
   const isPortalSurface = surface === "portal";
   const hasLookupContext = isPortalSurface
-    ? Boolean((cleanExpId || cleanRef) && resolvedIds.clientSheetId)
-    : Boolean((cleanExpId || cleanRef) && (resolvedIds.masterSheetId || resolvedIds.clientSheetId || resolvedIds.clientName));
+    ? Boolean((cleanExpId || cleanRef) && (resolvedIds.clientId || resolvedIds.clientSheetId))
+    : Boolean((cleanExpId || cleanRef) && (resolvedIds.clientId || resolvedIds.masterSheetId || resolvedIds.clientSheetId || resolvedIds.clientName));
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -422,7 +430,8 @@ export function ExpenseDetailsContent({
     const endpoint = isPortalSurface ? "/api/portal/expense-details" : "/api/triage";
     const payload = isPortalSurface
       ? {
-        clientSheetId: resolvedIds.clientSheetId,
+        ...(resolvedIds.clientId ? { clientId: resolvedIds.clientId } : {}),
+        clientSheetId: resolvedIds.clientSheetId || undefined,
         masterSheetId: resolvedIds.masterSheetId || undefined,
         clientName: resolvedIds.clientName || undefined,
         expenseId: cleanExpId || undefined,
@@ -431,6 +440,7 @@ export function ExpenseDetailsContent({
       }
       : {
         action: "get_expense_details",
+        ...(resolvedIds.clientId ? { clientId: resolvedIds.clientId } : {}),
         masterSheetId: resolvedIds.masterSheetId || undefined,
         clientSheetId: resolvedIds.clientSheetId || undefined,
         clientName: resolvedIds.clientName || undefined,
@@ -474,6 +484,7 @@ export function ExpenseDetailsContent({
     cleanExpId,
     cleanRef,
     cleanDesc,
+    resolvedIds.clientId,
     resolvedIds.masterSheetId,
     resolvedIds.clientSheetId,
     resolvedIds.clientName,
@@ -495,6 +506,7 @@ export function ExpenseDetailsContent({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            ...(resolvedIds.clientId ? { clientId: resolvedIds.clientId } : {}),
             clientSheetId: resolvedIds.clientSheetId || undefined,
             masterSheetId: resolvedIds.masterSheetId || undefined,
             clientName: resolvedIds.clientName || undefined,
@@ -540,7 +552,7 @@ export function ExpenseDetailsContent({
         setAttBusyId("");
       }
     },
-    [detail?.externalId, isPortalSurface, resolvedIds.clientSheetId, resolvedIds.masterSheetId, resolvedIds.clientName, isAdmin, triggerDownloadUrl]
+    [detail?.externalId, isPortalSurface, resolvedIds.clientId, resolvedIds.clientSheetId, resolvedIds.masterSheetId, resolvedIds.clientName, isAdmin, triggerDownloadUrl]
   );
 
   const displayCurrency = String(detail?.currencyCode || fallbackSummary?.currencyCode || "GBP").toUpperCase();
@@ -1509,6 +1521,7 @@ export default function ExpenseDetailsModal({
           expenseId={expId}
           reference={ref}
           description={desc}
+          clientId={target.clientId || expensesClient?.clientId}
           masterSheetId={target.masterSheetId || expensesClient?.masterSheetId}
           clientSheetId={target.clientSheetId || expensesClient?.clientSheetId}
           clientName={target.clientName || expensesClient?.clientName || expensesClient?.name}

@@ -58,6 +58,7 @@ function formatInvoiceTypeLabel(rawType) {
 
 export function InvoiceDetailsContent({
   invoiceNo,
+  clientId = "",
   masterSheetId,
   clientSheetId,
   clientName,
@@ -79,6 +80,7 @@ export function InvoiceDetailsContent({
   const resolvedIds = useMemo(() => {
     const cName = String(clientName || fallbackSummary?.tenantClientName || "").trim();
     const cNameLower = cName.toLowerCase();
+    const directClientId = String(clientId || "").trim();
     const directClientSheetId = String(clientSheetId || "").trim();
     let matchedKey = "";
     let matchedClient = null;
@@ -95,6 +97,11 @@ export function InvoiceDetailsContent({
             matchedClient = v;
             break;
           }
+          if (directClientId && v.clientId === directClientId) {
+            matchedKey = v.clientName || k;
+            matchedClient = v;
+            break;
+          }
           if (directClientSheetId && (v.clientSheetId === directClientSheetId || v.sheetId === directClientSheetId)) {
             matchedKey = v.clientName || k;
             matchedClient = v;
@@ -104,17 +111,18 @@ export function InvoiceDetailsContent({
       }
     }
     return {
+      clientId: directClientId || matchedClient?.clientId || "",
       clientName: cName || matchedClient?.clientName || matchedKey || "",
       masterSheetId: masterSheetId || matchedClient?.masterSheetId || "",
       clientSheetId: directClientSheetId || matchedClient?.clientSheetId || matchedClient?.sheetId || "",
     };
-  }, [clientName, fallbackSummary?.tenantClientName, allClientsMap, masterSheetId, clientSheetId]);
+  }, [clientId, clientName, fallbackSummary?.tenantClientName, allClientsMap, masterSheetId, clientSheetId]);
 
   const cleanInvNo = useMemo(() => String(invoiceNo || "").replace(/^#/, "").trim(), [invoiceNo]);
   const isPortalSurface = surface === "portal";
   const hasLookupContext = isPortalSurface
-    ? Boolean(cleanInvNo && resolvedIds.clientSheetId)
-    : Boolean(cleanInvNo && (resolvedIds.masterSheetId || resolvedIds.clientSheetId || resolvedIds.clientName));
+    ? Boolean(cleanInvNo && (resolvedIds.clientId || resolvedIds.clientSheetId))
+    : Boolean(cleanInvNo && (resolvedIds.clientId || resolvedIds.masterSheetId || resolvedIds.clientSheetId || resolvedIds.clientName));
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
@@ -135,12 +143,14 @@ export function InvoiceDetailsContent({
     const endpoint = isPortalSurface ? "/api/portal/invoice-details" : "/api/triage";
     const payload = isPortalSurface
       ? {
-          clientSheetId: resolvedIds.clientSheetId,
+          ...(resolvedIds.clientId ? { clientId: resolvedIds.clientId } : {}),
+          clientSheetId: resolvedIds.clientSheetId || undefined,
           clientName: resolvedIds.clientName || undefined,
           invoiceNo: cleanInvNo,
         }
       : {
           action: "get_invoice_details",
+          ...(resolvedIds.clientId ? { clientId: resolvedIds.clientId } : {}),
           masterSheetId: resolvedIds.masterSheetId || undefined,
           clientSheetId: resolvedIds.clientSheetId || undefined,
           clientName: resolvedIds.clientName || undefined,
@@ -176,7 +186,7 @@ export function InvoiceDetailsContent({
     return () => {
       active = false;
     };
-  }, [hasLookupContext, isPortalSurface, cleanInvNo, resolvedIds.masterSheetId, resolvedIds.clientSheetId, resolvedIds.clientName, isAdmin]);
+  }, [hasLookupContext, isPortalSurface, cleanInvNo, resolvedIds.clientId, resolvedIds.masterSheetId, resolvedIds.clientSheetId, resolvedIds.clientName, isAdmin]);
 
   const detail = result?.detail || null;
   const foundInAccounting = Boolean(result?.foundInAccounting && detail);
@@ -708,6 +718,7 @@ export default function InvoiceDetailsModal({
         <div ref={bodyRef} style={{ flex: 1, minHeight: 0, overflowY: "auto", padding: mobileViewport ? "14px 16px" : "16px 24px", overscrollBehavior: "contain" }}>
         <InvoiceDetailsContent
           invoiceNo={invNo}
+          clientId={target.clientId || invoicesClient?.clientId}
           masterSheetId={target.masterSheetId || invoicesClient?.masterSheetId}
           clientSheetId={target.clientSheetId || invoicesClient?.clientSheetId}
           clientName={target.clientName || invoicesClient?.clientName || invoicesClient?.name}

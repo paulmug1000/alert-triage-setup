@@ -63,33 +63,31 @@ export default async function handler(req, res) {
   }
 
   const isAdmin = Boolean(!isReadOnlySession(sessionUser) && (sessionUser.isAdmin || sessionUser.role === "Admin"));
-  const { clientName, masterSheetId, action, retainers, invoices } = req.body || {};
+  let { clientId = "", clientName = "", masterSheetId = "", action, retainers, invoices } = req.body || {};
 
-  if (!clientName) {
-    return res.status(400).json({ success: false, error: "Missing required clientName parameter." });
+  if (!String(clientId || "").trim() && !clientName) {
+    return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
   }
 
-  if (!isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
-    return res.status(403).json({ success: false, error: "Access denied to this client." });
+  const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
+  const binding = await assertSetupClientSheetBinding(sessionUser, {
+    clientId,
+    clientName,
+    masterSheetId,
+    sheets,
+  });
+  if (!binding.authorized) {
+    return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
   }
+  clientName = binding.clientName || clientName;
 
-  let resolvedMasterId = masterSheetId;
+  let resolvedMasterId = masterSheetId || binding.masterSheetId || "";
   if (!resolvedMasterId) {
     const cfg = await getClientSetupConfig({ clientName }).catch(() => null);
     resolvedMasterId = cfg?.masterSheetId || "";
   }
   if (!resolvedMasterId) {
     return res.status(400).json({ success: false, error: "No Master workspace configured for this client." });
-  }
-
-  const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
-  const binding = await assertSetupClientSheetBinding(sessionUser, {
-    clientName,
-    masterSheetId: resolvedMasterId,
-    sheets,
-  });
-  if (!binding.authorized) {
-    return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
   }
 
   try {

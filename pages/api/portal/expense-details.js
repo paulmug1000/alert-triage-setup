@@ -1,15 +1,10 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
-import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
-import {
-  verifyUserAuthorizedForSheet,
-  unwrapSheetId,
-  resolveClientNameBySheetId,
-} from "../../../services/userPermissions.js";
+import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { resolveAuthorizedApiTenant } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { fetchExpenseDetailsForClient } from "../../../services/workspaces.js";
 import {
   assertTrustedOrigin,
-  matchesClientName,
   sanitizeSpreadsheetTerms,
 } from "../../../utils/helpers.js";
 
@@ -38,8 +33,9 @@ export default async function handler(req, res) {
   }
 
   const {
-    clientSheetId: rawClientSheetId,
-    masterSheetId: rawMasterSheetId,
+    clientId: reqClientId = "",
+    clientSheetId: rawClientSheetId = "",
+    masterSheetId: rawMasterSheetId = "",
     clientName,
     expenseId,
     expenseUuid = "",
@@ -57,15 +53,18 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Invalid or missing expense identifier." });
   }
 
-  const unwrappedClientId = unwrapSheetId(
-    extractSheetIdFromUrl(rawClientSheetId) || String(rawClientSheetId || "").trim()
-  );
-  if (!unwrappedClientId || unwrappedClientId === "__INVALID_WS_TOKEN__") {
-    return res.status(400).json({ success: false, error: "Valid clientSheetId is required." });
+  if (!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) {
+    return res.status(400).json({ success: false, error: "Valid clientId is required." });
   }
 
   const sheets = await getSheetsClient();
-  const auth = await verifyUserAuthorizedForSheet(sessionUser, unwrappedClientId, clientName, sheets);
+  const auth = await resolveAuthorizedApiTenant(sessionUser, {
+    clientId: reqClientId,
+    clientSheetId: rawClientSheetId,
+    masterSheetId: rawMasterSheetId,
+    clientName,
+    sheets,
+  });
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
       success: false,
@@ -73,6 +72,8 @@ export default async function handler(req, res) {
     });
   }
 
+  const unwrappedClientId = auth.clientSheetId;
+  const verifiedMasterId = auth.masterSheetId || "";
   const verifiedClientName = auth.clientName && auth.clientName !== "Admin"
     ? auth.clientName
     : String(clientName || "").trim();
@@ -83,31 +84,6 @@ export default async function handler(req, res) {
   const isSysAdmin = Boolean(
     !sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin")
   );
-
-  let verifiedMasterId = "";
-  if (rawMasterSheetId) {
-    const unwrappedMasterId = unwrapSheetId(
-      extractSheetIdFromUrl(rawMasterSheetId) || String(rawMasterSheetId).trim()
-    );
-    if (!unwrappedMasterId || unwrappedMasterId === "__INVALID_WS_TOKEN__") {
-      return res.status(403).json({ success: false, error: "Forbidden: Invalid workspace reference." });
-    }
-    if (!isSysAdmin) {
-      const mAuth = await verifyUserAuthorizedForSheet(sessionUser, unwrappedMasterId, verifiedClientName, sheets);
-      if (!mAuth.authorized) {
-        return res.status(mAuth.status || 403).json({
-          success: false,
-          error: sanitizeSpreadsheetTerms(mAuth.error || "Access denied to this client."),
-        });
-      }
-    } else if (verifiedClientName) {
-      const mClient = await resolveClientNameBySheetId(sheets, unwrappedMasterId);
-      if (!mClient || !matchesClientName(verifiedClientName, mClient)) {
-        return res.status(403).json({ success: false, error: "Forbidden: Client identifier mismatch for workspace." });
-      }
-    }
-    verifiedMasterId = unwrappedMasterId;
-  }
 
   try {
     const payload = await fetchExpenseDetailsForClient({

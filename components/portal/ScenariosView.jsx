@@ -23,7 +23,7 @@ import {
 
 export default function ScenariosView({
   clientName,
-  clientSheetId = "",
+  clientId = "",
   performanceData,
   keyData,
   cashData = null,
@@ -135,10 +135,10 @@ export default function ScenariosView({
   );
 
   const loadSavedScenarios = useCallback(async () => {
-    if (!clientSheetId) return;
+    if (!clientId) return;
     setLoadingScenarios(true);
     try {
-      const qs = new URLSearchParams({ clientSheetId, clientName: clientName || "" });
+      const qs = new URLSearchParams({ clientId, clientName: clientName || "" });
       const res = await fetch(`/api/portal/scenarios?${qs.toString()}`);
       const json = await res.json();
       if (res.ok && json?.success && Array.isArray(json.scenarios)) {
@@ -148,7 +148,7 @@ export default function ScenariosView({
     } finally {
       setLoadingScenarios(false);
     }
-  }, [clientSheetId, clientName]);
+  }, [clientId, clientName]);
 
   useEffect(() => {
     loadSavedScenarios();
@@ -340,7 +340,7 @@ export default function ScenariosView({
   };
 
   const handleSaveScenario = async ({ asNew = false } = {}) => {
-    if (!clientSheetId || savingScenario) return false;
+    if (!clientId || savingScenario) return false;
     const cleanName = String(scenarioName || "").trim();
     if (!cleanName) {
       setScenarioError("Please enter a scenario name before saving.");
@@ -352,7 +352,7 @@ export default function ScenariosView({
     try {
       const payload = {
         ...(!asNew && activeScenarioId ? { id: activeScenarioId } : {}),
-        clientSheetId,
+        clientId,
         clientName,
         name: cleanName,
         description: scenarioDesc || "",
@@ -393,12 +393,12 @@ export default function ScenariosView({
   };
 
   const handleDeleteScenario = async (scId) => {
-    if (!clientSheetId || !scId || savingScenario) return;
+    if (!clientId || !scId || savingScenario) return;
     setSavingScenario(true);
     setScenarioError("");
     setScenarioSuccess("");
     try {
-      const qs = new URLSearchParams({ clientSheetId, clientName: clientName || "", id: scId });
+      const qs = new URLSearchParams({ clientId, clientName: clientName || "", id: scId });
       const res = await fetch(`/api/portal/scenarios?${qs.toString()}`, { method: "DELETE" });
       const json = await res.json();
       if (!res.ok || !json?.success) {
@@ -976,21 +976,6 @@ export default function ScenariosView({
           setRevCashLagMonths={setRevCashLagMonths}
           includePipelineInCash={includePipelineInCash}
           setIncludePipelineInCash={setIncludePipelineInCash}
-          currencySymbol={currencySymbol}
-          thousandsSeparator={thousandsSeparator}
-        />
-      )}
-
-      {viewMode !== "summary" && (
-        <ScenariosMultiYearPlanners
-          years={years}
-          roleHires={roleHires}
-          setRoleHires={setRoleHires}
-          recurringAdjustments={recurringAdjustments}
-          setRecurringAdjustments={setRecurringAdjustments}
-          isSenior={Boolean(isSenior)}
-          isYear0={isYear0}
-          isScenarioDataReady={isScenarioDataReady}
           currencySymbol={currencySymbol}
           thousandsSeparator={thousandsSeparator}
         />
@@ -1666,7 +1651,7 @@ export default function ScenariosView({
       </div>
       )}
 
-      {/* 3. BOTTOM SECTION: Pipeline Table (Exact 10 Columns Matching Original WebApp) */}
+      {/* 2. PIPELINE SECTION: Pipeline Table (Exact 10 Columns Matching Original WebApp) */}
       {viewMode === "pnl" && (
       <div
         style={{
@@ -2023,6 +2008,22 @@ export default function ScenariosView({
           </table>
         </div>
       </div>
+      )}
+
+      {/* 3. BOTTOM SECTION: Role and Hire Planner & Recurring Adjustments */}
+      {viewMode !== "summary" && (
+        <ScenariosMultiYearPlanners
+          years={years}
+          roleHires={roleHires}
+          setRoleHires={setRoleHires}
+          recurringAdjustments={recurringAdjustments}
+          setRecurringAdjustments={setRecurringAdjustments}
+          isSenior={Boolean(isSenior)}
+          isYear0={isYear0}
+          isScenarioDataReady={isScenarioDataReady}
+          currencySymbol={currencySymbol}
+          thousandsSeparator={thousandsSeparator}
+        />
       )}
 
       <style jsx>{`

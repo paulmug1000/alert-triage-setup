@@ -8,7 +8,7 @@
  */
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
-import { isUserAuthorizedForClient, isReadOnlySession } from "../../../../services/userPermissions.js";
+import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding } from "../../../../services/userPermissions.js";
 import { inspectGoogleSpreadsheet, refreshGoogleSheetTokens, extractCanonicalGoogleSheetId_ } from "../../../../services/googleSheetService.js";
 import { getIntegrationTokens, refreshStoredIntegrationToken, isOAuthReconnectError } from "../../../../services/vaultService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
@@ -41,7 +41,20 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Restricted users cannot modify integrations." });
   }
 
-  const { url, sheetId, clientKey, tabName, headerRowNum } = req.body || {};
+  const { url, sheetId, clientId: rawClientId = "", clientKey: rawClientKey = "", tabName, headerRowNum } = req.body || {};
+  const reqClientId = String(rawClientId || "").trim();
+  let clientKey = String(rawClientKey || "").trim();
+
+  if (reqClientId) {
+    const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
+      clientName: clientKey,
+    });
+    if (!bindAuth.authorized) {
+      return res.status(bindAuth.status || 403).json({ success: false, error: "Access denied to this client." });
+    }
+    clientKey = bindAuth.clientName || clientKey;
+  }
 
   if (!sessionUser.isAdmin && (!clientKey || !isUserAuthorizedForClient(sessionUser, clientKey))) {
     return res.status(403).json({ success: false, error: "Access denied to this client." });

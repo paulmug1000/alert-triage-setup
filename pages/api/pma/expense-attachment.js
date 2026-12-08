@@ -39,6 +39,7 @@ export default async function handler(req, res) {
   }
 
   const {
+    clientId: reqClientId = "",
     masterSheetId: rawMasterSheetId,
     clientSheetId: rawClientSheetId,
     clientName,
@@ -62,7 +63,7 @@ export default async function handler(req, res) {
   if (masterIdClean === "__INVALID_WS_TOKEN__" || clientIdClean === "__INVALID_WS_TOKEN__") {
     return res.status(403).json({ success: false, error: "Forbidden: Invalid workspace reference." });
   }
-  if (!masterIdClean && !clientIdClean && !String(clientName || "").trim()) {
+  if (!String(reqClientId || "").trim() && !masterIdClean && !clientIdClean && !String(clientName || "").trim()) {
     return res.status(400).json({ success: false, error: "Missing client or workspace identifier." });
   }
 
@@ -73,6 +74,7 @@ export default async function handler(req, res) {
   try {
     const sheets = await getSheetsClient();
     const auth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
       clientName: clientName || "",
       masterSheetId: masterIdClean,
       clientSheetId: clientIdClean,
@@ -87,8 +89,8 @@ export default async function handler(req, res) {
 
     const result = await fetchExpenseAttachmentBinaryForClient({
       sheets,
-      masterSheetId: masterIdClean,
-      clientSheetId: clientIdClean,
+      masterSheetId: masterIdClean || auth.masterSheetId || "",
+      clientSheetId: clientIdClean || auth.clientSheetId || "",
       clientName: auth.clientName || clientName || "",
       expenseId: cleanExpId,
       attachmentId: cleanAttId,

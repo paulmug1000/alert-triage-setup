@@ -45,7 +45,7 @@ const EMPTY_SUMMARY = {
 
 export function PulseNotesProvider({
   clientName = "",
-  clientSheetId = "",
+  clientId = "",
   user = null,
   isReadOnly = false,
   onNavigateToView = null,
@@ -65,7 +65,7 @@ export function PulseNotesProvider({
   });
 
   const activeClientRef = useRef("");
-  const currentClientKey = `${clientName}::${clientSheetId}`;
+  const currentClientKey = `${clientName}::${clientId}`;
   activeClientRef.current = currentClientKey;
   const handledInitialNoteRef = useRef("");
   const notesCacheRef = useRef(new Map());
@@ -87,10 +87,10 @@ export function PulseNotesProvider({
     }
   }, []);
 
-  const prefetchAllNotes = useCallback(async (targetClientName, targetClientSheetId, reqKey) => {
-    if (!targetClientName || !targetClientSheetId) return;
+  const prefetchAllNotes = useCallback(async (targetClientName, targetClientId, reqKey) => {
+    if (!targetClientName || !targetClientId) return;
     try {
-      const listUrl = `/api/portal/notes?mode=list&clientSheetId=${encodeURIComponent(targetClientSheetId)}&clientName=${encodeURIComponent(targetClientName)}`;
+      const listUrl = `/api/portal/notes?mode=list&clientId=${encodeURIComponent(targetClientId)}&clientName=${encodeURIComponent(targetClientName)}`;
       const res = await fetch(listUrl);
       const data = await res.json();
       if (activeClientRef.current !== reqKey) return;
@@ -106,15 +106,15 @@ export function PulseNotesProvider({
   }, []);
 
   const refreshSummary = useCallback(async () => {
-    if (!clientSheetId || !clientName) {
+    if (!clientId || !clientName) {
       setSummary(EMPTY_SUMMARY);
       setSummaryLoaded(false);
       return;
     }
-    const reqKey = `${clientName}::${clientSheetId}`;
+    const reqKey = `${clientName}::${clientId}`;
     setLoadingSummary(true);
     try {
-      const url = `/api/portal/notes?mode=summary&clientSheetId=${encodeURIComponent(clientSheetId)}&clientName=${encodeURIComponent(clientName)}`;
+      const url = `/api/portal/notes?mode=summary&clientId=${encodeURIComponent(clientId)}&clientName=${encodeURIComponent(clientName)}`;
       const res = await fetch(url);
       const data = await res.json();
       if (activeClientRef.current !== reqKey) return;
@@ -132,7 +132,7 @@ export function PulseNotesProvider({
         if (nextTotal === 0) {
           notesCacheRef.current.set("all::", { notes: [], fetchedAt: Date.now() });
         } else if (!notesCacheRef.current.has("all::")) {
-          prefetchAllNotes(clientName, clientSheetId, reqKey);
+          prefetchAllNotes(clientName, clientId, reqKey);
         }
       }
     } catch (err) {
@@ -142,16 +142,16 @@ export function PulseNotesProvider({
         setLoadingSummary(false);
       }
     }
-  }, [clientName, clientSheetId, prefetchAllNotes]);
+  }, [clientName, clientId, prefetchAllNotes]);
 
   useEffect(() => {
     setSummary(EMPTY_SUMMARY);
     setSummaryLoaded(false);
     setDrawerState((prev) => (prev.isOpen ? { ...prev, isOpen: false } : prev));
-    if (clientSheetId && clientName) {
+    if (clientId && clientName) {
       refreshSummary();
     }
-  }, [clientName, clientSheetId, refreshSummary]);
+  }, [clientName, clientId, refreshSummary]);
 
   const getCachedNotes = useCallback(
     (cacheKey) => {
@@ -215,7 +215,7 @@ export function PulseNotesProvider({
   // Auto-open deep-linked noteId from email link (?noteId=...)
   useEffect(() => {
     const cleanId = String(initialNoteId || "").trim();
-    if (!cleanId || !clientSheetId || !clientName) return;
+    if (!cleanId || !clientId || !clientName) return;
     if (handledInitialNoteRef.current === `${clientName}:${cleanId}`) return;
     handledInitialNoteRef.current = `${clientName}:${cleanId}`;
 
@@ -227,7 +227,7 @@ export function PulseNotesProvider({
       focusNoteId: cleanId,
     });
     onInitialNoteHandled?.();
-  }, [initialNoteId, clientName, clientSheetId, onInitialNoteHandled]);
+  }, [initialNoteId, clientName, clientId, onInitialNoteHandled]);
 
   const openNotes = useCallback((target) => {
     if (!target) return;
@@ -281,7 +281,7 @@ export function PulseNotesProvider({
 
   const value = {
     clientName,
-    clientSheetId,
+    clientId,
     user,
     isReadOnly,
     summary,
@@ -309,7 +309,7 @@ export function PulseNotesProvider({
         initialEntityType={drawerState.initialEntityType || ""}
         focusNoteId={drawerState.focusNoteId}
         clientName={clientName}
-        clientSheetId={clientSheetId}
+        clientId={clientId}
         user={user}
         isReadOnly={isReadOnly}
         getCachedNotes={getCachedNotes}
@@ -328,7 +328,7 @@ export function PulseNotesProvider({
 
 const NOOP_CONTEXT = {
   clientName: "",
-  clientSheetId: "",
+  clientId: "",
   user: null,
   isReadOnly: false,
   summary: EMPTY_SUMMARY,

@@ -207,20 +207,19 @@ export default async function handler(req, res) {
     }
 
     if (action === "send_connection_email") {
-      const clientName = String(req.body?.clientName || "").trim();
+      const reqClientId = String(req.body?.clientId || "").trim();
+      let clientName = String(req.body?.clientName || "").trim();
       const masterSheetId = String(req.body?.masterSheetId || "").trim();
       const toEmail = String(req.body?.toEmail || "").toLowerCase().trim();
       const subject = String(req.body?.subject || "").trim();
       const body = String(req.body?.body || "").trim();
 
-      if (!clientName) {
-        return res.status(400).json({ success: false, error: "Client name is required." });
+      if (!reqClientId && !clientName) {
+        return res.status(400).json({ success: false, error: "Client identifier is required." });
       }
-      if (!isSysAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
-        return res.status(403).json({ success: false, error: "Access denied to this client." });
-      }
-      if (masterSheetId) {
+      if (reqClientId || masterSheetId) {
         const binding = await assertSetupClientSheetBinding(sessionUser, {
+          clientId: reqClientId,
           clientName,
           masterSheetId,
           sheets,
@@ -228,6 +227,9 @@ export default async function handler(req, res) {
         if (!binding.authorized) {
           return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
         }
+        clientName = binding.clientName || clientName;
+      } else if (!isSysAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
+        return res.status(403).json({ success: false, error: "Access denied to this client." });
       }
       if (!toEmail || !SINGLE_EMAIL_REGEX.test(toEmail)) {
         return res.status(400).json({ success: false, error: "Please enter a valid single recipient email address." });

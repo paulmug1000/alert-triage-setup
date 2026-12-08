@@ -1,7 +1,7 @@
 import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, isReadOnlySession } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { memoryCache, invalidatePmaClientCache } from "../../../services/cacheService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
@@ -50,7 +50,8 @@ export default async function handler(req, res) {
   }
 
   const {
-    clientSheetId,
+    clientId: reqClientId = "",
+    clientSheetId: rawClientSheetId = "",
     clientName,
     tabName,
     rowNumber,
@@ -63,8 +64,8 @@ export default async function handler(req, res) {
 
   const parsedRow = parseInt(rowNumber, 10);
   const requestedTab = String(tabName || "").trim().toLowerCase();
-  if (!clientSheetId || (requestedTab !== "confirmed" && requestedTab !== "pipeline")) {
-    return res.status(400).json({ success: false, error: "Valid clientSheetId and job status are required" });
+  if ((!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) || (requestedTab !== "confirmed" && requestedTab !== "pipeline")) {
+    return res.status(400).json({ success: false, error: "Valid clientId and job status are required" });
   }
   if (!jobUuid && (isNaN(parsedRow) || parsedRow < 2)) {
     return res.status(400).json({ success: false, error: "Valid job identifier is required" });
@@ -77,14 +78,20 @@ export default async function handler(req, res) {
   try {
     sheets = await getSheetsClient();
 
-    // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+    // Universal Fail-Closed Authorization Guard: binds workspace identifier to tenant identity
+    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId: rawClientSheetId,
+      clientName,
+      sheets,
+    });
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
         error: isPortalAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
       });
     }
+    const clientSheetId = auth.clientSheetId;
     verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;

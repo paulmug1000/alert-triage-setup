@@ -60,6 +60,7 @@ export default function GoogleSheetLinkModal({
   isOpen,
   onClose,
   client,
+  clientId,
   clientName,
   masterSheetId,
   clientSheetId,
@@ -70,6 +71,7 @@ export default function GoogleSheetLinkModal({
   connectedAccount = "",
   autoOpenPicker = false
 }) {
+  const resolvedClientId = client?.clientId || clientId || "";
   const resolvedClientName = client?.clientName || clientName || "";
   const resolvedMasterSheetId = client?.masterSheetId || masterSheetId || "";
   const resolvedClientSheetId = client?.clientSheetId || clientSheetId || "";
@@ -180,6 +182,7 @@ export default function GoogleSheetLinkModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           url: targetUrl,
+          ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
           clientKey: resolvedClientName,
           tabName: tabToUse || undefined,
           headerRowNum: rowToUse || undefined
@@ -210,7 +213,7 @@ export default function GoogleSheetLinkModal({
     } finally {
       setInspecting(false);
     }
-  }, [url, selectedTab, headerRowNum, resolvedClientName, selectedSheetTitle]);
+  }, [url, selectedTab, headerRowNum, resolvedClientId, resolvedClientName, selectedSheetTitle]);
 
   const handleOpenPicker = useCallback(async () => {
     setError(null);
@@ -222,6 +225,7 @@ export default function GoogleSheetLinkModal({
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
             clientKey: resolvedClientName,
             masterSheetId: resolvedMasterSheetId || ""
           })
@@ -302,7 +306,7 @@ export default function GoogleSheetLinkModal({
     } finally {
       setOpeningPicker(false);
     }
-  }, [resolvedClientName, resolvedMasterSheetId, isClientView, handleInspect]);
+  }, [resolvedClientId, resolvedClientName, resolvedMasterSheetId, isClientView, handleInspect]);
 
   // Preload Google Picker script in background when modal opens and user is connected
   useEffect(() => {
@@ -358,6 +362,7 @@ export default function GoogleSheetLinkModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
           clientKey: resolvedClientName,
           masterSheetId: resolvedMasterSheetId,
           url: url.trim(),
@@ -395,6 +400,7 @@ export default function GoogleSheetLinkModal({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           url: url.trim(),
+          ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
           clientKey: resolvedClientName
         })
       });
@@ -420,6 +426,7 @@ export default function GoogleSheetLinkModal({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
+          ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
           clientKey: resolvedClientName,
           masterSheetId: resolvedMasterSheetId,
           url: url.trim(),
@@ -446,6 +453,7 @@ export default function GoogleSheetLinkModal({
   const handleOAuthConnect = () => {
     setError(null);
     const q = new URLSearchParams({
+      ...(resolvedClientId ? { clientId: resolvedClientId } : {}),
       clientKey: resolvedClientName,
       clientName: resolvedClientName,
       masterSheetId: resolvedMasterSheetId || "",

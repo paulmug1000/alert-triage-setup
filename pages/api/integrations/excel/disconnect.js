@@ -5,7 +5,7 @@
  */
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
-import { isUserAuthorizedForClient, verifyUserAuthorizedForSheet, isReadOnlySession, matchesClientName, resolveMasterSheetIdByClientName, canAccessPma } from "../../../../services/userPermissions.js";
+import { isUserAuthorizedForClient, assertSetupClientSheetBinding, isReadOnlySession, matchesClientName, resolveMasterSheetIdByClientName, canAccessPma } from "../../../../services/userPermissions.js";
 import { getSheetsClient, withRetry } from "../../../../services/sheetsClient.js";
 import { deleteIntegrationTokens, invalidateIntegrationsCache } from "../../../../services/vaultService.js";
 import { updateClientChecklistTask } from "../../../../services/setupService.js";
@@ -40,31 +40,35 @@ export default async function handler(req, res) {
     return res.status(403).json({ success: false, error: "Forbidden: Only PMA staff can disconnect active integrations." });
   }
 
-  const { clientKey, clientName, masterSheetId } = req.body || {};
-  const targetClient = clientKey || clientName;
-  if (!targetClient) {
-    return res.status(400).json({ success: false, error: "Missing clientKey parameter" });
+  const { clientId: rawClientId = "", pulseClientId: rawPulseClientId = "", clientKey, clientName, masterSheetId } = req.body || {};
+  const reqClientId = String(rawPulseClientId || rawClientId || "").trim();
+  let targetClient = clientKey || clientName || "";
+  if (!reqClientId && !targetClient && !masterSheetId) {
+    return res.status(400).json({ success: false, error: "Missing clientId or clientKey parameter" });
   }
 
   if (clientKey && clientName && !matchesClientName(clientKey, clientName)) {
     return res.status(403).json({ success: false, error: "Access denied: Mismatched clientKey and clientName." });
   }
 
-  if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, targetClient)) {
+  if (!sessionUser.isAdmin && targetClient && !isUserAuthorizedForClient(sessionUser, targetClient)) {
     return res.status(403).json({ success: false, error: "Access denied to this client." });
   }
 
   try {
     const sheets = await getSheetsClient();
-    const resolvedMasterSheetId = masterSheetId || (await resolveMasterSheetIdByClientName(sheets, targetClient));
-    let verifiedClientName = targetClient;
-    if (resolvedMasterSheetId) {
-      const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedMasterSheetId, targetClient, sheets);
-      if (!auth.authorized) {
-        return res.status(auth.status || 403).json({ success: false, error: auth.error });
-      }
-      if (auth.clientName) verifiedClientName = auth.clientName;
+    const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
+      clientName: targetClient,
+      masterSheetId: masterSheetId || "",
+      sheets,
+    });
+    if (!bindAuth.authorized) {
+      return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
+    const verifiedClientName = bindAuth.clientName || targetClient;
+    targetClient = verifiedClientName || targetClient;
+    const resolvedMasterSheetId = masterSheetId || bindAuth.masterSheetId || (await resolveMasterSheetIdByClientName(sheets, verifiedClientName));
 
     // 1. Clear Excel config (X33:X41) in Supabase / Master Sheet if available
     if (resolvedMasterSheetId || targetClient) {

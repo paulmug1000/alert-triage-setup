@@ -97,9 +97,9 @@ export default async function handler(req, res) {
       return res.status(429).json({ success: false, error: "Too many requests. Please retry shortly." });
     }
 
-    let { clientName, clientSheetId, bypassCache } = req.query;
+    let { clientId = "", clientName, clientSheetId, bypassCache } = req.query;
 
-    if (!clientSheetId && clientName) {
+    if (!clientId && !clientSheetId && clientName) {
       try {
         const all = await getClients();
         const match = all.find((c) => c.clientName?.toLowerCase() === clientName.toLowerCase().trim());
@@ -109,14 +109,15 @@ export default async function handler(req, res) {
       }
     }
 
-    if (!clientSheetId) {
+    if (!clientId && !clientSheetId) {
       return res.status(400).json({
         success: false,
-        error: "Missing required clientSheetId parameter.",
+        error: "Missing required clientId or clientSheetId parameter.",
       });
     }
 
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
       clientName,
       clientSheetId,
     });
@@ -127,6 +128,7 @@ export default async function handler(req, res) {
       });
     }
     clientName = bindAuth.clientName || clientName;
+    clientSheetId = clientSheetId || bindAuth.clientSheetId;
 
     try {
       const data = await fetchVatData(
@@ -175,9 +177,9 @@ export default async function handler(req, res) {
       return res.status(429).json({ success: false, error: "Too many requests. Please retry shortly." });
     }
 
-    let { action, clientName, clientSheetId, section, fyId, fyLabel, ratePct } = req.body || {};
+    let { action, clientId = "", clientName, clientSheetId, section, fyId, fyLabel, ratePct } = req.body || {};
 
-    if (!clientSheetId && clientName) {
+    if (!clientId && !clientSheetId && clientName) {
       try {
         const all = await getClients();
         const match = all.find((c) => c.clientName?.toLowerCase() === clientName.toLowerCase().trim());
@@ -187,14 +189,15 @@ export default async function handler(req, res) {
       }
     }
 
-    if (!clientSheetId) {
+    if (!clientId && !clientSheetId) {
       return res.status(400).json({
         success: false,
-        error: "Missing required clientSheetId parameter.",
+        error: "Missing required clientId or clientSheetId parameter.",
       });
     }
 
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
       clientName: clientName || "",
       clientSheetId,
     });
@@ -207,6 +210,7 @@ export default async function handler(req, res) {
       });
     }
     clientName = bindAuth.clientName || clientName;
+    clientSheetId = clientSheetId || bindAuth.clientSheetId;
 
     if (action !== "update_corp_tax_rate") {
       return res.status(400).json({ success: false, error: "Unsupported action." });

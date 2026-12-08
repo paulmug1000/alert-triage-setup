@@ -36,21 +36,24 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please slow down." });
   }
 
-  const { clientName, masterSheetId, deploymentUrl } = req.body || {};
-  if (!clientName || !deploymentUrl) {
-    return res.status(400).json({ success: false, error: "Missing required clientName or deploymentUrl." });
+  const { clientId: reqClientId = "", clientName: rawClientName = "", masterSheetId: rawMasterSheetId = "", deploymentUrl } = req.body || {};
+  if ((!String(reqClientId || "").trim() && !rawClientName) || !deploymentUrl) {
+    return res.status(400).json({ success: false, error: "Missing required clientId/clientName or deploymentUrl." });
   }
 
   try {
     const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
-      clientName,
-      masterSheetId: masterSheetId || "",
+      clientId: reqClientId,
+      clientName: rawClientName,
+      masterSheetId: rawMasterSheetId || "",
       sheets,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
+    const clientName = bindAuth.clientName || rawClientName;
+    const masterSheetId = rawMasterSheetId || bindAuth.masterSheetId || "";
     const result = await saveDeploymentUrl(sheets, {
       clientName,
       masterSheetId,

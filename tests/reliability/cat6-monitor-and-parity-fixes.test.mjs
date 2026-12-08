@@ -824,7 +824,7 @@ test("14. checkAndSyncClientSheetBridge repairs blank/drifted OutgNotes!G13:AV11
   invalidateTenantKeyInfoCache();
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
+  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "KeyInfo", "OutgNotes"];
   const initialRecs = await projectRelationalTabsForBridge(ctx, initialTabs, {
     includeNotes: true,
   });

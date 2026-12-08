@@ -2,14 +2,15 @@ import { waitUntil } from "@vercel/functions";
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
-  verifyUserAuthorizedForSheet,
-  unwrapSheetId,
+  resolveAuthorizedApiTenant,
+  isUuidString,
   isReadOnlySession,
   getCanonicalAcSheetId,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { handleUpdateOutgoingNote, parseOutgoingsNoteParts_ } from "../../../services/workspaces.js";
-import { getOutgoingsCellDirect } from "../../../services/relationalWorkspaceService.js";
+import { getOutgoingsCellDirect, loadClientYmLookups_ } from "../../../services/relationalWorkspaceInputsService.js";
+import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
 import { fetchOutgoingsReconciledColLetters } from "../../../services/expensesService.js";
 import { logPulseActivity } from "../../../services/pulseLogger.js";
 import { assertTrustedOrigin, isPlaceholderExpense, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
@@ -49,7 +50,8 @@ export default async function handler(req, res) {
   }
 
   const {
-    clientSheetId,
+    clientId: reqClientId = "",
+    clientSheetId = "",
     clientName,
     contractorName,
     sheetRow,
@@ -62,8 +64,8 @@ export default async function handler(req, res) {
   } = req.body || {};
 
   const effItemUuid = outgoingItemUuid || outgoingItemId || null;
-  const effPeriodYm = periodYm || monthKey || "";
-  if (!clientSheetId || (!sheetRow && !effItemUuid) || (!colLetter && !effPeriodYm)) {
+  const effPeriodYm = String(periodYm || monthKey || "").trim();
+  if ((!String(reqClientId || "").trim() && !String(clientSheetId || "").trim()) || (!sheetRow && !effItemUuid) || (!colLetter && !effPeriodYm)) {
     return res.status(400).json({ success: false, error: "Missing required fields" });
   }
   if (blocks !== undefined && (!Array.isArray(blocks) || blocks.length > 200)) {
@@ -73,7 +75,12 @@ export default async function handler(req, res) {
   let verifiedClientName = String(clientName || "").trim();
   try {
     const sheets = await getSheetsClient();
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId,
+      clientName,
+      sheets,
+    });
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
@@ -85,7 +92,7 @@ export default async function handler(req, res) {
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
 
-    const cleanSheetId = unwrapSheetId(clientSheetId) || clientSheetId;
+    const cleanSheetId = auth.clientSheetId;
     const directCellInfo = await getOutgoingsCellDirect({
       clientSheetId: cleanSheetId,
       clientName: verifiedClientName,
@@ -102,28 +109,86 @@ export default async function handler(req, res) {
         : String(colLetter || "").trim().toUpperCase();
     const parsedRow = resolvedRow;
     const cleanColLetter = resolvedColLetter;
+    const isSemanticHandled = Boolean(
+      directCellInfo?.handled &&
+      isUuidString(String(effItemUuid || "")) &&
+      /^\d{4}-\d{2}$/.test(effPeriodYm)
+    );
 
-    if (isNaN(parsedRow) || parsedRow < 13 || parsedRow > 110 || !/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) {
-      return res.status(400).json({
-        success: false,
-        error: sessionUser?.isAdmin ? "Invalid contractor row or column" : "Invalid contractor entry.",
-      });
-    }
-    const colIdx0 = colLetterToIdx0_(cleanColLetter);
-    const isMonthlyCol =
-      (colIdx0 >= 6 && colIdx0 <= 17) ||
-      (colIdx0 >= 21 && colIdx0 <= 32) ||
-      (colIdx0 >= 36 && colIdx0 <= 47);
-    if (!isMonthlyCol) {
-      return res.status(400).json({
-        success: false,
-        error: sessionUser?.isAdmin ? "Invalid monthly column" : "Invalid month selection.",
-      });
+    if (!isSemanticHandled) {
+      if (isNaN(parsedRow) || parsedRow < 13 || parsedRow > 110 || !/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) {
+        return res.status(400).json({
+          success: false,
+          error: sessionUser?.isAdmin ? "Invalid contractor row or column" : "Invalid contractor entry.",
+        });
+      }
+      const colIdx0 = colLetterToIdx0_(cleanColLetter);
+      const isMonthlyCol =
+        (colIdx0 >= 6 && colIdx0 <= 17) ||
+        (colIdx0 >= 21 && colIdx0 <= 32) ||
+        (colIdx0 >= 36 && colIdx0 <= 47);
+      if (!isMonthlyCol) {
+        return res.status(400).json({
+          success: false,
+          error: sessionUser?.isAdmin ? "Invalid monthly column" : "Invalid month selection.",
+        });
+      }
+    } else {
+      if (!isNaN(parsedRow) && (parsedRow < 13 || parsedRow > 110)) {
+        return res.status(400).json({
+          success: false,
+          error: sessionUser?.isAdmin ? "Invalid contractor row" : "Invalid contractor entry.",
+        });
+      }
+      if (cleanColLetter) {
+        if (!/^[E-Z]$|^A[A-Z]$/.test(cleanColLetter)) {
+          return res.status(400).json({
+            success: false,
+            error: sessionUser?.isAdmin ? "Invalid contractor column" : "Invalid month selection.",
+          });
+        }
+        const colIdx0 = colLetterToIdx0_(cleanColLetter);
+        const isMonthlyCol =
+          (colIdx0 >= 6 && colIdx0 <= 17) ||
+          (colIdx0 >= 21 && colIdx0 <= 32) ||
+          (colIdx0 >= 36 && colIdx0 <= 47);
+        if (!isMonthlyCol) {
+          return res.status(400).json({
+            success: false,
+            error: sessionUser?.isAdmin ? "Invalid monthly column" : "Invalid month selection.",
+          });
+        }
+      }
     }
 
     if (!sessionUser.isAdmin) {
       const reconciledCols = await fetchOutgoingsReconciledColLetters(verifiedClientName, cleanSheetId);
-      if (reconciledCols.has(cleanColLetter)) {
+      let isReconciledMonth = Boolean(cleanColLetter && reconciledCols.has(cleanColLetter));
+      if (!isReconciledMonth && effPeriodYm && reconciledCols.size > 0) {
+        const sb = getSupabaseAdmin();
+        const ymLookups = sb
+          ? await loadClientYmLookups_({ clientId: auth.clientId || null, clientName: verifiedClientName, clientSheetId: cleanSheetId }, sb).catch(() => null)
+          : null;
+        const colToYm = ymLookups?.Outgoings?.colToYm;
+        if (colToYm instanceof Map) {
+          for (const [cIdx, ym] of colToYm.entries()) {
+            if (ym === effPeriodYm) {
+              // Convert 0-based colIdx to colLetter
+              let temp, letter = "", c = cIdx + 1;
+              while (c > 0) {
+                temp = (c - 1) % 26;
+                letter = String.fromCharCode(65 + temp) + letter;
+                c = Math.floor((c - temp - 1) / 26);
+              }
+              if (reconciledCols.has(letter)) {
+                isReconciledMonth = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+      if (isReconciledMonth) {
         return res.status(403).json({
           success: false,
           error: "Forbidden: Cannot modify contractor expenses in a reconciled month.",
@@ -198,8 +263,8 @@ export default async function handler(req, res) {
       clientSheetId: cleanSheetId,
       clientName: verifiedClientName,
       automationCommanderSheetId: getCanonicalAcSheetId(),
-      sheetRow: parsedRow,
-      colLetter: cleanColLetter,
+      sheetRow: Number.isInteger(parsedRow) ? parsedRow : null,
+      colLetter: cleanColLetter || "",
       ...(effItemUuid ? { outgoingItemUuid: effItemUuid } : {}),
       ...(effPeriodYm ? { periodYm: effPeriodYm } : {}),
       ...(validatedBlocks !== undefined ? { blocks: validatedBlocks } : {}),

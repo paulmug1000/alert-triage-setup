@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, sanitizeFormulaInput, formatTextForSheetUserEntered, isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache, del2TierCache } from "../../../services/cacheService.js";
@@ -36,7 +36,8 @@ export default async function handler(req, res) {
   }
 
   const {
-    clientSheetId,
+    clientId: reqClientId = "",
+    clientSheetId: rawClientSheetId = "",
     clientName,
     section = "contractor", // 'contractor' | 'expense'
     name,
@@ -47,24 +48,30 @@ export default async function handler(req, res) {
     isDelivery = true,
   } = req.body || {};
 
-  if (!clientSheetId || !name || !String(name).trim()) {
+  if ((!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) || !name || !String(name).trim()) {
     return res.status(400).json({
       success: false,
-      error: "clientSheetId and name are required",
+      error: "clientId and name are required",
     });
   }
 
   try {
     const sheets = await getSheetsClient();
 
-    // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+    // Universal Fail-Closed Authorization Guard: binds workspace identifier to tenant identity
+    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId: rawClientSheetId,
+      clientName,
+      sheets,
+    });
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
         error: sessionUser?.isAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
       });
     }
+    const clientSheetId = auth.clientSheetId;
     const verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
@@ -201,8 +208,9 @@ export default async function handler(req, res) {
     return res.status(200).json({
       success: true,
       rowNumber: targetRow,
-      ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
+      ...(outgoingItemUuid ? { id: outgoingItemUuid, outgoingItemUuid } : {}),
       item: {
+        id: outgoingItemUuid || nameClean,
         rowNumber: targetRow,
         ...(outgoingItemUuid ? { outgoingItemUuid } : {}),
         name: nameClean,

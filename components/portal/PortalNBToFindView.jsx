@@ -10,7 +10,7 @@ import { downloadCsv } from "../../utils/helpers";
 
 export default function PortalNBToFindView({
   clientName,
-  clientSheetId,
+  clientId,
   data,
   currencySymbol: propCurrencySymbol,
   thousandsSeparator: propThousandsSeparator,

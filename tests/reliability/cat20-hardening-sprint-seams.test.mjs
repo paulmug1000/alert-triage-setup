@@ -156,7 +156,7 @@ test("Cat20.1: Sheet Bridge post-inbound verification guards abort baseline adva
   clearAllCaches_();
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"];
+  const initialTabs = [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "KeyInfo", "OutgNotes"];
   const initialRecs = await projectRelationalTabsForBridge(ctx, initialTabs, {
     includeNotes: true,
   });
@@ -349,11 +349,11 @@ test("Cat20.2: Non-job external formula override warning/redaction/bridge-push +
   clearAllCaches_();
 
   const ctx = await resolveSupabaseSheetContext({ clientName: f.clientName });
-  const initRecs = await projectRelationalTabsForBridge(ctx, [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"], {
+  const initRecs = await projectRelationalTabsForBridge(ctx, [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "KeyInfo", "OutgNotes"], {
     includeNotes: true,
   });
   const { baselineTabs, sheetTabs } = buildBridgeSheetAndBaseline_(
-    [...BRIDGE_BIDIRECTIONAL_TABS, "KeyInfo", "OutgNotes"],
+    [...BRIDGE_BIDIRECTIONAL_TABS, "Budget", "KeyInfo", "OutgNotes"],
     initRecs
   );
 
@@ -415,7 +415,7 @@ test("Cat20.2: Non-job external formula override warning/redaction/bridge-push +
     monthly_values: { "6": 200 },
     monthly_ym_values: { "2025-04": 200 },
     raw_scalars: { "0": "ZeroCat", "4": 0 },
-    custom_formulas: { "8": "=100" },
+    custom_formulas: { "7": "", "8": "=100" },
     cell_notes: {},
     field_formulas: { "ym:2025-06": "=100" },
     field_notes: {},
@@ -570,7 +570,8 @@ test("Cat20.2: Non-job external formula override warning/redaction/bridge-push +
   const outAfterPass2 = h.supabase.__getRows("pulse_outgoing_items").find((r) => Number(r.sheet_row_num) === 126);
   assert.equal(outAfterPass2?.monthly_amounts?.["29"], 650, "Pass 2 did not revert overridden value");
 
-  // 5. addZeroBudgetCategoriesDirect clears stale custom_formulas/field_formulas on existing blank month col
+  // 5. addZeroBudgetCategoriesDirect preserves existing non-empty formula (`=100` on col 8)
+  //    while backfilling blank month col 7 with 0 and clearing its stale blank custom_formulas entry
   const zeroRes = await addZeroBudgetCategoriesDirect({
     clientSheetId: f.clientSheetId,
     clientName: f.clientName,
@@ -578,8 +579,11 @@ test("Cat20.2: Non-job external formula override warning/redaction/bridge-push +
   });
   assert.equal(zeroRes.handled, true);
   const row151After = h.supabase.__getRows("pulse_budget_items").find((r) => Number(r.sheet_row_num) === 151);
-  assert.equal(row151After?.custom_formulas?.["8"], undefined, "custom_formulas[8] cleared when zero-budget backfills blank month");
-  assert.equal(row151After?.field_formulas?.["ym:2025-06"], undefined, "field_formulas cleared when zero-budget backfills blank month");
+  assert.equal(row151After?.monthly_values?.["6"], 200, "Existing non-blank month preserved");
+  assert.equal(row151After?.monthly_values?.["7"], 0, "Blank month col 7 backfilled with 0");
+  assert.equal(row151After?.custom_formulas?.["7"], undefined, "Stale blank custom_formulas[7] cleared on zero-budget fill");
+  assert.equal(row151After?.custom_formulas?.["8"], "=100", "Existing formula on col 8 preserved verbatim");
+  assert.equal(row151After?.field_formulas?.["ym:2025-06"], "=100", "Existing field_formula on 2025-06 preserved verbatim");
 });
 
 test("Cat20.4: Unpaid Pulse invoices and bills past lookback cutoff remain visible down to tracker floor in 1:1 lockstep", async () => {

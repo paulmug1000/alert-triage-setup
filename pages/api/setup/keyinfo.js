@@ -30,18 +30,22 @@ export default async function handler(req, res) {
   }
 
   if (req.method === "GET") {
-    const { masterSheetId, clientName } = req.query;
-    if (!masterSheetId) {
-      return res.status(400).json({ success: false, error: "Missing masterSheetId" });
+    const reqClientId = String(req.query.clientId || "").trim();
+    let { masterSheetId = "", clientName = "" } = req.query;
+    if (!reqClientId && !masterSheetId) {
+      return res.status(400).json({ success: false, error: "Missing clientId or masterSheetId" });
     }
 
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
       clientName: clientName || "",
       masterSheetId,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
+    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+    clientName = bindAuth.clientName || clientName;
 
     try {
       const settings = await getMasterKeyInfoSettings(null, masterSheetId);
@@ -57,18 +61,22 @@ export default async function handler(req, res) {
     if (isReadOnlySession(sessionUser) || !sessionUser.isAdmin) {
       return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required to modify KeyInfo financial settings." });
     }
-    const { masterSheetId, clientName, settings } = req.body || {};
-    if (!masterSheetId || !settings) {
-      return res.status(400).json({ success: false, error: "Missing masterSheetId or settings." });
+    const reqClientId = String(req.body?.clientId || "").trim();
+    let { masterSheetId = "", clientName = "", settings } = req.body || {};
+    if ((!reqClientId && !masterSheetId) || !settings) {
+      return res.status(400).json({ success: false, error: "Missing clientId/masterSheetId or settings." });
     }
 
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
       clientName: clientName || "",
       masterSheetId,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
     }
+    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
+    clientName = bindAuth.clientName || clientName;
 
     try {
       const updated = await saveMasterKeyInfoSettings(null, {

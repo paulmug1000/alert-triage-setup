@@ -2,6 +2,7 @@ import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../.
 import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
   verifyUserAuthorizedForSheet,
+  resolveAuthorizedApiTenant,
   isReadOnlySession,
   getCanonicalAcSheetId,
   installSheetIdBoundary,
@@ -36,11 +37,11 @@ export default async function handler(req, res) {
   }
 
   const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
-  const { clientSheetId, masterSheetId, clientName, sheetRow, outgoingItemUuid } = req.body || {};
-  if (!clientSheetId || (!sheetRow && !outgoingItemUuid)) {
+  const { clientId: reqClientId = "", clientSheetId = "", masterSheetId = "", clientName, sheetRow, outgoingItemUuid } = req.body || {};
+  if ((!String(reqClientId || "").trim() && !String(clientSheetId || "").trim()) || (!sheetRow && !outgoingItemUuid)) {
     return res.status(400).json({
       success: false,
-      error: isPortalAdmin ? "Missing required clientSheetId or contractor row identifier." : "Missing required contractor identifier.",
+      error: isPortalAdmin ? "Missing required clientId/clientSheetId or contractor row identifier." : "Missing required contractor identifier.",
     });
   }
 
@@ -60,7 +61,23 @@ export default async function handler(req, res) {
 
   try {
     const sheets = await getSheetsClient();
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+    const tenantAuth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId,
+      masterSheetId,
+      clientName,
+      sheets,
+    });
+    if (!tenantAuth.authorized) {
+      return res.status(tenantAuth.status || 403).json({
+        success: false,
+        error: isPortalAdmin ? tenantAuth.error : sanitizeSpreadsheetTerms(tenantAuth.error || "Access denied."),
+      });
+    }
+
+    const resolvedClientSheetId = tenantAuth.clientSheetId;
+    const verifiedClientName = tenantAuth.clientName || clientName || "";
+    const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedClientSheetId, verifiedClientName, sheets);
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
@@ -68,20 +85,11 @@ export default async function handler(req, res) {
       });
     }
 
-    const verifiedClientName = auth.clientName || clientName || "";
-    if (masterSheetId) {
-      const masterAuth = await verifyUserAuthorizedForSheet(sessionUser, masterSheetId, verifiedClientName, sheets);
-      if (!masterAuth.authorized) {
-        return res.status(masterAuth.status || 403).json({
-          success: false,
-          error: isPortalAdmin ? masterAuth.error : sanitizeSpreadsheetTerms(masterAuth.error || "Access denied."),
-        });
-      }
-    }
-
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;
 
+    req.body.clientSheetId = resolvedClientSheetId;
+    if (tenantAuth.masterSheetId) req.body.masterSheetId = tenantAuth.masterSheetId;
     req.body.clientName = verifiedClientName;
     req.body.automationCommanderSheetId = getCanonicalAcSheetId();
 

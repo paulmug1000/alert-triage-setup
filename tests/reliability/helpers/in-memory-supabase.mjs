@@ -189,10 +189,21 @@ function matchSimpleCondition(row, col, op, val) {
 }
 
 function matchOrClause(row, clause) {
-  const firstDot = clause.indexOf(".");
+  const trimmed = String(clause || "").trim();
+  if (/^and\s*\(/i.test(trimmed) && trimmed.endsWith(")")) {
+    const inner = trimmed.slice(trimmed.indexOf("(") + 1, -1);
+    const subClauses = parseOrExpression(inner);
+    return subClauses.length > 0 && subClauses.every((c) => matchOrClause(row, c));
+  }
+  if (/^or\s*\(/i.test(trimmed) && trimmed.endsWith(")")) {
+    const inner = trimmed.slice(trimmed.indexOf("(") + 1, -1);
+    const subClauses = parseOrExpression(inner);
+    return subClauses.some((c) => matchOrClause(row, c));
+  }
+  const firstDot = trimmed.indexOf(".");
   if (firstDot === -1) return false;
-  const col = clause.slice(0, firstDot).trim();
-  const rest = clause.slice(firstDot + 1);
+  const col = trimmed.slice(0, firstDot).trim();
+  const rest = trimmed.slice(firstDot + 1);
   const secondDot = rest.indexOf(".");
   if (secondDot === -1) return false;
   const op = rest.slice(0, secondDot).trim();

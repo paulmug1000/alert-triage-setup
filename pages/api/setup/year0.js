@@ -70,32 +70,32 @@ export default async function handler(req, res) {
   const isAdmin = Boolean(!sessionUser.isReadOnly && (sessionUser.isAdmin || sessionUser.role === "Admin"));
 
   if (req.method === "GET") {
-    const { clientName, masterSheetId, clientSheetId } = req.query;
-    if (!clientName) {
-      return res.status(400).json({ success: false, error: "Missing required clientName parameter." });
-    }
-    if (!isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
-      return res.status(403).json({ success: false, error: "Access denied to this client." });
+    let { clientId = "", clientName = "", masterSheetId = "", clientSheetId = "" } = req.query;
+    if (!String(clientId || "").trim() && !clientName) {
+      return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
     }
 
-    let resolvedMasterId = masterSheetId;
+    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
+    const binding = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
+      clientName,
+      masterSheetId,
+      clientSheetId,
+      sheets,
+    });
+    if (!binding.authorized) {
+      return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
+    }
+    clientName = binding.clientName || clientName;
+    clientSheetId = clientSheetId || binding.clientSheetId || "";
+
+    let resolvedMasterId = masterSheetId || binding.masterSheetId || "";
     if (!resolvedMasterId) {
       const cfg = await getClientSetupConfig({ clientName, clientSheetId }).catch(() => null);
       resolvedMasterId = cfg?.masterSheetId || "";
     }
     if (!resolvedMasterId) {
       return res.status(400).json({ success: false, error: "No Master workspace configured for this client." });
-    }
-
-    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
-    const binding = await assertSetupClientSheetBinding(sessionUser, {
-      clientName,
-      masterSheetId: resolvedMasterId,
-      clientSheetId,
-      sheets,
-    });
-    if (!binding.authorized) {
-      return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
     }
 
     try {
@@ -116,32 +116,32 @@ export default async function handler(req, res) {
       return res.status(403).json({ success: false, error: "Read-only session cannot modify Year 0 setup." });
     }
 
-    const { clientName, masterSheetId, clientSheetId, action, deliveryPct, monthlyDividends, categoryAdjustments } = req.body || {};
-    if (!clientName) {
-      return res.status(400).json({ success: false, error: "Missing required clientName parameter." });
-    }
-    if (!isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
-      return res.status(403).json({ success: false, error: "Access denied to this client." });
+    let { clientId = "", clientName = "", masterSheetId = "", clientSheetId = "", action, deliveryPct, monthlyDividends, categoryAdjustments } = req.body || {};
+    if (!String(clientId || "").trim() && !clientName) {
+      return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
     }
 
-    let resolvedMasterId = masterSheetId;
+    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
+    const binding = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
+      clientName,
+      masterSheetId,
+      clientSheetId,
+      sheets,
+    });
+    if (!binding.authorized) {
+      return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
+    }
+    clientName = binding.clientName || clientName;
+    clientSheetId = clientSheetId || binding.clientSheetId || "";
+
+    let resolvedMasterId = masterSheetId || binding.masterSheetId || "";
     if (!resolvedMasterId) {
       const cfg = await getClientSetupConfig({ clientName, clientSheetId }).catch(() => null);
       resolvedMasterId = cfg?.masterSheetId || "";
     }
     if (!resolvedMasterId) {
       return res.status(400).json({ success: false, error: "No Master workspace configured for this client." });
-    }
-
-    const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
-    const binding = await assertSetupClientSheetBinding(sessionUser, {
-      clientName,
-      masterSheetId: resolvedMasterId,
-      clientSheetId,
-      sheets,
-    });
-    if (!binding.authorized) {
-      return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
     }
 
     try {

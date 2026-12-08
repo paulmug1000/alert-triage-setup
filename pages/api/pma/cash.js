@@ -26,9 +26,9 @@ export default async function handler(req, res) {
 
   // 2. GET: Fetch Cash Edit Data (36 Months)
   if (req.method === "GET") {
-    let { clientName, clientSheetId, bypassCache } = req.query;
+    let { clientId = "", clientName, clientSheetId, bypassCache } = req.query;
 
-    if (!clientSheetId && clientName) {
+    if (!clientId && !clientSheetId && clientName) {
       try {
         const sbCtx = await resolveSupabaseSheetContext({ clientName });
         if (sbCtx?.clientSheetId) clientSheetId = sbCtx.clientSheetId;
@@ -37,16 +37,17 @@ export default async function handler(req, res) {
       }
     }
 
-    if (!clientSheetId) {
+    if (!clientId && !clientSheetId) {
       return res.status(400).json({
         success: false,
-        error: "Missing required clientSheetId parameter.",
+        error: "Missing required clientId or clientSheetId parameter.",
       });
     }
 
     const binding = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
       clientName: clientName || "",
-      clientSheetId,
+      clientSheetId: clientSheetId || "",
     });
     if (!binding.authorized) {
       return res.status(binding.status || 403).json({
@@ -55,6 +56,13 @@ export default async function handler(req, res) {
       });
     }
     clientName = binding.clientName || clientName;
+    clientSheetId = clientSheetId || binding.clientSheetId;
+    if (!clientSheetId) {
+      return res.status(400).json({
+        success: false,
+        error: "Missing required clientSheetId parameter.",
+      });
+    }
 
     try {
       const data = await fetchCashData(
@@ -96,6 +104,7 @@ export default async function handler(req, res) {
     }
     let {
       action,
+      clientId = "",
       clientName,
       clientSheetId,
       updates,
@@ -110,7 +119,7 @@ export default async function handler(req, res) {
     } = req.body || {};
     const automationCommanderSheetId = getCanonicalAcSheetId();
 
-    if (!clientSheetId && clientName) {
+    if (!clientId && !clientSheetId && clientName) {
       try {
         const sbCtx = await resolveSupabaseSheetContext({ clientName });
         if (sbCtx?.clientSheetId) clientSheetId = sbCtx.clientSheetId;
@@ -119,13 +128,14 @@ export default async function handler(req, res) {
       }
     }
 
-    if (!clientSheetId) {
-      return res.status(400).json({ success: false, error: "Missing required clientSheetId." });
+    if (!clientId && !clientSheetId) {
+      return res.status(400).json({ success: false, error: "Missing required clientId or clientSheetId." });
     }
 
     const binding = await assertSetupClientSheetBinding(sessionUser, {
+      clientId,
       clientName: clientName || "",
-      clientSheetId,
+      clientSheetId: clientSheetId || "",
     });
     if (!binding.authorized) {
       return res.status(binding.status || 403).json({
@@ -134,6 +144,10 @@ export default async function handler(req, res) {
       });
     }
     clientName = binding.clientName || clientName;
+    clientSheetId = clientSheetId || binding.clientSheetId;
+    if (!clientSheetId) {
+      return res.status(400).json({ success: false, error: "Missing required clientSheetId." });
+    }
 
     try {
       if (action === "save_note") {

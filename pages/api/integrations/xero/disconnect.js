@@ -13,7 +13,7 @@ import { getIntegrationTokens, deleteIntegrationTokens, getSharedXeroGrant, dele
 import { revokeXeroToken } from "../../../../services/xeroService.js";
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
-import { isUserAuthorizedForClient, isReadOnlySession, verifyUserAuthorizedForSheet, matchesClientName, canAccessPma } from "../../../../services/userPermissions.js";
+import { isUserAuthorizedForClient, isReadOnlySession, assertSetupClientSheetBinding, matchesClientName, canAccessPma } from "../../../../services/userPermissions.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../../utils/helpers.js";
 
 export default async function handler(req, res) {
@@ -42,10 +42,11 @@ export default async function handler(req, res) {
     return res.status(403).json({ error: "Forbidden: Only PMA staff can disconnect active integrations." });
   }
 
-  const { clientKey, clientName, masterSheetId } = req.body || {};
+  const { clientId: rawClientId = "", clientKey, clientName, masterSheetId: rawMasterSheetId } = req.body || {};
+  const reqClientId = String(rawClientId || "").trim();
 
-  if (!clientKey && !masterSheetId && !clientName) {
-    return res.status(400).json({ error: "Missing required clientKey, clientName, or masterSheetId parameter." });
+  if (!reqClientId && !clientKey && !rawMasterSheetId && !clientName) {
+    return res.status(400).json({ error: "Missing required clientId, clientKey, clientName, or masterSheetId parameter." });
   }
 
   const isAdvisorKey = ["advisor", "advisor account", "central advisor", "central advisor account"].includes(String(clientKey || "").trim().toLowerCase());
@@ -59,12 +60,13 @@ export default async function handler(req, res) {
     }
   }
 
-  const targetClient = isAdvisorTarget ? "advisor" : (clientName || clientKey);
+  let targetClient = isAdvisorTarget ? "advisor" : (clientName || clientKey || "");
+  let masterSheetId = rawMasterSheetId || "";
 
   if (isAdvisorTarget && !sessionUser.isAdmin) {
     return res.status(403).json({ error: "Admin access required to disconnect advisor integration." });
   }
-  if (isAdvisorTarget && masterSheetId) {
+  if (isAdvisorTarget && (masterSheetId || reqClientId)) {
     return res.status(400).json({ error: "Central Xero advisor grant disconnect must not specify a client workspace ID." });
   }
   if (!sessionUser.isAdmin && !isAdvisorTarget) {
@@ -75,12 +77,19 @@ export default async function handler(req, res) {
       return res.status(403).json({ error: "Access denied to this client." });
     }
   }
-  if (!isAdvisorTarget && masterSheetId) {
+  if (!isAdvisorTarget && (reqClientId || masterSheetId)) {
     const sheets = await getSheetsClient();
-    const sheetAuth = await verifyUserAuthorizedForSheet(sheets, sessionUser, masterSheetId, targetClient || "");
-    if (!sheetAuth.authorized) {
-      return res.status(403).json({ error: "Access denied to this client." });
+    const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: reqClientId,
+      clientName: targetClient,
+      masterSheetId,
+      sheets,
+    });
+    if (!bindAuth.authorized) {
+      return res.status(bindAuth.status || 403).json({ error: "Access denied to this client." });
     }
+    targetClient = bindAuth.clientName || targetClient;
+    masterSheetId = masterSheetId || bindAuth.masterSheetId || "";
   }
 
   try {

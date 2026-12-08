@@ -22,7 +22,7 @@ function escapeHtml(str) {
 
 export default function MonthView({
   clientName,
-  clientSheetId,
+  clientId,
   payload,
   keyData,
   performanceData,
@@ -40,7 +40,7 @@ export default function MonthView({
   const thousandsSeparator = propThousandsSeparator || payload?.clientInfo?.thousandsSeparator || payload?.thousandsSeparator || ",";
   const [activePopover, setActivePopover] = useState(null);
   const [activePeriod, setActivePeriod] = useState("curr"); // 'curr' | 'prev' | 'next'
-  const prevClientSheetIdRef = useRef(clientSheetId);
+  const prevClientIdRef = useRef(clientId);
   const touchStartRef = useRef(null);
 
   const canGoPrev = activePeriod === "curr" || activePeriod === "next";
@@ -91,12 +91,12 @@ export default function MonthView({
   };
 
   useEffect(() => {
-    if (prevClientSheetIdRef.current !== clientSheetId) {
-      prevClientSheetIdRef.current = clientSheetId;
+    if (prevClientIdRef.current !== clientId) {
+      prevClientIdRef.current = clientId;
       setActivePopover(null);
       setActivePeriod("curr");
     }
-  }, [clientSheetId]);
+  }, [clientId]);
 
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && keyData) {
@@ -195,8 +195,8 @@ export default function MonthView({
 
 
   const validPerformanceData =
-    performanceData?.clientSheetId && clientSheetId
-      ? (performanceData.clientSheetId === clientSheetId ? performanceData : null)
+    performanceData?.clientId && clientId
+      ? (performanceData.clientId === clientId ? performanceData : null)
       : performanceData;
 
   const showNBToFind = (() => {
@@ -218,8 +218,8 @@ export default function MonthView({
   };
 
   // Calculate threshold background color for percentage cells
-  const getThresholdBg = (rowIndex, labelStr, valueStr) => {
-    return getMarginThresholdColor(labelStr, valueStr, thresholds, rowIndex);
+  const getThresholdBg = (lineIdx, labelStr, valueStr) => {
+    return getMarginThresholdColor(labelStr, valueStr, thresholds, lineIdx);
   };
 
   const isRevMode =

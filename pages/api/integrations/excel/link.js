@@ -8,7 +8,7 @@
  */
 
 import { resolveLiveSessionUser, getTrustedClientIp, checkRateLimit } from "../../../../services/authService.js";
-import { isUserAuthorizedForClient, verifyUserAuthorizedForSheet, isReadOnlySession, resolveMasterSheetIdByClientName } from "../../../../services/userPermissions.js";
+import { isUserAuthorizedForClient, assertSetupClientSheetBinding, isReadOnlySession, resolveMasterSheetIdByClientName } from "../../../../services/userPermissions.js";
 import { getSheetsClient } from "../../../../services/sheetsClient.js";
 import { linkExcelToClient } from "../../../../services/excelIntegrationService.js";
 import { updateClientChecklistTask } from "../../../../services/setupService.js";
@@ -39,7 +39,8 @@ export default async function handler(req, res) {
   }
 
   const {
-    clientKey,
+    pulseClientId = "",
+    clientKey: rawClientKey = "",
     masterSheetId,
     tenantId = "",
     clientId = "",
@@ -53,32 +54,39 @@ export default async function handler(req, res) {
     keyHeaders = ""
   } = req.body || {};
 
-  if (!clientKey || ((!driveId || !fileId) && !url) || !sheetName) {
+  let clientKey = String(rawClientKey || "").trim();
+  const cleanPulseClientId = String(pulseClientId || "").trim();
+  if ((!cleanPulseClientId && !clientKey) || ((!driveId || !fileId) && !url) || !sheetName) {
     return res.status(400).json({
       success: false,
-      error: "Missing required parameters (clientKey, sheetName, and either url or driveId/fileId)"
+      error: "Missing required parameters (pulseClientId/clientKey, sheetName, and either url or driveId/fileId)"
     });
-  }
-
-  if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientKey)) {
-    return res.status(403).json({ success: false, error: "Access denied to this client." });
   }
 
   let resolvedMasterSheetId = masterSheetId || "";
   try {
     const sheets = await getSheetsClient();
+    const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
+      clientId: cleanPulseClientId,
+      clientName: clientKey,
+      masterSheetId: resolvedMasterSheetId,
+      sheets,
+    });
+    if (!bindAuth.authorized) {
+      return res.status(bindAuth.status || 403).json({ success: false, error: bindAuth.error || "Access denied to this client." });
+    }
+    clientKey = bindAuth.clientName || clientKey;
+    if (!sessionUser.isAdmin && (!clientKey || !isUserAuthorizedForClient(sessionUser, clientKey))) {
+      return res.status(403).json({ success: false, error: "Access denied to this client." });
+    }
     if (!resolvedMasterSheetId) {
-      resolvedMasterSheetId = await resolveMasterSheetIdByClientName(sheets, clientKey);
+      resolvedMasterSheetId = bindAuth.masterSheetId || (await resolveMasterSheetIdByClientName(sheets, clientKey));
     }
     if (!resolvedMasterSheetId) {
       return res.status(400).json({
         success: false,
         error: "Could not resolve master configuration for this client."
       });
-    }
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, resolvedMasterSheetId, clientKey, sheets);
-    if (!auth.authorized) {
-      return res.status(auth.status || 403).json({ success: false, error: auth.error });
     }
   } catch (authErr) {
     return res.status(403).json({ success: false, error: "Failed to verify sheet authorization." });

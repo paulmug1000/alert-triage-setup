@@ -110,9 +110,12 @@ export const CORE_MASTER_TABS = [
 export let _sheetContextCache = {
   bySheetId: new Map(),
   byClientName: new Map(),
+  byClientId: new Map(),
   expiresAt: 0,
   inFlight: null,
 };
+
+const UUID_REGEX_CTX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const _tabWriteRevisionMap = new Map();
 
@@ -388,6 +391,7 @@ export function clearRangeInGrid2D_(grid, parsed) {
 
 export function invalidateSheetContextCache() {
   _sheetContextCache.expiresAt = 0;
+  if (_sheetContextCache.byClientId) _sheetContextCache.byClientId.clear();
 }
 
 export function invalidateMasterEngineCache(clientName = null, sheetRole = null, tabNames = null, options = {}) {
@@ -441,11 +445,11 @@ export function patchGridCell_(grid, r0, c0, val) {
  * Resolves whether a given spreadsheetId or clientName belongs to a client in Supabase
  * and returns its master_mode ('sheet' | 'supabase'), sheetRole ('master' | 'recon' | 'client'), etc.
  */
-export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientName = "" } = {}) {
+export async function resolveSupabaseSheetContext({ clientId = "", spreadsheetId = "", clientName = "" } = {}) {
   if (!isSupabaseConfigured()) return null;
   const now = Date.now();
 
-  if (now >= _sheetContextCache.expiresAt || _sheetContextCache.byClientName.size === 0) {
+  if (now >= _sheetContextCache.expiresAt || _sheetContextCache.byClientName.size === 0 || !_sheetContextCache.byClientId) {
     const supabase = getSupabaseAdmin();
     if (!supabase) return null;
     if (!_sheetContextCache.inFlight) {
@@ -457,6 +461,7 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
           if (!error && Array.isArray(data)) {
             const bySheetId = new Map();
             const byClientName = new Map();
+            const byClientId = new Map();
             for (const row of data) {
               const normKey = String(row.normalized_key || normalizeClientKey_(row.client_name || "")).trim();
               const cId =
@@ -509,6 +514,7 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
                 masterSheetId: mId,
                 reconSheetId: rId,
               };
+              if (row.id) byClientId.set(String(row.id).trim().toLowerCase(), entry);
               byClientName.set(String(row.client_name || "").trim().toLowerCase(), entry);
               if (normKey) byClientName.set(normKey.toLowerCase(), entry);
               if (mId) bySheetId.set(mId, { ...entry, sheetRole: "master" });
@@ -523,6 +529,7 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
             _sheetContextCache = {
               bySheetId,
               byClientName,
+              byClientId,
               expiresAt: Date.now() + 30000,
               inFlight: null,
             };
@@ -538,8 +545,17 @@ export async function resolveSupabaseSheetContext({ spreadsheetId = "", clientNa
     await _sheetContextCache.inFlight;
   }
 
+  if (clientId && UUID_REGEX_CTX.test(String(clientId).trim())) {
+    const matchedById = _sheetContextCache.byClientId?.get(String(clientId).trim().toLowerCase());
+    if (matchedById) return matchedById;
+  }
   if (spreadsheetId) {
-    const cleanId = extractSheetIdFromUrl(spreadsheetId) || String(spreadsheetId).trim();
+    const trimmedSp = String(spreadsheetId).trim();
+    if (UUID_REGEX_CTX.test(trimmedSp)) {
+      const matchedById = _sheetContextCache.byClientId?.get(trimmedSp.toLowerCase());
+      if (matchedById) return matchedById;
+    }
+    const cleanId = extractSheetIdFromUrl(spreadsheetId) || trimmedSp;
     const matched = _sheetContextCache.bySheetId.get(cleanId);
     if (matched) return matched;
   }

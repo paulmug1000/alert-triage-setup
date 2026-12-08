@@ -210,27 +210,29 @@ export default function CashflowBreakdownView({
     const rows = data?.includingPipeline || data?.excludingPipeline || [];
     if (rows.length === 0 || !availableMonths[selectedMonthIdx]) return null;
 
-    const sumRows = (labelPatterns, rowIndices = []) => {
+    const sumRows = (labelPatterns, metricKeys = []) => {
+      const hasSemanticKeys = metricKeys.length > 0 && rows.some((r) => r?.metricKey && metricKeys.includes(r.metricKey));
       const matching = rows.filter((r) => {
-        if (rowIndices.includes(r.rowIndex)) return true;
+        if (hasSemanticKeys && metricKeys.includes(r?.metricKey)) return true;
+        if (hasSemanticKeys) return false;
         const l = (r.label || "").toLowerCase();
         return labelPatterns.some((p) => l === p.toLowerCase() || l.startsWith(p.toLowerCase()));
       });
       return matching.reduce((sum, r) => sum + getRowValue(r, selectedMonthIdx), 0);
     };
 
-    if (activeCategory === "cashConfInc") return sumRows(["confirmed cash incoming", "cash incoming adjustment", "incoming cash adjustment"], [6, 7, 47, 49]);
-    if (activeCategory === "cashPipeInc") return sumRows(["pipeline cash incoming"], [48]);
-    if (activeCategory === "cashDirCosts") return sumRows(["direct costs outgoing", "direct costs adjustment"], [14, 15, 56, 57]);
+    if (activeCategory === "cashConfInc") return sumRows(["confirmed cash incoming", "cash incoming adjustment", "incoming cash adjustment"], ["confirmed_cash_incoming", "cash_incoming_adjustment"]);
+    if (activeCategory === "cashPipeInc") return sumRows(["pipeline cash incoming"], ["pipeline_cash_incoming"]);
+    if (activeCategory === "cashDirCosts") return sumRows(["direct costs outgoing", "direct costs adjustment", "pass-through costs outgoing", "pass-through costs adjustment"], ["direct_costs_outgoing", "direct_costs_adjustment"]);
     if (activeCategory === "cashSalaries") {
-      const salVal = sumRows(["salaries outgoing", "salaries adjustment"], [8, 9, 50, 51]);
-      const divVal = sumRows(["dividends as salary outgoing", "dividends as salary adjustment"], [10, 11, 52, 53]);
+      const salVal = sumRows(["salaries outgoing", "salaries adjustment"], ["salaries_outgoing", "salaries_adjustment"]);
+      const divVal = sumRows(["dividends as salary outgoing", "dividends as salary adjustment"], ["dividends_outgoing", "dividends_adjustment"]);
       return salVal + divVal;
     }
-    if (activeCategory === "cashContractors") return sumRows(["contractors outgoing", "contractors adjustment"], [12, 13, 54, 55]);
-    if (activeCategory === "cashOutgoings") return sumRows(["other expenses outgoing", "other expenses adjustment"], [16, 17, 58, 59]);
-    if (activeCategory === "cashTaxes") return sumRows(["corporation tax", "corporation tax adjustment", "vat", "vat adjustment"], [19, 20, 21, 22, 61, 62, 63, 64]);
-    if (activeCategory === "cashOther") return sumRows(["non-operating income", "non-operating expenses", "other cash movements", "other adjustments"], [24, 25, 26, 27, 29, 30, 66, 67, 68, 69, 71, 72]);
+    if (activeCategory === "cashContractors") return sumRows(["contractors outgoing", "contractors adjustment"], ["contractors_outgoing", "contractors_adjustment"]);
+    if (activeCategory === "cashOutgoings") return sumRows(["other expenses outgoing", "other expenses adjustment"], ["other_expenses_outgoing", "other_expenses_adjustment"]);
+    if (activeCategory === "cashTaxes") return sumRows(["corporation tax", "corporation tax adjustment", "vat", "vat adjustment"], ["corp_tax", "corp_tax_adjustment", "vat", "vat_adjustment"]);
+    if (activeCategory === "cashOther") return sumRows(["non-operating income", "non-operating expenses", "other cash movements", "other adjustments"], ["non_op_income", "non_op_income_adjustment", "non_op_expenses", "non_op_expenses_adjustment", "other_cash_movements", "other_cash_adjustments"]);
     return null;
   }, [data, activeCategory, selectedMonthIdx, availableMonths]);
 
@@ -470,24 +472,24 @@ export default function CashflowBreakdownView({
     const inclRows = data?.includingPipeline || [];
     const exclRows = data?.excludingPipeline || [];
 
-    // Map activeCategory to target row indices (checking adjustment row first, then base row)
-    const categoryRowMap = {
-      cashConfInc: { incl: [49, 47], excl: [7, 6] },
-      cashPipeInc: { incl: [48], excl: [] },
-      cashSalaries: { incl: [51, 53, 50, 52], excl: [9, 11, 8, 10] },
-      cashContractors: { incl: [55, 54], excl: [13, 12] },
-      cashDirCosts: { incl: [57, 56], excl: [15, 14] },
-      cashOutgoings: { incl: [59, 58], excl: [17, 16] },
-      cashTaxes: { incl: [62, 64, 61, 63], excl: [20, 22, 19, 21] },
-      cashOther: { incl: [67, 69, 72, 66, 68, 71], excl: [25, 27, 30, 24, 26, 29] },
+    // Map activeCategory to semantic metricKeys (checking adjustment row first, then base row)
+    const categoryMetricMap = {
+      cashConfInc: ["cash_incoming_adjustment", "confirmed_cash_incoming"],
+      cashPipeInc: ["pipeline_cash_incoming"],
+      cashSalaries: ["salaries_adjustment", "dividends_adjustment", "salaries_outgoing", "dividends_outgoing"],
+      cashContractors: ["contractors_adjustment", "contractors_outgoing"],
+      cashDirCosts: ["direct_costs_adjustment", "direct_costs_outgoing"],
+      cashOutgoings: ["other_expenses_adjustment", "other_expenses_outgoing"],
+      cashTaxes: ["corp_tax_adjustment", "vat_adjustment", "corp_tax", "vat"],
+      cashOther: ["non_op_income_adjustment", "non_op_expenses_adjustment", "other_cash_adjustments", "non_op_income", "non_op_expenses", "other_cash_movements"],
     };
 
-    const targetIndices = categoryRowMap[activeCategory];
+    const targetKeys = categoryMetricMap[activeCategory];
     let note = "";
-    if (targetIndices) {
+    if (targetKeys) {
       // 1. Check inclRows
-      for (const rIdx of targetIndices.incl) {
-        const r = inclRows.find((row) => row.rowIndex === rIdx);
+      for (const mKey of targetKeys) {
+        const r = inclRows.find((row) => row?.metricKey === mKey);
         const cellNote = getRowNote(r, selectedMonthIdx);
         if (cellNote) {
           note = cellNote;
@@ -496,8 +498,8 @@ export default function CashflowBreakdownView({
       }
       // 2. Fall back to exclRows
       if (!note) {
-        for (const rIdx of targetIndices.excl) {
-          const r = exclRows.find((row) => row.rowIndex === rIdx);
+        for (const mKey of targetKeys) {
+          const r = exclRows.find((row) => row?.metricKey === mKey);
           const cellNote = getRowNote(r, selectedMonthIdx);
           if (cellNote) {
             note = cellNote;

@@ -41,20 +41,22 @@ export default async function handler(req, res) {
   }
 
   if (req.method === "GET") {
-    const { clientName, masterSheetId } = req.query;
-    if (!clientName) {
-      return res.status(400).json({ success: false, error: "Missing required clientName parameter." });
+    const reqClientId = String(req.query.clientId || "").trim();
+    let { clientName = "", masterSheetId = "" } = req.query;
+    if (!reqClientId && !clientName) {
+      return res.status(400).json({ success: false, error: "Missing required clientId or clientName parameter." });
     }
 
-    if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
-      return res.status(403).json({ success: false, error: "Access denied to this client." });
-    }
-    if (masterSheetId) {
+    if (reqClientId || masterSheetId) {
       const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
-      const binding = await assertSetupClientSheetBinding(sessionUser, { clientName, masterSheetId, sheets });
+      const binding = await assertSetupClientSheetBinding(sessionUser, { clientId: reqClientId, clientName, masterSheetId, sheets });
       if (!binding.authorized) {
         return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
       }
+      clientName = binding.clientName || clientName;
+      masterSheetId = masterSheetId || binding.masterSheetId || "";
+    } else if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
+      return res.status(403).json({ success: false, error: "Access denied to this client." });
     }
 
     try {
@@ -71,17 +73,20 @@ export default async function handler(req, res) {
     if (isReadOnlySession(sessionUser) || !sessionUser.isAdmin) {
       return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required to apply accounting settings." });
     }
-    const { clientName, masterSheetId, settings } = req.body || {};
-    if (!clientName || !settings) {
-      return res.status(400).json({ success: false, error: "Missing required clientName or settings payload." });
+    const reqClientId = String(req.body?.clientId || "").trim();
+    let { clientName = "", masterSheetId = "", settings } = req.body || {};
+    if ((!reqClientId && !clientName) || !settings) {
+      return res.status(400).json({ success: false, error: "Missing required clientId/clientName or settings payload." });
     }
 
-    if (masterSheetId) {
+    if (reqClientId || masterSheetId) {
       const sheets = (await isSupabaseControlPlaneActive()) ? null : await getSheetsClient();
-      const binding = await assertSetupClientSheetBinding(sessionUser, { clientName, masterSheetId, sheets });
+      const binding = await assertSetupClientSheetBinding(sessionUser, { clientId: reqClientId, clientName, masterSheetId, sheets });
       if (!binding.authorized) {
         return res.status(binding.status || 403).json({ success: false, error: binding.error || "Access denied to this client." });
       }
+      clientName = binding.clientName || clientName;
+      masterSheetId = masterSheetId || binding.masterSheetId || "";
     }
 
     try {

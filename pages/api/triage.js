@@ -147,6 +147,8 @@ import {
   getAllUsers,
   resolveClientNameBySheetId,
   verifyUserAuthorizedForSheet,
+  resolveClientById,
+  isUuidString,
   getCanonicalAcSheetId,
   isReadOnlySession,
   canAccessPma,
@@ -728,6 +730,25 @@ export default async function handler(req, res) {
                 ? "Forbidden: Access denied to this client or spreadsheet."
                 : "Forbidden: Access denied to this client."
             });
+          }
+        }
+
+        const reqClientUuid = String(b.clientId || q.clientId || "").trim();
+        if (reqClientUuid && isUuidString(reqClientUuid)) {
+          const byId = await resolveClientById(reqClientUuid, sheets).catch(() => null);
+          if (byId?.clientName) {
+            if (req.body && typeof req.body === "object") {
+              if (!req.body.clientName) req.body.clientName = byId.clientName;
+              if (!req.body.clientSheetId && byId.clientSheetId) req.body.clientSheetId = byId.clientSheetId;
+              if (!req.body.masterSheetId && byId.masterSheetId) req.body.masterSheetId = byId.masterSheetId;
+              if (!req.body.reconSheetId && byId.reconSheetId) req.body.reconSheetId = byId.reconSheetId;
+            }
+            if (req.query && typeof req.query === "object") {
+              if (!req.query.clientName) req.query.clientName = byId.clientName;
+              if (!req.query.clientSheetId && byId.clientSheetId) req.query.clientSheetId = byId.clientSheetId;
+              if (!req.query.masterSheetId && byId.masterSheetId) req.query.masterSheetId = byId.masterSheetId;
+              if (!req.query.reconSheetId && byId.reconSheetId) req.query.reconSheetId = byId.reconSheetId;
+            }
           }
         }
 

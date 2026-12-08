@@ -433,6 +433,7 @@ async function loadClientsArrayFromSupabaseFallback_() {
       const rawDcMode = String(ki?.direct_costs_mode || c.metadata?.directCostsMode || "Contractors").trim();
       const directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
       clientsArray.push({
+        clientId: c.id,
         clientName,
         clientSheetId,
         masterSheetId,
@@ -522,7 +523,7 @@ export async function getSsrInitialPmaData(sessionUser) {
         }
       } catch { }
     }
-    if (!rawClients || !Array.isArray(rawClients.clientsArray) || rawClients.clientsArray.length === 0) {
+    if (!rawClients || !Array.isArray(rawClients.clientsArray) || rawClients.clientsArray.length === 0 || rawClients.clientsArray.some((c) => !c?.clientId)) {
       const sbFallback = await Promise.race([
         loadClientsArrayFromSupabaseFallback_(),
         new Promise((resolve) => setTimeout(() => resolve(null), 900)),
@@ -697,7 +698,7 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
       }
     }
 
-    if (!Array.isArray(rawPortalClients) || rawPortalClients.length === 0) {
+    if (!Array.isArray(rawPortalClients) || rawPortalClients.length === 0 || rawPortalClients.some((c) => !c?.clientId)) {
       const sbFallback = await Promise.race([
         loadClientsArrayFromSupabaseFallback_(),
         new Promise((resolve) => setTimeout(() => resolve(null), 900)),
@@ -738,8 +739,9 @@ export async function getSsrInitialPortalData(req, sessionUser, query = {}) {
       const pulseLive = !rawSetupMode || Boolean(c.pulseLive);
       const setupMode = staffCanAccessPma ? rawSetupMode : (rawSetupMode && !pulseLive);
       return isPulseOnly
-        ? { clientName: c.clientName, clientSheetId: c.clientSheetId, setupMode, pulseLive }
+        ? { clientId: c.clientId, clientName: c.clientName, clientSheetId: c.clientSheetId, setupMode, pulseLive }
         : {
+          clientId: c.clientId,
           clientName: c.clientName,
           clientSheetId: c.clientSheetId,
           masterSheetId: c.masterSheetId,

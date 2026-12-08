@@ -17,10 +17,9 @@
  */
 
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
-import { getSheetsClient, extractSheetIdFromUrl } from "../../../services/sheetsClient.js";
+import { getSheetsClient } from "../../../services/sheetsClient.js";
 import {
-  verifyUserAuthorizedForSheet,
-  unwrapSheetId,
+  resolveAuthorizedApiTenant,
   isReadOnlySession,
 } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
@@ -57,22 +56,28 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
+  const reqClientId = String(req.query.clientId || req.body?.clientId || "").trim();
   const rawClientSheetId = String(req.query.clientSheetId || req.body?.clientSheetId || "").trim();
   const clientName = String(req.query.clientName || req.body?.clientName || "").trim();
 
-  if (!rawClientSheetId) {
-    return res.status(400).json({ success: false, error: "clientSheetId is required" });
+  if (!reqClientId && !rawClientSheetId) {
+    return res.status(400).json({ success: false, error: "clientId is required" });
   }
 
-  const clientSheetId = unwrapSheetId(extractSheetIdFromUrl(rawClientSheetId) || rawClientSheetId);
-  if (!clientSheetId || clientSheetId === "__INVALID_WS_TOKEN__") {
-    return res.status(400).json({ success: false, error: "Invalid clientSheetId" });
-  }
-
-  let auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, null);
+  let auth = await resolveAuthorizedApiTenant(sessionUser, {
+    clientId: reqClientId,
+    clientSheetId: rawClientSheetId,
+    clientName,
+    sheets: null,
+  });
   if (!auth.authorized && auth.status === 403 && !(await isSupabaseControlPlaneActive().catch(() => false))) {
     const sheets = await getSheetsClient();
-    auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+    auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId: rawClientSheetId,
+      clientName,
+      sheets,
+    });
   }
   if (!auth.authorized) {
     return res.status(auth.status || 403).json({
@@ -81,16 +86,21 @@ export default async function handler(req, res) {
     });
   }
 
+  const clientSheetId = auth.clientSheetId;
   const resolvedClientName = auth.clientName || clientName;
   const liveGate = await assertClientPortalLive(sessionUser, resolvedClientName, res);
   if (!liveGate.allowed) return;
 
   try {
-    const sbCtx = await resolveSupabaseSheetContext({
-      spreadsheetId: clientSheetId,
-      clientName: resolvedClientName,
-    });
-    if (!sbCtx?.clientId) {
+    let resolvedClientUuid = auth.clientId || "";
+    if (!resolvedClientUuid) {
+      const sbCtx = await resolveSupabaseSheetContext({
+        spreadsheetId: clientSheetId,
+        clientName: resolvedClientName,
+      });
+      resolvedClientUuid = sbCtx?.clientId || "";
+    }
+    if (!resolvedClientUuid) {
       return res.status(404).json({
         success: false,
         error: "Client record not found.",
@@ -99,7 +109,7 @@ export default async function handler(req, res) {
 
     if (method === "GET") {
       const scenarios = await listClientScenarios({
-        clientId: sbCtx.clientId,
+        clientId: resolvedClientUuid,
         sessionUser,
       });
       return res.status(200).json({
@@ -111,7 +121,7 @@ export default async function handler(req, res) {
     if (method === "DELETE") {
       const scenarioId = String(req.query.id || req.body?.id || "").trim();
       const out = await deleteClientScenario({
-        clientId: sbCtx.clientId,
+        clientId: resolvedClientUuid,
         scenarioId,
         sessionUser,
       });
@@ -121,8 +131,8 @@ export default async function handler(req, res) {
     // POST / PUT / PATCH -> save or update
     const payload = req.body && typeof req.body === "object" ? req.body : {};
     const saved = await saveClientScenario({
-      clientId: sbCtx.clientId,
-      clientName: sbCtx.clientName || resolvedClientName,
+      clientId: resolvedClientUuid,
+      clientName: resolvedClientName,
       sessionUser,
       payload,
     });

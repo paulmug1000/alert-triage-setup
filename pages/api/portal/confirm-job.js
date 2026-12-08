@@ -1,6 +1,6 @@
 import { resolveLiveSessionUser, checkRateLimit, getTrustedClientIp } from "../../../services/authService.js";
 import { getSheetsClient, withRetry } from "../../../services/sheetsClient.js";
-import { verifyUserAuthorizedForSheet, sanitizeJobSlice, escapeJobSliceTextColsForSheet, isReadOnlySession } from "../../../services/userPermissions.js";
+import { resolveAuthorizedApiTenant, sanitizeJobSlice, escapeJobSliceTextColsForSheet, isReadOnlySession } from "../../../services/userPermissions.js";
 import { assertClientPortalLive } from "../../../services/setupService.js";
 import { redisClient } from "../../../services/redisClient.js";
 import { memoryCache, invalidatePmaClientCache } from "../../../services/cacheService.js";
@@ -64,15 +64,15 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
-  const { clientSheetId, clientName, pipelineRow, jobUuid } = req.body || {};
+  const { clientId: reqClientId = "", clientSheetId: rawClientSheetId = "", clientName, pipelineRow, jobUuid } = req.body || {};
 
   const isPortalAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
   const allowAdminCrmOverride = Boolean(isPortalAdmin && req.body?.crmOverride === true);
   const parsedPRow = parseInt(pipelineRow, 10);
-  if (!clientSheetId || (!jobUuid && (isNaN(parsedPRow) || parsedPRow < 2))) {
+  if ((!String(reqClientId || "").trim() && !String(rawClientSheetId || "").trim()) || (!jobUuid && (isNaN(parsedPRow) || parsedPRow < 2))) {
     return res.status(400).json({
       success: false,
-      error: isPortalAdmin ? "Valid clientSheetId and pipelineRow (>= 2) are required" : "Missing required job identifier.",
+      error: isPortalAdmin ? "Valid clientId and jobUuid/pipelineRow are required" : "Missing required job identifier.",
     });
   }
 
@@ -80,14 +80,20 @@ export default async function handler(req, res) {
   try {
     const sheets = await getSheetsClient();
 
-    // Universal Fail-Closed Authorization Guard: binds sheetId to tenant identity
-    const auth = await verifyUserAuthorizedForSheet(sessionUser, clientSheetId, clientName, sheets);
+    // Universal Fail-Closed Authorization Guard: binds workspace identifier to tenant identity
+    const auth = await resolveAuthorizedApiTenant(sessionUser, {
+      clientId: reqClientId,
+      clientSheetId: rawClientSheetId,
+      clientName,
+      sheets,
+    });
     if (!auth.authorized) {
       return res.status(auth.status || 403).json({
         success: false,
         error: isPortalAdmin ? auth.error : sanitizeSpreadsheetTerms(auth.error || "Access denied."),
       });
     }
+    const clientSheetId = auth.clientSheetId;
     const verifiedClientName = auth.clientName;
     const liveGate = await assertClientPortalLive(sessionUser, verifiedClientName, res);
     if (!liveGate.allowed) return;

@@ -50,6 +50,7 @@ import {
   NON_JOB_FORMULA_OVERRIDE_TABS,
 } from "./formulaOverrideHelper.js";
 import { isCanonicalCashBlueprintFormula } from "./calcEngine/statementsCalc.js";
+import { isBudgetSalaryTemplateFormula } from "../utils/budgetCalcHelper.js";
 import { markMasterComparisonsFresh } from "./masterSyncEngine.js";
 import {
   projectRelationalTabsForBridge,
@@ -1421,11 +1422,26 @@ export function computeThreeWayTabMerge({
         !isHarmlessBudgetSalaryTemplateFormula &&
         (!areBridgeCellsEquivalent(sheetVal, supaVal, eqOpts) || String(sheetForm) !== String(supaForm || ""));
 
+      const isBudgetSalaryRuleFormulaHeal =
+        tabName === "Budget" &&
+        r >= 57 &&
+        r <= 111 &&
+        c >= 6 &&
+        !isSheetFormula &&
+        isSupaFormula &&
+        isBudgetSalaryTemplateFormula(supaForm) &&
+        !/\$?F\d+/i.test(supaForm) &&
+        typeof supaVal === "number" &&
+        Number.isFinite(supaVal) &&
+        areBridgeCellsEquivalent(supaVal, sheetVal, eqOpts) &&
+        areBridgeCellsEquivalent(sheetVal, baseVal, eqOpts);
+
       const editableSheetClearedFormula =
         !isOutboundOnly &&
         isEditablePos &&
         !isSheetFormula &&
         isSupaFormula &&
+        !isBudgetSalaryRuleFormulaHeal &&
         !didSupaEditFormula &&
         !isHarmlessTailFormulaDrift &&
         !isHarmlessEmptySlotFormulaDrift &&
@@ -1483,6 +1499,7 @@ export function computeThreeWayTabMerge({
         isCoercedSheetArtifact ||
         isSheetTextCurrencyArtifact ||
         extNeedsSheetUpdate ||
+        isBudgetSalaryRuleFormulaHeal ||
         isAuthorizedFormulaOverride ||
         (!isPureFormulaRecalcDrift &&
           !unpulledHumanSheetEdit &&

@@ -34,7 +34,11 @@ const { computeFyCalendar } = await import("../../services/tenantKeyInfoService.
 const { reconstructBridgeInputsTabFromBundle } = await import(
   "../../services/sheetBridge/sheetBridgeTabReconstructor.js"
 );
-const { projectBudgetItemsToGrid } = await import("../../services/relationalInputsService.js");
+const { projectBudgetItemsToGrid, parseBudgetTabToItems } = await import(
+  "../../services/relationalInputsService.js"
+);
+const { healPoisonedSalaryRuleCellsForRow_ } = await import("../../services/budgetPmaService.js");
+const { buildClientHeaderYmLookups } = await import("../../services/phase8BridgeLayoutService.js");
 
 test("Cat45-1: budgetCalcHelper parses dates, formats d-Mmm-yy, rounds, and solves Making up CoS accurately", () => {
   assert.equal(formatBudgetDateDMmmYy("2026-04-01"), "1-Apr-26");
@@ -423,4 +427,189 @@ test("Cat45-6: computeBudgetDefaultFyIndex defaults to NEXT FY from month 6 onwa
   assert.equal(computeBudgetDefaultFyIndex(fyConfigs, new Date(2027, 8, 10)), 2);
   // Month 8 of final FY3 (Nov 2028, idx 2, mIdx 7) -> clamped at final FY3 (2)
   assert.equal(computeBudgetDefaultFyIndex(fyConfigs, new Date(2028, 10, 10)), 2);
+});
+
+test("Cat45-7: salary rule Sheet Bridge formula projection, inbound guard, stacked increases, and self-healing", () => {
+  // 1) Stacked salary rules: base £50k, +£12k on 1-Feb-27, +£36k on 1-May-27, 25% delivery / 75% non-delivery
+  const fyCalendar = computeFyCalendar("2025-01-01", { fyCount: 3 }); // FY1=2025 (cols 6..17), FY2=2026 (21..32), FY3=2027 (36..47)
+  const peterCustomFormulas = {};
+  for (let c = 6; c <= 17; c++) peterCustomFormulas[String(c)] = '=if($B59=0,"", if(AND($C59<=G$1,OR($D59>G$1,$D59="")),$F59,""))';
+  for (let c = 21; c <= 32; c++) peterCustomFormulas[String(c)] = '=if($B59=0,"", if(AND($C59<=V$1,OR($D59>V$1,$D59="")),$F59,""))';
+  for (let c = 36; c <= 47; c++) {
+    // Wrap Feb-Apr (cols 37..39) as template-compatible rule formula as Sheet Bridge projector now emits
+    const valOrRef = c >= 37 ? 5989.19 : "$F59";
+    peterCustomFormulas[String(c)] = `=if($B59=0,"", if(AND($C59<=AL$1,OR($D59>AL$1,$D59="")),${valOrRef},""))`;
+  }
+  assert.ok(isBudgetSalaryTemplateFormula(peterCustomFormulas["39"]));
+
+  const budgetItems = [
+    {
+      id: "emp-peter",
+      section: "salary",
+      sheet_row_num: 59,
+      name: "Peter Barker",
+      equiv_salary: 50000,
+      start_date: "1-Jan-25",
+      end_date: "",
+      delivery_pct: 0.25,
+      monthly_values: { 39: 5989.19, 40: 5989.19 }, // stale rule values beside template formula must be ignored
+      custom_formulas: peterCustomFormulas,
+    },
+  ];
+
+  const rules = [
+    {
+      id: "rule-feb",
+      scope: "employee",
+      employeeId: "emp-peter",
+      sheetRow: 59,
+      adjustmentType: "fixed",
+      value: 12000,
+      effectiveDate: "1-Feb-27",
+      enabled: true,
+      sortOrder: 0,
+    },
+    {
+      id: "rule-may",
+      scope: "employee",
+      employeeId: "emp-peter",
+      sheetRow: 59,
+      adjustmentType: "fixed",
+      value: 36000,
+      effectiveDate: "1-May-27",
+      enabled: true,
+      sortOrder: 1,
+    },
+  ];
+
+  const calc = computeBudgetModel({
+    budgetItems,
+    nbToFindRow: {},
+    tenantKeyInfo: { fy_start_date: "2025-01-01" },
+    fyCalendar,
+    salaryIncreaseRules: rules,
+  });
+
+  const peterMonths = calc.salaryItemMonthlyByRow.get(59);
+  const febCost = computeEmployerMonthlyCost(62000, DEFAULT_PAYROLL_TAX_TABLE);
+  const mayCost = computeEmployerMonthlyCost(98000, DEFAULT_PAYROLL_TAX_TABLE);
+  assert.ok(Math.abs(peterMonths[25] - febCost) < 0.01, "Feb 2027 reflects £62k effective salary");
+  assert.ok(Math.abs(peterMonths[28] - mayCost) < 0.01, "May 2027 reflects stacked £98k effective salary");
+  // Non-delivery total row (75% of Peter) steps from Feb to May
+  const nonDelFeb = calc.rows.R114[25];
+  const nonDelMay = calc.rows.R114[28];
+  assert.ok(Math.abs(nonDelFeb - febCost * 0.75) < 0.02);
+  assert.ok(Math.abs(nonDelMay - mayCost * 0.75) < 0.02);
+
+  // 2) Inbound Bridge parser does not poison unformula'd _salaryRuleCells into fg:<c>="",
+  //    while preserving genuine manual static overrides (7777) and existing fg:<c>="".
+  const valuesGrid = Array.from({ length: 120 }, () => []);
+  const formulasGrid = Array.from({ length: 120 }, () => []);
+  valuesGrid[58][0] = "Peter Barker";
+  valuesGrid[58][1] = 50000;
+  valuesGrid[58][2] = "1-Jan-25";
+  valuesGrid[58][4] = 0.25;
+  valuesGrid[58][37] = 5989.19; // Col 37 (AL) unformula'd Bridge value matching _salaryRuleCells
+  formulasGrid[58][37] = "";
+  valuesGrid[58][38] = 7777; // Col 38 (AM) genuine manual override
+  formulasGrid[58][38] = "";
+  valuesGrid[58][39] = 5989.19; // Col 39 (AN) already flagged fg:39="" in existingSalaryByRow
+  formulasGrid[58][39] = "";
+
+  const existingSalaryByRow = new Map([
+    [59, { sheet_row_num: 59, custom_formulas: { "fg:39": "" } }],
+  ]);
+
+  const parsed = parseBudgetTabToItems({
+    clientId: "cid-1",
+    clientName: "Orinoco",
+    valuesGrid,
+    formulasGrid,
+    notesGrid: {},
+    salaryRuleCells: { "59:37": 5989.19, "59:39": 5989.19 },
+    existingSalaryByRow,
+  });
+  const peterParsed = parsed.find((it) => it.sheet_row_num === 59);
+  assert.ok(peterParsed);
+  assert.equal(peterParsed.custom_formulas["fg:37"], undefined, "Rule-matched Bridge cell must NOT get fg:37=''");
+  assert.ok(
+    isBudgetSalaryTemplateFormula(peterParsed.custom_formulas["37"]),
+    "Rule-matched Bridge cell retains template-compatible formula"
+  );
+  assert.equal(peterParsed.custom_formulas["fg:38"], "", "Genuine manual override 7777 must stay fg:38=''");
+  assert.equal(peterParsed.custom_formulas["fg:39"], "", "Pre-existing manual override stays intact on inbound parse");
+
+  // 3) Live runtime test of healPoisonedSalaryRuleCellsForRow_ with real Map-based ymLookup
+  const headerRow0 = {};
+  for (let m = 0; m < 12; m++) {
+    headerRow0[String(6 + m)] = `2025-${String(m + 1).padStart(2, "0")}-01`;
+    headerRow0[String(21 + m)] = `2026-${String(m + 1).padStart(2, "0")}-01`;
+    headerRow0[String(36 + m)] = `2027-${String(m + 1).padStart(2, "0")}-01`;
+  }
+  const ymLookup = buildClientHeaderYmLookups({
+    rollups: { _budgetRollups: { rows: { 0: headerRow0 } } },
+  }).Budget;
+  assert.ok(ymLookup.colToYm instanceof Map && ymLookup.ymToCol instanceof Map);
+
+  const poisonedPeterRow = {
+    id: "emp-peter",
+    section: "salary",
+    sheet_row_num: 59,
+    name: "Peter Barker",
+    equiv_salary: 50000,
+    start_date: "1-Jan-25",
+    end_date: "",
+    delivery_pct: 0.25,
+    monthly_values: { 39: 5989.19, 40: 5989.19, 41: 7777 },
+    monthly_ym_values: { "2027-04": 5989.19, "2027-05": 5989.19, "2027-06": 7777 },
+    custom_formulas: { "fg:39": "", "fg:40": "", "fg:41": "" },
+    field_formulas: {},
+    field_notes: {},
+  };
+
+  const healed = healPoisonedSalaryRuleCellsForRow_({
+    row: poisonedPeterRow,
+    prevRules: [rules[0]],
+    cleanedRules: rules,
+    prevRuleCells: { "59:37": 5989.19, "59:38": 5989.19 }, // deliberate omission of 59:39 & 59:40 matching real Orinoco state
+    taxTable: DEFAULT_PAYROLL_TAX_TABLE,
+    ymLookup,
+  });
+
+  assert.ok(healed && healed.patch, "Poisoned Apr/May cells must trigger self-heal patch");
+  assert.equal(healed.patch.custom_formulas["fg:39"], undefined, "Poisoned Apr fg:39 cleared");
+  assert.equal(healed.patch.custom_formulas["fg:40"], undefined, "Poisoned May fg:40 cleared");
+  assert.ok(
+    isBudgetSalaryTemplateFormula(healed.patch.custom_formulas["39"]) &&
+      /\$F59/.test(healed.patch.custom_formulas["39"]),
+    "Apr formula restored to $F59 template"
+  );
+  assert.ok(
+    isBudgetSalaryTemplateFormula(healed.patch.custom_formulas["40"]) &&
+      /\$F59/.test(healed.patch.custom_formulas["40"]),
+    "May formula restored to $F59 template"
+  );
+  assert.equal(healed.patch.monthly_values["39"], undefined, "Stale Apr rule value cleared");
+  assert.equal(healed.patch.monthly_values["40"], undefined, "Stale May rule value cleared");
+  assert.equal(healed.patch.custom_formulas["fg:41"], "", "Genuine manual Jun override kept");
+  assert.equal(healed.patch.monthly_values["41"], 7777, "Genuine manual Jun numeric override preserved");
+  assert.equal(healed.patch.monthly_ym_values["2027-06"], 7777, "Genuine manual Jun YM override preserved");
+
+  // 4) Projector, bridge service & budgetPmaService source guards
+  const projectorSrc = readRel("services/sheetBridge/sheetBridgeProjector.js");
+  assert.ok(
+    projectorSrc.includes("isBudgetSalaryTemplateFormula") &&
+      projectorSrc.includes('if(AND($C${rn}<=${colL}$1,OR($D${rn}>${colL}$1,$D${rn}="")),${numRc},"")'),
+    "sheetBridgeProjector must emit template-compatible formulas for _salaryRuleCells"
+  );
+  const bridgeSrc = readRel("services/clientSheetBridgeService.js");
+  assert.ok(
+    bridgeSrc.includes("isBudgetSalaryRuleFormulaHeal"),
+    "clientSheetBridgeService must heal same-value unformula'd Bridge cells outbound"
+  );
+  const pmaSrc = readRel("services/budgetPmaService.js");
+  assert.ok(
+    pmaSrc.includes("healPoisonedSalaryRuleCellsForRow_") && pmaSrc.includes("healedUpdates"),
+    "budgetPmaService must self-heal previously poisoned rule overrides before recalculation"
+  );
 });

@@ -50,6 +50,7 @@ import {
 } from "../calcEngine/statementsCalc.js";
 import { isOverridableJobCostingDefaultFormula_ } from "../formulaOverrideHelper.js";
 import { isJobCostingStyle } from "../../utils/helpers.js";
+import { isBudgetSalaryTemplateFormula } from "../../utils/budgetCalcHelper.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -664,11 +665,12 @@ export async function projectRelationalTabsForBridge(
           const cf = bi?.custom_formulas && typeof bi.custom_formulas === "object" ? bi.custom_formulas : {};
           for (const c0 of monthly36Cols) {
             if (cf[`fg:${c0}`] === "") continue;
+            const curF = projected.formulasGrid?.[r0]?.[c0];
+            const isTemplateCurF = typeof curF === "string" && isBudgetSalaryTemplateFormula(curF);
             const mvVal = mv[String(c0)];
             const hasStaticMv = mvVal !== undefined && mvVal !== null && String(mvVal).trim() !== "";
-            if (hasStaticMv) continue;
-            const curF = projected.formulasGrid?.[r0]?.[c0];
-            if (typeof curF === "string" && curF.trim().startsWith("=")) continue;
+            if (hasStaticMv && !isTemplateCurF) continue;
+            if (typeof curF === "string" && curF.trim().startsWith("=") && !isTemplateCurF) continue;
             const colL = colIdxToLettersLocal(c0);
             while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
             while (projected.formulasGrid[r0].length <= c0) projected.formulasGrid[r0].push("");
@@ -690,9 +692,14 @@ export async function projectRelationalTabsForBridge(
           while (finalVals[r0].length <= c0) finalVals[r0].push("");
           finalVals[r0][c0] = rcVal;
           if (!valuesOnly) {
+            const numRc =
+              rcVal !== undefined && rcVal !== null && String(rcVal).trim() !== "" ? Number(rcVal) : NaN;
+            const colL = colIdxToLettersLocal(c0);
             while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
             while (projected.formulasGrid[r0].length <= c0) projected.formulasGrid[r0].push("");
-            projected.formulasGrid[r0][c0] = rcVal;
+            projected.formulasGrid[r0][c0] = Number.isFinite(numRc)
+              ? `=if($B${rn}=0,"", if(AND($C${rn}<=${colL}$1,OR($D${rn}>${colL}$1,$D${rn}="")),${numRc},""))`
+              : rcVal;
           }
         }
       }
@@ -713,7 +720,7 @@ export async function projectRelationalTabsForBridge(
           if (item?.custom_formulas?.[`fg:${c0}`] === "") continue;
           const r0 = rn - 1;
           const curF = projected.formulasGrid?.[r0]?.[c0];
-          if (typeof curF === "string" && curF.startsWith("=")) continue;
+          if (typeof curF === "string" && curF.trim().startsWith("=") && !isBudgetSalaryTemplateFormula(curF)) continue;
           const colL = colIdxToLettersLocal(c0);
           while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
           while (projected.formulasGrid[r0].length <= c0) projected.formulasGrid[r0].push("");

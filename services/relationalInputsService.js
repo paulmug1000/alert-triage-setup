@@ -1580,12 +1580,24 @@ function getBudgetTemplateDefaults_(section) {
   return { col1: undefined, col4: undefined };
 }
 
+function colIdxToLettersBudget_(colIdx) {
+  let c = Number(colIdx);
+  let res = "";
+  while (c >= 0) {
+    res = String.fromCharCode((c % 26) + 65) + res;
+    c = Math.floor(c / 26) - 1;
+  }
+  return res;
+}
+
 export function parseBudgetTabToItems({
   clientId,
   clientName,
   valuesGrid = [],
   formulasGrid = [],
   notesGrid = {},
+  salaryRuleCells = null,
+  existingSalaryByRow = null,
 }) {
   const notesByRow = parseNotesByRowCol_(notesGrid);
   const items = [];
@@ -1652,11 +1664,40 @@ export function parseBudgetTabToItems({
       }
     }
 
+    const existingItem = section === "salary" && existingSalaryByRow ? existingSalaryByRow.get(rowNum) : null;
     for (const c of MONTHLY_48_COLS) {
       const val = vRow[c];
       const f = fRow[c];
-      if (isFormulaStr_(f)) customFormulas[String(c)] = f;
-      else if (section === "salary") customFormulas[`fg:${c}`] = ""; // Overrode template formula with static value/blank
+      if (isFormulaStr_(f)) {
+        customFormulas[String(c)] = f;
+      } else if (section === "salary") {
+        const rcKey = `${rowNum}:${c}`;
+        const hasRuleCell =
+          salaryRuleCells &&
+          typeof salaryRuleCells === "object" &&
+          Object.prototype.hasOwnProperty.call(salaryRuleCells, rcKey);
+        const existingFg = existingItem?.custom_formulas?.[`fg:${c}`];
+        const numVal =
+          val !== undefined && val !== null && String(val).trim() !== "" ? Number(val) : NaN;
+        const rawRuleVal = hasRuleCell ? salaryRuleCells[rcKey] : undefined;
+        const ruleNum =
+          rawRuleVal !== undefined && rawRuleVal !== null && String(rawRuleVal).trim() !== ""
+            ? Number(rawRuleVal)
+            : NaN;
+        const matchesRuleVal =
+          hasRuleCell &&
+          existingFg !== "" &&
+          Number.isFinite(numVal) &&
+          Number.isFinite(ruleNum) &&
+          Math.abs(numVal - ruleNum) <= 0.02;
+        if (matchesRuleVal) {
+          // Rule cell round-tripped through Bridge without user override; restore rule formula.
+          const colL = colIdxToLettersBudget_(c);
+          customFormulas[String(c)] = `=if($B${rowNum}=0,"", if(AND($C${rowNum}<=${colL}$1,OR($D${rowNum}>${colL}$1,$D${rowNum}="")),${ruleNum},""))`;
+        } else {
+          customFormulas[`fg:${c}`] = ""; // Overrode template formula with static value/blank
+        }
+      }
       if (isNonEmptyCell_(val) || isFormulaStr_(f)) {
         monthlyValues[String(c)] = val !== undefined && val !== null ? val : "";
       }
@@ -2996,12 +3037,21 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       preloadedFlags.includeBudget && Array.isArray(preloadedBundle?.budgetItems)
         ? preloadedBundle.budgetItems
         : await fetchAllRowsForClient_(supabase, "pulse_budget_items", ctx.clientId);
+    const prevBudRollups = existingNbSnapshot?.budget_rollups || fallbackRollupsSnapshot?._budgetRollups || null;
+    const existingSalaryByRow = new Map();
+    for (const eb of existingBudget) {
+      if (eb?.section === "salary" && Number.isInteger(Number(eb?.sheet_row_num))) {
+        existingSalaryByRow.set(Number(eb.sheet_row_num), eb);
+      }
+    }
     const desiredBudget = parseBudgetTabToItems({
       clientId: ctx.clientId,
       clientName: ctx.clientName,
       valuesGrid: g.values_grid,
       formulasGrid: g.formulas_grid,
       notesGrid: g.notes_grid,
+      salaryRuleCells: prevBudRollups?._salaryRuleCells || null,
+      existingSalaryByRow,
     });
     budRollups = extractBudgetRollups_(
       g.values_grid,
@@ -3009,7 +3059,6 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       new Set(desiredBudget.map((b) => Number(b.sheet_row_num))),
       g.formulas_grid
     );
-    const prevBudRollups = existingNbSnapshot?.budget_rollups || fallbackRollupsSnapshot?._budgetRollups || null;
     if (Array.isArray(prevBudRollups?.salaryIncreaseRules) && prevBudRollups.salaryIncreaseRules.length > 0) {
       budRollups.salaryIncreaseRules = prevBudRollups.salaryIncreaseRules;
     }

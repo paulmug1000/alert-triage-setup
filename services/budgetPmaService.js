@@ -62,12 +62,14 @@ import {
 } from "./viewsService.js";
 import { sanitizeFormulaInput, stripSheetTextEscape, toSheetDateFormat } from "../utils/helpers.js";
 import {
+  computeEmployerMonthlyCost,
   extractPayrollTaxTable,
   formatBudgetDateDMmmYy,
   formatCleanFyLabel,
   isBudgetSalaryTemplateFormula,
   normalizeBudgetCategoryName,
   parseBudgetDateToSerial,
+  resolveEffectiveSalaryForMonth,
 } from "../utils/budgetCalcHelper.js";
 
 if (typeof window !== "undefined") {
@@ -650,6 +652,158 @@ export async function addBudgetExpenseCategory({
   };
 }
 
+function ymToMonthStartSerial_(ym) {
+  const m = String(ym || "").trim().match(/^(\d{4})-(\d{2})$/);
+  if (!m) return null;
+  const yy = Number(m[1]);
+  const mm = Number(m[2]);
+  if (!Number.isInteger(yy) || !Number.isInteger(mm) || mm < 1 || mm > 12) return null;
+  return Math.round((Date.UTC(yy, mm - 1, 1) - EXCEL_EPOCH_UTC_MS) / 86400000);
+}
+
+function collectCandidateRuleCosts_(row, ruleLists, taxTable, colToYm) {
+  const costs = new Set();
+  const baseEq = Number(row?.equiv_salary) || 0;
+  costs.add(round2(computeEmployerMonthlyCost(baseEq, taxTable)));
+
+  const serials = new Set();
+  for (const c of MONTHLY_36_COLS) {
+    const ymVal = colToYm instanceof Map ? colToYm.get(c) : colToYm?.[String(c)];
+    const s = ymToMonthStartSerial_(ymVal);
+    if (s !== null) serials.add(s);
+  }
+  const allRules = [];
+  const evalSets = [];
+  for (const list of ruleLists) {
+    if (!Array.isArray(list) || list.length === 0) continue;
+    for (let k = 1; k <= list.length; k++) {
+      evalSets.push(list.slice(0, k));
+    }
+    for (const r of list) {
+      if (!r || typeof r !== "object") continue;
+      allRules.push(r);
+      const eff = parseBudgetDateToSerial(r.effectiveDate);
+      if (eff !== null) serials.add(eff);
+    }
+  }
+  for (const r of allRules) evalSets.push([r]);
+
+  for (const ruleSet of evalSets) {
+    for (const serial of serials) {
+      const res = resolveEffectiveSalaryForMonth({
+        baseEquivSalary: baseEq,
+        employeeId: row?.id || null,
+        sheetRow: row?.sheet_row_num ?? null,
+        monthStartSerial: serial,
+        rules: ruleSet,
+      });
+      costs.add(round2(computeEmployerMonthlyCost(res.effectiveSalary, taxTable)));
+    }
+  }
+  return costs;
+}
+
+/**
+ * Pure helper that clears previously poisoned static salary rule overrides (`fg:<c> = ""`)
+ * whose values match base/prior/current salary rule monthly costs, while preserving genuine
+ * manual static overrides. Returns null when no cells changed, or `{ id, patch }`.
+ */
+export function healPoisonedSalaryRuleCellsForRow_({
+  row,
+  prevRules = [],
+  cleanedRules = [],
+  prevRuleCells = {},
+  taxTable,
+  ymLookup,
+}) {
+  const rn = Number(row?.sheet_row_num);
+  if (!Number.isInteger(rn) || rn < 58 || rn > 112) return null;
+  if (!String(row?.name || "").trim()) return null;
+  if (!ymLookup?.colToYm || !ymLookup?.ymToCol) return null;
+
+  const nextMv = {
+    ...resolveSemanticMonthlyColMap_(row, "monthly_ym_values", "monthly_values", ymLookup.ymToCol),
+  };
+  const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(row, {
+    entityType: "budget_item",
+    ymLookup,
+  });
+  const nextCf = { ...customFormulas };
+  const candidateCosts = collectCandidateRuleCosts_(row, [prevRules, cleanedRules], taxTable, ymLookup.colToYm);
+  let dirty = false;
+
+  for (const c of MONTHLY_36_COLS) {
+    const cfKey = String(c);
+    const fgKey = `fg:${c}`;
+    const colL = colIdxToLetter_(c);
+    const stdFormula = `=if($B${rn}=0,"", if(AND($C${rn}<=${colL}$1,OR($D${rn}>${colL}$1,$D${rn}="")),$F${rn},""))`;
+    const curFormula = nextCf[cfKey];
+
+    if (nextCf[fgKey] === "") {
+      const rawVal = nextMv[cfKey];
+      const numVal =
+        rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "" ? Number(rawVal) : NaN;
+      const rcKey = `${rn}:${c}`;
+      const rawPrevRule = Object.prototype.hasOwnProperty.call(prevRuleCells, rcKey)
+        ? prevRuleCells[rcKey]
+        : undefined;
+      const prevRuleNum =
+        rawPrevRule !== undefined && rawPrevRule !== null && String(rawPrevRule).trim() !== ""
+          ? Number(rawPrevRule)
+          : NaN;
+      const matchesPrevRule =
+        Number.isFinite(numVal) && Number.isFinite(prevRuleNum) && Math.abs(numVal - prevRuleNum) <= 0.02;
+      let matchesCandidate = false;
+      if (Number.isFinite(numVal)) {
+        for (const cand of candidateCosts) {
+          if (Math.abs(numVal - cand) <= 0.02) {
+            matchesCandidate = true;
+            break;
+          }
+        }
+      }
+      if (matchesPrevRule || matchesCandidate) {
+        delete nextCf[fgKey];
+        delete nextMv[cfKey];
+        nextCf[cfKey] = stdFormula;
+        dirty = true;
+      }
+    } else if (typeof curFormula === "string" && isBudgetSalaryTemplateFormula(curFormula) && curFormula !== stdFormula) {
+      nextCf[cfKey] = stdFormula;
+      delete nextMv[cfKey];
+      dirty = true;
+    }
+  }
+
+  if (!dirty) return null;
+
+  const split = splitEntityFormulasAndNotes({
+    entityType: "budget_item",
+    record: {
+      custom_formulas: nextCf,
+      cell_notes: cellNotes,
+      field_formulas: row.field_formulas,
+      field_notes: row.field_notes,
+    },
+    tabName: "Budget",
+    colToYm: ymLookup.colToYm,
+  });
+
+  return {
+    id: row.id,
+    patch: {
+      monthly_values: nextMv,
+      monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+        row.monthly_ym_values,
+        convertColMapToYmMap(nextMv, ymLookup.colToYm),
+        ymLookup.ymToCol
+      ),
+      custom_formulas: nextCf,
+      field_formulas: split.fieldFormulas,
+    },
+  };
+}
+
 /**
  * Validates and persists salary increase rules to `pulse_nb_to_find.budget_rollups.salaryIncreaseRules`,
  * then recomputes Budget, downstream statements, and Sheet Bridge `_salaryRuleCells`.
@@ -732,6 +886,37 @@ export async function saveBudgetSalaryIncreaseRules({
     .eq("client_id", sbCtx.clientId)
     .maybeSingle();
   if (nbErr) throw new Error(`Failed loading Budget configuration: ${nbErr.message}`);
+
+  const prevRollups = nbRow?.budget_rollups && typeof nbRow.budget_rollups === "object" ? nbRow.budget_rollups : {};
+  const prevRules = Array.isArray(prevRollups.salaryIncreaseRules) ? prevRollups.salaryIncreaseRules : [];
+  const prevRuleCells =
+    prevRollups._salaryRuleCells && typeof prevRollups._salaryRuleCells === "object"
+      ? prevRollups._salaryRuleCells
+      : {};
+
+  const [existingBudgetRows, ymLookups, tki] = await Promise.all([
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }).catch(() => null),
+  ]);
+  const taxTable = extractPayrollTaxTable(tki?.payroll_tax_tables);
+  const healedUpdates = [];
+
+  for (const row of existingBudgetRows) {
+    const healed = healPoisonedSalaryRuleCellsForRow_({
+      row,
+      prevRules,
+      cleanedRules,
+      prevRuleCells,
+      taxTable,
+      ymLookup: ymLookups.Budget,
+    });
+    if (healed) healedUpdates.push(healed);
+  }
+
+  if (healedUpdates.length > 0) {
+    await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toUpdate: healedUpdates });
+  }
 
   const nextRollups =
     nbRow?.budget_rollups && typeof nbRow.budget_rollups === "object"

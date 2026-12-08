@@ -879,46 +879,85 @@ export async function fetchOverheadTransactionContext_(sheets, {
         }
       }
 
-      const row299Map =
-        inpBundle?.nbToFindRecord?.outgoings_rollups?.rows?.["299"] ||
-        inpBundle?.rollups?._outgoingsRollups?.rows?.["299"] ||
-        inpBundle?.nbRecord?.outgoings_rollups?.rows?.["299"] ||
-        null;
-      const rawCell =
-        targetColIdx !== -1
-          ? (
-              row299Map?.[String(targetColIdx)] ||
-              (outgGrid?.[299]?.[targetColIdx]) ||
-              ""
-            )
-          : "";
-      const rawJson = String(rawCell || "").trim();
-      if (rawJson.startsWith("[")) {
-        const parsedTx = JSON.parse(rawJson);
-        if (Array.isArray(parsedTx)) {
-          result.reconAvailable = true;
-          for (const tx of parsedTx) {
-            const netAmount = Number(tx.n ?? tx.g ?? 0);
-            if (!Number.isFinite(netAmount) || Math.abs(netAmount) < 1) continue;
-            const rawSupplier = String(tx.s || "").trim();
-            let payee = rawSupplier;
-            let description = "";
-            const parenIdx = rawSupplier.indexOf(" (");
-            if (parenIdx > 0 && rawSupplier.endsWith(")")) {
-              payee = rawSupplier.slice(0, parenIdx).trim();
-              description = rawSupplier.slice(parenIdx + 2, -1).trim();
-              if (/^no desc$/i.test(description)) description = "";
+      const targetIsoMonth = yyMm.length === 4 ? `20${yyMm.slice(0, 2)}-${yyMm.slice(2, 4)}` : "";
+      const normVatRec = targetIsoMonth
+        ? (inpBundle?.vatPeriodActuals || []).find((vr) => String(vr?.period_ym || "").trim() === targetIsoMonth)
+        : null;
+      const normMonthTxns = targetIsoMonth
+        ? (inpBundle?.outgoingPeriodTransactions || [])
+            .filter((t) => String(t?.period_ym || "").trim() === targetIsoMonth)
+            .sort((a, b) => (Number(a?.txn_index) || 0) - (Number(b?.txn_index) || 0))
+        : [];
+      if (normVatRec?.is_reconciled || normMonthTxns.length > 0) {
+        result.reconAvailable = true;
+      }
+
+      if (normMonthTxns.length > 0) {
+        for (const tx of normMonthTxns) {
+          const netAmount = Number(tx.net_amount ?? tx.gross_amount ?? 0);
+          if (!Number.isFinite(netAmount) || Math.abs(netAmount) < 1) continue;
+          const rawSupplier = String(tx.supplier_desc || "").trim();
+          let payee = rawSupplier;
+          let description = "";
+          const parenIdx = rawSupplier.indexOf(" (");
+          if (parenIdx > 0 && rawSupplier.endsWith(")")) {
+            payee = rawSupplier.slice(0, parenIdx).trim();
+            description = rawSupplier.slice(parenIdx + 2, -1).trim();
+            if (/^no desc$/i.test(description)) description = "";
+          }
+          addCategorisedTx({
+            date: String(tx.txn_date || "").trim(),
+            payee: payee || "Supplier",
+            description,
+            category: String(tx.category || "Uncategorised").trim(),
+            netAmount,
+            netFormatted: formatGbpShort_(netAmount),
+            grossFormatted: formatGbpShort_(Number(tx.gross_amount ?? netAmount)),
+            isUnreconciled: Boolean(tx.is_unreconciled),
+          });
+        }
+      } else {
+        const row299Map =
+          inpBundle?.nbToFindRecord?.outgoings_rollups?.rows?.["299"] ||
+          inpBundle?.rollups?._outgoingsRollups?.rows?.["299"] ||
+          inpBundle?.nbRecord?.outgoings_rollups?.rows?.["299"] ||
+          null;
+        const rawCell =
+          targetColIdx !== -1
+            ? (
+                row299Map?.[String(targetColIdx)] ||
+                (outgGrid?.[299]?.[targetColIdx]) ||
+                ""
+              )
+            : "";
+        const rawJson = String(rawCell || "").trim();
+        if (rawJson.startsWith("[")) {
+          const parsedTx = JSON.parse(rawJson);
+          if (Array.isArray(parsedTx)) {
+            result.reconAvailable = true;
+            for (const tx of parsedTx) {
+              const netAmount = Number(tx.n ?? tx.g ?? 0);
+              if (!Number.isFinite(netAmount) || Math.abs(netAmount) < 1) continue;
+              const rawSupplier = String(tx.s || "").trim();
+              let payee = rawSupplier;
+              let description = "";
+              const parenIdx = rawSupplier.indexOf(" (");
+              if (parenIdx > 0 && rawSupplier.endsWith(")")) {
+                payee = rawSupplier.slice(0, parenIdx).trim();
+                description = rawSupplier.slice(parenIdx + 2, -1).trim();
+                if (/^no desc$/i.test(description)) description = "";
+              }
+              addCategorisedTx({
+                date: String(tx.d || "").trim(),
+                payee: payee || "Supplier",
+                description,
+                category: String(tx.c || "Uncategorised").trim(),
+                netAmount,
+                netFormatted: formatGbpShort_(netAmount),
+                grossFormatted: formatGbpShort_(Number(tx.g ?? netAmount)),
+                isUnreconciled: Boolean(tx.u)
+              });
             }
-            addCategorisedTx({
-              date: String(tx.d || "").trim(),
-              payee: payee || "Supplier",
-              description,
-              category: String(tx.c || "Uncategorised").trim(),
-              netAmount,
-              netFormatted: formatGbpShort_(netAmount),
-              grossFormatted: formatGbpShort_(Number(tx.g ?? netAmount)),
-              isUnreconciled: Boolean(tx.u)
-            });
           }
         }
       }

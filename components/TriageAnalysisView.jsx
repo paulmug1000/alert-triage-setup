@@ -57,16 +57,33 @@ export default function TriageAnalysisView({
   const [viewingExpenseDetails, setViewingExpenseDetails] = useState(null);
   const [isSavingPlacement, setIsSavingPlacement] = useState(false);
   const [outgoingsOptionPrompt, setOutgoingsOptionPrompt] = useState(null);
+  const [revenueMatchPromptModal, setRevenueMatchPromptModal] = useState(null);
   const [isCheckingCell, setIsCheckingCell] = useState(false);
   const [activeOptionIdx, setActiveOptionIdx] = useState(null);
   const [feedbackMessage, setFeedbackMessage] = useState("");
   const [splitDrafts, setSplitDrafts] = useState({});
 
   React.useEffect(() => {
-    if (!isAccepting && !isCheckingCell && !outgoingsOptionPrompt) {
+    setRevenueMatchPromptModal(null);
+  }, [currentClientAlertIndex]);
+
+  React.useEffect(() => {
+    if (!isAccepting && !isCheckingCell && !outgoingsOptionPrompt && !revenueMatchPromptModal) {
       setActiveOptionIdx(null);
     }
-  }, [isAccepting, isCheckingCell, outgoingsOptionPrompt, currentClientAlertIndex]);
+  }, [isAccepting, isCheckingCell, outgoingsOptionPrompt, revenueMatchPromptModal, currentClientAlertIndex]);
+
+  React.useEffect(() => {
+    if (!revenueMatchPromptModal || isAccepting) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setRevenueMatchPromptModal(null);
+        setActiveOptionIdx(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [revenueMatchPromptModal, isAccepting]);
 
   let clientInfo = (clientsWithFlags || []).find(c => c.clientName === selectedClient?.clientName);
   if (!clientInfo?.clientSheetId && !clientInfo?.masterSheetId) {
@@ -2432,8 +2449,12 @@ export default function TriageAnalysisView({
                                       } else { setScreen("alertSelection"); setCurrentClientAlertIndex(0); }
                                     } else {
                                       setActiveOptionIdx(idx);
+                                      const rmp = option.revenueMatchPrompt;
+                                      const hasRevenueDelta = rmp && Math.abs((Number(rmp.newJobRevenue) || 0) - (Number(rmp.currentJobRevenue) || 0)) > 0.01;
                                       if ((alert.type === "expense" || alert.sheetName === "DirComp") && option.matchType === "category" && option.outgoingsData) {
                                         handleOutgoingsOptionClick(option);
+                                      } else if (hasRevenueDelta) {
+                                        setRevenueMatchPromptModal({ option, idx, prompt: rmp });
                                       } else {
                                         acceptOption(option);
                                       }
@@ -3063,6 +3084,80 @@ export default function TriageAnalysisView({
                     style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
                   >
                     Replace
+                  </button>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* Full-revenue invoice amount update prompt */}
+        {revenueMatchPromptModal && (() => {
+          const { option, prompt } = revenueMatchPromptModal;
+          const curRev = Number(prompt?.currentJobRevenue) || 0;
+          const nextRev = Number(prompt?.newJobRevenue) || 0;
+          const oldAmt = Number(prompt?.currentInvoiceAmount ?? prompt?.oldAmount) || 0;
+          const newAmt = Number(prompt?.newInvoiceAmount ?? prompt?.newAmount) || 0;
+          const rechAmt = Number(prompt?.currentOfWhichRechgd) || 0;
+          const invRefRaw = String(prompt?.invoiceNo ?? prompt?.invoiceRef ?? "").replace(/^#/, "").trim();
+          const invRefLabel = invRefRaw ? ` #${invRefRaw}` : "";
+          const jobLabel = prompt?.jobName || "this job";
+          return (
+            <div style={{
+              position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.55)",
+              zIndex: 10002, display: "flex", alignItems: "center", justifyContent: "center", padding: "16px"
+            }}>
+              <div style={{
+                background: "#ffffff", borderRadius: "10px", maxWidth: "490px", width: "100%",
+                padding: "24px", boxShadow: "0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04)",
+                border: "1px solid #e2e8f0"
+              }}>
+                <h3 style={{ margin: "0 0 12px", fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
+                  Update job revenue to match?
+                </h3>
+                <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+                  Invoice{invRefLabel} currently makes up the full fee revenue of <strong>&ldquo;{jobLabel}&rdquo;</strong> (<strong>£{curRev.toFixed(2)}</strong>
+                  {rechAmt > 0 ? `, plus £${rechAmt.toFixed(2)} recharged` : ""}).<br />
+                  You are updating the invoice amount from <strong>£{oldAmt.toFixed(2)}</strong> to <strong>£{newAmt.toFixed(2)}</strong>
+                  {rechAmt > 0 ? <> (new fee portion: <strong>£{nextRev.toFixed(2)}</strong>)</> : null}.<br /><br />
+                  Would you like to update the job&apos;s revenue to <strong>£{nextRev.toFixed(2)}</strong> to match?
+                </p>
+                <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end", flexWrap: "wrap" }}>
+                  <button
+                    type="button"
+                    className="triage-btn"
+                    disabled={isAccepting}
+                    onClick={() => {
+                      setRevenueMatchPromptModal(null);
+                      setActiveOptionIdx(null);
+                    }}
+                    style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", color: "#475569" }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="triage-btn"
+                    disabled={isAccepting}
+                    onClick={() => {
+                      setRevenueMatchPromptModal(null);
+                      acceptOption(option, null, { keepJobRevenue: true, updateJobRevenue: false });
+                    }}
+                    style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#334155" }}
+                  >
+                    No, keep revenue at £{curRev.toFixed(2)}
+                  </button>
+                  <button
+                    type="button"
+                    className="triage-btn"
+                    disabled={isAccepting}
+                    onClick={() => {
+                      setRevenueMatchPromptModal(null);
+                      acceptOption(option, null, { updateJobRevenue: true, keepJobRevenue: false });
+                    }}
+                    style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                  >
+                    Yes, update revenue to £{nextRev.toFixed(2)}
                   </button>
                 </div>
               </div>

@@ -1175,6 +1175,8 @@ export function buildPureRelationalPhase9TenantFixture({
     ],
     pulse_job_expenses: [],
     pulse_retainer_periods: [],
+    pulse_vat_period_actuals: [],
+    pulse_outgoing_period_transactions: [],
     pulse_sheet_bridge_layout_map: [],
     pulse_client_tab_blueprints: [], // CRITICAL: zero blueprints!
     bank_recon_periods: [

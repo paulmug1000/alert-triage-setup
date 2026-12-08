@@ -345,6 +345,9 @@ export function resetOfflineHarness({
   if (globalThis._pulseMemoryCache?.clear) {
     globalThis._pulseMemoryCache.clear();
   }
+  if (typeof globalThis.__pulseInvalidateStage3SchemaStatus === "function") {
+    globalThis.__pulseInvalidateStage3SchemaStatus();
+  }
   return {
     supabase,
     rawSheets,

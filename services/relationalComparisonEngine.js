@@ -383,9 +383,9 @@ export function buildInvCompLeftRows({
 
   for (const rec of invRecords) {
     const rNum = Number(rec.sort_order ?? rec.sheet_row_num ?? 0) || 0;
-    if (rNum > 5289) continue; // matches r <= 5289 (sheet rows 2..5289)
+    if (rNum > 25000) continue;
     invAppRowLimitCount++;
-    if (invAppRowLimitCount > 5288) break;
+    if (invAppRowLimitCount > 25000) break;
     const srcRow = Array.isArray(rec.raw_row) ? rec.raw_row : [];
     if (srcRow.length === 0 || srcRow.every(isBlankCell)) continue;
     const getVal = (idx) => (idx >= 0 ? (srcRow[idx] ?? "") : "");
@@ -717,6 +717,12 @@ function buildDirSlotsFromEntityInputs_(entityInputs, vatRate) {
     const C =
       Object.prototype.hasOwnProperty.call(rawScalars, "2") ? (rawScalars["2"] ?? "") : (job.project_code ?? "");
     const extraFields = job.extra_fields && typeof job.extra_fields === "object" ? job.extra_fields : {};
+    const periodByOff = new Map();
+    for (const p of pj.periods || []) {
+      const pIdx = Number(p?.period_index);
+      const off = pj.periodBaseOffByIdx?.has(pIdx) ? pj.periodBaseOffByIdx.get(pIdx) : (Number.isInteger(pIdx) ? pIdx + 1 : null);
+      if (Number.isInteger(off) && off > 0 && !periodByOff.has(off)) periodByOff.set(off, p);
+    }
     const sortedExpMeta = [...(pj.mappedExpMeta || [])].sort(
       (a, b) =>
         (Number(a.rowOffset) || 0) - (Number(b.rowOffset) || 0) ||
@@ -727,9 +733,10 @@ function buildDirSlotsFromEntityInputs_(entityInputs, vatRate) {
       const amt = resolveEntityExpRawAmount_(exp);
       if (amt === null) continue;
       const ro = Number(m.rowOffset) || 0;
-      const A = ro > 0 ? (extraFields[`${ro}:0`] ?? "") : parentA;
-      const B = ro > 0 ? (extraFields[`${ro}:1`] ?? "") : parentB;
-      const rowC = ro > 0 ? (extraFields[`${ro}:2`] ?? "") : C;
+      const matchedPeriod = ro > 0 ? periodByOff.get(ro) || null : null;
+      const A = ro > 0 ? (extraFields[`${ro}:0`] ?? matchedPeriod?.customer_name ?? parentA) : parentA;
+      const B = ro > 0 ? (extraFields[`${ro}:1`] ?? matchedPeriod?.job_name ?? parentB) : parentB;
+      const rowC = ro > 0 ? (extraFields[`${ro}:2`] ?? C) : C;
       const rawCells = Array.isArray(exp.raw_cells) ? exp.raw_cells : [];
       const vatStr = rawCells.length > 2 ? (rawCells[2] ?? "") : (exp.vat_applicable ?? "");
       const expVatYes = gsEq(vatStr, "Yes");
@@ -1230,7 +1237,7 @@ export function evaluateRelationalInvDomain({
     const rightHeaderRow = (invCompSeed[4] || []).slice(45, 56);
     const rightColMap = rightHeaderRow.map((h) => matchInRow0(h, byHeaders));
 
-    for (let i = 0; i < invDashSortedObjs.length && i < 3003; i++) {
+    for (let i = 0; i < invDashSortedObjs.length && i < 25000; i++) {
       const obj = invDashSortedObjs[i];
       const ceDate = toSerialOrNull(obj.cells[6]);
       if (ceDate === null) continue;
@@ -1738,7 +1745,7 @@ export function evaluateRelationalDirDomain({
     slot2 = dirSlots.slot2;
     slot3 = dirSlots.slot3;
   } else if (Array.isArray(confCalcsGrid)) {
-    for (let r = 1; r < confCalcsGrid.length && r < 5000; r++) {
+    for (let r = 1; r < confCalcsGrid.length && r < 25000; r++) {
       const row = confCalcsGrid[r];
       if (!Array.isArray(row)) continue;
       const A = row[0] ?? "";
@@ -2046,7 +2053,7 @@ export function evaluateRelationalDirDomain({
   const unpaidPulseBillAppIds = new Set();
   let hasPreStartConfirmedSlot = false;
 
-  for (let i = 0; i < gwObjs.length && i < 1007; i++) {
+  for (let i = 0; i < gwObjs.length && i < 25000; i++) {
     const obj = gwObjs[i];
     const row = obj.cells;
     const hcDate = toSerialOrNull(row[6]); // HC = Rec date (col idx 6 in GW..HJ)
@@ -2084,7 +2091,7 @@ export function evaluateRelationalDirDomain({
   const leftColMap = leftHeaders.map((h) => matchInRow0(h, caHeaders));
 
   const leftBaseObjs = [];
-  for (let i = 0; i < jnlSortedObjs.length && i < 997; i++) {
+  for (let i = 0; i < jnlSortedObjs.length && i < 25000; i++) {
     const obj = jnlSortedObjs[i];
     const caDate = toSerialOrNull(obj.cells[0]);
     if (caDate === null) continue;
@@ -2464,10 +2471,13 @@ export function evaluateRelationalCrmDomain({
   const currMonthStart = eomonthSerial(today, -1) + 1;
   let l2Count = 0;
   if (Array.isArray(entityInputs?.pipelineJobs) && useEntityCrm) {
-    const pList = [...entityInputs.pipelineJobs].sort(
-      (a, b) => (Number(a.sheet_row_num) || Number(a.sort_order) || 0) - (Number(b.sheet_row_num) || Number(b.sort_order) || 0)
-    );
-    for (let idx = 0; idx < pList.length && idx < 1000; idx++) {
+    const pList = [...entityInputs.pipelineJobs].sort((a, b) => {
+      const ra = a.sheet_row_num != null ? Number(a.sheet_row_num) : Number.POSITIVE_INFINITY;
+      const rb = b.sheet_row_num != null ? Number(b.sheet_row_num) : Number.POSITIVE_INFINITY;
+      if (ra !== rb) return ra - rb;
+      return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
+    });
+    for (let idx = 0; idx < pList.length && idx < 25000; idx++) {
       const j = pList[idx];
       const alStart = parseDateToExcelSerial(j?.start_date);
       const anLike =
@@ -2480,7 +2490,7 @@ export function evaluateRelationalCrmDomain({
       }
     }
   } else if (Array.isArray(pipeCalcsGrid)) {
-    for (let r = 1; r < pipeCalcsGrid.length && r < 1001; r++) {
+    for (let r = 1; r < pipeCalcsGrid.length && r < 25000; r++) {
       const row = pipeCalcsGrid[r];
       if (!Array.isArray(row)) continue;
       const alStart = toSerialOrNull(row[37]);
@@ -2865,7 +2875,7 @@ export function evaluateRelationalCrmDomain({
 
   // 1. A6:M from CA4:CM2003
   const aBaseObjs = [];
-  for (let i = 0; i < caObjs.length && i < 2000; i++) {
+  for (let i = 0; i < caObjs.length && i < 25000; i++) {
     const o = caObjs[i];
     const slice = o.cells.slice(0, 13);
     if (slice.every(isBlankCell)) continue;

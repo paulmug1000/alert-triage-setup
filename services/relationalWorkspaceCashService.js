@@ -25,6 +25,7 @@ import {
   colIdxToLetter_,
   getLiveClientTabGrid_,
   isDirectRelationalWriteEnabled,
+  mergePreservedOutOfWindowYmMap_,
   parseHeaderYearMonth_,
   parseMonthlyHeaderColMap_,
   parseNullableNumeric_,
@@ -294,14 +295,37 @@ export async function saveNBToFindMonthlyValuesDirect({
     return warningResponse;
   }
 
+  const outOfWinNbYmMaps = {
+    3: existing.ym_manual_revenue_targets && typeof existing.ym_manual_revenue_targets === "object" ? { ...existing.ym_manual_revenue_targets } : {},
+    5: existing.ym_manual_direct_costs && typeof existing.ym_manual_direct_costs === "object" ? { ...existing.ym_manual_direct_costs } : {},
+    10: existing.ym_total_income_targets && typeof existing.ym_total_income_targets === "object" ? { ...existing.ym_total_income_targets } : {},
+    25: existing.ym_use_nb_flags && typeof existing.ym_use_nb_flags === "object" ? { ...existing.ym_use_nb_flags } : {},
+  };
+  const outOfWinFieldFormulas = existing.field_formulas && typeof existing.field_formulas === "object" ? { ...existing.field_formulas } : {};
+  const outOfWinFieldNotes = existing.field_notes && typeof existing.field_notes === "object" ? { ...existing.field_notes } : {};
+
   if (monthlyValues && typeof monthlyValues === "object") {
     for (const [colOrYm, val] of Object.entries(monthlyValues)) {
       const colIdx = resolveMonthlyColIdx_(colOrYm, nbtfYmToCol);
-      if (Number.isNaN(colIdx) || !NBTF_MONTHLY_COL_SET.has(colIdx)) continue;
       const cleanVal =
         rowNum === 25
           ? (String(val ?? "").trim().toLowerCase() === "no" ? "No" : "Yes")
           : sanitizeFormulaInput(String(val ?? "").trim());
+      if (Number.isNaN(colIdx) || !NBTF_MONTHLY_COL_SET.has(colIdx)) {
+        const cleanYm = String(colOrYm || "").trim();
+        if (/^\d{4}-\d{2}$/.test(cleanYm) && !nbtfYmToCol.has(cleanYm)) {
+          const tmpObj = {};
+          const tmpF = {};
+          const res = applyNormalizedCellWrite_(tmpObj, tmpF, cleanYm, "NBtoFind", r0, 0, cleanVal);
+          if (res.value === "" && !res.formula) delete outOfWinNbYmMaps[rowNum][cleanYm];
+          else outOfWinNbYmMaps[rowNum][cleanYm] = res.value;
+          const semPrefix = rowNum === 3 ? "manual_revenue_targets" : rowNum === 5 ? "manual_direct_costs" : rowNum === 10 ? "total_income_targets" : "use_nb_flags";
+          if (res.formula) outOfWinFieldFormulas[`${semPrefix}:ym:${cleanYm}`] = res.formula;
+          else delete outOfWinFieldFormulas[`${semPrefix}:ym:${cleanYm}`];
+          updated++;
+        }
+        continue;
+      }
       const res = applyNormalizedCellWrite_(rawCells, customFormulas, `${r0}:${colIdx}`, "NBtoFind", r0, colIdx, cleanVal);
       const targetMonthlyObj =
         rowNum === 3 ? revTargets : rowNum === 5 ? manualDc : rowNum === 10 ? incTargets : useNbFlags;
@@ -314,8 +338,17 @@ export async function saveNBToFindMonthlyValuesDirect({
   if (cellNotes && typeof cellNotes === "object") {
     for (const [colOrYm, noteVal] of Object.entries(cellNotes)) {
       const colIdx = resolveMonthlyColIdx_(colOrYm, nbtfYmToCol);
-      if (Number.isNaN(colIdx) || !NBTF_MONTHLY_COL_SET.has(colIdx)) continue;
       const cleanNote = String(noteVal ?? "");
+      if (Number.isNaN(colIdx) || !NBTF_MONTHLY_COL_SET.has(colIdx)) {
+        const cleanYm = String(colOrYm || "").trim();
+        if (/^\d{4}-\d{2}$/.test(cleanYm) && !nbtfYmToCol.has(cleanYm)) {
+          const semPrefix = rowNum === 3 ? "manual_revenue_targets" : rowNum === 5 ? "manual_direct_costs" : rowNum === 10 ? "total_income_targets" : "use_nb_flags";
+          if (cleanNote) outOfWinFieldNotes[`${semPrefix}:ym:${cleanYm}`] = cleanNote;
+          else delete outOfWinFieldNotes[`${semPrefix}:ym:${cleanYm}`];
+          notesUpdated++;
+        }
+        continue;
+      }
       if (cleanNote) notesMap[`${r0}:${colIdx}`] = cleanNote;
       else delete notesMap[`${r0}:${colIdx}`];
       notesUpdated++;
@@ -331,8 +364,8 @@ export async function saveNBToFindMonthlyValuesDirect({
     record: {
       custom_formulas: customFormulas,
       cell_notes: notesMap,
-      field_formulas: existing.field_formulas,
-      field_notes: existing.field_notes,
+      field_formulas: outOfWinFieldFormulas,
+      field_notes: outOfWinFieldNotes,
     },
     tabName: "NBtoFind",
     colToYm: nbtfColToYm,
@@ -345,10 +378,10 @@ export async function saveNBToFindMonthlyValuesDirect({
       manual_direct_costs: manualDc,
       total_income_targets: incTargets,
       use_nb_flags: useNbFlags,
-      ym_manual_revenue_targets: convertColMapToYmMap(revTargets, nbtfColToYm),
-      ym_manual_direct_costs: convertColMapToYmMap(manualDc, nbtfColToYm),
-      ym_total_income_targets: convertColMapToYmMap(incTargets, nbtfColToYm),
-      ym_use_nb_flags: convertColMapToYmMap(useNbFlags, nbtfColToYm),
+      ym_manual_revenue_targets: mergePreservedOutOfWindowYmMap_(outOfWinNbYmMaps[3], convertColMapToYmMap(revTargets, nbtfColToYm), nbtfYmToCol),
+      ym_manual_direct_costs: mergePreservedOutOfWindowYmMap_(outOfWinNbYmMaps[5], convertColMapToYmMap(manualDc, nbtfColToYm), nbtfYmToCol),
+      ym_total_income_targets: mergePreservedOutOfWindowYmMap_(outOfWinNbYmMaps[10], convertColMapToYmMap(incTargets, nbtfColToYm), nbtfYmToCol),
+      ym_use_nb_flags: mergePreservedOutOfWindowYmMap_(outOfWinNbYmMaps[25], convertColMapToYmMap(useNbFlags, nbtfColToYm), nbtfYmToCol),
       raw_cells: rawCells,
       custom_formulas: customFormulas,
       cell_notes: notesMap,
@@ -603,9 +636,9 @@ export async function saveCashBatchDirect({
   const cashVGrid = Array.isArray(bpResp?.data?.values_grid) ? bpResp.data.values_grid : [];
   const headerRow = Array.isArray(cashVGrid[0]) ? cashVGrid[0] : [];
   const headerColMap = parseMonthlyHeaderColMap_(headerRow);
-  const tkiCal = tkiCash?.fyCalendar || (tkiCash?.fy_start_date ? computeFyCalendar(tkiCash.fy_start_date) : null);
+  const tkiCal = tkiCash?.fyCalendar || (tkiCash?.fy_start_date ? computeFyCalendar(tkiCash.fy_start_date, { forwardYearsAfterCurrent: 6 }) : null);
   if (headerColMap.byMonthKey.size === 0 && tkiCal?.months?.length) {
-    for (let i = 0; i < tkiCal.months.length && i < 36; i++) {
+    for (let i = 0; i < tkiCal.months.length && i < 240; i++) {
       if (tkiCal.months[i]?.ym) headerColMap.byMonthKey.set(tkiCal.months[i].ym, 1 + i);
     }
   }
@@ -666,7 +699,7 @@ export async function saveCashBatchDirect({
   const validValues = [];
   for (const up of updates || []) {
     const { rowNum, colIdx } = resolveCashTarget(up, 500);
-    if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 500 || !Number.isInteger(colIdx) || colIdx < 0 || colIdx > 100) {
+    if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 500 || !Number.isInteger(colIdx) || colIdx < 0 || colIdx > 240) {
       continue;
     }
     if (!isCashCellEditable(rowNum, colIdx)) continue;
@@ -686,7 +719,7 @@ export async function saveCashBatchDirect({
   const validNotes = [];
   for (const cn of cellNotes || []) {
     const { rowNum, colIdx } = resolveCashTarget(cn, 500);
-    if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 500 || !Number.isInteger(colIdx) || colIdx < 1 || colIdx > 36) {
+    if (!Number.isInteger(rowNum) || rowNum < 1 || rowNum > 500 || !Number.isInteger(colIdx) || colIdx < 1 || colIdx > 240) {
       continue;
     }
     validNotes.push({ rowNum, colIdx, note: String(cn?.note ?? "") });

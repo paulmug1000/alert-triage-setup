@@ -29,6 +29,7 @@ import {
   hydrateEntityFormulasAndNotes_,
   isDirectRelationalWriteEnabled,
   loadClientYmLookups_,
+  mergePreservedOutOfWindowYmMap_,
   OUTGOINGS_MONTHLY_COL_SET,
   parseDeliveryFraction_,
   parseHeaderYearMonth_,
@@ -151,17 +152,20 @@ function mergeBudgetFieldFormulas_(row, ymToCol) {
  */
 export function planZeroBudgetCategoryWrites_({ existingRows = [], categories = [], ymToCol = null }) {
   const byRow = new Map();
-  const existingCategoryRowMap = new Map();
+  const existingCategoryByKey = new Map();
   let lastPopulatedSheetRow = 149;
+  let maxSortOrder = 250;
 
   for (const row of existingRows || []) {
+    const so = Number(row?.sort_order) || 0;
+    if (so > maxSortOrder) maxSortOrder = so;
+    const catName = String(row?.name ?? row?.raw_scalars?.["0"] ?? "").trim();
+    if (catName && !existingCategoryByKey.has(catName.toLowerCase())) {
+      existingCategoryByKey.set(catName.toLowerCase(), row);
+    }
     const sRow = Number(row?.sheet_row_num);
     if (!Number.isInteger(sRow) || sRow < 150 || sRow > 250) continue;
     byRow.set(sRow, row);
-    const catName = String(row.name ?? row.raw_scalars?.["0"] ?? "").trim();
-    if (catName && !existingCategoryRowMap.has(catName.toLowerCase())) {
-      existingCategoryRowMap.set(catName.toLowerCase(), sRow);
-    }
     const mv = resolveSemanticMonthlyColMap_(row, "monthly_ym_values", "monthly_values", ymToCol);
     const cf = mergeBudgetFieldFormulas_(row, ymToCol);
     const hasMonthData = MONTHLY_48_COLS.some((cIdx) => {
@@ -176,24 +180,23 @@ export function planZeroBudgetCategoryWrites_({ existingRows = [], categories = 
   }
 
   let nextTargetRow = lastPopulatedSheetRow + 1;
+  let nextOverflowSort = maxSortOrder + 1;
   const ops = [];
   const addedRowsInfo = [];
 
   for (const rawCat of categories || []) {
     const catName = String(rawCat || "").trim();
     if (!catName) continue;
-    const existingRowNum = existingCategoryRowMap.get(catName.toLowerCase());
-    if (!existingRowNum) {
-      if (nextTargetRow > 250) {
-        return { error: "The budget category list is full — no blank slots remain.", ops: [], addedRowsInfo: [] };
-      }
-      const targetRow = nextTargetRow++;
-      ops.push({ mode: "insert", sheetRow: targetRow, category: catName, fillCols: [...MONTHLY_48_COLS] });
+    const matchedRow = existingCategoryByKey.get(catName.toLowerCase()) || null;
+    if (!matchedRow) {
+      const targetRow = nextTargetRow <= 250 ? nextTargetRow++ : null;
+      const sortOrder = targetRow !== null ? targetRow : nextOverflowSort++;
+      ops.push({ mode: "insert", sheetRow: targetRow, sortOrder, category: catName, fillCols: [...MONTHLY_48_COLS] });
       addedRowsInfo.push({ category: catName, sheetRow: targetRow, mode: "inserted_after_all" });
     } else {
-      const row = byRow.get(existingRowNum) || {};
-      const mv = resolveSemanticMonthlyColMap_(row, "monthly_ym_values", "monthly_values", ymToCol);
-      const cf = mergeBudgetFieldFormulas_(row, ymToCol);
+      const existingRowNum = matchedRow.sheet_row_num != null ? Number(matchedRow.sheet_row_num) : null;
+      const mv = resolveSemanticMonthlyColMap_(matchedRow, "monthly_ym_values", "monthly_values", ymToCol);
+      const cf = mergeBudgetFieldFormulas_(matchedRow, ymToCol);
       const fillCols = [];
       for (const cIdx of MONTHLY_48_COLS) {
         const k = String(cIdx);
@@ -203,7 +206,7 @@ export function planZeroBudgetCategoryWrites_({ existingRows = [], categories = 
           fillCols.push(cIdx);
         }
       }
-      ops.push({ mode: "fill_blank", sheetRow: existingRowNum, category: catName, existingRow: row, fillCols });
+      ops.push({ mode: "fill_blank", sheetRow: existingRowNum, category: catName, existingRow: matchedRow, fillCols });
       addedRowsInfo.push({ category: catName, sheetRow: existingRowNum, mode: "filled_existing_blank_months" });
     }
   }
@@ -507,7 +510,11 @@ export async function updateViewCellDirect({
         ...updatePatch,
         raw_scalars: rawScalars,
         monthly_amounts: monthlyAmounts,
-        monthly_ym_amounts: convertColMapToYmMap(monthlyAmounts, ymLookups.Outgoings.colToYm),
+        monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(
+          existing.monthly_ym_amounts,
+          convertColMapToYmMap(monthlyAmounts, ymLookups.Outgoings.colToYm),
+          ymLookups.Outgoings.ymToCol
+        ),
         custom_formulas: customFormulas,
         cell_notes: cellNotes,
         field_formulas: split.fieldFormulas,
@@ -668,7 +675,11 @@ export async function updateViewCellDirect({
         ...updatePatch,
         raw_scalars: rawScalars,
         monthly_values: monthlyValues,
-        monthly_ym_values: convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+        monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+          existing.monthly_ym_values,
+          convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+          ymLookups.Budget.ymToCol
+        ),
         custom_formulas: customFormulas,
         cell_notes: cellNotes,
         field_formulas: split.fieldFormulas,
@@ -836,7 +847,11 @@ export async function spreadViewRowDirect({
     .from("pulse_budget_items")
     .update({
       monthly_values: monthlyValues,
-      monthly_ym_values: convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+      monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+        existing.monthly_ym_values,
+        convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+        ymLookups.Budget.ymToCol
+      ),
       custom_formulas: customFormulas,
       cell_notes: cellNotes,
       field_formulas: split.fieldFormulas,
@@ -1568,8 +1583,7 @@ export async function addZeroBudgetCategoriesDirect({
       .from("pulse_budget_items")
       .select("*")
       .eq("client_id", sbCtx.clientId)
-      .gte("sheet_row_num", 150)
-      .lte("sheet_row_num", 250)
+      .or("and(sheet_row_num.gte.150,sheet_row_num.lte.250),and(section.eq.expense,sheet_row_num.is.null)")
       .order("sheet_row_num", { ascending: true }),
   ]);
   if (qErr) throw new Error(`Failed loading Budget category rows: ${qErr.message}`);
@@ -1589,12 +1603,13 @@ export async function addZeroBudgetCategoriesDirect({
       for (const cIdx of op.fillCols) monthlyValues[String(cIdx)] = 0;
       const rawScalars = { "4": 0 };
       const customFormulas = {};
+      const r0Bud = op.sheetRow !== null && op.sheetRow !== undefined ? op.sheetRow - 1 : 149;
       applyNormalizedCellWrite_(
         rawScalars,
         customFormulas,
         "0",
         "Budget",
-        op.sheetRow - 1,
+        r0Bud,
         0,
         formatTextForSheetUserEntered(sanitizeFormulaInput(op.category)),
         { preserveFormulaEscape: true }
@@ -1612,8 +1627,8 @@ export async function addZeroBudgetCategoriesDirect({
         client_id: sbCtx.clientId,
         client_name: sbCtx.clientName,
         section: "expense",
-        sort_order: op.sheetRow,
-        sheet_row_num: op.sheetRow,
+        sort_order: op.sortOrder ?? op.sheetRow ?? 251,
+        sheet_row_num: op.sheetRow ?? null,
         name: cleanCategoryName,
         equiv_salary: 0,
         start_date: "",
@@ -1660,7 +1675,11 @@ export async function addZeroBudgetCategoriesDirect({
         .from("pulse_budget_items")
         .update({
           monthly_values: monthlyValues,
-          monthly_ym_values: convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+          monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+            op.existingRow.monthly_ym_values,
+            convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+            ymLookups.Budget.ymToCol
+          ),
           custom_formulas: customFormulas,
           field_formulas: splitExisting.fieldFormulas,
         })

@@ -4280,7 +4280,7 @@ export function evaluateVariableRetainerConversionEligibility({
  * @param {number} colIdx 0-based column index (0 = A, 1 = B, 9 = J, etc.)
  */
 export function isCashCellEditable(rowNum, colIdx) {
-  if (isNaN(colIdx) || colIdx < 1 || colIdx > 36) return false;
+  if (isNaN(colIdx) || colIdx < 1 || colIdx > 240) return false;
   if (rowNum === 4 && colIdx === 1) return true;
   if (rowNum === 8 && colIdx === 1) return true;
   if (rowNum === 12 && colIdx === 1) return true;

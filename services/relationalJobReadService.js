@@ -369,6 +369,9 @@ export function buildTypedJobReadRecordsFromBundle(
           ? periodBaseOffByIdx.get(pIdx)
           : Number(p.period_index || 0) + 1;
       if (p?.id && !periodIdByBaseOff.has(off)) periodIdByBaseOff.set(off, p.id);
+      if (bundle.relLookup?.retainerPeriodsByJobOffset && job.id && off > 0 && !bundle.relLookup.retainerPeriodsByJobOffset.has(`${job.id}:${off}`)) {
+        bundle.relLookup.retainerPeriodsByJobOffset.set(`${job.id}:${off}`, p);
+      }
       const span =
         Number.isInteger(pIdx) && periodSpanByIdx?.has(pIdx)
           ? Math.max(1, periodSpanByIdx.get(pIdx))
@@ -616,6 +619,7 @@ export function buildTypedJobReadRecordsFromBundle(
           offset: off,
           baseRow,
           relJob: job,
+          relPeriod: off > 0 && periodIdByBaseOff.has(off) ? periods.find((p) => p.id === periodIdByBaseOff.get(off)) || null : null,
           cells,
         };
         rowRecords.push(rec);
@@ -811,7 +815,7 @@ export function buildPortalJobsDirectFromBundle(
       return null;
     };
 
-    const relJob = relLookup?.jobsByTabAndRow?.get(`${tabName.toLowerCase()}:${rowNum}`) || null;
+    const relJob = rowsByNum?.get(rowNum)?.relJob || relLookup?.jobsByTabAndRow?.get(`${tabName.toLowerCase()}:${rowNum}`) || null;
     let parentHasInvoice = false;
     for (let s = 1; s <= 3; s++) {
       const inv = extractInv(cells, s);
@@ -1258,7 +1262,7 @@ function buildAssignmentJobsDirectFromBundle_(
 
     const vrMeta = parseVariableRetainerTag(getCellRawStr_(cells, 30));
     const isVarRet = String(getCellRawStr_(cells, 35) || "").toLowerCase().includes("retainer") && Boolean(vrMeta);
-    const relJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${parentRowNum}`) || null;
+    const relJob = rowsByNum?.get(parentRowNum)?.relJob || relLookup?.jobsByTabAndRow?.get(`confirmed:${parentRowNum}`) || null;
     const extLinks = (relJob?.id && extLinksMap?.byJobId?.[relJob.id]) || extLinksMap?.byTabRow?.[`Confirmed:${parentRowNum}`] || null;
     if (relJob) enrichWorkspaceJobRowsWithRelLookup_(jobRows, relJob, relLookup, parentRowNum);
     if (extLinks && jobRows[0]) jobRows[0].externalSheetLinks = extLinks;
@@ -1497,7 +1501,7 @@ export function buildAllClientJobsDirectFromBundle(
 
       const vrMeta = parseVariableRetainerTag(getCellRawStr_(cells, 30));
       const isVarRet = String(getCellRawStr_(cells, 35) || "").toLowerCase().includes("retainer") && Boolean(vrMeta);
-      const relJob = relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${parentRowNum}`) || null;
+      const relJob = rowsByNum?.get(parentRowNum)?.relJob || relLookup?.jobsByTabAndRow?.get(`${currentTab.toLowerCase()}:${parentRowNum}`) || null;
       const extLinks =
         (relJob?.id && extLinksMap?.byJobId?.[relJob.id]) ||
         extLinksMap?.byTabRow?.[`${currentTab}:${parentRowNum}`] ||
@@ -1697,7 +1701,7 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
     const rawEnd = getCellRawStr_(row, 38);
     const isNoEnd = isNoEndDateSentinel(rawEnd);
     const isCompleted = Boolean(!isNoEnd && endDateObj && endDateObj < todayStart);
-    const relJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${parentRowNum}`) || null;
+    const relJob = rowsByNum?.get(parentRowNum)?.relJob || relLookup?.jobsByTabAndRow?.get(`confirmed:${parentRowNum}`) || null;
     const jobPeriods = relJob?.id ? (relLookup?.retainerPeriodsByJobId?.get(relJob.id) || []) : [];
     const parentPeriod = relJob?.id
       ? (relLookup?.retainerPeriodsByJobOffset?.get(`${relJob.id}:1`) ||
@@ -1791,10 +1795,10 @@ export function buildRetainerJobsDirectFromBundle(relBundle) {
     const meta = latest?.vrMeta || {};
     const endDateObj = parseSheetDateStrict_(meta.endDate || "31-Dec-2050");
     const isCompleted = Boolean(!meta.noEndDate && endDateObj && endDateObj < todayStart);
-    const firstRelJob = first ? (relLookup?.jobsByTabAndRow?.get(`confirmed:${first.rowNum}`) || null) : null;
+    const firstRelJob = first ? (rowsByNum?.get(first.rowNum)?.relJob || relLookup?.jobsByTabAndRow?.get(`confirmed:${first.rowNum}`) || null) : null;
 
     const monthRows = group.months.map((m) => {
-      const mRelJob = relLookup?.jobsByTabAndRow?.get(`confirmed:${m.rowNum}`) || null;
+      const mRelJob = rowsByNum?.get(m.rowNum)?.relJob || relLookup?.jobsByTabAndRow?.get(`confirmed:${m.rowNum}`) || null;
       const baseData = buildRowData(m.rowNum, m.cells, true, mRelJob, m.rowNum);
       const extraExpSlots = [];
       for (const ov of m.overflowRows) {

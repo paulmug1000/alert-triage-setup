@@ -705,7 +705,15 @@ export async function setClientPhase8Mode(clientName, targetMode) {
 export function classifyFormulaForPhase8(rawFormula) {
   if (!isFormulaStr_(rawFormula)) return "none";
   const body = String(rawFormula).trim().slice(1).trim();
-  if (!body || /[A-Za-z_!$:]/.test(body)) return "sheet_coord";
+  if (!body) return "sheet_coord";
+  if (/@\{[^}]+\}/.test(body)) {
+    const substituted = body.replace(/@\{[A-Za-z0-9_.:-]+\}/g, "1");
+    if (!/[A-Za-z_!$:]/.test(substituted)) {
+      const evaluated = evaluateSafeArithmetic(`=${substituted}`);
+      if (typeof evaluated === "number" && Number.isFinite(evaluated)) return "semantic";
+    }
+  }
+  if (/[A-Za-z_!$:]/.test(body)) return "sheet_coord";
   const evaluated = evaluateSafeArithmetic(`=${body}`);
   return typeof evaluated === "number" && Number.isFinite(evaluated) ? "arithmetic" : "sheet_coord";
 }
@@ -766,7 +774,7 @@ export function splitEntityFormulasAndNotes({
       const colIdx = colon > 0 ? parseInt(k.slice(colon + 1), 10) : parseInt(k, 10);
       const cls = classifyFormulaForPhase8(v);
       const fieldName = rowOff === 0 ? JOB_COL_TO_FIELD.get(colIdx) : null;
-      if (cls === "arithmetic" && fieldName) {
+      if ((cls === "arithmetic" || cls === "semantic") && fieldName) {
         fieldFormulas[fieldName] = v;
       } else {
         sheetCellFormulas[k] = v;
@@ -794,7 +802,8 @@ export function splitEntityFormulasAndNotes({
       }
       const relIdx = parseInt(k, 10);
       const fieldName = fieldMap.get(relIdx);
-      if (classifyFormulaForPhase8(v) === "arithmetic" && fieldName) {
+      const invCls = classifyFormulaForPhase8(v);
+      if ((invCls === "arithmetic" || invCls === "semantic") && fieldName) {
         fieldFormulas[fieldName] = v;
       } else {
         sheetCellFormulas[k] = v;
@@ -834,7 +843,8 @@ export function splitEntityFormulasAndNotes({
       }
       const colIdx = parseInt(k, 10);
       const semKey = Number.isInteger(colIdx) ? mapColToSemanticField(colIdx) : null;
-      if (classifyFormulaForPhase8(v) === "arithmetic" && semKey) {
+      const inpCls = classifyFormulaForPhase8(v);
+      if ((inpCls === "arithmetic" || inpCls === "semantic") && semKey) {
         fieldFormulas[semKey] = v;
       } else {
         sheetCellFormulas[k] = v;

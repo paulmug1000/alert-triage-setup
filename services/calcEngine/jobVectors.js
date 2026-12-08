@@ -274,8 +274,8 @@ export function parseSplitTagMap(rawText) {
 export function normalizePlCode_(productLineRaw) {
   const s = String(productLineRaw ?? "").trim();
   if (!s) return "PL1";
-  const prefix = s.slice(0, 3).toUpperCase();
-  if (prefix === "PL1" || prefix === "PL2" || prefix === "PL3" || prefix === "PL4") return prefix;
+  const m = /^PL(1[0-5]|[1-9])(?:\b|[^0-9])/i.exec(s);
+  if (m) return `PL${m[1]}`;
   return s.slice(0, 3) || "PL1";
 }
 
@@ -461,6 +461,7 @@ export function computeJobVectors({
   tenantKeyInfo = {},
   tabType = "confirmed",
   asOfDate = null,
+  allowPipelineOverflow = false,
 } = {}) {
   const isPipeline = String(tabType || "confirmed").toLowerCase() === "pipeline";
   const todaySerial = asOfDate !== null && asOfDate !== undefined
@@ -626,8 +627,11 @@ export function computeJobVectors({
 
     const isPipelineOverflowItem_ = (row, sortedIdx) => {
       if (!isPipeline) return false;
+      // When bridge_mode = 'off' (allowPipelineOverflow), explicit 1:N Pipeline items stream beyond 3 slots;
+      // otherwise preserve verbatim Google Sheet PipeCalcs 3-slot parent row parity.
+      if (allowPipelineOverflow && !row?.is_placeholder) return false;
       const hasRo = row.row_offset !== null && row.row_offset !== undefined && row.row_offset !== "";
-      if (hasRo) return (Number(row.row_offset) || 0) > 0;
+      if (hasRo) return (Number(row.row_offset) || 0) > 0 || (Number(row.slot_index) || 0) >= 3;
       return sortedIdx >= 3;
     };
 
@@ -1224,9 +1228,10 @@ export function computeCalcsRollups({
       }
     }
 
-    // PL1..PL4 Retainer & Project breakdowns (`IB..JH`)
+    // PL1..PL15 Retainer & Project breakdowns (sheet template reads PL1..PL4; analytics support PL1..PL15)
     const plBreakdowns = { confirmed: {}, pipeline: {} };
-    for (const pl of ["PL1", "PL2", "PL3", "PL4"]) {
+    for (let plIdx = 1; plIdx <= 15; plIdx++) {
+      const pl = `PL${plIdx}`;
       plBreakdowns.confirmed[pl] = computeConfirmedSplitSummaryForMonth_(
         confirmedVectors,
         mStart,

@@ -61,6 +61,7 @@ import {
   applyNormalizedCellWrite_,
   formatTableDateCellText_,
   getLiveClientTabGrid_,
+  isClientSheetBridgeOff,
   isDirectRelationalWriteEnabled,
   parseNullableLikelihood_,
   parseValidSheetRow_,
@@ -2871,9 +2872,28 @@ export async function addNewJobDirect({
   const childRowCount = Math.max(maxInvRowOffset, maxExpRowOffset, 0);
 
   const tabType = effectiveTab === "Pipeline" ? "pipeline" : "confirmed";
-  const allocatedRows = await allocateSheetRowsAtomic(sbCtx, tabType, 1 + childRowCount, 2, 5000);
+  const bridgeOff = isClientSheetBridgeOff(sbCtx);
+  let allocatedRows;
+  if (bridgeOff) {
+    allocatedRows = [2];
+  } else {
+    allocatedRows = await allocateSheetRowsAtomic(sbCtx, tabType, 1 + childRowCount, 2, 50000);
+  }
   const targetRow = allocatedRows[0];
   const r0Parent = targetRow - 1;
+  let dbSheetRowNum = bridgeOff ? null : targetRow;
+  let nextSortOrder = targetRow;
+  if (bridgeOff) {
+    const { data: maxSortRec } = await supabase
+      .from("pulse_jobs")
+      .select("sort_order")
+      .eq("client_id", sbCtx.clientId)
+      .eq("tab_type", tabType)
+      .order("sort_order", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    nextSortOrder = (Number(maxSortRec?.sort_order) || 0) + 1;
+  }
 
   const formattedClient = sanitizeFormulaInput(jobData.client || "");
   const formattedJobName = sanitizeFormulaInput(jobData.jobName || "");
@@ -3007,8 +3027,8 @@ export async function addNewJobDirect({
     tab_type: tabType,
     retainer_series_id: null,
     retainer_period_ym: "",
-    sort_order: targetRow,
-    sheet_row_num: targetRow,
+    sort_order: nextSortOrder,
+    sheet_row_num: dbSheetRowNum,
     sheet_child_row_count: childRowCount,
     customer_name: String(jobData.client || "").trim(),
     job_name: String(jobData.jobName || "").trim(),

@@ -121,6 +121,7 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
       const parentJobLower = String(parentRowArr[1] || "").trim().toLowerCase();
       let otherRealInvoicesCount = 0;
       let otherSlotsRechargedNum = 0;
+      let otherNonAutoInvoiceTotal = 0;
 
       for (let pi = parentRi; pi < invConfirmedRows.length; pi++) {
         const cr = invConfirmedRows[pi] || [];
@@ -135,14 +136,17 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
         }
 
         const crRefs = [
-          { ref: String(cr[42] || "").trim(), rech: parseAmt(cr[46]), rNum: pi + 1, sNum: 1 },
-          { ref: String(cr[49] || "").trim(), rech: parseAmt(cr[53]), rNum: pi + 1, sNum: 2 },
-          { ref: String(cr[56] || "").trim(), rech: parseAmt(cr[60]), rNum: pi + 1, sNum: 3 },
+          { ref: String(cr[42] || "").trim(), amt: parseAmt(cr[41]), rech: parseAmt(cr[46]), rNum: pi + 1, sNum: 1 },
+          { ref: String(cr[49] || "").trim(), amt: parseAmt(cr[48]), rech: parseAmt(cr[53]), rNum: pi + 1, sNum: 2 },
+          { ref: String(cr[56] || "").trim(), amt: parseAmt(cr[55]), rech: parseAmt(cr[60]), rNum: pi + 1, sNum: 3 },
         ];
         for (const item of crRefs) {
           if (item.rNum === rowNum && item.sNum === sd.slotNum) continue;
           if (!isAutoInvoicePlaceholderRef_(item.ref) && item.rech > 0) {
             otherSlotsRechargedNum = round2(otherSlotsRechargedNum + item.rech);
+          }
+          if (!isAutoInvoicePlaceholderRef_(item.ref) && (Math.abs(item.amt) >= 0.005 || isRealRef(item.ref))) {
+            otherNonAutoInvoiceTotal = round2(otherNonAutoInvoiceTotal + item.amt);
           }
           if (isRealRef(item.ref) && item.ref.replace(/^#/, "").toLowerCase() !== normTarget) {
             otherRealInvoicesCount++;
@@ -153,9 +157,12 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
       const effectiveJobName = String(r[1] || parentRowArr[1] || "").trim();
       const effectiveClientName = String(r[0] || parentRowArr[0] || "").trim();
       const projectCode = String(r[2] || parentRowArr[2] || "").trim();
+      const isJobCosting = isJobCostingStyle({ headers: invConfirmedRows[0] || [] });
+      const isFixedRetainer = Boolean(isFixedScheduleRetainer(parentRowArr));
+      const isVariableRetainer = Boolean(isVariableRetainerRow(parentRowArr));
       const isRetainer = Boolean(
-        isFixedScheduleRetainer(parentRowArr) ||
-        isVariableRetainerRow(parentRowArr) ||
+        isFixedRetainer ||
+        isVariableRetainer ||
         /retainer/i.test(String(parentRowArr[35] || ""))
       );
       const jobVATYes = String(r[34] || parentRowArr[34] || "").trim().toLowerCase() === "yes";
@@ -163,7 +170,8 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
       const ofWhichRechgdNum = Math.max(0, round2(parseAmt(r[sd.rechIdx])));
       const costMonth = String(r[sd.cmIdx] || "").trim();
       const jobRechargedNum = Math.max(0, round2(parseAmt(parentRowArr[17])));
-      const jobRevenueNum = round2(parseAmt(parentRowArr[32]));
+      const rawRev32 = parseAmt(parentRowArr[32]);
+      const jobRevenueNum = round2(isJobCosting && rawRev32 === 0 ? parseAmt(parentRowArr[8]) : rawRev32);
       const vatAmount = jobVATYes ? round2(slotAmtNum * vatRate) : 0;
       const grossAmount = round2(slotAmtNum + vatAmount);
       const sentDate = String(r[sd.sentIdx] || "").trim();
@@ -180,8 +188,12 @@ export function scanLiveConfirmedMatchesForInvoice_(invConfirmedRows, invoiceNo,
         clientName: effectiveClientName,
         projectCode,
         isRetainer,
+        isFixedRetainer,
+        isVariableRetainer,
+        isJobCosting,
         jobVATYes,
         isOnlyInvoiceOnJob: otherRealInvoicesCount === 0,
+        otherNonAutoInvoiceTotal,
         otherSlotsRechargedNum,
         slotCols:
           sd.slotNum === 1
@@ -750,6 +762,58 @@ export function analyzeRechargedExpenseDiscrepancy_({
 }
 
 /**
+ * Pure helper: determines whether updating an invoice amount on an alert should prompt
+ * the user to also update the job's fee revenue to match (when this single invoice
+ * currently makes up 100% of the job's fee revenue).
+ */
+export function buildInvoiceRevenueMatchPrompt_({
+  updatesInvoiceAmount = false,
+  isFixedRetainer = false,
+  isVariableRetainer = false,
+  isOnlyInvoiceOnJob = false,
+  otherNonAutoInvoiceTotal = 0,
+  invoiceNo = "",
+  jobName = "",
+  clientName = "",
+  parentRowNum = null,
+  currentInvoiceAmount = 0,
+  newInvoiceAmount = 0,
+  currentOfWhichRechgd = 0,
+  currentJobRevenue = 0,
+  isJobCosting = false,
+} = {}) {
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  if (!updatesInvoiceAmount || isFixedRetainer || !isOnlyInvoiceOnJob) return null;
+  if (round2(otherNonAutoInvoiceTotal) > 0.01) return null;
+
+  const jobRev = round2(currentJobRevenue);
+  const curAmt = round2(currentInvoiceAmount);
+  const nextAmt = round2(newInvoiceAmount);
+  const rech = Math.max(0, round2(currentOfWhichRechgd));
+  if (!(jobRev > 0) || !(curAmt > 0)) return null;
+
+  const curFee = Math.max(0, round2(curAmt - rech));
+  if (Math.abs(curFee - jobRev) > 0.01) return null;
+
+  const nextFee = Math.max(0, round2(nextAmt - rech));
+  if (Math.abs(nextFee - jobRev) <= 0.01) return null;
+
+  return {
+    invoiceNo: String(invoiceNo || "").trim(),
+    jobName: String(jobName || "").trim(),
+    clientName: String(clientName || "").trim(),
+    parentRowNum: parentRowNum || null,
+    currentInvoiceAmount: curAmt,
+    newInvoiceAmount: nextAmt,
+    currentOfWhichRechgd: rech,
+    currentJobRevenue: jobRev,
+    newJobRevenue: nextFee,
+    isJobCosting: Boolean(isJobCosting),
+    isVariableRetainer: Boolean(isVariableRetainer),
+  };
+}
+
+/**
  * Formula preservation helpers moved to `services/relationalTriageService.js`
  * and re-exported at top of this module to eliminate duplicate logic.
  */
@@ -978,6 +1042,12 @@ export async function handleAnalyzeAlert(req, res, sheets) {
           const isDupInvoice = Boolean(alert.isDuplicateInvoice || String(alert.data?.flags?.[4] || "").trim() === "1" || (alert.spreadsheetItems && alert.spreadsheetItems.length > 1));
           if (isInvMismatch && (!opt.actionButtonText || String(opt.actionButtonText).includes("Mark as reviewed") || String(opt.actionButtonText).includes("Mark as resolved") || opt.matchType === "info")) return true;
           if (isInvMismatch && !isDupInvoice && (validCachedOptions.length < 2 || validCachedOptions.length > 3 || !validCachedOptions.some(o => o.matchType === "ignore"))) return true;
+          const isCachedAmtOption = isInvMismatch && !isDupInvoice && validCachedOptions.some(o =>
+            o?.matchType === "existing_job" &&
+            Array.isArray(o.recommendedActions) &&
+            o.recommendedActions.some(a => /\bwrite\s+[\d.,]+\s+to\s+(?:AP|AW|BD)\d+\b/i.test(String(a)))
+          );
+          if (isCachedAmtOption && !validCachedOptions.some(o => o?.revenueMatchChecked === true)) return true;
           const isCachedVatOption = isInvMismatch && !isDupInvoice && validCachedOptions.some(o =>
             /\bvat\b/i.test(String(o.title || "")) ||
             (Array.isArray(o.recommendedActions) && o.recommendedActions.some(a => /\bwrite\s+(?:yes|no)\s+to\s+AI\d+\b/i.test(String(a))))
@@ -3647,6 +3717,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
       let matchedSlot = null;
       let matchedRowNum = null; // 1-indexed sheet row
       let matchedParentRowNum = null;
+      let chosenMatchedMeta = null;
 
       if (liveMatchedJobs.length > 0) {
         let chosen = liveMatchedJobs[0];
@@ -3671,6 +3742,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
         matchedSlot = chosen.slotNum;
         matchedRowNum = chosen.rowNum;
         matchedParentRowNum = chosen.parentRowNum || chosen.rowNum;
+        chosenMatchedMeta = chosen;
       }
 
       // If not found by invoice number match in AQ/AX/BE, try finding via (updated) spreadsheetItems
@@ -3684,9 +3756,10 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           const rNum = parseInt(m[2], 10);
           if (rNum > 0 && rNum <= invConfirmedRows.length) {
             matchedRowNum = rNum;
-            matchedParentRowNum = rNum;
+            const grpFb = resolveInvoiceJobRowsForVat_(invConfirmedRows, rNum);
+            matchedParentRowNum = grpFb?.parentRowNum || rNum;
             matchedJob = invConfirmedRows[rNum - 1];
-            matchedParentJob = matchedJob;
+            matchedParentJob = grpFb?.parentRow || matchedJob;
             if (colLetter === "AP" || colLetter === "AQ") matchedSlot = 1;
             else if (colLetter === "AW" || colLetter === "AX") matchedSlot = 2;
             else if (colLetter === "BD" || colLetter === "BE") matchedSlot = 3;
@@ -3883,6 +3956,74 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           }
         }
 
+        const computeRevenueMatchPrompt = (updatesAmtFlag) => {
+          if (!updatesAmtFlag) return null;
+          if (chosenMatchedMeta) {
+            return buildInvoiceRevenueMatchPrompt_({
+              updatesInvoiceAmount: true,
+              isFixedRetainer: chosenMatchedMeta.isFixedRetainer,
+              isVariableRetainer: chosenMatchedMeta.isVariableRetainer,
+              isOnlyInvoiceOnJob: chosenMatchedMeta.isOnlyInvoiceOnJob,
+              otherNonAutoInvoiceTotal: chosenMatchedMeta.otherNonAutoInvoiceTotal,
+              invoiceNo,
+              jobName: chosenMatchedMeta.jobName || jobName,
+              clientName: chosenMatchedMeta.clientName || jobClient || invClient,
+              parentRowNum: chosenMatchedMeta.parentRowNum || matchedParentRowNum,
+              currentInvoiceAmount: curSlotAmt,
+              newInvoiceAmount: correctAmount,
+              currentOfWhichRechgd: chosenMatchedMeta.ofWhichRechgdNum,
+              currentJobRevenue: chosenMatchedMeta.jobRevenueNum,
+              isJobCosting: chosenMatchedMeta.isJobCosting,
+            });
+          }
+          const fbGroup = resolveInvoiceJobRowsForVat_(invConfirmedRows, matchedRowNum);
+          const pArr = fbGroup?.parentRow || matchedParentJob || matchedJob;
+          const isJcFb = isJobCostingStyle({ headers: invConfirmedRows[0] || [] });
+          const rawRev32 = parseAmt(pArr?.[32]);
+          const fbJobRev = isJcFb && rawRev32 === 0 ? parseAmt(pArr?.[8]) : rawRev32;
+          const fbRechIdx = matchedSlot === 1 ? 46 : matchedSlot === 2 ? 53 : 60;
+          const fbSlotRech = Math.max(0, parseAmt(matchedJob?.[fbRechIdx]));
+          let fbOtherRealCount = 0;
+          let fbOtherNonAutoTotal = 0;
+          const normInvTarget = String(invoiceNo || "").replace(/^#/, "").trim().toLowerCase();
+          for (const gRow of fbGroup?.groupRows || [{ rowNum: matchedRowNum, row: matchedJob }]) {
+            const gr = gRow.row || [];
+            for (const sDef of [
+              { sNum: 1, amtIdx: 41, refIdx: 42 },
+              { sNum: 2, amtIdx: 48, refIdx: 49 },
+              { sNum: 3, amtIdx: 55, refIdx: 56 },
+            ]) {
+              if (gRow.rowNum === matchedRowNum && sDef.sNum === matchedSlot) continue;
+              const sRef = String(gr[sDef.refIdx] || "").trim();
+              const sAmt = parseAmt(gr[sDef.amtIdx]);
+              if (!isAutoInvoicePlaceholderRef_(sRef) && (Math.abs(sAmt) >= 0.005 || (sRef && !isPlaceholderInvoice(sRef)))) {
+                fbOtherNonAutoTotal += sAmt;
+              }
+              if (sRef && !isPlaceholderInvoice(sRef) && sRef.replace(/^#/, "").toLowerCase() !== normInvTarget) {
+                fbOtherRealCount++;
+              }
+            }
+          }
+          return buildInvoiceRevenueMatchPrompt_({
+            updatesInvoiceAmount: true,
+            isFixedRetainer: isFixedScheduleRetainer(pArr),
+            isVariableRetainer: isVariableRetainerRow(pArr),
+            isOnlyInvoiceOnJob: fbOtherRealCount === 0,
+            otherNonAutoInvoiceTotal: fbOtherNonAutoTotal,
+            invoiceNo,
+            jobName: String(pArr?.[1] || jobName || "").trim(),
+            clientName: String(pArr?.[0] || jobClient || invClient || "").trim(),
+            parentRowNum: fbGroup?.parentRowNum || matchedParentRowNum,
+            currentInvoiceAmount: curSlotAmt,
+            newInvoiceAmount: correctAmount,
+            currentOfWhichRechgd: fbSlotRech,
+            currentJobRevenue: fbJobRev,
+            isJobCosting: isJcFb,
+          });
+        };
+
+        const vatOptionRevPrompt = computeRevenueMatchPrompt(nonVatMismatchNames.includes("amount"));
+
         const buildVatUpdateOption = ({ optionId, title, explanation, targetVatRows, vatScopeTag, reasonSuffix }) => {
           const targetVatStr = isVatScenarioA ? "Yes" : "No";
           const vatOnlyParts = [
@@ -3912,6 +4053,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             explanation,
             vatScopeChecked: true,
             vatScope: vatScopeTag,
+            revenueMatchChecked: true,
+            ...(vatOptionRevPrompt ? { revenueMatchPrompt: vatOptionRevPrompt } : {}),
             matchingDetails: {
               unmatchedJobSummary: {
                 clientName: summaryClient,
@@ -4015,6 +4158,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             options = [
               ...singleRechargedRes.options.map((rOpt, rIdx) => ({
                 optionId: rIdx + 1,
+                revenueMatchChecked: true,
                 ...(matchedJobUuid && !rOpt?.jobUuid ? { jobUuid: matchedJobUuid } : {}),
                 ...rOpt,
               })),
@@ -4037,6 +4181,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
           const writeActions = [...nonVatWriteActions];
           const mismatchNames = [...nonVatMismatchNames];
           const explanationParts = [...nonVatExplanationParts];
+          let fallbackAmtAdded = false;
 
           // Fallback if no specific fields identified but it's a data mismatch
           if (mismatchNames.length === 0) {
@@ -4044,6 +4189,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             if (correctAmount > 0) {
               explanationParts.push(`Amount: £${correctAmount.toFixed(2)}`);
               writeActions.push(`write ${correctAmount.toFixed(2)} to ${slotCols.amt}${matchedRowNum}`);
+              fallbackAmtAdded = true;
             }
             if (invSentDate) {
               explanationParts.push(`Sent date: "${invSentDate}"`);
@@ -4055,6 +4201,7 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
             }
           }
 
+          const stdRevenueMatchPrompt = computeRevenueMatchPrompt(nonVatMismatchNames.includes("amount") || fallbackAmtAdded);
           const isPureAmountUpdate = mismatchNames.length === 1 && mismatchNames[0] === "amount";
           options = [
             {
@@ -4067,6 +4214,8 @@ Return a JSON array of options with fields: optionId, title, matchType (job|cate
               jobRow: matchedRowNum,
               ...(matchedJobUuid ? { jobUuid: matchedJobUuid } : {}),
               jobName,
+              revenueMatchChecked: true,
+              ...(stdRevenueMatchPrompt ? { revenueMatchPrompt: stdRevenueMatchPrompt } : {}),
               explanation: `Accounting system shows: ${explanationParts.join("; ")}. Updating Pulse to match.`,
               matchingDetails: {
                 unmatchedJobSummary: {

@@ -1179,8 +1179,13 @@ test("Cat16.S4: year0SetupService, starterPlService & initialInvoicesService exe
   assert.ok(h.supabase.__getRows("pulse_outgoing_items").some((it) => it.name === "Freelance Dev Ltd"));
   assert.ok(h.supabase.__getRows("pulse_outgoing_items").some((it) => it.name === "Software Subscriptions"));
   assert.ok(h.supabase.__getRows("pulse_employees").some((e) => (e.employee_name || e.name) === "Alice Example"));
-  const nbfAfterPush = h.supabase.__getRows("pulse_nb_to_find")[0];
-  assert.equal(nbfAfterPush?.outgoings_rollups?.rows?.["261"]?.["6"], 40, "Non-Op Income Row 262 should be persisted in outgoings_rollups");
+  const nonOpRow262 = h.supabase
+    .__getRows("pulse_outgoing_items")
+    .find((it) => it.name === "Bank Interest Received" && it.section === "non_op_income");
+  assert.ok(nonOpRow262, "Non-Op Income Row 262 should be persisted in normalized pulse_outgoing_items");
+  assert.equal(nonOpRow262.sheet_row_num, 262);
+  assert.equal(nonOpRow262.monthly_amounts?.["6"], 40);
+  assert.equal(nonOpRow262.monthly_ym_amounts?.["2026-04"], 40);
 
   // 3. initialInvoicesService: createInitialRetainerJobs & createInitialProjectJobs
   const retRes = await createInitialRetainerJobs({

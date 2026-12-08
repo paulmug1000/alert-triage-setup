@@ -1330,7 +1330,11 @@ export function buildPhase8PlacedJobsList_({
     if (la !== null && lb !== null && la !== lb) return la - lb;
     if (la !== null && lb === null) return -1;
     if (la === null && lb !== null) return 1;
-    return (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
+    const soDiff = (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
+    if (soDiff !== 0) return soDiff;
+    const cDiff = String(a.created_at || "").localeCompare(String(b.created_at || ""));
+    if (cDiff !== 0) return cDiff;
+    return String(a.id || "").localeCompare(String(b.id || ""));
   });
 
   const placed = [];
@@ -3579,7 +3583,7 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
 
   const [jobs, invoices, expenses, series, retainerPeriods] = await Promise.all([
     fetchAllRowsForClient_(supabase, "pulse_jobs", ctx.clientId, {
-      selectCols: "id, tab_type, sheet_row_num, sheet_child_row_count, retainer_series_id, retainer_period_ym, customer_name, job_name, project_code, created_at, extra_fields",
+      selectCols: "id, tab_type, sort_order, sheet_row_num, sheet_child_row_count, retainer_series_id, retainer_period_ym, customer_name, job_name, project_code, created_at, extra_fields",
     }),
     fetchAllRowsForClient_(supabase, "pulse_job_invoices", ctx.clientId, {
       selectCols: "id, job_id, row_offset, slot_index, slot_order, retainer_period_id, accounting_invoice_id",
@@ -3598,14 +3602,17 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
   const jobsByTabAndRow = new Map();
   const jobsByUuid = new Map();
   for (const j of jobs) {
-    jobsByTabAndRow.set(`${j.tab_type}:${j.sheet_row_num}`, j);
+    const validRow = parseValidSheetRow_(j.sheet_row_num);
+    if (validRow !== null) jobsByTabAndRow.set(`${j.tab_type}:${validRow}`, j);
     jobsByUuid.set(j.id, j);
   }
 
   const invoicesByJobRowSlot = new Map();
   const invoicesByJobId = new Map();
   for (const inv of invoices) {
-    invoicesByJobRowSlot.set(`${inv.job_id}:${inv.row_offset}:${inv.slot_index}`, inv);
+    if (inv.row_offset != null && inv.slot_index != null) {
+      invoicesByJobRowSlot.set(`${inv.job_id}:${inv.row_offset}:${inv.slot_index}`, inv);
+    }
     if (!invoicesByJobId.has(inv.job_id)) invoicesByJobId.set(inv.job_id, []);
     invoicesByJobId.get(inv.job_id).push(inv);
   }
@@ -3613,7 +3620,9 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
   const expensesByJobRowSlot = new Map();
   const expensesByJobId = new Map();
   for (const exp of expenses) {
-    expensesByJobRowSlot.set(`${exp.job_id}:${exp.row_offset}:${exp.slot_index}`, exp);
+    if (exp.row_offset != null && exp.slot_index != null) {
+      expensesByJobRowSlot.set(`${exp.job_id}:${exp.row_offset}:${exp.slot_index}`, exp);
+    }
     if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
     expensesByJobId.get(exp.job_id).push(exp);
   }
@@ -4395,18 +4404,33 @@ export async function preloadClientRelationalJobsBundle(
   const pipelineJobs = [];
 
   for (const j of jobs) {
-    jobsByTabAndRow.set(`${j.tab_type}:${j.sheet_row_num}`, j);
+    const validRow = parseValidSheetRow_(j.sheet_row_num);
+    if (validRow !== null) jobsByTabAndRow.set(`${j.tab_type}:${validRow}`, j);
     jobsByUuid.set(j.id, j);
     if (j.tab_type === "pipeline") pipelineJobs.push(j);
     else confirmedJobs.push(j);
   }
-  confirmedJobs.sort((a, b) => (a.sheet_row_num || 0) - (b.sheet_row_num || 0));
-  pipelineJobs.sort((a, b) => (a.sheet_row_num || 0) - (b.sheet_row_num || 0));
+  const sortBundleJobs_ = (a, b) => {
+    const la = parseValidSheetRow_(a.sheet_row_num);
+    const lb = parseValidSheetRow_(b.sheet_row_num);
+    if (la !== null && lb !== null && la !== lb) return la - lb;
+    if (la !== null && lb === null) return -1;
+    if (la === null && lb !== null) return 1;
+    const soDiff = (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0);
+    if (soDiff !== 0) return soDiff;
+    const cDiff = String(a.created_at || "").localeCompare(String(b.created_at || ""));
+    if (cDiff !== 0) return cDiff;
+    return String(a.id || "").localeCompare(String(b.id || ""));
+  };
+  confirmedJobs.sort(sortBundleJobs_);
+  pipelineJobs.sort(sortBundleJobs_);
 
   const invoicesByJobRowSlot = new Map();
   const invoicesByJobId = new Map();
   for (const inv of invoices) {
-    invoicesByJobRowSlot.set(`${inv.job_id}:${inv.row_offset}:${inv.slot_index}`, inv);
+    if (inv.row_offset != null && inv.slot_index != null) {
+      invoicesByJobRowSlot.set(`${inv.job_id}:${inv.row_offset}:${inv.slot_index}`, inv);
+    }
     if (!invoicesByJobId.has(inv.job_id)) invoicesByJobId.set(inv.job_id, []);
     invoicesByJobId.get(inv.job_id).push(inv);
   }
@@ -4414,7 +4438,9 @@ export async function preloadClientRelationalJobsBundle(
   const expensesByJobRowSlot = new Map();
   const expensesByJobId = new Map();
   for (const exp of expenses) {
-    expensesByJobRowSlot.set(`${exp.job_id}:${exp.row_offset}:${exp.slot_index}`, exp);
+    if (exp.row_offset != null && exp.slot_index != null) {
+      expensesByJobRowSlot.set(`${exp.job_id}:${exp.row_offset}:${exp.slot_index}`, exp);
+    }
     if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
     expensesByJobId.get(exp.job_id).push(exp);
   }
@@ -5715,10 +5741,24 @@ export async function setClientJobsReadMode(clientName, jobsReadMode) {
           `pulse:pma:jobs:${cl.client_sheet_id}:All`,
           `pulse:pma:jobs:${cl.client_sheet_id}:Confirmed`,
           `pulse:pma:jobs:${cl.client_sheet_id}:Pipeline`,
+          `pulse:pma:jobs:${cl.client_sheet_id}:pure_entity:All`,
+          `pulse:pma:jobs:${cl.client_sheet_id}:pure_entity:Confirmed`,
+          `pulse:pma:jobs:${cl.client_sheet_id}:pure_entity:Pipeline`,
+          `pulse:pma:jobs:${cl.client_sheet_id}:legacy_grid:All`,
+          `pulse:pma:jobs:${cl.client_sheet_id}:legacy_grid:Confirmed`,
+          `pulse:pma:jobs:${cl.client_sheet_id}:legacy_grid:Pipeline`,
           `pulse:pma:invoice_jobs:${cl.client_sheet_id}:all`,
           `pulse:pma:invoice_jobs:${cl.client_sheet_id}:active`,
+          `pulse:pma:invoice_jobs:${cl.client_sheet_id}:pure_entity:all`,
+          `pulse:pma:invoice_jobs:${cl.client_sheet_id}:pure_entity:active`,
+          `pulse:pma:invoice_jobs:${cl.client_sheet_id}:legacy_grid:all`,
+          `pulse:pma:invoice_jobs:${cl.client_sheet_id}:legacy_grid:active`,
           `pulse:pma:direct_costs_jobs:${cl.client_sheet_id}:all`,
           `pulse:pma:direct_costs_jobs:${cl.client_sheet_id}:active`,
+          `pulse:pma:direct_costs_jobs:${cl.client_sheet_id}:pure_entity:all`,
+          `pulse:pma:direct_costs_jobs:${cl.client_sheet_id}:pure_entity:active`,
+          `pulse:pma:direct_costs_jobs:${cl.client_sheet_id}:legacy_grid:all`,
+          `pulse:pma:direct_costs_jobs:${cl.client_sheet_id}:legacy_grid:active`,
           `pulse:pma:retainer_jobs:${cl.client_sheet_id}`,
         ])
         .catch(() => { });

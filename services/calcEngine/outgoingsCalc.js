@@ -219,7 +219,48 @@ function getMapValSafe_(obj, key) {
  * evaluation (`field_formulas` / `custom_formulas`) over rounded SQL scalars so
  * repeating fractions (`=3300/12`, `=588/1.2`, `=2*300*4.2`) keep full IEEE-754 precision.
  */
-function resolveMonthlyLineCell_(item, m, ym, { preferYm = true } = {}) {
+function resolveSemanticTokensInExpr_(formulaStr, item, ym, { semanticCtx, visited }) {
+  if (!semanticCtx || !/@\{[^}]+\}/.test(formulaStr)) return formulaStr;
+  return formulaStr.replace(/@\{([A-Za-z0-9_.:-]+)\}/g, (full, token) => {
+    const parts = String(token).split(":");
+    const head = parts[0] || "";
+    const arg = parts.slice(1).join(":");
+    if (head === "keyinfo" || head.startsWith("keyinfo.")) {
+      const kField = head.startsWith("keyinfo.") ? head.slice("keyinfo.".length) : arg;
+      if (kField && !PROTOTYPE_KEYS.has(kField)) {
+        const kv = semanticCtx.tenantKeyInfo?.[kField];
+        if (kv !== undefined && kv !== null && kv !== "") {
+          const kn = Number(String(kv).replace(/[£$€%,\s]/g, ""));
+          return Number.isFinite(kn) ? String(kn) : "0";
+        }
+      }
+      return "0";
+    }
+    let targetItem = null;
+    let targetYm = arg || ym;
+    if (head === "self") {
+      targetItem = item;
+    } else if (head.startsWith("outgoings.item.") || head.startsWith("budget.item.")) {
+      const targetUuid = head.replace(/^(?:outgoings|budget)\.item\./, "");
+      targetItem = semanticCtx.itemsById?.get(targetUuid) || null;
+    }
+    if (!targetItem || !targetYm) return "0";
+    const mIdx = semanticCtx.monthIdxByYm?.get(targetYm);
+    if (!Number.isInteger(mIdx)) {
+      const rawDirect =
+        getMapValSafe_(targetItem.monthly_ym_amounts ?? targetItem.monthly_ym_values, targetYm);
+      const nDirect = Number(String(rawDirect ?? "").replace(/[£$€,\s]/g, ""));
+      return Number.isFinite(nDirect) ? String(nDirect) : "0";
+    }
+    const visitKey = `${targetItem.id || targetItem.sheet_row_num || "self"}:${targetYm}`;
+    if (visited.has(visitKey) || visited.size >= 16) return "0";
+    visited.add(visitKey);
+    const resolved = resolveMonthlyLineCell_(targetItem, mIdx, targetYm, { semanticCtx, visited });
+    return String(Number.isFinite(resolved.value) ? resolved.value : 0);
+  });
+}
+
+function resolveMonthlyLineCell_(item, m, ym, { preferYm = true, semanticCtx = null, visited = null } = {}) {
   const colIdx = colIdxForMonth36(m);
   const colStr = colIdx >= 0 ? String(colIdx) : "";
   const fYm = ym ? (getMapValSafe_(item?.field_formulas, ym) ?? getMapValSafe_(item?.field_formulas, `ym:${ym}`)) : undefined;
@@ -231,8 +272,19 @@ function resolveMonthlyLineCell_(item, m, ym, { preferYm = true } = {}) {
   let raw = ym ? getMapValSafe_(ymMap, ym) : undefined;
   if (raw === undefined && colStr) raw = getMapValSafe_(colMap, colStr);
 
+  const evalCandidate = (expr) => {
+    if (!expr || typeof expr !== "string" || !expr.startsWith("=")) return null;
+    const expanded = semanticCtx && /@\{[^}]+\}/.test(expr)
+      ? resolveSemanticTokensInExpr_(expr, item, ym, {
+          semanticCtx,
+          visited: visited || new Set([`${item?.id || item?.sheet_row_num || "self"}:${ym}`]),
+        })
+      : expr;
+    return evalSafeArithmeticFormula_(expanded);
+  };
+
   if (fCandidate) {
-    const ev = evalSafeArithmeticFormula_(fCandidate);
+    const ev = evalCandidate(fCandidate);
     if (ev !== null) {
       return { value: ev, isBlank: false, raw: fCandidate };
     }
@@ -246,7 +298,7 @@ function resolveMonthlyLineCell_(item, m, ym, { preferYm = true } = {}) {
   }
   const s = String(raw).trim();
   if (s.startsWith("=")) {
-    const ev = evalSafeArithmeticFormula_(s);
+    const ev = evalCandidate(s);
     if (ev !== null) return { value: ev, isBlank: false, raw: s };
   }
   const n = Number(s.replace(/[£$€,\s]/g, ""));
@@ -296,11 +348,18 @@ export function computeBudgetModel({
   const taxTbl = getLatestPayrollTaxTable_(tenantKeyInfo.payroll_tax_tables);
 
   const itemsByRowNum = new Map();
+  const budgetItemsById = new Map();
+  const monthIdxByYm = new Map();
+  for (let mi = 0; mi < months.length; mi++) {
+    if (months[mi]?.ym) monthIdxByYm.set(months[mi].ym, mi);
+  }
   for (const it of budgetItems || []) {
     if (!it) continue;
+    if (it.id) budgetItemsById.set(it.id, it);
     const rn = Number(it.sheet_row_num);
     if (Number.isInteger(rn) && rn > 0) itemsByRowNum.set(rn, it);
   }
+  const budgetSemanticCtx = { itemsById: budgetItemsById, monthIdxByYm, tenantKeyInfo };
 
   // Group salary, contractor, dividend, expense rows
   const revRows = [5, 6, 7, 8, 9];
@@ -308,7 +367,7 @@ export function computeBudgetModel({
   const incManualRows = [24, 25];
   const salaryItems = (budgetItems || []).filter((r) => r && ((Number(r.sheet_row_num) >= 58 && Number(r.sheet_row_num) <= 112) || r.section === "salary"));
   const divItem = itemsByRowNum.get(119) || (budgetItems || []).find((r) => r && r.section === "dividend") || null;
-  const contr126to141 = (budgetItems || []).filter((r) => r && Number(r.sheet_row_num) >= 126 && Number(r.sheet_row_num) <= 141);
+  const contr126to141 = (budgetItems || []).filter((r) => r && (r.section === "contractor" || (Number(r.sheet_row_num) >= 126 && Number(r.sheet_row_num) <= 141)));
   const makingUpItem142 = itemsByRowNum.get(142) || (budgetItems || []).find((r) => r && r.section === "making_up_cos") || null;
   const contrItem143 = itemsByRowNum.get(143) || null;
   const expenseItems = (budgetItems || []).filter((r) => r && ((Number(r.sheet_row_num) >= 149 && Number(r.sheet_row_num) <= 251) || r.section === "expense"));
@@ -331,10 +390,14 @@ export function computeBudgetModel({
   };
 
   const salaryItemMonthlyByRow = new Map();
+  const salaryItemMonthlyById = new Map();
   for (const sItem of salaryItems) {
     const rn = Number(sItem?.sheet_row_num);
     if (Number.isInteger(rn) && rn >= 58 && rn <= 112) {
       salaryItemMonthlyByRow.set(rn, blanksN(totalMonths));
+    }
+    if (sItem?.id) {
+      salaryItemMonthlyById.set(sItem.id, blanksN(totalMonths));
     }
   }
 
@@ -410,6 +473,9 @@ export function computeBudgetModel({
       if (hasSalVal && Number.isInteger(sRowNum) && salaryItemMonthlyByRow.has(sRowNum)) {
         salaryItemMonthlyByRow.get(sRowNum)[m] = salVal;
       }
+      if (hasSalVal && sItem?.id && salaryItemMonthlyById.has(sItem.id)) {
+        salaryItemMonthlyById.get(sItem.id)[m] = salVal;
+      }
       r113 += salVal * delPct;
       r114 += salVal * (1 - delPct);
     }
@@ -417,7 +483,7 @@ export function computeBudgetModel({
     rows.R114[m] = r114;
 
     // Dividends R119
-    const r119 = divItem ? resolveMonthlyLineCell_(divItem, m, ym).value : 0;
+    const r119 = divItem ? resolveMonthlyLineCell_(divItem, m, ym, { semanticCtx: budgetSemanticCtx }).value : 0;
     rows.R119[m] = r119;
     const r121 = r119 * del119;
     const r122Val = r119 * (1 - del119);
@@ -429,7 +495,7 @@ export function computeBudgetModel({
     let expDel = 0;
     let expNonDel = 0;
     for (const eItem of expenseItems) {
-      const v = resolveMonthlyLineCell_(eItem, m, ym).value;
+      const v = resolveMonthlyLineCell_(eItem, m, ym, { semanticCtx: budgetSemanticCtx }).value;
       const d = toNumOrZero(eItem.delivery_pct);
       expSum += v;
       expDel += v * d;
@@ -452,7 +518,7 @@ export function computeBudgetModel({
     let c126Del = 0;
     let c126NonDel = 0;
     for (const cItem of contr126to141) {
-      const v = resolveMonthlyLineCell_(cItem, m, ym).value;
+      const v = resolveMonthlyLineCell_(cItem, m, ym, { semanticCtx: budgetSemanticCtx }).value;
       const d = toNumOrZero(cItem.delivery_pct);
       c126Sum += v;
       c126Del += v * d;
@@ -577,7 +643,7 @@ export function computeBudgetModel({
     });
   }
 
-  return { rows, fyTotals, quarters, salaryItemMonthlyByRow };
+  return { rows, fyTotals, quarters, salaryItemMonthlyByRow, salaryItemMonthlyById };
 }
 
 // ============================================================================
@@ -794,6 +860,11 @@ export function computeOutgoingsRollups({
   const profitShareNone = profitShareAccrual.toLowerCase() === "none";
 
   const itemsByRowNum = new Map();
+  const outgoingsById = new Map();
+  const outMonthIdxByYm = new Map();
+  for (let mi = 0; mi < months.length; mi++) {
+    if (months[mi]?.ym) outMonthIdxByYm.set(months[mi].ym, mi);
+  }
   const contractors12_110 = [];
   const expenses125_224 = [];
   let row111Item = null;
@@ -802,14 +873,21 @@ export function computeOutgoingsRollups({
 
   for (const it of outgoingItems || []) {
     if (!it) continue;
+    if (it.id) outgoingsById.set(it.id, it);
     const rn = Number(it.sheet_row_num);
+    const sec = String(it.section || "").trim().toLowerCase();
     if (Number.isInteger(rn) && rn > 0) itemsByRowNum.set(rn, it);
-    if (rn === 111) row111Item = it;
+    if (rn === 111 || (sec === "making_up_cos" && rn !== 112)) row111Item = it;
     else if (rn === 112) row112Item = it;
-    else if (rn === 118) row118Item = it;
-    else if (rn >= 12 && rn <= 110) contractors12_110.push(it);
-    else if (rn >= 125 && rn <= 224) expenses125_224.push(it);
+    else if (rn === 118 || (sec === "dividend" && (it.sheet_row_num == null || rn === 118))) row118Item = it;
+    else if (sec === "contractor") contractors12_110.push(it);
+    else if (sec === "expense" && rn !== 225 && rn !== 226) expenses125_224.push(it);
+    else if (!sec) {
+      if (rn >= 12 && rn <= 110) contractors12_110.push(it);
+      else if (rn >= 125 && rn <= 224) expenses125_224.push(it);
+    }
   }
+  const outgoingsSemanticCtx = { itemsById: outgoingsById, monthIdxByYm: outMonthIdxByYm, tenantKeyInfo };
 
   // Fallback by section when sheet_row_num wasn't set symmetrically (never let R117 override R118)
   if (!row118Item) {
@@ -828,13 +906,13 @@ export function computeOutgoingsRollups({
   const del111 = a112 === 0 ? 0 : (row111HasCustomDel ? toNumOrZero(row111Item.delivery_pct ?? 1) : 1);
   const del118 = row118Item ? toNumOrZero(row118Item.delivery_pct ?? 0.5) : 0.5;
 
-  // Pre-resolve every contractor (R12..R110) and expense (R125..R224) monthly vector once
+  // Pre-resolve every contractor (section='contractor' + R12..R110) and expense (section='expense' + R125..R224) monthly vector once
   const resolveListVectors = (list) =>
     list.map((it) => {
       const vals = zerosN(totalMonths);
       const fyHasExplicit = new Array(fyCount).fill(false);
       for (let m = 0; m < totalMonths; m++) {
-        const cell = resolveMonthlyLineCell_(it, m, months[m]?.ym || "");
+        const cell = resolveMonthlyLineCell_(it, m, months[m]?.ym || "", { semanticCtx: outgoingsSemanticCtx });
         vals[m] = cell.value;
         if (!cell.isBlank || cell.value !== 0) {
           const fyIdx = Math.floor(m / 12);
@@ -948,7 +1026,7 @@ export function computeOutgoingsRollups({
     const perfR18 = confDc + pipeDc + nb23;
     R9[m] = isIncome ? 0 : (isContrDC ? perfR18 : 0);
 
-    const r118 = row118Item ? resolveMonthlyLineCell_(row118Item, m, ym).value : 0;
+    const r118 = row118Item ? resolveMonthlyLineCell_(row118Item, m, ym, { semanticCtx: outgoingsSemanticCtx }).value : 0;
     R118[m] = r118;
     R120[m] = useGpNo ? r118 : r118 * del118;
     R121[m] = useGpNo ? "" : r118 * (1 - del118);

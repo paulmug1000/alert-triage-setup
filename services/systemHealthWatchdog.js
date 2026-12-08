@@ -877,6 +877,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     for (const j of cJobs) {
       if (isBlankTemplatePulseJob_(j)) continue;
       if (String(j.customer_name || "").trim() || String(j.job_name || "").trim() || String(j.project_code || "").trim()) continue;
+      if (j.sheet_row_num === null || j.sheet_row_num === undefined) continue;
       const tt = String(j.tab_type || "confirmed").toLowerCase() === "pipeline" ? "pipeline" : "confirmed";
       const r1 = Number(j.sheet_row_num || 0);
       const inSpan = spansByTab[tt].some(([s, e]) => r1 >= s && r1 <= e);
@@ -886,6 +887,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     for (const lm of cLayout) {
       if (lm.entity_type === "job" && jobById.has(lm.entity_id)) {
         const job = jobById.get(lm.entity_id);
+        if (job.sheet_row_num == null || lm.sheet_row_num == null) continue;
         if (Number(lm.sheet_row_num) !== Number(job.sheet_row_num)) layoutMismatchCount++;
       }
     }

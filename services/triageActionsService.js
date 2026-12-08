@@ -44,6 +44,8 @@ import { logPmaActivity } from "./pmaLogger.js";
 import {
   isPlaceholderInvoice,
   isPlaceholderExpense,
+  isDraftInvoice,
+  isFixedScheduleRetainer,
   parseYearMonth,
   toSheetDateFormat,
   formatTextForSheetUserEntered,
@@ -561,6 +563,8 @@ export function resolveVerifiedDeleteParentRowIdx_(tabRows, {
 
 export async function handleAcceptOption(req, res, sheets, sessionUserArg = null) {
   const { alert, option, automationCommanderSheetId } = req.body;
+  const updateJobRevenue = Boolean(req.body?.updateJobRevenue ?? option?.updateJobRevenue);
+  const keepJobRevenue = Boolean(req.body?.keepJobRevenue ?? option?.keepJobRevenue);
 
   if (!alert || !option || !automationCommanderSheetId) {
     return res.status(400).json({
@@ -782,7 +786,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           );
         }
         await invalidatePmaClientCache(
-          alert.clientId,
+          directDelRes.clientSheetId || alert.clientId,
           directDelRes.masterSheetId || alert.masterSheetId || alert.masterId || null,
           ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
         ).catch(() => { });
@@ -991,7 +995,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           });
         } catch (rErr) { }
         await invalidatePmaClientCache(
-          alert.clientId,
+          directDelUpd.clientSheetId || alert.clientId,
           directDelUpd.masterSheetId || alert.masterSheetId || alert.masterId || null,
           ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
         ).catch(() => { });
@@ -1395,7 +1399,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           });
         } catch (rErr) { }
         await invalidatePmaClientCache(
-          alert.clientId,
+          directCreateTriage.clientSheetId || alert.clientId,
           directCreateTriage.masterSheetId || alert.masterSheetId || alert.masterId || null,
           ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
         ).catch(() => { });
@@ -1926,7 +1930,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       }).catch((e) => console.error("PMA log failed:", e));
 
       await invalidatePmaClientCache(
-        alert?.clientId || alert?.clientSheetId || null,
+        splitRes.clientSheetId || alert?.clientId || alert?.clientSheetId || null,
         splitRes.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
         ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
       ).catch(() => { });
@@ -1951,6 +1955,8 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
       alert,
       sessionUser: acceptDirectSessionUser,
       isSystemAuthorized: Boolean(req?.isSystemAuthorized),
+      updateJobRevenue,
+      keepJobRevenue,
     });
     if (directCellRes?.handled) {
       if (directCellRes.statusCode && !directCellRes.success) {
@@ -2037,10 +2043,11 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
           matchType: option.matchType,
           clientName: alert.clientName,
           cellsWritten: directCellRes.cellsWritten,
+          updatedJobRevenue: Boolean(directCellRes.updatedJobRevenue),
         }
       }).catch(e => console.error("PMA log failed:", e));
       await invalidatePmaClientCache(
-        alert?.clientId || alert?.clientSheetId || null,
+        directCellRes.clientSheetId || alert?.clientId || alert?.clientSheetId || null,
         directCellRes.masterSheetId || alert?.masterSheetId || alert?.masterId || null,
         ["jobs", "invoices", "outgoings", "retainers", "cash", "views"]
       ).catch(() => { });
@@ -2409,14 +2416,34 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             }
           );
           if (resolved?.rowNum && resolved?.slotNum) {
-            liveResolvedSlotInfo = { type: "invoice", rowNum: resolved.rowNum, slotNum: resolved.slotNum, allRowNums: resolved.allRowNums || [resolved.rowNum], group: resolved.group || null };
-            if (resolved.rowNum !== origRow || resolved.slotNum !== origSlot) {
-              console.log(`  🔄 Live invoice slot remapped from Row ${origRow} Slot ${origSlot} -> Row ${resolved.rowNum} Slot ${resolved.slotNum}`);
+            const writesInvRef = cellUpdates.some((u) => {
+              const um = String(u.cell || "").match(/^([A-Z]+)(\d+)$/);
+              return um && invColToSlot[um[1]]?.f === "ref" && String(u.value ?? "").trim() !== "";
+            });
+            let resolvedRow = resolved.rowNum;
+            let resolvedSlot = resolved.slotNum;
+            if (!writesInvRef && (resolvedRow !== origRow || resolvedSlot !== origSlot)) {
+              const origRefCol = origSlot === 1 ? 42 : origSlot === 2 ? 49 : 56;
+              const tgtRefCol = resolvedSlot === 1 ? 42 : resolvedSlot === 2 ? 49 : 56;
+              const origSlotRef = String(resolved.group?.allRows?.[origRow - 1]?.[origRefCol] || "").trim();
+              const tgtSlotRef = String(resolved.group?.allRows?.[resolvedRow - 1]?.[tgtRefCol] || "").trim();
+              if (
+                origSlotRef &&
+                !isPlaceholderInvoice(origSlotRef) &&
+                origSlotRef.replace(/^#/, "").toLowerCase() !== tgtSlotRef.replace(/^#/, "").toLowerCase()
+              ) {
+                resolvedRow = origRow;
+                resolvedSlot = origSlot;
+              }
+            }
+            liveResolvedSlotInfo = { type: "invoice", rowNum: resolvedRow, slotNum: resolvedSlot, allRowNums: resolved.allRowNums || [resolvedRow], group: resolved.group || null };
+            if (resolvedRow !== origRow || resolvedSlot !== origSlot) {
+              console.log(`  🔄 Live invoice slot remapped from Row ${origRow} Slot ${origSlot} -> Row ${resolvedRow} Slot ${resolvedSlot}`);
               for (const u of cellUpdates) {
                 const um = String(u.cell || "").match(/^([A-Z]+)(\d+)$/);
                 if (um && parseInt(um[2], 10) === origRow && invColToSlot[um[1]]?.s === origSlot && String(u.value ?? "").trim() !== "") {
                   const fieldKey = invColToSlot[um[1]].f;
-                  u.cell = `${invSlotToCol[resolved.slotNum][fieldKey]}${resolved.rowNum}`;
+                  u.cell = `${invSlotToCol[resolvedSlot][fieldKey]}${resolvedRow}`;
                 }
               }
             }
@@ -2710,6 +2737,54 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
               if (!acceptNormGroup.allRows[rn - 1]) acceptNormGroup.allRows[rn - 1] = [];
               acceptNormGroup.allRows[rn - 1][ci0] = sanitisedMap.get(String(u.cell || "").toUpperCase()) ?? "";
             }
+            let didLegacyUpdateJobRevenue = false;
+            if (
+              updateJobRevenue &&
+              writeTab === "Confirmed" &&
+              liveResolvedSlotInfo?.type === "invoice" &&
+              acceptNormGroup?.parentRow &&
+              !isFixedScheduleRetainer(acceptNormGroup.parentRow)
+            ) {
+              let hasOtherInvoices = false;
+              for (const rNum of acceptNormGroup.allRowNums || []) {
+                const rArr = acceptNormGroup.allRows?.[rNum - 1] || [];
+                for (const [sIdx0, base] of [41, 48, 55].entries()) {
+                  if (rNum === liveResolvedSlotInfo.rowNum && sIdx0 + 1 === liveResolvedSlotInfo.slotNum) continue;
+                  const amt = parseFloat(String(rArr[base] || "0").replace(/[£$€,\s]/g, "")) || 0;
+                  const ref = String(rArr[base + 1] || "").trim();
+                  const stStr = String(rArr[base + 4] || "").trim().toLowerCase();
+                  const isAuto = isAutoInvoicePlaceholderRef_(ref);
+                  const isReal = Boolean(ref && !isPlaceholderInvoice(ref, stStr) && !isDraftInvoice(ref, stStr));
+                  if (isReal || (!isAuto && Math.abs(amt) > 0.01)) {
+                    hasOtherInvoices = true;
+                    break;
+                  }
+                }
+                if (hasOtherInvoices) break;
+              }
+              if (!hasOtherInvoices) {
+                const pRowNum = acceptNormGroup.parentRowNum;
+                const tgtBase = liveResolvedSlotInfo.slotNum === 1 ? 41 : liveResolvedSlotInfo.slotNum === 2 ? 48 : 55;
+                const tgtRowArr = acceptNormGroup.allRows?.[liveResolvedSlotInfo.rowNum - 1] || [];
+                const newInvAmt = parseFloat(String(tgtRowArr[tgtBase] || "0").replace(/[£$€,\s]/g, "")) || 0;
+                const newInvRech = Math.max(0, parseFloat(String(tgtRowArr[tgtBase + 5] || "0").replace(/[£$€,\s]/g, "")) || 0);
+                const targetFeeRevenue = Math.max(0, Math.round((newInvAmt - newInvRech) * 100) / 100);
+                if (!acceptNormGroup.allRows[pRowNum - 1]) acceptNormGroup.allRows[pRowNum - 1] = [];
+                acceptNormGroup.allRows[pRowNum - 1][32] = targetFeeRevenue;
+                if (isJobCostingWriteTab) {
+                  acceptNormGroup.allRows[pRowNum - 1][8] = targetFeeRevenue;
+                  finalBatchData = mergeSlotBatchWrites_(finalBatchData, [
+                    { range: `Confirmed!I${pRowNum}`, values: [[targetFeeRevenue]] },
+                    { range: `Confirmed!AG${pRowNum}`, values: [[`=if(I${pRowNum}=0,"",I${pRowNum})`]] },
+                  ]);
+                } else {
+                  finalBatchData = mergeSlotBatchWrites_(finalBatchData, [
+                    { range: `Confirmed!AG${pRowNum}`, values: [[targetFeeRevenue]] },
+                  ]);
+                }
+                didLegacyUpdateJobRevenue = true;
+              }
+            }
             const normRes = await runAdjustAndNormalizeJobSlots_(
               sheets,
               alert.clientId,
@@ -2723,7 +2798,7 @@ export async function handleAcceptOption(req, res, sheets, sessionUserArg = null
             }
 
             // Variable retainer auto-adjustment on Triage acceptance (AG for invoices, AH upward-only for expenses)
-            if (writeTab === "Confirmed" && acceptNormGroup?.parentRow && isVariableRetainerRow(acceptNormGroup.parentRow)) {
+            if (!didLegacyUpdateJobRevenue && !keepJobRevenue && writeTab === "Confirmed" && acceptNormGroup?.parentRow && isVariableRetainerRow(acceptNormGroup.parentRow)) {
               const pRowNum = acceptNormGroup.parentRowNum;
               if (liveResolvedSlotInfo.type === "invoice") {
                 let realFee = 0;

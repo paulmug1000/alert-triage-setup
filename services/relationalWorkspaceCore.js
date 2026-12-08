@@ -448,25 +448,45 @@ export function isDirectRelationalWriteEnabled(ctx) {
   return Boolean(ctx && ctx.clientId);
 }
 
+export function isClientSheetBridgeOff(ctx) {
+  return String(ctx?.sheetBridgeMode || "").trim().toLowerCase() === "off";
+}
+
 /**
  * Allocates contiguous free 1-based sheet row numbers via `pulse_allocate_sheet_rows`
- * advisory lock RPC, with a deterministic JS scan fallback if RPC is not deployed.
+ * advisory lock RPC, with a deterministic JS scan fallback if RPC is not deployed
+ * or pre-0040 ceiling (`p_count > 200`) rejects a large batch.
  */
-export async function allocateSheetRowsAtomic(ctx, tabType, count = 1, minRow = 2, maxRow = 5000) {
+export async function allocateSheetRowsAtomic(ctx, tabType, count = 1, minRow = 2, maxRow = 50000) {
   if (!ctx?.clientId) throw new Error("Client context with clientId is required.");
   const supabase = getSupabaseAdmin();
   if (!supabase) throw new Error("Supabase is not configured.");
 
-  const { data, error } = await supabase.rpc("pulse_allocate_sheet_rows", {
-    p_client_id: ctx.clientId,
-    p_tab_type: String(tabType || "").toLowerCase(),
-    p_count: count,
-    p_min_row: minRow,
-    p_max_row: maxRow,
-  });
-
-  if (!error && Array.isArray(data) && data.length === count) {
-    return data.map(Number);
+  let error = null;
+  if (count <= 200) {
+    const rpcRes = await supabase.rpc("pulse_allocate_sheet_rows", {
+      p_client_id: ctx.clientId,
+      p_tab_type: String(tabType || "").toLowerCase(),
+      p_count: count,
+      p_min_row: minRow,
+      p_max_row: maxRow,
+    });
+    error = rpcRes.error;
+    if (!error && Array.isArray(rpcRes.data) && rpcRes.data.length === count) {
+      return rpcRes.data.map(Number);
+    }
+  } else {
+    const rpcRes = await supabase.rpc("pulse_allocate_sheet_rows", {
+      p_client_id: ctx.clientId,
+      p_tab_type: String(tabType || "").toLowerCase(),
+      p_count: count,
+      p_min_row: minRow,
+      p_max_row: maxRow,
+    });
+    error = rpcRes.error;
+    if (!error && Array.isArray(rpcRes.data) && rpcRes.data.length === count) {
+      return rpcRes.data.map(Number);
+    }
   }
 
   // Fallback JS scan if function not yet deployed (pre-0024)
@@ -532,6 +552,23 @@ export async function allocateSheetRowsAtomic(ctx, tabType, count = 1, minRow = 
   }
 
   throw new Error(error?.message || `No free rows available in [${minRow}..${maxRow}] for ${tabType}.`);
+}
+
+/**
+ * Soft template-band allocator for Stage 3 operating inputs (`Salaries`, `Outgoings`, `Budget`).
+ * Returns a free 1-based `sheet_row_num` inside `[minRow..maxRow]` when a Google Sheet Bridge
+ * is active and capacity exists; returns `null` (pure-relational overflow row) when
+ * `sheet_bridge_mode === "off"` OR when the legacy template band is full.
+ */
+export async function tryAllocateTemplateSheetRow(ctx, tabType, minRow, maxRow) {
+  try {
+    const rows = await allocateSheetRowsAtomic(ctx, tabType, 1, minRow, maxRow);
+    return Array.isArray(rows) && Number.isInteger(Number(rows[0])) ? Number(rows[0]) : null;
+  } catch (err) {
+    const msg = String(err?.message || err || "");
+    if (/no (free|contiguous)/i.test(msg)) return null;
+    throw err;
+  }
 }
 
 

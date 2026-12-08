@@ -2058,7 +2058,10 @@ function createOutgoingsContractorRow_(repo, appData, nowDate = new Date()) {
   const startRowNum = 13;
   const maxContractorRow = 110;
   let lastPopulatedRowNum = startRowNum - 1;
+  let maxSortOrder = maxContractorRow;
   for (const it of contractors) {
+    const so = Number(it.sort_order) || 0;
+    if (so > maxSortOrder) maxSortOrder = so;
     const rn = Number(it.sheet_row_num) || 0;
     if (rn < startRowNum || rn > maxContractorRow) continue;
     const rs = it.raw_scalars && typeof it.raw_scalars === "object" ? it.raw_scalars : {};
@@ -2070,12 +2073,13 @@ function createOutgoingsContractorRow_(repo, appData, nowDate = new Date()) {
       if (rn > lastPopulatedRowNum) lastPopulatedRowNum = rn;
     }
   }
-  const targetRowNum = lastPopulatedRowNum + 1;
-  if (targetRowNum > maxContractorRow) return null;
+  const candidateRow = lastPopulatedRowNum + 1;
+  const targetRowNum = candidateRow <= maxContractorRow ? candidateRow : null;
 
-  const existingAtTarget = (repo.outgoingItems || []).find(
-    (it) => Number(it?.sheet_row_num) === targetRowNum
-  );
+  const existingAtTarget =
+    targetRowNum !== null
+      ? (repo.outgoingItems || []).find((it) => Number(it?.sheet_row_num) === targetRowNum)
+      : null;
 
   const appDateObj = parseDateAnyLocal_(appData.date) || new Date(nowDate);
   const targetYm = formatGasDate(appDateObj, "Europe/London", "yyyy-MM");
@@ -2088,7 +2092,7 @@ function createOutgoingsContractorRow_(repo, appData, nowDate = new Date()) {
     client_id: repo.clientId,
     client_name: repo.clientName,
     section: "contractor",
-    sort_order: existingAtTarget?.sort_order ?? targetRowNum - 1,
+    sort_order: existingAtTarget?.sort_order ?? (targetRowNum !== null ? targetRowNum - 1 : maxSortOrder + 1),
     sheet_row_num: targetRowNum,
     name: appData.desc,
     vat_applicable: vatStatus,

@@ -291,6 +291,8 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
     let rowData = [];
     let reconStatusMap = {};
     let relLookup = null;
+    let relBundleOutgoingItems = [];
+    let relBundleOutgoingTxns = null;
     let usedRelReads = false;
 
     if (useRelReads && sbCtx?.clientId) {
@@ -299,6 +301,15 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         fetchReconMap(),
       ]);
       reconStatusMap = reconMap;
+      if (relBundle?.vatPeriodActuals) {
+        for (const vr of relBundle.vatPeriodActuals) {
+          const ym = String(vr?.period_ym || "").trim();
+          if (!ym || !vr.is_reconciled) continue;
+          reconStatusMap[ym] = true;
+          const mYm = /^(\d{4})-(\d{2})$/.exec(ym);
+          if (mYm) reconStatusMap[`${mYm[1].slice(2)}${mYm[2]}`] = true;
+        }
+      }
       if (relBundle?.rollups?._outgoingsRollups) {
         usedRelReads = true;
         const outState = reconstructRelationalTabFromBundle(relBundle, "Outgoings");
@@ -306,6 +317,10 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
         row300 = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 299, endRow0: 299, startCol0: 0, endCol0: 51, formatted: true })?.[0] || [];
         rowData = buildRelationalSheetRowData(outState, "Outgoings", { startRow0: 125, endRow0: 227, startCol0: 0, endCol0: 51, notesOnly: false });
         relLookup = relBundle.relLookup;
+        relBundleOutgoingItems = Array.isArray(relBundle.outgoingItems) ? relBundle.outgoingItems : [];
+        if (Array.isArray(relBundle.outgoingPeriodTransactions) && relBundle.outgoingPeriodTransactions.length > 0) {
+          relBundleOutgoingTxns = relBundle.outgoingPeriodTransactions;
+        }
       }
     }
 
@@ -482,6 +497,53 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       });
     }
 
+    const overflowExpItems = usedRelReads
+      ? relBundleOutgoingItems
+          .filter((it) => it && it.section === "expense" && (it.sheet_row_num === null || it.sheet_row_num === undefined))
+          .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0))
+      : [];
+    for (const oe of overflowExpItems) {
+      const category = String(oe.name || "").trim();
+      const isHidden = category.toLowerCase() === "hide";
+      const vat = String(oe.vat_applicable || "No").trim();
+      const delNum = Number(oe.delivery_pct);
+      const deliveryPct = Number.isFinite(delNum) ? `${Math.round(delNum * 100)}%` : "0%";
+      const isDelivery = (Number.isFinite(delNum) && delNum > 0) || deliveryPct === "100%";
+      const ymAmts = oe.monthly_ym_amounts && typeof oe.monthly_ym_amounts === "object" ? oe.monthly_ym_amounts : {};
+      const fyData = {};
+      fyConfigs.forEach((fy) => {
+        let fySum = 0;
+        const months = fy.monthCols.map((m) => {
+          const rawV = m.isoMonth && ymAmts[m.isoMonth] !== undefined ? ymAmts[m.isoMonth] : 0;
+          const nVal = parseNum(rawV);
+          fySum += nVal;
+          const fmt = `£${Math.round(nVal).toLocaleString("en-GB")}`;
+          const fNote = (m.isoMonth && oe.field_notes?.[`ym:${m.isoMonth}`]) || "";
+          return {
+            colLetter: m.colLetter,
+            monthLabel: m.label,
+            isoMonth: m.isoMonth || null,
+            isReconciled: Boolean(m.isReconciled),
+            value: fmt,
+            note: String(fNote || ""),
+          };
+        });
+        fyData[fy.id] = { months, total: `£${Math.round(fySum).toLocaleString("en-GB")}` };
+      });
+      expenses.push({
+        sheetRow: null,
+        outgoingItemUuid: oe.id || null,
+        index: expenses.length,
+        category,
+        vat: vat.toLowerCase() === "yes" ? "Yes" : "No",
+        deliveryPct,
+        isDelivery,
+        isPopulated: category !== "" && !isHidden,
+        isSystemRow: false,
+        fyData,
+      });
+    }
+
     // Parse Totals Rows (Row 227 and Row 228)
     // Row 227 is at index (227 - 126) = 101
     // Row 228 is at index (228 - 126) = 102
@@ -520,12 +582,37 @@ export async function fetchExpensesData(clientName, clientSheetId, bypassCache =
       }
     };
 
+    const txnsByYm = new Map();
+    for (const t of relBundleOutgoingTxns || []) {
+      const ym = String(t?.period_ym || "").trim();
+      if (!ym) continue;
+      if (!txnsByYm.has(ym)) txnsByYm.set(ym, []);
+      txnsByYm.get(ym).push(t);
+    }
+
     const transactionsByMonth = {};
     fyConfigs.forEach((fy, idx) => {
       const yearNum = idx + 1;
-      transactionsByMonth[yearNum] = Array.from({ length: fy.count }, (_, j) =>
-        parseJsonCell(row300[fy.startCol + j])
-      );
+      transactionsByMonth[yearNum] = Array.from({ length: fy.count }, (_, j) => {
+        const mc = fy.monthCols?.[j];
+        const ym = mc?.isoMonth || "";
+        if (ym && txnsByYm.has(ym)) {
+          return [...txnsByYm.get(ym)]
+            .sort((a, b) => (Number(a?.txn_index) || 0) - (Number(b?.txn_index) || 0))
+            .map((t) => ({
+              d: String(t.txn_date || ""),
+              c: String(t.category || ""),
+              s: String(t.supplier_desc || ""),
+              r: String(t.reference || ""),
+              n: Number(t.net_amount) || 0,
+              v: Number(t.vat_amount) || 0,
+              g: Number(t.gross_amount) || 0,
+              p: String(t.paid_date || ""),
+              u: Boolean(t.is_unreconciled),
+            }));
+        }
+        return parseJsonCell(row300[fy.startCol + j]);
+      });
     });
 
     const result = {

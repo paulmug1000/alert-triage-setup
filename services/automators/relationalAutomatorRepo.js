@@ -68,6 +68,7 @@ import {
 } from "../nativeMasterComparisonService.js";
 import { insertAutomationLogEntries } from "../nativeSyncOrchestratorService.js";
 import { invalidateMasterEngineCache } from "../masterEngineCore.js";
+import { checkStage3SchemaStatus } from "../stage3SchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("services/automators/relationalAutomatorRepo.js is server-only.");
@@ -670,6 +671,20 @@ export async function loadPureAutomatorRepo(
 
   const outgoingItems = cloneObj_(inputsBundle?.outgoingItems || []);
   const contractorEntries = cloneObj_(inputsBundle?.contractorEntries || []);
+  const vatPeriodActuals = cloneObj_(initialCalcInputs?.vatPeriodActuals || inputsBundle?.vatPeriodActuals || []);
+  const outgoingPeriodTransactions = cloneObj_(
+    initialCalcInputs?.outgoingPeriodTransactions || inputsBundle?.outgoingPeriodTransactions || []
+  );
+  const stage3SchemaStatus =
+    initialCalcInputs?.stage3SchemaStatus ||
+    inputsBundle?.stage3SchemaStatus ||
+    (await checkStage3SchemaStatus({ supabase }).catch(() => ({
+      periodActualsReady: false,
+      cashflowHorizonReady: false,
+      nonOpSectionsReady: false,
+    })));
+  const pendingVatActualsByYm = new Map();
+  const pendingTxnsByYm = new Map();
   let nbToFindRow = inputsBundle?.nbRecord
     ? cloneObj_(inputsBundle.nbRecord)
     : initialCalcInputs?.nbToFindRow
@@ -737,8 +752,60 @@ export async function loadPureAutomatorRepo(
     outgoingItems,
     contractorEntries,
     nbToFindRow,
+    vatPeriodActuals,
+    outgoingPeriodTransactions,
+    stage3SchemaStatus,
     masterBundle,
     inputsBundle,
+
+    stagePeriodActualRowFromMatrix(r0, rowMap = {}, { parseOutgoingPeriodTransactionsJson } = {}) {
+      if (!stage3SchemaStatus.periodActualsReady) return;
+      if (r0 !== 299 && r0 !== 303 && r0 !== 304) return;
+      const parseVatNum = (raw) => {
+        if (raw === "" || raw === null || raw === undefined) return null;
+        if (typeof raw === "number") return Number.isFinite(raw) ? Math.round(raw * 100) / 100 : null;
+        const cleaned = String(raw).replace(/[£$€,\s]/g, "").trim();
+        if (!cleaned) return null;
+        const n = Number(cleaned);
+        return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+      };
+      for (const [colIdx, ym] of colToYm.entries()) {
+        if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) continue;
+        const rawVal = rowMap[String(colIdx)];
+        const existingVat =
+          pendingVatActualsByYm.get(ym) ||
+          vatPeriodActuals.find((v) => v?.period_ym === ym) || {
+            client_id: clientId,
+            client_name: clientName,
+            period_ym: ym,
+            cash_vat_actual: null,
+            accrual_vat_actual: null,
+            is_reconciled: false,
+            _deleted: false,
+          };
+        const nextVat = { ...existingVat };
+        if (r0 === 299) {
+          const parsedTxns =
+            typeof parseOutgoingPeriodTransactionsJson === "function"
+              ? parseOutgoingPeriodTransactionsJson(rawVal)
+              : Array.isArray(rawVal)
+                ? rawVal
+                : null;
+          pendingTxnsByYm.set(ym, Array.isArray(parsedTxns) ? parsedTxns : []);
+          nextVat._hasR300 = parsedTxns !== null;
+        } else if (r0 === 303) {
+          nextVat.cash_vat_actual = parseVatNum(rawVal);
+        } else if (r0 === 304) {
+          nextVat.accrual_vat_actual = parseVatNum(rawVal);
+        }
+        const hasTxns = pendingTxnsByYm.has(ym)
+          ? nextVat._hasR300 || (pendingTxnsByYm.get(ym)?.length || 0) > 0
+          : Boolean(nextVat._hasR300) || outgoingPeriodTransactions.some((t) => t?.period_ym === ym);
+        nextVat.is_reconciled = Boolean(hasTxns || nextVat.cash_vat_actual !== null || nextVat.accrual_vat_actual !== null);
+        nextVat._deleted = !nextVat.is_reconciled;
+        pendingVatActualsByYm.set(ym, nextVat);
+      }
+    },
 
     newUuid() {
       return crypto.randomUUID();
@@ -1537,15 +1604,92 @@ export async function loadPureAutomatorRepo(
       await chunkedUpsert("pulse_contractor_entries", ceUpserts);
 
       if (nbOutgoingsRollupsDirty && nbToFindRow?.id) {
+        const cleanedReconciledRollups =
+          nbToFindRow.reconciled_rollups && typeof nbToFindRow.reconciled_rollups === "object"
+            ? { ...nbToFindRow.reconciled_rollups }
+            : {};
+        delete cleanedReconciledRollups._outgoingsRollups;
         const { error: nbErr } = await supabase
           .from("pulse_nb_to_find")
           .update({
             outgoings_rollups: nbToFindRow.outgoings_rollups || {},
-            reconciled_rollups: nbToFindRow.reconciled_rollups || {},
+            reconciled_rollups: cleanedReconciledRollups,
           })
           .eq("id", nbToFindRow.id)
           .eq("client_id", clientId);
         if (nbErr) throw new Error(`pulse_nb_to_find outgoings_rollups update failed: ${nbErr.message}`);
+      }
+
+      if (stage3SchemaStatus.periodActualsReady && (pendingVatActualsByYm.size > 0 || pendingTxnsByYm.size > 0)) {
+        const vatUpserts = [];
+        const vatDeletes = [];
+        for (const [ym, vr] of pendingVatActualsByYm.entries()) {
+          if (vr._deleted) {
+            vatDeletes.push(ym);
+          } else {
+            vatUpserts.push({
+              client_id: clientId,
+              client_name: clientName,
+              period_ym: ym,
+              cash_vat_actual: vr.cash_vat_actual ?? null,
+              accrual_vat_actual: vr.accrual_vat_actual ?? null,
+              is_reconciled: true,
+            });
+          }
+        }
+        if (vatUpserts.length > 0) {
+          for (let i = 0; i < vatUpserts.length; i += COMMIT_CHUNK_SIZE) {
+            const { error } = await supabase
+              .from("pulse_vat_period_actuals")
+              .upsert(vatUpserts.slice(i, i + COMMIT_CHUNK_SIZE), { onConflict: "client_id,period_ym" });
+            if (error) throw new Error(`pulse_vat_period_actuals upsert failed: ${error.message}`);
+          }
+        }
+        if (vatDeletes.length > 0) {
+          const { error } = await supabase
+            .from("pulse_vat_period_actuals")
+            .delete()
+            .eq("client_id", clientId)
+            .in("period_ym", vatDeletes);
+          if (error) throw new Error(`pulse_vat_period_actuals delete failed: ${error.message}`);
+        }
+        if (pendingTxnsByYm.size > 0) {
+          const txYms = [...pendingTxnsByYm.keys()];
+          const { error: delTxErr } = await supabase
+            .from("pulse_outgoing_period_transactions")
+            .delete()
+            .eq("client_id", clientId)
+            .in("period_ym", txYms);
+          if (delTxErr) throw new Error(`pulse_outgoing_period_transactions delete failed: ${delTxErr.message}`);
+          const txInserts = [];
+          for (const [ym, list] of pendingTxnsByYm.entries()) {
+            (list || []).forEach((t, idx) => {
+              txInserts.push({
+                client_id: clientId,
+                client_name: clientName,
+                period_ym: ym,
+                txn_index: idx,
+                txn_date: String(t.d || ""),
+                category: String(t.c || ""),
+                supplier_desc: String(t.s || ""),
+                reference: String(t.r || ""),
+                net_amount: Number(t.n) || 0,
+                vat_amount: Number(t.v) || 0,
+                gross_amount: Number(t.g) || 0,
+                paid_date: String(t.p || ""),
+                is_unreconciled: Boolean(t.u),
+              });
+            });
+          }
+          for (let i = 0; i < txInserts.length; i += COMMIT_CHUNK_SIZE) {
+            const { error } = await supabase
+              .from("pulse_outgoing_period_transactions")
+              .insert(txInserts.slice(i, i + COMMIT_CHUNK_SIZE));
+            if (error) throw new Error(`pulse_outgoing_period_transactions insert failed: ${error.message}`);
+          }
+        }
+        pendingVatActualsByYm.clear();
+        pendingTxnsByYm.clear();
       }
 
       if (jobUpserts.length > 0 || jobDeletes.length > 0) {

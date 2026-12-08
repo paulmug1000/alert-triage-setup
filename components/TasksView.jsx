@@ -5,6 +5,7 @@ import Skeleton, { PmaTasksSkeleton } from "./Skeleton";
 import TruncatedCode from "./TruncatedCode";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
+import { useAppGlobals } from "../hooks/useAppGlobals";
 import { filterAnalysisResultsForAlert, getNoActionAnalysisBanner, stripRowInfo, sanitizeSpreadsheetTerms } from "../utils/helpers";
 
 const sanitizeTaskTextForUser = (text, isAdmin) => {
@@ -34,6 +35,7 @@ export default function TasksView({
   onClearManagedClient
 }) {
   const auth = useAuth?.() || {};
+  const { invalidateCachedClientData } = useAppGlobals?.() || {};
   const currentUser = propUser || auth.user;
   const isAdmin = propIsAdmin !== undefined
     ? propIsAdmin
@@ -80,6 +82,7 @@ export default function TasksView({
   const [bulkSnoozeTime, setBulkSnoozeTime] = useState("07:00");
   const [acceptingOptionIdx, setAcceptingOptionIdx] = useState(null);
   const [acceptingTaskHash, setAcceptingTaskHash] = useState(null);
+  const [taskRevenueMatchModal, setTaskRevenueMatchModal] = useState(null);
   const [resolvingTaskHash, setResolvingTaskHash] = useState(null);
   const [revertingTaskHash, setRevertingTaskHash] = useState(null);
   const [unsnoozingTaskHash, setUnsnoozingTaskHash] = useState(null);
@@ -95,6 +98,21 @@ export default function TasksView({
   useEffect(() => {
     setSelectedTaskHashes(new Set());
   }, [tasksFilter]);
+
+  useEffect(() => {
+    setTaskRevenueMatchModal(null);
+  }, [selectedHash]);
+
+  useEffect(() => {
+    if (!taskRevenueMatchModal || isAcceptingSelectedTask) return;
+    const onKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setTaskRevenueMatchModal(null);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [taskRevenueMatchModal, isAcceptingSelectedTask]);
 
   useEffect(() => {
     if (!isAdmin && (tasksFilter === "other_active" || tasksFilter === "other_snoozed")) {
@@ -410,7 +428,7 @@ export default function TasksView({
     }
   };
 
-  const acceptTaskOption = async (option, idx = null) => {
+  const acceptTaskOption = async (option, idx = null, extraOptions = {}) => {
     if (!selectedTask?.alertDataJSON) return;
     const targetHash = selectedTask.fingerprintHash;
     try {
@@ -423,10 +441,41 @@ export default function TasksView({
       const res = await fetch("/api/triage", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ action, alert: alertObj, option, automationCommanderSheetId }),
+        body: JSON.stringify({
+          action,
+          alert: alertObj,
+          option,
+          ...(extraOptions?.updateJobRevenue ? { updateJobRevenue: true } : {}),
+          ...(extraOptions?.keepJobRevenue ? { keepJobRevenue: true } : {}),
+          automationCommanderSheetId,
+        }),
       });
       const data = await res.json();
       if (!data.success) { setTaskActionError(`Failed: ${data.error || "Unknown error"}`); return; }
+      if (option.matchType !== "ignore" && typeof invalidateCachedClientData === "function") {
+        const targetName = String(selectedTask?.clientName || alertObj?.clientName || "").trim();
+        let mapClient = targetName && allClientsMap ? allClientsMap[targetName] : null;
+        if (!mapClient && targetName && allClientsMap) {
+          const lowerTarget = targetName.toLowerCase();
+          mapClient =
+            Object.values(allClientsMap).find(
+              (c) => String(c?.clientName || "").trim().toLowerCase() === lowerTarget
+            ) || null;
+        }
+        const candidateSheetIds = new Set(
+          [
+            alertObj?.clientSheetId,
+            alertObj?.clientId,
+            mapClient?.clientSheetId,
+            managedClient?.clientSheetId,
+          ]
+            .map((s) => String(s || "").trim())
+            .filter(Boolean)
+        );
+        for (const sid of candidateSheetIds) {
+          invalidateCachedClientData(sid);
+        }
+      }
       await resolveTask(targetHash);
     } catch (e) { setTaskActionError(e.message); }
     finally {
@@ -1262,10 +1311,18 @@ export default function TasksView({
               )}
               {option.matchType !== "info" && (
                 <button className="triage-btn triage-btn-primary no-click-spinner"
-                  onClick={() => acceptTaskOption(option, idx)}
+                  onClick={() => {
+                    const rmp = option.revenueMatchPrompt;
+                    const hasRevenueDelta = rmp && Math.abs((Number(rmp.newJobRevenue) || 0) - (Number(rmp.currentJobRevenue) || 0)) > 0.01;
+                    if (hasRevenueDelta) {
+                      setTaskRevenueMatchModal({ option, idx, prompt: rmp });
+                    } else {
+                      acceptTaskOption(option, idx);
+                    }
+                  }}
                   disabled={isAcceptingSelectedTask}
                   style={{ ...styles.decisionButton, ...styles.approveButton, width: "100%", marginTop: "4px" }}>
-                  {(isAcceptingSelectedTask && acceptingOptionIdx === idx) ? <><Spinner />Applying...</> : `✓ Accept Option ${idx + 1}`}
+                  {(isAcceptingSelectedTask && acceptingOptionIdx === idx) ? <><Spinner />Applying...</> : `Accept option ${idx + 1}`}
                 </button>
               )}
               {option.matchType === "info" && (
@@ -1351,6 +1408,75 @@ export default function TasksView({
           </div>
         </div>
       )}
+      {taskRevenueMatchModal && (() => {
+        const { option, idx, prompt } = taskRevenueMatchModal;
+        const curRev = Number(prompt?.currentJobRevenue) || 0;
+        const nextRev = Number(prompt?.newJobRevenue) || 0;
+        const oldAmt = Number(prompt?.currentInvoiceAmount ?? prompt?.oldAmount) || 0;
+        const newAmt = Number(prompt?.newInvoiceAmount ?? prompt?.newAmount) || 0;
+        const rechAmt = Number(prompt?.currentOfWhichRechgd) || 0;
+        const invRefRaw = String(prompt?.invoiceNo ?? prompt?.invoiceRef ?? "").replace(/^#/, "").trim();
+        const invRefLabel = invRefRaw ? ` #${invRefRaw}` : "";
+        const jobLabel = prompt?.jobName || "this job";
+        return (
+          <div style={{
+            position: "fixed", inset: 0, background: "rgba(15, 23, 42, 0.55)",
+            zIndex: 10002, display: "flex", alignItems: "center", justifyContent: "center", padding: "16px"
+          }}>
+            <div style={{
+              background: "#ffffff", borderRadius: "10px", maxWidth: "490px", width: "100%",
+              padding: "24px", boxShadow: "0 20px 25px -5px rgba(0,0,0,0.1), 0 10px 10px -5px rgba(0,0,0,0.04)",
+              border: "1px solid #e2e8f0"
+            }}>
+              <h3 style={{ margin: "0 0 12px", fontSize: "16px", fontWeight: "700", color: "#0f172a" }}>
+                Update job revenue to match?
+              </h3>
+              <p style={{ margin: "0 0 16px", fontSize: "13px", color: "#475569", lineHeight: "1.5" }}>
+                Invoice{invRefLabel} currently makes up the full fee revenue of <strong>&ldquo;{jobLabel}&rdquo;</strong> (<strong>£{curRev.toFixed(2)}</strong>
+                {rechAmt > 0 ? `, plus £${rechAmt.toFixed(2)} recharged` : ""}).<br />
+                You are updating the invoice amount from <strong>£{oldAmt.toFixed(2)}</strong> to <strong>£{newAmt.toFixed(2)}</strong>
+                {rechAmt > 0 ? <> (new fee portion: <strong>£{nextRev.toFixed(2)}</strong>)</> : null}.<br /><br />
+                Would you like to update the job&apos;s revenue to <strong>£{nextRev.toFixed(2)}</strong> to match?
+              </p>
+              <div style={{ display: "flex", gap: "10px", justifyContent: "flex-end", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  className="triage-btn"
+                  disabled={isAcceptingSelectedTask}
+                  onClick={() => setTaskRevenueMatchModal(null)}
+                  style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", color: "#475569" }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="triage-btn"
+                  disabled={isAcceptingSelectedTask}
+                  onClick={() => {
+                    setTaskRevenueMatchModal(null);
+                    acceptTaskOption(option, idx, { keepJobRevenue: true, updateJobRevenue: false });
+                  }}
+                  style={{ padding: "8px 16px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600", color: "#334155" }}
+                >
+                  No, keep revenue at £{curRev.toFixed(2)}
+                </button>
+                <button
+                  type="button"
+                  className="triage-btn"
+                  disabled={isAcceptingSelectedTask}
+                  onClick={() => {
+                    setTaskRevenueMatchModal(null);
+                    acceptTaskOption(option, idx, { updateJobRevenue: true, keepJobRevenue: false });
+                  }}
+                  style={{ padding: "8px 16px", background: "#0284c7", color: "#ffffff", border: "none", borderRadius: "6px", cursor: "pointer", fontSize: "13px", fontWeight: "600" }}
+                >
+                  Yes, update revenue to £{nextRev.toFixed(2)}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

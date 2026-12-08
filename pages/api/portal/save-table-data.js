@@ -45,15 +45,17 @@ export default async function handler(req, res) {
     return res.status(429).json({ success: false, error: "Too many requests. Please wait a moment and try again." });
   }
 
-  const { clientSheetId, clientName, sheetName, updates } = req.body || {};
+  const { clientSheetId, clientName, sheetName, updates = [], entityWrites = [] } = req.body || {};
 
-  if (!clientSheetId || !sheetName || !Array.isArray(updates) || updates.length === 0) {
+  const hasUpdates = Array.isArray(updates) && updates.length > 0;
+  const hasEntityWrites = Array.isArray(entityWrites) && entityWrites.length > 0;
+  if (!clientSheetId || !sheetName || (!hasUpdates && !hasEntityWrites)) {
     return res.status(400).json({
       success: false,
-      error: "clientSheetId, sheetName, and non-empty updates array are required",
+      error: "clientSheetId, sheetName, and non-empty updates or entityWrites array are required",
     });
   }
-  if (updates.length > 500) {
+  if ((Array.isArray(updates) ? updates.length : 0) + (Array.isArray(entityWrites) ? entityWrites.length : 0) > 500) {
     return res.status(400).json({
       success: false,
       error: "Batch update exceeds maximum limit of 500 ranges.",
@@ -256,13 +258,76 @@ export default async function handler(req, res) {
       });
     }
 
-    const directRes = await saveTableDataDirect({
-      clientSheetId: cleanClientSheetId,
-      clientName: verifiedClientName,
-      cellWrites: directCellWrites,
-    });
+    const directRes = hasUpdates
+      ? await saveTableDataDirect({
+          clientSheetId: cleanClientSheetId,
+          clientName: verifiedClientName,
+          cellWrites: directCellWrites,
+        })
+      : { handled: true };
 
-    if (!directRes?.handled) {
+    if (hasEntityWrites) {
+      if (canonicalSheetName !== "Outgoings") {
+        return res.status(400).json({ success: false, error: "entityWrites is only supported for Outgoings." });
+      }
+      const { saveExpenseAmountDirect, saveDividendsDataDirect } = await import(
+        "../../../services/relationalWorkspaceInputsService.js"
+      );
+      const { loadClientYmLookups_ } = await import("../../../services/relationalWorkspaceInputsService.js");
+      const { getSupabaseAdmin } = await import("../../../services/supabaseClient.js");
+      const sb = getSupabaseAdmin();
+      const ymLookups = sb ? await loadClientYmLookups_({ clientId: auth.clientId || null, clientName: verifiedClientName, clientSheetId: cleanClientSheetId }, sb).catch(() => null) : null;
+      const colToYm = ymLookups?.Outgoings?.colToYm;
+      const reconciledYms = new Set();
+      if (colToYm instanceof Map) {
+        for (const [cIdx, ym] of colToYm.entries()) {
+          if (reconciledColLetters.has(colIdxToLetter_(cIdx))) reconciledYms.add(ym);
+        }
+      }
+      for (const ew of entityWrites) {
+        const cleanUuid = String(ew?.outgoingItemUuid || "").trim();
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(cleanUuid)) {
+          return res.status(400).json({ success: false, error: "Invalid outgoingItemUuid in entityWrites." });
+        }
+        const safeMonthly = {};
+        for (const [k, rawV] of Object.entries(ew?.monthlyYmValues || ew?.monthlyValues || {})) {
+          const cleanKey = String(k || "").trim();
+          if (!/^\d{4}-\d{2}$/.test(cleanKey)) continue;
+          if (!sessionUser.isAdmin && reconciledYms.has(cleanKey)) {
+            return res.status(403).json({ success: false, error: "Cannot modify expenses for a reconciled month." });
+          }
+          safeMonthly[cleanKey] = sanitizeCell(rawV);
+        }
+        if (isSenior && ew?.deliveryPct !== undefined) {
+          return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salaries or dividends." });
+        }
+        if (ew?.isDividend || ew?.deliveryPct !== undefined) {
+          if (isSenior) {
+            return res.status(403).json({ success: false, error: "Forbidden: Senior users cannot modify salaries or dividends." });
+          }
+          await saveDividendsDataDirect({
+            clientSheetId: cleanClientSheetId,
+            clientName: verifiedClientName,
+            outgoingItemUuid: cleanUuid,
+            ...(ew.deliveryPct !== undefined ? { deliveryPct: sanitizeCell(ew.deliveryPct) } : {}),
+            ...(Object.keys(safeMonthly).length > 0 ? { monthlyAmounts: safeMonthly } : {}),
+            isSysAdmin: Boolean(sessionUser?.isAdmin),
+          });
+        } else if (Object.keys(safeMonthly).length > 0) {
+          await saveExpenseAmountDirect({
+            clientSheetId: cleanClientSheetId,
+            clientName: verifiedClientName,
+            outgoingItemUuid: cleanUuid,
+            monthlyAmounts: safeMonthly,
+            reconciledColLetters,
+            reconciledMonths: reconciledYms,
+            isSysAdmin: Boolean(sessionUser?.isAdmin),
+          });
+        }
+      }
+    }
+
+    if (!directRes?.handled && hasUpdates) {
       await withRetry(() =>
         sheets.spreadsheets.values.batchUpdate({
           spreadsheetId: clientSheetId,

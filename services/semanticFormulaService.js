@@ -672,7 +672,7 @@ export function compileA1FormulaToSemantic(
  */
 export function renderSemanticFormulaToA1(
   semanticFormula,
-  { contextTab = "Cash", fyCalendar = null, rowIndex1 = null } = {}
+  { contextTab = "Cash", fyCalendar = null, rowIndex1 = null, entityRowByUuid = null } = {}
 ) {
   const raw = String(semanticFormula ?? "").trim();
   if (!raw) return { ok: true, a1Formula: "", unresolvedTokens: [] };
@@ -746,6 +746,35 @@ export function renderSemanticFormulaToA1(
           const mEntry = fyCalendar.monthByYm.get(ym);
           if (colLet && mEntry) {
             return `Calcs!$${colLet}$${mEntry.index + 2}`;
+          }
+          unresolvedTokens.push(tokenBody);
+          return full;
+        }
+
+        // 2b. self:<ym>
+        const selfMatch = tokenBody.match(/^self:(\d{4}-\d{2})$/);
+        if (selfMatch && fyCalendar?.monthByYm) {
+          const [, ym] = selfMatch;
+          const rSelf = Number(rowIndex1);
+          const colIdx = ymToMonthlyTabColIdx(ym, fyCalendar);
+          if (Number.isInteger(rSelf) && rSelf > 0 && colIdx >= 0) {
+            const colLet = colIdx0ToLetter(colIdx);
+            return `${colLet}${rSelf}`;
+          }
+          unresolvedTokens.push(tokenBody);
+          return full;
+        }
+
+        // 2c. outgoings.item.<uuid>:<ym> & budget.item.<uuid>:<ym>
+        const itemMatch = tokenBody.match(/^(outgoings|budget)\.item\.([0-9a-fA-F-]{36}):(\d{4}-\d{2})$/);
+        if (itemMatch && fyCalendar?.monthByYm) {
+          const [, domain, itemUuid, ym] = itemMatch;
+          const targetTab = domain === "budget" ? "Budget" : "Outgoings";
+          const colIdx = ymToMonthlyTabColIdx(ym, fyCalendar);
+          const r1 = entityRowByUuid instanceof Map ? Number(entityRowByUuid.get(itemUuid)) : NaN;
+          if (Number.isInteger(r1) && r1 > 0 && colIdx >= 0) {
+            const colLet = colIdx0ToLetter(colIdx);
+            return contextTab === targetTab ? `${colLet}${r1}` : `${targetTab}!${colLet}$${r1}`;
           }
           unresolvedTokens.push(tokenBody);
           return full;

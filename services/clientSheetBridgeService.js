@@ -345,10 +345,10 @@ export function isCoordWithinFetchedNoteBounds_(tabName, r0, c0, fetchedNoteBoun
     return r0 >= 12 && r0 <= 290 && c0 >= 6 && c0 <= 47;
   }
   if (tabName === "Confirmed") {
-    return r0 >= 1 && r0 <= 4999 && (c0 === 0 || (c0 >= 41 && c0 <= 95));
+    return r0 >= 1 && r0 <= 24999 && (c0 === 0 || (c0 >= 41 && c0 <= 95));
   }
   if (tabName === "Pipeline") {
-    return r0 >= 1 && r0 <= 1499 && (c0 === 0 || (c0 >= 41 && c0 <= 95));
+    return r0 >= 1 && r0 <= 9999 && (c0 === 0 || (c0 >= 41 && c0 <= 95));
   }
   if (tabName === "Cash") {
     return r0 >= 0 && r0 <= 75 && c0 >= 1 && c0 <= 36;
@@ -2275,15 +2275,15 @@ export async function fetchRealSheetTabsAndNotes_(
   const probeConfigs = [];
   if (uniqueTabs.includes("Confirmed")) {
     probeConfigs.push(
-      { tab: "Confirmed", kind: "main", range: "Confirmed!A1:C5000" },
-      { tab: "Confirmed", kind: "slot", range: "Confirmed!AP1:AQ5000" },
-      { tab: "Confirmed", kind: "slot", range: "Confirmed!BX1:BY5000" }
+      { tab: "Confirmed", kind: "main", range: "Confirmed!A1:C25000" },
+      { tab: "Confirmed", kind: "slot", range: "Confirmed!AP1:AQ25000" },
+      { tab: "Confirmed", kind: "slot", range: "Confirmed!BX1:BY25000" }
     );
   }
   if (uniqueTabs.includes("Pipeline")) {
     probeConfigs.push(
-      { tab: "Pipeline", kind: "main", range: "Pipeline!A1:C1500" },
-      { tab: "Pipeline", kind: "slot", range: "Pipeline!AP1:AQ1500" }
+      { tab: "Pipeline", kind: "main", range: "Pipeline!A1:C10000" },
+      { tab: "Pipeline", kind: "slot", range: "Pipeline!AP1:AQ10000" }
     );
   }
 
@@ -2372,7 +2372,7 @@ export async function fetchRealSheetTabsAndNotes_(
   for (const t of noteTabsPresent) {
     const rowCap = Number(sheetPropsByTitle[t]?.rowCount || 0) || 10000;
     if (t === "Confirmed") {
-      const endRow1 = Math.min(boundedLimitByTab.Confirmed || 1000, rowCap);
+      const endRow1 = Math.min(Math.max(boundedLimitByTab.Confirmed || 1005, Number(minRowHorizonByTab?.Confirmed || 0) + 30), rowCap);
       fetchedNoteBoundsByTab.Confirmed = {
         startRow0: 1,
         endRow0: endRow1 - 1,
@@ -2380,7 +2380,7 @@ export async function fetchRealSheetTabsAndNotes_(
       };
       noteRangesToFetch.push(`'Confirmed'!A2:A${endRow1}`, `'Confirmed'!AP2:CR${endRow1}`);
     } else if (t === "Pipeline") {
-      const endRow1 = Math.min(boundedLimitByTab.Pipeline || 600, rowCap);
+      const endRow1 = Math.min(Math.max(boundedLimitByTab.Pipeline || 605, Number(minRowHorizonByTab?.Pipeline || 0) + 30), rowCap);
       fetchedNoteBoundsByTab.Pipeline = {
         startRow0: 1,
         endRow0: endRow1 - 1,

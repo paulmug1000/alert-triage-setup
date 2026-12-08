@@ -127,7 +127,7 @@ function TriageSystemContent({
     outgoingsPullPendingRef, allClientsMap, setAllClientsMap,
     showDebugPanel, setShowDebugPanel, debugClientName, setDebugClientName,
     debugResult, setDebugResult, debugLoading, setDebugLoading, runDebug,
-    managedClient, setManagedClient, preloadClientData, setUser
+    managedClient, setManagedClient, preloadClientData, invalidateCachedClientData, setUser
   } = appGlobals;
 
 
@@ -455,6 +455,7 @@ function TriageSystemContent({
     assignedByClient, addAssignedAppId, existingTaskBanner, setExistingTaskBanner, allClientsMap, isLoading, setIsLoading,
     error, setError, setBulkMode: () => { }, setBulkSelected: () => { },
     user,
+    invalidateCachedClientData,
     onRefreshTasks: refreshTaskCount
   });
 

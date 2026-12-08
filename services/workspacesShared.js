@@ -2528,8 +2528,21 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
   const incomingYm = toYm_(invoice?.sentDate || invoice?.sendDate);
 
   const invAmt = parseFloat(String(invoice?.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
-  const invRefClean = String(invoice?.invoiceNo || "").trim().toLowerCase();
+  const invRefClean = String(invoice?.invoiceNo || "").replace(/^#/, "").trim().toLowerCase();
   const isIncomingPlaceholder = !invRefClean || isAutoInvoicePlaceholderRef_(invRefClean) || String(invoice?.status || "").trim().toLowerCase() === "placeholder";
+
+  if (!isIncomingPlaceholder && invRefClean && requestedRowNum && requestedSlotNum) {
+    const reqRow = Number(requestedRowNum);
+    const reqSlot = Number(requestedSlotNum);
+    if (group.allRowNums.includes(reqRow) && reqSlot >= 1 && reqSlot <= 3) {
+      const reqArr = group.allRows[reqRow - 1] || [];
+      const reqBaseCol = reqSlot === 1 ? 41 : reqSlot === 2 ? 48 : 55;
+      const reqRefNorm = String(reqArr[reqBaseCol + 1] || "").replace(/^#/, "").trim().toLowerCase();
+      if (reqRefNorm === invRefClean) {
+        return { rowNum: reqRow, slotNum: reqSlot, createdNewRow: false, allRowNums: group.allRowNums, parentRowNum: group.parentRowNum, explicitClientRowNums, parentClient, group };
+      }
+    }
+  }
 
   const slotCandidates = [];
   for (const rNum of group.allRowNums) {
@@ -2542,7 +2555,7 @@ export async function resolveLiveInvoiceSlot_(sheets, sheetIdClean, targetTab, s
       const st = String(rowArr[baseCol + 4] || "").trim();
 
       // Exact same invoice ref already placed on this job -> update in place
-      if (!isIncomingPlaceholder && invRefClean && ref.toLowerCase() === invRefClean) {
+      if (!isIncomingPlaceholder && invRefClean && ref.replace(/^#/, "").toLowerCase() === invRefClean) {
         return { rowNum: rNum, slotNum: s, createdNewRow: false, allRowNums: group.allRowNums, parentRowNum: group.parentRowNum, explicitClientRowNums, parentClient, group };
       }
 

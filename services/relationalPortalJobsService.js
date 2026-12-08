@@ -27,6 +27,7 @@ import {
 import {
   allocateSheetRowsAtomic,
   getLiveClientTabGrid_,
+  isClientSheetBridgeOff,
   isDirectRelationalWriteEnabled,
   mergePreservedJobExtraFields_,
   resolveDirectWriteContext_,
@@ -638,14 +639,32 @@ async function persistSingleIsolatedJobGridDirect_({
 
   const jobSplit = splitEntityFormulasAndNotes({ entityType: "job", record: pj, tabName });
   const tabType = tabName === "Pipeline" ? "pipeline" : "confirmed";
+  const bridgeOff = isClientSheetBridgeOff(sbCtx);
+  const storedSheetRowNum = bridgeOff ? null : realParentRowNum;
+  let resolvedSortOrder = existingJob?.sort_order ?? null;
+  if (resolvedSortOrder === null || resolvedSortOrder === undefined) {
+    if (bridgeOff) {
+      const { data: maxSortRec } = await supabase
+        .from("pulse_jobs")
+        .select("sort_order")
+        .eq("client_id", sbCtx.clientId)
+        .eq("tab_type", tabType)
+        .order("sort_order", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      resolvedSortOrder = (Number(maxSortRec?.sort_order) || 0) + 1;
+    } else {
+      resolvedSortOrder = realParentRowNum * 100;
+    }
+  }
   const jobPayload = {
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
     tab_type: tabType,
     retainer_series_id: retainerSeriesId ?? existingJob?.retainer_series_id ?? pj.retainer_series_id ?? null,
     retainer_period_ym: pj.retainer_period_ym || existingJob?.retainer_period_ym || "",
-    sort_order: existingJob?.sort_order ?? realParentRowNum * 100,
-    sheet_row_num: realParentRowNum,
+    sort_order: resolvedSortOrder,
+    sheet_row_num: storedSheetRowNum,
     sheet_child_row_count: Math.max(0, mixedRows.length - 1),
     customer_name: pj.customer_name || "",
     job_name: pj.job_name || "",
@@ -1608,8 +1627,12 @@ export async function savePortalJobDirect({
       : null;
   let targetParentRow = !isSheetChange && existingValidSourceRow ? existingValidSourceRow : null;
   if (!targetParentRow) {
-    const allocated = await allocateSheetRowsAtomic(sbCtx, targetTabType, 1 + totalChildRowsNeeded, 2, 5000);
-    targetParentRow = allocated[0];
+    if (isClientSheetBridgeOff(sbCtx)) {
+      targetParentRow = 2;
+    } else {
+      const allocated = await allocateSheetRowsAtomic(sbCtx, targetTabType, 1 + totalChildRowsNeeded, 2, 50000);
+      targetParentRow = allocated[0];
+    }
   }
 
   const maxCols = Math.max(108, targetHeaderRow.length);
@@ -2215,8 +2238,11 @@ export async function confirmPortalJobDirect({
     childRowsData.push(mergeProjRow_(1 + off));
   }
   const shouldProvisionRetainer = isRetainer && childRowsData.length === 0;
-  const allocated = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1 + childRowsData.length, 2, 5000);
-  const targetParentRow = allocated[0];
+  let targetParentRow = 2;
+  if (!isClientSheetBridgeOff(sbCtx)) {
+    const allocated = await allocateSheetRowsAtomic(sbCtx, "confirmed", 1 + childRowsData.length, 2, 50000);
+    targetParentRow = allocated[0];
+  }
 
   let parentA_AM = parentData.slice(0, 39);
   while (parentA_AM.length < 39) parentA_AM.push("");
@@ -2656,10 +2682,14 @@ export async function unconfirmPortalJobDirect({
   }
   const isExistingJob = Boolean(existingPipeJob?.id);
 
-  let targetPipelineRow = existingPipeJob ? Number(existingPipeJob.sheet_row_num) : null;
+  let targetPipelineRow = existingPipeJob && existingPipeJob.sheet_row_num != null ? Number(existingPipeJob.sheet_row_num) : null;
   if (!targetPipelineRow) {
-    const allocated = await allocateSheetRowsAtomic(sbCtx, "pipeline", 1 + confirmedChildRowsData.length, 2, 5000);
-    targetPipelineRow = allocated[0];
+    if (isClientSheetBridgeOff(sbCtx)) {
+      targetPipelineRow = 2;
+    } else {
+      const allocated = await allocateSheetRowsAtomic(sbCtx, "pipeline", 1 + confirmedChildRowsData.length, 2, 50000);
+      targetPipelineRow = allocated[0];
+    }
   }
 
   let targetLikelihood = "50%";

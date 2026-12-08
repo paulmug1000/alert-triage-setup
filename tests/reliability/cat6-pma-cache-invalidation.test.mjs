@@ -294,3 +294,54 @@ test("Structural guard: job & item mutation handlers await invalidatePmaClientCa
     }
   }
 });
+
+test("Backend invalidatePmaClientCache clears Stage 1 mode-prefixed jobs keys and preserves unrelated cash invalidation", async () => {
+  resetOfflineHarness();
+  memoryCache.clear();
+
+  const sheetId = "sheet-stage1-mode-keys";
+  const pureJobsKey = `pulse:pma:jobs:${sheetId}:pure_entity:All`;
+  const legacyJobsKey = `pulse:pma:jobs:${sheetId}:legacy_grid:All`;
+  const pureConfKey = `pulse:pma:jobs:${sheetId}:pure_entity:Confirmed`;
+  const invJobsActiveKey = `pulse:pma:invoice_jobs:${sheetId}:active`;
+  const cashKey = `pulse:portal:cash:${sheetId}`;
+
+  await redisClient.set(pureJobsKey, JSON.stringify({ success: true, jobs: [{ jobName: "Job A" }] }));
+  await redisClient.set(legacyJobsKey, JSON.stringify({ success: true, jobs: [{ jobName: "Job A" }] }));
+  await redisClient.set(pureConfKey, JSON.stringify({ success: true, jobs: [{ jobName: "Job A" }] }));
+  await redisClient.set(invJobsActiveKey, JSON.stringify({ success: true, jobs: [{ jobName: "Job A" }] }));
+  await redisClient.set(cashKey, JSON.stringify({ success: true, cash: [] }));
+
+  // Scoped "cash" invalidation must NOT delete Stage 1 jobs keys or invoice_jobs keys
+  await invalidatePmaClientCache(sheetId, null, ["cash"]);
+  assert.notEqual(await redisClient.get(pureJobsKey), null);
+  assert.notEqual(await redisClient.get(legacyJobsKey), null);
+  assert.notEqual(await redisClient.get(invJobsActiveKey), null);
+  assert.equal(await redisClient.get(cashKey), null);
+
+  // Scoped ["jobs", "invoices"] invalidation MUST delete Stage 1 jobs keys & invoice_jobs keys
+  await invalidatePmaClientCache(sheetId, null, ["jobs", "invoices"]);
+  assert.equal(await redisClient.get(pureJobsKey), null);
+  assert.equal(await redisClient.get(legacyJobsKey), null);
+  assert.equal(await redisClient.get(pureConfKey), null);
+  assert.equal(await redisClient.get(invJobsActiveKey), null);
+});
+
+test("Structural guard: Alert and Task accept handlers invalidate frontend cached client data on success", () => {
+  const triagePage = fs.readFileSync(
+    path.join(process.cwd(), "pages/triage.jsx"),
+    "utf8"
+  );
+  const triageHook = fs.readFileSync(
+    path.join(process.cwd(), "hooks/useTriageEngine.js"),
+    "utf8"
+  );
+  const tasksView = fs.readFileSync(
+    path.join(process.cwd(), "components/TasksView.jsx"),
+    "utf8"
+  );
+
+  assert.match(triagePage, /invalidateCachedClientData/, "pages/triage.jsx must destructure invalidateCachedClientData");
+  assert.match(triageHook, /invalidateCachedClientData\(/, "hooks/useTriageEngine.js must invoke invalidateCachedClientData after accepting an option");
+  assert.match(tasksView, /invalidateCachedClientData\(/, "components/TasksView.jsx must invoke invalidateCachedClientData after accepting a task option");
+});

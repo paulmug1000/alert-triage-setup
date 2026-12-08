@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { useMobileVisualViewport, scrollFieldIntoViewOnMobile } from "../hooks/useMobileVisualViewport";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
-import { stripCurrency, isPlaceholderInvoice, isDraftInvoice, hasActiveAccountingIntegration, INVOICE_STATUS_OPTIONS, canonicalizeInvoiceStatus, calculatePaymentDate, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { stripCurrency, isPlaceholderInvoice, isDraftInvoice, isFixedScheduleRetainer, hasActiveAccountingIntegration, INVOICE_STATUS_OPTIONS, canonicalizeInvoiceStatus, calculatePaymentDate, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import InvoiceCostMonthControl from "./InvoiceCostMonthControl";
 import { extractSplitMonths } from "../services/splitHelper";
 import { useAuth } from "../hooks/useAuth";
@@ -231,7 +231,7 @@ export default function InvoicesEditModal({
   const jobBillable = Math.round((jobRevenue + jobRecharged) * 100) / 100;
 
   const otherSlotsStats = useMemo(() => {
-    if (!job?.rows || !isConfirmedTab) return { otherNonAutoRechgd: 0, otherNonAutoGross: 0 };
+    if (!job?.rows) return { otherNonAutoRechgd: 0, otherNonAutoGross: 0 };
     const parseMoney = (v) => parseFloat(String(v ?? "").replace(/[£$€,\s]/g, "")) || 0;
     let otherNonAutoRechgd = 0;
     let otherNonAutoGross = 0;
@@ -240,11 +240,11 @@ export default function InvoicesEditModal({
         if (Number(r.rowNum) === Number(rowNum) && Number(sl.slotNum) === Number(slotNum)) return;
         const refStr = String(sl.ref || "").trim();
         const amt = parseMoney(sl.amount);
-        const rech = parseMoney(sl.ofWhichRechgd);
+        const rech = isConfirmedTab ? parseMoney(sl.ofWhichRechgd) : 0;
         const isAuto = refStr.toUpperCase().startsWith("PLACE-INV-");
         const isEmpty = !refStr && Math.abs(amt) < 0.005 && Math.abs(rech) < 0.005;
         if (!isAuto && !isEmpty) {
-          otherNonAutoRechgd += rech;
+          if (isConfirmedTab) otherNonAutoRechgd += rech;
           otherNonAutoGross += amt;
         }
       });
@@ -256,7 +256,7 @@ export default function InvoicesEditModal({
   }, [job, isConfirmedTab, rowNum, slotNum]);
 
   // Save changes to invoice slot
-  const executeSave = async (updateJobRevenue = false, newJobRevenue = undefined, updateJobRecharged = false, newJobRecharged = undefined) => {
+  const executeSave = async (updateJobRevenue = false, newJobRevenue = undefined, updateJobRecharged = false, newJobRecharged = undefined, keepJobRevenue = false) => {
     setSaving(true);
     setRevenuePrompt(null);
     setRechargedPrompt(null);
@@ -292,6 +292,7 @@ export default function InvoicesEditModal({
           newJobRevenue,
           updateJobRecharged,
           newJobRecharged,
+          keepJobRevenue,
           jobRowNums: job?.rows ? job.rows.map(r => r.rowNum) : [rowNum]
         }),
       });
@@ -360,6 +361,37 @@ export default function InvoicesEditModal({
         });
         return;
       }
+    }
+
+    const oldRechNum = isConfirmedTab ? (parseFloat(stripCurrency(slot.ofWhichRechgd)) || 0) : 0;
+    const oldFeeNum = Math.max(0, Math.round((oldAmtNum - oldRechNum) * 100) / 100);
+    const newFeeNum = Math.max(0, Math.round((newAmtNum - ofWhichNum) * 100) / 100);
+    const isFixedRetainer = isFixedScheduleRetainer(job?.rows?.[0] || job);
+    const wasRealInvoice = Boolean(
+      String(slot.ref || "").trim() &&
+      !isPlaceholderInvoice(slot.ref, slot.status) &&
+      !isDraftInvoice(slot.ref, slot.status)
+    );
+
+    if (
+      wasRealInvoice &&
+      !isFixedRetainer &&
+      jobRevenue > 0 &&
+      oldAmtNum > 0 &&
+      Math.abs(oldFeeNum - jobRevenue) <= 0.01 &&
+      otherSlotsStats.otherNonAutoGross <= 0.01 &&
+      Math.abs(newFeeNum - jobRevenue) > 0.01
+    ) {
+      const nextBillableTotal = Math.round((newFeeNum + jobRecharged) * 100) / 100;
+      setRevenuePrompt({
+        type: "full_revenue_match",
+        newJobRevenue: newFeeNum,
+        currentRevenue: jobRevenue,
+        projectedTotal: nextBillableTotal,
+        onConfirmYes: () => executeSave(true, nextBillableTotal, false, undefined, false),
+        onConfirmNo: () => executeSave(false, undefined, false, undefined, true),
+      });
+      return;
     }
 
     if (jobBillable > 0 && newAmtNum !== oldAmtNum) {
@@ -807,19 +839,29 @@ export default function InvoicesEditModal({
           </div>
         )}
 
-        {/* REVENUE INCREASE PROMPT MODAL */}
+        {/* REVENUE MATCH / INCREASE PROMPT MODAL */}
         {revenuePrompt && (
           <div style={{ background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "8px", padding: "14px", marginBottom: "16px" }}>
             <div style={{ fontSize: "13.5px", fontWeight: "600", color: "#1e40af", marginBottom: "6px" }}>
-              Increase job revenue to match?
+              {revenuePrompt.type === "full_revenue_match" ? "Update job revenue to match?" : "Increase job revenue to match?"}
             </div>
             <div style={{ fontSize: "12.5px", color: "#334155", lineHeight: "1.5", marginBottom: "12px" }}>
-              {revenuePrompt.type === "move" ? (
-                <>Moving this invoice brings total invoiced on <strong>&ldquo;{revenuePrompt.targetJobName}&rdquo;</strong> to <strong>£{revenuePrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current revenue of <strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>.</>
+              {revenuePrompt.type === "full_revenue_match" ? (
+                <>
+                  This invoice currently makes up the full fee revenue of this job (<strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>). Updating it changes the fee revenue portion to <strong>£{revenuePrompt.newJobRevenue.toFixed(2)}</strong>.
+                  <br />Would you like to update the job&apos;s revenue to <strong>£{revenuePrompt.newJobRevenue.toFixed(2)}</strong> to match?
+                </>
+              ) : revenuePrompt.type === "move" ? (
+                <>
+                  Moving this invoice brings total invoiced on <strong>&ldquo;{revenuePrompt.targetJobName}&rdquo;</strong> to <strong>£{revenuePrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current revenue of <strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>.
+                  <br />Would you like to increase the job&apos;s revenue to match?
+                </>
               ) : (
-                <>Saving this invoice brings total invoiced on this job to <strong>£{revenuePrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current revenue of <strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>.</>
+                <>
+                  Saving this invoice brings total invoiced on this job to <strong>£{revenuePrompt.projectedTotal.toFixed(2)}</strong>, which exceeds its current revenue of <strong>£{revenuePrompt.currentRevenue.toFixed(2)}</strong>.
+                  <br />Would you like to increase the job&apos;s revenue to match?
+                </>
               )}
-              <br />Would you like to increase the job&apos;s revenue to match?
             </div>
             <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
               <button
@@ -844,7 +886,7 @@ export default function InvoicesEditModal({
                 disabled={saving}
                 style={{ padding: "6px 14px", background: "#2563eb", border: "none", borderRadius: "5px", fontSize: "12px", fontWeight: "600", color: "#ffffff", cursor: "pointer" }}
               >
-                Yes, increase revenue
+                {revenuePrompt.type === "full_revenue_match" ? "Yes, update revenue" : "Yes, increase revenue"}
               </button>
             </div>
           </div>

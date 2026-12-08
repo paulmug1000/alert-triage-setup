@@ -988,12 +988,80 @@ export async function buildPortalKeyDataPayload({
     return items;
   };
 
-  // Contractors: rows 13 to 110 (indices 12 to 109)
+  const appendOverflowOutgoingsSection = (sectionKey, targetList) => {
+    if (!usedRelationalInputReads || !Array.isArray(relInputsBundle?.outgoingItems)) return;
+    const hdrRow0 = outgoingsRows[0] || [];
+    const resolveColYmLocal = (cIdx) => {
+      const h = hdrRow0[cIdx];
+      if (typeof h === "number" && h > 25000 && h < 90000) {
+        const d = new Date(Math.round((h - 25569) * 86400 * 1000));
+        return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+      }
+      const s = String(h || "").trim();
+      const m = /^([A-Za-z]{3})[\s-]+(\d{2,4})$/.exec(s);
+      if (!m) return null;
+      const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+      const mi = mNames.indexOf(m[1].toLowerCase());
+      if (mi < 0) return null;
+      const yr = m[2].length === 2 ? 2000 + parseInt(m[2], 10) : parseInt(m[2], 10);
+      return `${yr}-${String(mi + 1).padStart(2, "0")}`;
+    };
+    const overflowItems = relInputsBundle.outgoingItems
+      .filter((it) => it && it.section === sectionKey && (it.sheet_row_num === null || it.sheet_row_num === undefined))
+      .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+    for (const oe of overflowItems) {
+      const name = String(oe.name || "").trim();
+      if (!name || name.toLowerCase() === "hide") continue;
+      const ymAmts = oe.monthly_ym_amounts && typeof oe.monthly_ym_amounts === "object" ? oe.monthly_ym_amounts : {};
+      const extractYmBand = (startIdx, endIdx) => {
+        const rawSlice = [];
+        for (let c = startIdx; c < endIdx; c++) {
+          const ym = resolveColYmLocal(c);
+          const v = ym && ymAmts[ym] !== undefined ? ymAmts[ym] : 0;
+          rawSlice.push(toNumericVal(v, v));
+        }
+        return rawSlice;
+      };
+      const rawAllocationsY1 = extractYmBand(6, 18);
+      const rawAllocationsY2 = extractYmBand(21, 33);
+      const rawAllocationsY3 = extractYmBand(36, 48);
+      const allocationsY1 = rawAllocationsY1.map(formatMoneyVal);
+      const allocationsY2 = rawAllocationsY2.map(formatMoneyVal);
+      const allocationsY3 = rawAllocationsY3.map(formatMoneyVal);
+      const sumAlloc = (arr) => Math.round(arr.reduce((acc, v) => acc + (Number(v) || 0), 0) * 100) / 100;
+      const totalY1 = sumAlloc(rawAllocationsY1);
+      const totalY2 = sumAlloc(rawAllocationsY2);
+      const totalY3 = sumAlloc(rawAllocationsY3);
+      const delNum = Number(oe.delivery_pct);
+      const deliveryPct = Number.isFinite(delNum) ? `${Math.round(delNum * 100)}%` : "0%";
+      targetList.push({
+        rowNumber: null,
+        outgoingItemUuid: oe.id || null,
+        name,
+        vat: String(oe.vat_applicable || "").trim(),
+        invoiceTiming: String(oe.invoice_timing || "").trim(),
+        paymentTiming: String(oe.payment_timing || "").trim(),
+        deliveryPct,
+        isDelivery: deliveryPct === "100%" || (parseFloat(deliveryPct) || 0) > 0,
+        isSystemRow: false,
+        allocations: { 1: allocationsY1, 2: allocationsY2, 3: allocationsY3 },
+        rawAllocations: { 1: rawAllocationsY1, 2: rawAllocationsY2, 3: rawAllocationsY3 },
+        totals: { 1: totalY1, 2: totalY2, 3: totalY3 },
+        monthlyAllocations: allocationsY1,
+        rawMonthlyAllocations: rawAllocationsY1,
+        totalAnnual: totalY1,
+      });
+    }
+  };
+
+  // Contractors: rows 13 to 110 (indices 12 to 109) + overflow sheet_row_num = null
   const contractorsList = parseOutgoingsSection(12, 109);
+  appendOverflowOutgoingsSection("contractor", contractorsList);
   // Dividends: rows 118 to 121 (indices 117 to 120), strictly excluding summary/total rows as in original WebApp
   const dividendsList = parseOutgoingsSection(117, 120).filter((item) => !item.name.toLowerCase().includes("total"));
-  // Expenses: rows 126 to 226 (indices 125 to 225; includes non-editable system rows 225 & 226 for reporting/deep-dive)
+  // Expenses: rows 126 to 226 (indices 125 to 225; includes non-editable system rows 225 & 226 for reporting/deep-dive) + overflow sheet_row_num = null
   const expensesList = parseOutgoingsSection(125, 225);
+  appendOverflowOutgoingsSection("expense", expensesList);
 
   // Extract Transaction Breakdown (Row 300) and Actual VAT (Rows 304 & 305) from Outgoings
   // 0-indexed row indices: Row 300 -> 299, Row 304 -> 303, Row 305 -> 304

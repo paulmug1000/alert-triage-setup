@@ -39,6 +39,7 @@ import {
   colIdxToLetter_,
   formatExcelSerialOrDateText_,
   getLiveClientTabGrid_,
+  isClientSheetBridgeOff,
   isDirectRelationalWriteEnabled,
   mergePreservedOutOfWindowYmMap_,
   parseDeliveryFraction_,
@@ -48,6 +49,7 @@ import {
   parseNumericOrDefault_,
   parseValidSheetRow_,
   resolveDirectWriteContext_,
+  tryAllocateTemplateSheetRow,
 } from "./relationalWorkspaceCore.js";
 
 // ============================================================================
@@ -393,17 +395,25 @@ export async function saveEmployeeDataDirect({
   const resolvedExistingRow = anchor.rowNum ?? existing?.sheet_row_num;
   const rawRowNum = existing?.id ? resolvedExistingRow : (resolvedExistingRow ?? sheetRow);
   let rowNum = rawRowNum !== null && rawRowNum !== undefined && rawRowNum !== "" ? parseInt(rawRowNum, 10) : NaN;
-  if (Number.isNaN(rowNum) && !employeeUuid && !existing) {
-    const allocated = await allocateSheetRowsAtomic(sbCtx, "salaries", 1, 4, 53);
-    rowNum = allocated[0];
-  }
   if (!Number.isNaN(rowNum) && (rowNum < 4 || rowNum > 53)) {
     throw new Error("sheetRow must be between 4 and 53.");
   }
-  if (!existing && Number.isNaN(rowNum)) {
-    throw new Error("sheetRow must be between 4 and 53.");
+  if (Number.isNaN(rowNum) && !employeeUuid && !existing) {
+    const softRow = await tryAllocateTemplateSheetRow(sbCtx, "salaries", 4, 53);
+    if (softRow !== null) rowNum = softRow;
   }
   const effectiveSheetRow = !Number.isNaN(rowNum) ? rowNum : null;
+  let overflowEmpSortOrder = null;
+  if (!existing && effectiveSheetRow === null && !employeeUuid) {
+    const { data: maxEmpSortRec } = await supabase
+      .from("pulse_employees")
+      .select("sort_order")
+      .eq("client_id", sbCtx.clientId)
+      .order("sort_order", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    overflowEmpSortOrder = Math.max(50, (Number(maxEmpSortRec?.sort_order) || 49) + 1);
+  }
   if (!existing && effectiveSheetRow !== null) {
     const { data, error: fetchErr } = await supabase
       .from("pulse_employees")
@@ -524,7 +534,7 @@ export async function saveEmployeeDataDirect({
   const payload = {
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
-    sort_order: existing?.sort_order ?? (effectiveSheetRow !== null ? effectiveSheetRow - 4 : 0),
+    sort_order: existing?.sort_order ?? (effectiveSheetRow !== null ? effectiveSheetRow - 4 : (overflowEmpSortOrder ?? 50)),
     sheet_row_num: effectiveSheetRow,
     employee_name: normalizedName,
     role_title: normalizedRole,
@@ -1542,7 +1552,7 @@ export async function saveDividendsDataDirect({
     is_hidden: nextName.toLowerCase() === "hide",
     is_system_row: false,
     monthly_amounts: monthlyMap,
-    monthly_ym_amounts: convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm),
+    monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(existing?.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
     fy_totals: existing?.fy_totals || {},
     raw_scalars: rawScalars,
     custom_formulas: customFormulas,
@@ -1614,6 +1624,7 @@ export async function saveExpenseMetadataDirect({
   vat,
   deliveryPct,
   _skipProjection = false,
+  _allowNullSheetRow = false,
 }) {
   const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId, clientName });
   if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
@@ -1626,8 +1637,13 @@ export async function saveExpenseMetadataDirect({
     expectedSection: "expense",
     fallbackRowNum: sheetRow,
   });
-  const rowNum = parseInt(anchor.rowNum ?? sheetRow, 10);
-  if (Number.isNaN(rowNum) || rowNum < 126 || rowNum > 224) {
+  const parsedRowNum = parseInt(anchor.rowNum ?? sheetRow, 10);
+  const hasUuid = Boolean(anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid));
+  if (!_allowNullSheetRow && !hasUuid && (Number.isNaN(parsedRowNum) || parsedRowNum < 126 || parsedRowNum > 224)) {
+    throw new Error("Invalid or system-managed expense entry.");
+  }
+  const rowNum = !Number.isNaN(parsedRowNum) ? parsedRowNum : null;
+  if (rowNum !== null && (rowNum < 126 || rowNum > 224)) {
     throw new Error("Invalid or system-managed expense entry.");
   }
 
@@ -1645,7 +1661,7 @@ export async function saveExpenseMetadataDirect({
   ]);
   if (directResp.error) throw new Error(`Failed loading expense item ${anchor.entityUuid}: ${directResp.error.message}`);
   let existing = directResp.data || null;
-  if (!existing) {
+  if (!existing && rowNum !== null) {
     const { data, error: fetchErr } = await supabase
       .from("pulse_outgoing_items")
       .select("*")
@@ -1655,13 +1671,29 @@ export async function saveExpenseMetadataDirect({
     if (fetchErr) throw new Error(`Failed loading expense row ${rowNum}: ${fetchErr.message}`);
     existing = data;
   }
+  if (!existing && rowNum === null && !_allowNullSheetRow) {
+    throw new Error("Invalid or system-managed expense entry.");
+  }
+  const effectiveSheetRow = existing ? (existing.sheet_row_num != null ? Number(existing.sheet_row_num) : null) : rowNum;
+  let overflowExpSortOrder = null;
+  if (!existing && effectiveSheetRow === null) {
+    const { data: maxOutSort } = await supabase
+      .from("pulse_outgoing_items")
+      .select("sort_order")
+      .eq("client_id", sbCtx.clientId)
+      .eq("section", "expense")
+      .order("sort_order", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    overflowExpSortOrder = Math.max(227, (Number(maxOutSort?.sort_order) || 226) + 1);
+  }
 
   const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
   const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing || {}, {
     entityType: "outgoing_item",
     ymLookup: ymLookups.Outgoings,
   });
-  const r0 = rowNum - 1;
+  const r0 = effectiveSheetRow !== null ? effectiveSheetRow - 1 : 125;
 
   applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, cleanCategory);
   applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0, 1, cleanVat);
@@ -1683,8 +1715,8 @@ export async function saveExpenseMetadataDirect({
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
     section: "expense",
-    sort_order: existing?.sort_order ?? rowNum,
-    sheet_row_num: rowNum,
+    sort_order: existing?.sort_order ?? effectiveSheetRow ?? overflowExpSortOrder ?? 227,
+    sheet_row_num: effectiveSheetRow,
     name: String(rawScalars["0"] ?? cleanCategory).trim(),
     vat_applicable: cleanVat,
     invoice_timing: existing?.invoice_timing || "Curr",
@@ -1761,30 +1793,30 @@ export async function createOutgoingExpenseCategoryDirect({
       }
     }
   }
-  const { data: rows126, error: qErr } = await supabase
-    .from("pulse_outgoing_items")
-    .select("id, sheet_row_num, name, is_system_row")
-    .eq("client_id", sbCtx.clientId)
-    .gte("sheet_row_num", 126)
-    .lte("sheet_row_num", 224)
-    .order("sheet_row_num", { ascending: true });
-  if (qErr) throw new Error(`Failed scanning Outgoings expense rows: ${qErr.message}`);
-
-  const rowMap = new Map((rows126 || []).map((r) => [Number(r.sheet_row_num), r]));
+  const bridgeOff = isClientSheetBridgeOff(sbCtx);
   let targetRow = null;
-  for (let cand = 126; cand <= 224; cand++) {
-    const ex = rowMap.get(cand);
-    if (!ex) {
-      targetRow = cand;
-      break;
+  if (!bridgeOff) {
+    const { data: rows126, error: qErr } = await supabase
+      .from("pulse_outgoing_items")
+      .select("id, sheet_row_num, name, is_system_row")
+      .eq("client_id", sbCtx.clientId)
+      .gte("sheet_row_num", 126)
+      .lte("sheet_row_num", 224)
+      .order("sheet_row_num", { ascending: true });
+    if (qErr) throw new Error(`Failed scanning Outgoings expense rows: ${qErr.message}`);
+
+    const rowMap = new Map((rows126 || []).map((r) => [Number(r.sheet_row_num), r]));
+    for (let cand = 126; cand <= 224; cand++) {
+      const ex = rowMap.get(cand);
+      if (!ex) {
+        targetRow = cand;
+        break;
+      }
+      if (!ex.is_system_row && String(ex.name || "").trim() === "") {
+        targetRow = cand;
+        break;
+      }
     }
-    if (!ex.is_system_row && String(ex.name || "").trim() === "") {
-      targetRow = cand;
-      break;
-    }
-  }
-  if (!targetRow || targetRow > 224) {
-    throw Object.assign(new Error("All editable expense slots are currently full."), { statusCode: 400 });
   }
 
   const metaRes = await saveExpenseMetadataDirect({
@@ -1795,6 +1827,7 @@ export async function createOutgoingExpenseCategoryDirect({
     vat,
     deliveryPct,
     _skipProjection: hasMonthly,
+    _allowNullSheetRow: targetRow === null,
   });
   if (!metaRes?.handled) return { handled: false };
 
@@ -1932,8 +1965,13 @@ export async function saveExpenseAmountDirect({
     expectedSection: "expense",
     fallbackRowNum: sheetRow,
   });
-  const rowNum = parseInt(anchor.rowNum ?? sheetRow, 10);
-  if (Number.isNaN(rowNum) || rowNum < 126 || rowNum > 224) {
+  const parsedRowNum = parseInt(anchor.rowNum ?? sheetRow, 10);
+  const hasExpUuid = Boolean(anchor?.resolved && anchor.entityUuid && UUID_REGEX.test(anchor.entityUuid));
+  if (!hasExpUuid && (Number.isNaN(parsedRowNum) || parsedRowNum < 126 || parsedRowNum > 224)) {
+    throw new Error("Invalid or system-managed expense entry.");
+  }
+  const rowNum = !Number.isNaN(parsedRowNum) ? parsedRowNum : null;
+  if (rowNum !== null && (rowNum < 126 || rowNum > 224)) {
     throw new Error("Invalid or system-managed expense entry.");
   }
 
@@ -1980,7 +2018,7 @@ export async function saveExpenseAmountDirect({
   }
 
   let existing = directResp.data || null;
-  if (!existing) {
+  if (!existing && rowNum !== null) {
     const { data, error: fetchErr } = await supabase
       .from("pulse_outgoing_items")
       .select("*")
@@ -1993,11 +2031,16 @@ export async function saveExpenseAmountDirect({
   if (!existing?.id) return { handled: false };
 
   const monthlyMap = resolveSemanticMonthlyColMap_(existing, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol);
+  const outOfWinYmAmounts =
+    existing.monthly_ym_amounts && typeof existing.monthly_ym_amounts === "object"
+      ? { ...existing.monthly_ym_amounts }
+      : {};
   const { customFormulas, cellNotes: notesMap } = hydrateEntityFormulasAndNotes_(existing, {
     entityType: "outgoing_item",
     ymLookup: ymLookups.Outgoings,
   });
-  const r0 = rowNum - 1;
+  const effRow = existing.sheet_row_num != null ? Number(existing.sheet_row_num) : rowNum;
+  const r0 = effRow !== null ? effRow - 1 : 125;
 
   const expEdits = [];
   if (monthlyAmounts && typeof monthlyAmounts === "object") {
@@ -2006,10 +2049,10 @@ export async function saveExpenseAmountDirect({
       if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) continue;
       const cleanVal = sanitizeFormulaInput(String(val ?? "").trim());
       expEdits.push({
-        rowNum,
+        rowNum: effRow ?? existing.sort_order ?? 126,
         colIdx0: colIdx,
         colLetter: colIdxToLetter_(colIdx),
-        fieldName: `${existing.name || `Expense row ${rowNum}`} (${ymLookups.Outgoings.colToYm.get(colIdx) || colIdxToLetter_(colIdx)})`,
+        fieldName: `${existing.name || `Expense row ${effRow ?? existing.id}`} (${ymLookups.Outgoings.colToYm.get(colIdx) || colIdxToLetter_(colIdx)})`,
         existingFormula: customFormulas[String(colIdx)] || "",
         incomingVal: cleanVal,
         existingVal: monthlyMap[String(colIdx)] ?? "",
@@ -2026,12 +2069,30 @@ export async function saveExpenseAmountDirect({
     return warningResponse;
   }
 
+  const outOfWinFieldFormulas =
+    existing.field_formulas && typeof existing.field_formulas === "object" ? { ...existing.field_formulas } : {};
+  const outOfWinFieldNotes =
+    existing.field_notes && typeof existing.field_notes === "object" ? { ...existing.field_notes } : {};
+
   if (monthlyAmounts && typeof monthlyAmounts === "object") {
     for (const [colOrYm, val] of Object.entries(monthlyAmounts)) {
       const colIdx = resolveMonthlyColIdx_(colOrYm, ymLookups.Outgoings.ymToCol);
-      if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) continue;
-      const cleanVal = sanitizeFormulaInput(String(val ?? "").trim());
-      applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", r0, colIdx, cleanVal);
+      const cleanStr = sanitizeFormulaInput(String(val ?? "").trim());
+      if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
+        const cleanYm = String(colOrYm || "").trim();
+        if (/^\d{4}-\d{2}$/.test(cleanYm) && !ymLookups.Outgoings.ymToCol.has(cleanYm)) {
+          const tmpObj = {};
+          const tmpF = {};
+          const res = applyNormalizedCellWrite_(tmpObj, tmpF, cleanYm, "Outgoings", r0, 0, cleanStr);
+          if (res.value === "" && !res.formula) delete outOfWinYmAmounts[cleanYm];
+          else outOfWinYmAmounts[cleanYm] = res.value;
+          if (res.formula) outOfWinFieldFormulas[`ym:${cleanYm}`] = res.formula;
+          else delete outOfWinFieldFormulas[`ym:${cleanYm}`];
+          updatedCount++;
+        }
+        continue;
+      }
+      applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", r0, colIdx, cleanStr);
       updatedCount++;
     }
   }
@@ -2039,8 +2100,16 @@ export async function saveExpenseAmountDirect({
   if (cellNotes && typeof cellNotes === "object") {
     for (const [colOrYm, noteVal] of Object.entries(cellNotes)) {
       const colIdx = resolveMonthlyColIdx_(colOrYm, ymLookups.Outgoings.ymToCol);
-      if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) continue;
       const cleanNote = String(noteVal ?? "");
+      if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
+        const cleanYm = String(colOrYm || "").trim();
+        if (/^\d{4}-\d{2}$/.test(cleanYm) && !ymLookups.Outgoings.ymToCol.has(cleanYm)) {
+          if (cleanNote) outOfWinFieldNotes[`ym:${cleanYm}`] = cleanNote;
+          else delete outOfWinFieldNotes[`ym:${cleanYm}`];
+          notesCount++;
+        }
+        continue;
+      }
       if (cleanNote) notesMap[String(colIdx)] = cleanNote;
       else delete notesMap[String(colIdx)];
       notesCount++;
@@ -2056,8 +2125,8 @@ export async function saveExpenseAmountDirect({
     record: {
       custom_formulas: customFormulas,
       cell_notes: notesMap,
-      field_formulas: existing.field_formulas,
-      field_notes: existing.field_notes,
+      field_formulas: outOfWinFieldFormulas,
+      field_notes: outOfWinFieldNotes,
     },
     tabName: "Outgoings",
     colToYm: ymLookups.Outgoings.colToYm,
@@ -2067,7 +2136,7 @@ export async function saveExpenseAmountDirect({
     .from("pulse_outgoing_items")
     .update({
       monthly_amounts: monthlyMap,
-      monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(existing.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
+      monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(outOfWinYmAmounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
       custom_formulas: customFormulas,
       cell_notes: notesMap,
       field_formulas: split.fieldFormulas,
@@ -2234,6 +2303,7 @@ export async function saveExpenseBatchDirect({
       id: ex.id,
       name: ex.name || "",
       monthly_amounts: resolveSemanticMonthlyColMap_(ex, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol),
+      monthly_ym_amounts: ex.monthly_ym_amounts && typeof ex.monthly_ym_amounts === "object" ? { ...ex.monthly_ym_amounts } : {},
       custom_formulas: hydratedFormulas,
       cell_notes: hydratedNotes,
       field_formulas: ex.field_formulas,
@@ -2307,7 +2377,11 @@ export async function saveExpenseBatchDirect({
           .from("pulse_outgoing_items")
           .update({
             monthly_amounts: st.monthly_amounts,
-            monthly_ym_amounts: convertColMapToYmMap(st.monthly_amounts, ymLookups.Outgoings.colToYm),
+            monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(
+              st.monthly_ym_amounts,
+              convertColMapToYmMap(st.monthly_amounts, ymLookups.Outgoings.colToYm),
+              ymLookups.Outgoings.ymToCol
+            ),
             custom_formulas: st.custom_formulas,
             cell_notes: st.cell_notes,
             field_formulas: split.fieldFormulas,
@@ -2355,15 +2429,16 @@ export async function createOutgoingsVendorDirect({
   const pctString = `${Number.isFinite(pctNum) ? Math.max(0, Math.min(100, pctNum)) : 100}%`;
 
   const supabase = getSupabaseAdmin();
-  const { data: contractors, error: fetchErr } = await supabase
+  const { data: contractorsRaw, error: fetchErr } = await supabase
     .from("pulse_outgoing_items")
     .select("*")
-    .eq("client_id", sbCtx.clientId)
-    .gte("sheet_row_num", 13)
-    .lte("sheet_row_num", 110);
+    .eq("client_id", sbCtx.clientId);
   if (fetchErr) throw new Error(`Failed loading Outgoings contractors: ${fetchErr.message}`);
+  const contractors = (contractorsRaw || []).filter(
+    (row) => row?.section === "contractor" || (Number(row?.sheet_row_num) >= 13 && Number(row?.sheet_row_num) <= 110)
+  );
 
-  for (const existing of contractors || []) {
+  for (const existing of contractors) {
     const exName = String(existing.name || "").trim();
     if (exName && exName.toLowerCase() === cleanVendorName.toLowerCase()) {
       const rawDel = existing.raw_scalars?.["4"];
@@ -2379,13 +2454,14 @@ export async function createOutgoingsVendorDirect({
       } else if (typeof existing.delivery_pct === "number" && Number.isFinite(existing.delivery_pct)) {
         formattedDelPct = `${Math.round((existing.delivery_pct <= 1 ? existing.delivery_pct * 100 : existing.delivery_pct) * 100) / 100}%`;
       }
+      const resolvedRow = existing.sheet_row_num != null ? Number(existing.sheet_row_num) : null;
       return {
         handled: true,
         alreadyExisted: true,
-        sheetRow: Number(existing.sheet_row_num),
+        sheetRow: resolvedRow,
         outgoingItemUuid: existing.id,
         vendor: {
-          sheetRow: Number(existing.sheet_row_num),
+          sheetRow: resolvedRow,
           outgoingItemUuid: existing.id,
           name: exName,
           vatFlag: String(existing.vat_applicable || vatFlag || "Yes").trim(),
@@ -2399,17 +2475,24 @@ export async function createOutgoingsVendorDirect({
     }
   }
 
-  let newRow;
-  try {
-    const [allocated] = await allocateSheetRowsAtomic(sbCtx, "outgoings", 1, 13, 110);
-    newRow = allocated;
-  } catch {
-    throw Object.assign(new Error("Contractors section is full (max row 110)"), { statusCode: 400 });
+  const softContractorRow = await tryAllocateTemplateSheetRow(sbCtx, "outgoings", 13, 110);
+  const newRow = softContractorRow;
+  let overflowContractorSortOrder = newRow;
+  if (overflowContractorSortOrder === null) {
+    const { data: maxContrSort } = await supabase
+      .from("pulse_outgoing_items")
+      .select("sort_order")
+      .eq("client_id", sbCtx.clientId)
+      .eq("section", "contractor")
+      .order("sort_order", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    overflowContractorSortOrder = Math.max(111, (Number(maxContrSort?.sort_order) || 110) + 1);
   }
 
   const rawScalars = {};
   const customFormulas = {};
-  const r0 = newRow - 1;
+  const r0 = newRow !== null ? newRow - 1 : 12;
   applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Outgoings", r0, 0, sanitizeFormulaInput(cleanVendorName));
   applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Outgoings", r0, 1, sanitizeFormulaInput(String(vatFlag || "Yes")));
   applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Outgoings", r0, 2, sanitizeFormulaInput(String(invTiming || "Next")));
@@ -2420,7 +2503,7 @@ export async function createOutgoingsVendorDirect({
     client_id: sbCtx.clientId,
     client_name: sbCtx.clientName,
     section: "contractor",
-    sort_order: newRow,
+    sort_order: overflowContractorSortOrder,
     sheet_row_num: newRow,
     name: cleanVendorName,
     vat_applicable: String(rawScalars["1"] ?? vatFlag ?? "Yes").trim() || "Yes",
@@ -2667,7 +2750,7 @@ export async function setMakingUpCosZeroDirect({
     is_hidden: false,
     is_system_row: false,
     monthly_amounts: monthlyMap,
-    monthly_ym_amounts: convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm),
+    monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(existing?.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
     fy_totals: existing?.fy_totals || {},
     raw_scalars: existing?.raw_scalars || {},
     custom_formulas: customFormulas,

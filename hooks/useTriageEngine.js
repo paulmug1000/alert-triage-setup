@@ -30,6 +30,7 @@ export function useTriageEngine({
   setBulkMode,
   setBulkSelected,
   user,
+  invalidateCachedClientData,
   onRefreshTasks
 }) {
   const [sessionId, setSessionId] = useState("");
@@ -764,6 +765,19 @@ export function useTriageEngine({
         if (opt.title && (title.includes("321 - subcontractors") || (title.includes("outgoings vendor") && (/"\s*\d+\s*-/.test(title) || /outgoings vendor "[^"]*[\(\[]/i.test(opt.title))))) return true;
         if (isDataMismatch && (!opt.actionButtonText || String(opt.actionButtonText).includes("Mark as reviewed") || String(opt.actionButtonText).includes("Mark as resolved") || opt.matchType === "info")) return true;
         if (isDataMismatch && !isDupInvoice && (alert.options.length !== 2 || !alert.options.some(o => o.matchType === "ignore"))) return true;
+        if (
+          isDataMismatch &&
+          !isDupInvoice &&
+          alert.options.some(
+            (o) =>
+              o?.matchType === "existing_job" &&
+              Array.isArray(o.recommendedActions) &&
+              o.recommendedActions.some((a) => /\bwrite\s+[\d.,]+\s+to\s+(?:AP|AW|BD)\d+\b/i.test(String(a)))
+          ) &&
+          !alert.options.some((o) => o?.revenueMatchChecked === true)
+        ) {
+          return true;
+        }
         if (isDupInvoice && (!alert.options.some(o => o.matchType === "delete" || String(o.title || "").includes("Clear invoice")) || !alert.options.some(o => o.matchType === "ignore"))) return true;
         if (isCrmMismatch && (!opt.actionButtonText || alert.options.length !== 2 || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
         if (isExpMismatch && (!opt.actionButtonText || alert.options.length > 2 || String(opt.actionButtonText).includes("Mark as reviewed") || opt.matchType === "info")) return true;
@@ -869,8 +883,33 @@ export function useTriageEngine({
     }
   };
 
-  const acceptOption = async (option, mode = null) => {
+  const acceptOption = async (option, mode = null, extraOptions = {}) => {
     const alert = clientAlerts[currentClientAlertIndex];
+    const invalidateClientBrowserCaches_ = () => {
+      if (option.matchType === "ignore" || typeof invalidateCachedClientData !== "function") return;
+      const targetName = String(alert?.clientName || selectedClient?.clientName || "").trim();
+      let mapClient = targetName && allClientsMap ? allClientsMap[targetName] : null;
+      if (!mapClient && targetName && allClientsMap) {
+        const lowerTarget = targetName.toLowerCase();
+        mapClient =
+          Object.values(allClientsMap).find(
+            (c) => String(c?.clientName || "").trim().toLowerCase() === lowerTarget
+          ) || null;
+      }
+      const candidateSheetIds = new Set(
+        [
+          selectedClient?.clientSheetId,
+          alert?.clientSheetId,
+          alert?.clientId,
+          mapClient?.clientSheetId,
+        ]
+          .map((s) => String(s || "").trim())
+          .filter(Boolean)
+      );
+      for (const sid of candidateSheetIds) {
+        invalidateCachedClientData(sid);
+      }
+    };
     try {
       setIsAccepting(true);
       setAcceptError("");
@@ -886,6 +925,8 @@ export function useTriageEngine({
           alert,
           option,
           mode: mode || option.outgoingsData?.mode || undefined,
+          ...(extraOptions?.updateJobRevenue ? { updateJobRevenue: true } : {}),
+          ...(extraOptions?.keepJobRevenue ? { keepJobRevenue: true } : {}),
           automationCommanderSheetId,
         }),
       });
@@ -910,6 +951,7 @@ export function useTriageEngine({
       }
 
       console.log(`✅ Option accepted! ${data.cellsWritten} cells written`);
+      invalidateClientBrowserCaches_();
 
       if (data.partialSplit) {
         if (automationCommanderSheetId) {

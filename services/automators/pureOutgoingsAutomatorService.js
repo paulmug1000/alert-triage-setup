@@ -39,6 +39,7 @@ import {
 import { computeAndPersistNativeMasterComparisons, invalidateClientNativeMasterCompCache } from "../nativeMasterComparisonService.js";
 import { invalidateClientActivityCache } from "../activityService.js";
 import { colIdxForMonth36 } from "../calcEngine/outgoingsCalc.js";
+import { parseOutgoingPeriodTransactionsJson, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
 import { dateToSerial, formatGasDate } from "../utils/sheetValueUtils.js";
 import {
   computeExpenseTransactionBreakdownEdits_,
@@ -108,6 +109,65 @@ function buildOutgoingsMatricesFromRepo_(repo) {
     if (values[0][c] === undefined || values[0][c] === "") {
       values[0][c] = months[m].startSerial;
       formulas[0][c] = months[m].startSerial;
+    }
+  }
+
+  // 1b. Overlay normalized Row 300/304/305 (`pulse_outgoing_period_transactions` & `pulse_vat_period_actuals`) when loaded
+  if (typeof repo.getColIdxForYm === "function") {
+    const txnsByYm = new Map();
+    for (const t of repo.outgoingPeriodTransactions || []) {
+      const ym = String(t?.period_ym || "").trim();
+      if (!ym) continue;
+      if (!txnsByYm.has(ym)) txnsByYm.set(ym, []);
+      txnsByYm.get(ym).push(t);
+    }
+    const ensureRow = (r0) => {
+      while (values.length <= r0) {
+        values.push([]);
+        formulas.push([]);
+      }
+    };
+    const reconciledYms = new Set();
+    for (const vr of repo.vatPeriodActuals || []) {
+      const ym = String(vr?.period_ym || "").trim();
+      if (!ym) continue;
+      if (vr.is_reconciled) reconciledYms.add(ym);
+      const c0 = repo.getColIdxForYm(ym);
+      if (c0 == null || c0 < 0) continue;
+      if (vr.cash_vat_actual !== null && vr.cash_vat_actual !== undefined && vr.cash_vat_actual !== "") {
+        ensureRow(303);
+        values[303][c0] = Number(vr.cash_vat_actual);
+        formulas[303][c0] = Number(vr.cash_vat_actual);
+      } else if (vr.is_reconciled) {
+        ensureRow(303);
+        values[303][c0] = "";
+        formulas[303][c0] = "";
+      }
+      if (vr.accrual_vat_actual !== null && vr.accrual_vat_actual !== undefined && vr.accrual_vat_actual !== "") {
+        ensureRow(304);
+        values[304][c0] = Number(vr.accrual_vat_actual);
+        formulas[304][c0] = Number(vr.accrual_vat_actual);
+      } else if (vr.is_reconciled) {
+        ensureRow(304);
+        values[304][c0] = "";
+        formulas[304][c0] = "";
+      }
+    }
+    for (const [ym, txns] of txnsByYm.entries()) {
+      const c0 = repo.getColIdxForYm(ym);
+      if (c0 == null || c0 < 0) continue;
+      ensureRow(299);
+      const jsonStr = serializeOutgoingPeriodTransactionsJson(txns);
+      values[299][c0] = jsonStr;
+      formulas[299][c0] = jsonStr;
+    }
+    for (const ym of reconciledYms) {
+      if (txnsByYm.has(ym)) continue;
+      const c0 = repo.getColIdxForYm(ym);
+      if (c0 == null || c0 < 0) continue;
+      ensureRow(299);
+      values[299][c0] = "[]";
+      formulas[299][c0] = "[]";
     }
   }
 
@@ -209,15 +269,36 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
       }
     };
     patchObj(repo.nbToFindRow?.outgoings_rollups);
-    patchObj(repo.nbToFindRow?.reconciled_rollups?._outgoingsRollups);
+    if (repo.nbToFindRow?.reconciled_rollups?._outgoingsRollups) {
+      delete repo.nbToFindRow.reconciled_rollups._outgoingsRollups;
+      repo.markNbOutgoingsRollupsDirty();
+    }
   }
 
-  // 2. Apply updated / new expense items in rows 126..224 (plus any touched dividend rows 118..119)
+  // 2. Apply updated / new expense items in rows 126..224 (plus dividends 118..119 & non-op 262..272 / 282..292 when 0040 ready)
+  const nonOpReady = Boolean(repo.stage3SchemaStatus?.nonOpSectionsReady);
   const targetRows = new Set(touchedRows1 || []);
   if (!touchedRows1) {
     for (let rNum = 126; rNum <= 224; rNum++) targetRows.add(rNum);
+    if (nonOpReady) {
+      for (let rNum = 262; rNum <= 272; rNum++) targetRows.add(rNum);
+      for (let rNum = 282; rNum <= 292; rNum++) targetRows.add(rNum);
+    }
     for (const rNum of itemsByRowNum.keys()) {
-      if (rNum >= 118 && rNum <= 224) targetRows.add(rNum);
+      if ((rNum >= 118 && rNum <= 224) || (nonOpReady && ((rNum >= 262 && rNum <= 272) || (rNum >= 282 && rNum <= 292)))) {
+        targetRows.add(rNum);
+      }
+    }
+  }
+
+  const remainingNonOpRollupRows = [];
+  for (const r0 of upsertNonOpRollupRows || []) {
+    const rowNum = r0 + 1;
+    const isNonOpRow = (rowNum >= 262 && rowNum <= 272) || (rowNum >= 282 && rowNum <= 292);
+    if (nonOpReady && isNonOpRow) {
+      targetRows.add(rowNum);
+    } else {
+      remainingNonOpRollupRows.push(r0);
     }
   }
 
@@ -323,15 +404,15 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
     itemsByRowNum.set(rowNum, item);
   }
 
-  // 3. Persist Non-Op rows & Row 300/304/305 into nbToFind.outgoings_rollups & reconciled_rollups
-  if (upsertNonOpRollupRows.length > 0) {
+  // 3. Persist remaining legacy Non-Op rows (pre-0040 fallback) & Row 300/304/305 into nbToFind.outgoings_rollups + normalized Stage 3 tables
+  if (remainingNonOpRollupRows.length > 0) {
     if (!repo.nbToFindRow) {
       repo.nbToFindRow = {
         id: repo.newUuid(),
         client_id: repo.clientId,
         client_name: repo.clientName,
         outgoings_rollups: { rows: {} },
-        reconciled_rollups: { _outgoingsRollups: { rows: {} } },
+        reconciled_rollups: {},
       };
     }
     const ensureRowsObj = (holder) => {
@@ -339,11 +420,11 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
       return holder.rows;
     };
     if (!repo.nbToFindRow.outgoings_rollups) repo.nbToFindRow.outgoings_rollups = { rows: {} };
-    if (!repo.nbToFindRow.reconciled_rollups) repo.nbToFindRow.reconciled_rollups = {};
-    if (!repo.nbToFindRow.reconciled_rollups._outgoingsRollups) repo.nbToFindRow.reconciled_rollups._outgoingsRollups = { rows: {} };
+    if (repo.nbToFindRow.reconciled_rollups?._outgoingsRollups) {
+      delete repo.nbToFindRow.reconciled_rollups._outgoingsRollups;
+    }
     const rA = ensureRowsObj(repo.nbToFindRow.outgoings_rollups);
-    const rB = ensureRowsObj(repo.nbToFindRow.reconciled_rollups._outgoingsRollups);
-    for (const r0 of upsertNonOpRollupRows) {
+    for (const r0 of remainingNonOpRollupRows) {
       const vRow = nextValues[r0] || [];
       const fRow = nextFormulas[r0] || [];
       const rowMap = {};
@@ -354,10 +435,11 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
       }
       if (Object.keys(rowMap).length > 0) {
         rA[String(r0)] = { ...rowMap };
-        rB[String(r0)] = { ...rowMap };
       } else {
         delete rA[String(r0)];
-        delete rB[String(r0)];
+      }
+      if (repo.stage3SchemaStatus?.periodActualsReady && (r0 === 299 || r0 === 303 || r0 === 304) && typeof repo.stagePeriodActualRowFromMatrix === "function") {
+        repo.stagePeriodActualRowFromMatrix(r0, rowMap, { parseOutgoingPeriodTransactionsJson });
       }
     }
     repo.markNbOutgoingsRollupsDirty();

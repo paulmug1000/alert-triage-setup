@@ -3919,6 +3919,7 @@ export async function verifyDirectRelationalWriteParity({ clientName = null, onl
     }
     const seen = new Set();
     for (const row of jobCoords || []) {
+      if (row.sheet_row_num === null || row.sheet_row_num === undefined) continue;
       const k = `${row.client_name}::${row.tab_type}::${row.sheet_row_num}`;
       if (seen.has(k)) {
         const entry = byClient.get(row.client_name);

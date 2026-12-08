@@ -45,6 +45,11 @@ import {
   convertSalariesSemanticMapToColMap,
   splitEntityFormulasAndNotes,
 } from "./phase8BridgeLayoutService.js";
+import {
+  checkStage3SchemaStatus,
+  parseOutgoingPeriodTransactionsJson,
+  serializeOutgoingPeriodTransactionsJson,
+} from "./stage3SchemaStatus.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/relationalInputsService.js must never run in browser code.");
@@ -708,12 +713,172 @@ function resolveOutgoingsSection_(rowNum) {
   if (rowNum === 118 || rowNum === 119) return "dividend";
   if (rowNum >= 126 && rowNum <= 224) return "expense";
   if (rowNum === 225 || rowNum === 226) return "system";
+  if (rowNum >= 262 && rowNum <= 271) return "non_op_income";
+  if (rowNum >= 282 && rowNum <= 291) return "non_op_expense";
   return null;
+}
+
+function preserveOutOfWindowYmKeys_(existingYmMap, nextInWindowMap, inWindowYmToCol) {
+  const out = nextInWindowMap && typeof nextInWindowMap === "object" ? { ...nextInWindowMap } : {};
+  if (!existingYmMap || typeof existingYmMap !== "object") return out;
+  const inWinKeys =
+    inWindowYmToCol instanceof Map
+      ? inWindowYmToCol
+      : new Map(Object.keys(inWindowYmToCol || {}).map((k) => [k, true]));
+  for (const [k, v] of Object.entries(existingYmMap)) {
+    if (PROTOTYPE_KEYS.has(k) || !/^\d{4}-\d{2}$/.test(k)) continue;
+    if (!inWinKeys.has(k) && v !== undefined && v !== null && v !== "") {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+function preserveOutOfWindowSemMap_(existingMap, nextInWindowMap, inWindowYmToCol) {
+  const out = nextInWindowMap && typeof nextInWindowMap === "object" ? { ...nextInWindowMap } : {};
+  if (!existingMap || typeof existingMap !== "object") return out;
+  const inWinKeys =
+    inWindowYmToCol instanceof Map
+      ? inWindowYmToCol
+      : new Map(Object.keys(inWindowYmToCol || {}).map((k) => [k, true]));
+  for (const [k, v] of Object.entries(existingMap)) {
+    if (PROTOTYPE_KEYS.has(k) || v === undefined || v === null || v === "") continue;
+    let ym = null;
+    if (/^\d{4}-\d{2}$/.test(k)) ym = k;
+    else if (/^\d{4}-\d{2}:/.test(k)) ym = k.slice(0, 7);
+    else if (/^ym:\d{4}-\d{2}$/.test(k)) ym = k.slice(3);
+    if (ym && !inWinKeys.has(ym)) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+const YM_SCOPED_JSON_FIELDS_ = [
+  "monthly_ym_amounts",
+  "monthly_ym_values",
+  "monthly_ym_overrides",
+  "monthly_ym_forecasts",
+  "monthly_ym_effective",
+  "field_formulas",
+  "field_notes",
+];
+
+async function syncNormalizedOutgoingsPeriodActualsFromGrid_(supabase, clientId, clientName, valuesGrid, colToYm) {
+  if (!supabase || !clientId || !(colToYm instanceof Map) || colToYm.size === 0) return;
+  const activeYms = [...new Set([...colToYm.values()].filter((ym) => /^\d{4}-\d{2}$/.test(String(ym || ""))))];
+  if (activeYms.length === 0) return;
+
+  const parseVatVal = (raw) => {
+    if (raw === "" || raw === null || raw === undefined) return null;
+    if (typeof raw === "number") return Number.isFinite(raw) ? Math.round(raw * 100) / 100 : null;
+    const cleaned = String(raw).replace(/[£$€,\s]/g, "").trim();
+    if (!cleaned) return null;
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
+  };
+
+  const vatUpserts = [];
+  const vatDeleteYms = [];
+  const desiredTxnsByYm = new Map();
+
+  for (const [cIdx, ym] of colToYm.entries()) {
+    if (!/^\d{4}-\d{2}$/.test(String(ym || ""))) continue;
+    const raw300 = valuesGrid?.[299]?.[cIdx];
+    const raw304 = valuesGrid?.[303]?.[cIdx];
+    const raw305 = valuesGrid?.[304]?.[cIdx];
+    const parsedTxns = parseOutgoingPeriodTransactionsJson(raw300);
+    const cashVat = parseVatVal(raw304);
+    const accVat = parseVatVal(raw305);
+    const isReconciled = parsedTxns !== null || cashVat !== null || accVat !== null;
+
+    if (isReconciled) {
+      vatUpserts.push({
+        client_id: clientId,
+        client_name: clientName || "",
+        period_ym: ym,
+        cash_vat_actual: cashVat,
+        accrual_vat_actual: accVat,
+        is_reconciled: true,
+      });
+    } else {
+      vatDeleteYms.push(ym);
+    }
+    desiredTxnsByYm.set(ym, Array.isArray(parsedTxns) ? parsedTxns : []);
+  }
+
+  if (vatUpserts.length > 0) {
+    for (let i = 0; i < vatUpserts.length; i += 200) {
+      const { error } = await supabase
+        .from("pulse_vat_period_actuals")
+        .upsert(vatUpserts.slice(i, i + 200), { onConflict: "client_id,period_ym" });
+      if (error) throw new Error(`Failed upserting pulse_vat_period_actuals: ${error.message}`);
+    }
+  }
+  if (vatDeleteYms.length > 0) {
+    const { error } = await supabase
+      .from("pulse_vat_period_actuals")
+      .delete()
+      .eq("client_id", clientId)
+      .in("period_ym", vatDeleteYms);
+    if (error) throw new Error(`Failed deleting pulse_vat_period_actuals: ${error.message}`);
+  }
+
+  const existingTxns = await fetchAllRowsForClient_(supabase, "pulse_outgoing_period_transactions", clientId);
+  const existingByYm = new Map();
+  for (const row of existingTxns || []) {
+    const ym = String(row?.period_ym || "").trim();
+    if (!ym || !desiredTxnsByYm.has(ym)) continue;
+    if (!existingByYm.has(ym)) existingByYm.set(ym, []);
+    existingByYm.get(ym).push(row);
+  }
+
+  const ymsToReplace = [];
+  const txnInserts = [];
+  for (const [ym, desiredList] of desiredTxnsByYm.entries()) {
+    const prevSer = existingByYm.has(ym) ? serializeOutgoingPeriodTransactionsJson(existingByYm.get(ym)) : "[]";
+    const nextSer = serializeOutgoingPeriodTransactionsJson(desiredList);
+    if (prevSer === nextSer) continue;
+    if (existingByYm.has(ym)) ymsToReplace.push(ym);
+    desiredList.forEach((t, idx) => {
+      txnInserts.push({
+        client_id: clientId,
+        client_name: clientName || "",
+        period_ym: ym,
+        txn_index: idx,
+        txn_date: String(t.d || ""),
+        category: String(t.c || ""),
+        supplier_desc: String(t.s || ""),
+        reference: String(t.r || ""),
+        net_amount: Number(t.n) || 0,
+        vat_amount: Number(t.v) || 0,
+        gross_amount: Number(t.g) || 0,
+        paid_date: String(t.p || ""),
+        is_unreconciled: Boolean(t.u),
+      });
+    });
+  }
+
+  if (ymsToReplace.length > 0) {
+    const { error } = await supabase
+      .from("pulse_outgoing_period_transactions")
+      .delete()
+      .eq("client_id", clientId)
+      .in("period_ym", ymsToReplace);
+    if (error) throw new Error(`Failed clearing pulse_outgoing_period_transactions: ${error.message}`);
+  }
+  for (let i = 0; i < txnInserts.length; i += 200) {
+    const { error } = await supabase
+      .from("pulse_outgoing_period_transactions")
+      .insert(txnInserts.slice(i, i + 200));
+    if (error) throw new Error(`Failed inserting pulse_outgoing_period_transactions: ${error.message}`);
+  }
 }
 
 function getOutgoingsDefaultDelColVal_(section) {
   if (section === "contractor") return 1;
   if (section === "expense") return 0;
+  if (section === "non_op_income" || section === "non_op_expense") return "-";
   return "";
 }
 
@@ -723,14 +888,19 @@ export function parseOutgoingsTabToItems({
   valuesGrid = [],
   formulasGrid = [],
   notesGrid = {},
+  includeNonOp = false,
 }) {
   const notesByRow = parseNotesByRowCol_(notesGrid);
   const items = [];
 
-  for (let r0 = 12; r0 <= 225; r0++) {
+  for (let r0 = 12; r0 <= 290; r0++) {
+    if (r0 > 225 && r0 < 261) continue;
+    if (r0 > 270 && r0 < 281) continue;
     const rowNum = r0 + 1;
     const section = resolveOutgoingsSection_(rowNum);
     if (!section) continue;
+    const isNonOp = section === "non_op_income" || section === "non_op_expense";
+    if (isNonOp && !includeNonOp) continue;
 
     const vRow = Array.isArray(valuesGrid[r0]) ? valuesGrid[r0] : [];
     const fRow = Array.isArray(formulasGrid[r0]) ? formulasGrid[r0] : [];
@@ -739,14 +909,15 @@ export function parseOutgoingsTabToItems({
 
     let populated = rowNotes.size > 0;
     if (!populated) {
-      for (const c of [0, 1, 2, 3, 5]) {
+      const scalarCheckCols = isNonOp ? [0, 5] : [0, 1, 2, 3, 5];
+      for (const c of scalarCheckCols) {
         if (isNonEmptyCell_(vRow[c]) || isFormulaStr_(fRow[c])) {
           populated = true;
           break;
         }
       }
     }
-    if (!populated) {
+    if (!populated && !isNonOp) {
       const v4 = vRow[4];
       const f4 = fRow[4];
       if (isFormulaStr_(f4)) populated = true;
@@ -849,16 +1020,22 @@ export function projectOutgoingItemsToGrid({
   const occupiedRows = new Set(items.map((it) => Number(it.sheet_row_num)).filter(Number.isInteger));
 
   // Clear editable bands on all managed Outgoings rows, restoring blank template Col E defaults for empty rows
-  for (let r0 = 12; r0 <= 225; r0++) {
+  for (let r0 = 12; r0 <= 290; r0++) {
+    if (r0 > 225 && r0 < 261) continue;
+    if (r0 > 270 && r0 < 281) continue;
     const rowNum = r0 + 1;
     const section = resolveOutgoingsSection_(rowNum);
     if (!section) continue;
+    const isNonOp = section === "non_op_income" || section === "non_op_expense";
 
     const isOccupied = occupiedRows.has(rowNum);
     const defaultCol4 = getOutgoingsDefaultDelColVal_(section);
 
     if (Array.isArray(valuesGrid[r0])) {
-      for (let c = 0; c <= 5; c++) valuesGrid[r0][c] = !isOccupied && c === 4 && defaultCol4 !== "" ? defaultCol4 : "";
+      for (let c = 0; c <= 5; c++) {
+        if (!isOccupied && isNonOp && c >= 1 && c <= 3) continue;
+        valuesGrid[r0][c] = !isOccupied && c === 4 && defaultCol4 !== "" ? defaultCol4 : "";
+      }
       for (const c of MONTHLY_48_COLS) {
         if (c < valuesGrid[r0].length) valuesGrid[r0][c] = "";
       }
@@ -2243,7 +2420,7 @@ async function syncPulseNotesInputIdsForClient_(supabase, clientId) {
   }
 }
 
-async function reconcileRowBasedTable_(supabase, tableName, desiredRows, existingRows, matchKeyFn, numericCols, jsonCols, forceFullUpsert) {
+async function reconcileRowBasedTable_(supabase, tableName, desiredRows, existingRows, matchKeyFn, numericCols, jsonCols, forceFullUpsert, options = {}) {
   const existingByRow = new Map();
   const existingByIdentity = new Map();
   for (const er of existingRows || []) {
@@ -2283,6 +2460,13 @@ async function reconcileRowBasedTable_(supabase, tableName, desiredRows, existin
         identityChangedCount++;
       }
       const payload = { id: prev.id, ...row };
+      if (options?.inWindowYmToCol) {
+        for (const jf of YM_SCOPED_JSON_FIELDS_) {
+          if (Object.prototype.hasOwnProperty.call(payload, jf)) {
+            payload[jf] = preserveOutOfWindowSemMap_(prev[jf], payload[jf], options.inWindowYmToCol);
+          }
+        }
+      }
       resolvedRows.push(payload);
       if (forceFullUpsert || hasRecordChanged_(prev, payload, numericCols, jsonCols)) {
         toUpsert.push(payload);
@@ -2293,7 +2477,9 @@ async function reconcileRowBasedTable_(supabase, tableName, desiredRows, existin
     }
   }
 
-  const obsoleteIds = (existingRows || []).filter((e) => !usedIds.has(e.id)).map((e) => e.id);
+  const obsoleteIds = (existingRows || [])
+    .filter((e) => !usedIds.has(e.id) && e.sheet_row_num !== null && e.sheet_row_num !== undefined)
+    .map((e) => e.id);
   for (let i = 0; i < obsoleteIds.length; i += 200) {
     const { error } = await supabase.from(tableName).delete().in("id", obsoleteIds.slice(i, i + 200));
     if (error) throw new Error(`Failed deleting ${tableName}: ${error.message}`);
@@ -2370,6 +2556,11 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
     ? null
     : await supabase.from("clients").select("metadata").eq("id", ctx.clientId).maybeSingle();
   const hasValidClMeta = !deferClientMetadataUpdate && !clMetaResp?.error && Boolean(clMetaResp?.data);
+  const stage3Status = await checkStage3SchemaStatus({ supabase }).catch(() => ({
+    periodActualsReady: false,
+    cashflowHorizonReady: false,
+    nonOpSectionsReady: false,
+  }));
   const prevMeta = hasValidClMeta && clMetaResp.data.metadata && typeof clMetaResp.data.metadata === "object" ? clMetaResp.data.metadata : {};
   const prevState = prevMeta.relational_inputs_state && typeof prevMeta.relational_inputs_state === "object" ? prevMeta.relational_inputs_state : {};
   const prevTabHeaders = prevState.tabHeaders && typeof prevState.tabHeaders === "object" ? prevState.tabHeaders : {};
@@ -2538,7 +2729,8 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         "field_formulas",
         "field_notes",
       ],
-      forceFullUpsert
+      forceFullUpsert,
+      { inWindowYmToCol: salLookups?.Salaries?.ymToCol || null }
     );
     employeesCount = desired.length;
     deltaStats.employeesMutated = r.mutatedCount;
@@ -2559,6 +2751,7 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         valuesGrid: g.values_grid,
         formulasGrid: g.formulas_grid,
         notesGrid: g.notes_grid,
+        includeNonOp: Boolean(stage3Status.nonOpSectionsReady),
       });
       if (!options?.allowClearAllNotes) {
         const countCellNotes = (list) =>
@@ -2629,8 +2822,18 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
           "field_formulas",
           "field_notes",
         ],
-        forceFullUpsert
+        forceFullUpsert,
+        { inWindowYmToCol: outLookups?.Outgoings?.ymToCol || null }
       );
+      if (stage3Status.periodActualsReady && outLookups?.Outgoings?.colToYm) {
+        await syncNormalizedOutgoingsPeriodActualsFromGrid_(
+          supabase,
+          ctx.clientId,
+          ctx.clientName,
+          g.values_grid,
+          outLookups.Outgoings.colToYm
+        );
+      }
       outgoingItemsCount = desiredOuts.length;
       deltaStats.outgoingItemsMutated = r.mutatedCount;
       totalStructuralChanges += r.structuralChangeCount || 0;
@@ -2835,7 +3038,8 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         "field_formulas",
         "field_notes",
       ],
-      forceFullUpsert
+      forceFullUpsert,
+      { inWindowYmToCol: budLookups?.Budget?.ymToCol || null }
     );
     budgetItemsCount = desiredBudget.length;
     deltaStats.budgetItemsMutated = r.mutatedCount;
@@ -2861,12 +3065,10 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       : {};
 
     if (!tabSet.has("NBtoFind") && existingNb?.id && !forceFullUpsert) {
-      const nextRollups = {
-        ...prevRollups,
-        ...(salRollups ? { _salariesRollups: salRollups } : {}),
-        ...(outRollups ? { _outgoingsRollups: outRollups } : {}),
-        ...(budRollups ? { _budgetRollups: budRollups } : {}),
-      };
+      const nextRollups = { ...prevRollups };
+      delete nextRollups._salariesRollups;
+      delete nextRollups._outgoingsRollups;
+      delete nextRollups._budgetRollups;
       const rollupPatch = {
         reconciled_rollups: nextRollups,
         ...(salRollups ? { salaries_rollups: salRollups } : {}),
@@ -2907,10 +3109,10 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
       const nextRollups = {
         ...prevRollups,
         ...(tabSet.has("NBtoFind") || !existingNb ? baseNbRecord.reconciled_rollups : {}),
-        ...(salRollups ? { _salariesRollups: salRollups } : {}),
-        ...(outRollups ? { _outgoingsRollups: outRollups } : {}),
-        ...(budRollups ? { _budgetRollups: budRollups } : {}),
       };
+      delete nextRollups._salariesRollups;
+      delete nextRollups._outgoingsRollups;
+      delete nextRollups._budgetRollups;
       const nbLookups = buildClientHeaderYmLookups({
         rollups: { ...fallbackRollupsSnapshot, ...nextRollups },
       });
@@ -2927,14 +3129,14 @@ async function runSingleInputReconcilePass_(ctx, targetTabs, options = {}) {
         client_id: ctx.clientId,
         client_name: ctx.clientName,
         reconciled_rollups: nextRollups,
-        ym_manual_revenue_targets: convertColMapToYmMap(mergedBaseNb.manual_revenue_targets, nbLookups.NBtoFind.colToYm),
-        ym_manual_direct_costs: convertColMapToYmMap(mergedBaseNb.manual_direct_costs, nbLookups.NBtoFind.colToYm),
-        ym_total_income_targets: convertColMapToYmMap(mergedBaseNb.total_income_targets, nbLookups.NBtoFind.colToYm),
-        ym_budget_targets: convertColMapToYmMap(mergedBaseNb.budget_targets, nbLookups.NBtoFind.colToYm),
-        ym_use_nb_flags: convertColMapToYmMap(mergedBaseNb.use_nb_flags, nbLookups.NBtoFind.colToYm),
-        salaries_rollups: nextRollups._salariesRollups || {},
-        outgoings_rollups: nextRollups._outgoingsRollups || {},
-        budget_rollups: nextRollups._budgetRollups || {},
+        ym_manual_revenue_targets: preserveOutOfWindowYmKeys_(existingNb?.ym_manual_revenue_targets, convertColMapToYmMap(mergedBaseNb.manual_revenue_targets, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol),
+        ym_manual_direct_costs: preserveOutOfWindowYmKeys_(existingNb?.ym_manual_direct_costs, convertColMapToYmMap(mergedBaseNb.manual_direct_costs, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol),
+        ym_total_income_targets: preserveOutOfWindowYmKeys_(existingNb?.ym_total_income_targets, convertColMapToYmMap(mergedBaseNb.total_income_targets, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol),
+        ym_budget_targets: preserveOutOfWindowYmKeys_(existingNb?.ym_budget_targets, convertColMapToYmMap(mergedBaseNb.budget_targets, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol),
+        ym_use_nb_flags: preserveOutOfWindowYmKeys_(existingNb?.ym_use_nb_flags, convertColMapToYmMap(mergedBaseNb.use_nb_flags, nbLookups.NBtoFind.colToYm), nbLookups.NBtoFind.ymToCol),
+        salaries_rollups: salRollups || existingNb?.salaries_rollups || prevRollups._salariesRollups || {},
+        outgoings_rollups: outRollups || existingNb?.outgoings_rollups || prevRollups._outgoingsRollups || {},
+        budget_rollups: budRollups || existingNb?.budget_rollups || prevRollups._budgetRollups || {},
         field_formulas: nbSplit.fieldFormulas,
         field_notes: nbSplit.fieldNotes,
       };
@@ -3896,7 +4098,24 @@ export async function preloadClientRelationalInputsBundle(
   if (!supabase) return null;
 
   const needNbRollups = includeSalaries || includeOutgoings || includeNbToFind || includeBudget;
-  const [employees, outgoingItems, contractorEntries, nbResp, budgetItems, cashAdjustments, bankBalances] =
+  const stage3Status = includeOutgoings
+    ? await checkStage3SchemaStatus({ supabase }).catch(() => ({
+        periodActualsReady: false,
+        cashflowHorizonReady: false,
+        nonOpSectionsReady: false,
+      }))
+    : { periodActualsReady: false, cashflowHorizonReady: false, nonOpSectionsReady: false };
+  const [
+    employees,
+    outgoingItems,
+    contractorEntries,
+    nbResp,
+    budgetItems,
+    cashAdjustments,
+    bankBalances,
+    vatPeriodActuals,
+    outgoingPeriodTransactions,
+  ] =
     await Promise.all([
       includeSalaries ? fetchAllRowsForClient_(supabase, "pulse_employees", ctx.clientId) : Promise.resolve([]),
       includeOutgoings ? fetchAllRowsForClient_(supabase, "pulse_outgoing_items", ctx.clientId) : Promise.resolve([]),
@@ -3907,6 +4126,12 @@ export async function preloadClientRelationalInputsBundle(
       includeBudget ? fetchAllRowsForClient_(supabase, "pulse_budget_items", ctx.clientId) : Promise.resolve([]),
       includeCash ? fetchAllRowsForClient_(supabase, "pulse_cash_adjustments", ctx.clientId) : Promise.resolve([]),
       includeBankBalances ? fetchAllRowsForClient_(supabase, "pulse_cash_bank_balances", ctx.clientId) : Promise.resolve([]),
+      includeOutgoings && stage3Status.periodActualsReady
+        ? fetchAllRowsForClient_(supabase, "pulse_vat_period_actuals", ctx.clientId)
+        : Promise.resolve([]),
+      includeOutgoings && stage3Status.periodActualsReady
+        ? fetchAllRowsForClient_(supabase, "pulse_outgoing_period_transactions", ctx.clientId)
+        : Promise.resolve([]),
     ]);
 
   const nbRecord = nbResp?.data || null;
@@ -3942,9 +4167,14 @@ export async function preloadClientRelationalInputsBundle(
       includeNbToFind,
       includeBudget,
       includeCash,
+      includeNbToFind,
       includeBankBalances,
       needNbRollups,
     },
+    ...(includeOutgoings && (vatPeriodActuals.length > 0 || outgoingPeriodTransactions.length > 0 || stage3Status.periodActualsReady)
+      ? { vatPeriodActuals, outgoingPeriodTransactions }
+      : {}),
+    stage3SchemaStatus: stage3Status,
     relLookup: buildInputsRelLookupFromArrays_({
       clientId: ctx.clientId,
       employees,
@@ -4078,7 +4308,10 @@ export function reconstructRelationalTabFromBundle(bundle, tabName) {
 
   if (tabName === "Outgoings") {
     const outR = rollups._outgoingsRollups && typeof rollups._outgoingsRollups === "object" ? rollups._outgoingsRollups : {};
-    const targetLen = Math.max(0, Number(outR.rowCount) || 0);
+    const hasNormalizedActuals =
+      (Array.isArray(bundle.vatPeriodActuals) && bundle.vatPeriodActuals.length > 0) ||
+      (Array.isArray(bundle.outgoingPeriodTransactions) && bundle.outgoingPeriodTransactions.length > 0);
+    const targetLen = Math.max(hasNormalizedActuals ? 305 : 0, Number(outR.rowCount) || 0);
     const valuesGrid = Array.from({ length: targetLen }, () => []);
     const notesGrid = {};
     if (outR.dateCells && typeof outR.dateCells === "object") notesGrid.__dateCells = outR.dateCells;
@@ -4092,6 +4325,45 @@ export function reconstructRelationalTabFromBundle(bundle, tabName) {
     }
 
     applySparseRollupsToGrid_(valuesGrid, outR.rows || {});
+
+    if (hasNormalizedActuals && ymLookups?.Outgoings?.ymToCol) {
+      const txnsByYm = new Map();
+      for (const t of bundle.outgoingPeriodTransactions || []) {
+        const ym = String(t?.period_ym || "").trim();
+        if (!ym) continue;
+        if (!txnsByYm.has(ym)) txnsByYm.set(ym, []);
+        txnsByYm.get(ym).push(t);
+      }
+      const reconciledYms = new Set();
+      for (const vr of bundle.vatPeriodActuals || []) {
+        const ym = String(vr?.period_ym || "").trim();
+        if (!ym) continue;
+        if (vr.is_reconciled) reconciledYms.add(ym);
+        const colIdx = ymLookups.Outgoings.ymToCol.get(ym);
+        if (colIdx === undefined || colIdx === null) continue;
+        if (vr.cash_vat_actual !== null && vr.cash_vat_actual !== undefined && vr.cash_vat_actual !== "") {
+          setGridCellDirect_(valuesGrid, 303, colIdx, Number(vr.cash_vat_actual));
+        } else if (vr.is_reconciled) {
+          setGridCellDirect_(valuesGrid, 303, colIdx, "");
+        }
+        if (vr.accrual_vat_actual !== null && vr.accrual_vat_actual !== undefined && vr.accrual_vat_actual !== "") {
+          setGridCellDirect_(valuesGrid, 304, colIdx, Number(vr.accrual_vat_actual));
+        } else if (vr.is_reconciled) {
+          setGridCellDirect_(valuesGrid, 304, colIdx, "");
+        }
+      }
+      for (const [ym, txns] of txnsByYm.entries()) {
+        const colIdx = ymLookups.Outgoings.ymToCol.get(ym);
+        if (colIdx === undefined || colIdx === null) continue;
+        setGridCellDirect_(valuesGrid, 299, colIdx, serializeOutgoingPeriodTransactionsJson(txns));
+      }
+      for (const ym of reconciledYms) {
+        if (txnsByYm.has(ym)) continue;
+        const colIdx = ymLookups.Outgoings.ymToCol.get(ym);
+        if (colIdx === undefined || colIdx === null) continue;
+        setGridCellDirect_(valuesGrid, 299, colIdx, "[]");
+      }
+    }
 
     for (const it of bundle.outgoingItems || []) {
       const rowNum = Number(it.sheet_row_num);

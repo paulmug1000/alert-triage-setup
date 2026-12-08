@@ -55,6 +55,8 @@ import { syncAndEvaluatePureJobFormulas_ } from "./relationalJobWriteEngine.js";
 import {
   formatTextForSheetUserEntered,
   getJobCostingRowFormulasMap,
+  isDraftInvoice,
+  isFixedScheduleRetainer,
   isJobCostingStyle,
   isPlaceholderExpense,
   isPlaceholderInvoice,
@@ -539,6 +541,7 @@ export async function deleteExtraJobAndAdjustInvoiceDirect({
     newAmountNum,
     extraJobName: extraJob.job_name || delExtra?.jobName || "",
     clientName: sbCtx.clientName,
+    clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,
   };
 }
@@ -1019,6 +1022,7 @@ export async function createTriageJobDirect({
     cellsWritten: safeCreateUpdates.length,
     isCreatedRetainer,
     clientName: sbCtx.clientName,
+    clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,
   };
 }
@@ -1034,6 +1038,8 @@ export async function applyTriageCellUpdatesDirect({
   alert,
   sessionUser = null,
   isSystemAuthorized = false,
+  updateJobRevenue = false,
+  keepJobRevenue = false,
 }) {
   const cellUpdates = [];
   if (Array.isArray(option?.recommendedActions)) {
@@ -1703,6 +1709,7 @@ export async function applyTriageCellUpdatesDirect({
   ]);
 
   const jobGroups = [...updatesByJobId.values()];
+  let anyUpdatedJobRevenue = false;
   for (let gIdx = 0; gIdx < jobGroups.length; gIdx++) {
     const { job, updates: jobUpdatesRaw } = jobGroups[gIdx];
     const isLastGroup = gIdx === jobGroups.length - 1;
@@ -1762,15 +1769,33 @@ export async function applyTriageCellUpdatesDirect({
             }
           ).catch(() => null);
           if (resolved?.rowNum && resolved?.slotNum) {
+            const writesInvRef = jobUpdates.some(
+              (u) => invColToSlot[u.colLetters]?.f === "ref" && String(u.value ?? "").trim() !== ""
+            );
             let vTargetRow = resolved.rowNum;
+            let resolvedSlotNum = resolved.slotNum;
             if (resolved.createdNewRow && vTargetRow > group.lastRowNum) {
               vTargetRow = appendVirtualChildRow();
             }
-            activeSlotInfo = { type: "invoice", vRowNum: vTargetRow, slotNum: resolved.slotNum };
-            if (vTargetRow !== vOrigRow || resolved.slotNum !== origSlot) {
+            if (!writesInvRef && (vTargetRow !== vOrigRow || resolvedSlotNum !== origSlot)) {
+              const origRefCol = origSlot === 1 ? 42 : origSlot === 2 ? 49 : 56;
+              const tgtRefCol = resolvedSlotNum === 1 ? 42 : resolvedSlotNum === 2 ? 49 : 56;
+              const origSlotRef = String(valuesGrid[vOrigRow - 1]?.[origRefCol] || "").trim();
+              const tgtSlotRef = String(valuesGrid[vTargetRow - 1]?.[tgtRefCol] || "").trim();
+              if (
+                origSlotRef &&
+                !isPlaceholderInvoice(origSlotRef) &&
+                origSlotRef.replace(/^#/, "").toLowerCase() !== tgtSlotRef.replace(/^#/, "").toLowerCase()
+              ) {
+                vTargetRow = vOrigRow;
+                resolvedSlotNum = origSlot;
+              }
+            }
+            activeSlotInfo = { type: "invoice", vRowNum: vTargetRow, slotNum: resolvedSlotNum };
+            if (vTargetRow !== vOrigRow || resolvedSlotNum !== origSlot) {
               for (const u of jobUpdates) {
                 if (u.origRow === firstInv.origRow && invColToSlot[u.colLetters]?.s === origSlot && String(u.value ?? "").trim() !== "") {
-                  u.colLetters = invSlotToCol[resolved.slotNum][invColToSlot[u.colLetters].f];
+                  u.colLetters = invSlotToCol[resolvedSlotNum][invColToSlot[u.colLetters].f];
                   u.vRowOverride = vTargetRow;
                 }
               }
@@ -1868,8 +1893,54 @@ export async function applyTriageCellUpdatesDirect({
           writeCell(u.vRow - 1, cIdx, rawToWrite, { preserveFormulaEscape: true });
         }
 
+        let didUpdateJobRevenue = false;
+        let shouldUnlinkExternalRevenue = false;
+        if (
+          updateJobRevenue &&
+          writeTab === "Confirmed" &&
+          activeSlotInfo?.type === "invoice" &&
+          !isFixedScheduleRetainer(valuesGrid[1] || [])
+        ) {
+          let hasOtherInvoices = false;
+          for (const vr of group.allRowNums || []) {
+            const rArr = valuesGrid[vr - 1] || [];
+            for (const [sIdx0, base] of [41, 48, 55].entries()) {
+              if (vr === activeSlotInfo.vRowNum && sIdx0 + 1 === activeSlotInfo.slotNum) continue;
+              const amt = parseFloat(String(rArr[base] || "0").replace(/[£$€,\s]/g, "")) || 0;
+              const ref = String(rArr[base + 1] || "").trim();
+              const stStr = String(rArr[base + 4] || "").trim().toLowerCase();
+              const isAuto = isAutoInvoicePlaceholderRef_(ref);
+              const isReal = Boolean(ref && !isPlaceholderInvoice(ref, stStr) && !isDraftInvoice(ref, stStr));
+              if (isReal || (!isAuto && Math.abs(amt) > 0.01)) {
+                hasOtherInvoices = true;
+                break;
+              }
+            }
+            if (hasOtherInvoices) break;
+          }
+          if (!hasOtherInvoices) {
+            const tgtBase = activeSlotInfo.slotNum === 1 ? 41 : activeSlotInfo.slotNum === 2 ? 48 : 55;
+            const tgtRowArr = valuesGrid[activeSlotInfo.vRowNum - 1] || [];
+            const newInvAmt = parseFloat(String(tgtRowArr[tgtBase] || "0").replace(/[£$€,\s]/g, "")) || 0;
+            const newInvRech = Math.max(0, parseFloat(String(tgtRowArr[tgtBase + 5] || "0").replace(/[£$€,\s]/g, "")) || 0);
+            const targetFeeRevenue = Math.max(0, round2(newInvAmt - newInvRech));
+            if (isJobCostingWriteTab) {
+              writeCell(1, 8, targetFeeRevenue);
+              writeCell(1, 32, `=if(I2=0,"",I2)`);
+              valuesGrid[1][32] = targetFeeRevenue;
+            } else {
+              writeCell(1, 32, targetFeeRevenue);
+            }
+            didUpdateJobRevenue = true;
+            anyUpdatedJobRevenue = true;
+            if (job?.extra_fields?._externalLinks?.revenue?.spreadsheetId) {
+              shouldUnlinkExternalRevenue = true;
+            }
+          }
+        }
+
         // Variable retainer auto-adjust verbatim (triageEngine.js:13023-13079)
-        if (writeTab === "Confirmed" && activeSlotInfo && !isJobCostingWriteTab && isVariableRetainerRow(valuesGrid[1] || [])) {
+        if (!didUpdateJobRevenue && !keepJobRevenue && writeTab === "Confirmed" && activeSlotInfo && !isJobCostingWriteTab && isVariableRetainerRow(valuesGrid[1] || [])) {
           if (activeSlotInfo.type === "invoice") {
             let realFee = 0;
             let hasReal = false;
@@ -1912,7 +1983,9 @@ export async function applyTriageCellUpdatesDirect({
           }
         }
 
-        return {};
+        return {
+          ...(shouldUnlinkExternalRevenue ? { unlinkExternalRevenue: true } : {}),
+        };
       },
     });
     if (!reconcRes?.handled) return { handled: false };
@@ -1924,7 +1997,9 @@ export async function applyTriageCellUpdatesDirect({
     writeTab,
     cellsWritten: cellUpdates.length,
     safeCellUpdates: safeUpdates,
+    updatedJobRevenue: anyUpdatedJobRevenue,
     clientName: sbCtx.clientName,
+    clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,
   };
 }
@@ -2293,6 +2368,7 @@ export async function applyTriageSplitInvoiceDirect({
     isFullSplit,
     cellsWritten: totalCellsWritten,
     clientName: sbCtx.clientName,
+    clientSheetId: sbCtx.clientSheetId || "",
     masterSheetId: sbCtx.masterSheetId,
   };
 }

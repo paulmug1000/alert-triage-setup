@@ -583,14 +583,18 @@ export function buildHorizonKeyDataOverlay(
   // Clone outgoings & extend items to all FYs 1..fyCount
   const prevOut = baseKeyData.outgoings || {};
   const itemsByRow = new Map();
+  const itemsByUuid = new Map();
   for (const it of rolling.inputs?.outgoingItems || []) {
+    if (it?.id) itemsByUuid.set(it.id, it);
     if (it?.sheet_row_num) itemsByRow.set(Number(it.sheet_row_num), it);
   }
 
   const extendOutgoingsList = (list = []) =>
     (Array.isArray(list) ? list : []).map((entry) => {
       const rn = Number(entry?.rowIndex);
-      const itemRec = Number.isInteger(rn) ? itemsByRow.get(rn) : null;
+      const itemRec =
+        (entry?.outgoingItemUuid && itemsByUuid.get(entry.outgoingItemUuid)) ||
+        (Number.isInteger(rn) ? itemsByRow.get(rn) : null);
       const computedVec =
         (Number.isInteger(rn) ? outRes.rowValuesBySheetNum?.get(rn) : null) ||
         (rn === 225 ? outRes.R225 : rn === 226 ? outRes.R226 : null);
@@ -647,17 +651,76 @@ export function buildHorizonKeyDataOverlay(
   const nextVatAccrualByMonth = { ...(prevOut.vatAccrualByMonth || {}) };
   const nextReconciledMonths = { ...(prevOut.reconciledMonths || {}) };
 
+  const vatByYm = new Map();
+  for (const vr of rolling.inputs?.vatPeriodActuals || []) {
+    const ym = String(vr?.period_ym || "").trim();
+    if (ym) vatByYm.set(ym, vr);
+  }
+  const txnsByYm = new Map();
+  for (const t of rolling.inputs?.outgoingPeriodTransactions || []) {
+    const ym = String(t?.period_ym || "").trim();
+    if (!ym) continue;
+    if (!txnsByYm.has(ym)) txnsByYm.set(ym, []);
+    txnsByYm.get(ym).push(t);
+  }
+
   for (let y = 1; y <= fyCount; y++) {
-    if (rolling.bridgeOffsetYears !== 0 || !Array.isArray(nextOutHeaders[y]) || nextOutHeaders[y].length < 12) {
+    const keepLegacy3y = y <= 3 && rolling.bridgeOffsetYears === 0;
+    if (!keepLegacy3y || !Array.isArray(nextOutHeaders[y]) || nextOutHeaders[y].length < 12) {
       nextOutHeaders[y] = horizonHeaders[y];
     }
-    if (rolling.bridgeOffsetYears !== 0 || !nextOutFyLabels[y]) {
+    if (!keepLegacy3y || !nextOutFyLabels[y]) {
       nextOutFyLabels[y] = horizonFyLabels[y];
     }
-    if (!Array.isArray(nextTxByMonth[y])) nextTxByMonth[y] = Array.from({ length: 12 }, () => []);
-    if (!Array.isArray(nextVatCashByMonth[y])) nextVatCashByMonth[y] = Array.from({ length: 12 }, () => fmtMoney0(0));
-    if (!Array.isArray(nextVatAccrualByMonth[y])) nextVatAccrualByMonth[y] = Array.from({ length: 12 }, () => fmtMoney0(0));
-    if (!Array.isArray(nextReconciledMonths[y])) nextReconciledMonths[y] = new Array(12).fill(false);
+    const txYear = Array.isArray(nextTxByMonth[y]) && nextTxByMonth[y].length === 12
+      ? nextTxByMonth[y].map((arr) => (Array.isArray(arr) ? arr : []))
+      : Array.from({ length: 12 }, () => []);
+    const cashYear = Array.isArray(nextVatCashByMonth[y]) && nextVatCashByMonth[y].length === 12
+      ? [...nextVatCashByMonth[y]]
+      : Array.from({ length: 12 }, () => fmtMoney0(0));
+    const accYear = Array.isArray(nextVatAccrualByMonth[y]) && nextVatAccrualByMonth[y].length === 12
+      ? [...nextVatAccrualByMonth[y]]
+      : Array.from({ length: 12 }, () => fmtMoney0(0));
+    const reconYear = Array.isArray(nextReconciledMonths[y]) && nextReconciledMonths[y].length === 12
+      ? [...nextReconciledMonths[y]]
+      : new Array(12).fill(false);
+
+    const start = (y - 1) * 12;
+    for (let m = 0; m < 12; m++) {
+      const gIdx = start + m;
+      const ym = calMonths[gIdx]?.ym || "";
+      if (!ym) continue;
+      const vr = vatByYm.get(ym);
+      const tList = txnsByYm.get(ym);
+      if (tList && tList.length > 0) {
+        const sortedT = [...tList].sort((a, b) => (Number(a?.txn_index) || 0) - (Number(b?.txn_index) || 0));
+        txYear[m] = sortedT.map((t) => ({
+          date: t.txn_date || "",
+          category: t.category || "",
+          supplier: t.supplier_desc || "",
+          reference: t.reference || "",
+          net: Number(t.net_amount) || 0,
+          vat: Number(t.vat_amount) || 0,
+          gross: Number(t.gross_amount) || 0,
+          paidDate: t.paid_date || "",
+          unreconciled: Boolean(t.is_unreconciled),
+        }));
+      }
+      if (vr) {
+        if (vr.is_reconciled) reconYear[m] = true;
+        if (vr.cash_vat_actual !== null && vr.cash_vat_actual !== undefined && vr.cash_vat_actual !== "") {
+          cashYear[m] = fmtMoney0(vr.cash_vat_actual);
+        }
+        if (vr.accrual_vat_actual !== null && vr.accrual_vat_actual !== undefined && vr.accrual_vat_actual !== "") {
+          accYear[m] = fmtMoney0(vr.accrual_vat_actual);
+        }
+      }
+    }
+
+    nextTxByMonth[y] = txYear;
+    nextVatCashByMonth[y] = cashYear;
+    nextVatAccrualByMonth[y] = accYear;
+    nextReconciledMonths[y] = reconYear;
   }
 
   // Determine currentOutgoingsYear from rolling calendar (fyIndex in monthByYm is already 1-based)

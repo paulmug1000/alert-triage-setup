@@ -262,12 +262,14 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
     let clientSummaryNum = [];
     let employeeRowData = [];
     let relLookup = null;
+    let relBundleEmployees = [];
     let usedRelReads = false;
 
     if (useRelReads && sbCtx?.clientId) {
       const bundle = await preloadClientRelationalInputsBundle(sbCtx, { includeSalaries: true, includeOutgoings: true });
       if ((bundle?.rollups?._salariesRollups && bundle?.rollups?._outgoingsRollups) || (isPureRel && bundle)) {
         usedRelReads = true;
+        relBundleEmployees = Array.isArray(bundle?.employees) ? bundle.employees : [];
         const salState = reconstructRelationalTabFromBundle(bundle, "Salaries");
         const outState = reconstructRelationalTabFromBundle(bundle, "Outgoings");
         outgoingsHeaders = sliceRelationalTabValues(outState, "Outgoings", { startRow0: 0, endRow0: 0, startCol0: 0, endCol0: 52, formatted: true })[0] || [];
@@ -446,6 +448,47 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
         pension,
         notes,
         isPopulated: !!name,
+      });
+    }
+
+    const overflowRelEmployees = usedRelReads
+      ? relBundleEmployees
+          .filter((e) => e && (e.sheet_row_num === null || e.sheet_row_num === undefined))
+          .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0))
+      : [];
+    for (const oe of overflowRelEmployees) {
+      const name = String(oe.employee_name || "").trim();
+      if (!name) continue;
+      const pctNum = Number(oe.delivery_pct);
+      const delStr = Number.isFinite(pctNum) ? `${Math.round(pctNum * 100)}%` : "0%";
+      const penPct = Number(oe.pension_pct);
+      const penStr = Number.isFinite(penPct) && penPct > 0 ? `${Math.round(penPct * 100)}%` : "";
+      employees.push({
+        sheetRow: null,
+        employeeUuid: oe.id || null,
+        index: employees.length,
+        name,
+        role: String(oe.role_title || "").trim(),
+        fteSalary: String(oe.fte_salary ?? ""),
+        fte: String(oe.fte ?? 1),
+        startDate: String(oe.start_date || "").trim(),
+        endDate: String(oe.end_date || "").trim(),
+        deliveryPct: delStr,
+        studentLoan: String(oe.student_loan_plan || "").trim(),
+        pension: penStr,
+        notes: {
+          name: String(oe.cell_notes?.["0"] ?? oe.field_notes?.employee_name ?? ""),
+          role: "",
+          fteSalary: "",
+          fte: "",
+          startDate: "",
+          endDate: "",
+          deliveryPct: "",
+          studentLoan: "",
+          pension: "",
+        },
+        isPopulated: true,
+        _relEmp: oe,
       });
     }
 
@@ -697,6 +740,64 @@ export async function getSalariesData({ clientName, masterSheetId, clientSheetId
           erPension,
           paye,
           netPayment,
+          numeric: {
+            salary: empSalaryNum,
+            eeNic: empEeNicNum,
+            erNic: empErNicNum,
+            studentLoan: empStudLoanNum,
+            eePension: empEePenNum,
+            erPension: empErPenNum,
+            paye: empPayeNum,
+            netPayment: empNetNum,
+          },
+        });
+      }
+
+      for (let oi = 50; oi < employees.length; oi++) {
+        const emp = employees[oi];
+        const oe = emp._relEmp || {};
+        const ymOv = oe.monthly_ym_overrides && typeof oe.monthly_ym_overrides === "object" ? oe.monthly_ym_overrides : {};
+        const ymFc = oe.monthly_ym_forecasts && typeof oe.monthly_ym_forecasts === "object" ? oe.monthly_ym_forecasts : {};
+        const ymEff = oe.monthly_ym_effective && typeof oe.monthly_ym_effective === "object" ? oe.monthly_ym_effective : {};
+        const pickSub = (subKey) => {
+          if (!isoMonth) return 0;
+          const k = `${isoMonth}:${subKey}`;
+          if (ymEff[k] !== undefined && ymEff[k] !== null && ymEff[k] !== "") return Number(ymEff[k]) || 0;
+          if (ymOv[k] !== undefined && ymOv[k] !== null && ymOv[k] !== "") return Number(ymOv[k]) || 0;
+          if (ymFc[k] !== undefined && ymFc[k] !== null && ymFc[k] !== "") return Number(ymFc[k]) || 0;
+          return 0;
+        };
+        const hasAct = isoMonth ? ["salary", "ee_nic", "er_nic", "student_loan", "ee_pension", "er_pension", "paye"].some((sk) => ymOv[`${isoMonth}:${sk}`] !== undefined && ymOv[`${isoMonth}:${sk}`] !== "") : false;
+        const fcOvMap = oe.raw_scalars?._forecastOverrideMonths && typeof oe.raw_scalars._forecastOverrideMonths === "object" ? oe.raw_scalars._forecastOverrideMonths : null;
+        const isForecastOverride = Boolean(hasAct && isoMonth && fcOvMap && Object.prototype.hasOwnProperty.call(fcOvMap, isoMonth));
+        const isActual = Boolean(hasAct && !isForecastOverride);
+        const empSalaryNum = pickSub("salary");
+        const empEeNicNum = pickSub("ee_nic");
+        const empErNicNum = pickSub("er_nic");
+        const empStudLoanNum = pickSub("student_loan");
+        const empEePenNum = pickSub("ee_pension");
+        const empErPenNum = pickSub("er_pension");
+        const empPayeNum = pickSub("paye");
+        const hasAny = Math.abs(empSalaryNum) + Math.abs(empEeNicNum) + Math.abs(empErNicNum) + Math.abs(empPayeNum) > 0;
+        const empNetNum = hasAny ? computeSalaryNetPaymentNumeric_(empSalaryNum, empEeNicNum, empStudLoanNum, empEePenNum, empPayeNum) : 0;
+        const fmtVal = (v) => (hasAny ? formatSalaryTwoDecCurrency_(v, monthCurrencySym) : "");
+        employeeAmounts.push({
+          employeeIndex: oi,
+          sheetRow: null,
+          employeeUuid: emp.employeeUuid || null,
+          name: emp.name,
+          isActual,
+          isForecastOverride,
+          type: isActual ? "actual" : isForecastOverride ? "forecast_override" : "forecast",
+          defaultForecastSalary: isoMonth && ymFc[`${isoMonth}:salary`] != null ? formatSalaryTwoDecCurrency_(Number(ymFc[`${isoMonth}:salary`]) || 0, monthCurrencySym) : "",
+          salary: fmtVal(empSalaryNum),
+          eeNic: fmtVal(empEeNicNum),
+          erNic: fmtVal(empErNicNum),
+          studentLoan: fmtVal(empStudLoanNum),
+          eePension: fmtVal(empEePenNum),
+          erPension: fmtVal(empErPenNum),
+          paye: fmtVal(empPayeNum),
+          netPayment: hasAny ? formatSalaryTwoDecCurrency_(empNetNum, monthCurrencySym) : "",
           numeric: {
             salary: empSalaryNum,
             eeNic: empEeNicNum,

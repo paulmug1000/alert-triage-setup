@@ -699,7 +699,19 @@ export default function PortalOutgoingsView({
       }
 
       const updates = [];
+      const entityWrites = [];
       const baseColIdx = selectedYear === 1 ? 6 : selectedYear === 2 ? 21 : 36;
+      const monthHeadersForYr = outgoingsData?.headers?.[selectedYear] || [];
+      const resolvePortalHeaderYm = (hdr) => {
+        const s = String(hdr || "").trim();
+        const m = /^([A-Za-z]{3})[\s-]+(\d{2,4})$/.exec(s);
+        if (!m) return null;
+        const mNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+        const mIdx = mNames.indexOf(m[1].toLowerCase());
+        if (mIdx < 0) return null;
+        const yr = m[2].length === 2 ? 2000 + parseInt(m[2], 10) : parseInt(m[2], 10);
+        return `${yr}-${String(mIdx + 1).padStart(2, "0")}`;
+      };
       const colIdxToLetter = (colIdx) => {
         let temp = colIdx + 1;
         let letter = "";
@@ -712,7 +724,10 @@ export default function PortalOutgoingsView({
       };
 
       itemsList.forEach((item) => {
-        const edits = editValues[item.rowNumber];
+        const edits = editValues[item.rowNumber] || (item.outgoingItemUuid ? editValues[item.outgoingItemUuid] : null);
+        const hasValidRow = Number.isInteger(Number(item.rowNumber)) && Number(item.rowNumber) > 0;
+        const useEntityWrite = Boolean(item.outgoingItemUuid && (!hasValidRow || selectedYear > 3));
+        const ymChanges = {};
         if (edits) {
           const origAlloc = item.allocations?.[selectedYear] || item.monthlyAllocations || [];
           edits.forEach((v, idx) => {
@@ -724,33 +739,51 @@ export default function PortalOutgoingsView({
             if (isLocked) return;
             const origVal = origAlloc[idx] !== undefined ? origAlloc[idx] : `${currencySymbol}0`;
             if (v !== origVal) {
-              const colLetter = colIdxToLetter(baseColIdx + idx);
-              updates.push({
-                range: `Outgoings!${colLetter}${item.rowNumber}`,
-                values: [[v]],
-              });
+              if (useEntityWrite) {
+                const ym = resolvePortalHeaderYm(monthHeadersForYr[idx]);
+                if (ym) ymChanges[ym] = v;
+              } else {
+                const colLetter = colIdxToLetter(baseColIdx + idx);
+                updates.push({
+                  range: `Outgoings!${colLetter}${item.rowNumber}`,
+                  values: [[v]],
+                });
+              }
             }
           });
         }
 
         // For Dividends: Check if Delivery % (Col E) changed
+        let changedPct = undefined;
         if (category === "dividends") {
-          const newPct = editDeliveryPcts[item.rowNumber];
+          const newPct = editDeliveryPcts[item.rowNumber] ?? (item.outgoingItemUuid ? editDeliveryPcts[item.outgoingItemUuid] : undefined);
           const origPct = optimisticDeliveryPcts[item.rowNumber] || item.deliveryPct || "0%";
           if (newPct !== undefined && newPct !== origPct) {
             let pctFormatted = String(newPct).trim();
             if (pctFormatted && !pctFormatted.endsWith("%") && !isNaN(Number(pctFormatted))) {
               pctFormatted = `${pctFormatted}%`;
             }
-            updates.push({
-              range: `Outgoings!E${item.rowNumber}`,
-              values: [[pctFormatted]],
-            });
+            if (useEntityWrite) {
+              changedPct = pctFormatted;
+            } else {
+              updates.push({
+                range: `Outgoings!E${item.rowNumber}`,
+                values: [[pctFormatted]],
+              });
+            }
           }
+        }
+
+        if (useEntityWrite && (Object.keys(ymChanges).length > 0 || changedPct !== undefined)) {
+          entityWrites.push({
+            outgoingItemUuid: item.outgoingItemUuid,
+            monthlyYmValues: ymChanges,
+            ...(changedPct !== undefined ? { deliveryPct: changedPct, isDividend: true } : {}),
+          });
         }
       });
 
-      if (updates.length > 0) {
+      if (updates.length > 0 || entityWrites.length > 0) {
         const res = await fetch("/api/portal/save-table-data", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -759,6 +792,7 @@ export default function PortalOutgoingsView({
             clientName,
             sheetName: "Outgoings",
             updates,
+            ...(entityWrites.length > 0 ? { entityWrites } : {}),
           }),
         });
 

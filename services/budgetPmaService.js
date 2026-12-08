@@ -1667,3 +1667,378 @@ export async function applyPullExpensesToBudget({
     ...rebuilt,
   };
 }
+
+/**
+ * Adds a single new employee row into Budget salary rows 58..112.
+ */
+export async function addBudgetSalaryEmployee({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  name = "",
+  equivSalary = 0,
+  startDate = "",
+  endDate = "",
+  deliveryPct = "0%",
+  userEmail = "",
+}) {
+  const rawName = stripSheetTextEscape(String(name || "").trim());
+  if (!rawName) throw new Error("Employee name is required.");
+  if (rawName.length > 150) throw new Error("Employee name must be 150 characters or fewer.");
+
+  const salaryNum = equivSalary === "" || equivSalary === null || equivSalary === undefined
+    ? 0
+    : Number(String(equivSalary).replace(/[£$€,\s]/g, ""));
+  if (!Number.isFinite(salaryNum) || salaryNum < 0) {
+    throw new Error("Equivalent salary must be a valid non-negative number.");
+  }
+  const cleanSalary = round2(salaryNum);
+
+  let startFormatted = "";
+  if (String(startDate || "").trim() !== "") {
+    if (parseBudgetDateToSerial(startDate) === null) {
+      throw new Error("Start date must be a valid calendar date.");
+    }
+    startFormatted = formatBudgetDateDMmmYy(startDate);
+  }
+
+  let endFormatted = "";
+  if (String(endDate || "").trim() !== "") {
+    if (parseBudgetDateToSerial(endDate) === null) {
+      throw new Error("End date must be a valid calendar date.");
+    }
+    endFormatted = formatBudgetDateDMmmYy(endDate);
+  }
+
+  const delFrac = Math.max(0, Math.min(1, parseDeliveryFraction_(deliveryPct, 0)));
+  const delPctNum = round2(delFrac * 100);
+
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+
+  const [existingRows, ymLookups] = await Promise.all([
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
+  ]);
+
+  const byRow = new Map();
+  for (const r of existingRows) {
+    const rn = Number(r.sheet_row_num);
+    if (Number.isInteger(rn) && !byRow.has(rn)) byRow.set(rn, r);
+  }
+
+  let targetRow = null;
+  for (let rn = 58; rn <= 112; rn++) {
+    const ex = byRow.get(rn);
+    if (!ex || (!String(ex.name || "").trim() && (Number(ex.equiv_salary) || 0) === 0)) {
+      targetRow = rn;
+      break;
+    }
+  }
+  if (!targetRow) {
+    throw new Error("No free employee slots remaining in budget.");
+  }
+
+  const existing = byRow.get(targetRow) || null;
+  const r0 = targetRow - 1;
+  const rawScalars = existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
+  const monthlyValues = existing
+    ? resolveSemanticMonthlyColMap_(existing, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol)
+    : {};
+  const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(existing || {}, {
+    entityType: "budget_item",
+    ymLookup: ymLookups.Budget,
+  });
+
+  const safeName = sanitizeFormulaInput(rawName);
+  applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Budget", r0, 0, safeName);
+  applyNormalizedCellWrite_(rawScalars, customFormulas, "1", "Budget", r0, 1, cleanSalary);
+  applyNormalizedCellWrite_(rawScalars, customFormulas, "2", "Budget", r0, 2, startFormatted);
+  applyNormalizedCellWrite_(rawScalars, customFormulas, "3", "Budget", r0, 3, endFormatted);
+  applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Budget", r0, 4, `${delPctNum}%`);
+
+  for (const mc of MONTHLY_36_COLS) {
+    const mk = String(mc);
+    const fStr = customFormulas[mk];
+    if (customFormulas[`fg:${mk}`] !== "" && (!fStr || isBudgetSalaryTemplateFormula(fStr))) {
+      delete monthlyValues[mk];
+    }
+  }
+
+  const split = splitEntityFormulasAndNotes({
+    entityType: "budget_item",
+    record: {
+      custom_formulas: customFormulas,
+      cell_notes: cellNotes,
+      field_formulas: existing?.field_formulas || {},
+      field_notes: existing?.field_notes || {},
+    },
+    tabName: "Budget",
+    colToYm: ymLookups.Budget.colToYm,
+  });
+
+  const patch = {
+    section: "salary",
+    sort_order: targetRow,
+    sheet_row_num: targetRow,
+    name: stripSheetTextEscape(safeName),
+    equiv_salary: cleanSalary,
+    start_date: startFormatted,
+    end_date: endFormatted,
+    delivery_pct: delFrac,
+    raw_scalars: rawScalars,
+    monthly_values: monthlyValues,
+    monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+      existing?.monthly_ym_values,
+      convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+      ymLookups.Budget.ymToCol
+    ),
+    custom_formulas: customFormulas,
+    cell_notes: cellNotes,
+    field_formulas: split.fieldFormulas,
+    field_notes: split.fieldNotes,
+  };
+
+  if (existing?.id) {
+    await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toUpdate: [{ id: existing.id, patch }] });
+  } else {
+    await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
+      toInsert: [{ ...buildEmptyBudgetRowPayload(sbCtx, targetRow, "salary"), ...patch }],
+    });
+  }
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Budget Employee Added",
+    summary: `Added budget employee "${rawName}"`,
+    details: { sheetRow: targetRow, userEmail },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    sheetRow: targetRow,
+    name: rawName,
+    ...rebuilt,
+  };
+}
+
+/**
+ * Deletes an employee entry from Budget salary rows 58..112 and cleans up any linked salary increase rules.
+ */
+export async function deleteBudgetSalaryEmployee({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  sheetRow,
+  userEmail = "",
+}) {
+  const rn = parseInt(sheetRow, 10);
+  if (!Number.isInteger(rn) || rn < 58 || rn > 112) {
+    throw new Error("Invalid employee entry selected for removal.");
+  }
+
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+
+  const existingRows = await fetchBudgetItemsForClient(supabase, sbCtx.clientId);
+  const target = existingRows.find((r) => Number(r.sheet_row_num) === rn) || null;
+  if (!target?.id) {
+    throw new Error("Employee entry could not be found in budget.");
+  }
+
+  const deletedName = String(target.name || "").trim() || "Employee";
+  const { error: delErr } = await supabase
+    .from("pulse_budget_items")
+    .delete()
+    .eq("client_id", sbCtx.clientId)
+    .eq("id", target.id);
+  if (delErr) throw new Error(`Failed removing budget salary entry: ${delErr.message}`);
+
+  // Clean up any salary increase rules targeting or excluding this employee
+  const { data: nbRow, error: nbErr } = await supabase
+    .from("pulse_nb_to_find")
+    .select("id, budget_rollups")
+    .eq("client_id", sbCtx.clientId)
+    .maybeSingle();
+  if (!nbErr && nbRow?.id && Array.isArray(nbRow.budget_rollups?.salaryIncreaseRules)) {
+    const prevRules = nbRow.budget_rollups.salaryIncreaseRules;
+    let rulesChanged = false;
+    const nextRules = [];
+    for (const r of prevRules) {
+      if (!r || typeof r !== "object") continue;
+      if (r.scope !== "all") {
+        const matchId = Boolean(r.employeeId && r.employeeId === target.id);
+        const matchRow = Number(r.sheetRow) === rn;
+        if (matchId || matchRow) {
+          rulesChanged = true;
+          continue;
+        }
+        nextRules.push(r);
+      } else {
+        const exclIds = Array.isArray(r.excludedEmployeeIds) ? r.excludedEmployeeIds : [];
+        const exclRows = Array.isArray(r.excludedSheetRows) ? r.excludedSheetRows : [];
+        const nextExclIds = exclIds.filter((id) => id !== target.id);
+        const nextExclRows = exclRows.filter((sr) => Number(sr) !== rn);
+        if (nextExclIds.length !== exclIds.length || nextExclRows.length !== exclRows.length) {
+          rulesChanged = true;
+          nextRules.push({ ...r, excludedEmployeeIds: nextExclIds, excludedSheetRows: nextExclRows });
+        } else {
+          nextRules.push(r);
+        }
+      }
+    }
+    if (rulesChanged) {
+      const nextRollups = { ...nbRow.budget_rollups, salaryIncreaseRules: nextRules };
+      await supabase
+        .from("pulse_nb_to_find")
+        .update({ budget_rollups: nextRollups, updated_at: new Date().toISOString() })
+        .eq("id", nbRow.id)
+        .eq("client_id", sbCtx.clientId);
+    }
+  }
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Budget Employee Removed",
+    summary: `Removed budget employee "${deletedName}"`,
+    details: { sheetRow: rn, userEmail },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    deletedName,
+    ...rebuilt,
+  };
+}
+
+/**
+ * Adds a new contractor line into Budget rows 126..140.
+ */
+export async function addBudgetContractor({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  name = "",
+  deliveryPct = "100%",
+  userEmail = "",
+}) {
+  const rawName = stripSheetTextEscape(String(name || "").trim());
+  if (!rawName) throw new Error("Contractor name is required.");
+  if (rawName.length > 150) throw new Error("Contractor name must be 150 characters or fewer.");
+
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+
+  const [existingRows, ymLookups] = await Promise.all([
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
+  ]);
+
+  const byRow = new Map();
+  const normTarget = normalizeBudgetCategoryName(rawName);
+  for (const r of existingRows) {
+    const rn = Number(r.sheet_row_num);
+    if (Number.isInteger(rn)) byRow.set(rn, r);
+    if ((r.section === "contractor" || (rn >= 126 && rn <= 141) || rn === 143) && normalizeBudgetCategoryName(r.name) === normTarget) {
+      throw new Error(`Contractor "${rawName}" already exists in the budget.`);
+    }
+  }
+
+  let targetRow = null;
+  for (let rn = 126; rn <= 140; rn++) {
+    const ex = byRow.get(rn);
+    if (!ex || !String(ex.name || "").trim()) {
+      targetRow = rn;
+      break;
+    }
+  }
+  if (!targetRow) {
+    throw new Error("No free contractor slots remaining in budget.");
+  }
+
+  const delFrac = Math.max(0, Math.min(1, parseDeliveryFraction_(deliveryPct, 1)));
+  const delPctNum = round2(delFrac * 100);
+  const safeName = sanitizeFormulaInput(rawName);
+  const existing = byRow.get(targetRow) || null;
+  const rawScalars = { ...(existing?.raw_scalars || {}) };
+  const customFormulas = { ...(existing?.custom_formulas || {}) };
+  applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Budget", targetRow - 1, 0, safeName);
+  applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Budget", targetRow - 1, 4, `${delPctNum}%`);
+
+  const split = splitEntityFormulasAndNotes({
+    entityType: "budget_item",
+    record: {
+      custom_formulas: customFormulas,
+      cell_notes: existing?.cell_notes || {},
+      field_formulas: existing?.field_formulas || {},
+      field_notes: existing?.field_notes || {},
+    },
+    tabName: "Budget",
+    colToYm: ymLookups.Budget.colToYm,
+  });
+
+  const payload = {
+    ...(existing || buildEmptyBudgetRowPayload(sbCtx, targetRow, "contractor")),
+    name: stripSheetTextEscape(safeName),
+    section: "contractor",
+    delivery_pct: delFrac,
+    raw_scalars: rawScalars,
+    custom_formulas: customFormulas,
+    field_formulas: split.fieldFormulas,
+    field_notes: split.fieldNotes,
+  };
+
+  if (existing?.id) {
+    const { id, ...patch } = payload;
+    await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toUpdate: [{ id, patch }] });
+  } else {
+    await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert: [payload] });
+  }
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Budget Contractor Added",
+    summary: `Added budget contractor "${rawName}" (${delPctNum}% delivery)`,
+    details: { sheetRow: targetRow, userEmail },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    sheetRow: targetRow,
+    name: rawName,
+    ...rebuilt,
+  };
+}

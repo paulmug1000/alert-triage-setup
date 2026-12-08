@@ -17,7 +17,6 @@ export function PullEmployeesModal({
   selectedFyIdx,
   activeFyLabel,
   formatMoney2,
-  isSysAdmin,
   onApplied,
 }) {
   const [loading, setLoading] = useState(false);
@@ -301,7 +300,6 @@ export function PullEmployeesModal({
                               </td>
                               <td style={{ padding: "7px 8px", fontWeight: 600, color: "#1e293b" }}>
                                 {m.name}
-                                {isSysAdmin && <span style={{ marginLeft: "6px", fontSize: "11px", color: "#94a3b8" }}>Row {m.sheetRow}</span>}
                                 {!m.hasChanges && (
                                   <span style={{ marginLeft: "6px", fontSize: "10.5px", background: "#f1f5f9", color: "#64748b", padding: "1px 6px", borderRadius: "4px" }}>
                                     Up to date
@@ -469,7 +467,6 @@ export function PullEmployeesModal({
                             <tr key={b.sheetRow} style={{ borderTop: "1px solid #f1f5f9", background: markedRemove ? "#fef2f2" : "#ffffff" }}>
                               <td style={{ padding: "7px 8px", fontWeight: 600, color: markedRemove ? "#b91c1c" : "#1e293b" }}>
                                 {b.name}
-                                {isSysAdmin && <span style={{ marginLeft: "6px", fontSize: "11px", color: "#94a3b8" }}>Row {b.sheetRow}</span>}
                               </td>
                               <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
                                 {formatMoney2(b.equivSalary)}

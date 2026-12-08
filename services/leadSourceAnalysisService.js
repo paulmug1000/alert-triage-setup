@@ -29,6 +29,8 @@ import {
   toNum_,
 } from "./calcEngine/jobVectors.js";
 import {
+  NO_LEAD_SOURCE_KEY,
+  NO_LEAD_SOURCE_LABEL,
   formatYm,
   getLondonCurrentYm,
   getLondonLastCompletedYm,
@@ -117,16 +119,27 @@ export function computeBookingsAndPipelineItemsFromJobs({
 
   const configuredSources = resolveConfiguredLeadSources(tenantKeyInfo);
   const configuredSourceByLower = new Map();
+  const uniqueShortSourceByLower = new Map();
   for (const fullSrc of configuredSources) {
     const lower = fullSrc.toLowerCase();
     if (!PROTOTYPE_KEYS.has(lower) && !configuredSourceByLower.has(lower)) {
       const shortLabel = getShortLeadSourceLabel(fullSrc);
-      configuredSourceByLower.set(lower, {
+      const sourceEntry = {
         fullSrc,
         lower,
         shortLabel,
         displayLabel: normalizeLeadSourceLabel(shortLabel),
-      });
+      };
+      configuredSourceByLower.set(lower, sourceEntry);
+      const shortLower = shortLabel.trim().toLowerCase();
+      if (shortLower && !PROTOTYPE_KEYS.has(shortLower)) {
+        if (!uniqueShortSourceByLower.has(shortLower)) {
+          uniqueShortSourceByLower.set(shortLower, sourceEntry);
+        } else {
+          // Ambiguous short label across multiple configured sources: disable short-label fallback.
+          uniqueShortSourceByLower.set(shortLower, null);
+        }
+      }
     }
   }
 
@@ -180,9 +193,10 @@ export function computeBookingsAndPipelineItemsFromJobs({
 
       const srcRaw = String(job?.lead_source ?? "").trim();
       const srcLower = srcRaw.toLowerCase();
-      const matchedSource = srcRaw && !PROTOTYPE_KEYS.has(srcLower)
-        ? configuredSourceByLower.get(srcLower) || null
-        : null;
+      let matchedSource = null;
+      if (srcRaw && !PROTOTYPE_KEYS.has(srcLower)) {
+        matchedSource = configuredSourceByLower.get(srcLower) || uniqueShortSourceByLower.get(srcLower) || null;
+      }
 
       const entry = {
         id: String(job?.id || `${prefix}-${idx}`),
@@ -202,15 +216,11 @@ export function computeBookingsAndPipelineItemsFromJobs({
         endDateIso: isNoEnd ? "2050-12-31" : (amSerial !== null ? formatSerialDateIso_(amSerial) : ""),
         endDateDisplay: isNoEnd ? "Ongoing" : (amSerial !== null ? formatSerialDateDisplay_(amSerial) : ""),
         leadSourceRaw: srcRaw,
-        leadSourceKey: matchedSource ? matchedSource.lower : "",
-        leadSourceLabel: matchedSource ? matchedSource.displayLabel : "",
+        leadSourceKey: matchedSource ? matchedSource.lower : NO_LEAD_SOURCE_KEY,
+        leadSourceLabel: matchedSource ? matchedSource.displayLabel : NO_LEAD_SOURCE_LABEL,
       };
 
-      if (matchedSource) {
-        items.push(entry);
-      } else {
-        excludedItems.push(entry);
-      }
+      items.push(entry);
     });
 
     return { items, excludedItems };

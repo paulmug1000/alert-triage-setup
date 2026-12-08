@@ -22,6 +22,9 @@ export const LEAD_SOURCE_CHART_PALETTE = Object.freeze([
   "#9e480e", // Rust orange
 ]);
 
+export const NO_LEAD_SOURCE_KEY = "__no_lead_source_captured__";
+export const NO_LEAD_SOURCE_LABEL = "No lead source captured";
+
 export const PERIOD_OPTIONS = Object.freeze([12, 6, 3, 1]);
 
 const MONTHS_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -243,6 +246,20 @@ export function buildLeadSourceWindowView({
     orderedSources.push(entry);
   }
 
+  const noLeadSourceEntry = {
+    key: NO_LEAD_SOURCE_KEY,
+    fullSrc: "",
+    shortLabel: NO_LEAD_SOURCE_LABEL,
+    displayLabel: NO_LEAD_SOURCE_LABEL,
+    values: new Array(safePeriod).fill(0),
+    counts: new Array(safePeriod).fill(0),
+    total: 0,
+    jobCount: 0,
+    jobs: [],
+  };
+  sourceByKey.set(NO_LEAD_SOURCE_KEY, noLeadSourceEntry);
+  orderedSources.push(noLeadSourceEntry);
+
   const jobsByMonth = Object.create(null);
   const jobsByMonthAndSource = Object.create(null);
   for (const m of months) {
@@ -253,9 +270,12 @@ export function buildLeadSourceWindowView({
     if (!item || typeof item !== "object") continue;
     const mIdx = monthIdxByYm.get(item.monthYm);
     if (mIdx === undefined) continue;
-    const srcKey = String(item.leadSourceKey || item.leadSourceRaw || "").trim().toLowerCase();
-    if (!srcKey || PROTOTYPE_KEYS.has(srcKey)) continue;
-    const srcBucket = sourceByKey.get(srcKey);
+    const rawKey = String(item.leadSourceKey || item.leadSourceRaw || "").trim().toLowerCase();
+    const resolvedKey =
+      rawKey && !PROTOTYPE_KEYS.has(rawKey) && sourceByKey.has(rawKey)
+        ? rawKey
+        : NO_LEAD_SOURCE_KEY;
+    const srcBucket = sourceByKey.get(resolvedKey);
     if (!srcBucket) continue;
     const amt = Number(item.amount) || 0;
     if (!Number.isFinite(amt) || amt === 0) continue;
@@ -267,7 +287,7 @@ export function buildLeadSourceWindowView({
     srcBucket.jobs.push(item);
 
     jobsByMonth[item.monthYm].push(item);
-    const pairKey = `${item.monthYm}::${srcKey}`;
+    const pairKey = `${item.monthYm}::${resolvedKey}`;
     if (!jobsByMonthAndSource[pairKey]) {
       jobsByMonthAndSource[pairKey] = [];
     }

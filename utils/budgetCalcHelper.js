@@ -399,3 +399,41 @@ export function normalizeBudgetCategoryName(name) {
     .toLowerCase()
     .replace(/\s+/g, " ");
 }
+
+/**
+ * Resolves the default financial year tab index for the Budget screen:
+ * During Months 1–5 (mIdx 0..4) of the current FY, defaults to that FY.
+ * From Month 6 onwards (mIdx >= 5), defaults to the NEXT financial year
+ * (clamped to the final FY in fyConfigs).
+ */
+export function computeBudgetDefaultFyIndex(fyConfigs = [], nowDate = new Date()) {
+  if (!Array.isArray(fyConfigs) || fyConfigs.length === 0) return 0;
+  const curYear = nowDate.getFullYear();
+  const curMonth0 = nowDate.getMonth(); // 0..11
+
+  for (let idx = 0; idx < fyConfigs.length; idx++) {
+    const months = Array.isArray(fyConfigs[idx]?.months) ? fyConfigs[idx].months : [];
+    for (let mIdx = 0; mIdx < months.length; mIdx++) {
+      const m = months[mIdx];
+      let yr = m?.parsed?.year;
+      let mo0 = m?.parsed?.month;
+      if (!Number.isInteger(yr) || !Number.isInteger(mo0)) {
+        const ser = parseBudgetDateToSerial(m?.label);
+        if (ser !== null) {
+          const dt = new Date(EXCEL_EPOCH_UTC_MS + ser * MS_PER_DAY);
+          if (!Number.isNaN(dt.getTime())) {
+            yr = dt.getUTCFullYear();
+            mo0 = dt.getUTCMonth();
+          }
+        }
+      }
+      if (yr === curYear && mo0 === curMonth0) {
+        if (mIdx >= 5 && idx + 1 < fyConfigs.length) {
+          return idx + 1;
+        }
+        return idx;
+      }
+    }
+  }
+  return 0;
+}

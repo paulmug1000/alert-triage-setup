@@ -29,6 +29,9 @@ import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../se
 import {
   saveBudgetBatch,
   addBudgetExpenseCategory,
+  addBudgetSalaryEmployee,
+  deleteBudgetSalaryEmployee,
+  addBudgetContractor,
   saveBudgetSalaryIncreaseRules,
   previewPullLatestEmployees,
   applyPullLatestEmployees,
@@ -146,6 +149,8 @@ export default async function handler(req, res) {
     "preview_pull_employees",
     "apply_pull_employees",
     "save_salary_increase_rules",
+    "add_salary_employee",
+    "delete_salary_employee",
   ]);
   if (salaryActions.has(action) && !canViewSalariesAndDividends(sessionUser)) {
     return res.status(403).json({ success: false, error: "Forbidden: Salary access restricted." });
@@ -190,6 +195,44 @@ export default async function handler(req, res) {
         category: body.category,
         deliveryPct: body.deliveryPct,
         isSysAdmin,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "add_salary_employee") {
+      const result = await addBudgetSalaryEmployee({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        name: body.name,
+        equivSalary: body.equivSalary,
+        startDate: body.startDate,
+        endDate: body.endDate,
+        deliveryPct: body.deliveryPct,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "delete_salary_employee") {
+      const result = await deleteBudgetSalaryEmployee({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        sheetRow: body.sheetRow,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "add_contractor") {
+      const result = await addBudgetContractor({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        name: body.name,
+        deliveryPct: body.deliveryPct,
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));

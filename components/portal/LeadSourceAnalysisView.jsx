@@ -9,6 +9,8 @@ import {
 } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 import {
+  NO_LEAD_SOURCE_KEY,
+  NO_LEAD_SOURCE_LABEL,
   PERIOD_OPTIONS,
   buildAvailableEndMonths,
   buildLeadSourceWindowView,
@@ -177,7 +179,7 @@ function BreakdownTablePopover({
     };
   }, [popover]);
 
-  const showLeadSourceCol = popover?.kind === "month" || popover?.kind === "excluded";
+  const showLeadSourceCol = popover?.kind === "month";
 
   const sourceColorByKey = useMemo(() => {
     const m = new Map();
@@ -191,9 +193,9 @@ function BreakdownTablePopover({
     if (!popover || popover.kind !== "month") return [];
     const seen = new Map();
     for (const item of popover.items || []) {
-      const k = item.leadSourceKey;
-      if (k && !seen.has(k)) {
-        seen.set(k, item.leadSourceLabel || normalizeLeadSourceLabel(item.leadSourceRaw));
+      const k = item.leadSourceKey || NO_LEAD_SOURCE_KEY;
+      if (!seen.has(k)) {
+        seen.set(k, item.leadSourceLabel || normalizeLeadSourceLabel(item.leadSourceRaw) || NO_LEAD_SOURCE_LABEL);
       }
     }
     return Array.from(seen.entries()).map(([key, label]) => ({ key, label }));
@@ -267,7 +269,7 @@ function BreakdownTablePopover({
         it.jobType || "",
       ];
       if (showLeadSourceCol) {
-        base.push(it.leadSourceLabel || it.leadSourceRaw || "No lead source");
+        base.push(it.leadSourceLabel || it.leadSourceRaw || NO_LEAD_SOURCE_LABEL);
       }
       base.push(
         Math.round((Number(it.amount) || 0) * 100) / 100,
@@ -598,27 +600,28 @@ function BreakdownTablePopover({
                         )}
                       </td>
                       {showLeadSourceCol && (
-                        <td style={{ padding: "8px 12px", color: "#334155", verticalAlign: "top" }}>
-                          {it.leadSourceLabel ? (
-                            <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-                              {rowColor && (
-                                <span
-                                  style={{
-                                    width: "8px",
-                                    height: "8px",
-                                    borderRadius: "2px",
-                                    background: rowColor,
-                                    flexShrink: 0,
-                                  }}
-                                />
-                              )}
-                              <span>{it.leadSourceLabel}</span>
-                            </span>
-                          ) : (
-                            <span style={{ color: "#94a3b8", fontStyle: "italic" }}>
-                              {it.leadSourceRaw || "None"}
-                            </span>
-                          )}
+                        <td
+                          style={{ padding: "8px 12px", color: "#334155", verticalAlign: "top" }}
+                          title={
+                            (it.leadSourceKey || NO_LEAD_SOURCE_KEY) === NO_LEAD_SOURCE_KEY && it.leadSourceRaw
+                              ? `Unrecognised value: ${it.leadSourceRaw}`
+                              : undefined
+                          }
+                        >
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+                            {rowColor && (
+                              <span
+                                style={{
+                                  width: "8px",
+                                  height: "8px",
+                                  borderRadius: "2px",
+                                  background: rowColor,
+                                  flexShrink: 0,
+                                }}
+                              />
+                            )}
+                            <span>{it.leadSourceLabel || NO_LEAD_SOURCE_LABEL}</span>
+                          </span>
                         </td>
                       )}
                       <td style={{ padding: "8px 12px", textAlign: "right", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap", verticalAlign: "top" }}>
@@ -665,6 +668,7 @@ function StackedMonthlyChart({
   metricLabel,
   currencySymbol,
   thousandsSeparator,
+  isSolo = false,
   hoveredSourceKey,
   onHoverSource,
   onHoverTooltip,
@@ -678,18 +682,18 @@ function StackedMonthlyChart({
   const maxMonthTotal = Math.max(1000, ...months.map((m) => m.total || 0));
   const scale = computeNiceAxisScale(0, maxMonthTotal * 1.1);
 
-  const width = 940;
-  const height = 430;
-  const padLeft = 72;
-  const padRight = 24;
-  const padTop = 32;
-  const padBottom = 56;
+  const width = isSolo ? 1100 : 860;
+  const height = isSolo ? 320 : 340;
+  const padLeft = 68;
+  const padRight = 22;
+  const padTop = 26;
+  const padBottom = isSolo ? 46 : 48;
   const plotW = width - padLeft - padRight;
   const plotH = height - padTop - padBottom;
 
   const yForVal = (v) => padTop + plotH - ((v - scale.min) / (scale.max - scale.min || 1)) * plotH;
   const slotW = plotW / Math.max(1, months.length);
-  const barW = Math.min(58, Math.max(20, slotW * 0.6));
+  const barW = Math.min(isSolo ? 62 : 54, Math.max(20, slotW * 0.6));
 
   const fmtShortAxis = (n) => {
     if (n === 0) return `${currencySymbol}0`;
@@ -701,11 +705,18 @@ function StackedMonthlyChart({
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+    <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
       <div style={{ width: "100%", overflowX: "auto" }}>
         <svg
           viewBox={`0 0 ${width} ${height}`}
-          style={{ width: "100%", minWidth: months.length > 6 ? "620px" : "340px", height: "auto", display: "block" }}
+          preserveAspectRatio="xMidYMid meet"
+          style={{
+            width: "100%",
+            minWidth: months.length > 6 ? "600px" : "320px",
+            maxHeight: isSolo ? "clamp(220px, calc(100vh - 385px), 370px)" : "340px",
+            height: "auto",
+            display: "block",
+          }}
           role="img"
           aria-label={`${metricLabel} per month stacked column chart`}
         >
@@ -955,8 +966,8 @@ function StackedMonthlyChart({
           style={{
             display: "flex",
             flexWrap: "wrap",
-            gap: "6px",
-            paddingTop: "10px",
+            gap: "5px",
+            paddingTop: "8px",
             borderTop: "1px solid #f1f5f9",
           }}
         >
@@ -992,18 +1003,18 @@ function StackedMonthlyChart({
                 style={{
                   display: "inline-flex",
                   alignItems: "center",
-                  gap: "6px",
-                  padding: "4px 9px",
+                  gap: "5px",
+                  padding: "3px 8px",
                   borderRadius: "999px",
                   border: `1px solid ${isActive ? s.color : "#e2e8f0"}`,
                   background: isActive ? "#f8fafc" : "#ffffff",
                   color: "#334155",
-                  fontSize: "11.5px",
+                  fontSize: "11px",
                   fontWeight: 600,
                   cursor: "pointer",
                 }}
               >
-                <span style={{ width: "9px", height: "9px", borderRadius: "2px", background: s.color, flexShrink: 0 }} />
+                <span style={{ width: "8px", height: "8px", borderRadius: "2px", background: s.color, flexShrink: 0 }} />
                 <span>{s.displayLabel}</span>
                 <span style={{ color: "#64748b", fontWeight: 500 }}>{fmtMoney(s.total)}</span>
               </button>
@@ -1015,17 +1026,18 @@ function StackedMonthlyChart({
   );
 }
 
-const PIE_WIDTH = 760;
-const PIE_HEIGHT = 430;
+const PIE_WIDTH = 740;
+const PIE_HEIGHT = 330;
 const PIE_CX = PIE_WIDTH / 2;
 const PIE_CY = PIE_HEIGHT / 2;
-const PIE_RADIUS = 132;
+const PIE_RADIUS = 122;
 
 function SourcePieChart({
   viewData,
   metricLabel,
   currencySymbol,
   thousandsSeparator,
+  isSolo = false,
   hoveredSourceKey,
   onHoverSource,
   onHoverTooltip,
@@ -1037,7 +1049,6 @@ function SourcePieChart({
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
 
   const width = PIE_WIDTH;
-  const height = PIE_HEIGHT;
   const cx = PIE_CX;
   const cy = PIE_CY;
   const radius = PIE_RADIUS;
@@ -1058,11 +1069,9 @@ function SourcePieChart({
   const callouts = useMemo(() => {
     const left = [];
     const right = [];
-    const topPad = 18;
-    const botPad = 18;
-    const step = 38;
-    const minY = topPad + 16;
-    const maxY = PIE_HEIGHT - botPad - 16;
+    const step = 34;
+    const minY = 24;
+    const maxY = PIE_HEIGHT - 24;
     const maxPerSide = Math.max(1, Math.floor((maxY - minY) / step) + 1);
 
     for (const s of slices) {
@@ -1116,6 +1125,24 @@ function SourcePieChart({
       right: layoutSide(right),
     };
   }, [slices]);
+
+  // Dynamically crop top/bottom viewBox padding around the pie circle + rendered callout bounds
+  const tightViewBox = useMemo(() => {
+    const hoverPopPad = 7;
+    let contentMinY = PIE_CY - PIE_RADIUS - hoverPopPad;
+    let contentMaxY = PIE_CY + PIE_RADIUS + hoverPopPad;
+    for (const c of [...callouts.left, ...callouts.right]) {
+      const lineCount = wrapLines(c.label, 22, 2).length;
+      const calloutTop = c.targetY - 4 - (lineCount - 1) * 13 - 12;
+      const calloutBottom = c.targetY + 16;
+      if (calloutTop < contentMinY) contentMinY = calloutTop;
+      if (calloutBottom > contentMaxY) contentMaxY = calloutBottom;
+    }
+    const padY = 10;
+    const vbY = Math.floor(contentMinY - padY);
+    const vbHeight = Math.ceil(contentMaxY - contentMinY + padY * 2);
+    return `0 ${vbY} ${PIE_WIDTH} ${vbHeight}`;
+  }, [callouts]);
 
   const sortedByValue = useMemo(
     () => [...pieItems].sort((a, b) => b.value - a.value),
@@ -1196,18 +1223,69 @@ function SourcePieChart({
   };
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
-      <div style={{ width: "100%", overflowX: "auto" }}>
+    <div className={isSolo ? "ls-pie-solo-layout" : undefined} style={isSolo ? undefined : { display: "flex", flexDirection: "column", gap: "12px" }}>
+      <style>{`
+        .ls-pie-solo-layout {
+          display: flex;
+          align-items: center;
+          gap: 18px;
+        }
+        .ls-pie-solo-chart {
+          flex: 1 1 0%;
+          min-width: 0;
+          display: flex;
+          justify-content: center;
+          overflow-x: auto;
+        }
+        .ls-pie-solo-list {
+          flex: 0 0 320px;
+          max-height: clamp(230px, calc(100vh - 340px), 390px);
+          overflow-y: auto;
+          border-left: 1px solid #f1f5f9;
+          padding-left: 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        @media (max-width: 960px) {
+          .ls-pie-solo-layout {
+            flex-direction: column;
+            align-items: stretch;
+            gap: 12px;
+          }
+          .ls-pie-solo-list {
+            flex: none;
+            width: 100%;
+            max-height: none;
+            overflow-y: visible;
+            border-left: none;
+            padding-left: 0;
+            border-top: 1px solid #f1f5f9;
+            padding-top: 10px;
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+          }
+        }
+      `}</style>
+      <div className={isSolo ? "ls-pie-solo-chart" : undefined} style={isSolo ? undefined : { width: "100%", overflowX: "auto" }}>
         <svg
-          viewBox={`0 0 ${width} ${height}`}
-          style={{ width: "100%", minWidth: "460px", height: "auto", display: "block" }}
+          viewBox={tightViewBox}
+          preserveAspectRatio="xMidYMid meet"
+          style={{
+            width: "100%",
+            maxWidth: isSolo ? "740px" : undefined,
+            minWidth: "420px",
+            maxHeight: isSolo ? "clamp(230px, calc(100vh - 340px), 390px)" : "300px",
+            height: "auto",
+            display: "block",
+          }}
           role="img"
           aria-label={`${metricLabel} by source pie chart`}
         >
           {slices.map((s) => {
             const isHovered = hoveredSourceKey === s.key;
             const isDimmed = hoveredSourceKey && !isHovered;
-            const popDist = isHovered ? 7 : 0;
+            const popDist = isHovered ? 6 : 0;
             const dx = Math.cos(s.midAngle) * popDist;
             const dy = Math.sin(s.midAngle) * popDist;
             const x1 = cx + radius * Math.cos(s.startAngle);
@@ -1297,13 +1375,18 @@ function SourcePieChart({
       {/* Interactive ranked breakdown list so even small slices (<1%) are easy to click */}
       {sortedByValue.length > 0 && (
         <div
-          style={{
-            borderTop: "1px solid #f1f5f9",
-            paddingTop: "12px",
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))",
-            gap: "6px",
-          }}
+          className={isSolo ? "ls-pie-solo-list" : undefined}
+          style={
+            isSolo
+              ? undefined
+              : {
+                  borderTop: "1px solid #f1f5f9",
+                  paddingTop: "10px",
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fill, minmax(220px, 1fr))",
+                  gap: "6px",
+                }
+          }
         >
           {sortedByValue.map((s) => {
             const isHovered = hoveredSourceKey === s.key;
@@ -1339,7 +1422,7 @@ function SourcePieChart({
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: "8px",
-                  padding: "7px 10px",
+                  padding: "6px 9px",
                   borderRadius: "6px",
                   border: `1px solid ${isHovered ? s.color : "#e2e8f0"}`,
                   background: isHovered ? "#f8fafc" : "#ffffff",
@@ -1348,10 +1431,10 @@ function SourcePieChart({
                 }}
               >
                 <span style={{ display: "inline-flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
-                  <span style={{ width: "9px", height: "9px", borderRadius: "2px", background: s.color, flexShrink: 0 }} />
+                  <span style={{ width: "8px", height: "8px", borderRadius: "2px", background: s.color, flexShrink: 0 }} />
                   <span
                     style={{
-                      fontSize: "12px",
+                      fontSize: "11.5px",
                       fontWeight: 600,
                       color: "#1e293b",
                       overflow: "hidden",
@@ -1362,7 +1445,7 @@ function SourcePieChart({
                     {s.label}
                   </span>
                 </span>
-                <span style={{ fontSize: "12px", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap" }}>
+                <span style={{ fontSize: "11.5px", fontWeight: 700, color: "#0f172a", whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}>
                   {fmtMoney(s.value)}{" "}
                   <span style={{ fontWeight: 500, color: "#64748b" }}>({s.sharePct.toFixed(1)}%)</span>
                 </span>
@@ -1513,24 +1596,6 @@ export default function LeadSourceAnalysisView({
     [viewData, metricLabel, periodMonths, resolvedEndYm]
   );
 
-  const openExcludedPopover = useCallback(
-    (e) => {
-      if (!viewData) return;
-      setHoverTooltip(null);
-      setPopover({
-        kind: "excluded",
-        monthYm: null,
-        sourceKey: null,
-        color: "#d97706",
-        title: `Excluded ${metric === "pipeline" ? "pipeline additions" : "bookings"} without a mapped lead source`,
-        subtitle: "Excluded from charts to match the monthly management report",
-        items: viewData.excludedJobsInWindow,
-        targetRect: getTargetRectFromEvent(e),
-      });
-    },
-    [viewData, metric]
-  );
-
   const handleExportSummaryCsv = () => {
     if (!viewData) return;
     const headers = [
@@ -1576,282 +1641,274 @@ export default function LeadSourceAnalysisView({
   }
 
   const fmtMoney = (v) => universalFormatMoney(v, 0, currencySymbol, thousandsSeparator);
-  const periodDescriptor =
-    periodMonths === 1
-      ? formatLongMonthYm(resolvedEndYm)
-      : `Last ${periodMonths} months ending ${formatLongMonthYm(resolvedEndYm)}`;
   const showMonthly = chartView === "monthly" || chartView === "both";
   const showBySource = chartView === "source" || chartView === "both";
+  const selectStyle = {
+    padding: "5px 10px",
+    borderRadius: "6px",
+    border: "1px solid #cbd5e1",
+    fontSize: "12.5px",
+    color: "#1e293b",
+    background: "#ffffff",
+    cursor: "pointer",
+    outline: "none",
+    fontWeight: 600,
+    fontFamily: "var(--font-pulse-sans)",
+  };
 
   return (
-    <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "1.1rem", padding: "0.5rem 0 3rem 0", fontFamily: "var(--font-pulse-sans)" }}>
-      {/* Header & Controls */}
-      <div
-        style={{
-          background: "#ffffff",
-          border: "1px solid #e2e8f0",
-          borderRadius: "10px",
-          padding: "16px 20px",
-          boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)",
-          display: "flex",
-          flexDirection: "column",
-          gap: "14px",
-        }}
-      >
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: "12px" }}>
-          <div>
-            <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0 }}>
-              Bookings &amp; pipeline analysis
-            </h2>
-            <p style={{ margin: "3px 0 0", fontSize: "13px", color: "#64748b" }}>
-              {metricLabel} · {periodDescriptor} · {amountLabel} basis
-            </p>
-          </div>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+    <div style={{ width: "100%", display: "flex", flexDirection: "column", gap: "0.85rem", padding: "0.25rem 0 2rem 0", fontFamily: "var(--font-pulse-sans)" }}>
+      {/* Action Bar Header (Matches standard unboxed Pulse portal pages) */}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "12px", padding: "0.25rem 0" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <h2 style={{ fontSize: "1.4rem", fontWeight: 700, color: "#0047AB", margin: 0, fontFamily: "var(--font-pulse-sans)" }}>
+            Bookings &amp; pipeline
+          </h2>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
             <button
               type="button"
-              onClick={handleExportSummaryCsv}
-              disabled={!viewData || viewData.activeSources.length === 0}
+              disabled={!canGoOlder}
+              onClick={() => canGoOlder && setSelectedEndYm(availableEndMonths[endMonthIndex + 1].ym)}
+              aria-label="Previous ending month"
+              title="Previous ending month"
               style={{
-                padding: "7px 12px",
-                borderRadius: "6px",
-                border: "1px solid #cbd5e1",
-                background: "#ffffff",
-                color: "#334155",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                cursor: !viewData || viewData.activeSources.length === 0 ? "default" : "pointer",
-                opacity: !viewData || viewData.activeSources.length === 0 ? 0.6 : 1,
+                width: "26px",
+                height: "26px",
+                border: "none",
+                borderRadius: "4px",
+                background: "transparent",
+                color: canGoOlder ? "#0047AB" : "#94a3b8",
+                cursor: canGoOlder ? "pointer" : "default",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
               }}
             >
-              Export CSV
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="15 18 9 12 15 6" />
+              </svg>
             </button>
-            {typeof onRefresh === "function" && (
-              <button
-                type="button"
-                onClick={onRefresh}
-                disabled={isLoading}
-                style={{
-                  padding: "7px 12px",
-                  borderRadius: "6px",
-                  border: "1px solid #0047AB",
-                  background: "#0047AB",
-                  color: "#ffffff",
-                  fontSize: "12.5px",
-                  fontWeight: 600,
-                  cursor: isLoading ? "wait" : "pointer",
-                  opacity: isLoading ? 0.75 : 1,
-                }}
-              >
-                {isLoading ? "Refreshing..." : "Refresh"}
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Selectors row */}
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "14px", paddingTop: "10px", borderTop: "1px solid #f1f5f9" }}>
-          {/* 1. Metric */}
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "#64748b" }}>Metric</span>
-            <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
-              {[
-                { id: "bookings", label: "Bookings" },
-                { id: "pipeline", label: "Pipeline additions" },
-              ].map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setMetric(opt.id)}
-                  style={{
-                    padding: "5px 12px",
-                    fontSize: "12.5px",
-                    fontWeight: 600,
-                    border: "none",
-                    borderRadius: "4px",
-                    cursor: "pointer",
-                    background: metric === opt.id ? "#0047AB" : "transparent",
-                    color: metric === opt.id ? "#ffffff" : "#475569",
-                  }}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* 2. Chart view */}
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <span style={{ fontSize: "12px", fontWeight: 600, color: "#64748b" }}>Chart</span>
-            <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
-              {[
-                { id: "both", label: "Both" },
-                { id: "monthly", label: "Per month" },
-                { id: "source", label: "By source" },
-              ].map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setChartView(opt.id)}
-                  style={{
-                    padding: "5px 12px",
-                    fontSize: "12.5px",
-                    fontWeight: 600,
-                    border: "none",
-                    borderRadius: "4px",
-                    cursor: "pointer",
-                    background: chartView === opt.id ? "#0047AB" : "transparent",
-                    color: chartView === opt.id ? "#ffffff" : "#475569",
-                  }}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* 3. Period */}
-          <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
-            <label htmlFor="ls-period-select" style={{ fontSize: "12px", fontWeight: 600, color: "#64748b" }}>
-              Period
-            </label>
             <select
-              id="ls-period-select"
-              value={periodMonths}
-              onChange={(e) => setPeriodMonths(Number(e.target.value))}
+              id="ls-end-month-select"
+              aria-label="Ending month"
+              value={resolvedEndYm}
+              onChange={(e) => setSelectedEndYm(e.target.value)}
               style={{
-                padding: "6px 10px",
-                borderRadius: "6px",
-                border: "1px solid #cbd5e1",
-                background: "#ffffff",
-                fontSize: "12.5px",
-                fontWeight: 600,
-                color: "#0f172a",
+                border: "none",
+                background: "transparent",
+                fontSize: "12px",
+                fontWeight: 700,
+                color: "#0047AB",
+                padding: "2px 4px",
+                cursor: "pointer",
+                outline: "none",
+                fontFamily: "var(--font-pulse-sans)",
               }}
             >
-              {PERIOD_OPTIONS.map((p) => (
-                <option key={p} value={p}>
-                  {p === 1 ? "1 month" : `Last ${p} months`}
+              {availableEndMonths.map((m) => (
+                <option key={m.ym} value={m.ym}>
+                  {m.label}
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              disabled={!canGoNewer}
+              onClick={() => canGoNewer && setSelectedEndYm(availableEndMonths[endMonthIndex - 1].ym)}
+              aria-label="Next ending month"
+              title="Next ending month"
+              style={{
+                width: "26px",
+                height: "26px",
+                border: "none",
+                borderRadius: "4px",
+                background: "transparent",
+                color: canGoNewer ? "#0047AB" : "#94a3b8",
+                cursor: canGoNewer ? "pointer" : "default",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        {/* Controls */}
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
+            {[
+              { id: "bookings", label: "Bookings" },
+              { id: "pipeline", label: "Pipeline additions" },
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setMetric(opt.id)}
+                style={{
+                  padding: "4px 10px",
+                  fontSize: "12px",
+                  fontWeight: 600,
+                  border: "none",
+                  borderRadius: "4px",
+                  cursor: "pointer",
+                  background: metric === opt.id ? "#0047AB" : "transparent",
+                  color: metric === opt.id ? "#ffffff" : "#64748b",
+                  fontFamily: "var(--font-pulse-sans)",
+                }}
+              >
+                {opt.label}
+              </button>
+            ))}
           </div>
 
-          {/* 4. End month picker */}
-          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-            <label htmlFor="ls-end-month-select" style={{ fontSize: "12px", fontWeight: 600, color: "#64748b" }}>
-              Ending
-            </label>
-            <div style={{ display: "inline-flex", alignItems: "center", gap: "3px", background: "#f8fafc", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "2px 4px" }}>
+          <div style={{ display: "inline-flex", background: "#f1f5f9", borderRadius: "6px", padding: "2px" }}>
+            {[
+              { id: "both", label: "Both" },
+              { id: "monthly", label: "Per month" },
+              { id: "source", label: "By source" },
+            ].map((opt) => (
               <button
+                key={opt.id}
                 type="button"
-                disabled={!canGoOlder}
-                onClick={() => canGoOlder && setSelectedEndYm(availableEndMonths[endMonthIndex + 1].ym)}
-                aria-label="Previous ending month"
-                title="Previous ending month"
+                onClick={() => setChartView(opt.id)}
                 style={{
-                  width: "26px",
-                  height: "26px",
+                  padding: "4px 10px",
+                  fontSize: "12px",
+                  fontWeight: 600,
                   border: "none",
                   borderRadius: "4px",
-                  background: "transparent",
-                  color: canGoOlder ? "#0047AB" : "#94a3b8",
-                  cursor: canGoOlder ? "pointer" : "default",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="15 18 9 12 15 6" />
-                </svg>
-              </button>
-              <select
-                id="ls-end-month-select"
-                value={resolvedEndYm}
-                onChange={(e) => setSelectedEndYm(e.target.value)}
-                style={{
-                  border: "none",
-                  background: "transparent",
-                  fontSize: "12.5px",
-                  fontWeight: 700,
-                  color: "#0047AB",
-                  padding: "3px 4px",
                   cursor: "pointer",
-                  outline: "none",
+                  background: chartView === opt.id ? "#0047AB" : "transparent",
+                  color: chartView === opt.id ? "#ffffff" : "#64748b",
+                  fontFamily: "var(--font-pulse-sans)",
                 }}
               >
-                {availableEndMonths.map((m) => (
-                  <option key={m.ym} value={m.ym}>
-                    {m.label}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                disabled={!canGoNewer}
-                onClick={() => canGoNewer && setSelectedEndYm(availableEndMonths[endMonthIndex - 1].ym)}
-                aria-label="Next ending month"
-                title="Next ending month"
-                style={{
-                  width: "26px",
-                  height: "26px",
-                  border: "none",
-                  borderRadius: "4px",
-                  background: "transparent",
-                  color: canGoNewer ? "#0047AB" : "#94a3b8",
-                  cursor: canGoNewer ? "pointer" : "default",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="9 18 15 12 9 6" />
-                </svg>
+                {opt.label}
               </button>
-            </div>
+            ))}
           </div>
+
+          <select
+            id="ls-period-select"
+            aria-label="Period"
+            value={periodMonths}
+            onChange={(e) => setPeriodMonths(Number(e.target.value))}
+            style={selectStyle}
+          >
+            {PERIOD_OPTIONS.map((p) => (
+              <option key={p} value={p}>
+                {p === 1 ? "1 month" : `Last ${p} months`}
+              </option>
+            ))}
+          </select>
+
+          {typeof onRefresh === "function" && (
+            <button
+              type="button"
+              className="refresh-btn no-click-spinner"
+              onClick={onRefresh}
+              disabled={isLoading}
+              title="Refresh data"
+              style={{
+                background: "transparent",
+                border: "none",
+                cursor: isLoading ? "wait" : "pointer",
+                padding: "6px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                color: "#0047AB",
+                borderRadius: "50%",
+              }}
+            >
+              <svg
+                width="22"
+                height="22"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                style={{
+                  animation: isLoading ? "spin 1s linear infinite" : "none",
+                }}
+              >
+                <path d="M23 4v6h-6" />
+                <path d="M1 20v-6h6" />
+                <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
+              </svg>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={handleExportSummaryCsv}
+            disabled={!viewData || viewData.activeSources.length === 0}
+            title="Download CSV"
+            style={{
+              background: "transparent",
+              border: "none",
+              cursor: !viewData || viewData.activeSources.length === 0 ? "default" : "pointer",
+              padding: "6px",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              color: "#0047AB",
+              borderRadius: "50%",
+              opacity: !viewData || viewData.activeSources.length === 0 ? 0.45 : 1,
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+              <polyline points="7 10 12 15 17 10" />
+              <line x1="12" y1="15" x2="12" y2="3" />
+            </svg>
+          </button>
         </div>
       </div>
 
       {/* Summary KPI Strip */}
       {viewData && (
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: "12px" }}>
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "14px 16px" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(190px, 1fr))", gap: "10px" }}>
+          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
             <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
               Total {metric === "pipeline" ? "pipeline additions" : "bookings"}
             </div>
-            <div style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0047AB", marginTop: "4px" }}>
+            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0047AB", marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
               {fmtMoney(viewData.grandTotal)}
             </div>
-            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
               {viewData.totalJobCount} {viewData.totalJobCount === 1 ? "job" : "jobs"}
             </div>
           </div>
 
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "14px 16px" }}>
+          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
             <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
               Monthly average
             </div>
-            <div style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", marginTop: "4px" }}>
+            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0f172a", marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
               {fmtMoney(viewData.monthlyAverage)}
             </div>
-            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
               Across {periodMonths} {periodMonths === 1 ? "month" : "months"}
             </div>
           </div>
 
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "14px 16px" }}>
+          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
             <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
               Top lead source
             </div>
             <div
               style={{
-                fontSize: "1.05rem",
+                fontSize: "1rem",
                 fontWeight: 700,
                 color: "#0f172a",
-                marginTop: "6px",
+                marginTop: "4px",
                 whiteSpace: "nowrap",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
@@ -1860,67 +1917,24 @@ export default function LeadSourceAnalysisView({
             >
               {viewData.topSource ? viewData.topSource.displayLabel : "—"}
             </div>
-            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "4px" }}>
+            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px", fontVariantNumeric: "tabular-nums" }}>
               {viewData.topSource
                 ? `${fmtMoney(viewData.topSource.total)} (${viewData.topSource.sharePct.toFixed(1)}%)`
                 : "No activity in period"}
             </div>
           </div>
 
-          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "14px 16px" }}>
+          <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "9px 14px" }}>
             <div style={{ fontSize: "11.5px", fontWeight: 600, color: "#64748b" }}>
               Active lead sources
             </div>
-            <div style={{ fontSize: "1.35rem", fontWeight: 800, color: "#0f172a", marginTop: "4px" }}>
+            <div style={{ fontSize: "1.2rem", fontWeight: 700, color: "#0f172a", marginTop: "3px", fontVariantNumeric: "tabular-nums" }}>
               {viewData.activeSources.length}
             </div>
-            <div style={{ fontSize: "11.5px", color: "#64748b", marginTop: "2px" }}>
+            <div style={{ fontSize: "11px", color: "#64748b", marginTop: "2px" }}>
               Click any bar, slice, or label for breakdown
             </div>
           </div>
-        </div>
-      )}
-
-      {/* Excluded blank/unmapped source notice */}
-      {viewData && viewData.excludedJobsInWindow.length > 0 && (
-        <div
-          style={{
-            background: "#fffbeb",
-            border: "1px solid #fde68a",
-            borderRadius: "8px",
-            padding: "10px 14px",
-            display: "flex",
-            justifyContent: "space-between",
-            alignItems: "center",
-            flexWrap: "wrap",
-            gap: "10px",
-            fontSize: "12.5px",
-            color: "#92400e",
-          }}
-        >
-          <span>
-            {viewData.excludedJobsInWindow.length}{" "}
-            {metric === "pipeline"
-              ? (viewData.excludedJobsInWindow.length === 1 ? "pipeline addition" : "pipeline additions")
-              : (viewData.excludedJobsInWindow.length === 1 ? "booking" : "bookings")}{" "}
-            ({fmtMoney(viewData.excludedTotalInWindow)}) in this period {viewData.excludedJobsInWindow.length === 1 ? "has" : "have"} no mapped lead source and {viewData.excludedJobsInWindow.length === 1 ? "is" : "are"} excluded to match the monthly management report.
-          </span>
-          <button
-            type="button"
-            onClick={openExcludedPopover}
-            style={{
-              padding: "4px 10px",
-              borderRadius: "6px",
-              border: "1px solid #f59e0b",
-              background: "#ffffff",
-              color: "#92400e",
-              fontSize: "12px",
-              fontWeight: 700,
-              cursor: "pointer",
-            }}
-          >
-            View excluded jobs
-          </button>
         </div>
       )}
 
@@ -1930,14 +1944,15 @@ export default function LeadSourceAnalysisView({
           style={{
             background: "#ffffff",
             border: "1px solid #e2e8f0",
-            borderRadius: "10px",
+            borderRadius: "8px",
             padding: "3rem 1.5rem",
             textAlign: "center",
             color: "#64748b",
+            boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)",
           }}
         >
           <div style={{ fontSize: "15px", fontWeight: 700, color: "#1e293b", marginBottom: "6px" }}>
-            No {metric === "pipeline" ? "pipeline additions" : "bookings"} with a lead source recorded for this period
+            No {metric === "pipeline" ? "pipeline additions" : "bookings"} recorded for this period
           </div>
           <div style={{ fontSize: "13px" }}>
             Try selecting a wider period or a different ending month.
@@ -1948,17 +1963,17 @@ export default function LeadSourceAnalysisView({
           style={{
             display: "grid",
             gridTemplateColumns: chartView === "both" ? "repeat(auto-fit, minmax(min(100%, 480px), 1fr))" : "1fr",
-            gap: "16px",
+            gap: "14px",
             alignItems: "start",
           }}
         >
           {showMonthly && (
-            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "16px 20px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "10px", gap: "8px", flexWrap: "wrap" }}>
-                <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
+                <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
                   {metricLabel} per month
                 </h3>
-                <span style={{ fontSize: "12px", color: "#64748b" }}>
+                <span style={{ fontSize: "11.5px", color: "#64748b" }}>
                   Click a bar segment for source detail, or a month total for all jobs
                 </span>
               </div>
@@ -1967,6 +1982,7 @@ export default function LeadSourceAnalysisView({
                 metricLabel={metricLabel}
                 currencySymbol={currencySymbol}
                 thousandsSeparator={thousandsSeparator}
+                isSolo={chartView === "monthly"}
                 hoveredSourceKey={hoveredSourceKey}
                 onHoverSource={setHoveredSourceKey}
                 onHoverTooltip={setHoverTooltip}
@@ -1979,12 +1995,12 @@ export default function LeadSourceAnalysisView({
           )}
 
           {showBySource && (
-            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "10px", padding: "16px 20px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.04)" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "10px", gap: "8px", flexWrap: "wrap" }}>
-                <h3 style={{ margin: 0, fontSize: "15px", fontWeight: 700, color: "#0f172a" }}>
+            <div style={{ background: "#ffffff", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "12px 16px", boxShadow: "0 1px 3px rgba(0, 0, 0, 0.05)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: "6px", gap: "8px", flexWrap: "wrap" }}>
+                <h3 style={{ margin: 0, fontSize: "14px", fontWeight: 700, color: "#0f172a" }}>
                   {metricLabel} by source
                 </h3>
-                <span style={{ fontSize: "12px", color: "#64748b" }}>
+                <span style={{ fontSize: "11.5px", color: "#64748b" }}>
                   Click any slice, label, or source row for jobs
                 </span>
               </div>
@@ -1993,6 +2009,7 @@ export default function LeadSourceAnalysisView({
                 metricLabel={metricLabel}
                 currencySymbol={currencySymbol}
                 thousandsSeparator={thousandsSeparator}
+                isSolo={chartView === "source"}
                 hoveredSourceKey={hoveredSourceKey}
                 onHoverSource={setHoveredSourceKey}
                 onHoverTooltip={setHoverTooltip}

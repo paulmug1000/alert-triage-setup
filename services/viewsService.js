@@ -22,7 +22,7 @@ import {
 } from "./relationalViewsService.js";
 import { loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { buildClientHeaderYmLookups } from "./phase8BridgeLayoutService.js";
-import { extractPayrollTaxTable, formatBudgetDateDMmmYy } from "../utils/budgetCalcHelper.js";
+import { extractPayrollTaxTable, formatBudgetDateDMmmYy, computeBudgetDefaultFyIndex } from "../utils/budgetCalcHelper.js";
 import {
   buildFinancialSheetRowData,
   canUseRelationalFinancialViewReads,
@@ -614,17 +614,14 @@ export async function getClientViewData({ clientSheetId, masterSheetId, tab, byp
         { label: row0[49] || "FY3", totalCol: 49, monthCols: Array.from({ length: 12 }, (_, i) => 36 + i) },
       ];
 
-      let defaultFyIndex = 0;
-      fyConfigs.forEach((fy, idx) => {
+      fyConfigs.forEach((fy) => {
         fy.months = fy.monthCols.map(colIdx => {
           const label = row0[colIdx];
           const parsed = parseMonthHeader(label);
-          if (parsed && parsed.year === curYear && parsed.month === curMonth) {
-            defaultFyIndex = idx;
-          }
           return { colIdx, label, parsed };
         });
       });
+      const defaultFyIndex = computeBudgetDefaultFyIndex(fyConfigs, now);
 
       const rawMode = String(keyInfoRes.data?.valueRanges?.[0]?.values?.[0]?.[0] || "Revenue").trim();
       const isIncomeMode = rawMode.toLowerCase() === "income";

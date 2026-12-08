@@ -25,6 +25,7 @@ const {
   solveMakingUpCosMonth,
   roundToIncrement,
   normalizeBudgetCategoryName,
+  computeBudgetDefaultFyIndex,
 } = await import("../../utils/budgetCalcHelper.js");
 
 const { computeBudgetModel } = await import("../../services/calcEngine/outgoingsCalc.js");
@@ -326,6 +327,7 @@ test("Cat45-5: Security, test anchors, and UI invariants on pages/api/pma/budget
   assert.ok(apiSrc.includes("assertSetupClientSheetBinding"), "API must enforce dual-sheet client binding");
   assert.ok(apiSrc.includes("canViewSalariesAndDividends"), "API must guard salary actions and rows 58..120");
   assert.ok(apiSrc.includes("sanitizeSpreadsheetTerms"), "API must sanitize non-admin errors");
+  assert.ok(apiSrc.includes("add_salary_employee") && apiSrc.includes("delete_salary_employee") && apiSrc.includes("add_contractor"));
 
   const viewSrc = readRel("components/BudgetView.jsx");
   // Existing test anchors preserved
@@ -339,11 +341,52 @@ test("Cat45-5: Security, test anchors, and UI invariants on pages/api/pma/budget
   assert.ok(viewSrc.includes("isAdmin && isEditingCosTarget"));
   assert.ok(viewSrc.includes('invalidateCachedClientData(targetKey, "budget")'));
 
-  // Overhaul UI & logic invariants
+  // Overhaul & requested refinement UI invariants
   assert.ok(viewSrc.includes("DateInput"), "BudgetView must render calendar DateInput for salary start/end dates");
   assert.ok(viewSrc.includes("formatMoney2"), "BudgetView must format Salaries & Dividends with 2 decimal places");
   assert.ok(viewSrc.includes("PullEmployeesModal") && viewSrc.includes("SalaryIncreasesModal"));
-  assert.ok(viewSrc.includes("BudgetCopyExpensesModal") && viewSrc.includes("PullCurrentExpensesModal") && viewSrc.includes("PullPrevFyActualsModal"));
+  assert.ok(viewSrc.includes("PullCurrentExpensesModal") && viewSrc.includes("PullPrevFyActualsModal"));
+  assert.ok(viewSrc.includes("Copy from actual expenses"), "Expenses pull button must be relabelled");
+  assert.ok(viewSrc.includes("No end date"), "Blank employee end date must show clean 'No end date' state");
+  assert.ok(viewSrc.includes("Add employee"), "Salaries section must support adding employees");
+  assert.ok(viewSrc.includes("delete_salary_employee"), "Salaries section must support deleting employees");
+  assert.ok(viewSrc.includes('"#94a3b8"'), "Pipeline and NB revenue rows must be greyed out in main table");
+  assert.equal(viewSrc.includes("BudgetCopyExpensesModal"), false, "Copy expenses modal must be removed");
+  assert.equal(viewSrc.includes("showEmptySalaries"), false, "Show all empty rows must be removed");
+  assert.equal(viewSrc.includes("showEmptyContractors"), false, "Show all empty rows must be removed");
+  assert.equal(viewSrc.includes("showEmptyExpenses"), false, "Show all empty rows must be removed");
+  assert.equal(viewSrc.includes("salariesOpen"), false, "Sections must not be collapsible");
+  assert.equal(viewSrc.includes("contractorsOpen"), false, "Sections must not be collapsible");
+  assert.equal(viewSrc.includes("expensesOpen"), false, "Sections must not be collapsible");
   assert.ok(viewSrc.includes("mutationSeqRef") && viewSrc.includes("queueBatchSave"), "BudgetView must use race-free batched saves");
   assert.equal(viewSrc.includes('"50%"'), false, "Making up CoS must not default to 50%");
+});
+
+test("Cat45-6: computeBudgetDefaultFyIndex defaults to NEXT FY from month 6 onwards", () => {
+  const mkFy = (startYear) => ({
+    label: `FY${startYear}`,
+    months: Array.from({ length: 12 }, (_, i) => {
+      const m0 = (3 + i) % 12; // Apr (3) .. Mar (2)
+      const yr = startYear + (3 + i >= 12 ? 1 : 0);
+      return { label: `M${i + 1}`, parsed: { year: yr, month: m0 } };
+    }),
+  });
+  const fyConfigs = [mkFy(2026), mkFy(2027), mkFy(2028)];
+
+  // Month 1 (Apr 2026, idx 0, mIdx 0) -> FY1 (0)
+  assert.equal(computeBudgetDefaultFyIndex(fyConfigs, new Date(2026, 3, 15)), 0);
+  // Month 5 (Aug 2026, idx 0, mIdx 4) -> FY1 (0)
+  assert.equal(computeBudgetDefaultFyIndex(fyConfigs, new Date(2026, 7, 15)), 0);
+  // Month 6 (Sep 2026, idx 0, mIdx 5) -> NEXT FY = FY2 (1)
+  assert.equal(computeBudgetDefaultFyIndex(fyConfigs, new Date(2026, 8, 15)), 1);
+  // Month 9 (Dec 2026, idx 0, mIdx 8) -> NEXT FY = FY2 (1)
+  assert.equal(computeBudgetDefaultFyIndex(fyConfigs, new Date(2026, 11, 8)), 1);
+  // Month 12 (Mar 2027, idx 0, mIdx 11) -> NEXT FY = FY2 (1)
+  assert.equal(computeBudgetDefaultFyIndex(fyConfigs, new Date(2027, 2, 10)), 1);
+  // Month 5 of FY2 (Aug 2027, idx 1, mIdx 4) -> FY2 (1)
+  assert.equal(computeBudgetDefaultFyIndex(fyConfigs, new Date(2027, 7, 10)), 1);
+  // Month 6 of FY2 (Sep 2027, idx 1, mIdx 5) -> FY3 (2)
+  assert.equal(computeBudgetDefaultFyIndex(fyConfigs, new Date(2027, 8, 10)), 2);
+  // Month 8 of final FY3 (Nov 2028, idx 2, mIdx 7) -> clamped at final FY3 (2)
+  assert.equal(computeBudgetDefaultFyIndex(fyConfigs, new Date(2028, 10, 10)), 2);
 });

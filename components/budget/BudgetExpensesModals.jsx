@@ -119,393 +119,7 @@ export function computeBudgetExpenseBulkCopyPlan({
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// 1. COPY EXPENSES MODAL (SINGLE MONTH / FULL FY)
-// ─────────────────────────────────────────────────────────────────────────────
-export function BudgetCopyExpensesModal({
-  isOpen,
-  onClose,
-  matrix = [],
-  fyConfigs = [],
-  row0 = [],
-  selectedFyIdx = 0,
-  initialSourceMode = "month",
-  initialSourceFyIdx = 0,
-  initialSourceMonthIdx = 0,
-  initialTargetFyIdx = 0,
-  initialTargetMonthIndices = null,
-  formatMoney,
-  onApplyCopy,
-}) {
-  const [sourceMode, setSourceMode] = useState(initialSourceMode);
-  const [sourceFyIdx, setSourceFyIdx] = useState(initialSourceFyIdx);
-  const [sourceMonthIdx, setSourceMonthIdx] = useState(initialSourceMonthIdx);
-  const [targetFyIdx, setTargetFyIdx] = useState(initialTargetFyIdx);
-  const [targetMonthIndices, setTargetMonthIndices] = useState([]);
-  const [categoryScope, setCategoryScope] = useState("all");
-  const [overwriteMode, setOverwriteMode] = useState("overwrite");
-
-  useEffect(() => {
-    if (!isOpen) return;
-    setSourceMode(initialSourceMode);
-    setSourceFyIdx(initialSourceFyIdx);
-    setSourceMonthIdx(initialSourceMonthIdx);
-    setTargetFyIdx(initialTargetFyIdx);
-    setTargetMonthIndices(
-      Array.isArray(initialTargetMonthIndices)
-        ? initialTargetMonthIndices
-        : Array.from({ length: 12 }, (_, i) => i)
-    );
-    setCategoryScope("all");
-    setOverwriteMode("overwrite");
-  }, [isOpen, initialSourceMode, initialSourceFyIdx, initialSourceMonthIdx, initialTargetFyIdx, initialTargetMonthIndices]);
-
-  const fyMonthTotals = useMemo(() => {
-    return fyConfigs.map((fy) => {
-      const mTotals = new Array(fy.monthCols?.length || 12).fill(0);
-      for (let r = 149; r <= 251; r++) {
-        const row = matrix[r - 1];
-        if (!row || !String(row[0]?.v || "").trim()) continue;
-        (fy.monthCols || []).forEach((cIdx, mIdx) => {
-          mTotals[mIdx] += parseLocalNum(row[cIdx]?.v);
-        });
-      }
-      return {
-        months: mTotals,
-        total: mTotals.reduce((s, n) => s + n, 0),
-      };
-    });
-  }, [fyConfigs, matrix]);
-
-  const plan = useMemo(() => {
-    if (!isOpen) return null;
-    return computeBudgetExpenseBulkCopyPlan({
-      matrix,
-      fyConfigs,
-      row0,
-      sourceMode,
-      sourceFyIdx,
-      sourceMonthIdx,
-      targetFyIdx,
-      targetMonthIndices,
-      categoryScope,
-      overwriteMode,
-    });
-  }, [isOpen, matrix, fyConfigs, row0, sourceMode, sourceFyIdx, sourceMonthIdx, targetFyIdx, targetMonthIndices, categoryScope, overwriteMode]);
-
-  if (!isOpen) return null;
-
-  const targetFyObj = fyConfigs[targetFyIdx] || fyConfigs[0] || {};
-  const targetCols = targetFyObj.monthCols || [];
-  const allIndices = targetCols.map((_, idx) => idx);
-  const zeroMonthIndices = targetCols
-    .map((cIdx, idx) => {
-      let sum = 0;
-      for (let r = 149; r <= 251; r++) {
-        const row = matrix[r - 1];
-        if (!row || !String(row[0]?.v || "").trim()) continue;
-        sum += Math.abs(parseLocalNum(row[cIdx]?.v));
-      }
-      return sum === 0 ? idx : -1;
-    })
-    .filter((idx) => idx !== -1);
-  const selectedSet = new Set(targetMonthIndices);
-  const canApply = Boolean(plan && plan.changedCount > 0);
-
-  return (
-    <div
-      onClick={onClose}
-      style={{
-        position: "fixed",
-        inset: 0,
-        background: "rgba(15, 23, 42, 0.5)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "center",
-        zIndex: 9999,
-        padding: "16px",
-      }}
-    >
-      <div
-        onClick={(e) => e.stopPropagation()}
-        style={{
-          background: "#ffffff",
-          padding: "22px 24px",
-          borderRadius: "10px",
-          boxShadow: "0 15px 35px rgba(0,0,0,0.22)",
-          width: "100%",
-          maxWidth: "560px",
-          maxHeight: "90vh",
-          overflowY: "auto",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "14px" }}>
-          <h3 style={{ margin: 0, fontSize: "17px", fontWeight: 700, color: "#1e293b" }}>
-            Copy expenses
-          </h3>
-          <button
-            type="button"
-            onClick={onClose}
-            style={{ background: "none", border: "none", color: "#64748b", cursor: "pointer", fontSize: "18px", lineHeight: 1 }}
-          >
-            ✕
-          </button>
-        </div>
-
-        {/* 1. Source */}
-        <div style={{ marginBottom: "16px" }}>
-          <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
-            Copy from
-          </label>
-          <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "3px", borderRadius: "6px", gap: "3px", marginBottom: "10px" }}>
-            {[
-              { id: "month", label: "Single month" },
-              { id: "fy", label: "Full financial year" },
-            ].map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setSourceMode(opt.id)}
-                style={{
-                  padding: "5px 12px",
-                  borderRadius: "4px",
-                  border: "none",
-                  fontSize: "12px",
-                  fontWeight: sourceMode === opt.id ? 700 : 500,
-                  background: sourceMode === opt.id ? "#ffffff" : "transparent",
-                  color: sourceMode === opt.id ? "#0047AB" : "#475569",
-                  cursor: "pointer",
-                }}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-
-          {sourceMode === "month" ? (
-            <select
-              value={`${sourceFyIdx}:${sourceMonthIdx}`}
-              onChange={(e) => {
-                const [fStr, mStr] = e.target.value.split(":");
-                setSourceFyIdx(parseInt(fStr, 10));
-                setSourceMonthIdx(parseInt(mStr, 10));
-              }}
-              style={{ width: "100%", padding: "8px 10px", fontSize: "13px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff" }}
-            >
-              {fyConfigs.map((fy, fIdx) => (
-                <optgroup key={fIdx} label={fy.label || `FY${fIdx + 1}`}>
-                  {(fy.monthCols || []).map((cIdx, mIdx) => {
-                    const mLbl = row0[cIdx]?.v || `M${mIdx + 1}`;
-                    const tot = fyMonthTotals[fIdx]?.months?.[mIdx] || 0;
-                    return (
-                      <option key={`${fIdx}_${mIdx}`} value={`${fIdx}:${mIdx}`}>
-                        {mLbl} ({formatMoney(tot)})
-                      </option>
-                    );
-                  })}
-                </optgroup>
-              ))}
-            </select>
-          ) : (
-            <div>
-              <select
-                value={sourceFyIdx}
-                onChange={(e) => setSourceFyIdx(parseInt(e.target.value, 10))}
-                style={{ width: "100%", padding: "8px 10px", fontSize: "13px", borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff" }}
-              >
-                {fyConfigs.map((fy, fIdx) => (
-                  <option key={fIdx} value={fIdx}>
-                    {fy.label || `FY${fIdx + 1}`} ({formatMoney(fyMonthTotals[fIdx]?.total || 0)} annual total)
-                  </option>
-                ))}
-              </select>
-              <p style={{ margin: "6px 0 0", fontSize: "11.5px", color: "#64748b" }}>
-                Copies month 1 to month 1, month 2 to month 2, and so on across the selected target months.
-              </p>
-            </div>
-          )}
-        </div>
-
-        {/* 2. Target */}
-        <div style={{ marginBottom: "16px" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "6px", flexWrap: "wrap", gap: "8px" }}>
-            <label style={{ fontSize: "12px", fontWeight: 700, color: "#334155" }}>Copy to</label>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "11.5px" }}>
-              <button type="button" onClick={() => setTargetMonthIndices(allIndices)} style={{ background: "none", border: "none", color: "#0047AB", fontWeight: 600, cursor: "pointer", padding: "2px 4px" }}>
-                All months
-              </button>
-              <span style={{ color: "#cbd5e1" }}>|</span>
-              <button type="button" onClick={() => setTargetMonthIndices(zeroMonthIndices)} style={{ background: "none", border: "none", color: "#0047AB", fontWeight: 600, cursor: "pointer", padding: "2px 4px" }}>
-                Empty months
-              </button>
-              <span style={{ color: "#cbd5e1" }}>|</span>
-              <button type="button" onClick={() => setTargetMonthIndices([])} style={{ background: "none", border: "none", color: "#64748b", fontWeight: 600, cursor: "pointer", padding: "2px 4px" }}>
-                Clear
-              </button>
-            </div>
-          </div>
-
-          <select
-            value={targetFyIdx}
-            onChange={(e) => {
-              setTargetFyIdx(parseInt(e.target.value, 10));
-              setTargetMonthIndices(Array.from({ length: 12 }, (_, i) => i));
-            }}
-            style={{ width: "100%", padding: "8px 10px", fontSize: "13px", fontWeight: 600, borderRadius: "6px", border: "1px solid #cbd5e1", background: "#ffffff", color: "#0047AB", marginBottom: "10px" }}
-          >
-            {fyConfigs.map((fy, fIdx) => (
-              <option key={fIdx} value={fIdx}>
-                {fy.label || `FY${fIdx + 1}`}
-              </option>
-            ))}
-          </select>
-
-          <div style={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: "6px" }}>
-            {targetCols.map((cIdx, mIdx) => {
-              const isSelected = selectedSet.has(mIdx);
-              const mLbl = row0[cIdx]?.v || `M${mIdx + 1}`;
-              return (
-                <button
-                  key={cIdx}
-                  type="button"
-                  onClick={() => {
-                    setTargetMonthIndices((prev) =>
-                      prev.includes(mIdx) ? prev.filter((x) => x !== mIdx) : [...prev, mIdx].sort((a, b) => a - b)
-                    );
-                  }}
-                  style={{
-                    padding: "6px 8px",
-                    borderRadius: "6px",
-                    fontSize: "12px",
-                    fontWeight: isSelected ? 700 : 500,
-                    border: isSelected ? "1px solid #0047AB" : "1px solid #cbd5e1",
-                    background: isSelected ? "#eff6ff" : "#ffffff",
-                    color: isSelected ? "#0047AB" : "#334155",
-                    cursor: "pointer",
-                  }}
-                >
-                  {mLbl}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* 3. Options */}
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px", marginBottom: "14px" }}>
-          <div>
-            <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
-              Categories
-            </label>
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              {[
-                { id: "all", label: "All categories" },
-                { id: "delivery", label: "Delivery only" },
-                { id: "non-delivery", label: "Non-delivery only" },
-              ].map((opt) => (
-                <label key={opt.id} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
-                  <input type="radio" name="budExpScope" checked={categoryScope === opt.id} onChange={() => setCategoryScope(opt.id)} />
-                  <span>{opt.label}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-          <div>
-            <label style={{ display: "block", fontSize: "12px", fontWeight: 700, color: "#334155", marginBottom: "6px" }}>
-              Existing values
-            </label>
-            <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-              {[
-                { id: "overwrite", label: "Overwrite existing values" },
-                { id: "zero-only", label: "Only fill zero amounts" },
-              ].map((opt) => (
-                <label key={opt.id} style={{ display: "flex", alignItems: "center", gap: "6px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
-                  <input type="radio" name="budExpOverwrite" checked={overwriteMode === opt.id} onChange={() => setOverwriteMode(opt.id)} />
-                  <span>{opt.label}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-        </div>
-
-        <p style={{ margin: "0 0 14px", fontSize: "11.5px", color: "#64748b" }}>
-          Amounts only — notes are not copied.
-        </p>
-
-        {/* 4. Preview */}
-        <div
-          style={{
-            padding: "10px 12px",
-            borderRadius: "6px",
-            background: plan?.overwrittenNonZeroCount > 0 ? "#fffbeb" : "#f0fdf4",
-            border: plan?.overwrittenNonZeroCount > 0 ? "1px solid #fde68a" : "1px solid #bbf7d0",
-            fontSize: "12.5px",
-            color: plan?.overwrittenNonZeroCount > 0 ? "#92400e" : "#166534",
-            marginBottom: "18px",
-          }}
-        >
-          {plan && plan.changedCount > 0 ? (
-            <>
-              <div>
-                Will update <strong>{plan.changedCount}</strong> amount{plan.changedCount === 1 ? "" : "s"} across{" "}
-                <strong>{plan.affectedCategoryCount}</strong> categor{plan.affectedCategoryCount === 1 ? "y" : "ies"} in{" "}
-                <strong>{plan.targetMonthCount}</strong> month{plan.targetMonthCount === 1 ? "" : "s"} ({targetFyObj.label || `FY${targetFyIdx + 1}`} projected total:{" "}
-                <strong>{formatMoney(plan.projectedFyTotal)}</strong>).
-              </div>
-              {plan.overwrittenNonZeroCount > 0 && (
-                <div style={{ marginTop: "4px", fontSize: "12px" }}>
-                  {plan.overwrittenNonZeroCount} existing non-zero amount{plan.overwrittenNonZeroCount === 1 ? "" : "s"} will be overwritten (Ctrl+Z to undo).
-                </div>
-              )}
-            </>
-          ) : (
-            <div style={{ color: "#475569" }}>No changes to apply with the current selection.</div>
-          )}
-        </div>
-
-        <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
-          <button
-            type="button"
-            onClick={onClose}
-            style={{ padding: "7px 14px", background: "#f1f5f9", border: "1px solid #cbd5e1", borderRadius: "6px", fontSize: "12.5px", fontWeight: 600, color: "#334155", cursor: "pointer" }}
-          >
-            Cancel
-          </button>
-          <button
-            type="button"
-            disabled={!canApply}
-            onClick={() => {
-              if (!canApply) return;
-              const sFyLabel = fyConfigs[sourceFyIdx]?.label || `FY${sourceFyIdx + 1}`;
-              const sMonthLbl = row0[fyConfigs[sourceFyIdx]?.monthCols?.[sourceMonthIdx]]?.v || "month";
-              const tFyLabel = targetFyObj.label || `FY${targetFyIdx + 1}`;
-              const label =
-                sourceMode === "month"
-                  ? `Copied ${sMonthLbl} into ${plan.targetMonthCount} month${plan.targetMonthCount === 1 ? "" : "s"} of ${tFyLabel}`
-                  : `Copied ${sFyLabel} month-for-month into ${tFyLabel}`;
-              onApplyCopy?.(plan, label, targetFyIdx !== selectedFyIdx ? targetFyIdx : null);
-              onClose();
-            }}
-            style={{
-              padding: "7px 16px",
-              background: canApply ? "#0047AB" : "#94a3b8",
-              color: "#ffffff",
-              border: "none",
-              borderRadius: "6px",
-              fontSize: "12.5px",
-              fontWeight: 600,
-              cursor: canApply ? "pointer" : "not-allowed",
-            }}
-          >
-            Apply copy
-          </button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-// ─────────────────────────────────────────────────────────────────────────────
-// 2. PULL CURRENT EXPENSES FOR ACTIVE FY MODAL
+// 1. COPY FROM ACTUAL EXPENSES (FULL MONTH-BY-MONTH TABLE FOR ACTIVE FY)
 // ─────────────────────────────────────────────────────────────────────────────
 export function PullCurrentExpensesModal({
   isOpen,
@@ -523,6 +137,7 @@ export function PullCurrentExpensesModal({
   const [selectedNames, setSelectedNames] = useState(new Set());
   const [overwriteMode, setOverwriteMode] = useState("overwrite");
   const [updateDeliveryPct, setUpdateDeliveryPct] = useState(true);
+  const [searchQuery, setSearchQuery] = useState("");
 
   useEffect(() => {
     if (!isOpen || !selectedClient) return;
@@ -530,6 +145,7 @@ export function PullCurrentExpensesModal({
     setLoading(true);
     setError("");
     setPreview(null);
+    setSearchQuery("");
     fetch("/api/pma/budget", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -544,12 +160,12 @@ export function PullCurrentExpensesModal({
       .then((r) => r.json().then((d) => ({ ok: r.ok, d })))
       .then(({ ok, d }) => {
         if (cancelled) return;
-        if (!ok || !d?.success) throw new Error(d?.error || "Failed to load current expenses");
+        if (!ok || !d?.success) throw new Error(d?.error || "Failed to load actual expenses");
         setPreview(d);
         setSelectedNames(new Set((d.items || []).map((it) => it.name)));
       })
       .catch((err) => {
-        if (!cancelled) setError(err.message || "Failed to load current expenses");
+        if (!cancelled) setError(err.message || "Failed to load actual expenses");
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -558,6 +174,32 @@ export function PullCurrentExpensesModal({
       cancelled = true;
     };
   }, [isOpen, selectedClient, selectedFyIdx]);
+
+  const visibleItems = useMemo(() => {
+    const items = preview?.items || [];
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((it) => it.name.toLowerCase().includes(q));
+  }, [preview, searchQuery]);
+
+  const monthLabels = useMemo(() => {
+    const raw = preview?.monthLabels;
+    if (Array.isArray(raw) && raw.length >= 12) return raw.slice(0, 12);
+    return Array.from({ length: 12 }, (_, i) => `M${i + 1}`);
+  }, [preview]);
+
+  const selectedTotals = useMemo(() => {
+    const monthly = new Array(12).fill(0);
+    let annual = 0;
+    for (const it of preview?.items || []) {
+      if (!selectedNames.has(it.name)) continue;
+      for (let m = 0; m < 12; m++) {
+        monthly[m] += Number(it.monthlyValues?.[m]) || 0;
+      }
+      annual += Number(it.annualTotal) || 0;
+    }
+    return { monthly, annual };
+  }, [preview, selectedNames]);
 
   if (!isOpen) return null;
 
@@ -587,11 +229,11 @@ export function PullCurrentExpensesModal({
         }),
       });
       const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data?.error || "Failed to apply expenses to budget");
+      if (!res.ok || !data.success) throw new Error(data?.error || "Failed to copy expenses to budget");
       onApplied?.(data);
       onClose();
     } catch (err) {
-      setError(err.message || "Failed to apply expenses to budget");
+      setError(err.message || "Failed to copy expenses to budget");
     } finally {
       setApplying(false);
     }
@@ -617,8 +259,8 @@ export function PullCurrentExpensesModal({
           background: "#ffffff",
           borderRadius: "10px",
           boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
-          width: "100%",
-          maxWidth: "740px",
+          width: "96vw",
+          maxWidth: "1260px",
           maxHeight: "90vh",
           display: "flex",
           flexDirection: "column",
@@ -629,10 +271,10 @@ export function PullCurrentExpensesModal({
         <div style={{ padding: "14px 20px", background: "#334155", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
           <div>
             <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>
-              Pull current expenses ({activeFyLabel})
+              Copy from actual expenses ({activeFyLabel})
             </h3>
             <div style={{ fontSize: "12px", color: "#cbd5e1", marginTop: "2px" }}>
-              Import categories and monthly amounts from the Expenses screen for {activeFyLabel}
+              Preview month-by-month expenses from the Expenses screen and copy selected categories into {activeFyLabel}
             </div>
           </div>
           <button
@@ -649,7 +291,7 @@ export function PullCurrentExpensesModal({
           {loading ? (
             <div style={{ display: "flex", alignItems: "center", gap: "10px", padding: "30px 0", justifyContent: "center", color: "#475569", fontSize: "13px" }}>
               <Spinner size={18} color="#334155" />
-              <span>Loading current Expenses categories for {activeFyLabel}...</span>
+              <span>Loading actual expenses for {activeFyLabel}...</span>
             </div>
           ) : error ? (
             <div style={{ padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", borderRadius: "6px", fontSize: "13px" }}>
@@ -657,27 +299,36 @@ export function PullCurrentExpensesModal({
             </div>
           ) : preview ? (
             <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-              <div style={{ display: "flex", flexWrap: "wrap", gap: "16px", padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "12.5px" }}>
-                <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
-                  <span style={{ fontWeight: 700, color: "#334155" }}>Existing values:</span>
-                  <label style={{ display: "flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
-                    <input type="radio" name="pullCurOv" checked={overwriteMode === "overwrite"} onChange={() => setOverwriteMode("overwrite")} />
-                    <span>Overwrite existing</span>
-                  </label>
-                  <label style={{ display: "flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
-                    <input type="radio" name="pullCurOv" checked={overwriteMode === "zero-only"} onChange={() => setOverwriteMode("zero-only")} />
-                    <span>Only fill zero months</span>
+              <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: "12px", padding: "10px 12px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", fontSize: "12.5px" }}>
+                <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "16px" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
+                    <span style={{ fontWeight: 700, color: "#334155" }}>Existing values:</span>
+                    <label style={{ display: "flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                      <input type="radio" name="pullCurOv" checked={overwriteMode === "overwrite"} onChange={() => setOverwriteMode("overwrite")} />
+                      <span>Overwrite existing</span>
+                    </label>
+                    <label style={{ display: "flex", alignItems: "center", gap: "5px", cursor: "pointer" }}>
+                      <input type="radio" name="pullCurOv" checked={overwriteMode === "zero-only"} onChange={() => setOverwriteMode("zero-only")} />
+                      <span>Only fill zero months</span>
+                    </label>
+                  </div>
+                  <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer", fontWeight: 600, color: "#334155" }}>
+                    <input type="checkbox" checked={updateDeliveryPct} onChange={(e) => setUpdateDeliveryPct(e.target.checked)} />
+                    <span>Sync delivery %</span>
                   </label>
                 </div>
-                <label style={{ display: "flex", alignItems: "center", gap: "6px", cursor: "pointer", fontWeight: 600, color: "#334155" }}>
-                  <input type="checkbox" checked={updateDeliveryPct} onChange={(e) => setUpdateDeliveryPct(e.target.checked)} />
-                  <span>Sync delivery %</span>
-                </label>
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Filter categories..."
+                  style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", width: "200px", background: "#ffffff" }}
+                />
               </div>
 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12px" }}>
                 <span style={{ color: "#475569", fontWeight: 600 }}>
-                  {preview.items?.length || 0} categories available ({selectedNames.size} selected)
+                  {preview.items?.length || 0} categories available ({selectedNames.size} selected · annual total: <strong>{formatMoney(selectedTotals.annual)}</strong>)
                 </span>
                 <div style={{ display: "flex", gap: "8px" }}>
                   <button type="button" onClick={() => setSelectedNames(new Set((preview.items || []).map((i) => i.name)))} style={{ background: "none", border: "none", color: "#0047AB", fontWeight: 600, cursor: "pointer", padding: 0 }}>
@@ -691,22 +342,41 @@ export function PullCurrentExpensesModal({
               </div>
 
               <div style={{ border: "1px solid #e2e8f0", borderRadius: "6px", overflowX: "auto" }}>
-                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "11.5px", minWidth: "1080px" }}>
                   <thead>
                     <tr style={{ background: "#f1f5f9", color: "#334155", textAlign: "left" }}>
-                      <th style={{ padding: "7px 8px", width: "32px" }} />
-                      <th style={{ padding: "7px 8px" }}>Category</th>
-                      <th style={{ padding: "7px 8px", textAlign: "center" }}>Status</th>
-                      <th style={{ padding: "7px 8px", textAlign: "center" }}>Del %</th>
-                      <th style={{ padding: "7px 8px", textAlign: "right" }}>Annual total ({preview.fyLabel})</th>
+                      <th style={{ padding: "8px 6px", width: "30px", textAlign: "center" }} />
+                      <th
+                        style={{
+                          padding: "8px 10px",
+                          minWidth: "200px",
+                          position: "sticky",
+                          left: 0,
+                          background: "#f1f5f9",
+                          zIndex: 2,
+                          boxShadow: "2px 0 3px rgba(0,0,0,0.03)",
+                        }}
+                      >
+                        Category
+                      </th>
+                      <th style={{ padding: "8px 6px", textAlign: "center", width: "55px" }}>Del %</th>
+                      {monthLabels.map((lbl, mIdx) => (
+                        <th key={mIdx} style={{ padding: "8px 6px", textAlign: "right", minWidth: "68px", borderLeft: "1px solid #e2e8f0" }}>
+                          {lbl}
+                        </th>
+                      ))}
+                      <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "82px", borderLeft: "1px solid #cbd5e1", background: "#e2e8f0" }}>
+                        Total
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
-                    {(preview.items || []).map((it) => {
+                    {visibleItems.map((it) => {
                       const checked = selectedNames.has(it.name);
+                      const rowBg = checked ? "#ffffff" : "#f8fafc";
                       return (
-                        <tr key={it.name} style={{ borderTop: "1px solid #f1f5f9" }}>
-                          <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                        <tr key={it.name} style={{ borderTop: "1px solid #f1f5f9", background: rowBg, opacity: checked ? 1 : 0.65 }}>
+                          <td style={{ padding: "6px", textAlign: "center" }}>
                             <input
                               type="checkbox"
                               checked={checked}
@@ -720,13 +390,25 @@ export function PullCurrentExpensesModal({
                               }}
                             />
                           </td>
-                          <td style={{ padding: "7px 8px", fontWeight: 600, color: "#1e293b" }}>{it.name}</td>
-                          <td style={{ padding: "7px 8px", textAlign: "center" }}>
+                          <td
+                            style={{
+                              padding: "6px 10px",
+                              fontWeight: 600,
+                              color: "#1e293b",
+                              position: "sticky",
+                              left: 0,
+                              background: rowBg,
+                              zIndex: 1,
+                              boxShadow: "2px 0 3px rgba(0,0,0,0.03)",
+                            }}
+                          >
+                            <span>{it.name}</span>
                             <span
                               style={{
-                                fontSize: "10.5px",
+                                marginLeft: "6px",
+                                fontSize: "10px",
                                 fontWeight: 600,
-                                padding: "1px 6px",
+                                padding: "1px 5px",
                                 borderRadius: "4px",
                                 background: it.isNew ? "#dcfce7" : "#eff6ff",
                                 color: it.isNew ? "#166534" : "#1d4ed8",
@@ -735,14 +417,81 @@ export function PullCurrentExpensesModal({
                               {it.isNew ? "New" : "Matched"}
                             </span>
                           </td>
-                          <td style={{ padding: "7px 8px", textAlign: "center" }}>{it.deliveryPct}%</td>
-                          <td style={{ padding: "7px 8px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                          <td style={{ padding: "6px", textAlign: "center", color: "#475569" }}>{it.deliveryPct}%</td>
+                          {Array.from({ length: 12 }, (_, mIdx) => {
+                            const mv = Number(it.monthlyValues?.[mIdx]) || 0;
+                            return (
+                              <td
+                                key={mIdx}
+                                style={{
+                                  padding: "6px",
+                                  textAlign: "right",
+                                  fontVariantNumeric: "tabular-nums",
+                                  borderLeft: "1px solid #f1f5f9",
+                                  color: mv === 0 ? "#94a3b8" : "#1e293b",
+                                }}
+                              >
+                                {formatMoney(mv)}
+                              </td>
+                            );
+                          })}
+                          <td
+                            style={{
+                              padding: "6px 8px",
+                              textAlign: "right",
+                              fontWeight: 700,
+                              fontVariantNumeric: "tabular-nums",
+                              borderLeft: "1px solid #cbd5e1",
+                              background: "#f8fafc",
+                            }}
+                          >
                             {formatMoney(it.annualTotal)}
                           </td>
                         </tr>
                       );
                     })}
                   </tbody>
+                  <tfoot>
+                    <tr style={{ borderTop: "2px solid #cbd5e1", background: "#f1f5f9", fontWeight: 700, color: "#0f172a" }}>
+                      <td style={{ padding: "8px 6px" }} />
+                      <td
+                        style={{
+                          padding: "8px 10px",
+                          position: "sticky",
+                          left: 0,
+                          background: "#f1f5f9",
+                          zIndex: 1,
+                        }}
+                      >
+                        Selected total ({selectedNames.size})
+                      </td>
+                      <td style={{ padding: "8px 6px" }} />
+                      {selectedTotals.monthly.map((mSum, mIdx) => (
+                        <td
+                          key={mIdx}
+                          style={{
+                            padding: "8px 6px",
+                            textAlign: "right",
+                            fontVariantNumeric: "tabular-nums",
+                            borderLeft: "1px solid #e2e8f0",
+                          }}
+                        >
+                          {formatMoney(mSum)}
+                        </td>
+                      ))}
+                      <td
+                        style={{
+                          padding: "8px 8px",
+                          textAlign: "right",
+                          fontVariantNumeric: "tabular-nums",
+                          borderLeft: "1px solid #cbd5e1",
+                          background: "#e2e8f0",
+                        }}
+                      >
+                        {formatMoney(selectedTotals.annual)}
+                      </td>
+                    </tr>
+                  </tfoot>
                 </table>
               </div>
             </div>
@@ -777,7 +526,7 @@ export function PullCurrentExpensesModal({
             }}
           >
             {applying && <Spinner size={13} color="#ffffff" />}
-            <span>Apply {selectedNames.size} categor{selectedNames.size === 1 ? "y" : "ies"} to {activeFyLabel}</span>
+            <span>Copy {selectedNames.size} categor{selectedNames.size === 1 ? "y" : "ies"} to {activeFyLabel}</span>
           </button>
         </div>
       </div>

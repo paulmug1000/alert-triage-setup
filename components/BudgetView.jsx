@@ -15,6 +15,7 @@ import {
   parseBudgetDateToSerial,
   formatBudgetDateDMmmYy,
   solveMakingUpCosMonth,
+  computeBudgetDefaultFyIndex,
 } from "../utils/budgetCalcHelper";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
@@ -23,7 +24,6 @@ import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { PullEmployeesModal, SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
 import {
   computeBudgetExpenseBulkCopyPlan,
-  BudgetCopyExpensesModal,
   PullCurrentExpensesModal,
   PullPrevFyActualsModal,
 } from "./budget/BudgetExpensesModals";
@@ -231,24 +231,32 @@ export default function BudgetView({
   // Cell Note Modal State
   const [noteModalData, setNoteModalData] = useState(null); // { sheetRow, colIdx, title, subtitle, initialNote }
 
-  // FY Navigation
-  const [selectedFyIdx, setSelectedFyIdx] = useState(() => budgetData?.defaultFyIndex ?? 0);
+  // FY Navigation (defaults to NEXT FY from Month 6 onwards)
+  const [selectedFyIdx, setSelectedFyIdx] = useState(() =>
+    budgetData?.fyConfigs?.length
+      ? computeBudgetDefaultFyIndex(budgetData.fyConfigs)
+      : (budgetData?.defaultFyIndex ?? 0)
+  );
 
-  // Section Collapsible Toggles
-  const [salariesOpen, setSalariesOpen] = useState(true);
-  const [contractorsOpen, setContractorsOpen] = useState(true);
-  const [expensesOpen, setExpensesOpen] = useState(true);
-
-  // Sub-Section Searches & Show Empty Filters
+  // Sub-Section Searches & Grouping Filters
   const [salariesSearch, setSalariesSearch] = useState("");
-  const [showEmptySalaries, setShowEmptySalaries] = useState(false);
-
   const [contractorsSearch, setContractorsSearch] = useState("");
-  const [showEmptyContractors, setShowEmptyContractors] = useState(false);
-
   const [expensesSearch, setExpensesSearch] = useState("");
-  const [showEmptyExpenses, setShowEmptyExpenses] = useState(false);
   const [expensesFilter, setExpensesFilter] = useState("all"); // "all" | "delivery" | "non-delivery"
+
+  // Add / Delete Employee & Add Contractor States
+  const [newEmpName, setNewEmpName] = useState("");
+  const [newEmpSalary, setNewEmpSalary] = useState("");
+  const [newEmpStartDate, setNewEmpStartDate] = useState("");
+  const [newEmpEndDate, setNewEmpEndDate] = useState("");
+  const [newEmpDelPct, setNewEmpDelPct] = useState("0");
+  const [addingEmp, setAddingEmp] = useState(false);
+  const [deleteEmpPrompt, setDeleteEmpPrompt] = useState(null); // { sheetRow, name }
+  const [deletingEmp, setDeletingEmp] = useState(false);
+
+  const [newContractorName, setNewContractorName] = useState("");
+  const [newContractorDelPct, setNewContractorDelPct] = useState("100");
+  const [addingContractor, setAddingContractor] = useState(false);
 
   // Cell In-Place Editing & Batched Save State
   const [editingCell, setEditingCell] = useState(null); // { sheetRow, colIdx, editValue }
@@ -271,14 +279,6 @@ export default function BudgetView({
   // Salaries & Expenses Modal States
   const [pullEmployeesOpen, setPullEmployeesOpen] = useState(false);
   const [salaryIncreasesOpen, setSalaryIncreasesOpen] = useState(false);
-  const [copyExpensesModalState, setCopyExpensesModalState] = useState({
-    isOpen: false,
-    initialSourceMode: "month",
-    initialSourceFyIdx: 0,
-    initialSourceMonthIdx: 0,
-    initialTargetFyIdx: 0,
-    initialTargetMonthIndices: null,
-  });
   const [pullCurrentExpensesOpen, setPullCurrentExpensesOpen] = useState(false);
   const [pullPrevFyOpen, setPullPrevFyOpen] = useState(false);
 
@@ -452,7 +452,9 @@ export default function BudgetView({
     if (cached?.data) {
       if (isStale()) return;
       setBudgetData(cached.data);
-      if (cached.data.defaultFyIndex !== undefined) {
+      if (cached.data.fyConfigs?.length) {
+        setSelectedFyIdx(computeBudgetDefaultFyIndex(cached.data.fyConfigs));
+      } else if (cached.data.defaultFyIndex !== undefined) {
         setSelectedFyIdx(cached.data.defaultFyIndex);
       }
       setLoading(false);
@@ -470,7 +472,9 @@ export default function BudgetView({
           const fresh = getCachedClientData(client.clientSheetId, "budget");
           if (fresh?.data) {
             setBudgetData(fresh.data);
-            if (fresh.data.defaultFyIndex !== undefined) {
+            if (fresh.data.fyConfigs?.length) {
+              setSelectedFyIdx(computeBudgetDefaultFyIndex(fresh.data.fyConfigs));
+            } else if (fresh.data.defaultFyIndex !== undefined) {
               setSelectedFyIdx(fresh.data.defaultFyIndex);
             }
             setLoading(false);
@@ -509,8 +513,12 @@ export default function BudgetView({
       }
       if (silent && hasConcurrentLocalEdits()) return;
       setBudgetData(data);
-      if (!silent && data.defaultFyIndex !== undefined) {
-        setSelectedFyIdx(data.defaultFyIndex);
+      if (!silent) {
+        if (data.fyConfigs?.length) {
+          setSelectedFyIdx(computeBudgetDefaultFyIndex(data.fyConfigs));
+        } else if (data.defaultFyIndex !== undefined) {
+          setSelectedFyIdx(data.defaultFyIndex);
+        }
       }
       setCachedClientData(client.clientSheetId, "budget", data);
 
@@ -557,9 +565,9 @@ export default function BudgetView({
       !spreadModal.isOpen &&
       !pullEmployeesOpen &&
       !salaryIncreasesOpen &&
-      !copyExpensesModalState.isOpen &&
       !pullCurrentExpensesOpen &&
-      !pullPrevFyOpen,
+      !pullPrevFyOpen &&
+      !deleteEmpPrompt,
     onRevalidate: () => {
       if (selectedClient) {
         fetchBudgetData(selectedClient, true, true);
@@ -944,7 +952,7 @@ export default function BudgetView({
       false,
       false,
       "#ffffff",
-      "#0047AB"
+      "#94a3b8"
     );
     addDataRow(
       isRevMode ? "New business to find revenue" : "New business to find income",
@@ -953,7 +961,7 @@ export default function BudgetView({
       false,
       false,
       "#ffffff",
-      "#0047AB"
+      "#94a3b8"
     );
     addSpacer(6);
     addDataRow(
@@ -1484,13 +1492,13 @@ export default function BudgetView({
 
   const filteredSalaryRows = useMemo(() => {
     return salaryRows.filter(({ hasContent, name }) => {
-      if (!showEmptySalaries && !hasContent) return false;
+      if (!hasContent) return false;
       if (salariesSearch.trim()) {
         return name.toLowerCase().includes(salariesSearch.toLowerCase().trim());
       }
       return true;
     });
-  }, [salaryRows, showEmptySalaries, salariesSearch]);
+  }, [salaryRows, salariesSearch]);
 
   const activeEmployeeCount = useMemo(() => {
     return salaryRows.filter((s) => s.hasContent).length;
@@ -1528,13 +1536,13 @@ export default function BudgetView({
 
   const filteredContractorRows = useMemo(() => {
     return contractorRows.filter(({ hasContent, name }) => {
-      if (!showEmptyContractors && !hasContent) return false;
+      if (!hasContent) return false;
       if (contractorsSearch.trim()) {
         return name.toLowerCase().includes(contractorsSearch.toLowerCase().trim());
       }
       return true;
     });
-  }, [contractorRows, showEmptyContractors, contractorsSearch]);
+  }, [contractorRows, contractorsSearch]);
 
   const activeContractorCount = useMemo(() => {
     return contractorRows.filter((c) => c.hasContent).length;
@@ -1557,8 +1565,8 @@ export default function BudgetView({
 
   const filteredExpenseRows = useMemo(() => {
     return expenseRows.filter(({ hasContent, name, row }) => {
-      if (!showEmptyExpenses && !hasContent) return false;
-      if (expensesFilter !== "all" && hasContent) {
+      if (!hasContent) return false;
+      if (expensesFilter !== "all") {
         const isDel = parsePct(row[4]?.v) > 0;
         if (expensesFilter === "delivery" && !isDel) return false;
         if (expensesFilter === "non-delivery" && isDel) return false;
@@ -1568,7 +1576,7 @@ export default function BudgetView({
       }
       return true;
     });
-  }, [expenseRows, showEmptyExpenses, expensesFilter, expensesSearch]);
+  }, [expenseRows, expensesFilter, expensesSearch]);
 
   const activeExpenseCount = useMemo(() => {
     return expenseRows.filter((e) => e.hasContent).length;
@@ -1704,6 +1712,119 @@ export default function BudgetView({
     }
   };
 
+  const handleAddSalaryEmployee = async (e) => {
+    e?.preventDefault?.();
+    if (!isAdmin || !canViewSalaries || !selectedClient || addingEmp) return;
+    const empName = newEmpName.trim();
+    if (!empName) return;
+    const rawPct = parseFloat(String(newEmpDelPct || "0").replace(/[%\s,]/g, ""));
+    const clampedPct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 0;
+
+    setAddingEmp(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/pma/budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "add_salary_employee",
+          clientName: selectedClient.clientName,
+          clientSheetId: selectedClient.clientSheetId,
+          masterSheetId: selectedClient.masterSheetId,
+          name: empName,
+          equivSalary: newEmpSalary,
+          startDate: newEmpStartDate,
+          endDate: newEmpEndDate,
+          deliveryPct: `${clampedPct}%`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || "Failed to add employee");
+      }
+      setNewEmpName("");
+      setNewEmpSalary("");
+      setNewEmpStartDate("");
+      setNewEmpEndDate("");
+      setNewEmpDelPct("0");
+      handleServerPayloadApplied(data, `Added employee "${empName}"`);
+    } catch (err) {
+      const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to add employee");
+      setError(msg || "Failed to add employee");
+    } finally {
+      setAddingEmp(false);
+    }
+  };
+
+  const handleConfirmDeleteEmployee = async () => {
+    if (!isAdmin || !canViewSalaries || !selectedClient || !deleteEmpPrompt || deletingEmp) return;
+    setDeletingEmp(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/pma/budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "delete_salary_employee",
+          clientName: selectedClient.clientName,
+          clientSheetId: selectedClient.clientSheetId,
+          masterSheetId: selectedClient.masterSheetId,
+          sheetRow: deleteEmpPrompt.sheetRow,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || "Failed to remove employee");
+      }
+      const deletedLabel = data.deletedName || deleteEmpPrompt.name || "Employee";
+      setDeleteEmpPrompt(null);
+      handleServerPayloadApplied(data, `Removed employee "${deletedLabel}"`);
+    } catch (err) {
+      const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to remove employee");
+      setError(msg || "Failed to remove employee");
+    } finally {
+      setDeletingEmp(false);
+    }
+  };
+
+  const handleAddContractor = async (e) => {
+    e?.preventDefault?.();
+    if (!isAdmin || !selectedClient || addingContractor) return;
+    const cName = newContractorName.trim();
+    if (!cName) return;
+    const rawPct = parseFloat(String(newContractorDelPct || "100").replace(/[%\s,]/g, ""));
+    const clampedPct = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, rawPct)) : 100;
+
+    setAddingContractor(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/pma/budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "add_contractor",
+          clientName: selectedClient.clientName,
+          clientSheetId: selectedClient.clientSheetId,
+          masterSheetId: selectedClient.masterSheetId,
+          name: cName,
+          deliveryPct: `${clampedPct}%`,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || "Failed to add contractor");
+      }
+      setNewContractorName("");
+      setNewContractorDelPct("100");
+      handleServerPayloadApplied(data, `Added contractor "${cName}"`);
+    } catch (err) {
+      const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to add contractor");
+      setError(msg || "Failed to add contractor");
+    } finally {
+      setAddingContractor(false);
+    }
+  };
+
   // Close menus on outside click
   useEffect(() => {
     if (!expColMenu && !expCellCtxMenu) return;
@@ -1760,18 +1881,18 @@ export default function BudgetView({
 
   // Keyboard navigation & copy/paste/undo/redo for Other expenses cells
   useEffect(() => {
-    if (!expensesOpen || !selectedExpCell || editingCell || !isAdmin) return;
+    if (!selectedExpCell || editingCell || !isAdmin) return;
     const handleKeyDown = (e) => {
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
       if (
         pullEmployeesOpen ||
         salaryIncreasesOpen ||
-        copyExpensesModalState.isOpen ||
         pullCurrentExpensesOpen ||
         pullPrevFyOpen ||
         spreadModal.isOpen ||
-        noteModalData
+        noteModalData ||
+        deleteEmpPrompt
       ) {
         return;
       }
@@ -1848,17 +1969,16 @@ export default function BudgetView({
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [
-    expensesOpen,
     selectedExpCell,
     editingCell,
     isAdmin,
     pullEmployeesOpen,
     salaryIncreasesOpen,
-    copyExpensesModalState.isOpen,
     pullCurrentExpensesOpen,
     pullPrevFyOpen,
     spreadModal.isOpen,
     noteModalData,
+    deleteEmpPrompt,
     matrix,
     fyCols,
     filteredExpenseRows,
@@ -2649,22 +2769,20 @@ export default function BudgetView({
               overflow: "hidden",
             }}
           >
-            {/* Collapsible Header */}
+            {/* Section Header */}
             <div
               style={{
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
+                flexWrap: "wrap",
+                gap: "10px",
                 padding: "12px 18px",
                 background: "#f8fafc",
-                borderBottom: salariesOpen ? "1px solid #e2e8f0" : "none",
-                cursor: "pointer",
-                userSelect: "none",
+                borderBottom: "1px solid #e2e8f0",
               }}
-              onClick={() => setSalariesOpen((prev) => !prev)}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px" }}>
-                <span style={{ fontSize: "14px", color: "#64748b" }}>{salariesOpen ? "▼" : "▶"}</span>
                 <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
                   Salaries & staff costs
                 </h3>
@@ -2680,17 +2798,9 @@ export default function BudgetView({
                 >
                   {activeEmployeeCount} active
                 </span>
-                {isSysAdmin && (
-                  <span style={{ fontSize: "12px", color: "#64748b" }}>
-                    · Master Sheet Budget rows 58–112 (cols A–E drive monthly costs) + dividends
-                  </span>
-                )}
               </div>
 
-              <div
-                style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}
-                onClick={(e) => e.stopPropagation()}
-              >
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
                 {canViewSalaries && isAdmin && (
                   <>
                     <button
@@ -2761,425 +2871,491 @@ export default function BudgetView({
                     width: "160px",
                   }}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowEmptySalaries((prev) => !prev)}
-                  style={{
-                    padding: "4px 10px",
-                    borderRadius: "4px",
-                    border: "1px solid #cbd5e1",
-                    background: showEmptySalaries ? "#e0e7ff" : "#ffffff",
-                    color: showEmptySalaries ? "#3730a3" : "#475569",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  {showEmptySalaries ? "Hide empty rows" : "Show all empty rows"}
-                </button>
               </div>
             </div>
 
             {/* Content Table */}
-            {salariesOpen && !canViewSalaries && (
+            {!canViewSalaries && (
               <div style={{ padding: "16px 18px", fontSize: "13px", color: "#64748b", background: "#f8fafc" }}>
                 Salary and dividend figures are restricted for your role.
               </div>
             )}
-            {salariesOpen && canViewSalaries && (
-              <div style={{ overflowX: "auto" }}>
-                <table
-                  style={{
-                    width: "100%",
-                    borderCollapse: "collapse",
-                    fontSize: "12px",
-                    fontFamily: "var(--font-pulse-sans)",
-                  }}
-                >
-                  <thead>
-                    <tr style={{ background: "#312e81", color: "#ffffff" }}>
-                      {isSysAdmin && <th style={{ padding: "8px 6px", width: "42px", textAlign: "center" }}>Row</th>}
-                      <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "200px" }}>Name</th>
-                      <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "115px" }}>
-                        Equiv salary
-                      </th>
-                      <th style={{ padding: "8px 6px", textAlign: "center", minWidth: "128px" }}>Start</th>
-                      <th style={{ padding: "8px 6px", textAlign: "center", minWidth: "128px" }}>End</th>
-                      <th style={{ padding: "8px 6px", textAlign: "center", width: "65px" }}>Del %</th>
-                      <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "100px" }}>Cost/mth</th>
-                      {fyCols.map((cIdx) => (
+            {canViewSalaries && (
+              <>
+                <div style={{ overflowX: "auto" }}>
+                  <table
+                    style={{
+                      width: "100%",
+                      borderCollapse: "collapse",
+                      fontSize: "12px",
+                      fontFamily: "var(--font-pulse-sans)",
+                    }}
+                  >
+                    <thead>
+                      <tr style={{ background: "#312e81", color: "#ffffff" }}>
+                        <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "200px" }}>Name</th>
+                        <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "115px" }}>
+                          Equiv salary
+                        </th>
+                        <th style={{ padding: "8px 6px", textAlign: "center", minWidth: "128px" }}>Start</th>
+                        <th style={{ padding: "8px 6px", textAlign: "center", minWidth: "128px" }}>End</th>
+                        <th style={{ padding: "8px 6px", textAlign: "center", width: "65px" }}>Del %</th>
+                        <th style={{ padding: "8px 8px", textAlign: "right", minWidth: "100px" }}>Cost/mth</th>
+                        {fyCols.map((cIdx) => (
+                          <th
+                            key={cIdx}
+                            style={{
+                              padding: "8px 6px",
+                              textAlign: "right",
+                              minWidth: "85px",
+                              borderLeft: "1px solid #4338ca",
+                            }}
+                          >
+                            {row0[cIdx]?.v || `M${cIdx}`}
+                          </th>
+                        ))}
                         <th
-                          key={cIdx}
                           style={{
-                            padding: "8px 6px",
+                            padding: "8px 8px",
                             textAlign: "right",
-                            minWidth: "85px",
+                            minWidth: "95px",
+                            background: "#1e1b4b",
                             borderLeft: "1px solid #4338ca",
                           }}
                         >
-                          {row0[cIdx]?.v || `M${cIdx}`}
+                          Total
                         </th>
-                      ))}
-                      <th
-                        style={{
-                          padding: "8px 8px",
-                          textAlign: "right",
-                          minWidth: "95px",
-                          background: "#1e1b4b",
-                          borderLeft: "1px solid #4338ca",
-                        }}
-                      >
-                        Total
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredSalaryRows.map(({ sheetRow, row, hasContent }) => {
-                      const name = row[0]?.v || "";
-                      const equivRaw = row[1]?.v ?? "";
-                      const equivDisplay =
-                        equivRaw !== "" && equivRaw !== null && equivRaw !== undefined
-                          ? formatMoney2(parseNum(equivRaw))
-                          : "";
-                      const startMth = formatBudgetSalaryDate(row[2]?.v, { parseAllDates: true });
-                      const endMth = formatBudgetSalaryDate(row[3]?.v, { parseAllDates: true });
-                      const delPct = row[4]?.v || "";
-                      const calcSalaryRow = computedModel?.salaryByRow?.[sheetRow] || null;
-                      const costPmVal = calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[5]?.v);
-                      const costPmDisplay = hasContent || costPmVal > 0 ? formatMoney2(costPmVal) : "";
+                        {isAdmin && (
+                          <th
+                            style={{
+                              padding: "8px 6px",
+                              width: "38px",
+                              textAlign: "center",
+                              background: "#1e1b4b",
+                            }}
+                          />
+                        )}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredSalaryRows.length === 0 && (
+                        <tr>
+                          <td colSpan={isAdmin ? 20 : 19} style={{ padding: "14px 12px", textAlign: "center", color: "#64748b", fontSize: "12.5px" }}>
+                            No employees listed. Use Add employee below or Pull latest employees above.
+                          </td>
+                        </tr>
+                      )}
+                      {filteredSalaryRows.map(({ sheetRow, row, hasContent }) => {
+                        const name = row[0]?.v || "";
+                        const equivRaw = row[1]?.v ?? "";
+                        const equivDisplay =
+                          equivRaw !== "" && equivRaw !== null && equivRaw !== undefined
+                            ? formatMoney2(parseNum(equivRaw))
+                            : "";
+                        const startMth = formatBudgetSalaryDate(row[2]?.v, { parseAllDates: true });
+                        const endMth = formatBudgetSalaryDate(row[3]?.v, { parseAllDates: true });
+                        const delPct = row[4]?.v || "";
+                        const calcSalaryRow = computedModel?.salaryByRow?.[sheetRow] || null;
+                        const costPmVal = calcSalaryRow ? calcSalaryRow.costPm : parseNum(row[5]?.v);
+                        const costPmDisplay = hasContent || costPmVal > 0 ? formatMoney2(costPmVal) : "";
 
-                      return (
-                        <tr
-                          key={sheetRow}
-                          style={{
-                            borderBottom: "1px solid #f1f5f9",
-                            background: hasContent ? "#ffffff" : "#fafafa",
-                          }}
-                        >
-                          {isSysAdmin && (
-                            <td style={{ padding: "5px 4px", textAlign: "center", color: "#94a3b8", background: "#f8fafc" }}>
-                              {sheetRow}
+                        return (
+                          <tr
+                            key={sheetRow}
+                            style={{
+                              borderBottom: "1px solid #f1f5f9",
+                              background: hasContent ? "#ffffff" : "#fafafa",
+                            }}
+                          >
+                            {/* Col A: Name */}
+                            <EditableGridCell
+                              sheetRow={sheetRow}
+                              colIdx={0}
+                              value={name}
+                              align="left"
+                              editableOpts={getEditableOpts(sheetRow, 0, name)}
+                              note={row[0]?.note || ""}
+                              onNoteClick={() =>
+                                handleOpenNoteModal(sheetRow, 0, `Cell note: ${name || "Employee"} (Name)`, `Row ${sheetRow}, Col A`)
+                              }
+                            />
+
+                            {/* Col B: Equiv Salary (2 decimal places) */}
+                            <EditableGridCell
+                              sheetRow={sheetRow}
+                              colIdx={1}
+                              value={equivDisplay}
+                              align="right"
+                              isCurrency={true}
+                              editableOpts={getEditableOpts(sheetRow, 1, equivRaw)}
+                              note={row[1]?.note || ""}
+                              onNoteClick={() =>
+                                handleOpenNoteModal(sheetRow, 1, `Cell note: ${name || "Employee"} (Salary)`, `Row ${sheetRow}, Col B`)
+                              }
+                            />
+
+                            {/* Col C: Start Date */}
+                            <td
+                              style={{
+                                position: "relative",
+                                padding: "3px 4px",
+                                textAlign: "center",
+                                borderRight: "1px solid #f1f5f9",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              <BudgetDateCell
+                                value={startMth}
+                                emptyLabel="Set date"
+                                isAdmin={isAdmin}
+                                onCommit={(nextVal) => {
+                                  if (nextVal !== startMth) {
+                                    queueBatchSave([{ sheetRow, colIdx: 2, value: nextVal }], [], { immediate: true });
+                                  }
+                                }}
+                              />
+                              <CellNoteIndicator
+                                note={row[2]?.note || ""}
+                                showAddOnHover={isAdmin}
+                                onClick={() =>
+                                  handleOpenNoteModal(sheetRow, 2, `Cell note: ${name || "Employee"} (Start date)`, `Row ${sheetRow}, Col C`)
+                                }
+                              />
                             </td>
-                          )}
 
-                          {/* Col A: Name */}
-                          <EditableGridCell
-                            sheetRow={sheetRow}
-                            colIdx={0}
-                            value={name}
-                            align="left"
-                            editableOpts={getEditableOpts(sheetRow, 0, name)}
-                            note={row[0]?.note || ""}
-                            onNoteClick={() =>
-                              handleOpenNoteModal(sheetRow, 0, `Cell note: ${name || "Employee"} (Name)`, `Row ${sheetRow}, Col A`)
-                            }
-                          />
+                            {/* Col D: End Date ("No end date" badge when blank) */}
+                            <td
+                              style={{
+                                position: "relative",
+                                padding: "3px 4px",
+                                textAlign: "center",
+                                borderRight: "1px solid #f1f5f9",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              <BudgetDateCell
+                                value={endMth}
+                                emptyLabel="No end date"
+                                isAdmin={isAdmin}
+                                onCommit={(nextVal) => {
+                                  if (nextVal !== endMth) {
+                                    queueBatchSave([{ sheetRow, colIdx: 3, value: nextVal }], [], { immediate: true });
+                                  }
+                                }}
+                              />
+                              <CellNoteIndicator
+                                note={row[3]?.note || ""}
+                                showAddOnHover={isAdmin}
+                                onClick={() =>
+                                  handleOpenNoteModal(sheetRow, 3, `Cell note: ${name || "Employee"} (End date)`, `Row ${sheetRow}, Col D`)
+                                }
+                              />
+                            </td>
 
-                          {/* Col B: Equiv Salary (2 decimal places) */}
-                          <EditableGridCell
-                            sheetRow={sheetRow}
-                            colIdx={1}
-                            value={equivDisplay}
-                            align="right"
-                            isCurrency={true}
-                            editableOpts={getEditableOpts(sheetRow, 1, equivRaw)}
-                            note={row[1]?.note || ""}
-                            onNoteClick={() =>
-                              handleOpenNoteModal(sheetRow, 1, `Cell note: ${name || "Employee"} (Salary)`, `Row ${sheetRow}, Col B`)
-                            }
-                          />
-
-                          {/* Col C: Start Date (Calendar selector) */}
-                          <td
-                            style={{
-                              position: "relative",
-                              padding: "3px 4px",
-                              textAlign: "center",
-                              borderRight: "1px solid #f1f5f9",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {isAdmin ? (
-                              <div style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
-                                <DateInput
-                                  value={startMth}
-                                  outputFormat="sheet"
-                                  onChange={(e, formatted) => {
-                                    const nextVal = formatted || e?.target?.value || "";
-                                    if (nextVal !== startMth) {
-                                      queueBatchSave([{ sheetRow, colIdx: 2, value: nextVal }], [], { immediate: true });
-                                    }
-                                  }}
-                                  style={{
-                                    width: "102px",
-                                    padding: "3px 5px",
-                                    fontSize: "11.5px",
-                                    border: "1px solid #cbd5e1",
-                                    borderRadius: "4px",
-                                    background: "#ffffff",
-                                    textAlign: "center",
-                                    boxSizing: "border-box",
-                                  }}
-                                />
-                                {startMth && (
-                                  <button
-                                    type="button"
-                                    title="Clear start date"
-                                    onClick={() => queueBatchSave([{ sheetRow, colIdx: 2, value: "" }], [], { immediate: true })}
-                                    style={{
-                                      background: "none",
-                                      border: "none",
-                                      color: "#94a3b8",
-                                      cursor: "pointer",
-                                      padding: "0 2px",
-                                      fontSize: "12px",
-                                      lineHeight: 1,
-                                    }}
-                                  >
-                                    ×
-                                  </button>
-                                )}
-                              </div>
-                            ) : (
-                              <span>{startMth || "—"}</span>
-                            )}
-                            <CellNoteIndicator
-                              note={row[2]?.note || ""}
-                              showAddOnHover={isAdmin}
-                              onClick={() =>
-                                handleOpenNoteModal(sheetRow, 2, `Cell note: ${name || "Employee"} (Start date)`, `Row ${sheetRow}, Col C`)
+                            {/* Col E: Del % */}
+                            <EditableGridCell
+                              sheetRow={sheetRow}
+                              colIdx={4}
+                              value={delPct}
+                              align="center"
+                              isPercent={true}
+                              editableOpts={getEditableOpts(sheetRow, 4, delPct)}
+                              note={row[4]?.note || ""}
+                              onNoteClick={() =>
+                                handleOpenNoteModal(sheetRow, 4, `Cell note: ${name || "Employee"} (Delivery %)`, `Row ${sheetRow}, Col E`)
                               }
                             />
-                          </td>
 
-                          {/* Col D: End Date (Calendar selector) */}
-                          <td
-                            style={{
-                              position: "relative",
-                              padding: "3px 4px",
-                              textAlign: "center",
-                              borderRight: "1px solid #f1f5f9",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {isAdmin ? (
-                              <div style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}>
-                                <DateInput
-                                  value={endMth}
-                                  outputFormat="sheet"
-                                  onChange={(e, formatted) => {
-                                    const nextVal = formatted || e?.target?.value || "";
-                                    if (nextVal !== endMth) {
-                                      queueBatchSave([{ sheetRow, colIdx: 3, value: nextVal }], [], { immediate: true });
-                                    }
-                                  }}
+                            {/* Col F: Cost pm (2 decimal places) */}
+                            <td
+                              style={{
+                                padding: "5px 8px",
+                                textAlign: "right",
+                                color: "#475569",
+                                background: "#f8fafc",
+                                fontVariantNumeric: "tabular-nums",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {costPmDisplay}
+                            </td>
+
+                            {/* Live Monthly Salary Columns across FY (2 decimal places) */}
+                            {fyCols.map((cIdx, mIdx) => {
+                              const mCalc = calcSalaryRow?.months?.[mIdx] || null;
+                              const numVal = mCalc ? mCalc.value : parseNum(row[cIdx]?.v);
+                              const hasIncrease = Boolean(mCalc?.hasIncrease);
+                              const cellDisplay = hasContent || Math.abs(numVal) > 0.005 ? formatMoney2(numVal) : "";
+                              const tooltipTxt = hasIncrease
+                                ? `Effective salary: ${formatMoney2(mCalc.effectiveSalary)} (${(mCalc.appliedRules || [])
+                                    .map((r) => r.label || `${r.adjustmentType === "pct" ? `${r.value}%` : formatMoney2(r.value)} from ${r.effectiveDate}`)
+                                    .join("; ")})`
+                                : undefined;
+                              return (
+                                <td
+                                  key={cIdx}
+                                  title={tooltipTxt}
                                   style={{
-                                    width: "102px",
-                                    padding: "3px 5px",
-                                    fontSize: "11.5px",
-                                    border: "1px solid #cbd5e1",
-                                    borderRadius: "4px",
-                                    background: "#ffffff",
-                                    textAlign: "center",
-                                    boxSizing: "border-box",
+                                    padding: "5px 6px",
+                                    textAlign: "right",
+                                    borderLeft: "1px solid #f1f5f9",
+                                    background: hasIncrease ? "#eef2ff" : "transparent",
+                                    color: hasIncrease ? "#312e81" : "#334155",
+                                    fontWeight: hasIncrease ? 600 : 400,
+                                    fontVariantNumeric: "tabular-nums",
+                                    whiteSpace: "nowrap",
                                   }}
-                                />
-                                {endMth && (
-                                  <button
-                                    type="button"
-                                    title="Clear end date"
-                                    onClick={() => queueBatchSave([{ sheetRow, colIdx: 3, value: "" }], [], { immediate: true })}
-                                    style={{
-                                      background: "none",
-                                      border: "none",
-                                      color: "#94a3b8",
-                                      cursor: "pointer",
-                                      padding: "0 2px",
-                                      fontSize: "12px",
-                                      lineHeight: 1,
-                                    }}
-                                  >
-                                    ×
-                                  </button>
-                                )}
-                              </div>
-                            ) : (
-                              <span>{endMth || "—"}</span>
-                            )}
-                            <CellNoteIndicator
-                              note={row[3]?.note || ""}
-                              showAddOnHover={isAdmin}
-                              onClick={() =>
-                                handleOpenNoteModal(sheetRow, 3, `Cell note: ${name || "Employee"} (End date)`, `Row ${sheetRow}, Col D`)
-                              }
-                            />
-                          </td>
+                                >
+                                  {cellDisplay}
+                                </td>
+                              );
+                            })}
 
-                          {/* Col E: Del % */}
+                            {/* Live FY Total (2 decimal places) */}
+                            <td
+                              style={{
+                                padding: "5px 8px",
+                                textAlign: "right",
+                                fontWeight: 700,
+                                background: "#f8fafc",
+                                borderLeft: "1px solid #e2e8f0",
+                                fontVariantNumeric: "tabular-nums",
+                                whiteSpace: "nowrap",
+                              }}
+                            >
+                              {hasContent || (calcSalaryRow?.total || 0) > 0 ? formatMoney2(calcSalaryRow?.total || 0) : ""}
+                            </td>
+
+                            {isAdmin && (
+                              <td style={{ padding: "4px 6px", textAlign: "center", background: "#f8fafc", borderLeft: "1px solid #f1f5f9" }}>
+                                <button
+                                  type="button"
+                                  title={`Remove ${name || "employee"}`}
+                                  onClick={() => setDeleteEmpPrompt({ sheetRow, name: name || "Employee" })}
+                                  style={{
+                                    background: "none",
+                                    border: "none",
+                                    color: "#94a3b8",
+                                    cursor: "pointer",
+                                    padding: "2px 5px",
+                                    borderRadius: "4px",
+                                    fontSize: "13px",
+                                    lineHeight: 1,
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    e.currentTarget.style.color = "#dc2626";
+                                    e.currentTarget.style.background = "#fee2e2";
+                                  }}
+                                  onMouseLeave={(e) => {
+                                    e.currentTarget.style.color = "#94a3b8";
+                                    e.currentTarget.style.background = "transparent";
+                                  }}
+                                >
+                                  ✕
+                                </button>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+
+                      {/* ── Dividends Row (Row 119, 2 decimal places) ── */}
+                      {matrix[118] && (
+                        <tr style={{ background: "#fefce8", borderTop: "2px solid #fef08a", fontWeight: 600 }}>
+                          <td style={{ padding: "6px 10px", color: "#854d0e" }}>
+                            <span>{matrix[118][0]?.v || "Div in lieu of salary"}</span>
+                            <span
+                              style={{
+                                fontSize: "10px",
+                                background: "#fef08a",
+                                color: "#854d0e",
+                                padding: "1px 6px",
+                                borderRadius: "4px",
+                                marginLeft: "8px",
+                              }}
+                            >
+                              Dividends
+                            </span>
+                          </td>
+                          <td style={{ padding: "6px 8px", textAlign: "right", color: "#94a3b8" }}>—</td>
+                          <td style={{ padding: "6px 6px", textAlign: "center", color: "#94a3b8" }}>—</td>
+                          <td style={{ padding: "6px 6px", textAlign: "center", color: "#94a3b8" }}>—</td>
+
+                          {/* Del % (Col E) - Editable */}
                           <EditableGridCell
-                            sheetRow={sheetRow}
+                            sheetRow={119}
                             colIdx={4}
-                            value={delPct}
+                            value={matrix[118][4]?.v || "0%"}
                             align="center"
                             isPercent={true}
-                            editableOpts={getEditableOpts(sheetRow, 4, delPct)}
-                            note={row[4]?.note || ""}
+                            editableOpts={getEditableOpts(119, 4, matrix[118][4]?.v || "0%")}
+                            note={matrix[118][4]?.note || ""}
                             onNoteClick={() =>
-                              handleOpenNoteModal(sheetRow, 4, `Cell note: ${name || "Employee"} (Delivery %)`, `Row ${sheetRow}, Col E`)
+                              handleOpenNoteModal(119, 4, "Cell note: Dividends (Delivery %)", "Row 119, Col E")
                             }
                           />
 
-                          {/* Col F: Cost pm (2 decimal places) */}
-                          <td
-                            style={{
-                              padding: "5px 8px",
-                              textAlign: "right",
-                              color: "#475569",
-                              background: "#f8fafc",
-                              fontVariantNumeric: "tabular-nums",
-                              whiteSpace: "nowrap",
-                            }}
-                          >
-                            {costPmDisplay}
-                          </td>
+                          <td style={{ padding: "6px 8px", textAlign: "right", color: "#94a3b8" }}>—</td>
 
-                          {/* Live Monthly Salary Columns across FY (2 decimal places) */}
+                          {/* Monthly Dividend Cells - Editable (2 decimal places) */}
                           {fyCols.map((cIdx, mIdx) => {
-                            const mCalc = calcSalaryRow?.months?.[mIdx] || null;
-                            const numVal = mCalc ? mCalc.value : parseNum(row[cIdx]?.v);
-                            const hasIncrease = Boolean(mCalc?.hasIncrease);
-                            const cellDisplay = hasContent || Math.abs(numVal) > 0.005 ? formatMoney2(numVal) : "";
-                            const tooltipTxt = hasIncrease
-                              ? `Effective salary: ${formatMoney2(mCalc.effectiveSalary)} (${(mCalc.appliedRules || [])
-                                  .map((r) => r.label || `${r.adjustmentType === "pct" ? `${r.value}%` : formatMoney2(r.value)} from ${r.effectiveDate}`)
-                                  .join("; ")})`
-                              : undefined;
+                            const cell = matrix[118][cIdx];
+                            const opts = getEditableOpts(119, cIdx, cell?.v);
+                            const hasVal = cell?.v !== undefined && cell?.v !== null && cell?.v !== "";
+                            const displayDiv = hasVal ? formatMoney2(parseNum(cell?.v)) : "";
                             return (
-                              <td
+                              <EditableGridCell
                                 key={cIdx}
-                                title={tooltipTxt}
-                                style={{
-                                  padding: "5px 6px",
-                                  textAlign: "right",
-                                  borderLeft: "1px solid #f1f5f9",
-                                  background: hasIncrease ? "#eef2ff" : "transparent",
-                                  color: hasIncrease ? "#312e81" : "#334155",
-                                  fontWeight: hasIncrease ? 600 : 400,
-                                  fontVariantNumeric: "tabular-nums",
-                                  whiteSpace: "nowrap",
-                                }}
-                              >
-                                {cellDisplay}
-                              </td>
+                                sheetRow={119}
+                                colIdx={cIdx}
+                                value={displayDiv}
+                                align="right"
+                                isCurrency={true}
+                                editableOpts={opts}
+                                note={cell?.note || ""}
+                                onNoteClick={() =>
+                                  handleOpenNoteModal(
+                                    119,
+                                    cIdx,
+                                    "Cell note: Dividends",
+                                    `${monthHeaders[mIdx] || `Month ${mIdx + 1}`} (Row 119, Col ${colIndexToLetter(cIdx + 1)})`
+                                  )
+                                }
+                              />
                             );
                           })}
 
-                          {/* Live FY Total (2 decimal places) */}
                           <td
                             style={{
-                              padding: "5px 8px",
+                              padding: "6px 8px",
                               textAlign: "right",
                               fontWeight: 700,
-                              background: "#f8fafc",
-                              borderLeft: "1px solid #e2e8f0",
+                              background: "#fef9c3",
                               fontVariantNumeric: "tabular-nums",
                               whiteSpace: "nowrap",
                             }}
                           >
-                            {hasContent || (calcSalaryRow?.total || 0) > 0 ? formatMoney2(calcSalaryRow?.total || 0) : ""}
+                            {formatMoney2(fyCols.reduce((s, cIdx) => s + parseNum(matrix[118][cIdx]?.v), 0))}
                           </td>
+                          {isAdmin && <td style={{ background: "#fefce8" }} />}
                         </tr>
-                      );
-                    })}
+                      )}
+                    </tbody>
+                  </table>
+                </div>
 
-                    {/* ── Dividends Row (Row 119, 2 decimal places) ── */}
-                    {matrix[118] && (
-                      <tr style={{ background: "#fefce8", borderTop: "2px solid #fef08a", fontWeight: 600 }}>
-                        {isSysAdmin && (
-                          <td style={{ padding: "6px 4px", textAlign: "center", color: "#854d0e", background: "#fef9c3" }}>
-                            119
-                          </td>
-                        )}
-                        <td style={{ padding: "6px 10px", color: "#854d0e" }}>
-                          <span>{matrix[118][0]?.v || "Div in lieu of salary"}</span>
-                          <span
-                            style={{
-                              fontSize: "10px",
-                              background: "#fef08a",
-                              color: "#854d0e",
-                              padding: "1px 6px",
-                              borderRadius: "4px",
-                              marginLeft: "8px",
-                            }}
-                          >
-                            Dividends
-                          </span>
-                        </td>
-                        <td style={{ padding: "6px 8px", textAlign: "right", color: "#94a3b8" }}>—</td>
-                        <td style={{ padding: "6px 6px", textAlign: "center", color: "#94a3b8" }}>—</td>
-                        <td style={{ padding: "6px 6px", textAlign: "center", color: "#94a3b8" }}>—</td>
-
-                        {/* Del % (Col E) - Editable */}
-                        <EditableGridCell
-                          sheetRow={119}
-                          colIdx={4}
-                          value={matrix[118][4]?.v || "0%"}
-                          align="center"
-                          isPercent={true}
-                          editableOpts={getEditableOpts(119, 4, matrix[118][4]?.v || "0%")}
-                          note={matrix[118][4]?.note || ""}
-                          onNoteClick={() =>
-                            handleOpenNoteModal(119, 4, "Cell note: Dividends (Delivery %)", "Row 119, Col E")
-                          }
-                        />
-
-                        <td style={{ padding: "6px 8px", textAlign: "right", color: "#94a3b8" }}>—</td>
-
-                        {/* Monthly Dividend Cells - Editable (2 decimal places) */}
-                        {fyCols.map((cIdx, mIdx) => {
-                          const cell = matrix[118][cIdx];
-                          const opts = getEditableOpts(119, cIdx, cell?.v);
-                          const hasVal = cell?.v !== undefined && cell?.v !== null && cell?.v !== "";
-                          const displayDiv = hasVal ? formatMoney2(parseNum(cell?.v)) : "";
-                          return (
-                            <EditableGridCell
-                              key={cIdx}
-                              sheetRow={119}
-                              colIdx={cIdx}
-                              value={displayDiv}
-                              align="right"
-                              isCurrency={true}
-                              editableOpts={opts}
-                              note={cell?.note || ""}
-                              onNoteClick={() =>
-                                handleOpenNoteModal(
-                                  119,
-                                  cIdx,
-                                  "Cell note: Dividends",
-                                  `${monthHeaders[mIdx] || `Month ${mIdx + 1}`} (Row 119, Col ${colIndexToLetter(cIdx + 1)})`
-                                )
-                              }
-                            />
-                          );
-                        })}
-
-                        <td
-                          style={{
-                            padding: "6px 8px",
-                            textAlign: "right",
-                            fontWeight: 700,
-                            background: "#fef9c3",
-                            fontVariantNumeric: "tabular-nums",
-                            whiteSpace: "nowrap",
-                          }}
-                        >
-                          {formatMoney2(fyCols.reduce((s, cIdx) => s + parseNum(matrix[118][cIdx]?.v), 0))}
-                        </td>
-                      </tr>
-                    )}
-                  </tbody>
-                </table>
-              </div>
+                {/* Inline Add Employee Bar */}
+                {isAdmin && (
+                  <form
+                    onSubmit={handleAddSalaryEmployee}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      flexWrap: "wrap",
+                      gap: "10px",
+                      padding: "10px 18px",
+                      background: "#f8fafc",
+                      borderTop: "1px solid #e2e8f0",
+                    }}
+                  >
+                    <span style={{ fontSize: "12px", fontWeight: 700, color: "#312e81" }}>
+                      Add employee:
+                    </span>
+                    <input
+                      type="text"
+                      value={newEmpName}
+                      onChange={(e) => setNewEmpName(e.target.value)}
+                      placeholder="Employee name..."
+                      maxLength={150}
+                      style={{
+                        padding: "5px 9px",
+                        borderRadius: "5px",
+                        border: "1px solid #cbd5e1",
+                        fontSize: "12.5px",
+                        minWidth: "180px",
+                        background: "#ffffff",
+                      }}
+                    />
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                      <span>Equiv salary ({currencySymbol}):</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step="0.01"
+                        value={newEmpSalary}
+                        onChange={(e) => setNewEmpSalary(e.target.value)}
+                        placeholder="0.00"
+                        style={{
+                          width: "96px",
+                          padding: "5px 6px",
+                          borderRadius: "5px",
+                          border: "1px solid #cbd5e1",
+                          fontSize: "12.5px",
+                          textAlign: "right",
+                          background: "#ffffff",
+                        }}
+                      />
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                      <span>Start:</span>
+                      <BudgetDateCell
+                        value={newEmpStartDate}
+                        emptyLabel="Set start date"
+                        isAdmin={true}
+                        onCommit={(val) => setNewEmpStartDate(val)}
+                      />
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                      <span>End:</span>
+                      <BudgetDateCell
+                        value={newEmpEndDate}
+                        emptyLabel="No end date"
+                        isAdmin={true}
+                        onCommit={(val) => setNewEmpEndDate(val)}
+                      />
+                    </label>
+                    <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                      <span>Delivery %:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={newEmpDelPct}
+                        onChange={(e) => setNewEmpDelPct(e.target.value)}
+                        style={{
+                          width: "60px",
+                          padding: "5px 6px",
+                          borderRadius: "5px",
+                          border: "1px solid #cbd5e1",
+                          fontSize: "12.5px",
+                          textAlign: "right",
+                          background: "#ffffff",
+                        }}
+                      />
+                    </label>
+                    <button
+                      type="submit"
+                      disabled={addingEmp || !newEmpName.trim()}
+                      style={{
+                        padding: "6px 12px",
+                        borderRadius: "5px",
+                        border: "none",
+                        background: newEmpName.trim() ? "#312e81" : "#94a3b8",
+                        color: "#ffffff",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        cursor: newEmpName.trim() && !addingEmp ? "pointer" : "not-allowed",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "6px",
+                      }}
+                    >
+                      {addingEmp && <Spinner size={12} color="#ffffff" />}
+                      <span>Add employee</span>
+                    </button>
+                  </form>
+                )}
+              </>
             )}
           </div>
 
@@ -3195,22 +3371,20 @@ export default function BudgetView({
               overflow: "hidden",
             }}
           >
-            {/* Collapsible Header */}
+            {/* Section Header */}
             <div
               style={{
                 display: "flex",
                 justifyContent: "space-between",
                 alignItems: "center",
+                flexWrap: "wrap",
+                gap: "10px",
                 padding: "12px 18px",
                 background: "#f8fafc",
-                borderBottom: contractorsOpen ? "1px solid #e2e8f0" : "none",
-                cursor: "pointer",
-                userSelect: "none",
+                borderBottom: "1px solid #e2e8f0",
               }}
-              onClick={() => setContractorsOpen((prev) => !prev)}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "14px", color: "#64748b" }}>{contractorsOpen ? "▼" : "▶"}</span>
                 <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
                   Contractors & subcontractors
                 </h3>
@@ -3240,7 +3414,6 @@ export default function BudgetView({
                     fontSize: "12px",
                     marginLeft: "8px",
                   }}
-                  onClick={(e) => e.stopPropagation()}
                 >
                   <span style={{ fontWeight: 600, color: "#7e22ce" }}>Making up CoS target{isSysAdmin ? " (B142)" : ""}:</span>
                   {savingKey === "142_1" ? (
@@ -3347,10 +3520,7 @@ export default function BudgetView({
                 </div>
               </div>
 
-              <div
-                style={{ display: "flex", alignItems: "center", gap: "12px" }}
-                onClick={(e) => e.stopPropagation()}
-              >
+              <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
                 <DeferredSearchInput
                   type="text"
                   placeholder="Search contractors..."
@@ -3368,87 +3538,63 @@ export default function BudgetView({
                     width: "160px",
                   }}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowEmptyContractors((prev) => !prev)}
-                  style={{
-                    padding: "4px 10px",
-                    borderRadius: "4px",
-                    border: "1px solid #cbd5e1",
-                    background: showEmptyContractors ? "#e0e7ff" : "#ffffff",
-                    color: showEmptyContractors ? "#3730a3" : "#475569",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  {showEmptyContractors ? "Hide empty rows" : "Show all empty rows"}
-                </button>
               </div>
             </div>
 
             {/* Content Table */}
-            {contractorsOpen && (
-              <div style={{ overflowX: "auto" }}>
-                <table
-                  style={{
-                    width: "100%",
-                    borderCollapse: "collapse",
-                    fontSize: "12px",
-                    fontFamily: "var(--font-pulse-sans)",
-                  }}
-                >
-                  <thead>
-                    <tr style={{ background: "#0e7490", color: "#ffffff" }}>
-                      {isSysAdmin && <th style={{ padding: "8px 6px", width: "42px", textAlign: "center" }}>Row</th>}
-                      <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "240px" }}>Contractor name</th>
-                      <th style={{ padding: "8px 6px", textAlign: "center", width: "70px" }}>Del %</th>
-                      {fyCols.map((cIdx) => (
-                        <th
-                          key={cIdx}
-                          style={{
-                            padding: "8px 6px",
-                            textAlign: "right",
-                            minWidth: "75px",
-                            borderLeft: "1px solid #155e75",
-                          }}
-                        >
-                          {row0[cIdx]?.v || `M${cIdx}`}
-                        </th>
-                      ))}
+            <div style={{ overflowX: "auto" }}>
+              <table
+                style={{
+                  width: "100%",
+                  borderCollapse: "collapse",
+                  fontSize: "12px",
+                  fontFamily: "var(--font-pulse-sans)",
+                }}
+              >
+                <thead>
+                  <tr style={{ background: "#0e7490", color: "#ffffff" }}>
+                    <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "240px" }}>Contractor name</th>
+                    <th style={{ padding: "8px 6px", textAlign: "center", width: "70px" }}>Del %</th>
+                    {fyCols.map((cIdx) => (
                       <th
+                        key={cIdx}
                         style={{
-                          padding: "8px 8px",
+                          padding: "8px 6px",
                           textAlign: "right",
-                          minWidth: "85px",
-                          background: "#164e63",
+                          minWidth: "75px",
                           borderLeft: "1px solid #155e75",
                         }}
                       >
-                        Total
+                        {row0[cIdx]?.v || `M${cIdx}`}
                       </th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredContractorRows.map(({ sheetRow, row, hasContent }) => {
-                      const name = row[0]?.v || "";
-                      const delPct = row[4]?.v || "";
+                    ))}
+                    <th
+                      style={{
+                        padding: "8px 8px",
+                        textAlign: "right",
+                        minWidth: "85px",
+                        background: "#164e63",
+                        borderLeft: "1px solid #155e75",
+                      }}
+                    >
+                      Total
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredContractorRows.map(({ sheetRow, row, hasContent }) => {
+                    const name = row[0]?.v || "";
+                    const delPct = row[4]?.v || "";
 
-                      return (
-                        <tr
-                          key={sheetRow}
-                          style={{
-                            borderBottom: "1px solid #f1f5f9",
-                            background: hasContent ? "#ffffff" : "#fafafa",
-                          }}
-                        >
-                          {isSysAdmin && (
-                            <td style={{ padding: "5px 4px", textAlign: "center", color: "#94a3b8", background: "#f8fafc" }}>
-                              {sheetRow}
-                            </td>
-                          )}
-
-                          {/* Contractor Name */}
+                    return (
+                      <tr
+                        key={sheetRow}
+                        style={{
+                          borderBottom: "1px solid #f1f5f9",
+                          background: hasContent ? "#ffffff" : "#fafafa",
+                        }}
+                      >
+                        {/* Contractor Name */}
                           <EditableGridCell
                             sheetRow={sheetRow}
                             colIdx={0}
@@ -3520,11 +3666,6 @@ export default function BudgetView({
                     {/* ── Making up CoS Row (Row 142) ── */}
                     {matrix[141] && (
                       <tr style={{ background: "#faf5ff", borderTop: "2px solid #e9d5ff", fontWeight: 600 }}>
-                        {isSysAdmin && (
-                          <td style={{ padding: "6px 4px", textAlign: "center", color: "#7e22ce", background: "#f3e8ff" }}>
-                            142
-                          </td>
-                        )}
                         <td style={{ padding: "6px 10px", color: "#7e22ce" }}>
                           <span>{matrix[141][0]?.v || "Making up CoS"}</span>
                           <span
@@ -3578,7 +3719,80 @@ export default function BudgetView({
                   </tbody>
                 </table>
               </div>
-            )}
+
+              {/* Inline Add Contractor Bar */}
+              {isAdmin && (
+                <form
+                  onSubmit={handleAddContractor}
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: "10px",
+                    padding: "10px 18px",
+                    background: "#f8fafc",
+                    borderTop: "1px solid #e2e8f0",
+                  }}
+                >
+                  <span style={{ fontSize: "12px", fontWeight: 700, color: "#0e7490" }}>
+                    Add contractor:
+                  </span>
+                  <input
+                    type="text"
+                    value={newContractorName}
+                    onChange={(e) => setNewContractorName(e.target.value)}
+                    placeholder="Contractor name..."
+                    maxLength={150}
+                    style={{
+                      padding: "5px 9px",
+                      borderRadius: "5px",
+                      border: "1px solid #cbd5e1",
+                      fontSize: "12.5px",
+                      minWidth: "200px",
+                      background: "#ffffff",
+                    }}
+                  />
+                  <label style={{ display: "inline-flex", alignItems: "center", gap: "5px", fontSize: "12px", color: "#475569" }}>
+                    <span>Delivery %:</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={100}
+                      value={newContractorDelPct}
+                      onChange={(e) => setNewContractorDelPct(e.target.value)}
+                      style={{
+                        width: "64px",
+                        padding: "5px 6px",
+                        borderRadius: "5px",
+                        border: "1px solid #cbd5e1",
+                        fontSize: "12.5px",
+                        textAlign: "right",
+                        background: "#ffffff",
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    disabled={addingContractor || !newContractorName.trim()}
+                    style={{
+                      padding: "6px 12px",
+                      borderRadius: "5px",
+                      border: "none",
+                      background: newContractorName.trim() ? "#0e7490" : "#94a3b8",
+                      color: "#ffffff",
+                      fontSize: "12px",
+                      fontWeight: 600,
+                      cursor: newContractorName.trim() && !addingContractor ? "pointer" : "not-allowed",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    {addingContractor && <Spinner size={12} color="#ffffff" />}
+                    <span>Add contractor</span>
+                  </button>
+                </form>
+              )}
           </div>
 
           {/* ═════════════════════════════════════════════════════════════════ */}
@@ -3593,7 +3807,7 @@ export default function BudgetView({
               overflow: "hidden",
             }}
           >
-            {/* Collapsible Header */}
+            {/* Section Header */}
             <div
               style={{
                 display: "flex",
@@ -3603,14 +3817,10 @@ export default function BudgetView({
                 gap: "10px",
                 padding: "12px 18px",
                 background: "#f8fafc",
-                borderBottom: expensesOpen ? "1px solid #e2e8f0" : "none",
-                cursor: "pointer",
-                userSelect: "none",
+                borderBottom: "1px solid #e2e8f0",
               }}
-              onClick={() => setExpensesOpen((prev) => !prev)}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                <span style={{ fontSize: "14px", color: "#64748b" }}>{expensesOpen ? "▼" : "▶"}</span>
                 <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700, color: "#1e293b" }}>
                   Other expenses
                 </h3>
@@ -3626,17 +3836,9 @@ export default function BudgetView({
                 >
                   {activeExpenseCount} active
                 </span>
-                {isSysAdmin && (
-                  <span style={{ fontSize: "12px", color: "#64748b" }}>
-                    · Master Sheet Budget rows 149–251
-                  </span>
-                )}
               </div>
 
-              <div
-                style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}
-                onClick={(e) => e.stopPropagation()}
-              >
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 {/* Delivery / Non-delivery grouping filter */}
                 <div style={{ display: "inline-flex", background: "#e2e8f0", padding: "2px", borderRadius: "6px", gap: "2px" }}>
                   {[
@@ -3715,16 +3917,7 @@ export default function BudgetView({
 
                     <button
                       type="button"
-                      onClick={() =>
-                        setCopyExpensesModalState({
-                          isOpen: true,
-                          initialSourceMode: "month",
-                          initialSourceFyIdx: selectedFyIdx,
-                          initialSourceMonthIdx: 0,
-                          initialTargetFyIdx: selectedFyIdx,
-                          initialTargetMonthIndices: null,
-                        })
-                      }
+                      onClick={() => setPullCurrentExpensesOpen(true)}
                       style={{
                         padding: "4px 9px",
                         borderRadius: "4px",
@@ -3736,24 +3929,7 @@ export default function BudgetView({
                         cursor: "pointer",
                       }}
                     >
-                      Copy expenses
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => setPullCurrentExpensesOpen(true)}
-                      style={{
-                        padding: "4px 9px",
-                        borderRadius: "4px",
-                        border: "1px solid #cbd5e1",
-                        background: "#ffffff",
-                        color: "#1e293b",
-                        fontSize: "12px",
-                        fontWeight: 600,
-                        cursor: "pointer",
-                      }}
-                    >
-                      Pull current expenses
+                      Copy from actual expenses
                     </button>
 
                     <button
@@ -3792,26 +3968,10 @@ export default function BudgetView({
                     width: "150px",
                   }}
                 />
-                <button
-                  type="button"
-                  onClick={() => setShowEmptyExpenses((prev) => !prev)}
-                  style={{
-                    padding: "4px 10px",
-                    borderRadius: "4px",
-                    border: "1px solid #cbd5e1",
-                    background: showEmptyExpenses ? "#e0e7ff" : "#ffffff",
-                    color: showEmptyExpenses ? "#3730a3" : "#475569",
-                    fontSize: "12px",
-                    fontWeight: 600,
-                    cursor: "pointer",
-                  }}
-                >
-                  {showEmptyExpenses ? "Hide empty rows" : "Show all empty rows"}
-                </button>
               </div>
             </div>
 
-            {expensesOpen && copiedExpColumn && (
+            {copiedExpColumn && (
               <div
                 style={{
                   padding: "7px 18px",
@@ -3838,21 +3998,18 @@ export default function BudgetView({
             )}
 
             {/* Content Table */}
-            {expensesOpen && (
-              <>
-                <div style={{ overflowX: "auto" }}>
-                  <table
-                    style={{
-                      width: "100%",
-                      borderCollapse: "collapse",
-                      fontSize: "12px",
-                      fontFamily: "var(--font-pulse-sans)",
-                    }}
-                  >
-                    <thead>
-                      <tr style={{ background: "#334155", color: "#ffffff" }}>
-                        {isSysAdmin && <th style={{ padding: "8px 6px", width: "42px", textAlign: "center" }}>Row</th>}
-                        <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "240px" }}>Expense category</th>
+            <div style={{ overflowX: "auto" }}>
+              <table
+                style={{
+                  width: "100%",
+                  borderCollapse: "collapse",
+                  fontSize: "12px",
+                  fontFamily: "var(--font-pulse-sans)",
+                }}
+              >
+                <thead>
+                  <tr style={{ background: "#334155", color: "#ffffff" }}>
+                    <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "240px" }}>Expense category</th>
                         <th style={{ padding: "8px 6px", textAlign: "center", width: "70px" }}>Del %</th>
                         {fyCols.map((cIdx, mIdx) => {
                           const mLbl = row0[cIdx]?.v || `M${mIdx + 1}`;
@@ -3917,12 +4074,6 @@ export default function BudgetView({
                               background: hasContent ? "#ffffff" : "#fafafa",
                             }}
                           >
-                            {isSysAdmin && (
-                              <td style={{ padding: "5px 4px", textAlign: "center", color: "#94a3b8", background: "#f8fafc" }}>
-                                {sheetRow}
-                              </td>
-                            )}
-
                             {/* Expense Name */}
                             <EditableGridCell
                               sheetRow={sheetRow}
@@ -4146,8 +4297,6 @@ export default function BudgetView({
                     </button>
                   </form>
                 )}
-              </>
-            )}
           </div>
         </div>
       )}
@@ -4459,23 +4608,6 @@ export default function BudgetView({
           >
             Fill right to end of {activeFyLabel}
           </button>
-          <button
-            type="button"
-            onClick={() => {
-              setCopyExpensesModalState({
-                isOpen: true,
-                initialSourceMode: "month",
-                initialSourceFyIdx: expColMenu.fyIdx,
-                initialSourceMonthIdx: expColMenu.monthIdx,
-                initialTargetFyIdx: expColMenu.fyIdx,
-                initialTargetMonthIndices: null,
-              });
-              setExpColMenu(null);
-            }}
-            style={{ width: "100%", textAlign: "left", padding: "7px 12px", background: "none", border: "none", cursor: "pointer", color: "#1e293b", borderTop: "1px solid #f1f5f9" }}
-          >
-            Copy to other months...
-          </button>
         </div>
       )}
 
@@ -4599,7 +4731,6 @@ export default function BudgetView({
             selectedFyIdx={selectedFyIdx}
             activeFyLabel={activeFyLabel}
             formatMoney2={formatMoney2}
-            isSysAdmin={isSysAdmin}
             onApplied={(data) =>
               handleServerPayloadApplied(
                 data,
@@ -4619,29 +4750,94 @@ export default function BudgetView({
             formatMoney2={formatMoney2}
             onSaved={(data) => handleServerPayloadApplied(data, "Saved planned salary increase rules")}
           />
+
+          {deleteEmpPrompt && (
+            <div
+              onClick={() => !deletingEmp && setDeleteEmpPrompt(null)}
+              style={{
+                position: "fixed",
+                inset: 0,
+                background: "rgba(15, 23, 42, 0.55)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                zIndex: 9999,
+                padding: "16px",
+              }}
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                style={{
+                  background: "#ffffff",
+                  borderRadius: "10px",
+                  boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
+                  width: "100%",
+                  maxWidth: "420px",
+                  overflow: "hidden",
+                  border: "1px solid #cbd5e1",
+                }}
+              >
+                <div style={{ padding: "14px 20px", background: "#991b1b", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                  <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+                    Remove employee from budget
+                  </h3>
+                  <button
+                    type="button"
+                    disabled={deletingEmp}
+                    onClick={() => setDeleteEmpPrompt(null)}
+                    style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+                  >
+                    ✕
+                  </button>
+                </div>
+                <div style={{ padding: "18px 20px", fontSize: "13px", color: "#334155", lineHeight: 1.5 }}>
+                  Are you sure you want to remove <strong>{deleteEmpPrompt.name}</strong> from the budget? This will recalculate staff costs, profit, and any linked salary increase rules.
+                </div>
+                <div style={{ padding: "12px 20px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+                  <button
+                    type="button"
+                    disabled={deletingEmp}
+                    onClick={() => setDeleteEmpPrompt(null)}
+                    style={{
+                      padding: "7px 14px",
+                      borderRadius: "6px",
+                      border: "1px solid #cbd5e1",
+                      background: "#ffffff",
+                      color: "#334155",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingEmp}
+                    onClick={handleConfirmDeleteEmployee}
+                    style={{
+                      padding: "7px 16px",
+                      borderRadius: "6px",
+                      border: "none",
+                      background: "#dc2626",
+                      color: "#ffffff",
+                      fontSize: "13px",
+                      fontWeight: 600,
+                      cursor: deletingEmp ? "wait" : "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "6px",
+                    }}
+                  >
+                    {deletingEmp && <Spinner size={13} color="#ffffff" />}
+                    <span>Remove employee</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </>
       )}
-
-      <BudgetCopyExpensesModal
-        isOpen={copyExpensesModalState.isOpen}
-        onClose={() => setCopyExpensesModalState((prev) => ({ ...prev, isOpen: false }))}
-        matrix={matrix}
-        fyConfigs={fyConfigs}
-        row0={row0}
-        selectedFyIdx={selectedFyIdx}
-        initialSourceMode={copyExpensesModalState.initialSourceMode}
-        initialSourceFyIdx={copyExpensesModalState.initialSourceFyIdx}
-        initialSourceMonthIdx={copyExpensesModalState.initialSourceMonthIdx}
-        initialTargetFyIdx={copyExpensesModalState.initialTargetFyIdx}
-        initialTargetMonthIndices={copyExpensesModalState.initialTargetMonthIndices}
-        formatMoney={formatMoney}
-        onApplyCopy={(plan, summaryLabel, switchToFyIdx) => {
-          applyExpenseChangesWithHistory(plan.changes, summaryLabel);
-          if (switchToFyIdx !== null && switchToFyIdx !== undefined) {
-            setSelectedFyIdx(switchToFyIdx);
-          }
-        }}
-      />
 
       <PullCurrentExpensesModal
         isOpen={pullCurrentExpensesOpen}
@@ -4912,5 +5108,109 @@ function EditableGridCell({
         />
       )}
     </td>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SALARY DATE CELL (DISPLAYS CLEAN "No end date" / "Set date" BADGE WHEN BLANK)
+// ─────────────────────────────────────────────────────────────────────────────
+function BudgetDateCell({ value = "", emptyLabel = "No end date", onCommit, isAdmin = false }) {
+  const [picking, setPicking] = useState(false);
+  const pickerWrapperRef = useRef(null);
+
+  if (!isAdmin) {
+    return (
+      <span style={{ color: value ? "#1e293b" : "#94a3b8", fontSize: "12px" }}>
+        {value || emptyLabel}
+      </span>
+    );
+  }
+
+  if (value || picking) {
+    return (
+      <div
+        ref={pickerWrapperRef}
+        style={{ display: "inline-flex", alignItems: "center", gap: "3px" }}
+      >
+        <DateInput
+          value={value}
+          outputFormat="sheet"
+          autoFocus={picking && !value}
+          onChange={(e, formatted) => {
+            const nextVal = formatted || e?.target?.value || "";
+            setPicking(false);
+            onCommit?.(nextVal);
+          }}
+          onBlur={() => {
+            setTimeout(() => setPicking(false), 120);
+          }}
+          style={{
+            width: "104px",
+            padding: "3px 5px",
+            fontSize: "11.5px",
+            border: "1px solid #cbd5e1",
+            borderRadius: "4px",
+            background: "#ffffff",
+            textAlign: "center",
+            boxSizing: "border-box",
+          }}
+        />
+        {value && (
+          <button
+            type="button"
+            title={`Clear (${emptyLabel.toLowerCase()})`}
+            onClick={() => {
+              setPicking(false);
+              onCommit?.("");
+            }}
+            style={{
+              background: "none",
+              border: "none",
+              color: "#94a3b8",
+              cursor: "pointer",
+              padding: "0 2px",
+              fontSize: "12px",
+              lineHeight: 1,
+            }}
+          >
+            ×
+          </button>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        setPicking(true);
+        setTimeout(() => {
+          const inp = pickerWrapperRef.current?.querySelector('input[type="date"]');
+          if (inp) {
+            inp.focus();
+            try {
+              if (typeof inp.showPicker === "function") inp.showPicker();
+            } catch { }
+          }
+        }, 20);
+      }}
+      title="Click to select a date"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        padding: "3px 8px",
+        borderRadius: "4px",
+        border: "1px dashed #cbd5e1",
+        background: "#f8fafc",
+        color: "#94a3b8",
+        fontSize: "11.5px",
+        cursor: "pointer",
+        minWidth: "92px",
+      }}
+    >
+      {emptyLabel}
+    </button>
   );
 }

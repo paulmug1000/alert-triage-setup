@@ -2744,11 +2744,39 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
   // SECTION J: BOOKINGS & PIPELINE BY SOURCE × MONTH (FROM CONFCALCS & PIPECALCS)
   // ============================================================================
   {
+    const NO_LEAD_SOURCE_LABEL = "No lead source captured";
+    const NO_LEAD_SOURCE_KEY = "__no_lead_source_captured__";
+    const PROTOTYPE_LEAD_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
     // Extract 41 lead sources from KeyInfo!G32:G72 (col 7, rows 32..72)
     const rawSources = [];
     for (let r1 = 32; r1 <= 72; r1++) {
       const s = String(getCell(keyInfoGrid, r1, 7) || "").trim();
       rawSources.push(s);
+    }
+
+    const configuredFullLower = new Set();
+    const shortLabelCounts = new Map();
+    const uniqueShortToFullLower = new Map();
+    for (const fullSrc of rawSources) {
+      if (!fullSrc) continue;
+      const fullLower = fullSrc.toLowerCase();
+      if (PROTOTYPE_LEAD_KEYS.has(fullLower)) continue;
+      configuredFullLower.add(fullLower);
+      const shortLbl = (fullSrc.length > 6 ? fullSrc.slice(6).trim() || fullSrc.slice(6) : fullSrc).trim();
+      const shortLower = shortLbl.toLowerCase();
+      if (!shortLower || PROTOTYPE_LEAD_KEYS.has(shortLower)) continue;
+      shortLabelCounts.set(shortLower, (shortLabelCounts.get(shortLower) || 0) + 1);
+    }
+    for (const fullSrc of rawSources) {
+      if (!fullSrc) continue;
+      const fullLower = fullSrc.toLowerCase();
+      if (PROTOTYPE_LEAD_KEYS.has(fullLower)) continue;
+      const shortLbl = (fullSrc.length > 6 ? fullSrc.slice(6).trim() || fullSrc.slice(6) : fullSrc).trim();
+      const shortLower = shortLbl.toLowerCase();
+      if (shortLower && shortLabelCounts.get(shortLower) === 1 && !uniqueShortToFullLower.has(shortLower)) {
+        uniqueShortToFullLower.set(shortLower, fullLower);
+      }
     }
 
     const computeSourceMatrixFor12Months = (leadCol, datesVals) => {
@@ -2773,7 +2801,7 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       const rowCount = Math.max(leadCol.length, datesVals.length);
       for (let r0 = 1; r0 < rowCount; r0++) {
         const src = String(leadCol[r0]?.[0] || "").trim();
-        if (!src) continue;
+        const srcLower = src.toLowerCase();
         const dv = datesVals[r0] || [];
         const hkStart = toSerialVal(dv[0], false); // Col HK: Start of month serial
         const hlEnd = toSerialVal(dv[1], true);    // Col HL: End of month serial
@@ -2781,7 +2809,16 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
         const hnRev = parseNumber(dv[3]); // Col HN: Revenue
         const amount = isIncomeMode ? hmInc : hnRev;
         if (!Number.isFinite(hkStart) || !Number.isFinite(hlEnd) || amount === 0) continue;
-        records.push({ srcLower: src.toLowerCase(), hkStart, hlEnd, amount });
+
+        let resolvedKey = NO_LEAD_SOURCE_KEY;
+        if (srcLower && !PROTOTYPE_LEAD_KEYS.has(srcLower)) {
+          if (configuredFullLower.has(srcLower)) {
+            resolvedKey = srcLower;
+          } else if (uniqueShortToFullLower.has(srcLower)) {
+            resolvedKey = uniqueShortToFullLower.get(srcLower);
+          }
+        }
+        records.push({ srcLower: resolvedKey, hkStart, hlEnd, amount });
       }
 
       // Compute 41 sources × 12 months exactly matching Calcs SUMIFS (case-insensitive):
@@ -2805,7 +2842,26 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
         return { fullSrc, shortLabel, values12, total12, total6, total3, total1 };
       });
 
-      return { monthBounds, sourceRows };
+      const noLeadValues12 = monthBounds.map((mb) => {
+        let sum = 0;
+        for (const rec of records) {
+          if (rec.srcLower === NO_LEAD_SOURCE_KEY && rec.hlEnd >= mb.startSerial && rec.hkStart <= mb.endSerial) {
+            sum += rec.amount;
+          }
+        }
+        return sum;
+      });
+      const noLeadSourceRow = {
+        fullSrc: "",
+        shortLabel: NO_LEAD_SOURCE_LABEL,
+        values12: noLeadValues12,
+        total12: noLeadValues12.reduce((a, b) => a + b, 0),
+        total6: noLeadValues12.slice(6).reduce((a, b) => a + b, 0),
+        total3: noLeadValues12.slice(9).reduce((a, b) => a + b, 0),
+        total1: noLeadValues12[11] || 0,
+      };
+
+      return { monthBounds, sourceRows, noLeadSourceRow };
     };
 
     const populateBookingsOrPipelineSection = ({
@@ -2817,7 +2873,8 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       subFilterHeaderRow1,// 2057 for Bookings, 2363 for Pipeline
       summaryRows,        // { r12: [952, 954], r6: [983, 985], r3: [1014, 1016], r1: [1045, 1047], summaryCol2: 3 or 4 }
     }) => {
-      const { monthBounds, sourceRows } = computeSourceMatrixFor12Months(leadCol, datesVals);
+      const { monthBounds, sourceRows, noLeadSourceRow } = computeSourceMatrixFor12Months(leadCol, datesVals);
+      const allSourceRows = [...sourceRows, noLeadSourceRow];
 
       // 1. Headers for 12m raw & filter tables
       for (let m = 0; m < 12; m++) {
@@ -2827,17 +2884,30 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       setCell(rawStartRow1, 14, "TOTAL");
       setCell(filter12HeaderRow1, 14, "TOTAL");
 
-      // 2. Populate raw 41 rows
-      const monthTotals12 = new Array(12).fill(0);
+      // 2. Populate raw 41 rows (placing "No lead source captured" in the last blank slot if > 0)
+      const rawTableRows = [...sourceRows];
+      if (noLeadSourceRow.total12 > 0) {
+        for (let i = rawTableRows.length - 1; i >= 0; i--) {
+          if (!rawTableRows[i]?.shortLabel) {
+            rawTableRows[i] = noLeadSourceRow;
+            break;
+          }
+        }
+      }
       for (let i = 0; i < 41; i++) {
         const r1 = rawStartRow1 + 1 + i;
-        const sr = sourceRows[i];
+        const sr = rawTableRows[i];
         setCell(r1, 1, sr.shortLabel);
         for (let m = 0; m < 12; m++) {
           setCell(r1, 2 + m, sr.values12[m]);
-          monthTotals12[m] += sr.values12[m];
         }
         setCell(r1, 14, sr.total12);
+      }
+      const monthTotals12 = new Array(12).fill(0);
+      for (const sr of allSourceRows) {
+        for (let m = 0; m < 12; m++) {
+          monthTotals12[m] += sr.values12[m];
+        }
       }
       const grandTotal12 = monthTotals12.reduce((a, b) => a + b, 0);
       const rawTotRow1 = rawStartRow1 + 42;
@@ -2846,7 +2916,7 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       setCell(rawTotRow1, 14, grandTotal12);
 
       // 3. Populate filtered 12m table (rows filter12HeaderRow1 + 1 .. + 41, total at + 42)
-      const active12 = sourceRows.filter((sr) => sr.shortLabel && sr.total12 > 0);
+      const active12 = allSourceRows.filter((sr) => sr.shortLabel && sr.total12 > 0).slice(0, 41);
       for (let i = 0; i < 41; i++) {
         const r1 = filter12HeaderRow1 + 1 + i;
         if (i < active12.length) {
@@ -2871,9 +2941,9 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
       setCell(subFilterHeaderRow1, 17, monthBounds[11].label);
       setCell(subFilterHeaderRow1, 18, "TOTAL");
 
-      const active6 = sourceRows.filter((sr) => sr.shortLabel && sr.total6 > 0);
-      const active3 = sourceRows.filter((sr) => sr.shortLabel && sr.total3 > 0);
-      const active1 = sourceRows.filter((sr) => sr.shortLabel && sr.total1 > 0);
+      const active6 = allSourceRows.filter((sr) => sr.shortLabel && sr.total6 > 0).slice(0, 41);
+      const active3 = allSourceRows.filter((sr) => sr.shortLabel && sr.total3 > 0).slice(0, 41);
+      const active1 = allSourceRows.filter((sr) => sr.shortLabel && sr.total1 > 0).slice(0, 41);
 
       for (let i = 0; i < 41; i++) {
         const r1 = subFilterHeaderRow1 + 1 + i;

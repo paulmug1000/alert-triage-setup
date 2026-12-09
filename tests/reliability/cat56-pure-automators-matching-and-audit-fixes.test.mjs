@@ -333,7 +333,7 @@ function makeHarness(fixture, { sheetBridgeMode = "off", seedsOverride = null, t
       inv_comp_controls: { headerRows: seeds.invComp.slice(0, 5) },
       jnl_headers: seeds.jnlHeaders,
       jnl_app_list_meta: { headerRows: seeds.jnlAppRows.slice(0, 3), dashHeaderRows: seeds.dirDashRows },
-      dir_comp_controls: { headerRows: seeds.dirComp.slice(0, 5) },
+      dir_comp_controls: { headerRows: seeds.dirComp },
       crm_raw_headers: seeds.crmRawHeaders,
       crm_list_config: { headerRows: seeds.crmList.slice(0, 3) },
       crm_comp_controls: { headerRows: seeds.crmComp.slice(0, 5) },
@@ -646,7 +646,6 @@ test("I2. VAT-bearing Create new job uses Total Excl VAT (base[3]) not Gross (ba
 
   const harness = makeHarness(fixture, {
     seedsOverride: seeds,
-    syncConfigPatch: { inv_headers: NATIVE_INVOICE_DEFAULT_HEADERS },
   });
   const tkiRow = harness.supabase.__getRows("tenant_key_info")[0];
   await harness.supabase
@@ -681,7 +680,27 @@ test("I2. VAT-bearing Create new job uses Total Excl VAT (base[3]) not Gross (ba
   assert.equal(createdJob.end_date, "31-Dec-26");
 
   // Part-paid with NATIVE_INVOICE_DEFAULT_HEADERS (no Payments col, uses Amount Paid / Amount Due)
-  // Note: INV-VAT-1 raw_row above has 17 cols (invAppRows indices). Now switch to NATIVE_INVOICE_DEFAULT_HEADERS row shape!
+  // Reset slots to single Sent slot, switch inv_headers inside tenant_key_info.connector_state + 19-col raw_row
+  const existingPpSlots = harness.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === createdJob.id);
+  for (const extraSlot of existingPpSlots.slice(1)) {
+    await harness.supabase.from("pulse_job_invoices").delete().eq("id", extraSlot.id);
+  }
+  await harness.supabase
+    .from("pulse_job_invoices")
+    .update({ amount: 1000, status: "Sent", days_to_pay: 15, row_offset: 0, slot_index: 0, slot_order: 0 })
+    .eq("id", existingPpSlots[0].id);
+
+  const curTkiForPp = harness.supabase.__getRows("tenant_key_info")[0];
+  await harness.supabase
+    .from("tenant_key_info")
+    .update({
+      connector_state: {
+        ...(curTkiForPp.connector_state || {}),
+        inv_headers: NATIVE_INVOICE_DEFAULT_HEADERS,
+      },
+    })
+    .eq("client_id", fixture.clientId);
+  invalidateTenantKeyInfoCache(fixture.clientId);
   await harness.supabase.from("accounting_invoices").update({
     raw_row: [
       "xero-vat-1", "Acme VAT Co", "INV-VAT-1", "Retainer Dec", "ACCREC",
@@ -748,7 +767,7 @@ test("I2. VAT-bearing Create new job uses Total Excl VAT (base[3]) not Gross (ba
     customer_name: "Quarterly Client",
     job_name: "Q-Retainer",
     project_code: "QRET",
-    job_type: "Fixed Retainer",
+    job_type: "Quarterly retainer",
     vat_applicable: "No",
     revenue: 1000,
     direct_costs: 0,
@@ -867,6 +886,32 @@ test("E1. DirComp col 55 fallback, FALSE string tick, Fixed Retainer distinct sl
     direct_costs: 1000,
     metadata: { sourceRowOffset: idx + 1 },
   }));
+  fixture.tables.pulse_job_invoices = [0, 1].map((idx) => ({
+    id: makeSyntheticUuid(7305 + idx),
+    client_id: fixture.clientId,
+    client_name: fixture.clientName,
+    job_id: retJobId,
+    retainer_period_id: makeSyntheticUuid(7301 + idx),
+    accounting_invoice_id: null,
+    row_offset: idx + 1,
+    slot_index: 0,
+    slot_order: 0,
+    amount: 5000,
+    invoice_ref: "",
+    send_date: idx === 0 ? "15-Nov-26" : "15-Dec-26",
+    days_to_pay: 30,
+    status: "",
+    of_which_recharged: 0,
+    cost_month: "",
+    description: "",
+    is_placeholder: true,
+    raw_cells: [5000, "", idx === 0 ? "15-Nov-26" : "15-Dec-26", 30, "", 0, ""],
+    custom_formulas: {},
+    cell_notes: {},
+    field_formulas: {},
+    field_notes: {},
+    semantic_formulas: {},
+  }));
   fixture.tables.pulse_job_expenses = [];
   fixture.tables.accounting_direct_costs = [
     {
@@ -966,7 +1011,20 @@ test("E1. DirComp col 55 fallback, FALSE string tick, Fixed Retainer distinct sl
     "String 'FALSE' row must NOT be pushed"
   );
 
-  // 3. runPureExpenseSequenceDirect with skipPull:false & no OAuth token surfaces pull error instead of silent success
+  // 3. runPureExpenseSequenceDirect with skipPull:false, contractor_categories configured & no OAuth token surfaces pull error instead of silent success
+  const curTkiExp = harness.supabase.__getRows("tenant_key_info")[0];
+  await harness.supabase
+    .from("tenant_key_info")
+    .update({
+      accounting_tool: "Xero",
+      contractor_categories: ["320 - Contractors"],
+      connector_state: {
+        ...(curTkiExp.connector_state || {}),
+        script_properties: {},
+      },
+    })
+    .eq("client_id", fixture.clientId);
+  invalidateTenantKeyInfoCache(fixture.clientId);
   const pullFailRes = await runPureExpenseSequenceDirect(ctx, {
     dryRun: true,
     skipPull: false,
@@ -1012,6 +1070,51 @@ test("C1. CRM applies JobCosting semantic formulas, lowercase InstantConfirmed c
       field_notes: {},
       semantic_formulas: {},
     },
+    {
+      id: makeSyntheticUuid(7404),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      tab_type: "pipeline",
+      retainer_series_id: null,
+      retainer_period_ym: "",
+      sort_order: 3,
+      sheet_row_num: 3,
+      sheet_child_row_count: 0,
+      customer_name: "Var Ret Co",
+      job_name: "Var Ret Deal",
+      project_code: "vr-mixed-2",
+      job_type: "Retainer",
+      product_line: "Advisory",
+      vat_applicable: "Yes",
+      revenue: 2000,
+      direct_costs: 500,
+      start_date: "1-Dec-26",
+      end_date: "31-Dec-26",
+      likelihood_pct: 1,
+      copied_to_confirmed: "No",
+      uneven_split: "[VarRetainer] VarRetSeries | BaseRev: 2000 | BaseDC: 500 | Day: 15 | End: 31-Dec-50",
+      raw_scalars: {
+        0: "Var Ret Co",
+        1: "Var Ret Deal",
+        2: "vr-mixed-2",
+        30: "[VarRetainer] VarRetSeries | BaseRev: 2000 | BaseDC: 500 | Day: 15 | End: 31-Dec-50",
+        32: 2000,
+        33: 500,
+        34: "Yes",
+        35: "Retainer",
+        36: "Advisory",
+        37: "1-Dec-26",
+        38: "31-Dec-26",
+        39: 1,
+        107: "No",
+      },
+      extra_fields: {},
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+      semantic_formulas: {},
+    },
   ];
   fixture.tables.pulse_job_invoices = [
     {
@@ -1029,6 +1132,27 @@ test("C1. CRM applies JobCosting semantic formulas, lowercase InstantConfirmed c
       status: "",
       is_placeholder: true,
       raw_cells: [4800, "", "1-Dec-26", 30, "", 0, ""],
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+      semantic_formulas: {},
+    },
+    {
+      id: makeSyntheticUuid(7405),
+      client_id: fixture.clientId,
+      client_name: fixture.clientName,
+      job_id: makeSyntheticUuid(7404),
+      row_offset: 0,
+      slot_index: 0,
+      slot_order: 0,
+      amount: 2000,
+      invoice_ref: "9901",
+      send_date: "15-Dec-26",
+      days_to_pay: 15,
+      status: "Sent",
+      is_placeholder: false,
+      raw_cells: [2000, "9901", "15-Dec-26", 15, "Sent", 0, ""],
       custom_formulas: {},
       cell_notes: {},
       field_formulas: {},
@@ -1064,20 +1188,20 @@ test("C1. CRM applies JobCosting semantic formulas, lowercase InstantConfirmed c
       client_name: fixture.clientName,
       project_code: "vr-mixed-2",
       company_name: "Var Ret Co",
-      deal_name: "Var Ret Deal [VarRetainer: £2000pm, £500 DC, NoEnd]",
+      deal_name: "Var Ret Deal",
       revenue: 2000,
       direct_costs: 500,
       start_date: "2026-12-01",
       end_date: "2026-12-31",
       likelihood: 1,
       status: "Won",
-      deal_type: "Fixed Retainer",
+      deal_type: "Retainer",
       lead_source: "Direct",
       date_added: "2026-11-20",
       product_line: "Advisory",
       sheet_row_num: 3,
       sort_order: 3,
-      raw_row: ["Var Ret Co", "Var Ret Deal [VarRetainer: £2000pm, £500 DC, NoEnd]", "vr-mixed-2", 2000, 500, "2026-12-01", "2026-12-31", 1, "Won", "Fixed Retainer", "Direct", "2026-11-20", "Advisory", "Yes", ""],
+      raw_row: ["Var Ret Co", "Var Ret Deal", "vr-mixed-2", 2000, 500, "2026-12-01", "2026-12-31", 1, "Won", "Retainer", "Direct", "2026-11-20", "Advisory", "Yes", ""],
     },
   ];
 
@@ -1118,13 +1242,19 @@ test("C1. CRM applies JobCosting semantic formulas, lowercase InstantConfirmed c
   assert.ok(confRecov, "Recovery copy promoted Pipeline job to Confirmed");
   assert.equal(confRecov.uneven_split, "60/40", "Recovery copy preserves revUnevenSplit");
 
-  // 2. Variable Retainer NoEnd preserves product_line on m>0 rows and no_end_date=true
+  // 2. Variable Retainer NoEnd preserves product_line on m>0 rows, real m=0 invoice, and series no_end_date=true
+  const vrSeries = harness.supabase
+    .__getRows("pulse_retainer_series")
+    .find((s) => String(s.project_code || "").toLowerCase() === "vr-mixed-2");
+  assert.ok(vrSeries, "VarRetainer series created");
+  assert.equal(vrSeries.no_end_date, true, "VarRetainer End: 31-Dec-50 sets series no_end_date=true");
   const vrConf = harness.supabase
     .__getRows("pulse_jobs")
     .filter((j) => j.tab_type === "confirmed" && String(j.project_code || "").toLowerCase() === "vr-mixed-2");
   assert.ok(vrConf.length >= 2, "VarRetainer NoEnd expanded across multiple monthly jobs");
-  assert.ok(vrConf.some((j) => j.no_end_date === true), "VarRetainer NoEnd sets no_end_date=true");
   assert.ok(vrConf.every((j) => j.product_line === "Advisory"), "VarRetainer preserves product_line on m>0 jobs");
+  const vrFirstInvs = harness.supabase.__getRows("pulse_job_invoices").filter((i) => i.job_id === vrConf[0].id);
+  assert.ok(vrFirstInvs.some((i) => i.invoice_ref === "9901"), "VarRetainer m=0 preserves real pipeline inv1");
 });
 
 // ============================================================================

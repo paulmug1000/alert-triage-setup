@@ -9,6 +9,8 @@ import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
 import { getDeepDiveType, buildDeepDiveData, DeepDiveEngine, formatMoney, formatCurrencyString, isNBToFindLabel, hasNBToFindInPerformance } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
+import { readPortalSearchParams, syncPortalViewParams, parseMonthLabelToYm } from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 function escapeHtml(str) {
   if (!str) return "";
@@ -92,11 +94,51 @@ export default function MonthView({
 
   useEffect(() => {
     if (prevClientIdRef.current !== clientId) {
+      const hadPrev = Boolean(prevClientIdRef.current);
       prevClientIdRef.current = clientId;
       setActivePopover(null);
-      setActivePeriod("curr");
+      if (hadPrev) {
+        setActivePeriod("curr");
+      }
     }
   }, [clientId]);
+
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = `${clientId || ""}:${popstateTick}`;
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const isPayloadReady = Boolean(payload);
+
+  useEffect(() => {
+    if (!isPayloadReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const rawPeriod = sp.get("period");
+    if (rawPeriod) {
+      const lower = String(rawPeriod).trim().toLowerCase();
+      if (lower === "prev" || lower === "curr" || lower === "next") {
+        setActivePeriod(lower);
+      } else {
+        const targetYm = parseMonthLabelToYm(rawPeriod);
+        if (targetYm) {
+          const matchedPeriod = ["prev", "curr", "next"].find(
+            (k) => parseMonthLabelToYm(payload?.months?.[k]?.monthPeriod) === targetYm
+          );
+          if (matchedPeriod) {
+            setActivePeriod(matchedPeriod);
+          }
+        }
+      }
+    } else if (popstateTick > 0) {
+      setActivePeriod("curr");
+    }
+    setUrlHydratedKey(hydrateKey);
+  }, [isPayloadReady, urlHydratedKey, hydrateKey, popstateTick, payload]);
+
+  useEffect(() => {
+    if (!isPayloadReady || urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams("month", {
+      period: activePeriod === "curr" ? null : activePeriod,
+    });
+  }, [isPayloadReady, urlHydratedKey, hydrateKey, activePeriod]);
 
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && keyData) {

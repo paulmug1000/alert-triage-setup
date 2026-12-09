@@ -7,6 +7,14 @@ import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  formatMonthParam,
+  findMonthIndexByParam,
+  matchCaseInsensitiveOption,
+} from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 export default function CashflowBreakdownView({
   clientName,
@@ -162,12 +170,48 @@ export default function CashflowBreakdownView({
 
   const [selectedMonthIdx, setSelectedMonthIdx] = useState(0);
   const [hasUserSelectedMonth, setHasUserSelectedMonth] = useState(false);
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const dataReady = availableMonths.length > 0;
 
   useEffect(() => {
-    if (!hasUserSelectedMonth && availableMonths.length > 0) {
+    if (urlHydratedKey === hydrateKey && !hasUserSelectedMonth && availableMonths.length > 0) {
       setSelectedMonthIdx(defaultMonthIdx);
     }
-  }, [defaultMonthIdx, hasUserSelectedMonth, availableMonths.length]);
+  }, [urlHydratedKey, hydrateKey, defaultMonthIdx, hasUserSelectedMonth, availableMonths.length]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const validCategories = cashCategories.map((c) => c.id);
+    const matchedCat = matchCaseInsensitiveOption(sp.get("category"), validCategories);
+    if (matchedCat) {
+      setActiveCategory(matchedCat);
+    } else if (popstateTick > 0) {
+      setActiveCategory("cashConfInc");
+    }
+
+    const rawMonth = sp.get("month");
+    const mIdx = rawMonth ? findMonthIndexByParam(availableMonths, rawMonth) : -1;
+    if (mIdx >= 0) {
+      setSelectedMonthIdx(mIdx);
+      setHasUserSelectedMonth(true);
+    } else if (!hasUserSelectedMonth || popstateTick > 0) {
+      setHasUserSelectedMonth(false);
+      setSelectedMonthIdx(defaultMonthIdx);
+    }
+
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, cashCategories, availableMonths, defaultMonthIdx, hasUserSelectedMonth]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams("cashBreakdown", {
+      category: activeCategory,
+      month: formatMonthParam(availableMonths, selectedMonthIdx),
+    });
+  }, [dataReady, urlHydratedKey, hydrateKey, activeCategory, availableMonths, selectedMonthIdx]);
 
   const [openAccordions, setOpenAccordions] = useState({});
 

@@ -57,6 +57,13 @@ import PlaceholderPill, {
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  parseBoolParam,
+  matchCaseInsensitiveOption,
+} from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
+import {
   buildJobNoteKey,
   buildJobNoteLabel,
   buildInvoiceNoteKey,
@@ -942,6 +949,77 @@ export default function PortalJobsView({
     const start = (currentPage - 1) * pageSize;
     return filteredJobs.slice(start, start + pageSize);
   }, [filteredJobs, currentPage, pageSize]);
+
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const hasJobsData = Boolean(data?.jobs);
+
+  useEffect(() => {
+    if (urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const matchedFilter = matchCaseInsensitiveOption(sp.get("filter"), [
+      "all",
+      "confirmed",
+      "pipeline",
+      "project",
+      "retainer",
+    ]);
+    setFilterType(matchedFilter || "all");
+
+    const rawQ = sp.get("q");
+    setSearchTerm(rawQ ? String(rawQ).slice(0, 120) : "");
+
+    const matchedSort = matchCaseInsensitiveOption(sp.get("sort"), [
+      "startDateDesc",
+      "startDateAsc",
+      "endDateDesc",
+      "endDateAsc",
+      "dateConfDesc",
+      "dateConfAsc",
+      "statusAsc",
+      "statusDesc",
+      "clientAsc",
+      "clientDesc",
+      "jobNameAsc",
+      "jobNameDesc",
+      "typeAsc",
+      "typeDesc",
+      "likelihoodDesc",
+      "likelihoodAsc",
+      "revDesc",
+      "revAsc",
+      "costsDesc",
+      "costsAsc",
+    ]);
+    setSortBy(matchedSort || "startDateDesc");
+
+    setShowZeroPercentJobs(parseBoolParam(sp.get("zeroPct")));
+
+    const parsedPage = parseInt(sp.get("page") || "", 10);
+    setCurrentPage(Number.isFinite(parsedPage) && parsedPage >= 1 ? parsedPage : 1);
+
+    setUrlHydratedKey(hydrateKey);
+  }, [urlHydratedKey, hydrateKey]);
+
+  useEffect(() => {
+    if (urlHydratedKey !== hydrateKey || !hasJobsData) return;
+    if (currentPage > totalPages) {
+      setCurrentPage(totalPages);
+    }
+  }, [urlHydratedKey, hydrateKey, hasJobsData, currentPage, totalPages]);
+
+  useEffect(() => {
+    if (urlHydratedKey !== hydrateKey) return;
+    const cleanQ = searchTerm.trim().slice(0, 120);
+    syncPortalViewParams("jobs", {
+      filter: filterType === "all" ? null : filterType,
+      q: cleanQ || null,
+      sort: sortBy === "startDateDesc" ? null : sortBy,
+      zeroPct: showZeroPercentJobs ? "1" : null,
+      page: currentPage > 1 ? String(currentPage) : null,
+    });
+  }, [urlHydratedKey, hydrateKey, filterType, searchTerm, sortBy, showZeroPercentJobs, currentPage]);
 
   const formatGBP = (val) => {
     return formatMoney(val, 2, currencySymbol, thousandsSeparator);

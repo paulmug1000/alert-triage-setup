@@ -8,6 +8,8 @@ import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 export default function CashflowView({
   clientName,
@@ -25,6 +27,26 @@ export default function CashflowView({
   const [activePopover, setActivePopover] = useState(null);
   const [hoveredPoint, setHoveredPoint] = useState(null);
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const dataReady = Boolean(data);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    setExclOpen(parseBoolParam(sp.get("excl")));
+    setInclOpen(parseBoolParam(sp.get("incl")));
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams("cash", {
+      excl: exclOpen ? "1" : null,
+      incl: inclOpen ? "1" : null,
+    });
+  }, [dataReady, urlHydratedKey, hydrateKey, exclOpen, inclOpen]);
 
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && keyData) {

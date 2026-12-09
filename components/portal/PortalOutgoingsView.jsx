@@ -20,6 +20,13 @@ import {
   buildDividendRowNoteKey,
   buildDividendCellNoteKey,
 } from "../../utils/pulseNotesKeys";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  formatFyParam,
+  findYearNumberByParam,
+} from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 const CONTRACTOR_MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -139,7 +146,15 @@ export default function PortalOutgoingsView({
   isAdmin = false,
 }) {
   const outgoingsData = data?.outgoings;
-  const [selectedYear, setSelectedYear] = useState(outgoingsData?.currentYear || 1); // 1, 2, 3...
+  const defaultYear = outgoingsData?.currentYear || 1;
+  const [userSelectedYear, setUserSelectedYear] = useState(null); // 1, 2, 3...
+  const selectedYear = userSelectedYear !== null ? userSelectedYear : defaultYear;
+  const setSelectedYear = useCallback((next) => {
+    setUserSelectedYear((prev) => {
+      const base = prev !== null ? prev : defaultYear;
+      return typeof next === "function" ? next(base) : next;
+    });
+  }, [defaultYear]);
   const [expandedRows, setExpandedRows] = useState(() => new Set());
   const [contractorModalConfig, setContractorModalConfig] = useState(null);
 
@@ -241,12 +256,6 @@ export default function PortalOutgoingsView({
     }
   }, [isEditing, selectedYear, category]);
 
-  useEffect(() => {
-    if (outgoingsData?.currentYear) {
-      setSelectedYear(outgoingsData.currentYear);
-    }
-  }, [outgoingsData?.currentYear]);
-
   const fyLabels = useMemo(() => {
     if (outgoingsData?.fyLabels) return outgoingsData.fyLabels;
     const hdrKeys = Object.keys(outgoingsData?.headers || {})
@@ -263,6 +272,33 @@ export default function PortalOutgoingsView({
     });
     return out;
   }, [outgoingsData]);
+
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const dataReady = Boolean(outgoingsData && Object.keys(fyLabels || {}).length > 0);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const rawFy = sp.get("fy");
+    if (rawFy) {
+      const yrNum = findYearNumberByParam(fyLabels, rawFy);
+      if (yrNum !== null) {
+        setUserSelectedYear(yrNum);
+      }
+    } else if (popstateTick > 0) {
+      setUserSelectedYear(null);
+    }
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, fyLabels]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams(category, {
+      fy: formatFyParam(fyLabels?.[selectedYear] || ""),
+    });
+  }, [dataReady, urlHydratedKey, hydrateKey, category, fyLabels, selectedYear]);
 
   const maxOutgoingsYear = useMemo(() => {
     const k1 = Object.keys(outgoingsData?.headers || {}).length;

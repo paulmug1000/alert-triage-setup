@@ -20,6 +20,13 @@ import {
   isLightHexColor,
   normalizeLeadSourceLabel,
 } from "../../utils/leadSourceAnalysisMath";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  parseMonthLabelToYm,
+  matchCaseInsensitiveOption,
+} from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 function computeNiceAxisScale(minVal, maxVal) {
   const safeMin = Number.isFinite(minVal) ? Math.min(0, minVal) : 0;
@@ -1367,11 +1374,18 @@ export default function LeadSourceAnalysisView({
   const metricLabel = metric === "pipeline" ? "Pipeline additions" : "Bookings";
 
   // Reset popover & end month override when switching clients
+  const prevClientNameRef = useRef(clientName);
   useEffect(() => {
-    setPopover(null);
-    setSelectedEndYm(null);
-    setHoverTooltip(null);
-    setHoveredSourceKey(null);
+    if (prevClientNameRef.current !== clientName) {
+      const hadPrev = Boolean(prevClientNameRef.current);
+      prevClientNameRef.current = clientName;
+      setPopover(null);
+      setHoverTooltip(null);
+      setHoveredSourceKey(null);
+      if (hadPrev) {
+        setSelectedEndYm(null);
+      }
+    }
   }, [clientName]);
 
   const metricDataset = useMemo(() => {
@@ -1397,6 +1411,56 @@ export default function LeadSourceAnalysisView({
     }
     return data?.defaultEndYm || availableEndMonths[1]?.ym || availableEndMonths[0]?.ym || getLondonLastCompletedYm();
   }, [selectedEndYm, availableEndMonths, data?.defaultEndYm]);
+
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const dataReady = Boolean(data && availableEndMonths.length > 0);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const targetMetric = matchCaseInsensitiveOption(sp.get("metric"), ["bookings", "pipeline"]) || "bookings";
+    const targetChart = matchCaseInsensitiveOption(sp.get("chart"), ["both", "monthly", "source"]) || "both";
+    const parsedMonths = parseInt(sp.get("months") || "", 10);
+    const targetPeriodMonths = PERIOD_OPTIONS.includes(parsedMonths) ? parsedMonths : 12;
+
+    const targetDataset =
+      targetMetric === "pipeline"
+        ? (data.pipeline || { items: [], excludedItems: [] })
+        : (data.bookings || { items: [], excludedItems: [] });
+    const targetEndMonths = buildAvailableEndMonths({
+      items: targetDataset.items,
+      excludedItems: targetDataset.excludedItems,
+      defaultEndYm: data?.defaultEndYm || getLondonLastCompletedYm(),
+      currentYm: data?.currentYm,
+    });
+
+    const rawEndMonth = sp.get("endMonth");
+    if (rawEndMonth) {
+      const parsedYm = parseMonthLabelToYm(rawEndMonth);
+      if (parsedYm && targetEndMonths.some((m) => m.ym === parsedYm)) {
+        setSelectedEndYm(parsedYm);
+      }
+    } else if (popstateTick > 0) {
+      setSelectedEndYm(null);
+    }
+
+    setMetric(targetMetric);
+    setChartView(targetChart);
+    setPeriodMonths(targetPeriodMonths);
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, data]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams("leadSourceAnalysis", {
+      metric,
+      chart: chartView === "both" ? null : chartView,
+      months: String(periodMonths),
+      endMonth: resolvedEndYm,
+    });
+  }, [dataReady, urlHydratedKey, hydrateKey, metric, chartView, periodMonths, resolvedEndYm]);
 
   const endMonthIndex = availableEndMonths.findIndex((m) => m.ym === resolvedEndYm);
   const canGoNewer = endMonthIndex > 0;

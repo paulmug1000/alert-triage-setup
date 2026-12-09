@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useState, useRef, useEffect, useMemo } from "react";
 import { PerformanceSkeleton } from "../Skeleton";
 import DeepDivePopover from "./DeepDivePopover";
 import PortalErrorCard from "./PortalErrorCard";
@@ -9,6 +9,8 @@ import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+import { readPortalSearchParams, syncPortalViewParams, formatFyParam, findFyIndexByParam } from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 export default function PerformanceFYView({
   clientName,
@@ -21,10 +23,14 @@ export default function PerformanceFYView({
   onRefresh,
   isSenior = false,
 }) {
-  const years = data?.years || [];
+  const years = useMemo(() => data?.years || [], [data?.years]);
   const [selectedYearIdx, setSelectedYearIdx] = useState(null);
   const [activePopover, setActivePopover] = useState(null);
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const dataReady = years.length > 0;
 
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && keyData) {
@@ -93,6 +99,31 @@ export default function PerformanceFYView({
   useEffect(() => {
     setActivePopover(null);
   }, [activeYearIdx]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const rawFy = sp.get("fy");
+    if (rawFy) {
+      const idx = findFyIndexByParam(
+        years.map((y) => y?.fyLabel || y?.displayTitle || ""),
+        rawFy
+      );
+      if (idx >= 0) {
+        setSelectedYearIdx(idx);
+      }
+    } else if (popstateTick > 0) {
+      setSelectedYearIdx(null);
+    }
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, years]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams("dashboard", {
+      fy: formatFyParam(activeYear?.fyLabel || activeYear?.displayTitle || ""),
+    });
+  }, [dataReady, urlHydratedKey, hydrateKey, activeYear]);
 
   const tableScrollRef = useRef(null);
   const chartScrollRef = useRef(null);

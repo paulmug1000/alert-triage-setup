@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import { BudgetSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
@@ -7,6 +7,17 @@ import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  formatFyParam,
+  findFyIndexByParam,
+  formatMonthParam,
+  findMonthIndexByParam,
+  parseMonthLabelToYm,
+  matchCaseInsensitiveOption,
+} from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 export default function BudgetVarianceView({
   clientName,
@@ -25,6 +36,7 @@ export default function BudgetVarianceView({
   const [userYearIdx, setUserYearIdx] = useState(null);
   const { openNotes, getEntitySummary } = usePulseNotes();
 
+  const years = useMemo(() => allFYData?.years || [], [allFYData?.years]);
   const maxBudgetYearIdx = Math.max(0, (data?.years?.length || (years.length > 1 ? years.length - 1 : 3)) - 1);
 
   const defaultYearIdx = useMemo(() => {
@@ -42,7 +54,6 @@ export default function BudgetVarianceView({
   const rawVals = data?.rawVals || [];
   const mathVals = data?.mathVals || rawVals;
 
-  const years = useMemo(() => allFYData?.years || [], [allFYData?.years]);
   const activeYearIdx = Math.min(Math.max(0, selectedYearIdx + 1), Math.max(0, years.length - 1));
   const activeYear = years[activeYearIdx] || years[0];
 
@@ -92,6 +103,92 @@ export default function BudgetVarianceView({
   }, [months]);
 
   const selectedMonthIdx = userMonthIdx !== null ? userMonthIdx : defaultMonthIdx;
+
+  const budgetFyLabels = useMemo(() => {
+    const out = [];
+    for (let idx = 0; idx <= maxBudgetYearIdx; idx++) {
+      const curYearObj = data?.years?.[idx];
+      let lbl = "";
+      if (curYearObj?.fyLabel) {
+        lbl = curYearObj.fyLabel;
+      } else if (curYearObj?.fyTotalLabel) {
+        const cleaned = curYearObj.fyTotalLabel.replace(/\s*total/i, "").trim();
+        lbl = cleaned && !cleaned.toLowerCase().includes("fy") ? `FY${cleaned}` : cleaned;
+      }
+      if (!lbl) {
+        lbl =
+          allFYData?.years?.[idx + 1]?.fyLabel ||
+          allFYData?.years?.[idx]?.fyLabel ||
+          keyData?.outgoings?.fyLabels?.[idx + 1] ||
+          `FY${26 + idx}`;
+      }
+      out.push(lbl);
+    }
+    return out;
+  }, [maxBudgetYearIdx, data?.years, allFYData?.years, keyData?.outgoings?.fyLabels]);
+
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const dataReady = Boolean(!isLoading && data && data.hasBudget !== false && years.length > 0);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const matchedMode = matchCaseInsensitiveOption(sp.get("mode"), ["month", "ytd", "fy"]);
+    if (matchedMode) {
+      setViewMode(matchedMode);
+    } else if (popstateTick > 0) {
+      setViewMode("ytd");
+    }
+
+    const rawFy = sp.get("fy");
+    const rawMonth = sp.get("month");
+    let matchedYearIdx = rawFy ? findFyIndexByParam(budgetFyLabels, rawFy) : -1;
+
+    if (matchedYearIdx === -1 && rawMonth) {
+      const targetYm = parseMonthLabelToYm(rawMonth);
+      if (targetYm) {
+        for (let bIdx = 0; bIdx <= maxBudgetYearIdx; bIdx++) {
+          const candActiveIdx = Math.min(Math.max(0, bIdx + 1), Math.max(0, years.length - 1));
+          const candMonths = years[candActiveIdx]?.headerMonths || [];
+          if (findMonthIndexByParam(candMonths, targetYm) !== -1) {
+            matchedYearIdx = bIdx;
+            break;
+          }
+        }
+      }
+    }
+
+    const effectiveYearIdx = matchedYearIdx >= 0 ? matchedYearIdx : defaultYearIdx;
+    if (matchedYearIdx >= 0) {
+      setUserYearIdx(matchedYearIdx);
+    } else if (popstateTick > 0 && !rawFy) {
+      setUserYearIdx(null);
+    }
+
+    if (rawMonth) {
+      const targetActiveIdx = Math.min(Math.max(0, effectiveYearIdx + 1), Math.max(0, years.length - 1));
+      const targetMonths = years[targetActiveIdx]?.headerMonths || [];
+      const mIdx = findMonthIndexByParam(targetMonths, rawMonth);
+      if (mIdx >= 0) {
+        setUserMonthIdx(mIdx);
+      }
+    } else if (popstateTick > 0) {
+      setUserMonthIdx(null);
+    }
+
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, budgetFyLabels, maxBudgetYearIdx, years, defaultYearIdx]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams("budgetVariance", {
+      mode: viewMode,
+      fy: formatFyParam(activeFyLabel),
+      month: viewMode === "fy" ? null : formatMonthParam(months, selectedMonthIdx),
+    });
+  }, [dataReady, urlHydratedKey, hydrateKey, viewMode, activeFyLabel, months, selectedMonthIdx]);
 
   const formatShortMonth = (mLabel) => {
     const s = String(mLabel || "").trim();

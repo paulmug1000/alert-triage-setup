@@ -18,6 +18,11 @@ import {
 import CompanyChooser from "../../components/portal/CompanyChooser";
 import Spinner from "../../components/Spinner";
 import { PulseNotesProvider } from "../../contexts/PulseNotesContext";
+import {
+  normalizePortalViewSlug,
+  buildPortalViewSwitchUrl,
+  ALL_VIEW_STATE_PARAM_KEYS,
+} from "../../utils/portalUrlState";
 
 const PerformanceFYView = dynamic(() => import("../../components/portal/PerformanceFYView"), {
   loading: () => <PerformanceSkeleton isYtd={false} />,
@@ -61,36 +66,6 @@ const LeadSourceAnalysisView = dynamic(() => import("../../components/portal/Lea
 const SetupHoldingGate = dynamic(() => import("../../components/portal/SetupHoldingGate"), {
   loading: () => <MonthViewSkeleton />,
 });
-
-const PORTAL_VIEW_ALIAS_MAP = {
-  breakdown: "perfBreakdown",
-  perfbreakdown: "perfBreakdown",
-  performancebreakdown: "perfBreakdown",
-  cashflow: "cash",
-  forecast: "cash",
-  cashbreakdown: "cashBreakdown",
-  cashbreakdowns: "cashBreakdown",
-  outgoings: "expenses",
-  "budget-overview": "viewBudget",
-  budgetoverview: "viewBudget",
-  viewbudget: "viewBudget",
-  "budget-variance": "budgetVariance",
-  budgetvariance: "budgetVariance",
-  scenario: "scenarios",
-  scenarioplanning: "scenarios",
-  "bookings-pipeline": "leadSourceAnalysis",
-  bookingspipeline: "leadSourceAnalysis",
-  "lead-source-analysis": "leadSourceAnalysis",
-  leadsourceanalysis: "leadSourceAnalysis",
-  fy: "dashboard",
-  financialyear: "dashboard",
-};
-
-function normalizePortalViewSlug(raw) {
-  const s = String(raw || "").trim();
-  if (!s) return "month";
-  return PORTAL_VIEW_ALIAS_MAP[s.toLowerCase()] || s;
-}
 
 function portalEmailScopeKey(email) {
   return String(email || "").trim().toLowerCase().replace(/[^a-z0-9@._-]/g, "_");
@@ -172,7 +147,9 @@ export default function PortalPage({
   const clientsFetchedRef = useRef(Boolean(Array.isArray(initialClients) && initialClients.length > 0));
   const lastLoggedClientRef = useRef(null);
   const activeClientIdRef = useRef(ssrActiveClient?.clientId || null);
-  const [activeView, setActiveView] = useState("month");
+  const [activeView, setActiveView] = useState(() => normalizePortalViewSlug(router.query.view));
+  const activeViewRef = useRef(activeView);
+  activeViewRef.current = activeView;
 
   // Setup Mode & Tool Connection State
   const [setupStatus, setSetupStatus] = useState(
@@ -263,18 +240,17 @@ export default function PortalPage({
   }, []);
 
   const handleSelectView = useCallback((nextViewRaw) => {
+    const prevView = activeViewRef.current;
     const nextView = normalizePortalViewSlug(nextViewRaw);
     setActiveView(nextView);
     if (typeof window !== "undefined") {
       try {
-        const p = new URLSearchParams(window.location.search);
-        if (nextView === "month") {
-          p.delete("view");
-        } else {
-          p.set("view", nextView);
-        }
-        const qs = p.toString();
-        const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+        const nextUrl = buildPortalViewSwitchUrl(
+          window.location.pathname,
+          window.location.search,
+          nextView,
+          { stripViewParams: prevView !== nextView }
+        );
         const curUrl = `${window.location.pathname}${window.location.search}`;
         if (nextUrl !== curUrl) {
           window.history.pushState({ view: nextView }, "", nextUrl);
@@ -1170,10 +1146,12 @@ export default function PortalPage({
     };
   }, [isAuthenticated, router.query.client, router.query.choose, user, logWorkspaceAccess]);
 
-  const handleSelectClient = useCallback((client) => {
+  const handleSelectClient = useCallback((client, options = {}) => {
     if (client?.clientId && client.clientId === selectedClient?.clientId) {
       return;
     }
+    const hadPreviousClient = Boolean(selectedClientRef.current?.clientId);
+    const preserveViewParams = Boolean(options?.preserveViewParams);
     activeClientIdRef.current = client?.clientId || null;
     if (client?.setupStatus) {
       setSetupStatus(client.setupStatus);
@@ -1232,11 +1210,26 @@ export default function PortalPage({
     // Clean URL: Keep URL as clean /pulse using history.replaceState to avoid Next.js router navigation side-effects
     if (typeof window !== "undefined") {
       const p = new URLSearchParams(window.location.search);
-      if (p.has("client") || p.has("choose")) {
+      let changed = false;
+      if (p.has("client")) {
         p.delete("client");
+        changed = true;
+      }
+      if (p.has("choose")) {
         p.delete("choose");
+        changed = true;
+      }
+      if (hadPreviousClient && !preserveViewParams) {
+        ALL_VIEW_STATE_PARAM_KEYS.forEach((k) => {
+          if (p.has(k)) {
+            p.delete(k);
+            changed = true;
+          }
+        });
+      }
+      if (changed) {
         const qs = p.toString();
-        window.history.replaceState({}, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+        window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
       }
     }
   }, [selectedClient, logWorkspaceAccess, user?.email]);
@@ -1261,7 +1254,7 @@ export default function PortalPage({
     lastConsumedQueryClientRef.current = normQueryClient;
     const target = clients.find((c) => c.clientName.toLowerCase() === normQueryClient);
     if (target && target.clientId !== selectedClientRef.current?.clientId) {
-      handleSelectClient(target);
+      handleSelectClient(target, { preserveViewParams: true });
     }
   }, [clientsLoaded, router.query.client, clients, handleSelectClient]);
 
@@ -1274,7 +1267,7 @@ export default function PortalPage({
       p.delete("client");
       p.delete("choose");
       const qs = p.toString();
-      window.history.replaceState({}, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+      window.history.replaceState(window.history.state, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
     }
   }, [clientsLoaded, router.query.client, router.query.choose]);
 
@@ -1444,33 +1437,51 @@ export default function PortalPage({
     }
   }, [currencySymbol, thousandsSeparator]);
 
+  const fallbackViewToMonth = useCallback(() => {
+    setActiveView("month");
+    if (typeof window !== "undefined") {
+      try {
+        const nextUrl = buildPortalViewSwitchUrl(
+          window.location.pathname,
+          window.location.search,
+          "month",
+          { stripViewParams: true }
+        );
+        const curUrl = `${window.location.pathname}${window.location.search}`;
+        if (nextUrl !== curUrl) {
+          window.history.replaceState(window.history.state, "", nextUrl);
+        }
+      } catch { }
+    }
+  }, []);
+
   // Guard budget views when client does not have budget enabled
   useEffect(() => {
     if (payload && !hasBudget && (activeView === "viewBudget" || activeView === "budgetVariance")) {
-      setActiveView("month");
+      fallbackViewToMonth();
     }
-  }, [payload, hasBudget, activeView]);
+  }, [payload, hasBudget, activeView, fallbackViewToMonth]);
 
   // Guard cash views when client does not have cash enabled (KeyInfo!B144 !== 'Yes')
   useEffect(() => {
     if (payload && !hasCash && (activeView === "cash" || activeView === "cashBreakdown")) {
-      setActiveView("month");
+      fallbackViewToMonth();
     }
-  }, [payload, hasCash, activeView]);
+  }, [payload, hasCash, activeView, fallbackViewToMonth]);
 
   // Guard Lead source, bookings & pipeline analysis view when disabled for client
   useEffect(() => {
     if (payload && !hasLeadSourceAnalysis && activeView === "leadSourceAnalysis") {
-      setActiveView("month");
+      fallbackViewToMonth();
     }
-  }, [payload, hasLeadSourceAnalysis, activeView]);
+  }, [payload, hasLeadSourceAnalysis, activeView, fallbackViewToMonth]);
 
   // Guard salaries & dividends for senior restricted users
   useEffect(() => {
     if (isSeniorRestricted && (activeView === "salaries" || activeView === "dividends")) {
-      setActiveView("month");
+      fallbackViewToMonth();
     }
-  }, [isSeniorRestricted, activeView]);
+  }, [isSeniorRestricted, activeView, fallbackViewToMonth]);
 
   // Not authenticated: Show the pixel-accurate Pulse login screen immediately.
   // Never render PortalShell or MonthViewSkeleton unless the user is authenticated.

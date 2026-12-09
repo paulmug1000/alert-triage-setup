@@ -7,6 +7,16 @@ import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  formatFyParam,
+  findFyIndexByParam,
+  formatMonthParam,
+  parseMonthLabelToYm,
+  matchCaseInsensitiveOption,
+} from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 export default function PerformanceBreakdownView({
   clientName,
@@ -89,6 +99,10 @@ export default function PerformanceBreakdownView({
   const [sortBy, setSortBy] = useState("name_asc"); // "name_asc" | "amount_desc"
   const [openAccordions, setOpenAccordions] = useState({});
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const dataReady = periodOptions.length > 0;
 
   useEffect(() => {
     setOpenAccordions({});
@@ -102,10 +116,10 @@ export default function PerformanceBreakdownView({
   };
 
   useEffect(() => {
-    if (defaultPeriodKey && (!selectedPeriodKey || !periodOptions.some((p) => p.key === selectedPeriodKey))) {
+    if (urlHydratedKey === hydrateKey && defaultPeriodKey && (!selectedPeriodKey || !periodOptions.some((p) => p.key === selectedPeriodKey))) {
       setSelectedPeriodKey(defaultPeriodKey);
     }
-  }, [defaultPeriodKey, selectedPeriodKey, periodOptions]);
+  }, [urlHydratedKey, hydrateKey, defaultPeriodKey, selectedPeriodKey, periodOptions]);
 
   const activePeriod = periodOptions.find((p) => p.key === selectedPeriodKey) || periodOptions[0] || null;
 
@@ -139,6 +153,76 @@ export default function PerformanceBreakdownView({
       setBreakdownType("confRev");
     }
   }, [showDirectCostsOption, breakdownType]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const rawType = sp.get("type");
+    const allowedTypes = [
+      "confRev",
+      "pipeRev",
+      ...(showDirectCostsOption ? ["dirCosts"] : []),
+      "staffDel",
+      "staffNonDel",
+      "expDel",
+      "expNonDel",
+    ];
+    const matchedType = matchCaseInsensitiveOption(rawType, allowedTypes);
+    if (matchedType) {
+      setBreakdownType(matchedType);
+    } else if (popstateTick > 0) {
+      setBreakdownType("confRev");
+    }
+
+    const rawPeriod = sp.get("period");
+    let matchedPeriod = null;
+    if (rawPeriod) {
+      const targetYm = parseMonthLabelToYm(rawPeriod);
+      if (targetYm) {
+        matchedPeriod = periodOptions.find((opt) => !opt.isFY && parseMonthLabelToYm(opt.label) === targetYm) || null;
+      }
+      if (!matchedPeriod) {
+        const fyOpts = periodOptions.filter((opt) => opt.isFY);
+        const fyLabelsList = fyOpts.map((opt) => years[opt.yearIdx]?.fyLabel || opt.label);
+        const fyOptIdx = findFyIndexByParam(fyLabelsList, rawPeriod);
+        if (fyOptIdx >= 0) {
+          matchedPeriod = fyOpts[fyOptIdx];
+        }
+      }
+      if (!matchedPeriod) {
+        matchedPeriod = periodOptions.find((opt) => opt.key === rawPeriod) || null;
+      }
+    }
+    if (matchedPeriod) {
+      setSelectedPeriodKey(matchedPeriod.key);
+    } else if (!selectedPeriodKey || popstateTick > 0) {
+      setSelectedPeriodKey(defaultPeriodKey);
+    }
+
+    const rawSort = sp.get("sort");
+    const matchedSort = matchCaseInsensitiveOption(rawSort, ["name_asc", "amount_desc"]);
+    if (matchedSort) {
+      setSortBy(matchedSort);
+    } else if (popstateTick > 0) {
+      setSortBy("name_asc");
+    }
+
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, showDirectCostsOption, periodOptions, years, defaultPeriodKey, selectedPeriodKey]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    const serializedPeriod = activePeriod
+      ? activePeriod.isFY
+        ? formatFyParam(years[activePeriod.yearIdx]?.fyLabel || activePeriod.label)
+        : formatMonthParam([activePeriod.label], 0) || activePeriod.key
+      : null;
+    syncPortalViewParams("perfBreakdown", {
+      type: breakdownType,
+      period: serializedPeriod,
+      sort: sortBy === "name_asc" ? null : sortBy,
+    });
+  }, [dataReady, urlHydratedKey, hydrateKey, activePeriod, years, breakdownType, sortBy]);
 
   const currencySymbol = propCurrencySymbol || keyData?.currencySymbol || "£";
   const thousandsSeparator = propThousandsSeparator || keyData?.thousandsSeparator || ",";

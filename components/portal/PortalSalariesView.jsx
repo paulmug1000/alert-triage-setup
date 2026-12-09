@@ -7,6 +7,8 @@ import { downloadCsv, sanitizeSpreadsheetTerms } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildEmployeeNoteKey } from "../../utils/pulseNotesKeys";
+import { readPortalSearchParams, syncPortalViewParams, parseBoolParam } from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 /**
  * Robust date parser to determine if an employee's end date is earlier than today
@@ -185,6 +187,23 @@ export default function PortalSalariesView({
 
   // Toggle state to display former employees
   const [showFormer, setShowFormer] = useState(false);
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+
+  useEffect(() => {
+    if (urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    setShowFormer(parseBoolParam(sp.get("showFormer")));
+    setUrlHydratedKey(hydrateKey);
+  }, [urlHydratedKey, hydrateKey]);
+
+  useEffect(() => {
+    if (urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams("salaries", {
+      showFormer: showFormer ? "1" : null,
+    });
+  }, [urlHydratedKey, hydrateKey, showFormer]);
 
   // Edit mode states
   const [isEditing, setIsEditing] = useState(false);

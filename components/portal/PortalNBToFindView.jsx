@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
 import Spinner from "../Spinner";
 import { PortalTableSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
@@ -7,6 +7,13 @@ import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
 import { formatMoney, parseMoney } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  formatFyParam,
+  findYearNumberByParam,
+} from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 export default function PortalNBToFindView({
   clientName,
@@ -21,13 +28,15 @@ export default function PortalNBToFindView({
 }) {
   const { openNotes, getEntitySummary } = usePulseNotes();
   const nbData = data?.nbtofind;
-  const [selectedYear, setSelectedYear] = useState(nbData?.currentYear || 1);
-
-  useEffect(() => {
-    if (nbData?.currentYear) {
-      setSelectedYear(nbData.currentYear);
-    }
-  }, [nbData?.currentYear]);
+  const defaultYear = nbData?.currentYear || 1;
+  const [userSelectedYear, setUserSelectedYear] = useState(null);
+  const selectedYear = userSelectedYear !== null ? userSelectedYear : defaultYear;
+  const setSelectedYear = useCallback((next) => {
+    setUserSelectedYear((prev) => {
+      const base = prev !== null ? prev : defaultYear;
+      return typeof next === "function" ? next(base) : next;
+    });
+  }, [defaultYear]);
 
   const mode = nbData?.mode || data?.mode || data?.outgoingsMeta?.mode || "Revenue";
   const isRevenueMode = String(mode).toLowerCase() === "revenue";
@@ -55,6 +64,33 @@ export default function PortalNBToFindView({
     });
     return out;
   }, [data, nbData]);
+
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const dataReady = Boolean(nbData && Object.keys(fyLabels || {}).length > 0);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const rawFy = sp.get("fy");
+    if (rawFy) {
+      const yrNum = findYearNumberByParam(fyLabels, rawFy);
+      if (yrNum !== null) {
+        setUserSelectedYear(yrNum);
+      }
+    } else if (popstateTick > 0) {
+      setUserSelectedYear(null);
+    }
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, fyLabels]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams("nbtofind", {
+      fy: formatFyParam(fyLabels?.[selectedYear] || ""),
+    });
+  }, [dataReady, urlHydratedKey, hydrateKey, fyLabels, selectedYear]);
 
   const maxNbYear = useMemo(() => {
     const k1 = Object.keys(nbData?.headers || {}).length;

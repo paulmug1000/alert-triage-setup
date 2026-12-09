@@ -1,6 +1,13 @@
 import React, { useState, useEffect } from "react";
 import { useRouter } from "next/router";
 import Spinner from "./Spinner";
+import { sanitizeAuthReturnTo } from "../utils/portalUrlState";
+
+function buildOauthStartUrl(basePath) {
+  const rawNext = typeof window !== "undefined" ? `${window.location.pathname}${window.location.search}` : "";
+  const safeNext = sanitizeAuthReturnTo(rawNext, { allowPma: true });
+  return safeNext ? `${basePath}?next=${encodeURIComponent(safeNext)}` : basePath;
+}
 
 function formatOauthErrorMessage(err, errEmail, provider) {
   if (!err) return "";
@@ -314,7 +321,7 @@ export default function AuthGateView({
             className="no-click-spinner"
             onClick={() => {
               setRedirectingProvider("Microsoft");
-              window.location.href = "/api/auth/oauth/microsoft";
+              window.location.href = buildOauthStartUrl("/api/auth/oauth/microsoft");
             }}
             disabled={redirectingProvider !== null}
             style={{
@@ -370,7 +377,7 @@ export default function AuthGateView({
             className="no-click-spinner"
             onClick={() => {
               setRedirectingProvider("Google");
-              window.location.href = "/api/auth/oauth/google";
+              window.location.href = buildOauthStartUrl("/api/auth/oauth/google");
             }}
             disabled={redirectingProvider !== null}
             style={{

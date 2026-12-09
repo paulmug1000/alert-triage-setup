@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { createSignedOAuthState, getTrustedClientIp, checkRateLimit } from "../../../../services/authService";
 import { resolveCanonicalOAuthHost } from "../../../../utils/helpers";
+import { sanitizeAuthReturnTo } from "../../../../utils/portalUrlState";
 
 export default async function handler(req, res) {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
@@ -28,7 +29,8 @@ export default async function handler(req, res) {
     .update(codeVerifier)
     .digest("base64url");
 
-  const signedState = createSignedOAuthState({ nonce });
+  const returnTo = sanitizeAuthReturnTo(typeof req.query?.next === "string" ? req.query.next : "", { allowPma: true });
+  const signedState = createSignedOAuthState(returnTo ? { nonce, returnTo } : { nonce });
 
   const useSecureCookie = proto === "https";
   res.setHeader("Set-Cookie", [

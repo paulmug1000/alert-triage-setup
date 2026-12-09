@@ -10,6 +10,16 @@ import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  formatFyParam,
+  findFyIndexByParam,
+  formatMonthParam,
+  findMonthIndexByParam,
+  parseMonthLabelToYm,
+} from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 export default function PerformanceYTDView({
   clientName,
@@ -22,10 +32,14 @@ export default function PerformanceYTDView({
   onRefresh,
   isSenior = false,
 }) {
-  const years = data?.years || [];
+  const years = useMemo(() => data?.years || [], [data?.years]);
   const [selectedYearIdx, setSelectedYearIdx] = useState(null);
   const [activePopover, setActivePopover] = useState(null);
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const dataReady = years.length > 0;
 
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && keyData) {
@@ -54,7 +68,8 @@ export default function PerformanceYTDView({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [keyData]);
-  const activeYearIdx = selectedYearIdx !== null ? selectedYearIdx : (data?.currentYearIdx !== undefined ? data.currentYearIdx : (years.length > 1 ? 1 : 0));
+  const defaultYearIdx = data?.currentYearIdx !== undefined ? data.currentYearIdx : (years.length > 1 ? 1 : 0);
+  const activeYearIdx = selectedYearIdx !== null ? Math.min(Math.max(0, selectedYearIdx), Math.max(0, years.length - 1)) : defaultYearIdx;
   const activeYear = years[activeYearIdx];
 
   const isYear0 = Boolean(
@@ -123,7 +138,56 @@ export default function PerformanceYTDView({
   const currencySymbol = propCurrencySymbol || keyData?.currencySymbol || "£";
   const thousandsSeparator = propThousandsSeparator || keyData?.thousandsSeparator || ",";
 
-  const endMonthIdx = userEndMonthIdx !== null ? userEndMonthIdx : defaultMonthCutoff;
+  const rawEndMonthIdx = userEndMonthIdx !== null ? userEndMonthIdx : defaultMonthCutoff;
+  const maxMonthCount = activeYear?.headerMonths?.length || 12;
+  const endMonthIdx = Math.min(Math.max(1, rawEndMonthIdx), maxMonthCount);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const rawFy = sp.get("fy");
+    const rawEndMonth = sp.get("endMonth");
+    const fyLabelsList = years.map((y) => y?.fyLabel || y?.displayTitle || "");
+    let matchedYearIdx = rawFy ? findFyIndexByParam(fyLabelsList, rawFy) : -1;
+
+    if (matchedYearIdx === -1 && rawEndMonth) {
+      const targetYm = parseMonthLabelToYm(rawEndMonth);
+      if (targetYm) {
+        matchedYearIdx = years.findIndex((y) => findMonthIndexByParam(y?.headerMonths, targetYm) !== -1);
+      }
+    }
+
+    const effectiveYearIdx =
+      matchedYearIdx >= 0
+        ? matchedYearIdx
+        : Math.min(Math.max(0, defaultYearIdx), Math.max(0, years.length - 1));
+
+    if (matchedYearIdx >= 0) {
+      setSelectedYearIdx(matchedYearIdx);
+    } else if (popstateTick > 0 && !rawFy) {
+      setSelectedYearIdx(null);
+    }
+
+    if (rawEndMonth) {
+      const targetMonths = years[effectiveYearIdx]?.headerMonths || [];
+      const mIdx = findMonthIndexByParam(targetMonths, rawEndMonth);
+      if (mIdx >= 0) {
+        setUserEndMonthIdx(mIdx + 1);
+      }
+    } else if (popstateTick > 0) {
+      setUserEndMonthIdx(null);
+    }
+
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, years, defaultYearIdx]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams("ytd", {
+      fy: formatFyParam(activeYear?.fyLabel || activeYear?.displayTitle || ""),
+      endMonth: formatMonthParam(activeYear?.headerMonths, endMonthIdx - 1),
+    });
+  }, [dataReady, urlHydratedKey, hydrateKey, activeYear, endMonthIdx]);
 
   // Parse numerical money string (e.g. "£45,270" -> 45270)
   const parseNum = (val) => {

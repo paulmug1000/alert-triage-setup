@@ -20,6 +20,14 @@ import {
   ScenariosMultiYearSummaryPanel,
   ScenariosCashRunwayPanel,
 } from "./ScenariosHorizonPanels";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  formatFyParam,
+  findFyIndexByParam,
+  matchCaseInsensitiveOption,
+} from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 export default function ScenariosView({
   clientName,
@@ -103,6 +111,7 @@ export default function ScenariosView({
 
   const [savedScenarios, setSavedScenarios] = useState([]);
   const [loadingScenarios, setLoadingScenarios] = useState(false);
+  const [scenariosFetched, setScenariosFetched] = useState(false);
   const [activeScenarioId, setActiveScenarioId] = useState("");
   const [scenarioName, setScenarioName] = useState("");
   const [scenarioDesc, setScenarioDesc] = useState("");
@@ -147,6 +156,7 @@ export default function ScenariosView({
     } catch (_) {
     } finally {
       setLoadingScenarios(false);
+      setScenariosFetched(true);
     }
   }, [clientId, clientName]);
 
@@ -294,7 +304,7 @@ export default function ScenariosView({
     });
   };
 
-  const handleResetScenarios = () => {
+  const handleResetScenarios = useCallback(() => {
     setAdjsByYear({});
     setRawAdjInputsByYear({});
     setDisabledJobIds(new Set());
@@ -311,9 +321,9 @@ export default function ScenariosView({
     setIsPinnedScenario(false);
     setScenarioError("");
     setScenarioSuccess("");
-  };
+  }, []);
 
-  const handleSelectSavedScenario = (scId) => {
+  const handleSelectSavedScenario = useCallback((scId) => {
     setScenarioError("");
     setScenarioSuccess("");
     if (!scId) {
@@ -337,7 +347,78 @@ export default function ScenariosView({
     setRevCashLagMonths(Number.isFinite(Number(cfg.revCashLagMonths)) ? Number(cfg.revCashLagMonths) : 1);
     setIncludePipelineInCash(cfg.includePipelineInCash !== false);
     setPrecompiledStaffDeltaByYm(cfg.precompiledStaffDeltaByYm || null);
-  };
+  }, [savedScenarios, handleResetScenarios]);
+
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const [scenarioHydratedKey, setScenarioHydratedKey] = useState("");
+  const dataReady = years.length > 0;
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const matchedMode = matchCaseInsensitiveOption(sp.get("mode"), ["pnl", "summary", "runway"]);
+    if (matchedMode) {
+      setViewMode(matchedMode);
+    } else if (popstateTick > 0) {
+      setViewMode("pnl");
+    }
+
+    const rawFy = sp.get("fy");
+    if (rawFy) {
+      const idx = findFyIndexByParam(
+        years.map((y) => y?.fyLabel || y?.displayTitle || ""),
+        rawFy
+      );
+      if (idx >= 0) {
+        setSelectedYearIdx(idx);
+      }
+    } else if (popstateTick > 0) {
+      setSelectedYearIdx(null);
+    }
+
+    const matchedSort = matchCaseInsensitiveOption(sp.get("sort"), [
+      "likelihood-desc",
+      "likelihood-asc",
+      "startDate-asc",
+      "client-asc",
+    ]);
+    if (matchedSort) {
+      setPipelineSort(matchedSort);
+    } else if (popstateTick > 0) {
+      setPipelineSort("likelihood-desc");
+    }
+
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, years]);
+
+  useEffect(() => {
+    if (!scenariosFetched || scenarioHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const scId = sp.get("scenario");
+    if (scId) {
+      if (savedScenarios.some((s) => s.id === scId)) {
+        handleSelectSavedScenario(scId);
+      }
+    } else if (popstateTick > 0 && activeScenarioId) {
+      handleResetScenarios();
+    }
+    setScenarioHydratedKey(hydrateKey);
+  }, [scenariosFetched, scenarioHydratedKey, hydrateKey, savedScenarios, popstateTick, activeScenarioId, handleSelectSavedScenario, handleResetScenarios]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    const updates = {
+      mode: viewMode === "pnl" ? null : viewMode,
+      fy: viewMode === "pnl" ? formatFyParam(activeYear?.fyLabel || activeYear?.displayTitle || "") : null,
+      sort: pipelineSort === "likelihood-desc" ? null : pipelineSort,
+    };
+    if (scenariosFetched && scenarioHydratedKey === hydrateKey) {
+      updates.scenario = activeScenarioId || null;
+    }
+    syncPortalViewParams("scenarios", updates);
+  }, [dataReady, urlHydratedKey, hydrateKey, viewMode, activeYear, pipelineSort, scenariosFetched, scenarioHydratedKey, activeScenarioId]);
 
   const handleSaveScenario = async ({ asNew = false } = {}) => {
     if (!clientId || savingScenario) return false;

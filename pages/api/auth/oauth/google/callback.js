@@ -6,6 +6,7 @@ import {
   checkRateLimit,
 } from "../../../../../services/authService";
 import { resolveCanonicalOAuthHost } from "../../../../../utils/helpers";
+import { sanitizeAuthReturnTo } from "../../../../../utils/portalUrlState";
 
 function parseCookies(cookieHeader) {
   if (!cookieHeader) return {};
@@ -184,7 +185,8 @@ export default async function handler(req, res) {
       Boolean(result.user?.isSenior) ||
       (!result.user?.isAdmin && userRole !== "ClientManager");
 
-    res.redirect(isPulseOnly ? "/pulse" : "/pma");
+    const safeReturnTo = sanitizeAuthReturnTo(statePayload?.returnTo || "", { allowPma: !isPulseOnly });
+    res.redirect(safeReturnTo || (isPulseOnly ? "/pulse" : "/pma"));
     return;
   } catch (err) {
     console.error("❌ Google OAuth callback exception:", err?.message || err);

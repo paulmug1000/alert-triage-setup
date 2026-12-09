@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from "react";
+import React, { useState, useMemo, useEffect } from "react";
 import Spinner from "../Spinner";
 import { BudgetSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
@@ -8,6 +8,13 @@ import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
 import { buildScreenNoteKey } from "../../utils/pulseNotesKeys";
+import {
+  readPortalSearchParams,
+  syncPortalViewParams,
+  formatFyParam,
+  findFyIndexByParam,
+} from "../../utils/portalUrlState";
+import { usePortalPopstateTick } from "../../hooks/usePortalPopstateTick";
 
 export default function BudgetView({
   clientName,
@@ -80,6 +87,56 @@ export default function BudgetView({
   // Year blocks: Year 1 = cols 6..17, Year 2 = 21..32, Year 3 = 36..47, Year 4+ = 6 + idx*15
   const yearMonthOffset = 6 + selectedYearIdx * 15;
   const maxYearIdx = Math.max(0, (data?.years?.length || 3) - 1);
+
+  const budgetFyLabels = useMemo(() => {
+    const out = [];
+    for (let idx = 0; idx <= maxYearIdx; idx++) {
+      const curYearObj = data?.years?.[idx];
+      let lbl = "";
+      if (curYearObj?.fyLabel) {
+        lbl = curYearObj.fyLabel;
+      } else if (curYearObj?.fyTotalLabel) {
+        const cleaned = curYearObj.fyTotalLabel.replace(/\s*total/i, "").trim();
+        lbl = cleaned && !cleaned.toLowerCase().includes("fy") ? `FY${cleaned}` : cleaned;
+      }
+      if (!lbl) {
+        lbl =
+          allFYData?.years?.[idx + 1]?.fyLabel ||
+          allFYData?.years?.[idx]?.fyLabel ||
+          keyData?.outgoings?.fyLabels?.[idx + 1] ||
+          `FY${26 + idx}`;
+      }
+      out.push(lbl);
+    }
+    return out;
+  }, [maxYearIdx, data?.years, allFYData?.years, keyData?.outgoings?.fyLabels]);
+
+  const popstateTick = usePortalPopstateTick();
+  const hydrateKey = String(popstateTick);
+  const [urlHydratedKey, setUrlHydratedKey] = useState("");
+  const dataReady = Boolean(!isLoading && data && data.hasBudget !== false && (data?.years?.length > 0 || allFYData?.years?.length > 0));
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey === hydrateKey) return;
+    const sp = readPortalSearchParams();
+    const rawFy = sp.get("fy");
+    if (rawFy) {
+      const idx = findFyIndexByParam(budgetFyLabels, rawFy);
+      if (idx >= 0) {
+        setUserYearIdx(idx);
+      }
+    } else if (popstateTick > 0) {
+      setUserYearIdx(null);
+    }
+    setUrlHydratedKey(hydrateKey);
+  }, [dataReady, urlHydratedKey, hydrateKey, popstateTick, budgetFyLabels]);
+
+  useEffect(() => {
+    if (!dataReady || urlHydratedKey !== hydrateKey) return;
+    syncPortalViewParams("viewBudget", {
+      fy: formatFyParam(activeFyLabel),
+    });
+  }, [dataReady, urlHydratedKey, hydrateKey, activeFyLabel]);
 
   const resolveLegacyRowPosition = (legacyIdx, fallbackLabel = "", excludeTerms = []) => {
     let effectiveIdx = legacyIdx;

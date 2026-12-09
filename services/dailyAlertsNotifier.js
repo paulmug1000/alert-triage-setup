@@ -52,6 +52,11 @@ import {
 import { flushPendingClientRecomputes, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { listClientSnapshots } from "./supabaseBackupService.js";
 import { extractHealTimeoutSeq_, isExecFailureRecoveredBySubsequentRuns_ } from "./systemHealthWatchdog.js";
+import {
+  readSequenceLocksFromFlags,
+  parseSequenceLockTimestampMs,
+  SEQUENCE_LOCK_FORCE_CLEAR_MS,
+} from "./automators/sequenceLockService.js";
 
 /**
  * Format today's date in UK format: e.g. "Tuesday, 29 September"
@@ -680,26 +685,6 @@ export async function checkAndNotifyTabErrors({
     }
   }
 
-  if (clientList.length === 0 && sheets && acId) {
-    try {
-      const resp = await withRetry(() =>
-        sheets.spreadsheets.values.get({
-          spreadsheetId: acId,
-          range: "AutoUpdates!A3:M100",
-        })
-      );
-      clientList = (resp.data.values || [])
-        .filter((r) => String(r[0] || "").trim() && String(r[11] || "").trim())
-        .map((r) => ({
-          clientName: String(r[0]).trim(),
-          clientMode: "sheet",
-          clientSheetId: extractSheetIdFromUrl(r[11]) || String(r[11] || "").trim(),
-        }));
-    } catch (err) {
-      console.warn("[checkAndNotifyTabErrors] AC fallback client load failed:", err.message);
-    }
-  }
-
   if (clientList.length === 0) {
     return { success: true, checked: 0, errorDetails: [], emailed: false };
   }
@@ -801,22 +786,6 @@ export async function checkAndNotifyTabErrors({
         readOk = true;
         b3 = sqlFlags?.confirmed || sheetFlags?.b3 === "yes" ? "Yes" : "No";
         b4 = sqlFlags?.pipeline || sheetFlags?.b4 === "yes" ? "Yes" : "No";
-      }
-    } else if (sheets && client.clientSheetId) {
-      try {
-        const ecResp = await withRetry(() =>
-          sheets.spreadsheets.values.get({
-            spreadsheetId: client.clientSheetId,
-            range: "ErrorCheck!B3:B4",
-            valueRenderOption: "FORMATTED_VALUE",
-          })
-        );
-        const vals = ecResp.data.values || [];
-        b3 = vals[0]?.[0] ?? "";
-        b4 = vals[1]?.[0] ?? "";
-        readOk = true;
-      } catch (err) {
-        console.warn(`[checkAndNotifyTabErrors] Could not read ErrorCheck!B3:B4 for ${client.clientName}: ${err.message}`);
       }
     }
 
@@ -1233,6 +1202,26 @@ async function collectZeroGridHealthAndMetrics_(sb, activeClients = [], suiteFai
             colLabel: "Schedule lock",
             sheetValue: "<= 45 min",
             supabaseValue: `Stuck ${ageMins} min`,
+          });
+        }
+      }
+      const seqLocks = readSequenceLocksFromFlags(s.flags);
+      const maxSeqLockAgeMs = SEQUENCE_LOCK_FORCE_CLEAR_MS + 5 * 60 * 1000;
+      for (const domain of ["invoice", "outgoings", "expense", "crm"]) {
+        const slot = seqLocks?.[domain];
+        if (!slot?.locked) continue;
+        const lockedMs = parseSequenceLockTimestampMs(slot.locked_at);
+        if (!Number.isFinite(lockedMs) || nowMs - lockedMs > maxSeqLockAgeMs) {
+          const ageDesc = Number.isFinite(lockedMs)
+            ? `Stuck ${Math.max(0, Math.round((nowMs - lockedMs) / 60000))} min`
+            : "Locked with invalid timestamp";
+          pushClientIssue(cl.client_name, {
+            tab: "Sync scheduler",
+            cell: `sequence_locks.${domain}`,
+            rowLabel: `Stuck ${domain} sequence lock`,
+            colLabel: "Sequence lock",
+            sheetValue: "<= 35 min",
+            supabaseValue: ageDesc,
           });
         }
       }

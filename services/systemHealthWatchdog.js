@@ -20,11 +20,16 @@ import nodemailer from "nodemailer";
 import { getSupabaseAdmin } from "./supabaseClient.js";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { isClientRecordInSetupMode } from "./masterSyncEngine.js";
-import { getCanonicalAcSheetId } from "./userPermissions.js";
-import { getSheetsClient } from "./sheetsClient.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { isEmptyGhostFormulaSlot_ } from "./phase8BridgeLayoutService.js";
 import { PHASE9_BURNIN_TELEMETRY_KEY } from "./phase9BurnInWatchdogService.js";
+import {
+  readSequenceLocksFromFlags,
+  parseSequenceLockTimestampMs,
+  SEQUENCE_LOCK_FORCE_CLEAR_MS,
+} from "./automators/sequenceLockService.js";
+import { computeDualFyCalendars } from "./tenantKeyInfoService.js";
+import { isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import {
   GLOBAL_EXECUTION_CONTROLS_KEY,
   normalizeGlobalExecutionControls,
@@ -694,12 +699,158 @@ export function detectClientDuplicateJobsAndCrmBurst({
   };
 }
 
+export const SEQUENCE_LOCK_WATCHDOG_MAX_AGE_MS = SEQUENCE_LOCK_FORCE_CLEAR_MS + 5 * 60 * 1000;
+
+export function findStuckSequenceLocks_({
+  schedules = [],
+  now = Date.now(),
+  liveClientNames = null,
+  maxAgeMs = SEQUENCE_LOCK_WATCHDOG_MAX_AGE_MS,
+} = {}) {
+  const stuck = [];
+  for (const s of Array.isArray(schedules) ? schedules : []) {
+    if (s?.automation_enabled === false) continue;
+    const clientName = String(s?.client_name || "").trim();
+    const key = clientName.toLowerCase();
+    if (!key || isTestWatchdogClient_(clientName)) continue;
+    if (liveClientNames instanceof Set && !liveClientNames.has(key)) continue;
+
+    const locks = readSequenceLocksFromFlags(s?.flags);
+    for (const domain of ["invoice", "outgoings", "expense", "crm"]) {
+      const slot = locks?.[domain];
+      if (!slot?.locked) continue;
+      const lockedMs = parseSequenceLockTimestampMs(slot.locked_at);
+      if (!Number.isFinite(lockedMs) || now - lockedMs > maxAgeMs) {
+        stuck.push({
+          clientName,
+          domain,
+          lockedAt: slot.locked_at || "",
+          ageMinutes: Number.isFinite(lockedMs) ? Math.max(0, Math.round((now - lockedMs) / 60000)) : null,
+        });
+      }
+    }
+  }
+  return stuck;
+}
+
+export function evaluateBridgeCapacityOverflow_({
+  clientName = "",
+  bridgeMode = "off",
+  hasRealClientSheet = false,
+  unpinnedJobs = 0,
+  unpinnedEmployees = 0,
+  overflowEmployees = 0,
+  unpinnedOutgoings = 0,
+  overflowContractors = 0,
+  overflowExpenses = 0,
+  overflowNonOpIn = 0,
+  overflowNonOpEx = 0,
+  unpinnedBudget = 0,
+} = {}) {
+  if (isTestWatchdogClient_(clientName)) return null;
+  if (String(bridgeMode || "").trim().toLowerCase() !== "live" || !hasRealClientSheet) return null;
+
+  const reasons = [];
+  let totalOverflowItems = 0;
+  const add = (count, label) => {
+    const n = Number(count) || 0;
+    if (n > 0) {
+      totalOverflowItems += n;
+      reasons.push(label);
+    }
+  };
+  add(unpinnedJobs, `unpinnedJobs=${unpinnedJobs}`);
+  add(unpinnedEmployees, `unpinnedEmployees=${unpinnedEmployees}`);
+  add(overflowEmployees, `employees>50 (${overflowEmployees})`);
+  add(unpinnedOutgoings, `unpinnedOutgoings=${unpinnedOutgoings}`);
+  add(overflowContractors, `contractors>98 (${overflowContractors})`);
+  add(overflowExpenses, `expenses>99 (${overflowExpenses})`);
+  add(overflowNonOpIn, `nonOpIncome>10 (${overflowNonOpIn})`);
+  add(overflowNonOpEx, `nonOpExpense>10 (${overflowNonOpEx})`);
+  add(unpinnedBudget, `unpinnedBudget=${unpinnedBudget}`);
+
+  if (reasons.length === 0) return null;
+  return { clientName, reasons, totalOverflowItems };
+}
+
+export function compareStage5SeriesParity_({
+  clientName = "",
+  yms = [],
+  cash76Row = null,
+  msCash76Rows = [],
+  dashStmtRows = [],
+  msDashRows = [],
+  tolerance = 0.05,
+} = {}) {
+  if (!Array.isArray(yms) || yms.length === 0) return null;
+
+  let diffCount = 0;
+  let maxDiff = 0;
+  let firstDiff = "";
+
+  const msCfMap = new Map();
+  for (const r of Array.isArray(msCash76Rows) ? msCash76Rows : []) {
+    if (r?.period_ym) msCfMap.set(r.period_ym, Number(r.numeric_value ?? 0));
+  }
+  const cashVals = Array.isArray(cash76Row?.monthly_values) ? cash76Row.monthly_values : [];
+  for (let i = 0; i < Math.min(yms.length, cashVals.length); i++) {
+    const a = Number(cashVals[i] || 0);
+    const b = msCfMap.get(yms[i]);
+    if (b === undefined || !Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a - b) > tolerance) {
+      diffCount++;
+      const d = b === undefined || !Number.isFinite(b) ? Math.abs(a) : Math.abs(a - b);
+      if (d > maxDiff) maxDiff = d;
+      if (!firstDiff) firstDiff = `Cash!R76@${yms[i]} stmt=${a} ms=${b ?? "missing"}`;
+    }
+  }
+
+  const msDashMap = new Map();
+  for (const r of Array.isArray(msDashRows) ? msDashRows : []) {
+    if (r?.period_ym && r?.row_index != null) {
+      msDashMap.set(`${r.row_index}:${r.period_ym}`, Number(r.numeric_value ?? 0));
+    }
+  }
+  for (const dr of Array.isArray(dashStmtRows) ? dashStmtRows : []) {
+    const vals = [
+      ...(Array.isArray(dr?.fy1_months) ? dr.fy1_months : []),
+      ...(Array.isArray(dr?.fy2_months) ? dr.fy2_months : []),
+      ...(Array.isArray(dr?.fy3_months) ? dr.fy3_months : []),
+    ];
+    for (let i = 0; i < Math.min(yms.length, vals.length); i++) {
+      const a = Number(vals[i] || 0);
+      const b = msDashMap.get(`${dr.row_index}:${yms[i]}`);
+      if (b === undefined || !Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a - b) > tolerance) {
+        diffCount++;
+        const d = b === undefined || !Number.isFinite(b) ? Math.abs(a) : Math.abs(a - b);
+        if (d > maxDiff) maxDiff = d;
+        if (!firstDiff) firstDiff = `Dash!R${dr.row_index}@${yms[i]} stmt=${a} ms=${b ?? "missing"}`;
+      }
+    }
+  }
+
+  if (diffCount === 0) return null;
+  return {
+    clientName,
+    diffCount,
+    maxDiff: Number(maxDiff.toFixed(2)),
+    firstDiff,
+  };
+}
+
+async function safeWatchdogQuery_(fn) {
+  try {
+    return await fn();
+  } catch (_) {
+    return { data: null, error: true };
+  }
+}
+
 export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = {}) {
   const client = sb || getSupabaseAdmin();
   if (!client) return null;
 
   const [clientsRes, setupRes, controlsRes] = await Promise.all([
-    client.from("clients").select("id, client_name, status, metadata"),
+    client.from("clients").select("id, client_name, status, client_sheet_id, metadata"),
     client.from("client_setup_state").select("client_name, setup_status"),
     (async () => {
       try {
@@ -739,6 +890,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
   const ghostSlotIssues = [];
   const duplicateJobClients = [];
   const crmBurstClients = [];
+  const stage5HealthIssues = [];
+  const bridgeCapacityOverflowClients = [];
   const telemetryNowMs = Date.now();
 
   const addErrorSample = (clientName, loc, tabLabel = "") => {
@@ -1020,7 +1173,7 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         fetchPagedWatchdogRows_(
           client,
           "pulse_financial_statements",
-          "id, statement_type, row_index, fy1_months, fy2_months, fy3_months, raw_row",
+          "id, statement_type, row_index, fy1_months, fy2_months, fy3_months, raw_row, updated_at",
           (q) => q.eq("client_id", c.id)
         ),
         fetchPagedWatchdogRows_(
@@ -1105,7 +1258,11 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
         // Check #10 (Post-Stage-4E): Verify pure_relational tenants have hydrated relational core tables
         if (!isTestWatchdogClient_(cName)) {
           const [tkiRes, discRes] = await Promise.all([
-            client.from("tenant_key_info").select("client_id").eq("client_id", c.id).maybeSingle(),
+            client
+              .from("tenant_key_info")
+              .select("client_id, fy_start_date, fy_count, sheet_fy_start_date, key_info_extra, crm_tool")
+              .eq("client_id", c.id)
+              .maybeSingle(),
             client.from("pulse_discrepancies").select("domain").eq("client_id", c.id).eq("side", "meta").limit(5),
           ]);
           const stmtTypes = new Set(stmtRows.map((r) => String(r.statement_type || "").toLowerCase()));
@@ -1127,6 +1284,298 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
           if (!discRes?.error && (!Array.isArray(discRes?.data) || discRes.data.length === 0)) {
             wipedFormulaIssues.push({ clientName: cName, tab: "Discrepancies", kind: "unhydrated_relational_table" });
           }
+
+          // Stage 5: Time-series hydration, DAG freshness, error tokens & headline parity
+          const hasNonBlankJobs = cJobs.some((j) => !isBlankTemplatePulseJob_(j));
+          const STAGE5_CORE_SCOPES = ["dashboard", "performance", "cashflow", "vat"];
+          const [dagRes, msErrRes, jprRes, outgTxnErrRes, plAdjErrRes, ...scopeProbes] = await Promise.all([
+            safeWatchdogQuery_(() =>
+              client
+                .from("pulse_calc_dag_states")
+                .select("id, fy_start_date, fy_count, computed_at, updated_at")
+                .eq("client_id", c.id)
+                .eq("scenario_id", "base")
+                .maybeSingle()
+            ),
+            safeWatchdogQuery_(() =>
+              client
+                .from("pulse_metric_series")
+                .select("statement_scope, metric_key, period_ym, text_value")
+                .eq("client_id", c.id)
+                .eq("scenario_id", "base")
+                .ilike("text_value", "#%")
+                .limit(20)
+            ),
+            hasNonBlankJobs
+              ? safeWatchdogQuery_(() =>
+                  client
+                    .from("pulse_job_period_recognitions")
+                    .select("id")
+                    .eq("client_id", c.id)
+                    .eq("scenario_id", "base")
+                    .limit(1)
+                )
+              : Promise.resolve({ skipped: true }),
+            safeWatchdogQuery_(() =>
+              client
+                .from("pulse_outgoing_period_transactions")
+                .select("period_ym, category, supplier_desc")
+                .eq("client_id", c.id)
+                .or("category.ilike.#%,supplier_desc.ilike.#%")
+                .limit(10)
+            ),
+            safeWatchdogQuery_(() =>
+              client
+                .from("pulse_pl_adjustments")
+                .select("month_key, account_name, amount")
+                .eq("client_id", c.id)
+                .ilike("account_name", "#%")
+                .limit(20)
+            ),
+            ...STAGE5_CORE_SCOPES.map((scope) =>
+              safeWatchdogQuery_(() =>
+                client
+                  .from("pulse_metric_series")
+                  .select("id")
+                  .eq("client_id", c.id)
+                  .eq("scenario_id", "base")
+                  .eq("statement_scope", scope)
+                  .limit(1)
+              )
+            ),
+          ]);
+
+          for (const er of msErrRes?.data || []) {
+            const tv = String(er?.text_value || "").trim();
+            if (CRITICAL_FORMULA_ERROR_RE.test(tv)) {
+              const scopeLabel = String(er?.statement_scope || "MetricSeries").trim();
+              addErrorSample(cName, `${scopeLabel}!${er?.metric_key || "?"}@${er?.period_ym || "?"}`, scopeLabel);
+            }
+          }
+          for (const txErr of outgTxnErrRes?.data || []) {
+            const cat = String(txErr?.category || "").trim();
+            const sup = String(txErr?.supplier_desc || "").trim();
+            if (CRITICAL_FORMULA_ERROR_RE.test(cat) || CRITICAL_FORMULA_ERROR_RE.test(sup)) {
+              addErrorSample(cName, `OutgoingsTxn!${txErr?.period_ym || "?"}`, "Outgoings");
+            }
+          }
+          for (const adjErr of plAdjErrRes?.data || []) {
+            const acct = String(adjErr?.account_name || "").trim();
+            // Legacy zero-amount unauthorized IMPORTRANGE lines carry 0 financial impact; flag only non-zero errors
+            if (Number(adjErr?.amount || 0) !== 0 && CRITICAL_FORMULA_ERROR_RE.test(acct)) {
+              addErrorSample(cName, `PLAdjustments!${adjErr?.month_key || "?"}`, "Outgoings");
+            }
+          }
+
+          if (stmtRows.length > 0) {
+            if (!dagRes?.error && !dagRes?.data) {
+              stage5HealthIssues.push({
+                clientName: cName,
+                kind: "missing_calc_dag_state",
+                detail: "Base calculation DAG state is missing",
+              });
+            } else if (dagRes?.data) {
+              const latestStmtMs = stmtRows.reduce(
+                (maxMs, r) => Math.max(maxMs, parseTimestampMs_(r?.updated_at)),
+                0
+              );
+              const dagMs = parseTimestampMs_(dagRes.data.computed_at || dagRes.data.updated_at);
+              if (latestStmtMs > 0 && dagMs > 0 && latestStmtMs - dagMs > 60 * 60 * 1000) {
+                stage5HealthIssues.push({
+                  clientName: cName,
+                  kind: "stale_calc_dag_state",
+                  detail: `DAG state lags statements by ${Math.round((latestStmtMs - dagMs) / 60000)} min`,
+                });
+              }
+            }
+
+            const missingScopes = [];
+            for (let sIdx = 0; sIdx < STAGE5_CORE_SCOPES.length; sIdx++) {
+              const pRes = scopeProbes[sIdx];
+              if (!pRes?.error && (!Array.isArray(pRes?.data) || pRes.data.length === 0)) {
+                missingScopes.push(STAGE5_CORE_SCOPES[sIdx]);
+              }
+            }
+            if (missingScopes.length > 0) {
+              stage5HealthIssues.push({
+                clientName: cName,
+                kind: "missing_metric_series_scope",
+                detail: `Missing pulse_metric_series scope(s): ${missingScopes.join(", ")}`,
+              });
+            }
+
+            if (hasNonBlankJobs && !jprRes?.skipped && !jprRes?.error && (!Array.isArray(jprRes?.data) || jprRes.data.length === 0)) {
+              stage5HealthIssues.push({
+                clientName: cName,
+                kind: "missing_job_recognitions",
+                detail: "Job period recognitions empty despite active jobs",
+              });
+            }
+
+            // Stage 5 headline parity spot-check (Cash closing balance R76 & Dash R12/R40)
+            if (dagRes?.data && tkiRes?.data) {
+              const dual = computeDualFyCalendars(tkiRes.data);
+              const yms = (dual?.bridgeFyCalendar?.months || dual?.pulseFyCalendar?.months || [])
+                .slice(0, 36)
+                .map((m) => m.ym)
+                .filter(Boolean);
+              if (yms.length > 0) {
+                const [msCf76Res, msDashRes] = await Promise.all([
+                  safeWatchdogQuery_(() =>
+                    client
+                      .from("pulse_metric_series")
+                      .select("period_ym, numeric_value")
+                      .eq("client_id", c.id)
+                      .eq("scenario_id", "base")
+                      .eq("statement_scope", "cashflow")
+                      .eq("row_index", 76)
+                      .in("period_ym", yms)
+                      .limit(50)
+                  ),
+                  safeWatchdogQuery_(() =>
+                    client
+                      .from("pulse_metric_series")
+                      .select("row_index, period_ym, numeric_value")
+                      .eq("client_id", c.id)
+                      .eq("scenario_id", "base")
+                      .eq("statement_scope", "dashboard")
+                      .in("row_index", [12, 40])
+                      .in("period_ym", yms)
+                      .limit(100)
+                  ),
+                ]);
+                if (!msCf76Res?.error && !msDashRes?.error) {
+                  const drift = compareStage5SeriesParity_({
+                    clientName: cName,
+                    yms,
+                    cash76Row: cashRows.find((r) => Number(r.row_index) === 76) || null,
+                    msCash76Rows: msCf76Res.data || [],
+                    dashStmtRows: stmtRows.filter(
+                      (r) =>
+                        String(r.statement_type || "").toLowerCase() === "dashboard" &&
+                        [12, 40].includes(Number(r.row_index))
+                    ),
+                    msDashRows: msDashRes.data || [],
+                  });
+                  if (drift) {
+                    stage5HealthIssues.push({
+                      clientName: cName,
+                      kind: "metric_series_statement_drift",
+                      detail: `${drift.diffCount} cell(s) drifted (max=${drift.maxDiff}, e.g. ${drift.firstDiff})`,
+                    });
+                  }
+                }
+              }
+            }
+
+            // Stage 4: External CRM bridge table check for Google Sheet / Excel CRM tools
+            const crmToolLower = String(tkiRes?.data?.crm_tool || "").trim().toLowerCase();
+            if (["excel", "google sheet", "googlesheet"].includes(crmToolLower)) {
+              const extCrmRes = await safeWatchdogQuery_(() =>
+                client.from("pulse_external_crm_rows").select("id").eq("client_id", c.id).limit(1)
+              );
+              if (!extCrmRes?.error && (!Array.isArray(extCrmRes?.data) || extCrmRes.data.length === 0)) {
+                wipedFormulaIssues.push({ clientName: cName, tab: "ExternalCRM", kind: "unhydrated_external_crm_rows" });
+              }
+            }
+          }
+
+          // Stage 3/5: Google Sheet Bridge capacity overflow warning (Rule 17 bridged clients only)
+          const bridgeMode = String(c?.metadata?.sheet_bridge_mode || "off").trim().toLowerCase();
+          const hasRealClientSheet = Boolean(c.client_sheet_id && !isVirtualSupabaseSheetId(c.client_sheet_id));
+          if (bridgeMode === "live" && hasRealClientSheet) {
+            const unpinnedJobs = cJobs.filter(
+              (j) => !isBlankTemplatePulseJob_(j) && (j.sheet_row_num === null || j.sheet_row_num === undefined)
+            ).length;
+            const [empRes, outgRes, budNullRes] = await Promise.all([
+              safeWatchdogQuery_(() =>
+                client
+                  .from("pulse_employees")
+                  .select("id, sheet_row_num, employee_name")
+                  .eq("client_id", c.id)
+                  .range(0, 999)
+              ),
+              safeWatchdogQuery_(() =>
+                client
+                  .from("pulse_outgoing_items")
+                  .select("id, section, sheet_row_num, name, is_system_row")
+                  .eq("client_id", c.id)
+                  .range(0, 999)
+              ),
+              safeWatchdogQuery_(() =>
+                client
+                  .from("pulse_budget_items")
+                  .select("id, sheet_row_num, name")
+                  .eq("client_id", c.id)
+                  .is("sheet_row_num", null)
+                  .limit(50)
+              ),
+            ]);
+
+            let unpinnedEmployees = 0;
+            let activeEmployees = 0;
+            let outOfBoundsEmployees = 0;
+            for (const emp of empRes?.data || []) {
+              if (!String(emp?.employee_name || "").trim()) continue;
+              activeEmployees++;
+              if (emp.sheet_row_num === null || emp.sheet_row_num === undefined) unpinnedEmployees++;
+              else if (Number(emp.sheet_row_num) > 53) outOfBoundsEmployees++;
+            }
+            const overflowEmployees = Math.max(outOfBoundsEmployees, Math.max(0, activeEmployees - 50));
+
+            let unpinnedOutgoings = 0;
+            let activeContractors = 0;
+            let outOfBoundsContractors = 0;
+            let activeExpenses = 0;
+            let outOfBoundsExpenses = 0;
+            let activeNonOpIn = 0;
+            let outOfBoundsNonOpIn = 0;
+            let activeNonOpEx = 0;
+            let outOfBoundsNonOpEx = 0;
+            for (const item of outgRes?.data || []) {
+              if (item?.is_system_row || !String(item?.name || "").trim()) continue;
+              const sec = String(item?.section || "").trim().toLowerCase();
+              const isUnpinned = item.sheet_row_num === null || item.sheet_row_num === undefined;
+              const rn = Number(item.sheet_row_num || 0);
+              if (isUnpinned && ["contractor", "expense", "non_op_income", "non_op_expense"].includes(sec)) {
+                unpinnedOutgoings++;
+              }
+              if (sec === "contractor") {
+                activeContractors++;
+                if (!isUnpinned && rn > 110) outOfBoundsContractors++;
+              } else if (sec === "expense") {
+                activeExpenses++;
+                if (!isUnpinned && rn > 224) outOfBoundsExpenses++;
+              } else if (sec === "non_op_income") {
+                activeNonOpIn++;
+                if (!isUnpinned && rn > 271) outOfBoundsNonOpIn++;
+              } else if (sec === "non_op_expense") {
+                activeNonOpEx++;
+                if (!isUnpinned && rn > 291) outOfBoundsNonOpEx++;
+              }
+            }
+            const overflowContractors = Math.max(outOfBoundsContractors, Math.max(0, activeContractors - 98));
+            const overflowExpenses = Math.max(outOfBoundsExpenses, Math.max(0, activeExpenses - 99));
+            const overflowNonOpIn = Math.max(outOfBoundsNonOpIn, Math.max(0, activeNonOpIn - 10));
+            const overflowNonOpEx = Math.max(outOfBoundsNonOpEx, Math.max(0, activeNonOpEx - 10));
+            const unpinnedBudget = (budNullRes?.data || []).filter((b) => String(b?.name || "").trim() !== "").length;
+
+            const capOverflow = evaluateBridgeCapacityOverflow_({
+              clientName: cName,
+              bridgeMode,
+              hasRealClientSheet,
+              unpinnedJobs,
+              unpinnedEmployees,
+              overflowEmployees,
+              unpinnedOutgoings,
+              overflowContractors,
+              overflowExpenses,
+              overflowNonOpIn,
+              overflowNonOpEx,
+              unpinnedBudget,
+            });
+            if (capOverflow) bridgeCapacityOverflowClients.push(capOverflow);
+          }
         }
     } catch (_) { }
 
@@ -1144,6 +1593,8 @@ export async function collectAndPersistSystemIntegrityTelemetry({ sb = null } = 
     ghostSlotIssues,
     duplicateJobClients,
     crmBurstClients,
+    stage5HealthIssues,
+    bridgeCapacityOverflowClients,
   };
 
   await client.from("system_config").upsert({
@@ -1854,6 +2305,70 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     });
   }
 
+  // 15. Stuck relational automator sequence locks (`sync_schedules.flags.sequence_locks` > 35m)
+  if (globalControls.automationsEnabled) {
+    const stuckLocks = findStuckSequenceLocks_({
+      schedules: schedRes?.data || [],
+      now,
+      liveClientNames,
+    });
+    if (stuckLocks.length > 0) {
+      issues.push({
+        id: "stuck_sequence_locks",
+        severity: "critical",
+        immediateEmail: true,
+        needsEmail: true,
+        title: `Automator sequence lock(s) stuck across ${stuckLocks.length} sequence(s)`,
+        detail: stuckLocks
+          .slice(0, 5)
+          .map(
+            (l) =>
+              `${l.clientName} (${l.domain}: locked ${l.ageMinutes !== null ? `${l.ageMinutes}m ago` : "with invalid timestamp"})`
+          )
+          .join("; "),
+      });
+    }
+  }
+
+  // 16. Stage 5 time-series & DAG integrity / parity
+  const stage5Issues = (
+    Array.isArray(integrityTelemetry?.stage5HealthIssues) ? integrityTelemetry.stage5HealthIssues : []
+  ).filter((s) => s?.clientName && !isTestWatchdogClient_(s.clientName));
+  if (stage5Issues.length > 0) {
+    const affectedClients = [...new Set(stage5Issues.map((s) => s.clientName))];
+    issues.push({
+      id: "stage5_timeseries_integrity",
+      severity: "critical",
+      immediateEmail: true,
+      needsEmail: true,
+      title: `Time-series or DAG integrity issue across ${affectedClients.length} client(s)`,
+      detail: stage5Issues
+        .slice(0, 5)
+        .map((s) => `${s.clientName}: ${s.detail || s.kind}`)
+        .join("; "),
+    });
+  }
+
+  // 17. Stage 3/5 Google Sheet Bridge capacity overflow warnings
+  const bridgeOverflowClients = (
+    Array.isArray(integrityTelemetry?.bridgeCapacityOverflowClients)
+      ? integrityTelemetry.bridgeCapacityOverflowClients
+      : []
+  ).filter((b) => b?.clientName && !isTestWatchdogClient_(b.clientName));
+  if (bridgeOverflowClients.length > 0) {
+    issues.push({
+      id: "bridge_capacity_overflow",
+      severity: "warning",
+      immediateEmail: false,
+      needsEmail: true,
+      title: `Google Sheet Bridge capacity limit reached for ${bridgeOverflowClients.length} client(s)`,
+      detail: bridgeOverflowClients
+        .slice(0, 5)
+        .map((b) => `${b.clientName} (${(b.reasons || []).slice(0, 3).join(", ")})`)
+        .join("; "),
+    });
+  }
+
   const summary = {
     healthy: issues.length === 0,
     checkedAt: new Date(now).toISOString(),
@@ -2063,10 +2578,7 @@ export async function checkAndNotifySystemHealth({
       });
       emailed = true;
       console.log(`CRON Watchdog: Sent "${emailSubject}" to ${recipient}`);
-      const sheets = await getSheetsClient().catch(() => null);
-      const acId = getCanonicalAcSheetId();
-      await logPmaActivity(sheets, {
-        automationCommanderSheetId: acId,
+      await logPmaActivity({
         user: "Pulse System",
         action: "System Health Watchdog Alert",
         summary: emailSubject,

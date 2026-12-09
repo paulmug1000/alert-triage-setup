@@ -8,6 +8,10 @@ import {
   isUserAuthorizedForClient,
   ADMIN_ONLY_FLAG_KEYS,
   ADMIN_ONLY_PROACTIVE_TYPES,
+  ACTIONABLE_ALERT_TYPE_ORDER,
+  INFO_ALERT_TYPE_ORDER,
+  PROACTIVE_ALERT_TYPE_ORDER,
+  compareAlertTypesByOrder,
   countAssignedActiveIds,
   computeClientVisibleAlertCount,
 } from "../utils/helpers";
@@ -71,10 +75,6 @@ export default function ClientSelectionView({
     debugClientName, setDebugClientName, runDebug, debugLoading, setDebugLoading,
     setDebugResult, debugResult
   } = useAppGlobals();
-  const ACTIONABLE_FLAG_KEYS = [
-    "invoiceDashboardDiscr", "contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr",
-    "crmPipeDashDiscr", "crmPipeAppDiscr", "crmConfDashDiscr", "crmConfAppDiscr",
-  ];
   const EXPENSE_DISCR_KEYS = new Set(["contractorsDashboardDiscr", "passThroughDashboardDiscr", "expenseDashboardDiscr"]);
 
   const getValidAssignedCounts = (client) => {
@@ -371,17 +371,17 @@ export default function ClientSelectionView({
               const assignedCounts = getValidAssignedCounts(client);
               const filterState = { ...assignedCounts, remLegacyExp: assignedCounts.validLegacyExp };
 
-              const hasVisibleActionable = ACTIONABLE_FLAG_KEYS.some(key => {
+              const hasVisibleActionable = ACTIONABLE_ALERT_TYPE_ORDER.some(key => {
                 if (!client.flags?.[key] || !isFlagVisible(key)) return false;
                 return getClientFlagAdjustedCount(client, key, filterState) > 0;
               });
-              const hasInfoFlags = Object.entries(client.flags || {}).some(([key, val]) => val && isFlagVisible(key) && !ACTIONABLE_FLAG_KEYS.includes(key) && (client.alertCounts?.[key] || 0) > 0);
+              const hasInfoFlags = Object.entries(client.flags || {}).some(([key, val]) => val && isFlagVisible(key) && !ACTIONABLE_ALERT_TYPE_ORDER.includes(key) && (client.alertCounts?.[key] || 0) > 0);
               return hasVisibleActionable || hasInfoFlags || (authorizedProactiveCountsByClient[client.clientName] || 0) > 0;
             }).map((client, idx) => {
               const assignedCounts = getValidAssignedCounts(client);
               const renderState = { ...assignedCounts, remLegacyExp: assignedCounts.validLegacyExp };
 
-              const actionableLines = ACTIONABLE_FLAG_KEYS
+              const actionableLines = ACTIONABLE_ALERT_TYPE_ORDER
                 .filter(key => client.flags?.[key] && isFlagVisible(key))
                 .map(key => {
                   const count = getClientFlagAdjustedCount(client, key, renderState);
@@ -395,7 +395,8 @@ export default function ClientSelectionView({
                 .filter(Boolean);
 
               const infoLines = Object.entries(client.flags || {})
-                .filter(([key, val]) => val && isFlagVisible(key) && !ACTIONABLE_FLAG_KEYS.includes(key) && (client.alertCounts?.[key] || 0) > 0)
+                .filter(([key, val]) => val && isFlagVisible(key) && !ACTIONABLE_ALERT_TYPE_ORDER.includes(key) && (client.alertCounts?.[key] || 0) > 0)
+                .sort(([a], [b]) => compareAlertTypesByOrder(a, b, INFO_ALERT_TYPE_ORDER))
                 .map(([key]) => {
                   const count = client.alertCounts?.[key] || 0;
                   const label = getFlagName(key, client.crmAlertSubTypes?.[key]);
@@ -406,16 +407,19 @@ export default function ClientSelectionView({
                 });
 
               const proactiveMap = (authorizedProactiveAlerts || []).filter(a => a.clientName === client.clientName).reduce((acc, a) => {
-                const label = PROACTIVE_TYPE_LABELS[a.alertType] || a.alertType || "Alert";
-                if (!acc[label]) acc[label] = { count: 0, isAdminOnly: ADMIN_ONLY_PROACTIVE_TYPES.has(a.alertType) };
-                acc[label].count += 1;
+                const typeKey = a.alertType || "unknown";
+                const label = PROACTIVE_TYPE_LABELS[typeKey] || typeKey || "Alert";
+                if (!acc[typeKey]) acc[typeKey] = { label, count: 0, isAdminOnly: ADMIN_ONLY_PROACTIVE_TYPES.has(a.alertType) };
+                acc[typeKey].count += 1;
                 return acc;
               }, {});
 
-              const proactiveLines = Object.entries(proactiveMap).map(([label, info]) => ({
-                text: `${label} (${info.count} alert${info.count !== 1 ? "s" : ""})`,
-                isAdminOnly: info.isAdminOnly,
-              }));
+              const proactiveLines = Object.entries(proactiveMap)
+                .sort(([typeA], [typeB]) => compareAlertTypesByOrder(typeA, typeB, PROACTIVE_ALERT_TYPE_ORDER))
+                .map(([, info]) => ({
+                  text: `${info.label} (${info.count} alert${info.count !== 1 ? "s" : ""})`,
+                  isAdminOnly: info.isAdminOnly,
+                }));
 
               const hasManager = client.hasClientManager !== undefined
                 ? !!client.hasClientManager

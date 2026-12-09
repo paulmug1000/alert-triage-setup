@@ -18,7 +18,7 @@ import { useTasks } from "../contexts/TaskContext";
 import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useAuth } from "../hooks/useAuth";
-import { ADMIN_ONLY_ALERT_TYPES, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert } from "../utils/helpers";
+import { ADMIN_ONLY_ALERT_TYPES, INFO_ALERT_TYPE_ORDER, PROACTIVE_ALERT_TYPE_ORDER, groupAlertsDeterministically, getProactiveAlertBulkKey, stripRowInfo, sanitizeSpreadsheetTerms, parseRetroactiveOutgoingsDetail, parseUnreceivedExpensesDetail, parseStaleExpenseDetail, parseInfoAlertDetail, getInfoCardTitle, getProactiveCardTitle, filterAnalysisResultsForAlert, getNoActionAnalysisBanner, getCleanPLCategoryName, getAlertJobTarget, formatSeenTimestamp, formatLikelihood, parseRevenueMismatchDetail, parseDirectCostsMismatchDetail, toInputDateFormat, parseSheetDate, toSheetDateFormat, isNoEndDateSentinel, formatJobEndDateDisplay, isStaleInvoiceSuppressedByRetainerAlert } from "../utils/helpers";
 
 const RICH_NOACTION_FLAG_GROUP = {
   crmCopiedConfChecked: "crm",
@@ -169,6 +169,11 @@ export default function AlertSelectionView({
     loadProactiveAlerts, isLoading, selectingClient, markProactiveAlertDismissed
   } = useTriage();
 
+  const resolvedNoActionFlagsRef = React.useRef(resolvedNoActionFlags);
+  React.useEffect(() => {
+    resolvedNoActionFlagsRef.current = resolvedNoActionFlags;
+  }, [resolvedNoActionFlags]);
+
   const clientHasManager = useMemo(() => {
     if (selectedClient?.hasClientManager !== undefined) return !!selectedClient.hasClientManager;
     const cName = selectedClient?.clientName;
@@ -312,7 +317,10 @@ export default function AlertSelectionView({
           if (rowIndex != null && a.rowIndex != null) {
             return a.rowIndex !== rowIndex;
           }
-          return a.alertKey !== alertKey;
+          if (alertKey && a.alertKey) {
+            return a.alertKey !== alertKey;
+          }
+          return true;
         });
         const counts = {};
         remaining.forEach(a => {
@@ -457,7 +465,10 @@ export default function AlertSelectionView({
             if (alert.rowIndex != null && a.rowIndex != null) {
               return a.rowIndex !== alert.rowIndex;
             }
-            return a.alertKey !== alertKey;
+            if (alertKey && a.alertKey) {
+              return a.alertKey !== alertKey;
+            }
+            return true;
           });
           const counts = {};
           remaining.forEach(a => {
@@ -762,7 +773,10 @@ export default function AlertSelectionView({
             if (alert.rowIndex != null && a.rowIndex != null) {
               return a.rowIndex !== alert.rowIndex;
             }
-            return a.alertKey !== alertKey;
+            if (alertKey && a.alertKey) {
+              return a.alertKey !== alertKey;
+            }
+            return true;
           });
           const counts = {};
           remaining.forEach(a => {
@@ -834,21 +848,31 @@ export default function AlertSelectionView({
         } catch (resolveErr) { console.error("Failed to mark alert resolved:", resolveErr); }
       }
 
-      const remaining = proactiveAlerts.filter(a => a.rowIndex !== alert.rowIndex);
-      const counts = {};
-      remaining.forEach(a => {
-        const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-        if (cName) counts[cName] = (counts[cName] || 0) + 1;
-      });
-      setProactiveCountsByClient(counts);
-      setProactiveAlerts(remaining);
-      const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
-      const remainingProactiveCount = remainingClientProactive.length;
+      setProactiveAlerts(prev => {
+        const remaining = prev.filter(a => {
+          if (alert.rowIndex != null && a.rowIndex != null) return a.rowIndex !== alert.rowIndex;
+          if (alert.alertKey && a.alertKey) return a.alertKey !== alert.alertKey;
+          if (alert.fingerprintHash && a.fingerprintHash) return a.fingerprintHash !== alert.fingerprintHash;
+          return true;
+        });
+        const counts = {};
+        remaining.forEach(a => {
+          const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
+          if (cName) counts[cName] = (counts[cName] || 0) + 1;
+        });
+        setProactiveCountsByClient(counts);
+        try {
+          localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
+        } catch { }
+        const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
+        const remainingProactiveCount = remainingClientProactive.length;
 
-      const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
-      if (clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
-        handlePostClear([], resolvedNoActionFlags);
-      }
+        const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
+        if (clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
+          handlePostClear([], resolvedNoActionFlagsRef.current);
+        }
+        return remaining;
+      });
     } catch (err) {
       console.error("Failed to mark pipeline copied:", err);
     } finally {
@@ -875,19 +899,17 @@ export default function AlertSelectionView({
     return "annual";
   };
 
-  const groupedInfoAlerts = {};
-  visibleNoActionAlerts.forEach(na => {
-    const type = na.flagType || "unknown";
-    if (!groupedInfoAlerts[type]) groupedInfoAlerts[type] = [];
-    groupedInfoAlerts[type].push(na);
-  });
+  const groupedInfoAlerts = groupAlertsDeterministically(
+    visibleNoActionAlerts,
+    (na) => na.flagType || "unknown",
+    INFO_ALERT_TYPE_ORDER
+  );
 
-  const groupedProactiveAlerts = {};
-  clientProactiveAlertsList.forEach(pa => {
-    const type = pa.alertType || "unknown";
-    if (!groupedProactiveAlerts[type]) groupedProactiveAlerts[type] = [];
-    groupedProactiveAlerts[type].push(pa);
-  });
+  const groupedProactiveAlerts = groupAlertsDeterministically(
+    clientProactiveAlertsList,
+    (pa) => pa.alertType || "unknown",
+    PROACTIVE_ALERT_TYPE_ORDER
+  );
 
   const handleMarkNoActionResolved = (na) => {
     const alertId = na.fingerprintHash || `${na.flagType}-${na.flagDetail || ""}`;
@@ -906,8 +928,14 @@ export default function AlertSelectionView({
         return next;
       });
 
-      const newResolved = new Set([...resolvedNoActionFlags, alertId]);
-      setResolvedNoActionFlags(newResolved);
+      const newResolved = new Set(resolvedNoActionFlagsRef.current);
+      newResolved.add(alertId);
+      resolvedNoActionFlagsRef.current = newResolved;
+      setResolvedNoActionFlags(prev => {
+        const next = new Set(prev);
+        next.add(alertId);
+        return next;
+      });
       setInfoBulkSelected(prev => {
         if (!prev.has(alertId)) return prev;
         const next = new Set(prev);
@@ -1198,6 +1226,7 @@ export default function AlertSelectionView({
 
       const newResolved = new Set(resolvedNoActionFlags);
       alerts.forEach(a => newResolved.add(a.fingerprintHash || `${a.flagType}-${a.flagDetail || ""}`));
+      resolvedNoActionFlagsRef.current = newResolved;
       setResolvedNoActionFlags(newResolved);
 
       const typesToClear = new Set();
@@ -1300,6 +1329,7 @@ export default function AlertSelectionView({
         return;
       }
 
+      resolvedNoActionFlagsRef.current = newResolved;
       setResolvedNoActionFlags(newResolved);
       const typesToClear = new Set();
 
@@ -1365,7 +1395,7 @@ export default function AlertSelectionView({
   };
 
   const bulkAcknowledgeProactive = async () => {
-    const alerts = proactiveAlerts.filter(a => proactiveBulkSelected.has(a.rowIndex));
+    const alerts = proactiveAlerts.filter(a => proactiveBulkSelected.has(getProactiveAlertBulkKey(a)));
     if (!alerts.length) return;
     const alertKeys = alerts.map(a => a.alertKey).filter(Boolean);
     const activeKeys = alerts.map(a => a.alertKey || (a.rowIndex != null ? `row-${a.rowIndex}` : null)).filter(Boolean);
@@ -1390,28 +1420,30 @@ export default function AlertSelectionView({
         return next;
       });
 
-      const selectedRowIndexes = new Set(alerts.map(a => a.rowIndex));
-      const remaining = proactiveAlerts.filter(a => !selectedRowIndexes.has(a.rowIndex));
-      const counts = {};
-      remaining.forEach(a => {
-        const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
-        if (cName) counts[cName] = (counts[cName] || 0) + 1;
+      const selectedBulkKeys = new Set(alerts.map(a => getProactiveAlertBulkKey(a)).filter(Boolean));
+      setProactiveAlerts(prev => {
+        const remaining = prev.filter(a => !selectedBulkKeys.has(getProactiveAlertBulkKey(a)));
+        const counts = {};
+        remaining.forEach(a => {
+          const cName = a.clientName || a.metadata?.endClientName || a.metadata?.clientName;
+          if (cName) counts[cName] = (counts[cName] || 0) + 1;
+        });
+        setProactiveCountsByClient(counts);
+        try {
+          localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
+        } catch { }
+        const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
+        const remainingProactiveCount = remainingClientProactive.length;
+
+        const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
+        if (clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
+          handlePostClear([], resolvedNoActionFlagsRef.current);
+        }
+        return remaining;
       });
-      setProactiveCountsByClient(counts);
-      setProactiveAlerts(remaining);
-      try {
-        localStorage.setItem("pulse_cached_proactive_alerts", JSON.stringify(remaining));
-      } catch { }
-      const remainingClientProactive = remaining.filter(a => a.clientName === selectedClient?.clientName);
-      const remainingProactiveCount = remainingClientProactive.length;
 
       setProactiveBulkSelected(new Set());
       setProactiveBulkMode(false);
-
-      const infoDone = clientNoActionAlerts.every(na => isNoActionResolved(na) || isStaleInvoiceSuppressedByRetainerAlert(na, remainingClientProactive));
-      if (clientAlerts.length === 0 && infoDone && remainingProactiveCount === 0) {
-        handlePostClear([], resolvedNoActionFlags);
-      }
     } catch (err) {
       console.error("Failed to bulk acknowledge:", err);
     } finally {
@@ -1420,7 +1452,7 @@ export default function AlertSelectionView({
   };
 
   const proactiveBulkCreateTasks = async () => {
-    const alerts = proactiveAlerts.filter(a => proactiveBulkSelected.has(a.rowIndex));
+    const alerts = proactiveAlerts.filter(a => proactiveBulkSelected.has(getProactiveAlertBulkKey(a)));
     if (!alerts.length) return;
     try {
       setProactiveBulkSubmitting(true);
@@ -2591,8 +2623,8 @@ export default function AlertSelectionView({
             {clientProactiveAlertsList.length > 0 && (
               <div style={{ marginBottom: "24px" }}>
                 {proactiveBulkMode && clientProactiveAlertsList.length > 0 && (() => {
-                  const allKeys = clientProactiveAlertsList.map(a => a.rowIndex);
-                  const allSelected = allKeys.every(k => proactiveBulkSelected.has(k));
+                  const allKeys = clientProactiveAlertsList.map(a => getProactiveAlertBulkKey(a)).filter(Boolean);
+                  const allSelected = allKeys.length > 0 && allKeys.every(k => proactiveBulkSelected.has(k));
                   return (
                     <div style={{ marginBottom: "16px" }}>
                       <button className="triage-btn" onClick={() => {
@@ -2619,7 +2651,8 @@ export default function AlertSelectionView({
                             const cardKey = alert.alertKey || (alert.rowIndex != null ? `proactive-row-${alert.rowIndex}` : `proactive-${idx}`);
                             const activeKey = alert.alertKey || (alert.rowIndex != null ? `row-${alert.rowIndex}` : null);
                             const isExiting = exitingAlertKeys.has(cardKey) || (activeKey && exitingAlertKeys.has(activeKey));
-                            const isBulkSelected = proactiveBulkSelected.has(alert.rowIndex);
+                            const bulkKey = getProactiveAlertBulkKey(alert);
+                            const isBulkSelected = Boolean(bulkKey) && proactiveBulkSelected.has(bulkKey);
                             return (
                               <div
                                 key={cardKey}
@@ -2641,7 +2674,7 @@ export default function AlertSelectionView({
                                         <input type="checkbox" checked={isBulkSelected} onChange={() => {
                                           setProactiveBulkSelected(prev => {
                                             const next = new Set(prev);
-                                            if (isBulkSelected) next.delete(alert.rowIndex); else next.add(alert.rowIndex);
+                                            if (isBulkSelected) next.delete(bulkKey); else if (bulkKey) next.add(bulkKey);
                                             return next;
                                           });
                                         }} style={{ accentColor: "#7c3aed", cursor: "pointer" }} />

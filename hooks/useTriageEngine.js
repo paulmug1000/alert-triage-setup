@@ -10,6 +10,8 @@ import {
   countAssignedActiveIds,
   computeClientVisibleAlertCount,
   sanitizeSpreadsheetTerms,
+  ACTIONABLE_ALERT_TYPE_ORDER,
+  groupAlertsDeterministically,
 } from "../utils/helpers";
 
 export function useTriageEngine({
@@ -1154,7 +1156,6 @@ export function useTriageEngine({
   };
 
   const groupedAlerts = useMemo(() => {
-    const g = {};
     const filteredAlerts = (clientAlerts || []).filter(alert => {
       const isExpenseAlert =
         alert.type === "expense" ||
@@ -1182,12 +1183,11 @@ export function useTriageEngine({
       }
       return true;
     });
-    filteredAlerts.forEach(alert => {
-      const type = alert.flagType || alert.alertType || alert.type || "unknown";
-      if (!g[type]) g[type] = [];
-      g[type].push(alert);
-    });
-    return g;
+    return groupAlertsDeterministically(
+      filteredAlerts,
+      (alert) => alert.flagType || alert.alertType || alert.type || "unknown",
+      ACTIONABLE_ALERT_TYPE_ORDER
+    );
   }, [clientAlerts, isAssigned, selectedClient]);
 
   const liveAlertCount = useMemo(() => {

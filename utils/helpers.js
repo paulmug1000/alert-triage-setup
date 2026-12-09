@@ -697,6 +697,149 @@ export const PROACTIVE_TYPE_LABELS = {
 
 export const KNOWN_PROACTIVE_ALERT_TYPES = new Set(Object.keys(PROACTIVE_TYPE_LABELS));
 
+export const ACTIONABLE_ALERT_TYPE_ORDER = [
+  "invoiceDashboardDiscr",
+  "contractorsDashboardDiscr",
+  "passThroughDashboardDiscr",
+  "expenseDashboardDiscr",
+  "crmPipeDashDiscr",
+  "crmPipeAppDiscr",
+  "crmConfDashDiscr",
+  "crmConfAppDiscr",
+];
+
+export const INFO_ALERT_TYPE_ORDER = [
+  "invoiceStaleUnsentChanges",
+  "retainerInvoicesCreated",
+  "retainerInvoicesDeleted",
+  "expenseUnreconGaps",
+  "expenseAdded",
+  "crmCopiedConfChecked",
+  "crmCopiedConfUnchecked",
+  "crmCopiedConfDelete",
+];
+
+export const PROACTIVE_ALERT_TYPE_ORDER = Object.keys(PROACTIVE_TYPE_LABELS);
+
+export function compareAlertTypesByOrder(typeA, typeB, canonicalOrder = []) {
+  const a = String(typeA || "");
+  const b = String(typeB || "");
+  const idxA = canonicalOrder.indexOf(a);
+  const idxB = canonicalOrder.indexOf(b);
+  if (idxA !== -1 && idxB !== -1) return idxA - idxB;
+  if (idxA !== -1) return -1;
+  if (idxB !== -1) return 1;
+  return a.localeCompare(b);
+}
+
+export function getProactiveAlertBulkKey(alert) {
+  return alert?.alertKey || alert?.fingerprintHash || (alert?.rowIndex != null ? `row-${alert.rowIndex}` : "");
+}
+
+function getAlertSortTuple_(item) {
+  const m = item?.metadata || {};
+  const primary = String(
+    m.endClientName ||
+    item?.endClientName ||
+    m.jobClient ||
+    item?.jobClient ||
+    m.contractor ||
+    item?.contractor ||
+    m.employeeName ||
+    item?.employeeName ||
+    m.categoryName ||
+    m.cleanName ||
+    item?.categoryName ||
+    item?.summary?.client ||
+    item?.summary?.description ||
+    item?.data?.crmData?.[0] ||
+    item?.data?.sheetData?.[0] ||
+    item?.data?.accounting?.[0] ||
+    item?.flagDetail ||
+    item?.detail ||
+    item?.alertSummary ||
+    ""
+  ).trim().toLowerCase();
+  const secondary = String(
+    m.jobName ||
+    item?.jobName ||
+    m.projectCode ||
+    item?.projectCode ||
+    m.ref ||
+    item?.ref ||
+    m.invoiceRef ||
+    item?.invoiceRef ||
+    m.invoiceNo ||
+    item?.invoiceNo ||
+    m.expRef ||
+    item?.expRef ||
+    m.appId ||
+    item?.appId ||
+    m.monthLabel ||
+    item?.monthLabel ||
+    m.month ||
+    item?.month ||
+    item?.summary?.job ||
+    item?.summary?.jobName ||
+    item?.summary?.invoiceNo ||
+    item?.summary?.reference ||
+    item?.data?.crmData?.[1] ||
+    item?.data?.sheetData?.[1] ||
+    item?.heading ||
+    item?.detail ||
+    ""
+  ).trim().toLowerCase();
+  const tiebreaker = String(
+    item?.alertKey ||
+    item?.fingerprintHash ||
+    item?.id ||
+    (item?.sheetName && item?.rowNumber != null
+      ? `${item.sheetName}:${String(item.rowNumber).padStart(6, "0")}`
+      : "") ||
+    (item?.rowIndex != null ? String(item.rowIndex).padStart(6, "0") : "")
+  );
+  return [primary, secondary, tiebreaker];
+}
+
+export function compareAlertsDeterministically(a, b) {
+  const [a0, a1, a2] = getAlertSortTuple_(a);
+  const [b0, b1, b2] = getAlertSortTuple_(b);
+  const cmp0 = a0.localeCompare(b0);
+  if (cmp0 !== 0) return cmp0;
+  const cmp1 = a1.localeCompare(b1);
+  if (cmp1 !== 0) return cmp1;
+  return a2.localeCompare(b2);
+}
+
+export function groupAlertsDeterministically(
+  items,
+  getType,
+  canonicalOrder = [],
+  compareItems = compareAlertsDeterministically
+) {
+  const buckets = new Map();
+  for (const item of items || []) {
+    const type =
+      (typeof getType === "function"
+        ? getType(item)
+        : item?.alertType || item?.flagType || item?.type) || "unknown";
+    if (!buckets.has(type)) buckets.set(type, []);
+    buckets.get(type).push(item);
+  }
+  const sortedTypes = Array.from(buckets.keys()).sort((a, b) =>
+    compareAlertTypesByOrder(a, b, canonicalOrder)
+  );
+  const grouped = {};
+  for (const type of sortedTypes) {
+    const list = buckets.get(type).slice();
+    if (typeof compareItems === "function") {
+      list.sort(compareItems);
+    }
+    grouped[type] = list;
+  }
+  return grouped;
+}
+
 export const ADMIN_ONLY_FLAG_KEYS = new Set([
   "crmCopiedConfChecked",
   "crmCopiedConfUnchecked",

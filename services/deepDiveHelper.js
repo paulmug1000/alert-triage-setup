@@ -2961,6 +2961,262 @@ export function buildPmaExpensesOutgoingsAdapter(expensesData, thousandsSeparato
 }
 
 /**
+ * Builds DeepDivePopover payload (`title`, `period`, `total`, `sections`, `items`)
+ * for the 4 Budget overview rows (`staffDel`, `staffNonDel`, `expDel`, `expNonDel`).
+ */
+export function buildBudgetDeepDiveData({
+  ddType,
+  periodLabel,
+  yearIndex = 0,
+  monthIndex = 0,
+  cellValue = 0,
+  breakdown = null,
+  isRestricted = false,
+} = {}) {
+  if (
+    ddType !== "staffDel" &&
+    ddType !== "staffNonDel" &&
+    ddType !== "expDel" &&
+    ddType !== "expNonDel"
+  ) {
+    return null;
+  }
+
+  const startM =
+    Math.max(0, Number(yearIndex) || 0) * 12 +
+    (monthIndex === -1 ? 0 : Math.max(0, Number(monthIndex) || 0));
+  const spanCount = monthIndex === -1 ? 12 : 1;
+
+  const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const clamp01 = (v) => {
+    const num = Number(v);
+    if (!Number.isFinite(num)) return 0;
+    return Math.max(0, Math.min(1, num));
+  };
+  const sumSlice = (arr) => {
+    if (!Array.isArray(arr) || arr.length === 0) return 0;
+    let s = 0;
+    const end = Math.min(arr.length, startM + spanCount);
+    for (let i = startM; i < end; i++) {
+      const n = Number(arr[i]);
+      if (Number.isFinite(n)) s += n;
+    }
+    return s;
+  };
+
+  const useGpMethod = breakdown?.useGpMethod !== false;
+  const targetCellVal = parseMoney(cellValue);
+
+  if (ddType === "staffDel" || ddType === "staffNonDel") {
+    if (isRestricted) return null;
+    const isDel = ddType === "staffDel";
+    const title = isDel ? "Delivery staff costs" : "Non-delivery staff costs";
+    const applicablePct = (delPct) => {
+      if (!useGpMethod) return isDel ? 0 : 1;
+      const p = clamp01(delPct);
+      return isDel ? p : 1 - p;
+    };
+
+    const salaries = (breakdown?.salaries || [])
+      .map((s) => {
+        const pct = applicablePct(s?.delPct ?? 0);
+        const totalCost = sumSlice(s?.months);
+        const amount = round2(totalCost * pct);
+        return {
+          name: String(s?.name || "").trim() || "Unnamed employee",
+          role: "",
+          amount,
+          totalCost: round2(totalCost),
+          pct,
+        };
+      })
+      .filter((x) => Math.abs(x.amount) >= 0.01)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+    const salTotal = round2(salaries.reduce((s, x) => s + x.amount, 0));
+
+    let divTotal = 0;
+    if (breakdown?.dividends) {
+      const divPct = applicablePct(breakdown.dividends.delPct ?? 0.5);
+      divTotal = round2(sumSlice(breakdown.dividends.months) * divPct);
+    }
+
+    const contractors = (breakdown?.contractors || [])
+      .map((c) => {
+        const pct = applicablePct(c?.delPct ?? 1);
+        const totalCost = sumSlice(c?.months);
+        const amount = round2(totalCost * pct);
+        return {
+          name: String(c?.name || "").trim() || "Unnamed contractor",
+          role: "",
+          amount,
+          totalCost: round2(totalCost),
+          pct,
+        };
+      })
+      .filter((x) => Math.abs(x.amount) >= 0.01)
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+
+    if (isDel && useGpMethod && Array.isArray(breakdown?.directCosts)) {
+      for (const dc of breakdown.directCosts) {
+        const amount = round2(sumSlice(dc?.months));
+        if (Math.abs(amount) >= 0.01) {
+          contractors.push({
+            name: String(dc?.name || "").trim() || "Other direct costs",
+            role: "",
+            detail: dc?.detail || "",
+            amount,
+            totalCost: amount,
+            pct: 1,
+          });
+        }
+      }
+    }
+    const conTotal = round2(contractors.reduce((s, x) => s + x.amount, 0));
+
+    let cosTotal = 0;
+    if (breakdown?.makingUpCos) {
+      const cosPct = applicablePct(breakdown.makingUpCos.delPct ?? 1);
+      cosTotal = round2(sumSlice(breakdown.makingUpCos.months) * cosPct);
+    }
+
+    let psTotal = 0;
+    if (breakdown?.profitShare) {
+      psTotal =
+        !useGpMethod && !isDel
+          ? round2(sumSlice(breakdown.profitShare.del) + sumSlice(breakdown.profitShare.nonDel))
+          : round2(sumSlice(isDel ? breakdown.profitShare.del : breakdown.profitShare.nonDel));
+    }
+
+    const sections = [];
+    if (Math.abs(salTotal) >= 0.01) {
+      sections.push({
+        key: "salaries",
+        title: "Salaries",
+        amount: salTotal,
+        isAccordion: true,
+        items: salaries,
+      });
+    }
+    if (Math.abs(divTotal) >= 0.01) {
+      sections.push({
+        key: "dividends",
+        title: "Dividends as salary",
+        amount: divTotal,
+        isAccordion: false,
+        items: [],
+      });
+    }
+    if (Math.abs(conTotal) >= 0.01) {
+      sections.push({
+        key: "contractors",
+        title: "Contractors",
+        amount: conTotal,
+        isAccordion: true,
+        items: contractors,
+      });
+    }
+    if (Math.abs(cosTotal) >= 0.01) {
+      sections.push({
+        key: "cos",
+        title: "Making up CoS",
+        amount: cosTotal,
+        isAccordion: false,
+        items: [],
+      });
+    }
+    if (Math.abs(psTotal) >= 0.01) {
+      sections.push({
+        key: "profitShare",
+        title: "Profit share",
+        amount: psTotal,
+        isAccordion: false,
+        items: [],
+      });
+    }
+
+    const calculatedTotal = round2(salTotal + divTotal + conTotal + cosTotal + psTotal);
+    const drift = round2(targetCellVal - calculatedTotal);
+    const hasDriftAdj = Math.abs(drift) > 2;
+    if (hasDriftAdj) {
+      sections.push({
+        key: "roundingAdj",
+        title: "Rounding adjustment",
+        amount: drift,
+        isAdjustment: true,
+      });
+    }
+
+    return {
+      title,
+      period: periodLabel,
+      total: resolvePopoverTotal_(targetCellVal, calculatedTotal, hasDriftAdj, sections.length > 0),
+      sections,
+      items: [],
+    };
+  }
+
+  // expDel / expNonDel
+  const isDel = ddType === "expDel";
+  const title = isDel ? "Delivery expenses" : "Non-delivery expenses";
+  const applicablePct = (delPct) => {
+    if (!useGpMethod) return isDel ? 0 : 1;
+    const p = clamp01(delPct);
+    return isDel ? p : 1 - p;
+  };
+
+  const items = (breakdown?.expenses || [])
+    .map((e) => {
+      const pct = applicablePct(e?.delPct ?? 0);
+      const amount = round2(sumSlice(e?.months) * pct);
+      return {
+        name: String(e?.name || "").trim() || "Unnamed expense",
+        detail: "",
+        amount,
+      };
+    })
+    .filter((x) => Math.abs(x.amount) >= 0.01);
+
+  if (
+    !useGpMethod &&
+    !isDel &&
+    !breakdown?.isIncomeMode &&
+    breakdown?.directCostsMode !== "Contractors" &&
+    Array.isArray(breakdown?.directCosts)
+  ) {
+    for (const dc of breakdown.directCosts) {
+      const amount = round2(sumSlice(dc?.months));
+      if (Math.abs(amount) >= 0.01) {
+        items.push({
+          name: String(dc?.name || "").trim() || "Other direct costs",
+          detail: dc?.detail || "",
+          amount,
+        });
+      }
+    }
+  }
+
+  items.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }));
+
+  const totalExp = round2(items.reduce((s, x) => s + x.amount, 0));
+  const drift = round2(targetCellVal - totalExp);
+  const hasDriftAdj = Math.abs(drift) > 2;
+  if (hasDriftAdj) {
+    items.push({
+      name: "Rounding adjustment",
+      amount: drift,
+    });
+  }
+
+  return {
+    title,
+    period: periodLabel,
+    total: resolvePopoverTotal_(targetCellVal, totalExp, hasDriftAdj, items.length > 0),
+    items,
+    sections: null,
+  };
+}
+
+/**
  * mutateFYDataForScenarios
  * Direct algebraic resolution engine ported from client-GAS-scripts/WebApp.html (lines 14512-14910)
  */

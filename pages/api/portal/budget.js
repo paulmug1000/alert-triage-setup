@@ -6,7 +6,9 @@ import { isSupabaseControlPlaneActive } from "../../../services/supabaseClient.j
 import { resolvePortalCache } from "../../../services/cacheService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { getBudgetLineSemanticMeta, BUDGET_PAYROLL_DIVIDEND_METRIC_KEYS } from "../../../utils/budgetRowKeys.js";
-import { hasNBToFindInBudget } from "../../../services/deepDiveHelper.js";
+import { hasNBToFindInBudget, parseMoney } from "../../../services/deepDiveHelper.js";
+import { computeBudgetModel } from "../../../services/calcEngine/outgoingsCalc.js";
+import { loadTenantKeyInfo, computeFyCalendar } from "../../../services/tenantKeyInfoService.js";
 import { resolveSupabaseSheetContext } from "../../../services/masterEngineService.js";
 import {
   loadClientContinuousMetricSeries,
@@ -44,6 +46,122 @@ function parseMonthYear(str) {
   return isNaN(d.getTime()) ? null : d;
 }
 
+function buildBudgetBreakdownFromGrid_(
+  fullDisp = [],
+  fullMath = [],
+  yearBlocks = [],
+  { isIncomeMode = false, directCostsMode = "Contractors", useGpMethod = true } = {}
+) {
+  const round2 = (v) => Math.round((Number(v) || 0) * 100) / 100;
+  const hasAnyNonZero = (arr) => Array.isArray(arr) && arr.some((v) => Math.abs(Number(v) || 0) >= 0.005);
+
+  const monthCols = [];
+  for (const blk of yearBlocks) {
+    for (let m = 0; m < 12; m++) {
+      monthCols.push(blk.start + m);
+    }
+  }
+
+  const readNum = (r0, c) => {
+    const mv = fullMath?.[r0]?.[c];
+    if (typeof mv === "number" && Number.isFinite(mv)) return mv;
+    return parseMoney(fullDisp?.[r0]?.[c]);
+  };
+
+  const readDelPct = (r0, fallback = 0) => {
+    const mv = fullMath?.[r0]?.[4];
+    const dv = fullDisp?.[r0]?.[4];
+    if (typeof mv === "number" && Number.isFinite(mv)) {
+      return mv > 1 ? mv / 100 : mv;
+    }
+    const rawStr = String(dv ?? "").trim();
+    if (!rawStr) return fallback;
+    const parsed = parseMoney(rawStr.replace("%", ""));
+    if (rawStr.includes("%") || parsed > 1) return parsed / 100;
+    return parsed;
+  };
+
+  const readMonthSeries = (r0) => monthCols.map((c) => round2(readNum(r0, c)));
+
+  const salaries = [];
+  for (let r0 = 57; r0 <= 111; r0++) {
+    const months = readMonthSeries(r0);
+    if (!hasAnyNonZero(months)) continue;
+    const name = String(fullDisp?.[r0]?.[0] || "").trim() || "Unnamed employee";
+    salaries.push({ name, delPct: readDelPct(r0, 0), months });
+  }
+
+  const divMonths = readMonthSeries(118);
+  const dividends = hasAnyNonZero(divMonths)
+    ? { name: "Dividends as salary", delPct: readDelPct(118, 0.5), months: divMonths }
+    : null;
+
+  const contractors = [];
+  for (let r0 = 125; r0 <= 140; r0++) {
+    const months = readMonthSeries(r0);
+    if (!hasAnyNonZero(months)) continue;
+    const name = String(fullDisp?.[r0]?.[0] || "").trim() || "Unnamed contractor";
+    contractors.push({ name, delPct: readDelPct(r0, 1), months });
+  }
+  const r143Months = readMonthSeries(142);
+  if (hasAnyNonZero(r143Months)) {
+    const r143Name = String(fullDisp?.[142]?.[0] || "").trim() || "Unnamed contractor";
+    contractors.push({ name: r143Name, delPct: readDelPct(142, 1), months: r143Months });
+  }
+
+  const directCostMeta = {
+    12: { name: "Confirmed direct costs", detail: "Direct costs on confirmed revenue" },
+    13: { name: "Pipeline direct costs", detail: "Direct costs on pipeline" },
+    14: { name: "New business to find direct costs", detail: "Direct costs on new business to find" },
+  };
+  const directCosts = [];
+  if (!isIncomeMode && (directCostsMode === "Contractors" || !useGpMethod)) {
+    for (let r0 = 12; r0 <= 16; r0++) {
+      const months = readMonthSeries(r0);
+      if (!hasAnyNonZero(months)) continue;
+      const preset = directCostMeta[r0];
+      directCosts.push({
+        name: preset ? preset.name : String(fullDisp?.[r0]?.[0] || "").trim() || "Other direct costs",
+        detail: preset ? preset.detail : "",
+        months,
+      });
+    }
+  }
+
+  const mcosMonths = readMonthSeries(141);
+  const makingUpCos = hasAnyNonZero(mcosMonths)
+    ? { delPct: readDelPct(141, 1), months: mcosMonths }
+    : null;
+
+  const psDelMonths = readMonthSeries(258);
+  const psNonDelMonths = readMonthSeries(259);
+  const profitShare =
+    hasAnyNonZero(psDelMonths) || hasAnyNonZero(psNonDelMonths)
+      ? { del: psDelMonths, nonDel: psNonDelMonths }
+      : null;
+
+  const expenses = [];
+  for (let r0 = 148; r0 <= 250; r0++) {
+    const months = readMonthSeries(r0);
+    if (!hasAnyNonZero(months)) continue;
+    const name = String(fullDisp?.[r0]?.[0] || "").trim() || "Unnamed expense";
+    expenses.push({ name, delPct: readDelPct(r0, 0), months });
+  }
+
+  return {
+    useGpMethod: Boolean(useGpMethod),
+    isIncomeMode: Boolean(isIncomeMode),
+    directCostsMode: isIncomeMode ? "Pass-through" : directCostsMode,
+    salaries,
+    dividends,
+    contractors,
+    directCosts,
+    makingUpCos,
+    profitShare,
+    expenses,
+  };
+}
+
 export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientName = "", _forceInputsReadMode = null, _forceFinancialsReadMode = null }) {
   const sbCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName }).catch(() => null);
   const forceMode =
@@ -71,6 +189,10 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
   let budgetDisp = [];
   let actualsDisp = [];
   let budgetMath = [];
+  let fullBudgetDisp = null;
+  let fullBudgetMath = null;
+  let relBundleRef = null;
+  let budStateRef = null;
   let mode = "Revenue";
   let rawDirectCostsMode = "Contractors";
   let usedRelReads = false;
@@ -85,6 +207,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         : Promise.resolve(null),
       (isGridRetired || (forceMode !== "grid" && forceFinMode !== "grid")) ? loadClientContinuousMetricSeries(sbCtx).catch(() => null) : Promise.resolve(null),
     ]);
+    relBundleRef = relBundle;
 
     for (const b of relBundle?.budgetItems || []) {
       if (b?.sheet_row_num && b?.id) budgetUuidByRow.set(Number(b.sheet_row_num), b.id);
@@ -109,6 +232,9 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
           series,
           kiCtx,
           budgetItems: relBundle?.budgetItems || [],
+          salaryIncreaseRules: Array.isArray(relBundle?.rollups?._budgetRollups?.salaryIncreaseRules)
+            ? relBundle.rollups._budgetRollups.salaryIncreaseRules
+            : [],
           fallbackBudgetTab: rawBudState,
           fallbackPerfTab: finRes?.tabs?.Performance || null,
         });
@@ -152,6 +278,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     if (relBundle?.rollups?._budgetRollups || (isPureRel && relBundle)) {
       usedRelReads = true;
       const budState = reconstructRelationalTabFromBundle(relBundle, "Budget");
+      budStateRef = budState;
       budgetDisp = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: 49, formatted: true });
       budgetMath = sliceRelationalTabValues(budState, "Budget", { startRow0: 0, endRow0: 46, startCol0: 0, endCol0: 49, formatted: false });
     }
@@ -174,15 +301,15 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
         activeSheets.spreadsheets.values.batchGet({
           spreadsheetId: clientSheetId,
           ranges: usedRelActuals
-            ? ["Budget!A1:AX47"]
-            : ["Budget!A1:AX47", "Performance!A1:AX47", "KeyInfo!B15", "KeyInfo!D8"],
+            ? ["Budget!A1:AX260"]
+            : ["Budget!A1:AX260", "Performance!A1:AX47", "KeyInfo!B15", "KeyInfo!D8"],
           valueRenderOption: "FORMATTED_VALUE",
         })
       ),
       withRetry(() =>
         activeSheets.spreadsheets.values.get({
           spreadsheetId: clientSheetId,
-          range: "Budget!A1:AX47",
+          range: "Budget!A1:AX260",
           valueRenderOption: "UNFORMATTED_VALUE",
         })
       ),
@@ -195,13 +322,15 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
       if (b?.id) budgetUuidByRow.set(Number(rNum), b.id);
     }
 
-    budgetDisp = formattedBatchResp.data?.valueRanges?.[0]?.values || [];
+    fullBudgetDisp = formattedBatchResp.data?.valueRanges?.[0]?.values || [];
+    budgetDisp = fullBudgetDisp.slice(0, 47);
     if (!usedRelActuals) {
       actualsDisp = formattedBatchResp.data?.valueRanges?.[1]?.values || [];
       mode = String(formattedBatchResp.data?.valueRanges?.[2]?.values?.[0]?.[0] || "Revenue").trim();
       rawDirectCostsMode = String(formattedBatchResp.data?.valueRanges?.[3]?.values?.[0]?.[0] || "Contractors").trim();
     }
-    budgetMath = mathResp.data?.values || [];
+    fullBudgetMath = mathResp.data?.values || [];
+    budgetMath = fullBudgetMath.slice(0, 47);
   }
 
   const directCostsMode =
@@ -332,8 +461,45 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
 
   const hasNBToFind = Boolean(hasNBToFindInBudget({ rawVals: budgetDisp, mathVals: budgetMath, mode }));
 
+  let breakdown = null;
+  if (usedRelReads && sbCtx?.clientId) {
+    const tki = await loadTenantKeyInfo(sbCtx.clientId).catch(() => null);
+    if (tki?.fy_start_date && Array.isArray(relBundleRef?.budgetItems)) {
+      const fyCal = computeFyCalendar(tki.fy_start_date, { fyCount: yearBlocks.length });
+      const salaryIncreaseRules = Array.isArray(relBundleRef?.rollups?._budgetRollups?.salaryIncreaseRules)
+        ? relBundleRef.rollups._budgetRollups.salaryIncreaseRules
+        : [];
+      const budModel = computeBudgetModel({
+        budgetItems: relBundleRef.budgetItems,
+        tenantKeyInfo: {
+          ...tki,
+          revenue_or_income_mode: mode,
+          direct_costs_mode: rawDirectCostsMode,
+        },
+        fyCalendar: fyCal,
+        windowOffsetMonths: 0,
+        salaryIncreaseRules,
+      });
+      breakdown = budModel?.breakdown || null;
+    } else if (budStateRef) {
+      const maxCol0 = Math.max(49, 6 + yearBlocks.length * 15 - 1);
+      const gridDisp260 = sliceRelationalTabValues(budStateRef, "Budget", { startRow0: 0, endRow0: 259, startCol0: 0, endCol0: maxCol0, formatted: true });
+      const gridMath260 = sliceRelationalTabValues(budStateRef, "Budget", { startRow0: 0, endRow0: 259, startCol0: 0, endCol0: maxCol0, formatted: false });
+      breakdown = buildBudgetBreakdownFromGrid_(gridDisp260, gridMath260, yearBlocks, {
+        isIncomeMode: mode.toLowerCase() === "income",
+        directCostsMode,
+        useGpMethod: String(tki?.use_gross_profit_method || "Yes").trim().toLowerCase() !== "no",
+      });
+    }
+  } else if (fullBudgetDisp) {
+    breakdown = buildBudgetBreakdownFromGrid_(fullBudgetDisp, fullBudgetMath || [], yearBlocks, {
+      isIncomeMode: mode.toLowerCase() === "income",
+      directCostsMode,
+    });
+  }
+
   return {
-    _horizonV: 2,
+    _horizonV: 3,
     _cachedAt: new Date().toISOString(),
     fyCount: yearBlocks.length,
     hasBudget: true,
@@ -344,6 +510,7 @@ export async function buildPortalBudgetPayload({ sheets, clientSheetId, clientNa
     years: parsedYears,
     rawVals: budgetDisp,
     mathVals: budgetMath,
+    breakdown,
     inputsReadMode: usedRelReads ? "relational" : "grid",
   };
 }
@@ -413,7 +580,7 @@ export default async function handler(req, res) {
       isReadOnly: Boolean(sessionUser.isReadOnly),
       l1TtlSecs: BUDGET_CACHE_TTL_SECS,
       redisTtlSecs: BUDGET_REDIS_TTL_SECS,
-      isValidPayload: (p) => Boolean(p && p._horizonV === 2 && (p.hasBudget !== undefined || p._noBudgetTab)),
+      isValidPayload: (p) => Boolean(p && p._horizonV === 3 && (p.hasBudget !== undefined || p._noBudgetTab)),
       fetchFreshFn: () =>
         buildPortalBudgetPayload({
           sheets,
@@ -470,6 +637,17 @@ export default async function handler(req, res) {
             : grid;
         if (Array.isArray(responseData.rawVals)) responseData.rawVals = maskBudgetGrid(responseData.rawVals);
         if (Array.isArray(responseData.mathVals)) responseData.mathVals = maskBudgetGrid(responseData.mathVals);
+        if (responseData.breakdown && typeof responseData.breakdown === "object") {
+          responseData.breakdown = {
+            ...responseData.breakdown,
+            salaries: [],
+            dividends: null,
+            contractors: [],
+            directCosts: [],
+            makingUpCos: null,
+            profitShare: null,
+          };
+        }
       }
     }
 

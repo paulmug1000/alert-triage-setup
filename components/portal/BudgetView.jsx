@@ -2,8 +2,9 @@ import React, { useState, useMemo, useEffect } from "react";
 import Spinner from "../Spinner";
 import { BudgetSkeleton } from "../Skeleton";
 import PortalErrorCard from "./PortalErrorCard";
+import DeepDivePopover from "./DeepDivePopover";
 import { getMarginThresholdColor } from "../../utils/marginThresholds";
-import { formatMoney as universalFormatMoney, parseMoney, hasNBToFindInPerformance, hasNBToFindInBudget } from "../../services/deepDiveHelper";
+import { formatMoney as universalFormatMoney, parseMoney, hasNBToFindInPerformance, hasNBToFindInBudget, buildBudgetDeepDiveData } from "../../services/deepDiveHelper";
 import { downloadCsv } from "../../utils/helpers";
 import PulseNoteTrigger from "./PulseNoteTrigger";
 import { usePulseNotes } from "../../contexts/PulseNotesContext";
@@ -41,6 +42,42 @@ export default function BudgetView({
   const [userYearIdx, setUserYearIdx] = useState(null);
   const selectedYearIdx = userYearIdx !== null ? userYearIdx : defaultYearIdx;
   const { openNotes, getEntitySummary } = usePulseNotes();
+  const [activePopover, setActivePopover] = useState(null);
+
+  useEffect(() => {
+    setActivePopover(null);
+  }, [selectedYearIdx, clientName]);
+
+  useEffect(() => {
+    if (activePopover?.isOpen && activePopover._clickParams && data?.breakdown) {
+      const p = activePopover._clickParams;
+      const ddData = buildBudgetDeepDiveData({
+        ddType: p.ddType,
+        periodLabel: p.periodLabel,
+        yearIndex: p.yearIndex,
+        monthIndex: p.mIdx,
+        cellValue: p.val,
+        breakdown: data.breakdown,
+        isRestricted: p.isRestricted,
+      });
+      if (ddData) {
+        setActivePopover((prev) =>
+          prev
+            ? {
+                ...prev,
+                title: ddData.title,
+                period: ddData.period,
+                total: ddData.total,
+                items: ddData.items || [],
+                sections: ddData.sections || null,
+                isLoading: false,
+              }
+            : null
+        );
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data?.breakdown]);
 
   const isRevMode = useMemo(() => {
     if (keyData?.outgoingsMeta?.mode) {
@@ -355,7 +392,7 @@ export default function BudgetView({
     tableRows.push({ type: "section", label, height: 22 });
   };
 
-  const addDataRow = (label, dataArr, isCurrency, isBigTotal, isMargin, bg, color, isBold = false, isRedacted = false) => {
+  const addDataRow = (label, dataArr, isCurrency, isBigTotal, isMargin, bg, color, isBold = false, isRedacted = false, ddType = null) => {
     let accentBar = null;
     const l = String(label || "").toLowerCase();
     if (l.includes("gross profit margin") || l.includes("gross profit %")) accentBar = "#e69138";
@@ -371,6 +408,7 @@ export default function BudgetView({
       isBigTotal,
       isMargin,
       isRedacted,
+      ddType,
       accentBar,
       bg: bg || "#ffffff",
       color: color || "#0047AB",
@@ -396,11 +434,11 @@ export default function BudgetView({
   addSpacer(20);
 
   addSectionHeader("Costs of sale");
-  addDataRow("Staff costs - delivery", staffDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted);
+  addDataRow("Staff costs - delivery", staffDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted, "staffDel");
   if (isRevMode && directCostsMode === "Pass-through") {
     addDataRow("Pass-through costs", dirCosts, true, false, false, "#ffffff", "#0047AB");
   }
-  addDataRow("Other expenses - delivery", expDel, true, false, false, "#ffffff", "#0047AB");
+  addDataRow("Other expenses - delivery", expDel, true, false, false, "#ffffff", "#0047AB", false, false, "expDel");
   addSpacer(4);
   addDataRow("Total costs of sale", totalCoS, true, false, false, "#ffffff", "#0047AB", true);
   addSpacer(12);
@@ -410,8 +448,8 @@ export default function BudgetView({
   addSpacer(16);
 
   addSectionHeader("Overheads");
-  addDataRow("Staff costs - non-delivery", staffNonDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted);
-  addDataRow("Other expenses - non-delivery", expNonDel, true, false, false, "#ffffff", "#0047AB");
+  addDataRow("Staff costs - non-delivery", staffNonDel, true, false, false, "#ffffff", "#0047AB", false, isStaffRedacted, "staffNonDel");
+  addDataRow("Other expenses - non-delivery", expNonDel, true, false, false, "#ffffff", "#0047AB", false, false, "expNonDel");
   addSpacer(20);
   addDataRow("Total overheads", totalOverheads, true, true, false, "#45818e", "#ffffff");
   addSpacer(12);
@@ -429,6 +467,41 @@ export default function BudgetView({
     addSpacer(18);
     addDataRow(isRevMode ? "Staff costs to revenue %" : "Staff costs to income %", staffToIncPct, false, false, true, "#ffffff", "#0047AB", false, true);
   }
+
+  const handleCellClick = (e, row, val, mIdx, periodLabel) => {
+    if (!row?.ddType || row.isRedacted || Math.abs(Number(val) || 0) < 0.001) return;
+    const isStaffType = row.ddType === "staffDel" || row.ddType === "staffNonDel";
+    const isRestricted = Boolean(isStaffRedacted && isStaffType);
+    const ddData = buildBudgetDeepDiveData({
+      ddType: row.ddType,
+      periodLabel,
+      yearIndex: selectedYearIdx,
+      monthIndex: mIdx,
+      cellValue: val,
+      breakdown: data?.breakdown || null,
+      isRestricted,
+    });
+    if (!ddData) return;
+
+    setActivePopover({
+      isOpen: true,
+      targetRect: e.currentTarget.getBoundingClientRect(),
+      title: ddData.title,
+      period: ddData.period,
+      total: ddData.total,
+      items: ddData.items || [],
+      sections: ddData.sections || null,
+      isLoading: Boolean(isLoading && !data?.breakdown),
+      _clickParams: {
+        ddType: row.ddType,
+        periodLabel,
+        yearIndex: selectedYearIdx,
+        mIdx,
+        val,
+        isRestricted,
+      },
+    });
+  };
 
   const selectStyle = {
     padding: "5px 12px",
@@ -863,9 +936,12 @@ export default function BudgetView({
                           );
                         }
 
+                        const isClickable = Boolean(r.ddType && !r.isRedacted && Math.abs(Number(val) || 0) >= 0.001);
+                        const monthLabel = monthHeaders[mIdx] || `Month ${mIdx + 1}`;
                         return (
                           <td
                             key={mIdx}
+                            onClick={(e) => isClickable && handleCellClick(e, r, val, mIdx, monthLabel)}
                             style={{
                               padding: "4.5px 4px",
                               textAlign: "right",
@@ -874,8 +950,18 @@ export default function BudgetView({
                               fontWeight: isBold ? 700 : 400,
                               fontStyle: isMargin ? "italic" : "normal",
                               fontSize: fontSize,
+                              cursor: isClickable ? "pointer" : "default",
+                              textDecoration: isClickable ? "underline dashed #94a3b8 1px" : "none",
+                              textUnderlineOffset: "2px",
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
+                              transition: "background-color 0.15s ease",
+                            }}
+                            onMouseEnter={(e) => {
+                              if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                            }}
+                            onMouseLeave={(e) => {
+                              if (isClickable) e.currentTarget.style.filter = "none";
                             }}
                           >
                             {displayVal}
@@ -943,8 +1029,10 @@ export default function BudgetView({
                           );
                         }
 
+                        const isClickable = Boolean(r.ddType && !r.isRedacted && Math.abs(Number(totalVal) || 0) >= 0.001);
                         return (
                           <td
+                            onClick={(e) => isClickable && handleCellClick(e, r, totalVal, -1, `${activeFyLabel} total`)}
                             style={{
                               padding: "4.5px 10px",
                               textAlign: "right",
@@ -954,8 +1042,18 @@ export default function BudgetView({
                               fontWeight: isBold ? 700 : 600,
                               fontStyle: isMargin ? "italic" : "normal",
                               fontSize: fontSize,
+                              cursor: isClickable ? "pointer" : "default",
+                              textDecoration: isClickable ? "underline dashed #0047AB 1px" : "none",
+                              textUnderlineOffset: "2px",
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
+                              transition: "background-color 0.15s ease",
+                            }}
+                            onMouseEnter={(e) => {
+                              if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                            }}
+                            onMouseLeave={(e) => {
+                              if (isClickable) e.currentTarget.style.filter = "none";
                             }}
                           >
                             {displayTotal}
@@ -970,6 +1068,21 @@ export default function BudgetView({
           </div>
         </div>
       </div>
+
+      <DeepDivePopover
+        isOpen={Boolean(activePopover?.isOpen)}
+        targetRect={activePopover?.targetRect}
+        title={activePopover?.title}
+        period={activePopover?.period}
+        total={activePopover?.total}
+        items={activePopover?.items || []}
+        sections={activePopover?.sections || null}
+        currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
+        onClose={() => setActivePopover(null)}
+        isLoading={Boolean(activePopover?.isLoading)}
+        noteTarget={null}
+      />
 
       <style jsx>{`
       @media (orientation: landscape) and (max-height: 600px) {

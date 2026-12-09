@@ -6,7 +6,7 @@ import DateInput from "./DateInput";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
-import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
+import { formatMoney as universalFormatMoney, buildBudgetDeepDiveData } from "../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
 import {
   extractPayrollTaxTable,
@@ -22,6 +22,7 @@ import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
 import EditClientSelector from "./EditClientSelector";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import DeepDivePopover from "./portal/DeepDivePopover";
 import { PullEmployeesModal, SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
 import {
   computeBudgetExpenseBulkCopyPlan,
@@ -311,6 +312,7 @@ export default function BudgetView({
     annualTotal: "",
   });
   const [savingSpread, setSavingSpread] = useState(false);
+  const [activePopover, setActivePopover] = useState(null);
 
   // Currency & formatting
   const currencySymbol = keyData?.currencySymbol || "£";
@@ -438,7 +440,12 @@ export default function BudgetView({
     setExpCellCtxMenu(null);
     setExpHistory({ undoStack: [], redoStack: [] });
     setCosTargetError("");
+    setActivePopover(null);
   }, [selectedClient?.clientId]);
+
+  useEffect(() => {
+    setActivePopover(null);
+  }, [selectedFyIdx, selectedClient?.clientId]);
 
   // Fetch Budget Data & Key Data with caching
   const fetchBudgetData = useCallback(async (client, bypassCache = false, silent = false) => {
@@ -572,7 +579,8 @@ export default function BudgetView({
       !salaryIncreasesOpen &&
       !pullCurrentExpensesOpen &&
       !pullPrevFyOpen &&
-      !deleteEmpPrompt,
+      !deleteEmpPrompt &&
+      !activePopover?.isOpen,
     onRevalidate: () => {
       if (selectedClient) {
         fetchBudgetData(selectedClient, true, true);
@@ -672,6 +680,7 @@ export default function BudgetView({
     const salaryDel = new Array(12).fill(0);
     const salaryNonDel = new Array(12).fill(0);
     const salaryByRow = {};
+    const breakdownSalaries = [];
 
     for (let rIdx = 57; rIdx <= 111; rIdx++) {
       const sheetRow = rIdx + 1;
@@ -707,6 +716,15 @@ export default function BudgetView({
         return calc;
       });
 
+      const monthValues = rowMonths.map((c) => Math.round((Number(c.value) || 0) * 100) / 100);
+      if (monthValues.some((v) => Math.abs(v) >= 0.005)) {
+        breakdownSalaries.push({
+          name: String(row[0]?.v || "").trim() || "Unnamed employee",
+          delPct,
+          months: monthValues,
+        });
+      }
+
       salaryByRow[sheetRow] = {
         costPm,
         months: rowMonths,
@@ -725,11 +743,19 @@ export default function BudgetView({
     const contractorSum = new Array(12).fill(0);
     const contractorDel = new Array(12).fill(0);
     const contractorNonDel = new Array(12).fill(0);
+    const breakdownContractors = [];
     for (let rIdx = 125; rIdx <= 140; rIdx++) {
       const row = matrix[rIdx];
       if (!row) continue;
       const delPct = parsePct(row[4]?.v);
       const vals = getMonthVals(rIdx);
+      if (vals.some((v) => Math.abs(v) >= 0.005)) {
+        breakdownContractors.push({
+          name: String(row[0]?.v || "").trim() || "Unnamed contractor",
+          delPct,
+          months: vals.map((v) => Math.round((Number(v) || 0) * 100) / 100),
+        });
+      }
       vals.forEach((v, mIdx) => {
         contractorSum[mIdx] += v;
         contractorDel[mIdx] += v * delPct;
@@ -739,16 +765,31 @@ export default function BudgetView({
     const r143Row = matrix[142];
     const r143DelPct = r143Row ? parsePct(r143Row[4]?.v || "100%") : 1;
     const r143Vals = r143Row ? getMonthVals(142) : new Array(12).fill(0);
+    if (r143Vals.some((v) => Math.abs(v) >= 0.005)) {
+      breakdownContractors.push({
+        name: String(r143Row?.[0]?.v || "").trim() || "Unnamed contractor",
+        delPct: r143DelPct,
+        months: r143Vals.map((v) => Math.round((Number(v) || 0) * 100) / 100),
+      });
+    }
     const del142 = matrix[141]?.[4]?.v ? parsePct(matrix[141][4].v) : 1;
 
     // 5. Other Expenses (Rows 149 to 251 -> matrix[148] to matrix[250])
     const expDel = new Array(12).fill(0);
     const expNonDel = new Array(12).fill(0);
+    const breakdownExpenses = [];
     for (let rIdx = 148; rIdx <= 250; rIdx++) {
       const row = matrix[rIdx];
       if (!row) continue;
       const delPct = parsePct(row[4]?.v);
       const vals = getMonthVals(rIdx);
+      if (vals.some((v) => Math.abs(v) >= 0.005)) {
+        breakdownExpenses.push({
+          name: String(row[0]?.v || "").trim() || "Unnamed expense",
+          delPct,
+          months: vals.map((v) => Math.round((Number(v) || 0) * 100) / 100),
+        });
+      }
       vals.forEach((v, mIdx) => {
         expDel[mIdx] += v * delPct;
         expNonDel[mIdx] += v * (1 - delPct);
@@ -852,6 +893,50 @@ export default function BudgetView({
       totRevVal ? (staffDelWithTot[12] + staffNonDelWithTot[12]) / totRevVal : 0,
     ];
 
+    const round2_ = (v) => Math.round((Number(v) || 0) * 100) / 100;
+    const hasAnyNonZero_ = (arr) => Array.isArray(arr) && arr.some((v) => Math.abs(Number(v) || 0) >= 0.005);
+    const breakdownDirectCosts = [];
+    if (isRevMode && isContrDC) {
+      if (hasAnyNonZero_(dcConf)) {
+        breakdownDirectCosts.push({
+          name: "Confirmed direct costs",
+          detail: "Direct costs on confirmed revenue",
+          months: dcConf.map(round2_),
+        });
+      }
+      if (hasAnyNonZero_(dcPipe)) {
+        breakdownDirectCosts.push({
+          name: "Pipeline direct costs",
+          detail: "Direct costs on pipeline",
+          months: dcPipe.map(round2_),
+        });
+      }
+      if (hasAnyNonZero_(dcNb)) {
+        breakdownDirectCosts.push({
+          name: "New business to find direct costs",
+          detail: "Direct costs on new business to find",
+          months: dcNb.map(round2_),
+        });
+      }
+    }
+
+    const breakdown = {
+      useGpMethod: true,
+      isIncomeMode: !isRevMode,
+      directCostsMode,
+      salaries: breakdownSalaries,
+      dividends: hasAnyNonZero_(divVals)
+        ? { name: "Dividends as salary", delPct: divDelPct, months: divVals.map(round2_) }
+        : null,
+      contractors: breakdownContractors,
+      directCosts: breakdownDirectCosts,
+      makingUpCos: hasAnyNonZero_(makingUpCosVals)
+        ? { delPct: del142, months: makingUpCosVals.map(round2_) }
+        : null,
+      profitShare: null,
+      expenses: breakdownExpenses,
+    };
+
     return {
       conf: confWithTot,
       pipe: pipeWithTot,
@@ -876,6 +961,7 @@ export default function BudgetView({
       salaryNonDelTotal: sumArr(salaryNonDel),
       expDelTotal: sumArr(expDel),
       expNonDelTotal: sumArr(expNonDel),
+      breakdown,
     };
   }, [
     matrix,
@@ -910,7 +996,8 @@ export default function BudgetView({
       color,
       isBold = false,
       isEditable = false,
-      sheetRow = null
+      sheetRow = null,
+      ddType = null
     ) => {
       let accentBar = null;
       const l = String(label || "").toLowerCase();
@@ -932,6 +1019,7 @@ export default function BudgetView({
         isBold: isBigTotal || isBold,
         isEditable,
         sheetRow,
+        ddType,
       });
     };
 
@@ -981,12 +1069,12 @@ export default function BudgetView({
     addSpacer(18);
 
     addSectionHeader("Costs of sale");
-    addDataRow("Staff costs - delivery", computedModel.staffDel, true, false, false, "#ffffff", "#0047AB");
+    addDataRow("Staff costs - delivery", computedModel.staffDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "staffDel");
     if (isRevMode && directCostsMode === "Pass-through") {
       // Pass-through Costs (Sheet Row 13) - EDITABLE!
       addDataRow("Pass-through costs", computedModel.dirCosts, true, false, false, "#ffffff", "#0047AB", false, true, 13);
     }
-    addDataRow("Other expenses - delivery", computedModel.expDel, true, false, false, "#ffffff", "#0047AB");
+    addDataRow("Other expenses - delivery", computedModel.expDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "expDel");
     addSpacer(4);
     addDataRow("Total costs of sale", computedModel.totalCoS, true, false, false, "#ffffff", "#0047AB", true);
     addSpacer(10);
@@ -996,8 +1084,8 @@ export default function BudgetView({
     addSpacer(16);
 
     addSectionHeader("Overheads");
-    addDataRow("Staff costs - non-delivery", computedModel.staffNonDel, true, false, false, "#ffffff", "#0047AB");
-    addDataRow("Other expenses - non-delivery", computedModel.expNonDel, true, false, false, "#ffffff", "#0047AB");
+    addDataRow("Staff costs - non-delivery", computedModel.staffNonDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "staffNonDel");
+    addDataRow("Other expenses - non-delivery", computedModel.expNonDel, true, false, false, "#ffffff", "#0047AB", false, false, null, "expNonDel");
     addSpacer(16);
     addDataRow("Total overheads", computedModel.totalOverheads, true, true, false, "#45818e", "#ffffff");
     addSpacer(10);
@@ -1018,6 +1106,38 @@ export default function BudgetView({
 
     return rows;
   }, [computedModel, isRevMode, directCostsMode]);
+
+  const handleOverviewCellClick = useCallback(
+    (e, row, val, mIdx, periodLabel) => {
+      const ddType = row?.ddType;
+      if (!ddType) return;
+      const isStaffType = ddType === "staffDel" || ddType === "staffNonDel";
+      if ((isStaffType && !canViewSalaries) || Math.abs(Number(val) || 0) < 0.001) return;
+
+      const ddData = buildBudgetDeepDiveData({
+        ddType,
+        periodLabel,
+        yearIndex: 0,
+        monthIndex: mIdx,
+        cellValue: val,
+        breakdown: computedModel?.breakdown || null,
+        isRestricted: !canViewSalaries,
+      });
+      if (!ddData) return;
+
+      setActivePopover({
+        isOpen: true,
+        targetRect: e.currentTarget.getBoundingClientRect(),
+        title: ddData.title,
+        period: ddData.period,
+        total: ddData.total,
+        items: ddData.items || [],
+        sections: ddData.sections || null,
+        isLoading: false,
+      });
+    },
+    [canViewSalaries, computedModel?.breakdown]
+  );
 
   // ───────────────────────────────────────────────────────────────────────────
   // OPTIMISTIC + RACE-FREE BATCHED SAVE PIPELINE
@@ -2762,9 +2882,15 @@ export default function BudgetView({
                         }
 
                         // Regular read-only cell
+                        const isStaffType = r.ddType === "staffDel" || r.ddType === "staffNonDel";
+                        const isClickable = Boolean(
+                          r.ddType && (!isStaffType || canViewSalaries) && Math.abs(Number(val) || 0) >= 0.001
+                        );
+                        const monthLabel = monthHeaders[mIdx] || `Month ${mIdx + 1}`;
                         return (
                           <td
                             key={mIdx}
+                            onClick={(e) => isClickable && handleOverviewCellClick(e, r, val, mIdx, monthLabel)}
                             data-sum-key={`bud_pl:${selectedFyIdx}:${rIdx}:${mIdx}`}
                             data-sum-value={r.isCurrency ? val : (val || 0) * 100}
                             data-sum-unit={r.isCurrency ? undefined : "percent"}
@@ -2774,8 +2900,18 @@ export default function BudgetView({
                               textAlign: "right",
                               color: rowColor,
                               fontSize: "11.5px",
+                              cursor: isClickable ? "pointer" : "default",
+                              textDecoration: isClickable ? "underline dashed #94a3b8 1px" : "none",
+                              textUnderlineOffset: "2px",
                               whiteSpace: "nowrap",
                               fontVariantNumeric: "tabular-nums",
+                              transition: "background-color 0.15s ease",
+                            }}
+                            onMouseEnter={(e) => {
+                              if (isClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                            }}
+                            onMouseLeave={(e) => {
+                              if (isClickable) e.currentTarget.style.filter = "none";
                             }}
                           >
                             {displayVal}
@@ -2784,25 +2920,52 @@ export default function BudgetView({
                       })}
 
                       {/* 13th Column: FY Total */}
-                      <td
-                        data-sum-key={`bud_pl_tot:${selectedFyIdx}:${rIdx}`}
-                        data-sum-value={r.isCurrency ? r.data[12] : (r.data[12] || 0) * 100}
-                        data-sum-unit={r.isCurrency ? undefined : "percent"}
-                        data-sum-decimals={r.isCurrency ? undefined : "1"}
-                        style={{
-                          padding: "4.5px 12px",
-                          textAlign: "right",
-                          fontWeight: 700,
-                          fontSize: isBigTotal ? "13px" : "12px",
-                          color: isBigTotal ? "#ffffff" : rowColor,
-                          background: isBigTotal ? rowBg : "rgba(0, 71, 171, 0.04)",
-                          borderLeft: "1px solid #cbd5e1",
-                          whiteSpace: "nowrap",
-                          fontVariantNumeric: "tabular-nums",
-                        }}
-                      >
-                        {r.isCurrency ? formatMoney(r.data[12]) : formatPctDisplay(r.data[12])}
-                      </td>
+                      {(() => {
+                        const totalVal = r.data[12];
+                        const isStaffType = r.ddType === "staffDel" || r.ddType === "staffNonDel";
+                        const isTotalClickable = Boolean(
+                          !isBigTotal &&
+                            !isMargin &&
+                            r.ddType &&
+                            (!isStaffType || canViewSalaries) &&
+                            Math.abs(Number(totalVal) || 0) >= 0.001
+                        );
+                        return (
+                          <td
+                            onClick={(e) =>
+                              isTotalClickable &&
+                              handleOverviewCellClick(e, r, totalVal, -1, `${activeFyLabel} total`)
+                            }
+                            data-sum-key={`bud_pl_tot:${selectedFyIdx}:${rIdx}`}
+                            data-sum-value={r.isCurrency ? totalVal : (totalVal || 0) * 100}
+                            data-sum-unit={r.isCurrency ? undefined : "percent"}
+                            data-sum-decimals={r.isCurrency ? undefined : "1"}
+                            style={{
+                              padding: "4.5px 12px",
+                              textAlign: "right",
+                              fontWeight: 700,
+                              fontSize: isBigTotal ? "13px" : "12px",
+                              color: isBigTotal ? "#ffffff" : rowColor,
+                              background: isBigTotal ? rowBg : "rgba(0, 71, 171, 0.04)",
+                              borderLeft: "1px solid #cbd5e1",
+                              cursor: isTotalClickable ? "pointer" : "default",
+                              textDecoration: isTotalClickable ? "underline dashed #0047AB 1px" : "none",
+                              textUnderlineOffset: "2px",
+                              whiteSpace: "nowrap",
+                              fontVariantNumeric: "tabular-nums",
+                              transition: "background-color 0.15s ease",
+                            }}
+                            onMouseEnter={(e) => {
+                              if (isTotalClickable) e.currentTarget.style.filter = "brightness(0.92)";
+                            }}
+                            onMouseLeave={(e) => {
+                              if (isTotalClickable) e.currentTarget.style.filter = "none";
+                            }}
+                          >
+                            {r.isCurrency ? formatMoney(totalVal) : formatPctDisplay(totalVal)}
+                          </td>
+                        );
+                      })()}
                     </tr>
                   );
                 })}
@@ -5048,6 +5211,21 @@ export default function BudgetView({
       )}
 
       {/* New Salary & Expense Feature Modals */}
+      <DeepDivePopover
+        isOpen={Boolean(activePopover?.isOpen)}
+        targetRect={activePopover?.targetRect}
+        title={activePopover?.title}
+        period={activePopover?.period}
+        total={activePopover?.total}
+        items={activePopover?.items || []}
+        sections={activePopover?.sections || null}
+        currencySymbol={currencySymbol}
+        thousandsSeparator={thousandsSeparator}
+        onClose={() => setActivePopover(null)}
+        isLoading={Boolean(activePopover?.isLoading)}
+        noteTarget={null}
+      />
+
       {canViewSalaries && (
         <>
           <PullEmployeesModal

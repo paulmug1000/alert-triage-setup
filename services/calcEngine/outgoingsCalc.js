@@ -397,6 +397,14 @@ export function computeBudgetModel({
     R257: zerosN(totalMonths), R258: blanksN(totalMonths), R259: zerosN(totalMonths), R260: zerosN(totalMonths),
   };
 
+  const contr126Set = new Set(contr126to141);
+  const salaryEntries = salaryItems.map((item) => ({ item, months: zerosN(totalMonths) }));
+  const contractorEntries = contr126to141.map((item) => ({ item, months: zerosN(totalMonths) }));
+  const hasSeparateContr143 = Boolean(contrItem143 && !contr126Set.has(contrItem143));
+  const contr143Entry = hasSeparateContr143 ? { item: contrItem143, months: zerosN(totalMonths) } : null;
+  if (contr143Entry) contractorEntries.push(contr143Entry);
+  const expenseEntries = expenseItems.map((item) => ({ item, months: zerosN(totalMonths) }));
+
   const salaryItemMonthlyByRow = new Map();
   const salaryItemMonthlyById = new Map();
   const salaryItemCostPmByRow = new Map();
@@ -459,7 +467,8 @@ export function computeBudgetModel({
     // Budget Salaries R58..R112 -> R113, R114
     let r113 = 0;
     let r114 = 0;
-    for (const sItem of salaryItems) {
+    for (let sIdx = 0; sIdx < salaryItems.length; sIdx++) {
+      const sItem = salaryItems[sIdx];
       const delPct = toNumOrZero(sItem.delivery_pct);
       const bm = m - (Number(windowOffsetMonths) || 0);
       const colIdx = bm >= 0 && bm < 36 ? colIdxForMonth36(bm) : -1;
@@ -514,6 +523,7 @@ export function computeBudgetModel({
       if (hasSalVal && sItem?.id && salaryItemMonthlyById.has(sItem.id)) {
         salaryItemMonthlyById.get(sItem.id)[m] = salVal;
       }
+      salaryEntries[sIdx].months[m] = salVal;
       r113 += salVal * delPct;
       r114 += salVal * (1 - delPct);
     }
@@ -532,9 +542,11 @@ export function computeBudgetModel({
     let expSum = 0;
     let expDel = 0;
     let expNonDel = 0;
-    for (const eItem of expenseItems) {
+    for (let eIdx = 0; eIdx < expenseItems.length; eIdx++) {
+      const eItem = expenseItems[eIdx];
       const v = resolveMonthlyLineCell_(eItem, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value;
       const d = toNumOrZero(eItem.delivery_pct);
+      expenseEntries[eIdx].months[m] = v;
       expSum += v;
       expDel += v * d;
       expNonDel += v * (1 - d);
@@ -555,14 +567,17 @@ export function computeBudgetModel({
     let c126Sum = 0;
     let c126Del = 0;
     let c126NonDel = 0;
-    for (const cItem of contr126to141) {
+    for (let cIdx = 0; cIdx < contr126to141.length; cIdx++) {
+      const cItem = contr126to141[cIdx];
       const v = resolveMonthlyLineCell_(cItem, m, ym, { semanticCtx: budgetSemanticCtx, windowOffsetMonths }).value;
       const d = toNumOrZero(cItem.delivery_pct);
+      contractorEntries[cIdx].months[m] = v;
       c126Sum += v;
       c126Del += v * d;
       c126NonDel += v * (1 - d);
     }
     const r143Val = contrItem143 ? resolveMonthlyLineCell_(contrItem143, m, ym, { windowOffsetMonths }).value : 0;
+    if (contr143Entry) contr143Entry.months[m] = r143Val;
 
     let r142 = 0;
     let r259 = 0;
@@ -681,6 +696,66 @@ export function computeBudgetModel({
     });
   }
 
+  const round2_ = (v) => Math.round((Number(v) || 0) * 100) / 100;
+  const hasAnyNonZero_ = (arr) => Array.isArray(arr) && arr.some((v) => Math.abs(Number(v) || 0) >= 0.005);
+
+  const directCostMeta = {
+    13: { name: "Confirmed direct costs", detail: "Direct costs on confirmed revenue" },
+    14: { name: "Pipeline direct costs", detail: "Direct costs on pipeline" },
+    15: { name: "New business to find direct costs", detail: "Direct costs on new business to find" },
+  };
+  const directCostEntries = [];
+  if (!isIncome && (isContrDC || useGpNo)) {
+    for (const rn of dcRows) {
+      const dcArr = rows[`R${rn}`];
+      if (!hasAnyNonZero_(dcArr)) continue;
+      const preset = directCostMeta[rn];
+      directCostEntries.push({
+        name: preset ? preset.name : String(itemsByRowNum.get(rn)?.name || "").trim() || "Other direct costs",
+        detail: preset ? preset.detail : "",
+        months: dcArr.map(round2_),
+      });
+    }
+  }
+
+  const breakdown = {
+    useGpMethod: !useGpNo,
+    isIncomeMode: isIncome,
+    directCostsMode: isIncome ? "Pass-through" : isContrDC ? "Contractors" : "Pass-through",
+    salaries: salaryEntries
+      .filter((e) => hasAnyNonZero_(e.months))
+      .map((e) => ({
+        name: String(e.item?.name || "").trim() || "Unnamed employee",
+        delPct: toNumOrZero(e.item?.delivery_pct),
+        months: e.months.map(round2_),
+      })),
+    dividends: hasAnyNonZero_(rows.R119)
+      ? { name: "Dividends as salary", delPct: del119, months: rows.R119.map(round2_) }
+      : null,
+    contractors: contractorEntries
+      .filter((e) => hasAnyNonZero_(e.months))
+      .map((e) => ({
+        name: String(e.item?.name || "").trim() || "Unnamed contractor",
+        delPct: toNumOrZero(e.item?.delivery_pct ?? 1),
+        months: e.months.map(round2_),
+      })),
+    directCosts: directCostEntries,
+    makingUpCos: hasAnyNonZero_(rows.R142)
+      ? { delPct: del142, months: rows.R142.map(round2_) }
+      : null,
+    profitShare:
+      hasAnyNonZero_(rows.R259) || hasAnyNonZero_(rows.R260)
+        ? { del: rows.R259.map(round2_), nonDel: rows.R260.map(round2_) }
+        : null,
+    expenses: expenseEntries
+      .filter((e) => hasAnyNonZero_(e.months))
+      .map((e) => ({
+        name: String(e.item?.name || "").trim() || "Unnamed expense",
+        delPct: toNumOrZero(e.item?.delivery_pct),
+        months: e.months.map(round2_),
+      })),
+  };
+
   return {
     rows,
     fyTotals,
@@ -690,6 +765,7 @@ export function computeBudgetModel({
     salaryItemCostPmByRow,
     salaryItemCostPmById,
     salaryRuleAppliedCells,
+    breakdown,
   };
 }
 

@@ -28,7 +28,7 @@ import {
   computeClientCalendarBucket,
   fetchPaginatedMetricSeriesByScopes,
 } from "./calcEngine/pureRelationalCalcEngine.js";
-import { toNumOrZero } from "./calcEngine/outgoingsCalc.js";
+import { toNumOrZero, computeBudgetModel } from "./calcEngine/outgoingsCalc.js";
 import { CANONICAL_STATEMENT_SKELETONS } from "./calcEngine/canonicalStatementSkeletonsData.js";
 import {
   formatMoney,
@@ -1569,6 +1569,7 @@ export function buildPortalBudgetPayloadFromSeries({
   series,
   kiCtx = {},
   budgetItems = [],
+  salaryIncreaseRules = [],
   fallbackBudgetTab = null,
   fallbackPerfTab = null,
   now = new Date(),
@@ -1793,8 +1794,35 @@ export function buildPortalBudgetPayloadFromSeries({
     hasNBToFind = Boolean(hasNBToFindInBudget({ rawVals, mathVals, mode }));
   }
 
+  let breakdown = {
+    useGpMethod: String(series.tenantKeyInfo?.use_gross_profit_method || "Yes").trim().toLowerCase() !== "no",
+    isIncomeMode: mode.toLowerCase() === "income",
+    directCostsMode,
+    salaries: [],
+    dividends: null,
+    contractors: [],
+    directCosts: [],
+    makingUpCos: null,
+    profitShare: null,
+    expenses: [],
+  };
+  if (Array.isArray(budgetItems) && budgetItems.length > 0) {
+    const budModel = computeBudgetModel({
+      budgetItems,
+      tenantKeyInfo: {
+        ...(series.tenantKeyInfo || {}),
+        revenue_or_income_mode: mode,
+        direct_costs_mode: rawDirectCostsMode,
+      },
+      fyCalendar: series.fyCalendar,
+      windowOffsetMonths: (Number(series.bridgeOffsetYears) || 0) * 12,
+      salaryIncreaseRules: Array.isArray(salaryIncreaseRules) ? salaryIncreaseRules : [],
+    });
+    if (budModel?.breakdown) breakdown = budModel.breakdown;
+  }
+
   return {
-    _horizonV: 2,
+    _horizonV: 3,
     _cachedAt: new Date().toISOString(),
     fyCount: parsedYears.length,
     hasBudget: true,
@@ -1805,6 +1833,7 @@ export function buildPortalBudgetPayloadFromSeries({
     years: parsedYears,
     rawVals,
     mathVals,
+    breakdown,
     inputsReadMode: "relational",
   };
 }

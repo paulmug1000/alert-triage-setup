@@ -67,6 +67,38 @@ function buildOutgoingsHeaderRowFromLookups_(ymLookups) {
   return header;
 }
 
+const OUTGOINGS_FY_BANDS = [
+  { fyKey: "1", startCol: 6, count: 12 },
+  { fyKey: "2", startCol: 21, count: 12 },
+  { fyKey: "3", startCol: 36, count: 12 },
+];
+
+function computeOutgoingFyTotals_(monthlyAmounts, existingFyTotals = {}, sheetRowNum = null) {
+  const prev = existingFyTotals && typeof existingFyTotals === "object" ? existingFyTotals : {};
+  if (Number(sheetRowNum) === 112) {
+    return { ...prev };
+  }
+  const src = monthlyAmounts && typeof monthlyAmounts === "object" ? monthlyAmounts : {};
+  const out = {};
+  for (const b of OUTGOINGS_FY_BANDS) {
+    let sum = 0;
+    let anyNum = false;
+    for (let m = 0; m < b.count; m++) {
+      const raw = src[String(b.startCol + m)];
+      if (raw === "" || raw === null || raw === undefined) continue;
+      const n = typeof raw === "number" ? raw : Number(raw);
+      if (Number.isFinite(n)) {
+        sum += n;
+        anyNum = true;
+      }
+    }
+    if (anyNum) {
+      out[b.fyKey] = Math.round(sum * 100) / 100;
+    }
+  }
+  return out;
+}
+
 export function invalidateClientYmLookupsCache(clientId = null) {
   if (!clientId) {
     _ymLookupsCache.clear();
@@ -1553,7 +1585,7 @@ export async function saveDividendsDataDirect({
     is_system_row: false,
     monthly_amounts: monthlyMap,
     monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(existing?.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
-    fy_totals: existing?.fy_totals || {},
+    fy_totals: computeOutgoingFyTotals_(monthlyMap, existing?.fy_totals, rowNum),
     raw_scalars: rawScalars,
     custom_formulas: customFormulas,
     cell_notes: cellNotes,
@@ -1726,7 +1758,7 @@ export async function saveExpenseMetadataDirect({
     is_system_row: false,
     monthly_amounts: existing?.monthly_amounts || {},
     monthly_ym_amounts: existing?.monthly_ym_amounts || convertColMapToYmMap(existing?.monthly_amounts || {}, ymLookups.Outgoings.colToYm),
-    fy_totals: existing?.fy_totals || {},
+    fy_totals: computeOutgoingFyTotals_(existing?.monthly_amounts || {}, existing?.fy_totals, effectiveSheetRow),
     raw_scalars: rawScalars,
     custom_formulas: customFormulas,
     cell_notes: cellNotes,
@@ -2137,6 +2169,7 @@ export async function saveExpenseAmountDirect({
     .update({
       monthly_amounts: monthlyMap,
       monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(outOfWinYmAmounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
+      fy_totals: computeOutgoingFyTotals_(monthlyMap, existing?.fy_totals, rowNum),
       custom_formulas: customFormulas,
       cell_notes: notesMap,
       field_formulas: split.fieldFormulas,
@@ -2301,9 +2334,11 @@ export async function saveExpenseBatchDirect({
     });
     const state = {
       id: ex.id,
+      sheet_row_num: ex.sheet_row_num,
       name: ex.name || "",
       monthly_amounts: resolveSemanticMonthlyColMap_(ex, "monthly_ym_amounts", "monthly_amounts", ymLookups.Outgoings.ymToCol),
       monthly_ym_amounts: ex.monthly_ym_amounts && typeof ex.monthly_ym_amounts === "object" ? { ...ex.monthly_ym_amounts } : {},
+      fy_totals: ex.fy_totals && typeof ex.fy_totals === "object" ? { ...ex.fy_totals } : {},
       custom_formulas: hydratedFormulas,
       cell_notes: hydratedNotes,
       field_formulas: ex.field_formulas,
@@ -2382,6 +2417,7 @@ export async function saveExpenseBatchDirect({
               convertColMapToYmMap(st.monthly_amounts, ymLookups.Outgoings.colToYm),
               ymLookups.Outgoings.ymToCol
             ),
+            fy_totals: computeOutgoingFyTotals_(st.monthly_amounts, st.fy_totals, st.sheet_row_num),
             custom_formulas: st.custom_formulas,
             cell_notes: st.cell_notes,
             field_formulas: split.fieldFormulas,
@@ -2751,7 +2787,7 @@ export async function setMakingUpCosZeroDirect({
     is_system_row: false,
     monthly_amounts: monthlyMap,
     monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(existing?.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
-    fy_totals: existing?.fy_totals || {},
+    fy_totals: computeOutgoingFyTotals_(monthlyMap, existing?.fy_totals, rowNum),
     raw_scalars: existing?.raw_scalars || {},
     custom_formulas: customFormulas,
     cell_notes: cellNotes,
@@ -3737,6 +3773,7 @@ export async function updateOutgoingNoteDirect({
         monthly_ym_amounts: isOutOfWindowYm
           ? nextYmMap
           : mergePreservedOutOfWindowYmMap_(existing.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
+        fy_totals: computeOutgoingFyTotals_(monthlyMap, existing?.fy_totals, rowNum),
         custom_formulas: customFormulas,
         field_formulas: split.fieldFormulas,
       }
@@ -4027,6 +4064,7 @@ export async function updateOutgoingNotesBatchDirect({
         .update({
           monthly_amounts: st.monthly_amounts,
           monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(st.rec.monthly_ym_amounts, convertColMapToYmMap(st.monthly_amounts, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
+          fy_totals: computeOutgoingFyTotals_(st.monthly_amounts, st.rec?.fy_totals, st.rec?.sheet_row_num),
           custom_formulas: st.custom_formulas,
           cell_notes: st.cell_notes,
           field_formulas: split.fieldFormulas,
@@ -4280,6 +4318,7 @@ export async function writeOutgoingsExpenseDirect({
     .update({
       monthly_amounts: monthlyMap,
       monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(matchedItem.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
+      fy_totals: computeOutgoingFyTotals_(monthlyMap, matchedItem?.fy_totals, sheetRow),
       custom_formulas: customFormulas,
       cell_notes: notesMap,
       field_formulas: split.fieldFormulas,

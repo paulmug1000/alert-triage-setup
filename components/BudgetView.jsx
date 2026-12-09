@@ -17,6 +17,7 @@ import {
   solveMakingUpCosMonth,
   computeBudgetDefaultFyIndex,
   formatCleanFyLabel,
+  computeDragEdgeScrollDelta,
 } from "../utils/budgetCalcHelper";
 import CellNoteIndicator from "./CellNoteIndicator";
 import CellNoteModal from "./CellNoteModal";
@@ -303,6 +304,8 @@ export default function BudgetView({
   const [expRowDragState, setExpRowDragState] = useState(null); // { draggedRow, overRow, position }
   const [reorderingExpenses, setReorderingExpenses] = useState(false);
   const expDragArmedRowRef = useRef(null);
+  const expTableWrapperRef = useRef(null);
+  const expDragClientYRef = useRef(null);
   const [newExpCatName, setNewExpCatName] = useState("");
   const [newExpDelPct, setNewExpDelPct] = useState("0");
   const [addingExpCat, setAddingExpCat] = useState(false);
@@ -562,6 +565,82 @@ export default function BudgetView({
       fetchBudgetData(selectedClient);
     }
   }, [selectedClient, fetchBudgetData]);
+
+  // Smooth vertical auto-scrolling when dragging expense rows near the top or bottom screen edge
+  const isDraggingExpenseRow = Boolean(expRowDragState);
+  useEffect(() => {
+    if (!isDraggingExpenseRow || typeof window === "undefined") return undefined;
+
+    const findVerticalScrollParent = () => {
+      let node = expTableWrapperRef.current?.parentElement || null;
+      while (node && node !== document.body && node !== document.documentElement) {
+        const oy = window.getComputedStyle(node).overflowY;
+        if ((oy === "auto" || oy === "scroll" || oy === "overlay") && node.scrollHeight > node.clientHeight + 1) {
+          return node;
+        }
+        node = node.parentElement;
+      }
+      return null;
+    };
+
+    const handleWindowDragOver = (e) => {
+      if (!e.defaultPrevented) {
+        e.preventDefault();
+      }
+      if (!(e.clientX === 0 && e.clientY === 0)) {
+        expDragClientYRef.current = e.clientY;
+      }
+    };
+
+    const clearDragY = () => {
+      expDragClientYRef.current = null;
+    };
+
+    window.addEventListener("dragover", handleWindowDragOver);
+    window.addEventListener("drop", clearDragY);
+    window.addEventListener("dragend", clearDragY);
+
+    let active = true;
+    let rafId = null;
+
+    const tick = () => {
+      if (!active) return;
+      const y = expDragClientYRef.current;
+      if (typeof y === "number" && Number.isFinite(y)) {
+        const scrollEl = findVerticalScrollParent();
+        if (scrollEl) {
+          const rect = scrollEl.getBoundingClientRect();
+          const top = Math.max(0, rect.top);
+          const bottom = Math.min(window.innerHeight, rect.bottom);
+          const delta = computeDragEdgeScrollDelta(y, top, bottom);
+          if (delta !== 0) {
+            const prevTop = scrollEl.scrollTop;
+            scrollEl.scrollTop += delta;
+            if (scrollEl.scrollTop === prevTop) {
+              window.scrollBy(0, delta);
+            }
+          }
+        } else {
+          const delta = computeDragEdgeScrollDelta(y, 0, window.innerHeight);
+          if (delta !== 0) {
+            window.scrollBy(0, delta);
+          }
+        }
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+
+    return () => {
+      active = false;
+      if (rafId != null) window.cancelAnimationFrame(rafId);
+      window.removeEventListener("dragover", handleWindowDragOver);
+      window.removeEventListener("drop", clearDragY);
+      window.removeEventListener("dragend", clearDragY);
+      expDragClientYRef.current = null;
+    };
+  }, [isDraggingExpenseRow]);
 
   useFocusRevalidate({
     enabled: Boolean(getClientId(selectedClient)),
@@ -4003,7 +4082,7 @@ export default function BudgetView({
             </div>
 
             {/* Content Table */}
-            <div style={{ overflowX: "auto" }}>
+            <div ref={expTableWrapperRef} style={{ overflowX: "auto" }}>
               <table
                 data-sum-currency={currencySymbol}
                 data-sum-thousands={thousandsSeparator}
@@ -4537,7 +4616,7 @@ export default function BudgetView({
             )}
 
             {/* Content Table */}
-            <div style={{ overflowX: "auto" }}>
+            <div ref={expTableWrapperRef} style={{ overflowX: "auto" }}>
               <table
                 data-sum-currency={currencySymbol}
                 data-sum-thousands={thousandsSeparator}
@@ -4632,12 +4711,16 @@ export default function BudgetView({
                               }
                               e.dataTransfer.effectAllowed = "move";
                               e.dataTransfer.setData("text/plain", String(sheetRow));
+                              expDragClientYRef.current = typeof e.clientY === "number" ? e.clientY : null;
                               setExpRowDragState({ draggedRow: sheetRow, overRow: sheetRow, position: "before" });
                             }}
                             onDragOver={(e) => {
                               if (!expRowDragState) return;
                               e.preventDefault();
                               e.dataTransfer.dropEffect = "move";
+                              if (!(e.clientX === 0 && e.clientY === 0)) {
+                                expDragClientYRef.current = e.clientY;
+                              }
                               if (expRowDragState.draggedRow === sheetRow) return;
                               const rect = e.currentTarget.getBoundingClientRect();
                               const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
@@ -4652,6 +4735,7 @@ export default function BudgetView({
                               const drag = expRowDragState;
                               setExpRowDragState(null);
                               expDragArmedRowRef.current = null;
+                              expDragClientYRef.current = null;
                               if (drag?.draggedRow && drag.draggedRow !== sheetRow) {
                                 const rect = e.currentTarget.getBoundingClientRect();
                                 const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
@@ -4661,6 +4745,7 @@ export default function BudgetView({
                             onDragEnd={() => {
                               setExpRowDragState(null);
                               expDragArmedRowRef.current = null;
+                              expDragClientYRef.current = null;
                             }}
                             style={{
                               borderBottom: "1px solid #f1f5f9",

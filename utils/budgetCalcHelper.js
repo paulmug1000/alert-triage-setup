@@ -448,3 +448,41 @@ export function formatCleanFyLabel(rawLabel, fallback = "") {
     .trim();
   return cleaned || fallback;
 }
+
+/**
+ * Computes a signed vertical scroll step (px per animation frame) while
+ * dragging a row near the top or bottom edge of a viewport or scroll container.
+ * Returns a negative delta near the top edge (scroll up), positive near the
+ * bottom edge (scroll down), and 0 inside the center deadzone.
+ */
+export function computeDragEdgeScrollDelta(
+  clientY,
+  viewTop,
+  viewBottom,
+  { edgePx = 100, minStep = 4, maxStep = 24 } = {}
+) {
+  if (
+    !Number.isFinite(clientY) ||
+    !Number.isFinite(viewTop) ||
+    !Number.isFinite(viewBottom) ||
+    viewBottom <= viewTop ||
+    !Number.isFinite(edgePx) ||
+    edgePx <= 0
+  ) {
+    return 0;
+  }
+  const edge = Math.min(edgePx, (viewBottom - viewTop) / 3);
+  if (edge <= 0) return 0;
+
+  if (clientY < viewTop + edge) {
+    const dist = Math.max(0, Math.min(edge, viewTop + edge - clientY));
+    const ratio = dist / edge;
+    return -Math.round(minStep + ratio * (maxStep - minStep));
+  }
+  if (clientY > viewBottom - edge) {
+    const dist = Math.max(0, Math.min(edge, clientY - (viewBottom - edge)));
+    const ratio = dist / edge;
+    return Math.round(minStep + ratio * (maxStep - minStep));
+  }
+  return 0;
+}

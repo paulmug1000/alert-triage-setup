@@ -3766,6 +3766,77 @@ export async function recalculateClientPureRelational({
     systemOutgoingRowsUpdated = sysOutUpdates.length;
   }
 
+  // Keep `pulse_outgoing_items.fy_totals` in sync (Bridge 3-FY window, matching Outgoings =SUM bands)
+  let outgoingItemTotalsUpdated = 0;
+  if (needOutgRollup) {
+    const outgoingItemFyUpdates = [];
+    for (const oItem of inputs.outgoingItems || []) {
+      if (!oItem?.id) continue;
+      const rn = Number(oItem?.sheet_row_num);
+      if (rn === 112) continue;
+      const vec36 = new Array(36).fill("");
+      for (let bm = 0; bm < 36; bm++) {
+        const ym = bridgeMonths[bm]?.ym || "";
+        const colStr = String(colIdxForMonth36(bm));
+        const raw =
+          ym && oItem.monthly_ym_amounts && Object.prototype.hasOwnProperty.call(oItem.monthly_ym_amounts, ym)
+            ? oItem.monthly_ym_amounts[ym]
+            : oItem.monthly_amounts?.[colStr];
+        if (raw !== "" && raw !== null && raw !== undefined && Number.isFinite(Number(raw))) {
+          vec36[bm] = Number(raw);
+        }
+      }
+      const nextFyTotals = {};
+      const customFormulas = oItem.custom_formulas && typeof oItem.custom_formulas === "object" ? oItem.custom_formulas : {};
+      const prevFy = oItem.fy_totals && typeof oItem.fy_totals === "object" ? oItem.fy_totals : {};
+      for (const b of fyTotalBands) {
+        const customTotFormula = String(customFormulas[String(b.col)] || "").trim();
+        if (customTotFormula.startsWith("=") && !/^=\s*SUM\s*\(/i.test(customTotFormula)) {
+          const prevVal = prevFy[String(b.fyNum)];
+          if (prevVal !== "" && prevVal !== null && prevVal !== undefined) {
+            nextFyTotals[String(b.fyNum)] = prevVal;
+          }
+          continue;
+        }
+        const tVal = sumArr36Slice_(vec36, b.s, b.e);
+        if (tVal !== "" && Number.isFinite(Number(tVal))) {
+          nextFyTotals[String(b.fyNum)] = Math.round(Number(tVal) * 100) / 100;
+        }
+      }
+      const changed =
+        ["1", "2", "3"].some(
+          (k) =>
+            (prevFy[k] ?? null) !== (nextFyTotals[k] ?? null) &&
+            Math.abs(toNumOrZero(prevFy[k]) - toNumOrZero(nextFyTotals[k])) > 1e-6
+        ) ||
+        Object.keys(prevFy).some((k) => !Object.prototype.hasOwnProperty.call(nextFyTotals, k)) ||
+        Object.keys(nextFyTotals).some((k) => !Object.prototype.hasOwnProperty.call(prevFy, k));
+      if (changed) {
+        outgoingItemFyUpdates.push({ id: oItem.id, fy_totals: nextFyTotals, item: oItem });
+      }
+    }
+    if (outgoingItemFyUpdates.length > 0) {
+      for (let i = 0; i < outgoingItemFyUpdates.length; i += 25) {
+        const slice = outgoingItemFyUpdates.slice(i, i + 25);
+        const resList = await Promise.all(
+          slice.map((u) =>
+            supabase
+              .from("pulse_outgoing_items")
+              .update({ fy_totals: u.fy_totals, updated_at: nowIso })
+              .eq("id", u.id)
+              .eq("client_id", clientId)
+          )
+        );
+        const err = resList.find((r) => r.error)?.error;
+        if (err) throw new Error(`pulse_outgoing_items fy_totals update failed: ${err.message}`);
+        for (const u of slice) {
+          Object.assign(u.item, { fy_totals: u.fy_totals });
+        }
+      }
+      outgoingItemTotalsUpdated = outgoingItemFyUpdates.length;
+    }
+  }
+
   // Invalidate L1 caches cleanly across relational financials, metric series, and KeyInfo
   try {
     const [
@@ -3800,6 +3871,7 @@ export async function recalculateClientPureRelational({
       employeesUpdated: empUpdates.length,
       nbRollupsUpdated,
       systemOutgoingRowsUpdated,
+      outgoingItemTotalsUpdated,
       ...stage5Stats,
     },
     inputs,

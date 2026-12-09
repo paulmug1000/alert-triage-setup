@@ -984,7 +984,8 @@ export default function ExpensesView({
       const { exp, idx } = found;
       const fyEntry = exp.fyData?.[fyId];
       if (!fyEntry) return;
-      const nextTotal = formatCurrency(parseNum(fyEntry.total) + delta, curSym);
+      const sumMonths = (fyEntry.months || []).reduce((acc, m) => acc + parseNum(m?.value), 0);
+      const nextTotal = formatCurrency(sumMonths, curSym);
       nextExpenses[idx] = {
         ...exp,
         fyData: {

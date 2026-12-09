@@ -60,6 +60,24 @@ function isNonEmptyCell_(val) {
   return val !== undefined && val !== null && val !== "";
 }
 
+function parseOutgoingNumericCell_(val) {
+  if (typeof val === "number") return Number.isFinite(val) ? val : null;
+  if (typeof val !== "string") return null;
+  const s = val.trim();
+  if (!s || s === "-" || s === "—") return null;
+  const negParen = s.startsWith("(") && s.endsWith(")");
+  let body = (negParen ? s.slice(1, -1) : s).replace(/[£$€\s]/g, "");
+  if (/^-?\d{1,3}(?:\.\d{3})+(?:,\d+)?$/.test(body)) {
+    body = body.replace(/\./g, "").replace(",", ".");
+  } else {
+    body = body.replace(/,/g, "");
+  }
+  if (!body) return null;
+  const n = Number(body);
+  if (!Number.isFinite(n)) return null;
+  return negParen ? -n : n;
+}
+
 function trimTrailingEmptyGridCells_(row) {
   if (!Array.isArray(row)) return [];
   let last = row.length - 1;
@@ -306,7 +324,35 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
       }
       for (const b of YEAR_MONTH_BANDS) {
         const tv = fyTotals[String(b.fyIndex)];
-        if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
+        if (rowNum === 112) {
+          if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
+          continue;
+        }
+        const totalColFormula = String(customFormulas[String(b.totalCol)] || "").trim();
+        if (totalColFormula.startsWith("=") && !/^=\s*SUM\s*\(/i.test(totalColFormula)) {
+          if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
+          continue;
+        }
+        let bandSum = 0;
+        let hasBandNumeric = false;
+        for (let m = 0; m < b.count; m++) {
+          const k = String(b.startCol + m);
+          if (!Object.prototype.hasOwnProperty.call(monthlyAmounts, k)) continue;
+          const n = parseOutgoingNumericCell_(monthlyAmounts[k]);
+          if (n !== null) {
+            bandSum += n;
+            hasBandNumeric = true;
+          }
+        }
+        const roundedSum = Math.round(bandSum * 100) / 100;
+        const parsedTv = parseOutgoingNumericCell_(tv);
+        if (typeof tv === "string" && parsedTv !== null && Math.abs(parsedTv - roundedSum) < 1e-6) {
+          setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
+        } else if (hasBandNumeric) {
+          setGridCellDirect_(valuesGrid, r0, b.totalCol, roundedSum);
+        } else if (isNonEmptyCell_(tv)) {
+          setGridCellDirect_(valuesGrid, r0, b.totalCol, 0);
+        }
       }
       for (const [k, nStr] of Object.entries(cellNotes)) {
         const c = parseInt(k, 10);
@@ -484,7 +530,35 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
       }
       for (const b of YEAR_MONTH_BANDS) {
         const tv = fyTotals[String(b.fyIndex)];
-        if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
+        if (rowNum === 112) {
+          if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
+          continue;
+        }
+        const totalColFormula = String(customFormulas[String(b.totalCol)] || "").trim();
+        if (totalColFormula.startsWith("=") && !/^=\s*SUM\s*\(/i.test(totalColFormula)) {
+          if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
+          continue;
+        }
+        let bandSum = 0;
+        let hasBandNumeric = false;
+        for (let m = 0; m < b.count; m++) {
+          const k = String(b.startCol + m);
+          if (!Object.prototype.hasOwnProperty.call(monthlyAmounts, k)) continue;
+          const n = parseOutgoingNumericCell_(monthlyAmounts[k]);
+          if (n !== null) {
+            bandSum += n;
+            hasBandNumeric = true;
+          }
+        }
+        const roundedSum = Math.round(bandSum * 100) / 100;
+        const parsedTv = parseOutgoingNumericCell_(tv);
+        if (typeof tv === "string" && parsedTv !== null && Math.abs(parsedTv - roundedSum) < 1e-6) {
+          setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
+        } else if (hasBandNumeric) {
+          setGridCellDirect_(valuesGrid, r0, b.totalCol, roundedSum);
+        } else if (isNonEmptyCell_(tv)) {
+          setGridCellDirect_(valuesGrid, r0, b.totalCol, 0);
+        }
       }
       for (const [k, nStr] of Object.entries(cellNotes)) {
         const c = parseInt(k, 10);

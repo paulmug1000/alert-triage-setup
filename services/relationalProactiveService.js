@@ -642,24 +642,14 @@ export async function preloadClientRelationalProactiveBundle(
   const isPureRel = ctx.phase9CalcMode === "pure_relational";
 
   let plCompLoadFailed = false;
+  // Wave 1 (6 queries): master meta, schedules, logs, jobs & retainer periods
   const [
     syncCfgLoaded,
     schedRes,
     autoLogRes,
     jobsRows,
-    invRows,
-    expRows,
     retainerPeriodRows,
     seriesRowsRes,
-    bridgeLayoutRows,
-    empRows,
-    outgRows,
-    nbRollupsRes,
-    perfRowsRes,
-    accInvRows,
-    plCompGrid,
-    plLinesRows,
-    tkiLoaded,
   ] = await Promise.all([
     includeMasterMeta || includeInvoices
       ? loadTenantConnectorConfig(ctx, { supabase, throwOnError: true })
@@ -694,6 +684,32 @@ export async function preloadClientRelationalProactiveBundle(
     includeJobs
       ? fetchAllPages_(() =>
         supabase
+          .from("pulse_retainer_periods")
+          .select("*")
+          .eq("client_id", ctx.clientId)
+          .order("period_index", { ascending: true })
+          .order("id", { ascending: true })
+      )
+      : Promise.resolve([]),
+    includeJobs
+      ? supabase
+        .from("pulse_retainer_series")
+        .select("*")
+        .eq("client_id", ctx.clientId)
+      : Promise.resolve({ data: [], error: null }),
+  ]);
+
+  // Wave 2 (5 queries): job slots, layout map, employees & outgoings
+  const [
+    invRows,
+    expRows,
+    bridgeLayoutRows,
+    empRows,
+    outgRows,
+  ] = await Promise.all([
+    includeJobs
+      ? fetchAllPages_(() =>
+        supabase
           .from("pulse_job_invoices")
           .select("id, job_id, retainer_period_id, row_offset, slot_index, slot_order, is_placeholder, amount, invoice_ref, send_date, days_to_pay, status, of_which_recharged, cost_month, raw_cells, custom_formulas, field_formulas, cell_notes, field_notes")
           .eq("client_id", ctx.clientId)
@@ -711,22 +727,6 @@ export async function preloadClientRelationalProactiveBundle(
           .order("id", { ascending: true })
       )
       : Promise.resolve([]),
-    includeJobs
-      ? fetchAllPages_(() =>
-        supabase
-          .from("pulse_retainer_periods")
-          .select("*")
-          .eq("client_id", ctx.clientId)
-          .order("period_index", { ascending: true })
-          .order("id", { ascending: true })
-      )
-      : Promise.resolve([]),
-    includeJobs
-      ? supabase
-        .from("pulse_retainer_series")
-        .select("*")
-        .eq("client_id", ctx.clientId)
-      : Promise.resolve({ data: [], error: null }),
     includeJobs
       ? fetchAllPages_(() =>
         supabase
@@ -756,6 +756,17 @@ export async function preloadClientRelationalProactiveBundle(
           .order("id", { ascending: true })
       )
       : Promise.resolve([]),
+  ]);
+
+  // Wave 3 (6 queries): rollups, statements, accounting invoices, P&L & KeyInfo
+  const [
+    nbRollupsRes,
+    perfRowsRes,
+    accInvRows,
+    plCompGrid,
+    plLinesRows,
+    tkiLoaded,
+  ] = await Promise.all([
     includeInputs || includeFinancials
       ? supabase
         .from("pulse_nb_to_find")

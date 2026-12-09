@@ -521,6 +521,19 @@ export default async function handler(req, res) {
             integrityInflightAcquired = lockRes === "OK";
           }
           if (integrityInflightAcquired) {
+            if (!forceIntegrityCheck && redisClient?.isOpen) {
+              const integrityWaitDeadline = Date.now() + 60_000;
+              while (Date.now() < integrityWaitDeadline) {
+                const [syncActive, bridgeActive, parityActive] = await Promise.all([
+                  redisClient.get(MASTER_SYNC_INFLIGHT_KEY).catch(() => null),
+                  redisClient.get(SHEET_BRIDGE_INFLIGHT_KEY).catch(() => null),
+                  redisClient.get(PARITY_MONITOR_INFLIGHT_KEY).catch(() => null),
+                ]);
+                if (!syncActive && !bridgeActive && !parityActive) break;
+                const sleepMs = Math.min(5000, Math.max(500, integrityWaitDeadline - Date.now()));
+                await new Promise((resolve) => setTimeout(resolve, sleepMs));
+              }
+            }
             let dispatchedIsolatedIntegrity = false;
             try {
               const dispRes = await fetch(`${baseUrl}/api/cron?onlyIntegrityCheck=true`, {

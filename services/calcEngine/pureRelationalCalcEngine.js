@@ -1726,10 +1726,10 @@ export function runPureRelationalCalculation(inputs, options = {}) {
 // PERSISTENCE BUILDERS (Normalized SQL Tables)
 // ============================================================================
 
-async function upsertInChunks_(supabase, table, rows, onConflict, { concurrency = 4 } = {}) {
+async function upsertInChunks_(supabase, table, rows, onConflict, { concurrency = 3 } = {}) {
   if (!Array.isArray(rows) || rows.length === 0) return;
-  const CHUNK_SIZE = 500;
-  const CONCURRENCY = Math.max(1, Number(concurrency) || 4);
+  const CHUNK_SIZE = 300;
+  const CONCURRENCY = Math.min(3, Math.max(1, Number(concurrency) || 3));
   const chunks = [];
   for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
     chunks.push(rows.slice(i, i + CHUNK_SIZE));
@@ -2563,13 +2563,14 @@ async function persistStage5ContinuousArtifacts_({
     updated_at: nowIso,
   };
 
+  const cappedWriteConcurrency = Math.min(3, Math.max(1, Number(writeConcurrency) || 3));
   await Promise.all([
     upsertInChunks_(
       supabase,
       "pulse_metric_series",
       seriesUpserts,
       "client_id,scenario_id,statement_scope,metric_key,product_line_key,period_ym",
-      { concurrency: writeConcurrency }
+      { concurrency: cappedWriteConcurrency }
     ),
     deleteIdsInChunks_(supabase, "pulse_metric_series", clientId, staleSeriesIds),
     upsertInChunks_(
@@ -2577,13 +2578,13 @@ async function persistStage5ContinuousArtifacts_({
       "pulse_job_period_recognitions",
       jobRecUpserts,
       "client_id,scenario_id,job_id,period_ym",
-      { concurrency: writeConcurrency }
+      { concurrency: cappedWriteConcurrency }
     ),
     deleteIdsInChunks_(supabase, "pulse_job_period_recognitions", clientId, staleJobRecIds),
-    upsertInChunks_(supabase, "pulse_calc_dag_states", [dagPayload], "client_id,scenario_id", {
-      concurrency: writeConcurrency,
-    }),
   ]);
+  await upsertInChunks_(supabase, "pulse_calc_dag_states", [dagPayload], "client_id,scenario_id", {
+    concurrency: 1,
+  });
 
   return {
     metricSeriesUpserted: seriesUpserts.length,

@@ -22,18 +22,110 @@ if (typeof window !== "undefined") {
 export const CONTROL_PLANE_SOURCE_REDIS_KEY = "pulse:config:control_plane_source";
 export const SUPABASE_FETCH_TIMEOUT_MS = 45000;
 
-function createBoundedSupabaseFetch_(timeoutMs = SUPABASE_FETCH_TIMEOUT_MS) {
-  return (input, init = {}) => {
-    const baseFetch = globalThis.fetch;
-    if (typeof AbortSignal?.timeout !== "function") {
-      return baseFetch(input, init);
+export function isRetryableSupabasePgErrorBody_(bodyText = "") {
+  const s = String(bodyText || "");
+  if (!s) return { retryable: false, code: "" };
+  if (s.includes("57014") || /canceling statement due to statement timeout/i.test(s)) {
+    return { retryable: true, code: "57014" };
+  }
+  if (s.includes("40P01") || /deadlock detected/i.test(s)) {
+    return { retryable: true, code: "40P01" };
+  }
+  if (s.includes("40001") || /could not serialize access/i.test(s)) {
+    return { retryable: true, code: "40001" };
+  }
+  if (s.includes("55P03") || /lock not available/i.test(s)) {
+    return { retryable: true, code: "55P03" };
+  }
+  return { retryable: false, code: "" };
+}
+
+export function createBoundedSupabaseFetch_(
+  timeoutMs = SUPABASE_FETCH_TIMEOUT_MS,
+  { baseFetch = null, maxRetries = 2, baseDelayMs = 450, sleepFn = null } = {}
+) {
+  const sleep = typeof sleepFn === "function" ? sleepFn : (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const boundedRetries = Math.max(0, Math.min(4, Number.isFinite(Number(maxRetries)) ? Math.floor(Number(maxRetries)) : 2));
+
+  return async (input, init = {}) => {
+    const fetchImpl = typeof baseFetch === "function" ? baseFetch : globalThis.fetch;
+    const method = String(init?.method || (typeof Request !== "undefined" && input instanceof Request ? input.method : "GET") || "GET").toUpperCase();
+    const isReadMethod = method === "GET" || method === "HEAD";
+    const canRetryBody = !(typeof ReadableStream !== "undefined" && init?.body instanceof ReadableStream);
+    const deadlineMs = Date.now() + Math.max(1000, Number(timeoutMs) || SUPABASE_FETCH_TIMEOUT_MS);
+
+    for (let attempt = 0; attempt <= boundedRetries; attempt++) {
+      const remainingMs = Math.max(1000, deadlineMs - Date.now());
+      let signal = init?.signal;
+      if (typeof AbortSignal?.timeout === "function") {
+        const timeoutSignal = AbortSignal.timeout(remainingMs);
+        signal =
+          init?.signal && typeof AbortSignal.any === "function"
+            ? AbortSignal.any([init.signal, timeoutSignal])
+            : init?.signal || timeoutSignal;
+      }
+
+      try {
+        const res = await fetchImpl(input, signal ? { ...init, signal } : init);
+        if (!res || res.status < 500) {
+          return res;
+        }
+        if (attempt >= boundedRetries || !canRetryBody || init?.signal?.aborted) {
+          return res;
+        }
+
+        const bodyText = typeof res.clone === "function" ? await res.clone().text().catch(() => "") : "";
+        const pgErr = isRetryableSupabasePgErrorBody_(bodyText);
+        const isTransientGateway = isReadMethod && (res.status === 502 || res.status === 503 || res.status === 504);
+        if (!pgErr.retryable && !isTransientGateway) {
+          return res;
+        }
+
+        const rawDelay = Math.round(
+          Math.max(1, Number(baseDelayMs) || 450) * Math.pow(2.5, attempt) +
+            Math.random() * Math.min(250, Math.max(1, Number(baseDelayMs) || 450))
+        );
+        const budgetLeftMs = Math.max(0, deadlineMs - Date.now() - 1500);
+        const delayMs = Math.min(rawDelay, budgetLeftMs);
+        if (delayMs <= 0) {
+          return res;
+        }
+
+        console.warn(
+          `[supabaseClient] Transient DB error (${method} HTTP ${res.status}${pgErr.code ? ` ${pgErr.code}` : ""}); retrying ${attempt + 1}/${boundedRetries} in ${delayMs}ms`
+        );
+        await sleep(delayMs);
+        if (init?.signal?.aborted) {
+          return res;
+        }
+      } catch (err) {
+        const canRetryErr =
+          isReadMethod &&
+          canRetryBody &&
+          attempt < boundedRetries &&
+          !init?.signal?.aborted &&
+          err?.name !== "AbortError";
+        if (!canRetryErr) {
+          throw err;
+        }
+        const rawDelay = Math.round(
+          Math.max(1, Number(baseDelayMs) || 450) * Math.pow(2.5, attempt) +
+            Math.random() * Math.min(250, Math.max(1, Number(baseDelayMs) || 450))
+        );
+        const budgetLeftMs = Math.max(0, deadlineMs - Date.now() - 1500);
+        const delayMs = Math.min(rawDelay, budgetLeftMs);
+        if (delayMs <= 0) {
+          throw err;
+        }
+        console.warn(
+          `[supabaseClient] Transient network error on ${method} (${err?.message || "fetch error"}); retrying ${attempt + 1}/${boundedRetries} in ${delayMs}ms`
+        );
+        await sleep(delayMs);
+        if (init?.signal?.aborted) {
+          throw err;
+        }
+      }
     }
-    const timeoutSignal = AbortSignal.timeout(timeoutMs);
-    const signal =
-      init?.signal && typeof AbortSignal.any === "function"
-        ? AbortSignal.any([init.signal, timeoutSignal])
-        : init?.signal || timeoutSignal;
-    return baseFetch(input, { ...init, signal });
   };
 }
 

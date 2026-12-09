@@ -195,6 +195,9 @@ export function isBridgeTextOnlyCell_(tabName, row0, col0) {
   return false;
 }
 const PROTOTYPE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+const AUTHORIZED_ROW_REORDER_TABS = new Set(["Budget"]);
+const AUTHORIZED_ROW_REORDER_DEFAULT_TTL_MS = 30 * 60 * 1000;
+const AUTHORIZED_ROW_REORDER_MAX_TTL_MS = 2 * 60 * 60 * 1000;
 const STRUCT_OPS_BASELINE_KEY = "__pending_structural_ops";
 const EXECUTED_STRUCT_IDS_BASELINE_KEY = "__executed_struct_op_ids";
 const EXECUTED_STRUCT_IDS_LIMIT = 200;
@@ -573,6 +576,194 @@ async function clearConsumedFormulaOverrides_(supabase, clientId, consumedEntrie
     }
   } catch (err) {
     console.warn(`[clientSheetBridge] Failed clearing consumed formula overrides:`, err?.message || err);
+  }
+}
+
+/**
+ * Records a scoped, time-bounded one-time outbound row-reorder permit in
+ * `clients.metadata.bridge_authorized_row_reorders[tabName]` so intentional
+ * PMA row reorders (e.g. Budget Other Expenses drag-and-drop) can project
+ * to Google Sheets without tripping `detectOutboundRowShiftHazard_`.
+ */
+export async function recordAuthorizedBridgeRowReorder(
+  supabase,
+  clientId,
+  {
+    tabName,
+    minRow0,
+    maxRow0,
+    reason = "authorized_reorder",
+    ttlMs = AUTHORIZED_ROW_REORDER_DEFAULT_TTL_MS,
+  } = {}
+) {
+  if (
+    !supabase ||
+    !clientId ||
+    !AUTHORIZED_ROW_REORDER_TABS.has(tabName) ||
+    PROTOTYPE_KEYS.has(tabName) ||
+    !Number.isInteger(minRow0) ||
+    !Number.isInteger(maxRow0) ||
+    minRow0 < 0 ||
+    maxRow0 < minRow0
+  ) {
+    return { ok: false };
+  }
+
+  const { data: clRow, error: readErr } = await supabase
+    .from("clients")
+    .select("metadata")
+    .eq("id", clientId)
+    .maybeSingle();
+  if (readErr) {
+    throw new Error(`Failed loading client metadata for row-reorder permit: ${readErr.message}`);
+  }
+
+  const curMeta =
+    clRow?.metadata && typeof clRow.metadata === "object" && !Array.isArray(clRow.metadata)
+      ? clRow.metadata
+      : {};
+  const curReorders =
+    curMeta.bridge_authorized_row_reorders &&
+    typeof curMeta.bridge_authorized_row_reorders === "object" &&
+    !Array.isArray(curMeta.bridge_authorized_row_reorders)
+      ? curMeta.bridge_authorized_row_reorders
+      : {};
+
+  let nowMs = Date.now();
+  const prev = !PROTOTYPE_KEYS.has(tabName) ? curReorders[tabName] : null;
+  const prevAuthMs = prev?.authorizedAt ? Date.parse(prev.authorizedAt) : NaN;
+  if (Number.isFinite(prevAuthMs) && nowMs <= prevAuthMs) {
+    nowMs = prevAuthMs + 1;
+  }
+
+  const prevExpiresMs = prev?.expiresAt ? Date.parse(prev.expiresAt) : NaN;
+  const hasNonExpiredPrev =
+    prev &&
+    typeof prev === "object" &&
+    Number.isInteger(prev.minRow0) &&
+    Number.isInteger(prev.maxRow0) &&
+    prev.minRow0 >= 0 &&
+    prev.maxRow0 >= prev.minRow0 &&
+    Number.isFinite(prevExpiresMs) &&
+    prevExpiresMs > nowMs;
+
+  const numTtl = Number(ttlMs);
+  const boundedTtlMs = Number.isFinite(numTtl) && numTtl > 0
+    ? Math.min(numTtl, AUTHORIZED_ROW_REORDER_MAX_TTL_MS)
+    : AUTHORIZED_ROW_REORDER_DEFAULT_TTL_MS;
+
+  const permit = {
+    tabName,
+    minRow0: hasNonExpiredPrev ? Math.min(prev.minRow0, minRow0) : minRow0,
+    maxRow0: hasNonExpiredPrev ? Math.max(prev.maxRow0, maxRow0) : maxRow0,
+    authorizedAt: new Date(nowMs).toISOString(),
+    expiresAt: new Date(nowMs + boundedTtlMs).toISOString(),
+    reason: String(reason || "authorized_reorder").slice(0, 120),
+  };
+
+  const nextReorders = { ...curReorders, [tabName]: permit };
+  const nextMeta = { ...curMeta, bridge_authorized_row_reorders: nextReorders };
+  const { error: updErr } = await supabase
+    .from("clients")
+    .update({ metadata: nextMeta })
+    .eq("id", clientId);
+  if (updErr) {
+    throw new Error(`Failed persisting row-reorder permit: ${updErr.message}`);
+  }
+
+  return { ok: true, permit };
+}
+
+export async function loadAuthorizedRowReordersByTab_(supabase, clientId, nowMs = Date.now()) {
+  const activeByTab = {};
+  const expiredTabs = [];
+  if (!supabase || !clientId) return { activeByTab, expiredTabs };
+
+  try {
+    const { data: clRow, error } = await supabase
+      .from("clients")
+      .select("metadata")
+      .eq("id", clientId)
+      .maybeSingle();
+    if (error || !clRow?.metadata || typeof clRow.metadata !== "object") {
+      return { activeByTab, expiredTabs };
+    }
+    const rawMap = clRow.metadata.bridge_authorized_row_reorders;
+    if (!rawMap || typeof rawMap !== "object" || Array.isArray(rawMap)) {
+      return { activeByTab, expiredTabs };
+    }
+    for (const [tabName, entry] of Object.entries(rawMap)) {
+      if (PROTOTYPE_KEYS.has(tabName) || !AUTHORIZED_ROW_REORDER_TABS.has(tabName)) continue;
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        expiredTabs.push(tabName);
+        continue;
+      }
+      const minR = Number(entry.minRow0);
+      const maxR = Number(entry.maxRow0);
+      const expMs = Date.parse(String(entry.expiresAt || ""));
+      if (!Number.isInteger(minR) || !Number.isInteger(maxR) || minR < 0 || maxR < minR || !Number.isFinite(expMs) || expMs <= nowMs) {
+        expiredTabs.push(tabName);
+        continue;
+      }
+      activeByTab[tabName] = {
+        tabName,
+        minRow0: minR,
+        maxRow0: maxR,
+        authorizedAt: String(entry.authorizedAt || ""),
+        expiresAt: String(entry.expiresAt || ""),
+        reason: String(entry.reason || "authorized_reorder"),
+      };
+    }
+    return { activeByTab, expiredTabs };
+  } catch {
+    return { activeByTab, expiredTabs };
+  }
+}
+
+export async function clearConsumedAuthorizedRowReorders_(supabase, clientId, consumedEntries = []) {
+  if (!supabase || !clientId || !Array.isArray(consumedEntries) || consumedEntries.length === 0) return;
+  try {
+    const { data: clRow, error: readErr } = await supabase
+      .from("clients")
+      .select("metadata")
+      .eq("id", clientId)
+      .maybeSingle();
+    if (readErr || !clRow?.metadata || typeof clRow.metadata !== "object" || Array.isArray(clRow.metadata)) {
+      return;
+    }
+    const curReorders = clRow.metadata.bridge_authorized_row_reorders;
+    if (!curReorders || typeof curReorders !== "object" || Array.isArray(curReorders)) return;
+
+    const nextReorders = { ...curReorders };
+    let changed = false;
+    const nowMs = Date.now();
+    for (const entry of consumedEntries) {
+      const tabName = entry?.tabName;
+      if (!tabName || PROTOTYPE_KEYS.has(tabName) || !AUTHORIZED_ROW_REORDER_TABS.has(tabName)) continue;
+      if (!Object.prototype.hasOwnProperty.call(nextReorders, tabName)) continue;
+      const cur = nextReorders[tabName];
+      const curExpMs = Date.parse(String(cur?.expiresAt || ""));
+      const isExpired = !Number.isFinite(curExpMs) || curExpMs <= nowMs;
+      const matchesAuth = !entry.expiredOnly && entry.authorizedAt && cur?.authorizedAt === entry.authorizedAt;
+      if (matchesAuth || isExpired) {
+        delete nextReorders[tabName];
+        changed = true;
+      }
+    }
+
+    if (!changed) return;
+    const nextMeta = { ...clRow.metadata };
+    if (Object.keys(nextReorders).length > 0) {
+      nextMeta.bridge_authorized_row_reorders = nextReorders;
+    } else {
+      delete nextMeta.bridge_authorized_row_reorders;
+    }
+    await supabase
+      .from("clients")
+      .update({ metadata: nextMeta })
+      .eq("id", clientId);
+  } catch (err) {
+    console.warn(`[clientSheetBridge] Failed clearing consumed row-reorder permits:`, err?.message || err);
   }
 }
 
@@ -3608,12 +3799,14 @@ export function detectOutboundRowShiftHazard_(
     supaNotes = null,
     sheetNotes = null,
     executedPreDiffCoreCount = 0,
+    authorizedRowReorder = null,
   } = {}
 ) {
   const resolver = SHIFT_GUARDED_TABS.has(tabName) ? buildTabShiftKeyResolver_(tabName) : null;
   if (!resolver) {
     return {
       tripped: false,
+      authorizedReorderUsed: false,
       reason: "",
       dominantOffset: null,
       shiftedMatchCount: 0,
@@ -3680,6 +3873,7 @@ export function detectOutboundRowShiftHazard_(
   }
 
   const offsetCounts = new Map();
+  const shiftedRowPairs = [];
   for (const r0 of affectedRows) {
     const supaKey = supaKeys[r0] || "";
     if (!supaKey) continue;
@@ -3717,6 +3911,7 @@ export function detectOutboundRowShiftHazard_(
     usedSheetRows.add(bestTarget);
     const offset = bestTarget - r0;
     offsetCounts.set(offset, (offsetCounts.get(offset) || 0) + 1);
+    shiftedRowPairs.push({ fromR0: r0, toR0: bestTarget });
   }
 
   let dominantOffset = null;
@@ -3736,13 +3931,36 @@ export function detectOutboundRowShiftHazard_(
     (executedPreDiffCoreCount === 0
       ? keyColOverwrites >= 1 || protCount >= 1 || shiftedMatchCount >= 2
       : protCount >= 1 && affectedRows.size >= 2);
-  const tripped = tripA || tripB || tripSmallShift;
+  const rawTripped = tripA || tripB || tripSmallShift;
+  const permitValid = Boolean(
+    authorizedRowReorder &&
+    Number.isInteger(authorizedRowReorder.minRow0) &&
+    Number.isInteger(authorizedRowReorder.maxRow0) &&
+    authorizedRowReorder.minRow0 >= 0 &&
+    authorizedRowReorder.maxRow0 >= authorizedRowReorder.minRow0 &&
+    (!authorizedRowReorder.expiresAt || Date.parse(authorizedRowReorder.expiresAt) > Date.now())
+  );
+  const authorizedReorderUsed = Boolean(
+    rawTripped &&
+    permitValid &&
+    protCount === 0 &&
+    shiftedRowPairs.length > 0 &&
+    shiftedRowPairs.every(
+      ({ fromR0, toR0 }) =>
+        fromR0 >= authorizedRowReorder.minRow0 &&
+        fromR0 <= authorizedRowReorder.maxRow0 &&
+        toR0 >= authorizedRowReorder.minRow0 &&
+        toR0 <= authorizedRowReorder.maxRow0
+    )
+  );
+  const tripped = rawTripped && !authorizedReorderUsed;
   const reason = tripped
     ? `Row-shift circuit breaker tripped on ${tabName}: ${affectedRows.size} affected row(s), ${protCount} protected formula cell(s), ${shiftedMatchCount} row(s) shifted by offset ${dominantOffset > 0 ? `+${dominantOffset}` : dominantOffset} (preDiffShifts=${executedPreDiffCoreCount}).`
     : "";
 
   return {
     tripped,
+    authorizedReorderUsed,
     reason,
     dominantOffset,
     shiftedMatchCount,
@@ -4210,13 +4428,18 @@ export async function checkAndSyncClientSheetBridge(
           : BRIDGE_BIDIRECTIONAL_TABS;
 
       const hasJobsTabInPass = tabsToProcess.includes("Confirmed") || tabsToProcess.includes("Pipeline");
-      const [extLinksByTab, formulaOverridesByTab] = await Promise.all([
+      const [extLinksByTab, formulaOverridesByTab, { activeByTab: activeReordersByTab, expiredTabs: expiredReorderTabs }] = await Promise.all([
         hasJobsTabInPass
           ? loadExternallyLinkedCellsByTab_(supabase, ctx.clientId)
           : Promise.resolve({ Confirmed: new Set(), Pipeline: new Set() }),
         loadFormulaOverridesByTab_(supabase, ctx.clientId),
+        loadAuthorizedRowReordersByTab_(supabase, ctx.clientId),
       ]);
       const allConsumedFormulaOverrides = [];
+      const consumedAuthorizedRowReorders = (expiredReorderTabs || []).map((t) => ({
+        tabName: t,
+        expiredOnly: true,
+      }));
 
       let bootstrappedBaselineTab = false;
 
@@ -4387,6 +4610,7 @@ export async function checkAndSyncClientSheetBridge(
       // Pre-write row-shift circuit breaker MUST run BEFORE inbound Supabase writes commit
       if (wantsOutbound && effectiveMode === "live" && hasOutboundWork) {
         for (const mr of mergeResults) {
+          const tabPermit = activeReordersByTab?.[mr.tabName] || null;
           const hazard = detectOutboundRowShiftHazard_(mr.tabName, {
             outboundCellChanges: mr.merge.outboundCellChanges,
             formulaCellsProtectedCount: mr.merge.formulaCellsProtectedCount,
@@ -4395,6 +4619,7 @@ export async function checkAndSyncClientSheetBridge(
             supaNotes: mr.supaRec?.notes_grid || null,
             sheetNotes: mr.sheetTab?.notes || null,
             executedPreDiffCoreCount,
+            authorizedRowReorder: tabPermit,
           });
           if (hazard.tripped) {
             import("./systemHealthWatchdog.js")
@@ -4408,6 +4633,12 @@ export async function checkAndSyncClientSheetBridge(
               )
               .catch(() => { });
             throw new Error(hazard.reason);
+          }
+          if (tabPermit && (hazard.authorizedReorderUsed || (mr.merge.outboundCellChanges?.length || 0) > 0)) {
+            consumedAuthorizedRowReorders.push({
+              tabName: mr.tabName,
+              authorizedAt: tabPermit.authorizedAt,
+            });
           }
         }
       }
@@ -4533,6 +4764,9 @@ export async function checkAndSyncClientSheetBridge(
 
         if (allConsumedFormulaOverrides.length > 0) {
           await clearConsumedFormulaOverrides_(supabase, ctx.clientId, allConsumedFormulaOverrides);
+        }
+        if (consumedAuthorizedRowReorders.length > 0) {
+          await clearConsumedAuthorizedRowReorders_(supabase, ctx.clientId, consumedAuthorizedRowReorders);
         }
 
         if (safeOutboundNoteRequests.length > 0) {
@@ -4680,6 +4914,18 @@ export async function checkAndSyncClientSheetBridge(
         const staleOverrides = allConsumedFormulaOverrides.filter((o) => o.reason === "stale");
         if (staleOverrides.length > 0) {
           await clearConsumedFormulaOverrides_(supabase, ctx.clientId, staleOverrides);
+        }
+        for (const mr of mergeResults) {
+          const tabPermit = activeReordersByTab?.[mr.tabName];
+          if (tabPermit) {
+            consumedAuthorizedRowReorders.push({
+              tabName: mr.tabName,
+              authorizedAt: tabPermit.authorizedAt,
+            });
+          }
+        }
+        if (consumedAuthorizedRowReorders.length > 0) {
+          await clearConsumedAuthorizedRowReorders_(supabase, ctx.clientId, consumedAuthorizedRowReorders);
         }
       }
 

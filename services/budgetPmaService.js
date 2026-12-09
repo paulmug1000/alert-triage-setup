@@ -52,6 +52,7 @@ import {
   detectNonJobExternalFormulaConflicts_,
   recordNonJobFormulaOverrides_,
 } from "./formulaOverrideHelper.js";
+import { recordAuthorizedBridgeRowReorder } from "./clientSheetBridgeService.js";
 import { loadTenantKeyInfo, computeFyCalendar } from "./tenantKeyInfoService.js";
 import { loadTenantConnectorConfig } from "./stage6SchemaStatus.js";
 import { fetchExpensesData, parseBudgetMonthHeader } from "./expensesService.js";
@@ -840,6 +841,12 @@ export async function reorderBudgetExpenseRows({
   if (updates.length > 0) {
     await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
       toUpdate: updates.map(({ id, patch }) => ({ id, patch })),
+    });
+    await recordAuthorizedBridgeRowReorder(supabase, sbCtx.clientId, {
+      tabName: "Budget",
+      minRow0: 148,
+      maxRow0: 250,
+      reason: "budget_expense_reorder",
     });
     await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
       deferBackgroundRecompute: true,

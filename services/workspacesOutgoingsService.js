@@ -377,15 +377,16 @@ export async function handleGetOutgoings(req, res, sheets) {
             ? loadRelationalKeyInfoContext(sbCtx).catch(() => null)
             : sheets.spreadsheets.values.batchGet({
                 spreadsheetId: sheetIdClean,
-                ranges: ["KeyInfo!B15", "KeyInfo!D8"],
+                ranges: ["KeyInfo!B15", "KeyInfo!D8", "KeyInfo!B20"],
               }).catch(() => null),
         ]);
-        if (kiResult && !kiResult.data && (kiResult.revenueFocus || kiResult.directCostsMode)) {
+        if (kiResult && !kiResult.data && (kiResult.revenueFocus || kiResult.directCostsMode || kiResult.contractorsMethod)) {
           keyInfoResp = {
             data: {
               valueRanges: [
                 { values: [[kiResult.revenueFocus || "Revenue"]] },
                 { values: [[kiResult.directCostsMode || "Contractors"]] },
+                { values: [[kiResult.contractorsMethod || "Notes metadata"]] },
               ],
             },
           };
@@ -412,7 +413,7 @@ export async function handleGetOutgoings(req, res, sheets) {
           }),
           sheets.spreadsheets.values.batchGet({
             spreadsheetId: sheetIdClean,
-            ranges: ["KeyInfo!B15", "KeyInfo!D8"],
+            ranges: ["KeyInfo!B15", "KeyInfo!D8", "KeyInfo!B20"],
           }).catch(() => null),
           sbCtx?.inputsMode === "relational"
             ? getClientRelationalInputsLookup(sbCtx, { includeEmployees: false, includeOutgoing: true }).catch(() => null)
@@ -430,6 +431,8 @@ export async function handleGetOutgoings(req, res, sheets) {
       const revFocus = String(kiRanges[0]?.values?.[0]?.[0] || "Revenue").trim();
       const rawDcMode = String(kiRanges[1]?.values?.[0]?.[0] || "Contractors").trim();
       const directCostsMode = revFocus.toLowerCase() === "income" ? "Pass-through" : (rawDcMode === "Pass-through" ? "Pass-through" : "Contractors");
+      const contractorsMethod = String(kiRanges[2]?.values?.[0]?.[0] || "Notes metadata").trim() || "Notes metadata";
+      const isNotesMode = contractorsMethod.toLowerCase().includes("notes");
 
       const months = parseOutgoingsMonthHeaders_(headerCells);
       const parseNoteParts = parseOutgoingsNoteParts_;
@@ -451,8 +454,12 @@ export async function handleGetOutgoings(req, res, sheets) {
           const cellData = rowCells[month.colIndex];
           const note = cellData?.note || "";
           const value = cellData?.formattedValue || "";
+          const numericValue =
+            typeof cellData?.effectiveValue?.numberValue === "number" && Number.isFinite(cellData.effectiveValue.numberValue)
+              ? Math.round(cellData.effectiveValue.numberValue * 100) / 100
+              : null;
           const { topNote, blocks } = parseNoteParts(note);
-          cells[month.colLetter] = { value, note, topNote, blocks };
+          cells[month.colLetter] = { value, numericValue, note, topNote, blocks };
         }
 
         const relOut = relLookup?.outgoingsByRow?.get(13 + r) || null;
@@ -485,9 +492,13 @@ export async function handleGetOutgoings(req, res, sheets) {
           const cellData = rowCells[month.colIndex];
           const note = cellData?.note || "";
           const value = cellData?.formattedValue || "";
+          const numericValue =
+            typeof cellData?.effectiveValue?.numberValue === "number" && Number.isFinite(cellData.effectiveValue.numberValue)
+              ? Math.round(cellData.effectiveValue.numberValue * 100) / 100
+              : null;
           if (note || value) hasAnyNoteOrValue = true;
           const { topNote, blocks } = parseNoteParts(note);
-          cells[month.colLetter] = { value, note, topNote, blocks };
+          cells[month.colLetter] = { value, numericValue, note, topNote, blocks };
         }
 
         if (hasAnyNoteOrValue || r === 0) {
@@ -535,6 +546,8 @@ export async function handleGetOutgoings(req, res, sheets) {
         extraOutgoingsRows,
         months,
         directCostsMode,
+        contractorsMethod,
+        isNotesMode,
         makingUpCos,
         inputsReadMode: usedRelReads ? "relational" : "grid",
       };
@@ -552,8 +565,13 @@ export async function handleGetOutgoings(req, res, sheets) {
             c &&
             Array.isArray(c.contractors) &&
             c.directCostsMode !== undefined &&
+            c.contractorsMethod !== undefined &&
             c.makingUpCos !== undefined &&
-            (c.contractors.length === 0 || c.contractors[0]?.deliveryPct !== undefined),
+            (c.contractors.length === 0 ||
+              (c.contractors[0]?.deliveryPct !== undefined &&
+                Object.values(c.contractors[0]?.cells || {}).every(
+                  (cell) => cell && Object.prototype.hasOwnProperty.call(cell, "numericValue")
+                ))),
           fetchFreshFn,
         })
       ).data;

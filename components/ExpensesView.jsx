@@ -123,6 +123,8 @@ export function computeBulkCopyPlan({
       projectedFyTotal: 0,
       matchedCategoryCount: 0,
       totalScopedCategories: 0,
+      selectedCurrentTotal: 0,
+      selectedSourceTotal: 0,
       unmatchedExpenseNames: [],
       budgetOnlyNames: [],
     };
@@ -239,6 +241,8 @@ export function computeBulkCopyPlan({
   const affectedRows = new Set();
   const touchedMonths = new Set();
   let overwrittenNonZeroCount = 0;
+  let selectedCurrentTotal = 0;
+  let selectedSourceTotal = 0;
 
   scopedRows.forEach((exp) => {
     if (sourceMode === "budget" && !rowBudgetMatches.has(exp.sheetRow)) {
@@ -252,10 +256,6 @@ export function computeBulkCopyPlan({
       const currentCell = exp.fyData?.[targetFy.id]?.months?.[mIdx];
       const oldFormatted = currentCell?.value || formatMoneyRounded(0, currencySymbol);
       const oldNum = parseNum(oldFormatted);
-
-      if (overwriteMode === "zero-only" && oldNum !== 0) {
-        return;
-      }
 
       let srcNum = 0;
       if (sourceMode === "month") {
@@ -275,7 +275,16 @@ export function computeBulkCopyPlan({
 
       const nextFormatted = formatMoneyRounded(srcNum, currencySymbol);
       const nextRoundedNum = Math.round(srcNum);
-      if (nextFormatted === oldFormatted && nextRoundedNum === Math.round(oldNum)) {
+      const isSkippedZeroOnly = overwriteMode === "zero-only" && oldNum !== 0;
+
+      selectedCurrentTotal += oldNum;
+      selectedSourceTotal += isSkippedZeroOnly ? oldNum : nextRoundedNum;
+
+      if (isSkippedZeroOnly) {
+        return;
+      }
+
+      if (Math.abs(nextRoundedNum - oldNum) < 0.005) {
         return;
       }
 
@@ -318,6 +327,8 @@ export function computeBulkCopyPlan({
     projectedFyTotal,
     matchedCategoryCount,
     totalScopedCategories: scopedRows.length,
+    selectedCurrentTotal,
+    selectedSourceTotal,
     unmatchedExpenseNames,
     budgetOnlyNames,
   };
@@ -334,7 +345,7 @@ export default function ExpensesView({
   const { user } = useAuth();
   const isAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin" || user?.role === "ClientManager"));
   const isSysAdmin = Boolean(!user?.isReadOnly && (user?.isAdmin || user?.role === "Admin"));
-  const { getCachedClientData, setCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
+  const { getCachedClientData, setCachedClientData, invalidateCachedClientData, getInFlightPrefetch, resolveClientCacheKey } = useAppGlobals();
   const getClientId = useCallback((c) => (resolveClientCacheKey ? resolveClientCacheKey(c) : String(c?.clientId || "").trim()), [resolveClientCacheKey]);
 
   // Client State (synchronous initial selection from managedClient or initialClient to eliminate flash)
@@ -420,6 +431,9 @@ export default function ExpensesView({
   const pendingNotesRef = useRef(new Map()); // `${sheetRow}_${colLetter}` -> { sheetRow, colLetter, note }
   const saveTimeoutRef = useRef(null);
   const fetchReqSeqRef = useRef(0);
+  const inFlightSavesRef = useRef(0);
+  const mutationSeqRef = useRef(0);
+  const budgetReqSeqRef = useRef(0);
   const activeClientIdRef = useRef("");
   activeClientIdRef.current = getClientId(selectedClient);
   const tableScrollRef = useRef(null);
@@ -502,6 +516,9 @@ export default function ExpensesView({
     setBudgetError(null);
     setCopyModal((prev) => ({ ...prev, isOpen: false }));
     budgetFetchedForClientRef.current = null;
+    inFlightSavesRef.current = 0;
+    mutationSeqRef.current += 1;
+    budgetReqSeqRef.current += 1;
     pendingUpdatesRef.current.clear();
     pendingNotesRef.current.clear();
     if (saveTimeoutRef.current) {
@@ -517,18 +534,21 @@ export default function ExpensesView({
   }, []);
 
   // Fetch Expenses Data with caching
-  const fetchExpenses = useCallback(async (client, bypassCache = false, silent = false) => {
+  const fetchExpenses = useCallback(async (client, bypassCache = false, silent = false, expectedMutSeq = null) => {
     const cid = getClientId(client);
     if (!client || !cid) return;
     const reqSeq = ++fetchReqSeqRef.current;
+    const startMutSeq = expectedMutSeq !== null ? expectedMutSeq : mutationSeqRef.current;
     const isStale = () => fetchReqSeqRef.current !== reqSeq || activeClientIdRef.current !== cid;
 
     const cached = !bypassCache ? getCachedClientData(cid, "expenses") : null;
     if (cached?.data) {
       if (isStale()) return;
-      setExpensesData(cached.data);
-      if (!silent) {
-        setSelectedFyIdx(cached.data.defaultFyIndex ?? 0);
+      if (mutationSeqRef.current === startMutSeq && inFlightSavesRef.current === 0) {
+        setExpensesData(cached.data);
+        if (!silent) {
+          setSelectedFyIdx(cached.data.defaultFyIndex ?? 0);
+        }
       }
       setLoading(false);
       if (!cached.isStale && cached.data?.transactionsByMonth) return;
@@ -544,9 +564,11 @@ export default function ExpensesView({
           if (isStale()) return;
           const fresh = getCachedClientData(cid, "expenses");
           if (fresh?.data) {
-            setExpensesData(fresh.data);
-            if (!silent) {
-              setSelectedFyIdx(fresh.data.defaultFyIndex ?? 0);
+            if (mutationSeqRef.current === startMutSeq && inFlightSavesRef.current === 0) {
+              setExpensesData(fresh.data);
+              if (!silent) {
+                setSelectedFyIdx(fresh.data.defaultFyIndex ?? 0);
+              }
             }
             setLoading(false);
             return;
@@ -568,8 +590,12 @@ export default function ExpensesView({
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load expenses data");
       }
-      // Avoid overwriting newer optimistic edits if a silent refresh finishes while edits are pending
-      if (silent && (pendingUpdatesRef.current.size > 0 || pendingNotesRef.current.size > 0)) {
+      // Avoid overwriting newer optimistic edits if a save or local mutation occurred while fetching
+      if (
+        mutationSeqRef.current !== startMutSeq ||
+        inFlightSavesRef.current > 0 ||
+        (silent && (pendingUpdatesRef.current.size > 0 || pendingNotesRef.current.size > 0))
+      ) {
         return;
       }
       setExpensesData(data);
@@ -604,6 +630,7 @@ export default function ExpensesView({
       !loading &&
       !saving &&
       saveStatus !== "saving" &&
+      inFlightSavesRef.current === 0 &&
       pendingUpdatesRef.current.size === 0 &&
       pendingNotesRef.current.size === 0 &&
       !editingCell &&
@@ -685,6 +712,7 @@ export default function ExpensesView({
     if (!forceRefresh && budgetExpensesData && budgetFetchedForClientRef.current === cid) {
       return budgetExpensesData;
     }
+    const reqSeq = ++budgetReqSeqRef.current;
     setBudgetLoading(true);
     setBudgetError(null);
     budgetFetchedForClientRef.current = cid;
@@ -695,21 +723,22 @@ export default function ExpensesView({
         )}&mode=budget${forceRefresh ? "&bypassCache=true" : ""}`
       );
       const data = await res.json();
+      if (budgetReqSeqRef.current !== reqSeq || getClientId(selectedClientRef.current) !== cid) {
+        return null;
+      }
       if (!res.ok || !data.success) {
         throw new Error(data.error || "Failed to load budget expenses");
       }
-      if (getClientId(selectedClientRef.current) === cid) {
-        setBudgetExpensesData(data);
-      }
+      setBudgetExpensesData(data);
       return data;
     } catch (err) {
       console.error("Failed to fetch budget expenses:", err);
-      if (getClientId(selectedClientRef.current) === cid) {
+      if (budgetReqSeqRef.current === reqSeq && getClientId(selectedClientRef.current) === cid) {
         setBudgetError(err.message || "Failed to load budget expenses");
       }
       return null;
     } finally {
-      if (getClientId(selectedClientRef.current) === cid) {
+      if (budgetReqSeqRef.current === reqSeq && getClientId(selectedClientRef.current) === cid) {
         setBudgetLoading(false);
       }
     }
@@ -720,6 +749,7 @@ export default function ExpensesView({
     const client = selectedClientRef.current;
     const cid = getClientId(client);
     if (!cid) return;
+    if (inFlightSavesRef.current > 0) return;
 
     const BATCH_CHUNK_LIMIT = 1200;
     const updateEntries = Array.from(pendingUpdatesRef.current.entries()).slice(0, BATCH_CHUNK_LIMIT);
@@ -727,8 +757,13 @@ export default function ExpensesView({
     if (updateEntries.length === 0 && noteEntries.length === 0) return;
 
     const isConfirmedOverride = confirmFormulaOverride === true;
+    inFlightSavesRef.current += 1;
     setSaveStatus("saving");
     setError(null);
+
+    let shouldFlushMore = false;
+    let shouldReloadAfterSave = false;
+    let completedMutSeq = 0;
 
     try {
       const res = await fetch("/api/pma/expenses", {
@@ -773,13 +808,10 @@ export default function ExpensesView({
       }
 
       if (isSameActiveClient && (pendingUpdatesRef.current.size > 0 || pendingNotesRef.current.size > 0)) {
-        triggerBatchSave();
+        shouldFlushMore = true;
       } else if (isSameActiveClient) {
-        setSaveStatus("saved");
-        fetchExpenses(client, true, true);
-        setTimeout(() => {
-          setSaveStatus((prev) => (prev === "saved" ? "idle" : prev));
-        }, 2500);
+        shouldReloadAfterSave = true;
+        completedMutSeq = mutationSeqRef.current;
       }
     } catch (err) {
       console.error("Batch save error:", err);
@@ -787,6 +819,18 @@ export default function ExpensesView({
         setSaveStatus("error");
         setError(err.message || "Failed to save expense changes");
       }
+    } finally {
+      inFlightSavesRef.current = Math.max(0, inFlightSavesRef.current - 1);
+    }
+
+    if (shouldFlushMore) {
+      triggerBatchSave();
+    } else if (shouldReloadAfterSave) {
+      setSaveStatus("saved");
+      fetchExpenses(client, true, true, completedMutSeq);
+      setTimeout(() => {
+        setSaveStatus((prev) => (prev === "saved" ? "idle" : prev));
+      }, 2500);
     }
   }, [fetchExpenses, getClientId]);
 
@@ -856,14 +900,23 @@ export default function ExpensesView({
       const oldNote = currentMonth.note || "";
       const updatedValue = value !== undefined ? formatCurrency(value, curSym) : oldValue;
       const updatedNote = note !== undefined ? String(note).trim() : oldNote;
+      const isFormulaChange =
+        value !== undefined &&
+        (/^=/.test(String(value).trim()) || /^=/.test(String(oldValue).trim()));
+      const valueUnchanged =
+        value === undefined ||
+        updatedValue === oldValue ||
+        (!isFormulaChange && Math.abs(parseNum(updatedValue) - parseNum(oldValue)) < 0.005);
 
-      if (updatedValue === oldValue && updatedNote === oldNote) return;
+      if (valueUnchanged && updatedNote === oldNote) return;
+
+      const finalCellValue = valueUnchanged ? oldValue : updatedValue;
 
       // Clone nested fyData and months for this row before mutating
       const clonedMonths = fyEntry.months.slice();
       clonedMonths[mIdx] = {
         ...currentMonth,
-        value: updatedValue,
+        value: finalCellValue,
         note: updatedNote,
       };
       nextExpenses[idx] = {
@@ -878,7 +931,7 @@ export default function ExpensesView({
       };
       expByRow.set(sheetRow, { exp: nextExpenses[idx], idx });
 
-      if (value !== undefined && updatedValue !== oldValue) {
+      if (value !== undefined && !valueUnchanged) {
         queuedValues.push({
           sheetRow,
           ...(exp.outgoingItemUuid ? { outgoingItemUuid: exp.outgoingItemUuid } : {}),
@@ -914,7 +967,7 @@ export default function ExpensesView({
         colLetter,
         fyId,
         oldValue,
-        newValue: updatedValue,
+        newValue: finalCellValue,
         oldNote,
         newNote: updatedNote,
       });
@@ -986,6 +1039,11 @@ export default function ExpensesView({
 
     expensesDataRef.current = nextData;
     setExpensesData(nextData);
+    mutationSeqRef.current += 1;
+    const activeCid = getClientId(selectedClientRef.current);
+    if (activeCid && typeof invalidateCachedClientData === "function") {
+      invalidateCachedClientData(activeCid, "expenses");
+    }
 
     if (!isUndoRedo) {
       setUndoStack((prev) => [...prev, undoRecord]);
@@ -994,7 +1052,7 @@ export default function ExpensesView({
 
     queueBatchSave(queuedValues, queuedNotes, immediate);
     return true;
-  }, [selectedFyIdx, queueBatchSave]);
+  }, [selectedFyIdx, queueBatchSave, getClientId, invalidateCachedClientData]);
 
   // ── UNDO & REDO ────────────────────────────────────────────────────────────
   const handleUndo = useCallback(() => {
@@ -1570,7 +1628,7 @@ export default function ExpensesView({
     const cid = getClientId(selectedClient);
     if (!currentFyIsEmpty || !cid) return;
     if (budgetFetchedForClientRef.current === cid) return;
-    loadBudgetExpenses();
+    loadBudgetExpenses(true);
   }, [currentFyIsEmpty, selectedClient, getClientId, loadBudgetExpenses]);
 
   // Compute monthly totals per FY for dropdown labels & smart defaults
@@ -1716,7 +1774,7 @@ export default function ExpensesView({
     });
 
     if (nextSourceMode === "budget") {
-      loadBudgetExpenses();
+      loadBudgetExpenses(true);
     }
   }, [expensesData?.fyConfigs, selectedFyIdx, getDefaultSingleMonthSource, loadBudgetExpenses]);
 
@@ -1917,8 +1975,10 @@ export default function ExpensesView({
           ),
         };
       });
+      mutationSeqRef.current += 1;
+      invalidateCachedClientData?.(getClientId(selectedClient), "expenses");
       showSuccess(`Updated VAT for "${exp.category}" to ${newVat}.`);
-      fetchExpenses(selectedClient, true, true);
+      fetchExpenses(selectedClient, true, true, mutationSeqRef.current);
     } catch (err) {
       console.error("Update VAT error:", err);
       setError(err.message || "Failed to update VAT");
@@ -1964,8 +2024,10 @@ export default function ExpensesView({
           ),
         };
       });
+      mutationSeqRef.current += 1;
+      invalidateCachedClientData?.(getClientId(selectedClient), "expenses");
       showSuccess(`Moved "${exp.category}" to ${targetIsDelivery ? "Delivery" : "Non-delivery"}.`);
-      fetchExpenses(selectedClient, true, true);
+      fetchExpenses(selectedClient, true, true, mutationSeqRef.current);
     } catch (err) {
       console.error("Move expense error:", err);
       setError(err.message || "Failed to move expense");
@@ -2010,9 +2072,11 @@ export default function ExpensesView({
           ),
         };
       });
+      mutationSeqRef.current += 1;
+      invalidateCachedClientData?.(getClientId(selectedClient), "expenses");
       setEditingCategory(null);
       showSuccess(`Updated category to "${categoryNameInput}".`);
-      fetchExpenses(selectedClient, true, true);
+      fetchExpenses(selectedClient, true, true, mutationSeqRef.current);
     } catch (err) {
       console.error("Save category name error:", err);
       setError(err.message || "Failed to update category name");
@@ -2064,9 +2128,11 @@ export default function ExpensesView({
       });
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.error || "Failed to add expense");
+      mutationSeqRef.current += 1;
+      invalidateCachedClientData?.(getClientId(selectedClient), "expenses");
       setNewExpName("");
       showSuccess(`Added new expense "${newExpName.trim()}" successfully.`);
-      fetchExpenses(selectedClient, true, true);
+      fetchExpenses(selectedClient, true, true, mutationSeqRef.current);
     } catch (err) {
       console.error("Add expense error:", err);
       setError(err.message || "Failed to add expense");
@@ -4400,7 +4466,7 @@ export default function ExpensesView({
                           showUnmatchedDetails: false,
                         }));
                         if (opt.id === "budget") {
-                          loadBudgetExpenses();
+                          loadBudgetExpenses(true);
                         }
                       }}
                       style={{
@@ -4545,6 +4611,13 @@ export default function ExpensesView({
                             </button>
                           )}
                         </div>
+                        {copyModalPlan && copyModal.targetMonthIndices.length > 0 && (
+                          <div style={{ marginTop: "4px", fontSize: "12px", color: "#475569" }}>
+                            Selected {copyModal.targetMonthIndices.length === 1 ? "month" : "months"} total:{" "}
+                            <strong>{formatMoneyRounded(copyModalPlan.selectedCurrentTotal, currencySymbol)}</strong> current →{" "}
+                            <strong>{formatMoneyRounded(copyModalPlan.selectedSourceTotal, currencySymbol)}</strong> from budget
+                          </div>
+                        )}
 
                         {copyModal.showUnmatchedDetails && (
                           <div style={{ marginTop: "8px", paddingTop: "8px", borderTop: "1px solid #e2e8f0", fontSize: "11.5px", color: "#475569" }}>

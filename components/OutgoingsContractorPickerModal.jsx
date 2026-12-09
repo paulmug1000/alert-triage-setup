@@ -674,9 +674,15 @@ export default function OutgoingsContractorPickerModal({
                                       const allBlocks = cell.blocks || [];
                                       const placeholderBlocks = allBlocks.filter(b => isPlaceholderExpense(b.appId, b.description, b.status));
                                       const expAmt = parseFloat(String(expense?.amount || "0").replace(/[£$€,\s]/g, "")) || 0;
+                                      const rawCellNum =
+                                        typeof cell.numericValue === "number" && Number.isFinite(cell.numericValue)
+                                          ? Math.round(cell.numericValue * 100) / 100
+                                          : (cell.value ? (parseFloat(String(cell.value).replace(/[£$€,\s]/g, "")) || 0) : 0);
 
-                                      if (placeholderBlocks.length > 0) {
-                                        const totalManual = placeholderBlocks.reduce((s, b) => s + (parseFloat(b.amount) || 0), 0);
+                                      if (placeholderBlocks.length > 0 || (allBlocks.length === 0 && rawCellNum > 0.001)) {
+                                        const totalManual = placeholderBlocks.length > 0
+                                          ? placeholderBlocks.reduce((s, b) => s + (parseFloat(b.amount) || 0), 0)
+                                          : rawCellNum;
                                         setReplacePrompt({
                                           contractor: c,
                                           month: m,

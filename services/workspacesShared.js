@@ -1570,7 +1570,8 @@ export function parseOutgoingsMonthHeaders_(headerCells) {
 
 export function parseOutgoingsNoteParts_(note) {
   if (!note) return { topNote: "", blocks: [] };
-  const firstBlockIdx = note.indexOf("{App ID:");
+  const firstIdxMatch = String(note).match(/\{App ID:/i);
+  const firstBlockIdx = firstIdxMatch ? firstIdxMatch.index : -1;
   let topNote = "";
   let blockText = "";
   if (firstBlockIdx !== -1) {
@@ -1583,11 +1584,17 @@ export function parseOutgoingsNoteParts_(note) {
   }
 
   const blocks = [];
-  const rawBlocks = blockText.split(/(?=\{App ID:)/).map((s) => s.trim()).filter(Boolean);
+  const trailingNotes = [];
+  const rawBlocks = blockText.split(/(?=\{App ID:)/i).map((s) => s.trim()).filter(Boolean);
   for (const raw of rawBlocks) {
-    if (!raw.includes("{App ID:")) continue;
+    if (!/\{App ID:/i.test(raw)) continue;
+    const lastBrace = raw.lastIndexOf("}");
+    const blockOnly = lastBrace !== -1 ? raw.slice(0, lastBrace + 1) : raw;
+    const trailing = lastBrace !== -1 ? raw.slice(lastBrace + 1).trim() : "";
+    if (trailing) trailingNotes.push(trailing);
+
     const getTag = (key) => {
-      const m = raw.match(new RegExp(`\\{${key}:\\s*([^}]*)\\}`, "i"));
+      const m = blockOnly.match(new RegExp(`\\{${key}:\\s*([^}]*)\\}`, "i"));
       return m ? m[1].trim() : "";
     };
     const appId = getTag("App ID");
@@ -1601,7 +1608,8 @@ export function parseOutgoingsNoteParts_(note) {
       blocks.push({ appId, amount, status, recDate, payDate, description });
     }
   }
-  return { topNote, blocks };
+  const combinedTopNote = [topNote, ...trailingNotes].filter(Boolean).join("\n\n");
+  return { topNote: combinedTopNote, blocks };
 }
 
 const PENDING_JOB_FIELDS_TTL_SECS = 120;

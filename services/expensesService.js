@@ -19,7 +19,7 @@ import { getSheetsClient, withRetry, getSheetGid, getSheetTitles, colLetterToNum
 import { logPmaActivity } from "./pmaLogger.js";
 import { sanitizeFormulaInput, formatTextForSheetUserEntered, unwrapSheetId } from "./userPermissions.js";
 import { memoryCache, resolvePortalCache, invalidatePmaClientCache } from "./cacheService.js";
-import { redisClient } from "./redisClient.js";
+import { redisClient, ensureRedisConnected } from "./redisClient.js";
 import { getClients } from "./workspaces.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
@@ -1032,13 +1032,21 @@ const isOutgoingsMonthlyCol = (colIdx) =>
 
 async function invalidateExpensesCaches(clientSheetId) {
   const cleanId = unwrapSheetId(extractSheetIdFromUrl(clientSheetId) || clientSheetId);
-  const cacheKeys = new Set([`pma_expenses_${cleanId}`, `pma_expenses_${clientSheetId}`]);
+  const cacheKeys = new Set([
+    `pma_expenses_${cleanId}`,
+    `pma_expenses_${clientSheetId}`,
+    `pma_expenses_budget_${cleanId}`,
+    `pma_expenses_budget_${clientSheetId}`,
+  ]);
   try {
+    if (!redisClient?.isOpen) {
+      await ensureRedisConnected(400).catch(() => { });
+    }
     for (const k of cacheKeys) {
       memoryCache.del(k);
       if (redisClient?.isOpen) await redisClient.del(k);
     }
-    await invalidatePmaClientCache(cleanId, null, ["outgoings", "views", "cash"]);
+    await invalidatePmaClientCache(cleanId, null, ["outgoings", "expenses", "views", "cash"]);
   } catch { }
 }
 

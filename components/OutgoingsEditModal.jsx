@@ -189,9 +189,19 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
   const resolvedClient = client || editCellData?.client || null;
   const mobileViewport = useMobileVisualViewport(Boolean(true));
   const bodyRef = useRef(null);
-  const [blocks, setBlocks] = useState(
-    (contractor.cells?.[colLetter]?.blocks || []).filter(b => !b.appId.startsWith("UNRECON-GAP"))
-  );
+  const initialCell = contractor.cells?.[colLetter] || {};
+  const initialBlocksList = (initialCell.blocks || []).filter(b => !String(b.appId || "").startsWith("UNRECON-GAP"));
+  const initialBlocksCount = initialBlocksList.length;
+  const parsedFormattedInitialVal = parseFloat(String(initialCell.value ?? "").replace(/[£$€,\s]/g, ""));
+  const initialCellValue =
+    typeof initialCell.numericValue === "number" && Number.isFinite(initialCell.numericValue)
+      ? Math.round(initialCell.numericValue * 100) / 100
+      : (!isNaN(parsedFormattedInitialVal) ? Math.round(parsedFormattedInitialVal * 100) / 100 : 0);
+  const hasRawCellValue =
+    (typeof initialCell.numericValue === "number" && Number.isFinite(initialCell.numericValue) && Math.abs(initialCell.numericValue) > 0.001) ||
+    (String(initialCell.value ?? "").trim() !== "" && !isNaN(parsedFormattedInitialVal));
+  const mismatchTolerance = typeof initialCell.numericValue === "number" ? 0.01 : 1.01;
+  const [blocks, setBlocks] = useState(initialBlocksList);
   const [topNote, setTopNote] = useState(
     editCellData.topNote ?? contractor.cells?.[colLetter]?.topNote ?? ""
   );
@@ -317,10 +327,19 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
     }
 
     if (!dirtyRef.current) { onClose(); return; }
+    const isTopNoteOnlyOnValueOnlyCell =
+      currentBlocks.length === 0 &&
+      initialBlocksCount === 0 &&
+      Math.abs(initialCellValue) > 0.001;
     setSaving(true);
     setSavedMsg("");
     setEditError("");
-    const ok = await updateCell(contractor, colLetter, currentBlocks, topNote);
+    const ok = await updateCell(
+      contractor,
+      colLetter,
+      isTopNoteOnlyOnValueOnlyCell ? undefined : currentBlocks,
+      topNote
+    );
     setSaving(false);
     if (ok === false) {
       setEditError("Failed to save changes. Please try again.");
@@ -558,11 +577,127 @@ export default function OutgoingsEditModal({ editCellData, outgoingsData, client
           )}
         </div>
 
-        {blocks.length === 0 && (
+        {blocks.length === 0 && Math.abs(initialCellValue) > 0.001 ? (
+          <div style={{ marginBottom: "14px", padding: "12px 14px", background: "#eef2ff", borderRadius: "8px", border: "1px solid #c7d2fe", fontSize: "12px", color: "#312e81" }}>
+            <div style={{ fontWeight: 700, fontSize: "13px", marginBottom: "4px" }}>
+              Unitemised amount: £{initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </div>
+            <div style={{ color: "#3730a3", lineHeight: 1.45, marginBottom: "10px" }}>
+              {isAdmin
+                ? "This cell currently has a value in Outgoings with no itemised metadata note. Convert it to a placeholder entry to edit or split it, or add expenses below."
+                : "This month currently has an unitemised total. Convert it to a placeholder entry to edit or split it, or add expenses below."}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                const phBlock = {
+                  appId: generatePlaceholderId(contractor.name, dateStr),
+                  amount: initialCellValue,
+                  status: "",
+                  recDate: defaultRecDate,
+                  payDate: defaultPayDate,
+                  description: `Placeholder Entry - ${contractor.name || "Contractor"}`,
+                };
+                dirtyRef.current = true;
+                setEditError("");
+                setBlocks([phBlock]);
+              }}
+              style={{
+                padding: "6px 12px",
+                background: "#4f46e5",
+                color: "#ffffff",
+                border: "none",
+                borderRadius: "6px",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: "pointer",
+              }}
+            >
+              Convert to placeholder (£{initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })})
+            </button>
+          </div>
+        ) : blocks.length === 0 ? (
           <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#f8fafc", borderRadius: "6px", border: "1px dashed #cbd5e1", fontSize: "12px", color: "#64748b" }}>
             No expenses recorded for this month yet. Enter an amount below to create a new expense for this vendor, or leave blank to save only the note.
           </div>
-        )}
+        ) : null}
+
+        {blocks.length > 0 && hasRawCellValue && (() => {
+          const blocksTotal = Math.round(
+            blocks.reduce((s, b) => s + (parseFloat(String(b.amount ?? "").replace(/[£$€,\s]/g, "")) || 0), 0) * 100
+          ) / 100;
+          if (Math.abs(initialCellValue - blocksTotal) <= mismatchTolerance) return null;
+          const lockedTotal = Math.round(
+            blocks.reduce((s, b) => {
+              const stLower = String(b.status || "").trim().toLowerCase();
+              const isPaidB = stLower === "paid" || stLower.includes("part-paid (paid)");
+              const isRealB = Boolean(b.appId && String(b.appId).trim() !== "" && !isPlaceholderExpense(b.appId));
+              if (!isRealB && !isPaidB) return s;
+              return s + (parseFloat(String(b.amount ?? "").replace(/[£$€,\s]/g, "")) || 0);
+            }, 0) * 100
+          ) / 100;
+          const canSyncToCell = initialCellValue >= lockedTotal - 0.005;
+          return (
+            <div style={{ marginBottom: "14px", padding: "10px 14px", background: "#fffbeb", borderRadius: "8px", border: "1px solid #f59e0b", fontSize: "12px", color: "#92400e" }}>
+              <div style={{ fontWeight: 700, marginBottom: "4px" }}>
+                {isAdmin
+                  ? `Amount mismatch: Outgoings cell value is £${initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} while itemised entries total £${blocksTotal.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`
+                  : `Amount mismatch: Forecast total is £${initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} while itemised entries total £${blocksTotal.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.`}
+              </div>
+              {canSyncToCell && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetRemainder = Math.round((initialCellValue - lockedTotal) * 100) / 100;
+                    const lockedList = [];
+                    let firstEditable = null;
+                    for (const b of blocks) {
+                      const stLower = String(b.status || "").trim().toLowerCase();
+                      const isPaidB = stLower === "paid" || stLower.includes("part-paid (paid)");
+                      const isRealB = Boolean(b.appId && String(b.appId).trim() !== "" && !isPlaceholderExpense(b.appId));
+                      if (isRealB || isPaidB) {
+                        lockedList.push(b);
+                      } else if (!firstEditable) {
+                        firstEditable = b;
+                      }
+                    }
+                    let nextBlocks = [...lockedList];
+                    if (targetRemainder > 0.005) {
+                      if (firstEditable) {
+                        nextBlocks.push({ ...firstEditable, amount: targetRemainder });
+                      } else {
+                        nextBlocks.push({
+                          appId: generatePlaceholderId(contractor.name, dateStr),
+                          amount: targetRemainder,
+                          status: "",
+                          recDate: defaultRecDate,
+                          payDate: defaultPayDate,
+                          description: `Placeholder Entry - ${contractor.name || "Contractor"}`,
+                        });
+                      }
+                    }
+                    dirtyRef.current = true;
+                    setEditError("");
+                    setBlocks(nextBlocks);
+                  }}
+                  style={{
+                    marginTop: "6px",
+                    padding: "5px 11px",
+                    background: "#d97706",
+                    color: "#ffffff",
+                    border: "none",
+                    borderRadius: "5px",
+                    fontSize: "11.5px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Sync placeholder to £{initialCellValue.toLocaleString("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {blocks.map((b, i) => {
           const sc = getStatusColour(b.status);

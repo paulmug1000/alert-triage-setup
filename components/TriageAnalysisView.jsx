@@ -362,8 +362,28 @@ export default function TriageAnalysisView({
       };
 
       const existingBlocks = cell?.blocks || [];
-      const placeholderBlocks = existingBlocks.filter(b => isPlaceholderExpense(b.appId, b.description, b.status));
-      const nonPlaceholderBlocks = existingBlocks.filter(b => !isPlaceholderExpense(b.appId, b.description, b.status));
+      const rawCellNum =
+        typeof cell?.numericValue === "number" && Number.isFinite(cell.numericValue)
+          ? Math.round(cell.numericValue * 100) / 100
+          : (cell?.value ? (parseFloat(String(cell.value).replace(/[£$€,\s]/g, "")) || 0) : 0);
+      let effectiveExistingBlocks = existingBlocks;
+      if (existingBlocks.length === 0 && rawCellNum > 0.001 && (mode === "add_alongside" || mode === "use_up")) {
+        const cleanName = String(contractor?.name || "Row").trim().replace(/[^a-zA-Z0-9]/g, "");
+        const shortCode = cleanName.slice(0, 5) || "Vend";
+        const mMatch = String(month?.label || "").match(/([a-zA-Z]{3})[\s\-]*(\d{2,4})/);
+        const dateStr = mMatch ? `${mMatch[1]}-${mMatch[2].slice(-2)}` : "Entry";
+        const rand = Math.floor(1000 + Math.random() * 9000);
+        effectiveExistingBlocks = [{
+          appId: `PLACE-EXP-${dateStr}-${shortCode}-${rand}`,
+          amount: rawCellNum,
+          status: "",
+          recDate: "",
+          payDate: "",
+          description: `Placeholder Entry - ${contractor?.name || "Contractor"}`,
+        }];
+      }
+      const placeholderBlocks = effectiveExistingBlocks.filter(b => isPlaceholderExpense(b.appId, b.description, b.status));
+      const nonPlaceholderBlocks = effectiveExistingBlocks.filter(b => !isPlaceholderExpense(b.appId, b.description, b.status));
 
       let updatedBlocks = [];
       if (mode === "replace") {
@@ -382,7 +402,7 @@ export default function TriageAnalysisView({
         }
         updatedBlocks = [...nonPlaceholderBlocks, ...reducedPlaceholders, newBlock];
       } else {
-        updatedBlocks = [...existingBlocks, newBlock];
+        updatedBlocks = [...effectiveExistingBlocks, newBlock];
       }
 
       const res = await fetch("/api/triage", {

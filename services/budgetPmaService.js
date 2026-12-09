@@ -157,8 +157,10 @@ function invalidateLocalBudgetViewCaches(cleanClientId, cleanMasterId) {
   for (const id of [cleanClientId, cleanMasterId].filter(Boolean)) {
     memoryCache.del(`pulse:view_data:${id}:*`);
     memoryCache.del(`pulse:view_data:${id}:budget`);
+    memoryCache.del(`pma_expenses_budget_${id}`);
     if (redisClient?.isOpen) {
       redisClient.del(`pulse:view_data:${id}:budget`).catch(() => {});
+      redisClient.del(`pma_expenses_budget_${id}`).catch(() => {});
     }
   }
 }

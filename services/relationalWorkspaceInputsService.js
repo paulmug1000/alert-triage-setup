@@ -3011,11 +3011,17 @@ export function parseOutgoingsNotePartsLocal_(note) {
     topNote = str.trim();
   }
   const blocks = [];
+  const trailingNotes = [];
   const rawBlocks = blockText.split(/(?=\{App ID:)/i).map((s) => s.trim()).filter(Boolean);
   for (const raw of rawBlocks) {
     if (!/\{App ID:/i.test(raw)) continue;
+    const lastBrace = raw.lastIndexOf("}");
+    const blockOnly = lastBrace !== -1 ? raw.slice(0, lastBrace + 1) : raw;
+    const trailing = lastBrace !== -1 ? raw.slice(lastBrace + 1).trim() : "";
+    if (trailing) trailingNotes.push(trailing);
+
     const getTag = (key) => {
-      const m = raw.match(new RegExp(`\\{${key}:\\s*([^}]*)\\}`, "i"));
+      const m = blockOnly.match(new RegExp(`\\{${key}:\\s*([^}]*)\\}`, "i"));
       return m ? m[1].trim() : "";
     };
     const appId = getTag("App ID");
@@ -3028,7 +3034,8 @@ export function parseOutgoingsNotePartsLocal_(note) {
     const description = getTag("Description");
     blocks.push({ appId, amount, status, recDate, payDate, description });
   }
-  return { topNote, blocks };
+  const combinedTopNote = [topNote, ...trailingNotes].filter(Boolean).join("\n\n");
+  return { topNote: combinedTopNote, blocks };
 }
 
 function cleanOutgNoteBlockField_(val) {
@@ -3580,7 +3587,7 @@ export async function updateOutgoingNoteDirect({
     finalTopNote = parseOutgoingsNotePartsLocal_(existingNote).topNote;
   }
 
-  let resolvedBlocks = Array.isArray(blocks) ? blocks : [];
+  let resolvedBlocks = blocks === undefined ? prevNoteBlocks : (Array.isArray(blocks) ? blocks : []);
   const hasBlankPlaceholderDates = resolvedBlocks.some((b) => {
     const idUpper = String(b?.appId || "").toUpperCase();
     const isPl = idUpper.includes("PLACE-EXP") || idUpper.includes("MANUAL-EXP") || idUpper.includes("MANUAL-ENTRY") || idUpper.includes("UNRECON-GAP");
@@ -3687,7 +3694,20 @@ export async function updateOutgoingNoteDirect({
       else delete nextYmMap[resolvedPeriodYm];
     } else {
       const r0Write = Number.isInteger(rowNum) ? rowNum - 1 : 12;
-      applyNormalizedCellWrite_(monthlyMap, customFormulas, String(colIdx), "Outgoings", r0Write, colIdx, cellTotal || "");
+      const colKey = String(colIdx);
+      const existingFormula = String(customFormulas[colKey] || "").trim();
+      const existingRawVal = monthlyMap[colKey];
+      const existingNum =
+        typeof existingRawVal === "number"
+          ? existingRawVal
+          : parseFloat(String(existingRawVal ?? "").replace(/[£$€,\s]/g, ""));
+      const shouldPreserveFormula =
+        existingFormula.startsWith("=") &&
+        Number.isFinite(existingNum) &&
+        Math.abs(existingNum - cellTotal) < 0.005;
+      if (!shouldPreserveFormula) {
+        applyNormalizedCellWrite_(monthlyMap, customFormulas, colKey, "Outgoings", r0Write, colIdx, cellTotal || "");
+      }
     }
   }
 
@@ -3957,7 +3977,20 @@ export async function updateOutgoingNotesBatchDirect({
       .reduce((sum, b) => sum + (parseFloat(b?.amount) || 0), 0);
 
     const r0Write = Number.isInteger(effRowNum) ? effRowNum - 1 : 12;
-    applyNormalizedCellWrite_(st.monthly_amounts, st.custom_formulas, String(colIdx), "Outgoings", r0Write, colIdx, cellTotal || "");
+    const colKey = String(colIdx);
+    const existingFormula = String(st.custom_formulas?.[colKey] || "").trim();
+    const existingRawVal = st.monthly_amounts?.[colKey];
+    const existingNum =
+      typeof existingRawVal === "number"
+        ? existingRawVal
+        : parseFloat(String(existingRawVal ?? "").replace(/[£$€,\s]/g, ""));
+    const shouldPreserveFormula =
+      existingFormula.startsWith("=") &&
+      Number.isFinite(existingNum) &&
+      Math.abs(existingNum - cellTotal) < 0.005;
+    if (!shouldPreserveFormula) {
+      applyNormalizedCellWrite_(st.monthly_amounts, st.custom_formulas, colKey, "Outgoings", r0Write, colIdx, cellTotal || "");
+    }
     if (noteStr) st.cell_notes[String(colIdx)] = noteStr;
     else delete st.cell_notes[String(colIdx)];
 

@@ -223,6 +223,39 @@ function createContractorPlaceholderBlock(contractor, monthObj, amount) {
   };
 }
 
+function getContractorCellNumericValue(cell) {
+  if (!cell) return 0;
+  if (typeof cell.numericValue === "number" && Number.isFinite(cell.numericValue)) {
+    return Math.round(cell.numericValue * 100) / 100;
+  }
+  const parsed = parseContractorAmount(cell.value);
+  return isNaN(parsed) ? 0 : Math.round(parsed * 100) / 100;
+}
+
+function buildOptimisticContractorCellState(existingCell = {}, newBlocks, newTopNote) {
+  if (newBlocks === undefined) {
+    return {
+      ...existingCell,
+      topNote: newTopNote,
+    };
+  }
+  const nextBlocks = Array.isArray(newBlocks) ? newBlocks : [];
+  const nextTotal = Math.round(
+    nextBlocks
+      .filter(b => !String(b?.appId || "").startsWith("UNRECON-GAP"))
+      .reduce((s, b) => s + (parseFloat(b?.amount) || 0), 0) * 100
+  ) / 100;
+  return {
+    ...existingCell,
+    blocks: nextBlocks,
+    topNote: newTopNote,
+    numericValue: Math.abs(nextTotal) > 0.001 ? nextTotal : null,
+    value: Math.abs(nextTotal) > 0.001
+      ? `£${nextTotal.toLocaleString("en-GB", { maximumFractionDigits: 2 })}`
+      : "",
+  };
+}
+
 function analyzeContractorCell(contractor, colLetter) {
   const cell = contractor?.cells?.[colLetter] || { blocks: [], topNote: "" };
   const realBlocks = (cell.blocks || []).filter(b => !String(b.appId || "").startsWith("UNRECON-GAP"));
@@ -232,13 +265,28 @@ function analyzeContractorCell(contractor, colLetter) {
     const st = String(b.status || "").trim().toLowerCase();
     return st === "paid" || st.includes("part-paid (paid)");
   });
-  const total = realBlocks.reduce((s, b) => s + (parseFloat(b.amount) || 0), 0);
+  const blocksTotal = Math.round(realBlocks.reduce((s, b) => s + (parseFloat(b.amount) || 0), 0) * 100) / 100;
+  const cellValue = getContractorCellNumericValue(cell);
+  const hasRawCellValue =
+    (typeof cell.numericValue === "number" && Number.isFinite(cell.numericValue) && Math.abs(cell.numericValue) > 0.001) ||
+    (String(cell.value ?? "").trim() !== "" && !isNaN(parseContractorAmount(cell.value)));
+  const hasCellValueOnly = realBlocks.length === 0 && Math.abs(cellValue) > 0.001;
+  const mismatchTolerance = typeof cell.numericValue === "number" ? 0.01 : 1.01;
+  const hasValueNoteMismatch =
+    realBlocks.length > 0 &&
+    hasRawCellValue &&
+    Math.abs(cellValue - blocksTotal) > mismatchTolerance;
+  const total = hasCellValueOnly ? cellValue : blocksTotal;
   return {
     cell,
     realBlocks,
     syncedBills,
     placeholderBlocks,
     paidBlocks,
+    blocksTotal,
+    cellValue,
+    hasCellValueOnly,
+    hasValueNoteMismatch,
     total,
     hasSyncedBills: syncedBills.length > 0,
     hasPlaceholders: placeholderBlocks.length > 0,
@@ -252,6 +300,14 @@ const CONTRACTOR_STATUS_COLOURS = {
   "Part-paid": { bg: "#fef3c7", border: "#f59e0b", text: "#92400e", dot: "#d97706", label: "Part-paid" },
   "Draft": { bg: "#ffedd5", border: "#fb923c", text: "#9a3412", dot: "#ea580c", label: "Draft" },
   "": { bg: "#f1f5f9", border: "#cbd5e1", text: "#475569", dot: "#64748b", label: "Placeholder" },
+};
+
+const CONTRACTOR_STATUS_VALUE_ONLY = {
+  bg: "#eef2ff",
+  border: "#c7d2fe",
+  text: "#3730a3",
+  dot: "#4f46e5",
+  label: "Value only",
 };
 
 const CONTRACTOR_STATUS_LEGEND = [
@@ -1037,7 +1093,13 @@ export default function OutgoingsView({
         ...prev,
         contractors: prev.contractors.map(c =>
           c.sheetRow === contractor.sheetRow
-            ? { ...c, cells: { ...c.cells, [colLetter]: { ...c.cells[colLetter], blocks: newBlocks, topNote: topNoteToSave } } }
+            ? {
+                ...c,
+                cells: {
+                  ...c.cells,
+                  [colLetter]: buildOptimisticContractorCellState(c.cells?.[colLetter], newBlocks, topNoteToSave),
+                },
+              }
             : c
         ),
       };
@@ -1045,19 +1107,22 @@ export default function OutgoingsView({
     const cellKey = `${contractor.sheetRow}-${colLetter}`;
     setSavingContractorCellKey(cellKey);
     try {
+      const reqPayload = {
+        action: "update_outgoing_note",
+        sessionId,
+        clientId: outgoingsClient?.clientId || "",
+        clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
+        contractorName: contractor?.name || "",
+        sheetRow: contractor.sheetRow,
+        colLetter,
+        topNote: topNoteToSave,
+      };
+      if (newBlocks !== undefined) {
+        reqPayload.blocks = newBlocks;
+      }
       const res = await fetch("/api/triage", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          action: "update_outgoing_note",
-          sessionId,
-          clientId: outgoingsClient?.clientId || "",
-          clientName: outgoingsClient?.clientName || outgoingsClient?.name || "",
-          contractorName: contractor?.name || "",
-          sheetRow: contractor.sheetRow,
-          colLetter,
-          blocks: newBlocks,
-          topNote: topNoteToSave,
-        }),
+        body: JSON.stringify(reqPayload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
@@ -1119,11 +1184,7 @@ export default function OutgoingsView({
           if (c.sheetRow !== contractor.sheetRow) return c;
           const nextCells = { ...c.cells };
           normalized.forEach(u => {
-            nextCells[u.colLetter] = {
-              ...(nextCells[u.colLetter] || {}),
-              blocks: u.blocks,
-              topNote: u.topNote,
-            };
+            nextCells[u.colLetter] = buildOptimisticContractorCellState(nextCells[u.colLetter], u.blocks, u.topNote);
           });
           return { ...c, cells: nextCells };
         }),
@@ -1205,6 +1266,26 @@ export default function OutgoingsView({
         placeholderBlocks,
       });
       return;
+    }
+    if (allBlocks.length === 0 && realBlocks.length === 0) {
+      const cellInfo = analyzeContractorCell(contractor, colLetter);
+      if (cellInfo.hasCellValueOnly && cellInfo.cellValue > 0.001) {
+        const monthObj = (outgoingsDataRef.current?.months || []).find(m => m.colLetter === colLetter);
+        const syntheticPlaceholder = monthObj
+          ? createContractorPlaceholderBlock(contractor, monthObj, cellInfo.cellValue)
+          : null;
+        const syntheticList = syntheticPlaceholder ? [syntheticPlaceholder] : [];
+        setOutgoingsReplacePrompt({
+          expenses: toPlace,
+          contractor,
+          colLetter,
+          allBlocks: syntheticList,
+          totalManual: cellInfo.cellValue,
+          blocksWithoutManual: [],
+          placeholderBlocks: syntheticList,
+        });
+        return;
+      }
     }
     const newBlocks = toPlace.map(item => {
       const descToStore = formatContractorExpenseDescription(item);
@@ -1572,6 +1653,12 @@ export default function OutgoingsView({
     return map;
   }, [visibleMonths]);
 
+  const hasAnyCellValueOnly = useMemo(() => {
+    return (outgoingsData?.contractors || []).some(c =>
+      Object.keys(c.cells || {}).some(col => analyzeContractorCell(c, col).hasCellValueOnly)
+    );
+  }, [outgoingsData?.contractors]);
+
   const triggerContractorBatchSave = useCallback(async () => {
     const client = outgoingsClientRef.current;
     if (!client?.clientId) return;
@@ -1687,21 +1774,24 @@ export default function OutgoingsView({
       if (idx === undefined) return;
       const contractor = nextContractors[idx];
       const existingCell = contractor.cells?.[colLetter] || { blocks: [], topNote: "" };
-      const oldBlocks = (existingCell.blocks || []).filter(b => !String(b.appId || "").startsWith("UNRECON-GAP"));
+      const oldBlocksRaw = (existingCell.blocks || []).filter(b => !String(b.appId || "").startsWith("UNRECON-GAP"));
+      const oldNumericVal = getContractorCellNumericValue(existingCell);
+      let oldBlocks = oldBlocksRaw;
+      if (oldBlocksRaw.length === 0 && oldNumericVal > 0.001) {
+        const monthObj = (prevData.months || []).find(m => m.colLetter === colLetter);
+        const undoPlaceholder = monthObj ? createContractorPlaceholderBlock(contractor, monthObj, oldNumericVal) : null;
+        if (undoPlaceholder) oldBlocks = [undoPlaceholder];
+      }
       const oldTopNote = existingCell.topNote || "";
 
-      const finalBlocks = Array.isArray(targetBlocks) ? targetBlocks : oldBlocks;
+      const finalBlocks = Array.isArray(targetBlocks) ? targetBlocks : oldBlocksRaw;
       const finalTopNote = targetTopNote !== undefined ? String(targetTopNote).trim() : oldTopNote;
 
       nextContractors[idx] = {
         ...contractor,
         cells: {
           ...contractor.cells,
-          [colLetter]: {
-            ...existingCell,
-            blocks: finalBlocks,
-            topNote: finalTopNote,
-          },
+          [colLetter]: buildOptimisticContractorCellState(existingCell, finalBlocks, finalTopNote),
         },
       };
 
@@ -1955,7 +2045,7 @@ export default function OutgoingsView({
       const info = analyzeContractorCell(contractor, monthObj.colLetter);
       if (!info.hasSyncedBills && !info.hasPaidBlocks) {
         if (trimmed === "") {
-          if (info.realBlocks.length > 0) {
+          if (info.realBlocks.length > 0 || info.hasCellValueOnly) {
             applyContractorCellChanges([{
               sheetRow: contractor.sheetRow,
               colLetter: monthObj.colLetter,
@@ -1966,7 +2056,7 @@ export default function OutgoingsView({
           const parsedAmt = parseContractorAmount(trimmed);
           if (!isNaN(parsedAmt)) {
             if (parsedAmt <= 0) {
-              if (info.realBlocks.length > 0) {
+              if (info.realBlocks.length > 0 || info.hasCellValueOnly) {
                 applyContractorCellChanges([{
                   sheetRow: contractor.sheetRow,
                   colLetter: monthObj.colLetter,
@@ -1976,7 +2066,10 @@ export default function OutgoingsView({
             } else {
               const roundedAmt = Math.round(parsedAmt * 100) / 100;
               const prevRounded = Math.round((parseFloat(info.total) || 0) * 100) / 100;
-              if (info.realBlocks.length !== 1 || Math.abs(prevRounded - roundedAmt) >= 0.005) {
+              const isUnchangedSingleBlock =
+                info.realBlocks.length === 1 && !info.hasValueNoteMismatch && Math.abs(prevRounded - roundedAmt) < 0.005;
+              const isUnchangedValueOnly = info.hasCellValueOnly && Math.abs(prevRounded - roundedAmt) < 0.005;
+              if (!isUnchangedSingleBlock && !isUnchangedValueOnly) {
                 let targetBlocks = [];
                 if (info.realBlocks.length === 1) {
                   targetBlocks = [{ ...info.realBlocks[0], amount: roundedAmt }];
@@ -2186,7 +2279,7 @@ export default function OutgoingsView({
           });
           return;
         }
-        if (info.hasPlaceholders) {
+        if (info.hasPlaceholders || info.hasCellValueOnly) {
           applyContractorCellChanges([{
             sheetRow: contractor.sheetRow,
             colLetter: monthObj.colLetter,
@@ -3886,7 +3979,10 @@ export default function OutgoingsView({
               }}
             >
               <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
-                {CONTRACTOR_STATUS_LEGEND.map((item) => (
+                {(outgoingsData?.isNotesMode === false || hasAnyCellValueOnly
+                  ? [...CONTRACTOR_STATUS_LEGEND, CONTRACTOR_STATUS_VALUE_ONLY]
+                  : CONTRACTOR_STATUS_LEGEND
+                ).map((item) => (
                   <span key={item.label} style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", color: "#475569" }}>
                     <span
                       style={{
@@ -3902,6 +3998,24 @@ export default function OutgoingsView({
                     <span>{item.label}</span>
                   </span>
                 ))}
+                {isAdmin && outgoingsData?.contractorsMethod && (
+                  <span
+                    style={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      fontSize: "10.5px",
+                      fontWeight: 600,
+                      padding: "1px 7px",
+                      borderRadius: "999px",
+                      background: outgoingsData.isNotesMode === false ? "#eef2ff" : "#f1f5f9",
+                      border: `1px solid ${outgoingsData.isNotesMode === false ? "#c7d2fe" : "#cbd5e1"}`,
+                      color: outgoingsData.isNotesMode === false ? "#3730a3" : "#475569",
+                    }}
+                    title="Active cashflow contractors method configured in KeyInfo"
+                  >
+                    {outgoingsData.isNotesMode === false ? "Cell values mode" : "Notes metadata mode"}
+                  </span>
+                )}
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                 {copiedContractorCell && (
@@ -4127,8 +4241,8 @@ export default function OutgoingsView({
                       </td>
                       {visibleMonths.map((m, monthIdx) => {
                         const cellInfo = analyzeContractorCell(contractor, m.colLetter);
-                        const { cell, realBlocks, total, hasSyncedBills, hasPlaceholders, hasPaidBlocks } = cellInfo;
-                        const isEmpty = realBlocks.length === 0;
+                        const { cell, realBlocks, blocksTotal, cellValue, hasCellValueOnly, hasValueNoteMismatch, total, hasSyncedBills, hasPlaceholders, hasPaidBlocks } = cellInfo;
+                        const isEmpty = realBlocks.length === 0 && !hasCellValueOnly;
                         const isTarget = selectedInboxAppIds.size > 0 || !!outgoingsPlacing;
                         const isCurr = isCurrentMonth(m.isoMonth || m.label);
 
@@ -4238,6 +4352,10 @@ export default function OutgoingsView({
                                 hasSyncedBills,
                                 hasPaidBlocks,
                                 hasPlaceholders,
+                                hasCellValueOnly,
+                                hasValueNoteMismatch,
+                                cellValue,
+                                blocksTotal,
                                 syncedBills: cellInfo.syncedBills || [],
                               });
                             }}
@@ -4320,19 +4438,17 @@ export default function OutgoingsView({
                                 }}
                               />
                             ) : !isEmpty ? (
-                              realBlocks.length === 1 ? (() => {
-                                const b = realBlocks[0];
-                                const sc = getStatusColour(b.status);
-                                const isSplit = isBlockSplitAcrossMonths(b, contractor, m.colLetter, outgoingsData?.months);
-                                const statusLabel = getBlockStatusLabel(b);
-                                const fullTooltip = `${formatCompactChipAmount(b.amount)} · ${b.status || statusLabel}${b.description ? ` · ${b.description}` : ""}${isSplit ? " (split)" : ""}`;
+                              hasCellValueOnly ? (() => {
+                                const valueOnlyTitle = isAdmin
+                                  ? `Outgoings cell value (£${cellValue.toLocaleString("en-GB", { minimumFractionDigits: 2 })}) with no metadata note · Type to edit inline or double-click to itemise`
+                                  : "Entered as a total without itemised expenses · Type to edit or double-click to itemise";
                                 return (
                                   <>
                                     <div style={{ fontWeight: "700", fontSize: "12px", lineHeight: 1.25, color: "#1a56db", marginBottom: "3px" }}>
-                                      £{total.toLocaleString("en-GB", { minimumFractionDigits: 2 })}
+                                      {`${cellValue < 0 ? "-" : ""}£${Math.abs(cellValue).toLocaleString("en-GB", { minimumFractionDigits: 2 })}`}
                                     </div>
                                     <div
-                                      title={fullTooltip}
+                                      title={valueOnlyTitle}
                                       style={{
                                         display: "inline-flex",
                                         alignItems: "center",
@@ -4341,24 +4457,84 @@ export default function OutgoingsView({
                                         fontSize: "10px",
                                         fontWeight: 600,
                                         lineHeight: 1.35,
-                                        background: sc.bg,
-                                        border: `1px solid ${sc.border}`,
+                                        background: CONTRACTOR_STATUS_VALUE_ONLY.bg,
+                                        border: `1px solid ${CONTRACTOR_STATUS_VALUE_ONLY.border}`,
                                         borderRadius: "3px",
                                         padding: "1px 5px",
-                                        color: sc.text,
+                                        color: CONTRACTOR_STATUS_VALUE_ONLY.text,
                                         whiteSpace: "nowrap",
                                         overflow: "hidden",
                                         textOverflow: "ellipsis",
                                       }}
                                     >
-                                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{statusLabel}</span>
-                                      {isSplit && (
-                                        <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, opacity: 0.85 }} aria-label="Split across months">
-                                          <path d="M10 3h3v3" />
-                                          <path d="M10 13h3v-3" />
-                                          <path d="M3 8h4l3-4h3" />
-                                          <path d="M7 8l3 4h3" />
-                                        </svg>
+                                      <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>Value only</span>
+                                    </div>
+                                  </>
+                                );
+                              })() : realBlocks.length === 1 ? (() => {
+                                const b = realBlocks[0];
+                                const sc = getStatusColour(b.status);
+                                const isSplit = isBlockSplitAcrossMonths(b, contractor, m.colLetter, outgoingsData?.months);
+                                const statusLabel = getBlockStatusLabel(b);
+                                const fullTooltip = `${formatCompactChipAmount(b.amount)} · ${b.status || statusLabel}${b.description ? ` · ${b.description}` : ""}${isSplit ? " (split)" : ""}`;
+                                const mismatchTooltip = isAdmin
+                                  ? `Amount mismatch: Outgoings cell value is £${cellValue.toLocaleString("en-GB", { minimumFractionDigits: 2 })} while metadata note totals £${blocksTotal.toLocaleString("en-GB", { minimumFractionDigits: 2 })}. Double-click to reconcile.`
+                                  : `Amount mismatch: Forecast total is £${cellValue.toLocaleString("en-GB", { minimumFractionDigits: 2 })} while itemised entries total £${blocksTotal.toLocaleString("en-GB", { minimumFractionDigits: 2 })}. Double-click to reconcile.`;
+                                return (
+                                  <>
+                                    <div style={{ fontWeight: "700", fontSize: "12px", lineHeight: 1.25, color: "#1a56db", marginBottom: "3px" }}>
+                                      £{total.toLocaleString("en-GB", { minimumFractionDigits: 2 })}
+                                    </div>
+                                    <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "3px" }}>
+                                      <div
+                                        title={fullTooltip}
+                                        style={{
+                                          display: "inline-flex",
+                                          alignItems: "center",
+                                          gap: "3px",
+                                          maxWidth: "100%",
+                                          fontSize: "10px",
+                                          fontWeight: 600,
+                                          lineHeight: 1.35,
+                                          background: sc.bg,
+                                          border: `1px solid ${sc.border}`,
+                                          borderRadius: "3px",
+                                          padding: "1px 5px",
+                                          color: sc.text,
+                                          whiteSpace: "nowrap",
+                                          overflow: "hidden",
+                                          textOverflow: "ellipsis",
+                                        }}
+                                      >
+                                        <span style={{ overflow: "hidden", textOverflow: "ellipsis" }}>{statusLabel}</span>
+                                        {isSplit && (
+                                          <svg width="9" height="9" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, opacity: 0.85 }} aria-label="Split across months">
+                                            <path d="M10 3h3v3" />
+                                            <path d="M10 13h3v-3" />
+                                            <path d="M3 8h4l3-4h3" />
+                                            <path d="M7 8l3 4h3" />
+                                          </svg>
+                                        )}
+                                      </div>
+                                      {hasValueNoteMismatch && (
+                                        <span
+                                          title={mismatchTooltip}
+                                          style={{
+                                            display: "inline-flex",
+                                            alignItems: "center",
+                                            fontSize: "9.5px",
+                                            fontWeight: 700,
+                                            lineHeight: 1.35,
+                                            background: "#fef3c7",
+                                            border: "1px solid #f59e0b",
+                                            borderRadius: "3px",
+                                            padding: "1px 4px",
+                                            color: "#92400e",
+                                            whiteSpace: "nowrap",
+                                          }}
+                                        >
+                                          {isAdmin ? `Cell: ${formatCompactChipAmount(cellValue)}` : `Total: ${formatCompactChipAmount(cellValue)}`}
+                                        </span>
                                       )}
                                     </div>
                                   </>
@@ -4371,12 +4547,34 @@ export default function OutgoingsView({
                                   .slice(0, 3)
                                   .map(hb => `${formatCompactChipAmount(hb.amount)} (${getBlockStatusLabel(hb)})`)
                                   .join(", ") + (hiddenBlocks.length > 3 ? ", ..." : "");
+                                const mismatchTooltip = isAdmin
+                                  ? `Amount mismatch: Outgoings cell value is £${cellValue.toLocaleString("en-GB", { minimumFractionDigits: 2 })} while metadata note totals £${blocksTotal.toLocaleString("en-GB", { minimumFractionDigits: 2 })}. Double-click to reconcile.`
+                                  : `Amount mismatch: Forecast total is £${cellValue.toLocaleString("en-GB", { minimumFractionDigits: 2 })} while itemised entries total £${blocksTotal.toLocaleString("en-GB", { minimumFractionDigits: 2 })}. Double-click to reconcile.`;
                                 return (
                                   <>
                                     <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px", marginBottom: "3px" }}>
                                       <span style={{ fontWeight: "700", fontSize: "12px", lineHeight: 1.25, color: "#1a56db" }}>
                                         £{total.toLocaleString("en-GB", { minimumFractionDigits: 2 })}
                                       </span>
+                                      {hasValueNoteMismatch && (
+                                        <span
+                                          title={mismatchTooltip}
+                                          style={{
+                                            fontSize: "9.5px",
+                                            fontWeight: 700,
+                                            lineHeight: 1.35,
+                                            background: "#fef3c7",
+                                            border: "1px solid #f59e0b",
+                                            borderRadius: "3px",
+                                            padding: "0 4px",
+                                            color: "#92400e",
+                                            whiteSpace: "nowrap",
+                                            flexShrink: 0,
+                                          }}
+                                        >
+                                          {isAdmin ? `Cell: ${formatCompactChipAmount(cellValue)}` : `Total: ${formatCompactChipAmount(cellValue)}`}
+                                        </span>
+                                      )}
                                       {realBlocks.length > 4 && (
                                         <span
                                           style={{
@@ -6032,9 +6230,9 @@ export default function OutgoingsView({
 
           <button
             type="button"
-            disabled={!contractorContextMenu.canOverwrite || !contractorContextMenu.hasPlaceholders}
+            disabled={!contractorContextMenu.canOverwrite || (!contractorContextMenu.hasPlaceholders && !contractorContextMenu.hasCellValueOnly)}
             onClick={() => {
-              if (!contractorContextMenu.canOverwrite || !contractorContextMenu.hasPlaceholders) return;
+              if (!contractorContextMenu.canOverwrite || (!contractorContextMenu.hasPlaceholders && !contractorContextMenu.hasCellValueOnly)) return;
               const target = contractorContextMenu;
               setContractorContextMenu(null);
               applyContractorCellChanges([{
@@ -6049,20 +6247,20 @@ export default function OutgoingsView({
               background: "transparent",
               border: "none",
               textAlign: "left",
-              cursor: (contractorContextMenu.canOverwrite && contractorContextMenu.hasPlaceholders) ? "pointer" : "not-allowed",
+              cursor: (contractorContextMenu.canOverwrite && (contractorContextMenu.hasPlaceholders || contractorContextMenu.hasCellValueOnly)) ? "pointer" : "not-allowed",
               display: "flex",
               alignItems: "center",
               justifyContent: "space-between",
-              color: (contractorContextMenu.canOverwrite && contractorContextMenu.hasPlaceholders) ? "#dc2626" : "#94a3b8",
+              color: (contractorContextMenu.canOverwrite && (contractorContextMenu.hasPlaceholders || contractorContextMenu.hasCellValueOnly)) ? "#dc2626" : "#94a3b8",
             }}
             onMouseEnter={(e) => {
-              if (contractorContextMenu.canOverwrite && contractorContextMenu.hasPlaceholders) {
+              if (contractorContextMenu.canOverwrite && (contractorContextMenu.hasPlaceholders || contractorContextMenu.hasCellValueOnly)) {
                 e.currentTarget.style.background = "#fef2f2";
               }
             }}
             onMouseLeave={(e) => { e.currentTarget.style.background = "transparent"; }}
           >
-            <span>Clear placeholders</span>
+            <span>{contractorContextMenu.hasCellValueOnly && !contractorContextMenu.hasPlaceholders ? "Clear amount" : "Clear placeholders"}</span>
             <span style={{ fontSize: "11px", color: "#94a3b8" }}>Del</span>
           </button>
         </div>

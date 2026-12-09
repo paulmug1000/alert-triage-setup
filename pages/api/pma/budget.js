@@ -30,6 +30,7 @@ import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../se
 import {
   saveBudgetBatch,
   addBudgetExpenseCategory,
+  reorderBudgetExpenseRows,
   addBudgetSalaryEmployee,
   deleteBudgetSalaryEmployee,
   addBudgetContractor,
@@ -238,6 +239,24 @@ export default async function handler(req, res) {
         category: body.category,
         deliveryPct: body.deliveryPct,
         isSysAdmin,
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "reorder_expense_rows") {
+      const orderedSheetRows = Array.isArray(body.orderedSheetRows) ? body.orderedSheetRows : null;
+      if (!orderedSheetRows || orderedSheetRows.length < 2 || orderedSheetRows.length > 103) {
+        return res.status(400).json({
+          success: false,
+          error: "orderedSheetRows must contain between 2 and 103 expense rows.",
+        });
+      }
+      const result = await reorderBudgetExpenseRows({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        orderedSheetRows,
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));

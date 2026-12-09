@@ -444,11 +444,15 @@ export async function saveBudgetBatch({
       }
     } else {
       let valToWrite = u.value;
-      const rawTrim = typeof valToWrite === "string" ? valToWrite.trim() : "";
-      if (section === "expense" && (valToWrite === "" || valToWrite === null || valToWrite === undefined || rawTrim === "")) {
+      const isBlankVal =
+        valToWrite === "" ||
+        valToWrite === null ||
+        valToWrite === undefined ||
+        (typeof valToWrite === "string" && valToWrite.trim() === "");
+      if (section === "expense" && isBlankVal) {
         valToWrite = 0;
-      } else if (typeof valToWrite === "string" && !rawTrim.startsWith("=")) {
-        const cleanedNum = rawTrim.replace(/[£$€,\s]/g, "").trim();
+      } else if (typeof valToWrite === "string" && !valToWrite.trim().startsWith("=")) {
+        const cleanedNum = valToWrite.trim().replace(/[£$€,\s]/g, "").trim();
         if (cleanedNum !== "" && /^[+-]?\d+(?:\.\d+)?$/.test(cleanedNum) && Number.isFinite(Number(cleanedNum))) {
           valToWrite = Number(cleanedNum) === 0 ? 0 : Number(cleanedNum);
         }
@@ -648,6 +652,109 @@ export async function addBudgetExpenseCategory({
     sheetRow: targetRow,
     category: rawName,
     deliveryPct: delPctNum,
+    ...rebuilt,
+  };
+}
+
+/**
+ * Pure planner mapping an ordered list of visible Other Expenses sheet row numbers (149..251)
+ * onto the sorted slot positions they occupy, preserving gaps and unfiltered rows cleanly.
+ */
+export function planBudgetExpenseRowReorder_({ existingRows = [], orderedSheetRows = [] }) {
+  if (!Array.isArray(orderedSheetRows) || orderedSheetRows.length < 2 || orderedSheetRows.length > 103) {
+    throw new Error("orderedSheetRows must contain between 2 and 103 expense rows.");
+  }
+
+  const rows = [];
+  const seen = new Set();
+  for (const raw of orderedSheetRows) {
+    const rn = typeof raw === "number" ? raw : parseInt(String(raw ?? "").trim(), 10);
+    if (!Number.isInteger(rn) || rn < 149 || rn > 251 || String(raw ?? "").trim() !== String(rn)) {
+      throw new Error("All expense rows must be valid row numbers between 149 and 251.");
+    }
+    if (seen.has(rn)) {
+      throw new Error(`Duplicate expense row ${rn} in reorder request.`);
+    }
+    seen.add(rn);
+    rows.push(rn);
+  }
+
+  const targetSlots = [...rows].sort((a, b) => a - b);
+  const byRow = new Map();
+  for (const r of existingRows || []) {
+    const rn = Number(r?.sheet_row_num);
+    if (Number.isInteger(rn) && rn >= 149 && rn <= 251 && !byRow.has(rn)) {
+      byRow.set(rn, r);
+    }
+  }
+
+  const updates = [];
+  for (let i = 0; i < rows.length; i++) {
+    const fromRow = rows[i];
+    const toRow = targetSlots[i];
+    if (fromRow === toRow) continue;
+    const existing = byRow.get(fromRow);
+    if (existing?.id) {
+      updates.push({
+        id: existing.id,
+        fromRow,
+        toRow,
+        patch: {
+          sheet_row_num: toRow,
+          sort_order: toRow,
+        },
+      });
+    }
+  }
+
+  return { updates, targetSlots };
+}
+
+/**
+ * Reorders Other Expenses rows (`149..251`) cleanly in `pulse_budget_items` and commits
+ * outbound Budget recalculation + Google Sheet projection.
+ */
+export async function reorderBudgetExpenseRows({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  orderedSheetRows = [],
+  userEmail = "",
+}) {
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+
+  const existingRows = await fetchBudgetItemsForClient(supabase, sbCtx.clientId);
+  const { updates } = planBudgetExpenseRowReorder_({ existingRows, orderedSheetRows });
+
+  if (updates.length > 0) {
+    await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
+      toUpdate: updates.map(({ id, patch }) => ({ id, patch })),
+    });
+    await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+      deferBackgroundRecompute: true,
+      deferComparisonRecompute: true,
+    });
+  }
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  if (updates.length > 0) {
+    logPmaActivity(null, {
+      clientName: sbCtx.clientName,
+      category: "BUDGET",
+      action: "Budget Expenses Reordered",
+      summary: "Reordered other expenses rows",
+      details: { movedCount: updates.length, userEmail },
+    }).catch(() => {});
+  }
+
+  return {
+    success: true,
+    movedCount: updates.length,
     ...rebuilt,
   };
 }

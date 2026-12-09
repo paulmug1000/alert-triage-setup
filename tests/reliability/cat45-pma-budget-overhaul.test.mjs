@@ -37,7 +37,19 @@ const { reconstructBridgeInputsTabFromBundle } = await import(
 const { projectBudgetItemsToGrid, parseBudgetTabToItems } = await import(
   "../../services/relationalInputsService.js"
 );
-const { healPoisonedSalaryRuleCellsForRow_ } = await import("../../services/budgetPmaService.js");
+const { buildPureRelationalPhase9TenantFixture, makeSyntheticUuid } = await import(
+  "./fixtures/format-v2-snapshots.mjs"
+);
+const { invalidateMasterEngineCache, invalidateSheetContextCache } = await import(
+  "../../services/masterEngineService.js"
+);
+const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
+const {
+  healPoisonedSalaryRuleCellsForRow_,
+  planBudgetExpenseRowReorder_,
+  saveBudgetBatch,
+  reorderBudgetExpenseRows,
+} = await import("../../services/budgetPmaService.js");
 const { buildClientHeaderYmLookups } = await import("../../services/phase8BridgeLayoutService.js");
 const {
   BRIDGE_BIDIRECTIONAL_TABS,
@@ -743,4 +755,166 @@ test("Cat45-8: Budget tab is outbound-only on Bridge, heals sheet drift outbound
     { properties: { sheetId: 302, title: "KeyInfo", gridProperties: { rowCount: 300, columnCount: 52 } }, protectedRanges: [] },
   ]);
   assert.equal(planFresh.requests.length, 4, "Unprotected Budget and KeyInfo each receive hard + warning protections");
+});
+
+test("Cat45-9: saveBudgetBatch preserves numeric drag-fill values on expense rows and reorderBudgetExpenseRows repositions safely", async () => {
+  // 1) Pure planner checks
+  const sampleRows = [150, 151, 152, 154, 155].map((rn) => ({
+    id: `exp-${rn}`,
+    section: "expense",
+    sheet_row_num: rn,
+    name: `Cat ${rn}`,
+  }));
+
+  // Gap at row 153 preserved, row 150 fixed, 155 moved right after 150 -> [150, 155, 151, 152, 154]
+  const planGap = planBudgetExpenseRowReorder_({
+    existingRows: sampleRows,
+    orderedSheetRows: [150, 155, 151, 152, 154],
+  });
+  assert.deepEqual(planGap.targetSlots, [150, 151, 152, 154, 155]);
+  assert.deepEqual(
+    planGap.updates.map((u) => `${u.fromRow}->${u.toRow}`),
+    ["155->151", "151->152", "152->154", "154->155"]
+  );
+
+  // Filtered subset reorder only swaps those visible slots without disturbing row 151
+  const planFiltered = planBudgetExpenseRowReorder_({
+    existingRows: sampleRows,
+    orderedSheetRows: [152, 150],
+  });
+  assert.deepEqual(
+    planFiltered.updates.map((u) => `${u.fromRow}->${u.toRow}`),
+    ["152->150", "150->152"]
+  );
+
+  // No-op returns 0 updates
+  const planNoop = planBudgetExpenseRowReorder_({
+    existingRows: sampleRows,
+    orderedSheetRows: [150, 151, 152],
+  });
+  assert.equal(planNoop.updates.length, 0);
+
+  // Validation guards: out-of-range & duplicates throw
+  assert.throws(() => planBudgetExpenseRowReorder_({ existingRows: sampleRows, orderedSheetRows: [59, 150] }));
+  assert.throws(() => planBudgetExpenseRowReorder_({ existingRows: sampleRows, orderedSheetRows: [148, 150] }));
+  assert.throws(() => planBudgetExpenseRowReorder_({ existingRows: sampleRows, orderedSheetRows: [150, 252] }));
+  assert.throws(() => planBudgetExpenseRowReorder_({ existingRows: sampleRows, orderedSheetRows: [150, 150] }));
+
+  // 2) Full saveBudgetBatch numeric drag-fill persistence + live reorderBudgetExpenseRows via offline harness
+  const f = buildPureRelationalPhase9TenantFixture({
+    clientId: makeSyntheticUuid(45901),
+    clientName: "Client Cat45 Expense Drag & Reorder",
+    clientSheetId: "sb-client-cat45-9",
+    masterSheetId: "sb-master-cat45-9",
+    reconSheetId: "sb-recon-cat45-9",
+  });
+  const baseBud149 = f.tables.pulse_budget_items.find((r) => Number(r.sheet_row_num) === 149) || {};
+  f.tables.pulse_budget_items.push(
+    {
+      ...baseBud149,
+      id: makeSyntheticUuid(45910),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      section: "expense",
+      sort_order: 150,
+      sheet_row_num: 150,
+      name: "COS - Trustindex.io",
+      monthly_values: { 21: 50 },
+      monthly_ym_values: { "2026-07": 50 },
+      raw_scalars: { 0: "COS - Trustindex.io", 4: "100%" },
+      custom_formulas: {},
+      field_formulas: {},
+    },
+    {
+      ...baseBud149,
+      id: makeSyntheticUuid(45911),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      section: "expense",
+      sort_order: 151,
+      sheet_row_num: 151,
+      name: "COS - MAKE.COM",
+      monthly_values: { 21: 135, 22: 0, 23: 0, 24: 0 },
+      monthly_ym_values: { "2026-07": 135, "2026-08": 0, "2026-09": 0, "2026-10": 0 },
+      raw_scalars: { 0: "COS - MAKE.COM", 4: "100%" },
+      custom_formulas: {},
+      field_formulas: {},
+    }
+  );
+
+  const h = resetOfflineHarness({
+    supabaseSeed: f.tables,
+    supabaseOptions: { strictSchema: true },
+  });
+  invalidateMasterEngineCache();
+  invalidateSheetContextCache();
+  invalidateTenantKeyInfoCache();
+
+  try {
+    // 2a) Drag-fill sends numeric JS value `135` across months 22..32 + blank "" -> 0 + explicit 0 -> 0 + currency string "£245.50"
+    const updates = [];
+    for (let c = 22; c <= 32; c++) {
+      updates.push({ sheetRow: 151, colIdx: c, value: 135 });
+    }
+    updates.push({ sheetRow: 150, colIdx: 22, value: "" });
+    updates.push({ sheetRow: 150, colIdx: 23, value: 0 });
+    updates.push({ sheetRow: 150, colIdx: 24, value: "£245.50" });
+
+    // 2b) Column header "Paste here" simulation: multi-row numeric paste in a single batch (e.g. col 25)
+    updates.push({ sheetRow: 150, colIdx: 25, value: 87.5 });
+    updates.push({ sheetRow: 151, colIdx: 25, value: 135 });
+
+    const batchRes = await saveBudgetBatch({
+      clientName: f.clientName,
+      clientSheetId: f.clientSheetId,
+      masterSheetId: f.masterSheetId,
+      updates,
+    });
+    assert.equal(batchRes.success, true);
+
+    const makeRow = h.supabase.__getRows("pulse_budget_items").find((r) => r.id === makeSyntheticUuid(45911));
+    for (let c = 21; c <= 32; c++) {
+      assert.equal(makeRow?.monthly_values?.[String(c)], 135, `Drag-filled / pasted col ${c} must remain 135 (not coerced to 0)`);
+    }
+    const trustRow = h.supabase.__getRows("pulse_budget_items").find((r) => r.id === makeSyntheticUuid(45910));
+    assert.equal(trustRow?.monthly_values?.["22"], 0, "Blank expense cell still coerces to 0");
+    assert.equal(trustRow?.monthly_values?.["23"], 0, "Explicit numeric 0 expense cell stays 0");
+    assert.equal(trustRow?.monthly_values?.["24"], 245.5, "Formatted currency string parses cleanly");
+    assert.equal(trustRow?.monthly_values?.["25"], 87.5, "Column-header Paste here numeric amount preserved");
+
+    // 2c) Reorder row 151 ("COS - MAKE.COM") above row 150 ("COS - Trustindex.io") and verify amounts remain intact
+    const reordered = await reorderBudgetExpenseRows({
+      clientName: f.clientName,
+      clientSheetId: f.clientSheetId,
+      masterSheetId: f.masterSheetId,
+      orderedSheetRows: [151, 150],
+    });
+    assert.equal(reordered.success, true);
+    assert.equal(reordered.movedCount, 2);
+    const makeAfter = h.supabase.__getRows("pulse_budget_items").find((r) => r.id === makeSyntheticUuid(45911));
+    const trustAfter = h.supabase.__getRows("pulse_budget_items").find((r) => r.id === makeSyntheticUuid(45910));
+    assert.equal(makeAfter?.sheet_row_num, 150);
+    assert.equal(makeAfter?.monthly_values?.["25"], 135);
+    assert.equal(trustAfter?.sheet_row_num, 151);
+    assert.equal(trustAfter?.monthly_values?.["25"], 87.5);
+  } finally {
+    resetOfflineHarness();
+    invalidateMasterEngineCache();
+    invalidateSheetContextCache();
+    invalidateTenantKeyInfoCache();
+  }
+
+  // 3) API & UI contract assertions
+  const apiSrc = readRel("pages/api/pma/budget.js");
+  assert.ok(
+    apiSrc.includes('action === "reorder_expense_rows"') && apiSrc.includes("orderedSheetRows.length > 103"),
+    "budget.js API must support bounded reorder_expense_rows action"
+  );
+  const uiSrc = readRel("components/BudgetView.jsx");
+  assert.ok(
+    uiSrc.includes("budget-exp-grip-") &&
+      uiSrc.includes('action: "reorder_expense_rows"') &&
+      uiSrc.includes("inFlightSavesRef.current > 0"),
+    "BudgetView.jsx must render expense drag grips, call reorder_expense_rows, and serialize batch saves"
+  );
 });

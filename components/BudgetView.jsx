@@ -300,6 +300,9 @@ export default function BudgetView({
   const [expHistory, setExpHistory] = useState({ undoStack: [], redoStack: [] });
   const [fillDragState, setFillDragState] = useState(null);
   const fillDragRef = useRef(null);
+  const [expRowDragState, setExpRowDragState] = useState(null); // { draggedRow, overRow, position }
+  const [reorderingExpenses, setReorderingExpenses] = useState(false);
+  const expDragArmedRowRef = useRef(null);
   const [newExpCatName, setNewExpCatName] = useState("");
   const [newExpDelPct, setNewExpDelPct] = useState("0");
   const [addingExpCat, setAddingExpCat] = useState(false);
@@ -1237,6 +1240,7 @@ export default function BudgetView({
     async ({ confirmFormulaOverride = false, explicitBatch = null } = {}) => {
       const targetClient = selectedClientRef.current;
       if (!isAdmin || !targetClient) return;
+      if (!explicitBatch && inFlightSavesRef.current > 0) return;
 
       let updatesToSend;
       let notesToSend;
@@ -1988,6 +1992,123 @@ export default function BudgetView({
     window.addEventListener("click", handleOutside);
     return () => window.removeEventListener("click", handleOutside);
   }, [expColMenu, expCellCtxMenu]);
+
+  // Clear armed expense row drag handle on mouseup
+  useEffect(() => {
+    const disarm = () => {
+      expDragArmedRowRef.current = null;
+    };
+    window.addEventListener("mouseup", disarm);
+    return () => window.removeEventListener("mouseup", disarm);
+  }, []);
+
+  const handleReorderExpenseRows = useCallback(
+    async (draggedRow, targetRow, position = "before") => {
+      if (!isAdmin || !selectedClient || reorderingExpenses || !draggedRow || !targetRow || draggedRow === targetRow) {
+        return;
+      }
+      const visibleRows = filteredExpenseRows.map((r) => r.sheetRow);
+      const fromIdx = visibleRows.indexOf(draggedRow);
+      if (fromIdx === -1 || visibleRows.indexOf(targetRow) === -1) return;
+
+      const nextVisible = [...visibleRows];
+      nextVisible.splice(fromIdx, 1);
+      const adjustedTargetIdx = nextVisible.indexOf(targetRow);
+      if (adjustedTargetIdx === -1) return;
+      const insertIdx = position === "after" ? adjustedTargetIdx + 1 : adjustedTargetIdx;
+      nextVisible.splice(insertIdx, 0, draggedRow);
+
+      if (nextVisible.every((r, idx) => r === visibleRows[idx])) return;
+
+      if (saveTimeoutRef.current) {
+        clearTimeout(saveTimeoutRef.current);
+        saveTimeoutRef.current = null;
+      }
+      if (pendingUpdatesRef.current.size > 0 || pendingNotesRef.current.size > 0) {
+        await flushPendingSaves();
+      }
+
+      setSelectedExpCell(null);
+      setEditingCell(null);
+      setExpColMenu(null);
+      setExpCellCtxMenu(null);
+      setCopiedExpColumn(null);
+      setExpHistory({ undoStack: [], redoStack: [] });
+
+      const targetSlots = [...nextVisible].sort((a, b) => a - b);
+      mutationSeqRef.current += 1;
+      setBudgetData((prev) => {
+        if (!prev || !Array.isArray(prev.matrix)) return prev;
+        const newMatrix = [...prev.matrix];
+        for (let i = 0; i < targetSlots.length; i++) {
+          newMatrix[targetSlots[i] - 1] = prev.matrix[nextVisible[i] - 1];
+        }
+        let nextMeta = prev.budgetItemMetaByRow ? { ...prev.budgetItemMetaByRow } : null;
+        if (nextMeta) {
+          for (let i = 0; i < targetSlots.length; i++) {
+            const srcKey = nextVisible[i];
+            const dstKey = targetSlots[i];
+            const srcVal = prev.budgetItemMetaByRow[srcKey] ?? prev.budgetItemMetaByRow[String(srcKey)];
+            if (srcVal !== undefined) nextMeta[dstKey] = srcVal;
+            else delete nextMeta[dstKey];
+          }
+        }
+        return {
+          ...prev,
+          matrix: newMatrix,
+          ...(nextMeta ? { budgetItemMetaByRow: nextMeta } : {}),
+        };
+      });
+
+      setReorderingExpenses(true);
+      setSaveStatus("saving");
+      setError(null);
+      try {
+        const targetClient = selectedClient;
+        const targetKey = getClientId(targetClient);
+        const res = await fetch("/api/pma/budget", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "reorder_expense_rows",
+            clientName: targetClient.clientName,
+            clientId: targetKey,
+            orderedSheetRows: nextVisible,
+          }),
+        });
+        const data = await res.json();
+        if (activeClientIdRef.current !== targetKey) return;
+        if (!res.ok || !data.success) {
+          throw new Error(data?.error || "Failed to reorder expenses");
+        }
+        handleServerPayloadApplied(data, "Reordered other expenses");
+        setSaveStatus("saved");
+        if (savedBadgeTimeoutRef.current) clearTimeout(savedBadgeTimeoutRef.current);
+        savedBadgeTimeoutRef.current = setTimeout(() => {
+          setSaveStatus((cur) => (cur === "saved" ? "idle" : cur));
+        }, 2500);
+      } catch (err) {
+        const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Failed to reorder expenses");
+        setSaveStatus("error");
+        setSaveErrorMsg(msg || "Failed to reorder expenses");
+        setError(msg || "Failed to reorder expenses");
+        fetchBudgetData(selectedClient, true);
+      } finally {
+        setReorderingExpenses(false);
+      }
+    },
+    [
+      isAdmin,
+      selectedClient,
+      reorderingExpenses,
+      filteredExpenseRows,
+      flushPendingSaves,
+      getClientId,
+      handleServerPayloadApplied,
+      isSysAdmin,
+      fetchBudgetData,
+    ]
+  );
 
   // Complete drag-to-fill on mouseup
   useEffect(() => {
@@ -4429,6 +4550,12 @@ export default function BudgetView({
               >
                 <thead>
                   <tr style={{ background: "#334155", color: "#ffffff" }}>
+                    {isAdmin && (
+                      <th
+                        aria-label="Reorder"
+                        style={{ width: "28px", minWidth: "28px", padding: "8px 4px" }}
+                      />
+                    )}
                     <th style={{ padding: "8px 10px", textAlign: "left", minWidth: "240px" }}>Expense category</th>
                         <th style={{ padding: "8px 6px", textAlign: "center", width: "70px" }}>Del %</th>
                         {fyCols.map((cIdx, mIdx) => {
@@ -4485,15 +4612,105 @@ export default function BudgetView({
                         const name = row[0]?.v || "";
                         const delPct = row[4]?.v || "";
                         const liveRowTotal = fyCols.reduce((s, cIdx) => s + parseNum(row[cIdx]?.v), 0);
+                        const canDragExpRow = isAdmin && !reorderingExpenses;
+                        const isDraggingExpRow = expRowDragState?.draggedRow === sheetRow;
+                        const isDropTarget =
+                          expRowDragState &&
+                          expRowDragState.draggedRow !== sheetRow &&
+                          expRowDragState.overRow === sheetRow;
+                        const dropBefore = isDropTarget && expRowDragState.position === "before";
+                        const dropAfter = isDropTarget && expRowDragState.position === "after";
 
                         return (
                           <tr
                             key={sheetRow}
+                            draggable={canDragExpRow}
+                            onDragStart={(e) => {
+                              if (!canDragExpRow || fillDragRef.current || expDragArmedRowRef.current !== sheetRow) {
+                                e.preventDefault();
+                                return;
+                              }
+                              e.dataTransfer.effectAllowed = "move";
+                              e.dataTransfer.setData("text/plain", String(sheetRow));
+                              setExpRowDragState({ draggedRow: sheetRow, overRow: sheetRow, position: "before" });
+                            }}
+                            onDragOver={(e) => {
+                              if (!expRowDragState) return;
+                              e.preventDefault();
+                              e.dataTransfer.dropEffect = "move";
+                              if (expRowDragState.draggedRow === sheetRow) return;
+                              const rect = e.currentTarget.getBoundingClientRect();
+                              const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                              if (expRowDragState.overRow !== sheetRow || expRowDragState.position !== pos) {
+                                setExpRowDragState((prev) =>
+                                  prev ? { ...prev, overRow: sheetRow, position: pos } : prev
+                                );
+                              }
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              const drag = expRowDragState;
+                              setExpRowDragState(null);
+                              expDragArmedRowRef.current = null;
+                              if (drag?.draggedRow && drag.draggedRow !== sheetRow) {
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const pos = e.clientY < rect.top + rect.height / 2 ? "before" : "after";
+                                handleReorderExpenseRows(drag.draggedRow, sheetRow, pos);
+                              }
+                            }}
+                            onDragEnd={() => {
+                              setExpRowDragState(null);
+                              expDragArmedRowRef.current = null;
+                            }}
                             style={{
                               borderBottom: "1px solid #f1f5f9",
-                              background: hasContent ? "#ffffff" : "#fafafa",
+                              background: isDraggingExpRow ? "#eff6ff" : hasContent ? "#ffffff" : "#fafafa",
+                              opacity: isDraggingExpRow ? 0.45 : 1,
+                              boxShadow: dropBefore
+                                ? "inset 0 2px 0 #2563eb"
+                                : dropAfter
+                                  ? "inset 0 -2px 0 #2563eb"
+                                  : undefined,
                             }}
                           >
+                            {isAdmin && (
+                              <td
+                                data-testid={`budget-exp-grip-${sheetRow}`}
+                                onMouseDown={(e) => {
+                                  e.stopPropagation();
+                                  if (!reorderingExpenses) {
+                                    expDragArmedRowRef.current = sheetRow;
+                                  }
+                                }}
+                                title={reorderingExpenses ? "Reordering..." : "Drag to reorder row"}
+                                style={{
+                                  width: "28px",
+                                  minWidth: "28px",
+                                  padding: "4px",
+                                  textAlign: "center",
+                                  cursor: reorderingExpenses ? "wait" : "grab",
+                                  color: "#94a3b8",
+                                  userSelect: "none",
+                                  verticalAlign: "middle",
+                                }}
+                              >
+                                <svg
+                                  width="12"
+                                  height="16"
+                                  viewBox="0 0 12 16"
+                                  fill="currentColor"
+                                  aria-hidden="true"
+                                  style={{ display: "inline-block", verticalAlign: "middle" }}
+                                >
+                                  <circle cx="3.5" cy="3" r="1.25" />
+                                  <circle cx="8.5" cy="3" r="1.25" />
+                                  <circle cx="3.5" cy="8" r="1.25" />
+                                  <circle cx="8.5" cy="8" r="1.25" />
+                                  <circle cx="3.5" cy="13" r="1.25" />
+                                  <circle cx="8.5" cy="13" r="1.25" />
+                                </svg>
+                              </td>
+                            )}
                             {/* Expense Name */}
                             <EditableGridCell
                               sheetRow={sheetRow}
@@ -4674,6 +4891,7 @@ export default function BudgetView({
                               fontWeight: 700,
                             }}
                           >
+                            {isAdmin && <td style={{ padding: "8px 4px" }} />}
                             <td style={{ padding: "8px 10px" }}>{totLabel}</td>
                             <td style={{ padding: "8px 6px" }} />
                             {totMonths.map((mv, mIdx) => (

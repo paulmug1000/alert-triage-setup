@@ -57,6 +57,12 @@ export function useEoM(sessionId) {
     const currentWorkMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
     return eomWorkMonthToTargetMonth(currentWorkMonthKey);
   });
+  const [eomTimeMonthKey, setEomTimeMonthKey] = useState(() => {
+    const now = new Date();
+    const currentWorkMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    return eomWorkMonthToTargetMonth(currentWorkMonthKey);
+  });
+  const [eomTimeSourceWorkMonthKey, setEomTimeSourceWorkMonthKey] = useState("");
   const [eomBankAccountsByClient, setEomBankAccountsByClient] = useState(null);
   const [eomBankAccountDetailsByClient, setEomBankAccountDetailsByClient] = useState({});
   const [eomCurrencySymbolByClient, setEomCurrencySymbolByClient] = useState({});
@@ -117,6 +123,7 @@ export function useEoM(sessionId) {
     eomTemplateDraft, setEomTemplateDraft, eomAddingNewTemplate, setEomAddingNewTemplate, eomNewTplName, setEomNewTplName,
     eomNewTplNotes, setEomNewTplNotes, eomNewTplLinkedFunction, setEomNewTplLinkedFunction, eomNewTplAlertCategories, setEomNewTplAlertCategories,
     eomAddingNewTemplateSaving, setEomAddingNewTemplateSaving, eomCashSubView, setEomCashSubView, eomCashMonthKey, setEomCashMonthKey,
+    eomTimeMonthKey, setEomTimeMonthKey, eomTimeSourceWorkMonthKey, setEomTimeSourceWorkMonthKey,
     eomBankAccountsByClient, setEomBankAccountsByClient,
     eomBankAccountDetailsByClient, setEomBankAccountDetailsByClient,
     eomCurrencySymbolByClient, setEomCurrencySymbolByClient,

@@ -30,6 +30,15 @@ const ReportingTab = dynamic(() => import("./ReportingTab"), {
 
 const _eomBootstrapCacheByMonth = new Map();
 
+function getCurrentCalendarWorkMonthKey() {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function getDefaultPreviousMonthKey() {
+  return eomWorkMonthToTargetMonth(getCurrentCalendarWorkMonthKey());
+}
+
 function normAccountKey(s) {
   return String(s || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
 }
@@ -127,6 +136,7 @@ export default function ToolsView({
     eomTemplateDraft, setEomTemplateDraft, eomAddingNewTemplate, setEomAddingNewTemplate, eomNewTplName, setEomNewTplName,
     eomNewTplNotes, setEomNewTplNotes, eomNewTplLinkedFunction, setEomNewTplLinkedFunction, eomNewTplAlertCategories, setEomNewTplAlertCategories,
     eomAddingNewTemplateSaving, setEomAddingNewTemplateSaving, eomCashSubView, setEomCashSubView, eomCashMonthKey, setEomCashMonthKey,
+    eomTimeMonthKey, setEomTimeMonthKey, eomTimeSourceWorkMonthKey, setEomTimeSourceWorkMonthKey,
     eomBankAccountsByClient, setEomBankAccountsByClient,
     eomBankAccountDetailsByClient, setEomBankAccountDetailsByClient,
     eomCurrencySymbolByClient, setEomCurrencySymbolByClient,
@@ -191,6 +201,34 @@ export default function ToolsView({
   const [eomNbExcludeError, setEomNbExcludeError] = useState("");
   const [formulaOverridePrompt, setFormulaOverridePrompt] = useState(null);
 
+  const timeImportEntryRef = useRef(null); // "task_list" | "default" | null
+
+  const openTimeImportFromTaskList = useCallback((workMonthKey) => {
+    timeImportEntryRef.current = "task_list";
+    const targetKey = eomWorkMonthToTargetMonth(workMonthKey) || getDefaultPreviousMonthKey();
+    setEomTimeMonthKey(targetKey);
+    setEomTimeSourceWorkMonthKey(workMonthKey || "");
+    setEomSubView("time");
+  }, [setEomSubView, setEomTimeMonthKey, setEomTimeSourceWorkMonthKey]);
+
+  const openTimeImportDefault = useCallback(() => {
+    timeImportEntryRef.current = "default";
+    setEomTimeMonthKey(getDefaultPreviousMonthKey());
+    setEomTimeSourceWorkMonthKey("");
+    setEomSubView("time");
+  }, [setEomSubView, setEomTimeMonthKey, setEomTimeSourceWorkMonthKey]);
+
+  useEffect(() => {
+    if (eomSubView !== "time") {
+      timeImportEntryRef.current = null;
+      return;
+    }
+    if (timeImportEntryRef.current === null) {
+      setEomTimeMonthKey(getDefaultPreviousMonthKey());
+      setEomTimeSourceWorkMonthKey("");
+    }
+  }, [eomSubView, setEomTimeMonthKey, setEomTimeSourceWorkMonthKey]);
+
   const {
     toolsScriptsLoaded,
     toolsFiles,
@@ -204,6 +242,7 @@ export default function ToolsView({
   } = useTools({
     allOutgoingsClients,
     eomMonthKey,
+    timeTargetMonthKey: eomTimeMonthKey,
     setEomStatusOverrides
   });
 
@@ -1485,7 +1524,11 @@ export default function ToolsView({
                 onClick={(e) => {
                   if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
                     e.preventDefault();
-                    setEomSubView(key);
+                    if (key === "time") {
+                      openTimeImportDefault();
+                    } else {
+                      setEomSubView(key);
+                    }
                   }
                 }}
                 style={{
@@ -1767,10 +1810,10 @@ export default function ToolsView({
                                 </button>
                               )}
                               {t.linkedFunction === "time_import" && isAdmin && (
-                                <button onClick={() => setEomSubView("time")}
+                                <button onClick={() => openTimeImportFromTaskList(eomMonthKey)}
                                   className="eom-task-action-btn"
                                   style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                                  Import Time →
+                                  Import time →
                                 </button>
                               )}
                               {t.linkedFunction === "mark_actual" && (() => {
@@ -2498,10 +2541,10 @@ export default function ToolsView({
                         </button>
                       )}
                       {t.linkedFunction === "time_import" && isAdmin && (
-                        <button onClick={() => setEomSubView("time")}
+                        <button onClick={() => openTimeImportFromTaskList(eomMonthKey)}
                           className="eom-task-action-btn"
                           style={{ marginLeft: "8px", padding: "2px 8px", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", color: "#0066cc", cursor: "pointer", fontSize: "10px", fontWeight: "600" }}>
-                          Import Time →
+                          Import time →
                         </button>
                       )}
                       {t.linkedFunction === "mark_actual" && (() => {
@@ -3180,6 +3223,23 @@ export default function ToolsView({
 
       {eomSubView === "time" && isAdmin && (() => {
         const { files: timeFiles, stillResolving, readyToStart, completeCount, errorCount } = toolsFileStats("time");
+        const defaultPrevMonthKey = getDefaultPreviousMonthKey();
+        const currentCalendarWorkMonthKey = getCurrentCalendarWorkMonthKey();
+        const effectiveTimeMonthKey = eomTimeMonthKey || defaultPrevMonthKey;
+        const [ty, tm] = effectiveTimeMonthKey.split("-").map(Number);
+        const timeMonthLabel = ty && tm ? new Date(ty, tm - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : effectiveTimeMonthKey;
+        const shiftTimeMonth = (delta) => {
+          const d = new Date(ty, tm - 1 + delta, 1);
+          setEomTimeMonthKey(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+          setEomTimeSourceWorkMonthKey("");
+        };
+        let sourceMonthLabel = "";
+        if (eomTimeSourceWorkMonthKey && eomTimeSourceWorkMonthKey !== currentCalendarWorkMonthKey) {
+          const [sy, sm] = eomTimeSourceWorkMonthKey.split("-").map(Number);
+          if (sy && sm) {
+            sourceMonthLabel = new Date(sy, sm - 1, 1).toLocaleDateString("en-GB", { month: "long", year: "numeric" });
+          }
+        }
         return (<>
           <p style={{ margin: "0 0 20px", fontSize: "13px", color: "#666" }}>
             Time report import - upload several clients&apos; time tracking documents at once (PDF, image, or Excel). Each one is matched to a client automatically; anything it can&apos;t work out is flagged for you to assign.
@@ -3187,6 +3247,31 @@ export default function ToolsView({
 
           <div style={{ background: "#fff", borderRadius: "10px", border: "1px solid #e0e0e0", padding: "16px 20px", marginBottom: "20px" }}>
             <h3 style={{ margin: "0 0 14px", fontSize: "15px", fontWeight: "700" }}>Import time reports</h3>
+
+            <div style={{ marginBottom: "14px" }}>
+              <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "6px", fontWeight: "600" }}>Import period</label>
+              <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                <button type="button" onClick={() => shiftTimeMonth(-1)} aria-label="Previous month" style={{ padding: "4px 10px", background: "none", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>‹</button>
+                <div style={{ fontSize: "14px", fontWeight: "700", minWidth: "135px", textAlign: "center", color: "#1a1a1a" }}>{timeMonthLabel}</div>
+                <button type="button" onClick={() => shiftTimeMonth(1)} aria-label="Next month" style={{ padding: "4px 10px", background: "none", border: "1px solid #ddd", borderRadius: "6px", cursor: "pointer", fontSize: "13px" }}>›</button>
+                {sourceMonthLabel ? (
+                  <span style={{ fontSize: "12px", color: "#0066cc", background: "#eef4ff", border: "1px solid #cfe0ff", borderRadius: "10px", padding: "2px 8px", fontWeight: "600" }}>
+                    From {sourceMonthLabel} task list
+                  </span>
+                ) : effectiveTimeMonthKey === defaultPrevMonthKey ? (
+                  <span style={{ fontSize: "12px", color: "#666" }}>Default: previous month</span>
+                ) : null}
+                {effectiveTimeMonthKey !== defaultPrevMonthKey && (
+                  <button
+                    type="button"
+                    onClick={() => { setEomTimeMonthKey(defaultPrevMonthKey); setEomTimeSourceWorkMonthKey(""); }}
+                    style={{ background: "none", border: "none", padding: 0, color: "#0066cc", cursor: "pointer", fontSize: "12px", textDecoration: "underline" }}
+                  >
+                    Reset to previous month
+                  </button>
+                )}
+              </div>
+            </div>
 
             <div style={{ marginBottom: "14px" }}>
               <label style={{ fontSize: "12px", color: "#666", display: "block", marginBottom: "4px", fontWeight: "600" }}>Time report documents</label>
@@ -3205,7 +3290,7 @@ export default function ToolsView({
                     color: "#fff", border: "none", borderRadius: "6px",
                     cursor: (!readyToStart || toolsBatchRunning) ? "default" : "pointer", fontSize: "13px", fontWeight: "600"
                   }}>
-                  {toolsBatchRunning ? <><Spinner color="#fff" /> Processing...</> : "Process All"}
+                  {toolsBatchRunning ? <><Spinner color="#fff" /> Processing...</> : "Process all"}
                 </button>
                 <span style={{ fontSize: "12px", color: "#888" }}>
                   {completeCount} of {timeFiles.length} complete{errorCount > 0 ? ` · ${errorCount} error${errorCount !== 1 ? "s" : ""}` : ""}

@@ -6,12 +6,15 @@ const MAX_TOOLS_FILE_BYTES = 15 * 1024 * 1024;
 export function useTools({
   allOutgoingsClients,
   eomMonthKey,
+  timeTargetMonthKey,
   setEomStatusOverrides
 }) {
   const [toolsScriptsLoaded, setToolsScriptsLoaded] = useState(false);
   const [toolsFiles, setToolsFiles] = useState([]);
   const toolsFilesRef = useRef(toolsFiles);
   toolsFilesRef.current = toolsFiles;
+  const timeTargetMonthKeyRef = useRef(timeTargetMonthKey);
+  timeTargetMonthKeyRef.current = timeTargetMonthKey;
   const [toolsBatchRunning, setToolsBatchRunning] = useState(false);
 
   const loadToolsScripts = useCallback(() => {
@@ -217,11 +220,23 @@ export function useTools({
     const client = (allOutgoingsClients || []).find(c => c.clientName === target.client);
     if (!client || !target.uploadId) return;
     const isTime = target.toolType === "time";
+    const effectiveTimeTargetMonthKey = isTime ? (timeTargetMonthKeyRef.current || timeTargetMonthKey || undefined) : undefined;
+    let targetMonthLabel = "";
+    if (effectiveTimeTargetMonthKey && /^\d{4}-\d{2}$/.test(effectiveTimeTargetMonthKey)) {
+      const [ty, tm] = effectiveTimeTargetMonthKey.split("-").map(Number);
+      if (ty && tm) {
+        targetMonthLabel = new Date(ty, tm - 1, 1).toLocaleDateString("en-GB", { month: "short", year: "numeric" });
+      }
+    }
 
     updateToolsFile(id, {
       processStatus: "processing",
       pendingConfirm: null,
-      processMsg: confirmedMonth ? `Saving data to ${confirmedMonth}...` : `Sending to AI for ${isTime ? "time report" : "payroll"} processing...`,
+      processMsg: confirmedMonth
+        ? `Saving data to ${confirmedMonth}...`
+        : isTime && targetMonthLabel
+          ? `Sending to AI for time report processing (${targetMonthLabel})...`
+          : `Sending to AI for ${isTime ? "time report" : "payroll"} processing...`,
     });
 
     try {
@@ -232,6 +247,7 @@ export function useTools({
         clientName: target.client,
         uploadId: target.uploadId,
         confirmedMonth: confirmedMonth || undefined,
+        ...(isTime && effectiveTimeTargetMonthKey ? { targetMonthKey: effectiveTimeTargetMonthKey } : {}),
       };
       const res = await fetch("/api/triage", {
         method: "POST",
@@ -272,7 +288,7 @@ export function useTools({
     } catch (err) {
       updateToolsFile(id, { processStatus: "error", processMsg: err.message });
     }
-  }, [allOutgoingsClients, eomMonthKey, setEomStatusOverrides, updateToolsFile]);
+  }, [allOutgoingsClients, eomMonthKey, setEomStatusOverrides, timeTargetMonthKey, updateToolsFile]);
 
   useEffect(() => {
     if (!toolsBatchRunning) return;

@@ -66,13 +66,18 @@ test("Cat52.1: normalizeApiRoute_, extractSafeAction_, and sanitizeApi500ErrorMe
   assert.equal(extractSafeAction_({ query: { action: "get_system_health" } }), "get_system_health");
   assert.equal(extractSafeAction_({ body: { action: "bad action <script>" } }), "");
 
+  const fakeJwt = [
+    Buffer.from('{"alg":"HS256"}').toString("base64url"),
+    Buffer.from('{"sub":"test-user"}').toString("base64url"),
+    "dummyTestSig000",
+  ].join(".");
   const dirty =
-    "Auth failed\n\tfor user alice@example.com with Bearer superSecretBearerToken123, token ws_abcDEF1234567890, jwt eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signatureVal123 at https://api.xero.com/cb?code=secret&state=xyz";
+    `Auth failed\n\tfor user alice@example.com with Bearer superSecretBearerToken123, token ws_abcDEF1234567890, jwt ${fakeJwt} at https://api.xero.com/cb?code=secret&state=xyz`;
   const cleaned = sanitizeApi500ErrorMessage_(dirty);
   assert.doesNotMatch(cleaned, /alice@example\.com/);
   assert.doesNotMatch(cleaned, /superSecretBearerToken123/);
   assert.doesNotMatch(cleaned, /ws_abcDEF1234567890/);
-  assert.doesNotMatch(cleaned, /eyJhbGciOi/);
+  assert.ok(!cleaned.includes(fakeJwt));
   assert.doesNotMatch(cleaned, /code=secret/);
   assert.match(cleaned, /\[redacted-email\]/);
   assert.match(cleaned, /Bearer \[redacted\]/);

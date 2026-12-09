@@ -654,12 +654,16 @@ export async function loadPureAutomatorRepo(
   const evalJobList = [...rawConfirmedJobs, ...rawPipelineJobs];
   for (const j of evalJobList) {
     if (j?.semantic_formulas && Object.keys(j.semantic_formulas).length > 0) {
-      evaluateJobSemanticFormulasInMemory({
+      const evalRes = evaluateJobSemanticFormulasInMemory({
         job: j,
         invoices: invoicesByJobId.get(j.id) || [],
         expenses: expensesByJobId.get(j.id) || [],
+        retainerPeriods: retainerPeriodsByJobId.get(j.id) || [],
         tenantKeyInfo,
       });
+      if (evalRes?.job) {
+        Object.assign(j, evalRes.job);
+      }
     }
   }
 
@@ -690,6 +694,7 @@ export async function loadPureAutomatorRepo(
     : initialCalcInputs?.nbToFindRow
       ? cloneObj_(initialCalcInputs.nbToFindRow)
       : null;
+  let nbToFindRowIsNew = false;
 
   // Baseline snapshots for minimal UUID-preserving diff commits
   const baselineSeries = new Map();
@@ -984,6 +989,21 @@ export async function loadPureAutomatorRepo(
         outgoingItems.splice(idx, 1);
         outgoingItemsDirty = true;
       }
+    },
+
+    ensureNbToFindRow() {
+      if (!nbToFindRow) {
+        nbToFindRow = {
+          id: crypto.randomUUID(),
+          client_id: clientId,
+          client_name: clientName,
+          outgoings_rollups: { rows: {} },
+          reconciled_rollups: {},
+        };
+        nbToFindRowIsNew = true;
+      }
+      repo.nbToFindRow = nbToFindRow;
+      return nbToFindRow;
     },
 
     syncJobRawScalars(job, patch = {}) {
@@ -1616,15 +1636,32 @@ export async function loadPureAutomatorRepo(
             ? { ...nbToFindRow.reconciled_rollups }
             : {};
         delete cleanedReconciledRollups._outgoingsRollups;
-        const { error: nbErr } = await supabase
-          .from("pulse_nb_to_find")
-          .update({
-            outgoings_rollups: nbToFindRow.outgoings_rollups || {},
-            reconciled_rollups: cleanedReconciledRollups,
-          })
-          .eq("id", nbToFindRow.id)
-          .eq("client_id", clientId);
-        if (nbErr) throw new Error(`pulse_nb_to_find outgoings_rollups update failed: ${nbErr.message}`);
+        if (nbToFindRowIsNew) {
+          const { error: nbErr } = await supabase
+            .from("pulse_nb_to_find")
+            .upsert(
+              {
+                id: nbToFindRow.id,
+                client_id: clientId,
+                client_name: clientName,
+                outgoings_rollups: nbToFindRow.outgoings_rollups || {},
+                reconciled_rollups: cleanedReconciledRollups,
+              },
+              { onConflict: "client_id" }
+            );
+          if (nbErr) throw new Error(`pulse_nb_to_find outgoings_rollups upsert failed: ${nbErr.message}`);
+          nbToFindRowIsNew = false;
+        } else {
+          const { error: nbErr } = await supabase
+            .from("pulse_nb_to_find")
+            .update({
+              outgoings_rollups: nbToFindRow.outgoings_rollups || {},
+              reconciled_rollups: cleanedReconciledRollups,
+            })
+            .eq("id", nbToFindRow.id)
+            .eq("client_id", clientId);
+          if (nbErr) throw new Error(`pulse_nb_to_find outgoings_rollups update failed: ${nbErr.message}`);
+        }
       }
 
       if (stage3SchemaStatus.periodActualsReady && (pendingVatActualsByYm.size > 0 || pendingTxnsByYm.size > 0)) {
@@ -1720,6 +1757,7 @@ export async function loadPureAutomatorRepo(
         ...(dirtyJobTabs.size > 0 ? [...dirtyJobTabs] : []),
         ...(outgoingItemsDirty ? ["Outgoings", "OutgNotes"] : []),
       ]);
+      summary.bridgeTabs = [...bridgeTabsSet];
 
       if (!effectiveBridgeOff) {
         if (dirtyJobTabs.size > 0) {

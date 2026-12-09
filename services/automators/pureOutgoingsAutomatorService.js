@@ -172,8 +172,8 @@ function buildOutgoingsMatricesFromRepo_(repo) {
       const c0 = repo.getColIdxForYm(ym);
       if (c0 == null || c0 < 0) continue;
       ensureRow(299);
-      values[299][c0] = "[]";
-      formulas[299][c0] = "[]";
+      values[299][c0] = "";
+      formulas[299][c0] = "";
     }
   }
 
@@ -223,6 +223,14 @@ function buildOutgoingsMatricesFromRepo_(repo) {
       const cIdx = parseInt(ck, 10);
       if (Number.isInteger(cIdx) && cIdx >= 0) formulas[r0][cIdx] = fv;
     }
+    const fieldF = it.field_formulas && typeof it.field_formulas === "object" ? it.field_formulas : {};
+    if (typeof repo.getColIdxForYm === "function") {
+      for (const [fk, fv] of Object.entries(fieldF)) {
+        if (PROTOTYPE_KEYS.has(fk) || !fk.startsWith("ym:") || typeof fv !== "string" || !fv.startsWith("=")) continue;
+        const cIdx = repo.getColIdxForYm(fk.slice(3));
+        if (Number.isInteger(cIdx) && cIdx >= 0) formulas[r0][cIdx] = fv;
+      }
+    }
   };
 
   const unpinnedItems = [];
@@ -239,8 +247,8 @@ function buildOutgoingsMatricesFromRepo_(repo) {
     making_up_cos: [111, 111],
     dividend: [118, 119],
     expense: [126, 224],
-    non_op_income: [262, 272],
-    non_op_expense: [282, 292],
+    non_op_income: [262, 271],
+    non_op_expense: [282, 291],
   };
   for (const it of unpinnedItems) {
     const sec = String(it?.section || "expense").trim().toLowerCase();
@@ -258,7 +266,7 @@ function buildOutgoingsMatricesFromRepo_(repo) {
     }
   }
 
-  return { values, formulas, itemsByRowNum, unpinnedItemIds, outR };
+  return { values, formulas, itemsByRowNum, slotByItemId, unpinnedItemIds, outR };
 }
 
 function buildNotesObjFromRepo_(repo, { slotByItemId = null } = {}) {
@@ -319,17 +327,17 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
     }
   }
 
-  // 2. Apply updated / new expense items in rows 126..224 (plus dividends 118..119 & non-op 262..272 / 282..292 when 0040 ready)
+  // 2. Apply updated / new expense items in rows 126..224 (plus dividends 118..119 & non-op 262..271 / 282..291 when 0040 ready)
   const nonOpReady = Boolean(repo.stage3SchemaStatus?.nonOpSectionsReady);
   const targetRows = new Set(touchedRows1 || []);
   if (!touchedRows1) {
     for (let rNum = 126; rNum <= 224; rNum++) targetRows.add(rNum);
     if (nonOpReady) {
-      for (let rNum = 262; rNum <= 272; rNum++) targetRows.add(rNum);
-      for (let rNum = 282; rNum <= 292; rNum++) targetRows.add(rNum);
+      for (let rNum = 262; rNum <= 271; rNum++) targetRows.add(rNum);
+      for (let rNum = 282; rNum <= 291; rNum++) targetRows.add(rNum);
     }
     for (const rNum of itemsByRowNum.keys()) {
-      if ((rNum >= 118 && rNum <= 224) || (nonOpReady && ((rNum >= 262 && rNum <= 272) || (rNum >= 282 && rNum <= 292)))) {
+      if ((rNum >= 118 && rNum <= 224) || (nonOpReady && ((rNum >= 262 && rNum <= 271) || (rNum >= 282 && rNum <= 291)))) {
         targetRows.add(rNum);
       }
     }
@@ -338,7 +346,7 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
   const remainingNonOpRollupRows = [];
   for (const r0 of upsertNonOpRollupRows || []) {
     const rowNum = r0 + 1;
-    const isNonOpRow = (rowNum >= 262 && rowNum <= 272) || (rowNum >= 282 && rowNum <= 292);
+    const isNonOpRow = (rowNum >= 262 && rowNum <= 271) || (rowNum >= 282 && rowNum <= 291);
     if (nonOpReady && isNonOpRow) {
       targetRows.add(rowNum);
     } else {
@@ -375,9 +383,9 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
     const derivedSection =
       rowNum === 118 || rowNum === 119
         ? "dividend"
-        : rowNum >= 262 && rowNum <= 272
+        : rowNum >= 262 && rowNum <= 271
           ? "non_op_income"
-          : rowNum >= 282 && rowNum <= 292
+          : rowNum >= 282 && rowNum <= 291
             ? "non_op_expense"
             : "expense";
     const isUnpinned = Boolean(
@@ -465,13 +473,7 @@ function applyOutgoingsMatrixDiffsToRepo_(repo, { nextValues, nextFormulas, item
   // 3. Persist remaining legacy Non-Op rows (pre-0040 fallback) & Row 300/304/305 into nbToFind.outgoings_rollups + normalized Stage 3 tables
   if (remainingNonOpRollupRows.length > 0) {
     if (!repo.nbToFindRow) {
-      repo.nbToFindRow = {
-        id: repo.newUuid(),
-        client_id: repo.clientId,
-        client_name: repo.clientName,
-        outgoings_rollups: { rows: {} },
-        reconciled_rollups: {},
-      };
+      repo.ensureNbToFindRow();
     }
     const ensureRowsObj = (holder) => {
       if (!holder.rows || typeof holder.rows !== "object") holder.rows = {};
@@ -530,6 +532,13 @@ function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
       grid[r][c] = v;
     }
     while (grid.length <= 1) grid.push([]);
+    while (grid[0].length <= 104) grid[0].push("");
+    if ((grid[0][104] === undefined || grid[0][104] === "") && period.platform_tag) {
+      grid[0][104] = period.platform_tag;
+    }
+    const platformTagStr = String(grid[0]?.[104] || period.platform_tag || "").trim().toLowerCase();
+    const isQbPlatform =
+      platformTagStr.includes("quickbooks") || platformTagStr === "qb" || platformTagStr.includes("qbo");
     while (grid[1].length <= 95) grid[1].push("");
     if (grid[1][95] === undefined || grid[1][95] === "") {
       grid[1][95] =
@@ -551,7 +560,9 @@ function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
               it.txn_date || "",
               it.payee || "",
               it.particulars || "",
-              (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
+              isQbPlatform
+                ? (Number(it.out_amount) || 0) - (Number(it.in_amount) || 0)
+                : (Number(it.in_amount) || 0) - (Number(it.out_amount) || 0),
               "",
               "",
               "",
@@ -559,13 +570,16 @@ function buildReconTabsMapDirectlyFromBundle_(reconBundle) {
               it.vat_applies || "No",
             ];
       while (grid.length <= r0) grid.push([]);
-      for (let c = 0; c < raw.length && c <= 16; c++) {
+      for (let c = 0; c < raw.length && c <= 10; c++) {
         const destC = 81 + c;
         while (grid[r0].length <= destC) grid[r0].push("");
         grid[r0][destC] = raw[c];
       }
-      const cpFlag = it.cp_flag_value ?? it.raw_cp?.value;
-      if (cpFlag !== undefined && cpFlag !== null && cpFlag !== "" && (!Array.isArray(it.raw_row) || it.raw_row.length <= 12)) {
+      const cpFlag =
+        it.cp_flag_value ??
+        it.raw_cp?.value ??
+        (Array.isArray(it.raw_row) && it.raw_row.length > 12 ? it.raw_row[12] : undefined);
+      if (cpFlag !== undefined && cpFlag !== null && cpFlag !== "") {
         while (grid[r0].length <= 93) grid[r0].push("");
         grid[r0][93] = cpFlag;
       }
@@ -698,7 +712,8 @@ export async function pullOutgoingsNotesPureEntity(
       includeOutgoings: true,
     }));
 
-  const notesObj = buildNotesObjFromRepo_(repo);
+  const { slotByItemId } = buildOutgoingsMatricesFromRepo_(repo);
+  const notesObj = buildNotesObjFromRepo_(repo, { slotByItemId });
   const { nonEmptyCount } = computePullOutgoingsNotesGrid_({ outgoingsNotesGrid: notesObj });
 
   repo.reconcileContractorEntriesFromItemNotes();
@@ -746,6 +761,8 @@ export async function syncExpenseTransactionBreakdownPureEntity(
     }));
 
   const connState = connStateOverride ? connStateOverride : await loadConnectorContextState(ctx);
+  const rawKeyInfoOverride =
+    Array.isArray(connState?.keyInfoGrid) && connState.keyInfoGrid.length > 0 ? connState.keyInfoGrid : null;
   const { keyInfoGrid } = resolvePureAutomatorConfig(repo, {
     keyInfoGrid: connState?.keyInfoGrid || null,
     domain: "expenses",
@@ -756,7 +773,10 @@ export async function syncExpenseTransactionBreakdownPureEntity(
   let expenseRows =
     Array.isArray(injectedExpenseRows) && injectedExpenseRows.length > 0 ? injectedExpenseRows : null;
   if (!expenseRows && !dryRun) {
-    const fetchAllRes = await fetchNativeAllCostTransactions(ctx, { tki: repo.tenantKeyInfo, keyInfoOverride: keyInfoGrid });
+    const fetchAllRes = await fetchNativeAllCostTransactions(ctx, {
+      nowDate,
+      ...(rawKeyInfoOverride ? { keyInfoOverride: rawKeyInfoOverride } : {}),
+    });
     if (fetchAllRes.success && fetchAllRes.rows.length > 0) {
       expenseRows = fetchAllRes.rows;
     }
@@ -861,10 +881,12 @@ export async function syncExpenseTransactionBreakdownPureEntity(
         return fetchSingleMonthPlFnOverride(fromDateStr, toDateStr, targetYear, targetMonth, monthKey);
       }
       if (dryRun) return null;
-      const freshPl = await fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr, {
-        tki: repo.tenantKeyInfo,
-        keyInfoOverride: keyInfoGrid,
-      });
+      const freshPl = await fetchNativeSingleMonthPLReport(
+        ctx,
+        fromDateStr,
+        toDateStr,
+        rawKeyInfoOverride ? { keyInfoOverride: rawKeyInfoOverride } : {}
+      );
       if (freshPl && !dryRun) {
         await updateNativeSingleMonthPL(ctx, targetYear, targetMonth, freshPl, { persistToDb: true });
       }
@@ -979,7 +1001,10 @@ export async function syncExpenseTransactionBreakdownPureEntity(
 
   if (!dryRun && !repoOverride) {
     if (evalRes.quarantined.length > 0) {
-      await refreshNativeChartOfAccountsDirect(ctx, { persistToDb: true, tki: repo.tenantKeyInfo, keyInfoOverride: keyInfoGrid }).catch(() => {});
+      await refreshNativeChartOfAccountsDirect(ctx, {
+        persistToDb: true,
+        ...(rawKeyInfoOverride ? { keyInfoOverride: rawKeyInfoOverride } : {}),
+      }).catch(() => {});
       const supabase = getSupabaseAdmin();
       const addedNormsSet = new Set();
       await withClientPlClassifyWriteLock(ctx.clientName, async () => {
@@ -993,10 +1018,9 @@ export async function syncExpenseTransactionBreakdownPureEntity(
             loadTenantKeyInfo(ctx.clientId, { bypassCache: true, supabase }).catch(() => null),
             supabase
               .from("pulse_outgoing_items")
-              .select("name, sheet_row_num")
+              .select("name, sheet_row_num, section")
               .eq("client_id", ctx.clientId)
-              .gte("sheet_row_num", 126)
-              .lte("sheet_row_num", 224)
+              .or("section.eq.expense,and(sheet_row_num.gte.126,sheet_row_num.lte.224)")
               .limit(200),
           ]);
           if (cfgData?.pl_comp_meta && typeof cfgData.pl_comp_meta === "object") {
@@ -1090,8 +1114,8 @@ export async function syncExpenseTransactionBreakdownPureEntity(
       PL_TXN_FINGERPRINTS: JSON.stringify(evalRes.nextFingerprints),
     }).catch(() => {});
 
-    const tsStr = formatGasDate(new Date(), "Europe/London", "dd-MMM-yy HH:mm");
-    const nowSerial = dateToSerial(new Date());
+    const tsStr = formatGasDate(nowDate, "Europe/London", "dd-MMM-yy HH:mm");
+    const nowSerial = dateToSerial(nowDate);
     const automationLogs = filteredAutoLogEntries.map((entry) => ({
       rawTimestampCell: nowSerial,
       timestampDisplay: tsStr,

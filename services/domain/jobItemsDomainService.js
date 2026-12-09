@@ -1629,8 +1629,13 @@ export function buildRetainerPeriodPlaceholderInvoice({
   previousSendDate = "",
   defaultDaysToPay = 30,
   slotOrder = 0,
+  amount = null,
+  invoiceRef = "",
 } = {}) {
-  const revAmt = round2_(parseMoney_(job?.revenue));
+  const revAmt =
+    amount !== null && amount !== undefined && amount !== ""
+      ? round2_(parseMoney_(amount))
+      : round2_(parseMoney_(job?.revenue));
   const rowOffset = period ? (Number(period.period_index) || 0) + 1 : 1;
   const inv = {
     id: crypto.randomUUID(),
@@ -1643,7 +1648,7 @@ export function buildRetainerPeriodPlaceholderInvoice({
     row_offset: rowOffset,
     slot_index: 0,
     amount: revAmt,
-    invoice_ref: "PLACEHOLDER_1",
+    invoice_ref: normalizeStr_(invoiceRef),
     send_date: normalizeStr_(previousSendDate),
     days_to_pay: Number.isFinite(Number(defaultDaysToPay)) ? Number(defaultDaysToPay) : 30,
     status: "",

@@ -188,9 +188,14 @@ function isFixedRetainerJob_(repo, job) {
 function appendExpFieldNote_(exp, fieldKey, entryText) {
   if (!exp || !entryText) return;
   if (!exp.field_notes || typeof exp.field_notes !== "object") exp.field_notes = {};
-  const existing = String(exp.field_notes[fieldKey] || "").trim();
+  if (!exp.cell_notes || typeof exp.cell_notes !== "object") exp.cell_notes = {};
+  const cellKey = fieldKey === "received_date" ? "3" : fieldKey === "days_to_pay" ? "4" : null;
+  const existingField = String(exp.field_notes[fieldKey] || "").trim();
+  const existingCell = cellKey ? String(exp.cell_notes[cellKey] || "").trim() : "";
+  const existing = existingField || existingCell;
   const next = existing ? `${entryText}\n\n${existing}` : entryText;
   exp.field_notes[fieldKey] = next;
+  if (cellKey) exp.cell_notes[cellKey] = next;
   if (fieldKey === "received_date") exp._recDateNote = next;
 }
 
@@ -201,9 +206,26 @@ function getExpRecDateNote_(exp) {
     return String(exp.field_notes.received_date);
   }
   if (exp.cell_notes && typeof exp.cell_notes === "object") {
-    return String(exp.cell_notes.received_date || exp.cell_notes["26"] || exp.cell_notes["33"] || exp.cell_notes["40"] || "");
+    return String(exp.cell_notes.received_date || exp.cell_notes["3"] || "");
   }
   return "";
+}
+
+function clearExpenseAmountFormulas_(exp) {
+  if (!exp || typeof exp !== "object") return;
+  if (exp.field_formulas && typeof exp.field_formulas === "object") {
+    delete exp.field_formulas.amount;
+  }
+  if (exp.custom_formulas && typeof exp.custom_formulas === "object") {
+    delete exp.custom_formulas["1"];
+    delete exp.custom_formulas.amount;
+  }
+  if (exp.semantic_formulas && typeof exp.semantic_formulas === "object") {
+    delete exp.semantic_formulas.amount;
+    if (exp.semantic_formulas._exact && typeof exp.semantic_formulas._exact === "object") {
+      delete exp.semantic_formulas._exact.amount;
+    }
+  }
 }
 
 // ============================================================================
@@ -277,7 +299,22 @@ function writeOutgoingCell_(repo, item, colIdx, { nextNote = undefined, nextAmou
       else delete item.field_notes[`ym:${ym}`];
     }
     if (nextNote) item.cell_notes[String(colIdx)] = nextNote;
-    else delete item.cell_notes[String(colIdx)];
+    else {
+      delete item.cell_notes[String(colIdx)];
+      const r0 = (Number(item.sheet_row_num) || 0) - 1;
+      if (r0 >= 0) {
+        const outR =
+          repo.nbToFindRow?.outgoings_rollups && typeof repo.nbToFindRow.outgoings_rollups === "object"
+            ? repo.nbToFindRow.outgoings_rollups
+            : repo.nbToFindRow?.reconciled_rollups?._outgoingsRollups || null;
+        if (outR?.notes && Object.prototype.hasOwnProperty.call(outR.notes, `${r0}:${colIdx}`)) {
+          delete outR.notes[`${r0}:${colIdx}`];
+          if (typeof repo.markNbOutgoingsRollupsDirty === "function") {
+            repo.markNbOutgoingsRollupsDirty();
+          }
+        }
+      }
+    }
   }
   if (nextAmount !== undefined) {
     item.monthly_amounts[String(colIdx)] = nextAmount;
@@ -354,6 +391,7 @@ export function auditAllOutgoingsGapsOnRepo(
     for (const item of items) {
       const isContractor = item.section === "contractor";
       const isMakingUpCos = item.section === "making_up_cos" || Number(item.sheet_row_num) === 111 || String(item.name || "").trim().toLowerCase().startsWith("making up cos");
+      const isContractorZone = isContractor || isMakingUpCos;
       const recTiming = String(item.invoice_timing || "Curr");
       const payTiming = String(item.payment_timing || "Curr");
       const contractor = String(item.name || `Row ${item.sheet_row_num || "?"}`).trim();
@@ -362,7 +400,7 @@ export function auditAllOutgoingsGapsOnRepo(
       for (const c of colsToScan) {
         const headerDate = headerByCol.get(c);
         let note = readOutgoingNote_(repo, item, c);
-        if (!note && !isContractor) continue;
+        if (!note && !isContractorZone) continue;
 
         const rawCellVal = readOutgoingAmount_(repo, item, c);
         const rawStr = String(rawCellVal ?? "").trim();
@@ -441,8 +479,8 @@ export function auditAllOutgoingsGapsOnRepo(
           }
         }
 
-        // Step 4: Manual Entry Creation (Contractor)
-        if (isContractor && !isZero && (!note || !note.includes("{App ID:"))) {
+        // Step 4: Manual Entry Creation (Contractor / Making up CoS)
+        if (isContractorZone && !isZero && (!note || !note.includes("{App ID:"))) {
           let dateStr = "UNK";
           let estDates = { rec: "", pay: "" };
           if (headerDate instanceof Date) {
@@ -606,7 +644,14 @@ export function auditAllOutgoingsGapsOnRepo(
         if (isFixedRet) {
           // Fixed retainer: audit each period row with per-offset rowInterval (matches runExpenseSheetAudit_)
           const rawBudget = parseMoneyLocal_(job.direct_costs);
-          const periodOffsetsSet = new Set(periods.map((_, idx) => idx + 1));
+          const periodOffsetsSet = new Set();
+          const periodByOffset = new Map();
+          periods.forEach((p, idx) => {
+            const pIdxNum = Number(p?.period_index);
+            const pOff = Number.isInteger(pIdxNum) && pIdxNum >= 0 ? pIdxNum + 1 : idx + 1;
+            periodOffsetsSet.add(pOff);
+            if (!periodByOffset.has(pOff)) periodByOffset.set(pOff, p);
+          });
           for (const inv of invs) {
             if ((Number(inv.row_offset) || 0) >= 1) periodOffsetsSet.add(Number(inv.row_offset));
           }
@@ -707,6 +752,7 @@ export function auditAllOutgoingsGapsOnRepo(
                   nextManualIds.add(existingAuto.id);
                   if (Math.abs(parseMoneyLocal_(existingAuto.amount) - amt) > 0.01 || dateChanged || daysMissing) {
                     existingAuto.amount = amt;
+                    clearExpenseAmountFormulas_(existingAuto);
                     if (dateChanged) existingAuto.received_date = formatShortDateLocal_(dateToWrite);
                     if (daysMissing) existingAuto.days_to_pay = 30;
                     repo.syncExpenseRawCells(existingAuto);
@@ -714,12 +760,24 @@ export function auditAllOutgoingsGapsOnRepo(
                     rowUpdated = true;
                   }
                 } else {
+                  const usedSlots = new Set(
+                    repo
+                      .getExpensesForJob(job.id)
+                      .filter((e) => (Number(e.row_offset) || 0) === off)
+                      .map((e) => Number(e.slot_index))
+                      .filter((s) => Number.isInteger(s) && s >= 0 && s < 3)
+                  );
+                  let freeSlot = 0;
+                  while (freeSlot < 3 && usedSlots.has(freeSlot)) freeSlot++;
+                  if (freeSlot >= 3) continue;
                   const created = createNewPlaceholderExpenseObj_(repo, job, {
                     amount: amt,
                     receivedDate: formatShortDateLocal_(dateToWrite),
                     desc: "Placeholder - Retainer Direct Cost",
                     rowOffset: off,
-                    slotOrder: off * 3 + occupiedNonAuto + k,
+                    slotIndex: freeSlot,
+                    slotOrder: off * 3 + freeSlot,
+                    retainerPeriodId: periodByOffset.get(off)?.id || null,
                   });
                   nextManualIds.add(created.id);
                   repo.syncExpenseRawCells(created);
@@ -921,6 +979,7 @@ export function auditAllOutgoingsGapsOnRepo(
               existingAuto.slot_index = destSlot;
               existingAuto.slot_order = destSlotOrder;
               existingAuto.amount = allocAmt;
+              clearExpenseAmountFormulas_(existingAuto);
               if (dateChanged) existingAuto.received_date = formatShortDateLocal_(dateToWrite);
               repo.syncExpenseRawCells(existingAuto);
               repo.upsertExpense(existingAuto);
@@ -970,6 +1029,9 @@ export function auditAllOutgoingsGapsOnRepo(
             }
             shrinkTrailingEmptyProjectRows_();
           } else {
+            for (const oldAuto of autoExps) {
+              repo.removeExpense(oldAuto.job_id || job.id, oldAuto.id);
+            }
             const targetGroupJob = siblings.length > 0 ? groupJobs[groupJobs.length - 1] : job;
             const newChildOff = siblings.length > 0 ? 1 : effectivePrevChildCount + 1;
             const fourthMonthStart = new Date(startDate.getFullYear(), startDate.getMonth() + 3, retainerDayVal);
@@ -993,7 +1055,7 @@ export function auditAllOutgoingsGapsOnRepo(
                 desc: "Placeholder Entry - Project Direct Cost",
                 rowOffset: newChildOff,
                 slotIndex: idx,
-                slotOrder: (nonAutoExps.length || 0) + idx,
+                slotOrder: newChildOff * 3 + idx,
               });
               repo.syncExpenseRawCells(created);
               repo.upsertExpense(created);
@@ -1131,19 +1193,38 @@ function compactExpenseBucketSlots_(repo, tabName, groupJobs = [], rowCount = 1,
   }
 
   const sorted = [...entries].sort((a, b) => a.tier - b.tier || a.origOrder - b.origOrder);
-  const needsCompaction = sorted.some((src, idx) => {
+  const hasSlotCoordsMismatch = sorted.some((src, idx) => {
+    if (src.isEmpty || !src.exp) return false;
     const dest = entries[idx];
-    if (src.rPos === dest.rPos && src.sIdx === dest.sIdx) return false;
-    if (src.isEmpty && dest.isEmpty) return false;
-    return true;
+    const targetRowOff = groupJobs.length > 1 ? 0 : fixedRowOffset !== null ? fixedRowOffset : dest.rPos;
+    return Number(src.exp.row_offset ?? -1) !== targetRowOff || Number(src.exp.slot_index ?? -1) !== dest.sIdx;
   });
+  const needsCompaction =
+    overflowNonEmpty.length > 0 ||
+    emptyGhosts.length > 0 ||
+    hasSlotCoordsMismatch ||
+    sorted.some((src, idx) => {
+      const dest = entries[idx];
+      if (src.rPos === dest.rPos && src.sIdx === dest.sIdx) return false;
+      if (src.isEmpty && dest.isEmpty) return false;
+      return true;
+    });
   if (!needsCompaction) return 0;
 
   let compactedUpdates = 0;
   for (let idx = 0; idx < entries.length; idx++) {
     const dest = entries[idx];
     const src = sorted[idx];
-    if (src.rPos === dest.rPos && src.sIdx === dest.sIdx) continue;
+    const targetRowOff = groupJobs.length > 1 ? 0 : fixedRowOffset !== null ? fixedRowOffset : dest.rPos;
+    const targetJobId = groupJobs.length > 1 ? groupJobs[dest.rPos].id : src.exp?.job_id;
+    const sameCoords =
+      src.rPos === dest.rPos &&
+      src.sIdx === dest.sIdx &&
+      (!src.exp ||
+        (Number(src.exp.row_offset ?? -1) === targetRowOff &&
+          Number(src.exp.slot_index ?? -1) === dest.sIdx &&
+          src.exp.job_id === targetJobId));
+    if (sameCoords) continue;
     if (src.isEmpty && dest.isEmpty) continue;
     if (!src.isEmpty && src.exp) {
       const ex = src.exp;
@@ -1167,6 +1248,7 @@ function compactExpenseBucketSlots_(repo, tabName, groupJobs = [], rowCount = 1,
   }
   for (const gEx of emptyGhosts) {
     repo.removeExpense(gEx.job_id || groupJobs[0]?.id, gEx.id);
+    compactedUpdates++;
   }
   if (compactedUpdates > 0) repo.markJobTabDirty(tabName);
   return compactedUpdates;
@@ -1176,20 +1258,24 @@ function isCellEmptyStr_(v) {
   return v === null || v === undefined || String(v).trim() === "";
 }
 
-function createNewPlaceholderExpenseObj_(repo, job, { amount, receivedDate, desc, rowOffset = null, slotIndex = null, slotOrder = 0 }) {
+function createNewPlaceholderExpenseObj_(
+  repo,
+  job,
+  { amount, receivedDate, desc, rowOffset = null, slotIndex = null, slotOrder = 0, retainerPeriodId = null }
+) {
   return {
     id: repo.newUuid(),
     client_id: repo.clientId,
     client_name: repo.clientName,
     job_id: job.id,
-    retainer_period_id: null,
+    retainer_period_id: retainerPeriodId || null,
     accounting_direct_cost_id: null,
     row_offset: rowOffset,
     slot_index: slotIndex !== null ? slotIndex : rowOffset != null ? 0 : null,
     slot_order: slotOrder,
     description: desc || "Placeholder - Direct Cost",
     amount: round2_(amount),
-    vat_applicable: job.vat_applicable || "Yes",
+    vat_applicable: "No",
     received_date: receivedDate || "",
     days_to_pay: 30,
     status: "",
@@ -1670,6 +1756,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
             const isBalance = block.includes("Part-paid (balance)") || block.includes(`{App ID: ${txnId}-bal}`);
             const isPartPaid = block.includes("Part-paid");
             const isLatestUnmatched = !isBalance && !isPartPaid && idx === lastTargetIdx && !anyMatchPay;
+            if (!isBalance && !isLatestUnmatched && !isPartPaid) return block;
             let b = block.replace(/\{App ID:\s*[^}]+\}/, `{App ID: ${sanitizeOutgoingsNoteField_(txnId)}}`).replace(/\{Status:\s*[^}]+\}/, "{Status: Paid}");
             if (isBalance || isLatestUnmatched) {
               b = b.replace(/\{Pay date:\s*[^}]+\}/, `{Pay date: ${sanitizeOutgoingsNoteField_(payStr)}}`);
@@ -1707,6 +1794,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
       const payD = parseDateAnyLocal_(exp.payDate);
       const paidDays = recD && payD ? Math.max(0, Math.round((payD.getTime() - recD.getTime()) / 86400000)) : Number(primary.days_to_pay) || 0;
       primary.amount = round2_(exp.paidNet);
+      clearExpenseAmountFormulas_(primary);
       primary.status = "Part-paid (paid)";
       primary.days_to_pay = paidDays;
       repo.syncExpenseRawCells(primary);
@@ -1718,6 +1806,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
       if (existingBal) {
         existingBal.description = exp.desc;
         existingBal.amount = round2_(exp.dueNet);
+        clearExpenseAmountFormulas_(existingBal);
         existingBal.vat_applicable = primary.vat_applicable || "Yes";
         existingBal.received_date = primary.received_date;
         existingBal.days_to_pay = balDays;
@@ -1732,7 +1821,7 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
           job_id: job.id,
           retainer_period_id: primary.retainer_period_id || null,
           accounting_direct_cost_id: primary.accounting_direct_cost_id || null,
-          row_offset: null,
+          row_offset: primary.row_offset ?? null,
           slot_index: null,
           slot_order: (Number(primary.slot_order) || 0) + 1,
           description: exp.desc,
@@ -1763,9 +1852,14 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
         expenses: repo.getExpensesForJob(job.id),
         kinds: ["expense"],
       });
+      const maxExpOff = norm.expenses.reduce((mx, e) => Math.max(mx, Number(e.row_offset) || 0), 0);
       for (const ne of norm.expenses) {
         repo.syncExpenseRawCells(ne);
         repo.upsertExpense(ne);
+      }
+      if (!isFixedRetainerJob_(repo, job) && maxExpOff > (Number(job.sheet_child_row_count) || 0)) {
+        syncProjectChildRowExtraFields(job, maxExpOff);
+        repo.upsertJob("Confirmed", job);
       }
       repo.markJobTabDirty("Confirmed");
       totalUpdated++;
@@ -1794,24 +1888,35 @@ function processPartPaidExpensesOnRepo_(repo, { keyInfoGrid = [], nowDate = new 
       }
 
       const balSlots = matching.filter((e) => String(e.status || "").toLowerCase().includes("balance"));
-      if (balSlots.length === 0) continue;
+      const anyPartPaid = matching.some((e) => String(e.status || "").toLowerCase().includes("part-paid"));
       const recD = parseDateAnyLocal_(fullExp.recDate);
       const payD = parseDateAnyLocal_(fullExp.payDate);
       const finalDays = recD && payD ? Math.max(0, Math.round((payD.getTime() - recD.getTime()) / 86400000)) : null;
+      const anyDaysMismatch =
+        matching.length > 1 &&
+        finalDays !== null &&
+        !matching.some((m) => parseInt(m.days_to_pay, 10) === finalDays);
+      if (balSlots.length === 0 && !anyPartPaid && !anyDaysMismatch) continue;
 
       let jobUpdated = false;
+      const selfHealSlot =
+        balSlots.length === 0 && anyDaysMismatch ? matching[matching.length - 1] : null;
       for (const mExp of matching) {
         const isBal = String(mExp.status || "").toLowerCase().includes("balance");
+        let expDirty = false;
         if (String(mExp.status || "") !== "Paid") {
           mExp.status = "Paid";
-          jobUpdated = true;
+          expDirty = true;
         }
-        if (isBal && finalDays !== null && parseInt(mExp.days_to_pay, 10) !== finalDays) {
+        if ((isBal || mExp === selfHealSlot || (balSlots.length === 0 && anyPartPaid)) && finalDays !== null && parseInt(mExp.days_to_pay, 10) !== finalDays) {
           mExp.days_to_pay = finalDays;
+          expDirty = true;
+        }
+        if (expDirty) {
+          repo.syncExpenseRawCells(mExp);
+          repo.upsertExpense(mExp);
           jobUpdated = true;
         }
-        repo.syncExpenseRawCells(mExp);
-        repo.upsertExpense(mExp);
       }
       if (jobUpdated) {
         repo.markJobTabDirty("Confirmed");
@@ -1834,7 +1939,12 @@ function evaluateDirCompAndAutoTick_(repo, { alertGrid, keyInfoGrid, lookbackVal
   const dirCompSeed = (seedTabs.DirComp || []).map((r) => (Array.isArray(r) ? [...r] : []));
   while (dirCompSeed.length <= 4) dirCompSeed.push([]);
   while (dirCompSeed[1].length <= 4) dirCompSeed[1].push("");
-  if (lookbackVal !== undefined && lookbackVal !== null && String(lookbackVal).trim() !== "") {
+  if (
+    lookbackVal !== undefined &&
+    lookbackVal !== null &&
+    String(lookbackVal).trim() !== "" &&
+    (!useExistingManualTicks || String(dirCompSeed[1][0] ?? "").trim() === "")
+  ) {
     dirCompSeed[1][0] = lookbackVal;
   }
   dirCompSeed[1][4] = true;
@@ -1857,7 +1967,8 @@ function evaluateDirCompAndAutoTick_(repo, { alertGrid, keyInfoGrid, lookbackVal
   const settings = readExpDiscrepancySettings_(alertGrid);
   const rawHeaders = dirCompSeed[4] || [];
   const normHeaders = rawHeaders.map((h) => String(h ?? "").trim().replace(/\s+/g, " "));
-  const colPush = normHeaders.indexOf("Push?") !== -1 ? normHeaders.indexOf("Push?") : 36;
+  const foundPushCol = normHeaders.findIndex((h) => h.toLowerCase() === "push?");
+  const colPush = foundPushCol !== -1 ? foundPushCol : 55;
 
   let dashCount = 0;
   const rows = [];
@@ -1884,7 +1995,10 @@ function evaluateDirCompAndAutoTick_(repo, { alertGrid, keyInfoGrid, lookbackVal
       dashCount++;
     }
 
-    let pushTicked = useExistingManualTicks ? Boolean(dirCompSeed[5 + i]?.[colPush]) : false;
+    const rawTick = dirCompSeed[5 + i]?.[colPush];
+    let pushTicked = useExistingManualTicks
+      ? rawTick === true || String(rawTick ?? "").trim().toUpperCase() === "TRUE"
+      : false;
     if (autoTick) {
       const isExcluded = settings.exclude.some((hdr) => Boolean(flags[hdr]));
       if (!isExcluded && settings.include.some((hdr) => Boolean(flags[hdr]))) {
@@ -1905,7 +2019,7 @@ function evaluateDirCompAndAutoTick_(repo, { alertGrid, keyInfoGrid, lookbackVal
     });
   }
 
-  return { domainRes, dirCompSeed, rows, dashCount, appCount: 0 };
+  return { domainRes, dirCompSeed, colPush, rows, dashCount, appCount: 0 };
 }
 
 function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDate, appData, { updateValue = true, skipAmtDesc = false, forceDescUpdate = false, nowDate = new Date() } = {}) {
@@ -1945,7 +2059,9 @@ function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDate, appD
   }
 
   let rawBlocks = bottomDataText.split(/(?=\{App ID:)/).map((s) => s.trim()).filter(Boolean);
-  const existingGapBefore = rawBlocks.find((b) => isPlaceholderExpenseId_(b.match(/\{App ID:\s*(.*?)\}/)?.[1] || "")) || null;
+  const existingGapBefore =
+    rawBlocks.find((b) => /^(?:UNRECON-GAP|PLACE-GAP|MANUAL-GAP)/i.test(b.match(/\{App ID:\s*(.*?)\}/)?.[1]?.trim() || "")) ||
+    null;
   if (appData.id) {
     rawBlocks = rawBlocks.filter((b) => !isPlaceholderExpenseId_(b.match(/\{App ID:\s*(.*?)\}/)?.[1] || ""));
   }
@@ -2002,8 +2118,17 @@ function updateOutgoingsNoteCellForExpense_(repo, item, colIdx, headerDate, appD
     }
   } else {
     const newBlk = `{App ID: ${sanitizeOutgoingsNoteField_(appData.id)}}{Amt: ${sanitizeOutgoingsNoteField_(appData.amt)}}{Status: ${sanitizeOutgoingsNoteField_(appData.status)}}{Rec date: ${sanitizeOutgoingsNoteField_(recDateStr)}}{Pay date: ${sanitizeOutgoingsNoteField_(payDateStr)}}{Description: ${sanitizeOutgoingsNoteField_(descToUse)}}`;
-    if (appIdx !== -1) rawBlocks[appIdx] = newBlk;
-    else rawBlocks.push(newBlk);
+    if (appIdx !== -1) {
+      const existingBlock = rawBlocks[appIdx];
+      const descEndMatch = existingBlock.match(/\{Description:[\s\S]*?\}/);
+      let trailingNote = "";
+      if (descEndMatch) {
+        trailingNote = existingBlock.slice(descEndMatch.index + descEndMatch[0].length);
+      }
+      rawBlocks[appIdx] = trailingNote ? `${newBlk}${trailingNote}` : newBlk;
+    } else {
+      rawBlocks.push(newBlk);
+    }
   }
 
   let sumRealApps = 0;
@@ -2188,7 +2313,7 @@ function findConfirmedMatchOnRepo_(repo, appData, toleranceMonths) {
       const recNote = getExpRecDateNote_(exp);
 
       if (isManualPlaceholder && !isPlaceholderDesc) {
-        if (appDate && !checkDateTolerance_(appDate, sheetDate, toleranceMonths) && !checkExpenseStaleNoteDateGrace_(appDate, sheetDate, recNote, toleranceMonths)) {
+        if (!appDate || (!checkDateTolerance_(appDate, sheetDate, toleranceMonths) && !checkExpenseStaleNoteDateGrace_(appDate, sheetDate, recNote, toleranceMonths))) {
           continue;
         }
         if (!isFuzzyMatch_(appDesc, sheetDesc)) continue;
@@ -2278,7 +2403,8 @@ function findOutgoingsMatchOnRepo_(repo, appData, toleranceMonths, modeStr) {
         }
       }
       const rawVal = readOutgoingAmount_(repo, item, c);
-      const sheetAmtCent = typeof rawVal === "number" ? Math.round(rawVal * 100) : 0;
+      const parsedVal = rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "" ? parseMoneyLocal_(rawVal) : 0;
+      const sheetAmtCent = Number.isFinite(parsedVal) ? Math.round(parsedVal * 100) : 0;
       const hasRealApps = /\{App ID: (?!UNRECON-GAP|PLACE-GAP|MANUAL-GAP|PLACE-EXP|MANUAL-EXP|MANUAL-ENTRY).*?\}/.test(note);
       const rawDiff = Math.abs(sheetAmtCent - appAmt);
       if (!hasRealApps && sheetAmtCent !== 0 && rawDiff <= 500 && (candDiff === null || rawDiff < candDiff)) candDiff = rawDiff;
@@ -2297,7 +2423,10 @@ function findOutgoingsMatchOnRepo_(repo, appData, toleranceMonths, modeStr) {
 
 function updateConfirmedExpenseOnRepo_(repo, job, exp, appData, { skipAmountUpdate = false, allowSplitDaysUpdate = false } = {}) {
   exp.description = appData.desc;
-  if (!skipAmountUpdate) exp.amount = round2_(appData.amt);
+  if (!skipAmountUpdate) {
+    exp.amount = round2_(appData.amt);
+    clearExpenseAmountFormulas_(exp);
+  }
   exp.vat_applicable = Number(appData.vat) !== 0 ? "Yes" : "No";
 
   const parsedRecDate = parseDateAnyLocal_(appData.date);
@@ -2379,8 +2508,10 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate =
   for (const item of queue) {
     const b = item.base;
     const appId = String(b[6] ?? "").trim();
-    const amtVal = parseMoneyLocal_(b[2]);
-    if (!appId || Number.isNaN(amtVal)) continue;
+    const rawAmtCell = b[2];
+    const isBlankAmt = rawAmtCell === "" || rawAmtCell === null || rawAmtCell === undefined || String(rawAmtCell).trim() === "";
+    const amtVal = parseMoneyLocal_(rawAmtCell);
+    if (!appId || isBlankAmt || Number.isNaN(amtVal)) continue;
 
     const appData = {
       id: appId,
@@ -2530,14 +2661,30 @@ function pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate =
     }
   }
 
+  let hadClearedManualTicks = false;
+  if (useExistingManualTicks && dirEval.dirCompSeed) {
+    for (const item of queue) {
+      const r0 = 5 + item.rowIndex0;
+      if (dirEval.dirCompSeed[r0] && dirEval.colPush !== undefined) {
+        dirEval.dirCompSeed[r0][dirEval.colPush] = false;
+        hadClearedManualTicks = true;
+      }
+    }
+  }
+
   if (touchedItemIds.size > 0) repo.reconcileContractorEntriesFromItemNotes([...touchedItemIds]);
   dca.setCell("BC2", createdCount);
+  if (Array.isArray(alertGrid)) {
+    makeMatrixAccessor_(alertGrid).setCell("BC2", createdCount);
+  }
 
   return {
     count: updateCount,
     createdCount,
     processedExpenseIds: Array.from(processedExpenseIds),
     logs,
+    dirCompSeed: dirEval.dirCompSeed,
+    hadClearedManualTicks,
   };
 }
 
@@ -2561,7 +2708,11 @@ export async function runPurePushExpDetailsDirect(ctx, { sheets = null, dryRun =
     : await resolveExpCtxAndGrids_(ctx);
 
   const res = pushMatchedDirectCostsOnRepo_(repo, { alertGrid, keyInfoGrid, nowDate, autoTick: false, useExistingManualTicks: true });
-  await repo.commit({ comparisonDomains: ["dir"], dryRun });
+  await repo.commit({
+    comparisonDomains: ["dir"],
+    masterConfigGridPatches: !dryRun && res.hadClearedManualTicks && res.dirCompSeed ? { DirComp: res.dirCompSeed } : null,
+    dryRun,
+  });
   return res;
 }
 
@@ -2656,7 +2807,7 @@ export async function runPureExpenseSequenceDirect(
   let expPullResult = null;
   let processedExpenseIds = [];
   let hadPreReloadEntityMutations = false;
-  let hadPreReloadOutgoingsMutation = false;
+  const preReloadDirtyBridgeTabs = new Set();
   let b102DirCompSeed = null;
 
   try {
@@ -2683,14 +2834,24 @@ export async function runPureExpenseSequenceDirect(
       if (!dryRun && (repo.confirmedJobs.length > 0 || repo.outgoingItems.length > 0)) {
         const midCommit = await repo.commit({ skipRecompute: true, skipComparisonRecompute: true, dryRun: false });
         hadPreReloadEntityMutations = Boolean(midCommit?.hasEntityMutations);
-        hadPreReloadOutgoingsMutation = Boolean(
-          midCommit?.outgoingItemsDirty ||
+        for (const tab of midCommit?.bridgeTabs || []) preReloadDirtyBridgeTabs.add(tab);
+        if (
           (midCommit?.outUpserts || 0) > 0 ||
           (midCommit?.outDeletes || 0) > 0 ||
           (midCommit?.ceUpserts || 0) > 0 ||
-          (midCommit?.ceDeletes || 0) > 0 ||
-          hadPreReloadEntityMutations
-        );
+          (midCommit?.ceDeletes || 0) > 0
+        ) {
+          preReloadDirtyBridgeTabs.add("Outgoings");
+          preReloadDirtyBridgeTabs.add("OutgNotes");
+        }
+        if (
+          (midCommit?.jobUpserts || 0) > 0 ||
+          (midCommit?.jobDeletes || 0) > 0 ||
+          (midCommit?.expUpserts || 0) > 0 ||
+          (midCommit?.expDeletes || 0) > 0
+        ) {
+          if (preReloadDirtyBridgeTabs.size === 0) preReloadDirtyBridgeTabs.add("Confirmed");
+        }
       }
       try {
         const pullRes = await pullNativeAccountingDirectCosts(ctx, {
@@ -2726,6 +2887,11 @@ export async function runPureExpenseSequenceDirect(
             dca.setCell("F4", "YES");
             dca.setCell("G4", nowDate);
           }
+        } else {
+          const pullErrMsg = pullRes?.lastError || pullRes?.error || "Expenses download returned unsuccessful status.";
+          logs.push(`Error: Expenses Download - ${pullErrMsg}`);
+          hasExpErrors = true;
+          if (!firstError) firstError = `Error: Expenses Download - ${pullErrMsg}`;
         }
       } catch (pullErr) {
         logs.push(`Error: Expenses Download - ${pullErr.message}`);
@@ -2853,7 +3019,7 @@ export async function runPureExpenseSequenceDirect(
     try {
       await repo.commit({
         forceRecompute: hadPreReloadEntityMutations,
-        dirtyBridgeTabs: hadPreReloadOutgoingsMutation ? ["Outgoings"] : [],
+        dirtyBridgeTabs: [...preReloadDirtyBridgeTabs],
         comparisonDomains: ["dir"],
         masterConfigGridPatches: dryRun
           ? null

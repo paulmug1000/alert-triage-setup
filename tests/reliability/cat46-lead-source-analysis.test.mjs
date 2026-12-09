@@ -32,6 +32,10 @@ const {
   invalidateTenantKeyInfoCache,
 } = await import("../../services/tenantKeyInfoService.js");
 const { invalidateSheetContextCache } = await import("../../services/masterEngineService.js");
+import {
+  CLIENT_SETTINGS_SEARCH_INDEX,
+  searchClientSettings,
+} from "../../config/clientSettingsSearchIndex.js";
 const { getClientSettings, saveClientSettings } = await import("../../services/clientSettingsService.js");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
@@ -468,32 +472,7 @@ test("Cat46: admin-only setting persistence & security boundaries", async () => 
   });
   assert.equal(defaulted.portal_feature_flags.showLeadSourceAnalysis, "No");
 
-  // 2. Attempting to pass showLeadSourceAnalysis inside settings.pulse MUST NOT turn it on
-  await saveClientSettings({
-    clientName: fixture.clientName,
-    masterSheetId: fixture.masterSheetId,
-    clientSheetId: fixture.clientSheetId,
-    deferMasterRecompute: true,
-    settings: {
-      pulse: {
-        showStaffCostsRatio: "Yes",
-        showCashMenu: "Yes",
-        showBudget: "Yes",
-        showCashflowChart: "Yes",
-        showLast12MonthsChart: "Yes",
-        showTrendlines: "Yes",
-        showLeadSourceAnalysis: "Yes",
-      },
-    },
-  });
-  const { data: afterPulseSave } = await supabase
-    .from("tenant_key_info")
-    .select("portal_feature_flags")
-    .eq("client_id", fixture.clientId)
-    .single();
-  assert.notEqual(afterPulseSave.portal_feature_flags.showLeadSourceAnalysis, "Yes");
-
-  // 3. Passing showLeadSourceAnalysis inside admin-only settings.main persists it and reads back cleanly
+  // 2. Attempting to pass showLeadSourceAnalysis inside settings.main MUST NOT turn it on
   await saveClientSettings({
     clientName: fixture.clientName,
     masterSheetId: fixture.masterSheetId,
@@ -510,7 +489,59 @@ test("Cat46: admin-only setting persistence & security boundaries", async () => 
     .select("portal_feature_flags")
     .eq("client_id", fixture.clientId)
     .single();
-  assert.equal(afterMainSave.portal_feature_flags.showLeadSourceAnalysis, "Yes");
+  assert.notEqual(afterMainSave.portal_feature_flags.showLeadSourceAnalysis, "Yes");
+
+  // 3. Passing settings.pulse without showLeadSourceAnalysis preserves it as "No"
+  await saveClientSettings({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    clientSheetId: fixture.clientSheetId,
+    deferMasterRecompute: true,
+    settings: {
+      pulse: {
+        showStaffCostsRatio: "Yes",
+        showCashMenu: "No",
+        showBudget: "Yes",
+        showCashflowChart: "Yes",
+        showLast12MonthsChart: "Yes",
+        showTrendlines: "Yes",
+      },
+    },
+  });
+  const { data: afterPartialPulseSave } = await supabase
+    .from("tenant_key_info")
+    .select("portal_feature_flags")
+    .eq("client_id", fixture.clientId)
+    .single();
+  assert.notEqual(afterPartialPulseSave.portal_feature_flags.showLeadSourceAnalysis, "Yes");
+  assert.equal(afterPartialPulseSave.portal_feature_flags.showCashMenu, "No");
+  const readBackBeforeEnable = await getClientSettings({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    clientSheetId: fixture.clientSheetId,
+    bypassCache: true,
+  });
+  assert.equal(readBackBeforeEnable.pulse.showLeadSourceAnalysis, "No");
+
+  // 4. Passing showLeadSourceAnalysis inside admin-only settings.pulse persists it and reads back cleanly
+  await saveClientSettings({
+    clientName: fixture.clientName,
+    masterSheetId: fixture.masterSheetId,
+    clientSheetId: fixture.clientSheetId,
+    deferMasterRecompute: true,
+    settings: {
+      pulse: {
+        showLeadSourceAnalysis: "Yes",
+      },
+    },
+  });
+  const { data: afterPulseSave } = await supabase
+    .from("tenant_key_info")
+    .select("portal_feature_flags")
+    .eq("client_id", fixture.clientId)
+    .single();
+  assert.equal(afterPulseSave.portal_feature_flags.showLeadSourceAnalysis, "Yes");
+  assert.equal(afterPulseSave.portal_feature_flags.showCashMenu, "No");
 
   const readBack = await getClientSettings({
     clientName: fixture.clientName,
@@ -518,13 +549,45 @@ test("Cat46: admin-only setting persistence & security boundaries", async () => 
     clientSheetId: fixture.clientSheetId,
     bypassCache: true,
   });
-  assert.equal(readBack.main.showLeadSourceAnalysis, "Yes");
+  assert.equal(readBack.pulse.showLeadSourceAnalysis, "Yes");
+  assert.equal(readBack.main.showLeadSourceAnalysis, undefined);
 
-  // 4. API client-settings strips main on GET and POST for non-admins, and portal API gates on enabled
+  // 5. API client-settings strips main and pulse on GET and POST for non-admins
   const clientSettingsApiSrc = fs.readFileSync(path.join(ROOT, "pages/api/client-settings.js"), "utf8");
   assert.match(clientSettingsApiSrc, /delete\s+safeSettings\.main\b/);
+  assert.match(clientSettingsApiSrc, /delete\s+safeSettings\.pulse\b/);
   assert.match(clientSettingsApiSrc, /delete\s+settings\.main\b/);
+  assert.match(clientSettingsApiSrc, /delete\s+settings\.pulse\b/);
 
+  // 6. Search index places showLeadSourceAnalysis in pulse and marks all pulse entries adminOnly
+  const pulseIndexItems = CLIENT_SETTINGS_SEARCH_INDEX.filter((item) => item.section === "pulse");
+  assert.ok(pulseIndexItems.length >= 7);
+  assert.ok(pulseIndexItems.every((item) => item.adminOnly === true));
+  assert.equal(
+    CLIENT_SETTINGS_SEARCH_INDEX.some((item) => item.id === "setting-main-showLeadSourceAnalysis"),
+    false
+  );
+  assert.equal(
+    searchClientSettings("lead source", { isAdmin: false }).some((item) => item.section === "pulse"),
+    false
+  );
+  assert.equal(searchClientSettings("bookings pipeline analysis", { isAdmin: false }).length, 0);
+  assert.equal(searchClientSettings("cash menu", { isAdmin: false }).length, 0);
+  const adminMatches = searchClientSettings("lead source", { isAdmin: true });
+  assert.ok(
+    adminMatches.some(
+      (item) => item.id === "setting-pulse-showLeadSourceAnalysis" && item.section === "pulse"
+    )
+  );
+
+  // 7. ClientSettingsView marks pulse section adminOnly and renders toggle inside pulse section
+  const clientSettingsViewSrc = fs.readFileSync(path.join(ROOT, "components/ClientSettingsView.jsx"), "utf8");
+  assert.match(clientSettingsViewSrc, /\{\s*id:\s*"pulse",\s*label:\s*"Pulse portal",[^}]*adminOnly:\s*true\s*\}/);
+  assert.match(clientSettingsViewSrc, /effectiveIsAdmin\s*&&\s*activeSection\s*===\s*"pulse"/);
+  assert.match(clientSettingsViewSrc, /setting-pulse-showLeadSourceAnalysis/);
+  assert.doesNotMatch(clientSettingsViewSrc, /setting-main-showLeadSourceAnalysis/);
+
+  // 8. Portal API gates on enabled
   const portalEndpointSrc = fs.readFileSync(path.join(ROOT, "pages/api/portal/lead-source-analysis.js"), "utf8");
   assert.match(portalEndpointSrc, /resolveLiveSessionUser/);
   assert.match(portalEndpointSrc, /assertTrustedOrigin/);

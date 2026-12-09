@@ -211,6 +211,22 @@ function sanitizeCachedSettings_(parsed) {
       directCostsMode: rf === "Income" ? "Pass-through" : (dcm === "Pass-through" ? "Pass-through" : "Contractors"),
     };
   }
+  if (clone.pulse && typeof clone.pulse === "object") {
+    const fallbackLeadSource =
+      clone.pulse.showLeadSourceAnalysis !== undefined
+        ? clone.pulse.showLeadSourceAnalysis
+        : clone.main?.showLeadSourceAnalysis;
+    clone.pulse = {
+      ...clone.pulse,
+      showLeadSourceAnalysis:
+        String(fallbackLeadSource || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
+    };
+  }
+  if (clone.main && typeof clone.main === "object" && "showLeadSourceAnalysis" in clone.main) {
+    const nextMain = { ...clone.main };
+    delete nextMain.showLeadSourceAnalysis;
+    clone.main = nextMain;
+  }
   return clone;
 }
 
@@ -666,8 +682,6 @@ function buildSettingsObjectFromRelational_({
       primaryCurrency: String(effectiveTki?.primary_currency || "").trim(),
       externalSheetLinking:
         String(effectiveTki?.external_sheet_linking || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
-      showLeadSourceAnalysis:
-        String(pFlags.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
     },
     customisation: {
       revenueFocus: revFocus,
@@ -830,6 +844,8 @@ function buildSettingsObjectFromRelational_({
       showCashflowChart: String(pFlags.showCashflowChart || "Yes").trim(),
       showLast12MonthsChart: String(pFlags.showLast12MonthsChart || "Yes").trim(),
       showTrendlines: String(pFlags.showTrendlines || "Yes").trim(),
+      showLeadSourceAnalysis:
+        String(pFlags.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No",
     },
   };
 }
@@ -1331,8 +1347,6 @@ export async function getClientSettings({
       hoursPerWorkday: String(normalizeHoursPerWorkday_(keyA1F20[21]?.[1], 7.5)), // B22
       primaryCurrency: String(keyA1F20[16]?.[1] || "").trim(), // B17
       externalSheetLinking: String(keyA1F20[2]?.[8] || "No").trim().toLowerCase() === "yes" ? "Yes" : "No", // I3
-      showLeadSourceAnalysis:
-        String(pulseDbFlags?.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No"
     },
 
     // 2. CUSTOMISATION
@@ -1543,7 +1557,9 @@ export async function getClientSettings({
       showBudget: String(sheetPulseVals[2] || pulseDbFlags?.showBudget || "Yes").trim(),                   // B145
       showCashflowChart: String(sheetPulseVals[3] || pulseDbFlags?.showCashflowChart || "Yes").trim(),     // B146
       showLast12MonthsChart: String(sheetPulseVals[4] || pulseDbFlags?.showLast12MonthsChart || "Yes").trim(), // B147
-      showTrendlines: String(sheetPulseVals[5] || pulseDbFlags?.showTrendlines || "Yes").trim()            // B148
+      showTrendlines: String(sheetPulseVals[5] || pulseDbFlags?.showTrendlines || "Yes").trim(),           // B148
+      showLeadSourceAnalysis:
+        String(pulseDbFlags?.showLeadSourceAnalysis || "No").trim().toLowerCase() === "yes" ? "Yes" : "No"
     }
   };
 
@@ -2413,26 +2429,25 @@ async function saveClientSettingsRelational_({
     }
   }
 
-  // Merge Section 8: PULSE PORTAL FEATURE FLAGS (plus admin-only Main portal flags)
+  // Merge Section 8: PULSE PORTAL FEATURE FLAGS (Admin only)
   let portalFeatureFlags = tki.portal_feature_flags && typeof tki.portal_feature_flags === "object"
     ? { ...tki.portal_feature_flags }
     : {};
   if (settings.pulse) {
     portalFeatureFlags = {
       ...portalFeatureFlags,
-      showStaffCostsRatio: normToggle(settings.pulse.showStaffCostsRatio),
-      showCashMenu: normToggle(settings.pulse.showCashMenu),
-      showBudget: normToggle(settings.pulse.showBudget),
-      showCashflowChart: normToggle(settings.pulse.showCashflowChart),
-      showLast12MonthsChart: normToggle(settings.pulse.showLast12MonthsChart),
-      showTrendlines: normToggle(settings.pulse.showTrendlines),
-    };
-  }
-  if (settings.main?.showLeadSourceAnalysis !== undefined) {
-    portalFeatureFlags = {
-      ...portalFeatureFlags,
-      showLeadSourceAnalysis:
-        String(settings.main.showLeadSourceAnalysis ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
+      ...(settings.pulse.showStaffCostsRatio !== undefined ? { showStaffCostsRatio: normToggle(settings.pulse.showStaffCostsRatio) } : {}),
+      ...(settings.pulse.showCashMenu !== undefined ? { showCashMenu: normToggle(settings.pulse.showCashMenu) } : {}),
+      ...(settings.pulse.showBudget !== undefined ? { showBudget: normToggle(settings.pulse.showBudget) } : {}),
+      ...(settings.pulse.showCashflowChart !== undefined ? { showCashflowChart: normToggle(settings.pulse.showCashflowChart) } : {}),
+      ...(settings.pulse.showLast12MonthsChart !== undefined ? { showLast12MonthsChart: normToggle(settings.pulse.showLast12MonthsChart) } : {}),
+      ...(settings.pulse.showTrendlines !== undefined ? { showTrendlines: normToggle(settings.pulse.showTrendlines) } : {}),
+      ...(settings.pulse.showLeadSourceAnalysis !== undefined
+        ? {
+          showLeadSourceAnalysis:
+            String(settings.pulse.showLeadSourceAnalysis ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
+        }
+        : {}),
     };
   }
 
@@ -3369,25 +3384,40 @@ export async function saveClientSettings({
   if (settings.pulse) {
     const normToggle = (v) => (String(v ?? "").trim().toLowerCase() === "no" ? "No" : "Yes");
     updatedPulseFlags = {
-      showStaffCostsRatio: normToggle(settings.pulse.showStaffCostsRatio),
-      showCashMenu: normToggle(settings.pulse.showCashMenu),
-      showBudget: normToggle(settings.pulse.showBudget),
-      showCashflowChart: normToggle(settings.pulse.showCashflowChart),
-      showLast12MonthsChart: normToggle(settings.pulse.showLast12MonthsChart),
-      showTrendlines: normToggle(settings.pulse.showTrendlines),
+      ...(settings.pulse.showStaffCostsRatio !== undefined ? { showStaffCostsRatio: normToggle(settings.pulse.showStaffCostsRatio) } : {}),
+      ...(settings.pulse.showCashMenu !== undefined ? { showCashMenu: normToggle(settings.pulse.showCashMenu) } : {}),
+      ...(settings.pulse.showBudget !== undefined ? { showBudget: normToggle(settings.pulse.showBudget) } : {}),
+      ...(settings.pulse.showCashflowChart !== undefined ? { showCashflowChart: normToggle(settings.pulse.showCashflowChart) } : {}),
+      ...(settings.pulse.showLast12MonthsChart !== undefined ? { showLast12MonthsChart: normToggle(settings.pulse.showLast12MonthsChart) } : {}),
+      ...(settings.pulse.showTrendlines !== undefined ? { showTrendlines: normToggle(settings.pulse.showTrendlines) } : {}),
+      ...(settings.pulse.showLeadSourceAnalysis !== undefined
+        ? {
+          showLeadSourceAnalysis:
+            String(settings.pulse.showLeadSourceAnalysis ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
+        }
+        : {}),
     };
-    masterUpdates.push({
-      range: "KeyInfo!A142:B148",
-      values: [
-        ["Pulse portal settings", ""],
-        ["Show staff costs to revenue / income ratio?", updatedPulseFlags.showStaffCostsRatio],
-        ["Show cash menu?", updatedPulseFlags.showCashMenu],
-        ["Show budget functionality?", updatedPulseFlags.showBudget],
-        ["Show cashflow chart?", updatedPulseFlags.showCashflowChart],
-        ["Show last 12 months chart?", updatedPulseFlags.showLast12MonthsChart],
-        ["Show trendlines?", updatedPulseFlags.showTrendlines],
-      ],
-    });
+    const hasSheetPulseToggleUpdate =
+      settings.pulse.showStaffCostsRatio !== undefined ||
+      settings.pulse.showCashMenu !== undefined ||
+      settings.pulse.showBudget !== undefined ||
+      settings.pulse.showCashflowChart !== undefined ||
+      settings.pulse.showLast12MonthsChart !== undefined ||
+      settings.pulse.showTrendlines !== undefined;
+    if (hasSheetPulseToggleUpdate) {
+      masterUpdates.push({
+        range: "KeyInfo!A142:B148",
+        values: [
+          ["Pulse portal settings", ""],
+          ["Show staff costs to revenue / income ratio?", updatedPulseFlags.showStaffCostsRatio ?? normToggle(settings.pulse.showStaffCostsRatio)],
+          ["Show cash menu?", updatedPulseFlags.showCashMenu ?? normToggle(settings.pulse.showCashMenu)],
+          ["Show budget functionality?", updatedPulseFlags.showBudget ?? normToggle(settings.pulse.showBudget)],
+          ["Show cashflow chart?", updatedPulseFlags.showCashflowChart ?? normToggle(settings.pulse.showCashflowChart)],
+          ["Show last 12 months chart?", updatedPulseFlags.showLast12MonthsChart ?? normToggle(settings.pulse.showLast12MonthsChart)],
+          ["Show trendlines?", updatedPulseFlags.showTrendlines ?? normToggle(settings.pulse.showTrendlines)],
+        ],
+      });
+    }
   }
 
   // Execute Master batchUpdate
@@ -3411,9 +3441,9 @@ export async function saveClientSettings({
     settings.automation?.invoices?.stalePushDays !== undefined ||
     settings.automation?.invoices?.autoMatchDrafts !== undefined ||
     settings.automation?.expenses?.stalePushDays !== undefined;
-  const hasLeadSourceAnalysisUpdate = settings.main?.showLeadSourceAnalysis !== undefined;
+  const hasPulseFlagUpdates = Boolean(updatedPulseFlags && Object.keys(updatedPulseFlags).length > 0);
 
-  if (updatedPulseFlags || hasStalePushUpdates || hasLeadSourceAnalysisUpdate) {
+  if (hasPulseFlagUpdates || hasStalePushUpdates) {
     postMasterOps.push((async () => {
       try {
         const sb = getSupabaseAdmin();
@@ -3427,19 +3457,13 @@ export async function saveClientSettings({
             throw new Error(`Failed to load tenant_key_info settings for ${clientName}: ${existingTkiErr.message}`);
           }
           const tkiPatch = {};
-          if (updatedPulseFlags || hasLeadSourceAnalysisUpdate) {
+          if (hasPulseFlagUpdates) {
             const existingFlags = existingTki?.portal_feature_flags && typeof existingTki.portal_feature_flags === "object"
               ? existingTki.portal_feature_flags
               : {};
             tkiPatch.portal_feature_flags = {
               ...existingFlags,
-              ...(updatedPulseFlags || {}),
-              ...(hasLeadSourceAnalysisUpdate
-                ? {
-                  showLeadSourceAnalysis:
-                    String(settings.main.showLeadSourceAnalysis ?? "").trim().toLowerCase() === "yes" ? "Yes" : "No",
-                }
-                : {}),
+              ...updatedPulseFlags,
             };
           }
           if (hasStalePushUpdates) {

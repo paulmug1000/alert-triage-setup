@@ -280,16 +280,6 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     adminOnly: true,
   },
   {
-    id: "setting-main-showLeadSourceAnalysis",
-    section: "main",
-    sectionLabel: "Main",
-    group: "Reporting & customisation",
-    label: "Lead source, bookings and pipeline analysis",
-    keywords: "lead source bookings pipeline analysis management report charts",
-    cellRef: "",
-    adminOnly: true,
-  },
-  {
     id: "setting-main-accountingTool",
     section: "main",
     sectionLabel: "Main",
@@ -718,7 +708,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     adminOnly: true,
   },
 
-  // ── 7. PULSE PORTAL ─────────────────────────────────────────────────────────
+  // ── 7. PULSE PORTAL (ADMIN ONLY) ────────────────────────────────────────────
   {
     id: "setting-pulse-showStaffCostsRatio",
     section: "pulse",
@@ -727,7 +717,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     label: "Show staff costs to revenue / income ratio?",
     keywords: "staff costs ratio portal feature card",
     cellRef: "KeyInfo!B143",
-    adminOnly: false,
+    adminOnly: true,
   },
   {
     id: "setting-pulse-showCashMenu",
@@ -737,7 +727,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     label: "Show cash menu?",
     keywords: "cash menu navigation forecast portal feature",
     cellRef: "KeyInfo!B144",
-    adminOnly: false,
+    adminOnly: true,
   },
   {
     id: "setting-pulse-showBudget",
@@ -747,7 +737,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     label: "Show budget functionality?",
     keywords: "budget functionality variance portal feature",
     cellRef: "KeyInfo!B145",
-    adminOnly: false,
+    adminOnly: true,
   },
   {
     id: "setting-pulse-showCashflowChart",
@@ -757,7 +747,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     label: "Show cashflow chart?",
     keywords: "cashflow chart graph portal feature",
     cellRef: "KeyInfo!B146",
-    adminOnly: false,
+    adminOnly: true,
   },
   {
     id: "setting-pulse-showLast12MonthsChart",
@@ -767,7 +757,7 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     label: "Show 'last 12 months' chart?",
     keywords: "last 12 months chart historical trajectory portal feature",
     cellRef: "KeyInfo!B147",
-    adminOnly: false,
+    adminOnly: true,
   },
   {
     id: "setting-pulse-showTrendlines",
@@ -777,7 +767,17 @@ export const CLIENT_SETTINGS_SEARCH_INDEX = [
     label: "Show trendlines?",
     keywords: "trendlines regression charts portal feature",
     cellRef: "KeyInfo!B148",
-    adminOnly: false,
+    adminOnly: true,
+  },
+  {
+    id: "setting-pulse-showLeadSourceAnalysis",
+    section: "pulse",
+    sectionLabel: "Pulse portal",
+    group: "Portal features",
+    label: "Lead source, bookings and pipeline analysis",
+    keywords: "lead source bookings pipeline analysis management report charts portal feature",
+    cellRef: "",
+    adminOnly: true,
   },
 ];
 

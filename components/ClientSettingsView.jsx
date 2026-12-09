@@ -18,7 +18,7 @@ const SECTIONS = [
   { id: "crm", label: "CRM", icon: "👥" },
   { id: "jobs", label: "Jobs", icon: "📁" },
   { id: "automation", label: "Automations", icon: "⚡", adminOnly: true },
-  { id: "pulse", label: "Pulse portal", icon: "📱" }
+  { id: "pulse", label: "Pulse portal", icon: "📱", adminOnly: true }
 ];
 
 // Exact options matching Google Sheets data validation
@@ -3803,27 +3803,6 @@ export default function ClientSettingsView({
                           </div>
                         </>
                       )}
-
-                      <div data-setting-id="setting-main-showLeadSourceAnalysis" style={settingHighlightStyle("setting-main-showLeadSourceAnalysis")}>
-                        <label style={{ fontSize: "12px", fontWeight: "600", color: "#334155", display: "block", marginBottom: "4px" }}>
-                          Lead source, bookings and pipeline analysis
-                        </label>
-                        <select
-                          value={settings.main?.showLeadSourceAnalysis || "No"}
-                          onChange={(e) => updateSettingsField(prev => ({
-                            ...prev,
-                            main: { ...prev.main, showLeadSourceAnalysis: e.target.value }
-                          }))}
-                          style={{ width: "100%", padding: "8px 12px", borderRadius: "6px", border: "1px solid #CBD5E1", fontSize: "13px", boxSizing: "border-box" }}
-                        >
-                          {YES_NO_OPTIONS.map(opt => (
-                            <option key={opt} value={opt}>{opt}</option>
-                          ))}
-                        </select>
-                        <div style={{ fontSize: "11px", color: "#64748B", marginTop: "4px" }}>
-                          Shows the Bookings &amp; pipeline analysis screen in Pulse.
-                        </div>
-                      </div>
                     </div>
                   </div>
 
@@ -6725,8 +6704,8 @@ export default function ClientSettingsView({
                 />
               )}
 
-              {/* ── 7. PULSE (KEYINFO PORTAL SETTINGS) ──────────────────────── */}
-              {activeSection === "pulse" && (
+              {/* ── 7. PULSE (ADMIN ONLY - KEYINFO PORTAL SETTINGS) ─────────── */}
+              {effectiveIsAdmin && activeSection === "pulse" && (
                 <div>
                   <div style={{ marginBottom: "20px", borderBottom: "1px solid #F1F5F9", paddingBottom: "12px" }}>
                     <h3 style={{ margin: "0 0 4px", fontSize: "18px", fontWeight: "700", color: "#0F172A" }}>Pulse portal features</h3>
@@ -6788,6 +6767,15 @@ export default function ClientSettingsView({
                       "Plots trendline regressions across monthly performance charts.",
                       "KeyInfo!B148",
                       "setting-pulse-showTrendlines"
+                    )}
+
+                    {renderToggle(
+                      "Lead source, bookings and pipeline analysis",
+                      settings.pulse?.showLeadSourceAnalysis === "Yes",
+                      (v) => updateSettingsField(prev => ({ ...prev, pulse: { ...prev.pulse, showLeadSourceAnalysis: v ? "Yes" : "No" } })),
+                      "Shows the bookings & pipeline analysis screen in Pulse.",
+                      null,
+                      "setting-pulse-showLeadSourceAnalysis"
                     )}
                   </div>
                 </div>

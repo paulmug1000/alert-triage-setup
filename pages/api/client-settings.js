@@ -127,6 +127,7 @@ export default async function handler(req, res) {
         const safeSettings = { ...data };
         delete safeSettings.main;
         delete safeSettings.automation;
+        delete safeSettings.pulse;
         if (safeSettings.accounting && typeof safeSettings.accounting === "object") {
           const safeAccounting = { ...safeSettings.accounting };
           delete safeAccounting.expenseStatusMapping;
@@ -190,6 +191,7 @@ export default async function handler(req, res) {
     if (!sessionUser.isAdmin && settings) {
       delete settings.main;
       delete settings.automation;
+      delete settings.pulse;
       if (settings.accounting) {
         delete settings.accounting.expenseStatusMapping;
       }

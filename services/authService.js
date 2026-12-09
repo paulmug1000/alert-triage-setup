@@ -6,6 +6,7 @@ import { getAllUsers, getUserByEmail, updateUserLastLogin, getCanonicalAcSheetId
 import { unwrapRequestSheetIds, installSheetIdBoundary } from "./sheetTokenService.js";
 import { logPmaActivity } from "./pmaLogger.js";
 import { logPulseActivity } from "./pulseLogger.js";
+import { installApi500TelemetryHook } from "./apiErrorTelemetryService.js";
 
 const OTP_EXPIRY_SECS = 600; // 10 minutes
 const COOLDOWN_SECS = 60; // 60 seconds
@@ -917,12 +918,14 @@ export function getSessionUser(req, res = null) {
   if (Object.prototype.hasOwnProperty.call(req, "_liveSessionUser")) {
     const cached = req._liveSessionUser;
     if (cached) {
+      installApi500TelemetryHook(req, activeRes, cached);
       installSheetIdBoundary(req, activeRes, cached);
       return cached;
     }
     return null;
   }
 
+  installApi500TelemetryHook(req, activeRes);
   installSheetIdBoundary(req, activeRes);
 
   const token = extractRawSessionToken(req);
@@ -954,6 +957,7 @@ export function getSessionUser(req, res = null) {
       _rawTokenHash: { value: rawTokenHash, enumerable: false },
     });
 
+    installApi500TelemetryHook(req, activeRes, userObj);
     installSheetIdBoundary(req, activeRes, userObj);
     return userObj;
   } catch (err) {
@@ -1080,6 +1084,7 @@ export async function resolveLiveSessionUser(req, res = null, { sheets = null, b
     if (activeRes && typeof activeRes.setHeader === "function" && !activeRes.headersSent) {
       activeRes.setHeader("Cache-Control", "private, no-store, no-cache, must-revalidate");
     }
+    installApi500TelemetryHook(req, activeRes, refreshed);
     installSheetIdBoundary(req, activeRes, refreshed);
     return refreshed;
   } catch (err) {

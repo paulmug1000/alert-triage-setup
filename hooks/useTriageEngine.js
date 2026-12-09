@@ -44,6 +44,7 @@ export function useTriageEngine({
   const [refreshStatus, setRefreshStatus] = useState("");
   const [systemHealth, setSystemHealth] = useState(null);
   const [checkingSystemHealth, setCheckingSystemHealth] = useState(false);
+  const [clearingApi500Errors, setClearingApi500Errors] = useState(false);
   const latestSystemHealthReqIdRef = useRef(0);
   const isAdminUser = Boolean(user && !user.isReadOnly && (user.isAdmin || user.role === "Admin"));
 
@@ -1471,6 +1472,28 @@ export function useTriageEngine({
     return null;
   }, [isAdminUser]);
 
+  const clearApi500Errors = useCallback(async () => {
+    if (!isAdminUser) return null;
+    try {
+      setClearingApi500Errors(true);
+      const res = await fetch("/api/triage", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "clear_api_500_errors" }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.success && data.systemHealth && isMountedRef.current) {
+        setSystemHealth(data.systemHealth);
+        return data.systemHealth;
+      }
+    } catch (err) {
+      console.warn("Failed to clear API 500 alerts:", err.message);
+    } finally {
+      if (isMountedRef.current) setClearingApi500Errors(false);
+    }
+    return null;
+  }, [isAdminUser]);
+
   useEffect(() => {
     if (!isAdminUser) return undefined;
     const timer = setInterval(() => {
@@ -1494,6 +1517,7 @@ export function useTriageEngine({
   return {
     sessionId, setSessionId, totalAlerts, setTotalAlerts, noActionCount, setNoActionCount,
     systemHealth, setSystemHealth, checkingSystemHealth, refreshSystemHealth,
+    clearingApi500Errors, clearApi500Errors,
     acknowledgedNoAction, setAcknowledgedNoAction, triageComplete, setTriageComplete,
     claudeAnalysis, setClaudeAnalysis, isAnalyzing, setIsAnalyzing, refreshStatus, setRefreshStatus,
     clientsWithFlags, setClientsWithFlags, selectedClient, setSelectedClient, clientAlerts, setClientAlerts,

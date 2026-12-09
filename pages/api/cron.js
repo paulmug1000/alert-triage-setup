@@ -23,6 +23,7 @@ import { checkAndNotifySystemHealth, collectAndPersistSystemIntegrityTelemetry }
 import { collectAndPersistPhase9BurnInTelemetry, PHASE9_BURNIN_TELEMETRY_KEY } from "../../services/phase9BurnInWatchdogService";
 import { syncAllExternalSheetLinks } from "../../services/externalSheetLinksService";
 import { getGlobalExecutionControls } from "../../services/globalExecutionControlsService";
+import { installApi500TelemetryHook } from "../../services/apiErrorTelemetryService";
 
 export const config = {
   maxDuration: 300,
@@ -43,6 +44,7 @@ const EXTERNAL_SHEET_LINKS_CRON_LAST_KEY = "pulse:cron:external_sheet_links_last
 const EXTERNAL_SHEET_LINKS_INFLIGHT_KEY = "pulse:cron:external_sheet_links_inflight";
 
 export default async function handler(req, res) {
+  installApi500TelemetryHook(req, res);
   if (req.method !== "POST" && req.method !== "GET") {
     return res.status(405).json({ error: "Method not allowed" });
   }

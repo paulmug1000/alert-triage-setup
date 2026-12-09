@@ -1493,6 +1493,8 @@ function TriageSystemContent({
           systemHealth={isAdmin ? triageEngine.systemHealth : null}
           checkingSystemHealth={triageEngine.checkingSystemHealth}
           onRecheckSystemHealth={() => triageEngine.refreshSystemHealth(true)}
+          clearingApi500Errors={triageEngine.clearingApi500Errors}
+          onClearApi500Errors={isAdmin ? triageEngine.clearApi500Errors : undefined}
           onTriggerAlertRefresh={() => triageEngine.refreshTriage(true)}
           executionControls={isAdmin ? executionControls : null}
           savingExecutionControl={isAdmin ? savingExecutionControl : null}

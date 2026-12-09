@@ -2,8 +2,10 @@ import crypto from "crypto";
 import { createSignedOAuthState, getTrustedClientIp, checkRateLimit } from "../../../../services/authService";
 import { resolveCanonicalOAuthHost } from "../../../../utils/helpers";
 import { sanitizeAuthReturnTo } from "../../../../utils/portalUrlState";
+import { installApi500TelemetryHook } from "../../../../services/apiErrorTelemetryService";
 
 export default async function handler(req, res) {
+  installApi500TelemetryHook(req, res);
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   const rl = await checkRateLimit("oauth-init", getTrustedClientIp(req), 30, 60);
   if (!rl.allowed) {

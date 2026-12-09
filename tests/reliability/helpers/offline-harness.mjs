@@ -21,6 +21,7 @@ export function getBlockedFetchCalls() {
 export function createInMemoryRedis({ isOpen = true } = {}) {
   const store = new Map();
   const sets = new Map();
+  const lists = new Map();
   const listeners = new Map();
   const opLog = [];
 
@@ -70,6 +71,7 @@ export function createInMemoryRedis({ isOpen = true } = {}) {
       for (const k of keys) {
         if (store.delete(k)) deleted++;
         if (sets.delete(k)) deleted++;
+        if (lists.delete(k)) deleted++;
       }
       return deleted;
     },
@@ -82,7 +84,48 @@ export function createInMemoryRedis({ isOpen = true } = {}) {
     },
     async expire(key, _secs) {
       opLog.push({ op: "expire", key, isOpen: client.isOpen });
-      return store.has(key) || sets.has(key) ? 1 : 0;
+      return store.has(key) || sets.has(key) || lists.has(key) ? 1 : 0;
+    },
+    async lPush(key, value) {
+      opLog.push({ op: "lPush", key, isOpen: client.isOpen });
+      if (!client.isOpen) throw new Error("Redis client is closed");
+      if (!lists.has(key)) lists.set(key, []);
+      const arr = lists.get(key);
+      const vals = Array.isArray(value) ? value : [value];
+      for (const v of vals) {
+        arr.unshift(String(v));
+      }
+      return arr.length;
+    },
+    async lTrim(key, start, stop) {
+      opLog.push({ op: "lTrim", key, start, stop, isOpen: client.isOpen });
+      if (!client.isOpen) throw new Error("Redis client is closed");
+      const arr = lists.get(key);
+      if (!arr) return "OK";
+      const len = arr.length;
+      let s = start < 0 ? len + start : start;
+      let e = stop < 0 ? len + stop : stop;
+      if (s < 0) s = 0;
+      if (e >= len) e = len - 1;
+      if (s > e || s >= len) {
+        lists.set(key, []);
+      } else {
+        lists.set(key, arr.slice(s, e + 1));
+      }
+      return "OK";
+    },
+    async lRange(key, start, stop) {
+      opLog.push({ op: "lRange", key, start, stop, isOpen: client.isOpen });
+      if (!client.isOpen) return [];
+      const arr = lists.get(key) || [];
+      const len = arr.length;
+      if (len === 0) return [];
+      let s = start < 0 ? len + start : start;
+      let e = stop < 0 ? len + stop : stop;
+      if (s < 0) s = 0;
+      if (e >= len) e = len - 1;
+      if (s > e || s >= len) return [];
+      return arr.slice(s, e + 1);
     },
     async sAdd(key, members) {
       opLog.push({ op: "sAdd", key, members, isOpen: client.isOpen });
@@ -134,6 +177,9 @@ export function createInMemoryRedis({ isOpen = true } = {}) {
       for (const k of sets.keys()) {
         if (regex.test(k) && !keys.includes(k)) keys.push(k);
       }
+      for (const k of lists.keys()) {
+        if (regex.test(k) && !keys.includes(k)) keys.push(k);
+      }
       return { cursor: 0, keys };
     },
     async keys(pattern = "*") {
@@ -145,10 +191,12 @@ export function createInMemoryRedis({ isOpen = true } = {}) {
     },
     __store: store,
     __sets: sets,
+    __lists: lists,
     __opLog: opLog,
     __reset({ isOpen: nextOpen = true } = {}) {
       store.clear();
       sets.clear();
+      lists.clear();
       opLog.length = 0;
       client.isOpen = nextOpen;
       client.isReady = nextOpen;

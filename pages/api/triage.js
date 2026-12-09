@@ -101,7 +101,8 @@ import {
   handleRehashIgnoredAlerts, PRECOMPUTED_KEY,
   getTriageRefreshStatus, setTriageRefreshStatus, runBackgroundTriageRefresh, getBaseUrlFromReq
 } from "../../services/triageEngine";
-import { getSystemHealthSummary, checkAndNotifySystemHealth } from "../../services/systemHealthWatchdog";
+import { getSystemHealthSummary, checkAndNotifySystemHealth, invalidateSystemHealthCache } from "../../services/systemHealthWatchdog";
+import { installApi500TelemetryHook, clearApi500Telemetry } from "../../services/apiErrorTelemetryService";
 import { getClientViewData, handleUpdateViewCell, handleSpreadViewRow, handleUpdateCellNote } from "../../services/viewsService";
 import {
   getCashflowReconData,
@@ -251,6 +252,8 @@ export default async function handler(req, res) {
     res.status(200).end();
     return;
   }
+
+  installApi500TelemetryHook(req, res);
 
   const requestAction = req.method === "GET" ? req.query?.action : req.body?.action;
   const BACKGROUND_POOL_ACTIONS = new Set([
@@ -497,6 +500,7 @@ export default async function handler(req, res) {
       "get_alerts",
       "get_precomputed",
       "get_system_health",
+      "clear_api_500_errors",
       "get_reporting_allowlists",
     ]);
 
@@ -698,7 +702,8 @@ export default async function handler(req, res) {
         "tidy_up_retainers",
         "eom_load_bank_accounts",
         "get_ignored_alerts",
-        "unignore_alert"
+        "unignore_alert",
+        "clear_api_500_errors"
       ]);
       if (ADMIN_ONLY_TRIAGE_ACTIONS.has(action) && !sessionUser.isAdmin) {
         return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required for this action." });
@@ -2027,6 +2032,20 @@ export default async function handler(req, res) {
         bypassCache: Boolean(req.body?.bustCache === true || req.query?.bustCache === "true"),
       });
       return res.status(200).json({ success: true, systemHealth });
+    } else if (action === "clear_api_500_errors") {
+      if (!isCronAuthorized && (!sessionUser || sessionUser.isReadOnly || !(sessionUser.isAdmin || sessionUser.role === "Admin"))) {
+        return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });
+      }
+      const cleared = await clearApi500Telemetry();
+      invalidateSystemHealthCache();
+      const systemHealth = await getSystemHealthSummary({ bypassCache: true });
+      logPmaActivity({
+        user: sessionUser?.email || "System",
+        action: "Clear API 500 alerts",
+        summary: "Cleared API 500 error watchdog alerts",
+        details: { clearedAt: cleared.clearedAt },
+      }).catch(() => { });
+      return res.status(200).json({ success: true, clearedAt: cleared.clearedAt, systemHealth });
     } else if (action === "run_health_watchdog") {
       if (!isCronAuthorized && (!sessionUser || sessionUser.isReadOnly || !(sessionUser.isAdmin || sessionUser.role === "Admin"))) {
         return res.status(403).json({ success: false, error: "Forbidden: Admin privileges required" });

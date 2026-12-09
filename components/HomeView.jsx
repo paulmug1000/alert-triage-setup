@@ -91,6 +91,8 @@ export default function HomeView({
   systemHealth = null,
   checkingSystemHealth = false,
   onRecheckSystemHealth,
+  clearingApi500Errors = false,
+  onClearApi500Errors,
   onTriggerAlertRefresh,
   executionControls = null,
   savingExecutionControl = null,
@@ -288,7 +290,7 @@ export default function HomeView({
                     : `${adminSystemIssues.length} system health issues need attention`}
                 </h2>
                 <p style={{ margin: "2px 0 0 0", fontSize: "12.5px", color: "#7F1D1D" }}>
-                  Automated background checks detected a pipeline interruption or overdue task.
+                  Automated system checks detected a pipeline interruption, overdue task, or server error.
                 </p>
               </div>
             </div>
@@ -373,10 +375,32 @@ export default function HomeView({
                   >
                     {isCritical ? "Critical" : "Warning"}
                   </span>
-                  <div style={{ fontSize: "13px", lineHeight: "1.45", color: "#1E293B" }}>
+                  <div style={{ fontSize: "13px", lineHeight: "1.45", color: "#1E293B", flex: 1, minWidth: 0 }}>
                     <div style={{ fontWeight: "700", color: "#0F172A" }}>{iss.title}</div>
                     <div style={{ color: "#475569", marginTop: "2px" }}>{iss.detail}</div>
                   </div>
+                  {iss.id === "api_500_errors" && typeof onClearApi500Errors === "function" && (
+                    <button
+                      type="button"
+                      className="triage-btn"
+                      disabled={clearingApi500Errors}
+                      onClick={() => onClearApi500Errors()}
+                      style={{
+                        background: "#FFFFFF",
+                        color: "#991B1B",
+                        border: "1px solid #FCA5A5",
+                        borderRadius: "6px",
+                        padding: "5px 10px",
+                        fontSize: "12px",
+                        fontWeight: "600",
+                        cursor: clearingApi500Errors ? "wait" : "pointer",
+                        whiteSpace: "nowrap",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {clearingApi500Errors ? "Clearing..." : "Clear"}
+                    </button>
+                  )}
                 </div>
               );
             })}

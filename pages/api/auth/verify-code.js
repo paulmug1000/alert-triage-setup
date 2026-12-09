@@ -3,8 +3,10 @@ import { getClientSetupStatusForPortal } from "../../../services/setupService";
 import { redisClient } from "../../../services/redisClient";
 import { installSheetIdBoundary, maskResponseSheetIdsForUser } from "../../../services/userPermissions";
 import { assertTrustedOrigin } from "../../../utils/helpers";
+import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService";
 
 export default async function handler(req, res) {
+  installApi500TelemetryHook(req, res);
   if (req.method !== "POST") {
     return res.status(405).json({ success: false, error: "Method not allowed" });
   }

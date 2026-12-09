@@ -1,7 +1,9 @@
 import { sendOtp, getTrustedClientIp } from "../../../services/authService";
 import { assertTrustedOrigin } from "../../../utils/helpers";
+import { installApi500TelemetryHook } from "../../../services/apiErrorTelemetryService";
 
 export default async function handler(req, res) {
+  installApi500TelemetryHook(req, res);
   if (req.method !== "POST") {
     return res.status(405).json({ success: false, error: "Method not allowed" });
   }

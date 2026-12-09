@@ -84,6 +84,7 @@ const SERVER_ONLY_IMPORTS = [
   "pureExpenseAutomatorService",
   "pureCrmAutomatorService",
   "plQuarantineService",
+  "apiErrorTelemetryService",
 ];
 
 const STAGE3_AUTOMATOR_FORBIDDEN_TOKENS = [
@@ -1015,6 +1016,7 @@ export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
   "services/portalDataService.js",
   "services/metricSeriesService.js",
   "services/systemHealthWatchdog.js",
+  "services/apiErrorTelemetryService.js",
   "services/nativeAccountingPullService.js",
   "services/budgetPmaService.js",
   "services/masterEngineCore.js",

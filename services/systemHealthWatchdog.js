@@ -10,6 +10,8 @@
  *   4. Scheduled `pg_cron` webhook heartbeat (`<= 75m`)
  *   5. Hourly parity monitor freshness (`<= 180m`)
  *   6. Daily 05:00 UK digest & daily Supabase snapshot completion
+ *   7-17. Data integrity, circuit breakers, Stage 5 DAG, bridge capacity
+ *   18. Interactive & backend API HTTP 5xx server error ring buffer (`<= 2h`)
  *
  * Emails `paul@gothrive.uk` (or `DAILY_ALERTS_RECIPIENT`) on new or resolved
  * incidents with incident deduplication in `system_config`, and exposes fast
@@ -35,6 +37,7 @@ import {
   normalizeGlobalExecutionControls,
 } from "./globalExecutionControlsService.js";
 import { buildJobContentSignature } from "./crmWriteCircuitBreaker.js";
+import { readApi500TelemetryState, evaluateApi500Events_ } from "./apiErrorTelemetryService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/systemHealthWatchdog.js must never run in browser code.");
@@ -1682,7 +1685,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
   const sb = getSupabaseAdmin();
   await ensureRedisConnected().catch(() => { });
 
-  const [preRawRes, statusRawRes, sysCfgRes, clientsRes, setupRes, schedRes, masterCfgRes, execLogRes] = await Promise.all([
+  const [preRawRes, statusRawRes, sysCfgRes, clientsRes, setupRes, schedRes, masterCfgRes, execLogRes, api500State] = await Promise.all([
     redisClient?.isOpen ? redisClient.get(PRECOMPUTED_KEY).catch(() => null) : Promise.resolve(null),
     redisClient?.isOpen ? redisClient.get(PMA_TRIAGE_REFRESH_STATUS_KEY).catch(() => null) : Promise.resolve(null),
     sb
@@ -1718,6 +1721,7 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
         .order("executed_at", { ascending: false })
         .limit(200)
       : Promise.resolve({ data: [] }),
+    readApi500TelemetryState().catch(() => ({ events: [], ackedAtMs: 0 })),
   ]);
 
   const sysMap = new Map();
@@ -2369,6 +2373,16 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     });
   }
 
+  // 18. Recent interactive & backend API HTTP 5xx server errors (2h rolling window)
+  const api500Issue = evaluateApi500Events_({
+    events: api500State?.events || [],
+    now,
+    ackedAtMs: api500State?.ackedAtMs || 0,
+  });
+  if (api500Issue) {
+    issues.push(api500Issue);
+  }
+
   const summary = {
     healthy: issues.length === 0,
     checkedAt: new Date(now).toISOString(),
@@ -2378,6 +2392,8 @@ export async function getSystemHealthSummary({ bypassCache = false } = {}) {
     integrityCheckedAt: integrityTelemetry?.checkedAt || null,
     integrityStale: !integrityTelemetry || integrityAgeMs > INTEGRITY_TELEMETRY_MAX_AGE_MS,
     phase9BurnInCheckedAt: burnInTelemetry?.checkedAt || null,
+    api500Count: api500Issue ? api500Issue.totalCount : 0,
+    api500LatestAt: api500Issue ? api500Issue.latestAt : null,
     globalControls,
     issues: issues.map(({ id, severity, title, detail, immediateEmail, needsEmail }) => ({
       id,

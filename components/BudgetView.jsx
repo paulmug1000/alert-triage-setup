@@ -1803,6 +1803,7 @@ export default function BudgetView({
           clientName: selectedClient.clientName,
           clientId: getClientId(selectedClient),
           sheetRow: deleteEmpPrompt.sheetRow,
+          ...(deleteEmpPrompt.budgetItemUuid ? { budgetItemUuid: deleteEmpPrompt.budgetItemUuid } : {}),
         }),
       });
       const data = await res.json();
@@ -3008,6 +3009,7 @@ export default function BudgetView({
                         </tr>
                       )}
                       {filteredSalaryRows.map(({ sheetRow, row, hasContent }) => {
+                        const rowMeta = budgetData?.budgetItemMetaByRow?.[sheetRow] || budgetData?.budgetItemMetaByRow?.[String(sheetRow)] || null;
                         const name = row[0]?.v || "";
                         const equivRaw = row[1]?.v ?? "";
                         const equivDisplay =
@@ -3210,7 +3212,13 @@ export default function BudgetView({
                                 <button
                                   type="button"
                                   title={`Remove ${name || "employee"}`}
-                                  onClick={() => setDeleteEmpPrompt({ sheetRow, name: name || "Employee" })}
+                                  onClick={() =>
+                                    setDeleteEmpPrompt({
+                                      sheetRow,
+                                      budgetItemUuid: rowMeta?.id || null,
+                                      name: name || "Employee",
+                                    })
+                                  }
                                   style={{
                                     background: "none",
                                     border: "none",

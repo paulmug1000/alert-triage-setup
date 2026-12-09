@@ -16,7 +16,6 @@
 
 import crypto from "crypto";
 import { redisClient, ensureRedisConnected } from "./redisClient.js";
-import { getSheetsClient } from "./sheetsClient.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { resolveClientNameBySheetId } from "./userPermissions.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
@@ -756,11 +755,10 @@ export async function getIntegrationTokens(arg1, arg2, arg3) {
       if (redisKey) setVaultL1_(sheetIndexKey, redisKey);
     }
 
-    // Fallback: If sheet index is missing in Redis, resolve clientName from AutoUpdates
+    // Fallback: If sheet index is missing in Redis, resolve clientName from Supabase directory
     if (!redisKey) {
       try {
-        const sheets = await getSheetsClient();
-        const resolvedName = await resolveClientNameBySheetId(sheets, masterSheetId);
+        const resolvedName = await resolveClientNameBySheetId(null, masterSheetId);
         if (resolvedName) {
           const fallbackKey = getVaultRedisKey(resolvedName, cleanTool);
           const rawCheck = (bypassL1 ? null : getVaultL1_(fallbackKey)) || await redisClient.get(fallbackKey);
@@ -1029,11 +1027,10 @@ export async function getIntegrationStatus({ clientKey, masterSheetId, tool }) {
     const sheetIndexKey = getSheetIndexRedisKey(cleanMasterId, cleanTool);
     redisKey = await redisClient.get(sheetIndexKey);
 
-    // Fallback: If sheet index is missing in Redis, resolve clientName from AutoUpdates
+    // Fallback: If sheet index is missing in Redis, resolve clientName from Supabase directory
     if (!redisKey) {
       try {
-        const sheets = await getSheetsClient();
-        const resolvedName = await resolveClientNameBySheetId(sheets, cleanMasterId);
+        const resolvedName = await resolveClientNameBySheetId(null, cleanMasterId);
         if (resolvedName) {
           const fallbackKey = getVaultRedisKey(resolvedName, cleanTool);
           const rawCheck = await redisClient.get(fallbackKey);

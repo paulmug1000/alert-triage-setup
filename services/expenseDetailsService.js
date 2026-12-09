@@ -14,7 +14,7 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { extractSheetIdFromUrl } from "./sheetsClient.js";
+import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { resolveSupabaseSheetContext } from "./masterEngineService.js";
 import { get2TierCache, set2TierCache } from "./cacheService.js";
 import {

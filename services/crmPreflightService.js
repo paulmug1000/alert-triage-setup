@@ -9,7 +9,7 @@
 
 import crypto from "crypto";
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
-import { extractSheetIdFromUrl } from "./sheetsClient.js";
+import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { assertSafeGraphId } from "./excelIntegrationService.js";
 
 const PREFLIGHT_TIMEOUT_MS = 8000;

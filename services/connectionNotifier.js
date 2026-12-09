@@ -8,7 +8,6 @@
  */
 
 import nodemailer from "nodemailer";
-import { getSheetsClient } from "./sheetsClient.js";
 import { getAllUsers, matchesClientName, DEFAULT_AC_SHEET_ID } from "./userPermissions.js";
 import { getClientSetupStatusForPortal } from "./setupService.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -61,12 +60,10 @@ export async function notifyStaffOnClientConnection({
   const emailPass = process.env.PMA_EMAIL_APP_PASSWORD;
   const appUrl = process.env.APP_BASE_URL || "https://app.pulsedashboard.co.uk";
 
-  let sheets = null;
   let allUsers = [];
 
   try {
-    sheets = await getSheetsClient();
-    allUsers = await getAllUsers(sheets, DEFAULT_AC_SHEET_ID, false);
+    allUsers = await getAllUsers(null, DEFAULT_AC_SHEET_ID, false);
   } catch (err) {
     console.error("⚠️ Failed to load users for connection alert:", err.message);
   }
@@ -257,18 +254,16 @@ ${appUrl}/pma?nav=integrations&client=${encodeURIComponent(clientName)}
 
     console.log(`📧 Sent connection notification email to ${recipientEmails.length} staff (${recipientEmails.join(", ")}) for ${clientName} [${toolDisplayName}].`);
 
-    if (sheets) {
-      const notifSummary = `Notified ${recipientEmails.length} staff of ${toolDisplayName} connection (${recipientEmails.join(", ")})`;
-      logPmaActivity(sheets, {
-        action: "INTEGRATION_AUTH_NOTIFIED",
-        clientName,
-        summary: notifSummary,
-        details: {
-          message: notifSummary,
-          status: "SUCCESS",
-        },
-      }).catch(() => { });
-    }
+    const notifSummary = `Notified ${recipientEmails.length} staff of ${toolDisplayName} connection (${recipientEmails.join(", ")})`;
+    logPmaActivity({
+      action: "INTEGRATION_AUTH_NOTIFIED",
+      clientName,
+      summary: notifSummary,
+      details: {
+        message: notifSummary,
+        status: "SUCCESS",
+      },
+    }).catch(() => { });
 
     return { success: true, recipients: recipientEmails };
   } catch (sendErr) {

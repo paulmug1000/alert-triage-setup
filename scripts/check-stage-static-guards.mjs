@@ -991,6 +991,87 @@ export function scanStage7cPmaBoundaries(appRoot) {
   return violations;
 }
 
+export const STAGE7D_PURE_CORE_NO_SHEETS_DIRS = [
+  "pages/api/auth",
+  "services/calcEngine",
+  "services/automators",
+];
+
+export const STAGE7D_PURE_CORE_NO_SHEETS_FILES = [
+  "pages/api/pma/budget.js",
+  "pages/api/pma/cash.js",
+  "pages/api/pma/execution-controls.js",
+  "pages/api/pma/expenses.js",
+  "pages/api/pma/global-settings.js",
+  "pages/api/pma/horizon.js",
+  "pages/api/pma/nbtofind.js",
+  "pages/api/pma/notes.js",
+  "pages/api/pma/salaries.js",
+  "pages/api/pma/vat.js",
+  "services/authService.js",
+  "services/vaultService.js",
+  "services/connectionNotifier.js",
+  "services/userPermissions.js",
+  "services/portalDataService.js",
+  "services/metricSeriesService.js",
+  "services/systemHealthWatchdog.js",
+  "services/nativeAccountingPullService.js",
+  "services/budgetPmaService.js",
+  "services/masterEngineCore.js",
+  "services/masterEngineAdminService.js",
+  "services/crmPreflightService.js",
+  "services/expenseDetailsService.js",
+  "services/retainersCore.js",
+  "services/relationalJobWriteEngine.js",
+  "services/relationalReconService.js",
+  "services/relationalRetainersService.js",
+  "services/relationalTriageService.js",
+  "services/relationalViewsService.js",
+  "services/relationalWorkspaceCashService.js",
+  "services/relationalWorkspaceCatalogService.js",
+  "services/relationalWorkspaceCore.js",
+  "services/relationalWorkspaceInputsService.js",
+  "services/relationalWorkspaceJobsCoreService.js",
+];
+
+const STAGE7D_FORBIDDEN_SHEETS_IMPORT_RE =
+  /(?:from\s+["'`][^"'`]*sheetsClient(?:\.js)?["'`]|import\s*\(\s*["'`][^"'`]*sheetsClient(?:\.js)?["'`]\s*\)|from\s+["'`]googleapis["'`]|require\s*\(\s*["'`]googleapis["'`]\s*\))/;
+
+export function scanStage7dCoreSheetsFirewall(appRoot) {
+  const violations = [];
+  const fileSet = new Set();
+
+  for (const relDir of STAGE7D_PURE_CORE_NO_SHEETS_DIRS) {
+    const absDir = path.join(appRoot, ...relDir.split("/"));
+    for (const absPath of walkFiles(absDir, [".js", ".jsx"])) {
+      fileSet.add(path.resolve(absPath));
+    }
+  }
+  for (const relFile of STAGE7D_PURE_CORE_NO_SHEETS_FILES) {
+    const absPath = path.join(appRoot, ...relFile.split("/"));
+    if (fs.existsSync(absPath)) fileSet.add(path.resolve(absPath));
+  }
+
+  for (const absPath of [...fileSet].sort()) {
+    const src = fs.readFileSync(absPath, "utf8");
+    const relPath = path.relative(appRoot, absPath).replace(/\\/g, "/");
+    const codeOnly = stripJsCommentsPreserveLines(src);
+    const lines = codeOnly.split(/\r?\n/);
+
+    for (let i = 0; i < lines.length; i++) {
+      if (STAGE7D_FORBIDDEN_SHEETS_IMPORT_RE.test(lines[i])) {
+        violations.push({
+          rule: "STAGE7D_CORE_NO_SHEETS_CLIENT",
+          file: relPath,
+          line: i + 1,
+          message: `Stage 7D pure core file "${relPath}" must not import sheetsClient or googleapis.`,
+        });
+      }
+    }
+  }
+  return violations;
+}
+
 export function runStaticStageGuards() {
   const appRoot = resolveAppRoot();
   const schema = parseSupabaseMigrationsSchema(path.join(appRoot, "supabase", "migrations"));
@@ -1013,6 +1094,7 @@ export function runStaticStageGuards() {
   violations.push(...scanStage6VirtualGridBoundaries(appRoot));
   violations.push(...scanStage7bPortalBoundaries(appRoot));
   violations.push(...scanStage7cPmaBoundaries(appRoot));
+  violations.push(...scanStage7dCoreSheetsFirewall(appRoot));
   violations.push(...validateConnectorContextCfgRowColumns(appRoot));
 
   for (const absPath of serviceAndApiFiles) {

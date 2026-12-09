@@ -10,7 +10,6 @@ import {
 } from "../../../services/expensesService.js";
 import { getClients } from "../../../services/workspaces.js";
 import { verifyUserAuthorizedForSheet, assertSetupClientSheetBinding, canAccessPma, isReadOnlySession } from "../../../services/userPermissions.js";
-import { getSheetsClient } from "../../../services/sheetsClient.js";
 import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
@@ -54,12 +53,10 @@ export default async function handler(req, res) {
       });
     }
 
-    const sheets = await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientId,
       clientName,
       clientSheetId,
-      sheets,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({
@@ -165,12 +162,10 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "Missing required clientId or clientSheetId." });
     }
 
-    const sheets = await getSheetsClient();
     const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
       clientId,
       clientName,
       clientSheetId,
-      sheets,
     });
     if (!bindAuth.authorized) {
       return res.status(bindAuth.status || 403).json({
@@ -289,7 +284,7 @@ export default async function handler(req, res) {
         error: sessionUser.isAdmin ? (err.message || "Failed to save expenses") : sanitizeSpreadsheetTerms(err.message || "Failed to save expenses")
       });
     } finally {
-      await flushImmediateAndScheduleBackgroundClientRecomputes(sheets, clientName || "").catch(() => { });
+      await flushImmediateAndScheduleBackgroundClientRecomputes(null, clientName || "").catch(() => { });
     }
   }
 

@@ -1,6 +1,6 @@
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
 import { matchJournalTransactionsForCategory_ } from "./plQuarantineService.js";
-import { colLetterToNum } from "./sheetsClient.js";
+import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import {

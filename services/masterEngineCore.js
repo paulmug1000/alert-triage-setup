@@ -1,7 +1,7 @@
 // Split module from masterEngineService.js (masterEngineCore.js)
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { redisClient } from "./redisClient.js";
-import { extractSheetIdFromUrl } from "./sheetsClient.js";
+import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { formatCellForDisplay, normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import { compactGrid2D } from "./utils/sheetPrimitives.js";
 import { extractTypedKeyInfoFromGrids, upsertTenantKeyInfo } from "./tenantKeyInfoService.js";

@@ -16,7 +16,7 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { colLetterToNum } from "./sheetsClient.js";
+import { colLetterToNum } from "./sheetUtils.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import {

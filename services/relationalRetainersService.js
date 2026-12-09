@@ -21,7 +21,7 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
-import { colLetterToNum, extractSheetIdFromUrl } from "./sheetsClient.js";
+import { colLetterToNum, extractSheetIdFromUrl } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import { commitDirectRelationalProjectionToEngine_, resolveStage2WriteMode_ } from "./masterEngineService.js";

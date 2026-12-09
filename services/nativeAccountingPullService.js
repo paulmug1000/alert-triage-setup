@@ -13,7 +13,6 @@
  */
 
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { getSheetsClient } from "./sheetsClient.js";
 import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
 import { dateToSerial, serialToDate, formatGasDate } from "./utils/sheetValueUtils.js";
 import {
@@ -4949,29 +4948,8 @@ export async function runNativeRevenueComparisonDirect(ctx, options = {}) {
     })
     : ctx?.clientId && ctx?.clientMode === "supabase"
       ? extractDashboardRevenueDataFromRelationalJobs(ctx, targetDate)
-      : (async () => {
-        const cleanClientId = String(ctx?.clientSheetId || "").trim();
-        if (ctx?.gridStorageRetired || /^sb-/i.test(cleanClientId) || !cleanClientId) {
-          throw new Error("Monthly revenue lookup requires relational jobs or a physical Client Sheet.");
-        }
-        const activeSheets = sheets || (await getSheetsClient());
-        let monthlyGrid = null;
-        if (activeSheets && cleanClientId) {
-          const mResp = await activeSheets.spreadsheets.values.get({
-            spreadsheetId: cleanClientId,
-            range: "Monthly!A1:H3000",
-            valueRenderOption: "UNFORMATTED_VALUE",
-            _bypassSupabaseVirtualSheet: ctx.clientMode !== "supabase",
-          });
-          monthlyGrid = mResp?.data?.values || [];
-        }
-        if (!Array.isArray(monthlyGrid)) {
-          throw new Error("Sheet 'Monthly' not found on Client Sheet.");
-        }
-        return {
-          dashboardData: extractDashboardRevenueDataFromMonthlyGrid_(monthlyGrid, targetDate),
-          rechargedExpenseItems: [],
-        };
+      : (() => {
+        throw new Error("Monthly revenue lookup requires relational jobs data.");
       })();
 
   const accountingPromise = (async () => {

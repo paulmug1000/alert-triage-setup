@@ -36,7 +36,7 @@ import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransac
 import { sanitizeFormulaInput, formatTextForSheetUserEntered } from "./userPermissions.js";
 import { invalidatePmaClientCache } from "./cacheService.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
-import { extractSheetIdFromUrl } from "./sheetsClient.js";
+import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { isActiveClientRow, mapWithConcurrency } from "../utils/helpers.js";
 import {
   sanitizeReconTemplateCloneGrid,

@@ -1,7 +1,7 @@
 import fs from "fs";
 import path from "path";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
-import { extractSheetIdFromUrl } from "./sheetsClient.js";
+import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";

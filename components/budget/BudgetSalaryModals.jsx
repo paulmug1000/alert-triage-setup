@@ -120,6 +120,12 @@ export function PullEmployeesModal({
           deliveryPct: n.deliveryPct,
         }));
       const removeSheetRows = Array.from(removeBudgetRows);
+      const budgetOnlyByRow = new Map(
+        (preview.budgetOnly || []).map((b) => [Number(b.sheetRow), b.budgetItemUuid || b.budgetItemId || null])
+      );
+      const removeBudgetItemUuids = removeSheetRows
+        .map((sr) => budgetOnlyByRow.get(Number(sr)))
+        .filter(Boolean);
 
       const res = await fetch("/api/pma/budget", {
         method: "POST",
@@ -131,6 +137,7 @@ export function PullEmployeesModal({
           updates,
           additions,
           removeSheetRows,
+          removeBudgetItemUuids,
         }),
       });
       const data = await res.json();

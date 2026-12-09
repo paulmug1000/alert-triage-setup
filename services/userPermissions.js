@@ -1,4 +1,4 @@
-import { getSheetsClient, withRetry, extractSheetIdFromUrl } from "./sheetsClient.js";
+import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { parseFormattedNumericInput } from "../utils/helpers.js";
 import { redisClient, withRedisTimeout } from "./redisClient.js";
 import { getSupabaseAdmin, isSupabaseConfigured, isSupabaseControlPlaneActive } from "./supabaseClient.js";
@@ -789,9 +789,7 @@ export async function assertSetupClientSheetBinding(
   let activeSheets = sheets || null;
   const getLazyFallbackSheets = async () => {
     if (activeSheets) return activeSheets;
-    if (await isSupabaseControlPlaneActive()) return null;
-    activeSheets = await getSheetsClient();
-    return activeSheets;
+    return null;
   };
   const isSysAdmin = Boolean(
     !isReadOnlySession(sessionUser) &&

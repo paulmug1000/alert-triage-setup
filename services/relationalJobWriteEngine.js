@@ -18,7 +18,7 @@
  * ============================================================================
  */
 
-import { colLetterToNum } from "./sheetsClient.js";
+import { colLetterToNum } from "./sheetUtils.js";
 import { sanitizeFormulaInput } from "./userPermissions.js";
 import { normalizeCellForStorage } from "./utils/sheetValueUtils.js";
 import {

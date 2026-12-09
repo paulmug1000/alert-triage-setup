@@ -1,4 +1,4 @@
-import { extractSheetIdFromUrl } from "./sheetsClient.js";
+import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { getSharedClientConfirmedAndKeyInfo } from "./workspaces.js";
 import {
   isPlaceholderInvoice,

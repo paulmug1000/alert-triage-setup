@@ -24,7 +24,8 @@ import {
   isReadOnlySession,
 } from "../../../services/userPermissions.js";
 import { getClients } from "../../../services/workspaces.js";
-import { getSheetsClient } from "../../../services/sheetsClient.js";
+import { getSupabaseAdmin } from "../../../services/supabaseClient.js";
+import { BUDGET_PAYROLL_DIVIDEND_METRIC_KEYS } from "../../../utils/budgetRowKeys.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 import {
   saveBudgetBatch,
@@ -49,7 +50,7 @@ function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
     if (out.budgetItemMetaByRow && typeof out.budgetItemMetaByRow === "object") {
       for (const [rk, rv] of Object.entries(out.budgetItemMetaByRow)) {
         const rn = Number(rk);
-        if (Number.isInteger(rn) && rn >= 58 && rn <= 120) continue;
+        if (rv?.section === "salary" || rv?.section === "dividend" || (Number.isInteger(rn) && rn >= 58 && rn <= 120)) continue;
         safeMeta[rk] = rv;
       }
     }
@@ -130,13 +131,11 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Missing required workspace identifier." });
   }
 
-  const sheets = await getSheetsClient().catch(() => null);
   const bindAuth = await assertSetupClientSheetBinding(sessionUser, {
     clientId,
     clientName,
     clientSheetId,
     masterSheetId,
-    sheets,
   });
   if (!bindAuth.authorized) {
     return res.status(bindAuth.status || 403).json({
@@ -167,9 +166,50 @@ export default async function handler(req, res) {
         return res.status(400).json({ success: false, error: "Batch update size exceeds maximum limit (1500)." });
       }
       if (!canViewSalariesAndDividends(sessionUser)) {
-        const touchesRestricted =
-          updates.some((u) => Number(u?.sheetRow) >= 58 && Number(u?.sheetRow) <= 120) ||
-          cellNotes.some((n) => Number(n?.sheetRow) >= 58 && Number(n?.sheetRow) <= 120);
+        const isSemanticRestrictedEntry = (entry) => {
+          const sec = String(entry?.section || "").trim().toLowerCase();
+          if (sec === "salary" || sec === "dividend") return true;
+          const mk = String(entry?.metricKey || "").trim();
+          if (mk && BUDGET_PAYROLL_DIVIDEND_METRIC_KEYS.has(mk)) return true;
+          const rn = Number(entry?.sheetRow);
+          return Number.isInteger(rn) && rn >= 58 && rn <= 120;
+        };
+        let touchesRestricted =
+          updates.some(isSemanticRestrictedEntry) ||
+          cellNotes.some(isSemanticRestrictedEntry);
+
+        if (!touchesRestricted) {
+          const suppliedUuids = [...new Set(
+            [...updates, ...cellNotes]
+              .map((entry) => String(entry?.budgetItemUuid || entry?.itemId || "").trim())
+              .filter(Boolean)
+          )];
+          if (suppliedUuids.length > 0) {
+            if (suppliedUuids.length > 200) {
+              return res.status(400).json({ success: false, error: "Too many item identifiers in batch request." });
+            }
+            if (!bindAuth.clientId) {
+              return res.status(403).json({ success: false, error: "Forbidden: Client verification required for item updates." });
+            }
+            const sb = getSupabaseAdmin();
+            if (!sb) {
+              return res.status(403).json({ success: false, error: "Forbidden: Cannot verify item permissions." });
+            }
+            const { data: itemRows, error: itemErr } = await sb
+              .from("pulse_budget_items")
+              .select("id, section")
+              .eq("client_id", bindAuth.clientId)
+              .in("id", suppliedUuids)
+              .limit(200);
+            if (itemErr) {
+              return res.status(403).json({ success: false, error: "Forbidden: Could not verify item permissions." });
+            }
+            touchesRestricted = (itemRows || []).some((row) => {
+              const sec = String(row?.section || "").trim().toLowerCase();
+              return sec === "salary" || sec === "dividend";
+            });
+          }
+        }
         if (touchesRestricted) {
           return res.status(403).json({ success: false, error: "Forbidden: You do not have permission to modify salary or dividend figures." });
         }
@@ -224,6 +264,7 @@ export default async function handler(req, res) {
         clientSheetId,
         masterSheetId,
         sheetRow: body.sheetRow,
+        budgetItemUuid: body.budgetItemUuid || null,
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
@@ -270,7 +311,8 @@ export default async function handler(req, res) {
       const updates = Array.isArray(body.updates) ? body.updates : [];
       const additions = Array.isArray(body.additions) ? body.additions : [];
       const removeSheetRows = Array.isArray(body.removeSheetRows) ? body.removeSheetRows : [];
-      if (updates.length > 100 || additions.length > 100 || removeSheetRows.length > 100) {
+      const removeBudgetItemUuids = Array.isArray(body.removeBudgetItemUuids) ? body.removeBudgetItemUuids : [];
+      if (updates.length > 100 || additions.length > 100 || removeSheetRows.length > 100 || removeBudgetItemUuids.length > 100) {
         return res.status(400).json({ success: false, error: "Employee sync payload exceeds maximum limit (100)." });
       }
       const result = await applyPullLatestEmployees({
@@ -280,6 +322,7 @@ export default async function handler(req, res) {
         updates,
         additions,
         removeSheetRows,
+        removeBudgetItemUuids,
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));

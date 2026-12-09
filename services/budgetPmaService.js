@@ -15,7 +15,7 @@
 
 import crypto from "node:crypto";
 import { getSupabaseAdmin } from "./supabaseClient.js";
-import { extractSheetIdFromUrl } from "./sheetsClient.js";
+import { extractSheetIdFromUrl } from "./sheetUtils.js";
 import { unwrapSheetId } from "./sheetTokenService.js";
 import { memoryCache } from "./cacheService.js";
 import { redisClient } from "./redisClient.js";
@@ -1042,6 +1042,7 @@ export async function previewPullLatestEmployees({
       };
       matched.push({
         employeeId: emp.id,
+        budgetItemUuid: budMatch.id || null,
         sheetRow: Number(budMatch.sheet_row_num),
         name,
         isHistoricalLeaver,
@@ -1075,6 +1076,7 @@ export async function previewPullLatestEmployees({
 
   const budgetOnly = unmatchedBudgetRows.map((b) => ({
     budgetItemId: b.id,
+    budgetItemUuid: b.id || null,
     sheetRow: Number(b.sheet_row_num),
     name: String(b.name || "").trim(),
     equivSalary: round2(Number(b.equiv_salary) || 0),
@@ -1105,6 +1107,7 @@ export async function applyPullLatestEmployees({
   updates = [],
   additions = [],
   removeSheetRows = [],
+  removeBudgetItemUuids = [],
   userEmail = "",
 }) {
   const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
@@ -1118,8 +1121,10 @@ export async function applyPullLatestEmployees({
     fetchBudgetItemsForClient(supabase, sbCtx.clientId),
     loadClientYmLookups_(sbCtx, supabase),
   ]);
+  const byId = new Map();
   const byRow = new Map();
   for (const r of existingRows) {
+    if (r?.id) byId.set(r.id, r);
     const rn = Number(r.sheet_row_num);
     if (Number.isInteger(rn) && !byRow.has(rn)) byRow.set(rn, r);
   }
@@ -1129,11 +1134,27 @@ export async function applyPullLatestEmployees({
       .map((r) => parseInt(r, 10))
       .filter((r) => Number.isInteger(r) && r >= 58 && r <= 112)
   );
+  const removeUuidSet = new Set(
+    (removeBudgetItemUuids || [])
+      .map((id) => String(id || "").trim())
+      .filter(Boolean)
+  );
 
   const toDeleteIds = [];
+  const toDeleteSet = new Set();
+  for (const uid of removeUuidSet) {
+    const ex = byId.get(uid);
+    if (ex?.id && ex.section === "salary" && !toDeleteSet.has(ex.id)) {
+      toDeleteSet.add(ex.id);
+      toDeleteIds.push(ex.id);
+      const rn = Number(ex.sheet_row_num);
+      if (Number.isInteger(rn)) byRow.delete(rn);
+    }
+  }
   for (const rn of removeSet) {
     const ex = byRow.get(rn);
-    if (ex?.id) {
+    if (ex?.id && !toDeleteSet.has(ex.id)) {
+      toDeleteSet.add(ex.id);
       toDeleteIds.push(ex.id);
       byRow.delete(rn);
     }
@@ -2149,11 +2170,13 @@ export async function deleteBudgetSalaryEmployee({
   clientName = "",
   clientSheetId = "",
   masterSheetId = "",
-  sheetRow,
+  sheetRow = null,
+  budgetItemUuid = null,
   userEmail = "",
 }) {
-  const rn = parseInt(sheetRow, 10);
-  if (!Number.isInteger(rn) || rn < 58 || rn > 112) {
+  const cleanUuid = String(budgetItemUuid || "").trim();
+  const rn = sheetRow !== undefined && sheetRow !== null && sheetRow !== "" ? parseInt(sheetRow, 10) : null;
+  if (!cleanUuid && (!Number.isInteger(rn) || rn < 58 || rn > 112)) {
     throw new Error("Invalid employee entry selected for removal.");
   }
 
@@ -2165,10 +2188,19 @@ export async function deleteBudgetSalaryEmployee({
   const supabase = getSupabaseAdmin();
 
   const existingRows = await fetchBudgetItemsForClient(supabase, sbCtx.clientId);
-  const target = existingRows.find((r) => Number(r.sheet_row_num) === rn) || null;
+  let target = null;
+  if (cleanUuid) {
+    target = existingRows.find((r) => r.id === cleanUuid && r.section === "salary") || null;
+  }
+  if (!target && Number.isInteger(rn) && rn >= 58 && rn <= 112) {
+    target = existingRows.find((r) => Number(r.sheet_row_num) === rn && r.section === "salary") ||
+      existingRows.find((r) => Number(r.sheet_row_num) === rn) ||
+      null;
+  }
   if (!target?.id) {
     throw new Error("Employee entry could not be found in budget.");
   }
+  const resolvedSheetRow = target.sheet_row_num != null ? Number(target.sheet_row_num) : rn;
 
   const deletedName = String(target.name || "").trim() || "Employee";
   const { error: delErr } = await supabase
@@ -2192,7 +2224,7 @@ export async function deleteBudgetSalaryEmployee({
       if (!r || typeof r !== "object") continue;
       if (r.scope !== "all") {
         const matchId = Boolean(r.employeeId && r.employeeId === target.id);
-        const matchRow = Number(r.sheetRow) === rn;
+        const matchRow = Number.isInteger(resolvedSheetRow) && Number(r.sheetRow) === resolvedSheetRow;
         if (matchId || matchRow) {
           rulesChanged = true;
           continue;
@@ -2202,7 +2234,9 @@ export async function deleteBudgetSalaryEmployee({
         const exclIds = Array.isArray(r.excludedEmployeeIds) ? r.excludedEmployeeIds : [];
         const exclRows = Array.isArray(r.excludedSheetRows) ? r.excludedSheetRows : [];
         const nextExclIds = exclIds.filter((id) => id !== target.id);
-        const nextExclRows = exclRows.filter((sr) => Number(sr) !== rn);
+        const nextExclRows = Number.isInteger(resolvedSheetRow)
+          ? exclRows.filter((sr) => Number(sr) !== resolvedSheetRow)
+          : exclRows;
         if (nextExclIds.length !== exclIds.length || nextExclRows.length !== exclRows.length) {
           rulesChanged = true;
           nextRules.push({ ...r, excludedEmployeeIds: nextExclIds, excludedSheetRows: nextExclRows });
@@ -2232,7 +2266,7 @@ export async function deleteBudgetSalaryEmployee({
     category: "BUDGET",
     action: "Budget Employee Removed",
     summary: `Removed budget employee "${deletedName}"`,
-    details: { sheetRow: rn, userEmail },
+    details: { budgetItemUuid: target.id, sheetRow: resolvedSheetRow, userEmail },
   }).catch(() => {});
 
   return {

@@ -2,7 +2,6 @@ import crypto from "crypto";
 import nodemailer from "nodemailer";
 import jwt from "jsonwebtoken";
 import { redisClient, ensureRedisConnected, withRedisTimeout } from "./redisClient.js";
-import { getSheetsClient } from "./sheetsClient.js";
 import { getAllUsers, getUserByEmail, updateUserLastLogin, getCanonicalAcSheetId, isUserAuthorizedForClient, isReadOnlySession, USER_REVOKED_AT_PREFIX } from "./userPermissions.js";
 import { unwrapRequestSheetIds, installSheetIdBoundary } from "./sheetTokenService.js";
 import { logPmaActivity } from "./pmaLogger.js";
@@ -312,13 +311,12 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
     console.warn("⚠️ Redis cooldown check warning:", e.message);
   }
 
-  // Check if user is in Users sheet
+  // Check if user is in Supabase directory
   let user = null;
   try {
-    const sheets = await getSheetsClient();
-    user = await getUserByEmail(normalizedEmail, sheets, automationCommanderSheetId);
+    user = await getUserByEmail(normalizedEmail, null, automationCommanderSheetId);
   } catch (err) {
-    console.error("⚠️ Error checking user in Users sheet:", err.message);
+    console.error("⚠️ Error checking user directory:", err.message);
   }
 
   if (!user || user.status === "Suspended") {
@@ -327,9 +325,8 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
       await redisClient.set(cooldownKey, "1", { EX: COOLDOWN_SECS });
     } catch { }
     try {
-      const sheets = await getSheetsClient();
       const targetClient = user ? (Array.isArray(user.assignedClients) && user.assignedClients.length === 1 ? user.assignedClients[0] : "Multi-Client") : "Unregistered";
-      logPulseActivity(sheets, {
+      logPulseActivity(null, {
         automationCommanderSheetId,
         clientName: targetClient,
         category: "AUTH",
@@ -355,8 +352,7 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
       await redisClient.set(cooldownKey, "1", { EX: COOLDOWN_SECS });
     } catch { }
     try {
-      const sheets = await getSheetsClient();
-      logPulseActivity(sheets, {
+      logPulseActivity(null, {
         automationCommanderSheetId,
         clientName: "System",
         category: "AUTH",
@@ -393,9 +389,8 @@ export async function sendOtp(email, _ignoredAcId, clientIp) {
 
   // Log successful OTP generation
   try {
-    const sheets = await getSheetsClient();
     const targetClient = user.isAdmin ? "System" : (Array.isArray(user.assignedClients) && user.assignedClients.length === 1 ? user.assignedClients[0] : "Multi-Client");
-    logPulseActivity(sheets, {
+    logPulseActivity(null, {
       automationCommanderSheetId,
       clientName: targetClient,
       category: "AUTH",
@@ -565,16 +560,14 @@ export async function verifyOtp(email, code, _ignoredAcId, res, clientIp = "-") 
   }
 
   if (status === -2) {
-    getSheetsClient().then(sheets => {
-      logPulseActivity(sheets, {
-        automationCommanderSheetId,
-        clientName: "System",
-        category: "AUTH",
-        action: "AUTH_LOCKED",
-        summary: `Account locked for ${normalizedEmail} (Exceeded 5 failed attempts)`,
-        details: { email: normalizedEmail, reason: "Max attempts exceeded", ip: clientIp },
-        user: normalizedEmail
-      });
+    logPulseActivity(null, {
+      automationCommanderSheetId,
+      clientName: "System",
+      category: "AUTH",
+      action: "AUTH_LOCKED",
+      summary: `Account locked for ${normalizedEmail} (Exceeded 5 failed attempts)`,
+      details: { email: normalizedEmail, reason: "Max attempts exceeded", ip: clientIp },
+      user: normalizedEmail
     }).catch(() => { });
 
     return {
@@ -585,16 +578,14 @@ export async function verifyOtp(email, code, _ignoredAcId, res, clientIp = "-") 
 
   if (status === 0) {
     const remaining = Math.max(0, 5 - newAttempts);
-    getSheetsClient().then(sheets => {
-      logPulseActivity(sheets, {
-        automationCommanderSheetId,
-        clientName: "System",
-        category: "AUTH",
-        action: "LOGIN_FAILED",
-        summary: `Failed verification for ${normalizedEmail} (Incorrect code, attempt ${newAttempts}/5)`,
-        details: { email: normalizedEmail, reason: "Incorrect code", attempt: newAttempts, maxAttempts: 5, ip: clientIp },
-        user: normalizedEmail
-      });
+    logPulseActivity(null, {
+      automationCommanderSheetId,
+      clientName: "System",
+      category: "AUTH",
+      action: "LOGIN_FAILED",
+      summary: `Failed verification for ${normalizedEmail} (Incorrect code, attempt ${newAttempts}/5)`,
+      details: { email: normalizedEmail, reason: "Incorrect code", attempt: newAttempts, maxAttempts: 5, ip: clientIp },
+      user: normalizedEmail
     }).catch(() => { });
 
     return {
@@ -603,16 +594,14 @@ export async function verifyOtp(email, code, _ignoredAcId, res, clientIp = "-") 
     };
   }
 
-  getSheetsClient().then(sheets => {
-    logPulseActivity(sheets, {
-      automationCommanderSheetId,
-      clientName: "System",
-      category: "AUTH",
-      action: "LOGIN_FAILED",
-      summary: `Failed verification for ${normalizedEmail} (Code expired or invalid)`,
-      details: { email: normalizedEmail, reason: "Verification code expired or invalid", ip: clientIp },
-      user: normalizedEmail
-    });
+  logPulseActivity(null, {
+    automationCommanderSheetId,
+    clientName: "System",
+    category: "AUTH",
+    action: "LOGIN_FAILED",
+    summary: `Failed verification for ${normalizedEmail} (Code expired or invalid)`,
+    details: { email: normalizedEmail, reason: "Verification code expired or invalid", ip: clientIp },
+    user: normalizedEmail
   }).catch(() => { });
 
   return {
@@ -634,14 +623,13 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
   // Invalidate Redis user cache so fresh spreadsheet permissions are always loaded
   try { await redisClient.del("pma:users:list"); } catch { }
 
-  // Fetch full user record directly from canonical spreadsheet
-  const sheets = await getSheetsClient();
-  const user = await getUserByEmail(normalizedEmail, sheets, automationCommanderSheetId, true);
+  // Fetch full user record directly from Supabase directory
+  const user = await getUserByEmail(normalizedEmail, null, automationCommanderSheetId, true);
 
   if (!user || user.status === "Suspended") {
     clearSessionCookie(res);
     const targetClient = user ? (Array.isArray(user.assignedClients) && user.assignedClients.length === 1 ? user.assignedClients[0] : "Multi-Client") : "Unregistered";
-    logPulseActivity(sheets, {
+    logPulseActivity(null, {
       automationCommanderSheetId,
       clientName: targetClient,
       category: "AUTH",
@@ -677,7 +665,7 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
   }
 
   // Update last login
-  updateUserLastLogin(normalizedEmail, sheets, automationCommanderSheetId).catch(err => {
+  updateUserLastLogin(normalizedEmail, null, automationCommanderSheetId).catch(err => {
     console.warn("⚠️ Failed to update user last login:", err.message);
   });
 
@@ -686,7 +674,7 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
     : (Array.isArray(user.assignedClients) && user.assignedClients.length === 1 ? user.assignedClients[0] : "Multi-Client");
 
   // Log activity to PulseActivityLog
-  logPulseActivity(sheets, {
+  logPulseActivity(null, {
     automationCommanderSheetId,
     clientName: targetClient,
     category: "AUTH",
@@ -697,7 +685,7 @@ export async function createSessionForVerifiedEmail(email, res, provider = "OAut
   }).catch(() => { });
 
   // Log activity to PmaActivityLog
-  logPmaActivity(sheets, {
+  logPmaActivity(null, {
     automationCommanderSheetId,
     clientName: targetClient,
     category: "Auth",

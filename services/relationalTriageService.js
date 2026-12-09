@@ -13,7 +13,7 @@
  */
 
 import { getSupabaseAdmin, fetchAllPagedRows } from "./supabaseClient.js";
-import { colLetterToNum } from "./sheetsClient.js";
+import { colLetterToNum } from "./sheetUtils.js";
 import { getToleranceValues } from "./sharedHelpers.js";
 import { toSerialOrNull } from "./utils/sheetPrimitives.js";
 import { canViewSalariesAndDividends, isReadOnlySession, stripSheetTextEscape } from "./userPermissions.js";

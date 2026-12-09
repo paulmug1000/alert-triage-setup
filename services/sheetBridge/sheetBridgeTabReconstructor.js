@@ -530,35 +530,7 @@ export function reconstructBridgeInputsTabFromBundle(bundle, tabName) {
       }
       for (const b of YEAR_MONTH_BANDS) {
         const tv = fyTotals[String(b.fyIndex)];
-        if (rowNum === 112) {
-          if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
-          continue;
-        }
-        const totalColFormula = String(customFormulas[String(b.totalCol)] || "").trim();
-        if (totalColFormula.startsWith("=") && !/^=\s*SUM\s*\(/i.test(totalColFormula)) {
-          if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
-          continue;
-        }
-        let bandSum = 0;
-        let hasBandNumeric = false;
-        for (let m = 0; m < b.count; m++) {
-          const k = String(b.startCol + m);
-          if (!Object.prototype.hasOwnProperty.call(monthlyAmounts, k)) continue;
-          const n = parseOutgoingNumericCell_(monthlyAmounts[k]);
-          if (n !== null) {
-            bandSum += n;
-            hasBandNumeric = true;
-          }
-        }
-        const roundedSum = Math.round(bandSum * 100) / 100;
-        const parsedTv = parseOutgoingNumericCell_(tv);
-        if (typeof tv === "string" && parsedTv !== null && Math.abs(parsedTv - roundedSum) < 1e-6) {
-          setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
-        } else if (hasBandNumeric) {
-          setGridCellDirect_(valuesGrid, r0, b.totalCol, roundedSum);
-        } else if (isNonEmptyCell_(tv)) {
-          setGridCellDirect_(valuesGrid, r0, b.totalCol, 0);
-        }
+        if (isNonEmptyCell_(tv)) setGridCellDirect_(valuesGrid, r0, b.totalCol, tv);
       }
       for (const [k, nStr] of Object.entries(cellNotes)) {
         const c = parseInt(k, 10);

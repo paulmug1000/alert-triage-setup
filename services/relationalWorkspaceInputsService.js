@@ -2787,7 +2787,7 @@ export async function setMakingUpCosZeroDirect({
     is_system_row: false,
     monthly_amounts: monthlyMap,
     monthly_ym_amounts: mergePreservedOutOfWindowYmMap_(existing?.monthly_ym_amounts, convertColMapToYmMap(monthlyMap, ymLookups.Outgoings.colToYm), ymLookups.Outgoings.ymToCol),
-    fy_totals: computeOutgoingFyTotals_(monthlyMap, existing?.fy_totals, rowNum),
+    fy_totals: existing?.fy_totals || {},
     raw_scalars: existing?.raw_scalars || {},
     custom_formulas: customFormulas,
     cell_notes: cellNotes,

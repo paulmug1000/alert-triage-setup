@@ -723,6 +723,7 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
           hasBudget: false,
           fyConfigs: [],
           expenses: [],
+          unnamedExpenses: [],
           inputsReadMode: "grid",
           lastUpdated: new Date().toISOString(),
         };
@@ -782,17 +783,20 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
     });
 
     const expenses = [];
+    const unnamedExpenses = [];
     for (let i = 0; i < Math.min(expRows.length, 103); i++) {
       const row = Array.isArray(expRows[i]) ? expRows[i] : [];
+      const sheetRow = 149 + i;
       const category = String(row[0] ?? "").trim();
-      if (!category) continue;
-      if (category.toLowerCase() === "hide") continue;
-      if (/^recharged expenses|^total\b|^other expenses\b/i.test(category)) continue;
+      const isHidden = category.toLowerCase() === "hide";
+      const isSystemLine = Boolean(category && /^recharged expenses|^total\b|^other expenses\b/i.test(category));
+      if (isHidden || isSystemLine) continue;
 
       const deliveryPct = String(row[4] ?? "").trim() || "0%";
       const numDelPct = parseNum(deliveryPct);
       const isDelivery = numDelPct > 0 || deliveryPct.toLowerCase() === "100%";
 
+      let hasNonZeroAnyMonth = false;
       const fyData = {};
       fyConfigs.forEach((fy) => {
         const months = fy.monthCols.map((m) => {
@@ -801,6 +805,7 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
           const isDash = !trimmed || trimmed === "-" || trimmed === "£-" || trimmed === "$-" || trimmed === "€-" || trimmed === "—";
           const amount = isDash ? 0 : parseNum(trimmed);
           const value = isDash ? "£0" : trimmed;
+          if (Math.abs(amount) > 0.005) hasNonZeroAnyMonth = true;
           return {
             isoMonth: m.isoMonth || null,
             monthLabel: m.label,
@@ -815,6 +820,18 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
         };
       });
 
+      if (!category) {
+        if (hasNonZeroAnyMonth) {
+          unnamedExpenses.push({
+            sheetRow,
+            deliveryPct,
+            isDelivery,
+            fyData,
+          });
+        }
+        continue;
+      }
+
       expenses.push({
         category,
         deliveryPct,
@@ -828,6 +845,7 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
       hasBudget: expenses.length > 0 || fyConfigs.some((fy) => fy.monthCols.some((m) => m.isoMonth)),
       fyConfigs,
       expenses,
+      unnamedExpenses,
       inputsReadMode: usedRelReads ? "relational" : "grid",
       lastUpdated: new Date().toISOString(),
     };
@@ -843,7 +861,7 @@ export async function fetchBudgetExpensesData(clientName, clientSheetId, bypassC
     minBypassAgeMs: options?.minBypassAgeMs || 0,
     l1TtlSecs: 120,
     redisTtlSecs: 3600,
-    isValidPayload: (p) => Boolean(p && p.success && Array.isArray(p.expenses)),
+    isValidPayload: (p) => Boolean(p && p.success && Array.isArray(p.expenses) && Array.isArray(p.unnamedExpenses)),
     fetchFreshFn,
   });
 

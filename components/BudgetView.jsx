@@ -5681,13 +5681,21 @@ export default function BudgetView({
         selectedClient={selectedClient}
         selectedFyIdx={selectedFyIdx}
         activeFyLabel={activeFyLabel}
+        currencySymbol={currencySymbol}
         formatMoney={formatMoney}
-        onApplied={(data) =>
-          handleServerPayloadApplied(
-            data,
-            `Pulled ${(data?.updatedCount || 0) + (data?.addedCount || 0)} expense categories into ${activeFyLabel}`
-          )
-        }
+        onApplied={(data) => {
+          const appliedCount = (data?.updatedCount || 0) + (data?.addedCount || 0);
+          const zeroedCount = data?.zeroedCount || 0;
+          const removedCount = data?.removedCount || 0;
+          const extras = [];
+          if (zeroedCount > 0) extras.push(`zeroed ${zeroedCount} inactive`);
+          if (removedCount > 0) extras.push(`removed ${removedCount} unused`);
+          const msg =
+            extras.length > 0
+              ? `Copied ${appliedCount} expense categories and ${extras.join(", ")} in ${activeFyLabel}`
+              : `Pulled ${appliedCount} expense categories into ${activeFyLabel}`;
+          handleServerPayloadApplied(data, msg);
+        }}
       />
 
       <PullPrevFyActualsModal

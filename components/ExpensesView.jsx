@@ -127,6 +127,9 @@ export function computeBulkCopyPlan({
       selectedSourceTotal: 0,
       unmatchedExpenseNames: [],
       budgetOnlyNames: [],
+      unnamedBudgetRowCount: 0,
+      unnamedBudgetTotal: 0,
+      unnamedBudgetRows: [],
     };
   }
 
@@ -221,6 +224,8 @@ export function computeBulkCopyPlan({
   }
 
   const budgetOnlyNames = [];
+  const unnamedBudgetRows = [];
+  let unnamedBudgetTotal = 0;
   if (sourceMode === "budget") {
     budgetItems.forEach((bItem, bIdx) => {
       if (matchedBudgetIndices.has(bIdx)) return;
@@ -234,6 +239,47 @@ export function computeBulkCopyPlan({
         budgetOnlyNames.push(bItem.category);
       }
     });
+
+    const rawUnnamed = Array.isArray(budgetExpensesData?.unnamedExpenses) ? budgetExpensesData.unnamedExpenses : [];
+    for (const u of rawUnnamed) {
+      if (!u || typeof u !== "object") continue;
+      if (categoryScope === "delivery" && !u.isDelivery) continue;
+      if (categoryScope === "non-delivery" && u.isDelivery) continue;
+      const byIso = new Map();
+      Object.values(u.fyData || {}).forEach((fyEntry) => {
+        (fyEntry?.months || []).forEach((m) => {
+          if (m?.isoMonth) {
+            byIso.set(m.isoMonth, typeof m.amount === "number" ? m.amount : parseNum(m.value));
+          }
+        });
+      });
+      let rowTotal = 0;
+      let hasNonZeroInTargets = false;
+      for (const mIdx of unlockedTargetMonths) {
+        const tm = targetFy.monthCols[mIdx];
+        const iso = tm?.isoMonth;
+        let amt = 0;
+        if (iso && byIso.has(iso)) {
+          amt = byIso.get(iso) || 0;
+        } else {
+          const fb = u.fyData?.[targetFy.id]?.months?.[mIdx];
+          amt = fb ? (typeof fb.amount === "number" ? fb.amount : parseNum(fb.value)) : 0;
+        }
+        rowTotal += amt;
+        if (Math.abs(amt) > 0.005) hasNonZeroInTargets = true;
+      }
+      if (hasNonZeroInTargets) {
+        const roundedRowTotal = Math.round(rowTotal * 100) / 100;
+        unnamedBudgetTotal += roundedRowTotal;
+        unnamedBudgetRows.push({
+          ...(Number.isInteger(u.sheetRow) ? { sheetRow: u.sheetRow } : {}),
+          isDelivery: Boolean(u.isDelivery),
+          deliveryPct: u.deliveryPct || "0%",
+          total: roundedRowTotal,
+        });
+      }
+    }
+    unnamedBudgetTotal = Math.round(unnamedBudgetTotal * 100) / 100;
   }
 
   const changes = [];
@@ -331,6 +377,9 @@ export function computeBulkCopyPlan({
     selectedSourceTotal,
     unmatchedExpenseNames,
     budgetOnlyNames,
+    unnamedBudgetRowCount: unnamedBudgetRows.length,
+    unnamedBudgetTotal,
+    unnamedBudgetRows,
   };
 }
 
@@ -4617,6 +4666,30 @@ export default function ExpensesView({
                             Selected {copyModal.targetMonthIndices.length === 1 ? "month" : "months"} total:{" "}
                             <strong>{formatMoneyRounded(copyModalPlan.selectedCurrentTotal, currencySymbol)}</strong> current →{" "}
                             <strong>{formatMoneyRounded(copyModalPlan.selectedSourceTotal, currencySymbol)}</strong> from budget
+                          </div>
+                        )}
+
+                        {copyModalPlan?.unnamedBudgetRowCount > 0 && (
+                          <div
+                            style={{
+                              marginTop: "8px",
+                              padding: "8px 10px",
+                              borderRadius: "6px",
+                              background: "#fffbeb",
+                              border: "1px solid #fde68a",
+                              color: "#92400e",
+                              fontSize: "12px",
+                            }}
+                          >
+                            <strong>{copyModalPlan.unnamedBudgetRowCount}</strong> unnamed budget expense{" "}
+                            {copyModalPlan.unnamedBudgetRowCount === 1 ? "line" : "lines"} totalling{" "}
+                            <strong>{formatMoneyRounded(copyModalPlan.unnamedBudgetTotal, currencySymbol)}</strong> in the selected{" "}
+                            {copyModal.targetMonthIndices.length === 1 ? "month" : "months"} cannot be copied because{" "}
+                            {copyModalPlan.unnamedBudgetRowCount === 1 ? "it has" : "they have"} no category name. Budget totals will differ by this amount until those lines are named or cleared in Budget
+                            {isSysAdmin && copyModalPlan.unnamedBudgetRows?.some((r) => Number.isInteger(r.sheetRow))
+                              ? ` (Rows: ${copyModalPlan.unnamedBudgetRows.map((r) => r.sheetRow).filter(Number.isInteger).join(", ")})`
+                              : ""}
+                            .
                           </div>
                         )}
 

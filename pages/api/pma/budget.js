@@ -75,6 +75,36 @@ function sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin) {
   if (!isSysAdmin) {
     const { sheetRow: _sr, ...rest } = out;
     out = rest;
+    if (Array.isArray(out.unnamedWithBudget)) {
+      out = {
+        ...out,
+        unnamedWithBudget: out.unnamedWithBudget.map((entry) => {
+          if (!entry || typeof entry !== "object") return entry;
+          const { sheetRow: _entryRow, ...entryRest } = entry;
+          return entryRest;
+        }),
+      };
+    }
+    if (Array.isArray(out.items)) {
+      out = {
+        ...out,
+        items: out.items.map((entry) => {
+          if (!entry || typeof entry !== "object") return entry;
+          const { matchedBudgetRow: _mbr, ...entryRest } = entry;
+          return entryRest;
+        }),
+      };
+    }
+    if (Array.isArray(out.categories)) {
+      out = {
+        ...out,
+        categories: out.categories.map((entry) => {
+          if (!entry || typeof entry !== "object") return entry;
+          const { matchedBudgetRow: _mbr, ...entryRest } = entry;
+          return entryRest;
+        }),
+      };
+    }
   }
   return out;
 }
@@ -381,6 +411,7 @@ export default async function handler(req, res) {
         overwriteMode: body.overwriteMode === "zero-only" ? "zero-only" : "overwrite",
         updateDeliveryPct: body.updateDeliveryPct !== false,
         zeroUnlistedCategories: Boolean(body.zeroUnlistedCategories),
+        removeUnusedUnlistedCategories: Boolean(body.removeUnusedUnlistedCategories),
         preserveUncheckedNames: Array.isArray(body.preserveUncheckedNames)
           ? body.preserveUncheckedNames.slice(0, 150)
           : [],

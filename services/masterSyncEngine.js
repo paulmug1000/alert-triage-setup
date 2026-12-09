@@ -614,12 +614,151 @@ export async function pushOutgoingsAndExpenseBreakdownNative(
   return { success: true, pushRes, breakdownRes };
 }
 
+const BTB_CONVERSATION_TARGET_SECTIONS = [
+  "proposal sent",
+  "requested proposal",
+  "in active dialogue",
+  "active dialogue",
+  "interest expressed",
+];
+
+const BTB_KNOWN_NON_TARGET_SECTIONS = [
+  "delivered",
+  "in delivery",
+  "won",
+  "lost",
+  "on hold",
+  "backlog",
+  "current pipeline",
+  "speculative",
+  "step backs",
+  "stepbacks",
+  "step back",
+  "parked",
+  "paused",
+  "cold",
+  "dormant",
+  "archived",
+  "archive",
+  "closed",
+  "dead",
+  "declined",
+  "inactive",
+  "not proceeding",
+  "unqualified",
+  "future",
+  "long term",
+  "watchlist",
+];
+
+// Main pipeline table columns (Cols A & C–P); deliberately excludes side summary cols >= 16 (e.g. R45 cols 18..22).
+const BTB_DESCRIPTIVE_DEAL_COL_INDICES = [0, 2, 3, 4, 5, 6, 7, 8, 9, 12, 15];
+const BTB_ALL_MAIN_TABLE_OTHER_COL_INDICES = [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+function normalizeBtbSectionLabel_(val) {
+  return String(val ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+}
+
+function matchesBtbSectionPhrase_(normalizedLabel, phrase) {
+  if (!normalizedLabel || !phrase) return false;
+  return ` ${normalizedLabel} `.includes(` ${phrase} `);
+}
+
+function hasAnyNonEmptyCellAt_(row, indices) {
+  for (const idx of indices) {
+    if (String(row[idx] ?? "").trim() !== "") return true;
+  }
+  return false;
+}
+
+/**
+ * Counts Beyond the Blueprint active conversation rows from a CRMExcelCopy grid.
+ * Only includes entries inside:
+ *  - Proposal sent (e.g. "PROPOSAL SENT/SUBJECT TO FINAL AGREEMENT")
+ *  - Requested Proposal
+ *  - In Active Dialogue (including "ACTIVE DIALOGUE")
+ *  - Interest Expressed
+ * Any known non-target section heading or any blank-row-preceded heading with
+ * empty main-table deal columns (Cols A, C–P) ends the active target section.
+ */
+export function countBeyondTheBlueprintConversationsFromGrid(grid) {
+  if (!Array.isArray(grid) || grid.length === 0) return 0;
+
+  // Locate table header row ("Client" in Col B + at least one adjacent header col), default row 3 (idx 2)
+  let headerIdx = 2;
+  const maxHeaderScan = Math.min(grid.length, 10);
+  for (let i = 0; i < maxHeaderScan; i++) {
+    const row = grid[i] || [];
+    if (
+      normalizeBtbSectionLabel_(row[1]) === "client" &&
+      hasAnyNonEmptyCellAt_(row, [2, 3, 4, 5, 6])
+    ) {
+      headerIdx = i;
+      break;
+    }
+  }
+
+  let inTarget = false;
+  let afterBlankRow = true;
+  let count = 0;
+
+  for (let r = headerIdx + 1; r < grid.length; r++) {
+    const row = grid[r] || [];
+    const clientVal = String(row[1] ?? "").trim(); // Col B (index 1)
+    const hasDealMetadata = hasAnyNonEmptyCellAt_(row, BTB_ALL_MAIN_TABLE_OTHER_COL_INDICES);
+
+    if (!clientVal) {
+      if (!hasDealMetadata) {
+        afterBlankRow = true;
+      }
+      continue;
+    }
+
+    const label = normalizeBtbSectionLabel_(clientVal);
+    const hasDescriptiveDealCols = hasAnyNonEmptyCellAt_(row, BTB_DESCRIPTIVE_DEAL_COL_INDICES);
+
+    const matchedTarget =
+      !hasDescriptiveDealCols &&
+      BTB_CONVERSATION_TARGET_SECTIONS.some((s) => matchesBtbSectionPhrase_(label, s));
+
+    if (matchedTarget) {
+      inTarget = true;
+      afterBlankRow = false;
+      continue;
+    }
+
+    const matchedKnownNonTarget =
+      !hasDescriptiveDealCols &&
+      BTB_KNOWN_NON_TARGET_SECTIONS.some((s) => matchesBtbSectionPhrase_(label, s));
+
+    const isUnknownSectionHeaderAfterBlank = afterBlankRow && !hasDealMetadata;
+
+    if (matchedKnownNonTarget || isUnknownSectionHeaderAfterBlank) {
+      inTarget = false;
+      afterBlankRow = false;
+      continue;
+    }
+
+    afterBlankRow = false;
+
+    if (inTarget) {
+      count++;
+    }
+  }
+
+  return count;
+}
+
 /**
  * Calculates Beyond the Blueprint's active conversation count from CRMExcelCopy
  * and updates cell Delivered!D81 in the client Google Sheet.
  * Target sections:
- *  - Proposal sent / Requested Proposal / Subject to final agreement
- *  - Active Dialogue / In Active Dialogue
+ *  - Proposal sent
+ *  - Requested Proposal
+ *  - In Active Dialogue (including Active Dialogue)
  *  - Interest Expressed
  */
 export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ctx = null, sheets = null } = {}) {
@@ -658,49 +797,7 @@ export async function syncBeyondTheBlueprintConversations_({ masterSS = null, ct
 
     if (!Array.isArray(grid) || grid.length === 0) return;
 
-    const targetSections = [
-      "proposal sent",
-      "requested proposal",
-      "active dialogue",
-      "interest expressed",
-    ];
-
-    const allSections = [
-      "delivered",
-      "in delivery",
-      "won",
-      "proposal sent",
-      "requested proposal",
-      "active dialogue",
-      "interest expressed",
-      "lost",
-      "on hold",
-      "backlog",
-      "current pipeline",
-    ];
-
-    let inTarget = false;
-    let count = 0;
-
-    // Header row is row 3 (idx 2)
-    for (let r = 3; r < grid.length; r++) {
-      const row = grid[r] || [];
-      const clientVal = String(row[1] ?? "").trim(); // Col B (index 1)
-      if (!clientVal) continue;
-
-      const norm = clientVal.toLowerCase().replace(/[^a-z0-9]/g, "");
-
-      const matchedAnySection = allSections.find((s) => norm.includes(s.replace(/[^a-z0-9]/g, "")));
-      if (matchedAnySection) {
-        const matchedTarget = targetSections.find((s) => norm.includes(s.replace(/[^a-z0-9]/g, "")));
-        inTarget = Boolean(matchedTarget);
-        continue;
-      }
-
-      if (inTarget) {
-        count++;
-      }
-    }
+    const count = countBeyondTheBlueprintConversationsFromGrid(grid);
 
     if (supabase) {
       const { data: curClient, error: curErr } = await supabase

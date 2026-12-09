@@ -85,6 +85,15 @@ export default async function handler(req, res) {
         if (!sessionUser.isAdmin && budgetData) {
           const cleanBudget = {
             ...budgetData,
+            ...(Array.isArray(budgetData.unnamedExpenses)
+              ? {
+                  unnamedExpenses: budgetData.unnamedExpenses.map((u) => {
+                    if (!u || typeof u !== "object") return u;
+                    const { sheetRow: _sr, ...uRest } = u;
+                    return uRest;
+                  }),
+                }
+              : {}),
             fyConfigs: Array.isArray(budgetData.fyConfigs)
               ? budgetData.fyConfigs.map(({ totalCol, startCol, count, ...fyRest }) => ({
                   ...fyRest,

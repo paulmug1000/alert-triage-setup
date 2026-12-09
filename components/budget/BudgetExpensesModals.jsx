@@ -127,6 +127,7 @@ export function PullCurrentExpensesModal({
   selectedClient,
   selectedFyIdx,
   activeFyLabel,
+  currencySymbol = "£",
   formatMoney,
   onApplied,
 }) {
@@ -137,6 +138,7 @@ export function PullCurrentExpensesModal({
   const [selectedNames, setSelectedNames] = useState(new Set());
   const [overwriteMode, setOverwriteMode] = useState("overwrite");
   const [updateDeliveryPct, setUpdateDeliveryPct] = useState(true);
+  const [clearUnlisted, setClearUnlisted] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
 
   useEffect(() => {
@@ -146,6 +148,9 @@ export function PullCurrentExpensesModal({
     setError("");
     setPreview(null);
     setSearchQuery("");
+    setOverwriteMode("overwrite");
+    setUpdateDeliveryPct(true);
+    setClearUnlisted(true);
     fetch("/api/pma/budget", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -200,12 +205,16 @@ export function PullCurrentExpensesModal({
     return { monthly, annual };
   }, [preview, selectedNames]);
 
+  const unlistedToClear = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unlistedWithBudget || []) : [];
+  const unnamedToClear = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unnamedWithBudget || []) : [];
+  const unnamedTotal = unnamedToClear.reduce((s, u) => s + (Number(u.currentAnnualTotal) || 0), 0);
+  const canApply = selectedNames.size > 0 || unlistedToClear.length > 0 || unnamedToClear.length > 0;
+
   if (!isOpen) return null;
 
   const handleApply = async () => {
-    if (!preview || applying) return;
+    if (!preview || applying || !canApply) return;
     const chosen = (preview.items || []).filter((it) => selectedNames.has(it.name));
-    if (chosen.length === 0) return;
     setApplying(true);
     setError("");
     try {
@@ -219,6 +228,11 @@ export function PullCurrentExpensesModal({
           selectedFyIdx,
           overwriteMode,
           updateDeliveryPct,
+          zeroUnlistedCategories: overwriteMode === "overwrite" && clearUnlisted,
+          removeUnusedUnlistedCategories: overwriteMode === "overwrite" && clearUnlisted,
+          preserveUncheckedNames: (preview.items || [])
+            .filter((it) => !selectedNames.has(it.name))
+            .map((it) => it.name),
           items: chosen.map((it) => ({
             name: it.name,
             deliveryPct: it.deliveryPct,
@@ -314,6 +328,24 @@ export function PullCurrentExpensesModal({
                     <input type="checkbox" checked={updateDeliveryPct} onChange={(e) => setUpdateDeliveryPct(e.target.checked)} />
                     <span>Sync delivery %</span>
                   </label>
+                  <label
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "6px",
+                      cursor: overwriteMode === "overwrite" ? "pointer" : "not-allowed",
+                      fontWeight: 600,
+                      color: overwriteMode === "overwrite" ? "#334155" : "#94a3b8",
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={overwriteMode === "overwrite" && clearUnlisted}
+                      disabled={overwriteMode !== "overwrite"}
+                      onChange={(e) => setClearUnlisted(e.target.checked)}
+                    />
+                    <span>Clear budget categories not in expenses</span>
+                  </label>
                 </div>
                 <input
                   type="text"
@@ -323,6 +355,27 @@ export function PullCurrentExpensesModal({
                   style={{ padding: "5px 8px", borderRadius: "5px", border: "1px solid #cbd5e1", fontSize: "12px", width: "200px", background: "#ffffff" }}
                 />
               </div>
+
+              {(unlistedToClear.length > 0 || unnamedToClear.length > 0) && (
+                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
+                  {unlistedToClear.length > 0 && (
+                    <div>
+                      <strong>{unlistedToClear.length}</strong> budget categor{unlistedToClear.length === 1 ? "y is" : "ies are"} not in actual expenses and will be cleared in {activeFyLabel} (or removed if unused in other financial years):{" "}
+                      <span>
+                        {unlistedToClear.slice(0, 6).map((u) => u.name).join(", ")}
+                        {unlistedToClear.length > 6 ? `, and ${unlistedToClear.length - 6} more` : ""}
+                      </span>
+                      .
+                    </div>
+                  )}
+                  {unnamedToClear.length > 0 && (
+                    <div>
+                      <strong>{unnamedToClear.length}</strong> unnamed budget expense line{unnamedToClear.length === 1 ? "" : "s"} totalling{" "}
+                      <strong>{formatMoney ? formatMoney(unnamedTotal) : `${currencySymbol}${unnamedTotal}`}</strong> in {activeFyLabel} will be cleared.
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", fontSize: "12px" }}>
                 <span style={{ color: "#475569", fontWeight: 600 }}>
@@ -507,24 +560,28 @@ export function PullCurrentExpensesModal({
           </button>
           <button
             type="button"
-            disabled={applying || loading || selectedNames.size === 0}
+            disabled={applying || loading || !canApply}
             onClick={handleApply}
             style={{
               padding: "7px 16px",
               borderRadius: "6px",
               border: "none",
-              background: selectedNames.size > 0 ? "#0047AB" : "#94a3b8",
+              background: canApply ? "#0047AB" : "#94a3b8",
               color: "#ffffff",
               fontSize: "13px",
               fontWeight: 600,
-              cursor: selectedNames.size > 0 && !applying ? "pointer" : "not-allowed",
+              cursor: canApply && !applying ? "pointer" : "not-allowed",
               display: "inline-flex",
               alignItems: "center",
               gap: "6px",
             }}
           >
             {applying && <Spinner size={13} color="#ffffff" />}
-            <span>Copy {selectedNames.size} categor{selectedNames.size === 1 ? "y" : "ies"} to {activeFyLabel}</span>
+            <span>
+              {selectedNames.size > 0
+                ? `Copy ${selectedNames.size} categor${selectedNames.size === 1 ? "y" : "ies"} to ${activeFyLabel}`
+                : `Clear unlisted categories in ${activeFyLabel}`}
+            </span>
           </button>
         </div>
       </div>
@@ -552,6 +609,7 @@ export function PullPrevFyActualsModal({
   const [divisorMode, setDivisorMode] = useState("completed"); // "completed" | "full12"
   const [roundingInc, setRoundingInc] = useState(10); // 0=exact, 1, 5, 10 (default), 50, 100
   const [overwriteMode, setOverwriteMode] = useState("overwrite");
+  const [clearUnlisted, setClearUnlisted] = useState(true);
   const [selectedNames, setSelectedNames] = useState(new Set());
   const [manualAmounts, setManualAmounts] = useState({}); // { [name]: string }
 
@@ -565,6 +623,7 @@ export function PullPrevFyActualsModal({
     setDivisorMode("completed");
     setRoundingInc(10);
     setOverwriteMode("overwrite");
+    setClearUnlisted(true);
 
     fetch("/api/pma/budget", {
       method: "POST",
@@ -622,13 +681,15 @@ export function PullPrevFyActualsModal({
   if (!isOpen) return null;
 
   const targetFyDisplay = preview?.targetFyLabel || formatCleanFyLabel(activeFyLabel, `FY${selectedFyIdx + 1}`);
-  const unlistedToZero = overwriteMode === "overwrite" ? (preview?.unlistedWithBudget || []) : [];
-  const canApply = selectedNames.size > 0 || unlistedToZero.length > 0;
+  const unlistedToZero = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unlistedWithBudget || []) : [];
+  const unnamedToZero = overwriteMode === "overwrite" && clearUnlisted ? (preview?.unnamedWithBudget || []) : [];
+  const unnamedZeroTotal = unnamedToZero.reduce((s, u) => s + (Number(u.currentAnnualTotal) || 0), 0);
+  const canApply = selectedNames.size > 0 || unlistedToZero.length > 0 || unnamedToZero.length > 0;
 
   const handleApply = async () => {
     if (!preview || applying) return;
     const chosen = computedCategories.filter((c) => selectedNames.has(c.name));
-    if (chosen.length === 0 && unlistedToZero.length === 0) return;
+    if (chosen.length === 0 && unlistedToZero.length === 0 && unnamedToZero.length === 0) return;
     setApplying(true);
     setError("");
     try {
@@ -642,7 +703,8 @@ export function PullPrevFyActualsModal({
           selectedFyIdx,
           overwriteMode,
           updateDeliveryPct: false,
-          zeroUnlistedCategories: overwriteMode === "overwrite",
+          zeroUnlistedCategories: overwriteMode === "overwrite" && clearUnlisted,
+          removeUnusedUnlistedCategories: false,
           preserveUncheckedNames: computedCategories
             .filter((c) => !selectedNames.has(c.name))
             .map((c) => c.name),
@@ -779,17 +841,46 @@ export function PullPrevFyActualsModal({
                       <input type="radio" name="prevFyOv" checked={overwriteMode === "zero-only"} onChange={() => setOverwriteMode("zero-only")} />
                       <span>Only fill zero months</span>
                     </label>
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "6px",
+                        cursor: overwriteMode === "overwrite" ? "pointer" : "not-allowed",
+                        marginTop: "4px",
+                        color: overwriteMode === "overwrite" ? "#334155" : "#94a3b8",
+                        fontWeight: 600,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={overwriteMode === "overwrite" && clearUnlisted}
+                        disabled={overwriteMode !== "overwrite"}
+                        onChange={(e) => setClearUnlisted(e.target.checked)}
+                      />
+                      <span>Clear categories without prior-year spend</span>
+                    </label>
                   </div>
                 </div>
               </div>
 
-              {unlistedToZero.length > 0 && (
-                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e" }}>
-                  <strong>{unlistedToZero.length}</strong> categor{unlistedToZero.length === 1 ? "y has" : "ies have"} existing amounts in {targetFyDisplay} with no spend in {preview.prevFyLabel} and will be set to <strong>{currencySymbol}0</strong>:{" "}
-                  <span>
-                    {unlistedToZero.slice(0, 6).map((u) => u.name).join(", ")}
-                    {unlistedToZero.length > 6 ? `, and ${unlistedToZero.length - 6} more` : ""}
-                  </span>
+              {(unlistedToZero.length > 0 || unnamedToZero.length > 0) && (
+                <div style={{ padding: "10px 12px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", fontSize: "12px", color: "#92400e", display: "flex", flexDirection: "column", gap: "4px" }}>
+                  {unlistedToZero.length > 0 && (
+                    <div>
+                      <strong>{unlistedToZero.length}</strong> categor{unlistedToZero.length === 1 ? "y has" : "ies have"} existing amounts in {targetFyDisplay} with no spend in {preview.prevFyLabel} and will be set to <strong>{currencySymbol}0</strong>:{" "}
+                      <span>
+                        {unlistedToZero.slice(0, 6).map((u) => u.name).join(", ")}
+                        {unlistedToZero.length > 6 ? `, and ${unlistedToZero.length - 6} more` : ""}
+                      </span>
+                    </div>
+                  )}
+                  {unnamedToZero.length > 0 && (
+                    <div>
+                      <strong>{unnamedToZero.length}</strong> unnamed budget expense line{unnamedToZero.length === 1 ? "" : "s"} totalling{" "}
+                      <strong>{formatMoney ? formatMoney(unnamedZeroTotal) : `${currencySymbol}${unnamedZeroTotal}`}</strong> in {targetFyDisplay} will be cleared.
+                    </div>
+                  )}
                 </div>
               )}
 

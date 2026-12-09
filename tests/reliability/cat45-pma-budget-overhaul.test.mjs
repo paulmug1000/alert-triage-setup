@@ -396,8 +396,14 @@ test("Cat45-5: Security, test anchors, and UI invariants on pages/api/pma/budget
     viewSrc.includes("formatCleanFyLabel") &&
       viewSrc.includes("Total salaries &amp; staff costs") &&
       viewSrc.includes("Total contractors") &&
-      viewSrc.includes("Total other expenses"),
-    "BudgetView must use formatCleanFyLabel and render total rows for salaries, contractors, and expenses"
+      viewSrc.includes("Total other expenses - delivery") &&
+      viewSrc.includes("Total other expenses - non-delivery") &&
+      viewSrc.includes("budget-exp-total-delivery") &&
+      viewSrc.includes("budget-exp-total-nondelivery") &&
+      viewSrc.includes("bud_exp_del_gtot:") &&
+      viewSrc.includes("bud_exp_nondel_gtot:") &&
+      viewSrc.includes("1 - parsePct(row[4]?.v)"),
+    "BudgetView must use formatCleanFyLabel and render total rows for salaries, contractors, and delivery/non-delivery expenses"
   );
   assert.ok(
     viewSrc.includes("formatDisplay={formatMoney}") &&

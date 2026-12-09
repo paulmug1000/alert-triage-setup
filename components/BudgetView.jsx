@@ -4872,60 +4872,89 @@ export default function BudgetView({
                     </tbody>
                     <tfoot>
                       {(() => {
-                        const totMonths = fyCols.map((cIdx) =>
-                          filteredExpenseRows.reduce((s, { row }) => s + parseNum(row[cIdx]?.v), 0)
+                        const delMonths = fyCols.map((cIdx) =>
+                          filteredExpenseRows.reduce(
+                            (s, { row }) => s + parseNum(row[cIdx]?.v) * parsePct(row[4]?.v),
+                            0
+                          )
                         );
-                        const grandTotal = totMonths.reduce((s, v) => s + v, 0);
-                        const totLabel =
-                          expensesFilter === "delivery"
-                            ? "Total delivery expenses"
-                            : expensesFilter === "non-delivery"
-                              ? "Total non-delivery expenses"
-                              : "Total other expenses";
-                        return (
-                          <tr
-                            style={{
-                              background: "#f1f5f9",
-                              borderTop: "2px solid #334155",
-                              color: "#0f172a",
-                              fontWeight: 700,
-                            }}
-                          >
-                            {isAdmin && <td style={{ padding: "8px 4px" }} />}
-                            <td style={{ padding: "8px 10px" }}>{totLabel}</td>
-                            <td style={{ padding: "8px 6px" }} />
-                            {totMonths.map((mv, mIdx) => (
+                        const nonDelMonths = fyCols.map((cIdx) =>
+                          filteredExpenseRows.reduce(
+                            (s, { row }) => s + parseNum(row[cIdx]?.v) * (1 - parsePct(row[4]?.v)),
+                            0
+                          )
+                        );
+                        const totalRows = [
+                          {
+                            testId: "budget-exp-total-delivery",
+                            label: "Total other expenses - delivery",
+                            months: delMonths,
+                            sumPrefix: "bud_exp_del_gtot:",
+                            fyPrefix: "bud_exp_del_gtot_fy:",
+                            background: "#f1f5f9",
+                            borderTop: "2px solid #334155",
+                            color: "#166534",
+                          },
+                          {
+                            testId: "budget-exp-total-nondelivery",
+                            label: "Total other expenses - non-delivery",
+                            months: nonDelMonths,
+                            sumPrefix: "bud_exp_nondel_gtot:",
+                            fyPrefix: "bud_exp_nondel_gtot_fy:",
+                            background: "#f8fafc",
+                            borderTop: "1px solid #cbd5e1",
+                            color: "#334155",
+                          },
+                        ];
+                        return totalRows.map((tot) => {
+                          const fySum = tot.months.reduce((s, v) => s + v, 0);
+                          return (
+                            <tr
+                              key={tot.testId}
+                              data-testid={tot.testId}
+                              style={{
+                                background: tot.background,
+                                borderTop: tot.borderTop,
+                                color: tot.color,
+                                fontWeight: 700,
+                              }}
+                            >
+                              {isAdmin && <td style={{ padding: "8px 4px" }} />}
+                              <td style={{ padding: "8px 10px" }}>{tot.label}</td>
+                              <td style={{ padding: "8px 6px" }} />
+                              {tot.months.map((mv, mIdx) => (
+                                <td
+                                  key={fyCols[mIdx]}
+                                  data-sum-key={`${tot.sumPrefix}${selectedFyIdx}:${mIdx}`}
+                                  data-sum-value={mv}
+                                  style={{
+                                    padding: "8px 6px",
+                                    textAlign: "right",
+                                    borderLeft: "1px solid #cbd5e1",
+                                    fontVariantNumeric: "tabular-nums",
+                                    whiteSpace: "nowrap",
+                                  }}
+                                >
+                                  {formatMoney(mv)}
+                                </td>
+                              ))}
                               <td
-                                key={fyCols[mIdx]}
-                                data-sum-key={`bud_exp_gtot:${selectedFyIdx}:${mIdx}`}
-                                data-sum-value={mv}
+                                data-sum-key={`${tot.fyPrefix}${selectedFyIdx}`}
+                                data-sum-value={fySum}
                                 style={{
-                                  padding: "8px 6px",
+                                  padding: "8px 8px",
                                   textAlign: "right",
-                                  borderLeft: "1px solid #cbd5e1",
+                                  background: "#e2e8f0",
+                                  borderLeft: "1px solid #94a3b8",
                                   fontVariantNumeric: "tabular-nums",
                                   whiteSpace: "nowrap",
                                 }}
                               >
-                                {formatMoney(mv)}
+                                {formatMoney(fySum)}
                               </td>
-                            ))}
-                            <td
-                              data-sum-key={`bud_exp_gtot_fy:${selectedFyIdx}`}
-                              data-sum-value={grandTotal}
-                              style={{
-                                padding: "8px 8px",
-                                textAlign: "right",
-                                background: "#e2e8f0",
-                                borderLeft: "1px solid #94a3b8",
-                                fontVariantNumeric: "tabular-nums",
-                                whiteSpace: "nowrap",
-                              }}
-                            >
-                              {formatMoney(grandTotal)}
-                            </td>
-                          </tr>
-                        );
+                            </tr>
+                          );
+                        });
                       })()}
                     </tfoot>
                   </table>

@@ -1,4 +1,3 @@
-import { redisClient } from "./redisClient.js";
 import { formatRelativeTime, appendLiveActivityToCache } from "./activityService.js";
 import { escapeIlikeExact } from "../utils/helpers.js";
 import {
@@ -9,7 +8,6 @@ import {
 
 export const DEFAULT_AC_SHEET_ID = "12B2zv_2GVqFvjCECIPTF-CMzSwTAD3dZU-R5INy0X9M";
 export const PMA_ACTIVITY_LOG_TAB = "PmaActivityLog";
-const REDIS_ACTIVITY_PREFIX = "pulse:activity:";
 
 /**
  * Log an activity event performed inside Pulse Management Area (PMA)

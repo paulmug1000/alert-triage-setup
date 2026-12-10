@@ -25,7 +25,7 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { formatGridForDisplay } from "./utils/sheetValueUtils.js";
 
-const REDIS_ACTIVITY_PREFIX = "pulse:activity:";
+const REDIS_ACTIVITY_PREFIX = "pulse:activity:v2:";
 const CACHE_TTL_SECONDS = 7 * 24 * 3600; // 7 days permanent cache
 
 /**
@@ -1167,12 +1167,26 @@ async function fetchSupabaseAutoLogGridsBatch_(canonicalClientNames = []) {
   }
 }
 
+function isSupabaseMasterContext_(ctx, fallbackMasterSheetId = "") {
+  if (ctx && (ctx.masterMode === "supabase" || isVirtualSupabaseSheetId(ctx.masterSheetId))) {
+    return true;
+  }
+  return isVirtualSupabaseSheetId(fallbackMasterSheetId);
+}
+
+function isSupabaseClientContext_(ctx, fallbackClientSheetId = "") {
+  if (ctx && (ctx.clientMode === "supabase" || isVirtualSupabaseSheetId(ctx.clientSheetId))) {
+    return true;
+  }
+  return isVirtualSupabaseSheetId(fallbackClientSheetId);
+}
+
 /**
  * Fetch and parse activity for a single client with Redis caching
  */
 export async function fetchClientActivity(sheets, client, includeRoutine = false, forceRefresh = false, automationCommanderSheetId = DEFAULT_AC_SHEET_ID, skipPma = false, skipPulse = false) {
-  const { clientName, clientSheetId, masterSheetId } = client;
-  if (!clientName && !clientSheetId && !masterSheetId) {
+  const { clientId, clientName, clientSheetId, masterSheetId } = client;
+  if (!clientId && !clientName && !clientSheetId && !masterSheetId) {
     return { clientName, events: [], totalEvents: 0 };
   }
 
@@ -1191,9 +1205,10 @@ export async function fetchClientActivity(sheets, client, includeRoutine = false
   }
 
   const events = [];
+  let autoLogFetchFailed = false;
 
   // 1. Read Master Sheet AutoLog (Expanded bounded range A2:D250 to capture full 30 days)
-  if (masterSheetId) {
+  if (masterSheetId || clientId || clientName) {
     const autologCacheKey = `${REDIS_ACTIVITY_PREFIX}autolog:${clientName}:${modeKey}`;
     let autoLogEvents = null;
     if (!forceRefresh) {
@@ -1209,25 +1224,33 @@ export async function fetchClientActivity(sheets, client, includeRoutine = false
 
     if (!autoLogEvents) {
       let handledViaSupabase = false;
+      let isSupabaseMaster = false;
       try {
         if (isSupabaseConfigured()) {
-          const masterCtx = await resolveSupabaseSheetContext({ spreadsheetId: masterSheetId, clientName });
-          if (masterCtx?.isVirtualMaster) {
-            const targetName = String(masterCtx.clientName || clientName || "").trim();
-            const batchRes = await fetchSupabaseAutoLogGridsBatch_([targetName]);
-            if (!batchRes.failed) {
-              const gridRow = batchRes.byLowerClientName.get(targetName.toLowerCase()) || null;
-              const formattedRows = gridRow ? extractFormattedAutoLogRows_(gridRow) : [];
-              autoLogEvents = parseAutoLogRowsFromGrid_(formattedRows, clientName, includeRoutine);
-              handledViaSupabase = true;
+          const masterCtx = await resolveSupabaseSheetContext({ clientId, spreadsheetId: masterSheetId, clientName });
+          isSupabaseMaster = isSupabaseMasterContext_(masterCtx, masterSheetId);
+          if (isSupabaseMaster) {
+            const targetName = String(masterCtx?.clientName || clientName || "").trim();
+            if (targetName) {
+              const batchRes = await fetchSupabaseAutoLogGridsBatch_([targetName]);
+              if (!batchRes.failed) {
+                const gridRow = batchRes.byLowerClientName.get(targetName.toLowerCase()) || null;
+                const formattedRows = gridRow ? extractFormattedAutoLogRows_(gridRow) : [];
+                autoLogEvents = parseAutoLogRowsFromGrid_(formattedRows, clientName || targetName, includeRoutine);
+                handledViaSupabase = true;
+              } else {
+                autoLogFetchFailed = true;
+                console.warn(`⚠️ Supabase AutoLog query failed for ${clientName || targetName}:`, batchRes.error || "unknown");
+              }
             }
           }
         }
       } catch (sbAutoErr) {
-        console.warn(`⚠️ Supabase AutoLog fast-read fallback to sheets for ${clientName}:`, sbAutoErr.message);
+        autoLogFetchFailed = true;
+        console.warn(`⚠️ Supabase AutoLog fast-read error for ${clientName}:`, sbAutoErr.message);
       }
 
-      if (!handledViaSupabase) {
+      if (!handledViaSupabase && !autoLogFetchFailed && !isSupabaseMaster && masterSheetId && !isVirtualSupabaseSheetId(masterSheetId)) {
         try {
           const resp = await withRetry(() =>
             sheets.spreadsheets.values.get({
@@ -1238,15 +1261,23 @@ export async function fetchClientActivity(sheets, client, includeRoutine = false
           );
           const rows = resp.data.values || [];
           autoLogEvents = parseAutoLogRowsFromGrid_(rows, clientName, includeRoutine);
+          handledViaSupabase = true;
         } catch (err) {
+          autoLogFetchFailed = true;
           console.warn(`⚠️ Could not read AutoLog for ${clientName}:`, err.message);
           autoLogEvents = [];
         }
       }
 
-      try {
-        await redisClient.set(autologCacheKey, JSON.stringify(autoLogEvents), { EX: CACHE_TTL_SECONDS });
-      } catch (e) { }
+      if (!handledViaSupabase && !Array.isArray(autoLogEvents)) {
+        autoLogEvents = [];
+      }
+
+      if (!autoLogFetchFailed && Array.isArray(autoLogEvents)) {
+        try {
+          await redisClient.set(autologCacheKey, JSON.stringify(autoLogEvents), { EX: CACHE_TTL_SECONDS });
+        } catch (e) { }
+      }
     }
 
     if (Array.isArray(autoLogEvents)) {
@@ -1272,8 +1303,8 @@ export async function fetchClientActivity(sheets, client, includeRoutine = false
   // no user events were found in central logs, and the client sheet is a real legacy Google Sheet.
   if (!skipPulse && clientSheetId && !isVirtualSupabaseSheetId(clientSheetId) && events.filter(e => e.source === "user").length === 0) {
     try {
-      const clientCtx = await resolveSupabaseSheetContext({ spreadsheetId: clientSheetId, clientName });
-      if (!clientCtx?.isVirtualClient) {
+      const clientCtx = await resolveSupabaseSheetContext({ clientId, spreadsheetId: clientSheetId, clientName });
+      if (!isSupabaseClientContext_(clientCtx, clientSheetId)) {
         const resp = await withRetry(() =>
           sheets.spreadsheets.values.get({
             spreadsheetId: clientSheetId,
@@ -1316,7 +1347,7 @@ export async function fetchClientActivity(sheets, client, includeRoutine = false
     cachedAt: new Date().toISOString()
   };
 
-  if (!skipPma && !skipPulse) {
+  if (!skipPma && !skipPulse && !autoLogFetchFailed) {
     try {
       await redisClient.set(cacheKey, JSON.stringify(result), { EX: CACHE_TTL_SECONDS });
     } catch (e) {
@@ -1371,20 +1402,25 @@ export async function fetchAllClientsActivity(sheets, clientsList, forceRefresh 
   const contexts = supaEnabled
     ? await Promise.all(
       clientsList.map((client) =>
-        resolveSupabaseSheetContext({ spreadsheetId: client.masterSheetId, clientName: client.clientName }).catch(() => null)
+        resolveSupabaseSheetContext({
+          clientId: client.clientId,
+          spreadsheetId: client.masterSheetId,
+          clientName: client.clientName,
+        }).catch(() => null)
       )
     )
     : clientsList.map(() => null);
 
   const supabaseMasterItems = [];
   const legacySheetClients = [];
+  let autoLogBatchFailed = false;
 
   clientsList.forEach((client, idx) => {
     const ctx = contexts[idx];
-    if (supaEnabled && client?.masterSheetId && ctx?.isVirtualMaster) {
+    if (supaEnabled && isSupabaseMasterContext_(ctx, client?.masterSheetId)) {
       supabaseMasterItems.push({
         client,
-        canonicalName: String(ctx.clientName || client.clientName || "").trim(),
+        canonicalName: String(ctx?.clientName || client.clientName || "").trim(),
       });
     } else {
       legacySheetClients.push(client);
@@ -1420,10 +1456,8 @@ export async function fetchAllClientsActivity(sheets, clientsList, forceRefresh 
       const canonicalNames = uncachedSupaItems.map((x) => x.canonicalName).filter(Boolean);
       const batchRes = await fetchSupabaseAutoLogGridsBatch_(canonicalNames);
       if (batchRes.failed) {
-        console.warn(`⚠️ Batch Supabase AutoLog query failed (${batchRes.error || "unknown"}), falling back to legacy fetch.`);
-        for (const item of uncachedSupaItems) {
-          legacySheetClients.push(item.client);
-        }
+        autoLogBatchFailed = true;
+        console.warn(`⚠️ Batch Supabase AutoLog query failed (${batchRes.error || "unknown"}); skipping cache write.`);
       } else {
         const redisWrites = [];
         for (const item of uncachedSupaItems) {
@@ -1509,7 +1543,7 @@ export async function fetchAllClientsActivity(sheets, clientsList, forceRefresh 
     entry.events.sort((a, b) => b.timestampMs - a.timestampMs);
     entry.events = deduplicateEvents(entry.events);
     entry.totalEvents = entry.events.length;
-    if (allowGlobalCacheWrite && redisClient?.isOpen) {
+    if (allowGlobalCacheWrite && !autoLogBatchFailed && redisClient?.isOpen) {
       const clientCacheKey = `${REDIS_ACTIVITY_PREFIX}client:${cName}:${modeKey}`;
       const clientPayload = {
         clientName: cName,
@@ -1536,8 +1570,8 @@ export async function fetchAllClientsActivity(sheets, clientsList, forceRefresh 
     cachedAt: nowIso
   };
 
-  // Cache in Redis only when fetching the full global client set
-  if (allowGlobalCacheWrite) {
+  // Cache in Redis only when fetching the full global client set without batch errors
+  if (allowGlobalCacheWrite && !autoLogBatchFailed) {
     try {
       await redisClient.set(cacheKey, JSON.stringify(payload), { EX: CACHE_TTL_SECONDS });
       console.log(`✅ Cached activity for ${clientsList.length} clients (${supabaseMasterItems.length} Supabase batch, ${legacySheetClients.length} sheet; TTL: ${CACHE_TTL_SECONDS}s)`);
@@ -1613,16 +1647,50 @@ export async function handleGetActivity(req, res, sheets) {
       return res.status(401).json({ success: false, error: "Unauthorized: Active session required" });
     }
 
-    let clientsList = (sessionUser.isAdmin && Array.isArray(clients)) ? clients : [];
+    const allRes = await getAllClients(sheets, sessionUser, false, acId);
+    const canonicalClients = (allRes?.clientsArray || []).map(c => ({
+      clientId: c.clientId,
+      clientName: c.clientName,
+      clientSheetId: c.clientSheetId,
+      masterSheetId: c.masterSheetId,
+    }));
 
-    // If client list was not supplied by caller (or caller is non-admin), load canonical list from Supabase/workspaces
-    if (clientsList.length === 0) {
-      const allRes = await getAllClients(sheets, sessionUser, false, acId);
-      clientsList = (allRes?.clientsArray || []).map(c => ({
-        clientName: c.clientName,
-        clientSheetId: c.clientSheetId,
-        masterSheetId: c.masterSheetId,
-      }));
+    const canonicalById = new Map();
+    const canonicalByName = new Map();
+    for (const cc of canonicalClients) {
+      if (cc.clientId) canonicalById.set(String(cc.clientId).trim().toLowerCase(), cc);
+      if (cc.clientName) canonicalByName.set(String(cc.clientName).trim().toLowerCase(), cc);
+    }
+
+    let clientsList = [];
+    let isGlobalScope = false;
+
+    if (sessionUser.isAdmin && Array.isArray(clients) && clients.length > 0) {
+      const suppliedLowerNames = new Set();
+      clientsList = clients
+        .filter(Boolean)
+        .map(c => {
+          const cid = String(c.clientId || "").trim().toLowerCase();
+          const cname = String(c.clientName || "").trim().toLowerCase();
+          const canonical = (cid && canonicalById.get(cid)) || (cname && canonicalByName.get(cname)) || null;
+          const resolvedName = canonical?.clientName || c.clientName || "";
+          if (resolvedName) suppliedLowerNames.add(String(resolvedName).trim().toLowerCase());
+          return {
+            clientId: canonical?.clientId || c.clientId || "",
+            clientName: resolvedName,
+            clientSheetId: canonical?.clientSheetId || c.clientSheetId || "",
+            masterSheetId: canonical?.masterSheetId || c.masterSheetId || "",
+          };
+        })
+        .filter(c => c.clientName || c.clientId);
+
+      const coversAllCanonical =
+        canonicalClients.length > 0 &&
+        canonicalClients.every(cc => suppliedLowerNames.has(String(cc.clientName || "").trim().toLowerCase()));
+      isGlobalScope = Boolean(coversAllCanonical);
+    } else {
+      clientsList = canonicalClients;
+      isGlobalScope = Boolean(sessionUser.isAdmin);
     }
 
     // 1. Single Client or System View
@@ -1649,10 +1717,20 @@ export async function handleGetActivity(req, res, sheets) {
       if (!sessionUser.isAdmin && !isUserAuthorizedForClient(sessionUser, clientName)) {
         return res.status(403).json({ success: false, error: "Access denied to this client" });
       }
-      let targetClient = clientsList.find(c => c.clientName.toLowerCase() === clientName.toLowerCase());
+      const reqClientIdLower = String(req.body?.clientId || "").trim().toLowerCase();
+      const reqClientNameLower = String(clientName || "").trim().toLowerCase();
+      let targetClient =
+        clientsList.find(c =>
+          (reqClientIdLower && String(c.clientId || "").trim().toLowerCase() === reqClientIdLower) ||
+          String(c.clientName || "").trim().toLowerCase() === reqClientNameLower
+        ) ||
+        canonicalClients.find(c =>
+          (reqClientIdLower && String(c.clientId || "").trim().toLowerCase() === reqClientIdLower) ||
+          String(c.clientName || "").trim().toLowerCase() === reqClientNameLower
+        );
       if (!targetClient) {
-        // Fallback: search row directly
-        targetClient = { clientName };
+        // Fallback: use clientId/clientName directly
+        targetClient = { clientId: req.body?.clientId || "", clientName };
       }
       const data = await fetchClientActivity(sheets, targetClient, !!includeRoutine, !!forceRefresh, acId);
       const safeData =
@@ -1666,7 +1744,6 @@ export async function handleGetActivity(req, res, sheets) {
     }
 
     // 2. All Clients View
-    const isGlobalScope = Boolean(sessionUser.isAdmin && (!Array.isArray(clients) || clients.length === 0));
     if (!sessionUser.isAdmin) {
       clientsList = filterClientsForUser(clientsList, sessionUser);
     }

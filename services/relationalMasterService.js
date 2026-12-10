@@ -465,7 +465,18 @@ export function synthesizeCrmDealRow(rec, headers = []) {
 }
 
 export function synthesizeTimeEntryRow(rec, headers = []) {
-  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) return [...rec.raw_row];
+  if (Array.isArray(rec?.raw_row) && rec.raw_row.length > 0) {
+    const out = [...rec.raw_row];
+    if (
+      rec.entry_kind === "staff_config" &&
+      String(out[0] ?? "").trim() !== "" &&
+      (out[4] === undefined || out[4] === null || out[4] === "")
+    ) {
+      while (out.length < 5) out.push("");
+      out[4] = rec.is_included !== false;
+    }
+    return out;
+  }
   if (!rec || typeof rec !== "object") return [];
 
   if (rec.entry_kind === "staff_config") {
@@ -1460,6 +1471,14 @@ function seedTimeCompFromMeta_(meta = {}, timeEntries = []) {
   const grid = Array.from({ length: maxRow }, () => []);
   for (let r = 0; r < headerRows.length; r++) {
     grid[r] = Array.isArray(headerRows[r]) ? [...headerRows[r]] : [];
+  }
+  if (
+    Array.isArray(grid[7]) &&
+    String(grid[7][1] ?? "").trim() !== "" &&
+    String(grid[7][4] ?? "").trim() === ""
+  ) {
+    while (grid[7].length < 5) grid[7].push("");
+    grid[7][4] = "Incl?";
   }
   for (const sr of staffRows) {
     const r0 = Number(sr.sheet_row_num) - 1;

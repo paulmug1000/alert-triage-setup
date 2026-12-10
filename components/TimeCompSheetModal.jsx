@@ -48,7 +48,7 @@ export default function TimeCompSheetModal({
       tabs={["TimeComp"]}
       initialTab="TimeComp"
       badgeLabel="Supabase master sheet"
-      subtitle="Formatted TimeComp view with employee utilisation metrics, On/off toggle, and interactive editing"
+      subtitle="Formatted TimeComp view with employee utilisation metrics, On/off toggle, Include? checkboxes, and interactive editing"
       getSpec={getSpec}
       getCellPresentation={getTimeCompCellPresentation}
       formatCell={formatCellForTimeComp}

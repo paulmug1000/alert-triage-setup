@@ -17,7 +17,7 @@ export const TIME_COMP_SPEC = {
   totalCols: 471,
   primaryEndCol: 462,
   frozenRows: 8,
-  frozenCols: 4,
+  frozenCols: 5,
   tabColor: "#0000ff",
   hiddenCols: new Set([5, 6, 7, 8, 9]),
   hiddenRows: new Set(),
@@ -126,12 +126,12 @@ export function getTimeCompCellPresentation({ r, c, rawValue, displayValue }) {
 
   if (r === 7) {
     const isMonthCol = c >= 12 && (c - 12) % 13 <= 8;
-    if (c === 1 || c === 2 || c === 3 || isMonthCol) {
+    if (c === 1 || c === 2 || c === 3 || c === 4 || isMonthCol) {
       return {
         ...base,
         bold: true,
         fontSize: 10,
-        align: "left",
+        align: c === 4 ? "center" : "left",
         valign: "bottom",
         wrap: true,
         wrapStrategy: "WRAP",
@@ -156,6 +156,7 @@ export function getTimeCompCellPresentation({ r, c, rawValue, displayValue }) {
     if (c === 1) return { ...base, bg: "#efefef", fontSize: 12, align: "right", nf: "NUMBER:0.0" };
     if (c === 2) return { ...base, bg: "#efefef", fontSize: 12, align: "right", nf: "PERCENT:0%" };
     if (c === 3) return { ...base, bg: "#efefef", fontSize: 12, align: "left" };
+    if (c === 4 && r <= 61) return { ...base, bg: "#efefef", fontSize: 12, align: "center", checkbox: true };
     if (c >= 12) {
       const off = (c - 12) % 13;
       if (off === 0 || off === 1 || off === 3) {

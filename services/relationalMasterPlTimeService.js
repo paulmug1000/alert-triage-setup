@@ -96,6 +96,27 @@ function seedPLCompFromMeta_(meta = {}) {
   return grid;
 }
 
+export function hasTimeCompIncludeColumn_(tcGrid = []) {
+  if (!Array.isArray(tcGrid) || tcGrid.length === 0) return false;
+  if (String(tcGrid?.[7]?.[4] ?? "").trim() !== "") return true;
+  const maxR = Math.min(61, tcGrid.length - 1);
+  for (let r0 = 11; r0 <= maxR; r0++) {
+    const v = tcGrid?.[r0]?.[4];
+    if (v === true || v === false) return true;
+    const s = String(v ?? "").trim().toUpperCase();
+    if (s === "TRUE" || s === "FALSE") return true;
+  }
+  return false;
+}
+
+export function isTimeCompStaffRowIncluded_(row, { hasIncludeColumn = true } = {}) {
+  if (!Array.isArray(row) || isBlankCell(row[0])) return false;
+  const v = row[4];
+  if (v === true || String(v ?? "").trim().toUpperCase() === "TRUE") return true;
+  if (v === false || String(v ?? "").trim().toUpperCase() === "FALSE") return false;
+  return !hasIncludeColumn;
+}
+
 function seedTimeCompFromMeta_(meta = {}, timeEntries = []) {
   const headerRows = Array.isArray(meta.headerRows) ? meta.headerRows : [];
   const staffRows = (timeEntries || []).filter((e) => e.entry_kind === "staff_config");
@@ -108,10 +129,47 @@ function seedTimeCompFromMeta_(meta = {}, timeEntries = []) {
   for (let r = 0; r < headerRows.length; r++) {
     grid[r] = Array.isArray(headerRows[r]) ? [...headerRows[r]] : [];
   }
+  if (
+    Array.isArray(grid[7]) &&
+    String(grid[7][1] ?? "").trim() !== "" &&
+    String(grid[7][4] ?? "").trim() === ""
+  ) {
+    while (grid[7].length < 5) grid[7].push("");
+    grid[7][4] = "Incl?";
+  }
   for (const sr of staffRows) {
     const r0 = Number(sr.sheet_row_num) - 1;
     if (r0 >= 11 && r0 <= 61) {
-      grid[r0] = Array.isArray(sr.raw_row) ? [...sr.raw_row] : [];
+      let row;
+      if (Array.isArray(sr.raw_row) && sr.raw_row.length > 0) {
+        row = [...sr.raw_row];
+      } else {
+        row = [
+          sr.staff_name ?? "",
+          sr.fte ?? 1,
+          sr.util_target_pct ?? 0,
+          sr.days_pattern ?? "",
+          sr.is_included !== false,
+        ];
+        const ov = sr.monthly_overrides && typeof sr.monthly_overrides === "object" ? sr.monthly_overrides : null;
+        if (ov) {
+          for (const [k, v] of Object.entries(ov)) {
+            const colIdx = Number(k);
+            if (Number.isInteger(colIdx) && colIdx >= 5 && colIdx < 2000) {
+              while (row.length <= colIdx) row.push("");
+              row[colIdx] = v ?? "";
+            }
+          }
+        }
+      }
+      if (
+        String(row[0] ?? "").trim() !== "" &&
+        (row[4] === undefined || row[4] === null || row[4] === "")
+      ) {
+        while (row.length < 5) row.push("");
+        row[4] = sr.is_included !== false;
+      }
+      grid[r0] = row;
     }
   }
   for (let i = 0; i < extraTail.length; i++) {
@@ -209,6 +267,16 @@ function sumRangeCol_(grid, rStart, rEnd, c0) {
   let total = 0;
   const maxR = Math.min(rEnd, grid.length - 1);
   for (let r0 = rStart; r0 <= maxR; r0++) {
+    total += toNumOrZero(getCell(grid, r0, c0));
+  }
+  return total;
+}
+
+function sumRangeColIncluded_(grid, rStart, rEnd, c0, hasIncludeColumn) {
+  let total = 0;
+  const maxR = Math.min(rEnd, grid.length - 1);
+  for (let r0 = rStart; r0 <= maxR; r0++) {
+    if (!isTimeCompStaffRowIncluded_(grid[r0], { hasIncludeColumn })) continue;
     total += toNumOrZero(getCell(grid, r0, c0));
   }
   return total;
@@ -666,10 +734,12 @@ export async function evaluateRelationalTimeCompDirect(
   const fyStart = toSerialOrNull(getCell(ki, 1, 1)); // KeyInfo!$B$2
   const workHoursPerDay = toNumOrZero(getCell(ki, 21, 1)); // KeyInfo!$B$22
 
+  const hasIncludeCol = hasTimeCompIncludeColumn_(tc);
   let countB = 0;
   let sumProdBC = 0;
   const maxStaffRow = Math.min(61, tc.length - 1);
   for (let r0 = 11; r0 <= maxStaffRow; r0++) {
+    if (!isTimeCompStaffRowIncluded_(tc[r0], { hasIncludeColumn: hasIncludeCol })) continue;
     const bNum = toNumOrNull(getCell(tc, r0, 1));
     if (bNum !== null) {
       countB++;
@@ -746,7 +816,7 @@ export async function evaluateRelationalTimeCompDirect(
 
     const sums = [];
     for (let off = 0; off <= 5; off++) {
-      const s = sumRangeCol_(tc, 11, 61, baseC0 + off);
+      const s = sumRangeColIncluded_(tc, 11, 61, baseC0 + off, hasIncludeCol);
       sums[off] = s;
       setCell(tc, 9, baseC0 + off, s);
     }

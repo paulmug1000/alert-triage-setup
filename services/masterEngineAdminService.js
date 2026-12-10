@@ -2698,6 +2698,10 @@ export async function updateVirtualTabCellsFromInspector({
         source: "db",
         domains: masterTabDomainMap[tabName] || null,
       }).catch(() => { });
+      if (tabName === "TimeComp" && ctx?.clientName) {
+        const { invalidateMgmtRepCache } = await import("./mgmtRepEngine.js");
+        invalidateMgmtRepCache(ctx.clientName);
+      }
     } else if (PHASE4_MASTER_TAB_SET_.has(tabName)) {
       const { reconcileClientMasterIngestionFromGrids } = await import("./relationalMasterService.js");
       await reconcileClientMasterIngestionFromGrids(ctx, [tabName], {

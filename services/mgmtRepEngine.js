@@ -27,6 +27,10 @@ import {
   normalizeReportLabel,
 } from "./mgmtRepChartRenderer.js";
 import { isNBToFindLabel } from "./deepDiveHelper.js";
+import {
+  hasTimeCompIncludeColumn_,
+  isTimeCompStaffRowIncluded_,
+} from "./relationalMasterPlTimeService.js";
 
 if (typeof window !== "undefined") {
   throw new Error("SECURITY VIOLATION: services/mgmtRepEngine.js must never run in browser code.");
@@ -147,7 +151,7 @@ const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep
 const EOM_CHART_STORAGE_BUCKET = "eom-report-charts";
 export const MGMT_REP_TEMPLATE_STYLES_KEY = "mgmt_rep_template_styles";
 const TEMPLATE_STYLES_CACHE_TTL_MS = 30000;
-const CURRENT_TEMPLATE_STYLE_DEFAULTS_VERSION = 2;
+const CURRENT_TEMPLATE_STYLE_DEFAULTS_VERSION = 3;
 const SUBHEAD_WHITE_BG_RANGES = new Set([
   "A954:C954",
   "A983:B983",
@@ -213,37 +217,56 @@ function applyTemplateStyleBaselinePatches_(stylesObj) {
       if (!blk || typeof blk !== "object") continue;
       const rng = String(blk.range || "").trim().toUpperCase();
       const coordKey = `${Number(blk.startRow)}:${Number(blk.startCol)}`;
-      const row0 = Array.isArray(blk.rows?.[0]) ? blk.rows[0] : null;
-      if (!row0) continue;
 
-      if (rng === "A643:T674" || coordKey === "642:0") {
-        if (row0[13] && String(row0[13].bg || "").toLowerCase() === "#0000ff") {
-          row0[13].fg = "#ffffff";
-        }
-        if (row0[15] && String(row0[15].bg || "").toLowerCase() === "#0000ff") {
-          row0[15].fg = "#ffffff";
-        }
-        if (row0[17] && String(row0[17].bg || "").toLowerCase() === "#f3f3f3") {
-          row0[17].bg = "#0000ff";
-          row0[17].fg = "#ffffff";
-        }
-        for (const idx of [18, 19]) {
-          const cell = row0[idx];
-          if (
-            cell &&
-            String(cell.bg || "").toLowerCase() === "#f3f3f3" &&
-            String(cell.fg || "").toLowerCase() === "#0047ab"
-          ) {
-            cell.bg = "#0000ff";
-            cell.fg = "#ffffff";
+      if (version < 2) {
+        const row0 = Array.isArray(blk.rows?.[0]) ? blk.rows[0] : null;
+        if (row0) {
+          if (rng === "A643:T674" || coordKey === "642:0") {
+            if (row0[13] && String(row0[13].bg || "").toLowerCase() === "#0000ff") {
+              row0[13].fg = "#ffffff";
+            }
+            if (row0[15] && String(row0[15].bg || "").toLowerCase() === "#0000ff") {
+              row0[15].fg = "#ffffff";
+            }
+            if (row0[17] && String(row0[17].bg || "").toLowerCase() === "#f3f3f3") {
+              row0[17].bg = "#0000ff";
+              row0[17].fg = "#ffffff";
+            }
+            for (const idx of [18, 19]) {
+              const cell = row0[idx];
+              if (
+                cell &&
+                String(cell.bg || "").toLowerCase() === "#f3f3f3" &&
+                String(cell.fg || "").toLowerCase() === "#0047ab"
+              ) {
+                cell.bg = "#0000ff";
+                cell.fg = "#ffffff";
+              }
+            }
+          }
+
+          if (SUBHEAD_WHITE_BG_RANGES.has(rng) || SUBHEAD_WHITE_BG_COORDS.has(coordKey)) {
+            for (const cell of row0) {
+              if (cell && String(cell.bg || "").toLowerCase() === "#f3f3f3") {
+                cell.bg = "#ffffff";
+              }
+            }
           }
         }
       }
 
-      if (SUBHEAD_WHITE_BG_RANGES.has(rng) || SUBHEAD_WHITE_BG_COORDS.has(coordKey)) {
-        for (const cell of row0) {
-          if (cell && String(cell.bg || "").toLowerCase() === "#f3f3f3") {
-            cell.bg = "#ffffff";
+      if (
+        version < 3 &&
+        (rng === "A1223:J1244" ||
+          coordKey === "1222:0" ||
+          /^\[util\d*\]$/i.test(String(blk.code || "").trim()))
+      ) {
+        for (const rowArr of blk.rows || []) {
+          if (!Array.isArray(rowArr)) continue;
+          for (let cIdx = 1; cIdx < rowArr.length; cIdx++) {
+            if (rowArr[cIdx] && typeof rowArr[cIdx] === "object") {
+              rowArr[cIdx].align = "CENTER";
+            }
           }
         }
       }
@@ -3128,8 +3151,10 @@ function isDefaultOverheadRowChecked_({ isTotalRow, isDelivery, actVal, budVal }
         utilTarget: "",
         utilTargetAch: "",
       };
+      const tcHasIncludeCol = hasTimeCompIncludeColumn_(timeCompGrid);
       const empRows = [];
       for (let r0 = 11; r0 < Math.min(timeCompGrid.length, 62); r0++) {
+        if (!isTimeCompStaffRowIncluded_(timeCompGrid[r0], { hasIncludeColumn: tcHasIncludeCol })) continue;
         const emp = extractEmpRow(r0);
         if (emp) empRows.push(emp);
       }
@@ -3378,6 +3403,8 @@ export function buildNativeStyledTables(mgmtGrid = [], chartRefsList = [], templ
       const coords = parseA1RangeCoords(cleanRangeA1);
       if (!coords) return null;
       const { startRow0, endRow0, startCol0, endCol0 } = coords;
+      const codeLower = String(ref.code || "").trim().toLowerCase();
+      const isUtilTable = /^\[util\d*\]$/.test(codeLower) || (startRow0 === 1222 && startCol0 === 0);
       const rows = [];
 
       for (let r0 = startRow0; r0 <= endRow0; r0++) {
@@ -3444,7 +3471,9 @@ export function buildNativeStyledTables(mgmtGrid = [], chartRefsList = [], templ
           }
 
           let align = String(cellStyle.align || "").toUpperCase();
-          if (!align) {
+          if (isUtilTable && c0 > startCol0) {
+            align = "CENTER";
+          } else if (!align) {
             align = /^[£$€\-\d(▲▼+]/.test(text.trim()) && c0 > startCol0 ? "RIGHT" : "LEFT";
           }
 
@@ -3469,7 +3498,6 @@ export function buildNativeStyledTables(mgmtGrid = [], chartRefsList = [], templ
         rows.push(rowCells);
       }
 
-      const codeLower = String(ref.code || "").trim().toLowerCase();
       if (PERF_TABLES_WITH_NB_ROW.has(codeLower) && Array.isArray(rows[5])) {
         const isCollapsedNbRow = !rows[5].some((cell) => String(cell?.text ?? "").trim().length > 0);
         if (isCollapsedNbRow) {
@@ -4253,6 +4281,7 @@ export async function updateGoogleSlidesPresentationNative({
             matchedCodeLower === "[perfytd]" ||
             matchedCodeLower === "[fyforecast]" ||
             matchedCodeLower === "[nextfyforecast]";
+          const isUtilSlideTable = /^\[util\d*\]$/.test(matchedCodeLower);
           const isPerfTableWithNbRow = PERF_TABLES_WITH_NB_ROW.has(matchedCodeLower);
           const isNbRowCollapsed = Boolean(
             isPerfTableWithNbRow &&
@@ -4430,7 +4459,10 @@ export async function updateGoogleSlidesPresentationNative({
               } else if (cellDef) {
                 const newText = String(cellDef.text ?? "");
                 if (newText.length > 0) {
-                  const slideAlign = alignMap[String(cellDef.align || "").toUpperCase()] || "START";
+                  const slideAlign =
+                    isUtilSlideTable && c >= 1
+                      ? "CENTER"
+                      : (alignMap[String(cellDef.align || "").toUpperCase()] || "START");
                   const rowRefFontSize = inheritRowSiblingFontSize ? rowRefFontSizeByRow.get(r) ?? null : null;
                   const existingFontSize = getSlidesCellFontSizePt_(existingCell);
                   const shouldApplyRowRefFontSize = Boolean(

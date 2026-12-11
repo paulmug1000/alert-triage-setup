@@ -32,7 +32,7 @@ import path from "node:path";
 
 const DEFAULT_CLIENT_TEMPLATE_ID = "1KE0CRs8a92WMzyxy6rMZtr6d9D7cGMpUB3YLV89xjno";
 const MIN_HELPER_COL_COUNT = 266; // Through Col JE (265 cols, 1-indexed) + 1 buffer
-const SHEET_ERROR_RE = /^#(REF!|NAME\?|VALUE!|N\/A|DIV\/0!|ERROR!|NUM!|NULL!)$/;
+const SHEET_ERROR_RE = /^#(REF!|NAME\?|VALUE!|N\/A|DIV\/0!|ERROR!|NUM!|NULL!)(?:\s|$)/;
 
 export const HELPER_HEADERS = [
   "Has Split",
@@ -113,20 +113,20 @@ export function colLetterToIdx0(colLetter) {
 }
 
 export function buildConfCalcsHelperFormulas() {
-  const r = "2:5002";
-  const aj = `AJ${r}`;
-  const ae = `AE${r}`;
-  const ag = `AG${r}`;
-  const ah = `AH${r}`;
-  const al = `AL${r}`;
-  const am = `AM${r}`;
-  const eq = `EQ${r}`;
-  const er = `ER${r}`;
-  const iu = `IU${r}`;
-  const ix = `IX${r}`;
-  const ja = `JA${r}`;
-  const jd = `JD${r}`;
-  const je = `JE${r}`;
+  const col = (c) => `${c}2:${c}5002`;
+  const aj = col("AJ");
+  const ae = col("AE");
+  const ag = col("AG");
+  const ah = col("AH");
+  const al = col("AL");
+  const am = col("AM");
+  const eq = col("EQ");
+  const er = col("ER");
+  const iu = col("IU");
+  const ix = col("IX");
+  const ja = col("JA");
+  const jd = col("JD");
+  const je = col("JE");
   const numAg = `IF(ISNUMBER(${ag}), ${ag}, 0)`;
   const numAh = `IF(ISNUMBER(${ah}), ${ah}, 0)`;
 
@@ -150,22 +150,22 @@ export function buildConfCalcsHelperFormulas() {
 }
 
 export function buildPipeCalcsHelperFormulas() {
-  const r = "2:1000";
-  const aj = `AJ${r}`;
-  const ae = `AE${r}`;
-  const ag = `AG${r}`;
-  const ah = `AH${r}`;
-  const al = `AL${r}`;
-  const am = `AM${r}`;
-  const an = `AN${r}`;
-  const dd = `DD${r}`;
-  const eq = `EQ${r}`;
-  const er = `ER${r}`;
-  const iu = `IU${r}`;
-  const ix = `IX${r}`;
-  const ja = `JA${r}`;
-  const jd = `JD${r}`;
-  const je = `JE${r}`;
+  const col = (c) => `${c}2:${c}1000`;
+  const aj = col("AJ");
+  const ae = col("AE");
+  const ag = col("AG");
+  const ah = col("AH");
+  const al = col("AL");
+  const am = col("AM");
+  const an = col("AN");
+  const dd = col("DD");
+  const eq = col("EQ");
+  const er = col("ER");
+  const iu = col("IU");
+  const ix = col("IX");
+  const ja = col("JA");
+  const jd = col("JD");
+  const je = col("JE");
   const numAg = `IF(ISNUMBER(${ag}), ${ag}, 0)`;
   const numAh = `IF(ISNUMBER(${ah}), ${ah}, 0)`;
   const pipeMult = `IF(ISNUMBER(${an}), ${an}, 0) * (LOWER(TRIM(${dd}))<>"yes")`;
@@ -191,16 +191,16 @@ export function buildPipeCalcsHelperFormulas() {
 
 function buildConfSpreadSumExpr_(metric, targetPl = null) {
   const s = "ConfCalcs";
-  const r = "2:$5002";
-  const plCond = targetPl ? ` * (${s}!$HU$${r}=target_pl)` : "";
-  const maskExpr = `ARRAYFORMULA((${s}!$AJ$${r}<>"") * (${s}!$AJ$${r}<>"Retainer")${plCond} * (((${s}!$IT$${r}<>TRUE) + (KeyInfo!$D$16<>"Yes")) > 0) * (${s}!$ER$${r}>=m_start) * (${s}!$EQ$${r}<=m_end))`;
+  const rng = (c) => `${s}!$${c}$2:$${c}$5002`;
+  const plCond = targetPl ? ` * (${rng("HU")}=target_pl)` : "";
+  const maskExpr = `ARRAYFORMULA((${rng("AJ")}<>"") * (${rng("AJ")}<>"Retainer")${plCond} * (((${rng("IT")}<>TRUE) + (KeyInfo!$D$16<>"Yes")) > 0) * (${rng("ER")}>=m_start) * (${rng("EQ")}<=m_end))`;
   const evenByMonthSumIfs = (valCol) => {
-    const plArg = targetPl ? `, ${s}!$HU$${r}, target_pl` : "";
-    return `IF(KeyInfo!$D$16="Yes", SUMIFS(${s}!$${valCol}$${r}${plArg}, ${s}!$AJ$${r}, "<>Retainer", ${s}!$IT$${r}, "<>TRUE", ${s}!$ER$${r}, ">="&m_start, ${s}!$EQ$${r}, "<="&m_end), SUMIFS(${s}!$${valCol}$${r}${plArg}, ${s}!$AJ$${r}, "<>Retainer", ${s}!$ER$${r}, ">="&m_start, ${s}!$EQ$${r}, "<="&m_end))`;
+    const plArg = targetPl ? `, ${rng("HU")}, target_pl` : "";
+    return `IF(KeyInfo!$D$16="Yes", SUMIFS(${rng(valCol)}${plArg}, ${rng("AJ")}, "<>Retainer", ${rng("IT")}, "<>TRUE", ${rng("ER")}, ">="&m_start, ${rng("EQ")}, "<="&m_end), SUMIFS(${rng(valCol)}${plArg}, ${rng("AJ")}, "<>Retainer", ${rng("ER")}, ">="&m_start, ${rng("EQ")}, "<="&m_end))`;
   };
 
   const rateExpr = (dayCol, flatCol) =>
-    `IF(sp="evenbyday", FILTER(${s}!$${dayCol}$${r}, mask=1), FILTER(${s}!$${flatCol}$${r}, mask=1))`;
+    `IF(sp="evenbyday", FILTER(${rng(dayCol)}, mask=1), FILTER(${rng(flatCol)}, mask=1))`;
 
   let calcBlock;
   if (metric === "rev") {
@@ -225,8 +225,8 @@ function buildConfSpreadSumExpr_(metric, targetPl = null) {
         mask, ${maskExpr},
         IF(COUNTIF(mask, 1)=0, 0,
           LET(
-            jd, FILTER(${s}!$JD$${r}, mask=1),
-            je, FILTER(${s}!$JE$${r}, mask=1),
+            jd, FILTER(${rng("JD")}, mask=1),
+            je, FILTER(${rng("JE")}, mask=1),
             ov, ARRAYFORMULA(IF((je<m_start)+(jd>m_end)+NOT(ISNUMBER(jd))+NOT(ISNUMBER(je)), 0, IF(je<m_end, je, m_end) - IF(jd>m_start, jd, m_start) + 1)),
             mult, ARRAYFORMULA(IF(sp="evenbyday", ov, ov / (m_end - m_start + 1))),
             ${calcBlock}
@@ -240,30 +240,30 @@ function buildConfSpreadSumExpr_(metric, targetPl = null) {
 
 function buildPipeSpreadSumExpr_(metric, targetPl = null, { unweighted = false } = {}) {
   const s = "PipeCalcs";
-  const r = "2:$1000";
-  const plCond = targetPl ? `(${s}!$HU$${r}=target_pl) * ` : "";
-  const maskExpr = `ARRAYFORMULA(${plCond}(${s}!$AJ$${r}<>"") * (${s}!$AJ$${r}<>"Retainer") * (((${s}!$IT$${r}<>TRUE) + (KeyInfo!$D$16<>"Yes")) > 0) * (LOWER(TRIM(${s}!$DD$${r}))<>"yes") * (${s}!$ER$${r}>=m_start) * (${s}!$EQ$${r}<=m_end))`;
+  const rng = (c) => `${s}!$${c}$2:$${c}$1000`;
+  const plCond = targetPl ? `(${rng("HU")}=target_pl) * ` : "";
+  const maskExpr = `ARRAYFORMULA(${plCond}(${rng("AJ")}<>"") * (${rng("AJ")}<>"Retainer") * (((${rng("IT")}<>TRUE) + (KeyInfo!$D$16<>"Yes")) > 0) * (LOWER(TRIM(${rng("DD")}))<>"yes") * (${rng("ER")}>=m_start) * (${rng("EQ")}<=m_end))`;
 
   const evenByMonthProd = (valExpr) =>
-    `SUMPRODUCT(${plCond}(${s}!$AJ$${r}<>"Retainer") * ((${s}!$IT$${r}<>TRUE) + (KeyInfo!$D$16<>"Yes") > 0) * (LOWER(TRIM(${s}!$DD$${r}))<>"yes") * (${s}!$ER$${r}>=m_start) * (${s}!$EQ$${r}<=m_end) * ${valExpr})`;
+    `SUMPRODUCT(${plCond}(${rng("AJ")}<>"Retainer") * ((${rng("IT")}<>TRUE) + (KeyInfo!$D$16<>"Yes") > 0) * (LOWER(TRIM(${rng("DD")}))<>"yes") * (${rng("ER")}>=m_start) * (${rng("EQ")}<=m_end) * ${valExpr})`;
 
   const rateExpr = (dayCol, flatCol) =>
-    `IF(sp="evenbyday", FILTER(${s}!$${dayCol}$${r}, mask=1), FILTER(${s}!$${flatCol}$${r}, mask=1))`;
+    `IF(sp="evenbyday", FILTER(${rng(dayCol)}, mask=1), FILTER(${rng(flatCol)}, mask=1))`;
 
   let calcBlock;
   let fallbackExpr;
   if (unweighted) {
-    calcBlock = `LET(ag, FILTER(${s}!$AG$${r}, mask=1), denom, IF(sp="evenbyday", FILTER(${s}!$IU$${r}, mask=1), FILTER(${s}!$JA$${r}, mask=1)), rt, ARRAYFORMULA(IFERROR(IF(denom>0, ag / denom, 0), 0)), SUMPRODUCT(mult, rt))`;
-    fallbackExpr = evenByMonthProd(`IFERROR(${s}!$AG$${r} / ${s}!$IX$${r}, 0)`);
+    calcBlock = `LET(ag, FILTER(${rng("AG")}, mask=1), denom, IF(sp="evenbyday", FILTER(${rng("IU")}, mask=1), FILTER(${rng("JA")}, mask=1)), rt, ARRAYFORMULA(IFERROR(IF(denom>0, ag / denom, 0), 0)), SUMPRODUCT(mult, rt))`;
+    fallbackExpr = evenByMonthProd(`IFERROR(${rng("AG")} / ${rng("IX")}, 0)`);
   } else if (metric === "rev") {
     calcBlock = `SUMPRODUCT(mult, ${rateExpr("IV", "JB")})`;
-    fallbackExpr = evenByMonthProd(`${s}!$IY$${r}`);
+    fallbackExpr = evenByMonthProd(rng("IY"));
   } else if (metric === "inc") {
     calcBlock = `SUMPRODUCT(mult, ${rateExpr("IW", "JC")})`;
-    fallbackExpr = evenByMonthProd(`${s}!$IZ$${r}`);
+    fallbackExpr = evenByMonthProd(rng("IZ"));
   } else {
     calcBlock = `(SUMPRODUCT(mult, ${rateExpr("IV", "JB")}) - SUMPRODUCT(mult, ${rateExpr("IW", "JC")}))`;
-    fallbackExpr = evenByMonthProd(`(${s}!$IY$${r} - ${s}!$IZ$${r})`);
+    fallbackExpr = evenByMonthProd(`(${rng("IY")} - ${rng("IZ")})`);
   }
 
   return `LET(
@@ -273,8 +273,8 @@ function buildPipeSpreadSumExpr_(metric, targetPl = null, { unweighted = false }
         mask, ${maskExpr},
         IF(COUNTIF(mask, 1)=0, 0,
           LET(
-            jd, FILTER(${s}!$JD$${r}, mask=1),
-            je, FILTER(${s}!$JE$${r}, mask=1),
+            jd, FILTER(${rng("JD")}, mask=1),
+            je, FILTER(${rng("JE")}, mask=1),
             ov, ARRAYFORMULA(IF((je<m_start)+(jd>m_end)+NOT(ISNUMBER(jd))+NOT(ISNUMBER(je)), 0, IF(je<m_end, je, m_end) - IF(jd>m_start, jd, m_start) + 1)),
             mult, ARRAYFORMULA(IF(sp="evenbyday", ov, ov / (m_end - m_start + 1))),
             ${calcBlock}
@@ -561,6 +561,57 @@ export function buildRevenuePipeFormula() {
 ))`;
 }
 
+function hasBalancedParens_(formula) {
+  let depth = 0;
+  let inQuotes = false;
+  for (let i = 0; i < formula.length; i++) {
+    const ch = formula[i];
+    if (ch === '"') {
+      if (inQuotes && formula[i + 1] === '"') {
+        i++;
+        continue;
+      }
+      inQuotes = !inQuotes;
+    } else if (!inQuotes) {
+      if (ch === "(") depth++;
+      else if (ch === ")") {
+        depth--;
+        if (depth < 0) return false;
+      }
+    }
+  }
+  return depth === 0 && !inQuotes;
+}
+
+export function assertGeneratedFormulasValid() {
+  const entries = [
+    ...buildConfCalcsHelperFormulas().map((f, i) => ({ label: `ConfCalcs[${i}]`, f })),
+    ...buildPipeCalcsHelperFormulas().map((f, i) => ({ label: `PipeCalcs[${i}]`, f })),
+    ...Object.keys(EXPECTED_CALCS_HEADERS).map((col) => ({
+      label: `Calcs!${col}2`,
+      f: buildCalcsFormula(col, 2),
+    })),
+    { label: "RevenueConf!A6", f: buildRevenueConfFormula() },
+    { label: "RevenuePipe!A6", f: buildRevenuePipeFormula() },
+  ];
+
+  for (const { label, f } of entries) {
+    if (typeof f !== "string" || !f.startsWith("=")) {
+      throw new Error(`Invalid formula string at ${label}`);
+    }
+    if (/:[\$]?\d+\b/.test(f)) {
+      throw new Error(`Row-only range endpoint detected in ${label}: ${f.match(/:[\$]?\d+\b/)?.[0]}`);
+    }
+    if (/\bN\([A-Z]{1,3}\d+:/.test(f)) {
+      throw new Error(`N(range) detected inside array/range context in ${label}`);
+    }
+    if (!hasBalancedParens_(f)) {
+      throw new Error(`Unbalanced parentheses or quotes in ${label}`);
+    }
+  }
+  return entries.length;
+}
+
 function findSheetFormulaErrors(values2d) {
   const errs = [];
   for (let r = 0; r < (values2d || []).length; r++) {
@@ -700,19 +751,33 @@ async function applyTargetSheet({ rawSheets, target, apply }) {
 
   await new Promise((r) => setTimeout(r, 1500));
 
-  const verifyRes = await rawSheets.spreadsheets.values.batchGet({
-    spreadsheetId: sheetId,
-    ranges: [
-      "'ConfCalcs'!IT2:JE2",
-      "'PipeCalcs'!IT2:JE2",
-      "'Calcs'!E2:N37",
-      "'Calcs'!AL2:AL37",
-      "'Calcs'!HT2:JH37",
-      "'RevenueConf'!A6:F12",
-      "'RevenuePipe'!A6:F12",
-    ],
-    valueRenderOption: "UNFORMATTED_VALUE",
-  });
+  let verifyRes = null;
+  let lastVerifyErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      verifyRes = await rawSheets.spreadsheets.values.batchGet({
+        spreadsheetId: sheetId,
+        ranges: [
+          "'ConfCalcs'!IT2:JE2",
+          "'PipeCalcs'!IT2:JE2",
+          "'Calcs'!E2:N37",
+          "'Calcs'!AL2:AL37",
+          "'Calcs'!HT2:JH37",
+          "'RevenueConf'!A6:F12",
+          "'RevenuePipe'!A6:F12",
+        ],
+        valueRenderOption: "UNFORMATTED_VALUE",
+      });
+      lastVerifyErr = null;
+      break;
+    } catch (err) {
+      lastVerifyErr = err;
+      if (attempt < 3) {
+        await new Promise((r) => setTimeout(r, 3000 * attempt));
+      }
+    }
+  }
+  if (lastVerifyErr) throw lastVerifyErr;
 
   const errorDetails = [];
   for (const vr of verifyRes.data.valueRanges || []) {
@@ -757,6 +822,7 @@ function parseArgs(argv) {
 
 async function main() {
   loadEnvLocalIfNeeded();
+  assertGeneratedFormulasValid();
   const opts = parseArgs(process.argv.slice(2));
   const [{ getSupabaseAdmin }, { getPrimaryRawGoogleClients }, { redisClient }] = await Promise.all([
     import("../services/supabaseClient.js"),

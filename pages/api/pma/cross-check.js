@@ -29,6 +29,7 @@ import { pullNativeBalanceSheetSnapshots } from "../../../services/accountingBal
 import {
   evaluateClientAccountingCrossCheck,
   evaluateFleetCrossCheckSummary,
+  inspectAccountingNonInvoiceRevenueEntries,
   saveCrossCheckSignoff,
   clearCrossCheckSignoff,
   STAFF_NON_OP_RECLASS_ITEM_KEY,
@@ -329,6 +330,15 @@ export default async function handler(req, res) {
 
         const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
         return res.status(200).json({ success: true, ...data });
+      }
+
+      if (action === "inspect_revenue_entries") {
+        const periodYm = String(body.periodYm || "").trim();
+        if (!/^\d{4}-\d{2}$/.test(periodYm)) {
+          return res.status(400).json({ success: false, error: "Valid periodYm (YYYY-MM) is required." });
+        }
+        const inspected = await inspectAccountingNonInvoiceRevenueEntries(ctx, { periodYm });
+        return res.status(200).json({ success: true, ...inspected });
       }
 
       return res.status(400).json({ success: false, error: `Unsupported action: ${action}` });

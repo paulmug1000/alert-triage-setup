@@ -34,6 +34,9 @@ import {
 } from "./utils/plCategoryHelpers.js";
 import { isActiveClientRow, isPlaceholderInvoice, mapWithConcurrency } from "../utils/helpers.js";
 import { colIdxForMonth36, evalSafeArithmeticFormula_ } from "./calcEngine/outgoingsCalc.js";
+import { computeSalariesRollups } from "./calcEngine/salariesCalc.js";
+import { resolveBrokerTokenInProcess } from "./brokerTokenService.js";
+import { assertValidQBRealmId } from "./nativeConnectorUtils.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -634,6 +637,343 @@ function convertInvoiceAmountToHome_(rawAmt, ai, isQbTool = false) {
   return round2_(isQbTool ? amt * rate : amt / rate);
 }
 
+// ============================================================================
+// INVOICE SYNC & PAYROLL COMPONENT COMPARISON HELPERS
+// ============================================================================
+
+function normalizeInvRefKeys_(rawRef) {
+  const exact = String(rawRef || "").trim().toLowerCase();
+  const stripped = exact
+    .replace(/^(inv|cn|cr|partner-com)[-_:\s]*/i, "")
+    .replace(/[^a-z0-9]/g, "");
+  const right4 = stripped.length >= 4 ? stripped.slice(-4) : "";
+  return { exact, stripped, right4 };
+}
+
+function normalizeContactTokens_(name) {
+  const raw = String(name || "")
+    .toLowerCase()
+    .replace(/\b(ltd|limited|inc|llc|pty|co|plc|gmbh|srl|uk|dba)\b/g, " ")
+    .replace(/[^a-z0-9\s]/g, " ")
+    .trim();
+  const tokens = raw.split(/\s+/).filter((t) => t.length >= 3);
+  return { raw, tokens };
+}
+
+function contactNamesOverlap_(nameA, nameB) {
+  const a = normalizeContactTokens_(nameA);
+  const b = normalizeContactTokens_(nameB);
+  if (!a.raw || !b.raw) return false;
+  if (a.raw === b.raw) return true;
+  if (a.raw.length >= 4 && (b.raw.includes(a.raw) || a.raw.includes(b.raw))) return true;
+  return a.tokens.some((tok) => b.tokens.includes(tok));
+}
+
+function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], isQbTool = false) {
+  const pulseGroupMap = createSafeMap_();
+  const pulseGroups = [];
+  let unkeyedCounter = 0;
+
+  for (const inv of monthPulseInvs || []) {
+    const rawRef = String(inv.invoice_ref || "").trim();
+    const rk = normalizeInvRefKeys_(rawRef);
+    const groupKey = rk.exact ? `ref:${rk.exact}` : `idx:${unkeyedCounter++}`;
+    if (!PROTOTYPE_KEYS.has(groupKey) && rk.exact && pulseGroupMap[groupKey]) {
+      const g = pulseGroupMap[groupKey];
+      g.amount = round2_(g.amount + toNum_(inv.netAmount));
+      g.sliceCount += 1;
+      if (!g.accountingInvoiceId && inv.accounting_invoice_id) g.accountingInvoiceId = inv.accounting_invoice_id;
+      if (inv.jobName && !g.jobNames.includes(inv.jobName)) g.jobNames.push(inv.jobName);
+    } else {
+      const grp = {
+        groupKey,
+        invoiceRef: rawRef,
+        customerName: String(inv.customerName || "").trim(),
+        jobName: String(inv.jobName || "").trim(),
+        jobNames: inv.jobName ? [String(inv.jobName).trim()] : [],
+        sendDate: String(inv.send_date || "").trim(),
+        amount: round2_(toNum_(inv.netAmount)),
+        accountingInvoiceId: inv.accounting_invoice_id || null,
+        sliceCount: 1,
+        refKeys: rk,
+      };
+      if (!PROTOTYPE_KEYS.has(groupKey) && rk.exact) pulseGroupMap[groupKey] = grp;
+      pulseGroups.push(grp);
+    }
+  }
+
+  const acctList = (acctInvsMonth || []).map((ai, idx) => {
+    const sign = String(ai.invoice_type || "").toUpperCase() === "ACCRECCREDIT" ? -1 : 1;
+    const rawNum = String(ai.invoice_number || "").trim();
+    return {
+      idx,
+      id: ai.id || null,
+      invoiceNumber: rawNum,
+      contactName: String(ai.contact_name || "").trim(),
+      issueDate: parseToIsoDate_(ai.issue_date) || String(ai.issue_date || ""),
+      status: String(ai.status || "").trim(),
+      invoiceType: String(ai.invoice_type || "").trim(),
+      currencyCode: String(ai.currency_code || "").trim(),
+      amountOriginal: round2_(sign * toNum_(ai.sub_total)),
+      amountHome: round2_(sign * convertInvoiceAmountToHome_(ai.sub_total, ai, isQbTool)),
+      refKeys: normalizeInvRefKeys_(rawNum),
+    };
+  });
+
+  const matchedPulseIdx = new Set();
+  const matchedAcctIdx = new Set();
+  const amountMismatches = [];
+
+  const recordMatch = (pIdx, aIdx) => {
+    matchedPulseIdx.add(pIdx);
+    matchedAcctIdx.add(aIdx);
+    const p = pulseGroups[pIdx];
+    const a = acctList[aIdx];
+    const diff = round2_(p.amount - a.amountHome);
+    if (Math.abs(diff) > 0.05) {
+      amountMismatches.push({
+        invoiceNumber: a.invoiceNumber || p.invoiceRef,
+        pulseRef: p.invoiceRef,
+        contactName: a.contactName || p.customerName,
+        jobName: p.jobNames.join(" / "),
+        sendDate: p.sendDate || a.issueDate,
+        pulseAmount: p.amount,
+        accountingAmount: a.amountHome,
+        variance: diff,
+      });
+    }
+  };
+
+  // Pass 1: Direct accounting_invoice_id
+  for (let pIdx = 0; pIdx < pulseGroups.length; pIdx++) {
+    const p = pulseGroups[pIdx];
+    if (!p.accountingInvoiceId) continue;
+    const aIdx = acctList.findIndex((a, idx) => !matchedAcctIdx.has(idx) && a.id && a.id === p.accountingInvoiceId);
+    if (aIdx !== -1) recordMatch(pIdx, aIdx);
+  }
+
+  // Pass 2: Exact or stripped ref match
+  for (let pIdx = 0; pIdx < pulseGroups.length; pIdx++) {
+    if (matchedPulseIdx.has(pIdx)) continue;
+    const p = pulseGroups[pIdx];
+    if (!p.refKeys.exact && !p.refKeys.stripped) continue;
+    const candidates = [];
+    for (let aIdx = 0; aIdx < acctList.length; aIdx++) {
+      if (matchedAcctIdx.has(aIdx)) continue;
+      const a = acctList[aIdx];
+      const exactMatch = p.refKeys.exact && a.refKeys.exact && p.refKeys.exact === a.refKeys.exact;
+      const strippedMatch = p.refKeys.stripped && a.refKeys.stripped && p.refKeys.stripped === a.refKeys.stripped;
+      if (exactMatch || strippedMatch) candidates.push(aIdx);
+    }
+    if (candidates.length > 0) {
+      candidates.sort((i, j) => Math.abs(p.amount - acctList[i].amountHome) - Math.abs(p.amount - acctList[j].amountHome));
+      recordMatch(pIdx, candidates[0]);
+    }
+  }
+
+  // Pass 3: Right4 ref match
+  for (let pIdx = 0; pIdx < pulseGroups.length; pIdx++) {
+    if (matchedPulseIdx.has(pIdx)) continue;
+    const p = pulseGroups[pIdx];
+    if (!p.refKeys.right4) continue;
+    const candidates = [];
+    for (let aIdx = 0; aIdx < acctList.length; aIdx++) {
+      if (matchedAcctIdx.has(aIdx)) continue;
+      const a = acctList[aIdx];
+      if (!a.refKeys.right4 || a.refKeys.right4 !== p.refKeys.right4) continue;
+      const amtOk = Math.abs(p.amount - a.amountHome) <= 1.0;
+      const nameOk = contactNamesOverlap_(p.customerName, a.contactName);
+      if (amtOk || nameOk) candidates.push({ aIdx, score: (amtOk ? 2 : 0) + (nameOk ? 1 : 0) });
+    }
+    if (candidates.length === 0) {
+      const strictRight4 = [];
+      for (let aIdx = 0; aIdx < acctList.length; aIdx++) {
+        if (!matchedAcctIdx.has(aIdx) && acctList[aIdx].refKeys.right4 === p.refKeys.right4) strictRight4.push(aIdx);
+      }
+      if (strictRight4.length === 1) candidates.push({ aIdx: strictRight4[0], score: 0 });
+    }
+    if (candidates.length > 0) {
+      candidates.sort((c1, c2) => {
+        if (c2.score !== c1.score) return c2.score - c1.score;
+        return Math.abs(p.amount - acctList[c1.aIdx].amountHome) - Math.abs(p.amount - acctList[c2.aIdx].amountHome);
+      });
+      recordMatch(pIdx, candidates[0].aIdx);
+    }
+  }
+
+  // Pass 4: Exact amount + overlapping contact/customer name (handles custom refs like Shop-46296)
+  for (let pIdx = 0; pIdx < pulseGroups.length; pIdx++) {
+    if (matchedPulseIdx.has(pIdx)) continue;
+    const p = pulseGroups[pIdx];
+    const candidates = [];
+    for (let aIdx = 0; aIdx < acctList.length; aIdx++) {
+      if (matchedAcctIdx.has(aIdx)) continue;
+      const a = acctList[aIdx];
+      if (Math.abs(p.amount - a.amountHome) <= 0.05 && contactNamesOverlap_(p.customerName, a.contactName)) {
+        candidates.push(aIdx);
+      }
+    }
+    if (candidates.length > 0) recordMatch(pIdx, candidates[0]);
+  }
+
+  const accountingOnlyInvoices = [];
+  for (let aIdx = 0; aIdx < acctList.length; aIdx++) {
+    if (matchedAcctIdx.has(aIdx)) continue;
+    const a = acctList[aIdx];
+    accountingOnlyInvoices.push({
+      id: a.id,
+      invoiceNumber: a.invoiceNumber || "(No number)",
+      contactName: a.contactName,
+      issueDate: a.issueDate,
+      status: a.status,
+      currencyCode: a.currencyCode,
+      amountOriginal: a.amountOriginal,
+      amountHome: a.amountHome,
+    });
+  }
+  accountingOnlyInvoices.sort((a, b) => Math.abs(b.amountHome) - Math.abs(a.amountHome));
+
+  const pulseOnlyInvoices = [];
+  for (let pIdx = 0; pIdx < pulseGroups.length; pIdx++) {
+    if (matchedPulseIdx.has(pIdx)) continue;
+    const p = pulseGroups[pIdx];
+    pulseOnlyInvoices.push({
+      invoiceRef: p.invoiceRef || "(No ref)",
+      customerName: p.customerName,
+      jobName: p.jobNames.join(" / "),
+      sendDate: p.sendDate,
+      amount: p.amount,
+      sliceCount: p.sliceCount,
+    });
+  }
+  pulseOnlyInvoices.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+  amountMismatches.sort((a, b) => Math.abs(b.variance) - Math.abs(a.variance));
+
+  return {
+    matchedCount: matchedAcctIdx.size,
+    accountingOnlyInvoices: accountingOnlyInvoices.slice(0, 50),
+    pulseOnlyInvoices: pulseOnlyInvoices.slice(0, 50),
+    amountMismatches: amountMismatches.slice(0, 50),
+  };
+}
+
+function classifyAccountingPayrollBucket_(accountName) {
+  const s = String(accountName || "").trim();
+  if (!s) return "otherPayroll";
+  if (/\b(ni|nic|national\s+insurance|social\s+security|payroll\s+tax|employer'?s?\s+ni)\b/i.test(s)) {
+    return "employerNi";
+  }
+  if (/\b(pensions?|superannuation|401k|retirement)\b/i.test(s)) {
+    return "employerPension";
+  }
+  if (/\b(salar(?:y|ies)?|wages?|payroll|directors?|bonus(?:es)?|commissions?|holiday|statutory|ssp|smp|pay)\b/i.test(s)) {
+    return "grossSalaries";
+  }
+  return "otherPayroll";
+}
+
+function buildPayrollComponentComparison_({
+  salRollup = null,
+  pulsePayrollStaff = 0,
+  accountingStaffAccounts = [],
+  staffReclassAmt = 0,
+  staffReclassLabel = "",
+} = {}) {
+  const acctBuckets = {
+    grossSalaries: 0,
+    employerNi: 0,
+    employerPension: 0,
+    otherPayroll: 0,
+  };
+  for (const sa of accountingStaffAccounts || []) {
+    if (sa?.kind !== "payroll") continue;
+    const b = classifyAccountingPayrollBucket_(sa.accountName);
+    acctBuckets[b] = round2_(acctBuckets[b] + toNum_(sa.amount));
+  }
+
+  if (!salRollup) {
+    return {
+      hasPulseBreakdown: false,
+      eaClaimed: 0,
+      eaRemaining: 0,
+      pulseErNiGross: 0,
+      rows: [],
+    };
+  }
+
+  const pulseGrossSalaries = round2_(salRollup.totals?.salary || 0);
+  const pulseErNiGross = round2_(salRollup.totals?.er_nic || 0);
+  const eaClaimed = round2_(salRollup.eaClaimed || 0);
+  const eaRemaining = round2_(salRollup.eaRemaining || 0);
+  const pulseErNiNet = round2_(
+    salRollup.erNicPayable !== undefined ? salRollup.erNicPayable : pulseErNiGross - eaClaimed
+  );
+  const pulseErPension = round2_(salRollup.totals?.er_pension || 0);
+  const pulseComputed = round2_(pulseGrossSalaries + pulseErNiNet + pulseErPension);
+  const pulseOther = round2_(toNum_(pulsePayrollStaff) - pulseComputed);
+
+  const rows = [
+    {
+      key: "gross_salaries",
+      label: "Gross salaries (employees & directors)",
+      pulseAmount: pulseGrossSalaries,
+      accountingAmount: round2_(acctBuckets.grossSalaries),
+      variance: round2_(pulseGrossSalaries - acctBuckets.grossSalaries),
+      note: "",
+    },
+    {
+      key: "employer_ni",
+      label: "Employer NI (net of Employment Allowance)",
+      pulseAmount: pulseErNiNet,
+      accountingAmount: round2_(acctBuckets.employerNi),
+      variance: round2_(pulseErNiNet - acctBuckets.employerNi),
+      note:
+        eaClaimed > 0.005
+          ? `Pulse gross NI ${pulseErNiGross.toFixed(2)} less ${eaClaimed.toFixed(2)} Employment Allowance claimed (${eaRemaining.toFixed(2)} remaining)`
+          : "",
+    },
+    {
+      key: "employer_pension",
+      label: "Employer pension",
+      pulseAmount: pulseErPension,
+      accountingAmount: round2_(acctBuckets.employerPension),
+      variance: round2_(pulseErPension - acctBuckets.employerPension),
+      note: "",
+    },
+  ];
+
+  if (Math.abs(pulseOther) > 0.02 || Math.abs(acctBuckets.otherPayroll) > 0.02) {
+    rows.push({
+      key: "other_payroll",
+      label: "Other payroll / overrides",
+      pulseAmount: pulseOther,
+      accountingAmount: round2_(acctBuckets.otherPayroll),
+      variance: round2_(pulseOther - acctBuckets.otherPayroll),
+      note: "",
+    });
+  }
+
+  if (toNum_(staffReclassAmt) > 0) {
+    const rAmt = round2_(staffReclassAmt);
+    rows.push({
+      key: "reclass_non_op",
+      label: staffReclassLabel || "Reclassified to non-operating",
+      pulseAmount: 0,
+      accountingAmount: round2_(-rAmt),
+      variance: rAmt,
+      note: "Moved out of operating payroll",
+    });
+  }
+
+  return {
+    hasPulseBreakdown: true,
+    eaClaimed,
+    eaRemaining,
+    pulseErNiGross,
+    rows,
+  };
+}
+
 /**
  * Parses `accounting_pl_lines` + headers into monthly buckets keyed by `YYYY-MM`.
  */
@@ -983,6 +1323,7 @@ export async function evaluateClientAccountingCrossCheck(
     cashflowLinesRes,
     bsSnapshots,
     signoffs,
+    employeesRes,
   ] = await Promise.all([
     loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => ({})),
     loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
@@ -1098,12 +1439,36 @@ export async function evaluateClientAccountingCrossCheck(
       .catch(() => ({ data: [] })),
     loadClientBalanceSheetSnapshots(ctx.clientId, { clientName: ctx.clientName, supabase: sb }).catch(() => []),
     loadClientCrossCheckSignoffs(ctx.clientId, { clientName: ctx.clientName, supabase: sb }).catch(() => []),
+    sb
+      .from("pulse_employees")
+      .select(
+        "id, sheet_row_num, sort_order, employee_name, fte_salary, fte, start_date, end_date, delivery_pct, student_loan_plan, pension_pct, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, field_formulas"
+      )
+      .eq("client_id", ctx.clientId)
+      .order("sheet_row_num", { ascending: true })
+      .limit(500)
+      .then((r) => r)
+      .catch(() => ({ data: [] })),
   ]);
 
   const safeTki = tki || {};
   const fyCount = Math.max(3, Number(safeTki?.fy_count) || 3);
   const fyCalendar = computeFyCalendar(safeTki?.fy_start_date || "", { fyCount });
   const currentLondonYm = getLondonCurrentYm_(nowDate);
+
+  let salariesResult = null;
+  const pulseEmployees = Array.isArray(employeesRes?.data) ? employeesRes.data : [];
+  if (pulseEmployees.length > 0 && Array.isArray(fyCalendar?.months) && fyCalendar.months.length > 0) {
+    try {
+      salariesResult = computeSalariesRollups({
+        employees: pulseEmployees,
+        tenantKeyInfo: safeTki,
+        fyCalendar,
+      });
+    } catch {
+      salariesResult = null;
+    }
+  }
 
   // Index statements by statement_type -> row_index
   const dashRows = createSafeMap_();
@@ -1916,6 +2281,16 @@ export async function evaluateClientAccountingCrossCheck(
     const plIncomeAccounts = Object.values(pl?.incomeAccountsMap || {}).sort(
       (a, b) => Math.abs(b.amount) - Math.abs(a.amount)
     );
+    const invSyncComp = buildMonthInvoiceComparison_(monthPulseInvs, acctInvsMonth, isQbTool);
+    const acctStaffAccountsList = Object.values(pl?.staffAccountsMap || {});
+    const salRollup = !isYear0 && calIdx >= 0 ? salariesResult?.monthlyRollups?.[calIdx] || null : null;
+    const payrollComponentComparison = buildPayrollComponentComparison_({
+      salRollup,
+      pulsePayrollStaff,
+      accountingStaffAccounts: acctStaffAccountsList,
+      staffReclassAmt,
+      staffReclassLabel: staffNonOpReclass?.reason_tag || "",
+    });
 
     drilldownsByYm[ym] = {
       ym,
@@ -1930,6 +2305,10 @@ export async function evaluateClientAccountingCrossCheck(
         accountingPlRevenue: acctPlRevenue,
         nonInvoicePlRevenue: nonInvoicePlRevDiff,
         plIncomeAccounts,
+        matchedCount: invSyncComp.matchedCount,
+        accountingOnlyInvoices: invSyncComp.accountingOnlyInvoices,
+        pulseOnlyInvoices: invSyncComp.pulseOnlyInvoices,
+        amountMismatches: invSyncComp.amountMismatches,
         pulseInvoiceCount: monthPulseInvs.length,
         accountingInvoiceCount: acctInvsMonth.length,
         pulseInvoices: monthPulseInvs.slice(0, 50).map((i) => ({
@@ -1961,7 +2340,8 @@ export async function evaluateClientAccountingCrossCheck(
         accountingPayrollStaff: acctPayrollStaff,
         accountingContractors: acctStaffContractors,
         accountingTotalStaff: acctPlStaffTotal,
-        accountingStaffAccounts: Object.values(pl?.staffAccountsMap || {}),
+        accountingStaffAccounts: acctStaffAccountsList,
+        payrollComponentComparison,
         staffNonOpReclassification: staffNonOpReclass
           ? {
               amount: staffReclassAmt,
@@ -2376,4 +2756,393 @@ export async function evaluateFleetCrossCheckSummary({ onlyActive = true, supaba
   };
 
   return { summary, clients: rows };
+}
+
+// ============================================================================
+// ON-DEMAND LIVE ACCOUNTING NON-INVOICE REVENUE INSPECTOR
+// ============================================================================
+
+async function fetchJsonSafe_(doFetch, url, options, isRealFetch) {
+  const opts = isRealFetch && !options.signal ? { ...options, signal: AbortSignal.timeout(12000) } : options;
+  const resp = await doFetch(url, opts);
+  const text = typeof resp.text === "function" ? await resp.text() : "";
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  } else if (typeof resp.json === "function") {
+    data = await resp.json().catch(() => null);
+  }
+  return { ok: Boolean(resp.ok), status: Number(resp.status || 0), data };
+}
+
+/**
+ * Inspects live Xero / QBO non-invoice revenue transactions (CreditNotes, ManualJournals,
+ * direct RECEIVE bank transactions / SalesReceipts) and invoice lines coded outside P&L revenue
+ * for a specific closed `YYYY-MM` month.
+ */
+export async function inspectAccountingNonInvoiceRevenueEntries(
+  ctxOrClientId,
+  { periodYm, supabase = null, fetchImpl = null, tokenOverride = null } = {}
+) {
+  const cleanYm = String(periodYm || "").trim();
+  if (!/^\d{4}-\d{2}$/.test(cleanYm)) {
+    throw new Error("Valid periodYm (YYYY-MM) is required.");
+  }
+
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) throw new Error("Supabase is not configured.");
+
+  let ctx = null;
+  if (ctxOrClientId && typeof ctxOrClientId === "object" && ctxOrClientId.clientId) {
+    ctx = { clientId: ctxOrClientId.clientId, clientName: ctxOrClientId.clientName || "" };
+  } else {
+    const needle = String(ctxOrClientId || "").trim();
+    if (!needle) throw new Error("clientId or clientName is required.");
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(needle);
+    const { data: cl } = await sb
+      .from("clients")
+      .select("id, client_name")
+      [isUuid ? "eq" : "ilike"](isUuid ? "id" : "client_name", isUuid ? needle : escapeIlikeLocal_(needle))
+      .limit(1)
+      .maybeSingle();
+    if (!cl?.id) throw new Error("Client not found.");
+    ctx = { clientId: cl.id, clientName: cl.client_name };
+  }
+
+  const [tki, acctInvoices] = await Promise.all([
+    loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => ({})),
+    fetchAllPages_(() =>
+      sb
+        .from("accounting_invoices")
+        .select("id, invoice_number, contact_name, issue_date, status, invoice_type, sub_total, currency_code, currency_rate, record_kind, line_items")
+        .eq("client_id", ctx.clientId)
+        .eq("record_kind", "invoice")
+        .order("id", { ascending: true })
+    ).catch(() => []),
+  ]);
+
+  const safeTki = tki || {};
+  const accountingTool = String(safeTki?.accounting_tool || "None").trim();
+  const isQbTool = /^(quickbooks|qb|qbo)$/i.test(accountingTool);
+  const isXeroTool = /^xero$/i.test(accountingTool);
+  if (!isQbTool && !isXeroTool) {
+    throw new Error("Client does not have a Xero or QuickBooks connection configured.");
+  }
+
+  const toolKey = isQbTool ? "quickbooks" : "xero";
+  const accMap =
+    safeTki?.accounting_category_mappings && typeof safeTki.accounting_category_mappings === "object"
+      ? safeTki.accounting_category_mappings
+      : {};
+  const revSet = buildCategorySet_(accMap.revenue || []);
+  const nonOpIncSet = buildCategorySet_(accMap.nonOperatingIncome || []);
+  const ignoreSet = buildCategorySet_(accMap.ignore || []);
+
+  const tokenRes = tokenOverride ? { status: 200, body: tokenOverride } : await resolveBrokerTokenInProcess(ctx, toolKey);
+  const accessToken = tokenRes?.status === 200 ? tokenRes?.body?.accessToken : null;
+  if (!accessToken) {
+    throw new Error(`Accounting OAuth token unavailable for ${accountingTool} (${tokenRes?.status || "error"}).`);
+  }
+
+  const isRealFetch = !fetchImpl;
+  const doFetch = fetchImpl || fetch;
+  const firstDay = `${cleanYm}-01`;
+  const lastDay = lastDayOfYm_(cleanYm);
+  const [yrStr, moStr, ddStr] = lastDay.split("-");
+  const yr = Number(yrStr);
+  const mo = Number(moStr);
+  const lastDd = Number(ddStr);
+
+  const entries = [];
+  const warnings = [];
+  const revCodeMap = createSafeMap_();
+  const revIdSet = new Set();
+
+  if (isXeroTool) {
+    const tenantId = String(safeTki?.xero_tenant_id || tokenRes?.body?.tenantId || "").trim();
+    if (!tenantId) throw new Error("Missing Xero Tenant ID.");
+
+    const headers = {
+      Authorization: `Bearer ${accessToken}`,
+      "xero-tenant-id": tenantId,
+      Accept: "application/json",
+    };
+
+    const dateFilter = `Date%3e%3dDateTime(${yr},${mo},1)%20AND%20Date%3c%3dDateTime(${yr},${mo},${lastDd})`;
+    const [accResp, cnResp, mjResp, btResp] = await Promise.all([
+      fetchJsonSafe_(
+        doFetch,
+        `https://api.xero.com/api.xro/2.0/Accounts?where=Class%3d%3d%22REVENUE%22`,
+        { method: "GET", headers, redirect: "manual" },
+        isRealFetch
+      ),
+      fetchJsonSafe_(
+        doFetch,
+        `https://api.xero.com/api.xro/2.0/CreditNotes?where=Type%3d%3d%22ACCRECCREDIT%22%20AND%20${dateFilter}&order=Date%20ASC`,
+        { method: "GET", headers, redirect: "manual" },
+        isRealFetch
+      ),
+      fetchJsonSafe_(
+        doFetch,
+        `https://api.xero.com/api.xro/2.0/ManualJournals?where=Status%3d%3d%22POSTED%22%20AND%20${dateFilter}&order=Date%20ASC`,
+        { method: "GET", headers, redirect: "manual" },
+        isRealFetch
+      ),
+      fetchJsonSafe_(
+        doFetch,
+        `https://api.xero.com/api.xro/2.0/BankTransactions?where=Type%3d%3d%22RECEIVE%22%20AND%20${dateFilter}&order=Date%20ASC`,
+        { method: "GET", headers, redirect: "manual" },
+        isRealFetch
+      ),
+    ]);
+
+    if (accResp.ok) {
+      for (const acc of accResp.data?.Accounts || []) {
+        const code = String(acc.Code || "").trim();
+        const name = String(acc.Name || "").trim();
+        if (code && name && !PROTOTYPE_KEYS.has(code)) revCodeMap[code] = name;
+      }
+    } else {
+      warnings.push(`Chart of accounts returned HTTP ${accResp.status}`);
+    }
+
+    if (cnResp.ok) {
+      for (const cn of cnResp.data?.CreditNotes || []) {
+        const st = String(cn.Status || "").trim().toUpperCase();
+        if (st === "VOIDED" || st === "DELETED" || st === "DRAFT") continue;
+        const rate = parseFloat(cn.CurrencyRate);
+        const homeSub = convertInvoiceAmountToHome_(cn.SubTotal, { currency_rate: Number.isFinite(rate) && rate > 0 ? rate : 1 }, false);
+        const plEffect = round2_(-homeSub);
+        if (Math.abs(plEffect) < 0.005) continue;
+        const allocInvs = (cn.Allocations || []).map((a) => a?.Invoice?.InvoiceNumber).filter(Boolean);
+        const lineDesc = String(cn.LineItems?.[0]?.Description || "").trim();
+        entries.push({
+          date: parseToIsoDate_(cn.DateString || cn.Date) || firstDay,
+          type: "Credit note",
+          reference: String(cn.CreditNoteNumber || "").trim() || "Credit note",
+          contactOrNarration: String(cn.Contact?.Name || "").trim() || "Customer credit note",
+          accountName: String(cn.LineItems?.[0]?.AccountCode ? revCodeMap[cn.LineItems[0].AccountCode] || cn.LineItems[0].AccountCode : "Sales").trim(),
+          description: allocInvs.length > 0 ? `Applied to ${allocInvs.join(", ")}` : lineDesc.slice(0, 140),
+          amount: plEffect,
+        });
+      }
+    } else {
+      warnings.push(`Credit notes returned HTTP ${cnResp.status}`);
+    }
+
+    if (mjResp.ok) {
+      for (const mj of mjResp.data?.ManualJournals || []) {
+        if (String(mj.Status || "").trim().toUpperCase() !== "POSTED") continue;
+        const dt = parseToIsoDate_(mj.DateString || mj.Date) || firstDay;
+        for (const line of mj.JournalLines || []) {
+          const ac = String(line.AccountCode || "").trim();
+          const accName = String(line.AccountName || (ac && !PROTOTYPE_KEYS.has(ac) ? revCodeMap[ac] : "") || "").trim();
+          const isRevCode = ac && !PROTOTYPE_KEYS.has(ac) && Boolean(revCodeMap[ac]);
+          const isRevName = accName && matchesCategorySet_(accName, revSet);
+          if (!isRevCode && !isRevName) continue;
+          if (accName && (matchesCategorySet_(accName, nonOpIncSet) || matchesCategorySet_(accName, ignoreSet))) continue;
+          const plEffect = round2_(-toNum_(line.LineAmount));
+          if (Math.abs(plEffect) < 0.005) continue;
+          entries.push({
+            date: dt,
+            type: "Manual journal",
+            reference: String(mj.ManualJournalID || "").slice(0, 8),
+            contactOrNarration: String(mj.Narration || "Manual journal").trim(),
+            accountName: accName || ac,
+            description: String(line.Description || "").trim().slice(0, 140),
+            amount: plEffect,
+          });
+        }
+      }
+    } else if (mjResp.status === 401 || mjResp.status === 403) {
+      warnings.push("Xero token lacks journal read scope (accounting.journals.read) — manual journals skipped");
+    } else {
+      warnings.push(`Manual journals returned HTTP ${mjResp.status}`);
+    }
+
+    if (btResp.ok) {
+      for (const bt of btResp.data?.BankTransactions || []) {
+        const st = String(bt.Status || "").trim().toUpperCase();
+        if (st === "DELETED" || st === "VOIDED") continue;
+        const dt = parseToIsoDate_(bt.DateString || bt.Date) || firstDay;
+        const rate = parseFloat(bt.CurrencyRate);
+        const rateObj = { currency_rate: Number.isFinite(rate) && rate > 0 ? rate : 1 };
+        const isInclusive = String(bt.LineAmountTypes || "").trim().toLowerCase() === "inclusive";
+        for (const li of bt.LineItems || []) {
+          const ac = String(li.AccountCode || "").trim();
+          const accName = String(ac && !PROTOTYPE_KEYS.has(ac) ? revCodeMap[ac] : "").trim();
+          const isRevCode = ac && !PROTOTYPE_KEYS.has(ac) && Boolean(revCodeMap[ac]);
+          const isRevName = accName && matchesCategorySet_(accName, revSet);
+          if (!isRevCode && !isRevName) continue;
+          if (accName && (matchesCategorySet_(accName, nonOpIncSet) || matchesCategorySet_(accName, ignoreSet))) continue;
+          const rawNet = isInclusive ? toNum_(li.LineAmount) - toNum_(li.TaxAmount) : toNum_(li.LineAmount);
+          const plEffect = convertInvoiceAmountToHome_(rawNet, rateObj, false);
+          if (Math.abs(plEffect) < 0.005) continue;
+          entries.push({
+            date: dt,
+            type: "Direct bank receipt",
+            reference: String(bt.Reference || "").trim() || "Bank receive",
+            contactOrNarration: String(bt.Contact?.Name || "Bank receipt").trim(),
+            accountName: accName || ac,
+            description: String(li.Description || "").trim().slice(0, 140),
+            amount: plEffect,
+          });
+        }
+      }
+    } else {
+      warnings.push(`Bank transactions returned HTTP ${btResp.status}`);
+    }
+  } else if (isQbTool) {
+    const rawRealmId = String(safeTki?.qb_realm_id || tokenRes?.body?.realmId || "").trim();
+    const realmId = assertValidQBRealmId(rawRealmId);
+    const headers = {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: "application/json",
+    };
+    const qbQuery = (sql) =>
+      fetchJsonSafe_(
+        doFetch,
+        `https://quickbooks.api.intuit.com/v3/company/${realmId}/query?query=${encodeURIComponent(sql)}&minorversion=65`,
+        { method: "GET", headers, redirect: "manual" },
+        isRealFetch
+      );
+
+    const [accResp, cmResp, srResp, jeResp] = await Promise.all([
+      qbQuery(`SELECT Id, Name, AccountType FROM Account WHERE AccountType IN ('Income', 'Other Income') MAXRESULTS 500`),
+      qbQuery(`SELECT * FROM CreditMemo WHERE TxnDate >= '${firstDay}' AND TxnDate <= '${lastDay}' MAXRESULTS 500`),
+      qbQuery(`SELECT * FROM SalesReceipt WHERE TxnDate >= '${firstDay}' AND TxnDate <= '${lastDay}' MAXRESULTS 500`),
+      qbQuery(`SELECT * FROM JournalEntry WHERE TxnDate >= '${firstDay}' AND TxnDate <= '${lastDay}' MAXRESULTS 500`),
+    ]);
+
+    if (accResp.ok) {
+      for (const acc of accResp.data?.QueryResponse?.Account || []) {
+        const idStr = String(acc.Id || "").trim();
+        const name = String(acc.Name || "").trim();
+        if (idStr && name && !PROTOTYPE_KEYS.has(idStr)) {
+          revCodeMap[idStr] = name;
+          if (String(acc.AccountType || "").trim() === "Income" && !matchesCategorySet_(name, nonOpIncSet) && !matchesCategorySet_(name, ignoreSet)) {
+            revIdSet.add(idStr);
+          }
+        }
+      }
+    } else {
+      warnings.push(`QBO Accounts query returned HTTP ${accResp.status}`);
+    }
+
+    if (cmResp.ok) {
+      for (const cm of cmResp.data?.QueryResponse?.CreditMemo || []) {
+        const rate = parseFloat(cm.ExchangeRate);
+        const homeAmt = convertInvoiceAmountToHome_(cm.TotalAmt, { currency_rate: Number.isFinite(rate) && rate > 0 ? rate : 1 }, true);
+        const netExTax = round2_(-(homeAmt - convertInvoiceAmountToHome_(cm.TxnTaxDetail?.TotalTax || 0, { currency_rate: Number.isFinite(rate) && rate > 0 ? rate : 1 }, true)));
+        if (Math.abs(netExTax) < 0.005) continue;
+        entries.push({
+          date: String(cm.TxnDate || firstDay),
+          type: "Credit memo",
+          reference: String(cm.DocNumber || "").trim() || "Credit memo",
+          contactOrNarration: String(cm.CustomerRef?.name || "Customer credit memo").trim(),
+          accountName: "Income",
+          description: String(cm.CustomerMemo?.value || cm.Line?.[0]?.Description || "").trim().slice(0, 140),
+          amount: netExTax,
+        });
+      }
+    } else {
+      warnings.push(`QBO CreditMemos query returned HTTP ${cmResp.status}`);
+    }
+
+    if (srResp.ok) {
+      for (const sr of srResp.data?.QueryResponse?.SalesReceipt || []) {
+        const rate = parseFloat(sr.ExchangeRate);
+        const homeAmt = convertInvoiceAmountToHome_(sr.TotalAmt, { currency_rate: Number.isFinite(rate) && rate > 0 ? rate : 1 }, true);
+        const netExTax = round2_(homeAmt - convertInvoiceAmountToHome_(sr.TxnTaxDetail?.TotalTax || 0, { currency_rate: Number.isFinite(rate) && rate > 0 ? rate : 1 }, true));
+        if (Math.abs(netExTax) < 0.005) continue;
+        entries.push({
+          date: String(sr.TxnDate || firstDay),
+          type: "Sales receipt",
+          reference: String(sr.DocNumber || "").trim() || "Sales receipt",
+          contactOrNarration: String(sr.CustomerRef?.name || "Sales receipt").trim(),
+          accountName: "Income",
+          description: String(sr.Line?.[0]?.Description || "").trim().slice(0, 140),
+          amount: netExTax,
+        });
+      }
+    } else {
+      warnings.push(`QBO SalesReceipts query returned HTTP ${srResp.status}`);
+    }
+
+    if (jeResp.ok) {
+      for (const je of jeResp.data?.QueryResponse?.JournalEntry || []) {
+        const rate = parseFloat(je.ExchangeRate);
+        const rateObj = { currency_rate: Number.isFinite(rate) && rate > 0 ? rate : 1 };
+        for (const line of je.Line || []) {
+          const det = line.JournalEntryLineDetail;
+          if (!det) continue;
+          const accId = String(det.AccountRef?.value || "").trim();
+          const accName = String(det.AccountRef?.name || (accId && !PROTOTYPE_KEYS.has(accId) ? revCodeMap[accId] : "") || "").trim();
+          if (!revIdSet.has(accId) && !(accName && matchesCategorySet_(accName, revSet))) continue;
+          const sign = String(det.PostingType || "").toLowerCase() === "credit" ? 1 : -1;
+          const plEffect = round2_(sign * convertInvoiceAmountToHome_(line.Amount, rateObj, true));
+          if (Math.abs(plEffect) < 0.005) continue;
+          entries.push({
+            date: String(je.TxnDate || firstDay),
+            type: "Manual journal",
+            reference: String(je.DocNumber || je.Id || "").trim(),
+            contactOrNarration: String(je.PrivateNote || "Journal entry").trim(),
+            accountName: accName || accId,
+            description: String(line.Description || "").trim().slice(0, 140),
+            amount: plEffect,
+          });
+        }
+      }
+    } else {
+      warnings.push(`QBO JournalEntry query returned HTTP ${jeResp.status}`);
+    }
+  }
+
+  // Flag stored accounting_invoices in this month coded to non-operating / ignored accounts
+  const hasRevCodeCatalog = Object.keys(revCodeMap).length > 0;
+  for (const ai of acctInvoices || []) {
+    const st = String(ai.status || "").trim().toUpperCase();
+    if (st === "DRAFT" || st === "DELETED" || st === "VOIDED" || st === "SUBMITTED") continue;
+    const invYm = parseToYm_(ai.issue_date);
+    if (invYm !== cleanYm) continue;
+    const sign = String(ai.invoice_type || "").toUpperCase() === "ACCRECCREDIT" ? -1 : 1;
+    const items = Array.isArray(ai.line_items) ? ai.line_items : [];
+    for (const li of items) {
+      const ac = String(li?.ac || "").trim();
+      const an = String(li?.an || (ac && !PROTOTYPE_KEYS.has(ac) ? revCodeMap[ac] : "") || "").trim();
+      if (!an && !ac) continue;
+      // Match parseAccountingPlByYm precedence: explicit `revenue` mapping wins over `ignore` section labels (e.g. "Sales")
+      const isExplicitRev = Boolean(an && matchesCategorySet_(an, revSet));
+      if (isExplicitRev) continue;
+      const isExplicitExcluded = Boolean(an && (matchesCategorySet_(an, nonOpIncSet) || matchesCategorySet_(an, ignoreSet)));
+      const isNonRevAccountCode = Boolean(hasRevCodeCatalog && ac && !PROTOTYPE_KEYS.has(ac) && !revCodeMap[ac]);
+      if (!isExplicitExcluded && !isNonRevAccountCode) continue;
+      const plExclusion = round2_(-sign * convertInvoiceAmountToHome_(li?.a, ai, isQbTool));
+      if (Math.abs(plExclusion) < 0.005) continue;
+      entries.push({
+        date: parseToIsoDate_(ai.issue_date) || firstDay,
+        type: "Invoice coded outside P&L revenue",
+        reference: String(ai.invoice_number || "").trim() || "(No number)",
+        contactOrNarration: String(ai.contact_name || "").trim(),
+        accountName: an || ac,
+        description: String(li?.d || "").trim().slice(0, 140),
+        amount: plExclusion,
+      });
+    }
+  }
+
+  entries.sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount));
+
+  return {
+    success: true,
+    tool: accountingTool,
+    periodYm: cleanYm,
+    entries,
+    entriesTotal: round2_(entries.reduce((s, e) => s + e.amount, 0)),
+    warnings,
+  };
 }

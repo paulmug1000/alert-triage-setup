@@ -112,10 +112,12 @@ export default function CrossCheckView({
   const [refreshing, setRefreshing] = useState(false);
   const [errorMsg, setErrorMsg] = useState("");
   const [statusBanner, setStatusBanner] = useState(null);
+  const [showFullBridge, setShowFullBridge] = useState(false);
   const [showStructuralFooter, setShowStructuralFooter] = useState(false);
 
-  // Drill-down, Sign-off & Reclassification modal
+  // Drill-down, Sign-off, Live Revenue Inspection & Reclassification modal
   const [activeDrill, setActiveDrill] = useState(null);
+  const [revInspect, setRevInspect] = useState({ loading: false, periodYm: "", data: null, error: "" });
   const [signoffReason, setSignoffReason] = useState(REASON_TAGS[0]);
   const [signoffNote, setSignoffNote] = useState("");
   const [savingSignoff, setSavingSignoff] = useState(false);
@@ -265,6 +267,34 @@ export default function CrossCheckView({
     }
   };
 
+  const loadLiveRevenueEntries = async (periodYm) => {
+    if (!clientData?.clientId || !periodYm) return;
+    setRevInspect({ loading: true, periodYm, data: null, error: "" });
+    try {
+      const res = await fetch("/api/pma/cross-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "inspect_revenue_entries",
+          clientId: clientData.clientId,
+          periodYm,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to inspect live accounting entries.");
+      }
+      setRevInspect({ loading: false, periodYm, data: json, error: "" });
+    } catch (err) {
+      setRevInspect({
+        loading: false,
+        periodYm,
+        data: null,
+        error: err?.message || "Failed to inspect live accounting entries.",
+      });
+    }
+  };
+
   const openCellDrill = (rowDef, monthObj) => {
     const cell = monthObj.cells?.[rowDef.key];
     if (!cell) return;
@@ -277,11 +307,18 @@ export default function CrossCheckView({
       cell,
       drilldown,
     });
+    setRevInspect({ loading: false, periodYm: "", data: null, error: "" });
     setSignoffReason(cell.signoff?.reason_tag || REASON_TAGS[0]);
     setSignoffNote(cell.signoff?.note_text || "");
     setReclassAmount(existingReclass ? String(existingReclass.amount) : "");
     setReclassLabel(existingReclass?.label || "Director lump-sum pension (non-operating)");
     setReclassNote(existingReclass?.note || "");
+    if (
+      rowDef.key === "invoiced_vs_acct_revenue" &&
+      Math.abs(Number(drilldown?.invoicedRevenueDetail?.nonInvoicePlRevenue || 0)) > 1
+    ) {
+      loadLiveRevenueEntries(monthObj.ym);
+    }
   };
 
   const refreshOpenDrillAfterPost = (json) => {
@@ -503,33 +540,30 @@ export default function CrossCheckView({
 
   const currency = clientData?.currencySymbol || "£";
 
+  const BRIDGE_DETAIL_ROWS = [
+    { key: "acct_net_profit", domain: "profit_bridge", label: "Accounting net profit (P&L)", displayMode: "accounting", help: "Net profit reported on Xero / QuickBooks P&L." },
+    { key: "structural_exclusions", domain: "profit_bridge", label: "Add back: corp tax, depreciation & non-op", displayMode: "accounting", help: "Items handled separately from Pulse operating profit." },
+    { key: "acct_adjusted_op_profit", domain: "profit_bridge", label: "Accounting operating profit (adjusted)", displayMode: "accounting", help: "Accounting revenue minus direct costs, staff costs, and overheads." },
+    { key: "rev_phasing_bridge", domain: "profit_bridge", label: "Revenue phasing shift (recognised − invoiced)", displayMode: "pulse", help: "Positive = accrued/unbilled delivery; negative = deferred advance billing." },
+    { key: "cos_phasing_bridge", domain: "profit_bridge", label: "Direct cost phasing shift (billed − recognised)", displayMode: "pulse", help: "Difference between supplier bill date and Pulse delivery month." },
+    { key: "subcontractor_phasing_bridge", domain: "profit_bridge", label: "Subcontractor phasing shift (billed − delivery)", displayMode: "pulse", help: "Difference between accounting subcontractor bills and Pulse delivery-month freelancer / job direct costs." },
+    { key: "recon_pl_adjustments", domain: "profit_bridge", label: "Month-end recon P&L adjustments", displayMode: "pulse", help: "Net manual P&L adjustments from Cashflow recon." },
+    { key: "pulse_structural_deductions", domain: "profit_bridge", label: "Less: Pulse dividends-as-salary & depreciation", displayMode: "pulse", help: "Intentional Pulse P&L deductions not in accounting operating profit (dividends in lieu of salary, scheduled Outgoings depreciation, making up CoS)." },
+    { key: "expected_pulse_op_profit", domain: "profit_bridge", label: "Expected Pulse operating profit", displayMode: "accounting", help: "Bridged operating profit expected in Pulse." },
+    { key: "actual_pulse_op_profit", domain: "profit_bridge", label: "Actual Pulse operating profit", displayMode: "pulse", help: "Pulse Dashboard operating profit." },
+  ];
+
   const MATRIX_SECTIONS = [
     {
-      title: "Operating profit reconciliation bridge",
-      subtitle: "Walks from accounting net profit through structural exclusions and Pulse phasing to isolate unexplained profit variance.",
+      title: "Operating profit & P&L checks",
+      subtitle: "Headline profit difference followed directly by the P&L lines that cause it.",
       rows: [
-        { key: "acct_net_profit", domain: "profit_bridge", label: "Accounting net profit (P&L)", displayMode: "accounting", help: "Net profit reported on Xero / QuickBooks P&L." },
-        { key: "structural_exclusions", domain: "profit_bridge", label: "Add back: corp tax, depreciation & non-op", displayMode: "accounting", help: "Items handled separately from Pulse Operating profit." },
-        { key: "acct_adjusted_op_profit", domain: "profit_bridge", label: "Accounting operating profit (adjusted)", displayMode: "accounting", help: "Accounting Revenue minus Direct costs, Staff costs, and Overheads." },
-        { key: "rev_phasing_bridge", domain: "profit_bridge", label: "Revenue phasing shift (recognised − invoiced)", displayMode: "pulse", help: "Positive = accrued/unbilled delivery; Negative = deferred advance billing." },
-        { key: "cos_phasing_bridge", domain: "profit_bridge", label: "Direct cost phasing shift (billed − recognised)", displayMode: "pulse", help: "Difference between supplier bill date and Pulse delivery month." },
-        { key: "subcontractor_phasing_bridge", domain: "profit_bridge", label: "Subcontractor phasing shift (billed − delivery)", displayMode: "pulse", help: "Difference between Xero subcontractor bills and Pulse delivery-month freelancer / job direct costs." },
-        { key: "recon_pl_adjustments", domain: "profit_bridge", label: "Month-end recon P&L adjustments", displayMode: "pulse", help: "Net manual P&L adjustments from Cashflow recon." },
-        { key: "pulse_structural_deductions", domain: "profit_bridge", label: "Less: Pulse dividends-as-salary & depreciation", displayMode: "pulse", help: "Intentional Pulse P&L deductions not in Xero Operating profit (dividends in lieu of salary, scheduled Outgoings depreciation, making up CoS)." },
-        { key: "expected_pulse_op_profit", domain: "profit_bridge", label: "Expected Pulse operating profit", displayMode: "accounting", help: "Bridged operating profit expected in Pulse." },
-        { key: "actual_pulse_op_profit", domain: "profit_bridge", label: "Actual Pulse operating profit", displayMode: "pulse", help: "Pulse Dashboard Operating profit." },
-        { key: "operating_profit_residual", domain: "profit_bridge", label: "Operating profit missing from Pulse", displayMode: "variance", bold: true, help: "Expected minus actual Pulse operating profit (target £0.00 ±£1.00). Positive = profit in accounting missing from Pulse; negative = extra profit in Pulse (e.g. missing costs)." },
-      ],
-    },
-    {
-      title: "Invoiced & P&L line checks",
-      subtitle: "Like-for-like checks comparing equivalent bases without phasing distortion.",
-      rows: [
-        { key: "invoiced_vs_acct_revenue", domain: "pnl_line", label: "Invoiced revenue vs accounting P&L income", displayMode: "variance", help: "Catches missing invoices, manual revenue journals, or unmapped income accounts." },
-        { key: "staff_costs", domain: "pnl_line", label: "Staff costs — PAYE payroll (Pulse vs accounting P&L)", displayMode: "variance", help: "Employee salaries, director salaries, employer NI, and pensions (excluding dividends-in-lieu-of-salary and subcontractors)." },
-        { key: "subcontractors_phasing", domain: "pnl_line", label: "Subcontractors & job direct costs (delivery vs billed)", displayMode: "variance", help: "Pulse freelancer Outgoings + confirmed job direct costs vs Xero Subcontractors; timing differences reverse across months." },
-        { key: "direct_costs_billed", domain: "pnl_line", label: "Direct costs (recognised vs P&L)", displayMode: "variance", help: "Non-staff CoS (including any CoS recon adjustments); differences here are normally explained by cost-month phasing above." },
-        { key: "overheads_expenses", domain: "pnl_line", label: "Overheads & expenses (incl. recon adjustments)", displayMode: "variance", help: "Pulse overheads (excluding scheduled depreciation) compared against Accounting P&L overheads plus overhead recon adjustments." },
+        { key: "operating_profit_residual", domain: "profit_bridge", label: "Operating profit missing from Pulse", displayMode: "variance", bold: true, hasBridgeToggle: true, help: "Expected minus actual Pulse operating profit (target £0.00 ±£1.00). Positive = profit in accounting missing from Pulse; negative = extra profit in Pulse (e.g. missing costs or extra revenue)." },
+        { key: "invoiced_vs_acct_revenue", domain: "pnl_line", label: "Invoiced revenue vs accounting P&L income", displayMode: "variance", help: "Catches missing invoices, credit notes, manual revenue journals, or unmapped income accounts." },
+        { key: "staff_costs", domain: "pnl_line", label: "Staff costs — PAYE payroll (Pulse vs accounting P&L)", displayMode: "variance", help: "Employee salaries, director salaries, employer NI (net of Employment Allowance), and pensions (excluding dividends-in-lieu-of-salary and subcontractors)." },
+        { key: "overheads_expenses", domain: "pnl_line", label: "Overheads & expenses (incl. recon adjustments)", displayMode: "variance", help: "Pulse overheads (excluding scheduled depreciation) compared against accounting P&L overheads plus overhead recon adjustments." },
+        { key: "subcontractors_phasing", domain: "pnl_line", label: "Subcontractors & job direct costs (delivery vs billed)", displayMode: "variance", help: "Pulse freelancer Outgoings + confirmed job direct costs vs accounting subcontractors; timing differences reverse across months." },
+        { key: "direct_costs_billed", domain: "pnl_line", label: "Direct costs (recognised vs P&L)", displayMode: "variance", help: "Non-staff CoS (including any CoS recon adjustments); differences here are normally explained by cost-month phasing." },
         { key: "unmapped_accounts", domain: "pnl_line", label: "Unmapped income / CoS accounts", displayMode: "count", help: "Nominal accounts in Income or Cost of sales not mapped in settings." },
       ],
     },
@@ -538,17 +572,17 @@ export default function CrossCheckView({
       subtitle: "Month-end double-entry anchors from Xero / QuickBooks Balance Sheet.",
       rows: [
         { key: "closing_bank_balance", domain: "balance_sheet", label: "Closing bank balance (Pulse vs balance sheet)", displayMode: "variance", help: "Actual closing bank balance in Pulse vs included bank accounts on Balance Sheet." },
-        { key: "dividends_and_drawings", domain: "balance_sheet", label: "Dividends (Pulse vs equity movement)", displayMode: "variance", help: "Pulse Dividends vs Equity Dividend account movement (click to inspect DLA too)." },
+        { key: "dividends_and_drawings", domain: "balance_sheet", label: "Dividends (Pulse vs equity movement)", displayMode: "variance", help: "Pulse dividends vs equity dividend account movement (click to inspect DLA too)." },
         { key: "trade_debtors_ar", domain: "balance_sheet", label: "Trade debtors / AR (unpaid invoices vs BS)", displayMode: "variance", help: "Unpaid gross invoices issued up to month-end vs Balance Sheet Accounts Receivable." },
-      {
-        key: "vat_position",
-        domain: "balance_sheet",
-        label: "Balance sheet VAT liability (anchor)",
-        displayMode: "accounting",
-        help: "Month-end VAT creditor/debtor balance on Balance Sheet alongside Pulse VAT status.",
-      },
-    ],
-  },
+        {
+          key: "vat_position",
+          domain: "balance_sheet",
+          label: "Balance sheet VAT liability (anchor)",
+          displayMode: "accounting",
+          help: "Month-end VAT creditor/debtor balance on Balance Sheet alongside Pulse VAT status.",
+        },
+      ],
+    },
   ];
 
   const findMatrixRowDef = (key) => {
@@ -556,7 +590,7 @@ export default function CrossCheckView({
       const found = sec.rows.find((r) => r.key === key);
       if (found) return found;
     }
-    return null;
+    return BRIDGE_DETAIL_ROWS.find((r) => r.key === key) || null;
   };
 
   const stickyCol1Style = (overrides = {}) => ({
@@ -1338,89 +1372,212 @@ export default function CrossCheckView({
                       </td>
                     </tr>
                     {sec.rows.map((rowDef) => (
-                      <tr key={rowDef.key}>
-                        <td
-                          title={rowDef.help}
-                          style={stickyCol1Style({
-                            padding: "8px 14px",
-                            borderBottom: "1px solid #f1f5f9",
-                            fontWeight: rowDef.bold ? 700 : 500,
-                            color: "#0f172a",
+                      <React.Fragment key={rowDef.key}>
+                        <tr>
+                          <td
+                            title={rowDef.help}
+                            style={stickyCol1Style({
+                              padding: "8px 14px",
+                              borderBottom: "1px solid #f1f5f9",
+                              fontWeight: rowDef.bold ? 700 : 500,
+                              color: "#0f172a",
+                            })}
+                          >
+                            {rowDef.label}
+                          </td>
+                          {visibleMonths.map((m) => {
+                            const c = m.cells?.[rowDef.key] || {};
+                            const st = CELL_STYLES[c.status] || CELL_STYLES.info;
+                            const isHl = highlightedMonth && highlightedMonth === m.ym;
+
+                            let text = "—";
+                            if (rowDef.displayMode === "count") {
+                              text = String(c.count ?? 0);
+                            } else if (c.status === "missing" || c.status === "missing_bs") {
+                              text = "—";
+                            } else if (c.status === "missing_pulse") {
+                              text = "No Pulse cash";
+                            } else if (rowDef.displayMode === "accounting") {
+                              text = fmtMoney(c.accountingAmount, currency);
+                            } else if (rowDef.displayMode === "pulse") {
+                              text = fmtMoney(c.pulseAmount, currency);
+                            } else {
+                              text = fmtMoney(c.variance, currency);
+                            }
+
+                            return (
+                              <td
+                                key={m.ym}
+                                onClick={() => openCellDrill(rowDef, m)}
+                                style={{
+                                  padding: "7px 10px",
+                                  textAlign: "right",
+                                  cursor: "pointer",
+                                  background: st.bg,
+                                  color: st.color,
+                                  fontWeight: rowDef.bold || c.status === "unexplained_variance" || c.status === "drifted_since_signoff" ? 700 : 500,
+                                  fontVariantNumeric: "tabular-nums",
+                                  borderBottom: "1px solid #f1f5f9",
+                                  borderRight: "1px solid #f8fafc",
+                                  outline: isHl ? "1px solid #93c5fd" : undefined,
+                                }}
+                              >
+                                <div>{text}</div>
+                                {c.status === "signed_off" && (
+                                  <div style={{ fontSize: "9px", fontWeight: 600 }}>Signed off</div>
+                                )}
+                                {c.status === "drifted_since_signoff" && (
+                                  <div style={{ fontSize: "9px", fontWeight: 700 }}>Drifted</div>
+                                )}
+                              </td>
+                            );
                           })}
-                        >
-                          {rowDef.label}
-                        </td>
-                        {visibleMonths.map((m) => {
-                          const c = m.cells?.[rowDef.key] || {};
-                          const st = CELL_STYLES[c.status] || CELL_STYLES.info;
-                          const isHl = highlightedMonth && highlightedMonth === m.ym;
-
-                          let text = "—";
-                          if (rowDef.displayMode === "count") {
-                            text = String(c.count ?? 0);
-                          } else if (c.status === "missing" || c.status === "missing_bs") {
-                            text = "—";
-                          } else if (c.status === "missing_pulse") {
-                            text = "No Pulse cash";
-                          } else if (rowDef.displayMode === "accounting") {
-                            text = fmtMoney(c.accountingAmount, currency);
-                          } else if (rowDef.displayMode === "pulse") {
-                            text = fmtMoney(c.pulseAmount, currency);
-                          } else {
-                            text = fmtMoney(c.variance, currency);
-                          }
-
-                          return (
+                          {comparisonColumns.map((col, idx) => {
+                            const sc = computeSummaryColCell(rowDef, col);
+                            return (
+                              <td
+                                key={col.id}
+                                style={{
+                                  padding: "7px 12px",
+                                  textAlign: "right",
+                                  background: sc.bg,
+                                  color: sc.color,
+                                  borderLeft: idx === 0 ? "2px solid #cbd5e1" : "1px solid #e2e8f0",
+                                  borderBottom: "1px solid #f1f5f9",
+                                  fontWeight: 700,
+                                  fontVariantNumeric: "tabular-nums",
+                                }}
+                              >
+                                <div>{sc.text}</div>
+                                {sc.sub && (
+                                  <div style={{ fontSize: "9px", fontWeight: 600, opacity: 0.9 }}>{sc.sub}</div>
+                                )}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                        {rowDef.hasBridgeToggle && (
+                          <tr>
                             <td
-                              key={m.ym}
-                              onClick={() => openCellDrill(rowDef, m)}
+                              style={stickyCol1Style({
+                                padding: "5px 14px",
+                                background: "#f8fafc",
+                                borderBottom: "1px solid #e2e8f0",
+                              })}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => setShowFullBridge((v) => !v)}
+                                style={{
+                                  background: "none",
+                                  border: "none",
+                                  padding: 0,
+                                  fontSize: "11px",
+                                  fontWeight: 600,
+                                  color: "#0047AB",
+                                  cursor: "pointer",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "6px",
+                                }}
+                              >
+                                <span>{showFullBridge ? "▼" : "▶"}</span>
+                                <span>
+                                  {showFullBridge
+                                    ? "Hide full profit bridge"
+                                    : "Show full profit bridge (10 waterfall rows)"}
+                                </span>
+                              </button>
+                            </td>
+                            <td
+                              colSpan={visibleMonths.length + 3}
                               style={{
-                                padding: "7px 10px",
-                                textAlign: "right",
-                                cursor: "pointer",
-                                background: st.bg,
-                                color: st.color,
-                                fontWeight: rowDef.bold || c.status === "unexplained_variance" || c.status === "drifted_since_signoff" ? 700 : 500,
-                                fontVariantNumeric: "tabular-nums",
-                                borderBottom: "1px solid #f1f5f9",
-                                borderRight: "1px solid #f8fafc",
-                                outline: isHl ? "1px solid #93c5fd" : undefined,
+                                background: "#f8fafc",
+                                borderBottom: "1px solid #e2e8f0",
+                                padding: "5px 12px",
+                                fontSize: "11px",
+                                color: "#64748b",
                               }}
                             >
-                              <div>{text}</div>
-                              {c.status === "signed_off" && (
-                                <div style={{ fontSize: "9px", fontWeight: 600 }}>Signed off</div>
-                              )}
-                              {c.status === "drifted_since_signoff" && (
-                                <div style={{ fontSize: "9px", fontWeight: 700 }}>Drifted</div>
-                              )}
+                              {showFullBridge
+                                ? "Accounting net profit through structural exclusions and phasing to expected vs actual Pulse operating profit."
+                                : "Expand to inspect the step-by-step accounting net profit to Pulse operating profit calculation."}
                             </td>
-                          );
-                        })}
-                        {comparisonColumns.map((col, idx) => {
-                          const sc = computeSummaryColCell(rowDef, col);
-                          return (
-                            <td
-                              key={col.id}
-                              style={{
-                                padding: "7px 12px",
-                                textAlign: "right",
-                                background: sc.bg,
-                                color: sc.color,
-                                borderLeft: idx === 0 ? "2px solid #cbd5e1" : "1px solid #e2e8f0",
-                                borderBottom: "1px solid #f1f5f9",
-                                fontWeight: 700,
-                                fontVariantNumeric: "tabular-nums",
-                              }}
-                            >
-                              <div>{sc.text}</div>
-                              {sc.sub && (
-                                <div style={{ fontSize: "9px", fontWeight: 600, opacity: 0.9 }}>{sc.sub}</div>
-                              )}
-                            </td>
-                          );
-                        })}
-                      </tr>
+                          </tr>
+                        )}
+                        {rowDef.hasBridgeToggle &&
+                          showFullBridge &&
+                          BRIDGE_DETAIL_ROWS.map((bRow) => (
+                            <tr key={bRow.key}>
+                              <td
+                                title={bRow.help}
+                                style={stickyCol1Style({
+                                  padding: "7px 14px 7px 26px",
+                                  background: "#f8fafc",
+                                  borderBottom: "1px solid #f1f5f9",
+                                  fontWeight: bRow.key === "expected_pulse_op_profit" || bRow.key === "actual_pulse_op_profit" ? 600 : 400,
+                                  color: "#334155",
+                                })}
+                              >
+                                {bRow.label}
+                              </td>
+                              {visibleMonths.map((m) => {
+                                const c = m.cells?.[bRow.key] || {};
+                                const st = CELL_STYLES[c.status] || CELL_STYLES.info;
+                                const isHl = highlightedMonth && highlightedMonth === m.ym;
+                                let text = "—";
+                                if (c.status === "missing" || c.status === "missing_bs") text = "—";
+                                else if (bRow.displayMode === "accounting") text = fmtMoney(c.accountingAmount, currency);
+                                else if (bRow.displayMode === "pulse") text = fmtMoney(c.pulseAmount, currency);
+                                else text = fmtMoney(c.variance, currency);
+
+                                return (
+                                  <td
+                                    key={m.ym}
+                                    onClick={() => openCellDrill(bRow, m)}
+                                    style={{
+                                      padding: "6px 10px",
+                                      textAlign: "right",
+                                      cursor: "pointer",
+                                      background: st.bg === "#ffffff" ? "#fcfdfe" : st.bg,
+                                      color: st.color,
+                                      fontWeight: bRow.key === "expected_pulse_op_profit" || bRow.key === "actual_pulse_op_profit" ? 600 : 400,
+                                      fontVariantNumeric: "tabular-nums",
+                                      borderBottom: "1px solid #f1f5f9",
+                                      borderRight: "1px solid #f8fafc",
+                                      outline: isHl ? "1px solid #93c5fd" : undefined,
+                                    }}
+                                  >
+                                    <div>{text}</div>
+                                  </td>
+                                );
+                              })}
+                              {comparisonColumns.map((col, idx) => {
+                                const sc = computeSummaryColCell(bRow, col);
+                                return (
+                                  <td
+                                    key={col.id}
+                                    style={{
+                                      padding: "6px 12px",
+                                      textAlign: "right",
+                                      background: sc.bg,
+                                      color: sc.color,
+                                      borderLeft: idx === 0 ? "2px solid #cbd5e1" : "1px solid #e2e8f0",
+                                      borderBottom: "1px solid #f1f5f9",
+                                      fontWeight: 600,
+                                      fontVariantNumeric: "tabular-nums",
+                                    }}
+                                  >
+                                    <div>{sc.text}</div>
+                                    {sc.sub && (
+                                      <div style={{ fontSize: "9px", fontWeight: 600, opacity: 0.9 }}>{sc.sub}</div>
+                                    )}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                      </React.Fragment>
                     ))}
                   </React.Fragment>
                 ))}
@@ -1711,23 +1868,35 @@ export default function CrossCheckView({
                   const ohVar = Number(cells.overheads_expenses?.variance || 0);
                   const residualVar = Number(activeDrill.cell?.variance || 0);
                   const otherDiff = Math.round((residualVar - (-invRevVar + payeVar + ohVar)) * 100) / 100;
+
+                  const explainCostEffect = (label, diff) => {
+                    if (diff < -1) return `Pulse ${label} is ${fmtMoney(Math.abs(diff), currency)} lower than accounting P&L → makes Pulse profit ${fmtMoney(Math.abs(diff), currency)} higher than expected.`;
+                    if (diff > 1) return `Pulse ${label} is ${fmtMoney(diff, currency)} higher than accounting P&L → ${fmtMoney(diff, currency)} of profit is missing from Pulse.`;
+                    return `Aligned within ±${fmtMoney(1, currency)}.`;
+                  };
+
                   const driverRows = [
                     {
                       key: "invoiced_vs_acct_revenue",
                       label: "Invoiced revenue vs accounting P&L income",
-                      lineVar: invRevVar,
+                      explanation:
+                        invRevVar > 1
+                          ? `Pulse invoiced revenue is ${fmtMoney(invRevVar, currency)} higher than accounting P&L → makes Pulse profit ${fmtMoney(invRevVar, currency)} higher than expected.`
+                          : invRevVar < -1
+                            ? `Pulse invoiced revenue is ${fmtMoney(Math.abs(invRevVar), currency)} lower than accounting P&L → ${fmtMoney(Math.abs(invRevVar), currency)} of profit is missing from Pulse.`
+                            : `Aligned within ±${fmtMoney(1, currency)}.`,
                       profitImpact: -invRevVar,
                     },
                     {
                       key: "staff_costs",
-                      label: "PAYE payroll (Pulse − accounting P&L)",
-                      lineVar: payeVar,
+                      label: "PAYE payroll (Pulse vs accounting P&L)",
+                      explanation: explainCostEffect("PAYE payroll", payeVar),
                       profitImpact: payeVar,
                     },
                     {
                       key: "overheads_expenses",
-                      label: "Overheads & expenses (Pulse − accounting P&L)",
-                      lineVar: ohVar,
+                      label: "Overheads & expenses (Pulse vs accounting P&L)",
+                      explanation: explainCostEffect("overheads", ohVar),
                       profitImpact: ohVar,
                     },
                   ];
@@ -1738,14 +1907,13 @@ export default function CrossCheckView({
                         What drives this variance in {activeDrill.monthObj.label}
                       </div>
                       <div style={{ fontSize: "11px", color: "#64748b", marginBottom: "8px" }}>
-                        Positive (+) means profit present in accounting is missing from Pulse; negative (−) means Pulse shows higher profit than accounting supports (e.g. missing costs in Pulse).
+                        Positive (+) means accounting shows more profit than Pulse; negative (−) means Pulse shows higher profit than accounting supports.
                       </div>
                       <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                         <thead>
                           <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
-                            <th style={{ padding: "6px", textAlign: "left" }}>Driver</th>
-                            <th style={{ padding: "6px", textAlign: "right" }}>Line variance</th>
-                            <th style={{ padding: "6px", textAlign: "right" }}>Missing from Pulse</th>
+                            <th style={{ padding: "6px", textAlign: "left" }}>Cause</th>
+                            <th style={{ padding: "6px", textAlign: "right", whiteSpace: "nowrap" }}>Effect on missing profit</th>
                             <th style={{ padding: "6px", textAlign: "right" }}>Action</th>
                           </tr>
                         </thead>
@@ -1754,22 +1922,23 @@ export default function CrossCheckView({
                             const targetDef = findMatrixRowDef(dr.key);
                             return (
                               <tr key={dr.key} style={{ borderBottom: "1px solid #f1f5f9" }}>
-                                <td style={{ padding: "6px" }}>{dr.label}</td>
-                                <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
-                                  {fmtMoney(dr.lineVar, currency)}
+                                <td style={{ padding: "7px 6px" }}>
+                                  <div style={{ fontWeight: 600, color: "#0f172a" }}>{dr.label}</div>
+                                  <div style={{ fontSize: "11px", color: "#475569", marginTop: "2px" }}>{dr.explanation}</div>
                                 </td>
                                 <td
                                   style={{
-                                    padding: "6px",
+                                    padding: "7px 6px",
                                     textAlign: "right",
                                     fontWeight: 600,
                                     fontVariantNumeric: "tabular-nums",
+                                    whiteSpace: "nowrap",
                                     color: Math.abs(dr.profitImpact) > 1 ? "#b91c1c" : "#047857",
                                   }}
                                 >
                                   {fmtMoney(dr.profitImpact, currency)}
                                 </td>
-                                <td style={{ padding: "6px", textAlign: "right" }}>
+                                <td style={{ padding: "7px 6px", textAlign: "right", whiteSpace: "nowrap" }}>
                                   {targetDef && (
                                     <button
                                       type="button"
@@ -1795,7 +1964,6 @@ export default function CrossCheckView({
                           {Math.abs(otherDiff) > 0.02 && (
                             <tr style={{ borderBottom: "1px solid #f1f5f9" }}>
                               <td style={{ padding: "6px", color: "#475569" }}>Other / profit share / rounding</td>
-                              <td style={{ padding: "6px", textAlign: "right", color: "#94a3b8" }}>—</td>
                               <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
                                 {fmtMoney(otherDiff, currency)}
                               </td>
@@ -1804,7 +1972,6 @@ export default function CrossCheckView({
                           )}
                           <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1", fontWeight: 700 }}>
                             <td style={{ padding: "7px 6px" }}>Operating profit missing from Pulse</td>
-                            <td style={{ padding: "7px 6px" }} />
                             <td
                               style={{
                                 padding: "7px 6px",
@@ -1891,6 +2058,10 @@ export default function CrossCheckView({
 
                 {activeDrill.rowDef.key === "invoiced_vs_acct_revenue" && activeDrill.drilldown?.invoicedRevenueDetail && (() => {
                   const invDet = activeDrill.drilldown.invoicedRevenueDetail;
+                  const acctOnly = invDet.accountingOnlyInvoices || [];
+                  const pulseOnly = invDet.pulseOnlyInvoices || [];
+                  const amtMismatch = invDet.amountMismatches || [];
+                  const hasLiveForMonth = revInspect.periodYm === activeDrill.monthObj.ym && revInspect.data;
                   const bucketLabel = (b) => {
                     if (b === "revenue") return "Included in P&L revenue";
                     if (b === "unmapped_income") return "Unmapped income (included)";
@@ -1906,13 +2077,187 @@ export default function CrossCheckView({
                         <div style={{ fontWeight: 600, color: Math.abs(invDet.pulseVsAcctInvoicesDiff || 0) > 1 ? "#b91c1c" : "#047857" }}>
                           Invoice sync difference: {fmtMoney(invDet.pulseVsAcctInvoicesDiff, currency)}
                         </div>
-                        <div style={{ borderTop: "1px solid #e2e8f0", marginTop: "4px", paddingTop: "6px" }}>
-                          <strong>Step 2 — Accounting P&amp;L income total:</strong> {fmtMoney(invDet.accountingPlRevenue, currency)}
-                        </div>
-                        <div style={{ fontWeight: 600, color: Math.abs(invDet.nonInvoicePlRevenue) > 1 ? "#b91c1c" : "#047857" }}>
-                          Non-invoice P&amp;L entries (journals, direct receipts, non-op splits): {fmtMoney(invDet.nonInvoicePlRevenue, currency)}
+                        <div style={{ borderTop: "1px solid #e2e8f0", marginTop: "4px", paddingTop: "6px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                          <div>
+                            <div><strong>Step 2 — Accounting P&amp;L income total:</strong> {fmtMoney(invDet.accountingPlRevenue, currency)}</div>
+                            <div style={{ fontWeight: 600, color: Math.abs(invDet.nonInvoicePlRevenue) > 1 ? "#b91c1c" : "#047857" }}>
+                              Non-invoice P&amp;L entries (credit notes, journals, direct receipts, non-op splits): {fmtMoney(invDet.nonInvoicePlRevenue, currency)}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => loadLiveRevenueEntries(activeDrill.monthObj.ym)}
+                            disabled={revInspect.loading}
+                            style={{
+                              padding: "5px 10px",
+                              fontSize: "11px",
+                              fontWeight: 600,
+                              background: "#eff6ff",
+                              color: "#0047AB",
+                              border: "1px solid #bfdbfe",
+                              borderRadius: "5px",
+                              cursor: revInspect.loading ? "wait" : "pointer",
+                            }}
+                          >
+                            {revInspect.loading ? "Checking..." : hasLiveForMonth ? "Refresh live entries" : "Inspect live accounting entries"}
+                          </button>
                         </div>
                       </div>
+
+                      {acctOnly.length > 0 && (
+                        <div style={{ marginBottom: "10px" }}>
+                          <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#b91c1c" }}>
+                            Unmatched accounting invoices (in accounting, not in Pulse)
+                          </div>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                            <thead>
+                              <tr style={{ background: "#fef2f2", borderBottom: "1px solid #fecaca" }}>
+                                <th style={{ padding: "5px 6px", textAlign: "left" }}>Invoice no</th>
+                                <th style={{ padding: "5px 6px", textAlign: "left" }}>Date</th>
+                                <th style={{ padding: "5px 6px", textAlign: "left" }}>Contact</th>
+                                <th style={{ padding: "5px 6px", textAlign: "left" }}>Status</th>
+                                <th style={{ padding: "5px 6px", textAlign: "right" }}>Amount (home)</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {acctOnly.map((ai, idx) => (
+                                <tr key={ai.id || `${ai.invoiceNumber}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                  <td style={{ padding: "5px 6px", fontWeight: 600 }}>{ai.invoiceNumber}</td>
+                                  <td style={{ padding: "5px 6px", color: "#64748b" }}>{ai.issueDate}</td>
+                                  <td style={{ padding: "5px 6px" }}>{ai.contactName}</td>
+                                  <td style={{ padding: "5px 6px", color: "#64748b" }}>{ai.status}</td>
+                                  <td style={{ padding: "5px 6px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                                    {fmtMoney(ai.amountHome, currency)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {pulseOnly.length > 0 && (
+                        <div style={{ marginBottom: "10px" }}>
+                          <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#b45309" }}>
+                            Unmatched Pulse invoices (in Pulse, not matched to accounting this month)
+                          </div>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                            <thead>
+                              <tr style={{ background: "#fffbeb", borderBottom: "1px solid #fde68a" }}>
+                                <th style={{ padding: "5px 6px", textAlign: "left" }}>Ref</th>
+                                <th style={{ padding: "5px 6px", textAlign: "left" }}>Date</th>
+                                <th style={{ padding: "5px 6px", textAlign: "left" }}>Customer / job</th>
+                                <th style={{ padding: "5px 6px", textAlign: "right" }}>Amount</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {pulseOnly.map((pi, idx) => (
+                                <tr key={`${pi.invoiceRef}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                  <td style={{ padding: "5px 6px", fontWeight: 600 }}>{pi.invoiceRef}</td>
+                                  <td style={{ padding: "5px 6px", color: "#64748b" }}>{pi.sendDate}</td>
+                                  <td style={{ padding: "5px 6px" }}>{pi.customerName}{pi.jobName ? ` — ${pi.jobName}` : ""}</td>
+                                  <td style={{ padding: "5px 6px", textAlign: "right", fontWeight: 600, fontVariantNumeric: "tabular-nums" }}>
+                                    {fmtMoney(pi.amount, currency)}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {amtMismatch.length > 0 && (
+                        <div style={{ marginBottom: "10px" }}>
+                          <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#0f172a" }}>
+                            Matched invoice amount differences
+                          </div>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                            <thead>
+                              <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                                <th style={{ padding: "5px 6px", textAlign: "left" }}>Invoice</th>
+                                <th style={{ padding: "5px 6px", textAlign: "left" }}>Contact</th>
+                                <th style={{ padding: "5px 6px", textAlign: "right" }}>Pulse</th>
+                                <th style={{ padding: "5px 6px", textAlign: "right" }}>Accounting</th>
+                                <th style={{ padding: "5px 6px", textAlign: "right" }}>Diff</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {amtMismatch.map((mm, idx) => (
+                                <tr key={`${mm.invoiceNumber}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                  <td style={{ padding: "5px 6px", fontWeight: 600 }}>{mm.invoiceNumber}</td>
+                                  <td style={{ padding: "5px 6px" }}>{mm.contactName}</td>
+                                  <td style={{ padding: "5px 6px", textAlign: "right" }}>{fmtMoney(mm.pulseAmount, currency)}</td>
+                                  <td style={{ padding: "5px 6px", textAlign: "right" }}>{fmtMoney(mm.accountingAmount, currency)}</td>
+                                  <td style={{ padding: "5px 6px", textAlign: "right", fontWeight: 600 }}>{fmtMoney(mm.variance, currency)}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+
+                      {revInspect.periodYm === activeDrill.monthObj.ym && revInspect.loading && (
+                        <div style={{ marginBottom: "10px", padding: "8px 10px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", display: "flex", alignItems: "center", gap: "8px", color: "#475569" }}>
+                          <Spinner size={14} color="#0047AB" />
+                          <span>Checking live credit notes, manual journals, and direct receipts...</span>
+                        </div>
+                      )}
+
+                      {revInspect.periodYm === activeDrill.monthObj.ym && revInspect.error && (
+                        <div style={{ marginBottom: "10px", padding: "8px 10px", background: "#fffbeb", border: "1px solid #fde68a", borderRadius: "6px", color: "#92400e" }}>
+                          Could not load live accounting entries: {revInspect.error}
+                        </div>
+                      )}
+
+                      {hasLiveForMonth && (
+                        <div style={{ marginBottom: "10px" }}>
+                          <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "4px", color: "#0f172a" }}>
+                            Live non-invoice P&amp;L entries in {activeDrill.monthObj.label}
+                          </div>
+                          {(revInspect.data.entries || []).length > 0 ? (
+                            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                              <thead>
+                                <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                                  <th style={{ padding: "5px 6px", textAlign: "left" }}>Date</th>
+                                  <th style={{ padding: "5px 6px", textAlign: "left" }}>Type</th>
+                                  <th style={{ padding: "5px 6px", textAlign: "left" }}>Reference / contact</th>
+                                  <th style={{ padding: "5px 6px", textAlign: "left" }}>Detail</th>
+                                  <th style={{ padding: "5px 6px", textAlign: "right" }}>P&amp;L impact</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {revInspect.data.entries.map((en, idx) => (
+                                  <tr key={`${en.type}-${en.reference}-${idx}`} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                    <td style={{ padding: "5px 6px", color: "#64748b", whiteSpace: "nowrap" }}>{en.date}</td>
+                                    <td style={{ padding: "5px 6px", fontWeight: 600 }}>{en.type}</td>
+                                    <td style={{ padding: "5px 6px" }}>{en.reference}{en.contactOrNarration ? ` · ${en.contactOrNarration}` : ""}</td>
+                                    <td style={{ padding: "5px 6px", color: "#475569" }}>{en.accountName}{en.description ? ` — ${en.description}` : ""}</td>
+                                    <td style={{ padding: "5px 6px", textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums", color: en.amount < 0 ? "#b91c1c" : "#047857" }}>
+                                      {fmtMoney(en.amount, currency)}
+                                    </td>
+                                  </tr>
+                                ))}
+                                <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1", fontWeight: 700 }}>
+                                  <td colSpan={4} style={{ padding: "5px 6px" }}>Total live non-invoice entries identified</td>
+                                  <td style={{ padding: "5px 6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                    {fmtMoney(revInspect.data.entriesTotal, currency)}
+                                  </td>
+                                </tr>
+                              </tbody>
+                            </table>
+                          ) : Math.abs(invDet.nonInvoicePlRevenue) > 1 ? (
+                            <div style={{ padding: "8px 10px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "6px", color: "#475569" }}>
+                              No credit notes, manual journals, or direct bank receipts matched in {activeDrill.monthObj.label}. Check Account Transactions → Sales in {revInspect.data.tool || "accounting"} for this month.
+                            </div>
+                          ) : null}
+                          {(revInspect.data.warnings || []).length > 0 && (
+                            <div style={{ marginTop: "4px", fontSize: "11px", color: "#b45309" }}>
+                              {revInspect.data.warnings.join(" · ")}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
                       {(invDet.plIncomeAccounts || []).length > 0 && (
                         <>
                           <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "6px" }}>
@@ -1967,6 +2312,71 @@ export default function CrossCheckView({
                           <strong>Bridged structurally:</strong> {fmtMoney(stDet.pulseDivsInPl, currency)} dividends in lieu of salary · {fmtMoney(stDet.pulseMakingUpCos, currency)} making up CoS
                         </div>
                       </div>
+                      {(stDet.payrollComponentComparison?.hasPulseBreakdown && (stDet.payrollComponentComparison?.rows || []).length > 0) && (
+                        <div style={{ marginBottom: "12px" }}>
+                          <div style={{ fontSize: "12px", fontWeight: 700, marginBottom: "6px", color: "#0f172a" }}>
+                            Payroll component comparison (Pulse vs accounting P&amp;L)
+                          </div>
+                          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
+                            <thead>
+                              <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0" }}>
+                                <th style={{ padding: "6px", textAlign: "left" }}>Component</th>
+                                <th style={{ padding: "6px", textAlign: "right" }}>Pulse (Salaries)</th>
+                                <th style={{ padding: "6px", textAlign: "right" }}>Accounting P&amp;L</th>
+                                <th style={{ padding: "6px", textAlign: "right" }}>Difference</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {stDet.payrollComponentComparison.rows.map((pr) => (
+                                <tr key={pr.key} style={{ borderBottom: "1px solid #f1f5f9" }}>
+                                  <td style={{ padding: "6px" }}>
+                                    <div style={{ fontWeight: 500, color: "#0f172a" }}>{pr.label}</div>
+                                    {pr.note && (
+                                      <div style={{ fontSize: "11px", color: "#1d4ed8", marginTop: "2px" }}>{pr.note}</div>
+                                    )}
+                                  </td>
+                                  <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                    {fmtMoney(pr.pulseAmount, currency)}
+                                  </td>
+                                  <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                    {fmtMoney(pr.accountingAmount, currency)}
+                                  </td>
+                                  <td
+                                    style={{
+                                      padding: "6px",
+                                      textAlign: "right",
+                                      fontWeight: 700,
+                                      fontVariantNumeric: "tabular-nums",
+                                      color: Math.abs(pr.variance) > 1 ? "#b91c1c" : "#047857",
+                                    }}
+                                  >
+                                    {fmtMoney(pr.variance, currency)}
+                                  </td>
+                                </tr>
+                              ))}
+                              <tr style={{ background: "#f8fafc", borderTop: "1px solid #cbd5e1", fontWeight: 700 }}>
+                                <td style={{ padding: "6px" }}>Total PAYE payroll</td>
+                                <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                  {fmtMoney(stDet.pulsePayrollStaff, currency)}
+                                </td>
+                                <td style={{ padding: "6px", textAlign: "right", fontVariantNumeric: "tabular-nums" }}>
+                                  {fmtMoney(stDet.accountingPayrollStaff, currency)}
+                                </td>
+                                <td
+                                  style={{
+                                    padding: "6px",
+                                    textAlign: "right",
+                                    fontVariantNumeric: "tabular-nums",
+                                    color: Math.abs((stDet.pulsePayrollStaff || 0) - (stDet.accountingPayrollStaff || 0)) > 1 ? "#b91c1c" : "#047857",
+                                  }}
+                                >
+                                  {fmtMoney((stDet.pulsePayrollStaff || 0) - (stDet.accountingPayrollStaff || 0), currency)}
+                                </td>
+                              </tr>
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
                       {(stDet.accountingStaffAccounts || []).length > 0 && (
                         <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", marginBottom: "12px" }}>
                           <thead>

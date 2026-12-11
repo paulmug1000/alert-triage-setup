@@ -13,6 +13,7 @@ const {
 } = await import("../../services/accountingBalanceSheetPullService.js");
 const {
   evaluateClientAccountingCrossCheck,
+  inspectAccountingNonInvoiceRevenueEntries,
   saveCrossCheckSignoff,
   clearCrossCheckSignoff,
   CROSS_CHECK_TOLERANCE,
@@ -1301,4 +1302,279 @@ test("Cat70.8: Delivery_% alignment, FX invoice conversion, non-op director pens
 
   const alerts = await checkAccountingCrossCheckDrift_(f.clientId, f.clientName);
   assert.equal(alerts.length, 0);
+});
+
+test("Cat70.9: Step 1 unmatched invoices (Right4 + split refs), Employment Allowance payroll breakdown, and live non-invoice Xero inspection", async () => {
+  clearAllCaches();
+  const f = buildPhasedCrossCheckFixture({ fyStartDate: "2026-04-01" });
+
+  // 1. Invoice matching:
+  //    - Replace default INV-1001 with:
+  //      (a) Pulse split invoice "1528" (£4,000 + £3,000 = £7,000) vs Xero "INV-1528" (£7,000) -> matched
+  //      (b) Pulse Right4 ref "4118" (£5,000) vs Xero "PARTNER-COM-9894118" (£5,000) -> matched
+  //      (c) Xero missing invoice "PARTNER-COM-9937975" (£299.37) -> accountingOnlyInvoices
+  //      (d) Pulse-only invoice "9991" (£250.00) -> pulseOnlyInvoices
+  f.tables.pulse_job_invoices = [
+    {
+      id: makeSyntheticUuid(70901),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: f.jobId,
+      amount: 4000,
+      invoice_ref: "1528",
+      send_date: "2026-05-12",
+      status: "Paid",
+      of_which_recharged: 0,
+      is_placeholder: false,
+    },
+    {
+      id: makeSyntheticUuid(70902),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: f.jobId,
+      amount: 3000,
+      invoice_ref: "1528",
+      send_date: "2026-05-12",
+      status: "Paid",
+      of_which_recharged: 0,
+      is_placeholder: false,
+    },
+    {
+      id: makeSyntheticUuid(70903),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: f.jobId,
+      amount: 5000,
+      invoice_ref: "4118",
+      send_date: "2026-05-15",
+      status: "Paid",
+      of_which_recharged: 0,
+      is_placeholder: false,
+    },
+    {
+      id: makeSyntheticUuid(70904),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: f.jobId,
+      amount: 250,
+      invoice_ref: "9991",
+      send_date: "2026-05-20",
+      status: "Sent",
+      of_which_recharged: 0,
+      is_placeholder: false,
+    },
+  ];
+  f.tables.accounting_invoices = [
+    {
+      id: makeSyntheticUuid(70911),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      invoice_number: "INV-1528",
+      contact_name: "Acme Ltd",
+      issue_date: "2026-05-12",
+      status: "PAID",
+      invoice_type: "ACCREC",
+      sub_total: 7000,
+      tax_total: 1400,
+      total: 8400,
+      amount_due: 0,
+      currency_code: "GBP",
+      currency_rate: 1,
+      record_kind: "invoice",
+    },
+    {
+      id: makeSyntheticUuid(70912),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      invoice_number: "PARTNER-COM-9894118",
+      contact_name: "Shopify International Limited",
+      issue_date: "2026-05-15",
+      status: "PAID",
+      invoice_type: "ACCREC",
+      sub_total: 5000,
+      tax_total: 0,
+      total: 5000,
+      amount_due: 0,
+      currency_code: "GBP",
+      currency_rate: 1,
+      record_kind: "invoice",
+    },
+    {
+      id: makeSyntheticUuid(70913),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      invoice_number: "PARTNER-COM-9937975",
+      contact_name: "Shopify International Limited",
+      issue_date: "2026-05-18",
+      status: "PAID",
+      invoice_type: "ACCREC",
+      sub_total: 299.37,
+      tax_total: 0,
+      total: 299.37,
+      amount_due: 0,
+      currency_code: "GBP",
+      currency_rate: 1,
+      record_kind: "invoice",
+    },
+  ];
+
+  // 2. Payroll component comparison with Employment Allowance:
+  //    Pulse employee on £18,000/yr (£1,500/mo), er_nic = (1500-500)*0.15 = £150/mo covered by EA (£10,500),
+  //    while Xero P&L has Salaries £1,500 + Employers NI £150 in May 2026 (EA exhausted in Xero).
+  f.tables.tenant_key_info[0].xero_tenant_id = "xero-tenant-709";
+  f.tables.tenant_key_info[0].employment_allowance_eligible = "Yes";
+  f.tables.tenant_key_info[0].employment_allowance_amount = 10500;
+  f.tables.tenant_key_info[0].payroll_tax_tables = {
+    "27": {
+      eeNicPrimaryThreshold: 1048,
+      eeNicUel: 4189,
+      eeNicMaxMain: 251.28,
+      eeNicRateMain: 0.08,
+      eeNicRateAboveUel: 0.02,
+      erNicSecondaryThreshold: 500,
+      erNicRateAboveSt: 0.15,
+      studentLoanThreshold: 2274,
+      studentLoanRate: 0.09,
+      pensionMinThreshold: 520,
+      pensionMaxThreshold: 4189,
+      pensionEeRate: 0.05,
+      pensionErRate: 0.03,
+      payePersonalAllowance: 1047.5,
+      payeBasicLimit: 4189,
+      payeHigherLimit: 10428,
+      payeBasicRate: 0.2,
+      payeHigherRate: 0.4,
+      payeAdditionalRate: 0.45,
+      payeBasicTaxMax: 628.3,
+      payeHigherTaxMax: 2495.6,
+      payeTaperStart: 8333.33,
+      payeTaperEnd: 10428,
+      payeTaperRate: 0.5,
+      payeTaperMaxReduction: 1047.5,
+    },
+  };
+  f.tables.tenant_key_info[0].accounting_category_mappings.nonCosStaffCosts = ["Salaries", "Employers NI"];
+  f.tables.accounting_pl_lines.push({
+    id: makeSyntheticUuid(70920),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    source_tab: "PLFromApp",
+    sheet_row_num: 9,
+    row_kind: "account",
+    section: "Less Operating Expenses",
+    account_name: "Employers NI",
+    monthly_amounts: [150, 0, 0],
+    raw_row: ["Employers NI", 150, 0, 0],
+    synced_at: "2026-12-01T10:00:00Z",
+  });
+  f.tables.pulse_employees = [
+    {
+      id: makeSyntheticUuid(70921),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      sort_order: 1,
+      sheet_row_num: 4,
+      employee_name: "Jane Dev",
+      fte_salary: 18000,
+      fte: 1,
+      start_date: "2025-01-01",
+      end_date: "",
+      delivery_pct: 0,
+      student_loan_plan: "No",
+      pension_pct: "No",
+      monthly_overrides: {},
+      monthly_ym_overrides: {},
+      raw_scalars: {},
+      custom_formulas: {},
+      field_formulas: {},
+    },
+  ];
+
+  resetOfflineHarness({ supabaseSeed: f.tables, supabaseOptions: { strictSchema: true } });
+
+  const res = await evaluateClientAccountingCrossCheck(
+    { clientId: f.clientId, clientName: f.clientName },
+    { includeYear0: false, nowDate: new Date("2026-12-11T10:00:00Z") }
+  );
+
+  const mayRev = res.drilldownsByYm["2026-05"].invoicedRevenueDetail;
+  assert.equal(mayRev.matchedCount, 2);
+  assert.equal(mayRev.accountingOnlyInvoices.length, 1);
+  assert.equal(mayRev.accountingOnlyInvoices[0].invoiceNumber, "PARTNER-COM-9937975");
+  assert.equal(mayRev.accountingOnlyInvoices[0].amountHome, 299.37);
+  assert.equal(mayRev.pulseOnlyInvoices.length, 1);
+  assert.equal(mayRev.pulseOnlyInvoices[0].invoiceRef, "9991");
+
+  const mayStaff = res.drilldownsByYm["2026-05"].staffDetail.payrollComponentComparison;
+  assert.equal(mayStaff.hasPulseBreakdown, true);
+  assert.equal(mayStaff.eaClaimed, 150);
+  const salRow = mayStaff.rows.find((r) => r.key === "gross_salaries");
+  const niRow = mayStaff.rows.find((r) => r.key === "employer_ni");
+  assert.equal(salRow.variance, 0);
+  assert.equal(niRow.pulseAmount, 0);
+  assert.equal(niRow.accountingAmount, 150);
+  assert.equal(niRow.variance, -150);
+
+  // 3. Live non-invoice Xero entries inspection (CreditNote, ManualJournal, Direct Bank RECEIVE)
+  const mockFetch = async (url) => {
+    const okJson = (obj) => ({ ok: true, status: 200, text: async () => JSON.stringify(obj) });
+    if (url.includes("/Accounts?")) {
+      return okJson({ Accounts: [{ Code: "200", Name: "Sales", Class: "REVENUE" }] });
+    }
+    if (url.includes("/CreditNotes?")) {
+      return okJson({
+        CreditNotes: [
+          {
+            CreditNoteNumber: "CN-1646",
+            Status: "PAID",
+            SubTotal: 4750,
+            CurrencyRate: 1,
+            DateString: "2026-05-20",
+            Contact: { Name: "Marmoris Srl" },
+            Allocations: [{ Invoice: { InvoiceNumber: "INV-1495" } }],
+            LineItems: [{ AccountCode: "200", Description: "Full credit" }],
+          },
+        ],
+      });
+    }
+    if (url.includes("/ManualJournals?")) {
+      return okJson({
+        ManualJournals: [
+          {
+            ManualJournalID: "mj-12345678",
+            Status: "POSTED",
+            DateString: "2026-05-25",
+            Narration: "Accrued income adjustment",
+            JournalLines: [{ AccountCode: "200", LineAmount: -1200, Description: "WIP accrual" }],
+          },
+        ],
+      });
+    }
+    if (url.includes("/BankTransactions?")) {
+      return okJson({
+        BankTransactions: [
+          {
+            Status: "AUTHORISED",
+            DateString: "2026-05-28",
+            Reference: "SHOP-PAY",
+            Contact: { Name: "Shopify" },
+            LineAmountTypes: "Exclusive",
+            LineItems: [{ AccountCode: "200", LineAmount: 499.93, Description: "Commission payout" }],
+          },
+        ],
+      });
+    }
+    return okJson({});
+  };
+
+  const live = await inspectAccountingNonInvoiceRevenueEntries(
+    { clientId: f.clientId, clientName: f.clientName },
+    { periodYm: "2026-05", fetchImpl: mockFetch, tokenOverride: { accessToken: "tok", tenantId: "xero-tenant-709" } }
+  );
+  assert.equal(live.success, true);
+  assert.equal(live.entries.length, 3);
+  assert.equal(live.entries[0].reference, "CN-1646");
+  assert.equal(live.entries[0].amount, -4750);
+  assert.equal(live.entries[0].description, "Applied to INV-1495");
+  assert.equal(live.entriesTotal, -3050.07);
 });

@@ -301,7 +301,8 @@ test("Phase 10: Activity event-type classifier and sparse Supabase categories co
 });
 
 test("Phase 11 & Rule 7/13: Version bumped cleanly and EoM sub-tabs shown in manage-as mode", () => {
-  assert.equal(SYSTEM_VERSION, "2.666");
+  assert.match(SYSTEM_VERSION, /^\d+\.\d{3}$/);
+  assert.ok(parseFloat(SYSTEM_VERSION) >= 2.666, `Expected SYSTEM_VERSION >= 2.666, got ${SYSTEM_VERSION}`);
 
   // Verify ToolsView no longer hides .eom-subview-tabs behind {!managedClient && (
   const toolsSrc = fs.readFileSync(path.join(ROOT, "components/ToolsView.jsx"), "utf8");

@@ -1525,7 +1525,6 @@ function TriageSystemContent({
               { clientName };
             if (match) triageEngine.selectClient(match);
           }}
-          isLoadingAlerts={isLoading}
           triageComplete={triageEngine.triageComplete}
           managedClient={managedClient}
           onClearManagedClient={handleClearManagedClient}
@@ -1535,7 +1534,6 @@ function TriageSystemContent({
           onRecheckSystemHealth={() => triageEngine.refreshSystemHealth(true)}
           clearingApi500Errors={triageEngine.clearingApi500Errors}
           onClearApi500Errors={isAdmin ? triageEngine.clearApi500Errors : undefined}
-          onTriggerAlertRefresh={() => triageEngine.refreshTriage(true)}
           executionControls={isAdmin ? executionControls : null}
           savingExecutionControl={isAdmin ? savingExecutionControl : null}
           executionControlsError={isAdmin ? executionControlsError : ""}

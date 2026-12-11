@@ -83,7 +83,6 @@ export default function HomeView({
   onGoToSetup,
   onGoToIntegrations,
   onSelectClientAlerts,
-  isLoadingAlerts = false,
   triageComplete = false,
   managedClient,
   onClearManagedClient,
@@ -93,7 +92,6 @@ export default function HomeView({
   onRecheckSystemHealth,
   clearingApi500Errors = false,
   onClearApi500Errors,
-  onTriggerAlertRefresh,
   executionControls = null,
   savingExecutionControl = null,
   executionControlsError = "",
@@ -296,27 +294,6 @@ export default function HomeView({
             </div>
 
             <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-              {typeof onTriggerAlertRefresh === "function" && (
-                <button
-                  type="button"
-                  className="triage-btn"
-                  disabled={isLoadingAlerts || !alertSweepsEnabled}
-                  title={!alertSweepsEnabled ? "Alert sweeps are currently paused" : undefined}
-                  onClick={() => onTriggerAlertRefresh()}
-                  style={{
-                    background: "#DC2626",
-                    color: "#FFFFFF",
-                    border: "none",
-                    borderRadius: "6px",
-                    padding: "7px 12px",
-                    fontSize: "12.5px",
-                    fontWeight: "600",
-                    cursor: isLoadingAlerts ? "wait" : !alertSweepsEnabled ? "not-allowed" : "pointer",
-                  }}
-                >
-                  Refresh alerts now
-                </button>
-              )}
               {typeof onRecheckSystemHealth === "function" && (
                 <button
                   type="button"

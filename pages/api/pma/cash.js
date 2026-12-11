@@ -206,21 +206,24 @@ export default async function handler(req, res) {
       }
 
       // Default action: save_batch
-      const result = await saveCashBatch({
-        clientName: clientName || "Client",
-        clientSheetId,
-        updates: Array.isArray(updates) ? updates : [],
-        cellNotes: Array.isArray(cellNotes) ? cellNotes : [],
-        userEmail: sessionUser.email,
-        automationCommanderSheetId,
-        isAdmin: Boolean(sessionUser.isAdmin),
-        isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
-        confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
-      });
-      if (result?.requiresFormulaOverride) {
-        return res.status(result.statusCode || 409).json(result);
+      if (!action || action === "save_batch") {
+        const result = await saveCashBatch({
+          clientName: clientName || "Client",
+          clientSheetId,
+          updates: Array.isArray(updates) ? updates : [],
+          cellNotes: Array.isArray(cellNotes) ? cellNotes : [],
+          userEmail: sessionUser.email,
+          automationCommanderSheetId,
+          isAdmin: Boolean(sessionUser.isAdmin),
+          isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
+          confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
+        });
+        if (result?.requiresFormulaOverride) {
+          return res.status(result.statusCode || 409).json(result);
+        }
+        return res.status(200).json(result);
       }
-      return res.status(200).json(result);
+      return res.status(400).json({ success: false, error: `Unknown cash action: ${action}` });
     } catch (err) {
       console.error("Error in POST /api/pma/cash:", err);
       return res.status(500).json({

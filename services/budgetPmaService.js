@@ -2738,6 +2738,7 @@ async function clearBudgetSectionRow_({
   clientSheetId = "",
   masterSheetId = "",
   sheetRow = null,
+  budgetItemUuid = null,
   section = "expense",
   minRow = 149,
   maxRow = 251,
@@ -2746,8 +2747,9 @@ async function clearBudgetSectionRow_({
   userEmail = "",
   actionLabel = "Budget Expense Removed",
 }) {
-  const rn = parseInt(sheetRow, 10);
-  if (!Number.isInteger(rn) || rn < minRow || rn > maxRow) {
+  const cleanUuid = String(budgetItemUuid || "").trim();
+  const rn = sheetRow !== undefined && sheetRow !== null && sheetRow !== "" ? parseInt(sheetRow, 10) : null;
+  if (!cleanUuid && (!Number.isInteger(rn) || rn < minRow || rn > maxRow)) {
     const err = new Error(`Invalid ${section} row selected for deletion.`);
     err.statusCode = 400;
     throw err;
@@ -2770,7 +2772,16 @@ async function clearBudgetSectionRow_({
     loadClientYmLookups_(sbCtx, supabase),
   ]);
 
-  const target = existingRows.find((r) => Number(r.sheet_row_num) === rn) || null;
+  let target = null;
+  if (cleanUuid) {
+    target = existingRows.find((r) => r.id === cleanUuid && r.section === section) ||
+      existingRows.find((r) => r.id === cleanUuid) ||
+      null;
+  }
+  if (!target && Number.isInteger(rn) && rn >= minRow && rn <= maxRow) {
+    target = existingRows.find((r) => Number(r.sheet_row_num) === rn) || null;
+  }
+  const resolvedSheetRow = target?.sheet_row_num != null ? Number(target.sheet_row_num) : rn;
   const deletedName = String(target?.name || "").trim() || (section === "contractor" ? "Contractor" : "Expense");
   const startCol = cleanFyIdx === 0 ? 6 : cleanFyIdx === 1 ? 21 : 36;
   const otherFyActive = Boolean(target && hasOtherFyBudgetActivity_(target, cleanFyIdx, ymLookups));
@@ -2789,11 +2800,11 @@ async function clearBudgetSectionRow_({
         entityType: "budget_item",
         ymLookup: ymLookups.Budget,
       });
-      const r0 = rn - 1;
+      const r0 = Number.isInteger(resolvedSheetRow) ? resolvedSheetRow - 1 : -1;
       for (let m = 0; m < 12; m++) {
         const cIdx = startCol + m;
         const cKey = String(cIdx);
-        applyNormalizedCellWrite_(monthlyValues, customFormulas, cKey, "Budget", r0, cIdx, 0);
+        if (r0 >= 0) applyNormalizedCellWrite_(monthlyValues, customFormulas, cKey, "Budget", r0, cIdx, 0);
         delete monthlyValues[cKey];
         delete customFormulas[cKey];
         delete cellNotes[cKey];
@@ -2835,8 +2846,15 @@ async function clearBudgetSectionRow_({
           },
         ],
       });
+    } else if (!Number.isInteger(resolvedSheetRow)) {
+      const { error: delErr } = await supabase
+        .from("pulse_budget_items")
+        .delete()
+        .eq("client_id", sbCtx.clientId)
+        .eq("id", target.id);
+      if (delErr) throw new Error(`Failed deleting budget ${section}: ${delErr.message}`);
     } else {
-      const patch = buildClearedBudgetRowPatch_(rn, section);
+      const patch = buildClearedBudgetRowPatch_(resolvedSheetRow, section);
       await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
         toUpdate: [{ id: target.id, patch }],
       });
@@ -2857,13 +2875,13 @@ async function clearBudgetSectionRow_({
       clearedScope === "fy"
         ? `Cleared ${section} "${deletedName}" for FY${cleanFyIdx + 1}`
         : `Deleted budget ${section} "${deletedName}"`,
-    details: { sheetRow: rn, fyIdx: cleanFyIdx, scope: clearedScope, userEmail },
+    details: { sheetRow: resolvedSheetRow, budgetItemUuid: target?.id || null, fyIdx: cleanFyIdx, scope: clearedScope, userEmail },
   }).catch(() => {});
 
   return {
     success: true,
     deletedName,
-    sheetRow: rn,
+    sheetRow: resolvedSheetRow,
     clearedScope,
     otherFyActive,
     ...rebuilt,
@@ -2878,6 +2896,7 @@ export async function deleteBudgetExpenseCategory({
   clientSheetId = "",
   masterSheetId = "",
   sheetRow = null,
+  budgetItemUuid = null,
   fyIdx = 0,
   scope = "all",
   userEmail = "",
@@ -2887,6 +2906,7 @@ export async function deleteBudgetExpenseCategory({
     clientSheetId,
     masterSheetId,
     sheetRow,
+    budgetItemUuid,
     section: "expense",
     minRow: 149,
     maxRow: 251,
@@ -2905,11 +2925,12 @@ export async function deleteBudgetContractor({
   clientSheetId = "",
   masterSheetId = "",
   sheetRow = null,
+  budgetItemUuid = null,
   fyIdx = 0,
   scope = "all",
   userEmail = "",
 }) {
-  const rn = parseInt(sheetRow, 10);
+  const rn = sheetRow !== undefined && sheetRow !== null && sheetRow !== "" ? parseInt(sheetRow, 10) : null;
   if (rn === 142) {
     const err = new Error("Calculated target top-up rows cannot be deleted.");
     err.statusCode = 400;
@@ -2920,6 +2941,7 @@ export async function deleteBudgetContractor({
     clientSheetId,
     masterSheetId,
     sheetRow,
+    budgetItemUuid,
     section: "contractor",
     minRow: 126,
     maxRow: 140,

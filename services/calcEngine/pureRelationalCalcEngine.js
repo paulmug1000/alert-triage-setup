@@ -89,7 +89,7 @@ const CASH_ROW_LABELS = Object.freeze({
   20: "Corporation tax adjustment",
   21: "VAT",
   22: "VAT adjustment",
-  23: "VAT",
+  23: "",
   24: "Non-operating income",
   25: "Non-operating income adjustment",
   26: "Non-operating expenses",
@@ -118,7 +118,7 @@ const CASH_ROW_LABELS = Object.freeze({
   62: "Corporation tax adjustment",
   63: "VAT",
   64: "VAT adjustment",
-  65: "VAT",
+  65: "",
   66: "Non-operating income",
   67: "Non-operating income adjustment",
   68: "Non-operating expenses",
@@ -3272,13 +3272,16 @@ export async function recalculateClientPureRelational({
       const isCanonicalRow = Object.prototype.hasOwnProperty.call(CASH_ROW_TO_SEMANTIC, rNum) || rNum === 23 || rNum === 65;
       const hasNonZero = Array.isArray(arrN) && arrN.some((v) => v !== "" && v !== 0 && v !== null && v !== undefined);
       if (!prev && !isCanonicalRow && !hasNonZero) continue;
-      const label =
-        prev?.line_label ||
-        (Array.isArray(prev?.raw_row) && prev.raw_row[0] ? String(prev.raw_row[0]) : "") ||
-        CASH_ROW_LABELS[rNum] ||
-        "";
+      const isBlankVatFlagRow = rNum === 23 || rNum === 65;
+      const label = isBlankVatFlagRow
+        ? ""
+        : prev?.line_label ||
+          (Array.isArray(prev?.raw_row) && prev.raw_row[0] ? String(prev.raw_row[0]) : "") ||
+          CASH_ROW_LABELS[rNum] ||
+          "";
       const rawRow = Array.isArray(prev?.raw_row) ? [...prev.raw_row] : new Array(37).fill("");
-      if (!rawRow[0] && label) rawRow[0] = label;
+      if (isBlankVatFlagRow) rawRow[0] = "";
+      else if (!rawRow[0] && label) rawRow[0] = label;
       for (let bm = 0; bm < 36; bm++) rawRow[1 + bm] = arr36[bm] ?? "";
       const cashPayload = {
         client_id: clientId,

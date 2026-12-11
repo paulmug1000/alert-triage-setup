@@ -30,6 +30,7 @@ import {
   evaluateClientAccountingCrossCheck,
   evaluateFleetCrossCheckSummary,
   inspectAccountingNonInvoiceRevenueEntries,
+  refreshFleetMissingCrossCheckData,
   saveCrossCheckSignoff,
   clearCrossCheckSignoff,
   STAFF_NON_OP_RECLASS_ITEM_KEY,
@@ -37,6 +38,8 @@ import {
 import { logPmaActivity } from "../../../services/pmaLogger.js";
 import { invalidatePrecomputedMemoryCache } from "../../../services/triageEngine.js";
 import { assertTrustedOrigin } from "../../../utils/helpers.js";
+
+export const maxDuration = 300;
 
 export default async function handler(req, res) {
   const sessionUser = await resolveLiveSessionUser(req, res);
@@ -110,6 +113,53 @@ export default async function handler(req, res) {
     if (!action) {
       return res.status(400).json({ success: false, error: "Missing action." });
     }
+
+    if (action === "refresh_fleet_missing") {
+      try {
+        const onlyActive = body.onlyActive !== false;
+        const forceBs = body.forceBs === true;
+        const clientIds = Array.isArray(body.clientIds)
+          ? body.clientIds.slice(0, 50).map((x) => String(x || "").trim()).filter(Boolean)
+          : null;
+        const refreshSummary = await refreshFleetMissingCrossCheckData({
+          onlyActive,
+          forceBs,
+          clientIds,
+        });
+        const fleet = await evaluateFleetCrossCheckSummary({ onlyActive });
+
+        await logPmaActivity({
+          clientName: "Fleet",
+          category: "CROSS_CHECK",
+          action: "CROSS_CHECK_FLEET_REFRESH",
+          summary: `Refreshed missing cross-check data across ${refreshSummary.clientsRefreshed}/${refreshSummary.totalProcessed} clients (${refreshSummary.totalBsSnapshots} BS snapshots, ${refreshSummary.totalHistoricalPlMonths} historical P&L months)`,
+          details: {
+            clientsRefreshed: refreshSummary.clientsRefreshed,
+            totalProcessed: refreshSummary.totalProcessed,
+            plRefreshedCount: refreshSummary.plRefreshedCount,
+            bsRefreshedCount: refreshSummary.bsRefreshedCount,
+            totalBsSnapshots: refreshSummary.totalBsSnapshots,
+            totalHistoricalPlMonths: refreshSummary.totalHistoricalPlMonths,
+            warnings: refreshSummary.warnings,
+          },
+          userEmail: sessionUser.email || "",
+        });
+        invalidatePrecomputedMemoryCache();
+
+        return res.status(200).json({
+          success: true,
+          mode: "fleet",
+          refreshSummary,
+          ...fleet,
+        });
+      } catch (err) {
+        return res.status(500).json({
+          success: false,
+          error: err?.message || "Failed to refresh missing fleet cross-check data.",
+        });
+      }
+    }
+
     if (!rawClientId && !rawClientName) {
       return res.status(400).json({ success: false, error: "clientId or clientName is required." });
     }

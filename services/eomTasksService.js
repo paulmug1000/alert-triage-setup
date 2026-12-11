@@ -2202,17 +2202,18 @@ export const EOM_SEED_DATA = {
       "clients": {}
     },
     {
-      "name": "Create backup of dashboard in static sheet",
+      "name": "Create backup of dashboard in Supabase",
+      "linkedFunction": "create_backup",
       "clients": {
-        "Thrive": "Create backup of dashboard in static sheet",
-        "Eleven": "Create backup of dashboard in static sheet",
-        "Orinoco": "Create backup of dashboard in static sheet",
-        "Advance Online": "Create backup of dashboard in static sheet",
-        "Beyond the Blueprint": "Create backup of dashboard in static sheet",
-        "Rascal": "Create backup of dashboard in static sheet",
-        "Get Better": "Create backup of dashboard in static sheet",
-        "ANRPR": "Create backup of dashboard in static sheet",
-        "Base Three": "Create backup of dashboard in static sheet"
+        "Thrive": "Create backup of dashboard in Supabase",
+        "Eleven": "Create backup of dashboard in Supabase",
+        "Orinoco": "Create backup of dashboard in Supabase",
+        "Advance Online": "Create backup of dashboard in Supabase",
+        "Beyond the Blueprint": "Create backup of dashboard in Supabase",
+        "Rascal": "Create backup of dashboard in Supabase",
+        "Get Better": "Create backup of dashboard in Supabase",
+        "ANRPR": "Create backup of dashboard in Supabase",
+        "Base Three": "Create backup of dashboard in Supabase"
       }
     },
     {

@@ -2713,8 +2713,15 @@ export default function ExpensesView({
         {months.map((m, monthIdx) => {
           const isLocked = Boolean(m.isReconciled);
           const canEditCell = isAdmin && !isLocked && !isSystemRow;
-          const isActive = activeCell?.sheetRow === exp.sheetRow && activeCell?.colLetter === m.colLetter;
-          const isCopied = copiedCell?.sheetRow === exp.sheetRow && copiedCell?.colLetter === m.colLetter;
+          const isSameExpCellRow = (cellObj) =>
+            Boolean(
+              cellObj &&
+                (exp.outgoingItemUuid && cellObj.outgoingItemUuid
+                  ? cellObj.outgoingItemUuid === exp.outgoingItemUuid
+                  : exp.sheetRow != null && cellObj.sheetRow === exp.sheetRow)
+            );
+          const isActive = isSameExpCellRow(activeCell) && activeCell?.colLetter === m.colLetter;
+          const isCopied = isSameExpCellRow(copiedCell) && copiedCell?.colLetter === m.colLetter;
           const yearIndex = selectedFyIdx + 1;
           const parsedVal = parseMoney(m.value, thousandsSeparator);
           const hasCatTxns = Boolean(
@@ -2873,9 +2880,7 @@ export default function ExpensesView({
                 setContextMenu(null);
                 setColumnMenu(null);
                 if (isInlineEditing) return;
-                const wasAlreadyActive =
-                  activeCell?.sheetRow === exp.sheetRow &&
-                  activeCell?.colLetter === m.colLetter;
+                const wasAlreadyActive = isActive;
                 setActiveCell({
                   sheetRow: exp.sheetRow,
                   outgoingItemUuid: exp.outgoingItemUuid || null,

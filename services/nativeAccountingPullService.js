@@ -18,6 +18,7 @@ import { dateToSerial, serialToDate, formatGasDate } from "./utils/sheetValueUti
 import {
   compactGrid2D,
   utcDateToSerial,
+  serialToYMD as serialToYmdObj,
   serialToYmdTuple as serialToYMD,
   strictEomonthSerial as eomonthSerial,
   strictEdateSerial as edateSerial,
@@ -3832,6 +3833,7 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
   );
 
   const plMap = new Map();
+  const summaryTotals = new Map();
   let depreciationVal = 0;
 
   if (tool === "xero") {
@@ -3862,6 +3864,7 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
         const norm = rawTitle.replace(/^\d+\s*[-–]\s*/, "").toLowerCase().trim();
         if (norm.includes("depreciation")) depreciationVal = numVal;
         if (r.RowType === "Row") plMap.set(norm, { originalTitle: rawTitle, amount: numVal });
+        else if (r.RowType === "SummaryRow") summaryTotals.set(norm, { originalTitle: rawTitle, amount: numVal });
       }
     };
     report.Rows.forEach(processXeroRow);
@@ -3893,7 +3896,7 @@ export async function fetchNativeSingleMonthPLReport(ctx, fromDateStr, toDateStr
     if (Array.isArray(res.json?.Rows?.Row)) res.json.Rows.Row.forEach(processQBRow);
   }
 
-  return { categories: plMap, depreciation: depreciationVal };
+  return { categories: plMap, summaryTotals, depreciation: depreciationVal };
 }
 
 export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, freshPl, options = {}) {
@@ -3901,6 +3904,7 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
 
   let existingGrid = null;
   let plLoadErr = null;
+  let missingHeadersColsCount = 0;
   if (ctx?.connectorPullMode === "native") {
     try {
       const bundle = await preloadClientRelationalMasterBundle(ctx, {
@@ -3915,6 +3919,14 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
           Array.isArray(bundle.config?.pl_headers) && bundle.config.pl_headers.length > 0
             ? bundle.config.pl_headers
             : [];
+        const maxExistingCols = plRows.reduce((maxC, r) => {
+          const arrLen = Array.isArray(r?.monthly_amounts)
+            ? r.monthly_amounts.length
+            : Array.isArray(r?.raw_row)
+              ? Math.max(0, r.raw_row.length - 1)
+              : 0;
+          return Math.max(maxC, arrLen);
+        }, 0);
         if (hdrs.length === 0 && plRows.length > 0) {
           const sampleAmounts = plRows.find(
             (r) => r?.monthly_amounts && typeof r.monthly_amounts === "object" && !Array.isArray(r.monthly_amounts)
@@ -3924,11 +3936,33 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
         } else if (hdrs.length === 0) {
           hdrs = ["Description"];
         }
+        if (hdrs.length <= 1 && maxExistingCols > 0) {
+          missingHeadersColsCount = maxExistingCols;
+        }
         existingGrid = projectPLLinesToGrid({ headers: hdrs, records: plRows, sourceTab: "PLFromApp" });
       }
     } catch (err) {
       plLoadErr = err?.message || String(err);
     }
+  }
+  if (missingHeadersColsCount > 0) {
+    const errMsg = `PLFromApp headers missing while ${missingHeadersColsCount} monthly_amounts columns exist; aborting single-month P&L update to prevent overwriting column 0.`;
+    import("./systemHealthWatchdog.js")
+      .then(({ recordCircuitBreakerTripTelemetry }) =>
+        recordCircuitBreakerTripTelemetry({
+          clientName: ctx?.clientName || "",
+          subsystem: "accounting_pl",
+          tabName: "PLFromApp",
+          reason: errMsg,
+        })
+      )
+      .catch(() => {});
+    return {
+      success: false,
+      aborted: true,
+      updatedRows: 0,
+      lastError: errMsg,
+    };
   }
   if ((!existingGrid || existingGrid.length === 0) && plLoadErr) {
     const errMsg = `Failed loading existing PLFromApp before single-month P&L update (${plLoadErr}); aborting to prevent wiping P&L history.`;
@@ -3960,42 +3994,59 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
   const parsePlHeaderDate_ = (hdrVal) => {
     if (!hdrVal) return null;
     if (typeof hdrVal === "number" && hdrVal > 20000 && hdrVal < 100000) {
-      const d = serialToDate(hdrVal);
-      if (d && !Number.isNaN(d.getTime())) return new Date(d.getFullYear(), d.getMonth(), 1);
+      const ymd = serialToYmdObj(hdrVal);
+      if (ymd?.year && ymd?.month1) return { year: ymd.year, month0: ymd.month1 - 1 };
     }
     if (typeof hdrVal === "string" && /^\d{5}(?:\.\d+)?$/.test(hdrVal.trim())) {
       const ser = parseFloat(hdrVal.trim());
       if (ser > 20000 && ser < 100000) {
-        const d = serialToDate(ser);
-        if (d && !Number.isNaN(d.getTime())) return new Date(d.getFullYear(), d.getMonth(), 1);
+        const ymd = serialToYmdObj(ser);
+        if (ymd?.year && ymd?.month1) return { year: ymd.year, month0: ymd.month1 - 1 };
       }
+    }
+    const isoMatch = String(hdrVal).trim().match(/^(\d{4})[-/](\d{1,2})(?:[-/]\d{1,2})?/);
+    if (isoMatch) {
+      const yr = parseInt(isoMatch[1], 10);
+      const mo = parseInt(isoMatch[2], 10);
+      if (yr > 1900 && mo >= 1 && mo <= 12) return { year: yr, month0: mo - 1 };
     }
     const mMatch = String(hdrVal).match(/([a-zA-Z]{3,})\s*[\-\s]?\s*(\d{2,4})/);
     if (mMatch) {
       const mIdx = PL_HEADER_MONTH_MAP[mMatch[1].toLowerCase().slice(0, 3)];
       let yr = parseInt(mMatch[2], 10);
       if (yr < 100) yr += 2000;
-      if (mIdx !== undefined && !Number.isNaN(yr)) return new Date(yr, mIdx, 1);
+      if (mIdx !== undefined && !Number.isNaN(yr)) return { year: yr, month0: mIdx };
     }
     const fallback = parseDateSafe_(hdrVal);
-    return fallback ? new Date(fallback.getFullYear(), fallback.getMonth(), 1) : null;
+    return fallback ? { year: fallback.getUTCFullYear(), month0: fallback.getUTCMonth() } : null;
   };
 
   const nextGrid = existingGrid.map((r) => [...(r || [])]);
   const headers = nextGrid[0] || ["Description"];
+  const existingHeaderCount = headers.length;
   let targetCol0 = -1;
   for (let c = 1; c < headers.length; c++) {
     const hd = parsePlHeaderDate_(headers[c]);
-    if (hd && hd.getFullYear() === targetYear && hd.getMonth() === targetMonth) {
+    if (hd && hd.year === targetYear && hd.month0 === targetMonth) {
       targetCol0 = c;
       break;
     }
   }
   if (targetCol0 === -1) {
     targetCol0 = headers.length;
-    const monthDate = new Date(targetYear, targetMonth, 1);
-    headers.push(monthDate.toLocaleString("default", { month: "long", year: "numeric" }));
+    const monthDate = new Date(Date.UTC(targetYear, targetMonth, 1));
+    headers.push(monthDate.toLocaleString("default", { month: "long", year: "numeric", timeZone: "UTC" }));
     nextGrid[0] = headers;
+  } else if (targetCol0 < existingHeaderCount) {
+    const matchedHd = parsePlHeaderDate_(headers[targetCol0]);
+    if (!matchedHd || matchedHd.year !== targetYear || matchedHd.month0 !== targetMonth) {
+      return {
+        success: false,
+        aborted: true,
+        updatedRows: 0,
+        lastError: `Target column mismatch (${headers[targetCol0]}); aborting single-month P&L update.`,
+      };
+    }
   }
 
   const existingRowMap = new Map();
@@ -4016,6 +4067,16 @@ export async function updateNativeSingleMonthPL(ctx, targetYear, targetMonth, fr
     while (nextGrid[r0].length <= targetCol0) nextGrid[r0].push("");
     nextGrid[r0][targetCol0] = item.amount;
   });
+
+  if (freshPl.summaryTotals instanceof Map) {
+    freshPl.summaryTotals.forEach((item, norm) => {
+      const r0 = existingRowMap.get(norm);
+      if (r0 !== undefined) {
+        while (nextGrid[r0].length <= targetCol0) nextGrid[r0].push("");
+        nextGrid[r0][targetCol0] = item.amount;
+      }
+    });
+  }
 
   if (freshPl.depreciation > 0) {
     for (const [norm, r0] of existingRowMap.entries()) {

@@ -14,11 +14,15 @@ const {
 const {
   evaluateClientAccountingCrossCheck,
   inspectAccountingNonInvoiceRevenueEntries,
+  parseAccountingPlByYm,
+  detectPlFromAppAnomalies_,
   saveCrossCheckSignoff,
   clearCrossCheckSignoff,
   CROSS_CHECK_TOLERANCE,
   STAFF_NON_OP_RECLASS_ITEM_KEY,
 } = await import("../../services/accountingCrossCheckService.js");
+const { updateNativeSingleMonthPL } = await import("../../services/nativeAccountingPullService.js");
+const { invalidateClientRelationalMasterCache } = await import("../../services/relationalMasterService.js");
 const { checkAccountingCrossCheckDrift_ } = await import("../../services/proactiveChecks.js");
 const { ADMIN_ONLY_ALERT_TYPES, ADMIN_ONLY_PROACTIVE_TYPES } = await import("../../utils/helpers.js");
 const { invalidateTenantKeyInfoCache } = await import("../../services/tenantKeyInfoService.js");
@@ -1577,4 +1581,322 @@ test("Cat70.9: Step 1 unmatched invoices (Right4 + split refs), Employment Allow
   assert.equal(live.entries[0].amount, -4750);
   assert.equal(live.entries[0].description, "Applied to INV-1495");
   assert.equal(live.entriesTotal, -3050.07);
+});
+
+test("Cat70.10: Fleet audit fixes — QBO Other Expenses -> Overheads, Summary Revenue + Subcontractor routing, Taxes/ProfitShare payroll, and PL Col 0 guard", async () => {
+  clearAllCaches();
+
+  // 1. QBO Other Expenses mapped via Pulse Outgoings expense delivery map + Subcontractor auto-detection & Taxes/Bonus Accrual
+  const parsed = parseAccountingPlByYm({
+    plHeaders: ["Description", "2026-05"],
+    plLines: [
+      { source_tab: "PLFromApp", sheet_row_num: 2, row_kind: "section", section: "Income", account_name: "Income", monthly_amounts: [] },
+      { source_tab: "PLFromApp", sheet_row_num: 3, row_kind: "account", section: "Income", account_name: "Sales", monthly_amounts: [50000] },
+      { source_tab: "PLFromApp", sheet_row_num: 4, row_kind: "section", section: "Cost of Sales", account_name: "Cost of Sales", monthly_amounts: [] },
+      { source_tab: "PLFromApp", sheet_row_num: 5, row_kind: "account", section: "Cost of Sales", account_name: "COS - Subcontractor UK", monthly_amounts: [12000] },
+      { source_tab: "PLFromApp", sheet_row_num: 6, row_kind: "account", section: "Cost of Sales", account_name: "Wages", monthly_amounts: [10000] },
+      { source_tab: "PLFromApp", sheet_row_num: 7, row_kind: "account", section: "Cost of Sales", account_name: "Taxes", monthly_amounts: [1300] },
+      { source_tab: "PLFromApp", sheet_row_num: 8, row_kind: "account", section: "Cost of Sales", account_name: "Bonus Accrual", monthly_amounts: [-2500] },
+      { source_tab: "PLFromApp", sheet_row_num: 9, row_kind: "section", section: "Other Expenses", account_name: "Other Expenses", monthly_amounts: [] },
+      { source_tab: "PLFromApp", sheet_row_num: 10, row_kind: "account", section: "Other Expenses", account_name: "Press cuttings", monthly_amounts: [450] },
+      { source_tab: "PLFromApp", sheet_row_num: 11, row_kind: "account", section: "Other Expenses", account_name: "Dividend", monthly_amounts: [3000] },
+      { source_tab: "PLFromApp", sheet_row_num: 12, row_kind: "account", section: "Other Expenses", account_name: "Unmapped NonOp Cost", monthly_amounts: [175] },
+    ],
+    tki: {
+      direct_costs_mode: "Contractors",
+      contractor_categories: [],
+      accounting_category_mappings: {
+        revenue: ["Sales"],
+        cosStaffCosts: ["COS - Subcontractor UK", "Wages", "Taxes", "Bonus Accrual"],
+        nonCosStaffCosts: [],
+        ignore: ["Dividend"],
+      },
+    },
+    pulseExpenseDeliveryMap: {
+      "press cuttings": { name: "Press cuttings", deliveryPct: 0 },
+    },
+  });
+  const mayPl = parsed["2026-05"];
+  assert.equal(mayPl.staffContractors, 12000, "COS - Subcontractor UK must auto-route to staffContractors");
+  assert.equal(mayPl.cosStaff, 8800, "Wages (10000) + Taxes (1300) + Bonus Accrual (-2500) = 8800 PAYE");
+  assert.equal(mayPl.overheads, 450, "Press cuttings in QBO Other Expenses matching Pulse Outgoings routes to overheads");
+  assert.equal(mayPl.nonOpExpenses, 175, "Unmapped Other Expenses remains in nonOpExpenses");
+  assert.equal(mayPl.ignored, 3000, "Dividend stays ignored");
+
+  // 2. Summary-revenue-bucket mode (0 real Pulse invoices, 0 accounting_invoices) + Profit share accrual/release & Taxes ER NI
+  const f = buildPhasedCrossCheckFixture({ fyStartDate: "2026-04-01" });
+  const sumJobId = makeSyntheticUuid(70991);
+  f.tables.accounting_invoices = [];
+  f.tables.accounting_balance_sheet_snapshots = [];
+  f.tables.pulse_jobs = [
+    {
+      id: sumJobId,
+      client_id: f.clientId,
+      client_name: f.clientName,
+      tab_type: "confirmed",
+      customer_name: "Summary Bucket",
+      job_name: "May 2026 Revenue",
+      project_code: "SUM-1",
+      revenue: 50000,
+      direct_costs: 0,
+      recharged_expenses: 0,
+      job_type: "Project",
+      start_date: "2026-05-01",
+      end_date: "2026-05-31",
+      no_end_date: false,
+      sheet_row_num: 2,
+    },
+  ];
+  f.tables.pulse_job_invoices = [
+    {
+      id: makeSyntheticUuid(70992),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      job_id: sumJobId,
+      amount: 50000,
+      invoice_ref: "",
+      send_date: "2026-05-31",
+      status: "Paid",
+      of_which_recharged: 0,
+      is_placeholder: true,
+      raw_cells: [],
+    },
+  ];
+  f.tables.pulse_job_period_recognitions = [
+    {
+      id: makeSyntheticUuid(70993),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      scenario_id: "base",
+      job_id: sumJobId,
+      tab_type: "confirmed",
+      period_ym: "2026-05",
+      recognised_revenue: 50000,
+      recognised_direct_cost: 0,
+    },
+  ];
+
+  // Setup May 2026 only as Actual with £50k rev, £1,500 gross salary + £150 ER NI + £500 profit share accrual - £2,000 profit share release + £2,000 software OH
+  // Pulse Op Profit before profit share = 50000 - 1500 - 150 + 2000 - 2000 = 48350? Wait: keep profit share = 10% so op profit = (50000 - (1500+150-2000) - 2000) * 0.9 = 48350 * 0.9 = 43515, accrual = 4835
+  f.tables.tenant_key_info[0].accounting_tool = "QuickBooks";
+  f.tables.tenant_key_info[0].profit_share_pct = 0.1;
+  f.tables.tenant_key_info[0].profit_share_accrual = "Monthly";
+  f.tables.tenant_key_info[0].employment_allowance_eligible = "No";
+  f.tables.tenant_key_info[0].accounting_category_mappings = {
+    revenue: ["Sales"],
+    cosStaffCosts: ["Wages", "Taxes", "Bonus Accrual"],
+    nonCosStaffCosts: [],
+    otherCostOfSale: [],
+    nonOperatingIncome: [],
+    nonOperatingExpenses: [],
+    depreciation: [],
+    corporationTax: [],
+    ignore: [],
+  };
+  f.tables.tenant_key_info[0].payroll_tax_tables = {
+    "27": {
+      eeNicPrimaryThreshold: 1048,
+      eeNicUel: 4189,
+      eeNicMaxMain: 251.28,
+      eeNicRateMain: 0.08,
+      eeNicRateAboveUel: 0.02,
+      erNicSecondaryThreshold: 500,
+      erNicRateAboveSt: 0.15,
+      studentLoanThreshold: 2274,
+      studentLoanRate: 0.09,
+      pensionMinThreshold: 520,
+      pensionMaxThreshold: 4189,
+      pensionEeRate: 0.05,
+      pensionErRate: 0.03,
+      payePersonalAllowance: 1047.5,
+      payeBasicLimit: 4189,
+      payeHigherLimit: 10428,
+      payeBasicRate: 0.2,
+      payeHigherRate: 0.4,
+      payeAdditionalRate: 0.45,
+      payeBasicTaxMax: 628.3,
+      payeHigherTaxMax: 2495.6,
+      payeTaperStart: 8333.33,
+      payeTaperEnd: 10428,
+      payeTaperRate: 0.5,
+      payeTaperMaxReduction: 1047.5,
+    },
+  };
+  f.tables.pulse_employees = [
+    {
+      id: makeSyntheticUuid(70994),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      sort_order: 1,
+      sheet_row_num: 4,
+      employee_name: "Sam Dev",
+      fte_salary: 18000,
+      fte: 1,
+      start_date: "2025-01-01",
+      end_date: "",
+      delivery_pct: 1,
+      student_loan_plan: "No",
+      pension_pct: "No",
+      monthly_overrides: {},
+      monthly_ym_overrides: {},
+      raw_scalars: {},
+      custom_formulas: {},
+      field_formulas: {},
+    },
+  ];
+  f.tables.pulse_outgoing_items = [
+    { id: makeSyntheticUuid(70995), client_id: f.clientId, client_name: f.clientName, sheet_row_num: 130, section: "expense", name: "Software", delivery_pct: 0, is_system_row: false, monthly_ym_amounts: { "2026-05": 2000 }, monthly_amounts: {} },
+    { id: makeSyntheticUuid(70996), client_id: f.clientId, client_name: f.clientName, sheet_row_num: 238, section: "system", name: "Profit share accrual release", is_system_row: true, monthly_ym_amounts: { "2026-05": 2000 }, monthly_amounts: {} },
+  ];
+  f.tables.pulse_pl_adjustments = [];
+  f.tables.pulse_bank_balances = [];
+  f.tables.pulse_cash_bank_balances = [];
+
+  // Set only May 2026 (idx 1) as Actual
+  const resetRow = (r, valAt1) => {
+    r.fy1_months = new Array(12).fill("");
+    r.fy1_months[1] = valAt1;
+    r.fy_months_by_index = [r.fy1_months, new Array(12).fill(""), new Array(12).fill("")];
+  };
+  for (const r of f.tables.pulse_financial_statements) {
+    if (r.statement_type === "performance") {
+      if (r.row_index === 2) resetRow(r, "Actual");
+      else if (r.row_index === 5 || r.row_index === 26) resetRow(r, 50000);
+      else if (r.row_index === 29) resetRow(r, 4485); // 1500 + 150 + 4835 - 2000 = 4485
+      else if (r.row_index === 30 || r.row_index === 31 || r.row_index === 40) resetRow(r, 0);
+      else if (r.row_index === 41) resetRow(r, 2000);
+      else if (r.row_index === 47) resetRow(r, 43515);
+    } else if (r.statement_type === "dashboard") {
+      if (r.row_index === 4 || r.row_index === 9) resetRow(r, 50000);
+      else if (r.row_index === 12) resetRow(r, 4485);
+      else if (r.row_index === 13 || r.row_index === 14 || r.row_index === 15 || r.row_index === 23) resetRow(r, 0);
+      else if (r.row_index === 24) resetRow(r, 2000);
+      else if (r.row_index === 30) resetRow(r, 43515);
+    }
+  }
+  f.tables.tenant_connector_configs = [
+    { client_id: f.clientId, client_name: f.clientName, pl_headers: ["Description", "2026-05"], year0_pl_headers: [] },
+  ];
+  f.tables.accounting_pl_lines = [
+    { id: makeSyntheticUuid(70980), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 2, row_kind: "section", section: "Income", account_name: "Income", monthly_amounts: [] },
+    { id: makeSyntheticUuid(70981), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 3, row_kind: "account", section: "Income", account_name: "Sales", monthly_amounts: [50000] },
+    { id: makeSyntheticUuid(70982), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 4, row_kind: "section", section: "Cost of Sales", account_name: "Cost of Sales", monthly_amounts: [] },
+    { id: makeSyntheticUuid(70983), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 5, row_kind: "account", section: "Cost of Sales", account_name: "Wages", monthly_amounts: [1500] },
+    { id: makeSyntheticUuid(70984), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 6, row_kind: "account", section: "Cost of Sales", account_name: "Taxes", monthly_amounts: [150] },
+    { id: makeSyntheticUuid(70985), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 7, row_kind: "account", section: "Cost of Sales", account_name: "Bonus Accrual", monthly_amounts: [2835] },
+    { id: makeSyntheticUuid(70986), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 8, row_kind: "section", section: "Expenses", account_name: "Expenses", monthly_amounts: [] },
+    { id: makeSyntheticUuid(70987), client_id: f.clientId, client_name: f.clientName, source_tab: "PLFromApp", sheet_row_num: 9, row_kind: "account", section: "Expenses", account_name: "Software", monthly_amounts: [2000] },
+  ];
+
+  resetOfflineHarness({ supabaseSeed: f.tables, supabaseOptions: { strictSchema: true } });
+  const sumRes = await evaluateClientAccountingCrossCheck(
+    { clientId: f.clientId, clientName: f.clientName },
+    { includeYear0: false, nowDate: new Date("2026-12-11T10:00:00Z") }
+  );
+
+  assert.equal(sumRes.isSummaryRevenueMode, true);
+  assert.equal(sumRes.completedJobAudit.issues.length, 0, "Placeholder summary jobs must not trigger incomplete-job warnings");
+  const mayCell = sumRes.months[0].cells;
+  assert.equal(mayCell.invoiced_vs_acct_revenue.pulseAmount, 50000);
+  assert.equal(mayCell.invoiced_vs_acct_revenue.variance, 0);
+  assert.equal(mayCell.rev_phasing_bridge.pulseAmount, 0);
+  assert.equal(mayCell.operating_profit_residual.variance, 0);
+
+  const pComp = sumRes.drilldownsByYm["2026-05"].staffDetail.payrollComponentComparison;
+  assert.equal(pComp.rows.find((r) => r.key === "employer_ni").accountingAmount, 150);
+  assert.equal(pComp.rows.find((r) => r.key === "employer_ni").variance, 0);
+  const psRow = pComp.rows.find((r) => r.key === "profit_share_accrual");
+  assert.ok(psRow, "Profit share accrual/release row must be shown");
+  assert.equal(psRow.pulseAmount, 2835, "4835 accrual - 2000 release = 2835");
+  assert.equal(psRow.accountingAmount, 2835, "QBO Bonus Accrual matches");
+  assert.equal(psRow.variance, 0);
+  assert.equal(pComp.rows.find((r) => r.key === "other_payroll"), undefined, "No unexplained other_payroll residual");
+
+  // 3. updateNativeSingleMonthPL: fail closed on missing headers when monthly_amounts exist, + serial header match + summaryTotals update
+  const plHeaders12 = ["Description", 45992, 46023, 46054, 46082, 46113, 46143, 46174, 46204, 46235, 46266, 46296, 46327];
+  const plRows12 = [
+    {
+      id: makeSyntheticUuid(70971),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      source_tab: "PLFromApp",
+      sheet_row_num: 2,
+      row_kind: "section",
+      section: "Income",
+      account_name: "Income",
+      monthly_amounts: [],
+      raw_row: ["Income"],
+    },
+    {
+      id: makeSyntheticUuid(70972),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      source_tab: "PLFromApp",
+      sheet_row_num: 3,
+      row_kind: "account",
+      section: "Income",
+      account_name: "Sales",
+      monthly_amounts: [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 11000, 12000],
+      raw_row: ["Sales", 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 11000, 12000],
+    },
+    {
+      id: makeSyntheticUuid(70973),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      source_tab: "PLFromApp",
+      sheet_row_num: 4,
+      row_kind: "total",
+      section: "Income",
+      account_name: "Total Income",
+      monthly_amounts: [1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 11000, 12000],
+      raw_row: ["Total Income", 1000, 2000, 3000, 4000, 5000, 6000, 7000, 8000, 9000, 10000, 11000, 12000],
+    },
+  ];
+
+  // Missing pl_headers with existing monthly_amounts must abort fail-closed instead of writing into Col 0
+  f.tables.pulse_master_sync_configs = [{ client_id: f.clientId, client_name: f.clientName, pl_headers: [], year0_pl_headers: [] }];
+  f.tables.tenant_connector_configs = [{ client_id: f.clientId, client_name: f.clientName, pl_headers: [], year0_pl_headers: [] }];
+  f.tables.tenant_key_info[0].connector_state = { pl_headers: [] };
+  f.tables.accounting_pl_lines = structuredClone(plRows12);
+  invalidateClientRelationalMasterCache(f.clientName);
+  resetOfflineHarness({ supabaseSeed: f.tables, supabaseOptions: { strictSchema: true } });
+  const ctxNative = { clientId: f.clientId, clientName: f.clientName, connectorPullMode: "native", masterComputeMode: "relational" };
+  const freshOct = {
+    categories: new Map([["sales", { originalTitle: "Sales", amount: 9999 }]]),
+    summaryTotals: new Map([["total income", { originalTitle: "Total Income", amount: 9999 }]]),
+    depreciation: 0,
+  };
+  const guardRes = await updateNativeSingleMonthPL(ctxNative, 2026, 9, freshOct, { persistToDb: false });
+  assert.equal(guardRes.aborted, true, "Must abort when pl_headers missing while monthly_amounts exist");
+
+  // With valid serial headers (46296 = 2026-10 at col idx 11 -> monthly_amounts[10]), Col 0 (Dec 2025 = 1000) stays untouched and Total Income updates cleanly
+  f.tables.pulse_master_sync_configs = [{ client_id: f.clientId, client_name: f.clientName, pl_headers: plHeaders12, year0_pl_headers: [] }];
+  f.tables.tenant_connector_configs = [{ client_id: f.clientId, client_name: f.clientName, pl_headers: plHeaders12, year0_pl_headers: [] }];
+  f.tables.tenant_key_info[0].connector_state = { pl_headers: plHeaders12 };
+  f.tables.accounting_pl_lines = structuredClone(plRows12);
+  invalidateClientRelationalMasterCache(f.clientName);
+  resetOfflineHarness({ supabaseSeed: f.tables, supabaseOptions: { strictSchema: true } });
+  const okUpd = await updateNativeSingleMonthPL(ctxNative, 2026, 9, freshOct, { persistToDb: false });
+  assert.equal(okUpd.success, true);
+  assert.equal(okUpd.targetColIdx, 12, "Oct 2026 serial 46296 is 1-based col 12 (monthly_amounts[10])");
+  assert.equal(okUpd.nextGrid[2][1], 1000, "Dec 2025 (Col 0) must remain 1000");
+  assert.equal(okUpd.nextGrid[2][11], 9999, "Oct 2026 Sales updated");
+  assert.equal(okUpd.nextGrid[3][11], 9999, "Oct 2026 Total Income summary row updated");
+
+  // 4. Anomaly detector catches Col 0 == Col 10 & Total Income mismatch
+  const badRows = structuredClone(plRows12);
+  badRows[1].monthly_amounts[0] = 11000;
+  for (let k = 1; k <= 4; k++) {
+    badRows.push({
+      source_tab: "PLFromApp",
+      sheet_row_num: 10 + k,
+      row_kind: "account",
+      account_name: `Exp ${k}`,
+      monthly_amounts: [500, 1, 1, 1, 1, 1, 1, 1, 1, 1, 500, 1],
+    });
+  }
+  const anom = detectPlFromAppAnomalies_(badRows, plHeaders12, { latestClosedYm: "2026-11", currentLondonYm: "2026-12" });
+  assert.equal(anom.needsRefresh, true);
+  assert.ok(anom.reasons.some((r) => r.includes("Col 0 duplicates Col 10")));
+  assert.ok(anom.reasons.some((r) => r.includes("Total Income does not match")));
 });

@@ -103,6 +103,8 @@ export default function CrossCheckView({
   // Fleet state
   const [fleetData, setFleetData] = useState(null);
   const [fleetLoading, setFleetLoading] = useState(false);
+  const [fleetRefreshing, setFleetRefreshing] = useState(false);
+  const [fleetRefreshSummary, setFleetRefreshSummary] = useState(null);
   const [fleetFilter, setFleetFilter] = useState("all");
   const [fleetSearch, setFleetSearch] = useState("");
 
@@ -178,6 +180,30 @@ export default function CrossCheckView({
       setFleetLoading(false);
     }
   }, [isAdmin]);
+
+  const handleRefreshFleetMissing = async () => {
+    if (!isAdmin || fleetRefreshing || fleetLoading) return;
+    setFleetRefreshing(true);
+    setFleetRefreshSummary(null);
+    setErrorMsg("");
+    try {
+      const res = await fetch("/api/pma/cross-check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "refresh_fleet_missing", onlyActive: true }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error || "Failed to refresh missing fleet data.");
+      }
+      setFleetData(json);
+      setFleetRefreshSummary(json.refreshSummary || null);
+    } catch (err) {
+      setErrorMsg(err?.message || "Failed to refresh missing fleet data.");
+    } finally {
+      setFleetRefreshing(false);
+    }
+  };
 
   const loadClientCrossCheck = useCallback(
     async (cObj, cName, y0Flag) => {
@@ -559,7 +585,17 @@ export default function CrossCheckView({
       subtitle: "Headline profit difference followed directly by the P&L lines that cause it.",
       rows: [
         { key: "operating_profit_residual", domain: "profit_bridge", label: "Operating profit missing from Pulse", displayMode: "variance", bold: true, hasBridgeToggle: true, help: "Expected minus actual Pulse operating profit (target £0.00 ±£1.00). Positive = profit in accounting missing from Pulse; negative = extra profit in Pulse (e.g. missing costs or extra revenue)." },
-        { key: "invoiced_vs_acct_revenue", domain: "pnl_line", label: "Invoiced revenue vs accounting P&L income", displayMode: "variance", help: "Catches missing invoices, credit notes, manual revenue journals, or unmapped income accounts." },
+        {
+          key: "invoiced_vs_acct_revenue",
+          domain: "pnl_line",
+          label: clientData?.isSummaryRevenueMode
+            ? "Recognised revenue vs accounting P&L income"
+            : "Invoiced revenue vs accounting P&L income",
+          displayMode: "variance",
+          help: clientData?.isSummaryRevenueMode
+            ? "Compares Pulse recognised revenue directly against accounting P&L income for clients using monthly summary revenue buckets."
+            : "Catches missing invoices, credit notes, manual revenue journals, or unmapped income accounts.",
+        },
         { key: "staff_costs", domain: "pnl_line", label: "Staff costs — PAYE payroll (Pulse vs accounting P&L)", displayMode: "variance", help: "Employee salaries, director salaries, employer NI (net of Employment Allowance), and pensions (excluding dividends-in-lieu-of-salary and subcontractors)." },
         { key: "overheads_expenses", domain: "pnl_line", label: "Overheads & expenses (incl. recon adjustments)", displayMode: "variance", help: "Pulse overheads (excluding scheduled depreciation) compared against accounting P&L overheads plus overhead recon adjustments." },
         { key: "subcontractors_phasing", domain: "pnl_line", label: "Subcontractors & job direct costs (delivery vs billed)", displayMode: "variance", help: "Pulse freelancer Outgoings + confirmed job direct costs vs accounting subcontractors; timing differences reverse across months." },
@@ -621,29 +657,92 @@ export default function CrossCheckView({
               Admin-only audit comparing closed historical months in Pulse against connected Xero or QuickBooks P&amp;L and Balance Sheet data (±£1.00 threshold).
             </p>
           </div>
-          <button
-            type="button"
-            className="triage-btn"
-            onClick={loadFleet}
-            disabled={fleetLoading}
+          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+            <button
+              type="button"
+              className="triage-btn"
+              onClick={handleRefreshFleetMissing}
+              disabled={fleetRefreshing || fleetLoading}
+              style={{
+                padding: "8px 14px",
+                fontSize: "13px",
+                fontWeight: 600,
+                background: "#ffffff",
+                color: "#0047AB",
+                border: "1px solid #0047AB",
+                borderRadius: "6px",
+                cursor: fleetRefreshing ? "wait" : "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+              }}
+            >
+              {fleetRefreshing && <Spinner size={14} color="#0047AB" />}
+              <span>{fleetRefreshing ? "Refreshing missing data..." : "Refresh missing BS & P&L"}</span>
+            </button>
+            <button
+              type="button"
+              className="triage-btn"
+              onClick={loadFleet}
+              disabled={fleetLoading || fleetRefreshing}
+              style={{
+                padding: "8px 14px",
+                fontSize: "13px",
+                fontWeight: 600,
+                background: "#0047AB",
+                color: "#ffffff",
+                border: "none",
+                borderRadius: "6px",
+                cursor: fleetLoading ? "wait" : "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "8px",
+              }}
+            >
+              {fleetLoading && <Spinner size={14} color="#ffffff" />}
+              <span>{fleetLoading ? "Checking clients..." : "Re-evaluate all clients"}</span>
+            </button>
+          </div>
+        </div>
+
+        {fleetRefreshSummary && (
+          <div
             style={{
-              padding: "8px 14px",
+              marginBottom: "16px",
+              padding: "10px 14px",
+              background: (fleetRefreshSummary.warnings || []).length > 0 ? "#fffbeb" : "#ecfdf5",
+              border: `1px solid ${(fleetRefreshSummary.warnings || []).length > 0 ? "#fde68a" : "#a7f3d0"}`,
+              borderRadius: "8px",
+              color: (fleetRefreshSummary.warnings || []).length > 0 ? "#92400e" : "#065f46",
               fontSize: "13px",
-              fontWeight: 600,
-              background: "#0047AB",
-              color: "#ffffff",
-              border: "none",
-              borderRadius: "6px",
-              cursor: fleetLoading ? "wait" : "pointer",
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "8px",
+              display: "flex",
+              justifyContent: "space-between",
+              alignItems: "flex-start",
+              gap: "12px",
             }}
           >
-            {fleetLoading && <Spinner size={14} color="#ffffff" />}
-            <span>{fleetLoading ? "Checking clients..." : "Re-evaluate all clients"}</span>
-          </button>
-        </div>
+            <div>
+              <strong>
+                Refreshed {fleetRefreshSummary.clientsRefreshed} of {fleetRefreshSummary.totalProcessed} clients
+              </strong>{" "}
+              · {fleetRefreshSummary.totalBsSnapshots} Balance Sheet snapshots ·{" "}
+              {fleetRefreshSummary.totalHistoricalPlMonths} historical P&amp;L months
+              {(fleetRefreshSummary.warnings || []).length > 0 && (
+                <div style={{ marginTop: "4px", fontSize: "12px" }}>
+                  Warnings: {fleetRefreshSummary.warnings.join("; ")}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setFleetRefreshSummary(null)}
+              style={{ background: "none", border: "none", cursor: "pointer", fontSize: "14px", color: "inherit" }}
+              aria-label="Dismiss refresh summary"
+            >
+              ✕
+            </button>
+          </div>
+        )}
 
         {errorMsg && (
           <div style={{ marginBottom: "16px", padding: "12px 14px", background: "#fef2f2", border: "1px solid #fecaca", borderRadius: "8px", color: "#991b1b", fontSize: "13px" }}>
@@ -1875,15 +1974,18 @@ export default function CrossCheckView({
                     return `Aligned within ±${fmtMoney(1, currency)}.`;
                   };
 
+                  const isSummaryRev = Boolean(clientData?.isSummaryRevenueMode);
                   const driverRows = [
                     {
                       key: "invoiced_vs_acct_revenue",
-                      label: "Invoiced revenue vs accounting P&L income",
+                      label: isSummaryRev
+                        ? "Recognised revenue vs accounting P&L income"
+                        : "Invoiced revenue vs accounting P&L income",
                       explanation:
                         invRevVar > 1
-                          ? `Pulse invoiced revenue is ${fmtMoney(invRevVar, currency)} higher than accounting P&L → makes Pulse profit ${fmtMoney(invRevVar, currency)} higher than expected.`
+                          ? `Pulse ${isSummaryRev ? "recognised" : "invoiced"} revenue is ${fmtMoney(invRevVar, currency)} higher than accounting P&L → makes Pulse profit ${fmtMoney(invRevVar, currency)} higher than expected.`
                           : invRevVar < -1
-                            ? `Pulse invoiced revenue is ${fmtMoney(Math.abs(invRevVar), currency)} lower than accounting P&L → ${fmtMoney(Math.abs(invRevVar), currency)} of profit is missing from Pulse.`
+                            ? `Pulse ${isSummaryRev ? "recognised" : "invoiced"} revenue is ${fmtMoney(Math.abs(invRevVar), currency)} lower than accounting P&L → ${fmtMoney(Math.abs(invRevVar), currency)} of profit is missing from Pulse.`
                             : `Aligned within ±${fmtMoney(1, currency)}.`,
                       profitImpact: -invRevVar,
                     },
@@ -2071,12 +2173,23 @@ export default function CrossCheckView({
                   };
                   return (
                     <div style={{ marginBottom: "16px", fontSize: "12px" }}>
-                      <div style={{ background: "#f8fafc", padding: "10px 12px", borderRadius: "6px", border: "1px solid #e2e8f0", marginBottom: "10px", display: "grid", gap: "4px" }}>
-                        <div><strong>Step 1 — Pulse confirmed invoices ({invDet.pulseInvoiceCount}):</strong> {fmtMoney(invDet.pulseInvoicedNet, currency)}</div>
-                        <div><strong>Synced accounting invoices ({invDet.accountingInvoiceCount}, home currency):</strong> {fmtMoney(invDet.accountingInvoicesNet, currency)}</div>
-                        <div style={{ fontWeight: 600, color: Math.abs(invDet.pulseVsAcctInvoicesDiff || 0) > 1 ? "#b91c1c" : "#047857" }}>
-                          Invoice sync difference: {fmtMoney(invDet.pulseVsAcctInvoicesDiff, currency)}
+                      {invDet.isSummaryRevenueMode && (
+                        <div style={{ marginBottom: "10px", padding: "9px 12px", background: "#eff6ff", border: "1px solid #bfdbfe", borderRadius: "6px", color: "#1e40af" }}>
+                          <strong>Summary revenue bucket mode:</strong> This client tracks monthly revenue totals rather than individual synced invoices, so Pulse recognised revenue ({fmtMoney(invDet.pulseRecognisedRevenue, currency)}) is compared directly against accounting P&amp;L income.
                         </div>
+                      )}
+                      <div style={{ background: "#f8fafc", padding: "10px 12px", borderRadius: "6px", border: "1px solid #e2e8f0", marginBottom: "10px", display: "grid", gap: "4px" }}>
+                        {invDet.isSummaryRevenueMode ? (
+                          <div><strong>Step 1 — Pulse recognised revenue:</strong> {fmtMoney(invDet.pulseRecognisedRevenue, currency)}</div>
+                        ) : (
+                          <>
+                            <div><strong>Step 1 — Pulse confirmed invoices ({invDet.pulseInvoiceCount}):</strong> {fmtMoney(invDet.pulseInvoicedNet, currency)}</div>
+                            <div><strong>Synced accounting invoices ({invDet.accountingInvoiceCount}, home currency):</strong> {fmtMoney(invDet.accountingInvoicesNet, currency)}</div>
+                            <div style={{ fontWeight: 600, color: Math.abs(invDet.pulseVsAcctInvoicesDiff || 0) > 1 ? "#b91c1c" : "#047857" }}>
+                              Invoice sync difference: {fmtMoney(invDet.pulseVsAcctInvoicesDiff, currency)}
+                            </div>
+                          </>
+                        )}
                         <div style={{ borderTop: "1px solid #e2e8f0", marginTop: "4px", paddingTop: "6px", display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                           <div>
                             <div><strong>Step 2 — Accounting P&amp;L income total:</strong> {fmtMoney(invDet.accountingPlRevenue, currency)}</div>

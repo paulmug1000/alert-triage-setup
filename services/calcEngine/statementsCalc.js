@@ -1402,7 +1402,7 @@ export function computeCash({
   // Pre-allocate all rows in 4..37 and 45..76 across totalMonths
   const rowArrays = new Map();
   for (let r = 4; r <= 76; r++) {
-    rowArrays.set(r, r === 23 || r === 36 || r === 37 || r === 65 ? blanksN(totalMonths) : zerosN(totalMonths));
+    rowArrays.set(r, r === 23 || r === 36 || r === 37 || r === 43 || r === 65 ? blanksN(totalMonths) : zerosN(totalMonths));
   }
 
   // Metric resolver for semantic formula evaluation on custom Cash overrides

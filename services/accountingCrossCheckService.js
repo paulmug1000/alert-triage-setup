@@ -26,7 +26,12 @@ import {
   checkCrossCheckSchemaStatus,
   isMissingCrossCheckSchemaError,
   loadClientBalanceSheetSnapshots,
+  pullNativeBalanceSheetSnapshots,
 } from "./accountingBalanceSheetPullService.js";
+import {
+  pullNativeProfitAndLoss,
+  pullHistoricalMonthsProfitAndLossArchive,
+} from "./nativeAccountingPullService.js";
 import {
   isInvalidPlExpenseLabel,
   normalizePlCategoryKey,
@@ -590,14 +595,23 @@ function detectPlSectionBucket_(rawSection) {
 function buildCategorySet_(arr = []) {
   const exact = new Set();
   const norm = new Set();
+  const addEntry = (val) => {
+    const str = String(val || "").trim();
+    if (!str) return;
+    exact.add(str.toLowerCase());
+    const nkPlain = normalizePlCategoryKey(str, { fromCoa: false });
+    if (nkPlain) norm.add(nkPlain);
+    const nkCoa = normalizePlCategoryKey(str, { fromCoa: true });
+    if (nkCoa) norm.add(nkCoa);
+  };
   for (const item of Array.isArray(arr) ? arr : []) {
     const s = String(item || "").trim();
     if (!s) continue;
-    exact.add(s.toLowerCase());
-    const nkPlain = normalizePlCategoryKey(s, { fromCoa: false });
-    if (nkPlain) norm.add(nkPlain);
-    const nkCoa = normalizePlCategoryKey(s, { fromCoa: true });
-    if (nkCoa) norm.add(nkCoa);
+    addEntry(s);
+    const dupParts = s.split(/\s+[-–]\s+/);
+    if (dupParts.length === 2 && dupParts[0].trim().toLowerCase() === dupParts[1].trim().toLowerCase()) {
+      addEntry(dupParts[0]);
+    }
   }
   return { exact, norm };
 }
@@ -860,7 +874,10 @@ function buildMonthInvoiceComparison_(monthPulseInvs = [], acctInvsMonth = [], i
 function classifyAccountingPayrollBucket_(accountName) {
   const s = String(accountName || "").trim();
   if (!s) return "otherPayroll";
-  if (/\b(ni|nic|national\s+insurance|social\s+security|payroll\s+tax|employer'?s?\s+ni)\b/i.test(s)) {
+  if (/\b(profit\s*share|bonus\s*accrual)\b/i.test(s)) {
+    return "profitShareAccrual";
+  }
+  if (/^tax(?:es)?$/i.test(s) || /\b(ni|nic|national\s+insurance|social\s+security|payroll\s+tax(?:es)?|employer'?s?\s+ni)\b/i.test(s)) {
     return "employerNi";
   }
   if (/\b(pensions?|superannuation|401k|retirement)\b/i.test(s)) {
@@ -878,11 +895,15 @@ function buildPayrollComponentComparison_({
   accountingStaffAccounts = [],
   staffReclassAmt = 0,
   staffReclassLabel = "",
+  pulseProfitShareAccrual = 0,
+  pulseProfitShareRelease = 0,
+  profitSharePct = 0,
 } = {}) {
   const acctBuckets = {
     grossSalaries: 0,
     employerNi: 0,
     employerPension: 0,
+    profitShareAccrual: 0,
     otherPayroll: 0,
   };
   for (const sa of accountingStaffAccounts || []) {
@@ -909,8 +930,11 @@ function buildPayrollComponentComparison_({
     salRollup.erNicPayable !== undefined ? salRollup.erNicPayable : pulseErNiGross - eaClaimed
   );
   const pulseErPension = round2_(salRollup.totals?.er_pension || 0);
+  const psAccrual = round2_(pulseProfitShareAccrual);
+  const psRelease = round2_(pulseProfitShareRelease);
+  const pulseProfitShareNet = round2_(psAccrual - psRelease);
   const pulseComputed = round2_(pulseGrossSalaries + pulseErNiNet + pulseErPension);
-  const pulseOther = round2_(toNum_(pulsePayrollStaff) - pulseComputed);
+  const pulseOther = round2_(toNum_(pulsePayrollStaff) - pulseComputed - pulseProfitShareNet);
 
   const rows = [
     {
@@ -941,6 +965,25 @@ function buildPayrollComponentComparison_({
       note: "",
     },
   ];
+
+  if (Math.abs(psAccrual) > 0.02 || Math.abs(psRelease) > 0.02 || Math.abs(acctBuckets.profitShareAccrual) > 0.02) {
+    let psNote = "";
+    if (Math.abs(psAccrual) > 0.02 && Math.abs(psRelease) > 0.02) {
+      psNote = `Pulse accrual ${psAccrual.toFixed(2)} less ${psRelease.toFixed(2)} accrual release`;
+    } else if (Math.abs(psRelease) > 0.02) {
+      psNote = `Pulse accrual release −${psRelease.toFixed(2)}`;
+    } else if (Math.abs(psAccrual) > 0.02 && toNum_(profitSharePct) > 0) {
+      psNote = `Pulse ${Math.round(toNum_(profitSharePct) * 100)}% profit share accrual`;
+    }
+    rows.push({
+      key: "profit_share_accrual",
+      label: "Profit share / bonus accrual & release",
+      pulseAmount: pulseProfitShareNet,
+      accountingAmount: round2_(acctBuckets.profitShareAccrual),
+      variance: round2_(pulseProfitShareNet - acctBuckets.profitShareAccrual),
+      note: psNote,
+    });
+  }
 
   if (Math.abs(pulseOther) > 0.02 || Math.abs(acctBuckets.otherPayroll) > 0.02) {
     rows.push({
@@ -1108,14 +1151,24 @@ export function parseAccountingPlByYm({
 
       const secBucket = detectPlSectionBucket_(row?.section || currentSection);
 
+      const isExplicitSubcontractorAccount_ = (accLabel) =>
+        isContrDirectCostsMode &&
+        /\b(sub[\s-]?contractors?|freelanc(?:er|e)s?)\b/i.test(String(accLabel || "")) &&
+        !/\b(salar(?:y|ies)?|wages?|ni|nic|national\s+insurance|pensions?|directors?|payroll)\b/i.test(
+          String(accLabel || "")
+        );
+
       let bucket = null;
       let pulseMatch = null;
       if (matchesCategorySet_(label, revSet)) bucket = "revenue";
       else if (matchesCategorySet_(label, corpTaxSet)) bucket = "corpTax";
       else if (matchesCategorySet_(label, depSet) || /\bdepreciation\b/i.test(label)) bucket = "depreciation";
       else if (matchesCategorySet_(label, cosStaffSet) || matchesCategorySet_(label, nonCosStaffSet)) {
-        if (matchesCategorySet_(label, contractorSet)) bucket = "staffContractors";
-        else bucket = matchesCategorySet_(label, cosStaffSet) ? "cosStaff" : "nonCosStaff";
+        if (matchesCategorySet_(label, contractorSet) || isExplicitSubcontractorAccount_(label)) {
+          bucket = "staffContractors";
+        } else {
+          bucket = matchesCategorySet_(label, cosStaffSet) ? "cosStaff" : "nonCosStaff";
+        }
       } else if (matchesCategorySet_(label, contractorSet)) {
         bucket = isContrDirectCostsMode ? "staffContractors" : "contractorsAndPassthrough";
       } else if (matchesCategorySet_(label, passthroughSet)) bucket = "contractorsAndPassthrough";
@@ -1124,12 +1177,13 @@ export function parseAccountingPlByYm({
       else if (matchesCategorySet_(label, ignoreSet)) bucket = "ignored";
       else if (secBucket === "income") bucket = "unmapped_income";
       else if (secBucket === "other_income") bucket = "nonOpIncome";
-      else if (secBucket === "other_expense") bucket = "nonOpExpenses";
       else if (secBucket === "tax") bucket = "corpTax";
       else {
         pulseMatch = matchPulseExpenseDelivery_(label, pulseExpenseDeliveryMap);
         if (pulseMatch) {
           bucket = "pulse_delivery_split";
+        } else if (secBucket === "other_expense") {
+          bucket = "nonOpExpenses";
         } else if (matchesCategorySet_(label, otherCosSet)) {
           bucket = "otherCostOfSale";
         } else if (secBucket === "cos") {
@@ -1665,6 +1719,11 @@ export async function evaluateClientAccountingCrossCheck(
     pulseInvoicedByJobYm[ym][inv.job_id] = round2_((pulseInvoicedByJobYm[ym][inv.job_id] || 0) + amt);
   }
 
+  const totalRealPulseInvs = Object.values(pulseInvsByYm).reduce((s, arr) => s + arr.length, 0);
+  const totalActiveAcctInvs = Object.values(acctInvsByYm).reduce((s, arr) => s + arr.length, 0);
+  const isSummaryRevenueMode =
+    totalRealPulseInvs === 0 && totalActiveAcctInvs === 0 && (confirmedJobs || []).length > 0;
+
   // Pulse recognitions grouped by period_ym -> job_id, plus lifetime by job_id
   const pulseRecByJobYm = createSafeMap_();
   const pulseLifetimeRecByJob = createSafeMap_();
@@ -1724,6 +1783,7 @@ export async function evaluateClientAccountingCrossCheck(
   const outgDivInLieuByYm = createSafeMap_();
   const outgContractorsByYm = createSafeMap_();
   const outgMakingUpCosByYm = createSafeMap_();
+  const outgProfitShareReleaseByYm = createSafeMap_();
   const outgDepCosByYm = createSafeMap_();
   const outgDepOhByYm = createSafeMap_();
   const outgNonOpIncomeByYm = createSafeMap_();
@@ -1735,12 +1795,22 @@ export async function evaluateClientAccountingCrossCheck(
     const sec = String(item.section || "").trim().toLowerCase();
     const rn = Number(item.sheet_row_num);
     const isMakingUpCosRow = rn === 111 || (sec === "making_up_cos" && Boolean(item.is_system_row));
+    const isProfitShareReleaseRow =
+      rn === 238 || /profit\s+share\s+accrual\s+release/i.test(String(item.name || ""));
     const isDividendRow = !item.is_system_row && (sec === "dividend" || sec === "dividends");
     const isContractorRow = !item.is_system_row && (sec === "contractor" || sec === "contractors");
     const isExpenseRow = !item.is_system_row && (sec === "expense" || sec === "expenses");
     const isNonOpIncomeRow = !item.is_system_row && sec === "non_op_income";
     const isNonOpExpenseRow = !item.is_system_row && sec === "non_op_expense";
-    if (!isMakingUpCosRow && !isDividendRow && !isContractorRow && !isExpenseRow && !isNonOpIncomeRow && !isNonOpExpenseRow) continue;
+    if (
+      !isMakingUpCosRow &&
+      !isProfitShareReleaseRow &&
+      !isDividendRow &&
+      !isContractorRow &&
+      !isExpenseRow &&
+      !isNonOpIncomeRow &&
+      !isNonOpExpenseRow
+    ) continue;
 
     if (isExpenseRow && !isDepreciationLabel_(item.name)) {
       const expNk = normalizePlCategoryKey(item.name) || String(item.name || "").toLowerCase();
@@ -1769,6 +1839,8 @@ export async function evaluateClientAccountingCrossCheck(
         outgContractorsByYm[ym] = round2_((outgContractorsByYm[ym] || 0) + amt);
       } else if (isMakingUpCosRow) {
         outgMakingUpCosByYm[ym] = round2_((outgMakingUpCosByYm[ym] || 0) + amt);
+      } else if (isProfitShareReleaseRow) {
+        outgProfitShareReleaseByYm[ym] = round2_((outgProfitShareReleaseByYm[ym] || 0) + amt);
       } else if (isNonOpIncomeRow) {
         outgNonOpIncomeByYm[ym] = round2_((outgNonOpIncomeByYm[ym] || 0) + amt);
       } else if (isNonOpExpenseRow) {
@@ -1846,6 +1918,9 @@ export async function evaluateClientAccountingCrossCheck(
 
   const accountingTool = String(safeTki?.accounting_tool || "None").trim();
   const isQbTool = /^(quickbooks|qb|qbo)$/i.test(accountingTool);
+  const profitSharePct = toNum_(safeTki?.profit_share_pct);
+  const profitShareNone =
+    String(safeTki?.profit_share_accrual || "None").trim().toLowerCase() === "none";
 
   const monthsOut = [];
   const drilldownsByYm = createSafeMap_();
@@ -1987,7 +2062,8 @@ export async function evaluateClientAccountingCrossCheck(
     const structuralExclusions = round2_(computedAcctOpProfit - computedAcctNetProfit);
 
     // 3. Phasing & Structural Bridges
-    const revPhasingShift = round2_(pulseRecognisedRev - pulseInvoicedNet);
+    const pulseRevComparisonBase = isSummaryRevenueMode ? pulseRecognisedRev : pulseInvoicedNet;
+    const revPhasingShift = isSummaryRevenueMode ? 0 : round2_(pulseRecognisedRev - pulseInvoicedNet);
     const pulseRecognisedDirect = useGpNo ? 0 : round2_(pulseCosDirect - pulseDepCos);
     const cosPhasingShift = useGpNo
       ? 0
@@ -2111,11 +2187,11 @@ export async function evaluateClientAccountingCrossCheck(
       // Like-for-like P&L checks
       invoiced_vs_acct_revenue: hasPl
         ? classifyCrossCheckCell({
-            pulseAmount: pulseInvoicedNet,
+            pulseAmount: pulseRevComparisonBase,
             accountingAmount: acctPlRevenue,
             signoff: getSignoff(ym, "pnl_line", "invoiced_vs_acct_revenue"),
           })
-        : { status: "missing", pulseAmount: pulseInvoicedNet, accountingAmount: null, variance: null },
+        : { status: "missing", pulseAmount: pulseRevComparisonBase, accountingAmount: null, variance: null },
       staff_costs: hasPl
         ? classifyCrossCheckCell({
             pulseAmount: pulsePayrollStaff,
@@ -2284,12 +2360,20 @@ export async function evaluateClientAccountingCrossCheck(
     const invSyncComp = buildMonthInvoiceComparison_(monthPulseInvs, acctInvsMonth, isQbTool);
     const acctStaffAccountsList = Object.values(pl?.staffAccountsMap || {});
     const salRollup = !isYear0 && calIdx >= 0 ? salariesResult?.monthlyRollups?.[calIdx] || null : null;
+    const pulseProfitShareRelease = !isYear0 ? round2_(outgProfitShareReleaseByYm[ym] || 0) : 0;
+    const pulseProfitShareAccrual =
+      !isYear0 && !profitShareNone && profitSharePct > 0 && profitSharePct < 1 && Math.abs(pulsePayrollStaff) > 0.01
+        ? round2_(pulseOpProfit * (profitSharePct / (1 - profitSharePct)))
+        : 0;
     const payrollComponentComparison = buildPayrollComponentComparison_({
       salRollup,
       pulsePayrollStaff,
       accountingStaffAccounts: acctStaffAccountsList,
       staffReclassAmt,
       staffReclassLabel: staffNonOpReclass?.reason_tag || "",
+      pulseProfitShareAccrual,
+      pulseProfitShareRelease,
+      profitSharePct,
     });
 
     drilldownsByYm[ym] = {
@@ -2299,6 +2383,9 @@ export async function evaluateClientAccountingCrossCheck(
       hasBs: Boolean(bs),
       revPhasingJobs,
       invoicedRevenueDetail: {
+        isSummaryRevenueMode,
+        pulseRecognisedRevenue: pulseRecognisedRev,
+        pulseComparisonAmount: pulseRevComparisonBase,
         pulseInvoicedNet,
         accountingInvoicesNet: acctInvsSubTotal,
         pulseVsAcctInvoicesDiff,
@@ -2336,6 +2423,8 @@ export async function evaluateClientAccountingCrossCheck(
         pulseContractorsTotal,
         pulseDivsInPl,
         pulseMakingUpCos,
+        pulseProfitShareAccrual,
+        pulseProfitShareRelease,
         accountingPayrollStaffRaw: acctPayrollStaffRaw,
         accountingPayrollStaff: acctPayrollStaff,
         accountingContractors: acctStaffContractors,
@@ -2405,7 +2494,7 @@ export async function evaluateClientAccountingCrossCheck(
   let excludedPreHorizonCount = 0;
   let awaitingInvoiceCount = 0;
 
-  if (latestClosedEndIso && recognitions.length > 0) {
+  if (latestClosedEndIso && recognitions.length > 0 && !isSummaryRevenueMode) {
     for (const job of confirmedJobs || []) {
       if (job.no_end_date) continue;
       const endIso = parseToIsoDate_(job.end_date);
@@ -2653,6 +2742,7 @@ export async function evaluateClientAccountingCrossCheck(
     currencySymbol: safeTki?.currency_symbol || "£",
     tolerance: CROSS_CHECK_TOLERANCE,
     includeYear0,
+    isSummaryRevenueMode,
     latestClosedYm,
     fyCalendarMeta,
     periodSummaries,
@@ -2661,6 +2751,7 @@ export async function evaluateClientAccountingCrossCheck(
     months: monthsOut,
     drilldownsByYm,
     completedJobAudit: {
+      isSummaryRevenueMode,
       checkedCount: completedJobsCheckedCount,
       excludedPreHorizonCount,
       awaitingInvoiceCount,
@@ -2756,6 +2847,282 @@ export async function evaluateFleetCrossCheckSummary({ onlyActive = true, supaba
   };
 
   return { summary, clients: rows };
+}
+
+/**
+ * Inspects `PLFromApp` lines and `pl_headers` for rolling-window staleness,
+ * malformed/out-of-order headers, historical Col 0 overwrites, or Income total mismatches.
+ */
+export function detectPlFromAppAnomalies_(
+  plLines = [],
+  plHeaders = [],
+  { latestClosedYm = "", currentLondonYm = "" } = {}
+) {
+  const plRows = (plLines || []).filter((r) => String(r?.source_tab || "PLFromApp") === "PLFromApp");
+  const reasons = [];
+  if (plRows.length === 0) {
+    reasons.push("PLFromApp has no rows");
+    return { needsRefresh: true, reasons };
+  }
+
+  const hdrs = Array.isArray(plHeaders) ? plHeaders : [];
+  const monthHdrs = hdrs.slice(1);
+  const parsedYms = monthHdrs.map((h) => parseToYm_(h));
+  let isOrdered = parsedYms.length === 12 && parsedYms.every((ym) => /^\d{4}-\d{2}$/.test(ym));
+  if (isOrdered) {
+    for (let i = 1; i < parsedYms.length; i++) {
+      if (parsedYms[i] <= parsedYms[i - 1]) {
+        isOrdered = false;
+        break;
+      }
+    }
+  }
+  if (hdrs.length !== 13 || !isOrdered) {
+    reasons.push("PLFromApp headers malformed or out of order");
+  }
+
+  const lastHdrYm = parsedYms.filter(Boolean).sort().slice(-1)[0] || "";
+  const minExpectedYm = currentLondonYm || latestClosedYm;
+  if (minExpectedYm && (!lastHdrYm || lastHdrYm < minExpectedYm)) {
+    reasons.push("PLFromApp rolling window is stale");
+  } else if (latestClosedYm && parsedYms.length > 0 && !parsedYms.includes(latestClosedYm) && (!lastHdrYm || lastHdrYm < latestClosedYm)) {
+    reasons.push("PLFromApp missing latest closed month");
+  }
+
+  let col0EqCol10Count = 0;
+  let nonZeroCol0Or10Count = 0;
+  for (const r of plRows) {
+    if (String(r?.row_kind || "account").toLowerCase() !== "account") continue;
+    const m = Array.isArray(r?.monthly_amounts) ? r.monthly_amounts : [];
+    if (m.length >= 11) {
+      const c0 = toNum_(m[0]);
+      const c10 = toNum_(m[10]);
+      if (Math.abs(c0) > 0.01 || Math.abs(c10) > 0.01) {
+        nonZeroCol0Or10Count++;
+        if (Math.abs(c0) > 0.01 && Math.abs(c0 - c10) < 0.005) {
+          col0EqCol10Count++;
+        }
+      }
+    }
+  }
+  const col0EqRatio = nonZeroCol0Or10Count > 0 ? col0EqCol10Count / nonZeroCol0Or10Count : 0;
+  if (col0EqCol10Count >= 5 && col0EqRatio >= 0.3) {
+    reasons.push("PLFromApp Col 0 duplicates Col 10 (historical single-month overwrite)");
+  }
+
+  const sortedPl = [...plRows].sort((a, b) => Number(a?.sheet_row_num || 0) - Number(b?.sheet_row_num || 0));
+  const numCols = Math.max(0, monthHdrs.length);
+  if (numCols > 0) {
+    let inIncome = false;
+    const incomeSums = new Array(numCols).fill(0);
+    let totalIncomeRow = null;
+    for (const r of sortedPl) {
+      const rk = String(r?.row_kind || "account").toLowerCase();
+      const lbl = String(r?.account_name || "").trim().toLowerCase();
+      if (rk === "section") {
+        inIncome = lbl === "income" || lbl === "trading income" || lbl === "turnover";
+        continue;
+      }
+      if (inIncome && rk === "account") {
+        const m = Array.isArray(r?.monthly_amounts) ? r.monthly_amounts : [];
+        for (let i = 0; i < numCols; i++) incomeSums[i] += toNum_(m[i]);
+      }
+      if (inIncome && rk === "total") {
+        totalIncomeRow = r;
+        inIncome = false;
+      }
+    }
+    if (totalIncomeRow) {
+      const tm = Array.isArray(totalIncomeRow.monthly_amounts) ? totalIncomeRow.monthly_amounts : [];
+      const hasMismatch = incomeSums.some((s, i) => Math.abs(s - toNum_(tm[i])) > 1.0);
+      if (hasMismatch) {
+        reasons.push("PLFromApp Total Income does not match sum of Income rows");
+      }
+    }
+  }
+
+  return { needsRefresh: reasons.length > 0, reasons };
+}
+
+/**
+ * Refreshes missing Balance Sheet snapshots, missing historical P&L months
+ * (`CrossCheckPLArchive`), and any anomalous `PLFromApp` rolling grids across
+ * active clients (or an optional explicit subset).
+ */
+export async function refreshFleetMissingCrossCheckData({
+  onlyActive = true,
+  forcePlClients = [],
+  forceBs = false,
+  clientIds = null,
+  nowDate = new Date(),
+  supabase = null,
+} = {}) {
+  const sb = supabase || getSupabaseAdmin();
+  if (!sb) throw new Error("Supabase is not configured.");
+
+  const { data: clients, error } = await sb
+    .from("clients")
+    .select("id, client_name, status, metadata")
+    .order("client_name", { ascending: true });
+  if (error) throw new Error(`Failed loading clients: ${error.message}`);
+
+  let targets = onlyActive ? (clients || []).filter(isActiveClientRow) : clients || [];
+  if (Array.isArray(clientIds) && clientIds.length > 0) {
+    const idSet = new Set(clientIds.map((x) => String(x || "").trim()).filter(Boolean));
+    targets = targets.filter((c) => idSet.has(c.id));
+  }
+
+  const forcePlSet = new Set(
+    (Array.isArray(forcePlClients) ? forcePlClients : []).map((x) => String(x || "").trim().toLowerCase()).filter(Boolean)
+  );
+  const currentLondonYm = getLondonCurrentYm_(nowDate);
+
+  const results = await mapWithConcurrency(targets, 2, async (cl) => {
+    const ctx = {
+      clientId: cl.id,
+      clientName: cl.client_name,
+      connectorPullMode: cl?.metadata?.connector_pull_mode || "native",
+      masterComputeMode: cl?.metadata?.master_compute_mode || "native",
+      comparisonExecMode: cl?.metadata?.comparison_exec_mode || "relational",
+    };
+    const item = {
+      clientId: cl.id,
+      clientName: cl.client_name,
+      accountingTool: "",
+      skipped: false,
+      skipReason: "",
+      plRefreshed: false,
+      plReasons: [],
+      bsRefreshed: false,
+      bsSnapshotsCount: 0,
+      historicalPlMonthsFetched: 0,
+      warnings: [],
+      error: null,
+    };
+
+    try {
+      const [tki, connCfg, plLines, preEval] = await Promise.all([
+        loadTenantKeyInfo(ctx.clientId, { supabase: sb }).catch(() => ({})),
+        loadTenantConnectorConfig(ctx, { supabase: sb }).catch(() => ({})),
+        fetchAllPages_(() =>
+          sb
+            .from("accounting_pl_lines")
+            .select("source_tab, sheet_row_num, row_kind, account_name, monthly_amounts")
+            .eq("client_id", ctx.clientId)
+            .eq("source_tab", "PLFromApp")
+            .order("sheet_row_num", { ascending: true })
+        ).catch(() => []),
+        evaluateClientAccountingCrossCheck(ctx, { includeYear0: false, nowDate, supabase: sb }),
+      ]);
+
+      const tool = String(tki?.accounting_tool || preEval?.accountingTool || "None").trim();
+      item.accountingTool = tool;
+      const hasSupportedTool = /^(xero|quickbooks|qb|qbo)$/i.test(tool);
+      if (!hasSupportedTool) {
+        item.skipped = true;
+        item.skipReason = "Unsupported or unlinked accounting tool";
+        return item;
+      }
+
+      const closedCount = Number(preEval?.summary?.closedMonthsCount || 0);
+      if (closedCount === 0 && (plLines || []).length > 0) {
+        item.skipped = true;
+        item.skipReason = "No closed historical months marked Actual";
+        return item;
+      }
+
+      const plAnomaly = detectPlFromAppAnomalies_(plLines, connCfg?.pl_headers || [], {
+        latestClosedYm: preEval?.latestClosedYm || "",
+        currentLondonYm,
+      });
+      const isForcedPl =
+        forcePlSet.has(String(cl.id || "").toLowerCase()) ||
+        forcePlSet.has(String(cl.client_name || "").toLowerCase());
+
+      if (plAnomaly.needsRefresh || isForcedPl) {
+        item.plReasons = isForcedPl && plAnomaly.reasons.length === 0 ? ["Forced P&L refresh"] : plAnomaly.reasons;
+        const plRes = await pullNativeProfitAndLoss(ctx, { persistToDb: true, nowDate }).catch((e) => ({
+          success: false,
+          lastError: e?.message || String(e),
+        }));
+        if (plRes?.success) {
+          item.plRefreshed = true;
+        } else {
+          item.warnings.push(`P&L refresh failed: ${plRes?.lastError || plRes?.error || "Unknown error"}`);
+        }
+      }
+
+      const bsCoverage = Number(preEval?.summary?.bsCoverageCount || 0);
+      if (forceBs || bsCoverage < closedCount) {
+        const bsRes = await pullNativeBalanceSheetSnapshots(ctx, {
+          persistToDb: true,
+          force: true,
+          includeYear0: false,
+          nowDate,
+        }).catch((e) => ({
+          success: false,
+          lastError: e?.message || String(e),
+        }));
+        if (bsRes?.success) {
+          item.bsRefreshed = true;
+          item.bsSnapshotsCount = Number(bsRes.snapshotsCount || 0);
+        } else if (!bsRes?.skipped) {
+          item.warnings.push(`Balance sheet refresh failed: ${bsRes?.lastError || bsRes?.reason || "Unknown error"}`);
+        }
+      }
+
+      const midEval = item.plRefreshed
+        ? await evaluateClientAccountingCrossCheck(ctx, { includeYear0: false, nowDate, supabase: sb })
+        : preEval;
+      const missingPlYms = (midEval?.months || []).filter((m) => !m.hasPl).map((m) => m.ym);
+      if (missingPlYms.length > 0) {
+        const histRes = await pullHistoricalMonthsProfitAndLossArchive(ctx, missingPlYms, {
+          persistToDb: true,
+        }).catch((e) => ({
+          success: false,
+          lastError: e?.message || String(e),
+        }));
+        if (histRes?.success) {
+          item.historicalPlMonthsFetched = Array.isArray(histRes.fetchedMonths) ? histRes.fetchedMonths.length : 0;
+        } else {
+          item.warnings.push(`Historical P&L archive failed: ${histRes?.lastError || "Unknown error"}`);
+        }
+      }
+    } catch (err) {
+      item.error = err?.message || String(err);
+      item.warnings.push(item.error);
+    }
+    return item;
+  });
+
+  const warnings = [];
+  let clientsRefreshed = 0;
+  let plRefreshedCount = 0;
+  let bsRefreshedCount = 0;
+  let totalBsSnapshots = 0;
+  let totalHistoricalPlMonths = 0;
+
+  for (const r of results) {
+    if (r.plRefreshed || r.bsRefreshed || r.historicalPlMonthsFetched > 0) clientsRefreshed++;
+    if (r.plRefreshed) plRefreshedCount++;
+    if (r.bsRefreshed) bsRefreshedCount++;
+    totalBsSnapshots += r.bsSnapshotsCount || 0;
+    totalHistoricalPlMonths += r.historicalPlMonthsFetched || 0;
+    for (const w of r.warnings || []) {
+      warnings.push(`${r.clientName}: ${w}`);
+    }
+  }
+
+  return {
+    totalProcessed: results.length,
+    clientsRefreshed,
+    plRefreshedCount,
+    bsRefreshedCount,
+    totalBsSnapshots,
+    totalHistoricalPlMonths,
+    warnings,
+    results,
+  };
 }
 
 // ============================================================================

@@ -9,7 +9,10 @@
     "lint": "next lint --dir pages --dir components --dir hooks --dir contexts --dir services --dir utils --dir config",
     "test": "node --test tests/reliability/*.test.mjs",
     "check:static": "node scripts/check-stage-static-guards.mjs",
-    "verify:stage:offline": "npm run check:static && npm run test && npm run lint",
+    "verify:audit:contracts": "node scripts/audit-track5-ui-api-contracts.mjs",
+    "verify:audit:live-forensic": "node --env-file=.env.local scripts/audit-track3-live-forensic.mjs",
+    "verify:audit:shadow": "node --env-file=.env.local scripts/audit-track4-shadow-dry-run.mjs",
+    "verify:stage:offline": "npm run check:static && npm run verify:audit:contracts && npm run test && npm run lint",
     "verify:stage:live": "node scripts/verify-stage-live-fleet.mjs",
     "verify:stage:live:full": "node scripts/verify-stage-live-fleet.mjs --full",
     "verify:stage:live:sheets": "node --env-file=.env.local scripts/verify-live-sheets-parity.mjs"

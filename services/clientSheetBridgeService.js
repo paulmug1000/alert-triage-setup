@@ -1134,12 +1134,13 @@ export function isCellAllowedForOutboundBridgeWrite(
   nextFormulaOrVal,
   options = {}
 ) {
-  if (!isCellInEditableBridgePosition(tabName, row0, col0, options)) {
-    return false;
-  }
-
   const isSheetFormula = typeof sheetFormulaCell === "string" && sheetFormulaCell.trim().startsWith("=");
   const isNextFormula = typeof nextFormulaOrVal === "string" && nextFormulaOrVal.trim().startsWith("=");
+  const isMissingBudgetColFFormulaHeal =
+    tabName === "Budget" && row0 >= 57 && row0 <= 111 && col0 === 5 && !isSheetFormula && isNextFormula;
+  if (!isCellInEditableBridgePosition(tabName, row0, col0, options) && !isMissingBudgetColFFormulaHeal) {
+    return false;
+  }
   if (isSheetFormula && !isNextFormula && !options.allowOverrideEditableFormula) {
     const isJc = Boolean(
       options.isJobCosting !== undefined
@@ -1421,7 +1422,14 @@ export function computeThreeWayTabMerge({
         isJobCosting,
         headerRow,
       });
-      if (directRelationalProjection && !isEditablePos) {
+      const isMissingBudgetColFHealCandidate =
+        tabName === "Budget" &&
+        r >= 57 &&
+        r <= 111 &&
+        c === 5 &&
+        !isSheetFormula &&
+        isSupaFormula;
+      if (directRelationalProjection && !isEditablePos && !isMissingBudgetColFHealCandidate) {
         const isSheetFormNonEditable = typeof sheetForm === "string" && sheetForm.trim().startsWith("=");
         const isSheetErrNonEditable = typeof sheetVal === "string" && sheetVal.trim().startsWith("#");
         if (isJobsTab && (!isSheetFormNonEditable || isSheetErrNonEditable)) {
@@ -1706,6 +1714,7 @@ export function computeThreeWayTabMerge({
         extNeedsSheetUpdate ||
         isBudgetSalaryRuleFormulaHeal ||
         isOutboundBudgetDriftHeal ||
+        isMissingBudgetColFHealCandidate ||
         isAuthorizedFormulaOverride ||
         (!isPureFormulaRecalcDrift &&
           !unpulledHumanSheetEdit &&

@@ -2002,6 +2002,10 @@ export function projectTenantKeyInfoToClientKeyInfoGrid(tki, baseGrid = null, { 
     fyStartSerial: effectiveSheetSerial,
   });
   applySharedKeyInfoCellsToGrid_(grid, { ...tki, fy_start_date: sheetStartDate }, derived, { resetKpiToParent });
+  setGridCell1_(grid, 4, "Q", tki.accounting_tool || "None");
+  setGridCell1_(grid, 8, "Q", tki.crm_tool || "None");
+  setGridCell1_(grid, 9, "Q", tki.crm_drives || "NA");
+  if (tki.time_tool) setGridCell1_(grid, 14, "Q", tki.time_tool);
   return grid;
 }
 

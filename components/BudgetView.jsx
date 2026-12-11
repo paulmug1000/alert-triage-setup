@@ -2164,21 +2164,22 @@ export default function BudgetView({
   );
 
   const openDeleteBudgetRowPrompt = useCallback(
-    (kind, sheetRow, name) => {
+    (kind, sheetRow, name, budgetItemUuid = null) => {
       if (!isAdmin) return;
       setDeleteBudgetRowPrompt({
         kind,
         sheetRow,
+        budgetItemUuid: budgetItemUuid || matrix?.[sheetRow]?.[0]?.id || null,
         name: name || (kind === "contractor" ? "Contractor" : "Expense"),
         otherFyActive: hasOtherFyActivityForSheetRow(sheetRow),
       });
     },
-    [isAdmin, hasOtherFyActivityForSheetRow]
+    [isAdmin, hasOtherFyActivityForSheetRow, matrix]
   );
 
   const handleConfirmDeleteBudgetRow = async (scope = "all") => {
     if (!isAdmin || !selectedClient || !deleteBudgetRowPrompt || deletingBudgetRow) return;
-    const { kind, sheetRow, name } = deleteBudgetRowPrompt;
+    const { kind, sheetRow, budgetItemUuid, name } = deleteBudgetRowPrompt;
     setDeletingBudgetRow(true);
     setError(null);
     try {
@@ -2191,6 +2192,7 @@ export default function BudgetView({
           clientName: selectedClient.clientName,
           clientId: getClientId(selectedClient),
           sheetRow,
+          ...(budgetItemUuid ? { budgetItemUuid } : {}),
           fyIdx: selectedFyIdx,
           scope,
         }),

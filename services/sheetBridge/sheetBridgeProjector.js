@@ -686,6 +686,13 @@ export async function projectRelationalTabsForBridge(
           const r0 = rn - 1;
           const mv = bi?.monthly_values && typeof bi.monthly_values === "object" ? bi.monthly_values : {};
           const cf = bi?.custom_formulas && typeof bi.custom_formulas === "object" ? bi.custom_formulas : {};
+          const curColF = projected.formulasGrid?.[r0]?.[5];
+          const hasColFFormula = typeof curColF === "string" && curColF.trim().startsWith("=");
+          if (!hasColFFormula && cf["5"] !== "" && cf["fg:5"] !== "") {
+            while (projected.formulasGrid.length <= r0) projected.formulasGrid.push([]);
+            while (projected.formulasGrid[r0].length <= 5) projected.formulasGrid[r0].push("");
+            projected.formulasGrid[r0][5] = `=(B${rn}/12)+if(B${rn}="","",if(B${rn}/12<KeyInfo!$B$83,0,((B${rn}/12)-KeyInfo!$B$83)*KeyInfo!$C$84))+if((B${rn}/12)<KeyInfo!$B$90,0,if((B${rn}/12)>KeyInfo!$B$91,(KeyInfo!$B$91-KeyInfo!$B$90)*KeyInfo!$C$93,((B${rn}/12)-KeyInfo!$B$90)*KeyInfo!$C$93))`;
+          }
           for (const c0 of monthly36Cols) {
             if (cf[`fg:${c0}`] === "") continue;
             const curF = projected.formulasGrid?.[r0]?.[c0];

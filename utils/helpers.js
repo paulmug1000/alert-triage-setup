@@ -949,6 +949,7 @@ export function sanitizeSpreadsheetTerms(text) {
   return stripRowInfo(text)
     .replace(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.iam\.gserviceaccount\.com/gi, "system service")
     .replace(/\bMaster\s+Sheet\s+bridge\b/gi, "Pulse data sync")
+    .replace(/\bstatic\s+(?:spreadsheet|sheet|workbook)s?\b/gi, "cloud snapshot")
     .replace(/\b(?:Master|Client|Recon|Backup)\s+(?:spreadsheet|sheet|workbook|tab)s?\b/gi, "Pulse")
     .replace(/\b(?:Confirmed|Pipeline|Outgoings|Salaries|Performance|Dashboard|Budget|Cash|Delivered|Monthly|Calcs|ErrorCheck)\s+(?:tab|sheet)s?\b/gi, (m) =>
       m.replace(/\s+(?:tab|sheet)s?$/i, "")

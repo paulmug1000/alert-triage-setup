@@ -4,6 +4,7 @@ import {
   saveEmployeeData,
   saveSalaryAmountOverride,
   saveSalaryActualsBatch,
+  copySalaryMonth,
   saveSalaryForecastOverride,
   saveDividendsData,
   saveProfitShareRelease,
@@ -231,6 +232,40 @@ export default async function handler(req, res) {
           colLetterStart: colLetterStart || null,
           monthLabel: monthLabel || "",
           entries,
+          sessionUser,
+          confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
+          isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
+        });
+        if (result?.requiresFormulaOverride) {
+          return res.status(result.statusCode || 409).json(result);
+        }
+        return res.status(200).json(result);
+      }
+
+      if (action === "copy_salary_month") {
+        const { sourceMonthKey, targetMonthKey, sourceLabel, targetLabel, clearTargetOnlyEmployees } = req.body || {};
+        const ymRe = /^\d{4}-\d{2}$/;
+        if (!ymRe.test(String(sourceMonthKey || "").trim()) || !ymRe.test(String(targetMonthKey || "").trim())) {
+          return res.status(400).json({
+            success: false,
+            error: "Valid sourceMonthKey and targetMonthKey (YYYY-MM) are required.",
+          });
+        }
+        if (String(sourceMonthKey).trim() === String(targetMonthKey).trim()) {
+          return res.status(400).json({
+            success: false,
+            error: "Source month and target month must be different.",
+          });
+        }
+        const result = await copySalaryMonth({
+          masterSheetId,
+          clientSheetId,
+          clientName: clientName || "Client",
+          sourceMonthKey: String(sourceMonthKey).trim(),
+          targetMonthKey: String(targetMonthKey).trim(),
+          sourceLabel: String(sourceLabel || "").trim(),
+          targetLabel: String(targetLabel || "").trim(),
+          clearTargetOnlyEmployees: Boolean(clearTargetOnlyEmployees),
           sessionUser,
           confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
           isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),

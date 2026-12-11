@@ -6,6 +6,7 @@ import {
   parseYear0InputsToNumbers as parseInputsToNumbers,
   computeYear0PnL,
 } from "../../utils/year0Calc";
+import { handleAlwaysRenderedGridKeyDown } from "../../utils/spreadsheetNav";
 
 function formatMoney(val, currency = "GBP") {
   const num = Number(val) || 0;
@@ -267,6 +268,8 @@ export default function Year0SetupModal({
     accentBg = "#FFFBEB",
     borderColor = "#FDE68A",
     leftExtra = null,
+    gridRowIndex = 0,
+    gridRowCount = 4,
   }) => (
     <tr style={{ backgroundColor: accentBg, borderTop: `1px solid ${borderColor}`, borderBottom: `1px solid ${borderColor}` }}>
       <td
@@ -294,8 +297,20 @@ export default function Year0SetupModal({
           <input
             type="text"
             inputMode="decimal"
+            data-grid-id="year0-setup"
+            data-grid-row={gridRowIndex}
+            data-grid-col={idx}
             value={values[idx] ?? ""}
             onChange={(e) => onChange(idx, e.target.value)}
+            onKeyDown={(e) => {
+              handleAlwaysRenderedGridKeyDown(e, {
+                row: gridRowIndex,
+                col: idx,
+                rowCount: gridRowCount,
+                colCount: computed.months.length,
+                gridId: "year0-setup",
+              });
+            }}
             placeholder="0"
             aria-label={`${label} ${m.shortLabel}`}
             style={{
@@ -600,6 +615,8 @@ export default function Year0SetupModal({
                     totalValue: computed.totals.revAdj,
                     accentBg: "#F8FAFC",
                     borderColor: "#E2E8F0",
+                    gridRowIndex: 0,
+                    gridRowCount: computed.splitDelivery ? 4 : 3,
                   })}
 
                   <tr style={{ backgroundColor: "#EFF6FF", borderBottom: "2px solid #BFDBFE" }}>
@@ -686,6 +703,8 @@ export default function Year0SetupModal({
                         totalValue: computed.totals.cosAdj,
                         accentBg: "#F8FAFC",
                         borderColor: "#E2E8F0",
+                        gridRowIndex: 1,
+                        gridRowCount: 4,
                       })}
 
                       <tr style={{ backgroundColor: "#F8FAFC", borderBottom: "1px solid #CBD5E1" }}>
@@ -790,6 +809,8 @@ export default function Year0SetupModal({
                     totalValue: computed.totals.ohAdj,
                     accentBg: "#F8FAFC",
                     borderColor: "#E2E8F0",
+                    gridRowIndex: computed.splitDelivery ? 2 : 1,
+                    gridRowCount: computed.splitDelivery ? 4 : 3,
                   })}
 
                   <tr style={{ backgroundColor: "#F8FAFC", borderBottom: "1px solid #CBD5E1" }}>
@@ -830,6 +851,8 @@ export default function Year0SetupModal({
                     totalValue: computed.totals.dividends,
                     accentBg: "#FFFBEB",
                     borderColor: "#F59E0B",
+                    gridRowIndex: computed.splitDelivery ? 3 : 2,
+                    gridRowCount: computed.splitDelivery ? 4 : 3,
                     leftExtra: (
                       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", marginTop: "2px" }}>
                         <label style={{ display: "inline-flex", alignItems: "center", gap: "4px", fontSize: "11px", fontWeight: 600, color: "#92400E" }}>

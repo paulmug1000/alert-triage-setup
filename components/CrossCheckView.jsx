@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Spinner from "./Spinner";
 import DeferredSearchInput from "./DeferredSearchInput";
 import { useModalScrollLock } from "../hooks/useModalScrollLock";
+import { formatJobEndDateDisplay } from "../utils/helpers";
 
 const REASON_TAGS = [
   "FX / rounding",
@@ -1471,7 +1472,7 @@ export default function CrossCheckView({
                         <td style={{ padding: "8px 10px", fontWeight: 600 }}>
                           {ji.customerName} — {ji.jobName} {ji.projectCode ? `[${ji.projectCode}]` : ""}
                         </td>
-                        <td style={{ padding: "8px 10px", color: "#64748b" }}>{ji.endDate}</td>
+                        <td style={{ padding: "8px 10px", color: "#64748b" }}>{formatJobEndDateDisplay(ji.endDate)}</td>
                         <td style={{ padding: "8px 10px", textAlign: "right" }}>{fmtMoney(ji.lifetimeRecognised, currency)}</td>
                         <td style={{ padding: "8px 10px", textAlign: "right" }}>{fmtMoney(ji.lifetimeInvoicedFee, currency)}</td>
                         <td style={{ padding: "8px 10px", textAlign: "right", color: "#64748b" }}>{fmtMoney(ji.placeholderFutureFee, currency)}</td>

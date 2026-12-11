@@ -291,7 +291,9 @@ export default function CashflowBreakdownView({
     if (activeCategory === "cashInvoicesSent") return [];
 
     if (activeCategory === "cashConfInc" || activeCategory === "cashPipeInc" || activeCategory === "cashDirCosts") {
-      return CashDeepDiveEngine.getJobCash(allJobs, targetDate, activeCategory);
+      const rawVat = Number(keyData?.taxMeta?.vatRate ?? keyData?.vatRate);
+      const vatRate = Number.isFinite(rawVat) ? (rawVat > 1 ? rawVat / 100 : rawVat) : 0.2;
+      return CashDeepDiveEngine.getJobCash(allJobs, targetDate, activeCategory, vatRate, isPassThrough);
     }
 
     if (activeCategory === "cashSalaries") {
@@ -523,7 +525,7 @@ export default function CashflowBreakdownView({
     }
 
     return [];
-  }, [activeCategory, allJobs, targetDate, keyData, selectedMonthIdx, data, isSenior, isNotesMode, getRowValue, thousandsSeparator]);
+  }, [activeCategory, allJobs, targetDate, keyData, selectedMonthIdx, data, isSenior, isNotesMode, isPassThrough, getRowValue, thousandsSeparator]);
 
   // Sum of computed items
   const computedSum = useMemo(() => {
@@ -676,22 +678,42 @@ export default function CashflowBreakdownView({
       }
       rows.push(["", "", "Total", totNet, totVat, finalDisplayTotal, "", ""]);
     } else if (isTableLayout) {
-      rows.push(["Date", "Client", "Job Name / Description", "Type", "Invoice Ref", "Amount", "Status"]);
-      listData.forEach((item) => {
-        rows.push([
-          DeepDiveEngine.formatShortDate(item.payDate),
-          item.client,
-          item.name,
-          item.type,
-          item.desc,
-          item.amount,
-          item.status,
-        ]);
-      });
-      if (Math.abs(manualAdjustment) > 2) {
-        rows.push(["", manualAdjustmentLabel, "", "", "", manualAdjustment, ""]);
+      if (activeCategory === "cashDirCosts") {
+        rows.push(["Date", "Vendor", "Client", "Job", "Type", "Description", "Amount", "Status"]);
+        listData.forEach((item) => {
+          rows.push([
+            DeepDiveEngine.formatShortDate(item.payDate),
+            item.vendor || item.name || "",
+            item.client || "",
+            item.name || "",
+            item.type,
+            item.billDesc || "",
+            item.amount,
+            item.status,
+          ]);
+        });
+        if (Math.abs(manualAdjustment) > 2) {
+          rows.push(["", manualAdjustmentLabel, "", "", "", "", manualAdjustment, ""]);
+        }
+        rows.push(["", "", "", "", "", "Total", finalDisplayTotal, ""]);
+      } else {
+        rows.push(["Date", "Client", "Job Name / Description", "Type", "Invoice Ref", "Amount", "Status"]);
+        listData.forEach((item) => {
+          rows.push([
+            DeepDiveEngine.formatShortDate(item.payDate),
+            item.client,
+            item.name,
+            item.type,
+            item.desc,
+            item.amount,
+            item.status,
+          ]);
+        });
+        if (Math.abs(manualAdjustment) > 2) {
+          rows.push(["", manualAdjustmentLabel, "", "", "", manualAdjustment, ""]);
+        }
+        rows.push(["", "", "", "", "Total", finalDisplayTotal, ""]);
       }
-      rows.push(["", "", "", "", "Total", finalDisplayTotal, ""]);
     } else {
       rows.push(["Name", "Description", "Amount"]);
       listData.forEach((item) => {
@@ -1074,8 +1096,17 @@ export default function CashflowBreakdownView({
               <thead>
                 <tr style={{ background: "#f8fafc", color: "#64748b", borderBottom: "2px solid #e2e8f0", fontSize: "12px" }}>
                   <th style={{ padding: "10px 10px 10px 0", fontWeight: 600 }}>Pay date</th>
-                  <th style={{ padding: "10px 10px", fontWeight: 600 }}>Client</th>
-                  <th style={{ padding: "10px 10px", fontWeight: 600 }}>Job</th>
+                  {activeCategory === "cashDirCosts" ? (
+                    <>
+                      <th style={{ padding: "10px 10px", fontWeight: 600 }}>Vendor</th>
+                      <th style={{ padding: "10px 10px", fontWeight: 600 }}>Job</th>
+                    </>
+                  ) : (
+                    <>
+                      <th style={{ padding: "10px 10px", fontWeight: 600 }}>Client</th>
+                      <th style={{ padding: "10px 10px", fontWeight: 600 }}>Job</th>
+                    </>
+                  )}
                   <th style={{ padding: "10px 10px", fontWeight: 600 }}>Type</th>
                   <th style={{ padding: "10px 10px", fontWeight: 600 }}>Description</th>
                   <th style={{ padding: "10px 10px", fontWeight: 700, textAlign: "right", color: "#0047AB" }}>
@@ -1107,18 +1138,37 @@ export default function CashflowBreakdownView({
                       <td style={{ padding: "12px 10px 12px 0", color: "#6b7280" }}>
                         {DeepDiveEngine.formatShortDate(item.payDate)}
                       </td>
-                      <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>
-                        {item.client || ""}
-                      </td>
-                      <td style={{ padding: "12px 10px", color: "#475569" }}>
-                        {item.name || ""}
-                      </td>
-                      <td style={{ padding: "12px 10px", color: "#6b7280" }}>
-                        {item.type || "—"}
-                      </td>
-                      <td style={{ padding: "12px 10px", color: "#6b7280" }}>
-                        {item.desc || ""}
-                      </td>
+                      {activeCategory === "cashDirCosts" ? (
+                        <>
+                          <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>
+                            {item.vendor || item.name || ""}
+                          </td>
+                          <td style={{ padding: "12px 10px", color: "#475569" }}>
+                            {item.jobLabel || (item.client ? `${item.client} – ${item.name || ""}` : (item.name || ""))}
+                          </td>
+                          <td style={{ padding: "12px 10px", color: "#6b7280" }}>
+                            {item.type || "—"}
+                          </td>
+                          <td style={{ padding: "12px 10px", color: "#6b7280" }}>
+                            {item.billDesc || "—"}
+                          </td>
+                        </>
+                      ) : (
+                        <>
+                          <td style={{ padding: "12px 10px", fontWeight: 600, color: "#111827" }}>
+                            {item.client || ""}
+                          </td>
+                          <td style={{ padding: "12px 10px", color: "#475569" }}>
+                            {item.name || ""}
+                          </td>
+                          <td style={{ padding: "12px 10px", color: "#6b7280" }}>
+                            {item.type || "—"}
+                          </td>
+                          <td style={{ padding: "12px 10px", color: "#6b7280" }}>
+                            {item.desc || ""}
+                          </td>
+                        </>
+                      )}
                       <td style={{ padding: "12px 10px", textAlign: "right", fontWeight: 700, color: "#0047AB" }}>
                         {formatMoney(item.amount)}
                       </td>
@@ -1455,7 +1505,9 @@ export default function CashflowBreakdownView({
             gap: 0.5rem !important;
           }
           .breakdown-select {
-            font-size: 0.95rem !important;
+            font-size: 16px !important;
+            max-width: 100%;
+            box-sizing: border-box;
             padding: 0.45rem 0.65rem !important;
           }
         }

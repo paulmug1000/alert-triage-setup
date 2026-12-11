@@ -748,7 +748,7 @@ export default function JobsNewJobModal({
 
             {/* Row 1: Client Name (35%) & Job Name (65%) */}
             <div style={sectionStyle}>
-              <div style={{ display: "grid", gridTemplateColumns: "35% 65%", gap: "12px" }}>
+              <div className="new-job-grid-35-65" style={{ display: "grid", gridTemplateColumns: "35% 65%", gap: "12px" }}>
                 <div>
                   <label style={labelStyle}>
                     Client name <span style={{ color: "#ef4444" }}>*</span>
@@ -786,7 +786,7 @@ export default function JobsNewJobModal({
             </div>
 
             {/* Row 2: Type | Status | % likelihood | Project Code */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "12px" }}>
+            <div className="new-job-grid-4" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "12px" }}>
               <div>
                 <label style={labelStyle}>
                   Type <span style={{ color: "#ef4444" }}>*</span>
@@ -886,7 +886,7 @@ export default function JobsNewJobModal({
             </div>
 
             {/* Row 3: Revenue | Direct Costs | VAT? | Date Confirmed / Added */}
-            <div style={{ display: "grid", gridTemplateColumns: "2fr 2fr 1fr 2fr", gap: "12px" }}>
+            <div className="new-job-grid-2-2-1-2" style={{ display: "grid", gridTemplateColumns: "2fr 2fr 1fr 2fr", gap: "12px" }}>
               <div>
                 <label style={labelStyle}>
                   {projectRetainer === "Retainer" && isVariableRetainer ? "Base monthly revenue (excl. VAT)" : "Revenue (excl. VAT)"} <span style={{ color: "#ef4444" }}>*</span>
@@ -1031,7 +1031,7 @@ export default function JobsNewJobModal({
             })()}
 
             {/* Row 4: Start Date | End Date | Product Line | Lead Source */}
-            <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "12px" }}>
+            <div className="new-job-grid-4" style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: "12px" }}>
               <div>
                 <label style={labelStyle}>Start date</label>
                 <DateInput
@@ -1342,7 +1342,7 @@ export default function JobsNewJobModal({
                           </div>
 
                           {/* Row 1: Invoice number, Amount (£), Days to pay */}
-                          <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1.5fr 1fr", gap: "10px", marginBottom: "10px" }}>
+                          <div className="new-job-grid-3" style={{ display: "grid", gridTemplateColumns: "1.5fr 1.5fr 1fr", gap: "10px", marginBottom: "10px" }}>
                             <div>
                               <label style={labelStyle}>Invoice number</label>
                               <input
@@ -1420,7 +1420,7 @@ export default function JobsNewJobModal({
                           </div>
 
                           {/* Row 2: Sent date, Status */}
-                          <div style={{ display: "grid", gridTemplateColumns: "1.5fr 1.5fr", gap: "10px" }}>
+                          <div className="new-job-grid-2" style={{ display: "grid", gridTemplateColumns: "1.5fr 1.5fr", gap: "10px" }}>
                             <div>
                               <label style={labelStyle}>Sent date</label>
                               <DateInput
@@ -1623,7 +1623,7 @@ export default function JobsNewJobModal({
                           </div>
 
                           {/* Row 1: Description / supplier, Amount (£), VAT charged? */}
-                          <div style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: "10px", marginBottom: "10px" }}>
+                          <div className="new-job-grid-2-1-1" style={{ display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: "10px", marginBottom: "10px" }}>
                             <div>
                               <label style={labelStyle}>Description / supplier</label>
                               <input
@@ -1659,7 +1659,7 @@ export default function JobsNewJobModal({
                           </div>
 
                           {/* Row 2: Date, Days to pay, Status, Transaction ID */}
-                          <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr 1fr 1fr", gap: "10px" }}>
+                          <div className="new-job-grid-12-1-1-1" style={{ display: "grid", gridTemplateColumns: "1.2fr 1fr 1fr 1fr", gap: "10px" }}>
                             <div>
                               <label style={labelStyle}>Date</label>
                               <DateInput
@@ -1774,6 +1774,7 @@ export default function JobsNewJobModal({
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
+              flexWrap: "wrap",
               gap: "10px",
               flexShrink: 0
             }}
@@ -1848,6 +1849,24 @@ export default function JobsNewJobModal({
           .jobs-new-job-modal-card select,
           .jobs-new-job-modal-card textarea {
             font-size: 16px !important;
+          }
+          .new-job-grid-4,
+          .new-job-grid-2-2-1-2,
+          .new-job-grid-12-1-1-1 {
+            grid-template-columns: repeat(2, 1fr) !important;
+          }
+          .new-job-grid-35-65,
+          .new-job-grid-3,
+          .new-job-grid-2-1-1 {
+            grid-template-columns: 1fr !important;
+          }
+        }
+        @media (max-width: 520px) {
+          .new-job-grid-4,
+          .new-job-grid-2-2-1-2,
+          .new-job-grid-12-1-1-1,
+          .new-job-grid-2 {
+            grid-template-columns: 1fr !important;
           }
         }
       `}</style>

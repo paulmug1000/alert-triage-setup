@@ -1052,7 +1052,9 @@ export function EditClientSelectorSkeleton({ count = 6 }) {
  */
 export function PmaJobsTableSkeleton({ rows = 8 }) {
   return (
+    <>
     <div
+      className="pma-jobs-desktop-table"
       style={{
         background: "#ffffff",
         borderRadius: "10px",
@@ -1152,6 +1154,57 @@ export function PmaJobsTableSkeleton({ rows = 8 }) {
         </tbody>
       </table>
     </div>
+    <div className="pma-jobs-mobile-cards" aria-hidden="true">
+      {Array.from({ length: Math.min(5, rows) }).map((_, r) => (
+        <div
+          key={`skel-card-${r}`}
+          style={{
+            background: "#ffffff",
+            borderRadius: "10px",
+            border: "1px solid #e2e8f0",
+            padding: "14px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "10px",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+            <div style={{ display: "flex", gap: "6px" }}>
+              <Skeleton width="72px" height="20px" borderRadius="10px" />
+              <Skeleton width="60px" height="20px" borderRadius="10px" />
+            </div>
+            <Skeleton width="28px" height="28px" borderRadius="6px" />
+          </div>
+          <div>
+            <Skeleton width="45%" height="12px" style={{ marginBottom: "6px" }} />
+            <Skeleton width="80%" height="16px" />
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", padding: "10px", background: "#f8fafc", borderRadius: "8px" }}>
+            <Skeleton width="75px" height="14px" />
+            <Skeleton width="75px" height="14px" />
+            <Skeleton width="95px" height="12px" />
+            <Skeleton width="65px" height="12px" />
+          </div>
+        </div>
+      ))}
+    </div>
+    <style>{`
+      .pma-jobs-mobile-cards {
+        display: none;
+        flex-direction: column;
+        gap: 12px;
+      }
+      @media (max-width: 768px) {
+        .pma-jobs-desktop-table {
+          display: none !important;
+        }
+        .pma-jobs-mobile-cards {
+          display: flex !important;
+        }
+      }
+    `}</style>
+    </>
   );
 }
 

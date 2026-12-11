@@ -2,6 +2,237 @@
  * deepDiveHelper.js
  * Universal Math Engine & Deep Dive Aggregation matching client-GAS-scripts/WebApp.html
  */
+import { isNoEndDateSentinel, NO_END_DATE_DISPLAY_LABEL } from "../utils/helpers.js";
+
+const SHORT_DATE_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const SHORT_DATE_MONTH_MAP = {
+  jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+  jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+};
+
+function parseShortDateLocal_(dateVal) {
+  if (!dateVal) return null;
+  if (dateVal instanceof Date) return isNaN(dateVal.getTime()) ? null : dateVal;
+  if (typeof dateVal === "number" && Number.isFinite(dateVal) && dateVal >= 20000 && dateVal <= 75000) {
+    const utc = new Date(Math.round((Math.floor(dateVal) - 25569) * 86400 * 1000));
+    return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+  }
+  const s = String(dateVal).trim();
+  if (!s) return null;
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = parseFloat(s);
+    if (serial >= 20000 && serial <= 75000) {
+      const utc = new Date(Math.round((Math.floor(serial) - 25569) * 86400 * 1000));
+      return new Date(utc.getUTCFullYear(), utc.getUTCMonth(), utc.getUTCDate());
+    }
+  }
+  const isoM = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T\s].*)?$/);
+  if (isoM) {
+    return new Date(parseInt(isoM[1], 10), parseInt(isoM[2], 10) - 1, parseInt(isoM[3], 10));
+  }
+  const dMonM = s.match(/^(\d{1,2})[-/\s]([A-Za-z]+)[-/\s](\d{2,4})$/);
+  if (dMonM) {
+    const mIdx = SHORT_DATE_MONTH_MAP[dMonM[2].toLowerCase().slice(0, 3)];
+    if (mIdx !== undefined) {
+      let yr = parseInt(dMonM[3], 10);
+      if (yr < 100) yr += yr <= 69 ? 2000 : 1900;
+      return new Date(yr, mIdx, parseInt(dMonM[1], 10));
+    }
+  }
+  const slashM = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})$/);
+  if (slashM) {
+    let yr = parseInt(slashM[3], 10);
+    if (yr < 100) yr += yr <= 69 ? 2000 : 1900;
+    return new Date(yr, parseInt(slashM[2], 10) - 1, parseInt(slashM[1], 10));
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? null : d;
+}
+
+function isGenericDirectCostLabel_(str) {
+  const s = String(str || "").trim();
+  if (!s) return true;
+  if (/^(?:placeholder|place-exp|place-gap|unreconciled-gap)(?:\s+entry)?(?:\s*[-–:]\s*.*)?$/i.test(s)) return true;
+  if (/^direct\s+cost(?:\s+\d+|\s*\(month\s+\d+\))?$/i.test(s)) return true;
+  if (/^pass[\s-]*through(?:\s+cost)?(?:\s+\d+)?$/i.test(s)) return true;
+  if (/^(?:unreconciled\s+)?gap(?:\s+entry)?(?:\s*[-–:]\s*.*)?$/i.test(s)) return true;
+  if (/^tbc$/i.test(s) || /^contractor\s+tbc$/i.test(s) || /^pass[\s-]*through\s+vendor\s+tbc$/i.test(s)) return true;
+  return false;
+}
+
+export function extractDirectCostVendorInfo(item = {}, isPassThrough = false) {
+  const itemIsPassThrough = Boolean(
+    isPassThrough || String(item?.costType || "").trim().toLowerCase() === "pass_through"
+  );
+  const tbcLabel = itemIsPassThrough ? "Pass-through vendor TBC" : "Contractor TBC";
+  const explicitVendor = String(item?.vendor || item?.supplier || "").trim();
+  const rawDescFull = String(item?.desc || item?.description || "").trim();
+  const rawDesc = rawDescFull.replace(/\s*\((?:balance|part payment)\)\s*$/i, "").trim();
+
+  if (explicitVendor && !isGenericDirectCostLabel_(explicitVendor)) {
+    let billDesc = "";
+    if (rawDesc) {
+      const escapedPrefix = explicitVendor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const prefixParen = rawDesc.match(new RegExp(`^${escapedPrefix}\\s*\\((.*)\\)$`, "i"));
+      if (prefixParen) {
+        billDesc = prefixParen[1].trim();
+      } else if (rawDesc.toLowerCase() !== explicitVendor.toLowerCase() && !isGenericDirectCostLabel_(rawDesc)) {
+        billDesc = rawDesc;
+      }
+    }
+    return {
+      vendor: explicitVendor,
+      hasVendor: true,
+      billDesc,
+      isVendorTbc: false,
+      isPassThrough: itemIsPassThrough,
+    };
+  }
+
+  if (!rawDesc || isGenericDirectCostLabel_(rawDesc)) {
+    return {
+      vendor: tbcLabel,
+      hasVendor: false,
+      billDesc: "",
+      isVendorTbc: true,
+      isPassThrough: itemIsPassThrough,
+    };
+  }
+
+  const parenMatch = rawDesc.match(/^(.*?)\s*\(([^()]*)\)$/);
+  if (parenMatch) {
+    const prefix = parenMatch[1].trim();
+    const inside = parenMatch[2].trim();
+    if (prefix && !isGenericDirectCostLabel_(prefix)) {
+      return {
+        vendor: prefix,
+        hasVendor: true,
+        billDesc: inside && !isGenericDirectCostLabel_(inside) ? inside : "",
+        isVendorTbc: false,
+        isPassThrough: itemIsPassThrough,
+      };
+    }
+  }
+
+  return {
+    vendor: rawDesc,
+    hasVendor: true,
+    billDesc: "",
+    isVendorTbc: false,
+    isPassThrough: itemIsPassThrough,
+  };
+}
+
+export function resolveJobDirectCostBreakdownForMonth_(job, targetDate, monthlyAmount, isPassThrough = false) {
+  const totalRounded = Math.round((Number(monthlyAmount) || 0) * 100) / 100;
+  const tbcDefault = isPassThrough ? "Pass-through vendor TBC" : "Contractor TBC";
+  const allExpenses = Array.isArray(job?.directExpenses) ? job.directExpenses : [];
+
+  if (allExpenses.length === 0 || Math.abs(totalRounded) < 0.01) {
+    return [{ vendor: tbcDefault, isVendorTbc: true, isPassThrough: Boolean(isPassThrough), amount: totalRounded }];
+  }
+
+  const tYear = targetDate instanceof Date ? targetDate.getFullYear() : null;
+  const tMonth = targetDate instanceof Date ? targetDate.getMonth() : null;
+
+  const isMatchingMonthExp = (exp) => {
+    if (tYear === null || tMonth === null) return false;
+    const d = parseShortDateLocal_(exp?.recDate || exp?.sendDate || exp?.date);
+    return Boolean(d && d.getFullYear() === tYear && d.getMonth() === tMonth);
+  };
+
+  const monthMatchedWithVendor = allExpenses.filter((exp) => {
+    if (!isMatchingMonthExp(exp)) return false;
+    return extractDirectCostVendorInfo(exp, isPassThrough).hasVendor;
+  });
+
+  const candidateExpenses = monthMatchedWithVendor.length > 0 ? monthMatchedWithVendor : allExpenses;
+  const nonZeroCandidates = candidateExpenses.filter((exp) => Math.abs(parseMoney(exp?.amount)) >= 0.01);
+  const workingList = nonZeroCandidates.length > 0 ? nonZeroCandidates : candidateExpenses;
+
+  const realBuckets = new Map();
+  let sumRealBills = 0;
+  let sumPlaceholderBills = 0;
+
+  for (const exp of workingList) {
+    const info = extractDirectCostVendorInfo(exp, isPassThrough);
+    const amt = Math.abs(parseMoney(exp?.amount));
+    if (info.hasVendor) {
+      sumRealBills += amt;
+      const key = info.vendor.toLowerCase();
+      const prev = realBuckets.get(key);
+      if (prev) {
+        prev.billTotal += amt;
+      } else {
+        realBuckets.set(key, {
+          vendor: info.vendor,
+          isVendorTbc: false,
+          isPassThrough: info.isPassThrough,
+          billTotal: amt,
+        });
+      }
+    } else {
+      sumPlaceholderBills += amt;
+    }
+  }
+
+  const realList = Array.from(realBuckets.values());
+  if (realList.length === 0) {
+    return [{ vendor: tbcDefault, isVendorTbc: true, isPassThrough: Boolean(isPassThrough), amount: totalRounded }];
+  }
+
+  const jobTotalDc = Math.max(0, parseMoney(job?.totalDC ?? job?.directCosts ?? job?.dcNum));
+  if (
+    realList.length === 1 &&
+    sumPlaceholderBills < 0.01 &&
+    (jobTotalDc <= 0 || sumRealBills >= jobTotalDc - 0.01 || monthMatchedWithVendor.length > 0)
+  ) {
+    return [{
+      vendor: realList[0].vendor,
+      isVendorTbc: false,
+      isPassThrough: realList[0].isPassThrough,
+      amount: totalRounded,
+    }];
+  }
+
+  const unbilledRemainder =
+    monthMatchedWithVendor.length > 0
+      ? sumPlaceholderBills
+      : Math.max(sumPlaceholderBills, Math.max(0, jobTotalDc - sumRealBills));
+
+  const buckets = [...realList];
+  if (unbilledRemainder >= 0.01) {
+    buckets.push({
+      vendor: tbcDefault,
+      isVendorTbc: true,
+      isPassThrough: Boolean(isPassThrough),
+      billTotal: unbilledRemainder,
+    });
+  }
+
+  const totalWeight = buckets.reduce((s, b) => s + (b.billTotal > 0 ? b.billTotal : 0), 0);
+  const resolved = buckets.map((b) => {
+    const share = totalWeight > 0 ? (b.billTotal > 0 ? b.billTotal / totalWeight : 0) : 1 / buckets.length;
+    return {
+      vendor: b.vendor,
+      isVendorTbc: b.isVendorTbc,
+      isPassThrough: b.isPassThrough,
+      amount: Math.round(totalRounded * share * 100) / 100,
+    };
+  });
+
+  const allocatedSum = Math.round(resolved.reduce((s, r) => s + r.amount, 0) * 100) / 100;
+  const residual = Math.round((totalRounded - allocatedSum) * 100) / 100;
+  if (Math.abs(residual) >= 0.01 && resolved.length > 0) {
+    let largestIdx = 0;
+    for (let i = 1; i < resolved.length; i++) {
+      if (Math.abs(resolved[i].amount) > Math.abs(resolved[largestIdx].amount)) largestIdx = i;
+    }
+    resolved[largestIdx].amount = Math.round((resolved[largestIdx].amount + residual) * 100) / 100;
+  }
+
+  return resolved.filter((r) => Math.abs(r.amount) >= 0.01);
+}
 
 export function getSortedYearNums_(obj) {
   if (!obj || typeof obj !== "object") return [1, 2, 3];
@@ -317,10 +548,11 @@ export const DeepDiveEngine = {
 
   formatShortDate(dateVal) {
     if (!dateVal) return "—";
-    const d = new Date(dateVal);
-    if (isNaN(d.getTime())) return String(dateVal);
-    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-    return `${d.getDate()}-${months[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
+    if (isNoEndDateSentinel(dateVal)) return NO_END_DATE_DISPLAY_LABEL;
+    const d = parseShortDateLocal_(dateVal);
+    if (!d || isNaN(d.getTime())) return String(dateVal);
+    if (isNoEndDateSentinel(d)) return NO_END_DATE_DISPLAY_LABEL;
+    return `${d.getDate()}-${SHORT_DATE_MONTHS[d.getMonth()]}-${String(d.getFullYear()).slice(-2)}`;
   },
 
   aggregatePeriods(targetDate, numPeriods, fetchCallback) {
@@ -333,7 +565,7 @@ export const DeepDiveEngine = {
       const monthlyData = fetchCallback(currentMonthDate);
 
       monthlyData.forEach((item) => {
-        const key = `${item.client || ""}|${item.name || item.role || "Unknown"}|${item.status || item.type || ""}`;
+        const key = `${item.client || ""}|${item.vendor || ""}|${item.jobName || ""}|${item.name || item.role || "Unknown"}|${item.status || item.type || ""}`;
         if (!aggregatedMap.has(key)) {
           aggregatedMap.set(key, JSON.parse(JSON.stringify(item)));
         } else {
@@ -391,8 +623,9 @@ export const DeepDiveEngine = {
         }
 
         const isRetainer = String(job.projectRetainer || "").toLowerCase().includes("retainer");
+        const isNoEnd = Boolean(job.noEndDate) || isNoEndDateSentinel(job.endDate) || isNoEndDateSentinel(job.erEndDate);
         const startStr = DeepDiveEngine.formatShortDate(job.startDate);
-        const endStr = DeepDiveEngine.formatShortDate(job.endDate);
+        const endStr = isNoEnd ? NO_END_DATE_DISPLAY_LABEL : DeepDiveEngine.formatShortDate(job.endDate);
         const datesStr = startStr && endStr ? ` | ${startStr} to ${endStr}` : "";
 
         let detail = "";
@@ -407,15 +640,20 @@ export const DeepDiveEngine = {
           jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
           client: job.client || "General",
           name: job.jobName || "",
+          jobName: job.jobName || "",
           amount: monthlyAmount,
           totalAmount: rawAmount,
+          totalDC: job.totalDC ?? job.directCosts,
+          directCosts: job.directCosts,
+          dcNum: job.dcNum,
+          directExpenses: Array.isArray(job.directExpenses) ? job.directExpenses : [],
           type: job.projectRetainer || "Project",
           isRetainer: Boolean(isRetainer),
           productLine: String(job.productLine || "").trim(),
           leadSource: String(job.leadSource || "").trim(),
           detail,
           startStr: job.startDate,
-          endStr: job.endDate,
+          endStr: isNoEnd ? NO_END_DATE_DISPLAY_LABEL : job.endDate,
           status: effectiveType,
           likelihood: effectiveType === "confirmed" ? "100%" : (job.likelihood || "50%"),
         });
@@ -860,7 +1098,7 @@ export const CashDeepDiveEngine = {
     return results;
   },
 
-  getJobCash(allJobs, targetDate, type, vatRate = 0.2) {
+  getJobCash(allJobs, targetDate, type, vatRate = 0.2, isPassThrough = false) {
     const targetYear = targetDate.getFullYear();
     const targetMonth = targetDate.getMonth();
     const results = [];
@@ -1053,7 +1291,9 @@ export const CashDeepDiveEngine = {
 
           if (payDate.getFullYear() === targetYear && payDate.getMonth() === targetMonth) {
             const defaultDesc = isDirCash ? `Direct cost ${i}` : `Invoice ${i}`;
-            let actualDesc = item?.description || item?.desc || item?.ref || defaultDesc;
+            const rawDescBeforeSuffix = item?.description || item?.desc || item?.ref || "";
+            const vendorInfo = isDirCash ? extractDirectCostVendorInfo(item, isPassThrough) : null;
+            let actualDesc = rawDescBeforeSuffix || defaultDesc;
             const statusVal = isPipelineType ? "" : (item?.status || "");
 
             const rawRefKey = String(item?.ref || (isDirCash ? (item?.appId || item?.desc || item?.description) : "") || "").trim().toUpperCase();
@@ -1066,11 +1306,24 @@ export const CashDeepDiveEngine = {
             } else if (isSplitTranche && !actualDesc.toLowerCase().includes("part") && !actualDesc.toLowerCase().includes("bal")) {
               actualDesc = `${actualDesc} (part payment)`;
             }
+            const jobLabel = job.client ? `${job.client} – ${job.jobName || ""}` : (job.jobName || "");
             results.push({
               jobKey: String(job.jobUuid || job.id || `${job.client || "General"}|${job.jobName || ""}|${job.rowNumber || ""}`),
               client: job.client,
               name: job.jobName,
               desc: isPipelineType ? "" : actualDesc,
+              ...(isDirCash && vendorInfo
+                ? {
+                    isDirectCost: true,
+                    vendor: vendorInfo.vendor,
+                    isVendorTbc: vendorInfo.isVendorTbc,
+                    isPassThrough: vendorInfo.isPassThrough,
+                    billDesc: isPipelineType ? "" : vendorInfo.billDesc,
+                    jobClient: job.client || "",
+                    jobName: job.jobName || "",
+                    jobLabel,
+                  }
+                : {}),
               amount: Math.round(amount * 100) / 100,
               payDate,
               status: statusVal,
@@ -1087,7 +1340,14 @@ export const CashDeepDiveEngine = {
       }
     });
 
-    results.sort((a, b) => a.payDate - b.payDate);
+    results.sort((a, b) => {
+      const dateDiff = a.payDate - b.payDate;
+      if (dateDiff !== 0) return dateDiff;
+      if (a.isDirectCost && b.isDirectCost) {
+        return String(a.vendor || "").localeCompare(String(b.vendor || ""), undefined, { sensitivity: "base" });
+      }
+      return 0;
+    });
     return results;
   },
 
@@ -2101,34 +2361,50 @@ export function buildDeepDiveData({
 
     if (isDel && !effectiveIncomeMode && directCostsMode === "Contractors") {
       const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
-      let jobDcItems = [];
-      if (count > 1) {
-        jobDcItems = DeepDiveEngine.aggregatePeriods(effectiveDate, count, (d) =>
-          DeepDiveEngine.getJobsForMonth(allJobs, d, "dirCosts", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled)
+      const expandContractorDcForDate = (d) => {
+        const rawJobDc = DeepDiveEngine.getJobsForMonth(
+          allJobs,
+          d,
+          "dirCosts",
+          effectiveIncomeMode,
+          isScenarioView,
+          scenariosConfig,
+          effectiveSplitEnabled
         );
-      } else {
-        jobDcItems = DeepDiveEngine.getJobsForMonth(allJobs, effectiveDate, "dirCosts", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled);
-      }
-      jobDcItems.forEach((jItem) => {
-        const amt = Math.round((jItem.amount || 0) * 100) / 100;
-        if (Math.abs(amt) >= 0.01) {
+        const expanded = [];
+        for (const jItem of rawJobDc) {
+          const amt = Math.round((jItem.amount || 0) * 100) / 100;
+          if (Math.abs(amt) < 0.01) continue;
           const jobLabel = jItem.client ? `${jItem.client} – ${jItem.name}` : jItem.name;
           const jobDetail = jItem.status === "pipeline"
             ? `${jItem.likelihood || "50%"} likelihood • ${jItem.detail || ""}`
             : (jItem.detail || "");
-          contractors.push({
-            name: jobLabel,
-            client: jItem.client || "",
-            jobName: jItem.name || "",
-            isJobDirectCost: true,
-            role: "",
-            detail: jobDetail,
-            amount: amt,
-            totalCost: amt,
-            pct: 1,
-          });
+          const breakdown = resolveJobDirectCostBreakdownForMonth_(jItem, d, amt, false);
+          for (const b of breakdown) {
+            expanded.push({
+              name: b.vendor,
+              vendor: b.vendor,
+              isVendorTbc: b.isVendorTbc,
+              client: jItem.client || "",
+              jobName: jItem.name || "",
+              jobLabel,
+              isJobDirectCost: true,
+              isDirectCost: true,
+              role: "",
+              detail: jobDetail,
+              amount: b.amount,
+              totalCost: b.amount,
+              pct: 1,
+            });
+          }
         }
-      });
+        return expanded;
+      };
+      const jobDcEntries = count > 1
+        ? DeepDiveEngine.aggregatePeriods(effectiveDate, count, expandContractorDcForDate)
+        : expandContractorDcForDate(effectiveDate);
+      contractors.push(...jobDcEntries);
+      contractors.sort((a, b) => String(a.vendor || a.name || "").localeCompare(String(b.vendor || b.name || ""), undefined, { sensitivity: "base" }));
       const nbDcAmt = calcNbDirectCosts(effectiveDate, monthCount);
       if (Math.abs(nbDcAmt) >= 0.01) {
         contractors.push({
@@ -2335,15 +2611,56 @@ export function buildDeepDiveData({
   // 5. Direct Costs / Pass-through Costs
   if (ddType === "dirCosts") {
     const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
-    let items = [];
-
-    if (count > 1) {
-      items = DeepDiveEngine.aggregatePeriods(effectiveDate, count, (d) =>
-        DeepDiveEngine.getJobsForMonth(allJobs, d, "dirCosts", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled)
+    const isPassThroughMode = directCostsMode === "Pass-through" || effectiveIncomeMode;
+    const expandDirCostsForDate = (d) => {
+      const rawJobs = DeepDiveEngine.getJobsForMonth(
+        allJobs,
+        d,
+        "dirCosts",
+        effectiveIncomeMode,
+        isScenarioView,
+        scenariosConfig,
+        effectiveSplitEnabled
       );
-    } else {
-      items = DeepDiveEngine.getJobsForMonth(allJobs, effectiveDate, "dirCosts", effectiveIncomeMode, isScenarioView, scenariosConfig, effectiveSplitEnabled);
-    }
+      const expanded = [];
+      for (const jItem of rawJobs) {
+        const amt = Math.round((jItem.amount || 0) * 100) / 100;
+        if (Math.abs(amt) < 0.01) continue;
+        const jobLabel = jItem.client ? `${jItem.client} – ${jItem.name}` : jItem.name;
+        const jobDetail = jItem.status === "pipeline"
+          ? `${jItem.likelihood || "50%"} likelihood • ${jItem.detail || ""}`
+          : (jItem.detail || "");
+        const breakdown = resolveJobDirectCostBreakdownForMonth_(jItem, d, amt, isPassThroughMode);
+        for (const b of breakdown) {
+          expanded.push({
+            name: b.vendor,
+            vendor: b.vendor,
+            isVendorTbc: b.isVendorTbc,
+            isPassThrough: b.isPassThrough,
+            isDirectCost: true,
+            client: jItem.client || "",
+            jobName: jItem.name || "",
+            jobLabel,
+            detail: jobDetail,
+            amount: b.amount,
+            status: jItem.status,
+            type: jItem.type,
+            likelihood: jItem.likelihood,
+          });
+        }
+      }
+      return expanded;
+    };
+
+    let items = count > 1
+      ? DeepDiveEngine.aggregatePeriods(effectiveDate, count, expandDirCostsForDate)
+      : expandDirCostsForDate(effectiveDate);
+
+    items.sort((a, b) => {
+      const vCmp = String(a.vendor || a.name || "").localeCompare(String(b.vendor || b.name || ""), undefined, { sensitivity: "base" });
+      if (vCmp !== 0) return vCmp;
+      return String(a.jobLabel || "").localeCompare(String(b.jobLabel || ""), undefined, { sensitivity: "base" });
+    });
 
     const nbDcAmt = calcNbDirectCosts(effectiveDate, count > 1 ? count : 1);
     if (Math.abs(nbDcAmt) >= 0.01) {
@@ -2754,15 +3071,23 @@ export function buildDeepDiveData({
   if (ddType === "cashDirCosts" || ddType === "dirCash" || ddType === "dirCash_incl" || ddType === "dirCash_excl" || ddType === "cashDirCostsExcl") {
     const allJobs = keyData.jobs?.all || [...(keyData.jobs?.confirmed || []), ...(keyData.jobs?.pipeline || [])];
     const actualDirType = (ddType === "dirCash_excl" || ddType === "cashDirCostsExcl") ? "dirCash_excl" : "cashDirCosts";
-    const jobCash = CashDeepDiveEngine.getJobCash(allJobs, effectiveDate, actualDirType, tenantVatRate);
+    const isPassThroughCash = effectiveIncomeMode || directCostsMode === "Pass-through";
+    const jobCash = CashDeepDiveEngine.getJobCash(allJobs, effectiveDate, actualDirType, tenantVatRate, isPassThroughCash);
     const targetCellVal = parseMoney(cellValue);
     const sumItems = jobCash.reduce((s, i) => s + i.amount, 0);
     const drift = Math.round((targetCellVal - sumItems) * 100) / 100;
 
     const items = jobCash.map((j) => ({
-      name: j.name,
+      isDirectCost: true,
+      name: j.vendor || j.name,
+      vendor: j.vendor || "",
+      isVendorTbc: Boolean(j.isVendorTbc),
+      isPassThrough: Boolean(j.isPassThrough),
+      billDesc: j.billDesc || "",
       client: j.client,
-      desc: j.desc || "",
+      jobName: j.name || "",
+      jobLabel: j.jobLabel || (j.client ? `${j.client} – ${j.name || ""}` : (j.name || "")),
+      desc: j.billDesc || "",
       payDate: j.payDate,
       payDateStr: DeepDiveEngine.formatShortDate(j.payDate),
       status: j.status || "",
@@ -2779,7 +3104,6 @@ export function buildDeepDiveData({
       });
     }
 
-    const isPassThroughCash = effectiveIncomeMode || keyData?.outgoingsMeta?.directCostsMode === "Pass-through";
     return {
       title: isPassThroughCash ? "Pass-through cost payments" : "Direct cost payments",
       period: periodLabel,

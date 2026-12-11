@@ -434,6 +434,145 @@ function buildInvoicesAndExpensesMaps_(invoices = [], expenses = [], retainerPer
 }
 
 // ============================================================================
+// JOB COSTING SEMANTIC SCALAR RESOLUTION
+// ============================================================================
+
+const JC_SCALAR_COL_BY_FIELD_ = {
+  jc_job_revenue: 8,
+  jc_contractor_costs: 10,
+  jc_equiv_days: 12,
+  jc_equiv_contractor_costs: 13,
+  jc_contractor_costs_check: 14,
+  jc_external_costs: 16,
+  jc_prop_succ_fee_pct: 19,
+  jc_prop_succ_fee_amt: 20,
+  jc_col_x: 23,
+  jc_col_y: 24,
+  revenue: 32,
+  direct_costs: 33,
+};
+
+const UNRESOLVED_SEMANTIC_SENTINEL_ = Symbol("unresolved_semantic");
+
+function resolveJobFieldForSemantic_(job, f) {
+  const colIdx = Object.prototype.hasOwnProperty.call(JC_SCALAR_COL_BY_FIELD_, f)
+    ? JC_SCALAR_COL_BY_FIELD_[f]
+    : null;
+
+  if (job && Object.prototype.hasOwnProperty.call(job, f)) {
+    const raw = job[f];
+    if (raw === "" || raw === null || raw === undefined) return { ok: true, value: 0 };
+    const nLoose = typeof raw === "number" ? raw : toNum_(raw, NaN);
+    if (colIdx !== null && Number.isFinite(nLoose)) {
+      return {
+        ok: true,
+        value: resolveFullPrecisionAmount_(
+          raw,
+          job?.field_formulas?.[f],
+          job?.raw_scalars,
+          colIdx,
+          0,
+          job?.semantic_formulas?._exact?.[f]
+        ),
+      };
+    }
+    return { ok: true, value: Number.isFinite(Number(raw)) ? Number(raw) : raw };
+  }
+
+  const computedVal = job?.semantic_formulas?._computed?.[f];
+  if (computedVal !== "" && computedVal !== null && computedVal !== undefined) {
+    return {
+      ok: true,
+      value: Number.isFinite(Number(computedVal)) ? Number(computedVal) : computedVal,
+    };
+  }
+
+  const exactV = job?.semantic_formulas?._exact?.[f];
+  if (typeof exactV === "number" && Number.isFinite(exactV)) {
+    return { ok: true, value: exactV };
+  }
+
+  if (colIdx !== null && job?.raw_scalars && typeof job.raw_scalars === "object") {
+    const rsVal = Array.isArray(job.raw_scalars)
+      ? colIdx < job.raw_scalars.length
+        ? job.raw_scalars[colIdx]
+        : undefined
+      : Object.prototype.hasOwnProperty.call(job.raw_scalars, String(colIdx))
+        ? job.raw_scalars[String(colIdx)]
+        : undefined;
+    if (rsVal !== "" && rsVal !== null && rsVal !== undefined) {
+      return {
+        ok: true,
+        value: Number.isFinite(Number(rsVal)) ? Number(rsVal) : rsVal,
+      };
+    }
+  }
+
+  return { ok: false, value: 0 };
+}
+
+function resolveJobCostingScalarSemantic_(job, targetField, tenantKeyInfo, baseFallback, visiting = new Set()) {
+  const semForm = job?.semantic_formulas?.[targetField];
+  if (typeof semForm !== "string" || !semForm.trim().startsWith("=")) return baseFallback;
+  if (visiting.has(targetField)) return baseFallback;
+  visiting.add(targetField);
+  try {
+    let usedKeyInfoOrJc = false;
+    let unresolved = false;
+    const ev = evaluateSemanticFormula(
+      semForm,
+      (refKey) => {
+        const keyStr = String(refKey || "");
+        if (keyStr.startsWith("keyinfo.")) {
+          const k = keyStr.slice("keyinfo.".length);
+          if (!PROTOTYPE_KEYS.has(k) && tenantKeyInfo && Object.prototype.hasOwnProperty.call(tenantKeyInfo, k)) {
+            if (k === "standard_charge_out_rate" || k === "contractor_day_rate") usedKeyInfoOrJc = true;
+            const raw = tenantKeyInfo[k];
+            return raw === "" || raw === null || raw === undefined ? 0 : Number.isFinite(Number(raw)) ? Number(raw) : raw;
+          }
+          unresolved = true;
+          return 0;
+        }
+        if (keyStr.startsWith("job.")) {
+          const f = keyStr.slice("job.".length);
+          if (f.startsWith("jc_")) usedKeyInfoOrJc = true;
+          if (!PROTOTYPE_KEYS.has(f)) {
+            const fieldFallback = resolveJobFieldForSemantic_(job, f);
+            const subSem = job?.semantic_formulas?.[f];
+            if (typeof subSem === "string" && subSem.trim().startsWith("=")) {
+              const subVal = resolveJobCostingScalarSemantic_(
+                job,
+                f,
+                tenantKeyInfo,
+                fieldFallback.ok ? fieldFallback.value : UNRESOLVED_SEMANTIC_SENTINEL_,
+                visiting
+              );
+              if (subVal === UNRESOLVED_SEMANTIC_SENTINEL_) {
+                unresolved = true;
+                return 0;
+              }
+              return subVal;
+            }
+            if (fieldFallback.ok) return fieldFallback.value;
+          }
+          unresolved = true;
+          return 0;
+        }
+        unresolved = true;
+        return 0;
+      },
+      { strictNoSheetCoords: false }
+    );
+    if (!unresolved && usedKeyInfoOrJc && ev.ok && typeof ev.value === "number" && Number.isFinite(ev.value)) {
+      return ev.value;
+    }
+  } finally {
+    visiting.delete(targetField);
+  }
+  return baseFallback;
+}
+
+// ============================================================================
 // CORE VECTOR ENGINE: ConfCalcs / PipeCalcs
 // ============================================================================
 
@@ -507,58 +646,6 @@ export function computeJobVectors({
     const isRetainer = jtLower === "retainer";
 
     if (!customerName && !jobName && !jobType) continue;
-
-function resolveJobCostingScalarSemantic_(job, targetField, tenantKeyInfo, baseFallback, visiting = new Set()) {
-  const semForm = job?.semantic_formulas?.[targetField];
-  if (typeof semForm !== "string" || !semForm.trim().startsWith("=")) return baseFallback;
-  if (visiting.has(targetField)) return baseFallback;
-  visiting.add(targetField);
-  try {
-    let usedKeyInfoOrJc = false;
-    let unresolved = false;
-    const ev = evaluateSemanticFormula(
-      semForm,
-      (refKey) => {
-        const keyStr = String(refKey || "");
-        if (keyStr.startsWith("keyinfo.")) {
-          const k = keyStr.slice("keyinfo.".length);
-          if (!PROTOTYPE_KEYS.has(k) && tenantKeyInfo && Object.prototype.hasOwnProperty.call(tenantKeyInfo, k)) {
-            if (k === "standard_charge_out_rate" || k === "contractor_day_rate") usedKeyInfoOrJc = true;
-            const raw = tenantKeyInfo[k];
-            return raw === "" || raw === null || raw === undefined ? 0 : Number.isFinite(Number(raw)) ? Number(raw) : raw;
-          }
-          unresolved = true;
-          return 0;
-        }
-        if (keyStr.startsWith("job.")) {
-          const f = keyStr.slice("job.".length);
-          if (f.startsWith("jc_")) usedKeyInfoOrJc = true;
-          if (!PROTOTYPE_KEYS.has(f)) {
-            const subSem = job?.semantic_formulas?.[f];
-            if (typeof subSem === "string" && subSem.trim().startsWith("=")) {
-              return resolveJobCostingScalarSemantic_(job, f, tenantKeyInfo, job?.[f] ?? 0, visiting);
-            }
-            const exactV = job?.semantic_formulas?._exact?.[f];
-            if (typeof exactV === "number" && Number.isFinite(exactV)) return exactV;
-            const val = job?.[f];
-            return val === "" || val === null || val === undefined ? 0 : Number.isFinite(Number(val)) ? Number(val) : val;
-          }
-          unresolved = true;
-          return 0;
-        }
-        unresolved = true;
-        return 0;
-      },
-      { strictNoSheetCoords: false }
-    );
-    if (!unresolved && usedKeyInfoOrJc && ev.ok && typeof ev.value === "number" && Number.isFinite(ev.value)) {
-      return ev.value;
-    }
-  } finally {
-    visiting.delete(targetField);
-  }
-  return baseFallback;
-}
 
     const jobFormulas = job.field_formulas || {};
     const jobExact = job.semantic_formulas?._exact || {};

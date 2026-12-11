@@ -24,6 +24,10 @@ import { sanitizeSpreadsheetTerms } from "../utils/helpers.js";
 import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { resolveSupabaseSheetContext, isVirtualSupabaseSheetId } from "./masterEngineService.js";
 import { formatGridForDisplay } from "./utils/sheetValueUtils.js";
+import {
+  getSparseSupabaseCategoriesForEventType,
+  matchesActivityEventType,
+} from "../utils/activityEventTypes.js";
 
 const REDIS_ACTIVITY_PREFIX = "pulse:activity:v2:";
 const CACHE_TTL_SECONDS = 7 * 24 * 3600; // 7 days permanent cache
@@ -1519,15 +1523,41 @@ export async function fetchAllClientsActivity(sheets, clientsList, forceRefresh 
     }),
   ]);
 
+  const isGlobalSystemClientName = (rawName, evObj) => {
+    const lower = String(rawName || "").trim().toLowerCase();
+    if (!lower || lower === "system" || lower === "multi-client" || lower === "unregistered" || lower === "global") {
+      return true;
+    }
+    const cat = String(evObj?.category || "").trim().toUpperCase();
+    return (cat === "AUTH" || cat === "SECURITY" || cat === "PORTAL") && !clientKeyByLower.has(lower);
+  };
+
   const appendCentralEvents = (eventsArr) => {
     for (const ev of eventsArr) {
+      let attachedToTenant = false;
       if (ev?.clientName) {
         const targetKey = clientsData[ev.clientName]
           ? ev.clientName
           : clientKeyByLower.get(String(ev.clientName).trim().toLowerCase());
-        if (targetKey && clientsData[targetKey]) {
+        if (targetKey && targetKey !== "SYSTEM" && clientsData[targetKey]) {
           clientsData[targetKey].events.push(ev);
+          attachedToTenant = true;
         }
+      }
+      if (Array.isArray(ev?.structuredDetails?.assignedClients)) {
+        for (const ac of ev.structuredDetails.assignedClients) {
+          const acKey = clientKeyByLower.get(String(ac || "").trim().toLowerCase());
+          if (acKey && acKey !== "SYSTEM" && clientsData[acKey]) {
+            clientsData[acKey].events.push(ev);
+            attachedToTenant = true;
+          }
+        }
+      }
+      if (allowGlobalCacheWrite && (!attachedToTenant || isGlobalSystemClientName(ev?.clientName, ev))) {
+        if (!clientsData.SYSTEM) {
+          clientsData.SYSTEM = { events: [], totalEvents: 0 };
+        }
+        clientsData.SYSTEM.events.push(ev);
       }
       allEvents.push(ev);
     }
@@ -1543,7 +1573,7 @@ export async function fetchAllClientsActivity(sheets, clientsList, forceRefresh 
     entry.events.sort((a, b) => b.timestampMs - a.timestampMs);
     entry.events = deduplicateEvents(entry.events);
     entry.totalEvents = entry.events.length;
-    if (allowGlobalCacheWrite && !autoLogBatchFailed && redisClient?.isOpen) {
+    if (allowGlobalCacheWrite && cName !== "SYSTEM" && !autoLogBatchFailed && redisClient?.isOpen) {
       const clientCacheKey = `${REDIS_ACTIVITY_PREFIX}client:${cName}:${modeKey}`;
       const clientPayload = {
         clientName: cName,
@@ -1590,7 +1620,7 @@ function sanitizeActivityStructuredObject(obj) {
   }
   const out = {};
   for (const [k, v] of Object.entries(obj)) {
-    if (["cellRef", "sheetRow", "colLetter", "tab", "tabName", "range", "row", "rowNum", "clearedRows", "sheet", "clientSheetId", "masterSheetId"].includes(k)) {
+    if (["cellRef", "sheetRow", "colLetter", "tab", "tabName", "range", "row", "rowNum", "clearedRows", "sheet", "clientSheetId", "masterSheetId", "assignedClients"].includes(k)) {
       continue;
     }
     if (typeof v === "string") {
@@ -1637,7 +1667,9 @@ function sanitizeActivityEventsForUser(events, sessionUser) {
  * API Route Handler for Activity feed
  */
 export async function handleGetActivity(req, res, sheets) {
-  const { clientName, forceRefresh, includeRoutine, clients } = req.body;
+  const { clientName, forceRefresh, includeRoutine, clients, eventType } = req.body;
+  const cleanEventType = String(eventType || "all").trim().toLowerCase() || "all";
+  const sparseCategories = getSparseSupabaseCategoriesForEventType(cleanEventType);
   const acId = getCanonicalAcSheetId();
 
   try {
@@ -1699,12 +1731,19 @@ export async function handleGetActivity(req, res, sheets) {
         if (!sessionUser.isAdmin) {
           return res.status(403).json({ success: false, error: "Access denied to system logs" });
         }
-        const pulseEvents = await fetchPulseActivity(sheets, acId, "SYSTEM");
-        const pmaEvents = await fetchPmaActivity(sheets, acId, "System");
-        const merged = deduplicateEvents([...pulseEvents, ...pmaEvents].sort((a, b) => b.timestampMs - a.timestampMs));
+        const sparseOpts = sparseCategories ? { categories: sparseCategories } : {};
+        const [pulseEvents, pmaEvents] = await Promise.all([
+          fetchPulseActivity(sheets, acId, "SYSTEM", sparseOpts),
+          fetchPmaActivity(sheets, acId, "SYSTEM", sparseOpts),
+        ]);
+        let merged = deduplicateEvents([...pulseEvents, ...pmaEvents].sort((a, b) => b.timestampMs - a.timestampMs));
+        if (cleanEventType !== "all") {
+          merged = merged.filter((ev) => matchesActivityEventType(ev, cleanEventType));
+        }
         return res.status(200).json({
           success: true,
           clientName: "SYSTEM",
+          eventType: cleanEventType,
           data: {
             clientName: "SYSTEM",
             events: merged,
@@ -1733,48 +1772,165 @@ export async function handleGetActivity(req, res, sheets) {
         targetClient = { clientId: req.body?.clientId || "", clientName };
       }
       const data = await fetchClientActivity(sheets, targetClient, !!includeRoutine, !!forceRefresh, acId);
-      const safeData =
-        !sessionUser.isAdmin && data
-          ? {
-            ...data,
-            events: sanitizeActivityEventsForUser(data.events, sessionUser),
-          }
-          : data;
-      return res.status(200).json({ success: true, clientName, data: safeData });
+      let workingEvents = Array.isArray(data?.events) ? [...data.events] : [];
+      if (sparseCategories) {
+        const [sparsePulse, sparsePma] = await Promise.all([
+          fetchPulseActivity(sheets, acId, targetClient.clientName, { categories: sparseCategories }).catch(() => []),
+          fetchPmaActivity(sheets, acId, targetClient.clientName, { categories: sparseCategories }).catch(() => []),
+        ]);
+        const filteredSparsePulse = sparsePulse.filter((ev) => includeRoutine || !ev.isRoutine);
+        workingEvents = deduplicateEvents(
+          [...workingEvents, ...filteredSparsePulse, ...sparsePma].sort((a, b) => b.timestampMs - a.timestampMs)
+        );
+      }
+      if (cleanEventType !== "all") {
+        workingEvents = workingEvents.filter((ev) => matchesActivityEventType(ev, cleanEventType));
+      }
+      const clonedData = data
+        ? { ...data, events: workingEvents, totalEvents: workingEvents.length }
+        : { clientName, events: workingEvents, totalEvents: workingEvents.length, cachedAt: null };
+      const safeData = !sessionUser.isAdmin
+        ? {
+          ...clonedData,
+          events: sanitizeActivityEventsForUser(clonedData.events, sessionUser),
+        }
+        : clonedData;
+      return res.status(200).json({ success: true, clientName, eventType: cleanEventType, data: safeData });
     }
 
     // 2. All Clients View
     if (!sessionUser.isAdmin) {
       clientsList = filterClientsForUser(clientsList, sessionUser);
     }
-    const data = await fetchAllClientsActivity(sheets, clientsList, !!forceRefresh, !!includeRoutine, acId, isGlobalScope);
+    const baseData = await fetchAllClientsActivity(sheets, clientsList, !!forceRefresh, !!includeRoutine, acId, isGlobalScope);
 
-    // Filter aggregated data for non-admins to prevent cache bleeding and spreadsheet term leakage
-    if (!sessionUser.isAdmin && data) {
-      const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
-      if (data.allEvents) {
-        data.allEvents = sanitizeActivityEventsForUser(
-          data.allEvents.filter(e =>
-            assignedList.some(assigned => matchesClientName(assigned, e.clientName))
-          ),
-          sessionUser
-        );
-      }
-      if (data.clients) {
-        data.clients = Object.fromEntries(
-          Object.entries(data.clients)
-            .filter(([k]) => assignedList.some(assigned => matchesClientName(assigned, k)))
-            .map(([k, v]) => [
-              k,
-              v && typeof v === "object"
-                ? { ...v, events: sanitizeActivityEventsForUser(v.events, sessionUser) }
-                : v,
-            ])
-        );
+    // Clone baseData so sparse-category merging and per-user redaction never mutate cached objects
+    const workingClients = {};
+    for (const [k, v] of Object.entries(baseData?.clients || {})) {
+      if (v && typeof v === "object") {
+        const evs = Array.isArray(v.events) ? [...v.events] : [];
+        workingClients[k] = { ...v, events: evs, totalEvents: evs.length };
       }
     }
+    let workingAllEvents = Array.isArray(baseData?.allEvents) ? [...baseData.allEvents] : [];
 
-    return res.status(200).json({ success: true, data });
+    // Supplement sparse categories (e.g. Logins & access) directly from Supabase so older events are never masked by MAX_FETCH_ROWS
+    if (sparseCategories) {
+      const [sparsePulse, sparsePma] = await Promise.all([
+        fetchPulseActivity(sheets, acId, null, { categories: sparseCategories }).catch(() => []),
+        fetchPmaActivity(sheets, acId, null, { categories: sparseCategories }).catch(() => []),
+      ]);
+      const clientKeyLower = new Map(
+        Object.keys(workingClients)
+          .filter((k) => k !== "SYSTEM")
+          .map((k) => [k.toLowerCase(), k])
+      );
+      const supplementEvents = [
+        ...sparsePulse.filter((ev) => includeRoutine || !ev.isRoutine),
+        ...sparsePma,
+      ];
+      const mergedByClient = new Map();
+      const ensureBucket = (key) => {
+        if (!mergedByClient.has(key)) {
+          mergedByClient.set(key, [...(workingClients[key]?.events || [])]);
+        }
+        return mergedByClient.get(key);
+      };
+      for (const ev of supplementEvents) {
+        let attached = false;
+        if (ev?.clientName) {
+          const targetKey = workingClients[ev.clientName]
+            ? ev.clientName
+            : clientKeyLower.get(String(ev.clientName).trim().toLowerCase());
+          if (targetKey && targetKey !== "SYSTEM") {
+            ensureBucket(targetKey).push(ev);
+            attached = true;
+          }
+        }
+        if (Array.isArray(ev?.structuredDetails?.assignedClients)) {
+          for (const ac of ev.structuredDetails.assignedClients) {
+            const acKey = clientKeyLower.get(String(ac || "").trim().toLowerCase());
+            if (acKey && acKey !== "SYSTEM") {
+              ensureBucket(acKey).push(ev);
+              attached = true;
+            }
+          }
+        }
+        if (sessionUser.isAdmin && isGlobalScope) {
+          const lower = String(ev?.clientName || "").trim().toLowerCase();
+          const catUpper = String(ev?.category || "").trim().toUpperCase();
+          const isSys =
+            !attached ||
+            !lower ||
+            lower === "system" ||
+            lower === "multi-client" ||
+            lower === "unregistered" ||
+            lower === "global" ||
+            ((catUpper === "AUTH" || catUpper === "SECURITY" || catUpper === "PORTAL") && !clientKeyLower.has(lower));
+          if (isSys) {
+            ensureBucket("SYSTEM").push(ev);
+          }
+        }
+      }
+      for (const [k, evArr] of mergedByClient.entries()) {
+        const cleanArr = deduplicateEvents(evArr.sort((a, b) => b.timestampMs - a.timestampMs));
+        workingClients[k] = {
+          ...(workingClients[k] || {}),
+          events: cleanArr,
+          totalEvents: cleanArr.length,
+        };
+      }
+      workingAllEvents = deduplicateEvents(
+        [...workingAllEvents, ...supplementEvents].sort((a, b) => b.timestampMs - a.timestampMs)
+      );
+    }
+
+    let responseData = {
+      clients: workingClients,
+      allEvents: workingAllEvents,
+      cachedAt: baseData?.cachedAt || null,
+    };
+
+    // Filter aggregated data for non-admins to prevent SYSTEM leakage, cache bleeding, and spreadsheet term leakage
+    if (!sessionUser.isAdmin) {
+      const assignedList = Array.isArray(sessionUser.assignedClients) ? sessionUser.assignedClients : [];
+      responseData.allEvents = sanitizeActivityEventsForUser(
+        responseData.allEvents.filter((e) => {
+          if (assignedList.some((assigned) => matchesClientName(assigned, e.clientName))) {
+            return true;
+          }
+          return (
+            Array.isArray(e?.structuredDetails?.assignedClients) &&
+            e.structuredDetails.assignedClients.some((ac) =>
+              assignedList.some((assigned) => matchesClientName(assigned, ac))
+            )
+          );
+        }),
+        sessionUser
+      );
+      responseData.clients = Object.fromEntries(
+        Object.entries(responseData.clients)
+          .filter(([k]) => k !== "SYSTEM" && assignedList.some(assigned => matchesClientName(assigned, k)))
+          .map(([k, v]) => [
+            k,
+            v && typeof v === "object"
+              ? { ...v, events: sanitizeActivityEventsForUser(v.events, sessionUser) }
+              : v,
+          ])
+      );
+    }
+
+    if (cleanEventType !== "all") {
+      responseData.allEvents = responseData.allEvents.filter((ev) => matchesActivityEventType(ev, cleanEventType));
+      responseData.clients = Object.fromEntries(
+        Object.entries(responseData.clients).map(([k, v]) => {
+          const evs = (v?.events || []).filter((ev) => matchesActivityEventType(ev, cleanEventType));
+          return [k, { ...v, events: evs, totalEvents: evs.length }];
+        })
+      );
+    }
+
+    return res.status(200).json({ success: true, eventType: cleanEventType, data: responseData });
   } catch (err) {
     console.error("❌ handleGetActivity error:", err);
     return res.status(500).json({ success: false, error: err.message });

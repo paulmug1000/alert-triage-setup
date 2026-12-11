@@ -265,3 +265,101 @@ test("Cat76 Wave5: PMA UI contracts (Budget, Expenses, Retainers, Outgoings), Ru
     assert.match(rSrc, /resolvedUrl\.indexOf\("\?"\)/);
   }
 });
+
+test("Cat76 Step 1: resolveJobCostingScalarSemantic_ preserves non-SQL jc_prop_succ_fee_amt from raw_scalars, _computed, or fallback", async () => {
+  const { computeJobVectors } = await import("../../services/calcEngine/jobVectors.js");
+  const tenantKeyInfo = {
+    fy_start_date: "2026-01-01",
+    standard_charge_out_rate: 2750,
+    contractor_day_rate: 2000,
+  };
+
+  // Case 1: Custom Col U omitted from semantic_formulas, present in raw_scalars["20"] = 668,
+  // with jc_contractor_costs formula referencing @{exp.0.amount} (unresolved in vector pass)
+  const vecFromRawScalar = computeJobVectors({
+    jobs: [
+      {
+        id: "jc-raw-u",
+        tab_type: "confirmed",
+        customer_name: "HAB Law",
+        job_name: "Phase 1",
+        job_type: "Project",
+        start_date: "2026-06-01",
+        end_date: "2026-06-30",
+        revenue: 25000,
+        direct_costs: 23398.75,
+        jc_job_revenue: 25000,
+        jc_contractor_costs: 22730.75,
+        jc_external_costs: 0,
+        jc_prop_succ_fee_pct: 0.1,
+        raw_scalars: { 20: 668, 33: 23398.75 },
+        semantic_formulas: {
+          jc_contractor_costs: "=@{exp.0.amount}+@{exp.1.amount}",
+          direct_costs:
+            '=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt}=0,"",@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt})',
+        },
+      },
+    ],
+    tenantKeyInfo,
+    tabType: "confirmed",
+  });
+  assert.equal(vecFromRawScalar[0].directCosts, 23398.75);
+
+  // Case 2: Value present in semantic_formulas._computed.jc_prop_succ_fee_amt = 295
+  const vecFromComputed = computeJobVectors({
+    jobs: [
+      {
+        id: "jc-comp-u",
+        tab_type: "confirmed",
+        customer_name: "Transform UK",
+        job_name: "Coaching",
+        job_type: "Project",
+        start_date: "2026-01-01",
+        end_date: "2026-03-31",
+        revenue: 5000,
+        direct_costs: 2642.18,
+        jc_job_revenue: 5000,
+        jc_contractor_costs: 2347.18,
+        jc_external_costs: 0,
+        jc_prop_succ_fee_pct: 0.1,
+        semantic_formulas: {
+          _computed: { jc_prop_succ_fee_amt: 295 },
+          jc_contractor_costs: "=@{exp.0.amount}",
+          direct_costs:
+            '=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt}=0,"",@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt})',
+        },
+      },
+    ],
+    tenantKeyInfo,
+    tabType: "confirmed",
+  });
+  assert.equal(vecFromComputed[0].directCosts, 2642.18);
+
+  // Case 3: jc_prop_succ_fee_amt missing from semantic_formulas, _computed, and raw_scalars -> fallback to baseDirectCosts
+  const vecFallback = computeJobVectors({
+    jobs: [
+      {
+        id: "jc-fallback-u",
+        tab_type: "confirmed",
+        customer_name: "Fallback Co",
+        job_name: "Job",
+        job_type: "Project",
+        start_date: "2026-01-01",
+        end_date: "2026-03-31",
+        revenue: 5000,
+        direct_costs: 2642.18,
+        jc_job_revenue: 5000,
+        jc_contractor_costs: 2347.18,
+        jc_external_costs: 0,
+        jc_prop_succ_fee_pct: 0.1,
+        semantic_formulas: {
+          direct_costs:
+            '=if(@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt}=0,"",@{job.jc_contractor_costs}+@{job.jc_external_costs}+@{job.jc_prop_succ_fee_amt})',
+        },
+      },
+    ],
+    tenantKeyInfo,
+    tabType: "confirmed",
+  });
+  assert.equal(vecFallback[0].directCosts, 2642.18);
+});

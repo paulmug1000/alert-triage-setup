@@ -117,7 +117,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                               {isExpanded && job.isVariableRetainerSeries && (
                                 <tr>
                                   <td colSpan={12} style={{ padding: 0, borderBottom: "1px solid #e2e8f0" }}>
-                                    <div style={{ background: "#f8fafc", padding: "18px 24px 22px", borderTop: "1px solid #e2e8f0" }}>
+                                    <div className="jobs-expanded-panel-inner" style={{ background: "#f8fafc", padding: "18px 24px 22px", borderTop: "1px solid #e2e8f0" }}>
                                       <div style={{ background: "#ffffff", borderRadius: "8px", border: "1px solid #e2e8f0", padding: "14px 16px" }}>
                                         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px", marginBottom: "10px", paddingBottom: "8px", borderBottom: "1px solid #f1f5f9" }}>
                                           <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
@@ -271,7 +271,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                           </div>
                                         </div>
 
-                                        <div style={{ overflowX: "auto", maxHeight: "340px", overflowY: "auto" }}>
+                                        <div style={{ overflowX: "auto", WebkitOverflowScrolling: "touch", maxHeight: "340px", overflowY: "auto" }}>
                                           <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px" }}>
                                             <thead>
                                               <tr style={{ borderBottom: "1px solid #e2e8f0", color: "#64748b", textAlign: "left" }}>
@@ -592,6 +592,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                 <tr>
                                   <td colSpan={12} style={{ padding: 0, borderBottom: "1px solid #e2e8f0" }}>
                                     <div
+                                      className="jobs-expanded-panel-inner"
                                       style={{
                                         background: "#f8fafc",
                                         padding: "18px 24px 22px",
@@ -764,7 +765,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                       })()}
 
                                       {/* Sub-grid of cards */}
-                                      <div style={{ display: "grid", gridTemplateColumns: "1.2fr 1.4fr 1.4fr", gap: "16px", marginBottom: "16px" }}>
+                                      <div className="jobs-expanded-subgrid" style={{ display: "grid", gridTemplateColumns: "1.2fr 1.4fr 1.4fr", gap: "16px", marginBottom: "16px" }}>
                                         {/* Card 1: Additional Job Details */}
                                         <div
                                           id={`pma-job-card-${jobKey}-details`}
@@ -780,7 +781,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                             Additional Information
                                           </div>
 
-                                          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
+                                          <div className="jobs-expanded-addl-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "10px" }}>
                                             {/* Date Confirmed / Date Added */}
                                             <div>
                                               <label style={{ display: "block", fontSize: "11px", fontWeight: "600", color: "#64748b", marginBottom: "3px" }}>
@@ -1031,7 +1032,7 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                                     )}
                                                   </div>
                                                   {isRechOpen && (
-                                                    <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "8px" }}>
+                                                    <div style={{ marginTop: "6px", display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
                                                       <label style={{ fontSize: "11px", fontWeight: "600", color: "#64748b", whiteSpace: "nowrap" }}>
                                                         Recharged expenses (excl. VAT)
                                                       </label>
@@ -2241,6 +2242,21 @@ export default function JobsViewExpandedRow({ ctx, row }) {
                                   </td>
                                 </tr>
                               )}
+      <style>{`
+        @media (max-width: 960px) {
+          .jobs-expanded-subgrid {
+            grid-template-columns: 1fr !important;
+          }
+        }
+        @media (max-width: 640px) {
+          .jobs-expanded-panel-inner {
+            padding: 12px !important;
+          }
+          .jobs-expanded-addl-grid {
+            grid-template-columns: 1fr !important;
+          }
+        }
+      `}</style>
     </>
   );
 }

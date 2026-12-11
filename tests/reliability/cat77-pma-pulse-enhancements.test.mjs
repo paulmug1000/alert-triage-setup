@@ -1,0 +1,313 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
+
+resetOfflineHarness();
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+
+const { formatJobEndDateDisplay, sanitizeSpreadsheetTerms } = await import("../../utils/helpers.js");
+const {
+  DeepDiveEngine,
+  extractDirectCostVendorInfo,
+  buildDeepDiveData,
+} = await import("../../services/deepDiveHelper.js");
+const {
+  resolveSpreadsheetKeyAction,
+  findNextGridCoordinate,
+  isPrintableQuickEntryKey,
+} = await import("../../utils/spreadsheetNav.js");
+const { parseBudgetSpreadsheetRows } = await import("../../utils/budgetSpreadsheetImport.js");
+const { buildClearedBudgetRowPatch_ } = await import("../../services/budgetPmaService.js");
+const {
+  classifyActivityEventType,
+  matchesActivityEventType,
+  getSparseSupabaseCategoriesForEventType,
+} = await import("../../utils/activityEventTypes.js");
+const { SYSTEM_VERSION } = await import("../../config/version.js");
+
+test("Phase 3: No-end-date sentinel displays 'No end date' across helpers and DeepDiveEngine", () => {
+  assert.equal(formatJobEndDateDisplay("31-Dec-2050"), "No end date");
+  assert.equal(formatJobEndDateDisplay("31-Dec-50"), "No end date");
+  assert.equal(formatJobEndDateDisplay("2050-12-31"), "No end date");
+  assert.equal(formatJobEndDateDisplay("31/12/2050"), "No end date");
+  assert.equal(formatJobEndDateDisplay("15-Nov-2026"), "15-Nov-2026");
+
+  assert.equal(DeepDiveEngine.formatShortDate("31-Dec-2050"), "No end date");
+  assert.equal(DeepDiveEngine.formatShortDate("2050-12-31"), "No end date");
+  assert.equal(DeepDiveEngine.formatShortDate("2026-07-05"), "5-Jul-26");
+
+  const retainerJobs = [
+    {
+      id: 1,
+      type: "confirmed",
+      projectRetainer: "Retainer",
+      client: "Acme Ltd",
+      jobName: "Ongoing Advisory",
+      revenue: 2500,
+      directCosts: 0,
+      startDate: "2025-01-01",
+      endDate: "31-Dec-2050",
+    },
+  ];
+  const monthItems = DeepDiveEngine.getJobsForMonth(retainerJobs, new Date(2026, 3, 1), "confRev");
+  assert.equal(monthItems.length, 1);
+  assert.equal(monthItems[0].endStr, "No end date");
+  assert.ok(monthItems[0].detail.includes("to No end date"));
+});
+
+test("Phase 4: Direct costs display vendor name primarily with job secondary and exact TBC fallbacks", () => {
+  const withVendor = extractDirectCostVendorInfo({
+    vendor: "Studio Pixel",
+    desc: "Studio Pixel (Motion graphics)",
+    costType: "contractor",
+  });
+  assert.equal(withVendor.vendor, "Studio Pixel");
+  assert.equal(withVendor.hasVendor, true);
+  assert.equal(withVendor.isVendorTbc, false);
+  assert.equal(withVendor.billDesc, "Motion graphics");
+
+  const inferredFromDesc = extractDirectCostVendorInfo({
+    desc: "Alex Rivera (Design sprint)",
+  });
+  assert.equal(inferredFromDesc.vendor, "Alex Rivera");
+  assert.equal(inferredFromDesc.hasVendor, true);
+  assert.equal(inferredFromDesc.isVendorTbc, false);
+
+  const placeholderContractor = extractDirectCostVendorInfo({
+    desc: "Placeholder entry",
+    costType: "contractor",
+  });
+  assert.equal(placeholderContractor.vendor, "Contractor TBC");
+  assert.equal(placeholderContractor.hasVendor, false);
+  assert.equal(placeholderContractor.isVendorTbc, true);
+
+  const placeholderPassThrough = extractDirectCostVendorInfo(
+    { desc: "Direct cost (Month 1)", costType: "pass_through" },
+    true
+  );
+  assert.equal(placeholderPassThrough.vendor, "Pass-through vendor TBC");
+  assert.equal(placeholderPassThrough.hasVendor, false);
+  assert.equal(placeholderPassThrough.isVendorTbc, true);
+
+  const keyData = {
+    vatRate: 20,
+    directCostsMode: "Contractors",
+    jobs: {
+      confirmed: [
+        {
+          id: 10,
+          type: "confirmed",
+          client: "Natasha's Foundation",
+          jobName: "Thinkery Case Studies",
+          revenue: 5000,
+          directCosts: 1500,
+          startDate: "2026-04-01",
+          endDate: "2026-04-30",
+          directExpenses: [
+            {
+              vendor: "Freelance Lab",
+              desc: "Freelance Lab (Video edit)",
+              amount: 1000,
+              month: "2026-04-01",
+              costType: "contractor",
+            },
+            {
+              desc: "Placeholder",
+              amount: 500,
+              month: "2026-04-01",
+              costType: "contractor",
+            },
+          ],
+        },
+      ],
+      pipeline: [],
+    },
+    salaries: [],
+    employees: [],
+    contractors: [],
+    expenses: [],
+    outgoings: { headers: [], rows: [], contractors: [], dividends: [] },
+    outgoingsMeta: { mode: "Cost", directCostsMode: "Contractors" },
+  };
+
+  const dd = buildDeepDiveData({
+    ddType: "staffDel",
+    periodLabel: "Apr-26",
+    monthIndex: 0,
+    cellValue: 1500,
+    yearIndex: 1,
+    targetDate: new Date(2026, 3, 1),
+    keyData,
+  });
+
+  const dcSection = (dd.sections || []).find((s) =>
+    (s.items || []).some((it) => it.isJobDirectCost)
+  );
+  assert.ok(dcSection, "Expected Direct Costs / Contractors section in staffDel breakdown");
+  const vendors = (dcSection.items || []).map((i) => i.vendor);
+  assert.ok(vendors.includes("Freelance Lab"));
+  assert.ok(vendors.includes("Contractor TBC"));
+  const labItem = dcSection.items.find((i) => i.vendor === "Freelance Lab");
+  assert.equal(labItem.client, "Natasha's Foundation");
+  assert.equal(labItem.jobName, "Thinkery Case Studies");
+  assert.equal(labItem.name, "Freelance Lab");
+});
+
+test("Phase 7: Spreadsheet keyboard navigation commits and moves correctly across grid coordinates", () => {
+  const makeEvent = (key, extras = {}) => ({
+    key,
+    shiftKey: Boolean(extras.shiftKey),
+    ctrlKey: Boolean(extras.ctrlKey),
+    metaKey: Boolean(extras.metaKey),
+    altKey: Boolean(extras.altKey),
+    isComposing: false,
+    target: {
+      tagName: extras.tagName || "INPUT",
+      type: extras.inputType || "text",
+      value: extras.value ?? "1200",
+      selectionStart: extras.selectionStart ?? 0,
+      selectionEnd: extras.selectionEnd ?? 4,
+    },
+  });
+
+  assert.deepEqual(resolveSpreadsheetKeyAction(makeEvent("Tab")), {
+    action: "move",
+    dir: "right",
+    shouldCommit: true,
+  });
+  assert.deepEqual(resolveSpreadsheetKeyAction(makeEvent("Tab", { shiftKey: true })), {
+    action: "move",
+    dir: "left",
+    shouldCommit: true,
+  });
+  assert.deepEqual(resolveSpreadsheetKeyAction(makeEvent("Enter")), {
+    action: "move",
+    dir: "down",
+    shouldCommit: true,
+  });
+  assert.deepEqual(resolveSpreadsheetKeyAction(makeEvent("Enter", { shiftKey: true })), {
+    action: "move",
+    dir: "up",
+    shouldCommit: true,
+  });
+  assert.deepEqual(resolveSpreadsheetKeyAction(makeEvent("Escape")), { action: "cancel" });
+
+  // ArrowRight with full text selection commits & navigates right
+  assert.deepEqual(resolveSpreadsheetKeyAction(makeEvent("ArrowRight")), {
+    action: "move",
+    dir: "right",
+    shouldCommit: true,
+  });
+  // ArrowRight inside mid-string edit does not hijack cursor movement unless quickEntryMode=true
+  assert.equal(
+    resolveSpreadsheetKeyAction(makeEvent("ArrowRight", { selectionStart: 2, selectionEnd: 2 })),
+    null
+  );
+  assert.deepEqual(
+    resolveSpreadsheetKeyAction(makeEvent("ArrowRight", { selectionStart: 2, selectionEnd: 2 }), {
+      quickEntryMode: true,
+    }),
+    { action: "move", dir: "right", shouldCommit: true }
+  );
+
+  // Grid navigation skips missing/gapped coordinates cleanly
+  const editableSet = new Set(["1:0", "1:2", "2:0", "2:1"]);
+  const isEditable = (r, c) => editableSet.has(`${r}:${c}`);
+  assert.deepEqual(
+    findNextGridCoordinate({ row: 1, col: 0, rowCount: 3, colCount: 3, dir: "right", isEditable }),
+    { row: 1, col: 2 }
+  );
+  assert.deepEqual(
+    findNextGridCoordinate({ row: 1, col: 0, rowCount: 3, colCount: 3, dir: "down", isEditable }),
+    { row: 2, col: 0 }
+  );
+  assert.deepEqual(
+    findNextGridCoordinate({ row: 2, col: 1, rowCount: 3, colCount: 3, dir: "left", isEditable }),
+    { row: 2, col: 0 }
+  );
+  assert.deepEqual(
+    findNextGridCoordinate({ row: 2, col: 0, rowCount: 3, colCount: 3, dir: "up", isEditable }),
+    { row: 1, col: 0 }
+  );
+
+  assert.equal(isPrintableQuickEntryKey({ key: "5", ctrlKey: false, metaKey: false, altKey: false }), true);
+  assert.equal(isPrintableQuickEntryKey({ key: "Tab", ctrlKey: false, metaKey: false, altKey: false }), false);
+  assert.equal(isPrintableQuickEntryKey({ key: "c", ctrlKey: true, metaKey: false, altKey: false }), false);
+});
+
+test("Phase 8: Budget spreadsheet parser & row clearing patch keep fixed sheet_row_num coordinates", () => {
+  const fyMonths = [
+    "Apr-26", "May-26", "Jun-26", "Jul-26", "Aug-26", "Sep-26",
+    "Oct-26", "Nov-26", "Dec-26", "Jan-27", "Feb-27", "Mar-27",
+  ];
+  const rows = [
+    ["Budget FY 2026/27"],
+    ["Item", "Section", "Delivery %", ...fyMonths],
+    ["Revenue", "Overview — revenue", "", 10000, 11000, 12000, 12000, 12000, 12000, 13000, 13000, 13000, 14000, 14000, 15000],
+    ["Jane Doe (Delivery)", "Contractor", "85%", 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000],
+    ["Software licences", "Other expense", "", "£450.50", 450.5, 450.5, 450.5, 450.5, 450.5, 450.5, 450.5, 450.5, 450.5, 450.5, 450.5],
+    ["Total expenses", "", "", 450.5, 450.5, 450.5],
+    ["Jane Smith (Salary)", "Salary", "", 3000, 3000, 3000],
+  ];
+
+  const parsed = parseBudgetSpreadsheetRows(rows, { fyMonthLabels: fyMonths });
+  assert.equal(parsed.matchedMonths.length, 12);
+  const itemsByName = new Map(parsed.items.map((it) => [it.name, it]));
+  assert.equal(itemsByName.get("Revenue")?.section, "overview_revenue");
+  assert.equal(itemsByName.get("Revenue")?.months[0], 10000);
+  assert.equal(itemsByName.get("Jane Doe (Delivery)")?.section, "contractor");
+  assert.equal(itemsByName.get("Jane Doe (Delivery)")?.deliveryPct, 85);
+  assert.equal(itemsByName.get("Software licences")?.section, "expense");
+  assert.equal(itemsByName.get("Software licences")?.months[0], 450.5);
+  // Summary total rows ignored & salary rows skipped with explanatory warning
+  assert.equal(itemsByName.has("Total expenses"), false);
+  assert.equal(itemsByName.has("Jane Smith (Salary)"), false);
+  assert.ok(parsed.warnings.some((w) => /Skipped 1 salary row/i.test(w)));
+
+  // Row clearing patch preserves row coordinates (never shifts sibling sheet_row_num)
+  const expPatch = buildClearedBudgetRowPatch_(163, "expense");
+  assert.equal(expPatch.sheet_row_num, 163);
+  assert.equal(expPatch.sort_order, 163);
+  assert.equal(expPatch.section, "expense");
+  assert.equal(expPatch.name, "");
+  assert.deepEqual(expPatch.monthly_values, {});
+});
+
+test("Phase 10: Activity event-type classifier and sparse Supabase categories cover Logins & access", () => {
+  const pulseLogin = { category: "AUTH", action: "LOGIN_SUCCESS", summary: "User logged in via OTP" };
+  const pmaUserCrud = { category: "SECURITY", action: "USER_CREATED", summary: "Created portal user" };
+  const crmSync = { category: "CRM", action: "CRM_SYNC", summary: "Updated 2 pipeline jobs" };
+  const salaryEdit = { category: "SALARIES", action: "COPY_SALARY_MONTH", summary: "Copied Apr-26 salaries to May-26" };
+
+  assert.equal(classifyActivityEventType(pulseLogin), "logins");
+  assert.equal(classifyActivityEventType(pmaUserCrud), "logins");
+  assert.equal(classifyActivityEventType(crmSync), "crm");
+  assert.equal(classifyActivityEventType(salaryEdit), "salaries");
+
+  assert.equal(matchesActivityEventType(pulseLogin, "logins"), true);
+  assert.equal(matchesActivityEventType(crmSync, "logins"), false);
+  assert.equal(matchesActivityEventType(crmSync, "all"), true);
+
+  const loginCats = getSparseSupabaseCategoriesForEventType("logins");
+  assert.ok(Array.isArray(loginCats));
+  assert.ok(loginCats.includes("AUTH"));
+  assert.ok(loginCats.includes("PORTAL"));
+  assert.ok(loginCats.includes("SECURITY"));
+  assert.equal(getSparseSupabaseCategoriesForEventType("all"), null);
+});
+
+test("Phase 11 & Rule 7/13: Version bumped cleanly and EoM sub-tabs shown in manage-as mode", () => {
+  assert.equal(SYSTEM_VERSION, "2.666");
+
+  // Verify ToolsView no longer hides .eom-subview-tabs behind {!managedClient && (
+  const toolsSrc = fs.readFileSync(path.join(ROOT, "components/ToolsView.jsx"), "utf8");
+  assert.ok(toolsSrc.includes('className="eom-subview-tabs"'));
+  assert.equal(toolsSrc.includes("{!managedClient && (\n            <div className=\"eom-subview-tabs\""), false);
+
+  // Verify sanitizeSpreadsheetTerms handles non-admin messaging cleanly
+  assert.equal(sanitizeSpreadsheetTerms("Master sheet synced for Row 14").toLowerCase().includes("master sheet"), false);
+});

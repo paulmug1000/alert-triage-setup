@@ -90,13 +90,16 @@ export async function logPulseActivity(_sheets, {
 /**
  * Fetch and parse Pulse Activity logs from Supabase activity_logs
  */
-export async function fetchPulseActivity(_sheets, _automationCommanderSheetId = DEFAULT_AC_SHEET_ID, targetClientName = null) {
+export async function fetchPulseActivity(_sheets, _automationCommanderSheetId = DEFAULT_AC_SHEET_ID, targetClientName = null, options = {}) {
   if (await isSupabaseControlPlaneActive()) {
     try {
       const sb = getSupabaseAdmin();
       const thirtyDaysAgo = new Date(Date.now() - 30 * 86400000).toISOString();
       const PAGE_SIZE = 1000;
       const MAX_FETCH_ROWS = 5000;
+      const categories = Array.isArray(options?.categories) && options.categories.length > 0
+        ? options.categories.map((c) => String(c || "").trim()).filter(Boolean)
+        : null;
       const rows = [];
       let fetchError = null;
       for (let from = 0; from < MAX_FETCH_ROWS; from += PAGE_SIZE) {
@@ -108,8 +111,16 @@ export async function fetchPulseActivity(_sheets, _automationCommanderSheetId = 
           .order("logged_at", { ascending: false })
           .order("id", { ascending: false })
           .range(from, from + PAGE_SIZE - 1);
-        if (targetClientName && targetClientName !== "ALL" && targetClientName !== "SYSTEM") {
-          query = query.ilike("client_name", escapeIlikeExact(targetClientName));
+        if (categories) {
+          query = query.in("category", categories);
+        }
+        if (targetClientName && targetClientName !== "ALL") {
+          if (String(targetClientName).trim().toUpperCase() === "SYSTEM") {
+            query = query.or('client_name.ilike."System",client_name.ilike."Multi-Client",client_name.ilike."Unregistered",client_name.ilike."Global",client_name.eq.,client_name.is.null');
+          } else {
+            const quotedExact = `"${String(escapeIlikeExact(targetClientName)).replace(/"/g, '\\"')}"`;
+            query = query.or(`client_name.ilike.${quotedExact},client_name.ilike."Multi-Client"`);
+          }
         }
         const { data: pageRows, error } = await query;
         if (error) {
@@ -132,8 +143,16 @@ export async function fetchPulseActivity(_sheets, _automationCommanderSheetId = 
           const rawDetails = JSON.stringify(structuredDetails);
 
           if (targetClientName && targetClientName !== "ALL") {
-            if (targetClientName === "SYSTEM") {
-              const isSystem = client === "System" || client === "Multi-Client" || client === "Unregistered" || category === "AUTH";
+            if (String(targetClientName).trim().toUpperCase() === "SYSTEM") {
+              const isSystem =
+                !client ||
+                client === "System" ||
+                client === "Multi-Client" ||
+                client === "Unregistered" ||
+                client === "Global" ||
+                category === "AUTH" ||
+                category === "SECURITY" ||
+                category === "PORTAL";
               if (!isSystem) return;
             } else {
               let matches = client && client.toLowerCase() === targetClientName.toLowerCase();

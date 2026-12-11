@@ -8,6 +8,7 @@ import {
   roundToNearest10,
   roundToNearest50,
 } from "../../utils/starterPlCalc";
+import { handleAlwaysRenderedGridKeyDown } from "../../utils/spreadsheetNav";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -1425,11 +1426,15 @@ export default function StarterPlModal({
                         </tr>
                       </thead>
                       <tbody>
-                        {displayedSalaryRows.map((emp) => (
+                        {displayedSalaryRows.map((emp, eIdx) => (
                           <tr key={emp.id} style={{ borderBottom: "1px solid #F1F5F9" }}>
                             <td style={{ padding: "6px 10px" }}>
                               <input
                                 type="text"
+                                data-grid-id="starter-emp"
+                                data-grid-row={eIdx}
+                                data-grid-col={0}
+                                onKeyDown={(e) => handleAlwaysRenderedGridKeyDown(e, { row: eIdx, col: 0, rowCount: displayedSalaryRows.length, colCount: 7, gridId: "starter-emp" })}
                                 value={emp.name || ""}
                                 disabled={combineSalariesAsSingleRow}
                                 onChange={(e) =>
@@ -1443,6 +1448,10 @@ export default function StarterPlModal({
                             <td style={{ padding: "6px 10px" }}>
                               <input
                                 type="text"
+                                data-grid-id="starter-emp"
+                                data-grid-row={eIdx}
+                                data-grid-col={1}
+                                onKeyDown={(e) => handleAlwaysRenderedGridKeyDown(e, { row: eIdx, col: 1, rowCount: displayedSalaryRows.length, colCount: 7, gridId: "starter-emp" })}
                                 value={emp.role || ""}
                                 disabled={combineSalariesAsSingleRow}
                                 onChange={(e) =>
@@ -1456,6 +1465,10 @@ export default function StarterPlModal({
                             <td style={{ padding: "6px 10px", textAlign: "right" }}>
                               <input
                                 type="number"
+                                data-grid-id="starter-emp"
+                                data-grid-row={eIdx}
+                                data-grid-col={2}
+                                onKeyDown={(e) => handleAlwaysRenderedGridKeyDown(e, { row: eIdx, col: 2, rowCount: displayedSalaryRows.length, colCount: 7, gridId: "starter-emp" })}
                                 value={emp.fteSalary ?? 0}
                                 disabled={combineSalariesAsSingleRow}
                                 onChange={(e) =>
@@ -1471,6 +1484,10 @@ export default function StarterPlModal({
                             <td style={{ padding: "6px 8px", textAlign: "right" }}>
                               <input
                                 type="number"
+                                data-grid-id="starter-emp"
+                                data-grid-row={eIdx}
+                                data-grid-col={3}
+                                onKeyDown={(e) => handleAlwaysRenderedGridKeyDown(e, { row: eIdx, col: 3, rowCount: displayedSalaryRows.length, colCount: 7, gridId: "starter-emp" })}
                                 step="0.1"
                                 min="0.1"
                                 max="1"
@@ -1489,6 +1506,10 @@ export default function StarterPlModal({
                             <td style={{ padding: "6px 10px" }}>
                               <input
                                 type="text"
+                                data-grid-id="starter-emp"
+                                data-grid-row={eIdx}
+                                data-grid-col={4}
+                                onKeyDown={(e) => handleAlwaysRenderedGridKeyDown(e, { row: eIdx, col: 4, rowCount: displayedSalaryRows.length, colCount: 7, gridId: "starter-emp" })}
                                 value={emp.startDate || ""}
                                 disabled={combineSalariesAsSingleRow}
                                 onChange={(e) =>
@@ -1502,6 +1523,10 @@ export default function StarterPlModal({
                             <td style={{ padding: "6px 10px" }}>
                               <input
                                 type="text"
+                                data-grid-id="starter-emp"
+                                data-grid-row={eIdx}
+                                data-grid-col={5}
+                                onKeyDown={(e) => handleAlwaysRenderedGridKeyDown(e, { row: eIdx, col: 5, rowCount: displayedSalaryRows.length, colCount: 7, gridId: "starter-emp" })}
                                 placeholder="Ongoing"
                                 value={emp.endDate || ""}
                                 disabled={combineSalariesAsSingleRow}
@@ -1516,6 +1541,10 @@ export default function StarterPlModal({
                             <td style={{ padding: "6px 8px", textAlign: "right" }}>
                               <input
                                 type="number"
+                                data-grid-id="starter-emp"
+                                data-grid-row={eIdx}
+                                data-grid-col={6}
+                                onKeyDown={(e) => handleAlwaysRenderedGridKeyDown(e, { row: eIdx, col: 6, rowCount: displayedSalaryRows.length, colCount: 7, gridId: "starter-emp" })}
                                 min="0"
                                 max="100"
                                 value={emp.deliveryPct ?? 0}
@@ -1812,7 +1841,7 @@ export default function StarterPlModal({
                             </td>
                           </tr>
                         ) : (
-                          contractors.map((con) => (
+                          contractors.map((con, conIdx) => (
                             <tr key={con.id} style={{ borderBottom: "1px solid #E2E8F0", verticalAlign: "top" }}>
                               <td
                                 style={{
@@ -2064,6 +2093,10 @@ export default function StarterPlModal({
                                   <input
                                     type="number"
                                     step="10"
+                                    data-grid-id="starter-con"
+                                    data-grid-row={conIdx}
+                                    data-grid-col={fIdx}
+                                    onKeyDown={(e) => handleAlwaysRenderedGridKeyDown(e, { row: conIdx, col: fIdx, rowCount: contractors.length, colCount: futureMonths.length, gridId: "starter-con" })}
                                     value={con.forecastByMonth?.[fm.monthKey] ?? 0}
                                     onChange={(e) => {
                                       const v = parseNumericInput(e.target.value);
@@ -2272,10 +2305,14 @@ export default function StarterPlModal({
                           <td style={{ padding: "8px 10px", fontWeight: 700, position: "sticky", left: 0, backgroundColor: "#FFFFFF", zIndex: 1 }}>
                             Dividends in lieu of salary
                           </td>
-                          {checkedMonths.map((cm) => (
+                          {checkedMonths.map((cm, cmIdx) => (
                             <td key={cm.monthKey} style={{ padding: "6px", textAlign: "right" }}>
                               <input
                                 type="number"
+                                data-grid-id="starter-div"
+                                data-grid-row={0}
+                                data-grid-col={cmIdx}
+                                onKeyDown={(e) => handleAlwaysRenderedGridKeyDown(e, { row: 0, col: cmIdx, rowCount: 1, colCount: checkedMonths.length + futureMonths.length, gridId: "starter-div" })}
                                 value={divMonthlyByKey[cm.monthKey] ?? 0}
                                 onChange={(e) => {
                                   const v = parseNumericInput(e.target.value);
@@ -2297,6 +2334,10 @@ export default function StarterPlModal({
                             >
                               <input
                                 type="number"
+                                data-grid-id="starter-div"
+                                data-grid-row={0}
+                                data-grid-col={checkedMonths.length + fIdx}
+                                onKeyDown={(e) => handleAlwaysRenderedGridKeyDown(e, { row: 0, col: checkedMonths.length + fIdx, rowCount: 1, colCount: checkedMonths.length + futureMonths.length, gridId: "starter-div" })}
                                 value={divMonthlyByKey[fm.monthKey] ?? 0}
                                 onChange={(e) => {
                                   const v = parseNumericInput(e.target.value);

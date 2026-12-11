@@ -103,6 +103,7 @@ export function useActivity(allOutgoingsClients) {
 
   const [selectedClient, setSelectedClient] = useState("ALL");
   const [includeRoutine, setIncludeRoutine] = useState(false);
+  const [selectedEventType, setSelectedEventType] = useState("all");
   const [isLoading, setIsLoading] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -115,12 +116,15 @@ export function useActivity(allOutgoingsClients) {
   selectedClientRef.current = selectedClient;
   const includeRoutineRef = useRef(includeRoutine);
   includeRoutineRef.current = includeRoutine;
+  const selectedEventTypeRef = useRef(selectedEventType);
+  selectedEventTypeRef.current = selectedEventType;
   const allOutgoingsClientsRef = useRef(allOutgoingsClients);
   allOutgoingsClientsRef.current = allOutgoingsClients;
   const latestActivityReqIdRef = useRef(0);
 
-  // 2. Load cached data from localStorage when client or routine filter changes
+  // 2. Load cached data from localStorage when client or routine filter changes (only when unfiltered)
   useEffect(() => {
+    if (selectedEventTypeRef.current && selectedEventTypeRef.current !== "all") return;
     try {
       const storageKey = `${STORAGE_KEY_PREFIX}${selectedClient}:${includeRoutine ? "routine" : "normal"}`;
       const saved = localStorage.getItem(storageKey);
@@ -157,11 +161,14 @@ export function useActivity(allOutgoingsClients) {
 
       const targetClient = options.clientName !== undefined ? options.clientName : currentSelectedClient;
       const targetRoutine = options.includeRoutine !== undefined ? options.includeRoutine : currentIncludeRoutine;
+      const targetEventType = String(
+        options.eventType !== undefined ? options.eventType : selectedEventTypeRef.current || "all"
+      ).trim().toLowerCase() || "all";
       const isForce = !!options.forceRefresh;
 
       try {
         const hasExisting = (currentData?.allEvents?.length > 0) || (Object.keys(currentData?.clients || {}).length > 0);
-        if (isForce) {
+        if (isForce || (hasExisting && targetEventType !== "all")) {
           setIsRefreshing(true);
         } else if (!hasExisting) {
           setIsLoading(true);
@@ -173,6 +180,7 @@ export function useActivity(allOutgoingsClients) {
           action: "get_activity",
           clientName: targetClient,
           includeRoutine: targetRoutine,
+          eventType: targetEventType,
           forceRefresh: isForce,
           clients: (currentClients || []).map(c => ({
             ...(c.clientId ? { clientId: c.clientId } : {}),
@@ -216,15 +224,17 @@ export function useActivity(allOutgoingsClients) {
         }
 
 
-        // Save compact snapshot to persistent localStorage for 0ms load next time
-        try {
-          if (updatedData) {
-            const storageKey = `${STORAGE_KEY_PREFIX}${targetClient}:${targetRoutine ? "routine" : "normal"}`;
-            const compactSnapshot = prepareCompactActivitySnapshot(updatedData, targetClient);
-            localStorage.setItem(storageKey, JSON.stringify(compactSnapshot));
+        // Save compact snapshot to persistent localStorage ONLY for unfiltered ("all") views
+        if (targetEventType === "all") {
+          try {
+            if (updatedData) {
+              const storageKey = `${STORAGE_KEY_PREFIX}${targetClient}:${targetRoutine ? "routine" : "normal"}`;
+              const compactSnapshot = prepareCompactActivitySnapshot(updatedData, targetClient);
+              localStorage.setItem(storageKey, JSON.stringify(compactSnapshot));
+            }
+          } catch {
+            // Local storage quota or unavailable fallback
           }
-        } catch {
-          // Local storage quota or unavailable fallback
         }
 
         return updatedData;
@@ -248,6 +258,8 @@ export function useActivity(allOutgoingsClients) {
     setSelectedClient,
     includeRoutine,
     setIncludeRoutine,
+    selectedEventType,
+    setSelectedEventType,
     isLoading,
     isRefreshing,
     error,

@@ -105,13 +105,16 @@ export async function logPmaActivity(sheetsOrOptions, maybeOptions = {}) {
 /**
  * Fetch and parse PMA Activity logs from Automation Commander
  */
-export async function fetchPmaActivity(_sheets, _automationCommanderSheetId = DEFAULT_AC_SHEET_ID, targetClientName = null) {
+export async function fetchPmaActivity(_sheets, _automationCommanderSheetId = DEFAULT_AC_SHEET_ID, targetClientName = null, options = {}) {
   if (await isSupabaseControlPlaneActive()) {
     try {
       const sb = getSupabaseAdmin();
       const thirtyDaysAgo = new Date(Date.now() - 30 * 86400000).toISOString();
       const PAGE_SIZE = 1000;
       const MAX_FETCH_ROWS = 5000;
+      const categories = Array.isArray(options?.categories) && options.categories.length > 0
+        ? options.categories.map((c) => String(c || "").trim()).filter(Boolean)
+        : null;
       const rows = [];
       let fetchError = null;
       for (let from = 0; from < MAX_FETCH_ROWS; from += PAGE_SIZE) {
@@ -123,8 +126,15 @@ export async function fetchPmaActivity(_sheets, _automationCommanderSheetId = DE
           .order("logged_at", { ascending: false })
           .order("id", { ascending: false })
           .range(from, from + PAGE_SIZE - 1);
+        if (categories) {
+          query = query.in("category", categories);
+        }
         if (targetClientName && targetClientName !== "ALL") {
-          query = query.ilike("client_name", escapeIlikeExact(targetClientName));
+          if (String(targetClientName).trim().toUpperCase() === "SYSTEM") {
+            query = query.or('client_name.ilike."System",client_name.ilike."Multi-Client",client_name.ilike."Unregistered",client_name.ilike."Global",client_name.eq.,client_name.is.null');
+          } else {
+            query = query.ilike("client_name", escapeIlikeExact(targetClientName));
+          }
         }
         const { data: pageRows, error } = await query;
         if (error) {

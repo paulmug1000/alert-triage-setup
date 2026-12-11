@@ -158,13 +158,20 @@ export default function ToolsView({
     eomClientTasks
   } = useEoM(sessionId);
 
+  const prevManagedClientNameRef = useRef(managedClient?.clientName || null);
+
   useEffect(() => {
-    if (managedClient?.clientName) {
-      setEomDetailClient(managedClient.clientName);
-      setEomSubView("overview");
-      setEomPushOutgoingsClient(managedClient.clientName);
-      setEomCashflowReconClient(managedClient.clientName);
-      setEomRevenueCheckClient(managedClient.clientName);
+    const nextName = managedClient?.clientName || null;
+    const prevName = prevManagedClientNameRef.current;
+    prevManagedClientNameRef.current = nextName;
+    if (nextName) {
+      setEomDetailClient(nextName);
+      if (prevName !== null && prevName !== nextName) {
+        setEomSubView("overview");
+      }
+      setEomPushOutgoingsClient(nextName);
+      setEomCashflowReconClient(nextName);
+      setEomRevenueCheckClient(nextName);
     } else {
       setEomDetailClient(null);
     }
@@ -464,8 +471,13 @@ export default function ToolsView({
     const cashLinkedClientNames = new Set(
       (eomAllTasks || []).filter(t => t.active && t.linkedFunction === "cash_balance").map(t => t.clientName)
     );
-    return (allOutgoingsClients || []).filter(c => !excludedNames.has(c.clientName) && cashLinkedClientNames.has(c.clientName));
-  }, [allOutgoingsClients, eomClientSettings, eomAllTasks]);
+    const managedLower = String(managedClient?.clientName || "").trim().toLowerCase();
+    return (allOutgoingsClients || []).filter(c => {
+      if (excludedNames.has(c.clientName) || !cashLinkedClientNames.has(c.clientName)) return false;
+      if (managedLower && String(c.clientName || "").trim().toLowerCase() !== managedLower) return false;
+      return true;
+    });
+  }, [allOutgoingsClients, eomClientSettings, eomAllTasks, managedClient]);
 
   // --- EOM HANDLERS ---
   const handleEomToggleClientExcluded = (clientName, excluded) => {
@@ -1508,55 +1520,56 @@ export default function ToolsView({
         </div>
       </div>
 
-      {!managedClient && (
-        <div className="eom-subview-tabs">
-          {[
-            ["overview", "Overview"],
-            ["payroll", "Payroll import"],
-            ...(isAdmin ? [["time", "Time import"]] : []),
-            ["cash", "Cash balances"],
-            ["cashflow_recon", "Cashflow recon"],
-            ["push_outgoings", "Push outgoings"],
-            ["revenue_check", "Revenue check"],
-            ...(isAdmin ? [["reporting", "Reporting"]] : [])
-          ].map(([key, label]) => {
-            const clientQuery = managedClient?.clientName ? `&client=${encodeURIComponent(managedClient.clientName)}` : "";
-            const href = key === "overview" ? `/pma?nav=tools${clientQuery}` : `/pma?nav=tools&subview=${key}${clientQuery}`;
-            return (
-              <a
-                key={key}
-                href={href}
-                onClick={(e) => {
-                  if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
-                    e.preventDefault();
-                    if (key === "time") {
-                      openTimeImportDefault();
-                    } else {
-                      setEomSubView(key);
+      <div className="eom-subview-tabs">
+        {[
+          ["overview", "Overview"],
+          ["payroll", "Payroll import"],
+          ...(isAdmin ? [["time", "Time import"]] : []),
+          ["cash", "Cash balances"],
+          ["cashflow_recon", "Cashflow recon"],
+          ["push_outgoings", "Push outgoings"],
+          ["revenue_check", "Revenue check"],
+          ...(isAdmin ? [["reporting", "Reporting"]] : [])
+        ].map(([key, label]) => {
+          const clientQuery = managedClient?.clientName ? `&client=${encodeURIComponent(managedClient.clientName)}` : "";
+          const href = key === "overview" ? `/pma?nav=tools${clientQuery}` : `/pma?nav=tools&subview=${key}${clientQuery}`;
+          return (
+            <a
+              key={key}
+              href={href}
+              onClick={(e) => {
+                if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey && e.button === 0) {
+                  e.preventDefault();
+                  if (key === "time") {
+                    openTimeImportDefault();
+                  } else {
+                    if (key === "overview" && managedClient?.clientName) {
+                      setEomDetailClient(managedClient.clientName);
                     }
+                    setEomSubView(key);
                   }
-                }}
-                style={{
-                  padding: "8px 16px",
-                  background: "none",
-                  border: "none",
-                  borderBottom: eomSubView === key ? "2px solid #0066cc" : "2px solid transparent",
-                  color: eomSubView === key ? "#0066cc" : "#666",
-                  fontWeight: eomSubView === key ? "600" : "400",
-                  fontSize: "13px",
-                  cursor: "pointer",
-                  flexShrink: 0,
-                  textDecoration: "none",
-                  display: "inline-block",
-                  boxSizing: "border-box"
-                }}
-              >
-                {label}
-              </a>
-            );
-          })}
-        </div>
-      )}
+                }
+              }}
+              style={{
+                padding: "8px 16px",
+                background: "none",
+                border: "none",
+                borderBottom: eomSubView === key ? "2px solid #0066cc" : "2px solid transparent",
+                color: eomSubView === key ? "#0066cc" : "#666",
+                fontWeight: eomSubView === key ? "600" : "400",
+                fontSize: "13px",
+                cursor: "pointer",
+                flexShrink: 0,
+                textDecoration: "none",
+                display: "inline-block",
+                boxSizing: "border-box"
+              }}
+            >
+              {label}
+            </a>
+          );
+        })}
+      </div>
 
       {eomSubView === "overview" && !eomDetailClient && (!isAdmin || (!eomShowTemplateManager && !eomShowExcludedManager && !eomShowDefaultTasksManager)) && (() => {
         const [y, m] = eomMonthKey.split("-").map(Number);

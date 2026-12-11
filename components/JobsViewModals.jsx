@@ -221,7 +221,7 @@ export function JobsViewTopModals({ ctx }) {
                 })()}
               </div>
 
-              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "10px", flexWrap: "wrap" }}>
                 <button
                   type="button"
                   onClick={() => { setMovingInvoicesForDelete(false); setTargetJobForMoveDelete(null); }}

@@ -3,6 +3,15 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import assert from "node:assert/strict";
+import { buildPureRelationalPhase9TenantFixture } from "./fixtures/format-v2-snapshots.mjs";
+
+const {
+  packDomainVectorsForStorage_,
+  unpackDomainVectorsFromStorage_,
+  serializeDomainVectorsForDag_,
+  runPureRelationalCalculation,
+  recalculateClientPureRelational,
+} = await import("../../services/calcEngine/pureRelationalCalcEngine.js");
 
 const {
   detectOutboundRowShiftHazard_,
@@ -353,4 +362,136 @@ test("Cat59.4: Contention smoothing contracts in pureRelationalCalcEngine, relat
   assert.match(intBlock, /MASTER_SYNC_INFLIGHT_KEY/);
   assert.match(intBlock, /SHEET_BRIDGE_INFLIGHT_KEY/);
   assert.match(intBlock, /PARITY_MONITOR_INFLIGHT_KEY/);
+});
+
+test("Cat59.5: packDomainVectorsForStorage_ and unpackDomainVectorsFromStorage_ losslessly compress domain_vectors with backward-compatible pass-through across readers", () => {
+  resetOfflineHarness();
+
+  const plain = {
+    v: 2,
+    totalMonths: 36,
+    fyStartIso: "2025-04-01",
+    windowOffsetMonths: 0,
+    allowRunRateContinuation: false,
+    sheetBridgeMode: "live",
+    confirmedVectors: Array.from({ length: 400 }, (_, i) => ({
+      jobId: `job-${i}`,
+      customerName: `Client ${(i % 15) + 1}`,
+      jobName: `Retainer Project ${(i % 10) + 1}`,
+      revenue: 12000 + (i % 7) * 500,
+      directCosts: 3000 + (i % 5) * 250,
+      splitMapObj: { "apr-25": 1000, "may-25": 1000, "jun-25": 1000 },
+      invoiceStreams: [{ amount: 12000, invoice_ref: `INV-${1000 + i}`, send_date: "2025-04-15" }],
+    })),
+    outgoingsResult: {
+      rowValuesBySheetNumObj: { 12: [100, 200, 300] },
+    },
+  };
+
+  const plainJsonLen = JSON.stringify(plain).length;
+  const packed = packDomainVectorsForStorage_(plain);
+  const packedJsonLen = JSON.stringify(packed).length;
+
+  assert.equal(packed.v, 2, "Top-level schema version v must remain readable directly from JSONB");
+  assert.equal(packed.encoding, "gzip+base64");
+  assert.equal(typeof packed.gz, "string");
+  assert.ok(
+    packedJsonLen < plainJsonLen * 0.3,
+    `Expected >70% size reduction for packed domain_vectors (plain=${plainJsonLen}, packed=${packedJsonLen})`
+  );
+
+  // Simulate DB JSONB round-trip & verify 100% lossless unpack + idempotent re-pack
+  const roundTrippedPacked = JSON.parse(JSON.stringify(packed));
+  const unpacked = unpackDomainVectorsFromStorage_(roundTrippedPacked);
+  assert.deepEqual(unpacked, plain, "Unpacked domain_vectors must match original 100% losslessly");
+  assert.strictEqual(packDomainVectorsForStorage_(roundTrippedPacked), roundTrippedPacked, "Packing an already-packed object must be a no-op");
+
+  // Backward compatibility: legacy uncompressed objects pass through untouched; corrupt envelopes return null
+  assert.deepEqual(unpackDomainVectorsFromStorage_(plain), plain);
+  assert.equal(unpackDomainVectorsFromStorage_({ v: 2, encoding: "gzip+base64", gz: "not-valid-gzip!!!" }), null);
+  assert.equal(unpackDomainVectorsFromStorage_(null), null);
+
+  // Verify runPureRelationalCalculation consumes packed _dagState.domain_vectors transparently
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const baseInputs = {
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    clientRow: fixture.tables.clients[0],
+    tenantKeyInfo: fixture.tables.tenant_key_info[0],
+    jobs: fixture.tables.pulse_jobs,
+    invoices: fixture.tables.pulse_job_invoices,
+    expenses: fixture.tables.pulse_job_expenses,
+    employees: fixture.tables.pulse_employees,
+    outgoingItems: fixture.tables.pulse_outgoing_items,
+    budgetItems: fixture.tables.pulse_budget_items,
+    nbToFindRow: fixture.tables.pulse_nb_to_find[0],
+    plLines: fixture.tables.accounting_pl_lines || [],
+    statementInputs: {},
+    cashAdjustments: [],
+    vatPeriodActuals: [],
+  };
+  const fullCalc = runPureRelationalCalculation(baseInputs);
+  const packedCalcDv = JSON.parse(
+    JSON.stringify(packDomainVectorsForStorage_(serializeDomainVectorsForDag_({ inputs: baseInputs, result: fullCalc })))
+  );
+  const partialFromPacked = runPureRelationalCalculation(
+    { ...baseInputs, _dagState: { domain_vectors: packedCalcDv } },
+    { dirtyDomains: ["pipeline"] }
+  );
+  assert.deepEqual(partialFromPacked.calcsRollups, fullCalc.calcsRollups, "Packed gzip DAG envelope must hydrate identically in runPureRelationalCalculation");
+
+  // Verify all server readers decode via unpackDomainVectorsFromStorage_
+  for (const relPath of [
+    "services/calcEngine/pureRelationalCalcEngine.js",
+    "services/metricSeriesService.js",
+    "services/profitShareContextHelper.js",
+  ]) {
+    const src = fs.readFileSync(path.join(appRoot, relPath), "utf8");
+    assert.match(src, /unpackDomainVectorsFromStorage_\(/, `${relPath} must use unpackDomainVectorsFromStorage_`);
+  }
+});
+
+test("Cat59.6: pulse_calc_dag_states 57014 statement timeout is non-fatal after core metric series persist, while other DB errors still reject", async () => {
+  const fixture = buildPureRelationalPhase9TenantFixture();
+  const harness = resetOfflineHarness({
+    supabaseSeed: fixture.tables,
+    supabaseOptions: { strictSchema: true },
+  });
+
+  // Inject Postgres 57014 statement timeout ONLY on pulse_calc_dag_states upsert
+  harness.supabase.__failNext({
+    table: "pulse_calc_dag_states",
+    op: "upsert",
+    remaining: 1,
+    error: { code: "57014", message: "canceling statement due to statement timeout" },
+  });
+
+  const timeoutRes = await recalculateClientPureRelational({
+    clientId: fixture.clientId,
+    clientName: fixture.clientName,
+    persist: true,
+    forceFull: true,
+  });
+  assert.equal(timeoutRes.persisted, true);
+  assert.equal(timeoutRes.counts.dagStateUpdated, false, "57014 DAG cache timeout must degrade gracefully to dagStateUpdated=false");
+  assert.ok(harness.supabase.__getRows("pulse_metric_series").length > 0, "Core pulse_metric_series rows must still be persisted");
+
+  // Non-timeout DB error (e.g. 42501 permission denied) must still reject loudly
+  harness.supabase.__failNext({
+    table: "pulse_calc_dag_states",
+    op: "upsert",
+    remaining: 1,
+    error: { code: "42501", message: "permission denied for table pulse_calc_dag_states" },
+  });
+
+  await assert.rejects(
+    () =>
+      recalculateClientPureRelational({
+        clientId: fixture.clientId,
+        clientName: fixture.clientName,
+        persist: true,
+        forceFull: true,
+      }),
+    /permission denied for table pulse_calc_dag_states/
+  );
 });

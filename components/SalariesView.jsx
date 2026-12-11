@@ -18,6 +18,11 @@ import {
   groupMonthsByFy,
   normalizeSelectedMonthIndices,
 } from "../utils/salariesPeriodUtils";
+import {
+  handleAlwaysRenderedGridKeyDown,
+  resolveSpreadsheetKeyAction,
+  findNextGridCoordinate,
+} from "../utils/spreadsheetNav";
 
 export const parseSheetDate = (dStr) => {
   if (!dStr) return null;
@@ -391,12 +396,18 @@ export default function SalariesView({
   const [editingActuals, setEditingActuals] = useState(null);
   const [savingActuals, setSavingActuals] = useState(false);
   const [actualsError, setActualsError] = useState("");
+  const [copyMonthModal, setCopyMonthModal] = useState(null); // { sourceMonthKey, targetMonthKey, clearTargetOnlyEmployees, jumpToTarget }
+  const [copyingMonth, setCopyingMonth] = useState(false);
+  const [copyMonthError, setCopyMonthError] = useState("");
   const [hoveredActualCell, setHoveredActualCell] = useState(null); // { rowKey, fieldIdx }
   const [resettingRow, setResettingRow] = useState(null);
   const [hoveredSalaryCell, setHoveredSalaryCell] = useState(null);
   const actualsInputRefs = useRef({});
   const actualsRowRefs = useRef({});
   const [editingDividendMonth, setEditingDividendMonth] = useState(null); // { sheetRow, colLetter, label, value }
+  const [activeDivCell, setActiveDivCell] = useState(null); // { sheetRow, colIdx }
+  const [inlineDivEdit, setInlineDivEdit] = useState(null); // { rowIdx, colIdx, sheetRow, monthKey, colLetter, label, editValue, origValue, quickEntry, selectAllOnOpen, caretAtEnd }
+  const divCommittedByKeyRef = useRef(false);
   const [editingDividendPct, setEditingDividendPct] = useState(false);
   const [savingDividendPct, setSavingDividendPct] = useState(false);
   const [dividendPctInput, setDividendPctInput] = useState(() => salariesData?.dividends?.fyConfigs?.[salariesData?.dividends?.defaultFyIndex ?? 0]?.row118?.deliveryPct || "0%");
@@ -665,7 +676,9 @@ export default function SalariesView({
       !editingEmployee &&
       !editingForecastSalary &&
       !editingActuals &&
+      !copyMonthModal &&
       !editingDividendMonth &&
+      !inlineDivEdit &&
       !editingDividendPct &&
       !dividendDragState &&
       !periodPickerOpen,
@@ -1613,6 +1626,101 @@ export default function SalariesView({
       setActualsError(err.message || "Failed to save salary actuals");
     } finally {
       setSavingActuals(false);
+    }
+  };
+
+  const openCopyMonthModal = () => {
+    if (!isAdmin || user?.isReadOnly || allMonths.length < 2) return;
+    const monthsWithIso = allMonths.filter((m) => Boolean(m?.isoMonth));
+    if (monthsWithIso.length < 2) return;
+
+    const currentIso = currentMonth?.isoMonth || "";
+    const curHasActuals = Boolean((currentMonth?.employeeAmounts || []).some((ea) => ea.isActual));
+    const latestActualMonth = [...monthsWithIso]
+      .reverse()
+      .find((m) => (m.employeeAmounts || []).some((ea) => ea.isActual));
+
+    const defaultSource =
+      (curHasActuals && currentIso) ||
+      latestActualMonth?.isoMonth ||
+      currentIso ||
+      monthsWithIso[0].isoMonth;
+
+    const srcIdx = monthsWithIso.findIndex((m) => m.isoMonth === defaultSource);
+    const defaultTarget =
+      monthsWithIso[srcIdx + 1]?.isoMonth ||
+      (currentIso && currentIso !== defaultSource ? currentIso : monthsWithIso.find((m) => m.isoMonth !== defaultSource)?.isoMonth) ||
+      "";
+
+    setCopyMonthError("");
+    setCopyMonthModal({
+      sourceMonthKey: defaultSource,
+      targetMonthKey: defaultTarget,
+      clearTargetOnlyEmployees: false,
+      jumpToTarget: true,
+    });
+  };
+
+  const handleCopySalaryMonthSubmit = async (confirmFormulaOverride = false) => {
+    if (!selectedClient || !copyMonthModal || copyingMonth) return;
+    const isConfirmedOverride = confirmFormulaOverride === true;
+    const { sourceMonthKey, targetMonthKey, clearTargetOnlyEmployees, jumpToTarget } = copyMonthModal;
+    if (!sourceMonthKey || !targetMonthKey || sourceMonthKey === targetMonthKey) {
+      setCopyMonthError("Please choose two different months.");
+      return;
+    }
+
+    const srcObj = allMonths.find((m) => m?.isoMonth === sourceMonthKey);
+    const tgtIdx = allMonths.findIndex((m) => m?.isoMonth === targetMonthKey);
+    const tgtObj = tgtIdx >= 0 ? allMonths[tgtIdx] : null;
+
+    setCopyingMonth(true);
+    setCopyMonthError("");
+    setError(null);
+    try {
+      const res = await fetch("/api/pma/salaries", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "copy_salary_month",
+          clientName: selectedClient.clientName,
+          clientId: getClientId(selectedClient),
+          sourceMonthKey,
+          targetMonthKey,
+          sourceLabel: srcObj?.label || sourceMonthKey,
+          targetLabel: tgtObj?.label || targetMonthKey,
+          clearTargetOnlyEmployees: Boolean(clearTargetOnlyEmployees),
+          ...(isConfirmedOverride ? { confirmFormulaOverride: true } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (data?.requiresFormulaOverride) {
+        setFormulaOverridePrompt({
+          conflicts: data.formulaConflicts || [],
+          message: data.error || "",
+          onConfirmAction: () => handleCopySalaryMonthSubmit(true),
+        });
+        return;
+      }
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || "Failed to copy salary month");
+      }
+
+      setCopyMonthModal(null);
+      if (jumpToTarget && tgtIdx >= 0) {
+        selectSingleMonth(tgtIdx);
+      }
+      showSuccess(
+        data.message ||
+          `Copied salary figures from ${srcObj?.label || sourceMonthKey} to ${tgtObj?.label || targetMonthKey}.`
+      );
+      fetchSalaries(selectedClient, true, true);
+    } catch (err) {
+      console.error("Copy salary month error:", err);
+      const msg = err.message || "Failed to copy salary month";
+      setCopyMonthError(isSysAdmin ? msg : sanitizeSpreadsheetTerms(msg));
+    } finally {
+      setCopyingMonth(false);
     }
   };
 
@@ -2769,6 +2877,30 @@ export default function SalariesView({
                       </div>
                     )}
                   </div>
+
+                  {isAdmin && !user?.isReadOnly && allMonths.filter((m) => m?.isoMonth).length > 1 && (
+                    <button
+                      type="button"
+                      onClick={openCopyMonthModal}
+                      disabled={loading || saving || savingActuals || copyingMonth}
+                      style={{
+                        padding: "5px 11px",
+                        background: "#f8fafc",
+                        border: "1px solid #cbd5e1",
+                        borderRadius: "6px",
+                        fontSize: "12px",
+                        fontWeight: 600,
+                        color: "#334155",
+                        cursor: loading || saving || savingActuals || copyingMonth ? "not-allowed" : "pointer",
+                        display: "inline-flex",
+                        alignItems: "center",
+                        gap: "5px",
+                      }}
+                      title="Copy all employee salary actuals from one month onto another month"
+                    >
+                      <span>Copy month</span>
+                    </button>
+                  )}
 
                   {!isMultiMonth && isAdmin && currentMonth && (currentMonth.isoMonth || currentMonth.colStartLetter) && (
                     <button
@@ -3963,12 +4095,64 @@ export default function SalariesView({
                     </tr>
                   </thead>
                   <tbody>
-                    {[
-                      { sheetRow: 118, row: currentFy.row118, rowLabel: currentFy.row118.description },
-                      ...(currentFy.row119.hasData
-                        ? [{ sheetRow: 119, row: currentFy.row119, rowLabel: currentFy.row119.description || (isSysAdmin ? "Dividends slot 2" : "Dividends 2") }]
-                        : []),
-                    ].map(({ sheetRow, row, rowLabel }) => {
+                    {(() => {
+                      const divRowsList = [
+                        { sheetRow: 118, row: currentFy.row118, rowLabel: currentFy.row118.description },
+                        ...(currentFy.row119.hasData
+                          ? [{ sheetRow: 119, row: currentFy.row119, rowLabel: currentFy.row119.description || (isSysAdmin ? "Dividends slot 2" : "Dividends 2") }]
+                          : []),
+                      ];
+                      const openInlineDivEdit = (targetRowIdx, targetColIdx, { initialValue = null, quickEntry = false, selectAllOnOpen = true, caretAtEnd = false } = {}) => {
+                        const rowEntry = divRowsList[targetRowIdx];
+                        const targetM = rowEntry?.row?.months?.[targetColIdx];
+                        if (!rowEntry || !targetM || !canEditDividends) return;
+                        const mk = getDivMonthKey(targetM, targetColIdx);
+                        const origVal = String(targetM.value ?? "").replace(/[£$€,\s]/g, "").trim();
+                        divCommittedByKeyRef.current = false;
+                        setActiveDivCell({ sheetRow: rowEntry.sheetRow, colIdx: targetColIdx });
+                        setInlineDivEdit({
+                          rowIdx: targetRowIdx,
+                          colIdx: targetColIdx,
+                          sheetRow: rowEntry.sheetRow,
+                          monthKey: mk,
+                          colLetter: targetM.colLetter || "",
+                          label: targetM.label,
+                          editValue: initialValue !== null ? initialValue : origVal,
+                          origValue: origVal,
+                          quickEntry,
+                          selectAllOnOpen,
+                          caretAtEnd,
+                        });
+                      };
+                      const commitInlineDivEdit = (dir = null) => {
+                        if (!inlineDivEdit) return;
+                        const { rowIdx: curR, colIdx: curC, sheetRow: curSr, monthKey: curMk, label: curLbl, editValue, origValue } = inlineDivEdit;
+                        const nextNorm = String(editValue ?? "").replace(/[£$€,\s]/g, "").trim();
+                        if (nextNorm !== origValue && saveDividendsBatchRef.current) {
+                          saveDividendsBatchRef.current(curSr, { [curMk]: editValue }, `Updated ${curLbl} dividend.`);
+                        }
+                        if (!dir) {
+                          setInlineDivEdit(null);
+                          return;
+                        }
+                        const colCount = divRowsList[curR]?.row?.months?.length || 12;
+                        const nextCoord = findNextGridCoordinate({
+                          row: curR,
+                          col: curC,
+                          rowCount: divRowsList.length,
+                          colCount,
+                          dir,
+                          wrapHorizontal: true,
+                          isEditable: (r, c) => Boolean(divRowsList[r]?.row?.months?.[c]),
+                        });
+                        if (!nextCoord) {
+                          setInlineDivEdit(null);
+                          return;
+                        }
+                        openInlineDivEdit(nextCoord.row, nextCoord.col, { quickEntry: true, selectAllOnOpen: true, caretAtEnd: false });
+                      };
+
+                      return divRowsList.map(({ sheetRow, row, rowLabel }, divRowIdx) => {
                       const isDraggingThisRow = dividendDragState && dividendDragState.sheetRow === sheetRow;
                       const dragMin = isDraggingThisRow ? Math.min(dividendDragState.startIdx, dividendDragState.currentIdx) : -1;
                       const dragMax = isDraggingThisRow ? Math.max(dividendDragState.startIdx, dividendDragState.currentIdx) : -1;
@@ -3993,6 +4177,8 @@ export default function SalariesView({
                             const isCellRecentlySaved = !isCellPending && recentlySavedDividendCells.has(cellKey);
                             const isInDragRange = isDraggingThisRow && colIdx >= dragMin && colIdx <= dragMax;
                             const isDragTarget = isInDragRange && colIdx !== dividendDragState.startIdx;
+                            const isDivActive = activeDivCell?.sheetRow === sheetRow && activeDivCell?.colIdx === colIdx;
+                            const isInlineDivEditing = Boolean(inlineDivEdit?.sheetRow === sheetRow && inlineDivEdit?.colIdx === colIdx);
                             const isHovered =
                               canEditDividends &&
                               !dividendDragState &&
@@ -4001,6 +4187,7 @@ export default function SalariesView({
                             const showHandle =
                               canEditDividends &&
                               !saving &&
+                              !isInlineDivEditing &&
                               (isHovered || (isDraggingThisRow && colIdx === dividendDragState.startIdx));
 
                             const isDivMonthSelected = Boolean(
@@ -4010,19 +4197,34 @@ export default function SalariesView({
                             return (
                               <td
                                 key={mk}
-                                data-sum-key={`div:${currentFy.id}:${sheetRow}:${mk}`}
-                                data-sum-value={parseNum(m.value)}
+                                data-sum-key={!isInlineDivEditing ? `div:${currentFy.id}:${sheetRow}:${mk}` : undefined}
+                                data-sum-value={!isInlineDivEditing ? parseNum(m.value) : undefined}
                                 onClick={() => {
-                                  if (suppressDividendClickRef.current) return;
+                                  if (suppressDividendClickRef.current || isInlineDivEditing) return;
                                   if (canEditDividends) {
-                                    setEditingDividendMonth({
-                                      sheetRow,
-                                      monthKey: mk,
-                                      colLetter: m.colLetter || "",
-                                      label: m.label,
-                                      value: m.value,
-                                    });
+                                    if (isDivActive) {
+                                      openInlineDivEdit(divRowIdx, colIdx, { quickEntry: false, selectAllOnOpen: true, caretAtEnd: false });
+                                    } else {
+                                      setActiveDivCell({ sheetRow, colIdx });
+                                    }
                                   }
+                                }}
+                                onDoubleClick={() => {
+                                  if (!canEditDividends) return;
+                                  openInlineDivEdit(divRowIdx, colIdx, { quickEntry: false, selectAllOnOpen: true, caretAtEnd: false });
+                                }}
+                                onContextMenu={(e) => {
+                                  if (!canEditDividends) return;
+                                  e.preventDefault();
+                                  setActiveDivCell({ sheetRow, colIdx });
+                                  setInlineDivEdit(null);
+                                  setEditingDividendMonth({
+                                    sheetRow,
+                                    monthKey: mk,
+                                    colLetter: m.colLetter || "",
+                                    label: m.label,
+                                    value: m.value,
+                                  });
                                 }}
                                 onMouseEnter={() => {
                                   const activeDrag = dividendDragRef.current;
@@ -4047,20 +4249,22 @@ export default function SalariesView({
                                 }}
                                 style={{
                                   position: "relative",
-                                  padding: "9px 10px",
+                                  padding: isInlineDivEditing ? "3px 4px" : "9px 10px",
                                   color: isDragTarget || isCellPending ? "#1d4ed8" : "#0f172a",
                                   fontWeight: 600,
-                                  cursor: isDraggingThisRow ? "ew-resize" : canEditDividends ? "pointer" : "default",
+                                  cursor: isDraggingThisRow ? "ew-resize" : canEditDividends ? "cell" : "default",
                                   background: isDragTarget
                                     ? "#dbeafe"
-                                    : isInDragRange || isHovered || isCellPending
+                                    : isDivActive || isInDragRange || isHovered || isCellPending
                                     ? "#eff6ff"
                                     : isCellRecentlySaved
                                     ? "#f0fdf4"
                                     : isDivMonthSelected
                                     ? "#f0f7ff"
                                     : "transparent",
-                                  boxShadow: isInDragRange
+                                  boxShadow: isDivActive
+                                    ? "inset 0 0 0 2px #0066cc"
+                                    : isInDragRange
                                     ? "inset 0 0 0 1.5px #0066cc"
                                     : isCellPending
                                     ? "inset 0 0 0 1px #93c5fd"
@@ -4075,11 +4279,72 @@ export default function SalariesView({
                                   isCellPending
                                     ? `Saving ${m.label} amount...`
                                     : canEditDividends
-                                    ? `Click to edit ${m.label} amount, or drag corner handle across months`
+                                    ? `Click to select, double-click to edit ${m.label} amount, or drag corner handle across months`
                                     : undefined
                                 }
                               >
-                                {isDragTarget ? dividendDragState.sourceValue : m.value}
+                                {isInlineDivEditing ? (
+                                  <input
+                                    key={`div-edit-${sheetRow}-${colIdx}`}
+                                    data-pma-sum-ignore="true"
+                                    type="text"
+                                    inputMode="decimal"
+                                    autoFocus
+                                    value={inlineDivEdit.editValue}
+                                    onChange={(e) => setInlineDivEdit((prev) => prev ? { ...prev, editValue: e.target.value } : prev)}
+                                    onMouseDown={() => setInlineDivEdit((prev) => prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: false } : prev)}
+                                    onFocus={(e) => {
+                                      if (inlineDivEdit?.selectAllOnOpen) e.target.select();
+                                      else if (inlineDivEdit?.caretAtEnd) {
+                                        const len = e.target.value.length;
+                                        try { e.target.setSelectionRange(len, len); } catch { }
+                                      }
+                                    }}
+                                    onBlur={() => {
+                                      if (divCommittedByKeyRef.current) {
+                                        divCommittedByKeyRef.current = false;
+                                        return;
+                                      }
+                                      commitInlineDivEdit(null);
+                                    }}
+                                    onKeyDown={(e) => {
+                                      if (e.key === "F2") {
+                                        e.preventDefault();
+                                        setInlineDivEdit((prev) => prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: true } : prev);
+                                        return;
+                                      }
+                                      const navAction = resolveSpreadsheetKeyAction(e, {
+                                        quickEntryMode: Boolean(inlineDivEdit?.quickEntry),
+                                        allowVertical: true,
+                                        allowTab: true,
+                                      });
+                                      if (!navAction) return;
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      divCommittedByKeyRef.current = true;
+                                      if (navAction.action === "cancel") {
+                                        setInlineDivEdit(null);
+                                        return;
+                                      }
+                                      commitInlineDivEdit(navAction.dir);
+                                    }}
+                                    style={{
+                                      width: "100%",
+                                      padding: "4px 6px",
+                                      fontSize: "12.5px",
+                                      fontWeight: 600,
+                                      textAlign: "right",
+                                      border: "2px solid #0066cc",
+                                      borderRadius: "3px",
+                                      outline: "none",
+                                      boxSizing: "border-box",
+                                      background: "#ffffff",
+                                      fontFamily: "inherit",
+                                    }}
+                                  />
+                                ) : (
+                                  isDragTarget ? dividendDragState.sourceValue : m.value
+                                )}
                                 {showHandle && (
                                   <div
                                     data-pma-sum-ignore="true"
@@ -4148,7 +4413,8 @@ export default function SalariesView({
                           )}
                         </tr>
                       );
-                    })}
+                    });
+                    })()}
 
                     {/* Blank spacer row separating main dividend rows from totals */}
                     <tr style={{ height: "24px", background: "#ffffff" }}>
@@ -5074,11 +5340,23 @@ export default function SalariesView({
                                       ref={(el) => {
                                         actualsInputRefs.current[`${row.rowKey}:${fIdx}`] = el;
                                       }}
+                                      data-grid-id="sal-actuals"
+                                      data-grid-row={rIdx}
+                                      data-grid-col={fIdx}
                                       type="text"
                                       inputMode="decimal"
                                       disabled={savingActuals}
                                       value={val}
                                       onFocus={(e) => e.target.select()}
+                                      onKeyDown={(e) => {
+                                        handleAlwaysRenderedGridKeyDown(e, {
+                                          row: rIdx,
+                                          col: fIdx,
+                                          rowCount: draftRows.length,
+                                          colCount: 7,
+                                          gridId: "sal-actuals",
+                                        });
+                                      }}
                                       onChange={(e) => {
                                         const nextStr = e.target.value;
                                         updateActualRowInDraft(row.rowKey, (cur) => {
@@ -5621,12 +5899,235 @@ export default function SalariesView({
         </div>
       )}
 
+      {copyMonthModal && (() => {
+        const selectableMonths = allMonths.filter((m) => Boolean(m?.isoMonth));
+        const srcObj = selectableMonths.find((m) => m.isoMonth === copyMonthModal.sourceMonthKey) || null;
+        const tgtObj = selectableMonths.find((m) => m.isoMonth === copyMonthModal.targetMonthKey) || null;
+        const srcActuals = (srcObj?.employeeAmounts || []).filter((ea) => ea.isActual);
+        const tgtActuals = (tgtObj?.employeeAmounts || []).filter((ea) => ea.isActual);
+        const srcEmpKeys = new Set(srcActuals.map((ea) => String(ea.employeeUuid || ea.sheetRow || ea.name || "").toLowerCase()));
+        const targetOnlyActuals = tgtActuals.filter(
+          (ea) => !srcEmpKeys.has(String(ea.employeeUuid || ea.sheetRow || ea.name || "").toLowerCase())
+        );
+        const isTargetFuture = Boolean(
+          tgtObj?.isoMonth && tgtObj.isoMonth > getCurrentCalendarYm() && !tgtObj.isActualMonth
+        );
+        const canSubmit =
+          Boolean(copyMonthModal.sourceMonthKey && copyMonthModal.targetMonthKey) &&
+          copyMonthModal.sourceMonthKey !== copyMonthModal.targetMonthKey &&
+          srcActuals.length > 0 &&
+          !copyingMonth;
+
+        return (
+          <div
+            onClick={() => !copyingMonth && setCopyMonthModal(null)}
+            style={{
+              position: "fixed",
+              inset: 0,
+              background: "rgba(15, 23, 42, 0.55)",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              zIndex: 9999,
+              padding: "16px",
+            }}
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                background: "#ffffff",
+                borderRadius: "10px",
+                boxShadow: "0 20px 40px rgba(0, 0, 0, 0.22)",
+                width: "100%",
+                maxWidth: "520px",
+                overflow: "hidden",
+                border: "1px solid #cbd5e1",
+              }}
+            >
+              <div style={{ padding: "14px 20px", background: "#0047AB", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: "16px", fontWeight: 700 }}>Copy salary data to another month</h3>
+                  <div style={{ fontSize: "12px", color: "#dbeafe", marginTop: "2px" }}>
+                    Copies Gross salary, NICs, pensions, student loan, and PAYE actuals across all matching staff.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={copyingMonth}
+                  onClick={() => setCopyMonthModal(null)}
+                  style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+                >
+                  ✕
+                </button>
+              </div>
+
+              <div style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px", fontSize: "13px" }}>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "12px" }}>
+                  <div>
+                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>
+                      Copy from month
+                    </label>
+                    <select
+                      value={copyMonthModal.sourceMonthKey}
+                      onChange={(e) => {
+                        setCopyMonthError("");
+                        setCopyMonthModal((prev) => (prev ? { ...prev, sourceMonthKey: e.target.value } : prev));
+                      }}
+                      disabled={copyingMonth}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#fff" }}
+                    >
+                      {selectableMonths.map((m) => {
+                        const cnt = (m.employeeAmounts || []).filter((ea) => ea.isActual).length;
+                        return (
+                          <option key={m.isoMonth} value={m.isoMonth}>
+                            {m.label} ({cnt} actual{cnt === 1 ? "" : "s"})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label style={{ display: "block", fontSize: "12px", fontWeight: 600, color: "#334155", marginBottom: "5px" }}>
+                      Paste onto month
+                    </label>
+                    <select
+                      value={copyMonthModal.targetMonthKey}
+                      onChange={(e) => {
+                        setCopyMonthError("");
+                        setCopyMonthModal((prev) => (prev ? { ...prev, targetMonthKey: e.target.value } : prev));
+                      }}
+                      disabled={copyingMonth}
+                      style={{ width: "100%", padding: "7px 8px", borderRadius: "6px", border: "1px solid #cbd5e1", fontSize: "13px", background: "#fff" }}
+                    >
+                      {selectableMonths.map((m) => {
+                        const cnt = (m.employeeAmounts || []).filter((ea) => ea.isActual).length;
+                        return (
+                          <option key={m.isoMonth} value={m.isoMonth}>
+                            {m.label} ({cnt > 0 ? `${cnt} actual${cnt === 1 ? "" : "s"}` : "forecast"})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Live Preview Box */}
+                <div style={{ padding: "10px 12px", borderRadius: "8px", background: "#f8fafc", border: "1px solid #e2e8f0", color: "#334155", fontSize: "12.5px" }}>
+                  {srcActuals.length === 0 ? (
+                    <span style={{ color: "#b91c1c", fontWeight: 600 }}>
+                      No actual salary entries found in {srcObj?.label || "source month"}. Choose a month with entered actuals.
+                    </span>
+                  ) : (
+                    <>
+                      <div>
+                        Ready to copy actual figures for <strong>{srcActuals.length}</strong> employee{srcActuals.length === 1 ? "" : "s"} from{" "}
+                        <strong>{srcObj?.label}</strong> into <strong>{tgtObj?.label}</strong>.
+                      </div>
+                      <div style={{ marginTop: "6px", fontSize: "11.5px", color: "#64748b", maxHeight: "70px", overflowY: "auto" }}>
+                        Staff: {srcActuals.map((ea) => ea.name).filter(Boolean).join(", ")}
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {tgtActuals.length > 0 && copyMonthModal.sourceMonthKey !== copyMonthModal.targetMonthKey && (
+                  <div style={{ padding: "9px 12px", borderRadius: "6px", background: "#fffbeb", border: "1px solid #fde68a", color: "#92400e", fontSize: "12px" }}>
+                    <strong>{tgtObj?.label}</strong> already has actual figures for {tgtActuals.length} employee{tgtActuals.length === 1 ? "" : "s"}. Matching employees will be overwritten.
+                  </div>
+                )}
+
+                {isTargetFuture && (
+                  <div style={{ padding: "9px 12px", borderRadius: "6px", background: "#eff6ff", border: "1px solid #bfdbfe", color: "#1e40af", fontSize: "12px" }}>
+                    <strong>{tgtObj?.label}</strong> is a future forecast month. Copying actuals here will override its forecast until cleared.
+                  </div>
+                )}
+
+                {targetOnlyActuals.length > 0 && (
+                  <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(copyMonthModal.clearTargetOnlyEmployees)}
+                      onChange={(e) =>
+                        setCopyMonthModal((prev) => (prev ? { ...prev, clearTargetOnlyEmployees: e.target.checked } : prev))
+                      }
+                      style={{ marginTop: "2px" }}
+                    />
+                    <span>
+                      Clear existing actuals for {targetOnlyActuals.length} employee{targetOnlyActuals.length === 1 ? "" : "s"} only present in {tgtObj?.label} ({targetOnlyActuals.map((e) => e.name).join(", ")})
+                    </span>
+                  </label>
+                )}
+
+                <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "12.5px", color: "#334155", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(copyMonthModal.jumpToTarget)}
+                    onChange={(e) =>
+                      setCopyMonthModal((prev) => (prev ? { ...prev, jumpToTarget: e.target.checked } : prev))
+                    }
+                  />
+                  <span>Switch view to {tgtObj?.label || "target month"} after copying</span>
+                </label>
+
+                {copyMonthError && (
+                  <div style={{ padding: "9px 12px", borderRadius: "6px", background: "#fef2f2", border: "1px solid #fecaca", color: "#b91c1c", fontSize: "12px" }}>
+                    {copyMonthError}
+                  </div>
+                )}
+              </div>
+
+              <div style={{ padding: "12px 20px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end", gap: "10px" }}>
+                <button
+                  type="button"
+                  disabled={copyingMonth}
+                  onClick={() => setCopyMonthModal(null)}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "6px",
+                    border: "1px solid #cbd5e1",
+                    background: "#ffffff",
+                    color: "#334155",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={!canSubmit}
+                  onClick={() => handleCopySalaryMonthSubmit(false)}
+                  style={{
+                    padding: "7px 16px",
+                    borderRadius: "6px",
+                    border: "none",
+                    background: canSubmit ? "#0047AB" : "#94a3b8",
+                    color: "#ffffff",
+                    fontSize: "13px",
+                    fontWeight: 600,
+                    cursor: canSubmit ? "pointer" : "not-allowed",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  {copyingMonth && <Spinner size={13} color="#ffffff" />}
+                  <span>Copy {srcActuals.length} {srcActuals.length === 1 ? "employee" : "employees"} to {tgtObj?.label || "target"}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       <FormulaOverrideConfirmModal
         isOpen={Boolean(formulaOverridePrompt)}
         conflicts={formulaOverridePrompt?.conflicts || []}
         message={formulaOverridePrompt?.message || ""}
         isAdmin={isSysAdmin}
-        saving={savingDividendPct || savingActuals || zeroingRow !== null}
+        saving={savingDividendPct || savingActuals || copyingMonth || zeroingRow !== null}
         onCancel={() => setFormulaOverridePrompt(null)}
         onConfirm={() => {
           const actionFn = formulaOverridePrompt?.onConfirmAction;

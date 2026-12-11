@@ -2215,7 +2215,7 @@ export default function InvoicesView({
                                               </td>
                                               <td style={{ padding: "8px 10px", verticalAlign: "top", fontSize: "11px", color: "#475569", whiteSpace: "nowrap" }}>
                                                 <div>{jr.startDate || "-"}</div>
-                                                <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${jr.endDate}` : ""}</div>
+                                                <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${formatJobEndDateDisplay(jr.endDate)}` : ""}</div>
                                               </td>
                                               <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
                                                 {displayInvoiceItems.length === 0 ? (
@@ -2594,7 +2594,7 @@ export default function InvoicesView({
                                         {/* Dates */}
                                         <td style={{ padding: "8px 10px", verticalAlign: "top", fontSize: "11px", color: "#475569", whiteSpace: "nowrap" }}>
                                           <div>{jr.startDate || "-"}</div>
-                                          <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${jr.endDate}` : ""}</div>
+                                          <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${formatJobEndDateDisplay(jr.endDate)}` : ""}</div>
                                         </td>
 
                                         {/* Invoices Column */}

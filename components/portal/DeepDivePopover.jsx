@@ -137,6 +137,10 @@ export default function DeepDivePopover({
           const matchingItems = sec.items.filter(
             (it) =>
               String(it.name || "").toLowerCase().includes(qLower) ||
+              String(it.vendor || "").toLowerCase().includes(qLower) ||
+              String(it.jobLabel || "").toLowerCase().includes(qLower) ||
+              String(it.jobName || "").toLowerCase().includes(qLower) ||
+              String(it.client || "").toLowerCase().includes(qLower) ||
               String(it.role || "").toLowerCase().includes(qLower) ||
               String(it.detail || "").toLowerCase().includes(qLower)
           );
@@ -151,7 +155,12 @@ export default function DeepDivePopover({
     const q = searchTerm.toLowerCase().trim();
     return (
       (item.name && item.name.toLowerCase().includes(q)) ||
+      (item.vendor && item.vendor.toLowerCase().includes(q)) ||
+      (item.jobLabel && item.jobLabel.toLowerCase().includes(q)) ||
+      (item.jobName && item.jobName.toLowerCase().includes(q)) ||
       (item.client && item.client.toLowerCase().includes(q)) ||
+      (item.desc && item.desc.toLowerCase().includes(q)) ||
+      (item.billDesc && item.billDesc.toLowerCase().includes(q)) ||
       (item.detail && item.detail.toLowerCase().includes(q)) ||
       (item.supplier && item.supplier.toLowerCase().includes(q)) ||
       (item.ref && item.ref.toLowerCase().includes(q)) ||
@@ -482,7 +491,14 @@ export default function DeepDivePopover({
                                 }}
                               >
                                 <div style={{ color: "#111827", fontWeight: 500, flex: 1, minWidth: 0, lineHeight: 1.4 }}>
-                                  <div>{item.name}{item.role ? ` – ${item.role}` : ""}</div>
+                                  <div style={{ fontWeight: item.isDirectCost || item.isJobDirectCost ? 600 : 500, color: "#0f172a" }}>
+                                    {item.vendor || item.name}{item.role ? ` – ${item.role}` : ""}
+                                  </div>
+                                  {item.jobLabel && (
+                                    <div style={{ fontSize: "11.5px", color: "#475569", fontWeight: 400, marginTop: "1px" }}>
+                                      {item.jobLabel}
+                                    </div>
+                                  )}
                                   {item.detail && (
                                     <div style={{ fontSize: "11px", color: "#64748b", fontWeight: 400, marginTop: "2px" }}>
                                       {item.detail}
@@ -875,7 +891,11 @@ export default function DeepDivePopover({
                     >
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ fontWeight: 600, color: "#111827", display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", lineHeight: 1.35 }}>
-                          {item.client ? (
+                          {item.isDirectCost ? (
+                            <span style={{ fontWeight: 600, color: "#0f172a" }}>
+                              {item.vendor || item.name}
+                            </span>
+                          ) : item.client ? (
                             <span>
                               <span style={{ fontWeight: 600, color: "#0f172a" }}>{item.client}</span>
                               <span style={{ color: "#64748b" }}> – {item.name}</span>
@@ -886,13 +906,22 @@ export default function DeepDivePopover({
                           {/* Note: All pill labels/badges removed per user instruction */}
                         </div>
 
+                        {item.isDirectCost && item.jobLabel && (
+                          <div style={{ color: "#475569", fontSize: "11.5px", marginTop: "2px", lineHeight: 1.35 }}>
+                            {item.jobLabel}
+                            {item.billDesc && item.billDesc !== item.vendor && item.billDesc !== item.jobLabel && (
+                              <span style={{ color: "#64748b" }}> • {item.billDesc}</span>
+                            )}
+                          </div>
+                        )}
+
                         {hasCashMeta ? (
                           <div style={{ color: "#64748b", fontSize: "11px", marginTop: "2px", lineHeight: 1.35 }}>
                             {item.isPipeline ? (
                               <span>Expected: {item.payDateStr}</span>
                             ) : (
                               <span>
-                                {item.desc && item.desc !== item.name && (
+                                {!item.isDirectCost && item.desc && item.desc !== item.name && (
                                   <>
                                     <em style={{ fontStyle: "normal", color: "#475569" }}>{item.desc}</em>
                                     <span> | </span>

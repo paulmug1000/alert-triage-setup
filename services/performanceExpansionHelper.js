@@ -9,6 +9,7 @@ import {
   CashDeepDiveEngine,
   parseMoney,
   getSortedYearNums_,
+  resolveJobDirectCostBreakdownForMonth_,
 } from "./deepDiveHelper.js";
 
 export const REVENUE_GROUP_DIMENSIONS = Object.freeze([
@@ -1131,17 +1132,21 @@ function buildStaffNodes({
         true
       );
       for (const j of dcItems) {
-        const key = `${j.jobKey || `${j.client}|${j.name}`}|${j.status || ""}`;
-        let rec = dcJobMap.get(key);
-        if (!rec) {
-          rec = {
-            label: j.client ? `${j.client} – ${j.name}` : j.name,
-            subLabel: j.status === "pipeline" ? `${j.likelihood || "50%"} likelihood` : undefined,
-            monthlyValues: new Array(monthCount).fill(0),
-          };
-          dcJobMap.set(key, rec);
+        const jobLabel = j.client ? `${j.client} – ${j.name}` : j.name;
+        const breakdown = resolveJobDirectCostBreakdownForMonth_(j, currDate, Number(j.amount) || 0, false);
+        for (const b of breakdown) {
+          const key = `${j.jobKey || `${j.client}|${j.name}`}|${b.vendor}|${j.status || ""}`;
+          let rec = dcJobMap.get(key);
+          if (!rec) {
+            rec = {
+              label: jobLabel ? `${b.vendor} (${jobLabel})` : b.vendor,
+              subLabel: j.status === "pipeline" ? `${j.likelihood || "50%"} likelihood` : undefined,
+              monthlyValues: new Array(monthCount).fill(0),
+            };
+            dcJobMap.set(key, rec);
+          }
+          rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(b.amount) || 0));
         }
-        rec.monthlyValues[m] = round2(rec.monthlyValues[m] + (Number(j.amount) || 0));
       }
       nbDcMonthly[m] = getNbDirectCostsForMonth(currDate, yearIdx, m, keyData, false, isScenarioView, scenariosConfig);
     }

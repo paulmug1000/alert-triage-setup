@@ -18,6 +18,7 @@
  * ============================================================================
  */
 
+import { gzipSync, gunzipSync } from "node:zlib";
 import { getSupabaseAdmin } from "../supabaseClient.js";
 import { checkStage3SchemaStatus, serializeOutgoingPeriodTransactionsJson } from "../stage3SchemaStatus.js";
 import { checkStage5SchemaStatus } from "../stage5SchemaStatus.js";
@@ -1209,7 +1210,7 @@ export async function loadPureRelationalInputs(supabase, clientId, { dirtyDomain
       }
       const nbToFindRow = nbToFindRows[0] || null;
       const closure = expandDirtyDagClosure_(dirtyDomains, { nbToFindRow });
-      const dv = dagStateRow?.domain_vectors;
+      const dv = unpackDomainVectorsFromStorage_(dagStateRow?.domain_vectors);
       const calBucket = computeClientCalendarBucket({ tenantKeyInfo, jobs: [] });
       let fyStartIso = "";
       try {
@@ -1518,7 +1519,7 @@ export function runPureRelationalCalculation(inputs, options = {}) {
   const requestedClosure = options.dirtyDomains
     ? expandDirtyDagClosure_(options.dirtyDomains, { nbToFindRow })
     : inputs?._dagClosure || null;
-  const dv = inputs?._dagState?.domain_vectors || null;
+  const dv = unpackDomainVectorsFromStorage_(inputs?._dagState?.domain_vectors);
   const canHydrateDag = Boolean(
     requestedClosure &&
       !requestedClosure.isFull &&
@@ -2260,6 +2261,52 @@ export function serializeDomainVectorsForDag_({ inputs, result }) {
   };
 }
 
+export const DAG_VECTORS_GZIP_ENCODING = "gzip+base64";
+const _unpackedDomainVectorsMemo = new WeakMap();
+
+/**
+ * Losslessly compresses a serialized `domain_vectors` object as a compact
+ * `{ v, encoding: "gzip+base64", gz }` JSONB envelope so large clients stay far
+ * below Supabase PostgREST's statement timeout on upsert.
+ */
+export function packDomainVectorsForStorage_(plainDv) {
+  if (!plainDv || typeof plainDv !== "object" || Array.isArray(plainDv)) return plainDv;
+  if (plainDv.encoding === DAG_VECTORS_GZIP_ENCODING && typeof plainDv.gz === "string") {
+    return plainDv;
+  }
+  const jsonStr = JSON.stringify(plainDv);
+  const gz = gzipSync(Buffer.from(jsonStr, "utf8"), { level: 6 }).toString("base64");
+  return {
+    v: Number(plainDv.v) || DAG_VECTORS_VERSION,
+    encoding: DAG_VECTORS_GZIP_ENCODING,
+    gz,
+  };
+}
+
+/**
+ * Transparently decompresses packed `{ encoding: "gzip+base64", gz }` envelopes
+ * while passing legacy uncompressed `domain_vectors` objects through unchanged.
+ */
+export function unpackDomainVectorsFromStorage_(rawDv) {
+  if (!rawDv || typeof rawDv !== "object" || Array.isArray(rawDv)) return null;
+  if (rawDv.encoding === DAG_VECTORS_GZIP_ENCODING && typeof rawDv.gz === "string") {
+    if (_unpackedDomainVectorsMemo.has(rawDv)) {
+      return _unpackedDomainVectorsMemo.get(rawDv);
+    }
+    try {
+      const unpacked = JSON.parse(gunzipSync(Buffer.from(rawDv.gz, "base64")).toString("utf8"));
+      if (unpacked && typeof unpacked === "object" && !Array.isArray(unpacked)) {
+        _unpackedDomainVectorsMemo.set(rawDv, unpacked);
+        return unpacked;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  return rawDv;
+}
+
 function buildStatementInputsForDag_({ prevStatementInputs = null, result }) {
   const fyMonths = result?.fyCalendar?.months || [];
   const fyCount = Math.max(1, Number(result?.fyCalendar?.fyCount) || 3);
@@ -2835,6 +2882,7 @@ async function persistStage5ContinuousArtifacts_({
     result,
   });
   const domainVectors = serializeDomainVectorsForDag_({ inputs, result });
+  const packedDomainVectors = packDomainVectorsForStorage_(domainVectors);
   const dagPayload = {
     client_id: clientId,
     client_name: clientName,
@@ -2845,7 +2893,7 @@ async function persistStage5ContinuousArtifacts_({
     pipeline_date_bucket: calBucket.pipelineDateBucket,
     horizon_fy_idx: calBucket.horizonFyIdx || 0,
     statement_inputs: statementInputs,
-    domain_vectors: domainVectors,
+    domain_vectors: packedDomainVectors,
     computed_at: nowIso,
     updated_at: nowIso,
   };
@@ -2869,16 +2917,29 @@ async function persistStage5ContinuousArtifacts_({
     ),
     deleteIdsInChunks_(supabase, "pulse_job_period_recognitions", clientId, staleJobRecIds),
   ]);
-  await upsertInChunks_(supabase, "pulse_calc_dag_states", [dagPayload], "client_id,scenario_id", {
-    concurrency: 1,
-  });
+  let dagStateUpdated = true;
+  try {
+    await upsertInChunks_(supabase, "pulse_calc_dag_states", [dagPayload], "client_id,scenario_id", {
+      concurrency: 1,
+    });
+  } catch (dagErr) {
+    const msg = String(dagErr?.message || dagErr || "");
+    if (/canceling statement due to statement timeout|57014/i.test(msg)) {
+      dagStateUpdated = false;
+      console.warn(
+        `[pureRelationalCalcEngine] Non-fatal pulse_calc_dag_states cache write timeout (${clientName || clientId}); core metric series persisted cleanly: ${msg}`
+      );
+    } else {
+      throw dagErr;
+    }
+  }
 
   return {
     metricSeriesUpserted: seriesUpserts.length,
     metricSeriesDeleted: staleSeriesIds.length,
     jobRecognitionsUpserted: jobRecUpserts.length,
     jobRecognitionsDeleted: staleJobRecIds.length,
-    dagStateUpdated: true,
+    dagStateUpdated,
   };
 }
 

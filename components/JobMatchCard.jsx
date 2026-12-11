@@ -6,7 +6,7 @@ import {
   getJobExpenseItems,
   getJobFinancialMetrics
 } from "./JobsView";
-import { isPlaceholderInvoice, isPlaceholderExpense, cleanUserFacingText, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel, formatLikelihood } from "../utils/helpers";
+import { isPlaceholderInvoice, isPlaceholderExpense, cleanUserFacingText, sanitizeSpreadsheetTerms, getRetainerRowMonthLabel, formatLikelihood, formatJobEndDateDisplay } from "../utils/helpers";
 
 const fmtGBP = (val) => {
   const num = typeof val === "number" ? val : (parseFloat(String(val || "0").replace(/[£$€,\s]/g, "")) || 0);
@@ -561,7 +561,7 @@ export default function JobMatchCard({
 
         <div>
           <span style={{ color: "#64748b", fontWeight: "500" }}>End date: </span>
-          <strong style={{ color: "#111827" }}>{endDateVal || "(blank)"}</strong>
+          <strong style={{ color: "#111827" }}>{formatJobEndDateDisplay(endDateVal, "(blank)")}</strong>
         </div>
 
         {!isConfirmed && likelihoodVal !== null && likelihoodVal !== undefined && String(likelihoodVal).trim() !== "" && (

@@ -938,11 +938,22 @@ export function buildPortalJobsDirectFromBundle(
       const exp = extractExp(cells, s);
       if (exp) {
         const relExp = relJob ? relLookup.expensesByJobRowSlot?.get(`${relJob.id}:0:${s - 1}`) : null;
+        const linkedAdc = relExp?.accounting_direct_cost_id
+          ? relLookup.accountingDirectCostById?.get(relExp.accounting_direct_cost_id)
+          : null;
         directExpenses.push({
           ...exp,
           isChild: false,
           isParent: true,
-          ...(relExp ? { expenseUuid: relExp.id, accountingDirectCostId: relExp.accounting_direct_cost_id || null } : {}),
+          ...(relExp
+            ? {
+                expenseUuid: relExp.id,
+                accountingDirectCostId: relExp.accounting_direct_cost_id || null,
+                isPlaceholder: Boolean(relExp.is_placeholder),
+              }
+            : {}),
+          ...(linkedAdc?.supplier_name ? { vendor: String(linkedAdc.supplier_name).trim() } : {}),
+          ...(linkedAdc?.cost_type ? { costType: String(linkedAdc.cost_type).trim() } : {}),
         });
       }
     }
@@ -952,11 +963,22 @@ export function buildPortalJobsDirectFromBundle(
         const exp = extractExp(cr.cells, s);
         if (exp) {
           const relExp = relJob ? relLookup.expensesByJobRowSlot?.get(`${relJob.id}:${childOffset}:${s - 1}`) : null;
+          const linkedAdc = relExp?.accounting_direct_cost_id
+            ? relLookup.accountingDirectCostById?.get(relExp.accounting_direct_cost_id)
+            : null;
           directExpenses.push({
             ...exp,
             isChild: true,
             childRowNum: cr.rowNum,
-            ...(relExp ? { expenseUuid: relExp.id, accountingDirectCostId: relExp.accounting_direct_cost_id || null } : {}),
+            ...(relExp
+              ? {
+                  expenseUuid: relExp.id,
+                  accountingDirectCostId: relExp.accounting_direct_cost_id || null,
+                  isPlaceholder: Boolean(relExp.is_placeholder),
+                }
+              : {}),
+            ...(linkedAdc?.supplier_name ? { vendor: String(linkedAdc.supplier_name).trim() } : {}),
+            ...(linkedAdc?.cost_type ? { costType: String(linkedAdc.cost_type).trim() } : {}),
           });
         }
       }
@@ -1027,6 +1049,7 @@ export function buildPortalJobsDirectFromBundle(
       ...(cleanExt ? { externalSheetLinks: cleanExt } : {}),
       startDate,
       endDate,
+      noEndDate: Boolean(relJob?.no_end_date || isNoEndDateSentinel(endDate)),
       likelihood,
       likelihoodNum,
       weightedRevenue: Math.round(revNum * likelihoodNum),

@@ -30,10 +30,13 @@ import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../se
 import {
   saveBudgetBatch,
   addBudgetExpenseCategory,
+  deleteBudgetExpenseCategory,
   reorderBudgetExpenseRows,
   addBudgetSalaryEmployee,
   deleteBudgetSalaryEmployee,
   addBudgetContractor,
+  deleteBudgetContractor,
+  importBudgetFySpreadsheet,
   saveBudgetSalaryIncreaseRules,
   previewPullLatestEmployees,
   applyPullLatestEmployees,
@@ -351,6 +354,47 @@ export default async function handler(req, res) {
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
     }
 
+    if (action === "delete_expense_category") {
+      const result = await deleteBudgetExpenseCategory({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        sheetRow: body.sheetRow,
+        fyIdx: body.fyIdx ?? 0,
+        scope: body.scope === "fy" ? "fy" : "all",
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "delete_contractor") {
+      const result = await deleteBudgetContractor({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        sheetRow: body.sheetRow,
+        fyIdx: body.fyIdx ?? 0,
+        scope: body.scope === "fy" ? "fy" : "all",
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
+    if (action === "import_budget_spreadsheet") {
+      const result = await importBudgetFySpreadsheet({
+        clientName,
+        clientSheetId,
+        masterSheetId,
+        fyIdx: body.fyIdx ?? 0,
+        mode: body.mode === "fill_zeros_only" ? "fill_zeros_only" : "overwrite",
+        clearUnlisted: Boolean(body.clearUnlisted),
+        payload: body.payload && typeof body.payload === "object" ? body.payload : {},
+        canViewSalaries: canViewSalariesAndDividends(sessionUser),
+        userEmail: sessionUser.email || "",
+      });
+      return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));
+    }
+
     if (action === "save_salary_increase_rules") {
       const rules = Array.isArray(body.rules) ? body.rules : null;
       if (!rules || rules.length > 200) {
@@ -443,10 +487,13 @@ export default async function handler(req, res) {
     return res.status(400).json({ success: false, error: "Invalid budget action specified." });
   } catch (err) {
     console.error("POST /api/pma/budget error:", err);
+    const status = Number.isInteger(err?.statusCode) && err.statusCode >= 400 && err.statusCode < 600
+      ? err.statusCode
+      : 500;
     const msg = isSysAdmin
       ? err.message || "Budget operation failed."
       : sanitizeSpreadsheetTerms(err.message || "Budget operation failed.");
-    return res.status(500).json({ success: false, error: msg });
+    return res.status(status).json({ success: false, error: msg });
   } finally {
     await flushImmediateAndScheduleBackgroundClientRecomputes().catch(() => {});
   }

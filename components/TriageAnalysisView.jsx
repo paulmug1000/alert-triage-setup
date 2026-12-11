@@ -5,7 +5,7 @@ import { useTriage } from "../contexts/TriageContext";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
-import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel } from "../utils/helpers";
+import { stripRowInfo, cleanUserFacingText, sanitizeSpreadsheetTerms, formatSeenTimestamp, isPlaceholderExpense, isPlaceholderInvoice, parseSheetDate, validateDateRange, isNoEndDateSentinel, formatJobEndDateDisplay } from "../utils/helpers";
 import JobMatchCard, { buildJobsFromRows } from "./JobMatchCard";
 import ExploreJobsModal from "./ExploreJobsModal";
 import OutgoingsContractorPickerModal from "./OutgoingsContractorPickerModal";
@@ -3511,7 +3511,7 @@ export default function TriageAnalysisView({
                     {confirmJobModal.endDate && (
                       <div>
                         <span style={{ color: "#64748b", fontSize: "12px" }}>End Date:</span>
-                        <div style={{ fontWeight: "500", color: "#334155" }}>{confirmJobModal.endDate}</div>
+                        <div style={{ fontWeight: "500", color: "#334155" }}>{formatJobEndDateDisplay(confirmJobModal.endDate)}</div>
                       </div>
                     )}
                   </div>

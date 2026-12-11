@@ -4,6 +4,7 @@ import {
   computeBudgetEmployeeCostPm,
   parseStarterPlDate,
 } from "../../utils/starterPlCalc";
+import { handleAlwaysRenderedGridKeyDown } from "../../utils/spreadsheetNav";
 
 function round2(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
@@ -336,12 +337,28 @@ export default function CreateBudgetModal({
   const canSave = Boolean(data && !loading && !saving);
   const rowTotal = (obj) => round2(fy1Months.reduce((s, m) => s + parseNum(obj?.[m.monthKey]), 0));
 
-  const renderMonthInput = (val, onChange, { isHist = false, highlight = false } = {}) => (
+  const renderMonthInput = (val, onChange, { isHist = false, highlight = false, gridId = null, gridRow = null, gridCol = null, rowCount = 0, colCount = 0 } = {}) => (
     <input
       type="number"
       step="1"
       value={val ?? 0}
       onChange={(e) => onChange(parseNum(e.target.value))}
+      {...(gridId && Number.isInteger(gridRow) && Number.isInteger(gridCol)
+        ? {
+          "data-grid-id": gridId,
+          "data-grid-row": gridRow,
+          "data-grid-col": gridCol,
+          onKeyDown: (e) => {
+            handleAlwaysRenderedGridKeyDown(e, {
+              row: gridRow,
+              col: gridCol,
+              rowCount,
+              colCount,
+              gridId,
+            });
+          },
+        }
+        : {})}
       style={{
         width: "76px",
         textAlign: "right",
@@ -637,12 +654,12 @@ export default function CreateBudgetModal({
                       { key: "confirmed", label: "Confirmed revenue" },
                       { key: "pipeline", label: "Pipeline revenue" },
                       { key: "nbToFind", label: "New business to find revenue" },
-                    ].map((rDef) => (
+                    ].map((rDef, rIdx) => (
                       <tr key={rDef.key} style={{ borderBottom: "1px solid #F1F5F9" }}>
                         <td colSpan={5} style={{ padding: "5px 10px", fontWeight: 600, position: "sticky", left: 0, backgroundColor: "#FFFFFF", zIndex: 1 }}>
                           {rDef.label}
                         </td>
-                        {fy1Months.map((m) => (
+                        {fy1Months.map((m, mIdx) => (
                           <td key={m.monthKey} style={{ padding: "4px 6px", textAlign: "right" }}>
                             {renderMonthInput(
                               revenueRows[rDef.key]?.[m.monthKey] ?? 0,
@@ -651,7 +668,7 @@ export default function CreateBudgetModal({
                                   ...prev,
                                   [rDef.key]: { ...(prev[rDef.key] || {}), [m.monthKey]: val },
                                 })),
-                              { isHist: m.isHistorical }
+                              { isHist: m.isHistorical, gridId: "cb-rev", gridRow: rIdx, gridCol: mIdx, rowCount: 3, colCount: fy1Months.length }
                             )}
                           </td>
                         ))}
@@ -668,12 +685,12 @@ export default function CreateBudgetModal({
                       { key: "confirmed", label: "Confirmed direct costs" },
                       { key: "pipeline", label: "Pipeline direct costs" },
                       { key: "nbToFind", label: "NB to find direct costs" },
-                    ].map((dDef) => (
+                    ].map((dDef, dIdx) => (
                       <tr key={dDef.key} style={{ borderBottom: "1px solid #F1F5F9" }}>
                         <td colSpan={5} style={{ padding: "5px 10px", fontWeight: 600, position: "sticky", left: 0, backgroundColor: "#FFFFFF", zIndex: 1 }}>
                           {dDef.label}
                         </td>
-                        {fy1Months.map((m) => (
+                        {fy1Months.map((m, mIdx) => (
                           <td key={m.monthKey} style={{ padding: "4px 6px", textAlign: "right" }}>
                             {renderMonthInput(
                               directCostRows[dDef.key]?.[m.monthKey] ?? 0,
@@ -682,7 +699,7 @@ export default function CreateBudgetModal({
                                   ...prev,
                                   [dDef.key]: { ...(prev[dDef.key] || {}), [m.monthKey]: val },
                                 })),
-                              { isHist: m.isHistorical }
+                              { isHist: m.isHistorical, gridId: "cb-dc", gridRow: dIdx, gridCol: mIdx, rowCount: 3, colCount: fy1Months.length }
                             )}
                           </td>
                         ))}
@@ -901,7 +918,7 @@ export default function CreateBudgetModal({
                       </td>
                       <td colSpan={fy1Months.length + 1} style={{ padding: "6px 10px" }} />
                     </tr>
-                    {contractorRows.map((c) => (
+                    {contractorRows.map((c, cIdx) => (
                       <tr key={c.id} style={{ borderBottom: "1px solid #F1F5F9" }}>
                         <td colSpan={4} style={{ padding: "4px 10px", position: "sticky", left: 0, backgroundColor: "#FFFFFF", zIndex: 1 }}>
                           <input
@@ -926,7 +943,7 @@ export default function CreateBudgetModal({
                             )
                           )}
                         </td>
-                        {fy1Months.map((m) => (
+                        {fy1Months.map((m, mIdx) => (
                           <td key={m.monthKey} style={{ padding: "4px 6px", textAlign: "right" }}>
                             {renderMonthInput(
                               c.monthlyValues?.[m.monthKey] ?? 0,
@@ -938,7 +955,7 @@ export default function CreateBudgetModal({
                                       : x
                                   )
                                 ),
-                              { isHist: m.isHistorical }
+                              { isHist: m.isHistorical, gridId: "cb-con", gridRow: cIdx, gridCol: mIdx, rowCount: contractorRows.length, colCount: fy1Months.length }
                             )}
                           </td>
                         ))}
@@ -1008,7 +1025,7 @@ export default function CreateBudgetModal({
                       </td>
                       <td colSpan={fy1Months.length + 1} style={{ padding: "6px 10px" }} />
                     </tr>
-                    {expenseRows.map((ex) => (
+                    {expenseRows.map((ex, exIdx) => (
                       <tr key={ex.id} style={{ borderBottom: "1px solid #F1F5F9" }}>
                         <td colSpan={4} style={{ padding: "4px 10px", position: "sticky", left: 0, backgroundColor: "#FFFFFF", zIndex: 1 }}>
                           <input
@@ -1033,7 +1050,7 @@ export default function CreateBudgetModal({
                             )
                           )}
                         </td>
-                        {fy1Months.map((m) => (
+                        {fy1Months.map((m, mIdx) => (
                           <td key={m.monthKey} style={{ padding: "4px 6px", textAlign: "right" }}>
                             {renderMonthInput(
                               ex.monthlyValues?.[m.monthKey] ?? 0,
@@ -1045,7 +1062,7 @@ export default function CreateBudgetModal({
                                       : x
                                   )
                                 ),
-                              { isHist: m.isHistorical }
+                              { isHist: m.isHistorical, gridId: "cb-exp", gridRow: exIdx, gridCol: mIdx, rowCount: expenseRows.length, colCount: fy1Months.length }
                             )}
                           </td>
                         ))}

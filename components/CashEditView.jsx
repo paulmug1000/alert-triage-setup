@@ -23,6 +23,7 @@ import {
   cashRgbToCss,
   isCashResolvedGreenCss,
 } from "../utils/cashEffectiveFormat";
+import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
 
 const CASH_CF_ROW_NUMS = [4, 19, 21, 45, 61, 62, 63, 64, 65, 66, 67, 68];
 
@@ -136,7 +137,8 @@ export default function CashEditView({
 
   // Active Selected Cell & In-Place Editing
   const [activeCell, setActiveCell] = useState(null); // { rowKey, colIdx }
-  const [editingCell, setEditingCell] = useState(null); // { rowKey, colIdx, editValue }
+  const [editingCell, setEditingCell] = useState(null); // { rowKey, colIdx, editValue, quickEntry?, selectAllOnOpen?, caretAtEnd? }
+  const committedByKeyRef = useRef(false);
   const [dragRange, setDragRange] = useState(null); // { startRowKey, startCol, endCol }
   const dragRangeRef = useRef(null);
   const isDraggingRef = useRef(false);
@@ -1063,25 +1065,37 @@ export default function CashEditView({
         return;
       }
 
-      // Arrow Key Navigation
+      // Tab, Arrow Navigation & Direct Typing
       if (activeCell && !editingCell) {
         const { rowKey, colIdx } = activeCell;
         const totalCols = cashData?.monthCols?.length || 36;
         const rowPos = visibleRowKeys.indexOf(rowKey);
 
-        if (e.key === "ArrowRight" && colIdx < totalCols) {
-          e.preventDefault();
-          setActiveCell({ rowKey, colIdx: colIdx + 1 });
-        } else if (e.key === "ArrowLeft" && colIdx > 1) {
-          e.preventDefault();
-          setActiveCell({ rowKey, colIdx: colIdx - 1 });
-        } else if (e.key === "ArrowDown" && rowPos >= 0 && rowPos < visibleRowKeys.length - 1) {
-          e.preventDefault();
-          setActiveCell({ rowKey: visibleRowKeys[rowPos + 1], colIdx });
-        } else if (e.key === "ArrowUp" && rowPos > 0) {
-          e.preventDefault();
-          setActiveCell({ rowKey: visibleRowKeys[rowPos - 1], colIdx });
-        } else if (e.key === "Enter" || e.key === "F2") {
+        let navDir = null;
+        if (e.key === "Tab") navDir = e.shiftKey ? "left" : "right";
+        else if (e.key === "ArrowRight") navDir = "right";
+        else if (e.key === "ArrowLeft") navDir = "left";
+        else if (e.key === "ArrowDown") navDir = "down";
+        else if (e.key === "ArrowUp") navDir = "up";
+
+        if (navDir && rowPos >= 0 && totalCols > 0) {
+          const nextCoord = findNextGridCoordinate({
+            row: rowPos,
+            col: colIdx - 1,
+            rowCount: visibleRowKeys.length,
+            colCount: totalCols,
+            dir: navDir,
+            wrapHorizontal: e.key === "Tab",
+            isEditable: () => true,
+          });
+          if (nextCoord) {
+            e.preventDefault();
+            setActiveCell({ rowKey: visibleRowKeys[nextCoord.row], colIdx: nextCoord.col + 1 });
+          }
+          return;
+        }
+
+        if (e.key === "Enter" || e.key === "F2") {
           if (!isAdmin) return;
           const isEditable = isCashCellEditableByRowKey(rowKey, colIdx);
           if (isEditable) {
@@ -1094,13 +1108,46 @@ export default function CashEditView({
               if (cellObj.isManagedByTaxBill && cellObj.taxBillMeta) {
                 setTaxBillConfirmPrompt({ rowKey, colIdx, curVal, taxBillMeta: cellObj.taxBillMeta });
               } else {
-                setEditingCell({ rowKey, colIdx, editValue: curVal });
+                committedByKeyRef.current = false;
+                setEditingCell({
+                  rowKey,
+                  colIdx,
+                  editValue: curVal,
+                  quickEntry: e.key === "Enter",
+                  selectAllOnOpen: true,
+                  caretAtEnd: false,
+                });
               }
             }
           }
         } else if ((e.key === "Delete" || e.key === "Backspace") && isAdmin && isCashCellEditableByRowKey(rowKey, colIdx)) {
           e.preventDefault();
           applyCellChanges([{ rowKey, colIdx, value: "0" }]);
+        } else if (
+          isAdmin &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          /^[0-9.\-=]$/.test(e.key) &&
+          rowKey !== CASH_ACTUAL_CLOSING_ROW_KEY &&
+          isCashCellEditableByRowKey(rowKey, colIdx)
+        ) {
+          const cellObj = (matrixRef.current || matrix)[`${rowKey}_${colIdx}`] || {};
+          if (cellObj.isManagedByTaxBill && cellObj.taxBillMeta) {
+            e.preventDefault();
+            setTaxBillConfirmPrompt({ rowKey, colIdx, curVal: cellObj.formattedValue || "", taxBillMeta: cellObj.taxBillMeta });
+          } else {
+            e.preventDefault();
+            committedByKeyRef.current = false;
+            setEditingCell({
+              rowKey,
+              colIdx,
+              editValue: e.key,
+              quickEntry: true,
+              selectAllOnOpen: false,
+              caretAtEnd: true,
+            });
+          }
         }
       }
     };
@@ -1234,12 +1281,94 @@ export default function CashEditView({
   // ─────────────────────────────────────────────────────────────────────────────
   // CELL EDIT COMMIT / CANCEL
   // ─────────────────────────────────────────────────────────────────────────────
-  const commitCellEdit = () => {
+  const commitCashEditAndMove = (dir = null) => {
     if (!editingCell) return;
     const { rowKey, colIdx, editValue } = editingCell;
-    setEditingCell(null);
-    if (!isAdmin) return;
+    if (!isAdmin) {
+      setEditingCell(null);
+      return;
+    }
     applyCellChanges([{ rowKey, colIdx, value: editValue }]);
+
+    if (!dir) {
+      setEditingCell(null);
+      return;
+    }
+
+    const totalCols = cashData?.monthCols?.length || 36;
+    const rowPos = visibleRowKeys.indexOf(rowKey);
+    const liveMatrix = matrixRef.current || matrix;
+    if (rowPos < 0 || totalCols <= 0) {
+      setEditingCell(null);
+      return;
+    }
+
+    const nextCoord = findNextGridCoordinate({
+      row: rowPos,
+      col: colIdx - 1,
+      rowCount: visibleRowKeys.length,
+      colCount: totalCols,
+      dir,
+      wrapHorizontal: true,
+      isEditable: (r, c) => {
+        const candRk = visibleRowKeys[r];
+        const candCol = c + 1;
+        if (!candRk || candRk === CASH_ACTUAL_CLOSING_ROW_KEY) return false;
+        if (!isCashCellEditableByRowKey(candRk, candCol)) return false;
+        const cellObj = liveMatrix?.[`${candRk}_${candCol}`];
+        return !cellObj?.isManagedByTaxBill;
+      },
+    });
+
+    if (!nextCoord) {
+      setEditingCell(null);
+      return;
+    }
+
+    const nextRk = visibleRowKeys[nextCoord.row];
+    const nextCol = nextCoord.col + 1;
+    const nextVal = liveMatrix?.[`${nextRk}_${nextCol}`]?.formattedValue || "";
+    setActiveCell({ rowKey: nextRk, colIdx: nextCol });
+    setEditingCell({
+      rowKey: nextRk,
+      colIdx: nextCol,
+      editValue: nextVal,
+      quickEntry: true,
+      selectAllOnOpen: true,
+      caretAtEnd: false,
+    });
+  };
+
+  const commitCellEdit = () => {
+    if (committedByKeyRef.current) {
+      committedByKeyRef.current = false;
+      return;
+    }
+    commitCashEditAndMove(null);
+  };
+
+  const handleCashEditKeyDown = (e) => {
+    if (e.key === "F2") {
+      e.preventDefault();
+      setEditingCell((prev) =>
+        prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: true } : prev
+      );
+      return;
+    }
+    const navAction = resolveSpreadsheetKeyAction(e, {
+      quickEntryMode: Boolean(editingCell?.quickEntry),
+      allowVertical: true,
+      allowTab: true,
+    });
+    if (!navAction) return;
+    e.preventDefault();
+    e.stopPropagation();
+    committedByKeyRef.current = true;
+    if (navAction.action === "cancel") {
+      setEditingCell(null);
+      return;
+    }
+    commitCashEditAndMove(navAction.dir);
   };
 
   // If no client selected, show standardized EditClientSelector
@@ -1642,6 +1771,30 @@ export default function CashEditView({
                     dragRange={dragRange}
                     readOnly={readOnly}
                     onCellClick={(rk, colIdx) => {
+                      if (
+                        isAdmin &&
+                        activeCell?.rowKey === rk &&
+                        activeCell?.colIdx === colIdx &&
+                        isCashCellEditableByRowKey(rk, colIdx) &&
+                        rk !== CASH_ACTUAL_CLOSING_ROW_KEY
+                      ) {
+                        const cellObj = matrix[`${rk}_${colIdx}`] || {};
+                        const curVal = cellObj.formattedValue || "";
+                        if (cellObj.isManagedByTaxBill && cellObj.taxBillMeta) {
+                          setTaxBillConfirmPrompt({ rowKey: rk, colIdx, curVal, taxBillMeta: cellObj.taxBillMeta });
+                        } else {
+                          committedByKeyRef.current = false;
+                          setEditingCell({
+                            rowKey: rk,
+                            colIdx,
+                            editValue: curVal,
+                            quickEntry: false,
+                            selectAllOnOpen: true,
+                            caretAtEnd: false,
+                          });
+                        }
+                        return;
+                      }
                       setActiveCell({ rowKey: rk, colIdx });
                       setEditingCell(null);
                     }}
@@ -1657,10 +1810,14 @@ export default function CashEditView({
                           if (cellObj.isManagedByTaxBill && cellObj.taxBillMeta) {
                             setTaxBillConfirmPrompt({ rowKey: rk, colIdx, curVal, taxBillMeta: cellObj.taxBillMeta });
                           } else {
+                            committedByKeyRef.current = false;
                             setEditingCell({
                               rowKey: rk,
                               colIdx,
                               editValue: curVal,
+                              quickEntry: false,
+                              selectAllOnOpen: true,
+                              caretAtEnd: false,
                             });
                           }
                         }
@@ -1668,16 +1825,9 @@ export default function CashEditView({
                     }}
                     onOpenTaxBillModal={openTaxBillModalFromCell}
                     onEditChange={(editValue) => setEditingCell((prev) => prev ? { ...prev, editValue } : null)}
+                    onEditInteraction={() => setEditingCell((prev) => prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: false } : prev)}
                     onEditBlur={commitCellEdit}
-                    onEditKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        commitCellEdit();
-                      } else if (e.key === "Escape") {
-                        e.preventDefault();
-                        setEditingCell(null);
-                      }
-                    }}
+                    onEditKeyDown={handleCashEditKeyDown}
                     onDragStart={handleDragHandleMouseDown}
                     onOpenNoteModal={openNoteModalForCell}
                     onActualClosingHover={(e, monthObj, cellData) => {
@@ -1776,6 +1926,30 @@ export default function CashEditView({
                     dragRange={dragRange}
                     readOnly={readOnly}
                     onCellClick={(rk, colIdx) => {
+                      if (
+                        isAdmin &&
+                        activeCell?.rowKey === rk &&
+                        activeCell?.colIdx === colIdx &&
+                        isCashCellEditableByRowKey(rk, colIdx) &&
+                        rk !== CASH_ACTUAL_CLOSING_ROW_KEY
+                      ) {
+                        const cellObj = matrix[`${rk}_${colIdx}`] || {};
+                        const curVal = cellObj.formattedValue || "";
+                        if (cellObj.isManagedByTaxBill && cellObj.taxBillMeta) {
+                          setTaxBillConfirmPrompt({ rowKey: rk, colIdx, curVal, taxBillMeta: cellObj.taxBillMeta });
+                        } else {
+                          committedByKeyRef.current = false;
+                          setEditingCell({
+                            rowKey: rk,
+                            colIdx,
+                            editValue: curVal,
+                            quickEntry: false,
+                            selectAllOnOpen: true,
+                            caretAtEnd: false,
+                          });
+                        }
+                        return;
+                      }
                       setActiveCell({ rowKey: rk, colIdx });
                       setEditingCell(null);
                     }}
@@ -1791,10 +1965,14 @@ export default function CashEditView({
                           if (cellObj.isManagedByTaxBill && cellObj.taxBillMeta) {
                             setTaxBillConfirmPrompt({ rowKey: rk, colIdx, curVal, taxBillMeta: cellObj.taxBillMeta });
                           } else {
+                            committedByKeyRef.current = false;
                             setEditingCell({
                               rowKey: rk,
                               colIdx,
                               editValue: curVal,
+                              quickEntry: false,
+                              selectAllOnOpen: true,
+                              caretAtEnd: false,
                             });
                           }
                         }
@@ -1802,16 +1980,9 @@ export default function CashEditView({
                     }}
                     onOpenTaxBillModal={openTaxBillModalFromCell}
                     onEditChange={(editValue) => setEditingCell((prev) => prev ? { ...prev, editValue } : null)}
+                    onEditInteraction={() => setEditingCell((prev) => prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: false } : prev)}
                     onEditBlur={commitCellEdit}
-                    onEditKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        commitCellEdit();
-                      } else if (e.key === "Escape") {
-                        e.preventDefault();
-                        setEditingCell(null);
-                      }
-                    }}
+                    onEditKeyDown={handleCashEditKeyDown}
                     onDragStart={handleDragHandleMouseDown}
                     onOpenNoteModal={openNoteModalForCell}
                     onActualClosingHover={(e, monthObj, cellData) => {
@@ -2173,6 +2344,7 @@ function CashRow({
   onCellClick,
   onCellDoubleClick,
   onEditChange,
+  onEditInteraction,
   onEditBlur,
   onEditKeyDown,
   onDragStart,
@@ -2357,11 +2529,24 @@ function CashRow({
             {/* In-Cell Edit Mode Input */}
             {isEditing ? (
               <input
+                key={`cash-edit-${resolvedRowKey}-${m.colIdx}`}
                 autoFocus
+                data-pma-sum-ignore="true"
                 className="cash-grid-input"
                 type="text"
                 value={editingCell.editValue}
                 onChange={(e) => onEditChange(e.target.value)}
+                onMouseDown={() => onEditInteraction?.()}
+                onFocus={(e) => {
+                  if (editingCell?.caretAtEnd) {
+                    const len = e.target.value.length;
+                    try {
+                      e.target.setSelectionRange(len, len);
+                    } catch { }
+                  } else {
+                    e.target.select();
+                  }
+                }}
                 onBlur={onEditBlur}
                 onKeyDown={onEditKeyDown}
                 style={{

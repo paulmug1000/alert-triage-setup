@@ -2727,3 +2727,528 @@ export async function addBudgetContractor({
     ...rebuilt,
   };
 }
+
+/**
+ * Shared helper to clear either only the active FY's 12 monthly cells (preserving
+ * other FYs when requested) or clear the entire Budget row in-place without shifting
+ * sibling sheet_row_num coordinates (Google Sheet Bridge safety).
+ */
+async function clearBudgetSectionRow_({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  sheetRow = null,
+  section = "expense",
+  minRow = 149,
+  maxRow = 251,
+  fyIdx = 0,
+  scope = "all",
+  userEmail = "",
+  actionLabel = "Budget Expense Removed",
+}) {
+  const rn = parseInt(sheetRow, 10);
+  if (!Number.isInteger(rn) || rn < minRow || rn > maxRow) {
+    const err = new Error(`Invalid ${section} row selected for deletion.`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanFyIdx = Number.isInteger(Number(fyIdx)) ? Number(fyIdx) : 0;
+  if (cleanFyIdx < 0 || cleanFyIdx > 2) {
+    const err = new Error("Invalid financial year index.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+  const [existingRows, ymLookups] = await Promise.all([
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
+  ]);
+
+  const target = existingRows.find((r) => Number(r.sheet_row_num) === rn) || null;
+  const deletedName = String(target?.name || "").trim() || (section === "contractor" ? "Contractor" : "Expense");
+  const startCol = cleanFyIdx === 0 ? 6 : cleanFyIdx === 1 ? 21 : 36;
+  const otherFyActive = Boolean(target && hasOtherFyBudgetActivity_(target, cleanFyIdx, ymLookups));
+  let clearedScope = "all";
+
+  if (target?.id) {
+    if (scope === "fy" && otherFyActive) {
+      clearedScope = "fy";
+      const monthlyValues = resolveSemanticMonthlyColMap_(
+        target,
+        "monthly_ym_values",
+        "monthly_values",
+        ymLookups.Budget.ymToCol
+      );
+      const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(target, {
+        entityType: "budget_item",
+        ymLookup: ymLookups.Budget,
+      });
+      const r0 = rn - 1;
+      for (let m = 0; m < 12; m++) {
+        const cIdx = startCol + m;
+        const cKey = String(cIdx);
+        applyNormalizedCellWrite_(monthlyValues, customFormulas, cKey, "Budget", r0, cIdx, 0);
+        delete monthlyValues[cKey];
+        delete customFormulas[cKey];
+        delete cellNotes[cKey];
+      }
+      const nextMonthlyYm = { ...(target.monthly_ym_values || {}) };
+      const nextFieldFormulas = { ...(target.field_formulas || {}) };
+      const nextFieldNotes = { ...(target.field_notes || {}) };
+      for (let m = 0; m < 12; m++) {
+        const ym = ymLookups?.Budget?.colToYm?.get(startCol + m);
+        if (ym) {
+          delete nextMonthlyYm[ym];
+          delete nextFieldFormulas[`ym:${ym}`];
+          delete nextFieldNotes[`ym:${ym}`];
+        }
+      }
+      const split = splitEntityFormulasAndNotes({
+        entityType: "budget_item",
+        record: {
+          custom_formulas: customFormulas,
+          cell_notes: cellNotes,
+          field_formulas: nextFieldFormulas,
+          field_notes: nextFieldNotes,
+        },
+        tabName: "Budget",
+        colToYm: ymLookups.Budget.colToYm,
+      });
+      await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
+        toUpdate: [
+          {
+            id: target.id,
+            patch: {
+              monthly_values: monthlyValues,
+              monthly_ym_values: nextMonthlyYm,
+              custom_formulas: customFormulas,
+              cell_notes: cellNotes,
+              field_formulas: split.fieldFormulas,
+              field_notes: split.fieldNotes,
+            },
+          },
+        ],
+      });
+    } else {
+      const patch = buildClearedBudgetRowPatch_(rn, section);
+      await persistBudgetItemUpdates(supabase, sbCtx.clientId, {
+        toUpdate: [{ id: target.id, patch }],
+      });
+    }
+  }
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: actionLabel,
+    summary:
+      clearedScope === "fy"
+        ? `Cleared ${section} "${deletedName}" for FY${cleanFyIdx + 1}`
+        : `Deleted budget ${section} "${deletedName}"`,
+    details: { sheetRow: rn, fyIdx: cleanFyIdx, scope: clearedScope, userEmail },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    deletedName,
+    sheetRow: rn,
+    clearedScope,
+    otherFyActive,
+    ...rebuilt,
+  };
+}
+
+/**
+ * Deletes an expense category row (Rows 149..251) or clears only its active FY values.
+ */
+export async function deleteBudgetExpenseCategory({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  sheetRow = null,
+  fyIdx = 0,
+  scope = "all",
+  userEmail = "",
+}) {
+  return clearBudgetSectionRow_({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    sheetRow,
+    section: "expense",
+    minRow: 149,
+    maxRow: 251,
+    fyIdx,
+    scope,
+    userEmail,
+    actionLabel: "Budget Expense Deleted",
+  });
+}
+
+/**
+ * Deletes a contractor row (Rows 126..140, rejecting Row 142) or clears only its active FY values.
+ */
+export async function deleteBudgetContractor({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  sheetRow = null,
+  fyIdx = 0,
+  scope = "all",
+  userEmail = "",
+}) {
+  const rn = parseInt(sheetRow, 10);
+  if (rn === 142) {
+    const err = new Error("Calculated target top-up rows cannot be deleted.");
+    err.statusCode = 400;
+    throw err;
+  }
+  return clearBudgetSectionRow_({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+    sheetRow,
+    section: "contractor",
+    minRow: 126,
+    maxRow: 140,
+    fyIdx,
+    scope,
+    userEmail,
+    actionLabel: "Budget Contractor Deleted",
+  });
+}
+
+/**
+ * Imports a parsed FY budget spreadsheet payload (Overview targets, Dividends, Contractors, Expenses).
+ */
+export async function importBudgetFySpreadsheet({
+  clientName = "",
+  clientSheetId = "",
+  masterSheetId = "",
+  fyIdx = 0,
+  mode = "overwrite",
+  clearUnlisted = false,
+  payload = {},
+  canViewSalaries = false,
+  userEmail = "",
+}) {
+  const cleanFyIdx = parseInt(fyIdx, 10);
+  if (!Number.isInteger(cleanFyIdx) || cleanFyIdx < 0 || cleanFyIdx > 2) {
+    const err = new Error("fyIdx must be 0, 1, or 2.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const overwriteMode = mode === "fill_zeros_only" ? "fill_zeros_only" : "overwrite";
+  const inPayload = payload && typeof payload === "object" ? payload : {};
+  const inContractors = Array.isArray(inPayload.contractors) ? inPayload.contractors : [];
+  const inExpenses = Array.isArray(inPayload.expenses) ? inPayload.expenses : [];
+
+  if (inContractors.length > 15 || inExpenses.length > 120) {
+    const err = new Error("Import payload exceeds maximum allowed contractor (15) or expense (120) count.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  if (!canViewSalaries && Array.isArray(inPayload.dividendsMonths)) {
+    const err = new Error("Forbidden: You do not have permission to modify dividend figures.");
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
+    clientName,
+    clientSheetId,
+    masterSheetId,
+  });
+  const supabase = getSupabaseAdmin();
+  const [existingRows, ymLookups] = await Promise.all([
+    fetchBudgetItemsForClient(supabase, sbCtx.clientId),
+    loadClientYmLookups_(sbCtx, supabase),
+  ]);
+
+  const startCol = cleanFyIdx === 0 ? 6 : cleanFyIdx === 1 ? 21 : 36;
+  const byRow = new Map();
+  const contractorByNorm = new Map();
+  const expenseByNorm = new Map();
+
+  for (const r of existingRows) {
+    const rn = Number(r.sheet_row_num);
+    if (Number.isInteger(rn)) byRow.set(rn, r);
+    const norm = normalizeBudgetCategoryName(r.name);
+    if (!norm) continue;
+    if ((r.section === "contractor" || (rn >= 126 && rn <= 140)) && !contractorByNorm.has(norm)) {
+      contractorByNorm.set(norm, r);
+    } else if ((r.section === "expense" || (rn >= 149 && rn <= 251)) && !expenseByNorm.has(norm)) {
+      expenseByNorm.set(norm, r);
+    }
+  }
+
+  const toInsert = [];
+  const toUpdate = [];
+  const touchedRowNums = new Set();
+  const summary = { overviewUpdated: 0, dividendsUpdated: 0, contractorsUpdated: 0, expensesUpdated: 0, clearedUnlisted: 0 };
+
+  const prepareRowWrite = ({
+    targetRowNum,
+    section,
+    existing,
+    nameStr = null,
+    delPctRaw = undefined,
+    months12 = [],
+  }) => {
+    const r0 = targetRowNum - 1;
+    const rawScalars =
+      existing && existing.raw_scalars && typeof existing.raw_scalars === "object"
+        ? { ...existing.raw_scalars }
+        : {};
+    const monthlyValues = existing
+      ? resolveSemanticMonthlyColMap_(existing, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol)
+      : {};
+    const { customFormulas, cellNotes } = existing
+      ? hydrateEntityFormulasAndNotes_(existing, { entityType: "budget_item", ymLookup: ymLookups.Budget })
+      : { customFormulas: {}, cellNotes: {} };
+
+    let resolvedName = existing ? String(existing.name || "") : "";
+    if (!existing || !resolvedName.trim()) {
+      const cleanName = stripSheetTextEscape(String(nameStr || "").trim()).slice(0, 150);
+      if (cleanName) {
+        const safeName = sanitizeFormulaInput(cleanName);
+        applyNormalizedCellWrite_(rawScalars, customFormulas, "0", "Budget", r0, 0, safeName);
+        resolvedName = stripSheetTextEscape(safeName);
+      }
+    }
+
+    let nextDelFrac = existing ? (existing.delivery_pct ?? (section === "contractor" ? 1 : 0)) : section === "contractor" ? 1 : 0;
+    if (delPctRaw !== undefined && delPctRaw !== null && Number.isFinite(Number(delPctRaw))) {
+      const frac = Math.max(0, Math.min(1, Number(delPctRaw) / 100));
+      nextDelFrac = frac;
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Budget", r0, 4, `${round2(frac * 100)}%`);
+    } else if (!existing && (section === "contractor" || section === "expense" || section === "dividend")) {
+      applyNormalizedCellWrite_(rawScalars, customFormulas, "4", "Budget", r0, 4, `${round2(nextDelFrac * 100)}%`);
+    }
+
+    for (let m = 0; m < 12; m++) {
+      const cIdx = startCol + m;
+      const curNum = parseNumericOrDefault_(monthlyValues[String(cIdx)], 0);
+      if (existing && overwriteMode === "fill_zeros_only" && Math.abs(curNum) > 0.005) continue;
+      const valNum = round2(parseNumericOrDefault_(months12[m], 0));
+      applyNormalizedCellWrite_(monthlyValues, customFormulas, String(cIdx), "Budget", r0, cIdx, valNum);
+    }
+
+    const split = splitEntityFormulasAndNotes({
+      entityType: "budget_item",
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: existing?.field_formulas || {},
+        field_notes: existing?.field_notes || {},
+      },
+      tabName: "Budget",
+      colToYm: ymLookups.Budget.colToYm,
+    });
+    const convertedYm = convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm);
+
+    const patch = {
+      ...(existing ? {} : buildClearedBudgetRowPatch_(targetRowNum, section)),
+      section,
+      sort_order: targetRowNum,
+      sheet_row_num: targetRowNum,
+      name: resolvedName,
+      delivery_pct: nextDelFrac,
+      raw_scalars: rawScalars,
+      monthly_values: monthlyValues,
+      monthly_ym_values: existing
+        ? mergePreservedOutOfWindowYmMap_(existing.monthly_ym_values, convertedYm, ymLookups.Budget.ymToCol)
+        : convertedYm,
+      custom_formulas: customFormulas,
+      cell_notes: cellNotes,
+      field_formulas: split.fieldFormulas,
+      field_notes: split.fieldNotes,
+    };
+
+    touchedRowNums.add(targetRowNum);
+    if (existing?.id) {
+      toUpdate.push({ id: existing.id, patch });
+    } else {
+      toInsert.push({ ...buildEmptyBudgetRowPayload(sbCtx, targetRowNum, section), ...patch });
+    }
+  };
+
+  if (Array.isArray(inPayload.overviewRevenueMonths)) {
+    prepareRowWrite({
+      targetRowNum: 5,
+      section: "revenue",
+      existing: byRow.get(5) || null,
+      nameStr: byRow.get(5)?.name || "Revenue",
+      months12: inPayload.overviewRevenueMonths,
+    });
+    summary.overviewUpdated += 1;
+  }
+
+  if (Array.isArray(inPayload.overviewDirectCostsMonths)) {
+    prepareRowWrite({
+      targetRowNum: 13,
+      section: "direct_cost",
+      existing: byRow.get(13) || null,
+      nameStr: byRow.get(13)?.name || "Direct costs",
+      months12: inPayload.overviewDirectCostsMonths,
+    });
+    summary.overviewUpdated += 1;
+  }
+
+  if (canViewSalaries && Array.isArray(inPayload.dividendsMonths)) {
+    prepareRowWrite({
+      targetRowNum: 119,
+      section: "dividend",
+      existing: byRow.get(119) || null,
+      nameStr: byRow.get(119)?.name || "Div in lieu of salary",
+      delPctRaw: inPayload.dividendsDeliveryPct,
+      months12: inPayload.dividendsMonths,
+    });
+    summary.dividendsUpdated += 1;
+  }
+
+  const freeContractorSlots = findFreeBudgetSlots_(byRow, 126, 140, ymLookups);
+  let conSlotIdx = 0;
+  for (const item of inContractors) {
+    const cleanName = stripSheetTextEscape(String(item?.name || "").trim());
+    if (!cleanName) continue;
+    const matched = contractorByNorm.get(normalizeBudgetCategoryName(cleanName)) || null;
+    let targetRowNum = matched?.sheet_row_num != null ? Number(matched.sheet_row_num) : null;
+    let targetExisting = matched;
+    if (!targetExisting) {
+      if (conSlotIdx >= freeContractorSlots.length) {
+        const err = new Error("Not enough free contractor slots remaining (maximum 15 contractors).");
+        err.statusCode = 400;
+        throw err;
+      }
+      const slot = freeContractorSlots[conSlotIdx++];
+      targetRowNum = slot.rowNum;
+      targetExisting = slot.existing;
+    }
+    prepareRowWrite({
+      targetRowNum,
+      section: "contractor",
+      existing: targetExisting,
+      nameStr: cleanName,
+      delPctRaw: item?.deliveryPct,
+      months12: Array.isArray(item?.months) ? item.months : [],
+    });
+    summary.contractorsUpdated += 1;
+  }
+
+  const freeExpenseSlots = findFreeBudgetSlots_(byRow, 150, 251, ymLookups, [149]);
+  let expSlotIdx = 0;
+  for (const item of inExpenses) {
+    const cleanName = stripSheetTextEscape(String(item?.name || "").trim());
+    if (!cleanName) continue;
+    const matched = expenseByNorm.get(normalizeBudgetCategoryName(cleanName)) || null;
+    let targetRowNum = matched?.sheet_row_num != null ? Number(matched.sheet_row_num) : null;
+    let targetExisting = matched;
+    if (!targetExisting) {
+      if (expSlotIdx >= freeExpenseSlots.length) {
+        const err = new Error("Not enough free expense slots remaining (maximum 103 expense categories).");
+        err.statusCode = 400;
+        throw err;
+      }
+      const slot = freeExpenseSlots[expSlotIdx++];
+      targetRowNum = slot.rowNum;
+      targetExisting = slot.existing;
+    }
+    prepareRowWrite({
+      targetRowNum,
+      section: "expense",
+      existing: targetExisting,
+      nameStr: cleanName,
+      delPctRaw: item?.deliveryPct,
+      months12: Array.isArray(item?.months) ? item.months : [],
+    });
+    summary.expensesUpdated += 1;
+  }
+
+  if (clearUnlisted && overwriteMode === "overwrite") {
+    for (const r of existingRows) {
+      const rn = Number(r.sheet_row_num);
+      const isCon = r.section === "contractor" || (rn >= 126 && rn <= 140);
+      const isExp = r.section === "expense" || (rn >= 149 && rn <= 251);
+      if ((!isCon && !isExp) || !r.id || touchedRowNums.has(rn)) continue;
+      if (!String(r.name || "").trim()) continue;
+      const monthlyValues = resolveSemanticMonthlyColMap_(
+        r,
+        "monthly_ym_values",
+        "monthly_values",
+        ymLookups.Budget.ymToCol
+      );
+      const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(r, {
+        entityType: "budget_item",
+        ymLookup: ymLookups.Budget,
+      });
+      const r0 = Number.isInteger(rn) ? rn - 1 : 148;
+      for (let m = 0; m < 12; m++) {
+        const cIdx = startCol + m;
+        applyNormalizedCellWrite_(monthlyValues, customFormulas, String(cIdx), "Budget", r0, cIdx, 0);
+      }
+      const split = splitEntityFormulasAndNotes({
+        entityType: "budget_item",
+        record: {
+          custom_formulas: customFormulas,
+          cell_notes: cellNotes,
+          field_formulas: r.field_formulas || {},
+          field_notes: r.field_notes || {},
+        },
+        tabName: "Budget",
+        colToYm: ymLookups.Budget.colToYm,
+      });
+      toUpdate.push({
+        id: r.id,
+        patch: {
+          monthly_values: monthlyValues,
+          monthly_ym_values: mergePreservedOutOfWindowYmMap_(
+            r.monthly_ym_values,
+            convertColMapToYmMap(monthlyValues, ymLookups.Budget.colToYm),
+            ymLookups.Budget.ymToCol
+          ),
+          custom_formulas: customFormulas,
+          cell_notes: cellNotes,
+          field_formulas: split.fieldFormulas,
+          field_notes: split.fieldNotes,
+        },
+      });
+      summary.clearedUnlisted += 1;
+    }
+  }
+
+  await persistBudgetItemUpdates(supabase, sbCtx.clientId, { toInsert, toUpdate });
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Budget"], {
+    deferBackgroundRecompute: true,
+    deferComparisonRecompute: true,
+  });
+
+  const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+  logPmaActivity(null, {
+    clientName: sbCtx.clientName,
+    category: "BUDGET",
+    action: "Budget Spreadsheet Imported",
+    summary: `Imported budget spreadsheet into FY${cleanFyIdx + 1} (${summary.expensesUpdated} expense, ${summary.contractorsUpdated} contractor)`,
+    details: { fyIdx: cleanFyIdx, mode: overwriteMode, clearUnlisted, ...summary, userEmail },
+  }).catch(() => {});
+
+  return {
+    success: true,
+    importSummary: summary,
+    ...rebuilt,
+  };
+}

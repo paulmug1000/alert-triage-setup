@@ -286,6 +286,29 @@ function resolveStaffKind(it, sectionTitle = "", cleanClient = "") {
 
 function formatEntityLabels(it, sectionTitle = "") {
   const rawName = String(it?.name || it?.supplier || it?.title || "").trim();
+  const explicitVendor = String(it?.vendor || "").trim();
+  const isDirectCostEntity = Boolean(it?.isDirectCost && explicitVendor);
+  if (isDirectCostEntity) {
+    const cleanClient = String(it?.client || "").trim();
+    const cleanJobName = String(it?.jobName || "").trim();
+    const jobLabel = String(it?.jobLabel || (cleanClient && cleanJobName ? `${cleanClient} – ${cleanJobName}` : cleanJobName)).trim();
+    const staffKind = resolveStaffKind(it, sectionTitle, cleanClient);
+    const displayLabel = jobLabel ? `${explicitVendor} (${jobLabel})` : explicitVendor;
+    const summaryLabel =
+      staffKind && displayLabel && !/\b(employee|contractor)\b/i.test(displayLabel)
+        ? `${displayLabel} (${staffKind})`
+        : displayLabel;
+    return {
+      rawName,
+      vendor: explicitVendor,
+      jobLabel,
+      client: cleanClient,
+      jobName: cleanJobName,
+      staffKind,
+      displayLabel,
+      summaryLabel,
+    };
+  }
   const cleanClient = resolveCleanClientName(it?.client, rawName);
   const cleanJobName = cleanClient
     ? stripClientPrefixFromJob(cleanClient, rawName, it?.jobName)
@@ -603,8 +626,11 @@ export function extractEntitiesFromDeepDive(ddData, defaultSectionTitle = "") {
     const rawAmount = Number.isFinite(Number(it.rawAmount)) ? round2(it.rawAmount) : round2(amt);
     const linePrefix = lineKey ? `${lineKey}::` : "";
     out.push({
-      entityKey: `${linePrefix}${secNorm}::${nameNorm}${clientPart}`,
+      entityKey: `${linePrefix}${secNorm}::${labels.vendor ? `${normEntityName(labels.vendor)}::` : ""}${nameNorm}${clientPart}`,
       name: rawName,
+      vendor: labels.vendor || "",
+      jobLabel: labels.jobLabel || "",
+      isDirectCost: Boolean(it.isDirectCost),
       client: labels.client,
       jobName: labels.jobName,
       staffKind: labels.staffKind,

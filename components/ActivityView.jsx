@@ -3,6 +3,11 @@ import Spinner from "./Spinner";
 import Skeleton, { PmaActivitySkeleton } from "./Skeleton";
 import { useActivity } from "../hooks/useActivity";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import {
+  ACTIVITY_EVENT_TYPE_OPTIONS,
+  classifyActivityEventType,
+  matchesActivityEventType,
+} from "../utils/activityEventTypes";
 
 /**
  * CardScrollContainer:
@@ -68,12 +73,19 @@ export default function ActivityView({
   onClearManagedClient
 }) {
   const effectiveIsAdmin = !!(isAdmin || user?.isAdmin || user?.role === "Admin");
+  const canViewSalaryActivity = Boolean(
+    effectiveIsAdmin ||
+    (user && user.role === "ClientManager") ||
+    (user && !user.isSenior && !String(user.role || "").toLowerCase().includes("senior"))
+  );
   const {
     activityData,
     selectedClient,
     setSelectedClient,
     includeRoutine,
     setIncludeRoutine,
+    selectedEventType,
+    setSelectedEventType,
     isLoading,
     isRefreshing,
     error,
@@ -82,11 +94,22 @@ export default function ActivityView({
     loadActivity
   } = useActivity(allOutgoingsClients);
 
+  const visibleEventTypeOptions = canViewSalaryActivity
+    ? ACTIVITY_EVENT_TYPE_OPTIONS
+    : ACTIVITY_EVENT_TYPE_OPTIONS.filter((opt) => opt.value !== "salaries");
+  const activeEventTypeOption =
+    visibleEventTypeOptions.find((opt) => opt.value === selectedEventType) ||
+    visibleEventTypeOptions[0];
+
   // Auto-filter by managedClient when in manage mode
   useEffect(() => {
     if (managedClient?.clientName) {
       setSelectedClient(managedClient.clientName);
-      loadActivity({ clientName: managedClient.clientName, includeRoutine });
+      loadActivity({
+        clientName: managedClient.clientName,
+        includeRoutine,
+        eventType: selectedEventType,
+      });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [managedClient]);
@@ -106,14 +129,26 @@ export default function ActivityView({
   const handleClientChange = (e) => {
     const val = e.target.value;
     setSelectedClient(val);
-    loadActivity({ clientName: val, includeRoutine });
+    loadActivity({ clientName: val, includeRoutine, eventType: selectedEventType });
   };
 
   // Handle routine toggle
   const handleRoutineToggle = (e) => {
     const checked = e.target.checked;
     setIncludeRoutine(checked);
-    loadActivity({ clientName: selectedClient, includeRoutine: checked });
+    loadActivity({ clientName: selectedClient, includeRoutine: checked, eventType: selectedEventType });
+  };
+
+  // Handle event type filter change
+  const handleEventTypeChange = (nextType) => {
+    const clean = String(nextType || "all").trim().toLowerCase() || "all";
+    setSelectedEventType(clean);
+    loadActivity({
+      clientName: selectedClient,
+      includeRoutine,
+      eventType: clean,
+      forceRefresh: false,
+    });
   };
 
   // Format last synced time from actual data timestamp
@@ -176,9 +211,16 @@ export default function ActivityView({
   const formatCategory = (cat = "") => {
     const c = String(cat).trim();
     if (!c) return "";
-    if (c.toUpperCase() === "CRM") return "CRM";
-    if (c.toUpperCase() === "EOM") return "EoM";
-    if (c.toUpperCase() === "PMA") return "PMA";
+    const upper = c.toUpperCase();
+    if (upper === "CRM") return "CRM";
+    if (upper === "EOM") return "EoM";
+    if (upper === "PMA") return "PMA";
+    if (upper === "AUTH") return "Auth";
+    if (upper === "PORTAL") return "Portal";
+    if (upper === "SECURITY") return "Security";
+    if (upper === "SESSION") return "Session";
+    if (upper === "CASH_RECON") return "Cash recon";
+    if (upper === "CROSS_CHECK") return "Cross-check";
     return c.charAt(0).toUpperCase() + c.slice(1).toLowerCase();
   };
 
@@ -199,7 +241,10 @@ export default function ActivityView({
     let bg = "#f1f5f9";
     let border = "#e2e8f0";
 
-    if (catUpper === "INVOICES") {
+    if (catUpper === "AUTH" || catUpper === "PORTAL" || catUpper === "SECURITY" || catUpper === "SESSION") {
+      bg = "#e0f2fe";
+      border = "#7dd3fc";
+    } else if (catUpper === "INVOICES") {
       bg = "#e6f4ea";
       border = "#ceead6";
     } else if (catUpper === "CRM") {
@@ -1169,20 +1214,65 @@ export default function ActivityView({
     );
   };
 
-  // Sort clients: active clients first (alphabetical A-Z), zero-event clients LAST (alphabetical A-Z)
-  const sortedClients = [...allOutgoingsClients].sort((a, b) => {
-    const infoA = activityData.clients[a.clientName] || { events: [] };
-    const infoB = activityData.clients[b.clientName] || { events: [] };
-    const hasA = (infoA.events || []).length > 0;
-    const hasB = (infoB.events || []).length > 0;
+  const getFilteredEventsForClient = (cName) => {
+    const raw = activityData?.clients?.[cName]?.events || [];
+    return raw.filter((ev) => matchesActivityEventType(ev, selectedEventType));
+  };
 
-    // Clients with events come first, clients without events come LAST
+  // Build card list for ALL view: include System & security card for admins when events exist or Logins filter active
+  const baseCardClients = [...allOutgoingsClients];
+  const systemEventsCount = (activityData?.clients?.SYSTEM?.events || []).filter((ev) =>
+    matchesActivityEventType(ev, selectedEventType)
+  ).length;
+  if (
+    effectiveIsAdmin &&
+    (systemEventsCount > 0 || selectedEventType === "logins" || (activityData?.clients?.SYSTEM?.events || []).length > 0)
+  ) {
+    baseCardClients.unshift({ clientName: "SYSTEM", displayName: "System & security" });
+  }
+
+  // Sort clients: active clients with matching events first (alphabetical A-Z), zero-event clients LAST (alphabetical A-Z)
+  const sortedClients = [...baseCardClients].sort((a, b) => {
+    const hasA = getFilteredEventsForClient(a.clientName).length > 0;
+    const hasB = getFilteredEventsForClient(b.clientName).length > 0;
+
     if (hasA && !hasB) return -1;
     if (!hasA && hasB) return 1;
 
-    // Within both groups (active or inactive), sort alphabetically A-Z
-    return a.clientName.localeCompare(b.clientName);
+    // Keep System & security near the top among matching groups when active
+    if (a.clientName === "SYSTEM" && b.clientName !== "SYSTEM") return -1;
+    if (b.clientName === "SYSTEM" && a.clientName !== "SYSTEM") return 1;
+
+    const labelA = a.displayName || a.clientName;
+    const labelB = b.displayName || b.clientName;
+    return labelA.localeCompare(labelB);
   });
+
+  // Compute current scope events for single-client timeline and pill counters
+  const singleClientRawEvents = selectedClient !== "ALL"
+    ? (activityData?.clients?.[selectedClient]?.events || [])
+    : [];
+  const singleClientFilteredEvents = selectedClient !== "ALL"
+    ? singleClientRawEvents.filter((ev) => matchesActivityEventType(ev, selectedEventType))
+    : [];
+
+  // Pill counts based on currently loaded scope when unfiltered ("all")
+  const scopeEventsForCounts = selectedClient !== "ALL"
+    ? singleClientRawEvents
+    : (activityData?.allEvents || []);
+  const eventTypeCounts = {};
+  if (selectedEventType === "all") {
+    eventTypeCounts.all = scopeEventsForCounts.length;
+    for (const ev of scopeEventsForCounts) {
+      const classified = classifyActivityEventType(ev);
+      if (classified === "salaries" && !canViewSalaryActivity) continue;
+      eventTypeCounts[classified] = (eventTypeCounts[classified] || 0) + 1;
+    }
+  } else {
+    eventTypeCounts[selectedEventType] = selectedClient !== "ALL"
+      ? singleClientFilteredEvents.length
+      : (activityData?.allEvents || []).filter((ev) => matchesActivityEventType(ev, selectedEventType)).length;
+  }
 
   return (
     <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
@@ -1193,7 +1283,7 @@ export default function ActivityView({
         justifyContent: "space-between",
         alignItems: "center",
         gap: "16px",
-        marginBottom: "20px",
+        marginBottom: "12px",
         background: "#fff",
         padding: "16px 20px",
         borderRadius: "8px",
@@ -1213,7 +1303,7 @@ export default function ActivityView({
               fontSize: "11px",
               fontWeight: "600"
             }}>
-              Last 30 Days
+              Last 30 days
             </span>
           </div>
           <div style={{ fontSize: "12.5px", color: "#64748b", marginTop: "4px" }}>
@@ -1238,8 +1328,9 @@ export default function ActivityView({
           {/* CLIENT SELECTOR DROPDOWN */}
           {!managedClient && (allOutgoingsClients || []).length > 1 && (
             <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
-              <label style={{ fontSize: "12px", fontWeight: "600", color: "#475569" }}>Client:</label>
+              <label htmlFor="pma-activity-client-select" style={{ fontSize: "12px", fontWeight: "600", color: "#475569" }}>Client:</label>
               <select
+                id="pma-activity-client-select"
                 value={selectedClient}
                 onChange={handleClientChange}
                 style={{
@@ -1265,6 +1356,33 @@ export default function ActivityView({
             </div>
           )}
 
+          {/* ACTIVITY TYPE SELECTOR DROPDOWN */}
+          <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+            <label htmlFor="pma-activity-type-select" style={{ fontSize: "12px", fontWeight: "600", color: "#475569" }}>Type:</label>
+            <select
+              id="pma-activity-type-select"
+              value={selectedEventType}
+              onChange={(e) => handleEventTypeChange(e.target.value)}
+              style={{
+                padding: "7px 12px",
+                borderRadius: "6px",
+                border: selectedEventType !== "all" ? "1px solid #0284c7" : "1px solid #cbd5e1",
+                fontSize: "13px",
+                fontWeight: "500",
+                color: selectedEventType !== "all" ? "#0369a1" : "#1e293b",
+                background: selectedEventType !== "all" ? "#f0f9ff" : "#f8fafc",
+                cursor: "pointer",
+                outline: "none"
+              }}
+            >
+              {visibleEventTypeOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
           {/* ROUTINE TOGGLE */}
           <label style={{
             display: "inline-flex",
@@ -1286,7 +1404,7 @@ export default function ActivityView({
 
           {/* REFRESH BUTTON */}
           <button
-            onClick={() => loadActivity({ forceRefresh: true })}
+            onClick={() => loadActivity({ forceRefresh: true, eventType: selectedEventType })}
             disabled={isLoading || isRefreshing}
             style={{
               display: "inline-flex",
@@ -1307,6 +1425,81 @@ export default function ActivityView({
             <span>{isRefreshing ? "Refreshing..." : "Refresh"}</span>
           </button>
         </div>
+      </div>
+
+      {/* ── EVENT TYPE QUICK FILTER PILLS ─────────────────────────────────── */}
+      <div style={{
+        display: "flex",
+        alignItems: "center",
+        gap: "8px",
+        flexWrap: "wrap",
+        marginBottom: "18px",
+        padding: "10px 14px",
+        background: "#fff",
+        borderRadius: "8px",
+        border: "1px solid #e2e8f0",
+        boxShadow: "0 1px 2px rgba(0,0,0,0.03)"
+      }}>
+        <span style={{ fontSize: "11.5px", fontWeight: "600", color: "#64748b", marginRight: "2px" }}>
+          Filter by alert type:
+        </span>
+        {visibleEventTypeOptions.map((opt) => {
+          const isSelected = selectedEventType === opt.value;
+          const count = eventTypeCounts[opt.value];
+          return (
+            <button
+              key={opt.value}
+              type="button"
+              onClick={() => handleEventTypeChange(opt.value)}
+              style={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "5px",
+                padding: "4px 10px",
+                borderRadius: "9999px",
+                fontSize: "12px",
+                fontWeight: isSelected ? "700" : "500",
+                background: isSelected ? opt.badgeBg : "#f8fafc",
+                color: isSelected ? opt.badgeColor : "#475569",
+                border: `1px solid ${isSelected ? opt.badgeBorder : "#e2e8f0"}`,
+                cursor: "pointer",
+                transition: "all 0.12s ease"
+              }}
+            >
+              <span>{opt.label}</span>
+              {typeof count === "number" && (
+                <span style={{
+                  fontSize: "10.5px",
+                  fontWeight: "600",
+                  padding: "0 5px",
+                  borderRadius: "9999px",
+                  background: isSelected ? "rgba(255,255,255,0.75)" : "#e2e8f0",
+                  color: isSelected ? opt.badgeColor : "#475569"
+                }}>
+                  {count}
+                </span>
+              )}
+            </button>
+          );
+        })}
+        {selectedEventType !== "all" && (
+          <button
+            type="button"
+            onClick={() => handleEventTypeChange("all")}
+            style={{
+              marginLeft: "auto",
+              background: "transparent",
+              border: "none",
+              color: "#0284c7",
+              fontSize: "12px",
+              fontWeight: "600",
+              cursor: "pointer",
+              padding: "2px 6px"
+            }}
+          >
+            Clear filter
+          </button>
+        )}
       </div>
 
       {/* ── ERROR BANNER ───────────────────────────────────────────────────── */}
@@ -1346,26 +1539,34 @@ export default function ActivityView({
           }}>
             <div>
               {!managedClient && (allOutgoingsClients || []).length > 1 && (
-                <span style={{ fontSize: "12px", color: "#0284c7", fontWeight: "600", cursor: "pointer" }} onClick={() => setSelectedClient("ALL")}>
+                <span
+                  style={{ fontSize: "12px", color: "#0284c7", fontWeight: "600", cursor: "pointer" }}
+                  onClick={() => {
+                    setSelectedClient("ALL");
+                    loadActivity({ clientName: "ALL", includeRoutine, eventType: selectedEventType });
+                  }}
+                >
                   ← Back to all clients
                 </span>
               )}
               <h3 style={{ margin: "4px 0 0 0", fontSize: "18px", color: "#0f172a" }}>
-                {selectedClient} timeline
+                {selectedClient === "SYSTEM" ? "System & security timeline" : `${selectedClient} timeline`}
               </h3>
             </div>
             <div style={{ fontSize: "12px", color: "#64748b" }}>
-              {(activityData.clients[selectedClient]?.events || []).length} events found
+              {singleClientFilteredEvents.length} {singleClientFilteredEvents.length === 1 ? "event" : "events"} found
             </div>
           </div>
 
           <div style={{ maxHeight: "75vh", overflowY: "auto" }}>
-            {(!activityData.clients[selectedClient] || activityData.clients[selectedClient].events.length === 0) ? (
+            {singleClientFilteredEvents.length === 0 ? (
               <div style={{ padding: "40px", textAlign: "center", color: "#94a3b8" }}>
-                No events found for {selectedClient} in the last 30 days.
+                {selectedEventType !== "all"
+                  ? `No ${activeEventTypeOption.label.toLowerCase()} events found for ${selectedClient === "SYSTEM" ? "System & security" : selectedClient} in the last 30 days.`
+                  : `No events found for ${selectedClient === "SYSTEM" ? "System & security" : selectedClient} in the last 30 days.`}
               </div>
             ) : (
-              activityData.clients[selectedClient].events.map(ev => renderEventItem(ev, false))
+              singleClientFilteredEvents.map(ev => renderEventItem(ev, false))
             )}
           </div>
         </div>
@@ -1377,11 +1578,11 @@ export default function ActivityView({
           gap: "20px"
         }}>
           {sortedClients.map((client) => {
-            const clientInfo = activityData.clients[client.clientName] || { events: [], totalEvents: 0 };
-            const clientEvents = clientInfo.events || [];
+            const clientEvents = getFilteredEventsForClient(client.clientName);
             const hasEvents = clientEvents.length > 0;
-            // Show up to 15 events in the in-card scrollable container
+            // Show up to 15 matching events in the in-card scrollable container
             const displayEvents = clientEvents.slice(0, 15);
+            const cardTitle = client.displayName || client.clientName;
 
             return (
               <div
@@ -1413,13 +1614,13 @@ export default function ActivityView({
                       background: hasEvents ? "#10b981" : "#cbd5e1"
                     }} />
                     <strong style={{ fontSize: "15px", color: "#0f172a" }}>
-                      {client.clientName}
+                      {cardTitle}
                     </strong>
                   </div>
                   <button
                     onClick={() => {
                       setSelectedClient(client.clientName);
-                      loadActivity({ clientName: client.clientName, includeRoutine });
+                      loadActivity({ clientName: client.clientName, includeRoutine, eventType: selectedEventType });
                     }}
                     style={{
                       background: "none",
@@ -1439,7 +1640,9 @@ export default function ActivityView({
                 <CardScrollContainer hasEvents={hasEvents}>
                   {!hasEvents ? (
                     <div style={{ padding: "30px 16px", textAlign: "center", color: "#94a3b8", fontSize: "12px" }}>
-                      No recent activity recorded
+                      {selectedEventType !== "all"
+                        ? `No ${activeEventTypeOption.label.toLowerCase()} activity recorded`
+                        : "No recent activity recorded"}
                     </div>
                   ) : (
                     displayEvents.map(ev => renderEventItem(ev, true))
@@ -1463,7 +1666,7 @@ export default function ActivityView({
                         style={{ color: "#0284c7", cursor: "pointer", fontWeight: "600" }}
                         onClick={() => {
                           setSelectedClient(client.clientName);
-                          loadActivity({ clientName: client.clientName, includeRoutine });
+                          loadActivity({ clientName: client.clientName, includeRoutine, eventType: selectedEventType });
                         }}
                       >
                         +{clientEvents.length - 15} more in timeline

@@ -2314,7 +2314,7 @@ export default function JobDetailModal({
                     <Skeleton width="140px" height="12px" borderRadius="4px" />
                     <Skeleton width="90px" height="12px" borderRadius="4px" />
                   </div>
-                  <div style={{ display: "grid", gridTemplateColumns: "1.4fr 1.6fr 0.9fr 1fr 1fr 1fr 1fr 0.8fr", gap: "12px" }}>
+                  <div className="job-detail-skeleton-grid-8" style={{ display: "grid", gridTemplateColumns: "1.4fr 1.6fr 0.9fr 1fr 1fr 1fr 1fr 0.8fr", gap: "12px" }}>
                     {Array.from({ length: 8 }).map((_, i) => (
                       <div key={i}>
                         <Skeleton width="65%" height="11px" borderRadius="4px" style={{ marginBottom: "6px" }} />
@@ -2325,7 +2325,7 @@ export default function JobDetailModal({
                 </div>
 
                 {/* Skeleton 3-Column Sub-Cards */}
-                <div style={{ display: "grid", gridTemplateColumns: "1fr 1.25fr 1.25fr", gap: "16px" }}>
+                <div className="job-detail-cards-grid" style={{ display: "grid", gridTemplateColumns: "1fr 1.25fr 1.25fr", gap: "16px" }}>
                   {[0, 1, 2].map((colIdx) => (
                     <div
                       key={colIdx}
@@ -3899,7 +3899,7 @@ export default function JobDetailModal({
                               </div>
 
                               {/* Amount & Invoice Number */}
-                              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
+                              <div className="job-detail-inline-grid-2" style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px" }}>
                                 <div>
                                   <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "3px" }}>
                                     <label style={{ fontSize: "10px", fontWeight: "600", color: "#64748b", margin: 0 }}>
@@ -3951,7 +3951,7 @@ export default function JobDetailModal({
                               </div>
 
                               {/* Sent date, Days to pay, Status */}
-                              <div style={{ display: "grid", gridTemplateColumns: "1.2fr 0.9fr 1.1fr", gap: "8px" }}>
+                              <div className="job-detail-inline-grid-3" style={{ display: "grid", gridTemplateColumns: "1.2fr 0.9fr 1.1fr", gap: "8px" }}>
                                 <div>
                                   <label style={{ fontSize: "10px", fontWeight: "600", color: "#64748b", marginBottom: "3px", display: "block" }}>
                                     Sent date
@@ -4779,6 +4779,13 @@ export default function JobDetailModal({
             padding: 12px 14px !important;
           }
           .job-detail-addl-info-grid {
+            grid-template-columns: 1fr !important;
+          }
+          .job-detail-skeleton-grid-8 {
+            grid-template-columns: 1fr 1fr !important;
+          }
+          .job-detail-inline-grid-2,
+          .job-detail-inline-grid-3 {
             grid-template-columns: 1fr !important;
           }
         }

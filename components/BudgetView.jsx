@@ -25,6 +25,8 @@ import EditClientSelector from "./EditClientSelector";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import DeepDivePopover from "./portal/DeepDivePopover";
 import { PullEmployeesModal, SalaryIncreasesModal } from "./budget/BudgetSalaryModals";
+import ImportBudgetSpreadsheetModal from "./budget/ImportBudgetSpreadsheetModal";
+import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
 import {
   computeBudgetExpenseBulkCopyPlan,
   PullCurrentExpensesModal,
@@ -266,11 +268,15 @@ export default function BudgetView({
   const [newContractorName, setNewContractorName] = useState("");
   const [newContractorDelPct, setNewContractorDelPct] = useState("100");
   const [addingContractor, setAddingContractor] = useState(false);
+  const [deleteBudgetRowPrompt, setDeleteBudgetRowPrompt] = useState(null); // { kind: "expense" | "contractor", sheetRow, name, otherFyActive }
+  const [deletingBudgetRow, setDeletingBudgetRow] = useState(false);
+  const [importSpreadsheetOpen, setImportSpreadsheetOpen] = useState(false);
 
   // Cell In-Place Editing & Batched Save State
-  const [editingCell, setEditingCell] = useState(null); // { sheetRow, colIdx, editValue, selectAllOnFocus }
+  const [editingCell, setEditingCell] = useState(null); // { sheetRow, colIdx, editValue, selectAllOnFocus, quickEntry }
   const [savingKey, setSavingKey] = useState(null); // `${sheetRow}_${colIdx}`
   const committingRef = useRef(false);
+  const committedByKeyRef = useRef(false);
   const cancellingEditRef = useRef(false);
   const mutationSeqRef = useRef(0);
   const inFlightSavesRef = useRef(0);
@@ -1617,6 +1623,63 @@ export default function BudgetView({
     }
   };
 
+  const formatBudgetCellSeed = useCallback((sheetRow, colIdx, rawVal) => {
+    let val = rawVal ?? "";
+    if (colIdx === 4 || (sheetRow === 142 && colIdx === 1)) {
+      val = String(val).replace(/%/g, "").trim();
+    } else if (colIdx >= 6 || (sheetRow >= 58 && sheetRow <= 112 && colIdx === 1)) {
+      val = String(val).replace(/[£$€,\s]/g, "").trim();
+    }
+    return val;
+  }, []);
+
+  const findNextEditableCellForGrid = useCallback(
+    (sheetRow, colIdx, dir) => {
+      if (!dir || !fyCols || fyCols.length === 0) return null;
+
+      let sectionRowNums = [];
+      let sectionCols = [];
+      if (sheetRow === 5 || sheetRow === 13) {
+        sectionRowNums = [5, 13];
+        sectionCols = fyCols;
+      } else if (sheetRow >= 58 && sheetRow <= 112) {
+        sectionRowNums = filteredSalaryRows.map((r) => r.sheetRow);
+        sectionCols = [0, 1, 4];
+      } else if (sheetRow === 119) {
+        sectionRowNums = [119];
+        sectionCols = [4, ...fyCols];
+      } else if (sheetRow >= 126 && sheetRow <= 140) {
+        sectionRowNums = filteredContractorRows.map((r) => r.sheetRow);
+        sectionCols = [0, 4, ...fyCols];
+      } else if (sheetRow >= 149 && sheetRow <= 251) {
+        sectionRowNums = filteredExpenseRows.map((r) => r.sheetRow);
+        sectionCols = [0, 4, ...fyCols];
+      } else {
+        return null;
+      }
+
+      const rowPos = sectionRowNums.indexOf(sheetRow);
+      const colPos = sectionCols.indexOf(colIdx);
+      if (rowPos === -1 || colPos === -1) return null;
+
+      const nextCoord = findNextGridCoordinate({
+        row: rowPos,
+        col: colPos,
+        rowCount: sectionRowNums.length,
+        colCount: sectionCols.length,
+        dir,
+        wrapHorizontal: true,
+        isEditable: (r, c) => isBudgetCellEditable(sectionRowNums[r], sectionCols[c]),
+      });
+      if (!nextCoord) return null;
+      return {
+        sheetRow: sectionRowNums[nextCoord.row],
+        colIdx: sectionCols[nextCoord.col],
+      };
+    },
+    [fyCols, filteredSalaryRows, filteredContractorRows, filteredExpenseRows]
+  );
+
   // Helper for cell editable options
   const getEditableOpts = (sheetRow, colIdx, cellValue) => {
     if (!isAdmin) return null;
@@ -1625,62 +1688,76 @@ export default function BudgetView({
 
     const isEditing = editingCell?.sheetRow === sheetRow && editingCell?.colIdx === colIdx;
     const isSaving = savingKey === `${sheetRow}_${colIdx}`;
-
-    let initialEditVal = cellValue ?? "";
-    if (colIdx === 4 || (sheetRow === 142 && colIdx === 1)) {
-      initialEditVal = String(cellValue ?? "").replace(/%/g, "").trim();
-    } else if (colIdx >= 6 || (sheetRow >= 58 && sheetRow <= 112 && colIdx === 1)) {
-      initialEditVal = String(cellValue ?? "").replace(/[£$€,\s]/g, "").trim();
-    }
+    const initialEditVal = formatBudgetCellSeed(sheetRow, colIdx, cellValue);
 
     return {
       isEditable,
       isEditing,
       isSaving,
+      quickEntry: isEditing ? Boolean(editingCell?.quickEntry) : false,
       selectAllOnFocus: isEditing ? editingCell?.selectAllOnFocus !== false : true,
       editValue: isEditing ? editingCell.editValue : initialEditVal,
       onChangeEditValue: (val) =>
         setEditingCell((prev) => (prev ? { ...prev, editValue: val } : null)),
-      onCommitEdit: async (overrideVal, { moveDirection = null } = {}) => {
+      onInteraction: () =>
+        setEditingCell((prev) => (prev ? { ...prev, quickEntry: false, selectAllOnFocus: false } : null)),
+      onCommitEdit: async (overrideVal, { moveDirection = null, viaKey = false } = {}) => {
+        if (viaKey) {
+          committedByKeyRef.current = true;
+        } else if (committedByKeyRef.current) {
+          committedByKeyRef.current = false;
+          return;
+        }
         if (cancellingEditRef.current || committingRef.current) return;
         committingRef.current = true;
         const cur = editingCell;
-        setEditingCell(null);
-        setTimeout(() => {
-          committingRef.current = false;
-        }, 80);
-        if (!cur && overrideVal === undefined) return;
+        const rawVal = overrideVal !== undefined ? overrideVal : cur ? cur.editValue : "";
+        const nextCellTarget = moveDirection ? findNextEditableCellForGrid(sheetRow, colIdx, moveDirection) : null;
 
-        if (moveDirection && sheetRow >= 149 && sheetRow <= 251 && colIdx >= 6) {
-          const mIdx = fyCols.indexOf(colIdx);
-          const rowPos = filteredExpenseRows.findIndex((r) => r.sheetRow === sheetRow);
-          if (mIdx !== -1 && rowPos !== -1) {
-            if (moveDirection === "next") {
-              if (mIdx < fyCols.length - 1) setSelectedExpCell({ sheetRow, colIdx: fyCols[mIdx + 1] });
-              else if (rowPos < filteredExpenseRows.length - 1) {
-                setSelectedExpCell({ sheetRow: filteredExpenseRows[rowPos + 1].sheetRow, colIdx: fyCols[0] });
-              }
-            } else if (moveDirection === "prev") {
-              if (mIdx > 0) setSelectedExpCell({ sheetRow, colIdx: fyCols[mIdx - 1] });
-              else if (rowPos > 0) {
-                setSelectedExpCell({ sheetRow: filteredExpenseRows[rowPos - 1].sheetRow, colIdx: fyCols[fyCols.length - 1] });
-              }
-            }
+        if (nextCellTarget) {
+          const nextRaw = matrix?.[nextCellTarget.sheetRow - 1]?.[nextCellTarget.colIdx]?.v ?? "";
+          if (nextCellTarget.sheetRow >= 149 && nextCellTarget.sheetRow <= 251 && nextCellTarget.colIdx >= 6) {
+            setSelectedExpCell({ sheetRow: nextCellTarget.sheetRow, colIdx: nextCellTarget.colIdx });
           }
+          setEditingCell({
+            sheetRow: nextCellTarget.sheetRow,
+            colIdx: nextCellTarget.colIdx,
+            editValue: formatBudgetCellSeed(nextCellTarget.sheetRow, nextCellTarget.colIdx, nextRaw),
+            selectAllOnFocus: true,
+            quickEntry: nextCellTarget.colIdx !== 0,
+          });
+        } else {
+          setEditingCell(null);
         }
 
-        const rawVal = overrideVal !== undefined ? overrideVal : cur ? cur.editValue : "";
-        await handleUpdateCell(sheetRow, colIdx, rawVal);
+        setTimeout(() => {
+          committingRef.current = false;
+          if (!nextCellTarget) committedByKeyRef.current = false;
+        }, 60);
+
+        if (!cur && overrideVal === undefined) return;
+        if (String(rawVal ?? "") !== String(initialEditVal ?? "")) {
+          await handleUpdateCell(sheetRow, colIdx, rawVal);
+        }
       },
       onStartEdit: () => {
         cancellingEditRef.current = false;
-        setEditingCell({ sheetRow, colIdx, editValue: initialEditVal, selectAllOnFocus: true });
+        committedByKeyRef.current = false;
+        setEditingCell({
+          sheetRow,
+          colIdx,
+          editValue: initialEditVal,
+          selectAllOnFocus: true,
+          quickEntry: false,
+        });
       },
       onCancelEdit: () => {
         cancellingEditRef.current = true;
+        committedByKeyRef.current = true;
         setEditingCell(null);
         setTimeout(() => {
           cancellingEditRef.current = false;
+          committedByKeyRef.current = false;
         }, 120);
       },
     };
@@ -2065,6 +2142,78 @@ export default function BudgetView({
     }
   };
 
+  const hasOtherFyActivityForSheetRow = useCallback(
+    (sheetRow) => {
+      const row = matrix?.[sheetRow - 1];
+      if (!row) return false;
+      const allFyBlocks = [
+        [6, 17],
+        [21, 32],
+        [36, 47],
+      ];
+      for (let f = 0; f < allFyBlocks.length; f++) {
+        if (f === selectedFyIdx) continue;
+        const [sC, eC] = allFyBlocks[f];
+        for (let c = sC; c <= eC; c++) {
+          if (Math.abs(parseNum(row[c]?.v)) > 0.005) return true;
+        }
+      }
+      return false;
+    },
+    [matrix, selectedFyIdx]
+  );
+
+  const openDeleteBudgetRowPrompt = useCallback(
+    (kind, sheetRow, name) => {
+      if (!isAdmin) return;
+      setDeleteBudgetRowPrompt({
+        kind,
+        sheetRow,
+        name: name || (kind === "contractor" ? "Contractor" : "Expense"),
+        otherFyActive: hasOtherFyActivityForSheetRow(sheetRow),
+      });
+    },
+    [isAdmin, hasOtherFyActivityForSheetRow]
+  );
+
+  const handleConfirmDeleteBudgetRow = async (scope = "all") => {
+    if (!isAdmin || !selectedClient || !deleteBudgetRowPrompt || deletingBudgetRow) return;
+    const { kind, sheetRow, name } = deleteBudgetRowPrompt;
+    setDeletingBudgetRow(true);
+    setError(null);
+    try {
+      const actionName = kind === "contractor" ? "delete_contractor" : "delete_expense_category";
+      const res = await fetch("/api/pma/budget", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: actionName,
+          clientName: selectedClient.clientName,
+          clientId: getClientId(selectedClient),
+          sheetRow,
+          fyIdx: selectedFyIdx,
+          scope,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data?.error || `Failed to delete ${kind}`);
+      }
+      setDeleteBudgetRowPrompt(null);
+      const deletedLabel = data.deletedName || name || (kind === "contractor" ? "Contractor" : "Expense");
+      const msg =
+        data.clearedScope === "fy"
+          ? `Cleared "${deletedLabel}" for ${activeFyLabel}`
+          : `Deleted "${deletedLabel}"`;
+      handleServerPayloadApplied(data, msg);
+    } catch (err) {
+      const msg = isSysAdmin ? err.message : sanitizeSpreadsheetTerms(err.message || "Delete failed");
+      setError(msg || "Delete failed");
+    } finally {
+      setDeletingBudgetRow(false);
+    }
+  };
+
   // Close menus on outside click
   useEffect(() => {
     if (!expColMenu && !expCellCtxMenu) return;
@@ -2193,15 +2342,61 @@ export default function BudgetView({
     ]
   );
 
-  // Complete drag-to-fill on mouseup
+  // Universal drag-to-fill tracking across Overview, Dividends, Contractors & Other expenses
   useEffect(() => {
     if (!fillDragState) return;
+    const handleMouseMove = (e) => {
+      const drag = fillDragRef.current;
+      if (!drag || typeof document === "undefined") return;
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const cellEl = el?.closest?.(`[data-budget-drag-section="${drag.section}"]`);
+      if (cellEl) {
+        const nextRow = parseInt(cellEl.getAttribute("data-budget-row"), 10);
+        const nextCol = parseInt(cellEl.getAttribute("data-budget-col"), 10);
+        const nextMIdx = parseInt(cellEl.getAttribute("data-budget-midx"), 10);
+        if (
+          Number.isInteger(nextRow) &&
+          Number.isInteger(nextCol) &&
+          Number.isInteger(nextMIdx) &&
+          (nextRow !== drag.targetRow || nextMIdx !== drag.targetMIdx)
+        ) {
+          const updated = { ...drag, targetRow: nextRow, targetCol: nextCol, targetMIdx: nextMIdx };
+          fillDragRef.current = updated;
+          setFillDragState(updated);
+        }
+        return;
+      }
+      // Horizontal drift fallback: keep matching months along startRow when cursor drifts vertically
+      const rowCells = document.querySelectorAll(
+        `[data-budget-drag-section="${drag.section}"][data-budget-row="${drag.startRow}"]`
+      );
+      for (const rc of rowCells) {
+        const rect = rc.getBoundingClientRect();
+        if (e.clientX >= rect.left && e.clientX <= rect.right) {
+          const nextCol = parseInt(rc.getAttribute("data-budget-col"), 10);
+          const nextMIdx = parseInt(rc.getAttribute("data-budget-midx"), 10);
+          if (
+            Number.isInteger(nextCol) &&
+            Number.isInteger(nextMIdx) &&
+            (drag.targetRow !== drag.startRow || drag.targetMIdx !== nextMIdx)
+          ) {
+            const updated = { ...drag, targetRow: drag.startRow, targetCol: nextCol, targetMIdx: nextMIdx };
+            fillDragRef.current = updated;
+            setFillDragState(updated);
+          }
+          break;
+        }
+      }
+    };
+
     const handleMouseUp = () => {
       const drag = fillDragRef.current;
       fillDragRef.current = null;
       setFillDragState(null);
       if (!drag) return;
-      const rowSpan = Math.abs(drag.targetRow - drag.startRow);
+      const section = drag.section || "expense";
+      const singleRowSection = section === "dividends" || section === "overview";
+      const rowSpan = singleRowSection ? 0 : Math.abs(drag.targetRow - drag.startRow);
       const colSpan = Math.abs(drag.targetMIdx - drag.startMIdx);
       const changes = [];
       if (colSpan >= rowSpan && colSpan > 0) {
@@ -2214,7 +2409,12 @@ export default function BudgetView({
           }
         }
       } else if (rowSpan > 0) {
-        const visRows = filteredExpenseRows.map((r) => r.sheetRow);
+        const visRows =
+          section === "contractor"
+            ? filteredContractorRows.map((r) => r.sheetRow)
+            : section === "overview"
+              ? [5, 13]
+              : filteredExpenseRows.map((r) => r.sheetRow);
         const sPos = visRows.indexOf(drag.startRow);
         const tPos = visRows.indexOf(drag.targetRow);
         if (sPos !== -1 && tPos !== -1) {
@@ -2229,12 +2429,37 @@ export default function BudgetView({
         }
       }
       if (changes.length > 0) {
-        applyExpenseChangesWithHistory(changes, `Filled ${changes.length} expense amount${changes.length === 1 ? "" : "s"}`);
+        const kindWord =
+          section === "contractor"
+            ? "contractor"
+            : section === "dividends"
+              ? "dividend"
+              : section === "overview"
+                ? "target"
+                : "expense";
+        applyExpenseChangesWithHistory(
+          changes,
+          `Filled ${changes.length} ${kindWord} amount${changes.length === 1 ? "" : "s"}`
+        );
       }
     };
+
+    const handleDragEscape = (e) => {
+      if (e.key === "Escape") {
+        fillDragRef.current = null;
+        setFillDragState(null);
+      }
+    };
+
+    window.addEventListener("mousemove", handleMouseMove);
     window.addEventListener("mouseup", handleMouseUp);
-    return () => window.removeEventListener("mouseup", handleMouseUp);
-  }, [fillDragState, fyCols, filteredExpenseRows, applyExpenseChangesWithHistory]);
+    window.addEventListener("keydown", handleDragEscape);
+    return () => {
+      window.removeEventListener("mousemove", handleMouseMove);
+      window.removeEventListener("mouseup", handleMouseUp);
+      window.removeEventListener("keydown", handleDragEscape);
+    };
+  }, [fillDragState, fyCols, filteredContractorRows, filteredExpenseRows, applyExpenseChangesWithHistory]);
 
   // Keyboard navigation & copy/paste/undo/redo for Other expenses cells
   useEffect(() => {
@@ -2554,6 +2779,30 @@ export default function BudgetView({
             >
               {loading ? <Spinner size={14} color="#0066cc" /> : "↻"} Refresh
             </button>
+
+            {/* Import Spreadsheet Button (Admin only) */}
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => setImportSpreadsheetOpen(true)}
+                title={`Import budget amounts for ${activeFyLabel} from an Excel or CSV file`}
+                style={{
+                  padding: "6px 12px",
+                  background: "#eff6ff",
+                  border: "1px solid #bfdbfe",
+                  borderRadius: "6px",
+                  fontSize: "13px",
+                  fontWeight: 600,
+                  color: "#1d4ed8",
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                }}
+              >
+                <span>Import spreadsheet</span>
+              </button>
+            )}
 
             {/* CSV Export Button */}
             <button
@@ -3060,6 +3309,12 @@ export default function BudgetView({
                         if (r.isEditable && r.sheetRow) {
                           const opts = getEditableOpts(r.sheetRow, cIdx, val);
                           const cellNote = matrix[r.sheetRow - 1]?.[cIdx]?.note || "";
+                          const isOvFillTarget = Boolean(
+                            fillDragState?.section === "overview" &&
+                            fillDragState.startRow === r.sheetRow &&
+                            mIdx >= Math.min(fillDragState.startMIdx, fillDragState.targetMIdx) &&
+                            mIdx <= Math.max(fillDragState.startMIdx, fillDragState.targetMIdx)
+                          );
                           return (
                             <EditableBudgetCell
                               key={mIdx}
@@ -3067,8 +3322,43 @@ export default function BudgetView({
                               displayValue={displayVal}
                               editableOpts={opts}
                               isHighlighted={true}
+                              isInFillRange={isOvFillTarget}
                               align="right"
                               note={cellNote}
+                              dragCellProps={{
+                                "data-budget-drag-section": "overview",
+                                "data-budget-row": r.sheetRow,
+                                "data-budget-col": cIdx,
+                                "data-budget-midx": mIdx,
+                              }}
+                              onMouseEnterCell={() => {
+                                if (!fillDragRef.current || fillDragRef.current.section !== "overview") return;
+                                const updated = { ...fillDragRef.current, targetRow: r.sheetRow, targetCol: cIdx, targetMIdx: mIdx };
+                                fillDragRef.current = updated;
+                                setFillDragState(updated);
+                              }}
+                              fillHandleProps={
+                                isAdmin && !opts?.isEditing
+                                  ? {
+                                      onMouseDown: (e) => {
+                                        e.stopPropagation();
+                                        e.preventDefault();
+                                        const drag = {
+                                          section: "overview",
+                                          startRow: r.sheetRow,
+                                          startCol: cIdx,
+                                          startMIdx: mIdx,
+                                          targetRow: r.sheetRow,
+                                          targetCol: cIdx,
+                                          targetMIdx: mIdx,
+                                          value: parseNum(val),
+                                        };
+                                        fillDragRef.current = drag;
+                                        setFillDragState(drag);
+                                      },
+                                    }
+                                  : null
+                              }
                               sumProps={{
                                 "data-sum-key": `bud_pl:${selectedFyIdx}:${rIdx}:${mIdx}`,
                                 "data-sum-value": val,
@@ -3657,6 +3947,12 @@ export default function BudgetView({
                             const opts = getEditableOpts(119, cIdx, cell?.v);
                             const hasVal = cell?.v !== undefined && cell?.v !== null && cell?.v !== "";
                             const displayDiv = hasVal ? formatMoney2(parseNum(cell?.v)) : "";
+                            const isDivFillTarget = Boolean(
+                              fillDragState?.section === "dividends" &&
+                              fillDragState.startRow === 119 &&
+                              mIdx >= Math.min(fillDragState.startMIdx, fillDragState.targetMIdx) &&
+                              mIdx <= Math.max(fillDragState.startMIdx, fillDragState.targetMIdx)
+                            );
                             return (
                               <EditableGridCell
                                 key={cIdx}
@@ -3669,6 +3965,41 @@ export default function BudgetView({
                                 isSysAdmin={isSysAdmin}
                                 editableOpts={opts}
                                 note={cell?.note || ""}
+                                isInFillRange={isDivFillTarget}
+                                dragCellProps={{
+                                  "data-budget-drag-section": "dividends",
+                                  "data-budget-row": 119,
+                                  "data-budget-col": cIdx,
+                                  "data-budget-midx": mIdx,
+                                }}
+                                onMouseEnterCell={() => {
+                                  if (!fillDragRef.current || fillDragRef.current.section !== "dividends") return;
+                                  const updated = { ...fillDragRef.current, targetRow: 119, targetCol: cIdx, targetMIdx: mIdx };
+                                  fillDragRef.current = updated;
+                                  setFillDragState(updated);
+                                }}
+                                fillHandleProps={
+                                  isAdmin && !opts?.isEditing
+                                    ? {
+                                        onMouseDown: (e) => {
+                                          e.stopPropagation();
+                                          e.preventDefault();
+                                          const drag = {
+                                            section: "dividends",
+                                            startRow: 119,
+                                            startCol: cIdx,
+                                            startMIdx: mIdx,
+                                            targetRow: 119,
+                                            targetCol: cIdx,
+                                            targetMIdx: mIdx,
+                                            value: parseNum(cell?.v),
+                                          };
+                                          fillDragRef.current = drag;
+                                          setFillDragState(drag);
+                                        },
+                                      }
+                                    : null
+                                }
                                 sumProps={
                                   hasVal
                                     ? {
@@ -4125,6 +4456,17 @@ export default function BudgetView({
                     >
                       Total
                     </th>
+                    {isAdmin && (
+                      <th
+                        style={{
+                          padding: "8px 6px",
+                          textAlign: "center",
+                          width: "48px",
+                          background: "#164e63",
+                          borderLeft: "1px solid #155e75",
+                        }}
+                      />
+                    )}
                   </tr>
                 </thead>
                 <tbody>
@@ -4167,10 +4509,34 @@ export default function BudgetView({
                             }
                           />
 
-                          {/* Monthly Columns (Editable) */}
+                          {/* Monthly Columns (Editable + Drag Fill) */}
                           {fyCols.map((cIdx, mIdx) => {
                             const cell = row[cIdx];
                             const opts = getEditableOpts(sheetRow, cIdx, cell?.v);
+                            const isConFillTarget = (() => {
+                              if (fillDragState?.section !== "contractor") return false;
+                              const d = fillDragState;
+                              const rSpan = Math.abs(d.targetRow - d.startRow);
+                              const cSpan = Math.abs(d.targetMIdx - d.startMIdx);
+                              if (cSpan >= rSpan) {
+                                return (
+                                  sheetRow === d.startRow &&
+                                  mIdx >= Math.min(d.startMIdx, d.targetMIdx) &&
+                                  mIdx <= Math.max(d.startMIdx, d.targetMIdx)
+                                );
+                              }
+                              const visRows = filteredContractorRows.map((x) => x.sheetRow);
+                              const sP = visRows.indexOf(d.startRow);
+                              const tP = visRows.indexOf(d.targetRow);
+                              const curP = visRows.indexOf(sheetRow);
+                              return (
+                                cIdx === d.startCol &&
+                                sP !== -1 &&
+                                tP !== -1 &&
+                                curP >= Math.min(sP, tP) &&
+                                curP <= Math.max(sP, tP)
+                              );
+                            })();
                             return (
                               <EditableGridCell
                                 key={cIdx}
@@ -4183,6 +4549,41 @@ export default function BudgetView({
                                 isSysAdmin={isSysAdmin}
                                 editableOpts={opts}
                                 note={cell?.note || ""}
+                                isInFillRange={isConFillTarget}
+                                dragCellProps={{
+                                  "data-budget-drag-section": "contractor",
+                                  "data-budget-row": sheetRow,
+                                  "data-budget-col": cIdx,
+                                  "data-budget-midx": mIdx,
+                                }}
+                                onMouseEnterCell={() => {
+                                  if (!fillDragRef.current || fillDragRef.current.section !== "contractor") return;
+                                  const updated = { ...fillDragRef.current, targetRow: sheetRow, targetCol: cIdx, targetMIdx: mIdx };
+                                  fillDragRef.current = updated;
+                                  setFillDragState(updated);
+                                }}
+                                fillHandleProps={
+                                  isAdmin && !opts?.isEditing
+                                    ? {
+                                        onMouseDown: (e) => {
+                                          e.stopPropagation();
+                                          e.preventDefault();
+                                          const drag = {
+                                            section: "contractor",
+                                            startRow: sheetRow,
+                                            startCol: cIdx,
+                                            startMIdx: mIdx,
+                                            targetRow: sheetRow,
+                                            targetCol: cIdx,
+                                            targetMIdx: mIdx,
+                                            value: parseNum(cell?.v),
+                                          };
+                                          fillDragRef.current = drag;
+                                          setFillDragState(drag);
+                                        },
+                                      }
+                                    : null
+                                }
                                 sumProps={
                                   cell?.v !== undefined && cell?.v !== null && cell?.v !== ""
                                     ? {
@@ -4225,6 +4626,35 @@ export default function BudgetView({
                               </td>
                             );
                           })()}
+                          {isAdmin && (
+                            <td style={{ padding: "4px 6px", textAlign: "center", borderLeft: "1px solid #f1f5f9" }}>
+                              <button
+                                type="button"
+                                onClick={() => openDeleteBudgetRowPrompt("contractor", sheetRow, name)}
+                                title={`Delete ${name || "contractor"}`}
+                                style={{
+                                  background: "none",
+                                  border: "none",
+                                  color: "#94a3b8",
+                                  cursor: "pointer",
+                                  fontSize: "13px",
+                                  padding: "3px 6px",
+                                  borderRadius: "4px",
+                                  fontWeight: 700,
+                                }}
+                                onMouseEnter={(e) => {
+                                  e.currentTarget.style.color = "#dc2626";
+                                  e.currentTarget.style.background = "#fef2f2";
+                                }}
+                                onMouseLeave={(e) => {
+                                  e.currentTarget.style.color = "#94a3b8";
+                                  e.currentTarget.style.background = "none";
+                                }}
+                              >
+                                ✕
+                              </button>
+                            </td>
+                          )}
                         </tr>
                       );
                     })}
@@ -4284,6 +4714,7 @@ export default function BudgetView({
                         >
                           {formatMoney(computedModel?.makingUpCosVals?.[12] ?? 0)}
                         </td>
+                        {isAdmin && <td style={{ background: "#faf5ff" }} />}
                       </tr>
                     )}
                   </tbody>
@@ -4335,6 +4766,7 @@ export default function BudgetView({
                           >
                             {formatMoney(grandTotal)}
                           </td>
+                          {isAdmin && <td style={{ background: "#ecfeff" }} />}
                         </tr>
                       );
                     })()}
@@ -4688,6 +5120,17 @@ export default function BudgetView({
                         >
                           Total
                         </th>
+                        {isAdmin && (
+                          <th
+                            style={{
+                              padding: "8px 6px",
+                              textAlign: "center",
+                              width: "48px",
+                              background: "#1e293b",
+                              borderLeft: "1px solid #475569",
+                            }}
+                          />
+                        )}
                       </tr>
                     </thead>
                     <tbody>
@@ -4833,7 +5276,7 @@ export default function BudgetView({
                               const opts = getEditableOpts(sheetRow, cIdx, cell?.v);
                               const isSel = selectedExpCell?.sheetRow === sheetRow && selectedExpCell?.colIdx === cIdx;
                               const isFillTarget = (() => {
-                                if (!fillDragState) return false;
+                                if (!fillDragState || (fillDragState.section && fillDragState.section !== "expense")) return false;
                                 const d = fillDragState;
                                 const rSpan = Math.abs(d.targetRow - d.startRow);
                                 const cSpan = Math.abs(d.targetMIdx - d.startMIdx);
@@ -4870,6 +5313,12 @@ export default function BudgetView({
                                   editableOpts={opts}
                                   note={cell?.note || ""}
                                   isSelected={isSel}
+                                  dragCellProps={{
+                                    "data-budget-drag-section": "expense",
+                                    "data-budget-row": sheetRow,
+                                    "data-budget-col": cIdx,
+                                    "data-budget-midx": mIdx,
+                                  }}
                                   sumProps={
                                     cell?.v !== undefined && cell?.v !== null && cell?.v !== ""
                                       ? {
@@ -4901,18 +5350,19 @@ export default function BudgetView({
                                     });
                                   }}
                                   onMouseEnterCell={() => {
-                                    if (!fillDragRef.current) return;
+                                    if (!fillDragRef.current || (fillDragRef.current.section && fillDragRef.current.section !== "expense")) return;
                                     const updated = { ...fillDragRef.current, targetRow: sheetRow, targetCol: cIdx, targetMIdx: mIdx };
                                     fillDragRef.current = updated;
                                     setFillDragState(updated);
                                   }}
                                   fillHandleProps={
-                                    isAdmin && isSel && !opts?.isEditing
+                                    isAdmin && !opts?.isEditing
                                       ? {
                                           onMouseDown: (e) => {
                                             e.stopPropagation();
                                             e.preventDefault();
                                             const drag = {
+                                              section: "expense",
                                               startRow: sheetRow,
                                               startCol: cIdx,
                                               startMIdx: mIdx,
@@ -4955,6 +5405,35 @@ export default function BudgetView({
                             >
                               {hasContent || liveRowTotal !== 0 ? formatMoney(liveRowTotal) : ""}
                             </td>
+                            {isAdmin && (
+                              <td style={{ padding: "4px 6px", textAlign: "center", borderLeft: "1px solid #f1f5f9" }}>
+                                <button
+                                  type="button"
+                                  onClick={() => openDeleteBudgetRowPrompt("expense", sheetRow, name)}
+                                  title={`Delete ${name || "expense"}`}
+                                  style={{
+                                    background: "none",
+                                    border: "none",
+                                    color: "#94a3b8",
+                                    cursor: "pointer",
+                                    fontSize: "13px",
+                                    padding: "3px 6px",
+                                    borderRadius: "4px",
+                                    fontWeight: 700,
+                                  }}
+                                  onMouseEnter={(e) => {
+                                    e.currentTarget.style.color = "#dc2626";
+                                    e.currentTarget.style.background = "#fef2f2";
+                                  }}
+                                  onMouseLeave={(e) => {
+                                    e.currentTarget.style.color = "#94a3b8";
+                                    e.currentTarget.style.background = "none";
+                                  }}
+                                >
+                                  ✕
+                                </button>
+                              </td>
+                            )}
                           </tr>
                         );
                       })}
@@ -5041,6 +5520,7 @@ export default function BudgetView({
                               >
                                 {formatMoney(fySum)}
                               </td>
+                              {isAdmin && <td style={{ background: tot.background }} />}
                             </tr>
                           );
                         });
@@ -5543,6 +6023,17 @@ export default function BudgetView({
           >
             Add or edit note
           </button>
+          <button
+            type="button"
+            onClick={() => {
+              const { sheetRow, name } = expCellCtxMenu;
+              setExpCellCtxMenu(null);
+              openDeleteBudgetRowPrompt("expense", sheetRow, name);
+            }}
+            style={{ width: "100%", textAlign: "left", padding: "7px 12px", background: "none", border: "none", cursor: "pointer", color: "#dc2626", fontWeight: 600, borderTop: "1px solid #f1f5f9" }}
+          >
+            Delete expense row
+          </button>
         </div>
       )}
 
@@ -5724,6 +6215,133 @@ export default function BudgetView({
           handleServerPayloadApplied(data, msg);
         }}
       />
+
+      {deleteBudgetRowPrompt && (
+        <div
+          onClick={() => !deletingBudgetRow && setDeleteBudgetRowPrompt(null)}
+          style={{
+            position: "fixed",
+            inset: 0,
+            background: "rgba(15, 23, 42, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            zIndex: 9999,
+            padding: "16px",
+          }}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              background: "#ffffff",
+              borderRadius: "10px",
+              boxShadow: "0 20px 35px rgba(0, 0, 0, 0.22)",
+              width: "100%",
+              maxWidth: "440px",
+              overflow: "hidden",
+              border: "1px solid #cbd5e1",
+            }}
+          >
+            <div style={{ padding: "14px 20px", background: "#991b1b", color: "#ffffff", display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <h3 style={{ margin: 0, fontSize: "15.5px", fontWeight: 700 }}>
+                {deleteBudgetRowPrompt.kind === "contractor" ? "Delete contractor from budget" : "Delete expense category from budget"}
+              </h3>
+              <button
+                type="button"
+                disabled={deletingBudgetRow}
+                onClick={() => setDeleteBudgetRowPrompt(null)}
+                style={{ background: "none", border: "none", color: "#ffffff", fontSize: "18px", cursor: "pointer" }}
+              >
+                ✕
+              </button>
+            </div>
+            <div style={{ padding: "18px 20px", fontSize: "13px", color: "#334155", lineHeight: 1.5 }}>
+              Are you sure you want to remove <strong>{deleteBudgetRowPrompt.name}</strong>
+              {deleteBudgetRowPrompt.otherFyActive
+                ? `? This ${deleteBudgetRowPrompt.kind} also has values in other financial years.`
+                : " from the budget? This will clear all monthly values and recalculate totals."}
+            </div>
+            <div style={{ padding: "12px 20px", borderTop: "1px solid #e2e8f0", background: "#f8fafc", display: "flex", justifyContent: "flex-end", gap: "8px", flexWrap: "wrap" }}>
+              <button
+                type="button"
+                disabled={deletingBudgetRow}
+                onClick={() => setDeleteBudgetRowPrompt(null)}
+                style={{
+                  padding: "7px 14px",
+                  borderRadius: "6px",
+                  border: "1px solid #cbd5e1",
+                  background: "#ffffff",
+                  color: "#334155",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: "pointer",
+                }}
+              >
+                Cancel
+              </button>
+              {deleteBudgetRowPrompt.otherFyActive && (
+                <button
+                  type="button"
+                  disabled={deletingBudgetRow}
+                  onClick={() => handleConfirmDeleteBudgetRow("fy")}
+                  style={{
+                    padding: "7px 14px",
+                    borderRadius: "6px",
+                    border: "1px solid #d97706",
+                    background: "#fffbeb",
+                    color: "#92400e",
+                    fontSize: "12.5px",
+                    fontWeight: 600,
+                    cursor: deletingBudgetRow ? "wait" : "pointer",
+                  }}
+                >
+                  Clear {activeFyLabel} only
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={deletingBudgetRow}
+                onClick={() => handleConfirmDeleteBudgetRow("all")}
+                style={{
+                  padding: "7px 16px",
+                  borderRadius: "6px",
+                  border: "none",
+                  background: "#dc2626",
+                  color: "#ffffff",
+                  fontSize: "12.5px",
+                  fontWeight: 600,
+                  cursor: deletingBudgetRow ? "wait" : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "6px",
+                }}
+              >
+                {deletingBudgetRow && <Spinner size={13} color="#ffffff" />}
+                <span>{deleteBudgetRowPrompt.otherFyActive ? "Delete across all financial years" : "Delete"}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <ImportBudgetSpreadsheetModal
+        isOpen={importSpreadsheetOpen}
+        onClose={() => setImportSpreadsheetOpen(false)}
+        selectedClient={selectedClient}
+        selectedFyIdx={selectedFyIdx}
+        activeFyLabel={activeFyLabel}
+        fyMonthLabels={monthHeaders}
+        existingExpenseCategories={expenseRows.map((e) => e.name).filter(Boolean)}
+        existingContractors={contractorRows.map((c) => c.name).filter(Boolean)}
+        canViewSalaries={canViewSalaries}
+        formatMoney={formatMoney}
+        isSysAdmin={isSysAdmin}
+        onImported={(data) => {
+          const sum = data?.importSummary || {};
+          const count = (sum.overviewUpdated || 0) + (sum.dividendsUpdated || 0) + (sum.contractorsUpdated || 0) + (sum.expensesUpdated || 0);
+          handleServerPayloadApplied(data, `Imported ${count} budget row${count === 1 ? "" : "s"} into ${activeFyLabel}`);
+        }}
+      />
     </div>
   );
 }
@@ -5736,11 +6354,17 @@ function EditableBudgetCell({
   displayValue,
   editableOpts,
   isHighlighted = false,
+  isInFillRange = false,
   align = "right",
   note = "",
   onNoteClick,
+  onMouseEnterCell,
+  dragCellProps = null,
+  fillHandleProps = null,
   sumProps = null,
 }) {
+  const [isCellHovered, setIsCellHovered] = useState(false);
+
   if (!editableOpts || !editableOpts.isEditable) {
     return (
       <td
@@ -5759,7 +6383,7 @@ function EditableBudgetCell({
     );
   }
 
-  const { isEditing, isSaving, editValue, onChangeEditValue, onCommitEdit, onStartEdit, onCancelEdit } = editableOpts;
+  const { isEditing, isSaving, editValue, onChangeEditValue, onCommitEdit, onInteraction, onStartEdit, onCancelEdit } = editableOpts;
 
   if (isSaving) {
     return (
@@ -5773,23 +6397,33 @@ function EditableBudgetCell({
     return (
       <td style={{ position: "relative", padding: "2px", textAlign: align, background: "#eff6ff" }}>
         <input
+          data-pma-sum-ignore="true"
           type="text"
           value={editValue}
           autoFocus
+          onMouseDown={() => onInteraction?.()}
           onFocus={(e) => e.target.select()}
           onChange={(e) => onChangeEditValue(e.target.value)}
           onBlur={(e) => onCommitEdit(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === "Escape") {
+            if (e.key === "F2") {
               e.preventDefault();
-              e.stopPropagation();
+              onInteraction?.();
+              return;
+            }
+            const navAction = resolveSpreadsheetKeyAction(e, {
+              quickEntryMode: Boolean(editableOpts?.quickEntry),
+              allowVertical: true,
+              allowTab: true,
+            });
+            if (!navAction) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (navAction.action === "cancel") {
               onCancelEdit();
+              return;
             }
-            if (e.key === "Enter") {
-              e.preventDefault();
-              e.stopPropagation();
-              onCommitEdit(e.currentTarget.value);
-            }
+            onCommitEdit(e.currentTarget.value, { moveDirection: navAction.dir, viaKey: true });
           }}
           style={{
             width: "100%",
@@ -5807,11 +6441,14 @@ function EditableBudgetCell({
     );
   }
 
+  const baseBg = isInFillRange ? "#dbeafe" : isHighlighted ? "#f0f7ff" : "transparent";
+
   return (
     <td
       {...(sumProps || {})}
+      {...(dragCellProps || {})}
       onClick={onStartEdit}
-      title="Click to edit amount"
+      title="Click to edit amount, or drag corner handle across months"
       style={{
         position: "relative",
         padding: "3px 4px",
@@ -5820,22 +6457,45 @@ function EditableBudgetCell({
         cursor: "pointer",
         whiteSpace: "nowrap",
         fontVariantNumeric: "tabular-nums",
-        background: isHighlighted ? "#f0f7ff" : "transparent",
-        border: isHighlighted ? "1px dashed #bfdbfe" : "none",
+        background: baseBg,
+        border: isInFillRange ? "1px dashed #2563eb" : isHighlighted ? "1px dashed #bfdbfe" : "none",
         borderRadius: "3px",
         transition: "all 0.15s ease",
       }}
       onMouseEnter={(e) => {
-        e.currentTarget.style.backgroundColor = "#dbeafe";
-        e.currentTarget.style.borderColor = "#60a5fa";
+        setIsCellHovered(true);
+        onMouseEnterCell?.();
+        if (!isInFillRange) {
+          e.currentTarget.style.backgroundColor = "#dbeafe";
+          e.currentTarget.style.borderColor = "#60a5fa";
+        }
       }}
       onMouseLeave={(e) => {
-        e.currentTarget.style.backgroundColor = isHighlighted ? "#f0f7ff" : "transparent";
-        e.currentTarget.style.borderColor = isHighlighted ? "#bfdbfe" : "transparent";
+        setIsCellHovered(false);
+        e.currentTarget.style.backgroundColor = baseBg;
+        e.currentTarget.style.borderColor = isInFillRange ? "#2563eb" : isHighlighted ? "#bfdbfe" : "transparent";
       }}
     >
       {displayValue}
       <CellNoteIndicator note={note} onClick={onNoteClick} showAddOnHover={Boolean(editableOpts?.isEditable)} />
+      {fillHandleProps && isCellHovered && (
+        <span
+          data-pma-sum-ignore="true"
+          {...fillHandleProps}
+          onClick={(e) => e.stopPropagation()}
+          title="Drag across months to fill this amount"
+          style={{
+            position: "absolute",
+            right: 0,
+            bottom: 0,
+            width: "7px",
+            height: "7px",
+            background: "#2563eb",
+            cursor: "crosshair",
+            zIndex: 3,
+          }}
+        />
+      )}
     </td>
   );
 }
@@ -5857,10 +6517,12 @@ function EditableGridCell({
   onSelectCell,
   onContextMenu,
   onMouseEnterCell,
+  dragCellProps = null,
   fillHandleProps = null,
   sumProps = null,
 }) {
   const inputRef = useRef(null);
+  const [isCellHovered, setIsCellHovered] = useState(false);
   const isEditingCell = Boolean(editableOpts?.isEditable && editableOpts?.isEditing);
   const selectAllOnFocus = editableOpts?.selectAllOnFocus !== false;
 
@@ -5914,7 +6576,7 @@ function EditableGridCell({
     );
   }
 
-  const { isEditing, isSaving, editValue, onChangeEditValue, onCommitEdit, onStartEdit, onCancelEdit } = editableOpts;
+  const { isEditing, isSaving, editValue, onChangeEditValue, onCommitEdit, onInteraction, onStartEdit, onCancelEdit } = editableOpts;
 
   if (isSaving) {
     return (
@@ -5929,25 +6591,32 @@ function EditableGridCell({
       <td style={{ position: "relative", padding: "2px", textAlign: align, background: "#eff6ff" }}>
         <input
           ref={inputRef}
+          data-pma-sum-ignore="true"
           type="text"
           value={editValue}
           autoFocus
+          onMouseDown={() => onInteraction?.()}
           onChange={(e) => onChangeEditValue(e.target.value)}
           onBlur={(e) => onCommitEdit(e.currentTarget.value)}
           onKeyDown={(e) => {
-            if (e.key === "Escape") {
+            if (e.key === "F2") {
               e.preventDefault();
-              e.stopPropagation();
-              onCancelEdit();
-            } else if (e.key === "Enter") {
-              e.preventDefault();
-              e.stopPropagation();
-              onCommitEdit(e.currentTarget.value);
-            } else if (e.key === "Tab" && onSelectCell) {
-              e.preventDefault();
-              e.stopPropagation();
-              onCommitEdit(e.currentTarget.value, { moveDirection: e.shiftKey ? "prev" : "next" });
+              onInteraction?.();
+              return;
             }
+            const navAction = resolveSpreadsheetKeyAction(e, {
+              quickEntryMode: Boolean(editableOpts?.quickEntry),
+              allowVertical: true,
+              allowTab: true,
+            });
+            if (!navAction) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (navAction.action === "cancel") {
+              onCancelEdit();
+              return;
+            }
+            onCommitEdit(e.currentTarget.value, { moveDirection: navAction.dir, viaKey: true });
           }}
           style={{
             width: "100%",
@@ -5975,6 +6644,7 @@ function EditableGridCell({
   return (
     <td
       {...(sumProps || {})}
+      {...(dragCellProps || {})}
       onClick={() => {
         if (onSelectCell) {
           if (isSelected) onStartEdit();
@@ -5986,12 +6656,14 @@ function EditableGridCell({
       onDoubleClick={onSelectCell ? onStartEdit : undefined}
       onContextMenu={onContextMenu}
       onMouseEnter={(e) => {
+        setIsCellHovered(true);
         onMouseEnterCell?.();
         if (!isInFillRange && !isSelected) {
           e.currentTarget.style.backgroundColor = "#eff6ff";
         }
       }}
       onMouseLeave={(e) => {
+        setIsCellHovered(false);
         e.currentTarget.style.backgroundColor = defaultBg;
       }}
       title={onSelectCell ? "Click to select, double-click or press Enter to edit" : "Click to edit"}
@@ -6012,11 +6684,12 @@ function EditableGridCell({
     >
       {displayValue}
       <CellNoteIndicator note={note} onClick={onNoteClick} showAddOnHover={Boolean(editableOpts?.isEditable)} />
-      {fillHandleProps && (
+      {fillHandleProps && (isSelected || isCellHovered) && (
         <span
           data-pma-sum-ignore="true"
           {...fillHandleProps}
-          title="Drag across months or categories to fill"
+          onClick={(e) => e.stopPropagation()}
+          title="Drag across months or rows to fill"
           style={{
             position: "absolute",
             right: 0,

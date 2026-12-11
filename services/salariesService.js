@@ -38,6 +38,7 @@ import {
   saveEmployeeDataDirect,
   saveSalaryAmountOverrideDirect,
   saveSalaryActualsBatchDirect,
+  copySalaryMonthDirect,
   saveSalaryForecastOverrideDirect,
   saveDividendsDataDirect,
   saveProfitShareReleaseDirect,
@@ -1433,6 +1434,69 @@ export async function saveSalaryActualsBatch({
         ? `Cleared actuals for ${clearedCount} employee${clearedCount === 1 ? "" : "s"}.`
         : `Updated salary actuals for ${totalTouched} employee${totalTouched === 1 ? "" : "s"}.`,
   };
+}
+
+export async function copySalaryMonth({
+  masterSheetId,
+  clientSheetId,
+  clientName,
+  sourceMonthKey,
+  targetMonthKey,
+  sourceLabel = "",
+  targetLabel = "",
+  clearTargetOnlyEmployees = false,
+  sessionUser,
+  confirmFormulaOverride = false,
+  isSysAdmin = null,
+}) {
+  if (!masterSheetId && !clientSheetId) {
+    const err = new Error("Client identifier is required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  const resolvedSysAdmin =
+    isSysAdmin !== null && isSysAdmin !== undefined
+      ? Boolean(isSysAdmin)
+      : Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
+
+  const directRes = await copySalaryMonthDirect({
+    masterSheetId,
+    clientSheetId,
+    clientName,
+    sourceMonthKey,
+    targetMonthKey,
+    clearTargetOnlyEmployees: Boolean(clearTargetOnlyEmployees),
+    confirmFormulaOverride: Boolean(confirmFormulaOverride),
+    isSysAdmin: resolvedSysAdmin,
+  });
+
+  if (directRes?.requiresFormulaOverride) {
+    return directRes;
+  }
+
+  if (!directRes?.handled) {
+    const err = new Error("Copy month requires relational salary mode.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  await invalidateSalariesCache(masterSheetId, clientSheetId, { skipRecomputeFlush: true });
+  const srcDesc = sourceLabel || sourceMonthKey;
+  const tgtDesc = targetLabel || targetMonthKey;
+  scheduleWaitUntil_(
+    () =>
+      logPmaActivity({
+        clientName: clientName || "Client",
+        category: "SALARIES",
+        userEmail: sessionUser?.email || "unknown",
+        action: "COPY_SALARY_MONTH",
+        summary: `Copied salary actuals from ${srcDesc} to ${tgtDesc} (${directRes.copiedCount || 0} employee${directRes.copiedCount === 1 ? "" : "s"}) for ${clientName || "Client"}`,
+        details: `Copied ${directRes.copiedCount || 0}, cleared ${directRes.clearedCount || 0} from ${srcDesc} to ${tgtDesc} (${clientName || "Client"})`,
+      }).catch(() => { }),
+    25
+  );
+
+  return { success: true, ...directRes };
 }
 
 export async function saveSalaryForecastOverride({

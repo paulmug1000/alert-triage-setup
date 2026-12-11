@@ -309,7 +309,9 @@ export default function PerformanceBreakdownView({
         const diff = (Number(b.amount) || 0) - (Number(a.amount) || 0);
         if (Math.abs(diff) > 0.001) return diff;
       }
-      return String(a.name || "").localeCompare(String(b.name || ""), undefined, { sensitivity: "base" });
+      const cmp = String(a.vendor || a.name || "").localeCompare(String(b.vendor || b.name || ""), undefined, { sensitivity: "base" });
+      if (cmp !== 0) return cmp;
+      return String(a.jobLabel || "").localeCompare(String(b.jobLabel || ""), undefined, { sensitivity: "base" });
     });
   }, [ddData, sortBy]);
 
@@ -354,7 +356,10 @@ export default function PerformanceBreakdownView({
         if (sec.items && sec.items.length > 0) {
           rows.push([sec.title, "", "", sec.amount || 0]);
           sec.items.forEach((item) => {
-            rows.push(["", item.name || "", item.role || item.detail || "", item.amount || 0]);
+            const label = item.isDirectCost || item.isJobDirectCost
+              ? (item.jobLabel ? `${item.vendor || item.name || ""} (${item.jobLabel})` : (item.vendor || item.name || ""))
+              : (item.name || "");
+            rows.push(["", label, item.role || item.detail || "", item.amount || 0]);
           });
         } else {
           rows.push([sec.title, "", "", sec.amount || 0]);
@@ -365,8 +370,11 @@ export default function PerformanceBreakdownView({
     } else {
       rows.push(["Category / Item", "Details", "Amount", "Reference", "Net", "VAT", "Gross", "Status"]);
       items.forEach((item) => {
+        const rowLabel = item.isDirectCost
+          ? (item.jobLabel ? `${item.vendor || item.name || ""} (${item.jobLabel})` : (item.vendor || item.name || ""))
+          : (item.client ? `${item.client} - ${item.name || item.jobName || ""}` : (item.name || item.jobName || ""));
         rows.push([
-          item.client ? `${item.client} - ${item.name || item.jobName || ""}` : (item.name || item.jobName || ""),
+          rowLabel,
           item.detail || "",
           item.amount || 0,
           "", "", "", "", ""
@@ -702,7 +710,14 @@ export default function PerformanceBreakdownView({
                                 }}
                               >
                                 <div style={{ color: "#1e293b", fontWeight: 500, paddingRight: "10px" }}>
-                                  <div>{item.name}{item.role ? ` – ${item.role}` : ""}</div>
+                                  <div style={{ fontWeight: item.isDirectCost || item.isJobDirectCost ? 600 : 500, color: "#0f172a" }}>
+                                    {item.vendor || item.name}{item.role ? ` – ${item.role}` : ""}
+                                  </div>
+                                  {item.jobLabel && (
+                                    <div style={{ fontSize: "12px", color: "#475569", fontWeight: 400, marginTop: "1px" }}>
+                                      {item.jobLabel}
+                                    </div>
+                                  )}
                                   {item.detail && (
                                     <div style={{ fontSize: "11.5px", color: "#64748b", fontWeight: 400, fontStyle: "italic", marginTop: "2px" }}>
                                       {item.detail}
@@ -942,7 +957,16 @@ export default function PerformanceBreakdownView({
                 >
                   <div style={{ paddingRight: "1rem" }}>
                     <div style={{ fontSize: "14px", color: "#0f172a" }}>
-                      {item.client ? (
+                      {item.isDirectCost ? (
+                        <>
+                          <strong style={{ fontWeight: 700 }}>{item.vendor || item.name}</strong>
+                          {item.jobLabel && (
+                            <div style={{ fontSize: "12.5px", color: "#475569", marginTop: "2px" }}>
+                              {item.jobLabel}
+                            </div>
+                          )}
+                        </>
+                      ) : item.client ? (
                         <>
                           <strong style={{ fontWeight: 700 }}>{item.client}</strong>
                           {(item.name || item.jobName) && (
@@ -983,7 +1007,9 @@ export default function PerformanceBreakdownView({
             gap: 0.5rem !important;
           }
           .breakdown-select {
-            font-size: 0.78rem !important;
+            font-size: 16px !important;
+            max-width: 100%;
+            box-sizing: border-box;
             padding: 0.4rem 0.55rem !important;
           }
         }

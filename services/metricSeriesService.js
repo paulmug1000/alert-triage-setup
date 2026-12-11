@@ -27,6 +27,7 @@ import {
   computeClientRollingHorizonModel,
   computeClientCalendarBucket,
   fetchPaginatedMetricSeriesByScopes,
+  unpackDomainVectorsFromStorage_,
 } from "./calcEngine/pureRelationalCalcEngine.js";
 import { toNumOrZero, computeBudgetModel } from "./calcEngine/outgoingsCalc.js";
 import { CANONICAL_STATEMENT_SKELETONS } from "./calcEngine/canonicalStatementSkeletonsData.js";
@@ -631,7 +632,7 @@ function reconstructSeriesFromSql_({
     }
   }
 
-  const dv = dagRow?.domain_vectors || {};
+  const dv = unpackDomainVectorsFromStorage_(dagRow?.domain_vectors) || {};
   const rawOutg = dv.outgoingsResult && typeof dv.outgoingsResult === "object" ? { ...dv.outgoingsResult } : {};
   if (rawOutg.rowValuesBySheetNumObj && typeof rawOutg.rowValuesBySheetNumObj === "object") {
     rawOutg.rowValuesBySheetNum = new Map(

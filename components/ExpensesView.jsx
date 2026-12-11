@@ -17,6 +17,7 @@ import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
 
 const getExpRowKey = (e) => (e?.outgoingItemUuid ? `uuid:${e.outgoingItemUuid}` : `row:${e?.sheetRow}`);
 
@@ -85,6 +86,13 @@ const formatMoneyRounded = (num, currencySymbol = "£") => {
   const rounded = Math.round(Number(num) || 0);
   if (rounded < 0) return `-${sym}` + Math.abs(rounded).toLocaleString("en-GB");
   return sym + rounded.toLocaleString("en-GB");
+};
+
+const formatCompactMonthHeader = (label) => {
+  const s = String(label || "").trim();
+  const m = s.match(/^([A-Za-z]{3})[a-z]*[\s\-]+20(\d{2})$/);
+  if (m) return `${m[1]} ${m[2]}`;
+  return s;
 };
 
 export const normalizeExpenseCategoryName = (name) =>
@@ -619,9 +627,10 @@ export default function ExpensesView({
   const tableScrollRef = useRef(null);
 
   // Quick Inline/Modal Amount Editing
-  const [editingCell, setEditingCell] = useState(null); // { sheetRow, colLetter, label, value, category, note }
+  const [editingCell, setEditingCell] = useState(null); // { sheetRow, colLetter, label, value, category, note, inline?, quickEntry?, selectAllOnOpen?, caretAtEnd? }
   const [cellInputValue, setCellInputValue] = useState("");
   const [cellNoteValue, setCellNoteValue] = useState("");
+  const committedByKeyRef = useRef(false);
 
   // Category Edit State
   const [editingCategory, setEditingCategory] = useState(null); // { sheetRow, category, vat, deliveryPct }
@@ -1500,42 +1509,36 @@ export default function ExpensesView({
         return;
       }
 
-      // Arrow Navigation
-      if (curRowIdx !== undefined && curMonthIdx !== undefined) {
-        if (e.key === "ArrowRight" && curMonthIdx < currentFy.monthCols.length - 1) {
-          e.preventDefault();
-          setContextMenu(null);
-          setActiveCell({
-            sheetRow: activeCell.sheetRow,
-            colLetter: currentFy.monthCols[curMonthIdx + 1].colLetter,
+      // Tab & Arrow Navigation
+      if (curRowIdx !== undefined && curMonthIdx !== undefined && currentFy?.monthCols?.length) {
+        let navDir = null;
+        if (e.key === "Tab") navDir = e.shiftKey ? "left" : "right";
+        else if (e.key === "ArrowRight") navDir = "right";
+        else if (e.key === "ArrowLeft") navDir = "left";
+        else if (e.key === "ArrowDown") navDir = "down";
+        else if (e.key === "ArrowUp") navDir = "up";
+
+        if (navDir) {
+          const nextCoord = findNextGridCoordinate({
+            row: curRowIdx,
+            col: curMonthIdx,
+            rowCount: visibleRows.length,
+            colCount: currentFy.monthCols.length,
+            dir: navDir,
+            wrapHorizontal: e.key === "Tab",
+            isEditable: () => true,
           });
-          return;
-        }
-        if (e.key === "ArrowLeft" && curMonthIdx > 0) {
-          e.preventDefault();
-          setContextMenu(null);
-          setActiveCell({
-            sheetRow: activeCell.sheetRow,
-            colLetter: currentFy.monthCols[curMonthIdx - 1].colLetter,
-          });
-          return;
-        }
-        if (e.key === "ArrowDown" && curRowIdx < visibleRows.length - 1) {
-          e.preventDefault();
-          setContextMenu(null);
-          setActiveCell({
-            sheetRow: visibleRows[curRowIdx + 1].sheetRow,
-            colLetter: activeCell.colLetter,
-          });
-          return;
-        }
-        if (e.key === "ArrowUp" && curRowIdx > 0) {
-          e.preventDefault();
-          setContextMenu(null);
-          setActiveCell({
-            sheetRow: visibleRows[curRowIdx - 1].sheetRow,
-            colLetter: activeCell.colLetter,
-          });
+          if (nextCoord) {
+            e.preventDefault();
+            setContextMenu(null);
+            const targetExp = visibleRows[nextCoord.row];
+            const targetCol = currentFy.monthCols[nextCoord.col];
+            setActiveCell({
+              sheetRow: targetExp.sheetRow,
+              outgoingItemUuid: targetExp.outgoingItemUuid || null,
+              colLetter: targetCol.colLetter,
+            });
+          }
           return;
         }
       }
@@ -1545,10 +1548,11 @@ export default function ExpensesView({
       if (!details) return;
       const canEdit = !details.exp.isSystemRow && !details.month.isReconciled;
 
-      // Enter / F2 opens edit modal
+      // Enter / F2 opens inline edit box
       if ((e.key === "Enter" || e.key === "F2") && canEdit) {
         e.preventDefault();
         setContextMenu(null);
+        committedByKeyRef.current = false;
         setEditingCell({
           sheetRow: details.exp.sheetRow,
           outgoingItemUuid: details.exp.outgoingItemUuid || null,
@@ -1558,8 +1562,12 @@ export default function ExpensesView({
           category: details.exp.category,
           note: details.month.note || "",
           isReconciled: Boolean(details.month.isReconciled),
+          inline: true,
+          quickEntry: e.key === "Enter",
+          selectAllOnOpen: true,
+          caretAtEnd: false,
         });
-        setCellInputValue(details.month.value);
+        setCellInputValue(details.month.value || "");
         setCellNoteValue(details.month.note || "");
         return;
       }
@@ -1577,10 +1585,11 @@ export default function ExpensesView({
         return;
       }
 
-      // Direct numeric/currency key opens edit modal prefilled with typed character
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.\-]$/.test(e.key) && canEdit) {
+      // Direct numeric/currency key opens inline edit prefilled with typed character
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[0-9.\-=]$/.test(e.key) && canEdit) {
         e.preventDefault();
         setContextMenu(null);
+        committedByKeyRef.current = false;
         setEditingCell({
           sheetRow: details.exp.sheetRow,
           outgoingItemUuid: details.exp.outgoingItemUuid || null,
@@ -1590,6 +1599,10 @@ export default function ExpensesView({
           category: details.exp.category,
           note: details.month.note || "",
           isReconciled: Boolean(details.month.isReconciled),
+          inline: true,
+          quickEntry: true,
+          selectAllOnOpen: false,
+          caretAtEnd: true,
         });
         setCellInputValue(e.key);
         setCellNoteValue(details.month.note || "");
@@ -2575,7 +2588,7 @@ export default function ExpensesView({
         }}
       >
         {/* Drag / Move Control */}
-        <td style={{ padding: "8px 10px", width: "40px", textAlign: "center", cursor: canDragRow ? "grab" : "default" }}>
+        <td className="pma-exp-td-move" style={{ textAlign: "center", cursor: canDragRow ? "grab" : "default" }}>
           {isAdmin && !isSystemRow && (
             <button
               type="button"
@@ -2602,10 +2615,11 @@ export default function ExpensesView({
         </td>
 
         {/* Category Name (Col A) */}
-        <td style={{ padding: "8px 12px", textAlign: "left", fontWeight: 600, color: "#1e293b", minWidth: "220px", cursor: canDragRow ? "grab" : "default" }}>
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: "6px" }}>
+        <td className="pma-exp-td-cat" title={exp.category} style={{ textAlign: "left", fontWeight: 600, color: "#1e293b", cursor: canDragRow ? "grab" : "default" }}>
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "4px", minWidth: 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: "5px", minWidth: 0, flex: 1 }}>
               <span
+                className="pma-exp-cat-name"
                 onClick={() => {
                   if (isAdmin && !isSystemRow) {
                     setEditingCategory(exp);
@@ -2613,7 +2627,7 @@ export default function ExpensesView({
                   }
                 }}
                 style={{ cursor: isAdmin && !isSystemRow ? "pointer" : "default" }}
-                title={isAdmin && !isSystemRow ? "Click to edit category name" : undefined}
+                title={isAdmin && !isSystemRow ? `${exp.category} (click to edit)` : exp.category}
               >
                 {exp.category}
               </span>
@@ -2661,14 +2675,14 @@ export default function ExpensesView({
         </td>
 
         {/* VAT? Chooser (Col B) */}
-        <td style={{ padding: "8px 10px", textAlign: "center", width: "80px" }}>
+        <td className="pma-exp-td-vat" style={{ textAlign: "center" }}>
           {isAdmin && !isSystemRow ? (
             <select
+              className="pma-exp-vat-select"
               value={exp.vat}
               onChange={(e) => handleToggleVat(exp, e.target.value)}
               disabled={saving}
               style={{
-                padding: "2px 6px",
                 fontSize: "11px",
                 fontWeight: 700,
                 borderRadius: "4px",
@@ -2749,8 +2763,9 @@ export default function ExpensesView({
             cellShadow = "inset 0 0 0 2px dashed #16a34a";
           }
 
-          const openEditModal = () => {
+          const openInlineEdit = () => {
             if (!canEditCell) return;
+            committedByKeyRef.current = false;
             setEditingCell({
               sheetRow: exp.sheetRow,
               outgoingItemUuid: exp.outgoingItemUuid || null,
@@ -2760,15 +2775,93 @@ export default function ExpensesView({
               category: exp.category,
               note: m.note || "",
               isReconciled: isLocked,
+              inline: true,
+              quickEntry: false,
+              selectAllOnOpen: true,
+              caretAtEnd: false,
             });
-            setCellInputValue(m.value);
+            setCellInputValue(m.value || "");
             setCellNoteValue(m.note || "");
+          };
+
+          const isInlineEditing = Boolean(
+            editingCell?.inline &&
+            editingCell?.sheetRow === exp.sheetRow &&
+            editingCell?.colLetter === m.colLetter &&
+            (!editingCell?.outgoingItemUuid || !exp.outgoingItemUuid || editingCell.outgoingItemUuid === exp.outgoingItemUuid)
+          );
+
+          const commitInlineEditAndMove = (dir = null) => {
+            if (!editingCell) return;
+            applyCellChanges([{
+              sheetRow: exp.sheetRow,
+              outgoingItemUuid: exp.outgoingItemUuid || null,
+              colLetter: m.colLetter,
+              fyId: currentFy.id,
+              value: cellInputValue,
+            }]);
+
+            if (!dir || rowIdx === undefined || !currentFy?.monthCols?.length) {
+              setEditingCell(null);
+              return;
+            }
+
+            const nextCoord = findNextGridCoordinate({
+              row: rowIdx,
+              col: monthIdx,
+              rowCount: visibleRows.length,
+              colCount: currentFy.monthCols.length,
+              dir,
+              wrapHorizontal: true,
+              isEditable: (r, c) => {
+                const candidateExp = visibleRows[r];
+                const candidateCol = currentFy.monthCols[c];
+                const candidateMonth = candidateExp?.fyData?.[currentFy.id]?.months?.[c];
+                return Boolean(
+                  candidateExp &&
+                  candidateCol &&
+                  !candidateExp.isSystemRow &&
+                  !candidateMonth?.isReconciled
+                );
+              },
+            });
+
+            if (!nextCoord) {
+              setEditingCell(null);
+              return;
+            }
+
+            const nextExp = visibleRows[nextCoord.row];
+            const nextMonth = nextExp?.fyData?.[currentFy.id]?.months?.[nextCoord.col];
+            const nextCol = currentFy.monthCols[nextCoord.col];
+            setActiveCell({
+              sheetRow: nextExp.sheetRow,
+              outgoingItemUuid: nextExp.outgoingItemUuid || null,
+              colLetter: nextCol.colLetter,
+            });
+            setEditingCell({
+              sheetRow: nextExp.sheetRow,
+              outgoingItemUuid: nextExp.outgoingItemUuid || null,
+              colLetter: nextCol.colLetter,
+              label: nextMonth?.monthLabel || nextCol.label,
+              value: nextMonth?.value || "",
+              category: nextExp.category,
+              note: nextMonth?.note || "",
+              isReconciled: Boolean(nextMonth?.isReconciled),
+              inline: true,
+              quickEntry: true,
+              selectAllOnOpen: true,
+              caretAtEnd: false,
+            });
+            setCellInputValue(nextMonth?.value || "");
+            setCellNoteValue(nextMonth?.note || "");
           };
 
           const cellNum = parseMoney(m.value, thousandsSeparator);
           return (
             <td
               key={m.colLetter}
+              className="pma-exp-td-month"
               data-exp-row-idx={rowIdx}
               data-exp-month-idx={monthIdx}
               data-sum-key={`exp:${currentFy.id}:${exp.sheetRow}:${m.colLetter}`}
@@ -2779,7 +2872,15 @@ export default function ExpensesView({
               onClick={(e) => {
                 setContextMenu(null);
                 setColumnMenu(null);
-                setActiveCell({ sheetRow: exp.sheetRow, colLetter: m.colLetter });
+                if (isInlineEditing) return;
+                const wasAlreadyActive =
+                  activeCell?.sheetRow === exp.sheetRow &&
+                  activeCell?.colLetter === m.colLetter;
+                setActiveCell({
+                  sheetRow: exp.sheetRow,
+                  outgoingItemUuid: exp.outgoingItemUuid || null,
+                  colLetter: m.colLetter,
+                });
                 if (canViewBreakdown) {
                   openCategoryBreakdownPopover(e.currentTarget.getBoundingClientRect(), {
                     categoryName: exp.category,
@@ -2787,12 +2888,14 @@ export default function ExpensesView({
                     monthIdx,
                     cellValue: m.value,
                   });
+                } else if (wasAlreadyActive && canEditCell) {
+                  openInlineEdit();
                 }
               }}
               onDoubleClick={() => {
                 setContextMenu(null);
                 setColumnMenu(null);
-                openEditModal();
+                openInlineEdit();
               }}
               onContextMenu={(e) => {
                 if (!isAdmin) return;
@@ -2822,7 +2925,8 @@ export default function ExpensesView({
               }}
               style={{
                 position: "relative",
-                padding: "8px 10px",
+                fontVariantNumeric: "tabular-nums",
+                whiteSpace: "nowrap",
                 textAlign: "right",
                 color: isLocked || isSystemRow ? "#64748b" : "#0f172a",
                 fontWeight: isLocked || isSystemRow ? 400 : 500,
@@ -2865,7 +2969,77 @@ export default function ExpensesView({
               }
             >
               <CellNoteIndicator note={m.note} />
-              {m.value || "£0"}
+              {isInlineEditing ? (
+                <input
+                  key={`exp-edit-${exp.sheetRow}-${m.colLetter}`}
+                  data-pma-sum-ignore="true"
+                  type="text"
+                  autoFocus
+                  value={cellInputValue}
+                  onChange={(e) => setCellInputValue(e.target.value)}
+                  onMouseDown={() => {
+                    setEditingCell((prev) =>
+                      prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: false } : prev
+                    );
+                  }}
+                  onFocus={(e) => {
+                    if (editingCell?.selectAllOnOpen) {
+                      e.target.select();
+                    } else if (editingCell?.caretAtEnd) {
+                      const len = e.target.value.length;
+                      try {
+                        e.target.setSelectionRange(len, len);
+                      } catch { }
+                    }
+                  }}
+                  onBlur={() => {
+                    if (committedByKeyRef.current) {
+                      committedByKeyRef.current = false;
+                      return;
+                    }
+                    commitInlineEditAndMove(null);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "F2") {
+                      e.preventDefault();
+                      setEditingCell((prev) =>
+                        prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: true } : prev
+                      );
+                      return;
+                    }
+                    const navAction = resolveSpreadsheetKeyAction(e, {
+                      quickEntryMode: Boolean(editingCell?.quickEntry),
+                      allowVertical: true,
+                      allowTab: true,
+                    });
+                    if (!navAction) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    committedByKeyRef.current = true;
+                    if (navAction.action === "cancel") {
+                      setEditingCell(null);
+                      return;
+                    }
+                    commitInlineEditAndMove(navAction.dir);
+                  }}
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    padding: "4px 6px",
+                    fontSize: "12px",
+                    fontWeight: 600,
+                    textAlign: "right",
+                    border: "2px solid #0066cc",
+                    borderRadius: "2px",
+                    outline: "none",
+                    boxSizing: "border-box",
+                    background: "#ffffff",
+                    fontFamily: "inherit",
+                  }}
+                />
+              ) : (
+                m.value || "£0"
+              )}
 
               {/* Bottom-right Drag Fill Handle on Active Cell */}
               {isActive && isAdmin && !isSystemRow && rowIdx !== undefined && (
@@ -2905,9 +3079,10 @@ export default function ExpensesView({
 
         {/* FY Total */}
         <td
+          className="pma-exp-td-total"
           data-sum-key={`exp_tot:${currentFy.id}:${exp.sheetRow}`}
           data-sum-value={parseMoney(fyTotal, thousandsSeparator)}
-          style={{ padding: "8px 12px", textAlign: "right", fontWeight: 800, color: "#0047AB", background: "#f8fafc" }}
+          style={{ textAlign: "right", fontWeight: 800, color: "#0047AB", background: "#f8fafc", fontVariantNumeric: "tabular-nums" }}
         >
           {fyTotal}
         </td>
@@ -2916,7 +3091,7 @@ export default function ExpensesView({
   };
 
   return (
-    <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
+    <div className="pma-page-container pma-expenses-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
       {/* ── TOP TOOLBAR / HEADER ── */}
       <div
         style={{
@@ -3676,17 +3851,30 @@ export default function ExpensesView({
               marginBottom: "24px",
             }}
           >
-            <div ref={tableScrollRef} style={{ overflowX: "auto" }}>
+            <div ref={tableScrollRef} className="pma-expenses-scroll-wrap">
               <table
+                className="pma-expenses-table"
                 data-sum-currency={currencySymbol}
                 data-sum-thousands={thousandsSeparator}
-                style={{ width: "100%", borderCollapse: "collapse", fontSize: "12px", textAlign: "right", userSelect: dragRange ? "none" : undefined }}
+                style={{ width: "100%", borderCollapse: "collapse", textAlign: "right", userSelect: dragRange ? "none" : undefined }}
               >
+                <colgroup>
+                  <col className="pma-exp-col-move" />
+                  <col className="pma-exp-col-cat" />
+                  <col className="pma-exp-col-vat" />
+                  {currentFy.monthCols.map((m) => (
+                    <col key={`col_${m.colLetter}`} className="pma-exp-col-month" />
+                  ))}
+                  <col className="pma-exp-col-total" />
+                </colgroup>
                 <thead>
                   <tr style={{ background: "#f1f5f9", borderBottom: "1px solid #cbd5e1" }}>
-                    <th style={{ padding: "8px 10px", textAlign: "center", width: "40px", color: "#475569" }}>Move</th>
-                    <th style={{ padding: "8px 12px", textAlign: "left", fontWeight: 700, color: "#475569", minWidth: "220px" }}>Category</th>
-                    <th style={{ padding: "8px 10px", textAlign: "center", fontWeight: 700, color: "#475569", width: "80px" }}>VAT?</th>
+                    <th className="pma-exp-th-move" title="Move between delivery and non-delivery" style={{ textAlign: "center", color: "#475569" }}>
+                      <span className="pma-exp-move-full">Move</span>
+                      <span className="pma-exp-move-short">↕</span>
+                    </th>
+                    <th className="pma-exp-th-cat" style={{ textAlign: "left", fontWeight: 700, color: "#475569" }}>Category</th>
+                    <th className="pma-exp-th-vat" style={{ textAlign: "center", fontWeight: 700, color: "#475569" }}>VAT?</th>
                     {currentFy.monthCols.map((m, mIdx) => {
                       const isCopiedCol = copiedColumn?.fyId === currentFy.id && copiedColumn?.monthIdx === mIdx;
                       const isMenuOpenForCol = columnMenu?.fyId === currentFy.id && columnMenu?.monthIdx === mIdx;
@@ -3721,13 +3909,12 @@ export default function ExpensesView({
                       return (
                         <th
                           key={m.colLetter}
+                          className="pma-exp-th-month"
                           onClick={openHeaderMenu}
                           onContextMenu={openHeaderMenu}
                           style={{
-                            padding: "8px 10px",
                             fontWeight: 700,
                             color: isCopiedCol ? "#166534" : m.isReconciled ? "#64748b" : "#475569",
-                            minWidth: "75px",
                             background: isCopiedCol
                               ? "#dcfce7"
                               : isMenuOpenForCol
@@ -3759,35 +3946,35 @@ export default function ExpensesView({
                                 : undefined
                           }
                         >
-                          <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "4px", whiteSpace: "nowrap" }}>
+                          <div style={{ display: "inline-flex", alignItems: "center", justifyContent: "flex-end", gap: "2px", whiteSpace: "nowrap" }}>
                             {m.isReconciled && (
                               <svg
-                                width="11"
-                                height="11"
+                                width="9"
+                                height="9"
                                 viewBox="0 0 24 24"
                                 fill="none"
                                 stroke="#64748b"
                                 strokeWidth="2.5"
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
-                                style={{ opacity: 0.8 }}
+                                style={{ opacity: 0.8, flexShrink: 0 }}
                               >
                                 <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
                                 <path d="M7 11V7a5 5 0 0 1 10 0v4" />
                               </svg>
                             )}
-                            <span>{m.label}</span>
+                            <span>{formatCompactMonthHeader(m.label)}</span>
                             {isAdmin && (
                               <svg
-                                width="10"
-                                height="10"
+                                width="8"
+                                height="8"
                                 viewBox="0 0 24 24"
                                 fill="none"
                                 stroke="currentColor"
                                 strokeWidth="2.5"
                                 strokeLinecap="round"
                                 strokeLinejoin="round"
-                                style={{ opacity: 0.55 }}
+                                style={{ opacity: 0.55, flexShrink: 0 }}
                               >
                                 <polyline points="6 9 12 15 18 9" />
                               </svg>
@@ -3796,7 +3983,7 @@ export default function ExpensesView({
                         </th>
                       );
                     })}
-                    <th style={{ padding: "8px 12px", fontWeight: 800, color: "#0047AB", background: "#f0f7ff", minWidth: "90px" }}>
+                    <th className="pma-exp-th-total" style={{ fontWeight: 800, color: "#0047AB", background: "#f0f7ff" }}>
                       {currentFy.label} Total
                     </th>
                   </tr>
@@ -3917,11 +4104,11 @@ export default function ExpensesView({
                           fontWeight: 600,
                         }}
                       >
-                        <td style={{ background: "#f8fafc" }}></td>
-                        <td style={{ padding: "7px 12px", textAlign: "left", background: "#f8fafc", fontWeight: 700 }}>
+                        <td className="pma-exp-td-move" style={{ background: "#f8fafc" }}></td>
+                        <td className="pma-exp-td-cat" style={{ textAlign: "left", background: "#f8fafc", fontWeight: 700 }}>
                           {currentTotals.delivery.label}
                         </td>
-                        <td style={{ background: "#f8fafc" }}></td>
+                        <td className="pma-exp-td-vat" style={{ background: "#f8fafc" }}></td>
                         {currentTotals.delivery.months.map((val, idx) => {
                           const monthCol = currentFy.monthCols[idx];
                           const isLocked = Boolean(monthCol?.isReconciled);
@@ -3959,13 +4146,14 @@ export default function ExpensesView({
                               onMouseLeave={(e) => {
                                 if (canViewTotalBreakdown) e.currentTarget.style.background = "#f8fafc";
                               }}
+                              className="pma-exp-td-month"
                               style={{
-                                padding: "7px 10px",
                                 background: "#f8fafc",
                                 cursor: canViewTotalBreakdown ? "pointer" : "default",
                                 textDecoration: canViewTotalBreakdown ? "underline dashed #94a3b8 1px" : "none",
                                 textUnderlineOffset: "2px",
                                 transition: "background 0.08s",
+                                fontVariantNumeric: "tabular-nums",
                               }}
                               title={canViewTotalBreakdown ? `${monthCol.label} is reconciled — click to view transaction breakdown` : undefined}
                             >
@@ -3974,9 +4162,10 @@ export default function ExpensesView({
                           );
                         })}
                         <td
+                          className="pma-exp-td-total"
                           data-sum-key={`exp_del_tot:${currentFy.id}`}
                           data-sum-value={parseMoney(currentTotals.delivery.total, thousandsSeparator)}
-                          style={{ padding: "7px 12px", fontWeight: 700, background: "#f8fafc", color: "#166534" }}
+                          style={{ fontWeight: 700, background: "#f8fafc", color: "#166534", fontVariantNumeric: "tabular-nums" }}
                         >
                           {currentTotals.delivery.total}
                         </td>
@@ -3992,11 +4181,11 @@ export default function ExpensesView({
                           fontWeight: 600,
                         }}
                       >
-                        <td style={{ background: "#f8fafc" }}></td>
-                        <td style={{ padding: "7px 12px", textAlign: "left", background: "#f8fafc", fontWeight: 700 }}>
+                        <td className="pma-exp-td-move" style={{ background: "#f8fafc" }}></td>
+                        <td className="pma-exp-td-cat" style={{ textAlign: "left", background: "#f8fafc", fontWeight: 700 }}>
                           {currentTotals.nonDelivery.label}
                         </td>
-                        <td style={{ background: "#f8fafc" }}></td>
+                        <td className="pma-exp-td-vat" style={{ background: "#f8fafc" }}></td>
                         {currentTotals.nonDelivery.months.map((val, idx) => {
                           const monthCol = currentFy.monthCols[idx];
                           const isLocked = Boolean(monthCol?.isReconciled);
@@ -4034,13 +4223,14 @@ export default function ExpensesView({
                               onMouseLeave={(e) => {
                                 if (canViewTotalBreakdown) e.currentTarget.style.background = "#f8fafc";
                               }}
+                              className="pma-exp-td-month"
                               style={{
-                                padding: "7px 10px",
                                 background: "#f8fafc",
                                 cursor: canViewTotalBreakdown ? "pointer" : "default",
                                 textDecoration: canViewTotalBreakdown ? "underline dashed #94a3b8 1px" : "none",
                                 textUnderlineOffset: "2px",
                                 transition: "background 0.08s",
+                                fontVariantNumeric: "tabular-nums",
                               }}
                               title={canViewTotalBreakdown ? `${monthCol.label} is reconciled — click to view transaction breakdown` : undefined}
                             >
@@ -4049,9 +4239,10 @@ export default function ExpensesView({
                           );
                         })}
                         <td
+                          className="pma-exp-td-total"
                           data-sum-key={`exp_nondel_tot:${currentFy.id}`}
                           data-sum-value={parseMoney(currentTotals.nonDelivery.total, thousandsSeparator)}
-                          style={{ padding: "7px 12px", fontWeight: 700, background: "#f8fafc", color: "#334155" }}
+                          style={{ fontWeight: 700, background: "#f8fafc", color: "#334155", fontVariantNumeric: "tabular-nums" }}
                         >
                           {currentTotals.nonDelivery.total}
                         </td>
@@ -4156,8 +4347,8 @@ export default function ExpensesView({
         </>
       )}
 
-      {/* ── MODAL: EDIT MONTHLY AMOUNT ── */}
-      {editingCell && (
+      {/* ── MODAL: EDIT MONTHLY AMOUNT (for notes / mobile / explicit modal edits) ── */}
+      {editingCell && !editingCell.inline && (
         <div
           style={{
             position: "fixed",
@@ -5546,6 +5737,134 @@ export default function ExpensesView({
           if (typeof actionFn === "function") actionFn();
         }}
       />
+      <style jsx>{`
+        .pma-expenses-scroll-wrap {
+          overflow-x: auto;
+          -webkit-overflow-scrolling: touch;
+        }
+        .pma-expenses-table {
+          width: 100%;
+          font-size: 12px;
+        }
+        .pma-exp-move-full {
+          display: none;
+        }
+        .pma-exp-move-short {
+          display: inline;
+        }
+        .pma-exp-th-move,
+        .pma-exp-td-move {
+          padding: 7px 4px;
+          width: 34px;
+        }
+        .pma-exp-th-cat,
+        .pma-exp-td-cat {
+          padding: 7px 8px;
+        }
+        .pma-exp-th-vat,
+        .pma-exp-td-vat {
+          padding: 7px 3px;
+          width: 50px;
+        }
+        .pma-exp-vat-select {
+          width: 44px;
+          padding: 2px 2px;
+        }
+        .pma-exp-th-month,
+        .pma-exp-td-month {
+          padding: 7px 4px;
+        }
+        .pma-exp-th-total,
+        .pma-exp-td-total {
+          padding: 7px 8px;
+        }
+        @media (min-width: 1024px) {
+          .pma-expenses-scroll-wrap {
+            overflow-x: hidden;
+          }
+          .pma-expenses-table {
+            table-layout: fixed;
+            width: 100%;
+            font-size: 11.5px;
+          }
+          .pma-exp-col-move {
+            width: 34px;
+          }
+          .pma-exp-col-cat {
+            width: 170px;
+          }
+          .pma-exp-col-vat {
+            width: 50px;
+          }
+          .pma-exp-col-month {
+            width: auto;
+          }
+          .pma-exp-col-total {
+            width: 82px;
+          }
+          .pma-exp-th-month {
+            font-size: 11px;
+            padding: 7px 3px;
+          }
+          .pma-exp-td-month {
+            padding: 7px 4px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .pma-exp-th-total,
+          .pma-exp-td-total {
+            padding: 7px 6px;
+            overflow: hidden;
+            text-overflow: ellipsis;
+          }
+          .pma-exp-cat-name {
+            display: -webkit-box;
+            -webkit-line-clamp: 2;
+            -webkit-box-orient: vertical;
+            overflow: hidden;
+            word-break: break-word;
+            line-height: 1.25;
+          }
+        }
+        @media (min-width: 1024px) and (max-width: 1360px) {
+          .pma-expenses-page-container {
+            padding: 20px 18px 60px !important;
+          }
+        }
+        @media (max-width: 1023px) {
+          .pma-expenses-table {
+            min-width: 960px;
+          }
+          .pma-exp-move-full {
+            display: inline;
+          }
+          .pma-exp-move-short {
+            display: none;
+          }
+          .pma-exp-col-move {
+            width: 44px;
+          }
+          .pma-exp-col-cat {
+            width: 200px;
+          }
+          .pma-exp-col-vat {
+            width: 64px;
+          }
+          .pma-exp-col-total {
+            width: 92px;
+          }
+          .pma-exp-th-cat,
+          .pma-exp-td-cat {
+            position: sticky;
+            left: 0;
+            z-index: 2;
+            background: inherit;
+          }
+          .pma-exp-th-cat {
+            background: #f1f5f9;
+          }
+        }
+      `}</style>
     </div>
   );
 }

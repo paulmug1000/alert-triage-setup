@@ -118,7 +118,7 @@ export const styles = {
   modalCard: { background: "white", borderRadius: "10px", padding: "24px", width: "440px", maxWidth: "90vw", boxShadow: "0 10px 32px rgba(15, 23, 42, 0.18)", border: "1px solid #e2e8f0" },
   modalTitle: { fontSize: "16px", fontWeight: "700", color: "#0f172a", margin: "0 0 8px 0" },
   modalSubtitle: { fontSize: "13px", color: "#64748b", margin: "0 0 16px 0", lineHeight: "1.5" },
-  modalTextarea: { width: "100%", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "10px", fontSize: "15px", fontFamily: "inherit", resize: "vertical", minHeight: "80px", boxSizing: "border-box" },
+  modalTextarea: { width: "100%", border: "1px solid #cbd5e1", borderRadius: "6px", padding: "10px", fontSize: "16px", fontFamily: "inherit", resize: "vertical", minHeight: "80px", boxSizing: "border-box" },
   modalButtons: { display: "flex", gap: "10px", marginTop: "16px", justifyContent: "flex-end" },
   ignoreButton: { background: "#ea580c", color: "white", border: "none", borderRadius: "6px", padding: "9px 18px", fontWeight: "600", fontSize: "13px", cursor: "pointer" },
   ignoredAlertCard: { background: "#fff7ed", border: "1px solid #fed7aa", borderRadius: "8px", padding: "14px 16px", marginBottom: "10px", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: "12px" },

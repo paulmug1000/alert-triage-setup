@@ -3,7 +3,7 @@ import SplitMonthCard from "./SplitMonthCard";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
 import { useAuth } from "../hooks/useAuth";
 import { parseSplitString, formatSplitString } from "../services/splitHelper";
-import { parseVariableRetainerTag, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { parseVariableRetainerTag, sanitizeSpreadsheetTerms, formatJobEndDateDisplay } from "../utils/helpers";
 
 export default function UnevenSplitModal({ editSplit, client, tabName, allowEnableSplit, onClose, onUpdateJobsData }) {
   const auth = useAuth();
@@ -287,7 +287,7 @@ export default function UnevenSplitModal({ editSplit, client, tabName, allowEnab
 
         <div style={{ marginBottom: "16px", fontSize: "13px", color: "#555" }}>
           <strong>Job:</strong> {jobRow.jobName} <br />
-          <strong>Revenue:</strong> £{totalRev.toFixed(2)} | <strong>Dates:</strong> {formatToSheet(jobRow.startDate) || "?"} to {formatToSheet(jobRow.endDate) || "?"}
+          <strong>Revenue:</strong> £{totalRev.toFixed(2)} | <strong>Dates:</strong> {formatToSheet(jobRow.startDate) || "?"} to {formatJobEndDateDisplay(formatToSheet(jobRow.endDate), "?")}
           {jobRow.hasDraftDates && (
             <span style={{ marginLeft: "8px", fontSize: "11px", color: "#b45309", background: "#fef3c7", border: "1px solid #fde68a", padding: "2px 7px", borderRadius: "4px", fontWeight: "600" }}>
               Using adjusted dates

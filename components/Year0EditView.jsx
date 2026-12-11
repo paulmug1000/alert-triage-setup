@@ -7,6 +7,7 @@ import { useAppGlobals } from "../hooks/useAppGlobals";
 import { useFocusRevalidate } from "../hooks/useFocusRevalidate";
 import { formatMoney as universalFormatMoney } from "../services/deepDiveHelper";
 import { downloadCsv, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { handleAlwaysRenderedGridKeyDown } from "../utils/spreadsheetNav";
 import {
   roundYear0,
   toYear0InputStrings,
@@ -964,6 +965,8 @@ export default function Year0EditView({
     rowBg = "#f8faff",
     borderColor = "#e2e8f0",
     leftExtra = null,
+    gridRowIndex = 0,
+    gridRowCount = 4,
   }) => (
     <tr
       style={{
@@ -1016,9 +1019,22 @@ export default function Year0EditView({
             <input
               type="text"
               inputMode="decimal"
+              data-pma-sum-ignore="true"
+              data-grid-id="year0-edit"
+              data-grid-row={gridRowIndex}
+              data-grid-col={idx}
               disabled={isReadOnly}
               value={values[idx] ?? ""}
               onChange={(e) => onChange(idx, e.target.value)}
+              onKeyDown={(e) => {
+                handleAlwaysRenderedGridKeyDown(e, {
+                  row: gridRowIndex,
+                  col: idx,
+                  rowCount: gridRowCount,
+                  colCount: computed.months.length,
+                  gridId: "year0-edit",
+                });
+              }}
               placeholder="0"
               aria-label={`${label} ${m.shortLabel}`}
               style={{
@@ -1574,6 +1590,8 @@ export default function Year0EditView({
                     values: revAdjInputs,
                     onChange: (idx, v) => updateMonthArray(setRevAdjInputs, idx, v),
                     totalValue: computed.totals.revAdj,
+                    gridRowIndex: 0,
+                    gridRowCount: computed.splitDelivery ? 4 : 3,
                   })}
                   {renderSpacer(6)}
                   {renderBigTotalRow(
@@ -1619,6 +1637,8 @@ export default function Year0EditView({
                         values: cosAdjInputs,
                         onChange: (idx, v) => updateMonthArray(setCosAdjInputs, idx, v),
                         totalValue: computed.totals.cosAdj,
+                        gridRowIndex: 1,
+                        gridRowCount: 4,
                       })}
                       {renderSpacer(4)}
                       <tr style={{ height: "28px", background: "#ffffff", borderTop: "1px solid #cbd5e1", borderBottom: "1px solid #cbd5e1" }}>
@@ -1715,6 +1735,8 @@ export default function Year0EditView({
                     values: ohAdjInputs,
                     onChange: (idx, v) => updateMonthArray(setOhAdjInputs, idx, v),
                     totalValue: computed.totals.ohAdj,
+                    gridRowIndex: computed.splitDelivery ? 2 : 1,
+                    gridRowCount: computed.splitDelivery ? 4 : 3,
                   })}
                   {renderSpacer(16)}
                   {renderBigTotalRow(
@@ -1756,6 +1778,8 @@ export default function Year0EditView({
                     totalValue: computed.totals.dividends,
                     rowBg: "#FFFBEB",
                     borderColor: "#F59E0B",
+                    gridRowIndex: computed.splitDelivery ? 3 : 2,
+                    gridRowCount: computed.splitDelivery ? 4 : 3,
                     leftExtra: (
                       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "8px", marginTop: "2px" }}>
                         <label

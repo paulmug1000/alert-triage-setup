@@ -16,6 +16,7 @@ import {
   getCrmDisplayName,
   NO_END_DATE_SHEET_VALUE,
   isNoEndDateSentinel,
+  formatJobEndDateDisplay,
   stripCurrency,
   sanitizeSpreadsheetTerms,
   generateDuplicateJobName,
@@ -76,6 +77,18 @@ export {
 } from "./jobsViewHelpers";
 import { JobsViewTopModals, JobsViewBottomModals } from "./JobsViewModals";
 import JobsViewExpandedRow from "./JobsViewExpandedRow";
+import { handleAlwaysRenderedGridKeyDown } from "../utils/spreadsheetNav";
+
+const JOB_FIELD_COL_MAP = {
+  client: 0,
+  jobName: 1,
+  projectRetainer: 2,
+  revenue: 3,
+  directCosts: 4,
+  startDate: 5,
+  endDate: 6,
+  likelihood: 7,
+};
 
 export default function JobsView({
   allOutgoingsClients,
@@ -820,8 +833,8 @@ export default function JobsView({
     });
   };
 
-  // KeyDown handler to exit edit mode on Escape (undoing draft change) or Enter (blurring)
-  const handleFieldKeyDown = (e, job, fieldKey) => {
+  // KeyDown handler to exit edit mode on Escape (undoing draft change), Enter (blurring), or spreadsheet grid nav
+  const handleFieldKeyDown = (e, job, fieldKey, rowIdx = null) => {
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
@@ -841,7 +854,20 @@ export default function JobsView({
       if (e.target && typeof e.target.blur === "function") {
         e.target.blur();
       }
-    } else if (e.key === "Enter" && e.target.tagName !== "TEXTAREA") {
+      return;
+    }
+    const gridCol = JOB_FIELD_COL_MAP[fieldKey];
+    if (Number.isInteger(rowIdx) && Number.isInteger(gridCol)) {
+      const moved = handleAlwaysRenderedGridKeyDown(e, {
+        row: rowIdx,
+        col: gridCol,
+        rowCount: processedJobs.length,
+        colCount: 8,
+        gridId: "pma-jobs",
+      });
+      if (moved) return;
+    }
+    if (e.key === "Enter" && e.target.tagName !== "TEXTAREA") {
       e.target.blur();
     }
   };
@@ -2371,6 +2397,7 @@ export default function JobsView({
       <div className="pma-page-container" style={{ width: "100%", maxWidth: "100%", margin: "0 auto", padding: "20px 32px 60px", boxSizing: "border-box" }}>
         {/* Top Header Card */}
         <div
+          className="pma-jobs-header-card"
           style={{
             display: "flex",
             justifyContent: "space-between",
@@ -2584,6 +2611,7 @@ export default function JobsView({
               <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
                 {/* Filter and Control Bar */}
                 <div
+                  className="pma-jobs-filter-bar"
                   style={{
                     background: "#ffffff",
                     borderRadius: "10px",
@@ -2606,7 +2634,7 @@ export default function JobsView({
                     }}
                   >
                     {/* Filter Pills (All / Confirmed / Pipeline) */}
-                    <div style={{ display: "inline-flex", background: "#f1f5f9", padding: "3px", borderRadius: "8px" }}>
+                    <div className="pma-jobs-pill-scroll" style={{ display: "inline-flex", background: "#f1f5f9", padding: "3px", borderRadius: "8px", maxWidth: "100%", overflowX: "auto" }}>
                       {[
                         { key: "all", label: "All jobs", count: counts.all },
                         { key: "confirmed", label: "Confirmed", count: counts.confirmed },
@@ -2716,6 +2744,7 @@ export default function JobsView({
                           </span>
                           <DeferredSearchInput
                             bare
+                            className="pma-jobs-search-input"
                             type="text"
                             placeholder={activeScopeMeta.placeholder}
                             value={searchQuery}
@@ -2797,8 +2826,9 @@ export default function JobsView({
                           />
                         </div>
 
-                        <div style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flexShrink: 0 }}>
+                        <div className="pma-jobs-scope-wrap" style={{ display: "inline-flex", alignItems: "center", gap: "8px", flexWrap: "wrap", flexShrink: 0, maxWidth: "100%" }}>
                           <div
+                            className="pma-jobs-pill-scroll"
                             role="group"
                             aria-label="Search scope"
                             style={{
@@ -2806,7 +2836,9 @@ export default function JobsView({
                               background: "#f1f5f9",
                               padding: "3px",
                               borderRadius: "7px",
-                              border: "1px solid #e2e8f0"
+                              border: "1px solid #e2e8f0",
+                              maxWidth: "100%",
+                              overflowX: "auto"
                             }}
                           >
                             {JOB_SEARCH_SCOPES.map((scopeItem) => {
@@ -2993,8 +3025,9 @@ export default function JobsView({
                     </div>
                   </div>
                 ) : (
-                  /* Modern Table Container */
-                  <div style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", overflowX: "auto", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
+                  <>
+                  {/* Modern Table Container (desktop) */}
+                  <div className="pma-jobs-desktop-table" style={{ background: "#ffffff", borderRadius: "10px", border: "1px solid #e2e8f0", overflowX: "auto", boxShadow: "0 1px 3px rgba(0,0,0,0.04)" }}>
                     <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px", textAlign: "left", minWidth: "1150px" }}>
                       <thead>
                         <tr style={{ background: "#f8fafc", borderBottom: "1px solid #e2e8f0", color: "#475569", fontWeight: "600", fontSize: "12px", letterSpacing: "0.02em" }}>
@@ -3019,7 +3052,7 @@ export default function JobsView({
                         </tr>
                       </thead>
                       <tbody>
-                        {visibleJobs.map((job) => {
+                        {visibleJobs.map((job, jobRowIdx) => {
                           const jobKey = getJobKey(job);
                           const isExpanded = expandedJobIds.has(jobKey);
                           const isDirty = isJobDirty(jobKey);
@@ -3132,9 +3165,9 @@ export default function JobsView({
                                 id={`pma-job-row-${jobKey}`}
                                 data-job-key={jobKey}
                                 onClick={(e) => {
-                                  // Don't toggle if user clicked directly inside an input, select, or button
+                                  // Don't toggle if user clicked directly inside an input, select, textarea, or button
                                   const tag = e.target.tagName.toLowerCase();
-                                  if (tag === "input" || tag === "select" || tag === "button" || e.target.closest("button")) {
+                                  if (tag === "input" || tag === "select" || tag === "textarea" || tag === "button" || e.target.closest("button")) {
                                     return;
                                   }
                                   toggleJobExpanded(jobKey);
@@ -3390,9 +3423,12 @@ export default function JobsView({
                                 {/* Client Name (Inline Editable) */}
                                 <td style={{ padding: "6px 8px", verticalAlign: "middle", wordBreak: "break-word", overflowWrap: "break-word" }}>
                                   <AutoResizeTextarea
+                                    data-grid-id="pma-jobs"
+                                    data-grid-row={jobRowIdx}
+                                    data-grid-col={0}
                                     value={clientVal}
                                     onChange={(e) => handleDraftFieldChange(job, "client", e.target.value)}
-                                    onKeyDown={(e) => handleFieldKeyDown(e, job, "client")}
+                                    onKeyDown={(e) => handleFieldKeyDown(e, job, "client", jobRowIdx)}
                                     placeholder="Client name"
                                     disabled={isClientLocked}
                                     readOnly={isClientLocked}
@@ -3409,9 +3445,12 @@ export default function JobsView({
                                 {/* Job Name (Inline Editable) */}
                                 <td style={{ padding: "6px 8px", verticalAlign: "middle", wordBreak: "break-word", overflowWrap: "break-word" }}>
                                   <AutoResizeTextarea
+                                    data-grid-id="pma-jobs"
+                                    data-grid-row={jobRowIdx}
+                                    data-grid-col={1}
                                     value={jobNameVal}
                                     onChange={(e) => handleDraftFieldChange(job, "jobName", e.target.value)}
-                                    onKeyDown={(e) => handleFieldKeyDown(e, job, "jobName")}
+                                    onKeyDown={(e) => handleFieldKeyDown(e, job, "jobName", jobRowIdx)}
                                     placeholder="Job name"
                                     disabled={isJobNameLocked}
                                     readOnly={isJobNameLocked}
@@ -3619,9 +3658,12 @@ export default function JobsView({
                                     return (
                                       <div style={{ display: "inline-flex", flexDirection: "column", gap: "4px" }}>
                                         <select
+                                          data-grid-id="pma-jobs"
+                                          data-grid-row={jobRowIdx}
+                                          data-grid-col={2}
                                           value={isRetainer ? "Retainer" : "Project"}
                                           onChange={(e) => handleDraftFieldChange(job, "projectRetainer", e.target.value)}
-                                          onKeyDown={(e) => handleFieldKeyDown(e, job, "projectRetainer")}
+                                          onKeyDown={(e) => handleFieldKeyDown(e, job, "projectRetainer", jobRowIdx)}
                                           disabled={isTypeLocked}
                                           title={getFieldLockTitle(isTypeLocked)}
                                           style={{
@@ -3701,13 +3743,16 @@ export default function JobsView({
                                       <div style={{ position: "relative", display: "flex", alignItems: "center", gap: "4px" }}>
                                         <input
                                           type="text"
+                                          data-grid-id="pma-jobs"
+                                          data-grid-row={jobRowIdx}
+                                          data-grid-col={3}
                                           value={revVal}
                                           onChange={(e) => {
                                             if (revDisabled) return;
                                             handleDraftFieldChange(job, "revenue", e.target.value);
                                           }}
                                           onKeyDown={(e) => {
-                                            if (!revDisabled) handleFieldKeyDown(e, job, "revenue");
+                                            if (!revDisabled) handleFieldKeyDown(e, job, "revenue", jobRowIdx);
                                           }}
                                           disabled={revDisabled}
                                           readOnly={revDisabled}
@@ -3852,13 +3897,16 @@ export default function JobsView({
                                       <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                                         <input
                                           type="text"
+                                          data-grid-id="pma-jobs"
+                                          data-grid-row={jobRowIdx}
+                                          data-grid-col={4}
                                           value={directCostsVal}
                                           onChange={(e) => {
                                             if (dcDisabled) return;
                                             handleDraftFieldChange(job, "directCosts", e.target.value);
                                           }}
                                           onKeyDown={(e) => {
-                                            if (!dcDisabled) handleFieldKeyDown(e, job, "directCosts");
+                                            if (!dcDisabled) handleFieldKeyDown(e, job, "directCosts", jobRowIdx);
                                           }}
                                           disabled={dcDisabled}
                                           readOnly={dcDisabled}
@@ -3979,9 +4027,12 @@ export default function JobsView({
                                 {/* Start Date */}
                                 <td style={{ padding: "9px 10px", verticalAlign: "middle" }}>
                                   <JobDateInput
+                                    data-grid-id="pma-jobs"
+                                    data-grid-row={jobRowIdx}
+                                    data-grid-col={5}
                                     value={startDateVal}
                                     onChange={(val) => handleDraftFieldChange(job, "startDate", val)}
-                                    onKeyDown={(e) => handleFieldKeyDown(e, job, "startDate")}
+                                    onKeyDown={(e) => handleFieldKeyDown(e, job, "startDate", jobRowIdx)}
                                     isDirty={isDirty && draftEdits[jobKey]?.startDate !== undefined}
                                     disabled={isStartLocked}
                                     readOnly={isStartLocked}
@@ -4044,9 +4095,12 @@ export default function JobsView({
                                   ) : (
                                     <div style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
                                       <JobDateInput
+                                        data-grid-id="pma-jobs"
+                                        data-grid-row={jobRowIdx}
+                                        data-grid-col={6}
                                         value={endDateVal}
                                         onChange={(val) => handleDraftFieldChange(job, "endDate", val)}
-                                        onKeyDown={(e) => handleFieldKeyDown(e, job, "endDate")}
+                                        onKeyDown={(e) => handleFieldKeyDown(e, job, "endDate", jobRowIdx)}
                                         isDirty={isDirty && draftEdits[jobKey]?.endDate !== undefined}
                                         disabled={isEndLocked}
                                         readOnly={isEndLocked}
@@ -4091,9 +4145,12 @@ export default function JobsView({
                                 <td style={{ padding: "9px 10px", verticalAlign: "middle" }}>
                                   <input
                                     type="text"
+                                    data-grid-id="pma-jobs"
+                                    data-grid-row={jobRowIdx}
+                                    data-grid-col={7}
                                     value={likelihoodVal !== undefined && likelihoodVal !== "" ? likelihoodVal : (isConfirmed ? "100%" : "")}
                                     onChange={(e) => handleDraftFieldChange(job, "likelihood", e.target.value)}
-                                    onKeyDown={(e) => handleFieldKeyDown(e, job, "likelihood")}
+                                    onKeyDown={(e) => handleFieldKeyDown(e, job, "likelihood", jobRowIdx)}
                                     disabled={isLikLocked}
                                     readOnly={isLikLocked}
                                     placeholder={isConfirmed ? "100%" : "50%"}
@@ -4201,6 +4258,364 @@ export default function JobsView({
                       </tbody>
                     </table>
                   </div>
+
+                  {/* Mobile Card List (<= 768px) */}
+                  <div className="pma-jobs-mobile-cards">
+                    {visibleJobs.map((job) => {
+                      const jobKey = getJobKey(job);
+                      const isExpanded = expandedJobIds.has(jobKey);
+                      const isDirty = isJobDirty(jobKey);
+                      const isSaving = savingJobKeys.has(jobKey);
+                      const isConfirming = confirmingJobKeys.has(jobKey);
+                      const recentlySaved = recentlySavedKeys.has(jobKey);
+
+                      const parentRow = job.rows?.[0] || {};
+                      const tabName = job.tabName || parentRow.tabName || "Confirmed";
+                      const isConfirmed = tabName.toLowerCase() === "confirmed";
+                      const isJobFromCrm = isCrmDeal(job, crmTool, crmDrives);
+                      const crmDisplayName = getCrmDisplayName(crmTool);
+                      const isCrmUnlocked = isJobCrmUnlocked(job);
+                      const isJobLocked = Boolean(isReadOnlyUser || (isJobFromCrm && !isCrmUnlocked));
+                      const jobProjectCodeNorm = normalizeOverrideProjectCode(job.projectCode || parentRow.projectCode || "");
+                      const jobOverride = (isJobFromCrm && jobProjectCodeNorm && crmOverridesByCode?.[jobProjectCodeNorm]) || null;
+                      const lockTooltip = isJobLocked
+                        ? (isReadOnlyUser
+                          ? "Read-only session"
+                          : `Locked — syncing with ${crmDisplayName}${canOverrideCrm ? ". Click Unlock to edit." : ""}`)
+                        : (isJobFromCrm && isCrmUnlocked
+                          ? `Manual override active (${crmDisplayName}): preserved for 14 days unless changed in ${crmDisplayName}.`
+                          : undefined);
+                      const addedBadgeInfo = resolveJobAddedBadgeInfo(job, { isCrmDeal: isJobFromCrm, crmDisplayName });
+
+                      const clientVal = getJobFieldValue(job, "client");
+                      const jobNameVal = getJobFieldValue(job, "jobName");
+                      const typeVal = getJobFieldValue(job, "projectRetainer") || "Project";
+                      const isRetainer = String(typeVal).toLowerCase().includes("retainer");
+                      const revVal = getJobFieldValue(job, "revenue");
+                      const directCostsVal = getJobFieldValue(job, "directCosts");
+                      const startDateVal = getJobFieldValue(job, "startDate");
+                      const endDateVal = getJobFieldValue(job, "endDate");
+                      const likelihoodVal = getJobFieldValue(job, "likelihood");
+
+                      const dateConfVal = getJobFieldValue(job, "dateConf");
+                      const leadSrcVal = getJobFieldValue(job, "leadSrc");
+                      const prodLineVal = getJobFieldValue(job, "prodLine");
+                      const vatVal = getJobFieldValue(job, "vat") || "Yes";
+                      const projectCodeVal = getJobFieldValue(job, "projectCode");
+                      const rechVal = isConfirmed ? getJobFieldValue(job, "rechargedExpenses") : "";
+                      const unevenSplitVal = getJobFieldValue(job, "unevenSplit") || parentRow.unevenSplit || "";
+
+                      const jobDraft = isDirty ? draftEdits[jobKey] : null;
+                      const hasFinancialDraft = Boolean(
+                        jobDraft &&
+                        (jobDraft.revenue !== undefined ||
+                          jobDraft.directCosts !== undefined ||
+                          jobDraft.endDate !== undefined ||
+                          jobDraft.rechargedExpenses !== undefined)
+                      );
+                      const shouldProjectRetainerPreview = Boolean(
+                        isRetainer &&
+                        isConfirmed &&
+                        isDirty &&
+                        jobDraft?.endDate !== undefined
+                      );
+                      const effectiveJobForDisplay = shouldProjectRetainerPreview
+                        ? {
+                          ...job,
+                          rows: projectRetainerRowsForEndDate(
+                            job,
+                            endDateVal,
+                            jobDraft?.revenue !== undefined ? revVal : undefined
+                          ),
+                        }
+                        : job;
+                      const metrics = hasFinancialDraft
+                        ? getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, revVal, directCostsVal, noEndDateRetainerMonths, endDateVal, rechVal)
+                        : getJobFinancialMetrics(effectiveJobForDisplay, isRetainer, isConfirmed, undefined, undefined, noEndDateRetainerMonths);
+                      const plOptions = isExpanded ? Array.from(new Set([...(productLines || []), prodLineVal].filter(Boolean))).sort() : [];
+                      const lsOptions = isExpanded ? Array.from(new Set([...(leadSources || []), leadSrcVal].filter(Boolean))).sort() : [];
+                      const formattedEndDate = isNoEndDateSentinel(endDateVal)
+                        ? "No end date"
+                        : formatJobEndDateDisplay(endDateVal) || "—";
+
+                      return (
+                        <div
+                          key={`mobile-${jobKey}`}
+                          style={{
+                            background: isDirty ? "#fffbeb" : "#ffffff",
+                            borderRadius: "10px",
+                            border: isDirty ? "1px solid #f59e0b" : "1px solid #e2e8f0",
+                            borderLeft: isDirty ? "4px solid #f59e0b" : "1px solid #e2e8f0",
+                            boxShadow: "0 1px 3px rgba(0,0,0,0.04)",
+                            overflow: "hidden"
+                          }}
+                        >
+                          <div
+                            onClick={(e) => {
+                              const tag = e.target.tagName.toLowerCase();
+                              if (tag === "input" || tag === "select" || tag === "textarea" || tag === "button" || e.target.closest("button")) {
+                                return;
+                              }
+                              toggleJobExpanded(jobKey);
+                            }}
+                            style={{ padding: "14px", cursor: "pointer", display: "flex", flexDirection: "column", gap: "10px" }}
+                          >
+                            {/* Header row: badges + note + expand chevron */}
+                            <div style={{ display: "flex", alignItems: "flex-start", justifyContent: "space-between", gap: "8px" }}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap", minWidth: 0 }}>
+                                <span
+                                  style={{
+                                    display: "inline-block",
+                                    padding: "2px 8px",
+                                    borderRadius: "12px",
+                                    fontSize: "11px",
+                                    fontWeight: "600",
+                                    background: isConfirmed ? "#dcfce7" : "#e0f2fe",
+                                    color: isConfirmed ? "#15803d" : "#0369a1",
+                                    border: isConfirmed ? "1px solid #bbf7d0" : "1px solid #bae6fd"
+                                  }}
+                                >
+                                  {isConfirmed ? "Confirmed" : "Pipeline"}
+                                </span>
+                                <span
+                                  style={{
+                                    display: "inline-block",
+                                    padding: "2px 8px",
+                                    borderRadius: "12px",
+                                    fontSize: "11px",
+                                    fontWeight: "600",
+                                    background: "#f1f5f9",
+                                    color: "#475569",
+                                    border: "1px solid #e2e8f0"
+                                  }}
+                                >
+                                  {typeVal}
+                                </span>
+                                {!isConfirmed && likelihoodVal && (
+                                  <span
+                                    style={{
+                                      display: "inline-block",
+                                      padding: "2px 7px",
+                                      borderRadius: "12px",
+                                      fontSize: "11px",
+                                      fontWeight: "600",
+                                      background: "#f8fafc",
+                                      color: "#334155",
+                                      border: "1px solid #e2e8f0"
+                                    }}
+                                  >
+                                    {formatLikelihood(likelihoodVal) || likelihoodVal}
+                                  </span>
+                                )}
+                                {isJobFromCrm && <CrmSyncBadge crmDisplayName={crmDisplayName} />}
+                                {addedBadgeInfo.isNew && (
+                                  <span
+                                    style={{
+                                      display: "inline-block",
+                                      padding: "2px 6px",
+                                      borderRadius: "8px",
+                                      fontSize: "10px",
+                                      fontWeight: "700",
+                                      background: "#eef2ff",
+                                      color: "#4338ca",
+                                      border: "1px solid #c7d2fe"
+                                    }}
+                                  >
+                                    New
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                                <NoteIndicatorButton
+                                  note={job.note || parentRow.note || ""}
+                                  onClick={() => openJobNoteModal(job)}
+                                  title={job.note || parentRow.note ? `Job note: ${job.note || parentRow.note}` : "Add note to job"}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => toggleJobExpanded(jobKey)}
+                                  aria-label={isExpanded ? "Collapse job details" : "Expand job details"}
+                                  style={{
+                                    border: "1px solid #e2e8f0",
+                                    background: "#f8fafc",
+                                    borderRadius: "6px",
+                                    width: "30px",
+                                    height: "30px",
+                                    display: "inline-flex",
+                                    alignItems: "center",
+                                    justifyContent: "center",
+                                    color: "#475569",
+                                    cursor: "pointer"
+                                  }}
+                                >
+                                  <span style={{ display: "inline-block", transform: isExpanded ? "rotate(90deg)" : "rotate(0deg)", transition: "transform 0.15s ease", fontSize: "11px" }}>▶</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* Client & Job Name */}
+                            <div>
+                              <div style={{ fontSize: "12px", fontWeight: "700", color: "#475569", marginBottom: "2px" }}>
+                                {clientVal || "Unnamed client"}
+                              </div>
+                              <div style={{ fontSize: "15px", fontWeight: "700", color: "#0f172a", lineHeight: "1.3", wordBreak: "break-word" }}>
+                                {jobNameVal || "Untitled job"}
+                              </div>
+                            </div>
+
+                            {/* 2x2 Key Metrics Grid */}
+                            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "8px", background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: "8px", padding: "10px 12px" }}>
+                              <div>
+                                <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Revenue</div>
+                                <div style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                                  {formatCurrency(metrics.revenue)}{isRetainer ? <span style={{ fontWeight: "500", color: "#64748b", fontSize: "11px" }}>/mo</span> : null}
+                                </div>
+                              </div>
+                              <div>
+                                <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Direct costs</div>
+                                <div style={{ fontSize: "13px", fontWeight: "700", color: "#0f172a", fontVariantNumeric: "tabular-nums" }}>
+                                  {formatCurrency(metrics.directCosts)}{isRetainer ? <span style={{ fontWeight: "500", color: "#64748b", fontSize: "11px" }}>/mo</span> : null}
+                                </div>
+                              </div>
+                              <div>
+                                <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Dates</div>
+                                <div style={{ fontSize: "12px", fontWeight: "500", color: "#334155" }}>
+                                  {startDateVal || "—"} → {formattedEndDate}
+                                </div>
+                              </div>
+                              <div>
+                                <div style={{ fontSize: "10.5px", fontWeight: "600", color: "#64748b", marginBottom: "2px" }}>Date added</div>
+                                <div style={{ fontSize: "12px", fontWeight: "500", color: "#334155" }}>
+                                  {formatCompactDateDdMmmYy(dateConfVal) || "—"}
+                                </div>
+                              </div>
+                            </div>
+
+                            {/* Footer actions */}
+                            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }} onClick={(e) => e.stopPropagation()}>
+                              <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+                                {isDirty && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSaveJob(job)}
+                                      disabled={isSaving || isConfirming}
+                                      style={{
+                                        padding: "6px 12px",
+                                        borderRadius: "6px",
+                                        border: "none",
+                                        background: "#16a34a",
+                                        color: "#ffffff",
+                                        fontSize: "12px",
+                                        fontWeight: "600",
+                                        cursor: isSaving || isConfirming ? "not-allowed" : "pointer",
+                                        display: "inline-flex",
+                                        alignItems: "center",
+                                        gap: "4px"
+                                      }}
+                                    >
+                                      {(isSaving || isConfirming) && <Spinner size={11} color="#ffffff" />}
+                                      Save
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDiscardChanges(job)}
+                                      disabled={isSaving || isConfirming}
+                                      style={{
+                                        padding: "6px 10px",
+                                        borderRadius: "6px",
+                                        border: "1px solid #cbd5e1",
+                                        background: "#ffffff",
+                                        color: "#475569",
+                                        fontSize: "12px",
+                                        fontWeight: "600",
+                                        cursor: isSaving || isConfirming ? "not-allowed" : "pointer"
+                                      }}
+                                    >
+                                      Discard
+                                    </button>
+                                  </>
+                                )}
+                                {!isDirty && recentlySaved && (
+                                  <span style={{ fontSize: "11.5px", fontWeight: "600", color: "#16a34a", background: "#f0fdf4", padding: "3px 8px", borderRadius: "8px" }}>
+                                    Saved
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedJobForDetail(job)}
+                                style={{
+                                  padding: "7px 12px",
+                                  borderRadius: "7px",
+                                  border: "1px solid #bfdbfe",
+                                  background: "#eff6ff",
+                                  color: "#1d4ed8",
+                                  fontSize: "12.5px",
+                                  fontWeight: "600",
+                                  cursor: "pointer"
+                                }}
+                              >
+                                Open &amp; edit
+                              </button>
+                            </div>
+                          </div>
+
+                          {isExpanded && (
+                            <div style={{ borderTop: "1px solid #e2e8f0", background: "#f8fafc" }}>
+                              <table style={{ width: "100%", borderCollapse: "collapse", tableLayout: "fixed" }}>
+                                <tbody>
+                                  <JobsViewExpandedRow ctx={{ auth, canOverrideCrm, deletingJobKeys, draftEdits, effectiveViewMode, externalLinkToggleByKey, externalSheetLinkingEnabled, filterType, handleAddNewExpensePlaceholder, handleAddNewInvoicePlaceholder, handleConfirmJob, handleDiscardChanges, handleDraftFieldChange, handleDuplicateJobClick, handleFieldKeyDown, handleMarkAlreadyConfirmed, handleQuickResolveCrmOverride, handleRelockCrmJob, handleRenewalJobClick, handleRequestUnlockCrmJob, handleSaveJob, handleUnconfirmJob, hasAccountingIntegration, invalidateClientJobCaches, isAdmin, isFieldLockedForJob, isSysAdmin, jobsClient, jobsTab, loadJobsData, markingAlreadyConfirmedKeys, openSlotNoteModal, outgoingsPullPendingRef, rechargedToggleByKey, resolvingOverrideCode, searchQuery, searchScope, setAssignModalConfig, setDeletingJob, setDirectCostsEditSlot, setExtLinkModalTarget, setExternalLinkToggleByKey, setInvoicesEditSlot, setJobsEditSplit, setRechargedToggleByKey, setRetainersEditJob, setSelectedJobForDetail, setUnlinkingExtKeys, splitEnabled, unlinkingExtKeys }} row={{ crmDisplayName, dateConfVal, effectiveJobForDisplay, endDateVal, isConfirmed, isConfirming, isCrmUnlocked, isDirty, isExpanded, isJobFromCrm, isJobLocked, isRetainer, isSaving, job, jobKey, jobOverride, leadSrcVal, likelihoodVal, lockTooltip, lsOptions, metrics, parentRow, plOptions, prodLineVal, projectCodeVal, rechVal, tabName, unevenSplitVal, vatVal }} />
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {hasMoreVisibleJobs && (
+                      <div style={{ padding: "14px 16px", textAlign: "center", background: "#f8fafc", borderRadius: "10px", border: "1px solid #e2e8f0" }}>
+                        <div style={{ display: "inline-flex", alignItems: "center", gap: "10px", flexWrap: "wrap", justifyContent: "center" }}>
+                          <span style={{ fontSize: "12.5px", color: "#64748b" }}>
+                            Showing {visibleJobs.length} of {processedJobs.length} jobs
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setVisibleJobsCount((prev) => prev + 80)}
+                            style={{
+                              padding: "6px 12px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#1e293b",
+                              fontSize: "12px",
+                              fontWeight: "600",
+                              cursor: "pointer"
+                            }}
+                          >
+                            Show {Math.min(80, processedJobs.length - visibleJobs.length)} more
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVisibleJobsCount(processedJobs.length)}
+                            style={{
+                              padding: "6px 12px",
+                              borderRadius: "6px",
+                              border: "1px solid #cbd5e1",
+                              background: "#ffffff",
+                              color: "#2563eb",
+                              fontSize: "12px",
+                              fontWeight: "600",
+                              cursor: "pointer"
+                            }}
+                          >
+                            Show all {processedJobs.length}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  </>
                 )}
               </div>
             )}
@@ -4209,6 +4624,40 @@ export default function JobsView({
       </div>
 
       <JobsViewBottomModals ctx={{ assignModalConfig, confirmingJobKeys, convertVarRetainerTarget, effectiveViewMode, extLinkModalTarget, formulaOverridePrompt, handlePullJobsFromSheet, invalidateClientJobCaches, isAdmin, isSysAdmin, jobsClient, jobsTab, loadJobsData, outgoingsPullPendingRef, pullingFromSheet, retainersEditJob, savingJobKeys, selectedJobForDetail, setAssignModalConfig, setConvertVarRetainerTarget, setDraftEdits, setExtLinkModalTarget, setFormulaOverridePrompt, setRetainersEditJob, setSelectedJobForDetail, setShowPullFromSheetConfirm, showPullFromSheetConfirm }} />
+      <style>{`
+        .pma-jobs-mobile-cards {
+          display: none;
+          flex-direction: column;
+          gap: 12px;
+        }
+        @media (max-width: 768px) {
+          .pma-jobs-desktop-table {
+            display: none !important;
+          }
+          .pma-jobs-mobile-cards {
+            display: flex !important;
+          }
+          .pma-jobs-header-card {
+            padding: 12px 14px !important;
+            gap: 12px !important;
+            margin-bottom: 14px !important;
+          }
+          .pma-jobs-filter-bar {
+            padding: 12px !important;
+          }
+          .pma-jobs-pill-scroll {
+            max-width: 100%;
+            overflow-x: auto;
+            -webkit-overflow-scrolling: touch;
+          }
+          .pma-jobs-scope-wrap {
+            width: 100%;
+          }
+          .pma-jobs-search-input {
+            padding-right: 40px !important;
+          }
+        }
+      `}</style>
     </>
   );
 }

@@ -58,6 +58,13 @@ export default function App({ Component, pageProps }) {
         html, body, button, input, select, textarea {
           font-family: var(--font-pulse-sans);
         }
+        @media (max-width: 768px), (hover: none) and (pointer: coarse) and (max-width: 1024px) {
+          input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]):not([type="hidden"]),
+          select,
+          textarea {
+            font-size: 16px !important;
+          }
+        }
         html, body {
           margin: 0;
           padding: 0;

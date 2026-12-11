@@ -6,7 +6,7 @@ import TruncatedCode from "./TruncatedCode";
 import { useTasks } from "../contexts/TaskContext";
 import { useAuth } from "../hooks/useAuth";
 import { useAppGlobals } from "../hooks/useAppGlobals";
-import { filterAnalysisResultsForAlert, getNoActionAnalysisBanner, stripRowInfo, sanitizeSpreadsheetTerms } from "../utils/helpers";
+import { filterAnalysisResultsForAlert, getNoActionAnalysisBanner, stripRowInfo, sanitizeSpreadsheetTerms, formatJobEndDateDisplay } from "../utils/helpers";
 
 const sanitizeTaskTextForUser = (text, isAdmin) => {
   if (isAdmin) return text;
@@ -1234,7 +1234,7 @@ export default function TasksView({
                         {r.revenue && <span><strong>Revenue:</strong> {r.revenue}</span>}
                         {r.directCosts && <span><strong>Direct costs:</strong> {r.directCosts}</span>}
                         {r.startDate && <span><strong>Start date:</strong> {r.startDate}</span>}
-                        {r.endDate && <span><strong>End date:</strong> {r.endDate}</span>}
+                        {r.endDate && <span><strong>End date:</strong> {formatJobEndDateDisplay(r.endDate)}</span>}
                       </div>
                     )}
                     {(r.checks || []).map((chk, ci) => (

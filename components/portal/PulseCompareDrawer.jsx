@@ -125,6 +125,16 @@ export default function PulseCompareDrawer({
   };
 
   const renderEntityPrimaryLine = (it) => {
+    if (it?.isDirectCost && it?.vendor) {
+      return (
+        <span>
+          <strong style={{ fontWeight: 700, color: "#0f172a" }}>{it.vendor}</strong>
+          {it.jobLabel && (
+            <span style={{ fontWeight: 500, color: "#475569" }}> — {it.jobLabel}</span>
+          )}
+        </span>
+      );
+    }
     if (it?.client && it?.jobName) {
       return (
         <span>

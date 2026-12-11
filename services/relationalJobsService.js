@@ -3717,12 +3717,35 @@ export async function getClientRelationalJobsLookup(ctxOrClientName) {
 
   const expensesByJobRowSlot = new Map();
   const expensesByJobId = new Map();
+  const accountingDcIds = new Set();
   for (const exp of expenses) {
     if (exp.row_offset != null && exp.slot_index != null) {
       expensesByJobRowSlot.set(`${exp.job_id}:${exp.row_offset}:${exp.slot_index}`, exp);
     }
     if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
     expensesByJobId.get(exp.job_id).push(exp);
+    if (exp.accounting_direct_cost_id) {
+      accountingDcIds.add(String(exp.accounting_direct_cost_id));
+    }
+  }
+
+  const accountingDirectCostById = new Map();
+  const adcIdList = Array.from(accountingDcIds);
+  for (let i = 0; i < adcIdList.length; i += 500) {
+    const chunk = adcIdList.slice(i, i + 500);
+    try {
+      const { data: adcRows, error: adcErr } = await supabase
+        .from("accounting_direct_costs")
+        .select("id, supplier_name, cost_type")
+        .eq("client_id", ctx.clientId)
+        .in("id", chunk)
+        .limit(500);
+      if (!adcErr && Array.isArray(adcRows)) {
+        for (const row of adcRows) {
+          if (row?.id) accountingDirectCostById.set(row.id, row);
+        }
+      }
+    } catch { }
   }
 
   const seriesById = new Map();
@@ -4536,12 +4559,35 @@ export async function preloadClientRelationalJobsBundle(
 
   const expensesByJobRowSlot = new Map();
   const expensesByJobId = new Map();
+  const accountingDcIds = new Set();
   for (const exp of expenses) {
     if (exp.row_offset != null && exp.slot_index != null) {
       expensesByJobRowSlot.set(`${exp.job_id}:${exp.row_offset}:${exp.slot_index}`, exp);
     }
     if (!expensesByJobId.has(exp.job_id)) expensesByJobId.set(exp.job_id, []);
     expensesByJobId.get(exp.job_id).push(exp);
+    if (exp.accounting_direct_cost_id) {
+      accountingDcIds.add(String(exp.accounting_direct_cost_id));
+    }
+  }
+
+  const accountingDirectCostById = new Map();
+  const adcIdList = Array.from(accountingDcIds);
+  for (let i = 0; i < adcIdList.length; i += 500) {
+    const chunk = adcIdList.slice(i, i + 500);
+    try {
+      const { data: adcRows, error: adcErr } = await supabase
+        .from("accounting_direct_costs")
+        .select("id, supplier_name, cost_type")
+        .eq("client_id", ctx.clientId)
+        .in("id", chunk)
+        .limit(500);
+      if (!adcErr && Array.isArray(adcRows)) {
+        for (const row of adcRows) {
+          if (row?.id) accountingDirectCostById.set(row.id, row);
+        }
+      }
+    } catch { }
   }
 
   const seriesById = new Map();
@@ -4572,6 +4618,7 @@ export async function preloadClientRelationalJobsBundle(
       jobsByUuid,
       invoicesByJobRowSlot,
       expensesByJobRowSlot,
+      accountingDirectCostById,
       seriesById,
       retainerPeriodsByJobId,
       retainerPeriodsByJobOffset,
@@ -5337,11 +5384,22 @@ export function parsePortalJobsFromFormattedRows({
         const exp = extractExp(row, s);
         if (exp) {
           const relExp = relJob ? relLookup.expensesByJobRowSlot?.get(`${relJob.id}:0:${s - 1}`) : null;
+          const linkedAdc = relExp?.accounting_direct_cost_id
+            ? relLookup.accountingDirectCostById?.get(relExp.accounting_direct_cost_id)
+            : null;
           directExpenses.push({
             ...exp,
             isChild: false,
             isParent: true,
-            ...(relExp ? { expenseUuid: relExp.id, accountingDirectCostId: relExp.accounting_direct_cost_id || null } : {}),
+            ...(relExp
+              ? {
+                  expenseUuid: relExp.id,
+                  accountingDirectCostId: relExp.accounting_direct_cost_id || null,
+                  isPlaceholder: Boolean(relExp.is_placeholder),
+                }
+              : {}),
+            ...(linkedAdc?.supplier_name ? { vendor: String(linkedAdc.supplier_name).trim() } : {}),
+            ...(linkedAdc?.cost_type ? { costType: String(linkedAdc.cost_type).trim() } : {}),
           });
         }
       }
@@ -5351,11 +5409,22 @@ export function parsePortalJobsFromFormattedRows({
           const exp = extractExp(cr.row, s);
           if (exp) {
             const relExp = relJob ? relLookup.expensesByJobRowSlot?.get(`${relJob.id}:${childOffset}:${s - 1}`) : null;
+            const linkedAdc = relExp?.accounting_direct_cost_id
+              ? relLookup.accountingDirectCostById?.get(relExp.accounting_direct_cost_id)
+              : null;
             directExpenses.push({
               ...exp,
               isChild: true,
               childRowNum: cr.rowNum,
-              ...(relExp ? { expenseUuid: relExp.id, accountingDirectCostId: relExp.accounting_direct_cost_id || null } : {}),
+              ...(relExp
+                ? {
+                    expenseUuid: relExp.id,
+                    accountingDirectCostId: relExp.accounting_direct_cost_id || null,
+                    isPlaceholder: Boolean(relExp.is_placeholder),
+                  }
+                : {}),
+              ...(linkedAdc?.supplier_name ? { vendor: String(linkedAdc.supplier_name).trim() } : {}),
+              ...(linkedAdc?.cost_type ? { costType: String(linkedAdc.cost_type).trim() } : {}),
             });
           }
         }
@@ -5419,6 +5488,7 @@ export function parsePortalJobsFromFormattedRows({
         ...(varRetainerMeta ? { varRetainerMeta } : {}),
         startDate,
         endDate,
+        noEndDate: Boolean(relJob?.no_end_date || isNoEndDateSentinel(endDate)),
         likelihood,
         likelihoodNum,
         weightedRevenue: Math.round(revNum * likelihoodNum),

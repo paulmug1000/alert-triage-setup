@@ -34,7 +34,9 @@ import {
   toSheetDateFormat,
   countAssignedActiveIds,
   sanitizeSpreadsheetTerms,
+  formatJobEndDateDisplay,
 } from "../utils/helpers";
+import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
 
 const formatCurrency = (val) => {
   const s = String(val || "").trim();
@@ -2023,7 +2025,7 @@ export default function OutgoingsView({
     applyPasteToActiveContractorCell(clipText, true);
   }, [canEditContractors, activeContractorCell, applyPasteToActiveContractorCell]);
 
-  const startInlineContractorEdit = useCallback((contractor, colLetter, rowIdx, monthIdx, initialText = null) => {
+  const startInlineContractorEdit = useCallback((contractor, colLetter, rowIdx, monthIdx, initialText = null, options = {}) => {
     if (!canEditContractors || !contractor || !colLetter) return;
     const info = analyzeContractorCell(contractor, colLetter);
     const monthObj = (outgoingsDataRef.current?.months || []).find(m => m.colLetter === colLetter);
@@ -2038,7 +2040,15 @@ export default function OutgoingsView({
     const seedVal = initialText !== null
       ? String(initialText)
       : (info.total > 0 ? String(Math.round(info.total * 100) / 100) : "");
-    const nextCell = { sheetRow: contractor.sheetRow, colLetter, rowIdx, monthIdx };
+    const nextCell = {
+      sheetRow: contractor.sheetRow,
+      colLetter,
+      rowIdx,
+      monthIdx,
+      quickEntry: options.quickEntry !== undefined ? Boolean(options.quickEntry) : initialText !== null,
+      selectAllOnOpen: options.selectAllOnOpen !== undefined ? Boolean(options.selectAllOnOpen) : initialText === null,
+      caretAtEnd: options.caretAtEnd !== undefined ? Boolean(options.caretAtEnd) : initialText !== null,
+    };
     inlineEditCancelledRef.current = false;
     inlineEditCellRef.current = nextCell;
     inlineEditValueRef.current = seedVal;
@@ -2117,23 +2127,34 @@ export default function OutgoingsView({
       }
     }
 
-    if (navDir === "down" && activeInline.rowIdx !== undefined) {
-      const nextContractor = filteredContractors[activeInline.rowIdx + 1];
-      if (nextContractor) {
-        setActiveContractorCell({ sheetRow: nextContractor.sheetRow, colLetter: activeInline.colLetter });
-      }
-    } else if (navDir === "right" && activeInline.monthIdx !== undefined) {
-      const nextMonthObj = visibleMonths[activeInline.monthIdx + 1];
-      if (nextMonthObj) {
-        setActiveContractorCell({ sheetRow: activeInline.sheetRow, colLetter: nextMonthObj.colLetter });
-      }
-    } else if (navDir === "left" && activeInline.monthIdx !== undefined) {
-      const prevMonthObj = visibleMonths[activeInline.monthIdx - 1];
-      if (prevMonthObj) {
-        setActiveContractorCell({ sheetRow: activeInline.sheetRow, colLetter: prevMonthObj.colLetter });
+    if (navDir && activeInline.rowIdx !== undefined && activeInline.monthIdx !== undefined && filteredContractors.length > 0 && visibleMonths.length > 0) {
+      const nextCoord = findNextGridCoordinate({
+        row: activeInline.rowIdx,
+        col: activeInline.monthIdx,
+        rowCount: filteredContractors.length,
+        colCount: visibleMonths.length,
+        dir: navDir,
+        wrapHorizontal: true,
+        isEditable: (r, c) => {
+          const candContractor = filteredContractors[r];
+          const candMonth = visibleMonths[c];
+          if (!candContractor || !candMonth) return false;
+          const candInfo = analyzeContractorCell(candContractor, candMonth.colLetter);
+          return !candInfo.hasSyncedBills && !candInfo.hasPaidBlocks;
+        },
+      });
+      if (nextCoord) {
+        const nextContractor = filteredContractors[nextCoord.row];
+        const nextMonth = visibleMonths[nextCoord.col];
+        setActiveContractorCell({ sheetRow: nextContractor.sheetRow, colLetter: nextMonth.colLetter });
+        startInlineContractorEdit(nextContractor, nextMonth.colLetter, nextCoord.row, nextCoord.col, null, {
+          quickEntry: true,
+          selectAllOnOpen: true,
+          caretAtEnd: false,
+        });
       }
     }
-  }, [applyContractorCellChanges, filteredContractors, visibleMonths]);
+  }, [applyContractorCellChanges, filteredContractors, visibleMonths, startInlineContractorEdit]);
 
   // Keyboard shortcuts, clipboard events & arrow navigation for Contractors grid
   useEffect(() => {
@@ -2210,13 +2231,22 @@ export default function OutgoingsView({
       const curMonthIdx = contractorMonthIndexMap.get(activeContractorCell.colLetter);
 
       if (curRowIdx !== undefined && curMonthIdx !== undefined) {
-        if (e.key === "ArrowRight") {
+        if (e.key === "ArrowRight" || (e.key === "Tab" && !e.shiftKey)) {
           if (curMonthIdx < visibleMonths.length - 1) {
             e.preventDefault();
             setContractorContextMenu(null);
             setActiveContractorCell({
               sheetRow: activeContractorCell.sheetRow,
               colLetter: visibleMonths[curMonthIdx + 1].colLetter,
+            });
+            return;
+          }
+          if (e.key === "Tab" && curRowIdx < filteredContractors.length - 1 && visibleMonths[0]) {
+            e.preventDefault();
+            setContractorContextMenu(null);
+            setActiveContractorCell({
+              sheetRow: filteredContractors[curRowIdx + 1].sheetRow,
+              colLetter: visibleMonths[0].colLetter,
             });
             return;
           }
@@ -2232,13 +2262,22 @@ export default function OutgoingsView({
             return;
           }
         }
-        if (e.key === "ArrowLeft") {
+        if (e.key === "ArrowLeft" || (e.key === "Tab" && e.shiftKey)) {
           if (curMonthIdx > 0) {
             e.preventDefault();
             setContractorContextMenu(null);
             setActiveContractorCell({
               sheetRow: activeContractorCell.sheetRow,
               colLetter: visibleMonths[curMonthIdx - 1].colLetter,
+            });
+            return;
+          }
+          if (e.key === "Tab" && curRowIdx > 0 && visibleMonths[visibleMonths.length - 1]) {
+            e.preventDefault();
+            setContractorContextMenu(null);
+            setActiveContractorCell({
+              sheetRow: filteredContractors[curRowIdx - 1].sheetRow,
+              colLetter: visibleMonths[visibleMonths.length - 1].colLetter,
             });
             return;
           }
@@ -4414,12 +4453,25 @@ export default function OutgoingsView({
                             )}
                             {isInlineEditing ? (
                               <input
+                                key={`outgoings-edit-${contractor.sheetRow}-${m.colLetter}`}
+                                data-pma-sum-ignore="true"
                                 type="text"
                                 inputMode="decimal"
                                 autoFocus
                                 value={inlineEditValue}
+                                onMouseDown={() => {
+                                  if (inlineEditCellRef.current) {
+                                    inlineEditCellRef.current = { ...inlineEditCellRef.current, quickEntry: false };
+                                  }
+                                  setInlineEditCell((prev) => prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: false } : prev);
+                                }}
                                 onFocus={(e) => {
-                                  if (e.target.value.length > 1) e.target.select();
+                                  if (inlineEditCell?.caretAtEnd) {
+                                    const len = e.target.value.length;
+                                    try { e.target.setSelectionRange(len, len); } catch { }
+                                  } else if (inlineEditCell?.selectAllOnOpen || e.target.value.length > 1) {
+                                    e.target.select();
+                                  }
                                 }}
                                 onChange={(e) => {
                                   inlineEditValueRef.current = e.target.value;
@@ -4428,21 +4480,29 @@ export default function OutgoingsView({
                                 onClick={(e) => e.stopPropagation()}
                                 onDoubleClick={(e) => e.stopPropagation()}
                                 onKeyDown={(e) => {
-                                  if (e.key === "Enter") {
+                                  if (e.key === "F2") {
                                     e.preventDefault();
-                                    e.stopPropagation();
-                                    commitInlineContractorEdit("down");
-                                  } else if (e.key === "Tab") {
-                                    e.preventDefault();
-                                    e.stopPropagation();
-                                    commitInlineContractorEdit(e.shiftKey ? "left" : "right");
-                                  } else if (e.key === "Escape") {
-                                    e.preventDefault();
-                                    e.stopPropagation();
+                                    if (inlineEditCellRef.current) {
+                                      inlineEditCellRef.current = { ...inlineEditCellRef.current, quickEntry: false };
+                                    }
+                                    setInlineEditCell((prev) => prev ? { ...prev, quickEntry: false, selectAllOnOpen: false, caretAtEnd: true } : prev);
+                                    return;
+                                  }
+                                  const navAction = resolveSpreadsheetKeyAction(e, {
+                                    quickEntryMode: Boolean(inlineEditCellRef.current?.quickEntry ?? inlineEditCell?.quickEntry),
+                                    allowVertical: true,
+                                    allowTab: true,
+                                  });
+                                  if (!navAction) return;
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  if (navAction.action === "cancel") {
                                     inlineEditCancelledRef.current = true;
                                     inlineEditCellRef.current = null;
                                     setInlineEditCell(null);
+                                    return;
                                   }
+                                  commitInlineContractorEdit(navAction.dir);
                                 }}
                                 onBlur={() => commitInlineContractorEdit(null)}
                                 placeholder="0.00"
@@ -5267,7 +5327,7 @@ export default function OutgoingsView({
                                     </td>
                                     <td style={{ padding: "8px 10px", verticalAlign: "top", fontSize: "11px", color: "#475569", whiteSpace: "nowrap" }}>
                                       <div>{job.startDate || "-"}</div>
-                                      <div style={{ color: "#94a3b8" }}>{job.endDate && job.endDate !== "-" ? `to ${job.endDate}` : ""}</div>
+                                      <div style={{ color: "#94a3b8" }}>{job.endDate && job.endDate !== "-" ? `to ${formatJobEndDateDisplay(job.endDate)}` : ""}</div>
                                     </td>
                                     <td style={{ padding: "8px 10px", verticalAlign: "top", color: "#475569", fontSize: "11.5px" }}>
                                       {isSeriesExpanded ? "Select a specific month row below" : `${job.varSeriesMonths.length} months — click to expand`}
@@ -5379,7 +5439,7 @@ export default function OutgoingsView({
                                         </td>
                                         <td style={{ padding: "8px 10px", verticalAlign: "top", fontSize: "11px", color: "#475569", whiteSpace: "nowrap" }}>
                                           <div>{jr.startDate || "-"}</div>
-                                          <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${jr.endDate}` : ""}</div>
+                                          <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${formatJobEndDateDisplay(jr.endDate)}` : ""}</div>
                                         </td>
                                         <td style={{ padding: "8px 10px", verticalAlign: "top" }}>
                                           {displayExpenseItems.length === 0 ? (
@@ -5667,7 +5727,7 @@ export default function OutgoingsView({
                                 {/* Dates */}
                                 <td style={{ padding: "8px 10px", verticalAlign: "top", fontSize: "11px", color: "#475569", whiteSpace: "nowrap" }}>
                                   <div>{jr.startDate || "-"}</div>
-                                  <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${jr.endDate}` : ""}</div>
+                                  <div style={{ color: "#94a3b8" }}>{jr.endDate ? `to ${formatJobEndDateDisplay(jr.endDate)}` : ""}</div>
                                 </td>
 
                                 {/* Direct Costs */}

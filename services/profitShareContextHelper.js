@@ -15,6 +15,7 @@ import { getSupabaseAdmin, isSupabaseConfigured } from "./supabaseClient.js";
 import { computeDualFyCalendars, computeFyCalendar, loadTenantKeyInfo } from "./tenantKeyInfoService.js";
 import { toNumOrZero } from "./calcEngine/outgoingsCalc.js";
 import { MONTHLY_48_COLS } from "./phase8BridgeLayoutService.js";
+import { unpackDomainVectorsFromStorage_ } from "./calcEngine/pureRelationalCalcEngine.js";
 
 if (typeof window !== "undefined") {
   throw new Error(
@@ -304,7 +305,8 @@ export async function loadClientProfitShareContextForMonth(sbCtx, monthKey = nul
   if (!tki?.fy_start_date) return null;
 
   const dual = computeDualFyCalendars(tki);
-  const outgoingsResult = dagRes?.data?.domain_vectors?.outgoingsResult || null;
+  const unpackedDv = unpackDomainVectorsFromStorage_(dagRes?.data?.domain_vectors);
+  const outgoingsResult = unpackedDv?.outgoingsResult || null;
   const outgoingsRollups = nbRes?.data?.outgoings_rollups || null;
   const outgoingItems = Array.isArray(row238Res?.data) ? row238Res.data : [];
 

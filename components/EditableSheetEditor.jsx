@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import Spinner from "./Spinner";
 import FormulaOverrideConfirmModal from "./FormulaOverrideConfirmModal";
+import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/spreadsheetNav";
 
 function colIndexToLetter(colNum) {
   let letter = "";
@@ -400,6 +401,7 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
   const [editingCell, setEditingCell] = useState(null);
   const [savingKey, setSavingKey] = useState(null);
   const committingRef = useRef(false);
+  const committedByKeyRef = useRef(false);
 
   if (!data || !data.matrix || !data.fyConfigs) return null;
 
@@ -418,40 +420,112 @@ function BudgetTableView({ data, fyIdx, onFyChange, onUpdateCell, isAdmin = fals
     const isEditing = editingCell?.sheetRow === sheetRow && editingCell?.colIdx === colIdx;
     const isSaving = savingKey === `${sheetRow}_${colIdx}`;
 
-    let initialEditVal = cellValue ?? "";
-    if (colIdx === 4 || (sheetRow === 142 && colIdx === 1)) {
-      initialEditVal = String(cellValue ?? "").replace(/%/g, "").trim();
-    } else if (colIdx >= 6 || (sheetRow >= 59 && sheetRow <= 111 && colIdx === 1)) {
-      initialEditVal = String(cellValue ?? "").replace(/[£,]/g, "").trim();
-    }
+    const formatInitialVal = (rawCellVal, rNum, cIdx) => {
+      let val = rawCellVal ?? "";
+      if (cIdx === 4 || (rNum === 142 && cIdx === 1)) {
+        val = String(val).replace(/%/g, "").trim();
+      } else if (cIdx >= 6 || (rNum >= 59 && rNum <= 111 && cIdx === 1)) {
+        val = String(val).replace(/[£,]/g, "").trim();
+      }
+      return val;
+    };
 
-    return {
-      isEditable,
-      isEditing,
-      isSaving,
-      inputType: "text",
-      editValue: isEditing ? editingCell.editValue : initialEditVal,
-      onChangeEditValue: (val) => setEditingCell((prev) => (prev ? { ...prev, editValue: val } : null)),
-      onCommitEdit: async (overrideVal) => {
-        if (committingRef.current) return;
-        committingRef.current = true;
-        const cur = editingCell;
+    const initialEditVal = formatInitialVal(cellValue, sheetRow, colIdx);
+
+    const visibleNavCols = [
+      ...fyCols,
+    ];
+    const rowCount = Math.max(0, (matrix?.length || 2) - 2);
+    const colPos = visibleNavCols.indexOf(colIdx);
+
+    const commitAndOptionallyMove = async (overrideVal, dir = null) => {
+      if (committingRef.current) return;
+      committingRef.current = true;
+      const cur = editingCell;
+      if (!dir) {
         setEditingCell(null);
-        setTimeout(() => {
-          committingRef.current = false;
-        }, 100);
-        if (!cur && overrideVal === undefined) return;
+      }
+      setTimeout(() => {
+        committingRef.current = false;
+      }, 60);
+      if (!cur && overrideVal === undefined) return;
 
-        const rawVal = overrideVal !== undefined ? overrideVal : (cur ? cur.editValue : "");
+      const rawVal = overrideVal !== undefined ? overrideVal : (cur ? cur.editValue : "");
+      if (rawVal !== initialEditVal) {
         setSavingKey(`${sheetRow}_${colIdx}`);
         try {
           await onUpdateCell(sheetRow, colIdx, rawVal);
         } finally {
           setSavingKey(null);
         }
+      }
+
+      if (dir && colPos >= 0 && rowCount > 0) {
+        const nextCoord = findNextGridCoordinate({
+          row: sheetRow - 3,
+          col: colPos,
+          rowCount,
+          colCount: visibleNavCols.length,
+          dir,
+          wrapHorizontal: true,
+          isEditable: (r, c) => isBudgetCellEditable(r + 3, visibleNavCols[c]),
+        });
+        if (nextCoord) {
+          const nextRow = nextCoord.row + 3;
+          const nextCol = visibleNavCols[nextCoord.col];
+          const nextRaw = matrix?.[nextRow - 1]?.[nextCol]?.v;
+          setEditingCell({
+            sheetRow: nextRow,
+            colIdx: nextCol,
+            editValue: formatInitialVal(nextRaw, nextRow, nextCol),
+            quickEntry: true,
+          });
+          return;
+        }
+        setEditingCell(null);
+      }
+    };
+
+    return {
+      isEditable,
+      isEditing,
+      isSaving,
+      inputType: "text",
+      quickEntry: Boolean(editingCell?.quickEntry),
+      editValue: isEditing ? editingCell.editValue : initialEditVal,
+      onChangeEditValue: (val) => setEditingCell((prev) => (prev ? { ...prev, editValue: val } : null)),
+      onInteraction: () => setEditingCell((prev) => (prev ? { ...prev, quickEntry: false } : null)),
+      onCommitEdit: async (overrideVal) => {
+        if (committedByKeyRef.current) {
+          committedByKeyRef.current = false;
+          return;
+        }
+        await commitAndOptionallyMove(overrideVal, null);
+      },
+      onKeyDownEdit: async (e) => {
+        if (e.key === "F2") {
+          e.preventDefault();
+          setEditingCell((prev) => (prev ? { ...prev, quickEntry: false } : null));
+          return;
+        }
+        const navAction = resolveSpreadsheetKeyAction(e, {
+          quickEntryMode: Boolean(editingCell?.quickEntry),
+          allowVertical: true,
+          allowTab: true,
+        });
+        if (!navAction) return;
+        e.preventDefault();
+        e.stopPropagation();
+        committedByKeyRef.current = true;
+        if (navAction.action === "cancel") {
+          setEditingCell(null);
+          return;
+        }
+        await commitAndOptionallyMove(undefined, navAction.dir);
       },
       onStartEdit: () => {
-        setEditingCell({ sheetRow, colIdx, editValue: initialEditVal });
+        committedByKeyRef.current = false;
+        setEditingCell({ sheetRow, colIdx, editValue: initialEditVal, quickEntry: false });
       },
       onCancelEdit: () => setEditingCell(null),
     };
@@ -576,7 +650,7 @@ function EditableCell({ cell, editableOpts, align = "left", fontSize = "12px", i
     );
   }
 
-  const { isEditing, isSaving, editValue, onChangeEditValue, onCommitEdit, onStartEdit, onCancelEdit } = editableOpts;
+  const { isEditing, isSaving, editValue, onChangeEditValue, onCommitEdit, onKeyDownEdit, onInteraction, onStartEdit, onCancelEdit } = editableOpts;
 
   if (isSaving) {
     return (
@@ -593,9 +667,15 @@ function EditableCell({ cell, editableOpts, align = "left", fontSize = "12px", i
           type="text"
           value={editValue}
           autoFocus
+          onMouseDown={() => onInteraction?.()}
+          onFocus={(e) => e.target.select()}
           onChange={(e) => onChangeEditValue(e.target.value)}
           onBlur={() => onCommitEdit()}
           onKeyDown={(e) => {
+            if (onKeyDownEdit) {
+              onKeyDownEdit(e);
+              return;
+            }
             if (e.key === "Escape") onCancelEdit();
             if (e.key === "Enter") onCommitEdit();
           }}

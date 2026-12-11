@@ -1504,6 +1504,248 @@ export async function saveSalaryActualsBatchDirect({
   };
 }
 
+/**
+ * Copies all 7 salary actual fields for all active employees in `sourceMonthKey` (YYYY-MM)
+ * into `targetMonthKey` (YYYY-MM) atomically via Supabase + relational projection.
+ */
+export async function copySalaryMonthDirect({
+  masterSheetId,
+  clientSheetId,
+  clientName,
+  sourceMonthKey,
+  targetMonthKey,
+  clearTargetOnlyEmployees = false,
+  confirmFormulaOverride = false,
+  isSysAdmin = false,
+}) {
+  if (!clientSheetId && !masterSheetId) return { handled: false };
+  const sbCtx = await resolveDirectWriteContext_({ spreadsheetId: clientSheetId || masterSheetId, clientName });
+  if (!isDirectRelationalWriteEnabled(sbCtx, "inputs")) return { handled: false };
+
+  const cleanSource = String(sourceMonthKey || "").trim();
+  const cleanTarget = String(targetMonthKey || "").trim();
+  if (!YM_KEY_RE.test(cleanSource) || !YM_KEY_RE.test(cleanTarget)) {
+    const err = new Error("Valid source and target months (YYYY-MM) are required.");
+    err.statusCode = 400;
+    throw err;
+  }
+  if (cleanSource === cleanTarget) {
+    const err = new Error("Source month and target month must be different.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const supabase = getSupabaseAdmin();
+  const [ymLookups, tki, { data: allEmployees, error: empFetchErr }] = await Promise.all([
+    loadClientYmLookups_(sbCtx, supabase),
+    loadTenantKeyInfo(sbCtx.clientId, { supabase }),
+    supabase
+      .from("pulse_employees")
+      .select(
+        "id, client_id, sheet_row_num, employee_name, monthly_overrides, monthly_ym_overrides, raw_scalars, custom_formulas, cell_notes, field_formulas, field_notes"
+      )
+      .eq("client_id", sbCtx.clientId)
+      .limit(250),
+  ]);
+  if (empFetchErr) {
+    throw new Error(`Failed loading client employees: ${empFetchErr.message}`);
+  }
+
+  const fyCalendar = computeFyCalendar(tki?.fy_start_date);
+  const baseLookup = ymLookups.Salaries;
+
+  const resolveStartColForYm = (ym) => {
+    if (baseLookup.baseYmToCol.has(ym)) return baseLookup.baseYmToCol.get(ym);
+    const mInfo = fyCalendar?.monthByYm?.get(ym) || null;
+    if (Number.isInteger(mInfo?.index)) return 11 + mInfo.index * 7;
+    return NaN;
+  };
+
+  const sourceStartCol = resolveStartColForYm(cleanSource);
+  const targetStartCol = resolveStartColForYm(cleanTarget);
+  const isValidSalaryColStart = (col) =>
+    Number.isInteger(col) && col >= 11 && (col - 11) % 7 === 0 && col + 6 <= 263;
+
+  if (!isValidSalaryColStart(sourceStartCol) || !isValidSalaryColStart(targetStartCol)) {
+    const err = new Error("Source or target month is outside the supported salary window.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let effectiveLookup = cloneSalariesLookupWithMonth_(baseLookup, sourceStartCol, cleanSource);
+  effectiveLookup = cloneSalariesLookupWithMonth_(effectiveLookup, targetStartCol, cleanTarget);
+
+  const prepared = [];
+  const allCandidateEdits = [];
+  let copiedCount = 0;
+  let clearedCount = 0;
+  let skippedCount = 0;
+
+  for (const emp of allEmployees || []) {
+    if (!emp?.id) continue;
+    const monthlyOverrides = resolveSemanticSalariesColMap_(
+      emp,
+      "monthly_ym_overrides",
+      "monthly_overrides",
+      effectiveLookup
+    );
+    const { customFormulas, cellNotes } = hydrateEntityFormulasAndNotes_(emp, {
+      entityType: "employee",
+      ymLookup: effectiveLookup,
+    });
+
+    let hasSourceActual = false;
+    const sourceValues = [];
+    for (let i = 0; i < 7; i++) {
+      const sCol = sourceStartCol + i;
+      const rawVal = monthlyOverrides[String(sCol)];
+      const hasVal = rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "";
+      const hasFormula = Boolean(customFormulas[String(sCol)] && String(customFormulas[String(sCol)]).trim() !== "");
+      if (hasVal || hasFormula) hasSourceActual = true;
+      sourceValues.push(hasVal ? rawVal : "");
+    }
+
+    let hasTargetActual = false;
+    for (let i = 0; i < 7; i++) {
+      const tCol = targetStartCol + i;
+      const rawVal = monthlyOverrides[String(tCol)];
+      if (
+        (rawVal !== undefined && rawVal !== null && String(rawVal).trim() !== "") ||
+        (customFormulas[String(tCol)] && String(customFormulas[String(tCol)]).trim() !== "")
+      ) {
+        hasTargetActual = true;
+        break;
+      }
+    }
+
+    if (!hasSourceActual && !(clearTargetOnlyEmployees && hasTargetActual)) {
+      skippedCount += 1;
+      continue;
+    }
+
+    const effRowNum = Number(emp.sheet_row_num);
+    const r0 = Number.isInteger(effRowNum) && effRowNum >= 4 ? effRowNum - 1 : 3;
+    const targetValues = hasSourceActual
+      ? sourceValues.map((val, idx) =>
+          val === "" ? 0 : parseSalaryActualNumber_(val, SALARY_ACTUAL_FIELD_LABELS[idx] || "Amount")
+        )
+      : ["", "", "", "", "", "", ""];
+
+    for (let i = 0; i < 7; i++) {
+      const tCol = targetStartCol + i;
+      const rawV = sanitizeFormulaInput(targetValues[i]);
+      allCandidateEdits.push({
+        rowNum: r0 + 1,
+        colIdx0: tCol,
+        colLetter: colIdxToLetter_(tCol),
+        fieldName: `${emp.employee_name || `Salary row ${r0 + 1}`} (${cleanTarget})`,
+        existingFormula: customFormulas[String(tCol)] || "",
+        incomingVal: rawV,
+        existingVal: monthlyOverrides[String(tCol)] ?? "",
+      });
+    }
+
+    prepared.push({
+      existing: emp,
+      isClear: !hasSourceActual,
+      targetValues,
+      monthlyOverrides,
+      customFormulas,
+      cellNotes,
+      r0,
+    });
+  }
+
+  if (prepared.length === 0) {
+    const err = new Error("No employee salary actuals were found in the selected source month.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const { conflicts: formulaConflicts, overridesToRecord, warningResponse } =
+    detectNonJobExternalFormulaConflicts_({
+      tabName: "Salaries",
+      edits: allCandidateEdits,
+      isSysAdmin,
+    });
+  if (formulaConflicts.length > 0 && !confirmFormulaOverride) {
+    return warningResponse;
+  }
+
+  for (const item of prepared) {
+    const { existing, isClear, targetValues, monthlyOverrides, customFormulas, cellNotes, r0 } = item;
+    for (let i = 0; i < 7; i++) {
+      const colIdx = targetStartCol + i;
+      const rawV = sanitizeFormulaInput(targetValues[i]);
+      applyNormalizedCellWrite_(monthlyOverrides, customFormulas, String(colIdx), "Salaries", r0, colIdx, rawV, {
+        preserveFormulaEscape: true,
+      });
+    }
+
+    const existingFcMap = readForecastOverrideMonths_(existing.raw_scalars);
+    let rawScalarsUpdate = null;
+    if (Object.prototype.hasOwnProperty.call(existingFcMap, cleanTarget)) {
+      const nextRawScalars =
+        existing?.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
+      delete existingFcMap[cleanTarget];
+      writeForecastOverrideMonths_(nextRawScalars, existingFcMap);
+      rawScalarsUpdate = nextRawScalars;
+    }
+
+    const split = splitEntityFormulasAndNotes({
+      entityType: "employee",
+      record: {
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: existing.field_formulas,
+        field_notes: existing.field_notes,
+      },
+      tabName: "Salaries",
+      colToYm: effectiveLookup.colToKey,
+    });
+
+    const { error } = await supabase
+      .from("pulse_employees")
+      .update({
+        monthly_overrides: monthlyOverrides,
+        monthly_ym_overrides: mergePreservedOutOfWindowSalariesYmMap_(
+          existing?.monthly_ym_overrides,
+          convertSalariesColMapToSemanticMap(monthlyOverrides, effectiveLookup),
+          effectiveLookup.baseYmToCol
+        ),
+        ...(rawScalarsUpdate ? { raw_scalars: rawScalarsUpdate } : {}),
+        custom_formulas: customFormulas,
+        cell_notes: cellNotes,
+        field_formulas: split.fieldFormulas,
+        field_notes: split.fieldNotes,
+      })
+      .eq("id", existing.id)
+      .eq("client_id", sbCtx.clientId);
+    if (error) throw new Error(`Failed copying salary actuals: ${error.message}`);
+
+    if (isClear) clearedCount += 1;
+    else copiedCount += 1;
+  }
+
+  if (formulaConflicts.length > 0 && confirmFormulaOverride) {
+    await recordNonJobFormulaOverrides_(supabase, sbCtx.clientId, "Salaries", overridesToRecord);
+  }
+
+  await commitDirectRelationalProjectionToEngine_(sbCtx, ["Salaries"]);
+  return {
+    handled: true,
+    success: true,
+    sourceMonthKey: cleanSource,
+    targetMonthKey: cleanTarget,
+    copiedCount,
+    clearedCount,
+    skippedCount,
+    message: `Copied salary data for ${copiedCount} employee${copiedCount === 1 ? "" : "s"}${
+      clearedCount > 0 ? ` and cleared ${clearedCount}` : ""
+    }.`,
+  };
+}
+
 export async function saveDividendsDataDirect({
   clientSheetId,
   clientName,

@@ -1069,6 +1069,7 @@ export default function CashflowView({
                               thousandsSeparator={thousandsSeparator}
                               isLoading={KEY_DATA_CASH_TYPES.includes(detail.ddType) && !keyData}
                               onCellPopoverClick={handleExpandedCashCellClick}
+                              underlineColor="#0047AB"
                               firstColBaseStyle={{
                                 width: "190px",
                                 minWidth: "190px",
@@ -1285,6 +1286,7 @@ export default function CashflowView({
                               thousandsSeparator={thousandsSeparator}
                               isLoading={KEY_DATA_CASH_TYPES.includes(detail.ddType) && !keyData}
                               onCellPopoverClick={handleExpandedCashCellClick}
+                              underlineColor="#0047AB"
                               firstColBaseStyle={{
                                 width: "190px",
                                 minWidth: "190px",

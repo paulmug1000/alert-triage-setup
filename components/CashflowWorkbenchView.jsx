@@ -3458,9 +3458,6 @@ export default function CashflowWorkbenchView({
                             </div>
                             <div style={{ padding: "8px 10px", textAlign: "right", display: "flex", alignItems: "center", justifyContent: "flex-end", gap: "5px" }}>
                               <span>{targetCol?.label || reconData?.targetMonthLabel || "Target"}</span>
-                              <span style={{ fontSize: "8.5px", padding: "1px 4px", background: "#ffffff", color: "#15803d", borderRadius: "3px", fontWeight: "800", textTransform: "uppercase" }}>
-                                Target
-                              </span>
                             </div>
                             <div style={{ padding: "8px 8px", textAlign: "center", borderLeft: "1px solid rgba(255,255,255,0.2)", display: "flex", alignItems: "center", justifyContent: "center" }}>
                               Pulse total

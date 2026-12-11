@@ -61,9 +61,12 @@ export default function BudgetView({
 
   useEffect(() => {
     setActivePopover(null);
+  }, [selectedYearIdx, clientName]);
+
+  useEffect(() => {
     setExpandedRows({});
     setExpandedSubNodes({});
-  }, [selectedYearIdx, clientName]);
+  }, [clientName]);
 
   useEffect(() => {
     if (activePopover?.isOpen && activePopover._clickParams && data?.breakdown) {
@@ -585,7 +588,7 @@ export default function BudgetView({
         const totalVal = r.isCurrency ? formatMoney(r.data[12]) : formatPct(r.data[12]);
         exportRows.push([r.label, ...rowVals, "", totalVal]);
 
-        const expKey = `${rIdx}:${r.ddType || ""}`;
+        const expKey = r.ddType || String(rIdx);
         if (expansionsEnabled && r.ddType && expandedRows[expKey]) {
           const nodes = getBudgetRowExpNodes(r);
           const subCsvRows = flattenExpandedNodesForCsv(nodes, expandedSubNodes, (node) => [
@@ -901,7 +904,7 @@ export default function BudgetView({
                   const fontSize = isBigTotal ? "13px" : isMargin ? "11px" : "11.5px";
                   const borderBottom = isBigTotal ? "2px solid #cbd5e1" : "1px solid #f1f5f9";
                   const canExpand = Boolean(expansionsEnabled && r.ddType && !r.isRedacted && data?.breakdown);
-                  const expKey = `${rIdx}:${r.ddType || ""}`;
+                  const expKey = r.ddType || String(rIdx);
                   const isRowExpanded = Boolean(canExpand && expandedRows[expKey]);
                   const toggleBudgetRow = () => {
                     if (!canExpand) return;

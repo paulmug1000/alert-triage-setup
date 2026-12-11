@@ -3178,19 +3178,6 @@ export default function CashflowReconTab({
                                     }}
                                   >
                                     <span>{col.label}</span>
-                                    {isTarget && (
-                                      <span style={{
-                                        fontSize: "9px",
-                                        padding: "1px 5px",
-                                        background: "#ffffff",
-                                        color: "#15803d",
-                                        borderRadius: "4px",
-                                        fontWeight: "800",
-                                        textTransform: "uppercase"
-                                      }}>
-                                        Target
-                                      </span>
-                                    )}
                                   </div>
 
                                   {isTarget && (

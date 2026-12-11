@@ -80,7 +80,7 @@ export default function ScenariosView({
   useEffect(() => {
     setExpandedRows({});
     setExpandedSubNodes({});
-  }, [activeYearIdx, clientName]);
+  }, [clientName]);
 
   const isYear0 = Boolean(
     activeYear?.id === "hist" ||
@@ -910,7 +910,7 @@ export default function ScenariosView({
         jobsScope,
       });
       return buildDimensionFolderNodes({
-        prefix: `scen:${expRowKey}:${activeYearIdx}`,
+        prefix: `scen:${expRowKey}`,
         dimensions: dims,
         openMap: expandedSubNodes,
         buildChildrenForDim: buildForGroupBy,
@@ -958,7 +958,7 @@ export default function ScenariosView({
               isRowRedacted: isScenarioRowRedacted(r),
             })
           : null;
-        const expRowKey = `${rIdx}:${expType || ""}`;
+        const expRowKey = expType || String(rIdx);
         if (expType && expandedRows[expRowKey]) {
           const nodes = getScenarioRowExpNodes(r, expType, expRowKey);
           const subCsvRows = flattenExpandedNodesForCsv(nodes, expandedSubNodes, (node) => {
@@ -1451,7 +1451,7 @@ export default function ScenariosView({
                         isRowRedacted: isScenarioRowRedacted(row),
                       })
                     : null;
-                  const expRowKey = `${rIdx}:${expType || ""}`;
+                  const expRowKey = expType || String(rIdx);
                   const isRowExpanded = Boolean(expType && expandedRows[expRowKey]);
                   const toggleScenRow = () => {
                     if (!expType) return;

@@ -632,7 +632,9 @@ export async function getCashflowReconData({
   let nonOpIncomeAdjRow = 25;
   let nonOpExpensesAdjRow = 27;
 
-  for (let r = 0; r < rowData.length; r++) {
+  // Only scan Table 1 (up to differenceRowIndex) so Table 2 rows (44..79, which repeat
+  // identical adjustment labels) never overwrite Table 1 targetAdjustmentRow pointers.
+  for (let r = 0; r <= differenceRowIndex; r++) {
     const lbl = String(rowData[r]?.values?.[0]?.formattedValue || "").toLowerCase().trim();
     const sheetNum = r + 1;
     if (lbl.includes("other adjustment")) otherAdjustmentsRow = sheetNum;
@@ -687,7 +689,7 @@ export async function getCashflowReconData({
     // Check if non-adjustment mapped row
     const isConfirmedCash = lowerLabel.includes("confirmed cash incoming");
     const isSalaries = lowerLabel === "salaries outgoing" || lowerLabel.includes("salaries outgoing");
-    const isDividends = lowerLabel.includes("dividends as salary");
+    const isDividends = lowerLabel.includes("dividends as salary") && !lowerLabel.includes("adjustment");
     const isContractors = lowerLabel.includes("contractors outgoing");
     const isDirectCosts = lowerLabel.includes("direct costs outgoing");
     const isOtherExpenses = lowerLabel.includes("other expenses outgoing");

@@ -58,7 +58,7 @@ export default function BudgetVarianceView({
   useEffect(() => {
     setExpandedRows({});
     setExpandedSubNodes({});
-  }, [userYearIdx, clientName]);
+  }, [clientName]);
 
   const years = useMemo(() => allFYData?.years || [], [allFYData?.years]);
   const maxBudgetYearIdx = Math.max(0, (data?.years?.length || (years.length > 1 ? years.length - 1 : 3)) - 1);
@@ -867,7 +867,7 @@ export default function BudgetVarianceView({
         jobsScope,
       });
       return buildDimensionFolderNodes({
-        prefix: `bv:${r.metricKey}:${selectedYearIdx}`,
+        prefix: `bv:${r.metricKey}`,
         dimensions: dims,
         openMap: expandedSubNodes,
         isVariance: true,

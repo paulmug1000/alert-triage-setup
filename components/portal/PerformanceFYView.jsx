@@ -116,14 +116,17 @@ export default function PerformanceFYView({
     (activeYearIdx === 0 && (!activeYear?.yearIndex || activeYear.yearIndex === 0) && activeYear?.id !== "year1")
   );
 
-  // Close active popover and reset expansions whenever switching financial years or client
+  // Close active popover on year/client switch, but preserve expansion state across FY switches
   useEffect(() => {
     setActivePopover(null);
+  }, [activeYearIdx, clientName]);
+
+  useEffect(() => {
     setExpandedRows({});
     setExpandedSubNodes({});
     setExpandedSummaryRows({});
     setExpandedSummarySubNodes({});
-  }, [activeYearIdx, clientName]);
+  }, [clientName]);
 
   useEffect(() => {
     if (!dataReady || urlHydratedKey === hydrateKey) return;
@@ -844,7 +847,7 @@ export default function PerformanceFYView({
         jobsScope,
       });
       return buildDimensionFolderNodes({
-        prefix: `${expRowKey}:${activeYearIdx}`,
+        prefix: expRowKey,
         dimensions: dims,
         openMap: expandedSubNodes,
         buildChildrenForDim: buildForGroupBy,
@@ -886,7 +889,7 @@ export default function PerformanceFYView({
     if (def.key === "totalRev") {
       const dims = getAvailableGroupDimensions(keyData, { includeLineOption: true, jobsScope: "all" });
       return buildDimensionFolderNodes({
-        prefix: `${summaryExpKey}:${activeYearIdx}`,
+        prefix: summaryExpKey,
         dimensions: dims,
         openMap: expandedSummarySubNodes,
         buildChildrenForDim: buildForGroupBy,
@@ -933,7 +936,7 @@ export default function PerformanceFYView({
               isRowRedacted: isPerfRowRedacted(r),
             })
           : null;
-        const expRowKey = `${rIdx}:${expType || ""}`;
+        const expRowKey = expType || String(rIdx);
         if (expType && expandedRows[expRowKey]) {
           const nodes = getMainRowExpNodes(r, expType, expRowKey);
           const subCsvRows = flattenExpandedNodesForCsv(nodes, expandedSubNodes, (node) => {
@@ -1734,7 +1737,7 @@ export default function PerformanceFYView({
                       isRowRedacted: isPerfRowRedacted(row),
                     })
                   : null;
-                const expRowKey = `${rIdx}:${expType || ""}`;
+                const expRowKey = expType || String(rIdx);
                 const isRowExpanded = Boolean(expType && expandedRows[expRowKey]);
                 const toggleMainRow = () => {
                   if (!expType) return;

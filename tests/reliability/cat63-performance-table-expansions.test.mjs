@@ -1016,3 +1016,98 @@ test("cat63: Job type hidden when single-type, category-first folder expansion w
   assert.match(keyDataSrc, /_salCashV:\s*2/);
   assert.match(keyDataSrc, /startRow0:\s*72,\s*endRow0:\s*74/);
 });
+
+test("cat63: Expansion state keys stay identical across financial years and clickable cells render dashed popover underlines", () => {
+  const yr1Headers = [
+    "Apr 25", "May 25", "Jun 25", "Jul 25", "Aug 25", "Sep 25",
+    "Oct 25", "Nov 25", "Dec 25", "Jan 26", "Feb 26", "Mar 26",
+  ];
+  const yr2Headers = [
+    "Apr 26", "May 26", "Jun 26", "Jul 26", "Aug 26", "Sep 26",
+    "Oct 26", "Nov 26", "Dec 26", "Jan 27", "Feb 27", "Mar 27",
+  ];
+
+  // KeyInfo with pipeline buckets and expenses across BOTH FY1 and FY2,
+  // plus extra items only present in FY1 (so array indices would shift if used in keys)
+  const multiYearKd = {
+    currencySymbol: "£",
+    thousandsSeparator: ",",
+    vatRate: 0.2,
+    splitEnabled: true,
+    jobs: {
+      all: [
+        { id: 1, jobUuid: "p1", client: "Zed Co", jobName: "Pipe Low Y1", type: "pipeline", projectRetainer: "Project", startDate: "2025-05-01", endDate: "2025-05-31", revenue: 1000, likelihood: "10%" },
+        { id: 2, jobUuid: "p2", client: "Acme Ltd", jobName: "Pipe High Y1", type: "pipeline", projectRetainer: "Project", startDate: "2025-06-01", endDate: "2025-06-30", revenue: 2000, likelihood: "80%" },
+        { id: 3, jobUuid: "p3", client: "Acme Ltd", jobName: "Pipe High Y2", type: "pipeline", projectRetainer: "Project", startDate: "2026-06-01", endDate: "2026-06-30", revenue: 3000, likelihood: "90%" },
+      ],
+    },
+    salaries: { staff: [{ name: "Alice Smith", role: "Lead", deliveryPct: "100%", actualAnnualCost: 60000 }] },
+    outgoings: {
+      headers: { 1: yr1Headers, 2: yr2Headers },
+      expenses: [
+        { name: "Advertising", isDelivery: false, rawAllocations: { 1: Array(12).fill(500), 2: Array(12).fill(0) } },
+        { name: "Software", isDelivery: false, rawAllocations: { 1: Array(12).fill(200), 2: Array(12).fill(300) } },
+      ],
+      transactionsByMonth: {
+        1: { 0: [{ c: "Software", d: "05 Apr 25", s: "Zoom", r: "Z-1", n: 50 }, { c: "Software", d: "06 Apr 25", s: "Figma", r: "F-1", n: 150 }] },
+        2: { 0: [{ c: "Software", d: "05 Apr 26", s: "Figma", r: "F-2", n: 300 }] },
+      },
+      reconciledMonths: { 1: { 0: true }, 2: { 0: true } },
+    },
+    outgoingsMeta: { mode: "Revenue", directCostsMode: "Contractors" },
+  };
+
+  const pipeY1 = buildPerformanceExpansionNodes({ expType: "pipeRev", groupBy: "likelihood", headerMonths: yr1Headers, yearIdx: 1, keyData: multiYearKd });
+  const pipeY2 = buildPerformanceExpansionNodes({ expType: "pipeRev", groupBy: "likelihood", headerMonths: yr2Headers, yearIdx: 2, keyData: multiYearKd });
+  assert.equal(pipeY1.find((n) => n.label === "75%+")?.key, pipeY2.find((n) => n.label === "75%+")?.key);
+  assert.equal(pipeY1.find((n) => n.label === "75%+")?.key, "pipeRev:likelihood:grp:75%+");
+
+  const expY1 = buildPerformanceExpansionNodes({ expType: "expNonDel", headerMonths: yr1Headers, yearIdx: 1, keyData: multiYearKd });
+  const expY2 = buildPerformanceExpansionNodes({ expType: "expNonDel", headerMonths: yr2Headers, yearIdx: 2, keyData: multiYearKd });
+  const swY1 = expY1.find((n) => n.label === "Software");
+  const swY2 = expY2.find((n) => n.label === "Software");
+  assert.equal(swY1?.key, swY2?.key);
+  assert.equal(swY1?.children.find((c) => c.label === "Figma")?.key, swY2?.children.find((c) => c.label === "Figma")?.key);
+
+  const budBd = {
+    useGpMethod: true,
+    salaries: [{ name: "Alice Smith", delPct: 1, months: Array(24).fill(4000) }],
+  };
+  const budS1 = buildBudgetExpansionNodes({ ddType: "staffDel", selectedYearIdx: 0, breakdown: budBd });
+  const budS2 = buildBudgetExpansionNodes({ ddType: "staffDel", selectedYearIdx: 1, breakdown: budBd });
+  assert.equal(budS1.find((n) => n.label === "Salaries")?.key, budS2.find((n) => n.label === "Salaries")?.key);
+
+  // Views only reset expandedRows on [clientName] (not year switches) and omit year indices from dimension prefixes
+  for (const [name, relPath] of [
+    ["PerformanceFYView.jsx", "components/portal/PerformanceFYView.jsx"],
+    ["PerformanceYTDView.jsx", "components/portal/PerformanceYTDView.jsx"],
+    ["ScenariosView.jsx", "components/portal/ScenariosView.jsx"],
+    ["BudgetView.jsx", "components/portal/BudgetView.jsx"],
+    ["BudgetVarianceView.jsx", "components/portal/BudgetVarianceView.jsx"],
+  ]) {
+    const src = readRel(relPath);
+    assert.doesNotMatch(
+      src,
+      /setExpandedRows\(\{\}\)[\s\S]{0,160}\[(?:activeYearIdx|selectedYearIdx|userYearIdx)/,
+      `${name} must NOT reset expandedRows on financial year changes`
+    );
+    assert.match(
+      src,
+      /setExpandedRows\(\{\}\)[\s\S]{0,160}\[clientName\]/,
+      `${name} must still reset expandedRows on client change`
+    );
+    assert.doesNotMatch(
+      src,
+      /prefix:\s*`[^`]*\$\{(?:activeYearIdx|selectedYearIdx)\}`/,
+      `${name} must not include activeYearIdx/selectedYearIdx in dimension folder prefix`
+    );
+  }
+
+  // Clickable cells in PerformanceExpandedRows have dashed underline & offset; Cashflow passes #0047AB underlineColor
+  const expRowsSrc = readRel("components/portal/PerformanceExpandedRows.jsx");
+  assert.match(expRowsSrc, /textDecoration:\s*canClick\s*\?\s*`underline dashed/);
+  assert.match(expRowsSrc, /textDecoration:\s*canClickTotal\s*\?\s*`underline dashed/);
+  assert.match(expRowsSrc, /textUnderlineOffset:\s*"2px"/);
+  const cashSrc = readRel("components/portal/CashflowView.jsx");
+  assert.match(cashSrc, /underlineColor="#0047AB"/);
+});

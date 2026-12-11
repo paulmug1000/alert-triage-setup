@@ -522,10 +522,10 @@ function buildGroupedJobNodes({
   }
 
   const nodes = Array.from(groupsMap.values())
-    .map((g, gIdx) => {
+    .map((g) => {
       const grpTotal = round2(sumArr(g.monthlyValues));
       const children = g.jobs
-        .map((j, jIdx) => {
+        .map((j) => {
           const childLabel = groupBy === "client" ? j.name : `${j.client} – ${j.name}`;
           const statusPrefix = isPipelineMixed
             ? `${j.isPipeline ? `Pipeline (${j.likelihood})` : "Confirmed"} · `
@@ -536,7 +536,7 @@ function buildGroupedJobNodes({
                 : "";
           const childSub = groupBy === "jobType" ? (j.isPipeline ? `${j.likelihood} likelihood` : "") : `${statusPrefix}${j.typeLabel}`;
           return {
-            key: `${prefix}:grp:${gIdx}:${g.label}:job:${jIdx}:${j.key}`,
+            key: `${prefix}:grp:${g.label}:job:${j.key}`,
             label: childLabel,
             subLabel: childSub || undefined,
             depth: 2,
@@ -548,7 +548,7 @@ function buildGroupedJobNodes({
         .sort((a, b) => compareAlphaWithUnassignedLast(a.label, b.label));
 
       return {
-        key: `${prefix}:grp:${gIdx}:${g.label}`,
+        key: `${prefix}:grp:${g.label}`,
         label: g.label,
         depth: 1,
         monthlyValues: g.monthlyValues,
@@ -702,6 +702,7 @@ function buildExpenseCategoryAndSupplierNodes({
     const catTotal = round2(sumArr(catMonthly));
     if (!hasNonZero(catMonthly) && supplierMap.size === 0) return;
 
+    const catKey = normCategory(e.name) || String(e.name || eIdx);
     const children = [];
     if (supplierMap.size > 0) {
       const supSums = new Array(monthCount).fill(0);
@@ -710,7 +711,7 @@ function buildExpenseCategoryAndSupplierNodes({
         .filter((s) => hasNonZero(s.monthlyValues) || s.txns.length > 0)
         .sort((a, b) => Math.abs(b.totalValue) - Math.abs(a.totalValue) || a.supplier.localeCompare(b.supplier));
 
-      sortedSups.forEach((s, sIdx) => {
+      sortedSups.forEach((s) => {
         for (let m = 0; m < monthCount; m++) {
           supSums[m] = round2(supSums[m] + s.monthlyValues[m]);
         }
@@ -719,7 +720,7 @@ function buildExpenseCategoryAndSupplierNodes({
           mv[tx.monthIdx] = tx.amount;
           const lbl = tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction");
           return {
-            key: `${prefix}:cat:${eIdx}:sup:${sIdx}:txn:${tIdx}`,
+            key: `${prefix}:cat:${catKey}:sup:${s.supplier}:txn:${tIdx}`,
             label: lbl,
             subLabel: tx.isUnreconciled ? "Pending" : undefined,
             depth: 3,
@@ -731,7 +732,7 @@ function buildExpenseCategoryAndSupplierNodes({
         });
 
         children.push({
-          key: `${prefix}:cat:${eIdx}:sup:${sIdx}:${s.supplier}`,
+          key: `${prefix}:cat:${catKey}:sup:${s.supplier}`,
           label: s.supplier,
           depth: 2,
           monthlyValues: s.monthlyValues,
@@ -743,7 +744,7 @@ function buildExpenseCategoryAndSupplierNodes({
       const remMonthly = catMonthly.map((cv, m) => round2(cv - supSums[m]));
       if (hasNonZero(remMonthly, 0.01)) {
         children.push({
-          key: `${prefix}:cat:${eIdx}:forecast_rem`,
+          key: `${prefix}:cat:${catKey}:forecast_rem`,
           label: "Forecast / unallocated",
           depth: 2,
           monthlyValues: remMonthly,
@@ -755,7 +756,7 @@ function buildExpenseCategoryAndSupplierNodes({
     }
 
     nodes.push({
-      key: `${prefix}:cat:${eIdx}:${e.name}`,
+      key: `${prefix}:cat:${catKey}`,
       label: e.name,
       depth: 1,
       monthlyValues: catMonthly,
@@ -827,16 +828,15 @@ function buildExpenseCategoryAndSupplierNodes({
     });
   }
 
-  let uIdx = 0;
   unmappedCatMap.forEach((entry) => {
     if (!hasNonZero(entry.monthlyValues)) return;
-    const catIdx = expenses.length + uIdx++;
+    const uCatKey = normCategory(entry.name) || String(entry.name || "unmapped");
     const children = [];
-    Array.from(entry.supplierMap.values()).forEach((sup, sIdx) => {
+    Array.from(entry.supplierMap.values()).forEach((sup) => {
       const sTot = round2(sumArr(sup.monthlyValues));
       if (!hasNonZero(sup.monthlyValues) && sup.txns.length === 0) return;
       children.push({
-        key: `${prefix}:ucat:${catIdx}:sup:${sIdx}:${sup.supplier}`,
+        key: `${prefix}:ucat:${uCatKey}:sup:${sup.supplier}`,
         label: sup.supplier,
         depth: 2,
         monthlyValues: sup.monthlyValues,
@@ -845,7 +845,7 @@ function buildExpenseCategoryAndSupplierNodes({
           const mv = new Array(monthCount).fill(0);
           mv[tx.monthIdx] = tx.amount;
           return {
-            key: `${prefix}:ucat:${catIdx}:sup:${sIdx}:txn:${tIdx}`,
+            key: `${prefix}:ucat:${uCatKey}:sup:${sup.supplier}:txn:${tIdx}`,
             label: tx.ref ? `${tx.date || "Txn"} · ${tx.ref}` : (tx.date || "Transaction"),
             subLabel: tx.isUnreconciled ? "Pending" : undefined,
             depth: 3,
@@ -858,7 +858,7 @@ function buildExpenseCategoryAndSupplierNodes({
       });
     });
     nodes.push({
-      key: `${prefix}:ucat:${catIdx}:${entry.name}`,
+      key: `${prefix}:ucat:${uCatKey}`,
       label: entry.name,
       depth: 1,
       monthlyValues: entry.monthlyValues,
@@ -1355,7 +1355,7 @@ export function buildPerformanceExpansionNodes({
     ...(keyData?.jobs?.confirmed || []),
     ...(keyData?.jobs?.pipeline || []),
   ];
-  const prefix = `${expType}:${yearIdx}`;
+  const prefix = `${expType}`;
 
   if (expType === "confRev" || expType === "pipeRev") {
     const monthlyJobLists = monthDates.map((d) =>
@@ -1747,7 +1747,7 @@ export function buildBudgetExpansionNodes({
       return Number.isFinite(n) ? n : 0;
     });
   const useGpMethod = breakdown?.useGpMethod !== false;
-  const prefix = `bud:${ddType}:${selectedYearIdx}`;
+  const prefix = `bud:${ddType}`;
 
   if (ddType === "staffDel" || ddType === "staffNonDel") {
     if (isRestricted) return [];

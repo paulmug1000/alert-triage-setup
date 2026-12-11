@@ -100,12 +100,15 @@ export default function PerformanceYTDView({
     (activeYearIdx === 0 && (!activeYear?.yearIndex || activeYear.yearIndex === 0) && activeYear?.id !== "year1")
   );
 
-  // Close active popover and reset expansions whenever switching financial years or client
+  // Close active popover on year/client switch, but preserve expansion state across FY switches
   useEffect(() => {
     setActivePopover(null);
+  }, [activeYearIdx, clientName]);
+
+  useEffect(() => {
     setExpandedRows({});
     setExpandedSubNodes({});
-  }, [activeYearIdx, clientName]);
+  }, [clientName]);
 
   const tableScrollRef = useRef(null);
   const chartScrollRef = useRef(null);
@@ -503,7 +506,7 @@ export default function PerformanceYTDView({
         jobsScope,
       });
       return buildDimensionFolderNodes({
-        prefix: `ytd:${expRowKey}:${activeYearIdx}`,
+        prefix: `ytd:${expRowKey}`,
         dimensions: dims,
         openMap: expandedSubNodes,
         buildChildrenForDim: buildForGroupBy,
@@ -553,7 +556,7 @@ export default function PerformanceYTDView({
             isRowRedacted: isYtdRowRedacted(r),
           })
         : null;
-      const expRowKey = `${rIdx}:${expType || ""}`;
+      const expRowKey = expType || String(rIdx);
       if (expType && expandedRows[expRowKey]) {
         const nodes = getYtdRowExpNodes(r, expType, expRowKey);
         const subCsvRows = flattenExpandedNodesForCsv(nodes, expandedSubNodes, (node) => {
@@ -989,7 +992,7 @@ export default function PerformanceYTDView({
                     isRowRedacted: isYtdRowRedacted(row),
                   })
                 : null;
-              const expRowKey = `${rIdx}:${expType || ""}`;
+              const expRowKey = expType || String(rIdx);
               const isRowExpanded = Boolean(expType && expandedRows[expRowKey]);
               const toggleYtdRow = () => {
                 if (!expType) return;

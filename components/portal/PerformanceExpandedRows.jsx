@@ -99,6 +99,8 @@ export function PerformanceExpandedRows({
   baseIndentPx = 22,
   cellPadding = "3.5px 4px",
   totalCellPadding = "3.5px 10px",
+  underlineColor = "#94a3b8",
+  totalUnderlineColor = "#0047AB",
   alignSummaryCenter = false,
   emptyMessage = "No breakdown items in this period.",
 }) {
@@ -307,6 +309,12 @@ export function PerformanceExpandedRows({
                   colSpan={span > 1 ? span : undefined}
                   title={exactTitle}
                   onClick={canClick ? (e) => onCellPopoverClick(e, node, mIdx, rawVal) : undefined}
+                  onMouseEnter={(e) => {
+                    if (canClick) e.currentTarget.style.filter = "brightness(0.92)";
+                  }}
+                  onMouseLeave={(e) => {
+                    if (canClick) e.currentTarget.style.filter = "none";
+                  }}
                   style={{
                     padding: cellPadding,
                     textAlign: alignSummaryCenter && span > 1 ? "center" : "right",
@@ -319,6 +327,9 @@ export function PerformanceExpandedRows({
                     whiteSpace: "nowrap",
                     fontVariantNumeric: "tabular-nums",
                     cursor: canClick ? "pointer" : "default",
+                    textDecoration: canClick ? `underline dashed ${underlineColor} 1px` : "none",
+                    textUnderlineOffset: "2px",
+                    transition: "background-color 0.15s ease",
                   }}
                 >
                   {displayVal}
@@ -326,38 +337,49 @@ export function PerformanceExpandedRows({
               );
             })}
 
-            {hasTotalCol && (
-              <td
-                title={
-                  !hideCellNumbers && Math.abs(Number(node.totalValue) || 0) >= 0.005
-                    ? universalFormatMoney(node.totalValue, 2, currencySymbol, thousandsSeparator)
-                    : undefined
-                }
-                onClick={
-                  !hideCellNumbers && onCellPopoverClick && Math.abs(Number(node.totalValue) || 0) >= 0.005
-                    ? (e) => onCellPopoverClick(e, node, -1, node.totalValue)
-                    : undefined
-                }
-                style={{
-                  padding: totalCellPadding,
-                  textAlign: "right",
-                  background: "rgba(0, 71, 171, 0.04)",
-                  borderLeft: "1px solid #cbd5e1",
-                  color: "#0047AB",
-                  fontSize,
-                  fontWeight: (depth === 1 || (depth === 2 && hasChildren)) && !isAdj ? 600 : 500,
-                  fontStyle: isAdj ? "italic" : "normal",
-                  whiteSpace: "nowrap",
-                  fontVariantNumeric: "tabular-nums",
-                  cursor:
-                    !hideCellNumbers && onCellPopoverClick && Math.abs(Number(node.totalValue) || 0) >= 0.005
-                      ? "pointer"
-                      : "default",
-                }}
-              >
-                {hideCellNumbers ? "" : universalFormatMoney(node.totalValue, 0, currencySymbol, thousandsSeparator)}
-              </td>
-            )}
+            {hasTotalCol && (() => {
+              const canClickTotal = Boolean(
+                !hideCellNumbers && onCellPopoverClick && Math.abs(Number(node.totalValue) || 0) >= 0.005
+              );
+              return (
+                <td
+                  title={
+                    !hideCellNumbers && Math.abs(Number(node.totalValue) || 0) >= 0.005
+                      ? universalFormatMoney(node.totalValue, 2, currencySymbol, thousandsSeparator)
+                      : undefined
+                  }
+                  onClick={
+                    canClickTotal
+                      ? (e) => onCellPopoverClick(e, node, -1, node.totalValue)
+                      : undefined
+                  }
+                  onMouseEnter={(e) => {
+                    if (canClickTotal) e.currentTarget.style.filter = "brightness(0.92)";
+                  }}
+                  onMouseLeave={(e) => {
+                    if (canClickTotal) e.currentTarget.style.filter = "none";
+                  }}
+                  style={{
+                    padding: totalCellPadding,
+                    textAlign: "right",
+                    background: "rgba(0, 71, 171, 0.04)",
+                    borderLeft: "1px solid #cbd5e1",
+                    color: "#0047AB",
+                    fontSize,
+                    fontWeight: (depth === 1 || (depth === 2 && hasChildren)) && !isAdj ? 600 : 500,
+                    fontStyle: isAdj ? "italic" : "normal",
+                    whiteSpace: "nowrap",
+                    fontVariantNumeric: "tabular-nums",
+                    cursor: canClickTotal ? "pointer" : "default",
+                    textDecoration: canClickTotal ? `underline dashed ${totalUnderlineColor} 1px` : "none",
+                    textUnderlineOffset: "2px",
+                    transition: "background-color 0.15s ease",
+                  }}
+                >
+                  {hideCellNumbers ? "" : universalFormatMoney(node.totalValue, 0, currencySymbol, thousandsSeparator)}
+                </td>
+              );
+            })()}
           </tr>
         );
       })}

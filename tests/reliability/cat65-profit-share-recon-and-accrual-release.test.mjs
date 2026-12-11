@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { resetOfflineHarness } from "./helpers/offline-harness.mjs";
 
 resetOfflineHarness();
@@ -382,5 +384,16 @@ test("Cat65.7: Outgoings Row 238 round-trips cleanly through parseOutgoingsTabTo
   });
   assert.equal(projected.valuesGrid[237][0], "Profit share accrual release");
   assert.equal(projected.valuesGrid[237][21], 9713.41);
+});
+
+test("Cat65.8: getCashflowReconData bounds adjustment-row scan to Table 1 (differenceRowIndex) and excludes adjustments from isDividends", () => {
+  const srcPath = path.resolve(process.cwd(), "services/cashflowReconService.js");
+  const src = fs.readFileSync(srcPath, "utf8");
+  assert.match(src, /for\s*\(\s*let\s+r\s*=\s*0\s*;\s*r\s*<=\s*differenceRowIndex\s*;\s*r\+\+\s*\)/);
+  assert.doesNotMatch(
+    src,
+    /Pre-scan row labels[\s\S]{0,600}for\s*\(\s*let\s+r\s*=\s*0\s*;\s*r\s*<\s*rowData\.length\s*;\s*r\+\+\s*\)/
+  );
+  assert.match(src, /const\s+isDividends\s*=\s*lowerLabel\.includes\(["']dividends as salary["']\)\s*&&\s*!lowerLabel\.includes\(["']adjustment["']\)/);
 });
 

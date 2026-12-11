@@ -42,6 +42,7 @@ if (typeof window !== "undefined") {
 }
 
 export const CROSS_CHECK_TOLERANCE = 1.0;
+export const STAFF_NON_OP_RECLASS_ITEM_KEY = "reclass:staff_to_non_op";
 
 export const CROSS_CHECK_REASON_TAGS = Object.freeze([
   "FX / rounding",
@@ -264,10 +265,11 @@ export function classifyCrossCheckCell({
   isTimingExpected = false,
   isInformational = false,
   signoff = null,
+  invertVariance = false,
 } = {}) {
   const pulse = round2_(pulseAmount);
   const accounting = round2_(accountingAmount);
-  const variance = round2_(pulse - accounting);
+  const variance = invertVariance ? round2_(accounting - pulse) : round2_(pulse - accounting);
   const absVar = Math.abs(variance);
 
   if (isInformational) {
@@ -293,7 +295,10 @@ export function classifyCrossCheckCell({
   }
 
   if (signoff) {
-    const priorVar = round2_(signoff.signed_off_variance ?? (toNum_(signoff.signed_off_pulse_amount) - toNum_(signoff.signed_off_accounting_amount)));
+    const fallbackSignoffVar = invertVariance
+      ? toNum_(signoff.signed_off_accounting_amount) - toNum_(signoff.signed_off_pulse_amount)
+      : toNum_(signoff.signed_off_pulse_amount) - toNum_(signoff.signed_off_accounting_amount);
+    const priorVar = round2_(signoff.signed_off_variance ?? fallbackSignoffVar);
     const driftFromSignoff = round2_(variance - priorVar);
     if (Math.abs(driftFromSignoff) <= tolerance) {
       return {
@@ -407,7 +412,9 @@ export async function saveCrossCheckSignoff(
 
   const pulse = round2_(pulseAmount);
   const accounting = round2_(accountingAmount);
-  const variance = round2_(pulse - accounting);
+  const variance = cleanItemKey === "operating_profit_residual"
+    ? round2_(accounting - pulse)
+    : round2_(pulse - accounting);
   const nowIso = new Date().toISOString();
   const record = {
     client_id: clientId,
@@ -532,6 +539,30 @@ function flattenStatementRowMonths_(stmtRow, fyCount = 3) {
   return out;
 }
 
+function flattenCashflowRowMonths_(cfRow, fyCount = 3) {
+  if (!cfRow) return [];
+  const fbi = cfRow.fy_months_by_index;
+  if (Array.isArray(fbi) && fbi.length > 0) {
+    const out = [];
+    for (const fyArr of fbi) {
+      if (Array.isArray(fyArr)) {
+        for (let m = 0; m < 12; m++) out.push(fyArr[m]);
+      }
+    }
+    if (out.length > 0) return out;
+  } else if (fbi && typeof fbi === "object") {
+    const out = [];
+    let foundAny = false;
+    for (let fy = 1; fy <= Math.max(fyCount, 3); fy++) {
+      const fyArr = fbi[String(fy)];
+      if (Array.isArray(fyArr)) foundAny = true;
+      for (let m = 0; m < 12; m++) out.push(Array.isArray(fyArr) ? fyArr[m] : 0);
+    }
+    if (foundAny) return out;
+  }
+  return Array.isArray(cfRow.monthly_values) ? cfRow.monthly_values : [];
+}
+
 function detectPlSectionBucket_(rawSection) {
   const s = String(rawSection || "").trim().toLowerCase();
   if (!s) return "overheads";
@@ -578,6 +609,31 @@ function matchesCategorySet_(name, catSet) {
   return Boolean(nkCoa && catSet.norm.has(nkCoa));
 }
 
+function matchPulseExpenseDelivery_(label, pulseExpenseDeliveryMap) {
+  if (!pulseExpenseDeliveryMap) return null;
+  const rawLow = String(label || "").trim().toLowerCase();
+  if (!rawLow) return null;
+  if (!PROTOTYPE_KEYS.has(rawLow) && pulseExpenseDeliveryMap[rawLow]) {
+    return pulseExpenseDeliveryMap[rawLow];
+  }
+  const nkPlain = normalizePlCategoryKey(rawLow, { fromCoa: false });
+  if (nkPlain && !PROTOTYPE_KEYS.has(nkPlain) && pulseExpenseDeliveryMap[nkPlain]) {
+    return pulseExpenseDeliveryMap[nkPlain];
+  }
+  const nkCoa = normalizePlCategoryKey(rawLow, { fromCoa: true });
+  if (nkCoa && !PROTOTYPE_KEYS.has(nkCoa) && pulseExpenseDeliveryMap[nkCoa]) {
+    return pulseExpenseDeliveryMap[nkCoa];
+  }
+  return null;
+}
+
+function convertInvoiceAmountToHome_(rawAmt, ai, isQbTool = false) {
+  const rateRaw = parseFloat(ai?.currency_rate);
+  const rate = Number.isFinite(rateRaw) && rateRaw > 0 ? rateRaw : 1;
+  const amt = toNum_(rawAmt);
+  return round2_(isQbTool ? amt * rate : amt / rate);
+}
+
 /**
  * Parses `accounting_pl_lines` + headers into monthly buckets keyed by `YYYY-MM`.
  */
@@ -588,6 +644,8 @@ export function parseAccountingPlByYm({
   archivePlLines = [],
   archivePlHeaders = [],
   tki = {},
+  pulseExpenseDeliveryMap = null,
+  useGpNo = false,
 } = {}) {
   const accMap = tki?.accounting_category_mappings && typeof tki.accounting_category_mappings === "object"
     ? tki.accounting_category_mappings
@@ -627,6 +685,8 @@ export function parseAccountingPlByYm({
         reportedNetProfit: null,
         reportedOperatingProfit: null,
         unmappedAccounts: [],
+        reclassifiedCosOverheads: [],
+        incomeAccountsMap: createSafeMap_(),
         categoryAmounts: createSafeMap_(),
         staffAccountsMap: createSafeMap_(),
         hasPlData: false,
@@ -709,6 +769,7 @@ export function parseAccountingPlByYm({
       const secBucket = detectPlSectionBucket_(row?.section || currentSection);
 
       let bucket = null;
+      let pulseMatch = null;
       if (matchesCategorySet_(label, revSet)) bucket = "revenue";
       else if (matchesCategorySet_(label, corpTaxSet)) bucket = "corpTax";
       else if (matchesCategorySet_(label, depSet) || /\bdepreciation\b/i.test(label)) bucket = "depreciation";
@@ -718,16 +779,25 @@ export function parseAccountingPlByYm({
       } else if (matchesCategorySet_(label, contractorSet)) {
         bucket = isContrDirectCostsMode ? "staffContractors" : "contractorsAndPassthrough";
       } else if (matchesCategorySet_(label, passthroughSet)) bucket = "contractorsAndPassthrough";
-      else if (matchesCategorySet_(label, otherCosSet)) bucket = "otherCostOfSale";
       else if (matchesCategorySet_(label, nonOpIncSet)) bucket = "nonOpIncome";
       else if (matchesCategorySet_(label, nonOpExpSet)) bucket = "nonOpExpenses";
       else if (matchesCategorySet_(label, ignoreSet)) bucket = "ignored";
       else if (secBucket === "income") bucket = "unmapped_income";
-      else if (secBucket === "cos") bucket = "unmapped_cos";
       else if (secBucket === "other_income") bucket = "nonOpIncome";
       else if (secBucket === "other_expense") bucket = "nonOpExpenses";
       else if (secBucket === "tax") bucket = "corpTax";
-      else bucket = "overheads";
+      else {
+        pulseMatch = matchPulseExpenseDelivery_(label, pulseExpenseDeliveryMap);
+        if (pulseMatch) {
+          bucket = "pulse_delivery_split";
+        } else if (matchesCategorySet_(label, otherCosSet)) {
+          bucket = "otherCostOfSale";
+        } else if (secBucket === "cos") {
+          bucket = "unmapped_cos";
+        } else {
+          bucket = "overheads";
+        }
+      }
 
       for (let i = 0; i < colYms.length; i++) {
         const ym = colYms[i];
@@ -737,6 +807,34 @@ export function parseAccountingPlByYm({
         mRec.hasPlData = true;
         if (Math.abs(amt) < 0.0001) continue;
 
+        if (bucket === "pulse_delivery_split" && pulseMatch) {
+          const delPct = useGpNo ? 0 : Math.max(0, Math.min(1, toNum_(pulseMatch.deliveryPct)));
+          const cosPart = round2_(amt * delPct);
+          const ohPart = round2_(amt - cosPart);
+          if (cosPart !== 0) mRec.otherCostOfSale = round2_(mRec.otherCostOfSale + cosPart);
+          if (ohPart !== 0) mRec.overheads = round2_(mRec.overheads + ohPart);
+          if (Math.abs(ohPart) >= 0.005) {
+            const catK = normalizePlCategoryKey(label) || label.toLowerCase();
+            if (!PROTOTYPE_KEYS.has(catK)) {
+              if (!mRec.categoryAmounts[catK]) {
+                mRec.categoryAmounts[catK] = { name: label, bucket: "overheads", amount: 0 };
+              }
+              mRec.categoryAmounts[catK].amount = round2_(mRec.categoryAmounts[catK].amount + ohPart);
+            }
+          }
+          if ((secBucket === "cos" && delPct < 0.999) || (secBucket === "overheads" && delPct > 0.001)) {
+            mRec.reclassifiedCosOverheads.push({
+              accountName: label,
+              accountingSection: secBucket === "cos" ? "Cost of sales" : "Operating expenses",
+              pulseDeliveryPct: delPct,
+              amount: amt,
+              cosAmount: cosPart,
+              overheadAmount: ohPart,
+            });
+          }
+          continue;
+        }
+
         if (bucket === "unmapped_income") {
           mRec.revenue = round2_(mRec.revenue + amt);
           mRec.unmappedAccounts.push({ accountName: label, section: "Income", amount: amt });
@@ -745,6 +843,21 @@ export function parseAccountingPlByYm({
           mRec.unmappedAccounts.push({ accountName: label, section: "Cost of sales", amount: amt });
         } else {
           mRec[bucket] = round2_(mRec[bucket] + amt);
+        }
+
+        if (
+          bucket === "revenue" ||
+          bucket === "unmapped_income" ||
+          bucket === "nonOpIncome" ||
+          (bucket === "ignored" && secBucket === "income")
+        ) {
+          const incK = `${bucket}:${normalizePlCategoryKey(label) || label.toLowerCase()}`;
+          if (!PROTOTYPE_KEYS.has(incK)) {
+            if (!mRec.incomeAccountsMap[incK]) {
+              mRec.incomeAccountsMap[incK] = { accountName: label, bucket, amount: 0 };
+            }
+            mRec.incomeAccountsMap[incK].amount = round2_(mRec.incomeAccountsMap[incK].amount + amt);
+          }
         }
 
         if (bucket === "cosStaff" || bucket === "nonCosStaff" || bucket === "staffContractors") {
@@ -867,6 +980,7 @@ export async function evaluateClientAccountingCrossCheck(
     bankBalancesRes,
     vatActualsRes,
     vatSchedulesRes,
+    cashflowLinesRes,
     bsSnapshots,
     signoffs,
   ] = await Promise.all([
@@ -902,7 +1016,7 @@ export async function evaluateClientAccountingCrossCheck(
     fetchAllPages_(() =>
       sb
         .from("accounting_invoices")
-        .select("id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, record_kind")
+        .select("id, external_id, invoice_number, contact_name, issue_date, fully_paid_date, status, invoice_type, sub_total, tax_total, total, amount_due, currency_code, currency_rate, record_kind")
         .eq("client_id", ctx.clientId)
         .eq("record_kind", "invoice")
         .order("id", { ascending: true })
@@ -974,6 +1088,14 @@ export async function evaluateClientAccountingCrossCheck(
       .select("row_index, scheme, line_label, fy1_months, fy2_months, fy3_months, fy_months_by_index")
       .eq("client_id", ctx.clientId)
       .limit(100),
+    sb
+      .from("pulse_cashflow_lines")
+      .select("row_index, monthly_values, fy_months_by_index")
+      .eq("client_id", ctx.clientId)
+      .in("row_index", [24, 25, 26, 27])
+      .limit(20)
+      .then((r) => r)
+      .catch(() => ({ data: [] })),
     loadClientBalanceSheetSnapshots(ctx.clientId, { clientName: ctx.clientName, supabase: sb }).catch(() => []),
     loadClientCrossCheckSignoffs(ctx.clientId, { clientName: ctx.clientName, supabase: sb }).catch(() => []),
   ]);
@@ -995,6 +1117,45 @@ export async function evaluateClientAccountingCrossCheck(
   const vatRows = createSafeMap_();
   for (const r of vatSchedulesRes?.data || []) {
     vatRows[r.row_index] = flattenStatementRowMonths_(r, fyCount);
+  }
+  const cfRows = createSafeMap_();
+  for (const r of cashflowLinesRes?.data || []) {
+    cfRows[r.row_index] = flattenCashflowRowMonths_(r, fyCount);
+  }
+
+  const useGpNo = String(safeTki?.use_gross_profit_method || "").trim().toLowerCase() === "no";
+  const isIncomeMode = String(safeTki?.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
+  const isContrDirectCostsMode = String(safeTki?.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
+  const isAccrualVat = String(safeTki?.vat_payment_scheme || "Accrual").trim().toLowerCase() !== "cash";
+  const vatRate = toNum_(safeTki?.vat_rate ?? 0.2);
+
+  const accMapTki = safeTki?.accounting_category_mappings && typeof safeTki.accounting_category_mappings === "object"
+    ? safeTki.accounting_category_mappings
+    : {};
+  const depSetTki = buildCategorySet_(accMapTki.depreciation || []);
+  const otherCosSetTki = buildCategorySet_(accMapTki.otherCostOfSale || []);
+  const contractorSetTki = buildCategorySet_(safeTki?.contractor_categories || []);
+  const passthroughSetTki = buildCategorySet_(safeTki?.passthrough_categories || []);
+  const isDepreciationLabel_ = (name) => {
+    const s = String(name || "").trim();
+    if (!s) return false;
+    return matchesCategorySet_(s, depSetTki) || /\bdepreciation\b/i.test(s);
+  };
+
+  // Pre-build Pulse Outgoings expense delivery_% lookup so accounting CoS vs Overhead splits align automatically
+  const pulseExpenseDeliveryMap = createSafeMap_();
+  for (const item of outgoingItemsRes?.data || []) {
+    const sec = String(item.section || "").trim().toLowerCase();
+    if (item.is_system_row || (sec !== "expense" && sec !== "expenses")) continue;
+    if (isDepreciationLabel_(item.name)) continue;
+    const delPct = useGpNo ? 0 : Math.max(0, Math.min(1, toNum_(item.delivery_pct)));
+    const entry = { name: String(item.name || "").trim(), deliveryPct: delPct };
+    const rawLow = entry.name.toLowerCase();
+    const nkPlain = normalizePlCategoryKey(entry.name, { fromCoa: false });
+    const nkCoa = normalizePlCategoryKey(entry.name, { fromCoa: true });
+    for (const k of [rawLow, nkPlain, nkCoa]) {
+      if (k && !PROTOTYPE_KEYS.has(k)) pulseExpenseDeliveryMap[k] = entry;
+    }
   }
 
   // Determine closed (`Actual`) historical months from Performance R2
@@ -1047,7 +1208,7 @@ export async function evaluateClientAccountingCrossCheck(
     } catch {}
   }
 
-  // Accounting P&L parsed by YYYY-MM
+  // Accounting P&L parsed by YYYY-MM (aligned to Pulse expense delivery_pct)
   const acctPlByYm = parseAccountingPlByYm({
     plLines,
     plHeaders: connCfg?.pl_headers || [],
@@ -1055,6 +1216,8 @@ export async function evaluateClientAccountingCrossCheck(
     archivePlLines,
     archivePlHeaders,
     tki: safeTki,
+    pulseExpenseDeliveryMap,
+    useGpNo,
   });
 
   // Latest P&L and BS timestamps
@@ -1192,31 +1355,14 @@ export async function evaluateClientAccountingCrossCheck(
     if (ym && !PROTOTYPE_KEYS.has(ym)) calIdxByYm[ym] = m;
   }
 
-  const useGpNo = String(safeTki?.use_gross_profit_method || "").trim().toLowerCase() === "no";
-  const isIncomeMode = String(safeTki?.revenue_or_income_mode || "Revenue").trim().toLowerCase() === "income";
-  const isContrDirectCostsMode = String(safeTki?.direct_costs_mode || "Contractors").trim().toLowerCase() === "contractors";
-  const isAccrualVat = String(safeTki?.vat_payment_scheme || "Accrual").trim().toLowerCase() !== "cash";
-  const vatRate = toNum_(safeTki?.vat_rate ?? 0.2);
-
-  const accMapTki = safeTki?.accounting_category_mappings && typeof safeTki.accounting_category_mappings === "object"
-    ? safeTki.accounting_category_mappings
-    : {};
-  const depSetTki = buildCategorySet_(accMapTki.depreciation || []);
-  const otherCosSetTki = buildCategorySet_(accMapTki.otherCostOfSale || []);
-  const contractorSetTki = buildCategorySet_(safeTki?.contractor_categories || []);
-  const passthroughSetTki = buildCategorySet_(safeTki?.passthrough_categories || []);
-  const isDepreciationLabel_ = (name) => {
-    const s = String(name || "").trim();
-    if (!s) return false;
-    return matchesCategorySet_(s, depSetTki) || /\bdepreciation\b/i.test(s);
-  };
-
   const outgDivByYm = createSafeMap_();
   const outgDivInLieuByYm = createSafeMap_();
   const outgContractorsByYm = createSafeMap_();
   const outgMakingUpCosByYm = createSafeMap_();
   const outgDepCosByYm = createSafeMap_();
   const outgDepOhByYm = createSafeMap_();
+  const outgNonOpIncomeByYm = createSafeMap_();
+  const outgNonOpExpenseByYm = createSafeMap_();
   const outgExpByYmCat = createSafeMap_();
   const outgExpDelPctByNormCat = createSafeMap_();
 
@@ -1227,7 +1373,9 @@ export async function evaluateClientAccountingCrossCheck(
     const isDividendRow = !item.is_system_row && (sec === "dividend" || sec === "dividends");
     const isContractorRow = !item.is_system_row && (sec === "contractor" || sec === "contractors");
     const isExpenseRow = !item.is_system_row && (sec === "expense" || sec === "expenses");
-    if (!isMakingUpCosRow && !isDividendRow && !isContractorRow && !isExpenseRow) continue;
+    const isNonOpIncomeRow = !item.is_system_row && sec === "non_op_income";
+    const isNonOpExpenseRow = !item.is_system_row && sec === "non_op_expense";
+    if (!isMakingUpCosRow && !isDividendRow && !isContractorRow && !isExpenseRow && !isNonOpIncomeRow && !isNonOpExpenseRow) continue;
 
     if (isExpenseRow && !isDepreciationLabel_(item.name)) {
       const expNk = normalizePlCategoryKey(item.name) || String(item.name || "").toLowerCase();
@@ -1256,6 +1404,10 @@ export async function evaluateClientAccountingCrossCheck(
         outgContractorsByYm[ym] = round2_((outgContractorsByYm[ym] || 0) + amt);
       } else if (isMakingUpCosRow) {
         outgMakingUpCosByYm[ym] = round2_((outgMakingUpCosByYm[ym] || 0) + amt);
+      } else if (isNonOpIncomeRow) {
+        outgNonOpIncomeByYm[ym] = round2_((outgNonOpIncomeByYm[ym] || 0) + amt);
+      } else if (isNonOpExpenseRow) {
+        outgNonOpExpenseByYm[ym] = round2_((outgNonOpExpenseByYm[ym] || 0) + amt);
       } else if (isExpenseRow) {
         const nk = normalizePlCategoryKey(item.name) || String(item.name || "").toLowerCase();
         const delPct = useGpNo ? 0 : Math.max(0, Math.min(1, toNum_(item.delivery_pct)));
@@ -1265,9 +1417,12 @@ export async function evaluateClientAccountingCrossCheck(
           outgDepCosByYm[ym] = round2_((outgDepCosByYm[ym] || 0) + depCosPart);
           outgDepOhByYm[ym] = round2_((outgDepOhByYm[ym] || 0) + depOhPart);
         } else if (!PROTOTYPE_KEYS.has(nk) && nk) {
-          if (!outgExpByYmCat[ym]) outgExpByYmCat[ym] = createSafeMap_();
-          if (!outgExpByYmCat[ym][nk]) outgExpByYmCat[ym][nk] = { name: item.name, amount: 0 };
-          outgExpByYmCat[ym][nk].amount = round2_(outgExpByYmCat[ym][nk].amount + amt);
+          const ohPart = round2_(amt * (1 - delPct));
+          if (Math.abs(ohPart) >= 0.005) {
+            if (!outgExpByYmCat[ym]) outgExpByYmCat[ym] = createSafeMap_();
+            if (!outgExpByYmCat[ym][nk]) outgExpByYmCat[ym][nk] = { name: item.name, amount: 0 };
+            outgExpByYmCat[ym][nk].amount = round2_(outgExpByYmCat[ym][nk].amount + ohPart);
+          }
         }
       }
     }
@@ -1323,6 +1478,9 @@ export async function evaluateClientAccountingCrossCheck(
       vatActualByYm[va.period_ym] = va;
     }
   }
+
+  const accountingTool = String(safeTki?.accounting_tool || "None").trim();
+  const isQbTool = /^(quickbooks|qb|qbo)$/i.test(accountingTool);
 
   const monthsOut = [];
   const drilldownsByYm = createSafeMap_();
@@ -1421,26 +1579,34 @@ export async function evaluateClientAccountingCrossCheck(
     const pulsePayrollStaff = round2_(pulseTotalStaffRaw - pulseDivsInPl - pulseContractorsTotal - pulseMakingUpCos);
     const pulseOhExpExclDep = round2_(pulseOhExp - pulseDepOh);
 
-    // 2. Pulse Invoiced Revenue in month
+    // 2. Pulse Invoiced Revenue in month (FX-converted to home currency)
     const monthPulseInvs = pulseInvsByYm[ym] || [];
     const pulseInvoicedNet = round2_(monthPulseInvs.reduce((s, inv) => s + inv.netAmount, 0));
     const acctInvsMonth = acctInvsByYm[ym] || [];
     const acctInvsSubTotal = round2_(
       acctInvsMonth.reduce((s, ai) => {
         const sign = String(ai.invoice_type || "").toUpperCase() === "ACCRECCREDIT" ? -1 : 1;
-        return s + sign * toNum_(ai.sub_total);
+        return s + sign * convertInvoiceAmountToHome_(ai.sub_total, ai, isQbTool);
       }, 0)
     );
 
+    // Per-month non-operating staff reclassification (e.g. one-off director lump-sum pension)
+    const staffNonOpReclass = hasPl ? getSignoff(ym, "pnl_line", STAFF_NON_OP_RECLASS_ITEM_KEY) : null;
+    const staffReclassAmt = staffNonOpReclass ? round2_(Math.max(0, toNum_(staffNonOpReclass.signed_off_accounting_amount))) : 0;
+
     const acctPlRevenue = hasPl ? round2_(pl.revenue) : 0;
-    const acctPayrollStaff = hasPl ? round2_(pl.cosStaff + pl.nonCosStaff) : 0;
+    const acctPayrollStaffRaw = hasPl ? round2_(pl.cosStaff + pl.nonCosStaff) : 0;
+    const acctPayrollStaff = round2_(acctPayrollStaffRaw - staffReclassAmt);
     const acctStaffContractors = hasPl ? round2_(pl.staffContractors || 0) : 0;
     const acctPlStaffTotal = round2_(acctPayrollStaff + acctStaffContractors);
     const acctPlDirectCosts = hasPl ? round2_(pl.contractorsAndPassthrough + pl.otherCostOfSale) : 0;
     const acctPlOverheads = hasPl ? round2_(pl.overheads) : 0;
     const acctPlDepreciation = hasPl ? round2_(pl.depreciation) : 0;
     const acctPlCorpTax = hasPl ? round2_(pl.corpTax) : 0;
-    const acctPlNonOpNet = hasPl ? round2_(pl.nonOpIncome - pl.nonOpExpenses) : 0;
+    const acctPlNonOpIncome = hasPl ? round2_(pl.nonOpIncome) : 0;
+    const acctPlNonOpExpensesRaw = hasPl ? round2_(pl.nonOpExpenses) : 0;
+    const acctPlNonOpExpenses = round2_(acctPlNonOpExpensesRaw + staffReclassAmt);
+    const acctPlNonOpNet = round2_(acctPlNonOpIncome - acctPlNonOpExpenses);
     const reconAdjTotal = round2_(plAdjByYm[ym]?.total || 0);
     const cosAdjTotal = round2_(plAdjByYm[ym]?.cosTotal || 0);
     const ohAdjTotal = round2_(plAdjByYm[ym]?.overheadsTotal || 0);
@@ -1572,6 +1738,7 @@ export async function evaluateClientAccountingCrossCheck(
         ? classifyCrossCheckCell({
             pulseAmount: pulseOpProfit,
             accountingAmount: expectedPulseOpProfit,
+            invertVariance: true,
             signoff: getSignoff(ym, "profit_bridge", "operating_profit_residual"),
           })
         : { status: "missing", pulseAmount: pulseOpProfit, accountingAmount: null, variance: null },
@@ -1633,18 +1800,19 @@ export async function evaluateClientAccountingCrossCheck(
     const pulseBankTotal = hasPulseBank ? round2_(pulseBankRec.total_balance) : null;
     const pulseDividends = round2_(outgDivByYm[ym] || 0);
 
-    // Compute AR as of month_end from accounting_invoices linked/matching Pulse
+    // Compute AR as of month_end from accounting_invoices linked/matching Pulse (FX-converted)
     const monthEndIso = lastDayOfYm_(ym);
     let pulseArEstimated = 0;
     for (const ai of acctInvoices || []) {
       const st = String(ai.status || "").trim().toUpperCase();
       if (st === "DRAFT" || st === "DELETED" || st === "VOIDED" || st === "SUBMITTED") continue;
-      if (String(ai.invoice_type || "").toUpperCase() === "ACCRECCREDIT") continue;
       const issIso = parseToIsoDate_(ai.issue_date);
       if (!issIso || issIso > monthEndIso) continue;
       const paidIso = parseToIsoDate_(ai.fully_paid_date);
       if (!paidIso || paidIso > monthEndIso) {
-        pulseArEstimated = round2_(pulseArEstimated + (toNum_(ai.amount_due) > 0 && !paidIso ? toNum_(ai.amount_due) : toNum_(ai.total)));
+        const sign = String(ai.invoice_type || "").toUpperCase() === "ACCRECCREDIT" ? -1 : 1;
+        const rawOutstanding = toNum_(ai.amount_due) > 0 && !paidIso ? ai.amount_due : ai.total;
+        pulseArEstimated = round2_(pulseArEstimated + sign * convertInvoiceAmountToHome_(rawOutstanding, ai, isQbTool));
       }
     }
 
@@ -1665,11 +1833,20 @@ export async function evaluateClientAccountingCrossCheck(
             variance: null,
           };
 
-      cells.dividends_and_drawings = classifyCrossCheckCell({
-        pulseAmount: pulseDividends,
-        accountingAmount: round2_(bs.dividends_period_movement),
-        signoff: getSignoff(ym, "balance_sheet", "dividends_and_drawings"),
-      });
+      const acctDivMov = round2_(bs.dividends_period_movement);
+      const acctDlaMov = round2_(bs.dla_period_movement);
+      const acctCombinedDrawings = round2_(acctDivMov + acctDlaMov);
+      cells.dividends_and_drawings = {
+        ...classifyCrossCheckCell({
+          pulseAmount: pulseDividends,
+          accountingAmount: acctDivMov,
+          isTimingExpected: true,
+          signoff: getSignoff(ym, "balance_sheet", "dividends_and_drawings"),
+        }),
+        accountingDlaMovement: acctDlaMov,
+        accountingCombinedDrawings: acctCombinedDrawings,
+        combinedVariance: round2_(pulseDividends - acctCombinedDrawings),
+      };
 
       cells.trade_debtors_ar =
         bs.ar_total !== null && bs.ar_total !== undefined
@@ -1697,6 +1874,13 @@ export async function evaluateClientAccountingCrossCheck(
       cells.vat_position = { status: "missing_bs", pulseAmount: vatScheduleNet, accountingAmount: null, variance: null };
     }
 
+    const cfNonOpInc = !isYear0 && (cfRows[24] || cfRows[25])
+      ? round2_(toNum_(cfRows[24]?.[calIdx]) + toNum_(cfRows[25]?.[calIdx]))
+      : round2_(outgNonOpIncomeByYm[ym] || 0);
+    const cfNonOpExp = !isYear0 && (cfRows[26] || cfRows[27])
+      ? round2_(-(toNum_(cfRows[26]?.[calIdx]) + toNum_(cfRows[27]?.[calIdx])))
+      : round2_(outgNonOpExpenseByYm[ym] || 0);
+
     // 5. Handled differently by design (informational footer)
     const handledDifferently = {
       corpTax: {
@@ -1708,8 +1892,17 @@ export async function evaluateClientAccountingCrossCheck(
         pulseAmount: pulseDepreciation,
         accountingPl: acctPlDepreciation,
       },
+      nonOperatingIncome: {
+        pulseCashflow: cfNonOpInc,
+        accountingPl: acctPlNonOpIncome,
+      },
+      nonOperatingExpenses: {
+        pulseCashflow: cfNonOpExp,
+        accountingPl: acctPlNonOpExpenses,
+        reclassifiedFromStaff: staffReclassAmt,
+      },
       nonOperatingNet: {
-        pulseAmount: 0,
+        pulseAmount: round2_(cfNonOpInc - cfNonOpExp),
         accountingPl: acctPlNonOpNet,
       },
       dlaMovement: {
@@ -1719,6 +1912,10 @@ export async function evaluateClientAccountingCrossCheck(
     };
 
     const nonInvoicePlRevDiff = round2_(acctPlRevenue - acctInvsSubTotal);
+    const pulseVsAcctInvoicesDiff = round2_(pulseInvoicedNet - acctInvsSubTotal);
+    const plIncomeAccounts = Object.values(pl?.incomeAccountsMap || {}).sort(
+      (a, b) => Math.abs(b.amount) - Math.abs(a.amount)
+    );
 
     drilldownsByYm[ym] = {
       ym,
@@ -1729,8 +1926,10 @@ export async function evaluateClientAccountingCrossCheck(
       invoicedRevenueDetail: {
         pulseInvoicedNet,
         accountingInvoicesNet: acctInvsSubTotal,
+        pulseVsAcctInvoicesDiff,
         accountingPlRevenue: acctPlRevenue,
         nonInvoicePlRevenue: nonInvoicePlRevDiff,
+        plIncomeAccounts,
         pulseInvoiceCount: monthPulseInvs.length,
         accountingInvoiceCount: acctInvsMonth.length,
         pulseInvoices: monthPulseInvs.slice(0, 50).map((i) => ({
@@ -1742,6 +1941,7 @@ export async function evaluateClientAccountingCrossCheck(
         })),
       },
       overheadCategoryRows,
+      reclassifiedCosOverheads: pl?.reclassifiedCosOverheads || [],
       reconAdjustments: plAdjByYm[ym]?.items || [],
       reconAdjustmentsSummary: {
         total: reconAdjTotal,
@@ -1757,10 +1957,20 @@ export async function evaluateClientAccountingCrossCheck(
         pulseContractorsTotal,
         pulseDivsInPl,
         pulseMakingUpCos,
+        accountingPayrollStaffRaw: acctPayrollStaffRaw,
         accountingPayrollStaff: acctPayrollStaff,
         accountingContractors: acctStaffContractors,
         accountingTotalStaff: acctPlStaffTotal,
         accountingStaffAccounts: Object.values(pl?.staffAccountsMap || {}),
+        staffNonOpReclassification: staffNonOpReclass
+          ? {
+              amount: staffReclassAmt,
+              label: staffNonOpReclass.reason_tag || "Director lump-sum pension (non-operating)",
+              note: staffNonOpReclass.note_text || "",
+              savedBy: staffNonOpReclass.signed_off_by || "",
+              savedAt: staffNonOpReclass.signed_off_at || "",
+            }
+          : null,
       },
       pulseStructuralDetail: {
         dividendsInLieuOfSalary: pulseDivsInPl,
@@ -1779,6 +1989,12 @@ export async function evaluateClientAccountingCrossCheck(
         pulseDividends,
         accountingDividendsMovement: bs ? round2_(bs.dividends_period_movement) : null,
         accountingDlaMovement: bs ? round2_(bs.dla_period_movement) : null,
+        accountingCombinedDrawings: bs
+          ? round2_(toNum_(bs.dividends_period_movement) + toNum_(bs.dla_period_movement))
+          : null,
+        combinedVariance: bs
+          ? round2_(pulseDividends - (toNum_(bs.dividends_period_movement) + toNum_(bs.dla_period_movement)))
+          : null,
         accountingDlaBalance: bs?.dla_balance !== null && bs?.dla_balance !== undefined ? round2_(bs.dla_balance) : null,
         equityAccounts: Array.isArray(bs?.equity_accounts_json) ? bs.equity_accounts_json : [],
         likelyDlaCoded:
@@ -1901,6 +2117,8 @@ export async function evaluateClientAccountingCrossCheck(
     acctPlRevenue: 0,
     pulseDividends: 0,
     acctDividends: 0,
+    acctDlaMovement: 0,
+    acctCombinedDrawings: 0,
   };
   let alignedCount = 0;
   let signedOffCount = 0;
@@ -1922,7 +2140,7 @@ export async function evaluateClientAccountingCrossCheck(
     if (m.hasPl) {
       totals.pulseOpProfit = round2_(totals.pulseOpProfit + toNum_(m.cells.actual_pulse_op_profit?.pulseAmount));
       totals.expectedPulseOpProfit = round2_(totals.expectedPulseOpProfit + toNum_(m.cells.expected_pulse_op_profit?.pulseAmount));
-      totals.operatingProfitResidual = round2_(totals.pulseOpProfit - totals.expectedPulseOpProfit);
+      totals.operatingProfitResidual = round2_(totals.expectedPulseOpProfit - totals.pulseOpProfit);
       totals.pulseInvoicedNet = round2_(totals.pulseInvoicedNet + toNum_(m.cells.invoiced_vs_acct_revenue?.pulseAmount));
       totals.acctPlRevenue = round2_(totals.acctPlRevenue + toNum_(m.cells.invoiced_vs_acct_revenue?.accountingAmount));
       totals.invoicedVsAcctRevenue = round2_(totals.pulseInvoicedNet - totals.acctPlRevenue);
@@ -1934,6 +2152,8 @@ export async function evaluateClientAccountingCrossCheck(
     if (m.hasBs) {
       totals.pulseDividends = round2_(totals.pulseDividends + toNum_(m.cells.dividends_and_drawings?.pulseAmount));
       totals.acctDividends = round2_(totals.acctDividends + toNum_(m.cells.dividends_and_drawings?.accountingAmount));
+      totals.acctDlaMovement = round2_(totals.acctDlaMovement + toNum_(m.cells.dividends_and_drawings?.accountingDlaMovement));
+      totals.acctCombinedDrawings = round2_(totals.acctDividends + totals.acctDlaMovement);
     }
 
     for (const k of auditCellKeys) {
@@ -1966,7 +2186,78 @@ export async function evaluateClientAccountingCrossCheck(
     }
   }
 
-  const accountingTool = String(safeTki?.accounting_tool || "None").trim();
+  // 8. FY Calendar Boundaries & Comparison Period Summaries (Current FY, Last 12m, All closed)
+  const fyStartMonth = fy1StartYm && /^\d{4}-\d{2}$/.test(fy1StartYm) ? Number(fy1StartYm.slice(5, 7)) : 4;
+  let currentFyStartYm = "";
+  let priorFyStartYm = "";
+  let priorFyEndYm = "";
+  let last12StartYm = "";
+  if (latestClosedYm && /^\d{4}-\d{2}$/.test(latestClosedYm)) {
+    const [ly, lm] = latestClosedYm.split("-").map(Number);
+    const fyStartYr = lm >= fyStartMonth ? ly : ly - 1;
+    currentFyStartYm = `${fyStartYr}-${String(fyStartMonth).padStart(2, "0")}`;
+    priorFyStartYm = `${fyStartYr - 1}-${String(fyStartMonth).padStart(2, "0")}`;
+    const priorEndDt = new Date(Date.UTC(fyStartYr, fyStartMonth - 2, 1));
+    priorFyEndYm = `${priorEndDt.getUTCFullYear()}-${String(priorEndDt.getUTCMonth() + 1).padStart(2, "0")}`;
+    const last12Dt = new Date(Date.UTC(ly, lm - 12, 1));
+    last12StartYm = `${last12Dt.getUTCFullYear()}-${String(last12Dt.getUTCMonth() + 1).padStart(2, "0")}`;
+  }
+  const fyCalendarMeta = {
+    fyStartMonth,
+    currentFyStartYm,
+    priorFyStartYm,
+    priorFyEndYm,
+    last12StartYm,
+    latestClosedYm,
+  };
+
+  const buildPeriodSummary = (subset, cumSignoffKey = "") => {
+    const list = Array.isArray(subset) ? subset : [];
+    const plList = list.filter((m) => m.hasPl);
+    const bsList = list.filter((m) => m.hasBs);
+    const pDiv = round2_(bsList.reduce((s, m) => s + toNum_(m.cells.dividends_and_drawings?.pulseAmount), 0));
+    const aDiv = round2_(bsList.reduce((s, m) => s + toNum_(m.cells.dividends_and_drawings?.accountingAmount), 0));
+    const aDla = round2_(bsList.reduce((s, m) => s + toNum_(m.cells.dividends_and_drawings?.accountingDlaMovement), 0));
+    const aComb = round2_(aDiv + aDla);
+    const divVar = round2_(pDiv - aDiv);
+    const combVar = round2_(pDiv - aComb);
+    const divAligned = bsList.length === 0 || Math.abs(divVar) <= CROSS_CHECK_TOLERANCE || Math.abs(combVar) <= CROSS_CHECK_TOLERANCE;
+    const cumSignoff = cumSignoffKey ? getSignoff(cumSignoffKey, "balance_sheet", "dividends_and_drawings") : null;
+    let divStatus = bsList.length === 0 ? "missing_bs" : (divAligned ? "aligned" : "unexplained_variance");
+    if (!divAligned && cumSignoff) {
+      const targetVar = Math.abs(combVar) < Math.abs(divVar) ? combVar : divVar;
+      const priorVar = toNum_(cumSignoff.signed_off_variance);
+      divStatus = Math.abs(targetVar - priorVar) <= CROSS_CHECK_TOLERANCE ? "signed_off" : "drifted_since_signoff";
+    }
+    return {
+      monthsCount: list.length,
+      plCount: plList.length,
+      bsCount: bsList.length,
+      startYm: list[0]?.ym || "",
+      endYm: list[list.length - 1]?.ym || "",
+      dividends: {
+        pulseDividends: pDiv,
+        acctDividends: aDiv,
+        acctDlaMovement: aDla,
+        acctCombinedDrawings: aComb,
+        variance: divVar,
+        combinedVariance: combVar,
+        matchedViaDla: bsList.length > 0 && Math.abs(divVar) > CROSS_CHECK_TOLERANCE && Math.abs(combVar) <= CROSS_CHECK_TOLERANCE,
+        status: divStatus,
+        signoff: cumSignoff,
+      },
+    };
+  };
+
+  const periodSummaries = {
+    currentFy: buildPeriodSummary(currentFyStartYm ? monthsOut.filter((m) => m.ym >= currentFyStartYm && m.ym <= latestClosedYm) : []),
+    last12m: buildPeriodSummary(
+      last12StartYm ? monthsOut.filter((m) => m.ym >= last12StartYm && m.ym <= latestClosedYm) : [],
+      "CUMULATIVE_12M"
+    ),
+    allClosed: buildPeriodSummary(monthsOut),
+  };
+
   const hasSupportedTool = /^(xero|quickbooks|qb|qbo)$/i.test(accountingTool);
 
   let overallStatus = "aligned";
@@ -1983,6 +2274,8 @@ export async function evaluateClientAccountingCrossCheck(
     tolerance: CROSS_CHECK_TOLERANCE,
     includeYear0,
     latestClosedYm,
+    fyCalendarMeta,
+    periodSummaries,
     plLastSyncedAt,
     bsLastPulledAt,
     months: monthsOut,

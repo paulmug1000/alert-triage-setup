@@ -16,6 +16,7 @@ const {
   saveCrossCheckSignoff,
   clearCrossCheckSignoff,
   CROSS_CHECK_TOLERANCE,
+  STAFF_NON_OP_RECLASS_ITEM_KEY,
 } = await import("../../services/accountingCrossCheckService.js");
 const { checkAccountingCrossCheckDrift_ } = await import("../../services/proactiveChecks.js");
 const { ADMIN_ONLY_ALERT_TYPES, ADMIN_ONLY_PROACTIVE_TYPES } = await import("../../utils/helpers.js");
@@ -613,7 +614,7 @@ test("Cat70.3: Manual revenue journal (> £1.00) triggers invoiced_vs_acct_reven
   assert.equal(may.cells.invoiced_vs_acct_revenue.status, "unexplained_variance");
   assert.equal(may.cells.invoiced_vs_acct_revenue.variance, -500);
   assert.equal(may.cells.operating_profit_residual.status, "unexplained_variance");
-  assert.equal(may.cells.operating_profit_residual.variance, -500);
+  assert.equal(may.cells.operating_profit_residual.variance, 500);
   assert.equal(res.drilldownsByYm["2026-05"].invoicedRevenueDetail.nonInvoicePlRevenue, 500);
 
   const alerts = await checkAccountingCrossCheckDrift_(f.clientId, f.clientName);
@@ -1116,4 +1117,188 @@ test("Cat70.7: Completed-jobs lifetime audit excludes pre-FY1 jobs and classifie
   assert.equal(gapIssue.status, "unexplained_variance");
   assert.equal(gapIssue.variance, 8000);
   assert.equal(resWithGap.summary.status, "needs_attention");
+});
+
+test("Cat70.8: Delivery_% alignment, FX invoice conversion, non-op director pension reclass, and cumulative/DLA dividends", async () => {
+  clearAllCaches();
+  const f = buildPhasedCrossCheckFixture({
+    fyStartDate: "2026-04-01",
+    divPulseOct: 4000,
+    divBsOct: 0, // Lump-sum dividends declared later; May draws £4k via DLA!
+  });
+
+  // 1. Add unmapped Xero CoS account `Private Healthcare` (£900) where Pulse Outgoings has delivery_pct = 0
+  //    AND Xero Operating Expense `Shared Tool` (£400) where Pulse Outgoings has delivery_pct = 0.5
+  f.tables.accounting_pl_lines.push(
+    {
+      id: makeSyntheticUuid(70801),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      source_tab: "PLFromApp",
+      sheet_row_num: 10,
+      row_kind: "section",
+      section: "Less Cost of Sales",
+      account_name: "Less Cost of Sales",
+      monthly_amounts: [],
+      raw_row: ["Less Cost of Sales"],
+      synced_at: "2026-12-01T10:00:00Z",
+    },
+    {
+      id: makeSyntheticUuid(70802),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      source_tab: "PLFromApp",
+      sheet_row_num: 11,
+      row_kind: "account",
+      section: "Less Cost of Sales",
+      account_name: "Private Healthcare",
+      monthly_amounts: [900, 0, 0],
+      raw_row: ["Private Healthcare", 900, 0, 0],
+      synced_at: "2026-12-01T10:00:00Z",
+    },
+    {
+      id: makeSyntheticUuid(70803),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      source_tab: "PLFromApp",
+      sheet_row_num: 12,
+      row_kind: "account",
+      section: "Less Operating Expenses",
+      account_name: "Shared Tool",
+      monthly_amounts: [400, 0, 0],
+      raw_row: ["Shared Tool", 400, 0, 0],
+      synced_at: "2026-12-01T10:00:00Z",
+    },
+    // One-off £40,000 director pension in `Pensions Costs` (May 2026)
+    {
+      id: makeSyntheticUuid(70804),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      source_tab: "PLFromApp",
+      sheet_row_num: 13,
+      row_kind: "account",
+      section: "Less Operating Expenses",
+      account_name: "Pensions Costs",
+      monthly_amounts: [40000, 0, 0],
+      raw_row: ["Pensions Costs", 40000, 0, 0],
+      synced_at: "2026-12-01T10:00:00Z",
+    }
+  );
+  f.tables.tenant_key_info[0].accounting_category_mappings.nonCosStaffCosts.push("Pensions Costs");
+
+  // Matching Pulse Outgoings rows in May 2026 (idx 1 => colIdx 7):
+  //   Private Healthcare: £900 at delivery_pct = 0 => £900 OH
+  //   Shared Tool: £400 at delivery_pct = 0.5 => £200 CoS direct + £200 OH
+  // Update perfR30 (CoS direct +£200), perfR41 (OH +£1,100), perfR47 (-£1,300) in May 2026
+  f.tables.pulse_outgoing_items.push(
+    {
+      id: makeSyntheticUuid(70811),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      section: "expense",
+      name: "Private Healthcare",
+      delivery_pct: 0,
+      is_system_row: false,
+      monthly_amounts: { "7": 900 },
+      monthly_ym_amounts: {},
+    },
+    {
+      id: makeSyntheticUuid(70812),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      section: "expense",
+      name: "Shared Tool",
+      delivery_pct: 0.5,
+      is_system_row: false,
+      monthly_amounts: { "7": 400 },
+      monthly_ym_amounts: {},
+    }
+  );
+  const bumpStmt = (type, rowIdx, mIdx, delta) => {
+    const r = f.tables.pulse_financial_statements.find((x) => x.statement_type === type && x.row_index === rowIdx);
+    r.fy1_months[mIdx] = (Number(r.fy1_months[mIdx]) || 0) + delta;
+    r.fy_months_by_index[0][mIdx] = r.fy1_months[mIdx];
+  };
+  bumpStmt("performance", 30, 1, 200);
+  bumpStmt("performance", 41, 1, 1100);
+  bumpStmt("performance", 47, 1, -1300);
+  bumpStmt("dashboard", 30, 1, -1300);
+
+  // 2. Replace INV-1001 in accounting_invoices with an equivalent USD invoice (sub_total = 15000 USD / 1.25 = £12,000, total = 18000 USD / 1.25 = £14,400)
+  f.tables.accounting_invoices[0].currency_code = "USD";
+  f.tables.accounting_invoices[0].currency_rate = 1.25;
+  f.tables.accounting_invoices[0].sub_total = 15000;
+  f.tables.accounting_invoices[0].total = 18000;
+
+  // 3. Draw £4,000 via DLA in May 2026 so Equity Divs = £0, DLA = £4,000 => Combined = £4,000
+  f.tables.accounting_balance_sheet_snapshots[0].dla_period_movement = 4000;
+
+  // 4. Add Pulse Cashflow non-op expense (£40,000 outflow => stored negative as -40000 on R26 in May 2026)
+  const cfMv = new Array(36).fill(0);
+  cfMv[1] = -40000;
+  f.tables.pulse_cashflow_lines = [
+    {
+      id: makeSyntheticUuid(70820),
+      client_id: f.clientId,
+      client_name: f.clientName,
+      row_index: 26,
+      section: "primary",
+      line_label: "Non-operating expenses",
+      monthly_values: cfMv,
+      fy_months_by_index: { "1": cfMv.slice(0, 12), "2": cfMv.slice(12, 24), "3": cfMv.slice(24, 36) },
+      raw_row: [],
+    },
+  ];
+
+  // 5. Reclassify £40,000 Pensions Costs to non-operating for May 2026
+  f.tables.pulse_cross_check_signoffs.push({
+    id: makeSyntheticUuid(70821),
+    client_id: f.clientId,
+    client_name: f.clientName,
+    period_ym: "2026-05",
+    check_domain: "pnl_line",
+    item_key: STAFF_NON_OP_RECLASS_ITEM_KEY,
+    signed_off_pulse_amount: 0,
+    signed_off_accounting_amount: 40000,
+    signed_off_variance: -40000,
+    reason_tag: "Director pension contribution",
+    note_text: "One-off SIPP contribution",
+    signed_off_by: "admin@gothrive.uk",
+    signed_off_at: "2026-12-11T12:00:00Z",
+  });
+
+  resetOfflineHarness({ supabaseSeed: f.tables, supabaseOptions: { strictSchema: true } });
+
+  const res = await evaluateClientAccountingCrossCheck(
+    { clientId: f.clientId, clientName: f.clientName },
+    { includeYear0: false, nowDate: new Date("2026-12-11T10:00:00Z") }
+  );
+
+  const may = res.months[0];
+  const mayDrill = res.drilldownsByYm["2026-05"];
+  // Unmapped accounts == 0 because Private Healthcare matched Pulse Outgoings delivery_pct (0%)
+  assert.equal(may.cells.unmapped_accounts.count, 0);
+  assert.equal(mayDrill.reclassifiedCosOverheads.length, 2);
+  // FX conversion: 15,000 USD / 1.25 == £12,000, 18,000 USD / 1.25 == £14,400 AR
+  assert.equal(mayDrill.invoicedRevenueDetail.accountingInvoicesNet, 12000);
+  assert.equal(may.cells.trade_debtors_ar.variance, 0);
+  // Reclassification moved £40k out of staff_costs into non-op expenses -> staff_costs & op_profit_residual == £0.00!
+  assert.equal(may.cells.staff_costs.accountingAmount, 1500);
+  assert.equal(may.cells.staff_costs.variance, 0);
+  assert.equal(may.cells.overheads_expenses.variance, 0);
+  assert.equal(may.cells.operating_profit_residual.variance, 0);
+  assert.equal(may.handledDifferently.nonOperatingExpenses.pulseCashflow, 40000);
+  assert.equal(may.handledDifferently.nonOperatingExpenses.accountingPl, 40000);
+  assert.equal(may.handledDifferently.nonOperatingExpenses.reclassifiedFromStaff, 40000);
+  // Dividends Option A+C: monthly cell is explained_timing (0 monthly alerts!), combined DLA matches £4,000!
+  assert.equal(may.cells.dividends_and_drawings.status, "explained_timing");
+  assert.equal(may.cells.dividends_and_drawings.combinedVariance, 0);
+  assert.equal(res.periodSummaries.last12m.dividends.matchedViaDla, true);
+  assert.equal(res.periodSummaries.last12m.dividends.status, "aligned");
+  assert.equal(res.fyCalendarMeta.fyStartMonth, 4);
+  assert.equal(res.fyCalendarMeta.currentFyStartYm, "2026-04");
+  assert.equal(res.summary.unexplainedCount, 0);
+
+  const alerts = await checkAccountingCrossCheckDrift_(f.clientId, f.clientName);
+  assert.equal(alerts.length, 0);
 });

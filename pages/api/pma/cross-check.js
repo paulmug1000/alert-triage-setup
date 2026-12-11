@@ -31,6 +31,7 @@ import {
   evaluateFleetCrossCheckSummary,
   saveCrossCheckSignoff,
   clearCrossCheckSignoff,
+  STAFF_NON_OP_RECLASS_ITEM_KEY,
 } from "../../../services/accountingCrossCheckService.js";
 import { logPmaActivity } from "../../../services/pmaLogger.js";
 import { invalidatePrecomputedMemoryCache } from "../../../services/triageEngine.js";
@@ -255,6 +256,73 @@ export default async function handler(req, res) {
           action: "CROSS_CHECK_SIGNOFF_CLEARED",
           summary: `Cleared cross-check sign-off (${periodYm} / ${itemKey})`,
           details: { periodYm, checkDomain, itemKey },
+          userEmail: sessionUser.email || "",
+        });
+        invalidatePrecomputedMemoryCache();
+
+        const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
+        return res.status(200).json({ success: true, ...data });
+      }
+
+      if (action === "save_reclassification") {
+        const periodYm = String(body.periodYm || "").trim();
+        const amount = Number(body.amount);
+        const label = String(body.label || "Director lump-sum pension (non-operating)").trim().slice(0, 100);
+        const noteText = String(body.noteText || "").trim().slice(0, 500);
+        if (!/^\d{4}-\d{2}$/.test(periodYm)) {
+          return res.status(400).json({ success: false, error: "Valid periodYm (YYYY-MM) is required." });
+        }
+        if (!Number.isFinite(amount) || amount <= 0) {
+          return res.status(400).json({ success: false, error: "Positive numeric amount is required." });
+        }
+
+        const saved = await saveCrossCheckSignoff({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName,
+          periodYm,
+          checkDomain: "pnl_line",
+          itemKey: STAFF_NON_OP_RECLASS_ITEM_KEY,
+          pulseAmount: 0,
+          accountingAmount: amount,
+          reasonTag: label,
+          noteText,
+          signedOffBy: sessionUser.email || sessionUser.name || "Admin",
+        });
+
+        await logPmaActivity({
+          clientName: ctx.clientName,
+          category: "CROSS_CHECK",
+          action: "CROSS_CHECK_RECLASSIFICATION",
+          summary: `Reclassified ${amount.toFixed(2)} staff/pension cost to non-operating in ${periodYm} for ${ctx.clientName}`,
+          details: { periodYm, amount, label, noteText },
+          userEmail: sessionUser.email || "",
+        });
+        invalidatePrecomputedMemoryCache();
+
+        const data = await evaluateClientAccountingCrossCheck(ctx, { includeYear0 });
+        return res.status(200).json({ success: true, reclassification: saved, ...data });
+      }
+
+      if (action === "clear_reclassification") {
+        const periodYm = String(body.periodYm || "").trim();
+        if (!/^\d{4}-\d{2}$/.test(periodYm)) {
+          return res.status(400).json({ success: false, error: "Valid periodYm (YYYY-MM) is required." });
+        }
+
+        await clearCrossCheckSignoff({
+          clientId: ctx.clientId,
+          clientName: ctx.clientName,
+          periodYm,
+          checkDomain: "pnl_line",
+          itemKey: STAFF_NON_OP_RECLASS_ITEM_KEY,
+        });
+
+        await logPmaActivity({
+          clientName: ctx.clientName,
+          category: "CROSS_CHECK",
+          action: "CROSS_CHECK_RECLASSIFICATION_CLEARED",
+          summary: `Removed non-operating staff reclassification in ${periodYm} for ${ctx.clientName}`,
+          details: { periodYm },
           userEmail: sessionUser.email || "",
         });
         invalidatePrecomputedMemoryCache();

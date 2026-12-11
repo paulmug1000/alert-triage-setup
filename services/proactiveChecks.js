@@ -5746,7 +5746,7 @@ export async function checkAccountingCrossCheckDrift_(clientId, clientName) {
 
     const WATCHED_CHECKS = [
       { key: "invoiced_vs_acct_revenue", label: "Invoiced revenue vs accounting P&L" },
-      { key: "operating_profit_residual", label: "Unexplained operating profit variance" },
+      { key: "operating_profit_residual", label: "Operating profit missing from Pulse" },
       { key: "closing_bank_balance", label: "Closing bank balance vs balance sheet" },
       { key: "dividends_and_drawings", label: "Dividends vs balance sheet equity" },
     ];
@@ -5812,6 +5812,52 @@ export async function checkAccountingCrossCheckDrift_(clientId, clientName) {
           issues,
         },
       });
+    }
+
+    // Cumulative 12-month combined Dividends + DLA check (replaces noisy monthly dividend alerts)
+    const last12Div = evalRes.periodSummaries?.last12m;
+    const divInfo = last12Div?.dividends;
+    if (
+      last12Div?.bsCount >= 3 &&
+      divInfo &&
+      (divInfo.status === "unexplained_variance" || divInfo.status === "drifted_since_signoff")
+    ) {
+      const targetVar = Math.abs(divInfo.combinedVariance) < Math.abs(divInfo.variance)
+        ? divInfo.combinedVariance
+        : divInfo.variance;
+      if (Math.abs(targetVar) > CROSS_CHECK_TOLERANCE) {
+        const driftedSuffix = divInfo.status === "drifted_since_signoff" ? " (drifted since sign-off)" : "";
+        const fp = `cum_div:${Number(divInfo.variance).toFixed(2)}:${Number(divInfo.combinedVariance).toFixed(2)}:${divInfo.status}`;
+        alerts.push({
+          alertType: "accounting_cross_check_drift",
+          alertKey: `accounting_cross_check_drift|${clientName}|CUMULATIVE_12M|${fp}`,
+          legacyAlertKey: `accounting_cross_check_drift|${clientName}|CUMULATIVE_12M`,
+          severity: "warning",
+          heading: `Accounting cross-check discrepancy — Last 12 months dividends & DLA`,
+          detail: `Last 12 months dividends (${fmt(divInfo.variance)} vs equity dividends, ${fmt(divInfo.combinedVariance)} vs equity dividends + DLA)${driftedSuffix}.`,
+          clientName,
+          periodYm: "CUMULATIVE_12M",
+          monthLabel: "Last 12 months",
+          issueCount: 1,
+          maxAbsVariance: Math.abs(targetVar),
+          issues: [{
+            key: "dividends_and_drawings",
+            label: "Last 12 months dividends & DLA",
+            pulseAmount: divInfo.pulseDividends,
+            accountingAmount: divInfo.acctCombinedDrawings,
+            variance: targetVar,
+            status: divInfo.status,
+          }],
+          metadata: {
+            clientId,
+            clientName,
+            periodYm: "CUMULATIVE_12M",
+            monthLabel: "Last 12 months",
+            issueCount: 1,
+            maxAbsVariance: Math.abs(targetVar),
+          },
+        });
+      }
     }
   } catch (e) {
     console.warn(`Error in checkAccountingCrossCheckDrift_ for ${clientName}:`, e?.message || e);

@@ -1542,11 +1542,12 @@ export async function handleGetInvoiceDetails(req, res, sheets) {
 
 export function parseOutgoingsMonthHeaders_(headerCells) {
   const SHEET_EPOCH = new Date(1899, 11, 30);
+  const MONTH_NAMES_SHORT = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
   const months = [];
   for (let i = 6; i < (headerCells || []).length; i++) {
     const cell = headerCells[i];
     if (!cell) continue;
-    const fv = cell.formattedValue || "";
+    const fv = String(cell.formattedValue ?? cell.effectiveValue?.stringValue ?? "").trim();
     const ev = cell.effectiveValue;
     if (fv.toLowerCase().includes("total") || fv.toLowerCase().includes("fy")) continue;
 
@@ -1554,6 +1555,27 @@ export function parseOutgoingsMonthHeaders_(headerCells) {
     if (ev?.numberValue) {
       const d = new Date(SHEET_EPOCH.getTime() + ev.numberValue * 86400000);
       if (!isNaN(d.getTime()) && d.getFullYear() > 2020) dateObj = d;
+    }
+    if (!dateObj && fv && /^\d{5}(?:\.\d+)?$/.test(fv)) {
+      const d = new Date(SHEET_EPOCH.getTime() + Number(fv) * 86400000);
+      if (!isNaN(d.getTime()) && d.getFullYear() > 2020) dateObj = d;
+    }
+    if (!dateObj && fv) {
+      const isoMatch = fv.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/);
+      if (isoMatch) {
+        const yr = parseInt(isoMatch[1], 10);
+        const mo = parseInt(isoMatch[2], 10);
+        if (yr > 2020 && mo >= 1 && mo <= 12) dateObj = new Date(yr, mo - 1, 1);
+      }
+    }
+    if (!dateObj && fv) {
+      const myMatch = fv.match(/^([A-Za-z]{3,9})[\s\-']+(\d{2,4})$/);
+      if (myMatch) {
+        const mIdx = MONTH_NAMES_SHORT.indexOf(myMatch[1].slice(0, 3).toLowerCase());
+        let yr = parseInt(myMatch[2], 10);
+        if (yr < 100) yr += 2000;
+        if (mIdx >= 0 && yr > 2020) dateObj = new Date(yr, mIdx, 1);
+      }
     }
     if (!dateObj && fv) {
       const d = new Date(fv);

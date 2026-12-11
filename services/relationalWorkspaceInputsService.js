@@ -37,6 +37,7 @@ import {
 import { computePayrollTaxesForMonthlySalary, isEmployeeActiveInMonth } from "./calcEngine/salariesCalc.js";
 import { detectNonJobExternalFormulaConflicts_, recordNonJobFormulaOverrides_ } from "./formulaOverrideHelper.js";
 import {
+  DANGEROUS_FORMULA_FN_RE,
   OUTGOINGS_MONTHLY_COL_SET,
   PROTOTYPE_KEYS,
   UUID_REGEX,
@@ -2718,7 +2719,9 @@ export async function saveExpenseAmountDirect({
     for (const [colOrYm, val] of Object.entries(monthlyAmounts)) {
       const colIdx = resolveMonthlyColIdx_(colOrYm, ymLookups.Outgoings.ymToCol);
       if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) continue;
-      const cleanVal = sanitizeFormulaInput(String(val ?? "").trim());
+      const rawTrim = String(val ?? "").trim();
+      const allowAdminFormula = Boolean(isSysAdmin && rawTrim.startsWith("=") && !DANGEROUS_FORMULA_FN_RE.test(rawTrim));
+      const cleanVal = allowAdminFormula ? rawTrim : sanitizeFormulaInput(rawTrim, effExpSep);
       expEdits.push({
         rowNum: effRow ?? existing.sort_order ?? 126,
         colIdx0: colIdx,
@@ -2748,7 +2751,9 @@ export async function saveExpenseAmountDirect({
   if (monthlyAmounts && typeof monthlyAmounts === "object") {
     for (const [colOrYm, val] of Object.entries(monthlyAmounts)) {
       const colIdx = resolveMonthlyColIdx_(colOrYm, ymLookups.Outgoings.ymToCol);
-      const cleanStr = sanitizeFormulaInput(String(val ?? "").trim(), effExpSep);
+      const rawTrim = String(val ?? "").trim();
+      const allowAdminFormula = Boolean(isSysAdmin && rawTrim.startsWith("=") && !DANGEROUS_FORMULA_FN_RE.test(rawTrim));
+      const cleanStr = allowAdminFormula ? rawTrim : sanitizeFormulaInput(rawTrim, effExpSep);
       if (Number.isNaN(colIdx) || !OUTGOINGS_MONTHLY_COL_SET.has(colIdx)) {
         const cleanYm = String(colOrYm || "").trim();
         if (/^\d{4}-\d{2}$/.test(cleanYm) && !ymLookups.Outgoings.ymToCol.has(cleanYm)) {

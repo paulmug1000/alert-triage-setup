@@ -28,8 +28,8 @@ import {
   loadTenantReconMeta,
   patchTenantReconMeta,
 } from "./stage6SchemaStatus.js";
-import { compactGrid2D } from "./utils/sheetPrimitives.js";
-import { formatCellForDisplay, dateToSerial } from "./utils/sheetValueUtils.js";
+import { compactGrid2D, ymdToSerial } from "./utils/sheetPrimitives.js";
+import { formatCellForDisplay } from "./utils/sheetValueUtils.js";
 import { checkStage4SchemaStatus } from "./stage4SchemaStatus.js";
 import { tokenizeText, VALID_RECON_CATEGORIES } from "./bankTransactionsService.js";
 import { resolveTargetBankTxnRow, sanitizeExpectedBankTxn } from "./reconTransactionsMerge.js";
@@ -934,7 +934,7 @@ export function rebuildReconPlAddsGridFromPeriods({
       const yy = Number(mk.slice(0, 2));
       const mm = Number(mk.slice(2, 4));
       const fullYear = yy < 50 ? 2000 + yy : 1900 + yy;
-      const serial = dateToSerial(new Date(Date.UTC(fullYear, mm - 1, 1)));
+      const serial = ymdToSerial(fullYear, mm, 1);
       const newCol = headerRow.length;
       headerRow.push(serial);
       colToMonth.set(newCol, mk);
@@ -971,7 +971,7 @@ export function rebuildReconPlAddsGridFromPeriods({
         const yy = Number(mk.slice(0, 2));
         const mm = Number(mk.slice(2, 4));
         const fullYear = yy < 50 ? 2000 + yy : 1900 + yy;
-        synthHeader.push(dateToSerial(new Date(Date.UTC(fullYear, mm - 1, 1))));
+        synthHeader.push(ymdToSerial(fullYear, mm, 1));
       }
       const orderedCats = [];
       const catLowerSet = new Set();
@@ -1139,7 +1139,7 @@ export function buildPlAddsGridFromAdjustments({
     const yy = Number(mk.slice(0, 2));
     const mm = Number(mk.slice(2, 4));
     const fullYear = yy < 50 ? 2000 + yy : 1900 + yy;
-    headerRow.push(dateToSerial(new Date(Date.UTC(fullYear, mm - 1, 1))));
+    headerRow.push(ymdToSerial(fullYear, mm, 1));
   }
 
   const orderedCats = [];

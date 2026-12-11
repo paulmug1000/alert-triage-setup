@@ -834,13 +834,13 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
           async upload(path, body) {
             const err = consumeFailure(bucketName, "storage.upload");
             if (err) return { data: null, error: err };
-            const str =
+            const stored =
               typeof body === "string"
                 ? body
-                : body instanceof Uint8Array
-                  ? Buffer.from(body).toString("utf8")
+                : body instanceof Uint8Array || Buffer.isBuffer(body)
+                  ? Buffer.from(body)
                   : JSON.stringify(body);
-            bMap.set(path, str);
+            bMap.set(path, stored);
             return { data: { path }, error: null };
           },
           async download(path) {
@@ -853,10 +853,11 @@ export function createInMemorySupabase(seedTables = {}, options = {}) {
             return {
               data: {
                 async text() {
-                  return raw;
+                  return Buffer.isBuffer(raw) ? raw.toString("utf8") : raw;
                 },
                 async arrayBuffer() {
-                  return Buffer.from(raw, "utf8").buffer;
+                  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, "utf8");
+                  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
                 },
               },
               error: null,

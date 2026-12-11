@@ -287,22 +287,37 @@ export default function CashEditView({
 
   // Initialize Matrix and Rows from API payload
   const initDataState = (payload, preserveViewState = false) => {
-    setCashData(payload);
+    const normalizedMonthCols = (payload?.monthCols || []).map((m, mIdx) => ({
+      ...m,
+      colIdx: m?.colIdx ?? (mIdx + 1),
+    }));
+    const monthColIdxByKey = new Map();
+    normalizedMonthCols.forEach((m) => {
+      if (m?.monthKey) monthColIdxByKey.set(m.monthKey, m.colIdx);
+    });
+    const normalizedPayload = payload ? { ...payload, monthCols: normalizedMonthCols } : payload;
+    setCashData(normalizedPayload);
     const newMatrix = {};
 
     const populate = (rows) => {
       (rows || []).forEach((r) => {
         const resolvedRowKey = r.rowKey || cashRowNumToKey(r.sheetRow) || r.lineKey || "";
-        (r.cells || []).forEach((c) => {
+        (r.cells || []).forEach((c, cIdx) => {
           const cellRowKey = c.rowKey || resolvedRowKey || cashRowNumToKey(c.sheetRow);
           if (!cellRowKey) return;
-          newMatrix[`${cellRowKey}_${c.colIdx}`] = {
+          const resolvedColIdx =
+            c.colIdx ??
+            (c.monthKey ? monthColIdxByKey.get(c.monthKey) : undefined) ??
+            normalizedMonthCols[cIdx]?.colIdx ??
+            (cIdx + 1);
+          const resolvedMonthKey = c.monthKey || normalizedMonthCols[cIdx]?.monthKey || null;
+          newMatrix[`${cellRowKey}_${resolvedColIdx}`] = {
             rowKey: cellRowKey,
             sheetRow: c.sheetRow ?? r.sheetRow ?? null,
-            colIdx: c.colIdx,
+            colIdx: resolvedColIdx,
             colLetter: c.colLetter || null,
             lineKey: r.lineKey || r.label || "",
-            monthKey: c.monthKey || null,
+            monthKey: resolvedMonthKey,
             formattedValue: c.formattedValue || "",
             numericValue: c.numericValue ?? null,
             formula: c.formula || "",
@@ -356,7 +371,12 @@ export default function CashEditView({
   // Auto-scroll timeline to Previous Month (M-1) on load
   useEffect(() => {
     if (!cashData || hasAutoScrolledRef.current || !scrollContainerRef.current) return;
-    const prevColIdx = cashData.previousMonthColIdx || 1;
+    const prevColIdx =
+      cashData.previousMonthColIdx ||
+      (cashData.previousMonthKey
+        ? cashData.monthCols?.find((m) => m.monthKey === cashData.previousMonthKey)?.colIdx
+        : null) ||
+      1;
     const colHeaderElem = document.getElementById(`cash-header-col-${prevColIdx}`);
 
     if (colHeaderElem && scrollContainerRef.current) {
@@ -658,13 +678,17 @@ export default function CashEditView({
       if (value !== undefined && isEditable) {
         const rawNum = parseNum(value);
         updatedVal = formatMoney(rawNum);
+        const resolvedMonthKey =
+          existing.monthKey ||
+          cashData?.monthCols?.find((m) => m.colIdx === colIdx)?.monthKey ||
+          null;
         queuedValues.push({
           rowKey: resolvedRowKey,
-          ...(effectiveSheetRow ? { sheetRow: effectiveSheetRow } : {}),
-          colIdx,
-          ...(existing.colLetter ? { colLetter: existing.colLetter } : {}),
+          ...(isSysAdmin && effectiveSheetRow ? { sheetRow: effectiveSheetRow } : {}),
+          ...(isSysAdmin || !resolvedMonthKey ? { colIdx } : {}),
+          ...(isSysAdmin && existing.colLetter ? { colLetter: existing.colLetter } : {}),
           ...(existing.lineKey ? { lineKey: existing.lineKey } : {}),
-          ...(existing.monthKey ? { monthKey: existing.monthKey } : {}),
+          ...(resolvedMonthKey ? { monthKey: resolvedMonthKey } : {}),
           value: rawNum,
         });
       }
@@ -672,13 +696,17 @@ export default function CashEditView({
       // Apply note if provided (allowed for all cells Col B onwards)
       if (note !== undefined && colIdx >= 1) {
         updatedNote = String(note).trim();
+        const resolvedMonthKey =
+          existing.monthKey ||
+          cashData?.monthCols?.find((m) => m.colIdx === colIdx)?.monthKey ||
+          null;
         queuedNotes.push({
           rowKey: resolvedRowKey,
-          ...(effectiveSheetRow ? { sheetRow: effectiveSheetRow } : {}),
-          colIdx,
-          ...(existing.colLetter ? { colLetter: existing.colLetter } : {}),
+          ...(isSysAdmin && effectiveSheetRow ? { sheetRow: effectiveSheetRow } : {}),
+          ...(isSysAdmin || !resolvedMonthKey ? { colIdx } : {}),
+          ...(isSysAdmin && existing.colLetter ? { colLetter: existing.colLetter } : {}),
           ...(existing.lineKey ? { lineKey: existing.lineKey } : {}),
-          ...(existing.monthKey ? { monthKey: existing.monthKey } : {}),
+          ...(resolvedMonthKey ? { monthKey: resolvedMonthKey } : {}),
           note: updatedNote,
         });
       }

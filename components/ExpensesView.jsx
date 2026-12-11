@@ -21,6 +21,42 @@ import { resolveSpreadsheetKeyAction, findNextGridCoordinate } from "../utils/sp
 
 const getExpRowKey = (e) => (e?.outgoingItemUuid ? `uuid:${e.outgoingItemUuid}` : `row:${e?.sheetRow}`);
 
+const normalizeExpensesPayload = (payload) => {
+  if (!payload || typeof payload !== "object") return payload;
+  const fyConfigs = Array.isArray(payload.fyConfigs)
+    ? payload.fyConfigs.map((fy, fyIdx) => ({
+        ...fy,
+        monthCols: Array.isArray(fy?.monthCols)
+          ? fy.monthCols.map((m, mIdx) => ({
+              ...m,
+              colLetter: m?.colLetter || m?.isoMonth || `m_${fyIdx}_${mIdx}`,
+            }))
+          : fy?.monthCols,
+      }))
+    : payload.fyConfigs;
+  const fyById = new Map((fyConfigs || []).map((fy) => [fy?.id, fy]));
+  const expenses = Array.isArray(payload.expenses)
+    ? payload.expenses.map((exp) => {
+        if (!exp?.fyData || typeof exp.fyData !== "object") return exp;
+        const nextFyData = {};
+        for (const [fyId, fyEntry] of Object.entries(exp.fyData)) {
+          const cfgMonths = fyById.get(fyId)?.monthCols || [];
+          nextFyData[fyId] = fyEntry && typeof fyEntry === "object" && Array.isArray(fyEntry.months)
+            ? {
+                ...fyEntry,
+                months: fyEntry.months.map((m, mIdx) => ({
+                  ...m,
+                  colLetter: m?.colLetter || cfgMonths[mIdx]?.colLetter || m?.isoMonth || `m_${fyId}_${mIdx}`,
+                })),
+              }
+            : fyEntry;
+        }
+        return { ...exp, fyData: nextFyData };
+      })
+    : payload.expenses;
+  return { ...payload, fyConfigs, expenses };
+};
+
 const parseNum = (val) => {
   if (val === null || val === undefined || val === "") return 0;
   if (typeof val === "number") return isNaN(val) ? 0 : val;
@@ -123,7 +159,10 @@ export function computeBulkCopyPlan({
   const targetFy = expensesData?.fyConfigs?.[targetFyIdx] || null;
   const allExpenses = Array.isArray(expensesData?.expenses) ? expensesData.expenses : [];
   const allEditableRows = allExpenses.filter(
-    (e) => e.isPopulated && !e.isSystemRow && e.sheetRow >= 126 && e.sheetRow <= 224
+    (e) =>
+      e.isPopulated &&
+      !e.isSystemRow &&
+      ((e.sheetRow >= 126 && e.sheetRow <= 224) || (e.sheetRow == null && Boolean(e.outgoingItemUuid)))
   );
 
   const occupiedRowNums = new Set();
@@ -237,7 +276,7 @@ export function computeBulkCopyPlan({
       if (exactMatches.length > 0) {
         matchedCategoryCount++;
         exactMatches.forEach((m) => matchedBudgetIndices.add(m.bIdx));
-        rowBudgetMatches.set(exp.sheetRow, exactMatches);
+        rowBudgetMatches.set(getExpRowKey(exp), exactMatches);
       } else {
         unmatchedPass1.push(exp);
       }
@@ -252,7 +291,7 @@ export function computeBulkCopyPlan({
       if (fallbackMatches.length > 0) {
         matchedCategoryCount++;
         fallbackMatches.forEach((m) => matchedBudgetIndices.add(m.bIdx));
-        rowBudgetMatches.set(exp.sheetRow, fallbackMatches);
+        rowBudgetMatches.set(getExpRowKey(exp), fallbackMatches);
       } else {
         unmatchedExpenseNames.push(exp.category);
       }
@@ -400,7 +439,8 @@ export function computeBulkCopyPlan({
   let budgetMatchedRawTotal = 0;
 
   scopedRows.forEach((exp) => {
-    if (sourceMode === "budget" && !rowBudgetMatches.has(exp.sheetRow)) {
+    const expRowKey = getExpRowKey(exp);
+    if (sourceMode === "budget" && !rowBudgetMatches.has(expRowKey)) {
       return;
     }
 
@@ -424,7 +464,7 @@ export function computeBulkCopyPlan({
         const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[mIdx] : null;
         srcNum = parseNum(srcCell?.value);
       } else if (sourceMode === "budget") {
-        const matches = rowBudgetMatches.get(exp.sheetRow) || [];
+        const matches = rowBudgetMatches.get(expRowKey) || [];
         srcNum = matches.reduce((sum, entry) => sum + getBudgetMonthAmount(entry, targetMonth, mIdx), 0);
       }
 
@@ -451,13 +491,14 @@ export function computeBulkCopyPlan({
       }
 
       changes.push({
-        sheetRow: exp.sheetRow,
+        sheetRow: exp.sheetRow ?? null,
+        outgoingItemUuid: exp.outgoingItemUuid || null,
         colLetter: targetMonth.colLetter,
         fyId: targetFy.id,
         value: nextFormatted,
       });
-      changedCellValueMap.set(`${exp.sheetRow}_${mIdx}`, nextRoundedNum);
-      affectedRows.add(exp.sheetRow);
+      changedCellValueMap.set(`${expRowKey}_${mIdx}`, nextRoundedNum);
+      affectedRows.add(expRowKey);
       touchedMonths.add(mIdx);
     });
   });
@@ -472,9 +513,10 @@ export function computeBulkCopyPlan({
   // Compute projected FY total across all populated editable categories after applying changes
   let projectedFyTotal = 0;
   allEditableRows.forEach((exp) => {
+    const expRowKey = getExpRowKey(exp);
     const months = exp.fyData?.[targetFy.id]?.months || [];
     months.forEach((m, mIdx) => {
-      const key = `${exp.sheetRow}_${mIdx}`;
+      const key = `${expRowKey}_${mIdx}`;
       if (changedCellValueMap.has(key)) {
         projectedFyTotal += changedCellValueMap.get(key);
       } else {
@@ -792,11 +834,12 @@ export default function ExpensesView({
       ) {
         return;
       }
-      setExpensesData(data);
+      const normalizedData = normalizeExpensesPayload(data);
+      setExpensesData(normalizedData);
       if (!silent) {
-        setSelectedFyIdx(data.defaultFyIndex ?? 0);
+        setSelectedFyIdx(normalizedData.defaultFyIndex ?? 0);
       }
-      setCachedClientData(cid, "expenses", data);
+      setCachedClientData(cid, "expenses", normalizedData);
     } catch (err) {
       if (isStale()) return;
       console.error("Failed to fetch expenses:", err);
@@ -1141,9 +1184,9 @@ export default function ExpensesView({
 
       if (value !== undefined && !valueUnchanged) {
         queuedValues.push({
-          sheetRow: exp.sheetRow,
+          ...(exp.sheetRow != null ? { sheetRow: exp.sheetRow } : {}),
           ...(exp.outgoingItemUuid ? { outgoingItemUuid: exp.outgoingItemUuid } : {}),
-          colLetter,
+          ...(/^[A-Z]{1,2}$/.test(String(colLetter || "")) ? { colLetter } : {}),
           ...(currentMonth.isoMonth ? { monthKey: currentMonth.isoMonth } : {}),
           value: updatedValue,
         });
@@ -1162,9 +1205,9 @@ export default function ExpensesView({
 
       if (note !== undefined && updatedNote !== oldNote) {
         queuedNotes.push({
-          sheetRow: exp.sheetRow,
+          ...(exp.sheetRow != null ? { sheetRow: exp.sheetRow } : {}),
           ...(exp.outgoingItemUuid ? { outgoingItemUuid: exp.outgoingItemUuid } : {}),
-          colLetter,
+          ...(/^[A-Z]{1,2}$/.test(String(colLetter || "")) ? { colLetter } : {}),
           ...(currentMonth.isoMonth ? { monthKey: currentMonth.isoMonth } : {}),
           note: updatedNote,
         });

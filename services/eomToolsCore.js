@@ -24,6 +24,15 @@ export function sanitizeEomTaskListForUser_(list, isAdmin) {
   return list.map((item) => {
     if (!item || typeof item !== "object") return item;
     const copy = { ...item };
+    delete copy.adminOnlyUrl;
+    delete copy.sheetUrl;
+    delete copy.masterSheetUrl;
+    delete copy.clientSheetUrl;
+    for (const [k, v] of Object.entries(copy)) {
+      if (typeof v === "string" && /docs\.google\.com\/spreadsheets|script\.google\.com/i.test(v)) {
+        delete copy[k];
+      }
+    }
     if ("name" in copy) copy.name = s(copy.name);
     if ("taskName" in copy) copy.taskName = s(copy.taskName);
     if ("defaultNotes" in copy) copy.defaultNotes = s(copy.defaultNotes);

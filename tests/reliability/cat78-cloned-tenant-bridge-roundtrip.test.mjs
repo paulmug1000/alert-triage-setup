@@ -487,7 +487,7 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
       employeeUuid: unpinnedEmpId,
       employeeName: "Unpinned Staffer Updated",
       monthKey: "2025-05",
-      amounts: { salary: 4600, erNic: 450, erPension: 138 },
+      amounts: [4600, 450, 0, 138, 0, 0, 0],
       sessionUser: { email: "admin@gothrive.uk", isAdmin: true, role: "Admin" },
       isSysAdmin: true,
     });
@@ -537,11 +537,14 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
       targetDelivery: true,
       userEmail: "admin@gothrive.uk",
     });
-    await assertIncrementalEqualsCold(supabase, clientId, clientName, ["outgoings"]);
+    const { cold: coldAfterExp } = await assertIncrementalEqualsCold(supabase, clientId, clientName, ["outgoings"]);
     const { data: expAfter } = await supabase.from("pulse_outgoing_items").select("*").eq("id", unpinnedExpId).single();
     assert.equal(expAfter.sheet_row_num, null);
     assert.equal(expAfter.delivery_pct, 1);
-    assert.equal(expAfter.monthly_ym_amounts?.["2025-05"], 450);
+    assert.equal(expAfter.field_formulas?.["ym:2025-05"], "=900/2");
+    const evalExpVals = coldAfterExp.outgoingsResult.rowValuesByItemId.get(unpinnedExpId) || [];
+    assert.equal(Number(evalExpVals[0]), 450);
+    assert.equal(Number(evalExpVals[1]), 450);
     await supabase.from("pulse_outgoing_items").delete().eq("id", unpinnedExpId);
     await assertIncrementalEqualsCold(supabase, clientId, clientName, ["outgoings"]);
 
@@ -796,14 +799,14 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
       userEmail: "admin@gothrive.uk",
     });
     assert.equal(varRes.handled, true);
-    assert.ok(varRes.retainerSeriesId || varRes.jobUuid);
+    assert.ok(varRes.seriesId || varRes.targetActualJobId);
     await updateVariableRetainerBaseDirect({
       clientSheetId,
       masterSheetId,
       clientName,
       seriesName: "Var SEO",
-      retainerSeriesId: varRes.retainerSeriesId || null,
-      jobUuid: varRes.jobUuid || null,
+      retainerSeriesId: varRes.seriesId || null,
+      jobUuid: varRes.targetActualJobId || null,
       effectiveMonth: 6,
       effectiveYear: 2025,
       baseRevenue: 3000,
@@ -814,7 +817,7 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
       .from("pulse_jobs")
       .select("id")
       .eq("client_id", clientId)
-      .eq("retainer_series_id", varRes.retainerSeriesId)
+      .eq("retainer_series_id", varRes.seriesId)
       .limit(1);
     if (varPeriodJobs?.[0]?.id) {
       await updateVariableRetainerMonthDirect({
@@ -864,8 +867,8 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
     await saveCashBatch({
       clientName,
       clientSheetId,
-      updates: [{ rowKey: "excl_manual_inflow_1", monthKey: "2025-05", value: 7500 }],
-      cellNotes: [{ rowKey: "excl_manual_inflow_1", monthKey: "2025-05", note: "Cash edit round-trip note" }],
+      updates: [{ rowKey: "t1_item_7", monthKey: "2025-05", value: 7500 }],
+      cellNotes: [{ rowKey: "t1_item_7", monthKey: "2025-05", note: "Cash edit round-trip note" }],
       userEmail: "admin@gothrive.uk",
       isAdmin: true,
       isSysAdmin: true,
@@ -873,7 +876,7 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
     await saveCashCellNote({
       clientName,
       clientSheetId,
-      rowKey: "excl_manual_inflow_1",
+      rowKey: "t1_item_7",
       monthKey: "2025-06",
       note: "Second cash note",
       userEmail: "admin@gothrive.uk",
@@ -891,17 +894,16 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
 
     // 3. Snapshot Backup -> Mutate -> Restore (same-tenant) -> Cross-tenant Restore -> Tenant Rename
     const snapRes = await createClientSnapshot({ clientName, label: "Pre-Mutate Snap", createdBy: "Test" });
-    assert.equal(snapRes.success, true);
-    assert.ok(snapRes.snapshotId);
+    assert.ok(snapRes?.id);
 
     await supabase.from("pulse_jobs").update({ revenue: 99999 }).eq("client_id", clientId).eq("tab_type", "confirmed");
     const restoreSame = await restoreClientSnapshot({
-      snapshotId: snapRes.snapshotId,
+      snapshotId: snapRes.id,
       createPreRestoreBackup: false,
       restoredBy: "Test",
       skipSheetBridgeSync: true,
     });
-    assert.equal(restoreSame.success, true);
+    assert.ok(restoreSame?.restoredTablesCount > 0);
     const { data: restoredJobs } = await supabase.from("pulse_jobs").select("revenue").eq("client_id", clientId).eq("tab_type", "confirmed");
     assert.ok(restoredJobs.every((j) => Number(j.revenue) !== 99999));
     await assertIncrementalEqualsCold(supabase, clientId, clientName, null);
@@ -919,13 +921,13 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
       metadata: { setupMode: false, pulseLive: true, sheet_bridge_mode: "off" },
     });
     const restoreCross = await restoreClientSnapshot({
-      snapshotId: snapRes.snapshotId,
+      snapshotId: snapRes.id,
       clientNameOverride: cloneName,
       createPreRestoreBackup: false,
       restoredBy: "Test",
       skipSheetBridgeSync: true,
     });
-    assert.equal(restoreCross.success, true);
+    assert.ok(restoreCross?.restoredTablesCount > 0);
     await assertIncrementalEqualsCold(supabase, cloneId, cloneName, null);
 
     // Tenant Rename
@@ -935,7 +937,7 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
       oldClientName: cloneName,
       newClientName: newName,
     });
-    assert.equal(renameRes.success, true);
+    assert.equal(renameRes?.newClientName, newName);
     const { data: renamedJobs } = await supabase.from("pulse_jobs").select("client_name").eq("client_id", cloneId);
     assert.ok(renamedJobs.length > 0 && renamedJobs.every((j) => j.client_name === newName));
   });
@@ -988,41 +990,43 @@ describe("Cat78 — Track 2 Cloned-Tenant Multi-Profile Mutation & Bridge Round-
     rawSheets.__setBook(clientSheetId, { properties: { title: clientName }, sheets: bookSheets });
     await seedSheetBridgeBaselineFromSheetSeed({ clientId, clientName, clientSheetId }, seedGrids);
 
-    // 1. Sheet-side edits across Confirmed (rev AG2), Salaries (role B4 & salary C4), Outgoings (expense G126), KeyInfo (Q8)
+    // 1. Sheet-side edits across Confirmed (rev AG3), Salaries (role B4 & salary C4), Outgoings (expense G126); KeyInfo outbound from DB (outbound-only tab)
     await rawSheets.spreadsheets.values.batchUpdate({
       spreadsheetId: clientSheetId,
       requestBody: {
         valueInputOption: "USER_ENTERED",
         data: [
-          { range: "Confirmed!AG2", values: [[12500]] },
+          { range: "Confirmed!AG3", values: [[12500]] },
           { range: "Salaries!B4:C4", values: [["Principal", 72000]] },
           { range: "Outgoings!G126", values: [[640]] },
-          { range: "KeyInfo!Q8", values: [["Pipedrive"]] },
         ],
       },
     });
-    // DB-side edit on Budget outbound
-    await supabase.from("pulse_budget_items").update({ name: "DB Budget Updated", updated_at: new Date().toISOString() }).eq("client_id", clientId);
+    // DB-side edit on Budget & KeyInfo outbound (KeyInfo is outbound-only by design)
+    await Promise.all([
+      supabase.from("pulse_budget_items").update({ name: "DB Budget Updated", raw_scalars: { "0": "DB Budget Updated" }, updated_at: new Date().toISOString() }).eq("client_id", clientId),
+      supabase.from("tenant_key_info").update({ crm_tool: "Pipedrive", updated_at: new Date().toISOString() }).eq("client_id", clientId),
+    ]);
 
-    const syncRes = await checkAndSyncClientSheetBridge(clientName, { direction: "both" });
+    const syncRes = await checkAndSyncClientSheetBridge(clientName, { direction: "both", force: true });
     assert.ok(!syncRes.skipped && !syncRes.error, `Bridge round-trip error: ${JSON.stringify(syncRes)}`);
 
-    // Verify all 4 inbound edits persisted in DB + Budget pushed outbound + incremental===cold to 1e-9
-    const [{ data: dbJobs }, { data: dbEmps }, { data: dbOut }, { data: dbTki }] = await Promise.all([
+    // Verify all 3 inbound edits persisted in DB + KeyInfo/Budget pushed outbound + incremental===cold to 1e-9
+    const [{ data: dbJobs }, { data: dbEmps }, { data: dbOut }, kiSheetQ8] = await Promise.all([
       supabase.from("pulse_jobs").select("revenue").eq("client_id", clientId).eq("tab_type", "confirmed"),
       supabase.from("pulse_employees").select("role_title, fte_salary").eq("client_id", clientId),
       supabase.from("pulse_outgoing_items").select("monthly_ym_amounts").eq("client_id", clientId).eq("section", "expense"),
-      supabase.from("tenant_key_info").select("crm_tool").eq("client_id", clientId).single(),
+      rawSheets.spreadsheets.values.get({ spreadsheetId: clientSheetId, range: "KeyInfo!Q8", valueRenderOption: "FORMATTED_VALUE" }),
     ]);
     assert.equal(Number(dbJobs[0]?.revenue), 12500);
     assert.equal(dbEmps[0]?.role_title, "Principal");
     assert.equal(Number(dbEmps[0]?.fte_salary), 72000);
     assert.equal(Number(dbOut[0]?.monthly_ym_amounts?.["2025-04"]), 640);
-    assert.equal(dbTki?.crm_tool, "Pipedrive");
+    assert.equal(kiSheetQ8?.data?.values?.[0]?.[0], "Pipedrive");
 
     const budSheetA = await rawSheets.spreadsheets.values.get({
       spreadsheetId: clientSheetId,
-      range: "Budget!A150:A160",
+      range: "Budget!A149:A160",
       valueRenderOption: "UNFORMATTED_VALUE",
     });
     const flatBud = (budSheetA?.data?.values || []).flat().map(String);

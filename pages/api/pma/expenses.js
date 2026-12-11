@@ -116,14 +116,45 @@ export default async function handler(req, res) {
       );
       if (!sessionUser.isAdmin && data) {
         const stripMonthTabNames = (months) =>
-          Array.isArray(months) ? months.map(({ tabName, ...mRest }) => mRest) : months;
+          Array.isArray(months) ? months.map(({ tabName, colLetter, colIdx, ...mRest }) => mRest) : months;
+        const redactExpRow = (exp) => {
+          if (!exp || typeof exp !== "object") return exp;
+          const { sheetRow: _sr, fyData, ...expRest } = exp;
+          const cleanFyData = fyData && typeof fyData === "object"
+            ? Object.fromEntries(
+                Object.entries(fyData).map(([fyKey, fyEntry]) => [
+                  fyKey,
+                  fyEntry && typeof fyEntry === "object"
+                    ? {
+                        ...fyEntry,
+                        months: Array.isArray(fyEntry.months)
+                          ? fyEntry.months.map(({ colLetter: _cl, colIdx: _ci, ...mRest }) => mRest)
+                          : fyEntry.months,
+                      }
+                    : fyEntry,
+                ])
+              )
+            : fyData;
+          return {
+            ...expRest,
+            ...(cleanFyData !== undefined ? { fyData: cleanFyData } : {}),
+          };
+        };
         const cleanData = {
           ...data,
+          fyConfigs: Array.isArray(data.fyConfigs)
+            ? data.fyConfigs.map(({ totalColLetter: _tcl, monthCols, ...fyRest }) => ({
+                ...fyRest,
+                monthCols: Array.isArray(monthCols)
+                  ? monthCols.map(({ colLetter: _cl, colIdx: _ci, ...mcRest }) => mcRest)
+                  : monthCols,
+              }))
+            : data.fyConfigs,
+          expenses: Array.isArray(data.expenses) ? data.expenses.map(redactExpRow) : data.expenses,
           fyYears: Array.isArray(data.fyYears)
-            ? data.fyYears.map(({ totalColLetter, ...fyRest }) => fyRest)
+            ? data.fyYears.map(({ totalColLetter: _tcl2, ...fyRest }) => fyRest)
             : data.fyYears,
           months: stripMonthTabNames(data.months),
-          reconSheetId: undefined,
         };
         delete cleanData.reconSheetId;
         return res.status(200).json(cleanData);

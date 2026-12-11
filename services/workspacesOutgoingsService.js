@@ -623,6 +623,8 @@ export async function handleGetOutgoings(req, res, sheets) {
           isValidPayload: (c) =>
             c &&
             Array.isArray(c.contractors) &&
+            Array.isArray(c.months) &&
+            c.months.length > 0 &&
             c.directCostsMode !== undefined &&
             c.contractorsMethod !== undefined &&
             c.makingUpCos !== undefined &&
@@ -1823,32 +1825,7 @@ export async function handleSetMakingUpCosTarget(req, res, sheets) {
     const row111Values = sheetGrids[1]?.rowData?.[0]?.values || [];
     const row112Values = sheetGrids[1]?.rowData?.[1]?.values || [];
 
-    const SHEET_EPOCH = new Date(1899, 11, 30);
-    const months = [];
-    for (let i = 6; i < headerCells.length; i++) {
-      const cell = headerCells[i];
-      if (!cell) continue;
-      const fv = cell.formattedValue || "";
-      const ev = cell.effectiveValue;
-
-      if (fv.toLowerCase().includes("total") || fv.toLowerCase().includes("fy")) continue;
-
-      let dateObj = null;
-      if (ev?.numberValue) {
-        const d = new Date(SHEET_EPOCH.getTime() + ev.numberValue * 86400000);
-        if (!isNaN(d.getTime()) && d.getFullYear() > 2020) dateObj = d;
-      }
-      if (!dateObj && fv) {
-        const d = new Date(fv);
-        if (!isNaN(d.getTime()) && d.getFullYear() > 2020) dateObj = d;
-      }
-
-      if (dateObj) {
-        const label = dateObj.toLocaleString("en-GB", { month: "short", year: "2-digit" });
-        const isoMonth = `${dateObj.getFullYear()}-${String(dateObj.getMonth() + 1).padStart(2, "0")}`;
-        months.push({ colIndex: i, colLetter: colIndexToLetter(i + 1), label, isoMonth });
-      }
-    }
+    const months = parseOutgoingsMonthHeaders_(headerCells);
 
     const cosRawName = String(row111Values[0]?.formattedValue || "").trim();
     const cosPct = String(row112Values[0]?.formattedValue || formattedPct).trim();

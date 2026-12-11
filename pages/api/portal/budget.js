@@ -617,15 +617,18 @@ export default async function handler(req, res) {
     if (!sessionUser?.isAdmin && responseData && typeof responseData === "object") {
       responseData = { ...responseData };
       delete responseData.inputsReadMode;
+      if (Array.isArray(responseData.years)) {
+        responseData.years = responseData.years.map((yr) => ({
+          ...yr,
+          months: Array.isArray(yr.months)
+            ? yr.months.map(({ colIdx: _ci, ...mRest }) => mRest)
+            : yr.months,
+          ...(isSenior && Array.isArray(yr.rows)
+            ? { rows: yr.rows.filter((r) => !isRestrictedBudgetRow(r)) }
+            : {}),
+        }));
+      }
       if (isSenior) {
-        if (Array.isArray(responseData.years)) {
-          responseData.years = responseData.years.map((yr) => ({
-            ...yr,
-            rows: Array.isArray(yr.rows)
-              ? yr.rows.filter((r) => !isRestrictedBudgetRow(r))
-              : yr.rows,
-          }));
-        }
         const maskBudgetGrid = (grid) =>
           Array.isArray(grid)
             ? grid.map((r, rIdx) => {

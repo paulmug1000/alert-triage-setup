@@ -95,8 +95,9 @@ export default async function handler(req, res) {
                 : {}),
           };
         };
+        const { masterSheetId: _msId, clientSheetId: _csId, ...safeData } = data;
         const cleanData = {
-          ...data,
+          ...safeData,
           employees: Array.isArray(data.employees)
             ? data.employees.map(({ sheetRow: _sr, ...empRest }) => empRest)
             : data.employees,

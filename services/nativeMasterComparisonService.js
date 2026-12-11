@@ -46,6 +46,7 @@ import {
 import {
   preloadClientRelationalReconBundle,
   buildPlAddsGridFromAdjustments,
+  rebuildReconPlAddsGridFromPeriods,
   invalidateClientRelationalReconCache,
 } from "./relationalReconService.js";
 import {
@@ -389,6 +390,38 @@ function runMasterComparisonEvaluators_(
   return grids;
 }
 
+/**
+ * Reconstructs `PLAdds` consistently with `evaluateRelationalPLCompDirect`:
+ * passes `config.pl_adds_grid` as `plAddsGridFallback` when `plAdjustments`
+ * exist, falls back to `rebuildReconPlAddsGridFromPeriods` when only period
+ * snapshots exist, and otherwise returns compact `pl_adds_grid`.
+ */
+export function buildReconPlAddsFromBundle_(reconBundle) {
+  if (!reconBundle) return [];
+  const rawPlAdds = Array.isArray(reconBundle.config?.pl_adds_grid) ? reconBundle.config.pl_adds_grid : [];
+  const dataGrid = Array.isArray(reconBundle.config?.data_grid) ? reconBundle.config.data_grid : [];
+  const periods = Array.isArray(reconBundle.periods) ? reconBundle.periods : [];
+  const plAdjustments = Array.isArray(reconBundle.plAdjustments) ? reconBundle.plAdjustments : [];
+  if (plAdjustments.length > 0) {
+    const built = buildPlAddsGridFromAdjustments({
+      plAdjustments,
+      plAddsGridFallback: rawPlAdds,
+      dataGrid,
+      periods,
+    });
+    if (Array.isArray(built) && built.length > 0) return built;
+  }
+  if (periods.length > 0) {
+    const rebuilt = rebuildReconPlAddsGridFromPeriods({
+      plAddsGrid: rawPlAdds,
+      dataGrid,
+      periods,
+    });
+    if (Array.isArray(rebuilt) && rebuilt.length > 0) return rebuilt;
+  }
+  return rawPlAdds.length > 0 ? compactGrid2D(rawPlAdds) : [];
+}
+
 export async function evaluateNativeMasterComparisonsInMemory(
   ctxOrClientName,
   {
@@ -501,12 +534,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
   let masterPlAdds = clone2D_(contextGridsOverride?.PLAdds || []);
   if (masterPlAdds.length === 0 && (!domainSet || domainSet.has("pl")) && reconBundle) {
     try {
-      const { buildPlAddsGridFromAdjustments } = await import("./relationalReconService.js");
-      masterPlAdds = buildPlAddsGridFromAdjustments({
-        plAdjustments: reconBundle.plAdjustments || [],
-        periods: reconBundle.periods || [],
-        dataGrid: reconBundle.config?.data_grid || [],
-      });
+      masterPlAdds = buildReconPlAddsFromBundle_(reconBundle);
     } catch { }
   }
 
@@ -559,11 +587,7 @@ export async function evaluateNativeMasterComparisonsInMemory(
 
   let reconPlAddsVals = null;
   if (reconBundle) {
-    const builtPlAdds = buildPlAddsGridFromAdjustments({
-      plAdjustments: reconBundle.plAdjustments || [],
-      periods: reconBundle.periods || [],
-      dataGrid: reconBundle.config?.data_grid || [],
-    });
+    const builtPlAdds = buildReconPlAddsFromBundle_(reconBundle);
     if (Array.isArray(builtPlAdds) && builtPlAdds.length > 0) {
       reconPlAddsVals = compactGrid2D(builtPlAdds);
     }
@@ -1334,12 +1358,7 @@ export async function loadMasterContextTabFromConfig(ctxOrClientName, tabName) {
   try {
     const reconBundle = await preloadClientRelationalReconBundle(ctx, { source: "db" });
     if (reconBundle) {
-      const { buildPlAddsGridFromAdjustments } = await import("./relationalReconService.js");
-      const built = buildPlAddsGridFromAdjustments({
-        plAdjustments: reconBundle.plAdjustments || [],
-        periods: reconBundle.periods || [],
-        dataGrid: reconBundle.config?.data_grid || [],
-      });
+      const built = buildReconPlAddsFromBundle_(reconBundle);
       if (Array.isArray(built) && built.length > 0) return clone2D_(built);
     }
   } catch { }

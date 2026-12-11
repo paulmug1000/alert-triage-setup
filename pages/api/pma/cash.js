@@ -74,14 +74,17 @@ export default async function handler(req, res) {
       if (!sessionUser.isAdmin && data) {
         const stripFormulas = (rows) => (rows || []).map(({ sheetRow: _r, ...row }) => ({
           ...row,
-          cells: (row.cells || []).map(({ formula, cellRef, colLetter, sheetRow: _cr, rawVal, ...rest }) => ({
+          cells: (row.cells || []).map(({ formula, cellRef, colLetter, colIdx: _ci, sheetRow: _cr, rawVal, ...rest }) => ({
             ...rest,
             formula: "",
           })),
         }));
+        const prevMonthCol = (data.monthCols || []).find((m) => m.colIdx === data.previousMonthColIdx);
+        const { previousMonthColIdx: _pmIdx, ...restData } = data;
         return res.status(200).json({
-          ...data,
-          monthCols: (data.monthCols || []).map(({ colLetter: _cl, ...m }) => m),
+          ...restData,
+          ...(prevMonthCol?.monthKey ? { previousMonthKey: prevMonthCol.monthKey } : {}),
+          monthCols: (data.monthCols || []).map(({ colLetter: _cl, colIdx: _ci, ...m }) => m),
           table1Rows: stripFormulas(data.table1Rows),
           table2Rows: stripFormulas(data.table2Rows),
         });
@@ -171,6 +174,10 @@ export default async function handler(req, res) {
           const { cellRef: _cr, sheetRow: _sr, colIdx: _ci, ...safeResult } = result;
           return res.status(200).json(safeResult);
         }
+        if (!sessionUser.isAdmin && result && typeof result === "object") {
+          const { colIdx: _ci, ...safeResult } = result;
+          return res.status(200).json(safeResult);
+        }
         return res.status(200).json(result);
       }
 
@@ -195,6 +202,10 @@ export default async function handler(req, res) {
           userEmail: sessionUser.email,
           automationCommanderSheetId,
         });
+        if (!sessionUser.isAdmin && result && typeof result === "object") {
+          const { colIdx: _ci, ...safeResult } = result;
+          return res.status(200).json(safeResult);
+        }
         return res.status(200).json(result);
       }
 
@@ -220,6 +231,10 @@ export default async function handler(req, res) {
         });
         if (result?.requiresFormulaOverride) {
           return res.status(result.statusCode || 409).json(result);
+        }
+        if (!sessionUser.isAdmin && result && typeof result === "object") {
+          const { colIdx: _ci, ...safeResult } = result;
+          return res.status(200).json(safeResult);
         }
         return res.status(200).json(result);
       }

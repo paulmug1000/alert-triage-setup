@@ -966,7 +966,6 @@ export function buildPureRelationalPhase9TenantFixture({
         client_id: clientId,
         client_name: clientName,
         row_index: 1,
-        section: "header",
         line_label: "Year 0",
         fy0_months: new Array(12).fill(""),
         fy0_total: 0,

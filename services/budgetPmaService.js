@@ -395,45 +395,7 @@ export async function saveBudgetBatch({
   });
   const supabase = getSupabaseAdmin();
 
-  const normalizedUpdates = [];
-  for (const u of updates || []) {
-    const rn = parseInt(u?.sheetRow, 10);
-    const cIdx = parseInt(u?.colIdx, 10);
-    if (!Number.isInteger(rn) || !Number.isInteger(cIdx) || !isBudgetCellEditable(rn, cIdx)) {
-      throw new Error(
-        isSysAdmin
-          ? `Cell ${colIdxToLetter_(Number.isInteger(cIdx) ? cIdx : 0)}${rn} is not editable.`
-          : "One or more selected fields cannot be edited."
-      );
-    }
-    const rawVal = u?.value ?? "";
-    const strVal = String(rawVal).trim();
-    if ((cIdx === 4 || (rn === 142 && cIdx === 1)) && strVal !== "" && !strVal.startsWith("=")) {
-      const cleanPct = parseFloat(strVal.replace(/[%\s,]/g, ""));
-      if (!Number.isFinite(cleanPct) || cleanPct < 0 || cleanPct > 100) {
-        throw new Error(
-          `${rn === 142 && cIdx === 1 ? "Making up CoS target" : "Delivery %"} must be a percentage between 0 and 100.`
-        );
-      }
-    }
-    normalizedUpdates.push({ sheetRow: rn, colIdx: cIdx, value: sanitizeFormulaInput(rawVal) });
-  }
-
-  const normalizedNotes = [];
-  for (const n of cellNotes || []) {
-    const rn = parseInt(n?.sheetRow, 10);
-    const cIdx = parseInt(n?.colIdx, 10);
-    if (!Number.isInteger(rn) || rn < 1 || rn > 253 || !Number.isInteger(cIdx) || cIdx < 0 || cIdx > 49) {
-      throw new Error("Invalid cell note coordinates.");
-    }
-    normalizedNotes.push({
-      sheetRow: rn,
-      colIdx: cIdx,
-      note: sanitizeFormulaInput(String(n?.note ?? "").trim()),
-    });
-  }
-
-  if (normalizedUpdates.length === 0 && normalizedNotes.length === 0) {
+  if ((!updates || updates.length === 0) && (!cellNotes || cellNotes.length === 0)) {
     const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
     return { success: true, updatedCount: 0, ...rebuilt };
   }
@@ -443,44 +405,169 @@ export async function saveBudgetBatch({
     loadClientYmLookups_(sbCtx, supabase),
   ]);
   const byRow = new Map();
+  const byId = new Map();
   for (const r of existingRows) {
+    if (r?.id) byId.set(String(r.id).trim(), r);
     const rn = Number(r.sheet_row_num);
     if (Number.isInteger(rn) && !byRow.has(rn)) byRow.set(rn, r);
   }
 
-  const touchedRows = new Set([
-    ...normalizedUpdates.map((u) => u.sheetRow),
-    ...normalizedNotes.map((n) => n.sheetRow),
-  ]);
+  const MONTHLY_36_COL_SET = new Set(MONTHLY_36_COLS);
+  const BUDGET_FIELD_TO_COL = {
+    name: 0,
+    equivSalary: 1,
+    makingUpCosPct: 1,
+    startDate: 2,
+    endDate: 3,
+    deliveryPct: 4,
+  };
+  const resolveBudgetColTarget_ = (entry) => {
+    const rawCIdx = entry?.colIdx;
+    if (rawCIdx !== undefined && rawCIdx !== null && rawCIdx !== "" && Number.isInteger(Number(rawCIdx))) {
+      return { cIdx: Number(rawCIdx), outOfWinYm: null };
+    }
+    const fieldKey = String(entry?.field || "").trim();
+    if (fieldKey && Object.prototype.hasOwnProperty.call(BUDGET_FIELD_TO_COL, fieldKey)) {
+      return { cIdx: BUDGET_FIELD_TO_COL[fieldKey], outOfWinYm: null };
+    }
+    const cleanYm = String(entry?.monthKey || entry?.isoMonth || "").trim();
+    if (/^\d{4}-\d{2}$/.test(cleanYm)) {
+      const mapped = ymLookups?.Budget?.ymToCol?.get(cleanYm);
+      if (Number.isInteger(mapped)) return { cIdx: mapped, outOfWinYm: null };
+      return { cIdx: null, outOfWinYm: cleanYm };
+    }
+    return { cIdx: NaN, outOfWinYm: null };
+  };
+  const isSemanticBudgetEditable_ = (section, cIdx, outOfWinYm) => {
+    if (outOfWinYm) {
+      return section === "expense" || section === "contractor" || section === "dividend" || section === "salary" || section === "revenue" || section === "direct_cost";
+    }
+    if (!Number.isInteger(cIdx)) return false;
+    if (section === "expense" || section === "contractor") {
+      return cIdx === 0 || cIdx === 4 || MONTHLY_36_COL_SET.has(cIdx);
+    }
+    if (section === "salary") return (cIdx >= 0 && cIdx <= 4) || MONTHLY_36_COL_SET.has(cIdx);
+    if (section === "dividend") return cIdx === 4 || MONTHLY_36_COL_SET.has(cIdx);
+    if (section === "revenue" || section === "direct_cost") return (cIdx >= 0 && cIdx <= 4) || MONTHLY_36_COL_SET.has(cIdx);
+    if (section === "making_up_cos") return cIdx === 1;
+    return false;
+  };
+  const resolveBudgetItemTarget_ = (entry) => {
+    const uuid = String(entry?.budgetItemUuid || entry?.itemId || "").trim();
+    if (uuid) {
+      const found = byId.get(uuid) || null;
+      if (!found) {
+        throw new Error(isSysAdmin ? `Budget item ${uuid} not found.` : "Selected item could not be found.");
+      }
+      const rn = found.sheet_row_num != null && found.sheet_row_num !== "" ? parseInt(found.sheet_row_num, 10) : null;
+      return { stateKey: `id:${found.id}`, existing: found, rn: Number.isInteger(rn) ? rn : null };
+    }
+    const rn = parseInt(entry?.sheetRow, 10);
+    const existing = Number.isInteger(rn) ? (byRow.get(rn) || null) : null;
+    return {
+      stateKey: existing?.id ? `id:${existing.id}` : `row:${rn}`,
+      existing,
+      rn: Number.isInteger(rn) ? rn : null,
+    };
+  };
+
+  const touchedItems = new Map();
+  const normalizedUpdates = [];
+  for (const u of updates || []) {
+    const target = resolveBudgetItemTarget_(u);
+    const { cIdx, outOfWinYm } = resolveBudgetColTarget_(u);
+    const section = target.existing?.section || (Number.isInteger(target.rn) ? BUDGET_SECTION_BY_ROW.get(target.rn) : null) || "expense";
+    const canEdit = target.rn !== null
+      ? (outOfWinYm ? isSemanticBudgetEditable_(section, null, outOfWinYm) : Number.isInteger(cIdx) && isBudgetCellEditable(target.rn, cIdx))
+      : isSemanticBudgetEditable_(section, cIdx, outOfWinYm);
+    if (!canEdit || (target.rn === null && !target.existing?.id)) {
+      throw new Error(
+        isSysAdmin
+          ? `Cell ${colIdxToLetter_(Number.isInteger(cIdx) ? cIdx : 0)}${target.rn ?? "?"} is not editable.`
+          : "One or more selected fields cannot be edited."
+      );
+    }
+    const rawVal = u?.value ?? "";
+    const strVal = String(rawVal).trim();
+    if ((cIdx === 4 || ((target.rn === 142 || section === "making_up_cos") && cIdx === 1)) && strVal !== "" && !strVal.startsWith("=")) {
+      const cleanPct = parseFloat(strVal.replace(/[%\s,]/g, ""));
+      if (!Number.isFinite(cleanPct) || cleanPct < 0 || cleanPct > 100) {
+        throw new Error(
+          `${(target.rn === 142 || section === "making_up_cos") && cIdx === 1 ? "Making up CoS target" : "Delivery %"} must be a percentage between 0 and 100.`
+        );
+      }
+    }
+    touchedItems.set(target.stateKey, target);
+    normalizedUpdates.push({
+      stateKey: target.stateKey,
+      sheetRow: target.rn,
+      colIdx: Number.isInteger(cIdx) ? cIdx : null,
+      outOfWinYm,
+      value: sanitizeFormulaInput(rawVal),
+    });
+  }
+
+  const normalizedNotes = [];
+  for (const n of cellNotes || []) {
+    const target = resolveBudgetItemTarget_(n);
+    const { cIdx, outOfWinYm } = resolveBudgetColTarget_(n);
+    const validTarget = target.rn !== null ? (target.rn >= 1 && target.rn <= 253) : Boolean(target.existing?.id);
+    const validCol = Boolean(outOfWinYm) || (Number.isInteger(cIdx) && cIdx >= 0 && cIdx <= 49);
+    if (!validTarget || !validCol) {
+      throw new Error(isSysAdmin ? "Invalid cell note coordinates." : "Invalid note target.");
+    }
+    touchedItems.set(target.stateKey, target);
+    normalizedNotes.push({
+      stateKey: target.stateKey,
+      sheetRow: target.rn,
+      colIdx: Number.isInteger(cIdx) ? cIdx : null,
+      outOfWinYm,
+      note: sanitizeFormulaInput(String(n?.note ?? "").trim()),
+    });
+  }
+
+  if (normalizedUpdates.length === 0 && normalizedNotes.length === 0) {
+    const rebuilt = await rebuildBudgetViewPayload(sbCtx, cleanClientId, cleanMasterId);
+    return { success: true, updatedCount: 0, ...rebuilt };
+  }
 
   const rowStates = new Map();
   const formulaEdits = [];
-  for (const rn of touchedRows) {
-    const existing = byRow.get(rn) || { ...buildEmptyBudgetRowPayload(sbCtx, rn), _isNew: true };
+  for (const [stateKey, target] of touchedItems.entries()) {
+    const existing = target.existing || { ...buildEmptyBudgetRowPayload(sbCtx, target.rn), _isNew: true };
     const rawScalars = existing.raw_scalars && typeof existing.raw_scalars === "object" ? { ...existing.raw_scalars } : {};
     const monthlyValues = resolveSemanticMonthlyColMap_(existing, "monthly_ym_values", "monthly_values", ymLookups.Budget.ymToCol);
+    const outOfWinYmValues = existing.monthly_ym_values && typeof existing.monthly_ym_values === "object" ? { ...existing.monthly_ym_values } : {};
     const { customFormulas, cellNotes: rowNotes } = hydrateEntityFormulasAndNotes_(existing, {
       entityType: "budget_item",
       ymLookup: ymLookups.Budget,
     });
-    rowStates.set(rn, {
+    const outOfWinFieldFormulas = existing.field_formulas && typeof existing.field_formulas === "object" ? { ...existing.field_formulas } : {};
+    const outOfWinFieldNotes = existing.field_notes && typeof existing.field_notes === "object" ? { ...existing.field_notes } : {};
+    rowStates.set(stateKey, {
+      rn: target.rn,
       existing,
       rawScalars,
       monthlyValues,
+      outOfWinYmValues,
       customFormulas,
       rowNotes,
+      outOfWinFieldFormulas,
+      outOfWinFieldNotes,
       updatePatch: {},
     });
   }
 
   for (const u of normalizedUpdates) {
-    const st = rowStates.get(u.sheetRow);
+    if (u.outOfWinYm || !Number.isInteger(u.colIdx)) continue;
+    const st = rowStates.get(u.stateKey);
+    const effRowNum = st.rn ?? st.existing?.sort_order ?? 150;
     const existingVal = u.colIdx <= 4 ? (st.rawScalars[String(u.colIdx)] ?? "") : (st.monthlyValues[String(u.colIdx)] ?? "");
     formulaEdits.push({
-      rowNum: u.sheetRow,
+      rowNum: effRowNum,
       colIdx0: u.colIdx,
       colLetter: colIdxToLetter_(u.colIdx),
-      fieldName: `${st.existing.name || `Budget row ${u.sheetRow}`} (${colIdxToLetter_(u.colIdx)})`,
+      fieldName: `${st.existing.name || `Budget row ${effRowNum}`} (${colIdxToLetter_(u.colIdx)})`,
       existingFormula: st.customFormulas[String(u.colIdx)] || "",
       incomingVal: u.value,
       existingVal,
@@ -497,10 +584,34 @@ export async function saveBudgetBatch({
   }
 
   for (const u of normalizedUpdates) {
-    const st = rowStates.get(u.sheetRow);
-    const r0 = u.sheetRow - 1;
-    const cIdx = u.colIdx;
+    const st = rowStates.get(u.stateKey);
     const section = st.existing.section;
+    const effRowNum = st.rn ?? (section === "salary" ? 58 : section === "contractor" ? 126 : section === "dividend" ? 118 : 150);
+    const r0 = effRowNum - 1;
+    if (u.outOfWinYm) {
+      let valToWrite = u.value;
+      const isBlankVal =
+        valToWrite === "" ||
+        valToWrite === null ||
+        valToWrite === undefined ||
+        (typeof valToWrite === "string" && valToWrite.trim() === "");
+      if (section === "expense" && isBlankVal) valToWrite = 0;
+      else if (typeof valToWrite === "string" && !valToWrite.trim().startsWith("=")) {
+        const cleanedNum = valToWrite.trim().replace(/[£$€,\s]/g, "").trim();
+        if (cleanedNum !== "" && /^[+-]?\d+(?:\.\d+)?$/.test(cleanedNum) && Number.isFinite(Number(cleanedNum))) {
+          valToWrite = Number(cleanedNum) === 0 ? 0 : Number(cleanedNum);
+        }
+      }
+      const tmpV = {};
+      const tmpF = {};
+      const res = applyNormalizedCellWrite_(tmpV, tmpF, u.outOfWinYm, "Budget", r0, 6, valToWrite);
+      if (res.value === "" && !res.formula) delete st.outOfWinYmValues[u.outOfWinYm];
+      else st.outOfWinYmValues[u.outOfWinYm] = res.value;
+      if (res.formula) st.outOfWinFieldFormulas[`ym:${u.outOfWinYm}`] = res.formula;
+      else delete st.outOfWinFieldFormulas[`ym:${u.outOfWinYm}`];
+      continue;
+    }
+    const cIdx = u.colIdx;
 
     if (cIdx <= 4) {
       let valToWrite = u.value;
@@ -586,9 +697,14 @@ export async function saveBudgetBatch({
   }
 
   for (const n of normalizedNotes) {
-    const st = rowStates.get(n.sheetRow);
-    if (!n.note) delete st.rowNotes[String(n.colIdx)];
-    else st.rowNotes[String(n.colIdx)] = n.note;
+    const st = rowStates.get(n.stateKey);
+    if (n.outOfWinYm) {
+      if (!n.note) delete st.outOfWinFieldNotes[`ym:${n.outOfWinYm}`];
+      else st.outOfWinFieldNotes[`ym:${n.outOfWinYm}`] = n.note;
+    } else if (Number.isInteger(n.colIdx)) {
+      if (!n.note) delete st.rowNotes[String(n.colIdx)];
+      else st.rowNotes[String(n.colIdx)] = n.note;
+    }
   }
 
   const toInsert = [];
@@ -599,8 +715,8 @@ export async function saveBudgetBatch({
       record: {
         custom_formulas: st.customFormulas,
         cell_notes: st.rowNotes,
-        field_formulas: st.existing.field_formulas,
-        field_notes: st.existing.field_notes,
+        field_formulas: st.outOfWinFieldFormulas,
+        field_notes: st.outOfWinFieldNotes,
       },
       tabName: "Budget",
       colToYm: ymLookups.Budget.colToYm,
@@ -610,7 +726,7 @@ export async function saveBudgetBatch({
       raw_scalars: st.rawScalars,
       monthly_values: st.monthlyValues,
       monthly_ym_values: mergePreservedOutOfWindowYmMap_(
-        st.existing.monthly_ym_values,
+        st.outOfWinYmValues,
         convertColMapToYmMap(st.monthlyValues, ymLookups.Budget.colToYm),
         ymLookups.Budget.ymToCol
       ),

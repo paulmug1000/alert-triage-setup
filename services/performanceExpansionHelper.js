@@ -2732,15 +2732,33 @@ export function flattenExpandedNodesForCsv(nodes = [], openMap = {}, formatRowFn
 }
 
 /**
+ * Returns true only when clicking the cell on `node` (for month/period `mIdx`,
+ * or `-1` for Total) has at least one non-zero child breakdown item to display.
+ * Leaf rows (transactions, individual jobs, employees, adjustments, etc.) return false.
+ */
+export function hasNodeCellPopoverBreakdown(node, mIdx = 0) {
+  if (!node || node.isDimensionGroup || node.isDimensionEmpty) return false;
+  const children = Array.isArray(node.children) ? node.children : [];
+  if (children.length === 0) return false;
+  const isTotal = mIdx === -1;
+  return children.some((ch) => {
+    if (!ch || ch.isDimensionEmpty) return false;
+    const amt = isTotal ? Number(ch.totalValue) || 0 : Number(ch.monthlyValues?.[mIdx]) || 0;
+    return Math.abs(amt) >= 0.005;
+  });
+}
+
+/**
  * Builds a DeepDivePopover payload when clicking a monthly or total cell on an expanded sub-row.
  */
 export function buildNodeCellPopoverData({ node, mIdx = 0, periodLabel = "", cellVal = 0 }) {
-  if (!node) return null;
+  if (!node || node.isDimensionGroup || node.isDimensionEmpty) return null;
   const isTotal = mIdx === -1;
   const children = Array.isArray(node.children) ? node.children : [];
   const items = [];
 
   for (const ch of children) {
+    if (!ch || ch.isDimensionEmpty) continue;
     const amt = isTotal ? Number(ch.totalValue) || 0 : Number(ch.monthlyValues?.[mIdx]) || 0;
     if (Math.abs(amt) < 0.005) continue;
     items.push({
@@ -2750,13 +2768,7 @@ export function buildNodeCellPopoverData({ node, mIdx = 0, periodLabel = "", cel
     });
   }
 
-  if (items.length === 0) {
-    items.push({
-      name: node.label,
-      detail: node.subLabel || "",
-      amount: round2(Number(cellVal) || 0),
-    });
-  }
+  if (items.length === 0) return null;
 
   return {
     title: node.label,

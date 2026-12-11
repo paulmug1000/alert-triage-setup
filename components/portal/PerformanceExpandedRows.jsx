@@ -1,6 +1,7 @@
 import React from "react";
 import Spinner from "../Spinner";
 import { formatMoney as universalFormatMoney } from "../../services/deepDiveHelper";
+import { hasNodeCellPopoverBreakdown } from "../../services/performanceExpansionHelper";
 import { CompareSelectionBadge, getCompareCellOverlayStyle } from "./PulseCompareTrigger";
 
 /**
@@ -304,7 +305,9 @@ export function PerformanceExpandedRows({
                 !hideCellNumbers && isNonZero
                   ? universalFormatMoney(rawVal, 2, currencySymbol, thousandsSeparator)
                   : undefined;
-              const canClick = Boolean(!hideCellNumbers && onCellPopoverClick && isNonZero);
+              const canClick = Boolean(
+                !hideCellNumbers && onCellPopoverClick && isNonZero && hasNodeCellPopoverBreakdown(node, mIdx)
+              );
               const subSnapshot =
                 !hideCellNumbers && compareApi && buildSubCompareSnapshot
                   ? buildSubCompareSnapshot(node, mIdx, rawVal)
@@ -369,7 +372,10 @@ export function PerformanceExpandedRows({
 
             {hasTotalCol && (() => {
               const canClickTotal = Boolean(
-                !hideCellNumbers && onCellPopoverClick && Math.abs(Number(node.totalValue) || 0) >= 0.005
+                !hideCellNumbers &&
+                  onCellPopoverClick &&
+                  Math.abs(Number(node.totalValue) || 0) >= 0.005 &&
+                  hasNodeCellPopoverBreakdown(node, -1)
               );
               const totalSubSnapshot =
                 !hideCellNumbers && compareApi && buildSubCompareSnapshot

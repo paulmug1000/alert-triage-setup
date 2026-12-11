@@ -45,6 +45,7 @@ const {
   buildBudgetVarianceExpansionNodes,
   buildCashflowExpansionNodes,
   flattenExpandedNodesForCsv,
+  hasNodeCellPopoverBreakdown,
   buildNodeCellPopoverData,
 } = await import("../../services/performanceExpansionHelper.js");
 
@@ -1110,4 +1111,120 @@ test("cat63: Expansion state keys stay identical across financial years and clic
   assert.match(expRowsSrc, /textUnderlineOffset:\s*"2px"/);
   const cashSrc = readRel("components/portal/CashflowView.jsx");
   assert.match(cashSrc, /underlineColor="#0047AB"/);
+});
+
+test("cat63: leaf expansion rows disable popovers and dashed underlines while preserving parent breakdowns and Compare Mode", () => {
+  const txnLeaf = {
+    key: "exp:cat:software:sup:figma:txn:0",
+    label: "1-Apr-26",
+    subLabel: "Pending",
+    depth: 3,
+    monthlyValues: [39.78, 0],
+    totalValue: 39.78,
+    isTransaction: true,
+    children: [],
+  };
+  const jobLeaf = {
+    key: "exp:job:alpha",
+    label: "Brand Refresh",
+    subLabel: "Confirmed · Project",
+    depth: 2,
+    monthlyValues: [1500, 0],
+    totalValue: 1500,
+    children: [],
+  };
+  const adjLeaf = {
+    key: "exp:adj",
+    label: "Forecast / unallocated",
+    depth: 2,
+    monthlyValues: [0, 200],
+    totalValue: 200,
+    isAdjustment: true,
+    children: [],
+  };
+  const dimGroupNode = {
+    key: "dim:client",
+    label: "Client",
+    depth: 1,
+    isDimensionGroup: true,
+    children: [jobLeaf],
+  };
+  const dimEmptyNode = {
+    key: "dim:client:empty",
+    label: "No client items",
+    depth: 2,
+    isDimensionEmpty: true,
+    monthlyValues: [100, 0],
+    totalValue: 100,
+    children: [jobLeaf],
+  };
+
+  // Leaf and dimension-holder nodes never report a popover breakdown
+  assert.equal(hasNodeCellPopoverBreakdown(txnLeaf, 0), false);
+  assert.equal(hasNodeCellPopoverBreakdown(txnLeaf, -1), false);
+  assert.equal(hasNodeCellPopoverBreakdown(jobLeaf, 0), false);
+  assert.equal(hasNodeCellPopoverBreakdown(jobLeaf, -1), false);
+  assert.equal(hasNodeCellPopoverBreakdown(adjLeaf, 1), false);
+  assert.equal(hasNodeCellPopoverBreakdown(dimGroupNode, 0), false);
+  assert.equal(hasNodeCellPopoverBreakdown(dimEmptyNode, 0), false);
+
+  // buildNodeCellPopoverData returns null for leaf nodes instead of echoing the row itself
+  assert.equal(
+    buildNodeCellPopoverData({ node: txnLeaf, mIdx: 0, periodLabel: "Apr 26", cellVal: 39.78 }),
+    null
+  );
+  assert.equal(
+    buildNodeCellPopoverData({ node: txnLeaf, mIdx: -1, periodLabel: "FY Total", cellVal: 39.78 }),
+    null
+  );
+
+  // Parent node with children only in Apr (mIdx 0) and zero in May (mIdx 1)
+  const supplierParent = {
+    key: "exp:cat:software:sup:figma",
+    label: "Figma",
+    depth: 2,
+    monthlyValues: [39.78, 0],
+    totalValue: 39.78,
+    children: [txnLeaf],
+  };
+  assert.equal(hasNodeCellPopoverBreakdown(supplierParent, 0), true);
+  assert.equal(hasNodeCellPopoverBreakdown(supplierParent, 1), false);
+  assert.equal(hasNodeCellPopoverBreakdown(supplierParent, -1), true);
+
+  assert.equal(
+    buildNodeCellPopoverData({ node: supplierParent, mIdx: 1, periodLabel: "May 26", cellVal: 0 }),
+    null
+  );
+  const aprSupplierPopover = buildNodeCellPopoverData({
+    node: supplierParent,
+    mIdx: 0,
+    periodLabel: "Apr 26",
+    cellVal: 39.78,
+  });
+  assert.ok(aprSupplierPopover);
+  assert.equal(aprSupplierPopover.title, "Figma");
+  assert.equal(aprSupplierPopover.items.length, 1);
+  assert.equal(aprSupplierPopover.items[0].name, "1-Apr-26");
+  assert.equal(aprSupplierPopover.items[0].amount, 39.78);
+
+  // Category -> Supplier -> Transaction and Client -> Job also retain parent popovers
+  const categoryParent = {
+    key: "exp:cat:software",
+    label: "Software",
+    depth: 1,
+    monthlyValues: [39.78, 200],
+    totalValue: 239.78,
+    children: [supplierParent, adjLeaf],
+  };
+  assert.equal(hasNodeCellPopoverBreakdown(categoryParent, 0), true);
+  assert.equal(hasNodeCellPopoverBreakdown(categoryParent, 1), true);
+  assert.equal(hasNodeCellPopoverBreakdown(categoryParent, -1), true);
+
+  // Source contract: PerformanceExpandedRows gates popovers on hasNodeCellPopoverBreakdown while keeping Compare Mode & exactTitle
+  const expRowsSrc = readRel("components/portal/PerformanceExpandedRows.jsx");
+  assert.match(expRowsSrc, /import\s*\{\s*hasNodeCellPopoverBreakdown\s*\}\s*from\s*"\.\.\/\.\.\/services\/performanceExpansionHelper"/);
+  assert.match(expRowsSrc, /canClick\s*=\s*Boolean\([\s\S]*?hasNodeCellPopoverBreakdown\(node,\s*mIdx\)/);
+  assert.match(expRowsSrc, /canClickTotal\s*=\s*Boolean\([\s\S]*?hasNodeCellPopoverBreakdown\(node,\s*-1\)/);
+  assert.match(expRowsSrc, /const canInteract = canClick \|\| isCompareActive;/);
+  assert.match(expRowsSrc, /title=\{exactTitle\}/);
 });

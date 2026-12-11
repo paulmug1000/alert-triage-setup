@@ -364,14 +364,16 @@ test("Cat76 Step 1: resolveJobCostingScalarSemantic_ preserves non-SQL jc_prop_s
   assert.equal(vecFallback[0].directCosts, 2642.18);
 });
 
-test("Cat76 Sheets Rollout: revenue spread formula builders validate ranges, fix IV2/JC2, cover 27 Calcs cols + RevenueConf/Pipe, and default to dry-run", async () => {
+test("Cat76 Sheets Rollout: pure native SUMIFS builders validate 20 ConfCalcs + 23 PipeCalcs helpers, zero MAP/FILTER, and default to dry-run", async () => {
   const mod = await import("../../scripts/update-sheets-revenue-spread-formulas.mjs");
   const checkedCount = mod.assertGeneratedFormulasValid();
-  // 12 ConfCalcs + 12 PipeCalcs + 27 Calcs + RevenueConf + RevenuePipe = 53
-  assert.equal(checkedCount, 53);
+  // 20 ConfCalcs + 23 PipeCalcs + 27 Calcs + RevenueConf + RevenuePipe = 72
+  assert.equal(checkedCount, 72);
+  assert.equal(mod.CONF_HELPER_HEADERS.length, 20);
+  assert.equal(mod.PIPE_HELPER_HEADERS.length, 23);
 
   const confHelpers = mod.buildConfCalcsHelperFormulas();
-  assert.equal(confHelpers.length, 12);
+  assert.equal(confHelpers.length, 20);
   // IV2 fixes Daily Rev bug (uses AG / IU, not AM - AL + 1)
   assert.match(confHelpers[2], /AG2:AG5002.*IU2:IU5002/);
   assert.doesNotMatch(confHelpers[2], /AM2:AM5002\s*-\s*AL2:AL5002/);
@@ -379,13 +381,20 @@ test("Cat76 Sheets Rollout: revenue spread formula builders validate ranges, fix
   assert.match(confHelpers[9], /AG2:AG5002.*-\s*IF\(ISNUMBER\(AH2:AH5002\),\s*AH2:AH5002,\s*0\).*JA2:JA5002/);
 
   const pipeHelpers = mod.buildPipeCalcsHelperFormulas();
-  assert.equal(pipeHelpers.length, 12);
-  assert.match(pipeHelpers[10], /^=MAP\(/);
-  assert.match(pipeHelpers[11], /^=MAP\(/);
+  assert.equal(pipeHelpers.length, 23);
+  assert.match(pipeHelpers[10], /^=ARRAYFORMULA\(/);
+  assert.match(pipeHelpers[11], /^=ARRAYFORMULA\(/);
+  for (const h of [...confHelpers, ...pipeHelpers]) {
+    assert.doesNotMatch(h, /\bMAP\s*\(/i);
+  }
 
   for (const col of Object.keys(mod.EXPECTED_CALCS_HEADERS)) {
     const f = mod.buildCalcsFormula(col, 2);
     assert.ok(f.includes("KeyInfo!$D$15"), `Calcs col ${col} must read KeyInfo!$D$15`);
+    const stdMatch = f.match(/std_sum,\s*LET\(\s*sp,[\s\S]*?IF\(OR\(sp="evenbyday", sp="evenbydayflatmonths"\),([\s\S]*?)\n\s*\)\n\s*\)/);
+    assert.ok(stdMatch, `Missing std_sum spread branch in Calcs col ${col}`);
+    assert.match(stdMatch[1], /\bSUMIFS\s*\(/);
+    assert.doesNotMatch(stdMatch[1], /\bFILTER\s*\(|\bARRAYFORMULA\s*\(/i);
   }
   assert.ok(mod.buildRevenueConfFormula().includes("KeyInfo!$D$15"));
   assert.ok(mod.buildRevenuePipeFormula().includes("KeyInfo!$D$15"));

@@ -31,10 +31,11 @@ import fs from "node:fs";
 import path from "node:path";
 
 const DEFAULT_CLIENT_TEMPLATE_ID = "1KE0CRs8a92WMzyxy6rMZtr6d9D7cGMpUB3YLV89xjno";
-const MIN_HELPER_COL_COUNT = 266; // Through Col JE (265 cols, 1-indexed) + 1 buffer
+const MIN_CONF_HELPER_COL_COUNT = 276; // Through Col JM (273 cols, 1-indexed) + buffer
+const MIN_PIPE_HELPER_COL_COUNT = 278; // Through Col JP (276 cols, 1-indexed) + buffer
 const SHEET_ERROR_RE = /^#(REF!|NAME\?|VALUE!|N\/A|DIV\/0!|ERROR!|NUM!|NULL!)(?:\s|$)/;
 
-export const HELPER_HEADERS = [
+export const CONF_HELPER_HEADERS = [
   "Has Split",
   "Total Days",
   "Daily Rev",
@@ -47,7 +48,24 @@ export const HELPER_HEADERS = [
   "Flat Base Income",
   "Day Start",
   "Day End",
+  "Day Start Month",
+  "Day End Month",
+  "Spread FirstM Rev",
+  "Spread LastM Rev",
+  "Spread MidM Rev Rate",
+  "Spread FirstM Inc",
+  "Spread LastM Inc",
+  "Spread MidM Inc Rate",
 ];
+
+export const PIPE_HELPER_HEADERS = [
+  ...CONF_HELPER_HEADERS,
+  "Spread FirstM Rev 100%",
+  "Spread LastM Rev 100%",
+  "Spread MidM Rev 100% Rate",
+];
+
+export const HELPER_HEADERS = CONF_HELPER_HEADERS;
 
 export const EXPECTED_CALCS_HEADERS = {
   E: "Pipeline revenue @ %",
@@ -122,16 +140,30 @@ export function buildConfCalcsHelperFormulas() {
   const am = col("AM");
   const eq = col("EQ");
   const er = col("ER");
+  const it = col("IT");
   const iu = col("IU");
+  const iv = col("IV");
+  const iw = col("IW");
   const ix = col("IX");
   const ja = col("JA");
+  const jb = col("JB");
+  const jc = col("JC");
   const jd = col("JD");
   const je = col("JE");
+  const jf = col("JF");
+  const jg = col("JG");
   const numAg = `IF(ISNUMBER(${ag}), ${ag}, 0)`;
   const numAh = `IF(ISNUMBER(${ah}), ${ah}, 0)`;
 
   const jdFormula = `=ARRAYFORMULA(IF((${aj}="")+NOT(ISNUMBER(${al}))+NOT(ISNUMBER(${am}))+NOT(ISNUMBER(${eq}))+NOT(ISNUMBER(${er})), "", LET(s, IF(${al}>${eq}, ${al}, ${eq}), e, IF(${am}<${er}, ${am}, ${er}), IF(e<s, ${eq}, s))))`;
   const jeFormula = `=ARRAYFORMULA(IF((${aj}="")+NOT(ISNUMBER(${al}))+NOT(ISNUMBER(${am}))+NOT(ISNUMBER(${eq}))+NOT(ISNUMBER(${er})), "", LET(s, IF(${al}>${eq}, ${al}, ${eq}), e, IF(${am}<${er}, ${am}, ${er}), IF(e<s, ${er}, e))))`;
+
+  const jfFormula = `=ARRAYFORMULA(IF(NOT(ISNUMBER(${jd})), "", EOMONTH(IF(ISNUMBER(${jd}), ${jd}, 40000), -1) + 1))`;
+  const jgFormula = `=ARRAYFORMULA(IF(NOT(ISNUMBER(${je})), "", EOMONTH(IF(ISNUMBER(${je}), ${je}, 40000), -1) + 1))`;
+
+  const spExpr = `LOWER(SUBSTITUTE(TRIM(KeyInfo!$D$15), " ", ""))`;
+  const wrapSpreadMode = (bodyExpr) =>
+    `=IF(OR(${spExpr}="evenbyday", ${spExpr}="evenbydayflatmonths"), ARRAYFORMULA(LET(sp, ${spExpr}, is_std, (${aj}<>"") * (${aj}<>"Retainer") * (((${it}<>TRUE) + (KeyInfo!$D$16<>"Yes")) > 0) * ISNUMBER(${jd}) * ISNUMBER(${je}), jd_n, IF(ISNUMBER(${jd}), ${jd}, 40000), je_n, IF(ISNUMBER(${je}), ${je}, 40000), same_m, (${jf} = ${jg}), sm_days, DAY(EOMONTH(jd_n, 0)), start_ov, sm_days - DAY(jd_n) + 1, em_days, DAY(EOMONTH(je_n, 0)), end_ov, DAY(je_n), ${bodyExpr})), "")`;
 
   return [
     `=ARRAYFORMULA(IF(${aj}="", "", REGEXMATCH(LOWER(TRIM(${ae})), "^\\[split\\]")))`,
@@ -141,11 +173,19 @@ export function buildConfCalcsHelperFormulas() {
     `=ARRAYFORMULA(IF(${aj}="", "", IFERROR((YEAR(${er})*12 + MONTH(${er})) - (YEAR(${eq})*12 + MONTH(${eq})) + 1, 0)))`,
     `=ARRAYFORMULA(IF(${aj}="", "", IF(${aj}="Retainer", ${numAg}, IF(${aj}="Project", IFERROR(IF(${ix}>0, ${numAg} / ${ix}, 0), 0), 0))))`,
     `=ARRAYFORMULA(IF(${aj}="", "", IF(${aj}="Retainer", ${numAg} - ${numAh}, IF(${aj}="Project", IFERROR(IF(${ix}>0, (${numAg} - ${numAh}) / ${ix}, 0), 0), 0))))`,
-    `=ARRAYFORMULA(IF((${aj}="")+NOT(ISNUMBER(${jd}))+NOT(ISNUMBER(${je})), "", LET(act_start, ${jd}, act_end, ${je}, start_m_start, act_start - DAY(act_start) + 1, end_m_start, act_end - DAY(act_end) + 1, is_same_month, start_m_start = end_m_start, start_m_days, DAY(EOMONTH(act_start, 0)), end_m_days, DAY(EOMONTH(act_end, 0)), start_m_frac, (start_m_days - DAY(act_start) + 1) / start_m_days, end_m_frac, DAY(act_end) / end_m_days, raw_mid_months, (YEAR(act_end)*12 + MONTH(act_end)) - (YEAR(act_start)*12 + MONTH(act_start)) - 1, mid_months, IF(raw_mid_months > 0, raw_mid_months, 0), IF(is_same_month, (DAY(act_end) - DAY(act_start) + 1) / start_m_days, start_m_frac + end_m_frac + mid_months))))`,
+    `=ARRAYFORMULA(IF((${aj}="")+NOT(ISNUMBER(${jd}))+NOT(ISNUMBER(${je})), "", LET(act_start, IF(ISNUMBER(${jd}), ${jd}, 40000), act_end, IF(ISNUMBER(${je}), ${je}, 40000), start_m_start, act_start - DAY(act_start) + 1, end_m_start, act_end - DAY(act_end) + 1, is_same_month, start_m_start = end_m_start, start_m_days, DAY(EOMONTH(act_start, 0)), end_m_days, DAY(EOMONTH(act_end, 0)), start_m_frac, (start_m_days - DAY(act_start) + 1) / start_m_days, end_m_frac, DAY(act_end) / end_m_days, raw_mid_months, (YEAR(act_end)*12 + MONTH(act_end)) - (YEAR(act_start)*12 + MONTH(act_start)) - 1, mid_months, IF(raw_mid_months > 0, raw_mid_months, 0), IF(is_same_month, (DAY(act_end) - DAY(act_start) + 1) / start_m_days, start_m_frac + end_m_frac + mid_months))))`,
     `=ARRAYFORMULA(IF(${aj}="", "", IF(${aj}<>"Retainer", IFERROR(IF(${ja}>0, ${numAg} / ${ja}, 0), 0), 0)))`,
     `=ARRAYFORMULA(IF(${aj}="", "", IF(${aj}<>"Retainer", IFERROR(IF(${ja}>0, (${numAg} - ${numAh}) / ${ja}, 0), 0), 0)))`,
     jdFormula,
     jeFormula,
+    jfFormula,
+    jgFormula,
+    wrapSpreadMode(`IF(is_std=0, 0, IF(same_m, ${numAg}, IF(sp="evenbyday", start_ov * ${iv}, (start_ov / sm_days) * ${jb})))`),
+    wrapSpreadMode(`IF((is_std=0)+same_m, 0, IF(sp="evenbyday", end_ov * ${iv}, (end_ov / em_days) * ${jb}))`),
+    wrapSpreadMode(`IF(is_std=0, 0, IF(sp="evenbyday", ${iv}, ${jb}))`),
+    wrapSpreadMode(`IF(is_std=0, 0, IF(same_m, ${numAg} - ${numAh}, IF(sp="evenbyday", start_ov * ${iw}, (start_ov / sm_days) * ${jc})))`),
+    wrapSpreadMode(`IF((is_std=0)+same_m, 0, IF(sp="evenbyday", end_ov * ${iw}, (end_ov / em_days) * ${jc}))`),
+    wrapSpreadMode(`IF(is_std=0, 0, IF(sp="evenbyday", ${iw}, ${jc}))`),
   ];
 }
 
@@ -161,17 +201,34 @@ export function buildPipeCalcsHelperFormulas() {
   const dd = col("DD");
   const eq = col("EQ");
   const er = col("ER");
+  const it = col("IT");
   const iu = col("IU");
+  const iv = col("IV");
+  const iw = col("IW");
   const ix = col("IX");
   const ja = col("JA");
+  const jb = col("JB");
+  const jc = col("JC");
   const jd = col("JD");
   const je = col("JE");
+  const jf = col("JF");
+  const jg = col("JG");
   const numAg = `IF(ISNUMBER(${ag}), ${ag}, 0)`;
   const numAh = `IF(ISNUMBER(${ah}), ${ah}, 0)`;
-  const pipeMult = `IF(ISNUMBER(${an}), ${an}, 0) * (LOWER(TRIM(${dd}))<>"yes")`;
+  const numAn = `IF(ISNUMBER(${an}), ${an}, 0)`;
+  const pipeMult = `${numAn} * (LOWER(TRIM(${dd}))<>"yes")`;
 
-  const makePipeDayBound = (which) =>
-    `=MAP(${aj}, ${al}, ${am}, ${eq}, ${er}, LAMBDA(aj, al, am, eq, er, IF(OR(aj="", NOT(ISNUMBER(al)), NOT(ISNUMBER(am)), NOT(ISNUMBER(eq)), NOT(ISNUMBER(er))), "", LET(orig_ms, EOMONTH(al, -1) + 1, m_shift, IF(eq <> orig_ms, (YEAR(eq) - YEAR(orig_ms)) * 12 + MONTH(eq) - MONTH(orig_ms), 0), al_sh, IF(m_shift <> 0, EDATE(al, m_shift), al), am_sh, IF(m_shift <> 0, EDATE(am, m_shift), am), s, MAX(al_sh, eq), e, MIN(am_sh, er), IF(e < s, ${which === "start" ? "eq" : "er"}, ${which === "start" ? "s" : "e"})))))`;
+  const makeVectorPipeDayBound = (which) =>
+    `=ARRAYFORMULA(LET(ok, (${aj}<>"") * ISNUMBER(${al}) * ISNUMBER(${am}) * ISNUMBER(${eq}) * ISNUMBER(${er}), al_n, IF(ISNUMBER(${al}), ${al}, 40000), am_n, IF(ISNUMBER(${am}), ${am}, 40000), eq_n, IF(ISNUMBER(${eq}), ${eq}, 40000), er_n, IF(ISNUMBER(${er}), ${er}, 40000), orig_ms, EOMONTH(al_n, -1) + 1, ms, IF(eq_n <> orig_ms, (YEAR(eq_n) - YEAR(orig_ms)) * 12 + MONTH(eq_n) - MONTH(orig_ms), 0), al_ld, DAY(EOMONTH(DATE(YEAR(al_n), MONTH(al_n) + ms, 1), 0)), am_ld, DAY(EOMONTH(DATE(YEAR(am_n), MONTH(am_n) + ms, 1), 0)), al_sh, IF(ms <> 0, DATE(YEAR(al_n), MONTH(al_n) + ms, IF(DAY(al_n) < al_ld, DAY(al_n), al_ld)), al_n), am_sh, IF(ms <> 0, DATE(YEAR(am_n), MONTH(am_n) + ms, IF(DAY(am_n) < am_ld, DAY(am_n), am_ld)), am_n), s, IF(al_sh > eq_n, al_sh, eq_n), e, IF(am_sh < er_n, am_sh, er_n), IF(ok=0, "", IF(e < s, ${which === "start" ? "eq_n" : "er_n"}, ${which === "start" ? "s" : "e"}))))`;
+
+  const jfFormula = `=ARRAYFORMULA(IF(NOT(ISNUMBER(${jd})), "", EOMONTH(IF(ISNUMBER(${jd}), ${jd}, 40000), -1) + 1))`;
+  const jgFormula = `=ARRAYFORMULA(IF(NOT(ISNUMBER(${je})), "", EOMONTH(IF(ISNUMBER(${je}), ${je}, 40000), -1) + 1))`;
+
+  const spExpr = `LOWER(SUBSTITUTE(TRIM(KeyInfo!$D$15), " ", ""))`;
+  const wrapSpreadMode = (bodyExpr) =>
+    `=IF(OR(${spExpr}="evenbyday", ${spExpr}="evenbydayflatmonths"), ARRAYFORMULA(LET(sp, ${spExpr}, is_std, (${aj}<>"") * (${aj}<>"Retainer") * (((${it}<>TRUE) + (KeyInfo!$D$16<>"Yes")) > 0) * (LOWER(TRIM(${dd}))<>"yes") * ISNUMBER(${jd}) * ISNUMBER(${je}), jd_n, IF(ISNUMBER(${jd}), ${jd}, 40000), je_n, IF(ISNUMBER(${je}), ${je}, 40000), same_m, (${jf} = ${jg}), sm_days, DAY(EOMONTH(jd_n, 0)), start_ov, sm_days - DAY(jd_n) + 1, em_days, DAY(EOMONTH(je_n, 0)), end_ov, DAY(je_n), ${bodyExpr})), "")`;
+
+  const unwRateExpr = `IF(sp="evenbyday", IFERROR(IF(${iu}>0, ${numAg} / ${iu}, 0), 0), IFERROR(IF(${ja}>0, ${numAg} / ${ja}, 0), 0))`;
 
   return [
     `=ARRAYFORMULA(IF(${aj}="", "", REGEXMATCH(LOWER(TRIM(${ae})), "^\\[split\\]")))`,
@@ -181,58 +238,55 @@ export function buildPipeCalcsHelperFormulas() {
     `=ARRAYFORMULA(IF(${aj}="", "", IFERROR((YEAR(${er})*12 + MONTH(${er})) - (YEAR(${eq})*12 + MONTH(${eq})) + 1, 0)))`,
     `=ARRAYFORMULA(IF(${aj}="", "", IF(${aj}="Retainer", ${numAg}, IF(${aj}="Project", IFERROR(IF(${ix}>0, ${numAg} / ${ix}, 0), 0), 0)) * ${pipeMult}))`,
     `=ARRAYFORMULA(IF(${aj}="", "", IF(${aj}="Retainer", ${numAg} - ${numAh}, IF(${aj}="Project", IFERROR(IF(${ix}>0, (${numAg} - ${numAh}) / ${ix}, 0), 0), 0)) * ${pipeMult}))`,
-    `=ARRAYFORMULA(IF((${aj}="")+NOT(ISNUMBER(${jd}))+NOT(ISNUMBER(${je})), "", LET(act_start, ${jd}, act_end, ${je}, start_m_start, act_start - DAY(act_start) + 1, end_m_start, act_end - DAY(act_end) + 1, is_same_month, start_m_start = end_m_start, start_m_days, DAY(EOMONTH(act_start, 0)), end_m_days, DAY(EOMONTH(act_end, 0)), start_m_frac, (start_m_days - DAY(act_start) + 1) / start_m_days, end_m_frac, DAY(act_end) / end_m_days, raw_mid_months, (YEAR(act_end)*12 + MONTH(act_end)) - (YEAR(act_start)*12 + MONTH(act_start)) - 1, mid_months, IF(raw_mid_months > 0, raw_mid_months, 0), IF(is_same_month, (DAY(act_end) - DAY(act_start) + 1) / start_m_days, start_m_frac + end_m_frac + mid_months))))`,
+    `=ARRAYFORMULA(IF((${aj}="")+NOT(ISNUMBER(${jd}))+NOT(ISNUMBER(${je})), "", LET(act_start, IF(ISNUMBER(${jd}), ${jd}, 40000), act_end, IF(ISNUMBER(${je}), ${je}, 40000), start_m_start, act_start - DAY(act_start) + 1, end_m_start, act_end - DAY(act_end) + 1, is_same_month, start_m_start = end_m_start, start_m_days, DAY(EOMONTH(act_start, 0)), end_m_days, DAY(EOMONTH(act_end, 0)), start_m_frac, (start_m_days - DAY(act_start) + 1) / start_m_days, end_m_frac, DAY(act_end) / end_m_days, raw_mid_months, (YEAR(act_end)*12 + MONTH(act_end)) - (YEAR(act_start)*12 + MONTH(act_start)) - 1, mid_months, IF(raw_mid_months > 0, raw_mid_months, 0), IF(is_same_month, (DAY(act_end) - DAY(act_start) + 1) / start_m_days, start_m_frac + end_m_frac + mid_months))))`,
     `=ARRAYFORMULA(IF(${aj}="", "", IFERROR(IF(${ja}>0, (${numAg} / ${ja}) * ${pipeMult}, 0), 0)))`,
     `=ARRAYFORMULA(IF(${aj}="", "", IFERROR(IF(${ja}>0, ((${numAg} - ${numAh}) / ${ja}) * ${pipeMult}, 0), 0)))`,
-    makePipeDayBound("start"),
-    makePipeDayBound("end"),
+    makeVectorPipeDayBound("start"),
+    makeVectorPipeDayBound("end"),
+    jfFormula,
+    jgFormula,
+    wrapSpreadMode(`IF(is_std=0, 0, IF(same_m, ${numAg} * ${numAn}, IF(sp="evenbyday", start_ov * ${iv}, (start_ov / sm_days) * ${jb})))`),
+    wrapSpreadMode(`IF((is_std=0)+same_m, 0, IF(sp="evenbyday", end_ov * ${iv}, (end_ov / em_days) * ${jb}))`),
+    wrapSpreadMode(`IF(is_std=0, 0, IF(sp="evenbyday", ${iv}, ${jb}))`),
+    wrapSpreadMode(`IF(is_std=0, 0, IF(same_m, (${numAg} - ${numAh}) * ${numAn}, IF(sp="evenbyday", start_ov * ${iw}, (start_ov / sm_days) * ${jc})))`),
+    wrapSpreadMode(`IF((is_std=0)+same_m, 0, IF(sp="evenbyday", end_ov * ${iw}, (end_ov / em_days) * ${jc}))`),
+    wrapSpreadMode(`IF(is_std=0, 0, IF(sp="evenbyday", ${iw}, ${jc}))`),
+    wrapSpreadMode(`IF(is_std=0, 0, IF(same_m, ${numAg}, IF(sp="evenbyday", start_ov * ${unwRateExpr}, (start_ov / sm_days) * ${unwRateExpr})))`),
+    wrapSpreadMode(`IF((is_std=0)+same_m, 0, IF(sp="evenbyday", end_ov * ${unwRateExpr}, (end_ov / em_days) * ${unwRateExpr}))`),
+    wrapSpreadMode(`IF(is_std=0, 0, ${unwRateExpr})`),
   ];
+}
+
+function buildNativeSumifsSpreadBlock_(rng, firstCol, lastCol, midCol, targetPl = null) {
+  const plArg = targetPl ? `, ${rng("HU")}, target_pl` : "";
+  return `(SUMIFS(${rng(firstCol)}, ${rng("JF")}, m_start${plArg}) + SUMIFS(${rng(lastCol)}, ${rng("JG")}, m_start${plArg}) + IF(sp="evenbyday", m_end - m_start + 1, 1) * SUMIFS(${rng(midCol)}, ${rng("JF")}, "<"&m_start, ${rng("JG")}, ">"&m_start${plArg}))`;
 }
 
 function buildConfSpreadSumExpr_(metric, targetPl = null) {
   const s = "ConfCalcs";
   const rng = (c) => `${s}!$${c}$2:$${c}$5002`;
-  const plCond = targetPl ? ` * (${rng("HU")}=target_pl)` : "";
-  const maskExpr = `ARRAYFORMULA((${rng("AJ")}<>"") * (${rng("AJ")}<>"Retainer")${plCond} * (((${rng("IT")}<>TRUE) + (KeyInfo!$D$16<>"Yes")) > 0) * (${rng("ER")}>=m_start) * (${rng("EQ")}<=m_end))`;
   const evenByMonthSumIfs = (valCol) => {
     const plArg = targetPl ? `, ${rng("HU")}, target_pl` : "";
     return `IF(KeyInfo!$D$16="Yes", SUMIFS(${rng(valCol)}${plArg}, ${rng("AJ")}, "<>Retainer", ${rng("IT")}, "<>TRUE", ${rng("ER")}, ">="&m_start, ${rng("EQ")}, "<="&m_end), SUMIFS(${rng(valCol)}${plArg}, ${rng("AJ")}, "<>Retainer", ${rng("ER")}, ">="&m_start, ${rng("EQ")}, "<="&m_end))`;
   };
 
-  const rateExpr = (dayCol, flatCol) =>
-    `IF(sp="evenbyday", FILTER(${rng(dayCol)}, mask=1), FILTER(${rng(flatCol)}, mask=1))`;
-
   let calcBlock;
+  let fallbackExpr;
   if (metric === "rev") {
-    calcBlock = `SUMPRODUCT(mult, ${rateExpr("IV", "JB")})`;
+    calcBlock = buildNativeSumifsSpreadBlock_(rng, "JH", "JI", "JJ", targetPl);
+    fallbackExpr = evenByMonthSumIfs("IY");
   } else if (metric === "inc") {
-    calcBlock = `SUMPRODUCT(mult, ${rateExpr("IW", "JC")})`;
+    calcBlock = buildNativeSumifsSpreadBlock_(rng, "JK", "JL", "JM", targetPl);
+    fallbackExpr = evenByMonthSumIfs("IZ");
   } else {
-    calcBlock = `(SUMPRODUCT(mult, ${rateExpr("IV", "JB")}) - SUMPRODUCT(mult, ${rateExpr("IW", "JC")}))`;
+    calcBlock = `(${buildNativeSumifsSpreadBlock_(rng, "JH", "JI", "JJ", targetPl)} - ${buildNativeSumifsSpreadBlock_(rng, "JK", "JL", "JM", targetPl)})`;
+    fallbackExpr = `(${evenByMonthSumIfs("IY")} - ${evenByMonthSumIfs("IZ")})`;
   }
-
-  const fallbackExpr =
-    metric === "rev"
-      ? evenByMonthSumIfs("IY")
-      : metric === "inc"
-        ? evenByMonthSumIfs("IZ")
-        : `(${evenByMonthSumIfs("IY")} - ${evenByMonthSumIfs("IZ")})`;
 
   return `LET(
     sp, LOWER(SUBSTITUTE(TRIM(KeyInfo!$D$15), " ", "")),
     IF(OR(sp="evenbyday", sp="evenbydayflatmonths"),
-      LET(
-        mask, ${maskExpr},
-        IF(COUNTIF(mask, 1)=0, 0,
-          LET(
-            jd, FILTER(${rng("JD")}, mask=1),
-            je, FILTER(${rng("JE")}, mask=1),
-            ov, ARRAYFORMULA(IF((je<m_start)+(jd>m_end)+NOT(ISNUMBER(jd))+NOT(ISNUMBER(je)), 0, IF(je<m_end, je, m_end) - IF(jd>m_start, jd, m_start) + 1)),
-            mult, ARRAYFORMULA(IF(sp="evenbyday", ov, ov / (m_end - m_start + 1))),
-            ${calcBlock}
-          )
-        )
-      ),
+      ${calcBlock},
       ${fallbackExpr}
     )
   )`;
@@ -242,45 +296,30 @@ function buildPipeSpreadSumExpr_(metric, targetPl = null, { unweighted = false }
   const s = "PipeCalcs";
   const rng = (c) => `${s}!$${c}$2:$${c}$1000`;
   const plCond = targetPl ? `(${rng("HU")}=target_pl) * ` : "";
-  const maskExpr = `ARRAYFORMULA(${plCond}(${rng("AJ")}<>"") * (${rng("AJ")}<>"Retainer") * (((${rng("IT")}<>TRUE) + (KeyInfo!$D$16<>"Yes")) > 0) * (LOWER(TRIM(${rng("DD")}))<>"yes") * (${rng("ER")}>=m_start) * (${rng("EQ")}<=m_end))`;
 
   const evenByMonthProd = (valExpr) =>
     `SUMPRODUCT(${plCond}(${rng("AJ")}<>"Retainer") * ((${rng("IT")}<>TRUE) + (KeyInfo!$D$16<>"Yes") > 0) * (LOWER(TRIM(${rng("DD")}))<>"yes") * (${rng("ER")}>=m_start) * (${rng("EQ")}<=m_end) * ${valExpr})`;
 
-  const rateExpr = (dayCol, flatCol) =>
-    `IF(sp="evenbyday", FILTER(${rng(dayCol)}, mask=1), FILTER(${rng(flatCol)}, mask=1))`;
-
   let calcBlock;
   let fallbackExpr;
   if (unweighted) {
-    calcBlock = `LET(ag, FILTER(${rng("AG")}, mask=1), denom, IF(sp="evenbyday", FILTER(${rng("IU")}, mask=1), FILTER(${rng("JA")}, mask=1)), rt, ARRAYFORMULA(IFERROR(IF(denom>0, ag / denom, 0), 0)), SUMPRODUCT(mult, rt))`;
+    calcBlock = buildNativeSumifsSpreadBlock_(rng, "JN", "JO", "JP", targetPl);
     fallbackExpr = evenByMonthProd(`IFERROR(${rng("AG")} / ${rng("IX")}, 0)`);
   } else if (metric === "rev") {
-    calcBlock = `SUMPRODUCT(mult, ${rateExpr("IV", "JB")})`;
+    calcBlock = buildNativeSumifsSpreadBlock_(rng, "JH", "JI", "JJ", targetPl);
     fallbackExpr = evenByMonthProd(rng("IY"));
   } else if (metric === "inc") {
-    calcBlock = `SUMPRODUCT(mult, ${rateExpr("IW", "JC")})`;
+    calcBlock = buildNativeSumifsSpreadBlock_(rng, "JK", "JL", "JM", targetPl);
     fallbackExpr = evenByMonthProd(rng("IZ"));
   } else {
-    calcBlock = `(SUMPRODUCT(mult, ${rateExpr("IV", "JB")}) - SUMPRODUCT(mult, ${rateExpr("IW", "JC")}))`;
+    calcBlock = `(${buildNativeSumifsSpreadBlock_(rng, "JH", "JI", "JJ", targetPl)} - ${buildNativeSumifsSpreadBlock_(rng, "JK", "JL", "JM", targetPl)})`;
     fallbackExpr = evenByMonthProd(`(${rng("IY")} - ${rng("IZ")})`);
   }
 
   return `LET(
     sp, LOWER(SUBSTITUTE(TRIM(KeyInfo!$D$15), " ", "")),
     IF(OR(sp="evenbyday", sp="evenbydayflatmonths"),
-      LET(
-        mask, ${maskExpr},
-        IF(COUNTIF(mask, 1)=0, 0,
-          LET(
-            jd, FILTER(${rng("JD")}, mask=1),
-            je, FILTER(${rng("JE")}, mask=1),
-            ov, ARRAYFORMULA(IF((je<m_start)+(jd>m_end)+NOT(ISNUMBER(jd))+NOT(ISNUMBER(je)), 0, IF(je<m_end, je, m_end) - IF(jd>m_start, jd, m_start) + 1)),
-            mult, ARRAYFORMULA(IF(sp="evenbyday", ov, ov / (m_end - m_start + 1))),
-            ${calcBlock}
-          )
-        )
-      ),
+      ${calcBlock},
       ${fallbackExpr}
     )
   )`;
@@ -584,13 +623,16 @@ function hasBalancedParens_(formula) {
 }
 
 export function assertGeneratedFormulasValid() {
+  const confHelpers = buildConfCalcsHelperFormulas();
+  const pipeHelpers = buildPipeCalcsHelperFormulas();
+  const calcsEntries = Object.keys(EXPECTED_CALCS_HEADERS).map((col) => ({
+    label: `Calcs!${col}2`,
+    f: buildCalcsFormula(col, 2),
+  }));
   const entries = [
-    ...buildConfCalcsHelperFormulas().map((f, i) => ({ label: `ConfCalcs[${i}]`, f })),
-    ...buildPipeCalcsHelperFormulas().map((f, i) => ({ label: `PipeCalcs[${i}]`, f })),
-    ...Object.keys(EXPECTED_CALCS_HEADERS).map((col) => ({
-      label: `Calcs!${col}2`,
-      f: buildCalcsFormula(col, 2),
-    })),
+    ...confHelpers.map((f, i) => ({ label: `ConfCalcs[${i}]`, f })),
+    ...pipeHelpers.map((f, i) => ({ label: `PipeCalcs[${i}]`, f })),
+    ...calcsEntries,
     { label: "RevenueConf!A6", f: buildRevenueConfFormula() },
     { label: "RevenuePipe!A6", f: buildRevenuePipeFormula() },
   ];
@@ -607,6 +649,24 @@ export function assertGeneratedFormulasValid() {
     }
     if (!hasBalancedParens_(f)) {
       throw new Error(`Unbalanced parentheses or quotes in ${label}`);
+    }
+  }
+  for (const { label, f } of [...confHelpers.map((x, i) => ({ label: `ConfCalcs[${i}]`, f: x })), ...pipeHelpers.map((x, i) => ({ label: `PipeCalcs[${i}]`, f: x }))]) {
+    if (/\bMAP\s*\(/i.test(f)) {
+      throw new Error(`MAP() detected in helper column ${label}`);
+    }
+  }
+  for (const { label, f } of calcsEntries) {
+    const stdMatch = f.match(/std_sum,\s*LET\(\s*sp,[\s\S]*?IF\(OR\(sp="evenbyday", sp="evenbydayflatmonths"\),([\s\S]*?)\n\s*\)\n\s*\)/);
+    if (!stdMatch) {
+      throw new Error(`Missing std_sum spread check in ${label}`);
+    }
+    const trueBranch = stdMatch[1];
+    if (/FILTER\s*\(|ARRAYFORMULA\s*\(/i.test(trueBranch)) {
+      throw new Error(`Disallowed FILTER/ARRAYFORMULA inside std_sum in ${label}`);
+    }
+    if (!/SUMIFS\s*\(/i.test(trueBranch)) {
+      throw new Error(`Expected native SUMIFS inside std_sum in ${label}`);
     }
   }
   return entries.length;
@@ -666,8 +726,8 @@ async function applyTargetSheet({ rawSheets, target, apply }) {
 
   const confProps = sheetByName.get("ConfCalcs");
   const pipeProps = sheetByName.get("PipeCalcs");
-  const needExpandConf = (confProps?.gridProperties?.columnCount || 0) < MIN_HELPER_COL_COUNT;
-  const needExpandPipe = (pipeProps?.gridProperties?.columnCount || 0) < MIN_HELPER_COL_COUNT;
+  const needExpandConf = (confProps?.gridProperties?.columnCount || 0) < MIN_CONF_HELPER_COL_COUNT;
+  const needExpandPipe = (pipeProps?.gridProperties?.columnCount || 0) < MIN_PIPE_HELPER_COL_COUNT;
 
   if (!apply) {
     return {
@@ -690,7 +750,7 @@ async function applyTargetSheet({ rawSheets, target, apply }) {
           sheetId: confProps.sheetId,
           gridProperties: {
             rowCount: confProps.gridProperties.rowCount,
-            columnCount: MIN_HELPER_COL_COUNT,
+            columnCount: MIN_CONF_HELPER_COL_COUNT,
           },
         },
         fields: "gridProperties.columnCount",
@@ -704,7 +764,7 @@ async function applyTargetSheet({ rawSheets, target, apply }) {
           sheetId: pipeProps.sheetId,
           gridProperties: {
             rowCount: pipeProps.gridProperties.rowCount,
-            columnCount: MIN_HELPER_COL_COUNT,
+            columnCount: MIN_PIPE_HELPER_COL_COUNT,
           },
         },
         fields: "gridProperties.columnCount",
@@ -720,12 +780,12 @@ async function applyTargetSheet({ rawSheets, target, apply }) {
 
   const dataUpdates = [
     {
-      range: "'ConfCalcs'!IT1:JE2",
-      values: [HELPER_HEADERS, buildConfCalcsHelperFormulas()],
+      range: "'ConfCalcs'!IT1:JM2",
+      values: [CONF_HELPER_HEADERS, buildConfCalcsHelperFormulas()],
     },
     {
-      range: "'PipeCalcs'!IT1:JE2",
-      values: [HELPER_HEADERS, buildPipeCalcsHelperFormulas()],
+      range: "'PipeCalcs'!IT1:JP2",
+      values: [PIPE_HELPER_HEADERS, buildPipeCalcsHelperFormulas()],
     },
     ...Object.keys(EXPECTED_CALCS_HEADERS).map((col) => ({
       range: `'Calcs'!${col}2:${col}37`,
@@ -783,8 +843,8 @@ async function applyTargetSheet({ rawSheets, target, apply }) {
       verifyRes = await rawSheets.spreadsheets.values.batchGet({
         spreadsheetId: sheetId,
         ranges: [
-          "'ConfCalcs'!IT2:JE2",
-          "'PipeCalcs'!IT2:JE2",
+          "'ConfCalcs'!IT2:JM2",
+          "'PipeCalcs'!IT2:JP2",
           "'Calcs'!E2:N37",
           "'Calcs'!AL2:AL37",
           "'Calcs'!HT2:JH37",

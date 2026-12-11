@@ -2300,6 +2300,9 @@ export default function BudgetView({
       try {
         const targetClient = selectedClient;
         const targetKey = getClientId(targetClient);
+        const orderedBudgetItemUuids = nextVisible
+          .map((sr) => budgetData?.budgetItemMetaByRow?.[sr]?.id || budgetData?.budgetItemMetaByRow?.[String(sr)]?.id || null)
+          .filter(Boolean);
         const res = await fetch("/api/pma/budget", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -2307,7 +2310,12 @@ export default function BudgetView({
             action: "reorder_expense_rows",
             clientName: targetClient.clientName,
             clientId: targetKey,
-            orderedSheetRows: nextVisible,
+            ...(orderedBudgetItemUuids.length === nextVisible.length
+              ? { orderedBudgetItemUuids }
+              : {}),
+            ...(isSysAdmin || orderedBudgetItemUuids.length !== nextVisible.length
+              ? { orderedSheetRows: nextVisible }
+              : {}),
           }),
         });
         const data = await res.json();

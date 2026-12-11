@@ -120,6 +120,15 @@ function clone2D_(grid) {
   return grid.map((r) => (Array.isArray(r) ? [...r] : []));
 }
 
+function sortItemsBySortOrder_(items = []) {
+  return [...(items || [])].sort((a, b) => {
+    const sa = Number.isFinite(Number(a?.sort_order)) ? Number(a.sort_order) : 1e9;
+    const sb = Number.isFinite(Number(b?.sort_order)) ? Number(b.sort_order) : 1e9;
+    if (sa !== sb) return sa - sb;
+    return String(a?.id || "").localeCompare(String(b?.id || ""));
+  });
+}
+
 /**
  * Reconstructs `{ valuesGrid, notesGrid }` for a client operating input tab strictly
  * from a preloaded Phase 3 relational bundle for Google Sheet Bridge projection.
@@ -164,7 +173,8 @@ export function reconstructBridgeInputsTabFromBundle(
       return null;
     };
 
-    for (const emp of bundle.employees || []) {
+    const orderedEmps = sortItemsBySortOrder_(bundle.employees || []);
+    for (const emp of orderedEmps) {
       const rowNum = allocateSalRow_(emp);
       const r0 = rowNum !== null ? rowNum - 1 : -1;
       if (!Number.isInteger(r0) || r0 < 3 || r0 > 52) continue;
@@ -328,7 +338,8 @@ export function reconstructBridgeInputsTabFromBundle(
       }
       return null;
     };
-    for (const it of bundle.outgoingItems || []) {
+    const orderedOutgoingItems = sortItemsBySortOrder_(bundle.outgoingItems || []);
+    for (const it of orderedOutgoingItems) {
       if (!it || placedOutRowById.has(it.id)) continue;
       if (it.sheet_row_num != null && Number.isInteger(Number(it.sheet_row_num))) continue;
       const sec = String(it.section || "").trim().toLowerCase();
@@ -451,7 +462,7 @@ export function reconstructBridgeInputsTabFromBundle(
         usedContrRows.add(rn);
       }
     }
-    for (const it of bundle.outgoingItems || []) {
+    for (const it of sortItemsBySortOrder_(bundle.outgoingItems || [])) {
       if (!it?.id || placedContrRowById.has(it.id)) continue;
       if (String(it.section || "").trim().toLowerCase() !== "contractor") continue;
       for (let r = 13; r <= 110; r++) {
@@ -611,7 +622,7 @@ export function reconstructBridgeInputsTabFromBundle(
       expense: [149, 251],
       expenses: [149, 251],
     };
-    for (const it of bundle.budgetItems || []) {
+    for (const it of sortItemsBySortOrder_(bundle.budgetItems || [])) {
       if (!it || placedBudRowById.has(it.id)) continue;
       if (it.sheet_row_num != null && Number.isInteger(Number(it.sheet_row_num)) && BUDGET_SECTION_ROWS.has(Number(it.sheet_row_num))) continue;
       const bounds = BUD_UNPINNED_BOUNDS[String(it.section || "").trim().toLowerCase()];

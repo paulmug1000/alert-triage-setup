@@ -10,6 +10,26 @@ import { installSheetIdBoundary } from "../../../services/sheetTokenService.js";
 import { assertTrustedOrigin, sanitizeSpreadsheetTerms } from "../../../utils/helpers.js";
 import { flushImmediateAndScheduleBackgroundClientRecomputes } from "../../../services/masterEngineService.js";
 
+function sanitizeNbPostResponse_(result, isSysAdmin) {
+  if (!result || typeof result !== "object" || isSysAdmin) return result;
+  const { sheetRow: _sr, colLetter: _cl, cellRef: _cr, ...rest } = result;
+  const out = { ...rest };
+  if (typeof out.message === "string") out.message = sanitizeSpreadsheetTerms(out.message);
+  if (typeof out.error === "string") out.error = sanitizeSpreadsheetTerms(out.error);
+  if (Array.isArray(out.formulaConflicts)) {
+    out.formulaConflicts = out.formulaConflicts.map((c) => {
+      if (!c || typeof c !== "object") return c;
+      const { sheetRow: _csr, colLetter: _ccl, cellRef: _ccr, ...cRest } = c;
+      return {
+        ...cRest,
+        ...(typeof cRest.fieldName === "string" ? { fieldName: sanitizeSpreadsheetTerms(cRest.fieldName) } : {}),
+        ...(typeof cRest.message === "string" ? { message: sanitizeSpreadsheetTerms(cRest.message) } : {}),
+      };
+    });
+  }
+  return out;
+}
+
 export default async function handler(req, res) {
   // 1. Authenticate user
   const sessionUser = await resolveLiveSessionUser(req, res);
@@ -172,6 +192,7 @@ export default async function handler(req, res) {
     try {
       // Action: save_settings (Cells A9, A12, and A21)
       if (action === "save_settings") {
+        const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
         const result = await saveNBToFindSettings({
           clientName: clientName || "Client",
           clientSheetId,
@@ -180,7 +201,7 @@ export default async function handler(req, res) {
           directCostsPercentage,
           userEmail: sessionUser.email,
         });
-        return res.status(200).json(result);
+        return res.status(200).json(sanitizeNbPostResponse_(result, isSysAdmin));
       }
 
       // Action: save_monthly_values (Row 3, Row 5, Row 10, or Row 25)
@@ -191,10 +212,11 @@ export default async function handler(req, res) {
           : (monthlyValues && typeof monthlyValues === "object" ? Object.keys(monthlyValues).length : 0);
         const noteCount = Array.isArray(req.body?.cellNotes)
           ? req.body.cellNotes.length
-          : (req.body?.cellNotes && typeof req.body.cellNotes === "object" ? Object.keys(req.body.cellNotes).length : 0);
+          : (req.body?.cellNotes && typeof req.body?.cellNotes === "object" ? Object.keys(req.body.cellNotes).length : 0);
         if (valCount > 500 || noteCount > 500) {
           return res.status(400).json({ success: false, error: "Too many monthly values or cell notes in request (max 500)." });
         }
+        const isSysAdmin = Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin"));
         const result = await saveNBToFindMonthlyValues({
           clientName: clientName || "Client",
           clientSheetId,
@@ -204,12 +226,13 @@ export default async function handler(req, res) {
           cellNotes: req.body?.cellNotes,
           userEmail: sessionUser.email,
           confirmFormulaOverride: Boolean(req.body?.confirmFormulaOverride),
-          isSysAdmin: Boolean(!sessionUser?.isReadOnly && (sessionUser?.isAdmin || sessionUser?.role === "Admin")),
+          isSysAdmin,
         });
-        if (result?.requiresFormulaOverride) {
-          return res.status(result.statusCode || 409).json(result);
+        const cleanResult = sanitizeNbPostResponse_(result, isSysAdmin);
+        if (cleanResult?.requiresFormulaOverride) {
+          return res.status(cleanResult.statusCode || 409).json(cleanResult);
         }
-        return res.status(200).json(result);
+        return res.status(200).json(cleanResult);
       }
 
       return res.status(400).json({ success: false, error: `Unknown action: ${action}` });

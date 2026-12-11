@@ -455,7 +455,13 @@ export function computeBulkCopyPlan({
 
       let srcNum = 0;
       if (sourceMode === "month") {
-        if (overrideValuesByRow && Object.prototype.hasOwnProperty.call(overrideValuesByRow, exp.sheetRow)) {
+        if (overrideValuesByRow && Object.prototype.hasOwnProperty.call(overrideValuesByRow, expRowKey)) {
+          srcNum = parseNum(overrideValuesByRow[expRowKey]);
+        } else if (
+          overrideValuesByRow &&
+          exp.sheetRow != null &&
+          Object.prototype.hasOwnProperty.call(overrideValuesByRow, exp.sheetRow)
+        ) {
           srcNum = parseNum(overrideValuesByRow[exp.sheetRow]);
         } else {
           const srcCell = srcFy ? exp.fyData?.[srcFy.id]?.months?.[sourceMonthIdx] : null;
@@ -1658,7 +1664,12 @@ export default function ExpensesView({
       const selection = typeof window !== "undefined" ? window.getSelection()?.toString() : "";
       if (selection) return;
 
-      const details = getCellDetails(activeCell.sheetRow, activeCell.colLetter, currentFy.id);
+      const details = getCellDetails(
+        activeCell.sheetRow,
+        activeCell.colLetter,
+        currentFy.id,
+        activeCell.outgoingItemUuid || null
+      );
       if (!details) return;
 
       const val = details.month.value || "£0";
@@ -1670,6 +1681,7 @@ export default function ExpensesView({
       internalClipboardRef.current = { value: val, note, syncedToSystem: true };
       setCopiedCell({
         sheetRow: activeCell.sheetRow,
+        outgoingItemUuid: activeCell.outgoingItemUuid || null,
         colLetter: activeCell.colLetter,
         value: val,
         note,
@@ -1868,7 +1880,10 @@ export default function ExpensesView({
   const allEditableExpenses = useMemo(
     () =>
       (expensesData?.expenses || []).filter(
-        (e) => e.isPopulated && !e.isSystemRow && e.sheetRow >= 126 && e.sheetRow <= 224
+        (e) =>
+          e.isPopulated &&
+          !e.isSystemRow &&
+          ((e.sheetRow >= 126 && e.sheetRow <= 224) || (e.sheetRow == null && Boolean(e.outgoingItemUuid)))
       ),
     [expensesData?.expenses]
   );
@@ -2059,7 +2074,9 @@ export default function ExpensesView({
     let categoryCount = 0;
     allEditableExpenses.forEach((exp) => {
       const m = exp.fyData?.[fy.id]?.months?.[monthIdx];
-      valuesByRow[exp.sheetRow] = m?.value || formatMoneyRounded(0, currencySymbol);
+      const v = m?.value || formatMoneyRounded(0, currencySymbol);
+      valuesByRow[getExpRowKey(exp)] = v;
+      if (exp.sheetRow != null) valuesByRow[exp.sheetRow] = v;
       categoryCount++;
     });
     setCopiedColumn({
@@ -2118,14 +2135,22 @@ export default function ExpensesView({
         return false;
       }
 
-      const expByRow = new Map((expensesDataRef.current?.expenses || []).map((e) => [e.sheetRow, e]));
+      const expByKey = new Map();
+      for (const e of expensesDataRef.current?.expenses || []) {
+        if (e?.outgoingItemUuid) expByKey.set(`uuid:${e.outgoingItemUuid}`, e);
+        if (e?.sheetRow != null) expByKey.set(`row:${e.sheetRow}`, e);
+      }
       const curSym = detectCurrencySymbol(expensesDataRef.current);
       const updates = (plan.changes || []).map((ch) => {
-        const exp = expByRow.get(ch.sheetRow);
+        const exp =
+          (ch.outgoingItemUuid ? expByKey.get(`uuid:${ch.outgoingItemUuid}`) : null) ||
+          (ch.sheetRow != null ? expByKey.get(`row:${ch.sheetRow}`) : null);
         const monthObj = exp?.fyData?.[ch.fyId]?.months?.find((m) => m.colLetter === ch.colLetter);
         return {
-          sheetRow: ch.sheetRow,
-          ...(exp?.outgoingItemUuid ? { outgoingItemUuid: exp.outgoingItemUuid } : {}),
+          ...(ch.sheetRow != null ? { sheetRow: ch.sheetRow } : {}),
+          ...(exp?.outgoingItemUuid || ch.outgoingItemUuid
+            ? { outgoingItemUuid: exp?.outgoingItemUuid || ch.outgoingItemUuid }
+            : {}),
           colLetter: ch.colLetter,
           ...(monthObj?.isoMonth ? { monthKey: monthObj.isoMonth } : {}),
           value: formatCurrency(ch.value, curSym),
@@ -2628,7 +2653,7 @@ export default function ExpensesView({
           background: isSystemRow ? "#f8fafc" : "#ffffff",
           borderBottom: "1px solid #f1f5f9",
           transition: "background 0.1s",
-          opacity: draggingRow?.sheetRow === exp.sheetRow ? 0.4 : 1,
+          opacity: draggingRow && getExpRowKey(draggingRow) === getExpRowKey(exp) ? 0.4 : 1,
         }}
       >
         {/* Drag / Move Control */}
@@ -2653,7 +2678,7 @@ export default function ExpensesView({
               }}
               title={exp.isDelivery ? "Click to move to non-delivery" : "Click to move to delivery"}
             >
-              {savingRowAction === `move-${exp.sheetRow}` ? <Spinner size={10} color="#2563eb" /> : (exp.isDelivery ? "↓" : "↑")}
+              {savingRowAction === `move-${getExpRowKey(exp)}` ? <Spinner size={10} color="#2563eb" /> : (exp.isDelivery ? "↓" : "↑")}
             </button>
           )}
         </td>
@@ -2915,7 +2940,7 @@ export default function ExpensesView({
               className="pma-exp-td-month"
               data-exp-row-idx={rowIdx}
               data-exp-month-idx={monthIdx}
-              data-sum-key={`exp:${currentFy.id}:${exp.sheetRow}:${m.colLetter}`}
+              data-sum-key={`exp:${currentFy.id}:${getExpRowKey(exp)}:${m.colLetter}`}
               data-sum-value={cellNum}
               onMouseDown={() => {
                 dragOriginWasMonthCellRef.current = true;
@@ -3020,7 +3045,7 @@ export default function ExpensesView({
               <CellNoteIndicator note={m.note} />
               {isInlineEditing ? (
                 <input
-                  key={`exp-edit-${exp.sheetRow}-${m.colLetter}`}
+                  key={`exp-edit-${getExpRowKey(exp)}-${m.colLetter}`}
                   data-pma-sum-ignore="true"
                   type="text"
                   autoFocus
@@ -3129,7 +3154,7 @@ export default function ExpensesView({
         {/* FY Total */}
         <td
           className="pma-exp-td-total"
-          data-sum-key={`exp_tot:${currentFy.id}:${exp.sheetRow}`}
+          data-sum-key={`exp_tot:${currentFy.id}:${getExpRowKey(exp)}`}
           data-sum-value={parseMoney(fyTotal, thousandsSeparator)}
           style={{ textAlign: "right", fontWeight: 800, color: "#0047AB", background: "#f8fafc", fontVariantNumeric: "tabular-nums" }}
         >
@@ -4667,7 +4692,14 @@ export default function ExpensesView({
           <button
             type="button"
             onClick={() => {
-              handleCopyCell({ sheetRow: contextMenu.sheetRow, colLetter: contextMenu.colLetter }, true);
+              handleCopyCell(
+                {
+                  sheetRow: contextMenu.sheetRow,
+                  outgoingItemUuid: contextMenu.outgoingItemUuid || null,
+                  colLetter: contextMenu.colLetter,
+                },
+                true
+              );
               setContextMenu(null);
             }}
             style={{

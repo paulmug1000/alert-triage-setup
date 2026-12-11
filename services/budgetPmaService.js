@@ -884,7 +884,70 @@ export async function addBudgetExpenseCategory({
  * Pure planner mapping an ordered list of visible Other Expenses sheet row numbers (149..251)
  * onto the sorted slot positions they occupy, preserving gaps and unfiltered rows cleanly.
  */
-export function planBudgetExpenseRowReorder_({ existingRows = [], orderedSheetRows = [] }) {
+export function planBudgetExpenseRowReorder_({
+  existingRows = [],
+  orderedSheetRows = [],
+  orderedBudgetItemUuids = [],
+}) {
+  if (Array.isArray(orderedBudgetItemUuids) && orderedBudgetItemUuids.length >= 2) {
+    if (orderedBudgetItemUuids.length > 103) {
+      throw new Error("orderedBudgetItemUuids must contain between 2 and 103 expense rows.");
+    }
+    const cleanIds = orderedBudgetItemUuids.map((v) => String(v || "").trim()).filter(Boolean);
+    if (cleanIds.length !== orderedBudgetItemUuids.length || new Set(cleanIds).size !== cleanIds.length) {
+      throw new Error("All expense item identifiers must be unique and non-empty.");
+    }
+    const byId = new Map();
+    for (const r of existingRows || []) {
+      const rn = Number(r?.sheet_row_num);
+      const isExp = r?.section === "expense" || (Number.isInteger(rn) && rn >= 149 && rn <= 251);
+      if (r?.id && isExp) byId.set(r.id, r);
+    }
+    const matched = cleanIds.map((id) => {
+      const row = byId.get(id);
+      if (!row) throw new Error("Expense item could not be found in budget.");
+      return row;
+    });
+    const pinnedRows = matched
+      .map((r) => Number(r.sheet_row_num))
+      .filter((rn) => Number.isInteger(rn) && rn >= 149 && rn <= 251);
+    const pinnedSlots = [...pinnedRows].sort((a, b) => a - b);
+    let pinnedCursor = 0;
+    const updates = [];
+    for (let i = 0; i < matched.length; i++) {
+      const existing = matched[i];
+      const curRn = Number(existing.sheet_row_num);
+      const isPinned = existing.sheet_row_num != null && Number.isInteger(curRn) && curRn >= 149 && curRn <= 251;
+      if (isPinned) {
+        const toRow = pinnedSlots[pinnedCursor++];
+        if (curRn !== toRow || Number(existing.sort_order) !== toRow) {
+          updates.push({
+            id: existing.id,
+            fromRow: curRn,
+            toRow,
+            patch: {
+              sheet_row_num: toRow,
+              sort_order: toRow,
+            },
+          });
+        }
+      } else {
+        const nextSortOrder = 1000 + i;
+        if (Number(existing.sort_order) !== nextSortOrder) {
+          updates.push({
+            id: existing.id,
+            fromRow: null,
+            toRow: null,
+            patch: {
+              sort_order: nextSortOrder,
+            },
+          });
+        }
+      }
+    }
+    return { updates, targetSlots: pinnedSlots };
+  }
+
   if (!Array.isArray(orderedSheetRows) || orderedSheetRows.length < 2 || orderedSheetRows.length > 103) {
     throw new Error("orderedSheetRows must contain between 2 and 103 expense rows.");
   }
@@ -943,6 +1006,7 @@ export async function reorderBudgetExpenseRows({
   clientSheetId = "",
   masterSheetId = "",
   orderedSheetRows = [],
+  orderedBudgetItemUuids = [],
   userEmail = "",
 }) {
   const { sbCtx, cleanClientId, cleanMasterId } = await resolveBudgetContext({
@@ -953,7 +1017,7 @@ export async function reorderBudgetExpenseRows({
   const supabase = getSupabaseAdmin();
 
   const existingRows = await fetchBudgetItemsForClient(supabase, sbCtx.clientId);
-  const { updates } = planBudgetExpenseRowReorder_({ existingRows, orderedSheetRows });
+  const { updates } = planBudgetExpenseRowReorder_({ existingRows, orderedSheetRows, orderedBudgetItemUuids });
 
   if (updates.length > 0) {
     await persistBudgetItemUpdates(supabase, sbCtx.clientId, {

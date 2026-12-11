@@ -298,11 +298,14 @@ export default async function handler(req, res) {
     }
 
     if (action === "reorder_expense_rows") {
-      const orderedSheetRows = Array.isArray(body.orderedSheetRows) ? body.orderedSheetRows : null;
-      if (!orderedSheetRows || orderedSheetRows.length < 2 || orderedSheetRows.length > 103) {
+      const orderedSheetRows = Array.isArray(body.orderedSheetRows) ? body.orderedSheetRows : [];
+      const orderedBudgetItemUuids = Array.isArray(body.orderedBudgetItemUuids) ? body.orderedBudgetItemUuids : [];
+      const hasUuids = orderedBudgetItemUuids.length >= 2 && orderedBudgetItemUuids.length <= 103;
+      const hasRows = orderedSheetRows.length >= 2 && orderedSheetRows.length <= 103;
+      if (!hasUuids && !hasRows) {
         return res.status(400).json({
           success: false,
-          error: "orderedSheetRows must contain between 2 and 103 expense rows.",
+          error: "orderedBudgetItemUuids or orderedSheetRows must contain between 2 and 103 expense rows.",
         });
       }
       const result = await reorderBudgetExpenseRows({
@@ -310,6 +313,7 @@ export default async function handler(req, res) {
         clientSheetId,
         masterSheetId,
         orderedSheetRows,
+        orderedBudgetItemUuids,
         userEmail: sessionUser.email || "",
       });
       return res.status(200).json(sanitizeBudgetResultForSession(result, sessionUser, isSysAdmin));

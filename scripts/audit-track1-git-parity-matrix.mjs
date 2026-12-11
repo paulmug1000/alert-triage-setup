@@ -295,6 +295,46 @@ function classifyTrack1Domain(rel) {
   return "other";
 }
 
+const GAS_FUNCTION_HEAD_MAP = [
+  // 1_Core_and_Xero.gs
+  { file: "archive/master-GAS-scripts/backup/1_Core_and_Xero.gs", match: /evaluateSafeSheetArithmetic_|sanitizeSheetCell_|sanitizeSheetMatrix_|escapeTextForSheetsUserEntered_|escapeRowTextColsForUserEntered_|isCrmTextColumnHeader_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/nativeConnectorUtils.js + services/utils/sheetValueUtils.js + utils/helpers.js (sanitizeFormulaInput)" },
+  { file: "archive/master-GAS-scripts/backup/1_Core_and_Xero.gs", match: /classifyInvoiceRechargedLine_|summarizeInvoiceLineBreakdown_|getXeroInvoices|fetchXeroWithRetry_|refreshXeroAccessToken|getXeroAccessToken|checkMyXeroTenantID/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/nativeAccountingPullService.js + services/integrationVaultService.js (refreshStoredIntegrationToken)" },
+  { file: "archive/master-GAS-scripts/backup/1_Core_and_Xero.gs", match: /getXeroProfitAndLossReport|writePLToGoogleSheet/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/nativeAccountingPullService.js (pullNativeAccountingPL) + services/nativeOutgoingsSyncService.js" },
+  { file: "archive/master-GAS-scripts/backup/1_Core_and_Xero.gs", match: /formatNewInvoiceLogEntry_|getInvoiceFieldChanges_|normalizeDateToYmd_|formatLogDate_|formatLogAmount_|writeToAutoLog|_logDataChangeAlert|ClearInvoiceChangeAlert|ClearCRMChangeAlert/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/nativeSyncOrchestratorService.js (insertAutomationLogEntries) + services/activityService.js + services/alertState.js" },
+  // 2_Internal_Sheet_Logic.gs
+  { file: "archive/master-GAS-scripts/backup/2_Internal_Sheet_Logic.gs", match: /pushOutgoingsToClientSheet|pushOutgoingsWithPLAddsToClientSheet|isValidExpenseCategory_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/automators/pureOutgoingsAutomatorService.js + services/nativeOutgoingsSyncService.js" },
+  { file: "archive/master-GAS-scripts/backup/2_Internal_Sheet_Logic.gs", match: /PushInvDetailsToConfirmed|parseVariableRetainerTag_|isVariableRetainerRow_|isFixedScheduleRetainer_|findSlotWithTolerance|fillFutureSlots|stageFutureSlot|checkClientMatch|checkDateWindow|checkJobDateWindow|isPlaceholderInvoice_|findNextEmptySlot|calculateUsedAmount|checkCapacity|_appendNewJobRow|stageChangesForRow|applyPushChanges|buildSectionedHeaderMap|getHeaderMap|buildInvoiceLocationMap|validatePushHeaders|isCellEmpty|normalizeInvoiceRef|calculateDaysBetween|updateInvoiceSlot|getInvoiceDataFromRow|findExactMatch|findRecentJobs|updateOverdueInvoicesInConfirmed|updateStaleUnsentInvoices|_stageClientNameUpdateForBlock|runManualOverdueInvoiceScan|normalizeInvoiceRef_|stripInvoiceRefPrefix_|parsePaymentDate_|formatConfirmedDate_|isNonZeroRecharged_|findAndMoveBlankRowForJob_|processPartPaidInvoices/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/automators/pureInvoiceAutomatorService.js + services/nativeInvoiceAutomatorService.js + services/invoiceMatchingHelpers.js" },
+  { file: "archive/master-GAS-scripts/backup/2_Internal_Sheet_Logic.gs", match: /AddMissingInvoiceToDash|processNextInvoice|applyAllChangesAndFinish|handleAddInvoiceAndContinue|handleAddInvoiceToJobAndContinue|handleCreateNewJobAndContinue|handleSkipAndContinue|addInvoiceToExactMatch|addInvoiceToSelectedJob|createNewJob/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/triageActionsService.js + services/relationalTriageService.js" },
+  { file: "archive/master-GAS-scripts/backup/2_Internal_Sheet_Logic.gs", match: /runRevenueComparison|getDashboardRevenueData_|fetchAppRevenueForMonth_|parseXeroDate_|fetchXeroRevenueByDate_|presentRevenueComparison_|writeRevenueData_|fetchQBRevenueByDate_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/eomRevenueCheckService.js (handleEomRunRevenueComparison)" },
+  // 3_QuickBooks_and_Starters.gs
+  { file: "archive/master-GAS-scripts/backup/3_QuickBooks_and_Starters.gs", match: /createInvoicesInQuickBooks|createQuickBooksInvoice/i, category: "RETIRED_LEGACY_QB_WRITEBACK", headTarget: "Retired (Pulse reads QB invoices; does not create QB invoices)" },
+  { file: "archive/master-GAS-scripts/backup/3_QuickBooks_and_Starters.gs", match: /getYear0PLfromXero|getYear0PLfromQB|syncYear0DataToClientSheet_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/year0SetupService.js" },
+  { file: "archive/master-GAS-scripts/backup/3_QuickBooks_and_Starters.gs", match: /StarterPushInvToConfirmed/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/initialInvoicesService.js" },
+  { file: "archive/master-GAS-scripts/backup/3_QuickBooks_and_Starters.gs", match: /StarterPushPLToOutgoings/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/starterPlService.js" },
+  { file: "archive/master-GAS-scripts/backup/3_QuickBooks_and_Starters.gs", match: /refreshQBAccessToken|getQBAccessToken|fetchQuickBooksPaymentDates|fetchQBTaxCodeRateMap_|getQuickbooksInvoices|getQuickBooksProfitAndLossReport/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/nativeAccountingPullService.js + services/integrationVaultService.js" },
+  // 4_CRM_Tasks.gs & 5_Agent_Receiver.gs & 6_Routing_Logic.gs
+  { file: "archive/master-GAS-scripts/backup/4_CRM_Tasks.gs", match: /.*/, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/automators/pureCrmAutomatorService.js + services/relationalComparisonEngine.js + services/crmDataSanitizer.js" },
+  { file: "archive/master-GAS-scripts/backup/5_Agent_Receiver.gs", match: /getDiscrepancySettings|auditInvoiceGaps|runInvoiceSheetAudit_|safeGetKeyInfoRetainerDur_|parseSplitDateVal_|computeCalendarSpanMonths_|computeInclusiveRetainerMonths_|calculateRevenueSplit_|writeInvoiceManualEntry_|clearInvoiceSlot_|cleanupEmptyTrailingProjectChildRows_|getTargetInvoiceCount|runManualInvoiceGapScan|runManualInvoiceSequence|runManualPartPaidAudit/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/automators/pureInvoiceAutomatorService.js + services/nativeInvoiceAutomatorService.js" },
+  { file: "archive/master-GAS-scripts/backup/5_Agent_Receiver.gs", match: /getCrmColumnIndices_|formatNewCrmLogEntry_|getCrmFieldChanges_|formatLogLikelihood_|runManualCRMSequence/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/automators/pureCrmAutomatorService.js + services/nativeCrmAutomatorService.js" },
+  { file: "archive/master-GAS-scripts/backup/5_Agent_Receiver.gs", match: /runManualExpenseSequence|runManualPartPaidExpensesAudit/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/automators/pureExpenseAutomatorService.js + services/nativeExpenseAutomatorService.js" },
+  { file: "archive/master-GAS-scripts/backup/6_Routing_Logic.gs", match: /PullInvoicesBasedOn|PullPLBasedOn|PullJournalsBasedOn|PullYear0PLBasedOn/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/nativeAccountingPullService.js + services/masterSyncEngine.js" },
+  { file: "archive/master-GAS-scripts/backup/6_Routing_Logic.gs", match: /PullCRMBasedOn|guardCrmRowCountSwing_|countExistingCrmDataRows_|setLastCrmSyncBlocked_|getLastCrmSyncBlocked_|clearLastCrmSyncBlocked_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/nativeCrmPullService.js + services/crmWriteCircuitBreaker.js" },
+  { file: "archive/master-GAS-scripts/backup/6_Routing_Logic.gs", match: /PullFromGoogleSheet_|PullFromExcelSheet_|getExcelData_|reconcileSpreadsheetBridgeRows_|computeBridgeJobSimilarity_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/externalSheetLinksService.js + services/nativeCrmPullService.js" },
+  // 7_Cost_Sync.gs
+  { file: "archive/master-GAS-scripts/backup/7_Cost_Sync.gs", match: /autoReconcileBankFeedsBeforeBreakdown_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "pages/api/triage.js (auto_reconcile_bank_feeds) + services/automators/pureOutgoingsAutomatorService.js (autoReconcileClientBankTransactions)" },
+  { file: "archive/master-GAS-scripts/backup/7_Cost_Sync.gs", match: /syncExpenseTransactionBreakdown|buildPlSyncDiffContext_|buildOutgoingsCategoryChangeLines_|fetchSingleMonthPLReport_|updateSingleMonthPLInSheet_|checkAndQuarantineUnmappedPLCategories_|pullOutgoingsNotes/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/automators/pureOutgoingsAutomatorService.js + services/nativeOutgoingsSyncService.js + services/plQuarantineService.js" },
+  { file: "archive/master-GAS-scripts/backup/7_Cost_Sync.gs", match: /PushExpDetails|autoTickExpenseRows|auditAllOutgoingsGaps|processPartPaidExpenses|updateStaleExpensesInConfirmed|updateOverdueExpensesInOutgoings|calculateFinalExpenseDiscrepancies|findOutgoingsMatch_|findConfirmedMatch_|calculateProjectSplit_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/automators/pureExpenseAutomatorService.js + services/nativeExpenseAutomatorService.js" },
+  { file: "archive/master-GAS-scripts/backup/7_Cost_Sync.gs", match: /fetchXero|fetchQB|extractLegacyParentId_|formatQBStableLineId_|resolveCostLineId_|makeIdsUnique_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/nativeAccountingPullService.js" },
+  // 8_AI_Features.gs & 9_Client_Onboarding.gs
+  { file: "archive/master-GAS-scripts/backup/8_AI_Features.gs", match: /.*/, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/importTools.js + services/payrollImportValidation.js + services/relationalViewsService.js" },
+  { file: "archive/master-GAS-scripts/backup/9_Client_Onboarding.gs", match: /.*/, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/setupService.js + pages/api/setup/client-invite.js + pages/api/integrations/*" },
+  // recon-script & reporting-control
+  { file: "archive/recon-script/Code.gs", match: /tokenizeRow|buildLearningMaps|autoCategorizeSheet/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/bankTransactionsService.js (autoCategorize / learning) + services/accountingSuggestionsService.js" },
+  { file: "archive/reporting-control/Code.gs", match: /applySlidesNarratives_|processApplyNarrativeJob|inspectSlideShapes_|isShapeCorruptedByLegacy_|processCopyDeckJob_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/eomNarrativeService.js (handleEomApplyNarrativeToDeck, copyDeck, shape repair)" },
+  { file: "archive/reporting-control/Code.gs", match: /updateDeck|updateReconOnly|updateReconTab|processSlidesTables|getChartMap|getFirstTableOnSlide|generateMonthlyReports/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/mgmtRepEngine.js + services/eomReportingControlService.js + services/cashflowReconService.js" },
+  { file: "archive/reporting-control/Code.gs", match: /draftEmails|createEmailDraft|processCheckedRows|processPmaJob|getSupabaseModeStateForReporting_|isFileInsideAllowedFolder_|isApprovedSlidesFile_/i, category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/eomReportingControlService.js + services/eomTasksService.js + services/eomToolsCore.js" },
+];
+
 function mapGasFileToHeadEquivalents(relGas, fnName) {
   if (relGas === "client-GAS-scripts/Code.gs") {
     return { category: "CLIENT_SHEET_LIVE_GAS", headTarget: "client-GAS-scripts/Code.gs + clientSheetBridgeService.js" };
@@ -304,6 +344,11 @@ function mapGasFileToHeadEquivalents(relGas, fnName) {
   }
   if (/^(onOpen|showSidebar|show.*Dialog|menu.*|forceReAuthorization|assertNotRetiredMasterMenu_|install.*Trigger|uninstallLegacyGasClockTriggers|doGet|doPost|safeCompareSecret_|configureTriageSecrets|setReportingSecret|getSafeActiveSpreadsheet_|checkUserPermissions|cleanWebAppUrl_|formatWebAppUrl_|getWebAppBaseUrl|saveWebAppUrlToProperties|clearWebAppUrlOverride|runWebPortalDiagnostics|postAgentProgress_|setLastConnectorError|getLastConnectorError|clearLastConnectorError|logOrAlert.*|sleepChunked_|chunkAndCache|retrieveAndAssembleFromCache|escapeHtml.*|getPulseSuccessHtml_|getPulseErrorHtml_|getPulseBrokerBaseUrl.*|getOrCreatePulseClientSecret_|autoMigrateLocal.*TokensToPulseVault_|testPulse.*Broker|getBroker.*AccessToken.*|reset|hasAccess|buildQueryString|getAuthorizationUrl|getCapturedTokens|getTokensFromCode|getAccessTokenFromCode|refreshTokens|getRefreshedCredentials)$/i.test(fnName)) {
     return { category: "RETIRED_GAS_UI_TRIGGER_OR_BROKER", headTarget: "Next.js UI / pages/api/integrations/* / pages/api/cron.js" };
+  }
+  for (const rule of GAS_FUNCTION_HEAD_MAP) {
+    if (rule.file === relGas && rule.match.test(fnName)) {
+      return { category: rule.category, headTarget: rule.headTarget };
+    }
   }
   if (/(?:Connector|_Library).*\.gs$/i.test(relGas)) {
     if (/Clockify|Harvest|Workamajig/i.test(relGas)) {
@@ -324,9 +369,6 @@ function mapGasFileToHeadEquivalents(relGas, fnName) {
     return { category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/automators/pureInvoiceAutomatorService.js + pureOutgoingsAutomatorService.js + eomRevenueCheckService.js" };
   }
   if (relGas === "archive/master-GAS-scripts/backup/3_QuickBooks_and_Starters.gs") {
-    if (/createInvoicesInQuickBooks|createQuickBooksInvoice/i.test(fnName)) {
-      return { category: "RETIRED_LEGACY_QB_WRITEBACK", headTarget: "Retired (Pulse reads QB invoices; does not create QB invoices)" };
-    }
     return { category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/nativeAccountingPullService.js + year0SetupService.js + initialInvoicesService.js + starterPlService.js" };
   }
   if (relGas === "archive/master-GAS-scripts/backup/4_CRM_Tasks.gs") {
@@ -351,7 +393,7 @@ function mapGasFileToHeadEquivalents(relGas, fnName) {
     return { category: "PORTED_TO_NEXTJS_CRON_OR_TRIAGE", headTarget: "pages/api/cron.js + services/triageSweepService.js + dailyAlertsNotifier.js + activityService.js" };
   }
   if (relGas === "archive/recon-script/Code.gs") {
-    return { category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/cashflowReconService.js + relationalReconService.js" };
+    return { category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/bankTransactionsService.js + services/accountingSuggestionsService.js" };
   }
   if (relGas === "archive/reporting-control/Code.gs") {
     return { category: "PORTED_TO_NEXTJS_SERVICE", headTarget: "services/eomReportingControlService.js + eomNarrativeService.js + eomToolsCore.js + mgmtRepEngine.js" };
@@ -363,6 +405,24 @@ function mapGasFileToHeadEquivalents(relGas, fnName) {
     return { category: "RETIRED_GAS_DEPLOYMENT_MANAGER", headTarget: "GAS WebApp decommissioned; client Code.gs deployed via root scripts/mass-deploy-clients.mjs" };
   }
   return { category: "UNMAPPED", headTarget: "" };
+}
+
+function classifyModifiedFunctionDisposition(domain, file, fnName, baseBody, headBody) {
+  if (/AutomatorService\.js$|nativeOutgoingsSyncService\.js$/i.test(file) && /Direct$/.test(fnName) && /pureCrmAutomatorService|pureExpenseAutomatorService|pureInvoiceAutomatorService|pureOutgoingsAutomatorService/i.test(headBody)) {
+    return "DISPATCHED_TO_PURE_ENTITY_AUTOMATOR";
+  }
+  if (/pulse_client_tab_blueprints|virtualSheet|AutoUpdates|getOrLoadVirtualTabGrid_|CLIENT_VERSION_TRACKER_SHEET_ID|REPORTING_CONTROL_SHEET_ID|sheets\.spreadsheets/i.test(baseBody) &&
+      !/pulse_client_tab_blueprints|getOrLoadVirtualTabGrid_|CLIENT_VERSION_TRACKER_SHEET_ID|REPORTING_CONTROL_SHEET_ID/i.test(headBody)) {
+    return "RETIRED_LEGACY_SHEET_OR_VIRTUAL_GRID_TRANSPORT";
+  }
+  if (/resolveLiveSessionUser|assertTrustedOrigin|assertClientPortalLive|sanitizeSpreadsheetTerms|isSysAdmin|canViewSalariesAndDividends/i.test(headBody) &&
+      !/resolveLiveSessionUser|assertTrustedOrigin|assertClientPortalLive|sanitizeSpreadsheetTerms|isSysAdmin|canViewSalariesAndDividends/i.test(baseBody)) {
+    return "SECURITY_OR_RULE13_HARDENING";
+  }
+  if (/recalculateClientPureRelational|pure_relational|supabase/i.test(headBody)) {
+    return "RELATIONAL_NATIVE_PORT_OR_SYNC";
+  }
+  return "BEHAVIOR_UPDATED_OR_FIXED";
 }
 
 function run() {
@@ -421,6 +481,7 @@ function run() {
       } else {
         modified++;
         if (domain !== "other") {
+          const disposition = classifyModifiedFunctionDisposition(domain, rel, fnName, bInfo.normBody, hInfo.normBody);
           modifiedDomainFunctions.push({
             domain,
             file: rel,
@@ -430,6 +491,7 @@ function run() {
             baseLines: bInfo.lineCount,
             headLines: hInfo.lineCount,
             lineDelta: hInfo.lineCount - bInfo.lineCount,
+            disposition,
             removedLegacySheetTransport:
               /pulse_client_tab_blueprints|virtualSheet|AutoUpdates|getOrLoadVirtualTabGrid_/i.test(bInfo.normBody) &&
               !/pulse_client_tab_blueprints|virtualSheet|AutoUpdates|getOrLoadVirtualTabGrid_/i.test(hInfo.normBody),
@@ -590,7 +652,7 @@ function run() {
       .slice(0, 120)
       .map(
         (m) =>
-          `- [${m.domain}] \`${m.file}\` :: \`${m.fn}\` (${m.baseLines}L -> ${m.headLines}L, ${m.lineDelta >= 0 ? "+" : ""}${m.lineDelta}L${m.removedLegacySheetTransport ? ", retired-sheet-transport" : ""}${m.addedRelationalOrSecurity ? ", relational/security" : ""})`
+          `- [${m.domain}] \`${m.file}\` :: \`${m.fn}\` (${m.baseLines}L -> ${m.headLines}L, ${m.lineDelta >= 0 ? "+" : ""}${m.lineDelta}L, ${m.disposition}${m.removedLegacySheetTransport ? ", retired-sheet-transport" : ""}${m.addedRelationalOrSecurity ? ", relational/security" : ""})`
       ),
     "",
     "## Compiled GAS Inventory & HEAD Mapping",

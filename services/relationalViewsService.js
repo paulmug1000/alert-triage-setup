@@ -333,12 +333,64 @@ function formatBudgetMatrixFromRecord_(budRecord, parseCellFn, normalizeDatesFn)
 
 export function buildBudgetItemMetaByRow_(budgetItems = [], ymLookup = null) {
   const out = {};
+  const usedRows = new Set();
+  const placedRowById = new Map();
   for (const item of budgetItems || []) {
     const rn = Number(item?.sheet_row_num);
+    if (item?.sheet_row_num != null && Number.isInteger(rn) && rn >= 1) {
+      usedRows.add(rn);
+      if (item.id) placedRowById.set(item.id, rn);
+    }
+  }
+  const BUD_UNPINNED_BOUNDS = {
+    revenue: [8, 9],
+    revenue_retainer: [5, 9],
+    revenue_project: [5, 9],
+    direct_cost: [13, 17],
+    direct_costs: [13, 17],
+    income: [24, 25],
+    manual_income: [24, 25],
+    salary: [58, 112],
+    dividend: [119, 119],
+    dividends: [118, 120],
+    contractor: [126, 141],
+    contractors: [126, 141],
+    making_up_cos: [142, 142],
+    expense: [149, 251],
+    expenses: [149, 251],
+  };
+  const sortedItems = [...(budgetItems || [])].sort((a, b) => {
+    const sa = Number.isFinite(Number(a?.sort_order)) ? Number(a.sort_order) : 1e9;
+    const sb = Number.isFinite(Number(b?.sort_order)) ? Number(b.sort_order) : 1e9;
+    if (sa !== sb) return sa - sb;
+    return String(a?.id || "").localeCompare(String(b?.id || ""));
+  });
+  for (const item of sortedItems) {
+    if (!item || placedRowById.has(item.id)) continue;
+    const rn = Number(item?.sheet_row_num);
+    if (item.sheet_row_num != null && Number.isInteger(rn) && rn >= 1) continue;
+    const bounds = BUD_UNPINNED_BOUNDS[String(item.section || "").trim().toLowerCase()];
+    if (!bounds) continue;
+    for (let cand = bounds[0]; cand <= bounds[1]; cand++) {
+      if (!usedRows.has(cand)) {
+        usedRows.add(cand);
+        if (item.id) placedRowById.set(item.id, cand);
+        break;
+      }
+    }
+  }
+  for (const item of sortedItems) {
+    const pinnedRn = item?.sheet_row_num != null ? Number(item.sheet_row_num) : NaN;
+    const rn =
+      item?.sheet_row_num != null && Number.isInteger(pinnedRn) && pinnedRn >= 1
+        ? pinnedRn
+        : (item?.id && placedRowById.has(item.id) ? placedRowById.get(item.id) : NaN);
     if (!Number.isInteger(rn) || rn < 1) continue;
     const entry = {
       id: item.id || null,
       section: item.section || "",
+      unpinned: item?.sheet_row_num == null,
+      sortOrder: Number.isFinite(Number(item?.sort_order)) ? Number(item.sort_order) : null,
     };
     if (item.section === "salary" || (rn >= 58 && rn <= 112)) {
       const cf = item.custom_formulas && typeof item.custom_formulas === "object" ? item.custom_formulas : {};

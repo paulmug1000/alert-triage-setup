@@ -106,7 +106,10 @@ function resolveApiRouteFile(apiUrlPath) {
 const _parsedFileCache = new Map();
 function getParsedFile(filePath) {
   if (!_parsedFileCache.has(filePath)) {
-    const src = fs.readFileSync(filePath, "utf8");
+    const rawSrc = fs.readFileSync(filePath, "utf8");
+    const src = rawSrc
+      .replace(/\/\*[\s\S]*?\*\//g, (cm) => cm.replace(/[^\n]/g, " "))
+      .replace(/(^|[^:\\])\/\/[^\n]*/g, "$1");
     const impSpecs = [];
     const impRe = /\bfrom\s+["'](\.[^"']+)["']|\bimport\s*(?:\(\s*)?["'](\.[^"']+)["']/g;
     let m;
@@ -122,7 +125,7 @@ function getParsedFile(filePath) {
     let sm;
     while ((sm = strRe.exec(src)) !== null) stringLiterals.add(sm[1]);
     _parsedFileCache.set(filePath, {
-      src,
+      src: rawSrc,
       hasReqBody: /req\.body/.test(src),
       impSpecs,
       tokens,
@@ -152,24 +155,26 @@ function collectRouteContractGraph(apiFilePath) {
     return { hasReqBody: false, tokens: new Set(), stringLiterals: new Set() };
   }
   const visited = new Set([apiFilePath]);
-  const queue = [apiFilePath];
+  const queue = [{ file: apiFilePath, depth: 0 }];
   const tokens = new Set();
   const stringLiterals = new Set();
   let hasReqBody = false;
-  const MAX_VISITED = 220;
+  const MAX_VISITED = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 200 : 80;
+  const MAX_DEPTH = apiFilePath.endsWith(`${path.sep}triage.js`) || apiFilePath.endsWith("/triage.js") ? 6 : 3;
 
   while (queue.length > 0) {
-    const cur = queue.shift();
+    const { file: cur, depth } = queue.shift();
     const parsed = getParsedFile(cur);
     if (parsed.hasReqBody) hasReqBody = true;
     for (const t of parsed.tokens) tokens.add(t);
     for (const s of parsed.stringLiterals) stringLiterals.add(s);
 
+    if (depth >= MAX_DEPTH) continue;
     for (const spec of parsed.impSpecs) {
       const target = resolveRelativeImportTarget(cur, spec);
       if (target && !visited.has(target) && visited.size < MAX_VISITED) {
         visited.add(target);
-        queue.push(target);
+        queue.push({ file: target, depth: depth + 1 });
       }
     }
   }

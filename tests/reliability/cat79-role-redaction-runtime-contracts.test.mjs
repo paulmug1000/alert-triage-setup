@@ -30,6 +30,8 @@ const portalCashHandler = (await import("../../pages/api/portal/cash.js")).defau
 const portalBudgetHandler = (await import("../../pages/api/portal/budget.js")).default;
 const portalScenariosHandler = (await import("../../pages/api/portal/scenarios.js")).default;
 const portalNotesHandler = (await import("../../pages/api/portal/notes.js")).default;
+const portalUpdateOutgoingNoteHandler = (await import("../../pages/api/portal/update-outgoing-note.js")).default;
+const pmaCrossCheckHandler = (await import("../../pages/api/pma/cross-check.js")).default;
 
 function clearAll() {
   invalidateSheetContextCache();
@@ -333,6 +335,25 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
     });
     assert.equal(unauthRes.status, 403);
 
+    // 2. Add a second unpinned pure-UUID budget item so ClientManager can reorder via orderedBudgetItemUuids without sheetRows
+    seed.pulse_budget_items.push({
+      id: makeSyntheticUuid(794002),
+      client_id: clientId,
+      client_name: clientName,
+      section: "expense",
+      sheet_row_num: null,
+      sort_order: 201,
+      name: "Unpinned Role Budget Expense 2",
+      delivery_pct: 1,
+      monthly_values: {},
+      monthly_ym_values: { "2025-04": 150 },
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+      raw_scalars: {},
+    });
+
     // 3. ReadOnly (EmailOTP) allowed GET on Portal, blocked 403 on all mutating POST/DELETE requests
     const roGet = await invokeHandler(portalScenariosHandler, {
       method: "GET",
@@ -352,6 +373,18 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
       body: { action: "create", clientId, clientName, body: "Blocked RO Note" },
     });
     assert.equal(roMut2.status, 403);
+    const roMut3 = await invokeHandler(portalUpdateOutgoingNoteHandler, {
+      method: "POST",
+      cookie: readOnlyCookie,
+      body: { clientId, clientName, rowNum: 126, colIdx: 6, monthKey: "2025-04", note: "Blocked RO Outgoing Note" },
+    });
+    assert.equal(roMut3.status, 403);
+    const stdCrossCheck = await invokeHandler(pmaCrossCheckHandler, {
+      method: "GET",
+      cookie: standardCookie,
+      query: { clientId, clientName },
+    });
+    assert.equal(stdCrossCheck.status, 403);
 
     // 4. Rule 13 redaction sweep across PMA GET routes for ClientManager, and Portal GET routes for Senior
     const [vatRes, tbRes, nbRes, cashRes, salRes, expRes, budExpRes, notesRes] = await Promise.all([
@@ -527,8 +560,26 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
     assert.equal(expToggleRes.status, 200, JSON.stringify(expToggleRes.body));
     assert.equal(expToggleRes.body?.sheetRow, undefined);
 
-    // 2. Budget: save_batch + delete_expense_category using budgetItemUuid & monthKey (sheetRow=null)
+    // 2. Budget: save_batch + reorder_expense_rows via orderedBudgetItemUuids + delete_expense_category using budgetItemUuid & monthKey (sheetRow=null)
     const unpinnedBudUuid = makeSyntheticUuid(794001);
+    const unpinnedBudUuid2 = makeSyntheticUuid(794002);
+    await supabase.from("pulse_budget_items").insert({
+      id: unpinnedBudUuid2,
+      client_id: clientId,
+      client_name: clientName,
+      section: "expense",
+      sheet_row_num: null,
+      sort_order: 201,
+      name: "Unpinned Role Budget Expense 2",
+      delivery_pct: 1,
+      monthly_values: {},
+      monthly_ym_values: { "2025-04": 150 },
+      custom_formulas: {},
+      cell_notes: {},
+      field_formulas: {},
+      field_notes: {},
+      raw_scalars: {},
+    });
     const budSaveRes = await invokeHandler(pmaBudgetHandler, {
       method: "POST",
       cookie: cmCookie,
@@ -541,6 +592,26 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
     });
     assert.equal(budSaveRes.status, 200, JSON.stringify(budSaveRes.body));
     assert.deepEqual(scanForRule13Leaks(budSaveRes.body, "CM:budget/save_batch"), []);
+
+    const budReorderRes = await invokeHandler(pmaBudgetHandler, {
+      method: "POST",
+      cookie: cmCookie,
+      body: {
+        action: "reorder_expense_rows",
+        clientId,
+        clientName,
+        orderedBudgetItemUuids: [unpinnedBudUuid2, unpinnedBudUuid],
+      },
+    });
+    assert.equal(budReorderRes.status, 200, JSON.stringify(budReorderRes.body));
+    assert.deepEqual(scanForRule13Leaks(budReorderRes.body, "CM:budget/reorder_expense_rows"), []);
+    const { data: cmBudReordered } = await supabase
+      .from("pulse_budget_items")
+      .select("id, sheet_row_num, sort_order")
+      .in("id", [unpinnedBudUuid, unpinnedBudUuid2]);
+    const cmBudMap = new Map((cmBudReordered || []).map((r) => [r.id, r]));
+    assert.equal(cmBudMap.get(unpinnedBudUuid2)?.sheet_row_num, null);
+    assert.ok(cmBudMap.get(unpinnedBudUuid2).sort_order < cmBudMap.get(unpinnedBudUuid).sort_order);
 
     const budDelRes = await invokeHandler(pmaBudgetHandler, {
       method: "POST",
@@ -597,6 +668,20 @@ describe("Cat79 — Track 5 Runtime Non-Admin Role-Redaction & Coordinate-Free M
       },
     });
     assert.equal(nbSaveRes.status, 200, JSON.stringify(nbSaveRes.body));
+    assert.deepEqual(scanForRule13Leaks(nbSaveRes.body, "CM:nbtofind/save_monthly_values"), []);
+
+    // 4B. Expenses GET (redacted sheetRow/colLetter) works cleanly for ClientManager without key collisions
+    const expGetRes = await invokeHandler(pmaExpensesHandler, {
+      method: "GET",
+      cookie: cmCookie,
+      query: { clientId, clientName },
+    });
+    assert.equal(expGetRes.status, 200);
+    assert.deepEqual(scanForRule13Leaks(expGetRes.body, "CM:expenses/get"), []);
+    assert.ok(
+      (expGetRes.body?.expenses || []).every((e) => e.outgoingItemUuid && e.sheetRow === undefined),
+      "ClientManager GET /api/pma/expenses must provide outgoingItemUuid and strip sheetRow"
+    );
 
     // 5. Salaries: read redacted salaries -> edit via employeeUuid & monthKey (sheetRow=null)
     const salGet = await invokeHandler(pmaSalariesHandler, {
